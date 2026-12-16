@@ -63,6 +63,7 @@ def main():
     sys.stderr.reconfigure(encoding="utf-8")
     fake = FastAPI()
     mode, generation = "preserve", 0
+    missing_history = True
     legacy = {"id": "aaaabbbb", "mode": "cleanup", "state": "stopped", "phase": "steps", "goal": "Old cleanup",
               "stopped": {"reason": "restart", "detail": ""}, "spent": {"seconds": 1, "calls": 1, "tokens": 1},
               "steps": [{"n": 1, "state": "done", "spec": "old-step", "pr": 12}], "created": time.time() - 99}
@@ -70,7 +71,7 @@ def main():
 
     @fake.api_route("/api/{path:path}", methods=["GET", "POST", "PUT"])
     async def api(path: str, request: Request):
-        nonlocal mode, generation
+        nonlocal mode, generation, missing_history
         if path == "mobile/status":
             return {"local": True}
         if path == "channels":
@@ -87,6 +88,9 @@ def main():
             runs.insert(0, survey(surveys[-1], generation))
             return runs[0]
         if path == "refactors":
+            if missing_history:
+                missing_history = False
+                return {}
             return {"repo": "fixture", "scope": "project", "runs": runs}
         if path.startswith("refactors/specs/"):
             rechecks.append((path.split("/")[2], await request.json()))
@@ -134,34 +138,45 @@ def main():
             nav.get_by_role("button", name="리팩터링", exact=True).click()
             modes = page.get_by_role("radiogroup", name="리팩터링 모드", exact=True)
             expect(modes.get_by_role("radio")).to_have_count(3)
-            expect(modes.get_by_role("radio", name="동작 보존 구조 정리", exact=False)).to_have_attribute("aria-checked", "true")
-            expect(page.get_by_text("이 모드로 한 조사가 아직 없다.", exact=True)).to_be_visible()
-            modes.get_by_role("radio", name="불필요한 복잡성·계약 정리", exact=False).click()
-            expect(modes.get_by_role("radio", name="불필요한 복잡성·계약 정리", exact=False)).to_have_attribute("aria-checked", "true")
+            expect(modes.get_by_role("radio", name="동작 보존 구조 정리", exact=False)).to_be_checked()
+            expect(page.get_by_role("alert")).to_contain_text("조사 기록을 불러올 수 없습니다")
+            page.get_by_role("button", name="기록 다시 읽기").click()
+            expect(page.get_by_text("이 모드의 조사 기록이 없습니다.", exact=True)).to_be_visible()
+            expect(page.get_by_role("alert")).to_have_count(0)
+            modes.get_by_role("radio").first.press("ArrowDown")
+            expect(modes.get_by_role("radio", name="불필요한 복잡성·계약 정리", exact=False)).to_be_checked()
             assert mode == "simplify" and generation == 1
 
             # Every role is picked here: the chat's model (`opus · high` on this channel) is no default.
             launch = page.get_by_role("button", name="리팩터링 시작", exact=True)
             expect(launch).to_be_disabled()
-            expect(page.get_by_text("조사·구현·리뷰 모델을 고르지 않았다", exact=True)).to_be_visible()
+            expect(page.get_by_text("조사·구현·리뷰 모델을 선택하세요.", exact=True)).to_be_visible()
             pickers = page.get_by_label("리팩터링 모델", exact=True).get_by_role("combobox")
             for i, role in enumerate(("survey", "worker", "reviewer")):
                 pickers.nth(2 * i).click()   # each role's model, then its effort
                 page.get_by_role("option", name=ROLES[role]["model"], exact=True).click()
             # The pickers say what was picked; no summary line repeats them, and nothing is left unpicked.
-            expect(page.get_by_text("모델을 고르지 않았다", exact=False)).to_have_count(0)
+            expect(page.get_by_text("모델을 선택하세요.", exact=False)).to_have_count(0)
             expect(launch).to_be_enabled()
+            # A successful history refresh cannot erase the refused launch.
+            page.route("**/api/refactors", lambda route: route.fulfill(
+                status=409, json={"detail": "조사 시작이 거절되었습니다."}), times=1)
+            with page.expect_response(lambda r: r.url.endswith("/api/refactors") and r.request.method == "GET") as refresh:
+                launch.click()
+            assert refresh.value.ok
+            expect(page.get_by_role("alert")).to_have_text("조사 시작이 거절되었습니다.")
             launch.click()
             report = page.get_by_label("리팩터링 조사", exact=True)
+            expect(page.get_by_role("alert")).to_have_count(0)
             expect(report.get_by_role("status")).to_have_text("진행 중 · 기준 커밋 게이트")
             assert [(s["mode"], s["roles"]) for s in surveys] == [("simplify", ROLES)], surveys
-            # The conversation that refines its cards keeps the survey model: its toolbar locks at once.
-            page.get_by_role("button", name="리팩터링에 질문하기", exact=True).click()
+            # The conversation that refines the cards keeps the survey model.
+            expect(page.locator(".query-toolbar")).to_have_count(0)
+            expect(page.locator(".conversation-pane textarea")).to_be_visible()
             page.locator(".conversation-pane .model-trigger").click()
             expect(page.locator(".compose-pop").get_by_role("combobox").first).to_be_disabled()
             page.keyboard.press("Escape")
             expect(page.get_by_role("button", name="리팩터링 시작", exact=True)).to_be_disabled()
-            page.get_by_role("button", name="질문 입력창 접기", exact=True).click()
             run = runs[0]
             run.update(phase="pipelines", base="a" * 40, baseline=BASELINE, map=MAP, pipelines={"orders": PIPELINE},
                        models=[{"phase": "map", "requested": "opus", "reported": "claude-opus-5-5"}])

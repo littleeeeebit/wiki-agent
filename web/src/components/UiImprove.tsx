@@ -85,6 +85,7 @@ export function UiSurvey({ worker, repo, korean, busy, options, onOpen, onSpecs 
   const role = picked ?? runs?.[0]?.role ?? EMPTY
   const [manual, setWorker] = useState<Choice>()
   const choice = manual ?? (worker.savedWorker?.model ? worker.savedWorker : worker.startChoice.model ? worker.startChoice : EMPTY)
+  const [readError, setReadError] = useState('')
   const [fault, setFault] = useState('')
   const [working, setWorking] = useState(false)
   const [fresh, setFresh] = useState(false)   // the start card asked for over a finished run
@@ -99,11 +100,11 @@ export function UiSurvey({ worker, repo, korean, busy, options, onOpen, onSpecs 
         if (stale) return
         if (next?.repo !== repo || !Array.isArray(next.runs))
           throw new Error(`${repo}의 진단 기록을 확인하지 못했습니다.`)
-        setRuns(next.runs); setFault('')
+        setRuns(next.runs); setReadError('')
         const top = next.runs[0]
         if (top?.state === 'running' || MOVING.test(top?.reverting ?? top?.task ?? ''))
           timer = window.setTimeout(read, top?.phase === 'preview' ? 1000 : 3000)
-      }).catch((err) => { if (!stale) setFault(String(err instanceof Error ? err.message : err)) })
+      }).catch((err) => { if (!stale) setReadError(String(err instanceof Error ? err.message : err)) })
     void read()
     return () => { stale = true; window.clearTimeout(timer) }
   }, [repo, revision])
@@ -131,15 +132,16 @@ export function UiSurvey({ worker, repo, korean, busy, options, onOpen, onSpecs 
   const open = latest && (latest.state === 'running' || latest.state === 'waiting')
   const starting = !latest || (fresh && !open)
   return <PictureRoot.Provider value={repo}><div className="mb-5 space-y-4">
-    {fault && <div role="alert" className="flex flex-wrap items-center gap-3">
-      <span className="whitespace-pre-wrap break-words text-destructive">{fault}</span>
+    {fault && <p role="alert" className="whitespace-pre-wrap break-words text-destructive">{fault}</p>}
+    {readError && <div role="alert" className="flex flex-wrap items-center gap-3">
+      <span className="whitespace-pre-wrap break-words text-destructive">{readError}</span>
       <Btn disabled={working} onClick={() => setRevision(n => n + 1)}>기록 다시 읽기</Btn>
     </div>}
-    {!runs && !fault && <p role="status" className="text-faint">진단 기록을 읽는 중…</p>}
-    {runs && starting && <div className="diagnosis">
-      <Title text="화면 개선" line={`${repo}의 화면을 캡처한 뒤 개선할 화면을 고릅니다. 이 단계에서는 프로젝트 파일을 변경하지 않습니다.`} />
+    {!runs && !readError && <p role="status" className="text-faint">진단 기록을 읽는 중…</p>}
+    {runs && starting && <div className="diagnosis survey-setup">
+      <Title text="화면 개선" line={`${repo}의 화면을 캡처해 개선할 곳을 찾습니다. 진단 중에는 파일을 변경하지 않습니다.`} />
       <StepBar at={0} notes={['화면 선택', '개선 목표', '시안 비교', '수정 요청', '작업과 PR']} />
-      <div className="diagnosis-card">
+      <div className="diagnosis-card survey-models">
         <h3 className="w-full font-semibold">진단 모델</h3>
         <Toolbar value={role} options={options} busy={busy || working}
           onChange={(next) => setRole({ model: next.model, effort: next.effort })} />

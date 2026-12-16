@@ -368,8 +368,8 @@ function Row({ task: t, selected, onSelect, onMenu, title }: {
         )}
       </span>
       {/* Wrapped, never cut: a gate's time left and a stop's reason are the point of the line. */}
-      {gate && <span role="status" className={cn('task-state mt-0.5 block pl-4 font-mono text-[12px] text-primary', WIDE)}>{gate}</span>}
-      {t.line && <span className={cn('task-state mt-0.5 block break-words pl-4 text-[12px]', t.waiting ? 'text-wait' : 'text-muted-foreground', WIDE)}>
+      {gate && <span role="status" className={cn('task-state mt-0.5 block pl-4 text-[.8125rem] text-primary', WIDE)}>{gate}</span>}
+      {t.line && <span className={cn('task-state mt-0.5 block break-words pl-4 text-[.8125rem]', t.waiting ? 'text-wait' : 'text-muted-foreground', WIDE)}>
         {t.line}
       </span>}
 

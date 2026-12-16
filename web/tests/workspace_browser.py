@@ -84,6 +84,10 @@ def workspace(repo, starts, maintenance=False):
             return {"specs": [ledger, build]}
         if path == "oneshot/spec/ledger-mobile":
             return build
+        if path in ("ui/runs", "refactors"):
+            return dict(repo=repo.name, scope="project", runs=[])
+        if path in ("log/ui", "log/refactor"):
+            return []
         if path == "suite":
             return dict(repo="fixture", history_limit=100, rows=[
                 dict(id=str(i), kind="query", target=f"연결 검사 {i}", status="completed",
@@ -98,7 +102,7 @@ def workspace(repo, starts, maintenance=False):
             return ledger
         if path == "channels":
             rows = fixture(path, "GET")
-            return rows + [dict(rows[0], id=k, label=v) for k, v in (("ui", "화면 개선"), ("refactor", "리팩토링"))]
+            return rows + [dict(rows[0], id=k, label=v) for k, v in (("ui", "화면 개선"), ("refactor", "리팩터링"))]
         return fixture(path, "GET")
 
     site.mount("/", StaticFiles(directory=ROOT / "web/dist", html=True))
@@ -121,6 +125,20 @@ def check(url, maintenance, starts):
             stream.evaluate("el => el.scrollTop = 120")
             expect(stream).to_contain_text("연결 확인 · 3", timeout=10000)
             assert stream.evaluate("el => el.scrollTop") == 120
+            # Check the glyphs Chromium actually drew, including Windows fallback.
+            status = ".agent-stream [role=status]"
+            expect(page.locator(status).last).to_contain_text("실행 중")
+            page.evaluate("document.fonts.ready")
+            session = page.context.new_cdp_session(page)
+            try:
+                session.send("DOM.enable")
+                session.send("CSS.enable")
+                root = session.send("DOM.getDocument")["root"]["nodeId"]
+                node = session.send("DOM.querySelector", dict(nodeId=root, selector=status))["nodeId"]
+                fonts = session.send("CSS.getPlatformFontsForNode", dict(nodeId=node))["fonts"]
+                assert fonts and all("gulim" not in f["familyName"].lower() for f in fonts), fonts
+            finally:
+                session.detach()
             page.get_by_role("tab", name="리뷰", exact=True).click()
             page.get_by_role("tab", name="에이전트", exact=True).click()
             expect(toggle).not_to_be_checked()
@@ -169,6 +187,27 @@ def check(url, maintenance, starts):
             transcript.evaluate("el => el.scrollTop = 0")
             page.locator(".task-row").filter(has_text=drafts[0]["id"]).click()
             expect(transcript.get_by_text("시작 ▸", exact=True)).to_be_in_viewport(ratio=1)
+            draft = page.locator(".conversation-pane .composer-frame textarea")
+            for name, text in (("화면 개선", "진단 초안"), ("리팩터링", "조사 초안")):
+                feature(page, name)
+                expect(page.locator(".survey-setup h2")).to_contain_text(name)
+                expect(page.locator(".survey-setup h2")).to_be_in_viewport(ratio=1)
+                expect(page.locator(".query-toolbar")).to_have_count(0)
+                expect(draft).to_have_value("")
+                expect(draft).to_be_in_viewport(ratio=1)
+                draft.fill(text)
+            feature(page, "화면 개선")
+            expect(draft).to_have_value("진단 초안")
+            page.set_viewport_size({"width": 360, "height": 840})
+            page.evaluate("document.documentElement.style.fontSize = '20px'")
+            steps = page.locator(".diagnosis li")
+            expect(steps).to_have_count(5)
+            picker = page.locator(".focus-picker summary")
+            expect(picker).to_be_visible()
+            assert abs(picker.bounding_box()["x"] - page.locator(".diagnosis").bounding_box()["x"]) < 1
+            assert steps.evaluate_all("""items => items.every(el =>
+                el.scrollWidth <= el.clientWidth + 1 && el.offsetTop === items[0].offsetTop)""")
+            page.evaluate("document.documentElement.style.removeProperty('font-size')")
             page.set_viewport_size({"width": 1440, "height": 900})
             page.goto(url + "#oneshot/spec%3Aledger-mobile")
             history = page.locator(".applied-history")

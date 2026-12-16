@@ -170,6 +170,9 @@ def comparison(page, problems):
 
 
 def fallback(box, problems):
+    # Bring the thumbnail above the composer before measuring either state.
+    box.scroll_into_view_if_needed()
+
     def geometry():
         box.evaluate("e => e.scrollTop = 0")
         measured = box.evaluate("""e => {

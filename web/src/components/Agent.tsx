@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react'
-import { Eraser } from 'lucide-react'
+import { Eraser, LoaderCircle } from 'lucide-react'
 import { Answer } from '@/components/Answer'
 import { Choices } from '@/components/Blocks'
 import { Questions } from '@/components/Questions'
@@ -271,7 +271,7 @@ export function Reply({ turn, on, progressOn = on, onAnswer, onPeek, onSend, rev
       {turn.latest !== 'step' && marker}
       {turn.error && <p role="alert" className="text-[12.5px] text-destructive">{turn.error}</p>}
       {!turn.pending && turn.ms != null && (
-        <p className="font-mono text-[10.5px] text-faint">
+        <p className="text-[.8125rem] text-muted-foreground">
           {[`${(turn.ms / 1000).toFixed(1)}s`, turn.cost != null && `$${turn.cost.toFixed(3)}`, tokens(turn),
             turn.model].filter(Boolean).join(' · ')}
         </p>
@@ -299,8 +299,8 @@ function Running({ since, label }: { since?: number; label: string }) {
   }, [])
   const s = Math.max(0, Math.floor((now - (since ?? now)) / 1000))
   return (
-    <p role="status" className="mt-0.5 flex items-center gap-1 font-mono text-[11.5px] text-primary">
-      <span aria-hidden className={cn('inline-block', label !== '답을 기다린다' && 'motion-safe:animate-spin')}>⟳</span>
+    <p role="status" className="mt-0.5 flex items-center gap-1 text-[.8125rem] text-primary">
+      <LoaderCircle size={14} aria-hidden className={cn(label !== '답을 기다린다' && 'motion-safe:animate-spin')} />
       {label} · {s >= 60 ? `${Math.floor(s / 60)}분 ${s % 60}초` : `${s}초`}
     </p>
   )

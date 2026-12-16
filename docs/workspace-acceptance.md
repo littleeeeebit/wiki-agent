@@ -55,12 +55,19 @@ competing controls. The follow-up used the four December 16 desktop captures.
 | 163331 | Settings headings touched the previous row | General groups share one spacing rule. Labels and controls align at 1040 × 760. |
 | 164320 | Workspace tabs appeared over project connections | From Task, open each secondary destination and check that only its content appears. Wiki and Retrospective keep separate drafts. |
 | 164434 | Two illustrated launch panels pushed repositories down | Add a project from the heading. Start a new run from Oneshot, where each app kind has a labeled icon. |
+| 173645 | Refactoring placed a detached question button above an illustrated heading. The demo kept loading history. | Select a mode with the arrow keys. Read the models and start action together. Ask in the composer and return to the same draft after switching focus. A failed history read offers a retry. |
+| 173839 | Screen improvement had a separate question button and different model controls. | Compare the heading, selectors and composer with Refactoring. At 1440 × 520 both start at the heading and leave the draft input visible. |
 
 The earlier preview supplied empty objects for architecture and screen diagnosis.
 The revised preview supplies a navigable ledger diagram and a new diagnosis.
 Invalid replies show a read error and retry. The diagnosis starts with the
-project, steps and model controls. Expand the named question input to ask for
-help and collapse it to return to the diagnosis.
+project, steps and model controls. The question stays editable below the
+diagnosis. Sending it does not start a survey.
+
+With external fonts blocked, Chromium reported GulimChe in Korean progress
+and branch text. The same check on Refactoring, Screen improvement and a
+running task now reports IBM Plex Sans KR for Hangul. The browser regression
+queries the running Agent status through CSS.getPlatformFontsForNode.
 
 Replaying a Map approval exposed a stale card when two specifications
 occupied the same position in Next Task. The card now follows the block's

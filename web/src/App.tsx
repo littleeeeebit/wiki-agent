@@ -859,7 +859,7 @@ export default function App({ windowActive, theme, onTheme }: { windowActive: bo
             {task?.name ?? other?.name ?? '작업'}
           </h2>
           {(task || other) && (
-            <span className="flex shrink-0 gap-1.5 font-mono text-[10.5px]">
+            <span className="flex shrink-0 gap-1.5 text-[.8125rem]">
               {(task?.pr ?? other?.pr) && <span className="text-muted-foreground">#{task?.pr ?? other?.pr}</span>}
               {(task?.round || other?.round) ? <span className="text-muted-foreground">R{task?.round || other?.round}</span> : null}
               <GateOr gate={task?.gate} className={TONE[task?.spec ? task.phase : 'none']}>{spec ? shownState(spec.state, !!row && turning(row.path, spec)) : other ? other.line : '명세 없음'}</GateOr>

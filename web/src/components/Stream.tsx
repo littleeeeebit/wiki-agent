@@ -32,7 +32,7 @@ type Props = {
 }
 
 export function Stream({ scope = '', messages, korean, remote, onPeek, onDecide, onMark, onStop, onMapRun, blocks, empty, intro, after, wide }: Props) {
-  const end = useRef<HTMLDivElement>(null)
+  const stream = useRef<HTMLDivElement>(null)
 
   // The answer grows in pieces, so this follows every change in length
   // rather than every new message.
@@ -41,13 +41,14 @@ export function Stream({ scope = '', messages, korean, remote, onPeek, onDecide,
   const lastBlock = messages.at(-1)?.blocks?.at(-1)
   const specId = lastBlock?.name === 'spec' && 'id' in lastBlock ? lastBlock.id : null
   useEffect(() => {
-    end.current?.scrollIntoView({ block: 'end' })
-  }, [grown, specId])
+    const el = stream.current
+    if (el) el.scrollTop = messages.length ? el.scrollHeight : 0
+  }, [scope, grown, specId, messages.length])
 
   return (
     // `contain: size`: the composer below changes size and text as one types,
     // and without it the whole conversation was laid out again on every key.
-    <div className="conversation-stream flex-1 overflow-y-auto [contain:size]">
+    <div ref={stream} className="conversation-stream flex-1 overflow-y-auto [contain:size]">
       <div className={cn('mx-auto px-6 py-6', wide ? 'max-w-[1400px]' : 'max-w-3xl')}>
         {intro}
         {messages.length === 0 && empty}
@@ -74,7 +75,7 @@ export function Stream({ scope = '', messages, korean, remote, onPeek, onDecide,
                   </span>
                 )}
                 {m.hits && m.hits.length > 0 && (
-                  <div className="font-mono text-[10.5px] leading-snug text-primary/80">
+                  <div className="text-[.8125rem] leading-snug text-primary/80">
                     관련 규칙 · {m.hits.join(' · ')}
                   </div>
                 )}
@@ -99,7 +100,6 @@ export function Stream({ scope = '', messages, korean, remote, onPeek, onDecide,
           )}
         </div>
         {after}
-        <div ref={end} />
       </div>
     </div>
   )
@@ -218,7 +218,7 @@ function Checked({ v }: { v: Verification }) {
         : CHECKED[v.status]
   const missing = v.status === 'complete' ? 0 : v.missing_requirements.length
   return (
-    <div role="status" title={why} className={`font-mono text-[10.5px] leading-snug ${sourced ? 'text-primary/80' : 'text-muted-foreground'}`}>
+    <div role="status" title={why} className={`text-[.8125rem] leading-snug ${sourced ? 'text-primary/80' : 'text-muted-foreground'}`}>
       {line}
       {missing > 0 && ` · 확인 못 한 부분 ${missing}`}
       {v.conflicts.length > 0 && ` · 근거와 충돌 ${v.conflicts.length}`}
@@ -245,7 +245,7 @@ function Foot({ m, onMark }: { m: Msg; onMark: (k: Kind) => Promise<void> }) {
   if (m.simpleCost != null) bits.push(`설명 $${m.simpleCost.toFixed(3)}`)
 
   return (
-    <div className="flex flex-wrap items-center gap-x-3 gap-y-1 font-mono text-[10.5px] text-faint">
+    <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-[.8125rem] text-faint">
       <span>{bits.join(' · ')}</span>
       {m.marked ? (
         <span className="text-destructive">어긋남 · {m.marked}</span>

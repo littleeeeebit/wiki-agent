@@ -37,8 +37,8 @@
   --ui-ladder-4:#5d7275;
   --ui-ladder-5:#6b665b;
   --ui-font-sans:'IBM Plex Sans KR','Pretendard','Noto Sans KR','Apple SD Gothic Neo','Malgun Gothic','Segoe UI Variable','Segoe UI',system-ui,sans-serif;
-  --ui-font-heading:'IBM Plex Sans KR','Pretendard','Noto Sans KR','Apple SD Gothic Neo','Segoe UI Variable','Segoe UI',system-ui,sans-serif;
-  --ui-font-mono:'IBM Plex Mono','JetBrains Mono','Cascadia Mono',ui-monospace,monospace;
+  --ui-font-heading:var(--ui-font-sans);
+  --ui-font-mono:'IBM Plex Mono','JetBrains Mono','Cascadia Mono',Consolas,Menlo,'Liberation Mono','DejaVu Sans Mono','Courier New',var(--ui-font-sans);
   --ui-radius-sm:7px;
   --ui-radius-md:12px;
   --ui-radius-lg:22px;
@@ -194,6 +194,7 @@ html.light{
     * {
         @apply border-border outline-ring/50;
     }
+    code, kbd, pre, samp { font-family: var(--ui-font-mono); }
     button:enabled, summary { cursor: pointer; }
     :focus-visible { outline: 2px solid var(--primary); outline-offset: 2px; }
     html {
@@ -311,15 +312,12 @@ html[data-mobile-client="remote"][data-mobile-layout="landscape"] {
     .file-peek { position: fixed; inset: 0; z-index: 40; width: 100%; padding-block: env(safe-area-inset-top, 0px) env(safe-area-inset-bottom, 0px); }
     .query-toolbar > nav { flex: 1; overflow-x: auto; }
     .query-toolbar > nav button { padding-inline: 8px; font-size: 14px; }
-    .query-toolbar > div { min-width: 0; flex-wrap: wrap; gap: 8px; }
-    .query-toolbar > div > div, .agent-toolbar > div { flex-wrap: wrap; }
     .query-toolbar:has(.focus-picker) { padding-inline: 0; }
+    [data-survey=true] .query-toolbar:has(.focus-picker) { padding-inline: 16px; }
     .agent-header { padding-inline: 12px; }
-    .agent-header > div:last-child:not(.agent-toolbar) { margin-top: 0; padding-top: 4px; }
-    .agent-model-label { display: none; }
+    .agent-header > div:last-child { margin-top: 0; padding-top: 4px; }
     .live-changes > summary { padding: 8px; }
     .live-change-mode { display: none; }
-    #agent-model-options { width: 100%; flex-wrap: wrap; padding-bottom: 8px; }
     .task-pane .composer > div { padding: 8px 12px; }
     .task-pane .composer textarea { min-height: 44px; max-height: 25dvh !important; overflow-y: auto !important; }
     .task-pane p, .task-pane .prose-answer, .conversation-pane .prose-answer { font-size: 16px; line-height: 1.6; }
@@ -404,7 +402,6 @@ html[data-mobile-client="remote"][data-mobile-layout="landscape"] {
     .task-view-tabs > button { padding-inline: 6px; white-space: nowrap; }
     .composer > div { padding-inline: 8px; }
     .agent-header { max-height: 35dvh; overflow-y: auto; }
-    .query-options[data-open="true"] { max-height: 35dvh; overflow-y: auto; }
     .composer textarea { max-height: max(44px, 20dvh) !important; }
     .task-pane .prose-answer, .conversation-pane .prose-answer { max-width: 75ch; }
 }
@@ -536,8 +533,8 @@ html[data-native-shell="android"]:is([data-mobile-layout="portrait"], [data-mobi
   .welcome button {position:relative;background:var(--secondary)}
   .composer-frame {margin-bottom:0}
 }
-.plan-page,.launch-page,.refactor-page,.diagnosis,.projects-page,.suite-page {font-size:15px}
-:is(.plan-page,.refactor-page,.map-toolbar,.projects-page,.suite-page) h2 {font-size:clamp(25px,3cqw,34px);font-weight:700}
+.plan-page,.launch-page,.projects-page,.suite-page {font-size:15px}
+:is(.plan-page,.map-toolbar,.projects-page,.suite-page) h2 {font-size:clamp(25px,3cqw,34px);font-weight:700}
 .plan-page {display:flex;flex-direction:column;height:100%}
 .plan-body {flex:1;display:grid;grid-template-columns:1.55fr 1fr;overflow:auto}
 .plan-body :is(h2,h3) {display:flex;align-items:center;gap:12px}
@@ -565,7 +562,7 @@ html[data-native-shell="android"]:is([data-mobile-layout="portrait"], [data-mobi
 .plan-stages input {width:62px;text-align:center;appearance:textfield}
 .plan-body label {min-width:0}
 .plan-body .font-heading,.plan-stages {font-size:16px;color:var(--ui-ink)}
-.plan-body :is(input,textarea),.plan-page button,.diagnosis button,.refactor-setup button {min-height:44px;font-size:15px;padding:10px}
+.plan-body :is(input,textarea),.plan-page button {min-height:44px;font-size:15px;padding:10px}
 .plan-body textarea {min-height:116px}
 .plan-body label:nth-child(3) textarea {min-height:28vh}
 .plan-page footer {padding:18px 3cqw;display:flex;align-items:center;gap:14px;border-top:1px solid var(--ui-border)}
@@ -576,35 +573,49 @@ html[data-native-shell="android"]:is([data-mobile-layout="portrait"], [data-mobi
 .projects-page header button {min-height:44px;font-size:1rem;padding-inline:16px;justify-content:center}
 .projects-list button {min-height:36px;font-size:.875rem}
 .projects-list {flex:none}
-.refactor-page h2 {background:url('./assets/station/orbit.svg') right center/auto 100% no-repeat;padding:48px 0;font-size:42px}
-.refactor-setup {display:grid;gap:32px;grid-template-columns:1fr 1fr;align-items:start}
-.refactor-setup > * {min-width:0}
-.refactor-setup [role=radiogroup] {grid-template-columns:1fr;gap:14px}
-.refactor-setup [role=radio] {position:relative;border-radius:16px;min-height:130px;padding:16px 26px 16px 124px;background-size:88px;background-position:18px center;background-repeat:no-repeat;border-color:var(--ui-control)}
-.refactor-setup [role=radio]:nth-child(1) {background-image:url('./assets/station/art-preserve.svg')}
-.refactor-setup [role=radio]:nth-child(2) {background-image:url('./assets/station/art-simplify.svg')}
-.refactor-setup [role=radio]:nth-child(3) {background-image:url('./assets/station/art-rework.svg')}
-.refactor-setup [aria-checked=true] {background-color:var(--ui-selected);border-color:var(--ui-accent)}
-.refactor-setup [role=radio] span:first-child {font-size:18px}
-.refactor-models,.diagnosis-card {padding:28px;border-radius:18px;border:1px solid var(--ui-border)}
-.refactor-setup [aria-label="리팩터링 모델"] > div {padding:8px 0}
-.refactor-setup [aria-label="리팩터링 모델"] .font-heading {font-size:14px}
-.diagnosis {display:grid;gap:24px;max-width:64rem;margin-inline:auto;font-size:1rem}
-.diagnosis h2 {font-size:1.625rem;letter-spacing:normal}
-.diagnosis ol {gap:8px}
+/* Both surveys share a reading edge, a model form and the ordinary question composer. */
+[data-survey=true]:has(.survey-setup) {--reading-width:min(64rem,calc(100% - 32px))}
+[data-survey=true]:has(.survey-setup) .conversation-stream > div {width:var(--reading-width);padding-inline:0}
+.survey-setup {display:grid;grid-template-columns:minmax(0,1fr);gap:20px;font-size:1rem;overflow-wrap:anywhere}
+.survey-setup h2 {font-size:1.5rem;font-weight:600;letter-spacing:normal;line-height:1.35}
+.survey-setup button {min-height:44px;height:auto;font-size:.9375rem;padding:8px 12px}
+.refactor-setup {display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1.1fr);gap:20px;align-items:start}
+.refactor-setup [role=radiogroup] {gap:8px}
+.survey-mode {display:grid;grid-template-columns:auto 1fr;gap:2px 12px;align-items:start;padding:10px 14px;border-radius:10px;border:1px solid var(--border);cursor:pointer}
+.survey-mode:has(input:enabled):hover {background:var(--secondary)}
+.survey-mode:has(input:checked) {background:var(--ui-selected);border-color:var(--primary)}
+.survey-mode input {grid-row:span 2;margin-top:.25rem;accent-color:var(--primary);width:1rem;height:1rem}
+.survey-mode span+span {font-size:.875rem;line-height:1.5}
+.survey-models {padding:20px;border-radius:12px;border:1px solid var(--border);min-width:0}
+.survey-models :is(label,[role=combobox],[data-slot=select-value]) {min-width:0;max-width:100%}
+.survey-models label:first-child {flex:1}
+.survey-models [role=combobox] {width:100%;justify-content:space-between;background:var(--card)}
+.survey-models [role=combobox]:disabled {opacity:1;color:var(--muted-foreground);background:var(--secondary);border-color:var(--border)}
+.survey-models [data-slot=select-value] {overflow:hidden}
+.survey-models div > label:last-of-type {width:8rem}
+.survey-models :is(h3,.survey-role) {font-size:.9375rem}
+.refactor-models [aria-label="리팩터링 모델"] > div > div+div {flex:1 1 16rem;min-width:0}
+.refactor-models p,.survey-actions span {font-size:.875rem}
+.refactor-models p.text-faint,.survey-actions span {color:var(--muted-foreground)}
+.survey-actions {display:flex;align-items:center;gap:8px;flex-wrap:wrap;justify-content:flex-end}
+.survey-actions span {order:-1;margin-inline-end:auto}
 .diagnosis li {padding:10px 0 0}
 .diagnosis li div:first-child {font-size:.9375rem}
 .diagnosis li div+div {font-size:.875rem;color:var(--muted-foreground)}
 .diagnosis-card {display:flex;flex-wrap:wrap;align-items:center;gap:12px 16px}
-.diagnosis-card > div {flex:1;min-width:min(100%,17rem);gap:12px}
-.diagnosis-card label {min-width:0;max-width:100%}
-.diagnosis-card label:first-child {flex:1}
-.diagnosis-card [role=combobox] {width:100%;min-width:7rem;justify-content:space-between}
-.diagnosis-card [role=combobox] span {font-size:.9375rem}
-.diagnosis-card [role=combobox] [data-slot=select-value] {min-width:0;overflow:hidden}
+.diagnosis-card > div {flex:1;min-width:min(100%,17rem);gap:8px}
 .diagnosis-card > button:first-of-type {margin-inline-start:auto}
+@container (max-width:32rem) {
+  .diagnosis ol {display:flex;flex-wrap:wrap;gap:.25rem}
+  .diagnosis li {flex:auto;white-space:nowrap}
+  .diagnosis li div:first-child {font-size:.875rem}
+  .diagnosis li div+div {display:none}
+  .survey-models div > label:last-of-type {width:40%}
+  .survey-models [role=combobox] {padding-inline:8px}
+}
 @container (max-width:900px) {
-  .plan-body,.refactor-setup {display:block}
+  .plan-body {display:block}
+  .refactor-setup {grid-template-columns:minmax(0,1fr);gap:16px}
   .plan-writing {padding:18px 16px;gap:16px}
   .plan-heading {min-height:44px;padding-bottom:12px}
   .plan-heading h2 {font-size:26px}
@@ -623,19 +634,8 @@ html[data-native-shell="android"]:is([data-mobile-layout="portrait"], [data-mobi
   .plan-body details > div > div {flex-wrap:wrap}
   .plan-page footer {padding:12px 16px}
   .plan-page footer button:last-child {width:100%}
-  .refactor-models {margin-top:16px}
-  .diagnosis {gap:16px}
-  .diagnosis li div:first-child {font-size:.875rem}
-  .diagnosis li div+div {display:none}
-  .diagnosis-card {padding:16px;gap:10px}
-  .refactor-page h2 {font-size:28px;background-size:50%;padding:12px 0}
-  .refactor-setup [role=radio] {background-size:0;min-height:88px;padding:12px;font-size:14px}
-  .refactor-models {padding:12px}
-  .refactor-setup [role=radio] span:first-child {font-size:16px}
-  .refactor-setup [aria-label="리팩터링 모델"] > div {flex-wrap:nowrap;gap:4px}
-  .refactor-setup [aria-label="리팩터링 모델"] > div > div+div {flex:1;min-width:0}
-  .refactor-setup label,.diagnosis label {min-width:0;flex:1}
-  .refactor-setup [role=combobox],.diagnosis [role=combobox] {width:100%;min-width:0;font-size:13px}
+  .survey-setup {gap:16px}
+  .survey-models {padding:clamp(12px,2cqw,16px)}
   [data-focus] .query-toolbar {padding:12px;gap:6px}
   .query-toolbar > nav {flex:1;flex-wrap:wrap}
   .query-toolbar nav button {padding:4px;font-size:13px;flex:auto}
@@ -945,7 +945,7 @@ html[data-native-shell="android"]:is([data-mobile-layout="portrait"], [data-mobi
 .launch-form > fieldset label:has(:checked) {background:var(--ui-selected);border-color:var(--ui-accent)}
 .launch-form > :last-child {border-top:1px solid var(--ui-border);padding-top:16px}
 .launch-form > :last-child button {justify-content:center;gap:8px;min-height:44px;font-size:1rem;font-weight:600;padding-inline:18px}
-.launch-form > :last-child button:disabled,.diagnosis-card > button:disabled {opacity:1;color:var(--muted-foreground);background:var(--secondary);border:1px solid var(--border)}
+.launch-form > :last-child button:disabled,.diagnosis-card > button:disabled,.survey-actions > button:disabled {opacity:1;color:var(--muted-foreground);background:var(--secondary);border:1px solid var(--border)}
 .launch-form > div:not(.launch-models) > div button {height:40px;font-size:.9375rem}
 .launch-models {grid-area:1/2/5/3;min-width:0;background:var(--ui-bg);padding:20px;border-radius:20px}
 .launch-models h2 {font-weight:700;font-size:22px;margin-bottom:12px}

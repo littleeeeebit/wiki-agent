@@ -144,7 +144,7 @@ function Head({ spec }: { spec: Spec }) {
         분류 모델: {REFACTOR_MODE[spec.refactor.jev_mode]}</span>}
       <span className="font-mono">{spec.id}</span>
       {spec.rev > 1 && <span>판 {spec.rev}</span>}
-      <span className="ml-auto font-mono text-[10.5px] font-normal text-muted-foreground">{spec.state}</span>
+      <span className="ml-auto text-[.8125rem] font-normal text-muted-foreground">{spec.state}</span>
     </div>
   )
 }
@@ -166,7 +166,7 @@ function Started({ spec, korean, busy, onSpecs, onStart }: { spec: Spec } & Pick
         try { await onStart(spec.id) } catch (err) { setFault(String(err)) }
       }}>브랜치 열기</Btn>}
       {fault && <p role="alert" className="text-destructive">{fault}</p>}
-      <div className="mt-1 flex flex-wrap gap-x-3 font-mono text-[10.5px] text-muted-foreground">
+      <div className="mt-1 flex flex-wrap gap-x-3 text-[.8125rem] text-muted-foreground">
         {spec.worktree && <span>{spec.workspace_mode === 'branch'
           ? `브랜치 ${spec.branch ?? spec.id}` : `작업트리 ${spec.worktree.split(/[\\/]/).pop()}`}</span>}
         {spec.pr && <a href={spec.pr.url} target="_blank" rel="noreferrer" className="text-primary">PR #{spec.pr.number}</a>}

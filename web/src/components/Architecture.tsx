@@ -82,7 +82,7 @@ export function Architecture({ repo, theme, korean }: { repo: string; theme: 'da
         const dark = theme === 'dark'
         mermaid.initialize({ startOnLoad: false, securityLevel: 'strict', theme: 'base', htmlLabels: false,
           flowchart: { htmlLabels: false, useMaxWidth: false, padding: 28, wrappingWidth: 260 },
-          themeVariables: { fontFamily: 'IBM Plex Sans KR, system-ui, sans-serif', fontSize: '16px',
+          themeVariables: { fontFamily: getComputedStyle(document.documentElement).getPropertyValue('--ui-font-sans'), fontSize: '16px',
             primaryColor: dark ? '#232830' : '#ecebe6', primaryTextColor: dark ? '#eceae5' : '#16181d',
             primaryBorderColor: dark ? '#a8aeb6' : '#4a5058', lineColor: dark ? '#a8aeb6' : '#4a5058',
             edgeLabelBackground: dark ? '#1c1f25' : '#ffffff' } })

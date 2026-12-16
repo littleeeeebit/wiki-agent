@@ -1,6 +1,6 @@
 import type { Attachment } from '@/lib/attachments'
 import { useCallback, useEffect, useRef, useState } from 'react'
-import { BookOpen, ChevronDown, Eraser, Layers, ListPlus, MessageSquare, PanelsTopLeft } from 'lucide-react'
+import { BookOpen, ChevronDown, Eraser, Layers, ListPlus, PanelsTopLeft } from 'lucide-react'
 import { useMobileLayout } from '@/lib/mobile'
 import { Blocks } from '@/components/Blocks'
 import type { BlockProps } from '@/components/Blocks'
@@ -144,8 +144,6 @@ const SCOPES = [
  *  grounds, and settle the next task into a spec. */
 export function Query({ active, setActive, onPlan, channels, options, on, seed, onChannels, onBusy, specs, selectedSpec, onSpecs, onStart, startChoice, worker, onPlanned,
   onMapRun, maintenance = false }: Props) {
-  const [surveyQuestion, setSurveyQuestion] = useState('')
-  const askingSurvey = surveyQuestion === active
   const mobile = useMobileLayout() !== 'desktop'
   const [scope, setScope] = useState('all')
   const [typed, setTyped] = useState<{ text: string } | null>(null)
@@ -443,8 +441,8 @@ export function Query({ active, setActive, onPlan, channels, options, on, seed, 
     </div>
   </div>
   return (
-    <section data-focus={active} data-welcome={welcome} data-survey={survey && !askingSurvey} aria-label="대화" className="flex h-full min-w-0 flex-col">
-      {(maintenance || mobile || survey) && <header className="query-toolbar flex shrink-0 items-center justify-between">
+    <section data-focus={active} data-welcome={welcome} data-survey={survey} aria-label="대화" className="flex h-full min-w-0 flex-col">
+      {(maintenance || mobile) && <header className="query-toolbar flex shrink-0 items-center justify-between">
         {maintenance ? focusNav : mobile && <details className="focus-picker" onKeyDown={e => {
           if (e.key === 'Escape') e.currentTarget.open = false
         }} onBlur={e => {
@@ -453,10 +451,6 @@ export function Query({ active, setActive, onPlan, channels, options, on, seed, 
           <summary><FocusIcon />{here?.label}<ChevronDown /></summary>
           {focusNav}
         </details>}
-        {survey && <Btn aria-expanded={askingSurvey} className="ml-auto h-10 px-3 text-sm"
-          onClick={() => setSurveyQuestion(askingSurvey ? '' : active)}>
-          <MessageSquare size={16} aria-hidden />{askingSurvey ? '질문 입력창 접기' : `${here?.label ?? '조사'}에 질문하기`}
-        </Btn>}
         {maintenance && <Btn onClick={onPlan}>계획</Btn>}
       </header>}
 
@@ -514,10 +508,11 @@ export function Query({ active, setActive, onPlan, channels, options, on, seed, 
             empty={welcome ? <div className="welcome"><h2>{active === 'next' ? '새 작업' : '위키에 물어라'}<span className="text-primary">.</span></h2>
               {active === 'next' && propose}</div> : active === 'next' ? propose : active === 'refactor' || active === 'ui' ? <span /> : undefined}
           />
-          {(!survey || askingSurvey) && <Composer controls={controls} draftKey={slot(active)} model={here?.model_name || here?.model}
+          <Composer controls={controls} draftKey={slot(active)} model={here?.model_name || here?.model}
             selector={here && <span className="contents" title={here.refactor_pinned ? '이 모드의 조사를 시작할 때 고른 조사 모델 — 모드를 바꾸면 풀린다' : undefined}>
-        <Toolbar value={here} options={options} busy={busy || !!here.refactor_pinned} onChange={apply} /></span>} key={slot(active)} busy={busy} disabled={!here?.model}
-            placeholder={here?.model ? undefined : '대화 모델을 먼저 선택하세요'} onSend={(text) => send(text)} seed={typed} />}
+              <Toolbar value={here} options={options} busy={busy || !!here.refactor_pinned} onChange={apply} /></span>} key={slot(active)} busy={busy} disabled={!here?.model}
+            placeholder={!here?.model ? '대화 모델을 먼저 선택하세요' : survey ? `${here.label}에 관해 질문하세요` : undefined}
+            onSend={(text) => send(text)} seed={typed} />
           {welcome && <p className="shortcuts"><kbd>Enter</kbd> 보내기 <i /> <kbd>Shift + Enter</kbd> 줄바꿈</p>}
         </div>
         {peek && <Peek data={peek.data} error={peek.error} note={peek.note} where={peek.where} onClose={() => setPeek(null)} />}

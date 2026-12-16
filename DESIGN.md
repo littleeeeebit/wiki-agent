@@ -52,9 +52,9 @@ colors:
     map-decision: "#3a4049"
     map-ladder: ["#a9b8e8", "#7fa9c9", "#6b8ea3", "#5d7275", "#6b665b"]
 typography:
-  sans: '"IBM Plex Sans KR","Pretendard","Noto Sans KR","Apple SD Gothic Neo","Segoe UI Variable","Segoe UI",system-ui,sans-serif'
-  heading: '"IBM Plex Sans KR","Pretendard","Noto Sans KR","Apple SD Gothic Neo","Segoe UI Variable","Segoe UI",system-ui,sans-serif'
-  mono: '"IBM Plex Mono","JetBrains Mono","Cascadia Mono",ui-monospace,monospace'
+  sans: '"IBM Plex Sans KR","Pretendard","Noto Sans KR","Apple SD Gothic Neo","Malgun Gothic","Segoe UI Variable","Segoe UI",system-ui,sans-serif'
+  heading: '"IBM Plex Sans KR","Pretendard","Noto Sans KR","Apple SD Gothic Neo","Malgun Gothic","Segoe UI Variable","Segoe UI",system-ui,sans-serif'
+  mono: '"IBM Plex Mono","JetBrains Mono","Cascadia Mono",Consolas,Menlo,"Liberation Mono","DejaVu Sans Mono","Courier New","IBM Plex Sans KR","Pretendard","Noto Sans KR","Apple SD Gothic Neo","Malgun Gothic","Segoe UI Variable","Segoe UI",system-ui,sans-serif'
   scale:
     title: "heading 22px / 720"
     pane: "heading 14px / 600"
@@ -62,6 +62,7 @@ typography:
     body: "sans 15px / 400"
     control: "sans 15px / 550"
     code: "mono 12px / 400"
+    status: "sans 13px / 400"
     meta: "mono 10.5px / 400"
     question-title: "sans 16px / 600"
     question-detail: "sans 14px / 400"
@@ -146,8 +147,12 @@ Wiki and Retrospective open alone even from Task. Project connections, Map,
 App architecture and Suite also omit the workspace tabs. Selecting a task
 restores the workspace. Project connections places one folder action beside
 the heading. The repository list follows directly below the connection counts.
-Screen improvement shows the target, steps and diagnosis model first. Its
-question button names the screen and expands or collapses the input area.
+Screen improvement opens with the project, steps and diagnosis model.
+Refactoring opens with the project, mode and survey, work and review models.
+Both use the same heading and model controls. The conversation composer
+stays below the form and keeps a separate draft for each focus. An empty
+history opens at the top of the form. A failed history read offers a retry.
+A successful refresh cannot clear an error from a separate action.
 Settings separates groups by 20px and aligns General controls in a single column.
 Map replaces the pane tabs with a return action that restores the prior split.
 Prioritize selected and matching labels as space changes. Connect orphan
@@ -351,17 +356,22 @@ The map follows the app tokens (`web/src/graph/map.css`). Repository documents a
 
 The brand uses the heading family with tracking of −0.055em. The orbit mark
 is 33px square. Navigation labels use 16px text and the default body line
-height is 1.55. Numeric columns use tabular figures.
+height is 1.55. Numeric columns use tabular figures. Headings, form controls
+and prose share the Korean sans family. In code and terminal output the
+monospaced faces fall back to that family for Hangul. Check rendered glyphs
+with external fonts blocked, since the computed CSS stack alone cannot
+identify which face drew the text.
 
 | Stage | Value | Use |
 | --- | --- | --- |
 | title | heading 22 / 720 | App name |
 | pane | heading 14 / 600 | What the pane is currently — focus, task name, document title in map panel |
 | label | heading 11 / 600 | Section name — To-Do · In Progress · Done on the rail, specification, General · Connection · Review in settings, table headers |
-| body | sans 15 / 400 | Reading — questions, answers, instructions, empty states. Only emphasis within answers is 700 |
+| body | sans 15 / 400 | Instructions and empty states. Conversation, task text and drafts use 1rem. |
 | control | sans 15 / 550 | Clickable or selectable items, single-line descriptions, status sentences |
 | code | mono 12 / 400 | Paths, task · repository names, tool lines, approval content, code within answers |
-| meta | mono 10.5 / 400 | Numbers, time, cost, branches, node names and metrics on the map. The status phrase of a task and PR · round are also this stage |
+| status | sans 13 / 400 | Task state, progress, conversation cost, PR and round |
+| meta | mono 10.5 / 400 | Compact figures, branches and map metrics |
 | question-title | sans 16 / 600 | Questions and option titles |
 | question-detail | sans 14 / 400 | Descriptions, chapter navigation and question actions |
 
