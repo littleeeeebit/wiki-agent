@@ -7,6 +7,7 @@ import os
 import re
 import stat
 import subprocess
+import time
 from pathlib import Path
 from common import is_junction, paths as app_paths
 from common.attachment_ingest import LIMIT as IMAGE_BYTES, audio_type, image_type
@@ -29,7 +30,8 @@ for name, description, properties, required in (
       "limit": {"type": "integer", "minimum": 1, "maximum": 500}}, ["path"]),
     ("repo_glob", "List readable file paths matching a glob. Use folder/* or absolute folder/* for local reads; * matches across directories.",
      {"pattern": {"type": "string"}}, ["pattern"]),
-    ("repo_grep", "Search readable UTF-8 files for literal text, returning path:line matches.",
+    ("repo_grep", "Search UTF-8 files for a literal string in 'text', returning path:line matches. Broad local Git searches "
+                  "skip ignored files. Set pattern to folder/* to search an ignored folder.",
      {"text": {"type": "string"}, "pattern": {"type": "string"}}, ["text"]),
     ("pr_diff", "Read the whole PR diff of this round, with numbered lines; the instruction names the lines "
      "of every file it shortened. A line starting with ~ continues the line before it.",
@@ -160,11 +162,15 @@ def _decode_utf8_lines(data: bytes) -> list[str]:
         raise BinaryFileError("바이너리 파일은 repo_read로 읽을 수 없다 — 이미지는 repo_read_image를 사용하라") from exc
 
 
+def _literal_folders(pattern):
+    return re.split(r"[*?\[]", pattern, maxsplit=1)[0].split("/")[:-1]
+
+
 def _local_files(directory, pattern="*", storage=None):
     if storage and directory.is_relative_to(storage):
         return
     # Follow the literal prefix one directory at a time so links never become walk roots.
-    prefix = re.split(r"[*?\[]", pattern, maxsplit=1)[0].split("/")[:-1]
+    prefix = _literal_folders(pattern)
     for base, folders, names in os.walk(directory):
         here = Path(base)
         depth = len(here.relative_to(directory).parts)
@@ -202,7 +208,7 @@ def _inventory(root: Path, evidence: dict[str, str], workspace: bool, artifacts:
     return paths
 
 
-NOISE = {"node_modules", ".venv", "dist", "target", "__pycache__"}
+SEARCH_SECONDS = 15
 HUB_FILES = {"SCHEMA.md", "ENFORCEMENT.md", "DESIGN.md", "MAINTENANCE.md"}
 HUB_DIRS = {"craft", "operator", "adapters", "skills"}
 
@@ -340,7 +346,12 @@ def call(repo: Path, tool: str, args: dict, evidence: dict[str, str] | None = No
         # A broad search across repositories should not descend into the app's own records.
         if reference and pattern.is_relative_to(storage):
             storage = None
-        paths = ((p.relative_to(root).as_posix(), p) for p in _local_files(root, relative, storage))
+        if tool == "repo_grep" and not absolute and not _literal_folders(relative) and (root / ".git").exists():
+            # Keep generated trees out of broad searches while allowing explicit local paths.
+            inventory = _inventory(root, evidence or {}, workspace=True)
+            paths = ((name, p) for name, p in inventory.items() if not p.is_relative_to(storage))
+        else:
+            paths = ((p.relative_to(root).as_posix(), p) for p in _local_files(root, relative, storage))
     else:
         paths = sorted(_inventory(root, evidence or {}, workspace, artifacts).items())
     return _search_results(paths, root, pattern, tool, args, artifacts)
@@ -348,11 +359,14 @@ def call(repo: Path, tool: str, args: dict, evidence: dict[str, str] | None = No
 
 def _search_results(paths, root, pattern, tool, args, artifacts):
     absolute = pattern.is_absolute()
+    deadline = time.monotonic() + SEARCH_SECONDS
     out = []
     # fnmatch already crosses directories, but **/ must also match zero levels.
     glob = pattern.as_posix()
     direct = re.sub(r"(?<![^/])\*\*/", "", glob)
     for name, path in paths:
+        if time.monotonic() >= deadline:
+            return "\n".join(out)[:60_000] + "\n(검색 시간 제한: 일부만 확인했다. pattern으로 검색 폴더를 좁혀라)"
         if absolute:
             name = path.as_posix()
         if not fnmatch.fnmatch(name, glob) and not (direct != glob and fnmatch.fnmatch(name, direct)):

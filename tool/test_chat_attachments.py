@@ -92,6 +92,32 @@ def test_worker_media_without_local_browsing(model, tmp_path, monkeypatch):
         assert not audio and "Direct audio is unavailable" in text
 
 
+def test_broad_local_grep_skips_ignored_trees_but_explicit_search_can_read_them(tmp_path, monkeypatch):
+    subprocess.run(["git", "init", "-q", str(tmp_path)], check=True)
+    monkeypatch.setattr(paths, "RAW", tmp_path / "records")
+    (tmp_path / ".gitignore").write_bytes(b"generated/\n")
+    for name in ("tracked", "draft", "generated/output", "records/history", ".env"):
+        path = tmp_path / name
+        path.parent.mkdir(exist_ok=True)
+        path.write_bytes(b"needle")
+    subprocess.run(["git", "-C", str(tmp_path), "add", "tracked"], check=True)
+    chat = ChatSession(tmp_path, model="codex:test", tools="Grep", local_reads=True)
+    policy = dict(repo=str(tmp_path), tools=["Grep"], verification=None, write=False, evidence={}, local_reads=True)
+    for pattern, expected in [("**/*", {"tracked", "draft"}), ("generated/*", {"generated/output"})]:
+        args = {"text": "needle", "pattern": pattern}
+        item, success = read_tools.dynamic(chat, "repo_grep", args)
+        assert success and set(item["text"].splitlines()) == {f"{name}:1: needle" for name in expected}
+        reply = antigravity.read_response({"method": "tools/call", "id": 1,
+                                           "params": {"name": "repo_grep", "arguments": args}}, policy)
+        assert reply["result"]["content"][0]["text"] == item["text"]
+
+
+def test_slow_local_grep_reports_incomplete_search(tmp_path, monkeypatch):
+    (tmp_path / "file").write_bytes(b"needle")
+    monkeypatch.setattr(read_tools, "SEARCH_SECONDS", 0)
+    assert "검색 시간 제한" in read_tools.call(tmp_path, "repo_grep", {"text": "needle"}, local_reads=True)
+
+
 def test_local_hub_and_diagnostics(tmp_path):
     repo, hub = tmp_path / "repo", tmp_path / "hub"
     for root in (repo, hub):
