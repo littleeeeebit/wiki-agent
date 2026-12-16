@@ -6,6 +6,7 @@ import { remote } from '@/lib/mobile'
 
 type Agent = 'codex' | 'claude' | 'agy'
 type Setup = { packaged: boolean; complete: boolean; agents: Agent[]; agy_path?: string; data: string; version: string
+  key_sources: Record<string, 'local' | 'main' | 'unreadable'>
   task: { running: boolean; action: string; output: string; error: string }; restart_required: boolean }
 type Detection = { tools: Record<string, { ready: boolean; version?: string; path?: string; error?: string }>; agy_dispatch: string
   accounts: Record<string, { authenticated: boolean; error: string }> }
@@ -40,7 +41,7 @@ export function OnboardingGate({ children }: { children: ReactNode }) {
 }
 
 const names: Record<string, string> = { git: 'Git', pwsh: 'PowerShell 7', gh: 'GitHub', fd: 'fd', jq: 'jq', codex: 'Codex', claude: 'Claude Code', agy: 'Gemini (Antigravity)' }
-const keys = ['GEMINI_API_KEY', 'TRANSLATE_CLAUDE_API_KEY', 'TRANSLATE_OPENAI_API_KEY', 'TYPESAFE_API_KEY', 'LANGFUSE_BASE_URL', 'LANGFUSE_PUBLIC_KEY', 'LANGFUSE_SECRET_KEY']
+const keys = ['DEEPSEEK_API_KEY', 'GEMINI_API_KEY', 'TRANSLATE_CLAUDE_API_KEY', 'TRANSLATE_OPENAI_API_KEY', 'TYPESAFE_API_KEY', 'LANGFUSE_BASE_URL', 'LANGFUSE_PUBLIC_KEY', 'LANGFUSE_SECRET_KEY']
 
 /** Machine-local setup; every refresh and action owns its result generation. */
 export function SetupPanel({ initial }: { initial?: Setup }) {
@@ -52,6 +53,7 @@ export function SetupPanel({ initial }: { initial?: Setup }) {
   const [source, setSource] = useState('')
   const [agyPath, setAgyPath] = useState<string | null>(null)
   const [values, setValues] = useState<Record<string, string>>({})
+  const [keysSaved, setKeysSaved] = useState(false)
   const generation = useRef(0)
   const sequence = useRef(0)
   const acting = useRef(false)
@@ -95,7 +97,12 @@ export function SetupPanel({ initial }: { initial?: Setup }) {
         if (mine === generation.current) location.href = '/'
         return
       }
-      if (path === '/keys') { setValues({}); setFault('서비스 설정을 저장했다') }
+      if (path === '/keys') {
+        if (Object.keys(values).some((name) => values[name] && next.key_sources?.[name] !== 'local'))
+          throw new Error('저장한 키를 다시 읽을 수 없습니다. 설정 파일을 확인하세요.')
+        setValues({})
+        setKeysSaved(true)
+      }
       if (!next.task.running) {
         const result = await request<Detection>('/detect')
         if (mine === generation.current && ticket === sequence.current) setDetected(result)
@@ -161,9 +168,27 @@ export function SetupPanel({ initial }: { initial?: Setup }) {
           <span className="text-muted-foreground break-all">{detected?.tools[name]?.version || detected?.tools[name]?.error || '확인 중…'}</span>
           <Btn disabled={locked} onClick={() => void act('/install', { tool: name })}>{detected?.tools[name]?.ready ? '업데이트' : '설치'}</Btn></div>)}</section>}
       {tab === 'keys' && <section aria-label="서비스 키"><p className="mb-3">선택 사항이다. 빈 입력은 기존 값을 유지한다. 외부 서비스 사용에는 해당 서비스 비용이 발생할 수 있다.</p>
-        {keys.map((name) => <label key={name} className="settings-row"><span className="font-mono text-[12px]">{name}</span><input className="preferences-input" type={name.endsWith('URL') ? 'url' : 'password'} autoComplete="off"
-          value={values[name] ?? ''} disabled={locked} onChange={(event) => setValues((old) => ({ ...old, [name]: event.target.value }))} /></label>)}
-        <div className="mt-3 flex justify-end"><Btn disabled={locked || !Object.values(values).some(Boolean)} onClick={() => void act('/keys', { values: Object.fromEntries(Object.entries(values).filter(([, v]) => v)) })}>서비스 키 저장</Btn></div></section>}
+        {keys.map((name) => {
+          const source = state.key_sources?.[name]
+          const saved = source === 'main' || source === 'local'
+          const status = values[name] ? '저장 전' : source === 'unreadable' ? '읽기 실패'
+            : source === 'main' ? '✓ 메인 앱에서 불러옴' : saved ? '✓ 저장됨' : '미설정'
+          return <label key={name} className="settings-row">
+            <span><span className="font-mono text-[12px]">{name}</span>
+              <span role="status" className={`block text-xs ${values[name] ? 'text-wait' : saved ? 'text-st-ready' : 'text-muted-foreground'}`}>{status}</span>
+            </span>
+            <input className="preferences-input" type={name.endsWith('URL') ? 'url' : 'password'} autoComplete="off"
+              placeholder={saved ? '••••••••  변경하려면 입력' : name.endsWith('URL') ? 'URL 입력' : '키 입력'}
+              value={values[name] ?? ''} disabled={locked} onChange={(event) => {
+                setKeysSaved(false)
+                setValues({ ...values, [name]: event.target.value })
+              }} />
+          </label>
+        })}
+        <div className="mt-3 flex items-center justify-end gap-3">
+          {keysSaved && <span role="status" className="text-st-ready">✓ 서비스 키를 저장했습니다</span>}
+          <Btn disabled={locked || !Object.values(values).some(Boolean)} onClick={() => void act('/keys', { values: Object.fromEntries(Object.entries(values).filter(([, v]) => v)) })}>서비스 키 저장</Btn>
+        </div></section>}
       {tab === 'data' && <section aria-label="데이터 및 가져오기" className="space-y-3"><p>설정과 기록은 앱을 교체해도 유지된다.</p><p className="font-mono text-[12px] break-all">{state.data}</p>
         <h2 className="font-semibold">기존 소스 설치에서 가져오기</h2><p>기존 앱과 세션을 먼저 닫으세요. 빈 사용자 데이터에만 가져온다. 변환 전에 복구 사본을 만들고 원본은 보존한다.</p>
         <label className="settings-row"><span>기존 wiki-agent 폴더</span><input className="preferences-input" value={source} disabled={locked} onChange={(event) => setSource(event.target.value)} placeholder="D:\팀 작업\wiki-agent" /></label>

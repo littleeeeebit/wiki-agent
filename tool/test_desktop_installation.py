@@ -343,6 +343,25 @@ def test_readiness_checks_each_selected_agent_without_project_discovery(setup, m
     assert onboarding.channels.LOCAL["model"] == "codex:fixture"
 
 
+def test_maintenance_key_sources_and_local_save(setup, monkeypatch):
+    client, data, main = setup
+    monkeypatch.setattr(onboarding, "PACKAGED", False)
+    (data / "maintenance.json").write_text(json.dumps({"main": str(main)}), encoding="utf-8")
+    original = "DEEPSEEK_API_KEY=fixture-main\nGEMINI_API_KEY=other\n"
+    (main / ".env").write_text(original, encoding="utf-8")
+    assert client.get("/api/onboarding").json()["key_sources"] == {}
+    monkeypatch.delenv("WIKI_DATA_HOME", raising=False)
+    response = client.get("/api/onboarding")
+    assert response.json()["key_sources"] == {"DEEPSEEK_API_KEY": "main"}
+    assert "fixture-main" not in response.text
+    for value in ("fixture-local", ""):
+        assert client.post("/api/onboarding/keys", json={"values": {"DEEPSEEK_API_KEY": value}}).is_success
+        response = client.get("/api/onboarding")
+        assert response.json()["key_sources"] == {"DEEPSEEK_API_KEY": "local"}
+        assert "fixture-local" not in response.text
+    assert (main / ".env").read_text(encoding="utf-8") == original
+
+
 def test_local_setup_preserves_key_file_and_never_echoes_secrets(setup):
     client, data, _ = setup
     (data / ".env").write_text("# keep\nOTHER=old\nGEMINI_API_KEY=before\n", encoding="utf-8")

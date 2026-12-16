@@ -30,7 +30,7 @@ import threading
 from pathlib import Path
 
 from common import swap
-from common.paths import DATA
+from common.paths import DATA, onboarding_file
 
 # The hub checkout this code runs from; its `.env` is the default file.
 HUB = DATA
@@ -59,6 +59,19 @@ def entries(path: Path) -> dict[str, str]:
         if sep and key and key not in found:
             found[key] = unquote(value.strip())
     return found
+
+
+MISSING_DEEPSEEK_KEY = "DeepSeek 키가 없습니다. 설정 → 서비스 키에서 DEEPSEEK_API_KEY를 저장하세요."
+
+
+def deepseek_key(env: Path, local: dict[str, str] | None = None) -> str:
+    """Only an absent entry in a maintenance clone inherits the main app's key."""
+    if local is None:
+        local = entries(env)
+    if "DEEPSEEK_API_KEY" in local:
+        return local["DEEPSEEK_API_KEY"]
+    shared = onboarding_file(env.parent).parent
+    return entries(shared / ".env").get("DEEPSEEK_API_KEY", "") if shared != env.parent else ""
 
 
 _saving = threading.Lock()

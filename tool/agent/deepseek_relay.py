@@ -457,9 +457,9 @@ class Relay:
         # A caller that hangs up before its body is whole makes h11 raise: nothing half sent goes on.
         while not isinstance(event := await next_event(), h11.EndOfMessage):
             body += event.data
-        key = settings.entries(self.env).get("DEEPSEEK_API_KEY")
+        key = settings.deepseek_key(self.env)
         if not key:
-            return await fail(503, "DeepSeek 키가 없다: 허브의 .env 에 DEEPSEEK_API_KEY 를 넣어라")
+            return await fail(503, settings.MISSING_DEEPSEEK_KEY)
         work = asyncio.ensure_future(self._forward(conn, writer, method, path, headers, bytes(body), key, turn))
         gone = asyncio.ensure_future(hangup(reader))
         try:

@@ -121,8 +121,6 @@ class DeepSeekSession:
         return "read-only"
 
     def _spawn_dsh(self) -> None:
-        if not deepseek.settings.entries(deepseek.settings.HUB / ".env").get("DEEPSEEK_API_KEY"):
-            raise RuntimeError("DeepSeek 키가 없다: 허브의 .env 에 DEEPSEEK_API_KEY 를 넣어라")
         held = deepseek.relay()
         mod = sys.modules.get("agent.chat_session")
         cli_cmd = mod.cli_command if mod is not None else __import__("agent.chat_local", fromlist=["cli_command"]).cli_command

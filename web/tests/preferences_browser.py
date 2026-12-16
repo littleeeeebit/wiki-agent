@@ -18,6 +18,7 @@ def main():
     fake = FastAPI()
     writes = []
     setup = {"packaged": True, "complete": True, "agents": ["codex"], "version": "0.1.6",
+             "key_sources": {"DEEPSEEK_API_KEY": "main"},
              "data": "C:/Users/example/AppData/Local/wiki-agent-data", "restart_required": False,
              "task": {"running": False, "action": "", "output": "", "error": ""}}
     loop = {"rounds": 12, "concurrent": 2}
@@ -34,6 +35,9 @@ def main():
                 loop.update(body)
             if path == "onboarding/configure":
                 setup["agents"] = body["agents"]
+            if path == "onboarding/keys":
+                setup["key_sources"].update(dict.fromkeys(body["values"], "local"))
+                return {"ok": True}
         if path == "onboarding":
             return setup
         if path == "onboarding/configure":
@@ -114,6 +118,19 @@ def main():
         page.get_by_label("Claude Code 사용").check()
         page.wait_for_function("document.querySelector('input[aria-label=\"Claude Code 사용\"]').checked")
         assert setup["agents"] == ["codex", "claude"]
+        page.get_by_role("button", name="서비스 키", exact=True).click()
+        row = page.locator("label").filter(has_text="DEEPSEEK_API_KEY")
+        expect(row).to_contain_text("메인 앱에서 불러옴")
+        expect(page.locator("label").filter(has_text="GEMINI_API_KEY")).to_contain_text("미설정")
+        row.locator("input").fill("fixture-local")
+        expect(row).to_contain_text("저장 전")
+        page.get_by_role("button", name="서비스 키 저장").click()
+        expect(row).to_contain_text("저장됨")
+        expect(row.locator("input")).to_have_value("")
+        expect(page.get_by_text("✓ 서비스 키를 저장했습니다")).to_be_visible()
+        row.scroll_into_view_if_needed()
+        page.screenshot(path=str(OUT / "service-keys.png"))
+        page.get_by_role("button", name="계정 연결", exact=True).click()
         page.get_by_role("button", name="리뷰", exact=True).click()
         page.get_by_label("라운드 상한").fill("15")
         page.get_by_role("button", name="일반 및 알림", exact=True).click()

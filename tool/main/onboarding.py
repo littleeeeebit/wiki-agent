@@ -32,7 +32,7 @@ router = APIRouter(prefix="/api/onboarding")
 FILE = _onboarding_file()
 PACKAGES = {"git": "Git.Git", "pwsh": "Microsoft.PowerShell", "gh": "GitHub.cli",
             "claude": "Anthropic.ClaudeCode", "fd": "sharkdp.fd", "jq": "jqlang.jq"}
-KEYS = {"GEMINI_API_KEY", "TRANSLATE_CLAUDE_API_KEY", "TRANSLATE_OPENAI_API_KEY", "TYPESAFE_API_KEY", "LANGFUSE_BASE_URL", "LANGFUSE_PUBLIC_KEY", "LANGFUSE_SECRET_KEY"}
+KEYS = {"DEEPSEEK_API_KEY", "GEMINI_API_KEY", "TRANSLATE_CLAUDE_API_KEY", "TRANSLATE_OPENAI_API_KEY", "TYPESAFE_API_KEY", "LANGFUSE_BASE_URL", "LANGFUSE_PUBLIC_KEY", "LANGFUSE_SECRET_KEY"}
 AGY_PERMISSIONS = antigravity_cli.PERMISSIONS
 AGY_PENDING = ""
 _lock = threading.RLock()
@@ -221,6 +221,21 @@ def detect(name: str) -> dict:
         return {"ready": False, "error": str(exc)}
 
 
+def key_sources() -> dict[str, str]:
+    env = DATA / ".env"
+    try:
+        values = settings.entries(env)
+    except (OSError, ValueError):
+        return dict.fromkeys(KEYS, "unreadable")
+    sources = {name: "local" for name in KEYS if values.get(name)}
+    try:
+        if "DEEPSEEK_API_KEY" not in values and settings.deepseek_key(env, values):
+            sources["DEEPSEEK_API_KEY"] = "main"
+    except (OSError, ValueError):
+        sources["DEEPSEEK_API_KEY"] = "unreadable"
+    return sources
+
+
 @router.get("")
 def status(request: Request) -> dict:
     local(request)
@@ -228,7 +243,7 @@ def status(request: Request) -> dict:
     with _lock:
         task = dict(_task)
     return {"packaged": PACKAGED, "complete": bool(state.get("complete")) if PACKAGED else True,
-            "agents": selected(), "agy_path": state.get("agy_path", ""),
+            "agents": selected(), "agy_path": state.get("agy_path", ""), "key_sources": key_sources(),
             "data": str(DATA), "version": release().get("version", "development"),
             "resources": str(RESOURCES), "python": sys.executable,
             "task": task, "restart_required": bool(state.get("restart_required") and state.get("import_process") == os.getpid())}
@@ -360,8 +375,8 @@ def keys(body: Keys, request: Request) -> dict:
         if _task["running"]:
             raise HTTPException(409, "진행 중인 준비를 끝내거나 취소하세요")
         file = DATA / ".env"
-        lines = file.read_text(encoding="utf-8").splitlines() if file.exists() else []
-        remaining = dict(body.values)
+        lines = file.read_text(encoding="utf-8-sig").splitlines() if file.exists() else []
+        remaining = {name: value for name, value in body.values.items() if value}
         for i, line in enumerate(lines):
             name = line.partition("=")[0].strip()
             if name in remaining:
