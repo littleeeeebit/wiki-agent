@@ -33,6 +33,7 @@ from contextlib import ExitStack
 from pathlib import Path
 
 from common import question_list, worktree_home
+from common.answer_blocks import BLOCK, question_block
 from common.host import INSTRUCTIONS, environment, skill_config
 from common.process import SUSPENDED, contained, killed, resumed, terminated
 from .chat_antigravity import AntigravitySession
@@ -1156,6 +1157,7 @@ class ChatSession(AntigravitySession, DeepSeekSession):
         deadline = BOOT_TIMEOUT if self.session_id is None else TURN_TIMEOUT
         started = time.monotonic()
         final = ""
+        question = ""
         # `app-server` reports each model call's usage (`last`) and a running
         # total for the thread. A turn is the sum of its calls: a total taken
         # from before the turn is not there after a resume.
@@ -1229,6 +1231,8 @@ class ChatSession(AntigravitySession, DeepSeekSession):
             if self.app:
                 method, params = ev.get("method"), ev.get("params") or {}
                 item = params.get("item") or {}
+                if method == "item/started" and item.get("type") not in ("agentMessage", "reasoning", "hookPrompt"):
+                    question = ""
                 if method and "id" in ev:
                     event = self._codex_asks(ev["id"], method, params)
                     if event:
@@ -1286,6 +1290,12 @@ class ChatSession(AntigravitySession, DeepSeekSession):
                         yield Event("progress", message)
                     if item.get("phase") != "commentary":
                         final = message
+                        # A stop hook can elicit a prose follow-up to a completed question in the same turn.
+                        if item.get("phase") == "final_answer":
+                            if question and message.strip() and not BLOCK.search(message):
+                                final = message + "\n\n" + question
+                            else:
+                                question = question_block(message, at_end=True)
                 elif method == "thread/tokenUsage/updated":
                     last = (params.get("tokenUsage") or {}).get("last") or {}
                     for mine, theirs in (("in", "inputTokens"), ("out", "outputTokens"),

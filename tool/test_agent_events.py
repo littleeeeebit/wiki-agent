@@ -524,6 +524,33 @@ def test_completed_progress_is_separate_from_the_final_answer(tree, provider):
     assert events[-1].kind == "done" and events[-1].text == "ran"
 
 
+def test_follow_up_prose_preserves_only_the_pending_question(tree):
+    from main import specs
+
+    question = '```choices\n{"question":"Scope?","options":[{"label":"All"},{"label":"Some"}]}\n```'
+    first = "I will write the spec.\n" + question
+
+    def answer(*items):
+        chat = ChatSession(tree, model="codex:m", choices=True)
+        for item in items:
+            if isinstance(item, str):
+                item = {"type": "agentMessage", "phase": "final_answer", "text": item}
+            method = "item/completed" if item["type"] == "agentMessage" else "item/started"
+            chat._events.put({"method": method, "params": {"item": item}})
+        chat._events.put({"method": "turn/completed", "params": {"turn": {"status": "completed"}}})
+        return list(chat._drain())[-1].text
+
+    follow = "Choose the scope."
+    assert specs.blocks(answer(first, follow)) == (follow, specs.blocks(question)[1])
+    replacement = question.replace("Scope?", "Cost?")
+    assert answer(first, replacement) == replacement
+    assert answer(first, "```spec\n{}\n```") == "```spec\n{}\n```"
+    assert answer(first.replace('"All"', 'null'), follow) == follow
+    assert answer({"type": "agentMessage", "phase": "commentary", "text": first}, follow) == follow
+    for kind in ("userMessage", "commandExecution"):
+        assert answer(first, {"type": kind}, follow) == follow
+
+
 def _busy_session(answers, monkeypatch, *, expected_media=((), ())):
     """A session whose turns answer `answers` in order, one list of events per turn."""
 

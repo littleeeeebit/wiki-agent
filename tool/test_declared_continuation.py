@@ -100,3 +100,17 @@ def test_the_hook_reverts_only_a_promise_left_undone(tmp_path, blocks, active, e
 def test_missing_input_just_ends():
     for name in ("transcript_path", "stop_hook_active"):
         assert verdict({name: ""}) is None, name
+
+
+@pytest.mark.parametrize("value, blocked", [
+    ('{"questions":[{"question":"Scope?","options":[{"label":"All"},{"label":"Some"}]}]}', False),
+    ('{"question":"Scope?","options":[{"label":"All"}]}', False),
+    ('{"question":"Scope?","options":[]}', True),
+    ('{"questions":[{"question":"Scope?","options":[{"label":""}]}]}', True),
+    ('{"questions":', True),
+])
+def test_only_a_displayable_question_fulfils_a_promise_to_ask(tmp_path, value, blocked):
+    text = f"I will ask about scope.\n\n```choices\n{value}\n```"
+    assert bool(verdict({"last_assistant_message": text}, codex=True)) == blocked
+    assert bool(verdict({"transcript_path": _transcript(tmp_path, [("text", text)])})) == blocked
+    assert verdict({"last_assistant_message": text + "\nI will run the tests."}, codex=True)
