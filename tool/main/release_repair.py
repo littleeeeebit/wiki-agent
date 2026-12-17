@@ -64,6 +64,24 @@ def release_cell(repo: Path) -> dict:
     return work.work_model(repo.name) or {"model": channels.LOCAL.get("model", "")}
 
 
+def task_path(repo: Path, spec: dict) -> Path:
+    """The adopted task's own worktree, as the selected project lists it."""
+
+    return work.ours(spec["worktree"], repo)
+
+
+def task_cell(spec: dict) -> dict:
+    """The worker a task's session runs on: the one its spec pinned, else the project's chosen one."""
+
+    return work.for_spec(spec)
+
+
+def send(spec: dict, path: Path, text: str) -> None:
+    """An instruction into a task's own session at `path`, with the worker its spec pins."""
+
+    work.say(work.Order(path=str(path), text=text, **work.for_spec(spec)))
+
+
 def pinned(repo: Path, name: str, at: str, fields, source: dict, base: str, *, cell: dict, start_head: str | None = None,
            prepare=None) -> str:
     """An ordinary task on its own branch, named from `name`, in a linked worktree at the commit `at`; its spec

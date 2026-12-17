@@ -11,7 +11,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from main import ui_adopt, ui_candidates, ui_improve, ui_live
+from main import release_repair, ui_adopt, ui_candidates, ui_improve, ui_live
 from test_main import _repo, client, no_machine_settings  # noqa: F401 — the fixture is autouse
 from test_ui_improve import SERVE
 
@@ -120,9 +120,9 @@ def test_result_uses_implementation_not_candidate_and_routes_pins(run, monkeypat
                 pr=dict(number=12, head=head))
     monkeypatch.setattr(ui_adopt.specs, "load", lambda *args: spec)
     monkeypatch.setattr(ui_adopt.specs, "owner", lambda path: spec)
-    monkeypatch.setattr(ui_adopt.work, "ours", lambda path, repo: repo)
+    monkeypatch.setattr(release_repair.work, "ours", lambda path, repo: repo)
     orders = []
-    monkeypatch.setattr(ui_adopt.work, "say", orders.append)
+    monkeypatch.setattr(release_repair.work, "say", orders.append)
     url = f"/api/ui/runs/{rid}/result/{head}"
     assert web.post(url).status_code == 409
     spec["state"] = "PR #12"

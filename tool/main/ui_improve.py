@@ -642,6 +642,13 @@ def mine(repo: Path, rid: str) -> dict:
     return run
 
 
+def adopted_spec(repo: Path, run: dict) -> dict | None:
+    """The task the run's adopted candidate became, when it has one; its spec, or None."""
+
+    task = ((run.get("candidates") or {}).get("adopted") or {}).get("task")
+    return specs.load(repo.name, task) if task else None
+
+
 def implementation(run: dict, spec: dict) -> str | None:
     adopted = (run.get("candidates") or {}).get("adopted") or {}
     source = spec.get("source") or {}
