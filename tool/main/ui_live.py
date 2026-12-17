@@ -26,7 +26,7 @@ from urllib.parse import urlsplit
 
 from fastapi import HTTPException, Request
 
-from . import oneshot_look, refactor, specs, ui_browser, ui_candidates, ui_capture, ui_improve, ui_scan
+from . import oneshot_look, refactor, ui_browser, ui_candidates, ui_capture, ui_improve, ui_scan
 from .query import current_repo
 
 IDLE = 30 * 60
@@ -256,6 +256,73 @@ def _setup(origin, script, stop):
         raise failure
 
 
+def _stage(entry: dict, repo: Path, run: dict, item: dict, path: Path, head) -> bool:
+    """The candidate's worktree, at `head` when an implementation was committed or at its own revision; False on a
+    stop."""
+
+    if head:
+        entry["detail"] = "구현 커밋을 별도 작업 폴더에 준비하는 중"
+        refactor.ensure_worktree(repo, path, head, label="구현 결과")
+        if entry["stop"].is_set():
+            return False
+        entry["detail"] = "실행에 필요한 패키지를 복사하는 중"
+        ui_improve.installed(repo, path)
+        return not entry["stop"].is_set()
+    ui_candidates.checkout(SimpleNamespace(repo=repo, rid=run["id"]), run, item)
+    if shown := (item.get("variants") or {}).get("shown"):
+        refactor.git(path, "checkout", "-q", "--detach", item["variants"]["items"][shown - 1]["commit"])
+    return True
+
+
+def _idle(entry: dict, origin) -> None:
+    """Wait for the app's own exit, a stop, or `IDLE` without an answer; two misses in a row stop the view."""
+
+    missed = 0   # two misses in a row, ten seconds: a dev server reloading still answers in between
+    while not entry["stop"].wait(5) and time.monotonic() - entry["seen"] < IDLE:
+        missed = 0 if answering(origin) else missed + 1
+        if missed == 2:
+            raise ValueError("개발 서버가 멈췄다 — [실시간 보기] 로 다시 띄운다")
+
+
+def _watch(entry: dict, run: dict, path: Path) -> None:
+    """The app on the staged worktree until a stop, the app's own exit or `IDLE`."""
+
+    with tempfile.TemporaryDirectory() as data, \
+            ui_scan.application(path, run["profile"]["command"], Path(data), entry["stop"].is_set, run["profile"]) as origin, \
+            contextlib.closing(Relay(origin)) as relay:
+        if entry.get("head"):
+            relay.picker = result_picker(run)
+        if run["profile"].get("seed"):   # the data the shots were taken with; a `ready` script is the person's
+            oneshot_look.seeded(path, origin, run["profile"]["seed"])
+        if run["profile"].get("setup"):
+            _setup(origin, run["profile"]["setup"], entry["stop"])
+        if entry["stop"].is_set():
+            return
+        # The first picked screen; the card opens another one's path on the same origin.
+        url = relay.origin + ui_candidates.screens_of(run)[0]["path"]
+        entry.update(url=url, state="ready" if framed(url, entry["parent"]) else "refused", detail="")
+        _idle(entry, origin)
+
+
+def _settle(entry: dict, repo: Path, run: dict, item: dict, path: Path, head) -> None:
+    """`finally`: the idle slot cleared, and the worktree dropped unless a round is building in it."""
+
+    global _now
+    with _lock:   # idle: off; a failure stays to be read until the next start or `[끄기]`
+        if _now is entry and entry["state"] != "failed":
+            _now = None
+    # Under the records' lock, which a revision takes to start its round: it starts after this removal and
+    # makes the worktree again, or before this read and keeps it.
+    if head:
+        ui_improve.dropped(repo, path)
+        return
+    with ui_improve._files:
+        now = ui_improve.load(repo.name, run["id"]) or {}
+        mine = next((i for i in (now.get("candidates") or {"items": []})["items"] if i["id"] == item["id"]), {})
+        if mine.get("state") in ("done", "dropped"):
+            ui_improve.dropped(repo, path)
+
+
 def served(entry: dict, repo: Path, run: dict, item: dict) -> None:
     """The thread: the candidate's worktree, its app until a stop, `IDLE` or the app's own exit, then the worktree
     gone unless a round is building in it."""
@@ -265,57 +332,15 @@ def served(entry: dict, repo: Path, run: dict, item: dict) -> None:
     if head:
         path = path.with_name(f"ui-result-{uuid.uuid4().hex}")
     try:
-        if head:
-            entry["detail"] = "구현 커밋을 별도 작업 폴더에 준비하는 중"
-            refactor.ensure_worktree(repo, path, head, label="구현 결과")
-            if entry["stop"].is_set():
-                return
-            entry["detail"] = "실행에 필요한 패키지를 복사하는 중"
-            ui_improve.installed(repo, path)
-            if entry["stop"].is_set():
-                return
-            entry["detail"] = "구현한 앱을 빌드하고 실행하는 중"
-        else:
-            ui_candidates.checkout(SimpleNamespace(repo=repo, rid=run["id"]), run, item)
-        if not head and (shown := (item.get("variants") or {}).get("shown")):
-            refactor.git(path, "checkout", "-q", "--detach", item["variants"]["items"][shown - 1]["commit"])
-        with tempfile.TemporaryDirectory() as data, \
-                ui_scan.application(path, run["profile"]["command"], Path(data), entry["stop"].is_set, run["profile"]) as origin, \
-                contextlib.closing(Relay(origin)) as relay:
+        if _stage(entry, repo, run, item, path, head):
             if head:
-                relay.picker = result_picker(run)
-            if run["profile"].get("seed"):   # the data the shots were taken with; a `ready` script is the person's
-                oneshot_look.seeded(path, origin, run["profile"]["seed"])
-            if run["profile"].get("setup"):
-                _setup(origin, run["profile"]["setup"], entry["stop"])
-            if entry["stop"].is_set():
-                return
-            # The first picked screen; the card opens another one's path on the same origin.
-            url = relay.origin + ui_candidates.screens_of(run)[0]["path"]
-            entry.update(url=url, state="ready" if framed(url, entry["parent"]) else "refused", detail="")
-            missed = 0   # two misses in a row, ten seconds: a dev server reloading still answers in between
-            while not entry["stop"].wait(5) and time.monotonic() - entry["seen"] < IDLE:
-                missed = 0 if answering(origin) else missed + 1
-                if missed == 2:
-                    raise ValueError("개발 서버가 멈췄다 — [실시간 보기] 로 다시 띄운다")
+                entry["detail"] = "구현한 앱을 빌드하고 실행하는 중"
+            _watch(entry, run, path)
     except (ValueError, RuntimeError, OSError, refactor.Stop) as exc:
         if not (entry.get("stop") and entry["stop"].is_set()):
             entry.update(state="failed", detail=str(exc))
     finally:
-        global _now
-        with _lock:   # idle: off; a failure stays to be read until the next start or `[끄기]`
-            if _now is entry and entry["state"] != "failed":
-                _now = None
-        # Under the records' lock, which a revision takes to start its round: it starts after this removal and
-        # makes the worktree again, or before this read and keeps it.
-        if head:
-            ui_improve.dropped(repo, path)
-        else:
-            with ui_improve._files:
-                now = ui_improve.load(repo.name, run["id"]) or {}
-                mine = next((i for i in (now.get("candidates") or {"items": []})["items"] if i["id"] == item["id"]), {})
-                if mine.get("state") in ("done", "dropped"):
-                    ui_improve.dropped(repo, path)
+        _settle(entry, repo, run, item, path, head)
 
 
 def result_picker(run):
@@ -357,7 +382,7 @@ def result(rid: str, head: str, request: Request) -> dict:
     repo = current_repo()
     run = ui_improve.mine(repo, rid)
     adopted = (run.get("candidates") or {}).get("adopted") or {}
-    spec = specs.load(repo.name, adopted["task"]) if adopted.get("task") else None
+    spec = ui_improve.adopted_spec(repo, run)
     if not spec or ui_improve.implementation(run, spec) != head:
         raise HTTPException(409, "구현이 끝난 최신 작업만 띄울 수 있습니다")
     return launch(repo, run, {"id": adopted["id"]}, request, head)

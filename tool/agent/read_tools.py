@@ -319,6 +319,35 @@ def _numbered_diff(root: Path, args: dict) -> str:
     return numbered(content, args)
 
 
+def _reference_root(pattern: Path, read_roots) -> Path | None:
+    """The declared read root that holds an absolute `pattern`: a plain folder, never a link or junction."""
+
+    absolute = pattern.is_absolute()
+    reference = next((Path(p).absolute() for p in read_roots
+                      if absolute and pattern.is_relative_to(Path(p).absolute())), None)
+    if reference and (reference.resolve() != reference or reference.is_symlink() or is_junction(reference)):
+        raise OutsideScopeError()
+    return reference
+
+
+def _local_paths(root: Path, pattern: Path, tool: str, reference: Path | None, evidence: dict, workspace: bool):
+    """`(name, path)` pairs under `root` for a reference or local search, or `None` when `pattern` lies outside it."""
+
+    absolute = pattern.is_absolute()
+    if absolute and not pattern.is_relative_to(root):
+        return None
+    relative = (pattern.relative_to(root) if absolute else pattern).as_posix()
+    storage = app_paths.RAW.resolve()
+    # A broad search across repositories should not descend into the app's own records.
+    if reference and pattern.is_relative_to(storage):
+        storage = None
+    if tool == "repo_grep" and not absolute and not _literal_folders(relative) and (root / ".git").exists():
+        # Keep generated trees out of broad searches while allowing explicit local paths.
+        inventory = _inventory(root, evidence, workspace=True)
+        return ((name, p) for name, p in inventory.items() if not p.is_relative_to(storage))
+    return ((p.relative_to(root).as_posix(), p) for p in _local_files(root, relative, storage))
+
+
 def call(repo: Path, tool: str, args: dict, evidence: dict[str, str] | None = None, *,
          workspace=False, artifacts: Path | None = None, read_roots=(), local_reads=False, hub_root=None) -> str:
     """Only fixed git inventory and bounded file reads; no model command is executed.
@@ -335,27 +364,13 @@ def call(repo: Path, tool: str, args: dict, evidence: dict[str, str] | None = No
             raise OutsideScopeError()
         return _numbered_diff(root, args)
     pattern = Path(args.get("pattern", "*"))
-    absolute = pattern.is_absolute()
-    reference = next((Path(p).absolute() for p in read_roots
-                      if absolute and pattern.is_relative_to(Path(p).absolute())), None)
+    reference = _reference_root(pattern, read_roots)
     if reference:
-        if reference.resolve() != reference or reference.is_symlink() or is_junction(reference):
-            raise OutsideScopeError()
         root = reference
     if reference or local_reads:
-        if absolute and not pattern.is_relative_to(root):
+        paths = _local_paths(root, pattern, tool, reference, evidence or {}, workspace)
+        if paths is None:
             return "(결과 없음)"
-        relative = (pattern.relative_to(root) if absolute else pattern).as_posix()
-        storage = app_paths.RAW.resolve()
-        # A broad search across repositories should not descend into the app's own records.
-        if reference and pattern.is_relative_to(storage):
-            storage = None
-        if tool == "repo_grep" and not absolute and not _literal_folders(relative) and (root / ".git").exists():
-            # Keep generated trees out of broad searches while allowing explicit local paths.
-            inventory = _inventory(root, evidence or {}, workspace=True)
-            paths = ((name, p) for name, p in inventory.items() if not p.is_relative_to(storage))
-        else:
-            paths = ((p.relative_to(root).as_posix(), p) for p in _local_files(root, relative, storage))
     else:
         paths = sorted(_inventory(root, evidence or {}, workspace, artifacts).items())
     return _search_results(paths, root, pattern, tool, args, artifacts)
