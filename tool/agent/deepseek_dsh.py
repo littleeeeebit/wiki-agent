@@ -294,6 +294,14 @@ class DshAcpClient:
         def pump_err() -> None:
             try:
                 for raw in iter(stderr_stream.readline, b""):
+                    if raw.startswith(b"wiki-dsh-running "):
+                        try:
+                            pulse = json.loads(raw.split(b" ", 1)[1])
+                            if isinstance(pulse, list) and len(pulse) == 2 and all(isinstance(s, str) for s in pulse):
+                                self._inbox.put_nowait({"running": tuple(pulse)})
+                        except (ValueError, RecursionError, queue.Full):
+                            pass
+                        continue
                     self.stderr.append(raw.decode("utf-8", errors="replace"))
             except (OSError, ValueError):
                 pass
@@ -464,14 +472,24 @@ class DshAcpClient:
             raise RuntimeError("DeepSeek DSH ACP session/prompt 응답 형식이 올바르지 않다")
         return result
 
-    def _deliver_update(self, msg: dict, on_update) -> bool:
+    def _deliver_update(self, msg: dict, on_update, shells: set[str]) -> bool:
+        if "running" in msg:
+            pulse = msg["running"]
+            return isinstance(pulse, tuple) and pulse[0] == self.id and pulse[1] in shells
         if msg.get("method") != "session/update":
             return False
         params = msg.get("params") or {}
         if params.get("sessionId") not in (None, self.id):
             return False
+        update = params.get("update") or {}
+        key = update.get("toolCallId")
+        if isinstance(key, str) and key:
+            if update.get("sessionUpdate") == "tool_call" and update.get("title") in ("pwsh", "bash"):
+                shells.add(key)
+            elif update.get("sessionUpdate") == "tool_call_update" and update.get("status") in ("completed", "failed"):
+                shells.discard(key)
         if on_update is not None:
-            on_update(params.get("update") or {})
+            on_update(update)
         return True
 
     def prompt(
@@ -499,6 +517,7 @@ class DshAcpClient:
         deadline = time.monotonic() + timeout
         cancelled = False
         waiting = False
+        shells: set[str] = set()
         while True:
             if cancel_event is not None and cancel_event.is_set() and not cancelled:
                 self.cancel()
@@ -514,7 +533,7 @@ class DshAcpClient:
                 self._handle_server_request(msg, on_permission)
                 continue
             if "id" not in msg:
-                if self._deliver_update(msg, on_update) and not cancelled:
+                if self._deliver_update(msg, on_update, shells) and not cancelled:
                     deadline = time.monotonic() + timeout
                 continue
             if type(msg["id"]) is int and msg["id"] == rid:

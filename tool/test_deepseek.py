@@ -37,7 +37,8 @@ sys.stdin.read()
 
 FAKE_DSH = '''import json, os, pathlib, sys
 checked = ("ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "CLAUDE_CODE_OAUTH_TOKEN", "DEEPSEEK_API_KEY",
-           "DEEPSEEK_BASE_URL", "DEEPSEEK_SEARCH_BASE_URL", "WIKI_DSH_POLICY", "DSH_PERMISSION_MODE", "DSH_TELEMETRY_DISABLED")
+           "DEEPSEEK_BASE_URL", "DEEPSEEK_SEARCH_BASE_URL", "WIKI_DSH_POLICY", "DSH_PERMISSION_MODE", "DSH_TELEMETRY_DISABLED",
+           "WIKI_DSH_IDLE_MS")
 env = {k: os.environ[k] for k in checked if k in os.environ}
 argv = sys.argv[2:]
 patch_text = ""
@@ -175,6 +176,7 @@ def test_deepseek_routes_through_dsh_acp_with_relay_token_and_purge_overlay(tree
     assert not patch_file.parent.exists()
     assert run["env"]["DEEPSEEK_SEARCH_BASE_URL"] == deepseek._relay.url + "/v1"
     assert "WIKI_DSH_CREDENTIALS" in run["patch"] and "wiki-dsh-guard" in run["patch"]
+    assert float(run["env"]["WIKI_DSH_IDLE_MS"]) == chat_session.TURN_TIMEOUT * 1000
     assert ("WIKI_DSH_SESSIONS" in run["patch"]) is isolated
     assert ("WIKI_DSH_PRIVATE" in run["patch"]) is isolated
     assert not patch_file.exists()   # removed on close
@@ -1097,6 +1099,62 @@ def test_dsh_end_kills_even_with_stalled_stdin(tree):
     finally:
         release.set()
         session.close()
+
+
+@pytest.fixture
+def dsh_shell():
+    lines = queue.Queue()
+    reader = Mock()
+    reader.readline.side_effect = lambda *_: lines.get()
+    stderr = io.BytesIO(b'wiki-dsh-running ["s","p"]\n')
+    client = deepseek_dsh.DshAcpClient(io.BytesIO(), reader, stderr)
+    client.id = "s"
+    try:
+        yield client, client._inbox.get(timeout=2)
+    finally:
+        lines.put(b"")
+        client.abort()
+
+
+@pytest.mark.parametrize("delay", [600.022, 600.027, 1200.015, 3600.0])
+def test_dsh_shell_wait_tracks_running_job(dsh_shell, delay):
+    client, pulse = dsh_shell
+    clock = Mock()
+    clock.monotonic.return_value = 0.0
+    call = {"sessionUpdate": "tool_call", "toolCallId": "p", "title": "pwsh", "status": "in_progress"}
+    frames = iter([
+        (0, {"method": "session/update", "params": {"update": call}}),
+        *((at, pulse) for at in range(300, int(delay), 300)),
+        (delay, {"method": "session/update", "params": {"update": {
+            "sessionUpdate": "tool_call_update", "toolCallId": "p", "status": "completed"}}}),
+        (delay + 0.5, pulse),
+        (delay + 1, {"id": 1, "result": {"stopReason": "end_turn"}}),
+    ])
+
+    def poll(deadline, step):
+        at, frame = next(frames)
+        if "id" in frame:
+            assert deadline == delay + chat_session.TURN_TIMEOUT
+        if at > deadline:
+            raise TimeoutError
+        clock.monotonic.return_value = at
+        return frame
+
+    with patch.object(deepseek_dsh, "time", clock), patch.object(client, "_poll", poll):
+        assert client.prompt("hi", timeout=chat_session.TURN_TIMEOUT)["stopReason"] == "end_turn"
+
+
+def test_dsh_silent_shell_times_out_despite_unrelated_activity(dsh_shell):
+    client, pulse = dsh_shell
+    client._inbox.put({"method": "session/update", "params": {"update": {
+        "sessionUpdate": "tool_call", "title": "pwsh", "toolCallId": "p"}}})
+    client._inbox.put(pulse)
+    client._inbox.put({"running": ("other", "p")})
+    client._inbox.put({"running": ("s", "other")})
+    with patch.object(deepseek_dsh, "time") as clock:
+        clock.monotonic.side_effect = [0, 0, 0, 300, 300, 700, 850, 901]
+        with pytest.raises(TimeoutError):
+            client.prompt("hi", timeout=600)
 
 
 def test_dsh_approval_wait_extends_prompt_deadline():
