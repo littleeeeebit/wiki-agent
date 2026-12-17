@@ -121,12 +121,21 @@ def main():
         page.get_by_role("button", name="서비스 키", exact=True).click()
         row = page.locator("label").filter(has_text="DEEPSEEK_API_KEY")
         expect(row).to_contain_text("메인 앱에서 불러옴")
-        expect(page.locator("label").filter(has_text="GEMINI_API_KEY")).to_contain_text("미설정")
+        def field_style(field):
+            return field.evaluate("el => [getComputedStyle(el).borderColor, getComputedStyle(el).backgroundColor]")
+
+        saved_style = field_style(row.locator("input"))
+        empty = page.locator("label").filter(has_text="GEMINI_API_KEY")
+        expect(empty).to_contain_text("미설정")
+        empty_style = field_style(empty.locator("input"))
+        assert saved_style[0] != empty_style[0] and saved_style[1] != empty_style[1]
         row.locator("input").fill("fixture-local")
         expect(row).to_contain_text("저장 전")
+        assert field_style(row.locator("input"))[0] not in (saved_style[0], empty_style[0])
         page.get_by_role("button", name="서비스 키 저장").click()
         expect(row).to_contain_text("저장됨")
         expect(row.locator("input")).to_have_value("")
+        assert field_style(row.locator("input")) == saved_style
         expect(page.get_by_text("✓ 서비스 키를 저장했습니다")).to_be_visible()
         row.scroll_into_view_if_needed()
         page.screenshot(path=str(OUT / "service-keys.png"))

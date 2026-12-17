@@ -171,13 +171,15 @@ export function SetupPanel({ initial }: { initial?: Setup }) {
         {keys.map((name) => {
           const source = state.key_sources?.[name]
           const saved = source === 'main' || source === 'local'
-          const status = values[name] ? '저장 전' : source === 'unreadable' ? '읽기 실패'
+          const status = values[name] ? '저장 전' : !state.key_sources ? '상태 확인 불가 · 앱을 다시 시작하세요'
+            : source === 'unreadable' ? '읽기 실패'
             : source === 'main' ? '✓ 메인 앱에서 불러옴' : saved ? '✓ 저장됨' : '미설정'
           return <label key={name} className="settings-row">
             <span><span className="font-mono text-[12px]">{name}</span>
               <span role="status" className={`block text-xs ${values[name] ? 'text-wait' : saved ? 'text-st-ready' : 'text-muted-foreground'}`}>{status}</span>
             </span>
             <input className="preferences-input" type={name.endsWith('URL') ? 'url' : 'password'} autoComplete="off"
+              data-key-state={values[name] ? 'pending' : saved ? 'saved' : undefined}
               placeholder={saved ? '••••••••  변경하려면 입력' : name.endsWith('URL') ? 'URL 입력' : '키 입력'}
               value={values[name] ?? ''} disabled={locked} onChange={(event) => {
                 setKeysSaved(false)

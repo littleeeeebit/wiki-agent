@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import json
+import os
 import threading
 from pathlib import Path
 
@@ -147,6 +148,25 @@ def test_windows_only_skips_the_android_key_even_on_a_mixed_project(desktop, mon
     done = rp.publish(repo, "0.1.0", None, windows_only=True)
     assert done["state"] == "published" and not keys and set(done["facts"]) == {"desktop"}
     assert [a["name"] for a in fake.release_named("v0.1.0")["assets"]] == ["r-0.1.0-x64-setup.exe"]
+
+
+def test_package_path_finds_python_build_tools_without_overriding_path(tmp_path):
+    scripts = tmp_path / "Python310/Scripts"
+    scripts.mkdir(parents=True)
+    original = str(tmp_path / "existing")
+    assert release_package._package_path(original, tmp_path) == original
+    for tool in ("cmake.exe", "ninja.exe"):
+        (scripts / tool).touch(mode=0o755)
+    expected = original + os.pathsep + str(scripts)
+    assert release_package._package_path(original, tmp_path) == expected
+    assert release_package._package_path(expected, tmp_path) == expected
+
+
+def test_package_cmake_error_never_echoes_build_output(tmp_path, monkeypatch):
+    monkeypatch.setattr(release_package.specs, "gate", lambda *a, **kw: (1, "private is `cmake` not installed?", ""))
+    with pytest.raises(ValueError, match="CMake") as error:
+        release_package._build(tmp_path / "src", tmp_path, {"build": "package"}, {}, "0.1.15", "both", threading.Event(), "")
+    assert "private" not in str(error.value)
 
 
 @pytest.mark.parametrize(("platform", "builds"), [("both", 2), ("windows", 1), ("android", 1)])
