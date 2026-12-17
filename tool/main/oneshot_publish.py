@@ -23,7 +23,7 @@ from pathlib import Path
 from fastapi import HTTPException
 
 from . import oneshot, oneshot_slice, oneshot_spec, prerequisite_review, specs, work
-from .oneshot_contract import measured, owner_approval
+from .oneshot_measurement_evidence import measured, owner_approval
 
 TITLE_LIMIT = 80       # the draft pull request's title, Korean, never the raw goal cut wherever it lands
 MAX_IDS = 240          # characters of requirement ids on one line: the body stays bounded however many there are

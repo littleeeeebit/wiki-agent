@@ -22,17 +22,6 @@ from . import oneshot_build, oneshot_contract, oneshot_logs, oneshot_measure_app
 from .oneshot_kept import RUNNING, SCRIPT_LOG, kept_from, plain, strict, written
 
 
-def next_mode(o: dict) -> str:
-    """`owner` once the server's own measurement of the built HEAD passed every metric that needs no person, and
-    nothing since; else `auto`: the owner is called only when a machine has nothing left to find."""
-
-    last = (o.get("measures") or [None])[-1]
-    if oneshot_contract.owner_approval(o):
-        return "auto"
-    return "owner" if last and last.get("mode") == "auto" and last["status"] == "passed" \
-        and last["head"] == o.get("built_head") and not oneshot_contract.missing_evidence(o, last) else "auto"
-
-
 def first_episode(o: dict, plan: dict, how: str) -> int:
     """Where this measurement starts: the server's own at the episode the last one failed in, while the plan still
     has it; the owner's, and every other, at the first."""

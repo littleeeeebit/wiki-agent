@@ -45,8 +45,8 @@ from .oneshot_kept import (CLIPS, LAUNCHER, MAX_CLIPS, clips_of, committed, fres
                            spelled, strict, tail)
 from .oneshot_measure_plan import (HEALTH, IID, MAX_MINUTES, MAX_SERVE_SECONDS, MID, OPS, PLAN,  # noqa: F401
                                    MAX_TEXT, checked, planned, report_of, step_problem)
-from .oneshot_measure_episodes import TOLD, cut_text, last_cut, next_mode, oneshot_state, set_aside, failure, failed_metrics  # noqa: F401
-from .oneshot_contract import measured, owner_approval
+from .oneshot_measure_episodes import TOLD, cut_text, last_cut, oneshot_state, set_aside, failure, failed_metrics  # noqa: F401
+from .oneshot_measurement_evidence import measured, next_mode, owner_approval, ready_for_review
 from .oneshot_publish import commented
 from .oneshot_measure_stop import HALTS, Halted, disk_failed, halted
 from .query import _lock as work_lock, hold
@@ -658,11 +658,10 @@ def start(repo: str, body: Start) -> dict:
         elif o.get("defects_pending"):   # defects the owner saw in this build are repaired before it is measured again
             from . import oneshot_tell   # it imports this module's neighbours
             then = oneshot_tell.mend(repo)
-        elif last and last["status"] == "passed" and body.n == last["n"] and measured(o, o["built_head"]):
+        elif ready_for_review(o) and body.n == last["n"]:
             # Older servers parked a repaired build here even after the owner had approved.
-            from . import oneshot_review
             to_review(repo, o["measures"])
-            then = lambda: oneshot_review.begin(repo)  # noqa: E731
+            then = lambda: oneshot_build.review_module().begin(repo)  # noqa: E731
         elif last and last["head"] == o["built_head"] and last["n"] != o.get("measure_restart_after") and (
                 last["status"] == "failed" and not last.get("input_error") or kept_input(o, last)):
             # The capped failure, or an input the owner kept as it was, goes to the build agent, never measured again;

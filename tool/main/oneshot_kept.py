@@ -21,7 +21,7 @@ from pathlib import Path
 
 from common import masked, process
 
-from .oneshot_contract import measured, owner_approval
+from .oneshot_measurement_evidence import measured, next_mode, owner_approval, ready_for_review
 
 CLIPS = {".wav": "audio/wav", ".mp3": "audio/mpeg", ".m4a": "audio/mp4", ".ogg": "audio/ogg", ".opus": "audio/ogg",
          ".flac": "audio/flac", ".mp4": "video/mp4", ".webm": "video/webm"}
@@ -440,11 +440,15 @@ SCRIPT_LOG = "oneshot-script-{}.log"   # an episode's measuring-script output in
 RUNNING: dict[str, dict] = {}   # by repository, the record of the measurement its worker launched last
 
 
+def next_step(o: dict) -> str:
+    return "review" if ready_for_review(o) else next_mode(o)
+
+
 def shown(spec: dict) -> dict:
     """The measurement's plan and its inputs, given or not (never a secret's value), the runs, PR #1, and the
     measurement running now: its number, whose it is and when it started, or None while it is still being set up."""
 
-    from .oneshot_measure import HALTS, has, next_mode, planned   # it imports this module
+    from .oneshot_measure import HALTS, has, planned   # it imports this module
 
     o = spec["oneshot"]
     if not o.get("built_head") or not (o.get("measures") or o.get("stage") == "measure"):
@@ -464,7 +468,7 @@ def shown(spec: dict) -> dict:
     pending = r.get("approval")
     return {"measure": {"plan": plan and {**plan, "inputs": inputs}, "error": error, "runs": runs,
                         "pr": o.get("pr1"), "head": o["built_head"],
-                        "next": "review" if measured(o, o["built_head"]) else next_mode(o),
+                        "next": next_step(o),
                         "running": {**{k: r[k] for k in ("n", "mode", "ts", "cut", "ended")},
                                     **({"approval": pending} if pending else {}),
                                     **({"gpu": r["gpu"]} if r.get("gpu") is not None else {}),
