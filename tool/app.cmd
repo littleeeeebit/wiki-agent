@@ -15,6 +15,8 @@ rem closed by itself". It did that once.
 setlocal
 chcp 65001 >nul
 set "ROOT=%~dp0.."
+rem Isolated Gemini turns need a private workspace outside Public Documents.
+if /i "%TMPDIR%"=="%PUBLIC%\Documents\ESTsoft\CreatorTemp" set "TMPDIR=%LOCALAPPDATA%\Temp"
 if "%~1"=="--after" call :after %2
 call :running "%ROOT%" && goto :maintenance
 
