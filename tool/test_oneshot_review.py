@@ -936,7 +936,10 @@ def test_a_slices_review_diffs_from_its_slice_base_and_reads_only_its_own_part(r
     heard, asking = answers(verdict(head, "approve"))
     with asking:
         oneshot_review.review("budget")
-    assert o()["stage"] == "split"
+    # A slice's allow stays in the slice lane and waits for its own merge (auto when authorized at R1).
+    assert o()["stage"] == "review"
+    approved_ = next(s for s in o()["slices"] if s["id"] == "S2")
+    assert approved_["review"]["verdict"] == "approve" and approved_["reviews"][-1]["head"] == head
     role, text, where = heard[0]
     frozen = next(oneshot_spec.store("budget").folder.glob("review-*.diff")).read_text(encoding="utf-8")
     assert "budget_app.py" in frozen and "merged_only.py" not in frozen   # slice_base..HEAD, never start_head..HEAD
@@ -979,7 +982,8 @@ def test_a_slice_is_reviewed_at_its_own_head_in_its_own_worktree(world, stale): 
     heard, asking = answers(verdict(head, "approve"))
     with asking:
         oneshot_review.review("budget")
-    assert o()["stage"] == "split" and o()["reviews"][-1]["head"] == head
+    s2 = next(s for s in o()["slices"] if s["id"] == "S2")
+    assert o()["stage"] == "review" and s2["reviews"][-1]["head"] == head
     role, text, where = heard[0]
     assert where != other and not where.exists()   # its own checkout of the slice's head, removed after
     frozen = next(oneshot_spec.store("budget").folder.glob("review-*.diff")).read_text(encoding="utf-8")
@@ -987,9 +991,9 @@ def test_a_slice_is_reviewed_at_its_own_head_in_its_own_worktree(world, stale): 
 
 
 @pytest.mark.parametrize("verify, measured, stage", [
-    ({"smoke": ["separate"], "measure": []}, False, "split"),      # gate and smoke alone: no measurement needed
+    ({"smoke": ["separate"], "measure": []}, False, "review"),    # gate and smoke alone: no measurement needed
     ({"smoke": [], "measure": ["R2"]}, False, "measure"),         # it measures, and this head has none approved
-    ({"smoke": [], "measure": ["R2"]}, True, "split"),            # its own slice's approved measurement counts
+    ({"smoke": [], "measure": ["R2"]}, True, "review"),           # its own slice's approved measurement counts
     (None, False, "measure"),                                     # no verify at all: the gate stays
     ({"smoke": [], "measure": None}, False, "measure"),           # an unfinished verify never skips the gate
 ])

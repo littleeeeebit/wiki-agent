@@ -35,6 +35,10 @@ KINDS = {
     "outside": OUTSIDE,
 }
 BLOCKS = ",".join(block for block, _, _ in KINDS.values())
+# The slice plan (`docs/plans/oneshot/26-pipeline-pr-slices.md`, "The slice plan in S3"): each slice is one
+# merge-as-you-go pull request, the first a walking skeleton.
+SLICE_BLOCK = "oneshot-slices"
+SID = re.compile(r"S[1-9]\d*")
 # An Android app's core design (`docs/plans/oneshot/7-android.md`, "S3"): modules and their contracts instead
 # of an API, and every call that leaves the phone with its failure handling.
 CORE = {
@@ -122,7 +126,7 @@ def table(kind: str | list[str] = "webapp") -> dict:
 
 
 def blocks(kind: str | list[str] = "webapp") -> str:
-    return ",".join(block for block, _, _ in table(kind).values())
+    return ",".join([*(block for block, _, _ in table(kind).values()), SLICE_BLOCK])
 
 
 EMPTY = {"outside"}   # a product that never leaves the device has no outside calls
@@ -212,14 +216,159 @@ def _kind(name: str, item: dict, where: str) -> dict:
 
 
 def parsed(found: dict, kind: str | list[str] = "webapp") -> dict:
-    """The kind's design blocks, each shape-checked: `{item kind: [items]}`."""
+    """The kind's design blocks, each shape-checked: `{item kind: [items]}`, and the slice plan under `slices`
+    when the answer carries an `oneshot-slices` block (a run from before the slices has none)."""
 
     design, kinds = {}, table(kind)
     for name, (block, _, _) in kinds.items():
         if block not in found:
             raise ValueError(f"`{block}` 블록이 하나 있어야 한다")
         design[name] = _items(name, found[block], kinds)
+    if SLICE_BLOCK in found:
+        design["slices"] = _slices(found[SLICE_BLOCK])
     return design
+
+
+def _slices(value) -> list[dict]:
+    """The `oneshot-slices` block, shape-checked and stored in topological order; the ownership checks are
+    `slices_checked`. `docs/plans/oneshot/26-pipeline-pr-slices.md`, "The slice plan in S3"."""
+
+    if not isinstance(value, dict) or not isinstance(value.get("slices"), list) or not value["slices"]:
+        raise ValueError("`oneshot-slices` 는 비지 않은 `slices` 목록을 담은 객체다")
+    out, seen = [], set()
+    for n, s in enumerate(value["slices"], 1):
+        where = f"`oneshot-slices` {n}번째 조각"
+        if not isinstance(s, dict) or not isinstance(s.get("id"), str) or not SID.fullmatch(s["id"]):
+            raise ValueError(f"{where}의 `id` 는 S1, S2 … 여야 한다")
+        where = f"`oneshot-slices` {s['id']}"
+        if s["id"] in seen:
+            raise ValueError(f"{where}: id 가 겹친다")
+        seen.add(s["id"])
+        if unknown := sorted(set(s) - {"id", "title", "walking_skeleton", "modules", "requirements", "depends_on",
+                                       "verify"}):
+            raise ValueError(f"{where}: 모르는 키 — {', '.join(unknown)}")
+        if not isinstance(s.get("title"), str) or not s["title"].strip():
+            raise ValueError(f"{where}: `title` 이 비었다")
+        walk = s.get("walking_skeleton", False)
+        if not isinstance(walk, bool):
+            raise ValueError(f"{where}: `walking_skeleton` 은 true 나 false 다")
+        made = {"id": s["id"], "title": " ".join(s["title"].split()), "walking_skeleton": walk,
+                "modules": _strings(s, "modules", where), "requirements": _strings(s, "requirements", where),
+                "depends_on": _strings(s, "depends_on", where), "verify": _verify(s.get("verify"), where)}
+        if not made["modules"] or not made["requirements"]:
+            raise ValueError(f"{where}: 맡은 모듈(`modules`)과 요구(`requirements`)를 하나 이상 적는다")
+        out.append(made)
+    return order(out)
+
+
+def _verify(value, where: str) -> dict:
+    """A slice's own check: `{smoke: [stage id], measure: [requirement id]}`, either empty."""
+
+    if value is None:
+        return {"smoke": [], "measure": []}
+    if not isinstance(value, dict) or set(value) - {"smoke", "measure"}:
+        raise ValueError(f"{where}: `verify` 는 `smoke` 와 `measure` 목록을 담은 객체다")
+    return {"smoke": _strings(value, "smoke", f"{where}: `verify`"),
+            "measure": _strings(value, "measure", f"{where}: `verify`")}
+
+
+def skeleton_of(slices: list[dict]) -> dict:
+    """The one walking skeleton, which is the first row and depends on nothing."""
+
+    walkers = [s for s in slices if s["walking_skeleton"]]
+    if not walkers:
+        raise ValueError("`oneshot-slices`: `walking_skeleton: true` 인 조각이 없다 — 첫 조각 하나가 걷는 뼈대다")
+    if len(walkers) > 1:
+        raise ValueError(f"`oneshot-slices`: `walking_skeleton: true` 인 조각이 둘 이상이다 — {', '.join(s['id'] for s in walkers)}")
+    if walkers[0]["depends_on"]:
+        raise ValueError(f"`{walkers[0]['id']}`: 걷는 뼈대는 아무 조각에도 기대지 않는다 — `depends_on` 은 비운다")
+    return walkers[0]
+
+
+def order(slices: list[dict]) -> list[dict]:
+    """The slices in topological order, the one walking skeleton first; a missing skeleton, more than one, or
+    a `depends_on` cycle is refused by its reason, a cycle by its path."""
+
+    skeleton = skeleton_of(slices)
+    known = {s["id"] for s in slices}
+    for s in slices:
+        if bad := [d for d in s["depends_on"] if d not in known]:
+            raise ValueError(f"`{s['id']}`: `depends_on` 이 없는 조각을 가리킨다 — {', '.join(bad)}")
+    if found := cycle({s["id"]: {"depends_on": s["depends_on"]} for s in slices}):
+        raise ValueError(f"조각의 `depends_on` 이 돌고 돈다 — {' → '.join(found)}")
+    out, done, todo = [skeleton], {skeleton["id"]}, [s for s in slices if s is not skeleton]
+    while todo:
+        ready = next((s for s in todo if set(s["depends_on"]) <= done), None)
+        if ready is None:   # only a cycle leaves nothing ready, and `cycle` above already named it
+            raise ValueError(f"조각의 `depends_on` 이 돌고 돈다 — {', '.join(s['id'] for s in todo)}")
+        out.append(ready)
+        done.add(ready["id"])
+        todo.remove(ready)
+    return out
+
+
+def slices_checked(design: dict, reqs: list[dict]) -> None:
+    """The slice plan against the design: every module belongs to exactly one slice, every slice names
+    existing modules and requirements, every requirement the design's items reach belongs to a slice, and a
+    slice that is not the walking skeleton depends on at least one slice."""
+
+    slices = design.get("slices") or []
+    if not slices:
+        return
+    owned = [m["id"] for m in design["modules"]] if "modules" in design else [p["id"] for p in design.get("api", [])]
+    _slice_refs(slices, owned, {r["id"] for r in reqs})
+    _ownership(slices, owned)
+    _dependency(slices)
+    reached = reached_requirements(design, reqs)
+    if loose := sorted(reached - {r for s in slices for r in s["requirements"]}, key=lambda r: (len(r), r)):
+        raise ValueError(f"설계가 쓰는 요구를 어떤 조각도 맡지 않는다: {', '.join(loose)}")
+
+
+def _slice_refs(slices: list[dict], owned: list[str], known: set[str]) -> None:
+    """Every slice names modules the design owns and requirements that exist, its `verify.measure` among them."""
+
+    for s in slices:
+        if bad := [m for m in s["modules"] if m not in owned]:
+            raise ValueError(f"`{s['id']}`: 없는 모듈을 가리킨다 — {', '.join(bad)}")
+        if bad := [r for r in s["requirements"] if r not in known]:
+            raise ValueError(f"`{s['id']}`: 없는 요구를 가리킨다 — {', '.join(bad)}")
+        if bad := [r for r in s["verify"]["measure"] if r not in known]:
+            raise ValueError(f"`{s['id']}`: `verify.measure` 가 없는 요구를 가리킨다 — {', '.join(bad)}")
+
+
+def _ownership(slices: list[dict], owned: list[str]) -> None:
+    """Every module belongs to exactly one slice."""
+
+    twice = sorted({m for s in slices for m in s["modules"] if sum(m in t["modules"] for t in slices) > 1})
+    if twice:
+        raise ValueError(f"모듈이 둘 이상의 조각에 속한다 — 한 조각만 맡는다: {', '.join(twice)}")
+    if loose := [m for m in owned if not any(m in s["modules"] for s in slices)]:
+        raise ValueError(f"어떤 조각도 맡지 않는 모듈이 있다: {', '.join(loose)}")
+
+
+def _dependency(slices: list[dict]) -> None:
+    """A slice that is not the walking skeleton depends on at least one slice."""
+
+    for s in slices:
+        if not s["walking_skeleton"] and not s["depends_on"]:
+            raise ValueError(f"`{s['id']}`: 기대는 조각이 없다 — 걷는 뼈대가 아닌 조각은 `depends_on` 에 하나 이상 적는다")
+
+
+def reached_requirements(design: dict, reqs: list[dict]) -> set[str]:
+    """The requirement ids the design's items reach through `depends_on`, transitively. A slice plan has to
+    place every one of them in some slice."""
+
+    known = every(design, reqs)
+    ids = {r["id"] for r in reqs}
+    seen, edge = set(), [i["id"] for key, items in design.items() if key != "slices" for i in items
+                         if isinstance(i, dict) and i.get("id")]
+    while edge:
+        i = edge.pop()
+        if i in seen or i not in known:
+            continue
+        seen.add(i)
+        edge += [str(d) for d in known[i].get("depends_on") or []]
+    return seen & ids
 
 
 def scenarios(reqs: list[dict]) -> list[dict]:
@@ -247,6 +396,7 @@ def linked(design: dict, reqs: list[dict]) -> dict[str, dict]:
 def checked(design: dict, reqs: list[dict], glossary: list[dict], profile: dict, kind: str = "webapp") -> None:
     """The S3 checks; each refusal names what to fix."""
 
+    slices_checked(design, reqs)
     if "modules" in design:   # an Android app's core, or the core several kinds share
         core_checked(design, reqs, glossary, profile)
         if not isinstance(kind, str) and len(kind) > 1:
@@ -425,6 +575,7 @@ def strings(design: dict, reqs: list[dict], glossary: list[dict]) -> list[tuple[
     out += [(f["id"], f["name"]) for f in design.get("flows", [])] + [(f["id"], s["say"]) for f in design.get("flows", [])
                                                                      for s in f["steps"]]
     out += [(t["id"], t[k]) for t in design["tests"] for k in ("given", "when", "then")]
+    out += [(s["id"], s["title"]) for s in design.get("slices") or []]
     out += [(f"용어 {g['term']}", g["meaning"]) for g in glossary]
     return out
 
@@ -467,9 +618,10 @@ def dependents(design: dict, reqs: list[dict], start: set[str]) -> set[str]:
 
 def decidable(design: dict, reqs: list[dict]) -> list[str]:
     """Every item on the sheet that needs the owner's decision, folded or not: every requirement,
-    a scenario or not, and every design item."""
+    a scenario or not, every design item, and every slice of the plan."""
 
-    return [r["id"] for r in reqs] + [i["id"] for items in design.values() for i in items]
+    slices = [s["id"] for s in design.get("slices") or []]
+    return [r["id"] for r in reqs] + [i["id"] for key, items in design.items() if key != "slices" for i in items] + slices
 
 
 # -- The sheet ----------------------------------------------------------------
@@ -531,6 +683,38 @@ def tested_scenarios(design: dict, reqs: list[dict], mark) -> list[str]:
                     for r in reqs if not r.get("postconditions")]
 
 
+def slice_line(s: dict, mark) -> str:
+    """One slice row of the sheet: id, title, owned modules with requirement ids, `depends_on` and `verify`."""
+
+    said = f"- **{s['id']}**{mark(s['id'])} {s['title']}" + (" — 걷는 뼈대" if s["walking_skeleton"] else "")
+    said += f" · 모듈 {', '.join(s['modules'])} · 요구 {', '.join(s['requirements'])}"
+    if s["depends_on"]:
+        said += f" · 기대는 조각 {', '.join(s['depends_on'])}"
+    checks = "; ".join(x for x in (f"스모크 {', '.join(s['verify']['smoke'])}" if s["verify"]["smoke"] else "",
+                                   f"실측 {', '.join(s['verify']['measure'])}" if s["verify"]["measure"] else "") if x) \
+        or "게이트와 스모크"
+    return said + f" · 확인: {checks}"
+
+
+def slice_lines(design: dict, mark) -> list[str]:
+    """The R1 slice table's walking skeleton, unfolded; the other slices sit in `folded_tail`."""
+
+    walkers = [s for s in design.get("slices") or [] if s["walking_skeleton"]]
+    if not walkers:
+        return []
+    rest = [s for s in design.get("slices") or [] if not s["walking_skeleton"]]
+    lines = ["", "## 조각 계획", "",
+             "백엔드는 조각마다 하나의 PR 로 `main` 에 차례로 머지된다. 첫 조각이 다른 모든 조각과 화면이 기대는 걷는 뼈다.",
+             "", slice_line(walkers[0], mark)]
+    if rest:
+        lines.append(f"나머지 조각 {len(rest)}개는 아래 접힌 부분에 있다")
+    return lines
+
+
+def folded_slices(design: dict, mark) -> list[str]:
+    return [slice_line(s, mark) for s in design.get("slices") or [] if not s["walking_skeleton"]]
+
+
 def sheet(spec: dict) -> str:
     """The R1 sheet in Markdown, sections in the order the plan fixes."""
 
@@ -556,6 +740,7 @@ def sheet(spec: dict) -> str:
     from . import oneshot_needs   # it imports this module
     lines += oneshot_needs.leaving(design, "서버", mark)   # a design from before the web had outside calls has none
     lines += tested_scenarios(design, reqs, mark)
+    lines += slice_lines(design, mark)
     lines += ["", "<details><summary>흐름, 요청·응답, 용어집</summary>", ""]
     for f in design["flows"]:
         lines += [f"### {f['id']}{mark(f['id'])} {f['name']}", "", "```mermaid", "sequenceDiagram",
@@ -568,10 +753,11 @@ def sheet(spec: dict) -> str:
 
 
 def folded_tail(design: dict, glossary: list[dict], mark) -> list[str]:
-    """The folded part's end: the assumptions past the budget, the planned tests and the glossary."""
+    """The folded part's end: the assumptions past the budget, the planned tests, the other slices and the glossary."""
 
     lines = [f"- **{a['id']}**{mark(a['id'])} {a['what']} — 이유: {a['why']} / 버린 안: {a['rejected']}"
              for a in design["assumptions"][MAX_ASSUMPTIONS:]]
+    lines += folded_slices(design, mark)
     lines += ["", *[f"- **{t['id']}**{mark(t['id'])} `{t['test_name']}`: {t['given']} / {t['when']} / {t['then']}"
                     + binding_label(t) for t in design["tests"]]]
     return lines + ["", *[f"- {g['term']}: {g['meaning']}" for g in glossary], "", "</details>", ""]
@@ -626,6 +812,7 @@ def core_sheet(spec: dict) -> str:
     from . import oneshot_needs   # it imports this module
     lines += oneshot_needs.leaving(design, device_out, mark)
     lines += tested_scenarios(design, reqs, mark)
+    lines += slice_lines(design, mark)
     lines += ["", "<details><summary>모듈의 입력·출력·상태, 테스트, 용어집</summary>", ""]
     for n, m in enumerate(design["modules"]):   # a module past the table shows its contract and calls here
         tabled = "" if n < MAX_ROWS else f"계약 {m['contract']} / 부르는 것 {', '.join(m['calls']) or '없음'} / "

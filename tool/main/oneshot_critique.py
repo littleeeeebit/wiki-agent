@@ -104,6 +104,9 @@ def critique(repo: str) -> None:
     """One critique round, holding the worktree on the HEAD the build and its shots passed, as the backend
     review does: a tree that moved goes back to the build's checks, and so does a round with shots missing."""
 
+    if not oneshot_build.screen_sync(repo):
+        return
+
     def body(store, spec, tree):
         o = spec["oneshot"]
         look = o["looks"][-1]
@@ -225,7 +228,17 @@ def judged(repo: str, store, spec: dict, look: dict, found: list[dict], kind: st
                                              "working": front_build.STAGE,
                                              "fix": {"who": "An independent read-only critic judged the screenshots",
                                                      "findings": todo}})
-    return lambda: oneshot_build.send(repo, front_build.STAGE, front_turn(spec))   # `saved` retired the look's mask
+    # `saved` retired the look's mask; the new build turn starts on the screen branch synced with `main`.
+    return lambda: fix_turn(repo)
+
+
+def fix_turn(repo: str) -> bool:
+    """The screen branch merged with `main` when clean, then the build turn carrying the critic's fixes."""
+
+    if not oneshot_build.screen_sync(repo):
+        return False
+    oneshot_build.send(repo, front_build.STAGE, front_turn(oneshot_spec.spec_of(repo)))
+    return True
 
 
 def opening(o: dict) -> dict:
@@ -458,7 +471,8 @@ def decide(repo: str, body: Decisions) -> dict:
         if after["stage"] == oneshot_pr.STAGE and not after.get("stopped"):   # outside the lock: the turn takes the worktree's hold
             oneshot_pr.begin(repo)
         return oneshot_spec.view(oneshot_spec.spec_of(repo))
-    oneshot_build.send(repo, front_build.STAGE, front_turn(spec))
+    if oneshot_build.screen_sync(repo):
+        oneshot_build.send(repo, front_build.STAGE, front_turn(oneshot_spec.spec_of(repo)))
     return oneshot_spec.view(oneshot_spec.spec_of(repo))
 
 

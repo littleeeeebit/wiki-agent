@@ -100,9 +100,13 @@ def listed(spec: dict, ops: list[str]) -> str:
 
 def split(repo: str) -> None:
     """One read-only turn: each served operation named in the owner's words, grouped, and given a class.
-    It holds the worktree from reading the app until the features are saved (`oneshot_review.holding`)."""
+    It holds the worktree from reading the app until the features are saved (`oneshot_review.holding`), on the
+    screen lane's HEAD (`screen_head`) and never bounced back to the backend `build`."""
 
-    review().holding(repo, "기능 나누기", lambda store, spec, tree: split_turn(repo, store, spec))
+    if not oneshot_build.screen_sync(repo):
+        return
+    review().holding(repo, "기능 나누기", lambda store, spec, tree: split_turn(repo, store, spec),
+                     passed="screen_head", again=review().again_for(oneshot_spec.spec_of(repo)))
 
 
 def split_turn(repo: str, store, spec: dict):
@@ -384,7 +388,7 @@ def frontend(repo: str) -> None:
     """One S6 turn in the worktree, read-only; the server checks the blocks, shoots the mocks and shows R2. A
     PC app's declared tools are found first, so its preview runs the program checked."""
 
-    if not oneshot_build.resolve_tools(repo, "frontend"):
+    if not oneshot_build.screen_sync(repo) or not oneshot_build.resolve_tools(repo, "frontend"):
         return
 
     def body(store, spec, tree):
@@ -397,15 +401,17 @@ def frontend(repo: str) -> None:
             "front": front, "shots": front["shots"], "stage": "r2",
             "r2": {"round": 1, "decisions": {}, "marks": {}, "warnings": warnings, "palette": ""}})
 
-    review().holding(repo, "화면 설계", body)
+    review().holding(repo, "화면 설계", body, passed="screen_head",
+                     again=review().again_for(oneshot_spec.spec_of(repo)))
 
 
 def refront(repo: str, comments: dict[str, str], reach: list[str]) -> None:
     """The owner's edits and what depends on them, regenerated in one turn and checked whole."""
 
-    if not oneshot_build.resolve_tools(repo, "refront"):
+    if not oneshot_build.screen_sync(repo) or not oneshot_build.resolve_tools(repo, "refront"):
         return
-    review().holding(repo, "화면 수정", lambda store, spec, tree: refront_turn(repo, store, spec, tree, comments, reach))
+    review().holding(repo, "화면 수정", lambda store, spec, tree: refront_turn(repo, store, spec, tree, comments, reach),
+                     passed="screen_head", again=review().again_for(oneshot_spec.spec_of(repo)))
 
 
 def refront_turn(repo: str, store, spec: dict, tree: Path, comments: dict[str, str], reach: list[str]):
@@ -445,7 +451,8 @@ def approved(repo: str) -> None:
     build's checks before anything is written. The build turn that follows sends the queued instruction
     when it ends."""
 
-    review().approval(repo, "R2 승인", lambda store, spec, tree: record(repo, store, spec, tree))
+    review().approval(repo, "R2 승인", lambda store, spec, tree: record(repo, store, spec, tree),
+                      passed="screen_head", again=review().again_for(oneshot_spec.spec_of(repo)))
 
 
 def record(repo: str, store, spec: dict, tree: Path) -> bool:

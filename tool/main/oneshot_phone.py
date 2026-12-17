@@ -332,6 +332,8 @@ def phone_round(repo: str) -> None:
     """The worker: the round holds the worktree on the HEAD the emulator's look passed, as the critic does.
     Its halt was cleared by the pick that started it: a stop accepted since then is never lost."""
 
+    if not oneshot_build.screen_sync(repo):
+        return
     halt = _halts.setdefault(repo, threading.Event())
     stopped = lambda: halt.is_set() or runtime.stopping.is_set()   # noqa: E731
 
@@ -388,12 +390,13 @@ def settled(repo: str, outcome: dict):
         high = [f for f in outcome["findings"] if f["severity"] == "high"]
         # As the critic's fixes: `working` and `fix` are saved before the turn goes, and the stop rule counts
         # its two clean rounds afresh, so the phone sees the fix only after the emulator loop passed it again.
-        spec = oneshot_spec.saved(repo, oneshot={
+        oneshot_spec.saved(repo, oneshot={
             "phone": result, "stage": front_build.STAGE, "attempts": 0, "working": front_build.STAGE,
             "critique_base": len(o.get("critiques") or []),
             "fix": {"who": f"The run's round on the owner's phone ({outcome['model'] or 'a physical phone'}) found these",
                     "findings": high}})
-    return lambda: oneshot_build.send(repo, front_build.STAGE, oneshot_critique.front_turn(spec))
+    return lambda: oneshot_build.screen_sync(repo) and oneshot_build.send(
+        repo, front_build.STAGE, oneshot_critique.front_turn(oneshot_spec.spec_of(repo)))
 
 
 def waits(repo: str, fields: dict) -> dict:

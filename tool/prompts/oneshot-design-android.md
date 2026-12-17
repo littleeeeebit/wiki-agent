@@ -89,3 +89,27 @@ ids and test names stay in code form. Avoid double passives (`~되어진다`),
 three or more `~의` in one clause, `~에 대해`, `~에 있어서`, `~를 통해` meaning
 "via", closing with `~하는 것이다` or `~할 것이다`, `~들` on things, and an
 English word in parentheses after a Korean word that already says it.
+
+## The slice plan
+
+Beside the design blocks, always return one `oneshot-slices` block: the plan for
+building the backend as merge-as-you-go pull requests, the first one a walking
+skeleton that carries the API contract and unlocks the screens.
+
+- `oneshot-slices`: `{"slices": [{"id": "S1", "title": "…", "walking_skeleton": true, "modules": ["P1"], "requirements": ["R1"], "depends_on": [], "verify": {"smoke": ["…"], "measure": ["R1"]}}]}`
+
+Each slice is one pull request merged to `main` as it passes. `modules` names
+the modules the slice owns — the `M…` ids when the design has modules, the `P…`
+API rows of a web backend otherwise — and every such item belongs to exactly
+one slice. `requirements` names the requirement ids it serves; one may repeat
+across slices. `depends_on` names the slices it builds on: exactly one slice has
+`"walking_skeleton": true`, it is the first row and has no `depends_on`; every
+other slice depends on at least one slice. The slices are stored in dependency
+order and no cycle is allowed; a cycle is refused by its path. Every
+requirement the design's items reach belongs to at least one slice. `verify` is
+the slice's own check: `smoke` lists the stage ids of the measurement plan's
+`smoke.stages` the slice declares, and `measure` lists the requirement ids its
+metrics must reach; either may be empty — a slice with an empty `measure` is
+checked by its gate and smoke alone and runs no measurement. A slice's build
+turns may touch its owned modules, its own tests and contract files, the design
+documents, and the files no slice owns.

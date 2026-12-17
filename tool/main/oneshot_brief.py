@@ -66,10 +66,21 @@ def snapshot(spec: dict, gate: str = "r1") -> dict:
                 "frequency": o.get("frequency") or {}, "profile": shown,
                 "round": at.get("round", 1), "marks": at.get("marks") or {}}
         return snap | (finished(o) if gate == "r3" else {})
-    return {"sentence": o.get("sentence") or "", "restated": (o.get("intent") or {}).get("restated") or "",
+    snap = {"sentence": o.get("sentence") or "", "restated": (o.get("intent") or {}).get("restated") or "",
             "requirements": spec.get("requirements") or [], "glossary": o.get("glossary") or [],
             "stack": o.get("stack") or [], "design": o.get("design") or {}, "profile": shown,
             "round": at.get("round", 1), "marks": at.get("marks") or {}}
+    return with_slices(o, snap)
+
+
+def with_slices(o: dict, snap: dict) -> dict:
+    """The R1 snapshot with the slice plan when the design carries one: the brief shows the walking skeleton and
+    the authorization as its own two lines."""
+
+    if (o.get("design") or {}).get("slices"):
+        snap["slices"] = [{k: s[k] for k in ("id", "title", "walking_skeleton", "modules", "requirements",
+                                             "depends_on", "verify")} for s in o["design"]["slices"]]
+    return snap
 
 
 def failed(look: dict) -> bool:
@@ -168,24 +179,54 @@ def lines(snap: dict) -> dict[str, list[str]]:
     keys = [r["id"] for r in snap["requirements"] if r.get("status") == "assumed"]
     keys += [a["id"] for a in snap["design"].get("assumptions") or []]
     keys += [k for k in snap["marks"] if k not in keys]
-    return {k: [k] for k in keys}
+    out = {k: [k] for k in keys}
+    if slices := snap.get("slices"):   # the walking skeleton and the authorization, each its own line
+        skel = next((s for s in slices if s.get("walking_skeleton")), None)
+        if skel:
+            out["skeleton"] = [skel["id"]]
+        out["slice_merge"] = []
+    return out
+
+
+def finding_about(snap: dict, key: str) -> str:
+    f = next(f for f in snap["findings"] if f["key"] == key)
+    where = f["screen"] if f["named"] else f"{f['screen']} (the finding named no screen: say so)"
+    where += f" of the {sheet.KIND_NAMES[f['kind']]}" if f.get("kind") else ""   # several kinds: name it
+    seen = ", ".join(f[k] for k in ("severity", "viewport", "state") if f.get(k))
+    return (f"{key} on {where}, found by the {f['from']} ({seen}): {f['what']}"
+            + (f"; the suggested fix: {f['fix']}" if f.get("fix") else ""))
+
+
+def screen_about(snap: dict, key: str) -> str:
+    s = next(s for s in snap["screens"] if s["id"] == key)
+    st = snap["states"].get(key) or {}
+    marked = [f"{i}: {m}" for i in (key, f"{key}.states") if (m := snap["marks"].get(i))]
+    return (f"{key}{' (the first screen)' if s.get('primary') else ''}: {s['purpose']}; states — "
+            + "; ".join(f"{k}: {v}" for k, v in st.items())
+            + (f" (changed since the last round: {', '.join(marked)})" if marked else ""))
+
+
+def plan_about(snap: dict, key: str) -> str:
+    """The slice plan's own two R1 lines: the walking skeleton and the auto-merge authorization, or empty."""
+
+    if key == "skeleton":
+        s = next(s for s in snap["slices"] if s.get("walking_skeleton"))
+        return (f"skeleton: the walking skeleton slice {s['id']} `{s['title']}` — modules {', '.join(s['modules'])}, "
+                f"requirements {', '.join(s['requirements'])}; merging it to main is what unlocks the screens")
+    if key == "slice_merge":
+        return ("slice_merge: the owner's own authorization for this run's backend slice auto-merge — a reviewed backend "
+                "slice PR of this run merges to main by itself only when every condition holds; ordinary Review Loop "
+                "PRs and the final screen PR stay the owner's to merge")
+    return ""
 
 
 def about(snap: dict, key: str) -> str:
     if gate_of(snap) == "r3":
-        f = next(f for f in snap["findings"] if f["key"] == key)
-        where = f["screen"] if f["named"] else f"{f['screen']} (the finding named no screen: say so)"
-        where += f" of the {sheet.KIND_NAMES[f['kind']]}" if f.get("kind") else ""   # several kinds: name it
-        seen = ", ".join(f[k] for k in ("severity", "viewport", "state") if f.get(k))
-        return (f"{key} on {where}, found by the {f['from']} ({seen}): {f['what']}"
-                + (f"; the suggested fix: {f['fix']}" if f.get("fix") else ""))
+        return finding_about(snap, key)
     if gate_of(snap) == "r2":
-        s = next(s for s in snap["screens"] if s["id"] == key)
-        st = snap["states"].get(key) or {}
-        marked = [f"{i}: {m}" for i in (key, f"{key}.states") if (m := snap["marks"].get(i))]
-        return (f"{key}{' (the first screen)' if s.get('primary') else ''}: {s['purpose']}; states — "
-                + "; ".join(f"{k}: {v}" for k, v in st.items())
-                + (f" (changed since the last round: {', '.join(marked)})" if marked else ""))
+        return screen_about(snap, key)
+    if said := plan_about(snap, key):
+        return said
     reqs = {r["id"]: r["text"] for r in snap["requirements"]}
     assumed = {a["id"]: a["what"] for a in snap["design"].get("assumptions") or []}
     said = reqs.get(key) or assumed.get(key) or ""
