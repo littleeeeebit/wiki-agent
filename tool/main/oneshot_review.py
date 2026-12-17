@@ -29,7 +29,7 @@ from pydantic import BaseModel
 
 from agent import read_tools
 
-from . import oneshot, oneshot_answers, oneshot_build, oneshot_desktop, oneshot_front, oneshot_spec, runtime, specs, work  # noqa: F401 — `oneshot_front` registers `split`
+from . import oneshot, oneshot_answers, oneshot_build, oneshot_desktop, oneshot_front, oneshot_slice, oneshot_spec, runtime, specs, work  # noqa: F401 — `oneshot_front` registers `split`
 from .oneshot_profile import environment, kinds_of, shape
 from .query import ROOT, _lock as work_lock, hold
 from .oneshot_kept import measured_text
@@ -82,17 +82,34 @@ class MovedError(ValueError):
     """The worktree is no longer the HEAD the build passed."""
 
 
+def tree_of(spec: dict, passed: str = "built_head") -> Path:
+    """The checkout a backend stage reads and holds: the active slice's own worktree when the run has one, else the
+    run's own. The screen lane (`passed` other than `built_head`, or no active slice) always reads the run's."""
+
+    s = oneshot_slice.current(spec) if passed == "built_head" else {}
+    return Path(s.get("worktree") or spec["worktree"])
+
+
+def head_of(spec: dict) -> str:
+    """The HEAD the build passed: the active slice's `head`, or the run's own `built_head`. Empty when no build has
+    passed yet, so the review stops with its reason instead of reading a missing or another lane's commit."""
+
+    return oneshot_slice.reading(spec).get("built_head") or ""
+
+
 @contextmanager
 def seen_at(spec: dict, store):
     """`built_head` checked out detached, hooks off, for the block: the worktree's changes never reach the reviewer."""
 
-    tree, seen = Path(spec["worktree"]), store.folder / "seen"   # Git makes the folders; a leftover goes first
+    tree, seen, head = tree_of(spec), store.folder / "seen", head_of(spec)   # Git makes the folders; a leftover goes first
+    if not head:
+        raise ValueError("빌드를 통과한 HEAD 가 없다 — 빌드 검사 뒤에 리뷰한다")
     off = ["git", "-c", f"core.hooksPath={store.folder / 'no-hooks'}", "worktree"]
     gone = lambda: (specs.sh([*off, "remove", "--force", str(seen)], tree, 120), shutil.rmtree(seen, True),   # noqa: E731
                     specs.sh([*off, "prune"], tree, 60))
     gone()
     try:   # an add that fails or times out after registering the checkout is removed as well
-        if (done := specs.sh([*off, "add", "--detach", str(seen), spec["oneshot"]["built_head"]], tree, 300)).returncode:
+        if (done := specs.sh([*off, "add", "--detach", str(seen), head], tree, 300)).returncode:
             raise ValueError(f"리뷰할 HEAD 를 따로 꺼내지 못했다 — {specs.said(done)}")
         yield seen
     finally:
@@ -100,13 +117,17 @@ def seen_at(spec: dict, store):
 
 
 def frozen(spec: dict, seen: Path) -> tuple[str, str, int | None]:
-    """`(head, how to read the diff, lines it adds)` for the approved `built_head`: the diff from the base commit,
-    written for `pr_diff` in the reviewer's checkout `seen` and kept as the record. A moved tree is `MovedError`."""
+    """`(head, how to read the diff, lines it adds)` for the approved `built_head`: the diff from the slice's base
+    (`slice_base`) — the base commit for an unsliced run — written for `pr_diff` in the reviewer's checkout `seen`
+    and kept as the record. A moved tree is `MovedError`."""
 
-    tree, store, head = Path(spec["worktree"]), oneshot_spec.store(spec["repo"]), spec["oneshot"]["built_head"]
+    tree, store, head = tree_of(spec), oneshot_spec.store(spec["repo"]), head_of(spec)
+    if not head:
+        raise ValueError("빌드를 통과한 HEAD 가 없다 — 빌드 검사 뒤에 리뷰한다")
+    base = oneshot_slice.base(spec)
     if why := moved(spec, tree):
         raise MovedError(why)
-    done = specs.sh(["git", "diff", "--no-color", spec["start_head"], head], tree, 120)
+    done = specs.sh(["git", "diff", "--no-color", base, head], tree, 120)
     if done.returncode:
         raise ValueError(f"리뷰할 diff 를 읽지 못했다 — {(done.stderr or '').strip()[-300:]}")
     (store.folder / f"review-{head[:12]}.diff").write_text(done.stdout, encoding="utf-8", newline="\n")
@@ -115,7 +136,7 @@ def frozen(spec: dict, seen: Path) -> tuple[str, str, int | None]:
     how = ("read it with the `pr_diff` tool" if model.startswith(("agy:", "codex:")) else
            f"read it from `{read_tools.diff_file(seen).resolve()}`; a line starting with ~ continues the line before it")
     try:
-        counted = specs.sh(["git", "diff", "--numstat", spec["start_head"], head], tree, 120)
+        counted = specs.sh(["git", "diff", "--numstat", base, head], tree, 120)
     except subprocess.TimeoutExpired:   # the count is for the card; the frozen patch is what the review reads
         counted = subprocess.CompletedProcess([], 1)
     added = None if counted.returncode else \
@@ -124,16 +145,26 @@ def frozen(spec: dict, seen: Path) -> tuple[str, str, int | None]:
 
 
 def review_text(spec: dict, head: str, how: str, rules: dict | None = None) -> str:
-    o = spec["oneshot"]
+    """The reviewer's prompt: the active slice's part of the design, its requirements, contract files, earlier
+    refusals with their answers and rulings, and the measurement of this head — never another slice's. Everything
+    of the whole design for an unsliced run, as before."""
+
+    o, seen = spec["oneshot"], oneshot_slice.reading(spec)
+    design, reqs = oneshot_slice.part(spec)
+    slice_ = oneshot_slice.current(spec)
     built = "core" if "modules" in o["design"] else "backend"
-    return (f"Review HEAD `{head}` of this repository's {built} build.\n\nThe approved design:\n\n"
-            f"{json.dumps(o['design'], ensure_ascii=False)}\n\nThe requirements:\n\n"
-            f"{json.dumps(spec.get('requirements') or [], ensure_ascii=False)}\n\nThe environment profile and the stack:\n\n"
+    scope = (f"The active slice: `{slice_['id']}` — {' '.join(str(slice_.get('title') or '').split())}. Only its "
+             "part of the approved design is below; the whole design stays in the committed design files: "
+             f"{', '.join(oneshot_spec.design_files(o))}.\n\n" if slice_ else "")
+    where = "the slice base" if slice_ else "the base commit"
+    return (f"Review HEAD `{head}` of this repository's {built} build.\n\n" + scope +
+            f"The approved design:\n\n{json.dumps(design, ensure_ascii=False)}\n\nThe requirements:\n\n"
+            f"{json.dumps(reqs, ensure_ascii=False)}\n\nThe environment profile and the stack:\n\n"
             f"{environment(o)}\n\nThe pinned contract tests, unchanged since "
-            f"`{o['tests_head']}`: {', '.join(o['contract'])}.\n\nThe whole diff from the base commit "
-            f"`{spec['start_head']}` to HEAD: {how}.\n" + measured_text(o, head) + earlier_text(o.get("reviews") or [])
-            + answers_text(o) + rulings_text(o) + "\n" + ROUNDS_PROMPT.replace("{kinds}", ", ".join(kinds_of(o)))
-            + rules_text(rules or {}))
+            f"`{seen.get('tests_head', '')}`: {', '.join(seen.get('contract') or [])}.\n\nThe whole diff from {where} "
+            f"`{oneshot_slice.base(spec)}` to HEAD: {how}.\n" + measured_text(seen, head)
+            + earlier_text(seen.get("reviews") or []) + answers_text(seen) + rulings_text(seen) + "\n"
+            + ROUNDS_PROMPT.replace("{kinds}", ", ".join(kinds_of(o))) + rules_text(rules or {}))
 
 
 def answers_text(o: dict) -> str:
@@ -156,10 +187,12 @@ def rulings_text(o: dict) -> str:
 
 
 def anchors(spec: dict) -> set[str]:
-    """The ids a P1 may say it breaks: the design's items and the requirements they depend on, through the
-    requirements those depend on. A requirement nothing of the design reaches is not this build's to meet."""
+    """The ids a P1 may say it breaks: the active slice's design items and the requirements they depend on, through
+    the requirements those depend on (the whole design's for an unsliced run). A requirement nothing of that
+    design reaches is not this build's to meet."""
 
-    items = [it for v in spec["oneshot"]["design"].values() if isinstance(v, list) for it in v if isinstance(it, dict)]
+    design, _ = oneshot_slice.part(spec)
+    items = [it for v in design.values() if isinstance(v, list) for it in v if isinstance(it, dict)]
     under = {str(r["id"]): [str(d) for d in r.get("depends_on") or []] for r in spec.get("requirements") or []}
     reached, todo = set(), [str(d) for it in items for d in it.get("depends_on") or [] if str(d).startswith("R")]
     while todo:
@@ -290,9 +323,11 @@ def canonical(path: str) -> str:
 def ruled(spec: dict, tree: Path, head: str) -> dict:
     """What this round's verdict must meet, adapted to the rounds before it (`verdict_of`): the ids a P1 names,
     the areas refused twice that now need `repro`, and, while the repairs do not converge, the lines changed
-    since the last review that a new area's P1 must point at. A P0 is never held back."""
+    since the last review that a new area's P1 must point at. A P0 is never held back. The rounds, answers and
+    rulings are the active slice's own."""
 
-    o = spec["oneshot"]
+    o = oneshot_slice.reading(spec)
+    design, _ = oneshot_slice.part(spec)
     reviews = o.get("reviews") or []
     rounds: dict[str, set[int]] = {}
     for f in refusals(reviews):
@@ -304,8 +339,8 @@ def ruled(spec: dict, tree: Path, head: str) -> dict:
     ruled = {a for a, r in (o.get("rulings") or {}).items() if r.get("keep") == "build"}
     return {"anchors": anchors(spec), "known": set(rounds), "repeated": {a for a, n in rounds.items() if len(n) >= 2},
             "changed": changed, "since": reviews[-1]["head"] if changed is not None else None,
-            "answered": answered, "ruled": ruled, "kinds": set(kinds_of(o)),
-            "tests": {str(t["id"]) for t in o["design"].get("tests") or [] if isinstance(t, dict) and t.get("id")}}
+            "answered": answered, "ruled": ruled, "kinds": set(kinds_of(spec["oneshot"])),
+            "tests": {str(t["id"]) for t in design.get("tests") or [] if isinstance(t, dict) and t.get("id")}}
 
 
 def rules_text(rules: dict) -> str:
@@ -473,9 +508,11 @@ def held(f: dict, rules: dict) -> None:
 
 def review(repo: str) -> None:
     def body(store, spec, tree):
-        if not measured_text(spec["oneshot"], spec["oneshot"].get("built_head")):
+        seen = oneshot_slice.reading(spec)
+        if oneshot_slice.verifying(spec) and not measured_text(seen, seen.get("built_head")):
             # No review without the owner's approval of this HEAD's real measurement (`oneshot_measure`): a run
             # that reached the review another way, one from before the measurement included, is measured first.
+            # A slice whose `verify.measure` is empty is checked by its gate and smoke alone.
             oneshot_spec.saved(repo, oneshot={"stage": "measure", "attempts": 0})
             store.stop("measure", "이 빌드의 진짜 환경 실측을 주인이 아직 승인하지 않았다 — 실측을 마치고 승인하면 리뷰한다")
             return None
@@ -497,7 +534,7 @@ def holding(repo: str, what: str, body, passed: str = "built_head", build: str =
 
     store = oneshot_spec.store(repo)
     spec = oneshot_spec.spec_of(repo)
-    tree = Path(spec["worktree"])
+    tree = tree_of(spec, passed)
     try:
         release = hold(work._busy, work_lock, str(tree), "작업트리를 다른 턴이 쓰고 있다", kind="turn")
     except HTTPException as exc:   # whoever holds it sends the queued instruction when it lets go
@@ -550,10 +587,10 @@ def approval(repo: str, what: str, then, passed: str = "built_head", build: str 
 
 
 def moved(spec: dict, tree: Path, passed: str = "built_head") -> str:
-    """Empty when the worktree is the HEAD the build passed (`passed` names it), with nothing uncommitted,
-    or how it is not."""
+    """Empty when the worktree is the HEAD the build passed (`passed` names it; the active slice's `head` for
+    `built_head`), with nothing uncommitted, or how it is not."""
 
-    built = spec["oneshot"].get(passed)
+    built = oneshot_slice.reading(spec).get(passed)
     head = specs.sh(["git", "rev-parse", "HEAD"], tree).stdout.strip()
     if head != built:
         return f"HEAD `{head[:12]}` 가 빌드를 통과한 `{str(built)[:12]}` 가 아니다"
@@ -692,7 +729,8 @@ def verdict(store, spec: dict, tree: Path) -> dict | None:
             found = oneshot.turned(store, "review", oneshot.prompt("review", shape(spec["oneshot"])),
                                    review_text(spec, head, how, rules), "oneshot-review",
                                    lambda value: verdict_of(value, head, deferrable(spec),
-                                                            {**rules, "seen": seen, "contract": spec["oneshot"]["contract"]}), seen)
+                                                            {**rules, "seen": seen,
+                                                             "contract": oneshot_slice.reading(spec)["contract"]}), seen)
     except MovedError as exc:   # the approved HEAD is no longer the tree: the build checks it again
         rebuild(spec["repo"], store, f"리뷰 직전에 작업트리가 바뀌었다 — {exc}")
         return None

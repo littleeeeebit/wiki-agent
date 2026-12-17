@@ -85,3 +85,43 @@ def test_a_routing_read_failure_leaves_mandatory_verification_in_force(tmp_path)
         log.assert_called_once_with("oneshot-pin-routing", "OSError")
         with pytest.raises(OSError):
             oneshot_pins.pinned(tmp_path, o)
+
+
+def sliced(active: str, slices: list[dict], **oneshot) -> dict:
+    """Saved: a sliced record with `slices` in merge order and `active` the slice the build is on."""
+
+    return oneshot_spec.saved("budget", oneshot={"stage": "build", "working": "build", "slices": slices,
+                                                 "active_slice": active, **oneshot})
+
+
+def test_a_slice_pins_its_own_contract_files_and_a_merged_slices_file_is_no_conflict(built_world):  # noqa: F811
+    tree, _ = built_world
+    names = {"merged.rs": "merged fixture\n", "active.rs": "active fixture\n"}
+    for name, text in names.items():
+        write(tree, name, text)
+    git(tree, "add", *names)
+    git(tree, "commit", "-qm", "pin contracts")
+    base = git(tree, "rev-parse", "HEAD")
+    current = sliced("S2", [
+        {"id": "S1", "title": "걷는 뼈대", "status": "merged", "modules": ["P1"], "requirements": ["R1"],
+         "contract": ["merged.rs"], "tests_head": base, "slice_base": base, "head": base,
+         "cases": [["tests", "test_merged_contract", "merged.rs"]]},
+        {"id": "S2", "title": "지출 목록", "status": "active", "modules": ["P2"], "requirements": ["R2"],
+         "contract": ["active.rs"], "tests_head": base, "slice_base": base, "head": base, "cases": []}])
+    assert oneshot_pins.pinning(o()) == (base, ["active.rs"])
+    # The merged slice's contract file lives on `main` and runs there as an ordinary regression check: changing it
+    # is no pin conflict of the slice being built, so no pin route deadlocks the build on another slice's file.
+    write(tree, "merged.rs", "the merged slice's fixture, corrected on main\n")
+    git(tree, "commit", "-qm", "main moved", "--", "merged.rs")
+    assert list(oneshot_pins.differences(tree, o())) == [] and oneshot_pins.pinned(tree, o()) == ""
+    with patch.object(handoff, "person") as routed:
+        assert not oneshot_pins.hold(tree, Turn(), current)
+    routed.assert_not_called()
+    assert oneshot_pins.regression(current) == [["tests", "test_merged_contract", "merged.rs"]]
+    # The active slice's own contract file is pinned at its own tests commit and refused when it changes.
+    write(tree, "active.rs", "changed fixture\n")
+    assert "active.rs" in oneshot_pins.pinned(tree, o())
+    with patch.object(handoff, "person") as routed:
+        assert oneshot_pins.hold(tree, Turn(), current)
+    assert routed.call_args[0][2][-1]["source"] == "pin-check"
+    assert [c["id"] for c in routed.call_args[0][2][-1]["answer"]["value"]["changes"]] == ["active.rs"]

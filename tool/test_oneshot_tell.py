@@ -1117,6 +1117,104 @@ def test_a_record_that_holds_nothing_refuses_only_its_own_tree(tmp_path):
                 oneshot_build.record(tmp_path / "elsewhere")   # every record is read for a tree no run owns
 
 
+def slice_design() -> dict:
+    """`DESIGN`'s parsed design with one more endpoint, serving a requirement no slice here owns."""
+
+    design = sheet.parsed(DESIGN)
+    design["api"] = [*design["api"], {"id": "P3", "method": "DELETE", "path": "/spendings/{id}",
+                                      "does": "지출 한 건을 지운다", "request": {}, "response": {}, "errors": [],
+                                      "depends_on": ["R3"]}]
+    return design
+
+
+def slice_reqs() -> list:
+    return [*REQS, {"id": "R3", "text": "지출 한 건을 지울 수 있다",
+                    "source": {"kind": "decision", "locator": "답 3"}, "status": "confirmed"}]
+
+
+SLICE_PLAN = [{"id": "S1", "title": "걷는 뼈대", "modules": ["P1"], "requirements": ["R1"]},
+              {"id": "S2", "title": "달별 목록", "modules": ["P2"], "requirements": ["R2"]}]
+
+
+def test_a_build_turn_carries_only_the_active_slices_defects_and_changed_items(world):  # noqa: F811
+    at("build", active_slice="S2", slices=SLICE_PLAN)
+    told = [{"text": "S1 의 결함", "ts": 1, "stage": "build", "slice": "S1", "defect": True},
+            {"text": "S2 의 결함", "ts": 2, "stage": "build", "slice": "S2", "defect": True},
+            {"text": "조각 밖의 결함", "ts": 3, "stage": "build", "defect": True}]
+    oneshot_spec.saved("budget", oneshot={
+        "told": told, "retold": [{"changed": ["R1", "R2", "P1", "P2"], "words": ["바꿔"]}],
+        "slices": [{**SLICE_PLAN[0]}, {**SLICE_PLAN[1], "tests_head": "t" * 40}]})
+    build = oneshot_tell.told(o(), "BUILD")
+    assert "S2 의 결함" in build and "S1 의 결함" not in build and "조각 밖의 결함" not in build
+    tests = oneshot_tell.tests_told(o(), "TESTS")
+    assert tests.split("changed:")[-1].splitlines()[0] == " R1, R2, P2."   # P1 is the other slice's: not this turn's
+    # Another slice's turn reads its own: the same words are not a defect of S1's build.
+    at("build", active_slice="S1", slices=SLICE_PLAN)
+    oneshot_spec.saved("budget", oneshot={"told": told})
+    assert "S1 의 결함" in oneshot_tell.told(o(), "BUILD") and "S2 의 결함" not in oneshot_tell.told(o(), "BUILD")
+
+
+def test_a_retell_keeps_the_active_slices_changed_tests_and_outside_calls(world):  # noqa: F811
+    design = slice_design()
+    design["outside"] = [
+        {"id": "X1", "target": "환율 API", "does": "환율을 받아 온다", "failure": "1로 계산한다",
+         "depends_on": ["R2", "P2"]},
+        {"id": "X2", "target": "번역 API", "does": "번역을 부른다", "failure": "원문을 둔다",
+         "depends_on": ["R3", "P3"]}]
+    at("build", active_slice="S2", design=design, slices=[
+        {"id": "S2", "title": "달별 목록", "modules": ["P2"], "requirements": ["R2"], "tests_head": "t" * 40}])
+    oneshot_spec.saved("budget", oneshot={
+        "retold": [{"changed": ["T1", "T2", "X1", "X2", "R3", "P2"], "words": ["바꿔"]}]})
+    tests = oneshot_tell.tests_told(o(), "TESTS")
+    # The slice's own changed test, outside call and endpoint. T1 names the shared requirement R1 but another
+    # slice's endpoint, and X2 names another slice's endpoint and requirement: both stay out.
+    assert tests.split("changed:")[-1].splitlines()[0] == " T2, X1, P2."
+
+
+def test_a_slices_first_tests_turn_is_no_retell_even_with_the_runs_old_tests_head(world):  # noqa: F811
+    at("build", active_slice="S2", tests_head="o" * 40, slices=SLICE_PLAN,
+       retold=[{"changed": ["R2"], "words": ["바꿔"]}])
+    text = oneshot_tell.tests_told(o(), "TESTS")
+    assert "The owner changed the design while it was being built" not in text
+    assert "design items that changed" not in text
+
+
+def test_a_defect_reported_for_a_slice_belongs_to_that_slice(world):  # noqa: F811
+    with patch.object(oneshot_build, "send", lambda *a: None):
+        at("build", active_slice="S2", slices=SLICE_PLAN)
+        oneshot_tell.tell("budget", oneshot_tell.Tell(text="이 조각에서만 보인다", defect=True))
+    assert o()["told"][-1]["slice"] == "S2" and o()["defects_pending"][-1]["slice"] == "S2"
+    assert "이 조각에서만 보인다" in oneshot_tell.told(o(), "BUILD")
+    oneshot_spec.saved("budget", oneshot={"active_slice": "S1"})
+    assert "이 조각에서만 보인다" not in oneshot_tell.told(o(), "BUILD")   # S1's build turn is another slice's
+
+
+def sliced_tell():
+    """Saved: a run on the slice S2, with a design and requirements a third unit owns too."""
+
+    at("build", active_slice="S2", design=slice_design(), slices=SLICE_PLAN)
+    oneshot_spec.saved("budget", requirements=slice_reqs())
+    return specs.load("budget", oneshot.BRANCH)
+
+
+def test_the_rewrite_prompt_carries_only_the_active_slices_requirements_and_design(world):  # noqa: F811
+    spec = sliced_tell()
+    text = oneshot_tell.rewrite_prompt(spec, ["R2 를 바꿔"], "webapp", review=False, answered_review=False)
+    assert "지출 한 건을 지운다" not in text and "지출 한 건을 지울 수 있다" not in text
+    assert "고른 달의 지출 목록을 돌려준다" in text and "지난 달 지출을 고르면 그 달 목록이 보인다" in text
+    assert "S2" in text and "docs/design/backend.md" in text and "docs/design/api.yaml" in text   # design stays readable
+
+
+def test_the_compacted_rewrite_prompt_indexes_only_the_active_slices_requirements(world):  # noqa: F811
+    from main import oneshot_tell_prompt
+    spec = sliced_tell()
+    with patch.object(oneshot_tell_prompt, "COMPACT_PROMPT_BYTES", 10):
+        text = oneshot_tell.rewrite_prompt(spec, ["R2 를 바꿔"], "webapp", review=False, answered_review=False)
+    index = text.split("Current requirement and design index:")[1]
+    assert "R2" in index and "P2" in index and "R3" not in index and "P3" not in index
+    assert "docs/design/backend.md" in text
+
+
 def test_rewrite_prompt_keeps_small_design_inline_and_compacts_large_design_with_instructions_first(world):  # noqa: F811
     at("build")
     spec = specs.load("budget", oneshot.BRANCH)

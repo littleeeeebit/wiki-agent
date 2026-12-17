@@ -1,4 +1,10 @@
-"""Contract pins shared by build verification and the turn-end routing hook."""
+"""Contract pins shared by build verification and the turn-end routing hook.
+
+`docs/plans/oneshot/26-pipeline-pr-slices.md` ("Slice-scoped review, pins and prompts") scopes them to the active
+slice: its `tests_head` and its own contract files, never the whole run's list. A merged slice's contract files
+live on `main` and run as ordinary regression checks there (`regression`), so a change to one is no pin conflict
+of the slice being built — that route is the cross-slice one.
+"""
 
 import subprocess
 import time
@@ -6,16 +12,35 @@ from pathlib import Path
 
 from common import errorlog
 
-from . import refactor_run, specs
+from . import oneshot_slice, refactor_run, specs
 from .oneshot_profile import turn_stage
 
 
+def pinning(o: dict) -> tuple[str, list[str]]:
+    """`(tests_head, contract)` the pins compare: the active slice's own, never the run's whole list. The run's
+    own for an unsliced run."""
+
+    s = oneshot_slice.current({"oneshot": o})
+    if s:
+        return str(s.get("tests_head") or ""), [str(n) for n in s.get("contract") or []]
+    return str(o.get("tests_head") or ""), [str(n) for n in o.get("contract") or []]
+
+
+def regression(spec: dict) -> list[list[str]]:
+    """The pinned cases of every slice already merged to `main`, as `[classname, name, file]`: the ordinary
+    regression checks a later slice's run reports and passes, never pins it may not touch."""
+
+    return [list(c) for s in oneshot_slice.merged(spec) for c in s.get("cases") or [] if isinstance(c, list)]
+
+
 def differences(path: Path, o: dict):
-    base = o["tests_head"]
+    base, names = pinning(o)
+    if not base:
+        yield "", "", "", "계약 테스트 커밋이 아직 없다 — 계약 테스트를 먼저 고정한다"
+        return
     if specs.sh(["git", "merge-base", "--is-ancestor", base, "HEAD"], path).returncode:
         yield "", "", "", f"HEAD 가 계약 테스트 커밋 {base[:12]} 위에 있지 않다"
         return
-    names = o["contract"]
     # Compare in one batch on the usual clean turn; use individual reads for errors and long Windows commands.
     before_ids, after_ids = [], []
     if names and sum(len(base) + len(n) + 5 for n in names) < 12000:
@@ -56,10 +81,12 @@ def pinned(path: Path, o: dict) -> str:
 
 def hold(path: Path, run, spec: dict) -> bool:
     """Route verified content differences independently of the builder's reply or escalation history."""
+
     from . import handoff
 
     o = spec["oneshot"]
-    if turn_stage(o) not in ("build", "build-front") or not o.get("tests_head") or not o.get("contract"):
+    base, names = pinning(o)
+    if turn_stage(o) not in ("build", "build-front") or not base or not names:
         return False
     past = spec.get("escalations") or []
     try:
@@ -70,7 +97,7 @@ def hold(path: Path, run, spec: dict) -> bool:
         return False
     if not changed or any(not after for _, _, after, _ in changed):
         return False
-    reason = (f"고정 기준 {o['tests_head']}에서 변경된 파일을 계약 테스트 단계에서 검토합니다. "
+    reason = (f"고정 기준 {base}에서 변경된 파일을 계약 테스트 단계에서 검토합니다. "
               "각 차이를 승인된 설계와 대조해 필요한 테스트 데이터 수정만 남기고, 그 밖의 차이는 복원하세요. "
               "기존 검증 조건과 실측 요구를 유지하고 계약 테스트를 다시 검증하세요.")
     changes = [{"id": name, "before": before, "after": after} for name, before, after, _ in changed]

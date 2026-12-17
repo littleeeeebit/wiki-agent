@@ -29,7 +29,7 @@ from test_oneshot_critique import on_r3
 from test_oneshot_device import DEVICE
 from test_oneshot_front_build import (CASES, CONTRACT, FEATURES, FREQUENCY, FRONT, GATE, RUNNER, Run, adapter, git,
                                       write)
-from test_oneshot_spec import PROFILE, fenced, world  # noqa: F401 — `world` is a fixture
+from test_oneshot_spec import PROFILE, REQS, fenced, world  # noqa: F401 — `world` is a fixture
 from test_specs import SUMMARIZED, Remote
 
 README = "# 가계부\n\n오늘 쓴 돈을 적는다.\n\n## 설치\n\n`uv sync`\n\n## 실행\n\n`uv run python -m app`\n"
@@ -1107,6 +1107,164 @@ def test_s8_sends_back_a_missing_or_wrong_release_table_and_a_failed_release_bui
     why = RELEASE_CHECKED(tree, spec(), git(tree, "rev-parse", "HEAD"), threading.Event())
     assert why == "`[release.android]` 의 정식 빌드 — 빌드 실패 — 1 로 끝났다"
     assert list((release.WORK / tree.name).iterdir()) == []
+
+
+# -- Step 26: a slice's own pull request metadata ----------------------------------------
+
+
+SLICE_DESIGN = {
+    "entities": [{"id": "E1", "name": "Spending", "depends_on": ["R1"]}],
+    "api": [{"id": "P1", "method": "POST", "path": "/spendings", "does": "지출 한 건을 적는다", "depends_on": ["R1"]},
+            {"id": "P2", "method": "GET", "path": "/spendings", "does": "고른 달의 지출 목록을 돌려준다",
+             "depends_on": ["R2", "E1"]}],
+    "flows": [], "assumptions": [], "tests": [], "outside": [],
+}
+
+
+def sliced_oneshot(head: str, worktree: str = "", **more) -> dict:
+    """A sliced `oneshot`: S1 merged on main, S2 active with its own branch, worktree, head and measurement."""
+
+    return {
+        "design": SLICE_DESIGN, "built_head": head, "working": None,
+        "slices": [
+            {"id": "S1", "title": "걷는 뼈대", "status": "merged", "branch": "oneshot-initial-s1", "worktree": worktree,
+             "modules": ["P1"], "requirements": ["R1"], "contract": ["test_solo.py", "test_total.py"],
+             "tests_head": head, "slice_base": head, "head": head,
+             "cases": [["t", "test_solo", "test_solo.py"]]},
+            {"id": "S2", "title": "달별 목록", "status": "active", "branch": "oneshot-initial-s2", "worktree": worktree,
+             "modules": ["P2"], "requirements": ["R2"], "contract": ["test_budget.py"],
+             "tests_head": head, "slice_base": head, "head": head,
+             "verify": {"smoke": ["separate"], "measure": ["R2"]},
+             "measures": [{"n": 12, "head": head, "owner": {"approve": True}}]},
+        ], "active_slice": "S2", **more}
+
+
+def sliced_github(remote, branch, *numbers):
+    """`remote`, with `gh pr list` answering these open pull requests from `branch` into `main`."""
+
+    rows = [{"number": n, "url": f"https://github.com/o/proj/pull/{n}", "headRefName": branch,
+             "baseRefName": "main", "isCrossRepository": False} for n in numbers]
+    return lambda args, cwd, timeout=60: (subprocess.CompletedProcess(args, 0, json.dumps(rows), "")
+                                          if args[:3] == ["gh", "pr", "list"] else remote(args, cwd, timeout))
+
+
+def test_the_draft_title_is_concise_korean_and_names_the_slice_or_area():
+    long = "가" * 200
+    said = oneshot_publish.title({"goal": long, "oneshot": {
+        "slices": [{"id": "S2", "title": "영상 분리와 배경 복구"}], "active_slice": "S2"}})
+    assert said == "원샷 S2 · 영상 분리와 배경 복구"
+    cut = oneshot_publish.title({"goal": long, "oneshot": {
+        "slices": [{"id": "S2", "title": long}], "active_slice": "S2"}})
+    assert len(cut) <= 80 and cut.startswith("원샷 S2 · ") and cut.endswith("…")
+    area = oneshot_publish.title({"goal": "가계부", "oneshot": {"intent": {"restated": "가계부를 쓴다."}}})
+    assert area == "원샷 백엔드 · 가계부를 쓴다." and "[초안]" not in area and len(area) <= 80
+    assert oneshot_publish.title({"goal": "가계부", "oneshot": {}}) == "원샷 백엔드 · 가계부"
+
+
+def test_the_draft_body_has_four_sections_and_no_requirement_dump():
+    head = "a" * 40
+    reqs = [*REQS, *[{"id": f"R{i}", "text": f"긴 요구 {i} " + "가" * 100} for i in range(3, 40)]]
+    text = oneshot_publish.body({"goal": "가계부", "requirements": reqs, "oneshot": sliced_oneshot(head)}, head)
+    lines = text.splitlines()
+    assert [line for line in lines if line.startswith("## ")] == [
+        "## 이 조각이 하는 일", "## 맡은 모듈과 요구", "## 검사와 실측", "## 막힌 것과 주인 결정"]
+    assert "긴 요구 3" not in text and "지출을 적으면 이번 달 합계에 더해진다" not in text   # no R1..Rn dump
+    assert len(text) < 2000
+    assert lines[1].startswith("S2 · 달별 목록") and "docs/design/backend.md" in lines[1]
+    assert "- P2 고른 달의 지출 목록을 돌려준다 — R1, R2" in text
+    assert "- 게이트 통과: aaaaaaaaaaaa (조각 계약 1개, 머지된 조각의 계약 2개 회귀)" in text
+    assert "- 스모크: separate 통과" in text and "- 실측: m12 승인 (aaaaaaaaaaaa)" in text
+    assert "- 없음" in text
+    # The owner's ruling and the slice's stop are the blockers the body tells.
+    oneshot = sliced_oneshot(head)
+    oneshot["slices"][1].update(stopped={"reason": "gate", "detail": "게이트가 빨갛다"},
+                                rulings={"amount validation": {"area": "amount validation", "keep": "build",
+                                                               "note": "음수는 나중에 본다"}})
+    blocked = oneshot_publish.blocked_lines({"oneshot": oneshot})
+    assert blocked == ["- 멈춤: 게이트가 빨갛다", "- 주인 결정 `amount validation`: 빌더 쪽 — 음수는 나중에 본다"]
+    # An unsliced run lists its own design's modules the same way, with no slice in the line.
+    plain = oneshot_publish.body({"goal": "가계부", "requirements": REQS, "oneshot": {"design": SLICE_DESIGN}}, head)
+    assert plain.splitlines()[1] == "원샷 백엔드 — 설계와 API: `docs/design/backend.md`, `docs/design/api.yaml`"
+    assert "- P1 지출 한 건을 적는다 — R1" in plain and "- P2 고른 달의 지출 목록을 돌려준다 — R1, R2" in plain
+    # A slice whose verify leaves measure out keeps the measurement line: only an explicit empty list means none.
+    open_ = {"oneshot": {"slices": [{"id": "S2", "title": "달별 목록"}], "active_slice": "S2", "measures": []}}
+    assert oneshot_publish.measure_line(open_, head) == "- 실측: 아직 없음"
+
+
+def test_a_slice_publishes_its_concise_title_and_four_section_body_and_refreshes_both(finished):
+    tree, _ = finished
+    head = git(tree, "rev-parse", "HEAD")
+    oneshot_spec.saved("budget", requirements=REQS, oneshot=sliced_oneshot(head, str(tree)))
+    remote = Remote()
+    with patch.object(specs, "sh", sliced_github(remote, "oneshot-initial-s2")):
+        pr = oneshot_publish.published("budget")
+    assert pr["number"] == 7 and pr["title"] == "원샷 S2 · 달별 목록"
+    created, = [c for c in remote.calls if c[:3] == ["gh", "pr", "create"]]
+    assert created[created.index("--title") + 1] == "원샷 S2 · 달별 목록" and "--draft" in created
+    assert "## 이 조각이 하는 일" in remote.body and "지출을 적으면" not in remote.body
+    assert o()["slices"][1]["pr"]["number"] == 7 and not o().get("pr1")
+    # A title edited at R1 reaches the open pull request on the next publish, with the body beside it.
+    slices = [{**s, "title": "달별 지출 목록"} if s["id"] == "S2" else s for s in o()["slices"]]
+    oneshot_spec.saved("budget", oneshot={"slices": slices})
+    with patch.object(specs, "sh", sliced_github(remote, "oneshot-initial-s2", 7)):
+        again = oneshot_publish.published("budget")
+    edit, = [c for c in remote.calls if c[:3] == ["gh", "pr", "edit"]]
+    assert edit[edit.index("--title") + 1] == "원샷 S2 · 달별 지출 목록" and "--body-file" in edit
+    assert again["title"] == "원샷 S2 · 달별 지출 목록" and "달별 지출 목록" in remote.body
+    # The same title and body again sends no edit: the publication compares before writing.
+    with patch.object(specs, "sh", sliced_github(remote, "oneshot-initial-s2", 7)):
+        oneshot_publish.published("budget")
+    assert len([c for c in remote.calls if c[:3] == ["gh", "pr", "edit"]]) == 1
+
+
+def test_a_slice_publication_keeps_what_another_slice_wrote_while_it_ran(finished):
+    tree, _ = finished
+    head = git(tree, "rev-parse", "HEAD")
+    oneshot_spec.saved("budget", requirements=REQS, oneshot=sliced_oneshot(head, str(tree)))
+    remote = Remote()
+    written = sliced_github(remote, "oneshot-initial-s2")
+
+    def racing(args, cwd, timeout=60):   # another slice changes while GitHub is being written
+        if args[:3] == ["gh", "pr", "create"]:
+            oneshot_spec.saved("budget", oneshot={"slices": [
+                {**s, "status": "stopped"} if s["id"] == "S1" else s for s in o()["slices"]]})
+        return written(args, cwd, timeout)
+    with patch.object(specs, "sh", racing):
+        pr = oneshot_publish.published("budget")
+    assert pr["number"] == 7 and o()["slices"][1]["pr"]["number"] == 7
+    assert o()["slices"][0]["status"] == "stopped" and o()["slices"][0]["title"] == "걷는 뼈대"
+
+
+def test_a_slice_with_no_built_head_stops_instead_of_pushing_the_runs_commit(finished):
+    tree, _ = finished
+    head = git(tree, "rev-parse", "HEAD")
+    oneshot = sliced_oneshot(head, str(tree))
+    oneshot["slices"][1]["head"] = ""
+    oneshot["built_head"] = "f" * 40   # an older run-level head, as a rescued monolith keeps
+    oneshot_spec.saved("budget", requirements=REQS, oneshot=oneshot)
+    remote = Remote()
+    with patch.object(specs, "sh", sliced_github(remote, "oneshot-initial-s2")), \
+            pytest.raises(ValueError, match="빌드를 통과한 HEAD"):
+        oneshot_publish.published("budget")
+    assert not remote.pushes() and not remote.created()
+
+
+def test_a_slice_without_a_branch_checks_the_runs_branch_for_a_draft(finished):
+    tree, _ = finished
+    head = git(tree, "rev-parse", "HEAD")
+    oneshot = sliced_oneshot(head, str(tree))
+    oneshot["slices"][1]["branch"] = ""
+    oneshot_spec.saved("budget", requirements=REQS, oneshot=oneshot)
+    remote = Remote()
+    written, listed = sliced_github(remote, "oneshot-initial"), []
+
+    def sh(args, cwd, timeout=60):
+        if args[:3] == ["gh", "pr", "list"]:
+            listed.append(args)
+        return written(args, cwd, timeout)
+    with patch.object(specs, "sh", sh):
+        assert oneshot_publish.unready(spec(), Path(tree)) == ""
+    assert listed and listed[0][listed[0].index("--head") + 1] == "oneshot-initial"
 
 
 def test_an_android_app_whose_release_table_fails_is_sent_back_before_its_apk_is_frozen(android, monkeypatch):

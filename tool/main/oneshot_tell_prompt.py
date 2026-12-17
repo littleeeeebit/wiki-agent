@@ -4,7 +4,7 @@ import json
 import re
 from pathlib import Path
 
-from . import oneshot_convergence, oneshot_sheet as sheet, oneshot_spec, specs
+from . import oneshot_convergence, oneshot_sheet as sheet, oneshot_slice, oneshot_spec, specs
 
 
 REMOVED = "oneshot-removed"
@@ -103,18 +103,27 @@ def rewrite_prompt(spec: dict, said: list, kind, *, review: bool, answered_revie
         instructions += ("\nIf the owner's supplied input resolves the question under the current design, return "
                          "a single oneshot-plan JSON string stating which input to verify and the next authorized "
                          "implementation step. Preserve spent rights and require the normal verification.")
-    classic = oneshot_spec.design_text(spec) + f"\nThe current design:\n\n{json.dumps(o['design'], ensure_ascii=False)}" + instructions
+    # The active slice's part of the design and its requirements: another slice's items stay in the committed
+    # design files, which the prompt names so the model can still read them.
+    design, reqs = oneshot_slice.part(spec)
+    s = oneshot_slice.current(spec)
+    scoped = {**spec, "requirements": reqs, "oneshot": {**o, "design": design}}
+    note = (f"\nThis run builds the slice `{s['id']}` — {' '.join(str(s.get('title') or '').split())}. Below is that "
+            f"slice's part of the design and its requirements; the committed design files "
+            f"({', '.join(oneshot_spec.design_files(o))}) stay readable for everything outside it.\n" if s else "")
+    classic = (oneshot_spec.design_text(scoped) + note
+               + f"\nThe current design:\n\n{json.dumps(design, ensure_ascii=False)}" + instructions)
     if len(classic.encode("utf-8")) <= COMPACT_PROMPT_BYTES:
         return classic
     files = list(oneshot_spec.design_files(o))
     if spec.get("worktree"):
         present = [f for f in files if (Path(spec["worktree"]) / f).is_file()]
         files = present or files
-    included, omitted = _referenced_items(spec, said_json, kind)
+    included, omitted = _referenced_items(scoped, said_json, kind)
     parts = [
         f"The owner's sentence:\n\n{o['sentence']}\n\nThe confirmed restatement:\n\n"
         f"{json.dumps(o['intent'], ensure_ascii=False)}\n\nThe environment profile and the stack:\n\n"
-        f"{oneshot_spec.environment(o)}" + instructions,
+        f"{oneshot_spec.environment(o)}" + note + instructions,
         "\nThe full current design is too large to inline here without input truncation. "
         f"Committed design files in the worktree hold the full specification and contracts: {', '.join(files)}. "
         "Use your repository read/grep tools to inspect any item not inlined below before changing it. "
@@ -125,7 +134,7 @@ def rewrite_prompt(spec: dict, said: list, kind, *, review: bool, answered_revie
     if omitted:
         parts.append("\nReferenced items omitted from inline JSON due to size (read from the committed design files): "
                      + ", ".join(omitted))
-    parts.append("\nCurrent requirement and design index:\n\n" + _compact_index(spec))
+    parts.append("\nCurrent requirement and design index:\n\n" + _compact_index(scoped))
     return "\n".join(parts)
 
 
