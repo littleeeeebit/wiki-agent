@@ -437,7 +437,7 @@ class ChatSession(AntigravitySession, DeepSeekSession):
             self._spawn_agy()
             return True
         if self.is_deepseek:
-            self._spawn_dsh()
+            self._spawn_dsh(TURN_TIMEOUT)
             return True
         return False
 

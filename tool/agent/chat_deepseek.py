@@ -120,7 +120,7 @@ class DeepSeekSession:
             return "workspace-write"
         return "read-only"
 
-    def _spawn_dsh(self) -> None:
+    def _spawn_dsh(self, timeout: float) -> None:
         held = deepseek.relay()
         mod = sys.modules.get("agent.chat_session")
         cli_cmd = mod.cli_command if mod is not None else __import__("agent.chat_local", fromlist=["cli_command"]).cli_command
@@ -132,6 +132,7 @@ class DeepSeekSession:
         self._dsh_token = uuid.uuid4().hex
         run_env = deepseek_dsh.dsh_environment(named, held.url, self._dsh_token, self._dsh_permission_mode())
         deepseek_dsh.ensure_purge_profile(dsh_cmd, run_env)
+        run_env["WIKI_DSH_IDLE_MS"] = str(timeout * 1000)
 
         private = tempfile.TemporaryDirectory(prefix="wiki-dsh-")
         self._dsh_private = private
