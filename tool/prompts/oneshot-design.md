@@ -15,7 +15,9 @@ validates your blocks and writes the design documents itself.
 
 ## What you return
 
-A short answer, then exactly these six fenced blocks, each JSON:
+A short answer, then exactly these six fenced blocks, each with the block name
+as the fence info string (for example ```` ```oneshot-entities ````, not
+```` ```json ````) and JSON as its body:
 
 - `oneshot-entities`: `[{"id": "E1", "name": "…", "fields": [{"name": "…", "type": "…", "rule": "…", "key": true}], "relations": ["…"], "depends_on": ["R1"]}]`
 - `oneshot-api`: `[{"id": "P1", "method": "GET", "path": "/…", "does": "…", "request": {"field": "type"}, "response": {"field": "type"}, "errors": ["404"], "depends_on": ["R1", "E1"]}]`

@@ -29,7 +29,9 @@ The kinds mean:
 
 ## What you return
 
-A short answer, then exactly these fenced blocks, each JSON:
+A short answer, then exactly these fenced blocks, each with the block name as
+the fence info string (for example ```` ```oneshot-modules ````, not
+```` ```json ````) and JSON as its body:
 
 - `oneshot-modules`: `[{"id": "M1", "name": "…", "contract": "…", "inputs": {"name": "type"}, "outputs": {"name": "type"}, "errors": ["…"], "state": "…", "stores": "…", "calls": ["M2", "X1"], "depends_on": ["R1"]}]`
 - `oneshot-outside`: `[{"id": "X1", "target": "…", "does": "…", "failure": "…", "depends_on": ["R3"], "needs": [{"id": "N1", "what": "…", "kind": "secret", "env": "SERVICE_API_KEY"}]}]`

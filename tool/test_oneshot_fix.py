@@ -107,3 +107,67 @@ def test_a_refused_continuation_is_kept_joined_so_the_next_resume_never_reads_it
     assert "oneshot-modules" in Path(oneshot.load(rid)["pending_answer"]["final"]).read_text(encoding="utf-8")
     assert say(optional_m, "```oneshot-modules\n{\"m\": 2}\n```\n") == ({"m": 2}, {"a": 2}) and len(asked) == 3
     assert "Do not write it again whole" in asked[2]
+
+
+def test_labeled_json_fences_and_prose_labeled_fix_replies_are_normalized(turns):
+    """moss-image-tagger, 2026-12-17: DeepSeek wrote `oneshot-entities\\n\\n```json` and on fix wrote
+    `` `oneshot-entities`를 다시 적습니다.\\n\\n```json ``; both must parse and merge cleanly."""
+
+    say, asked, rid = turns
+    labeled = (
+        "요약입니다.\n\n"
+        "oneshot-modules\n\n```json\n{\"m\": 1}\n```\n\n"
+        "### `oneshot-api`:\n```json\n{\"a\": 1}\n```\n"
+    )
+    assert say(needs_m, labeled) is None
+    assert "M1 을 고쳐라" in oneshot.load(rid)["stopped"]["detail"]
+    prose_fix = "`oneshot-modules`를 온전한 JSON 코드 펜스로 다시 적습니다.\n\n```json\n{\"m\": 2}\n```\n"
+    assert say(needs_m, prose_fix) == ({"m": 2}, {"a": 1}) and len(asked) == 2
+    assert "rather than ```json" in asked[1]
+
+
+def test_normalized_handles_tagged_fences_without_touching_inner_code_or_existing_canonical_blocks():
+    from main import oneshot_spec
+
+    tagged = "```json oneshot-modules\n{\"m\": 1}\n```\n```oneshot-api json\n{\"a\": 2}\n```\n"
+    assert oneshot.block(tagged, "oneshot-modules") == {"m": 1}
+    assert oneshot.block(tagged, "oneshot-api") == {"a": 2}
+    assert oneshot_spec.blocks(tagged) == {"oneshot-modules": {"m": 1}, "oneshot-api": {"a": 2}}
+
+    inner = "```text\noneshot-api\n```\n"
+    assert oneshot.normalized(inner) == inner
+
+    with_canonical = (
+        "`oneshot-api` 예시입니다.\n\n```json\n{\"example\": true}\n```\n\n"
+        "```oneshot-api\n{\"a\": 9}\n```\n"
+    )
+    assert oneshot.block(with_canonical, "oneshot-api") == {"a": 9}
+
+
+def test_refused_fix_with_no_blocks_still_keeps_pending_answer_instead_of_claiming_save_failed(turns):
+    """moss-image-tagger, 2026-12-17: when a fix turn had no recognized blocks, `whole()` returned empty,
+    dropping `final` so `pending()` threw away `pending_answer` and said `저장하지도 못했다`."""
+
+    say, _, rid = turns
+    assert say(two_blocks, "블록 없는 첫 답입니다.") is None
+    first = oneshot.load(rid)
+    assert first.get("pending_answer") and "저장하지도 못했다" not in first["stopped"]["detail"]
+
+    assert say(two_blocks, "여전히 블록이 없는 수정 답입니다.") is None
+    second = oneshot.load(rid)
+    assert "저장하지도 못했다" not in second["stopped"]["detail"]
+    assert second.get("pending_answer") and Path(second["pending_answer"]["final"]).is_file()
+    assert len(second["answers_saved"]) == 2
+
+
+def test_pending_keeps_streamed_copy_when_final_file_is_absent(turns, tmp_path):
+    _, _, rid = turns
+    store = oneshot.run_store(rid)
+    streamed = tmp_path / "refused-design-1-streamed.txt"
+    streamed.write_text("streamed only", encoding="utf-8")
+    oneshot.pending(store, "design", "oneshot-entities", "q", {"streamed": str(streamed)},
+                    {"asked": {"model": "deepseek-flash", "effort": ""}}, "이유", None)
+    saved = oneshot.load(rid)
+    assert "저장하지도 못했다" not in saved["stopped"]["detail"]
+    assert saved["pending_answer"]["final"] == str(streamed)
+    assert saved["pending_answer"]["streamed"] == str(streamed)
