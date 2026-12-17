@@ -142,6 +142,7 @@ def unanswered(o: dict, stack: list[dict]) -> list[str]:
 
 
 def spec_turn(final: str, spec: dict):
+    final = oneshot.normalized(final)
     found = {m.group(1): m.group(2) for m in oneshot.BLOCK.finditer(final)}
     if "oneshot-spec" not in found:
         raise ValueError("`oneshot-spec` 블록이 하나 있어야 한다")
@@ -238,7 +239,7 @@ def blocks(final: str) -> dict:
     """Every fenced block of an answer, each once and each JSON."""
 
     found = {}
-    for m in oneshot.BLOCK.finditer(final):
+    for m in oneshot.BLOCK.finditer(oneshot.normalized(final)):
         if m.group(1) in found:
             raise ValueError(f"`{m.group(1)}` 블록이 둘 이상이다")
         try:

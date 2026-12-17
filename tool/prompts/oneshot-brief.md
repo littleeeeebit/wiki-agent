@@ -22,7 +22,8 @@ the owner sees it.
 
 ## R1: what you return
 
-A short answer, then one fenced `oneshot-brief` block, JSON:
+A short answer, then one fenced block opened with ```` ```oneshot-brief ````
+(not ```` ```json ````), with JSON as its body:
 
 `{"sections": [{"name": "한 줄", "text": "…"}, …], "confirm": [{"key": "R11", "text": "…"}, …]}`
 

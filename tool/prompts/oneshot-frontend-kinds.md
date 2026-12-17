@@ -27,7 +27,9 @@ of items to replace.
 
 ## What you return
 
-A short answer, then exactly these four fenced blocks, each JSON:
+A short answer, then exactly these four fenced blocks, each with the block name
+as the fence info string (for example ```` ```oneshot-screens ````, not
+```` ```json ````) and JSON as its body:
 
 - `oneshot-screens`: `[{"id": "S1", "kind": "webapp", "route": "/", "purpose": "…", "features": ["history"], "primary": true, "reached": "start"}, {"id": "S2", "kind": "android", "surface": "overlay", "purpose": "…", "features": ["start-translation"], "primary": true, "reached": "start"}, {"id": "S3", "kind": "desktop", "surface": "floating", "purpose": "…", "features": ["start-translation"], "primary": true, "reached": "start"}]`
 - `oneshot-states`: `[{"screen": "S1", "empty": "…", "loading": "…", "error": "…", "full": "…"}]`, one per screen
