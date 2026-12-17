@@ -27,6 +27,8 @@ def next_mode(o: dict) -> str:
     nothing since; else `auto`: the owner is called only when a machine has nothing left to find."""
 
     last = (o.get("measures") or [None])[-1]
+    if oneshot_contract.owner_approval(o):
+        return "auto"
     return "owner" if last and last.get("mode") == "auto" and last["status"] == "passed" \
         and last["head"] == o.get("built_head") and not oneshot_contract.missing_evidence(o, last) else "auto"
 

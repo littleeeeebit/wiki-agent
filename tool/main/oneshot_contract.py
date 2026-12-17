@@ -122,6 +122,25 @@ def missing_evidence(o: dict, record: dict) -> str:
     return ""
 
 
+def owner_approval(o: dict) -> dict | None:
+    """The latest owner decision applies across rebuilds of this run."""
+    last = next((m for m in reversed(o.get("measures") or []) if m.get("owner")), None)
+    return last if last and last["owner"].get("approve") is True else None
+
+
+def measured(o: dict, head: str) -> dict | None:
+    """Keep the owner's decision separate from the latest build's required evidence."""
+    last = (o.get("measures") or [None])[-1]
+    if not head or not last or last.get("head") != head or missing_evidence(o, last):
+        return None
+    if last.get("n") is not None and last["n"] == o.get("measure_restart_after"):
+        return None
+    approval = owner_approval(o)
+    if approval and (last is approval or last.get("mode") == "auto" and last.get("status") == "passed"):
+        return last
+    return None
+
+
 AD_SCENARIOS = ["packaged_food", "game", "prepared_food", "franchise", "cosmetics"]
 
 

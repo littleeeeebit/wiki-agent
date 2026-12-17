@@ -23,6 +23,7 @@ from pathlib import Path
 from fastapi import HTTPException
 
 from . import oneshot, oneshot_slice, oneshot_spec, prerequisite_review, specs, work
+from .oneshot_contract import measured, owner_approval
 
 TITLE_LIMIT = 80       # the draft pull request's title, Korean, never the raw goal cut wherever it lands
 MAX_IDS = 240          # characters of requirement ids on one line: the body stays bounded however many there are
@@ -160,9 +161,15 @@ def measure_line(spec: dict, head: str) -> str:
 
     if not oneshot_slice.verifying(spec):
         return "- 실측: 없음 — 게이트와 스모크만 확인한다"
-    approved = next((m for m in reversed(oneshot_slice.measures(spec))
-                     if m.get("head") == head and (m.get("owner") or {}).get("approve")), None)
-    return f"- 실측: m{approved.get('n', '?')} 승인 ({str(head)[:12]})" if approved else "- 실측: 아직 없음"
+    o = oneshot_slice.reading(spec)
+    current = measured(o, head)
+    if not current:
+        return "- 실측: 아직 없음"
+    owner = owner_approval(o)
+    if current is owner:
+        return f"- 실측: m{current.get('n', '?')} 승인 ({head[:12]})"
+    return (f"- 실측: m{current.get('n', '?')} 자동 통과 ({head[:12]}) · "
+            f"m{owner.get('n', '?')} 주인 승인 ({owner['head'][:12]})")
 
 
 def check_lines(spec: dict, head: str) -> list[str]:

@@ -29,7 +29,7 @@ from fastapi import HTTPException
 
 from . import (connect, oneshot, oneshot_android, oneshot_calls, oneshot_escalate, oneshot_logs, oneshot_lost,
                oneshot_needs, oneshot_owner_data, oneshot_pins, oneshot_spec, oneshot_switch, runtime, specs, work)
-from .oneshot_contract import (Remeasure, candidate_changed, cases, deferred, evidence_contract, green, missing_evidence,
+from .oneshot_contract import (Remeasure, candidate_changed, cases, deferred, evidence_contract, green, measured, missing_evidence,
                                named as named, planned, red, reported)
 from .oneshot_pins import pinned as pinned
 from .oneshot_owner_data import floor_stopped, unless_stopped
@@ -981,8 +981,7 @@ def held(path: Path, run, spec: dict, verdict: dict, also=lambda found: "") -> s
 
     o = spec["oneshot"]
     if o.get("stage") in ("build-front", "pr") and deferred(o):
-        approved = next((m for m in reversed(o.get("measures") or []) if m.get("head") == o.get("built_head")
-                         and (m.get("owner") or {}).get("approve")), {})
+        approved = measured(o, o.get("built_head")) or {}
         if why := missing_evidence(o, approved):
             return why
         if candidate_changed(path, approved["head"], verdict["head"]):

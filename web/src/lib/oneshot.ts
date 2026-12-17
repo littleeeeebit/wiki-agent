@@ -170,7 +170,7 @@ export type MeasureView = {
             evaluation?: { target: string; gate: string; criteria: string[]; min_score?: number; retry?: string | string[] } }[] } | null
   error: string; runs: MeasureRun[]; pr: { number: number; url: string } | null; head: string
   /** The measurement [실측 시작] runs next: the server's own until it passes, then the owner's once. */
-  next: 'auto' | 'owner'
+  next: 'auto' | 'owner' | 'review'
   /** The most recent failed episode. Its retry rule determines the next starting point. */
   episode_from?: string | null
   /** The measurement running now (`oneshot_kept.shown`): its number, whose, its start in epoch seconds, while its
