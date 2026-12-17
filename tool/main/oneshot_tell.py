@@ -23,7 +23,7 @@ from pydantic import BaseModel
 
 from common import errorlog
 
-from . import oneshot, oneshot_build, oneshot_sheet as sheet, oneshot_spec, runtime, work
+from . import oneshot, oneshot_build, oneshot_sheet as sheet, oneshot_slice, oneshot_spec, runtime, work
 from .oneshot_profile import STAGE_ORDER
 from .oneshot_tell_prompt import (
     COMPACT_INDEX_BYTES as COMPACT_INDEX_BYTES, COMPACT_ITEMS_BYTES as COMPACT_ITEMS_BYTES,
@@ -70,9 +70,17 @@ AGAIN = ("The owner changed the design while it was being built, and the design 
          "unskipped. Close with the same block as before, naming every contract file.\n\n")
 
 
+def with_slice(o: dict, word: dict) -> dict:
+    """`word` marked with the slice it was said for, when the run has an active slice: a sliced run's turns read
+    their own slice's words only."""
+
+    return {**word, "slice": o["active_slice"]} if o.get("active_slice") else word
+
+
 def told(o: dict, text: str) -> str:
     """A work turn's `text` with what the owner said during the build, which the design now follows, and the line
-    that they watch and can be asked."""
+    that they watch and can be asked. The defects are the active slice's own: a defect another slice's build turn
+    carries is no defect of this one."""
 
     words = []
     recent = [r for r in o.get("retold") or [] if r.get("scope") != "maintenance"][-3:]
@@ -81,7 +89,9 @@ def told(o: dict, text: str) -> str:
         if len(json.dumps([*previous, *words], ensure_ascii=False, indent=2)) > MAX_HISTORY:
             break
         words = [*previous, *words]
-    seen = [w["text"] for w in o.get("told") or [] if w.get("defect")]   # `reported`: no design changed for these
+    sid = o.get("active_slice") or ""
+    seen = [w["text"] for w in o.get("told") or []   # `reported`: no design changed for these
+            if w.get("defect") and (not sid or w.get("slice") == sid)]
     return text + ("\n\nDuring the build the owner said this, in their own words, and the design was rewritten to "
                    f"follow it (recent entries only; docs/design/ is the current contract and older entries remain "
                    f"in the run's audit history):\n\n{json.dumps(words, ensure_ascii=False, indent=2)}\n" if words else "") + (
@@ -91,10 +101,16 @@ def told(o: dict, text: str) -> str:
 
 
 def tests_told(o: dict, text: str) -> str:
-    """The tests turn's: after a design changed mid-build, the tests and the code exist already."""
+    """The tests turn's: after a design changed mid-build, the tests and the code exist already. The changed items
+    are the active slice's own, so a turn is never sent to another slice's tests."""
 
-    changed = ((o.get("retold") or [{}])[-1].get("changed") or []) if o.get("tests_head") else []
-    return told(o, (AGAIN if o.get("tests_head") else "") + (
+    s = oneshot_slice.current({"oneshot": o})
+    pinned = o.get("tests_head") or (s.get("tests_head") if s else "")
+    changed = ((o.get("retold") or [{}])[-1].get("changed") or []) if pinned else []
+    mine = oneshot_slice.owns(o)
+    if mine is not None:
+        changed = [i for i in changed if str(i) in mine]
+    return told(o, (AGAIN if pinned else "") + (
         f"The design items that changed: {', '.join(changed)}.\n\n" if changed else "") + text)
 
 
@@ -174,7 +190,8 @@ def take(repo: str, text: str, asked: list[dict] = (), turn: str = "", contract:
         if o.get("stage") not in OPEN:
             raise HTTPException(409, "설계를 승인한 뒤부터 주인 화면 회차(R3)까지 구현 에이전트에게 말할 수 있다")
         stage = o["stage"]
-        said, stop = {"text": text, "ts": time.time(), "stage": stage, "into_turn": False}, o.get("stopped") or {}
+        # A word belongs to the slice it was said for: a sliced run's turns read their own slice's words only.
+        said, stop = with_slice(o, {"text": text, "ts": time.time(), "stage": stage, "into_turn": False}), o.get("stopped") or {}
         if asked:
             if stop.get("reason") == "asked":
                 key, current, valid = "answers", turn, turn == stop.get("turn")
@@ -187,11 +204,12 @@ def take(repo: str, text: str, asked: list[dict] = (), turn: str = "", contract:
                 raise HTTPException(409, "지금 답할 질문이 아니다 — 지금 요청한 입력에 답하라")
             if any(w.get("asked") and w.get(key) == current for w in o.get("tell_pending") or []):
                 raise HTTPException(409, "이 질문의 답은 이미 받았다 — 설계에 반영되는 중이다")
-        word = {"text": text, "stage": stage, "ts": said["ts"], **({"asked": asked} if asked else {}),
-                **({"contract": True} if contract else {}), **({"fixtures_only": True} if fixtures_only else {}),
-                **({"binding": binding} if binding else {}), **({"plan_only": True} if plan_only else {}),
-                # said to a run stopped on its question: the answer (naming that turn), which `answered` hands on
-                **({"answers": stop.get("turn") or True} if stop.get("reason") == "asked" else {})}   # as it lets go
+        word = with_slice(o, {
+            "text": text, "stage": stage, "ts": said["ts"], **({"asked": asked} if asked else {}),
+            **({"contract": True} if contract else {}), **({"fixtures_only": True} if fixtures_only else {}),
+            **({"binding": binding} if binding else {}), **({"plan_only": True} if plan_only else {}),
+            # said to a run stopped on its question: the answer (naming that turn), which `answered` hands on
+            **({"answers": stop.get("turn") or True} if stop.get("reason") == "asked" else {})})   # as it lets go
         if stop.get("reason") == "design_input":
             word["review_key"] = stop["review_key"]
             word["asked"] = asked or [{"question": stop["detail"], "answer": text}]
@@ -358,7 +376,7 @@ def reported(repo: str, text: str) -> dict:
 
     def change(spec: dict):
         o = spec["oneshot"]
-        said = {"text": text, "ts": time.time(), "stage": o["stage"], "into_turn": False, "defect": True}
+        said = with_slice(o, {"text": text, "ts": time.time(), "stage": o["stage"], "into_turn": False, "defect": True})
         o = oneshot_spec.saved(repo, oneshot={"told": [*(o.get("told") or []), said],
                                               "defects_pending": [*(o.get("defects_pending") or []), said]})["oneshot"]
         if o.get("working") in BUILDS and steered(spec, text, defect=True):   # a build turn fixes it now

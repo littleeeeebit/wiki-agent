@@ -731,6 +731,6 @@ endpoints; each spec's own `escalate` names its predecessor.
 | Step | What | Status |
 | --- | --- | --- |
 | 26a | `oneshot-slice-dag-and-auto-merge`: the S3 slice plan and its checks, per-slice branch, worktree and PR lifecycle, the walking-skeleton S5 entry, and the isolated R1-authorized auto-merge; one pull request | Not started |
-| 26b | `oneshot-slice-pr-metadata-and-scoping`: slice-scoped PR title and body, `slice_base..HEAD` review diffs, slice-scoped contract pins and prompts; one pull request | Not started |
+| 26b | `oneshot-slice-pr-metadata-and-scoping`: slice-scoped PR title and body, `slice_base..HEAD` review diffs, slice-scoped contract pins and prompts; one pull request | In this pull request |
 | 26c | `oneshot-cross-slice-fix-and-rescue`: targeted fix pull requests off `main` with pause and resume, and the checkpoint-and-split rescue endpoint; one pull request | Not started |
 | 26d | `oneshot-slice-ui-and-e2e-verify`: slice progress, the R1 slice plan and authorization, the rescue action, and API and browser verification; one pull request | Not started |

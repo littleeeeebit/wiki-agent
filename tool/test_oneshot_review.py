@@ -875,3 +875,89 @@ def test_a_finding_for_a_later_kind_build_does_not_block_and_reaches_that_build(
     assert "자막 창이 없다" not in sent[-1][2].split("```json")[1].split("```")[0]
     assert o()["later"][0]["kind"] == "webapp"
     assert "자막 창을 만든다" in oneshot_review.later_text(o(), ["webapp"]) and not oneshot_review.later_text(o(), ["android"])
+
+
+# -- Step 26: one slice's review ------------------------------------------------------
+
+
+def slice_design() -> dict:
+    """`DESIGN`'s parsed design with one more endpoint, serving a requirement no slice here owns."""
+
+    design = sheet.parsed(DESIGN)
+    design["api"] = [*design["api"], {"id": "P3", "method": "DELETE", "path": "/spendings/{id}",
+                                      "does": "지출 한 건을 지운다", "request": {}, "response": {}, "errors": [],
+                                      "depends_on": ["R3"]}]
+    return design
+
+
+def slice_reqs() -> list:
+    return [*REQS, {"id": "R3", "text": "지출 한 건을 지울 수 있다",
+                    "source": {"kind": "decision", "locator": "답 3"}, "status": "confirmed"}]
+
+
+def slice_refusal(head: str, reason: str, area: str) -> dict:
+    return {"verdict": "refuse", "head": head, "findings": [
+        {"location": "budget_app.py:1", "severity": "P1", "reason": reason, "evidence": "1행", "area": area,
+         "breaks": ["R2"]}]}
+
+
+def test_a_slices_review_diffs_from_its_slice_base_and_reads_only_its_own_part(reviewed):
+    tree, _, _ = reviewed
+    merged = git(tree, "rev-parse", "HEAD")   # S1's own commit, merged to main before S2 was cut
+    (tree / "merged_only.py").write_text("def earlier():\n    return 1\n", encoding="utf-8")
+    git(tree, "add", "merged_only.py")
+    git(tree, "commit", "-m", "S1 merged")
+    slice_base = git(tree, "rev-parse", "HEAD")
+    (tree / "budget_app.py").write_text("def add(amount):\n    return amount + 0\n", encoding="utf-8")
+    git(tree, "add", "budget_app.py")
+    git(tree, "commit", "-m", "S2 builds")
+    head = git(tree, "rev-parse", "HEAD")
+    oneshot_spec.saved("budget", requirements=slice_reqs(), oneshot={
+        "design": slice_design(), "built_head": head, "measures": [approved(head)],
+        "reviews": [slice_refusal(merged, "다른 조각의 거절", "other area")],
+        "slices": [
+            {"id": "S1", "title": "걷는 뼈대", "status": "merged", "modules": ["P1"], "requirements": ["R1"],
+             "contract": ["test_budget.py"], "tests_head": merged, "slice_base": merged, "head": merged,
+             "cases": []},
+            {"id": "S2", "title": "달별 목록", "status": "active", "modules": ["P2"], "requirements": ["R2"],
+             "contract": ["test_budget.py"], "tests_head": slice_base, "slice_base": slice_base, "head": head,
+             "reviews": [slice_refusal(slice_base, "이 조각의 이전 거절", "old area")]},
+        ], "active_slice": "S2"})
+    heard, asking = answers(verdict(head, "approve"))
+    with asking:
+        oneshot_review.review("budget")
+    assert o()["stage"] == "split"
+    role, text, where = heard[0]
+    frozen = next(oneshot_spec.store("budget").folder.glob("review-*.diff")).read_text(encoding="utf-8")
+    assert "budget_app.py" in frozen and "merged_only.py" not in frozen   # slice_base..HEAD, never start_head..HEAD
+    assert f"slice base `{slice_base}`" in text
+    assert "이 조각의 이전 거절" in text and "다른 조각의 거절" not in text
+    # Its own part of the design and requirements: what P2 reaches, and what rests on it. P1, P3 and R3 stay in the
+    # committed design files.
+    assert "고른 달의 지출 목록을 돌려준다" in text and "지출 한 건을 적는다" not in text
+    assert "test_a_month_lists_its_spendings" in text and "test_spending_adds_to_the_total" not in text
+    assert "지출 한 건을 지운다" not in text and "지출 한 건을 지울 수 있다" not in text
+    assert "지난 달 지출을 고르면 그 달 목록이 보인다" in text   # R2, the slice's own requirement
+    assert "지출을 적으면 이번 달 합계에 더해진다" in text       # R1, which R2 depends on
+    assert "docs/design/backend.md" in text and "docs/design/api.yaml" in text
+
+
+@pytest.mark.parametrize("verify, measured, stage", [
+    ({"smoke": ["separate"], "measure": []}, False, "split"),      # gate and smoke alone: no measurement needed
+    ({"smoke": [], "measure": ["R2"]}, False, "measure"),         # it measures, and this head has none approved
+    ({"smoke": [], "measure": ["R2"]}, True, "split"),            # its own slice's approved measurement counts
+])
+def test_a_slice_is_reviewed_without_a_measurement_only_when_its_verify_names_none(reviewed, verify, measured, stage):
+    tree, head, _ = reviewed
+    oneshot_spec.saved("budget", oneshot={"measures": [], "slices": [
+        {"id": "S2", "title": "달별 목록", "status": "active", "modules": ["P2"], "requirements": ["R2"],
+         "contract": ["test_budget.py"], "tests_head": head, "slice_base": head, "head": head, "verify": verify,
+         "measures": [approved(head)] if measured else []}], "active_slice": "S2"})
+    heard, asking = answers(verdict(head, "approve"))
+    with asking:
+        oneshot_review.review("budget")
+    assert o()["stage"] == stage
+    if stage == "measure":
+        assert "실측" in o()["stopped"]["detail"] and not heard
+    elif measured:
+        assert "The owner ran this HEAD against the real services" in heard[0][1]

@@ -1,14 +1,18 @@
 """oneshot step 12: pull request #1, the backend's draft, opened once its build passes.
 
-`docs/plans/oneshot/12-review-converges-on-measurement.md` is the design. The built HEAD is pushed and the run's
-pull request opened as a draft (`published`), or found and its body brought up to date. The measurement
-(`oneshot_measure`) runs on the HEAD it shows, its approval is commented there, and the final stage makes it
-ready.
+`docs/plans/oneshot/12-review-converges-on-measurement.md` is the design, and
+`docs/plans/oneshot/26-pipeline-pr-slices.md` ("Slice-scoped pull request metadata") scopes what it publishes: a
+Korean title of at most 80 characters naming the active slice and its outcome, and a body of four sections
+carrying the requirement ids alone — the requirement text and the API stay in the committed design files. The
+built HEAD is pushed and the run's pull request opened as a draft (`published`), or found and its title and body
+brought up to date with both `--title` and `--body-file`. The measurement (`oneshot_measure`) runs on the HEAD it
+shows, its approval is commented there, and the final stage makes it ready.
 """
 
 from __future__ import annotations
 
 import contextlib
+import hashlib
 import json
 import os
 import re
@@ -18,19 +22,213 @@ from pathlib import Path
 
 from fastapi import HTTPException
 
-from . import oneshot, oneshot_spec, prerequisite_review, specs, work
+from . import oneshot, oneshot_slice, oneshot_spec, prerequisite_review, specs, work
+
+TITLE_LIMIT = 80       # the draft pull request's title, Korean, never the raw goal cut wherever it lands
+MAX_IDS = 240          # characters of requirement ids on one line: the body stays bounded however many there are
+MAX_ROWS = 24          # module and ruling lines: the body has four sections and no requirement dump
+KEEPS = {"review": "리뷰어 쪽", "build": "빌더 쪽", "owner": "주인이 직접 정함"}
+
+
+def flat(text) -> str:
+    """`text` with its whitespace collapsed onto one line."""
+
+    return " ".join(str(text or "").split())
+
+
+def cut(text, limit: int) -> str:
+    """`text` in at most `limit` characters, cut at a word when one is near the end, ending `…` when cut."""
+
+    clean = flat(text)
+    if len(clean) <= limit:
+        return clean
+    if limit < 2:
+        return clean[:limit]
+    head = clean[:limit - 1]
+    if limit >= 8 and (space := head.rfind(" ")) > limit // 3:
+        head = head[:space]
+    return head.rstrip() + "…"
+
+
+def slice_name(s: dict) -> str:
+    """The slice as the body and title name it: `S2 · 달별 목록`, or its id alone when it has no title."""
+
+    about = flat(s.get("title"))
+    return f"{s['id']} · {about}" if about else str(s["id"])
+
+
+def title(spec: dict) -> str:
+    """The draft pull request's title: Korean, at most `TITLE_LIMIT` characters, naming the active slice's id and
+    title (`원샷 S2 · 영상 분리와 배경 복구`), or the run's own area and outcome (its restated request) when it has
+    no slices. Never the raw `spec.goal` cut wherever it lands."""
+
+    s = oneshot_slice.current(spec)
+    if s:
+        said = slice_name(s)
+    else:
+        about = flat((spec["oneshot"].get("intent") or {}).get("restated")) or flat(spec.get("goal"))
+        said = f"백엔드 · {about}" if about else "백엔드"
+    return cut(f"원샷 {said}", TITLE_LIMIT)
+
+
+def ids(names: list[str]) -> str:
+    """`names` joined by `, `, cut with how many stood off the line so a long list never grows the body."""
+
+    text = ", ".join(names)
+    if len(text) <= MAX_IDS:
+        return text
+    kept, used = [], 0
+    for name in names:
+        if used + len(name) + 2 > MAX_IDS - 16:
+            break
+        kept.append(name)
+        used += len(name) + 2
+    return f"{', '.join(kept)} … 외 {len(names) - len(kept)}개"
+
+
+def reaches(item: dict, under: dict) -> list[str]:
+    """The requirement ids `item` reaches through `depends_on`, transitivity included, in id order."""
+
+    out, todo = set(), [str(d) for d in item.get("depends_on") or [] if str(d).startswith("R")]
+    while todo:
+        if (r := todo.pop()) not in out:
+            out.add(r)
+            todo += [d for d in under.get(r, []) if d.startswith("R")]
+    return sorted(out, key=lambda r: (len(r), r))
+
+
+def design_items(design: dict) -> dict:
+    """Every design item by its id, across the blocks."""
+
+    return {it["id"]: it for items in design.values() if isinstance(items, list)
+            for it in items if isinstance(it, dict) and it.get("id")}
+
+
+def run_modules(design: dict) -> list[str]:
+    """The run's own module ids for an unsliced body: its core's `M…` modules, else a web app's `P…` API rows."""
+
+    for kind in ("modules", "api"):
+        found = [it["id"] for it in design.get(kind) or [] if isinstance(it, dict) and it.get("id")]
+        if found:
+            return found
+    return []
+
+
+def module_line(name: str, item: dict | None, needs: list[str], under: dict) -> str:
+    """One module's line: `- M4 video separation — R33, R47`, the requirement ids alone."""
+
+    item = item or {}
+    required = reaches(item, under) or needs
+    label = flat(item.get("name") or item.get("does") or item.get("path") or item.get("what"))
+    return f"- {name}" + (f" {label}" if label else "") + (f" — {ids(required)}" if required else "")
+
+
+def mine(spec: dict, s: dict, design: dict) -> tuple[list[str], list[str]]:
+    """The module ids the body lists and the requirement ids it names: the slice's own, or the run's design's."""
+
+    if s:
+        return [str(i) for i in s.get("modules") or []], [str(r) for r in s.get("requirements") or []]
+    return run_modules(design), []
+
+
+def no_modules(spec: dict, s: dict, needs: list[str]) -> list[str]:
+    """The requirement ids alone when the body has no module lines: the slice's, or the run's own."""
+
+    only = needs if s else [str(r["id"]) for r in spec.get("requirements") or [] if isinstance(r, dict) and r.get("id")]
+    return [f"- 요구: {ids(only)}"] if only else ["- 없음"]
+
+
+def module_lines(spec: dict) -> list[str]:
+    """`## 맡은 모듈과 요구`: one line per module the slice owns, `- M4 video separation — R33, R47`, naming the
+    requirement ids alone; the run's own modules for an unsliced run. Without modules, its requirement ids alone."""
+
+    o, s = spec["oneshot"], oneshot_slice.current(spec)
+    design = o.get("design") or {}
+    by_id = design_items(design)
+    under = {str(r["id"]): [str(d) for d in r.get("depends_on") or []]
+             for r in spec.get("requirements") or [] if isinstance(r, dict) and r.get("id")}
+    names, needs = mine(spec, s, design)
+    lines = [module_line(name, by_id.get(name), needs, under) for name in names[:MAX_ROWS]]
+    if len(names) > MAX_ROWS:
+        lines.append(f"- … 외 {len(names) - MAX_ROWS}개")
+    return lines or no_modules(spec, s, needs)
+
+
+def measure_line(spec: dict, head: str) -> str:
+    """`- 실측: m12 승인 (<head 앞 12자>)` for the approved measurement of this head; a slice whose `verify.measure`
+    is empty runs none, and says so."""
+
+    s = oneshot_slice.current(spec)
+    if s and not (s.get("verify") or {}).get("measure"):
+        return "- 실측: 없음 — 게이트와 스모크만 확인한다"
+    approved = next((m for m in reversed(oneshot_slice.measures(spec))
+                     if m.get("head") == head and (m.get("owner") or {}).get("approve")), None)
+    return f"- 실측: m{approved.get('n', '?')} 승인 ({str(head)[:12]})" if approved else "- 실측: 아직 없음"
+
+
+def check_lines(spec: dict, head: str) -> list[str]:
+    """`## 검사와 실측`: the gate passed on the built head with the slice's contract count and the merged slices'
+    regression count, the smoke stages the slice declares, and the measurement of that head."""
+
+    seen, s = oneshot_slice.reading(spec), oneshot_slice.current(spec)
+    merged = sum(len(m.get("contract") or []) for m in oneshot_slice.merged(spec))
+    tail = f"조각 계약 {len(seen.get('contract') or [])}개" + (f", 머지된 조각의 계약 {merged}개 회귀" if merged else "")
+    lines = [f"- 게이트 통과: {str(head)[:12]} ({tail})" if head else "- 게이트: 아직 통과 전"]
+    smoke = [str(x) for x in ((s.get("verify") or {}).get("smoke") or [])] if s else []
+    if smoke:
+        lines.append(f"- 스모크: {', '.join(smoke)} " + ("통과" if head else "아직"))
+    lines.append(measure_line(spec, head))
+    return lines
+
+
+def blocked_lines(spec: dict) -> list[str]:
+    """`## 막힌 것과 주인 결정`: the stop the slice waits on, the conflicts still waiting for the owner, and the
+    rulings the owner already gave. `- 없음` when there is nothing."""
+
+    out = []
+    stopped = oneshot_slice.field(spec, "stopped") or {}
+    if stopped.get("detail") or stopped.get("reason"):
+        out.append("- 멈춤: " + cut(stopped.get("detail") or stopped.get("reason"), 300))
+    conflicts = oneshot_slice.field(spec, "conflicts") or []
+    if conflicts:
+        areas = [str(c.get("area") or c.get("key") or "") for c in conflicts if isinstance(c, dict)]
+        out.append("- 주인 결정 대기: " + cut(", ".join(areas) or "정해지지 않음", 300))
+    rulings = oneshot_slice.field(spec, "rulings") or {}
+    for key, ruling in list(rulings.items())[:MAX_ROWS]:
+        if isinstance(ruling, dict):
+            note = f" — {cut(ruling.get('note'), 200)}" if ruling.get("note") else ""
+            out.append(f"- 주인 결정 `{ruling.get('area') or key}`: "
+                       f"{KEEPS.get(ruling.get('keep'), ruling.get('keep'))}{note}")
+    if len(rulings) > MAX_ROWS:
+        out.append(f"- … 외 {len(rulings) - MAX_ROWS}개")
+    return out or ["- 없음"]
+
+
+def design_line(o: dict) -> str:
+    """Where the full requirement text and the API stay, named by path on the body's first line; empty for a
+    record whose design was never saved (a run before S3)."""
+
+    if not o.get("design"):
+        return ""
+    return " — 설계와 API: " + ", ".join(f"`{f}`" for f in oneshot_spec.design_files(o))
 
 
 def body(spec: dict, head: str) -> str:
-    o = spec["oneshot"]
-    lines = ["원샷이 만든 백엔드의 첫 PR 이다. 아직 초안이다.", "",
-             f"- 빌드 커밋: `{head}`",
-             "- 이 PR 에서 진짜 환경 실측과 백엔드 리뷰를 한다. 주인이 승인한 실측 기록은 이 PR 의 댓글로 붙는다.",
-             "- 화면을 만든 뒤 마지막 단계에서 설명을 다시 쓰고 초안을 푼다.", "", "## 요구", ""]
-    lines += [f"- {r['id']}: {r['text']}" for r in spec.get("requirements") or []]
-    if o.get("measures"):
-        lines += ["", f"실측 {len(o['measures'])}회 · 리뷰 {len(o.get('reviews') or [])}회"]
-    return "\n".join(lines)
+    """The draft's body: four sections and no requirement dump — the active slice's line naming the committed
+    design files, its modules and requirement ids, the latest gate and measurement, and what blocks it or the
+    owner ruled."""
+
+    o, s = spec["oneshot"], oneshot_slice.current(spec)
+    said = slice_name(s) if s else "원샷 백엔드"
+    return "\n".join([
+        "## 이 조각이 하는 일", said + design_line(o), "",
+        "## 맡은 모듈과 요구", *module_lines(spec), "",
+        "## 검사와 실측", *check_lines(spec, head), "",
+        "## 막힌 것과 주인 결정", *blocked_lines(spec)])
+
+
+def sha(text: str) -> str:
+    return hashlib.sha256(text.encode("utf-8")).hexdigest()
 
 
 def unready(spec: dict, path: Path, halt=None) -> str:
@@ -38,14 +236,16 @@ def unready(spec: dict, path: Path, halt=None) -> str:
     the branch's open pull request, since a push moves whichever one is open on it. The lookup at the pull request
     write checks the number again, for a draft closed while the push ran. A pull request open on the branch that
     is ready (marked by the owner, or made ready by a run whose `done` was lost) is made a draft again first: a
-    head not yet checked never goes up on a ready one."""
+    head not yet checked never goes up on a ready one. The active slice's own pull request for a sliced run."""
 
-    n = (spec["oneshot"].get("pr1") or {}).get("number")
+    s = oneshot_slice.current(spec)
+    n = ((s.get("pr") if s else spec["oneshot"].get("pr1")) or {}).get("number")
+    branch = s.get("branch") if s else specs.branch_of(spec)
     try:   # the draft's own base (`specs.own_base`), read off GitHub only for a record without one
         base = specs.base_of(spec, path)
         if base.returncode or not base.stdout.strip():
             return f"기본 브랜치를 모른다 — {specs.said(base)}"
-        if found := specs.existing_pr(path, specs.branch_of(spec), base.stdout.strip(), n):
+        if found := specs.existing_pr(path, branch, base.stdout.strip(), n):
             return drafted(path, found[0], halt)
     except (RuntimeError, OSError, ValueError, subprocess.TimeoutExpired) as exc:   # every one a stop with its reason
         return str(exc) if type(exc) is RuntimeError else f"PR 을 확인하지 못했다 — {type(exc).__name__}: {exc}"
@@ -75,34 +275,50 @@ def drafted(path: Path, n: int, halt=None) -> str:
     return ""
 
 
+def saved_pr(repo: str, spec: dict, pr: dict) -> None:
+    """`pr` on the active slice's record, or on the run's `pr1` for an unsliced run: a sliced record keeps its own
+    pull request and never the monolith's `pr1`."""
+
+    s = oneshot_slice.current(spec)
+    if not s:
+        oneshot_spec.saved(repo, oneshot={"pr1": pr})
+        return
+    slices = [{**x, "pr": pr} if isinstance(x, dict) and x.get("id") == s["id"] else x
+              for x in spec["oneshot"].get("slices") or []]
+    oneshot_spec.saved(repo, oneshot={"slices": slices})
+
+
 def published(repo: str) -> dict:
-    """The built HEAD pushed, and the run's pull request opened as a draft, or found and its body brought up to
-    date; `ValueError` says why not. The final stage reuses it (`specs.pull_request` finds it) and makes it ready."""
+    """The built HEAD pushed, and the run's pull request opened as a draft, or found and its title and body brought
+    up to date; `ValueError` says why not. The final stage reuses it (`specs.pull_request` finds it) and makes it
+    ready. The active slice's own branch, worktree, head and pull request record for a sliced run."""
 
     spec = oneshot_spec.spec_of(repo)
-    path, head, branch = Path(spec["worktree"]), spec["oneshot"]["built_head"], specs.branch_of(spec)
+    s = oneshot_slice.current(spec)
+    path, head = Path(s.get("worktree") or spec["worktree"]), s.get("head") or spec["oneshot"]["built_head"]
+    branch = s.get("branch") or specs.branch_of(spec)
+    last = (s.get("pr") if s else spec["oneshot"].get("pr1")) or {}
     if why := unready(spec, path):
         raise ValueError(why)
-    pushed =prerequisite_review.push(path, spec, ["git", "push", "-u", "origin", f"{head}:refs/heads/{branch}"])
+    pushed = prerequisite_review.push(path, spec, ["git", "push", "-u", "origin", f"{head}:refs/heads/{branch}"])
     if pushed.returncode:
         raise ValueError(f"push 실패 — {specs.said(pushed)}")
     base = specs.base_of(spec, path)
     if base.returncode or not base.stdout.strip():
         raise ValueError(f"기본 브랜치를 모른다 — {specs.said(base)}")
     base = base.stdout.strip()
-    title = f"[초안] 백엔드 — {' '.join(spec['goal'].split())}"
-    title = title if len(title) <= 200 else title[:199] + "…"
+    wanted, text = title(spec), body(spec, head)
     with tempfile.NamedTemporaryFile("w", encoding="utf-8", suffix=".md", delete=False) as fh:
-        fh.write(body(spec, head))
+        fh.write(text)
     try:
         # `RuntimeError` when GitHub cannot be read, or a repair's draft is not the one measured and reviewed
-        found = specs.existing_pr(path, branch, base, (spec["oneshot"].get("pr1") or {}).get("number"))
-        if found:
-            done = specs.sh(["gh", "pr", "edit", str(found[0]), "--body-file", fh.name], path, 120)
+        found = specs.existing_pr(path, branch, base, last.get("number"))
+        if found and (last.get("title"), last.get("body_sha")) != (wanted, sha(text)):
+            done = specs.sh(["gh", "pr", "edit", str(found[0]), "--title", wanted, "--body-file", fh.name], path, 120)
             if done.returncode:
                 raise ValueError(f"PR #{found[0]} 의 설명을 고치지 못했다 — {specs.said(done)}")
-        else:
-            done = specs.sh(["gh", "pr", "create", "--draft", "--base", base, "--head", branch, "--title", title,
+        elif not found:
+            done = specs.sh(["gh", "pr", "create", "--draft", "--base", base, "--head", branch, "--title", wanted,
                              "--body-file", fh.name], path, 120)
             if m := re.search(r"/pull/(\d+)", done.stdout or ""):
                 found = (int(m[1]), done.stdout.strip().splitlines()[-1])
@@ -114,8 +330,9 @@ def published(repo: str) -> dict:
         raise ValueError(f"PR 을 만들거나 고치지 못했다 — {exc}") from None
     finally:
         os.unlink(fh.name)
-    pr = {"number": found[0], "url": found[1], "branch": branch, "base": base, "head": head}
-    oneshot_spec.saved(repo, oneshot={"pr1": pr})
+    pr = {"number": found[0], "url": found[1], "branch": branch, "base": base, "head": head,
+          "title": wanted, "body_sha": sha(text)}
+    saved_pr(repo, spec, pr)
     return pr
 
 
@@ -137,7 +354,7 @@ def publish(repo: str) -> None:
     spec = oneshot_spec.saved(repo, oneshot={"working": None})
     from . import oneshot_measure   # it imports this module
     try:   # the server measures by itself at once (plan 13): the owner is called once a machine has nothing to find
-        oneshot_measure.start(repo, oneshot_measure.Start(head=spec["oneshot"]["built_head"]))
+        oneshot_measure.start(repo, oneshot_measure.Start(head=oneshot_slice.reading(spec).get("built_head")))
     except HTTPException as exc:   # an input not given yet, or the run moved on: the owner's `[실측 시작]` starts it
         work.notice(f"PR #{pr['number']} 초안 · 실측을 기다린다", f"{repo} · {exc.detail} — 입력을 넣고 [실측 시작]을 누른다")
 
@@ -146,10 +363,11 @@ def commented(spec: dict, record: dict) -> str:
     """The approved measurement as a comment on pull request #1, so the review's record is the PR's; why it could
     not be posted, or empty. The run goes on either way: the record is the spec's, the comment its copy."""
 
-    pr = spec["oneshot"].get("pr1")
+    s = oneshot_slice.current(spec)
+    pr = (s.get("pr") if s else spec["oneshot"].get("pr1")) or None
     if not pr:
         return "PR #1 이 없다"
-    if pr.get("head") != record["head"] or spec["oneshot"].get("built_head") != record["head"]:
+    if pr.get("head") != record["head"] or oneshot_slice.reading(spec).get("built_head") != record["head"]:
         return f"PR #1 이 승인한 HEAD `{record['head'][:12]}` 를 보이지 않는다 — 실측 기록은 원샷 화면에만 있다"
     rows = [f"| {m['what']} | {m['value']}{m['unit']} | {m['pass']['op']} {m['pass']['value']} | {'통과' if m['ok'] else '실패'} |"
             for m in record.get("metrics") or []]
