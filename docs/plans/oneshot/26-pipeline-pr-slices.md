@@ -51,12 +51,13 @@ escalations were answered.
 
 What this step does not change: `tool/main/loop.py`'s explicit human `[머지]`
 and the maintenance preparation it runs
-([architecture](../../architecture.md), "The four graphs"), the final/screen
-pull request's hand-off to the existing Review Loop, any Jev prompt or fitted
-policy, and the live `vtuber-ko-dub` repository and its raw spec state (the
-rescue endpoint is exercised offline on a synthetic fixture; the owner runs it
-on the live run when they choose to). No code lands in this step: this
-document and its overview row only.
+([architecture](../../architecture.md), "The four graphs") — the one rule
+added there is the read-only exclusion of slice and fix pull requests — the
+final/screen pull request's hand-off to the existing Review Loop, any Jev
+prompt or fitted policy, and the live `vtuber-ko-dub` repository and its raw
+spec state (the rescue endpoint is exercised offline on a synthetic fixture;
+the owner runs it on the live run when they choose to). No code lands in this
+step: this document and its overview row only.
 
 ## The slice plan in S3
 
@@ -83,8 +84,9 @@ request.
 - `depends_on` names the slices it builds on. The walking skeleton has none.
 - `verify` names the slice's own check: `smoke` lists stage ids of the
   built plan's `.wiki/measure.json` `smoke.stages`, `measure` lists requirement
-  ids the plan's metrics must reach. Either may be empty for a slice whose
-  gate and smoke alone verify it.
+  ids the plan's metrics must reach. Either may be empty; a slice with an
+  empty `measure` is checked by its gate and smoke alone and runs no
+  measurement of its own (below).
 
 `oneshot_sheet` validates the block with the other S3 checks: at least one
 slice; exactly one with `walking_skeleton: true`, and that slice is the first
@@ -96,11 +98,20 @@ to exactly one slice; every requirement the design's items reach belongs to
 at least one slice; a non-skeleton slice depends on at least one slice. A
 refusal goes back to the model once, as every S3 check does.
 
-The build check answers the two parts of `verify` only the built plan can
-(`oneshot_build.built`): the plan's `smoke.stages` contains every stage id the
-active slice's `verify.smoke` names, and the plan's metrics reach every
-requirement the active slice's `verify.measure` names. A plan that does not is
-refused with its reason.
+The build check answers the parts of `verify` only the built plan can
+(`oneshot_build.built`, `oneshot_measure_plan.checked`), and it judges the plan
+for the active slice rather than for the whole design: the plan's
+`smoke.stages` contains every stage id the active slice's `verify.smoke`
+names; the plan's metrics reach every requirement `verify.measure` names; the
+outside calls (`design.outside`) only the slice's requirements reach through
+`depends_on` must be covered by its metrics or `excluded_calls`; the metrics'
+`requirements` and `calls`, the episodes and the deferred contract checks are
+the slice's; and a slice whose `verify.measure` is empty may carry an empty
+`metrics` list. `oneshot_build.built` runs the measurement only when
+`verify.measure` is not empty, and `oneshot_review` requires
+`oneshot_kept.measured_text` only for such a slice: a gate-and-smoke-only
+slice enters its review with its gate and smoke records. A refusal names the
+plan and the slice, as the other plan refusals do.
 
 A slice's build turns may touch its owned modules, its own tests and contract
 files, the design documents, and the files no slice owns. A change that
@@ -113,20 +124,40 @@ The R1 sheet gains one section, the slice table: id, title, the owned modules
 with their requirement ids, `depends_on` and `verify`, with the walking
 skeleton unfolded and the rest folded. Slice ids join the sheet's decidable
 items beside the assumptions, endpoints and scenarios, so a submission leaving
-one undecided is refused, `모두 승인 (N)` decides them like the rest, and an
-edited slice is regenerated with its dependents (`sheet.dependents`).
+one undecided is refused and an edited slice is regenerated with its
+dependents (`sheet.dependents`).
 
-One further item, `slice-merge`, is the owner's authorization for this run's
-backend slice auto-merge. The folded section shows it with the sentence it
-authorizes:
+The authorization for backend slice auto-merge is not one of the sheet's
+decidable items. It is a separate field the owner must send explicitly beside
+`decisions`:
+
+```json
+{"decisions": {…}, "slice_merge": true}
+```
+
+`oneshot_spec.decide` refuses a submission without `slice_merge` (400), and
+nothing else fills it in: it is not a `sheet.decidable` id, `모두 승인 (N)`
+does not send it, an edit round does not carry it, and the R1 brief's
+`rest: true` leaves it unanswered (its line must be answered on its own). The
+screen preselects the recorded answer on a re-shown sheet.
+
+`true` writes on the spec, in the same save (`oneshot_spec.saved`) as the
+approval itself:
+
+```json
+"auto_merge": {"run": "<oneshot.run>", "r1_round": 2, "at": 1766000000}
+```
+
+`false` writes no `auto_merge` and records the choice as
+`slice_merge: {"run": "<oneshot.run>", "r1_round": 2, "auto_merge": false,
+"at": …}`; every slice then takes the human merge path (`merge.how =
+"human"`). The screen shows the choice as its own two-option control with the
+sentence it authorizes:
 
 > 승인하면 이 실행의 백엔드 조각 PR 은 리뷰를 통과하고 조건이 맞을 때 자동으로 `main` 에 머지된다. 일반 리뷰 루프 PR 과 마지막 화면 PR 은 지금처럼 주인이 머지한다.
 
-Its approval is written as `auto_merge` on the spec in the same save
-(`oneshot_spec.saved`) as the approval itself, so a crash between the two
-leaves neither. The R1 brief (`oneshot_brief`) carries one line for the
-walking skeleton and one for whether the backend slices are authorized to
-auto-merge, in plain Korean.
+The R1 brief (`oneshot_brief`) shows the walking skeleton and the
+authorization as two lines of its own, in plain Korean.
 
 ## The active slice and its lifecycle
 
@@ -146,7 +177,10 @@ later slice gets `oneshot-initial-s<k>` in
 `base` and `slice_base` are that commit. A targeted fix gets
 `oneshot-fix-s<k>-<n>` (below). After Slice 1 merges, `oneshot-initial` is
 created again at the merged `main` for the screen work (S5–S8); the final pull
-request from `oneshot-initial` therefore carries only the screen work.
+request from `oneshot-initial` therefore carries only the screen work. A
+rescue (below) first moves an existing monolithic `oneshot-initial` to
+`oneshot-initial-monolith`, so the recreated name never loses that branch's
+commits.
 
 A slice's record carries `id`, `title`, `walking_skeleton`, `modules`,
 `requirements`, `depends_on`, `verify`, `branch`, `worktree`, `base`,
@@ -166,15 +200,21 @@ with `paused` (a targeted fix is ahead of it) and `stopped` (its own reason).
    are not written.
 3. As soon as its build passes, the slice opens its own draft pull request on
    `main` (as step 12 does for #1), with the slice-scoped title and body
-   below.
+   below. The pull request stays a draft until the backend review allows the
+   slice's head: the allow makes it ready (the ready transition
+   `oneshot_pr.handed` already makes with the person's `gh`), which is what
+   lets a human-merge slice be merged and what the auto-merge gate needs.
 4. When `verify.measure` is not empty, the slice's measurement runs on its
    head and the owner approves it, as in step 12; the measurement and its
-   comment stay on the slice's pull request.
+   comment stay on the slice's pull request. A slice with an empty
+   `verify.measure` runs no measurement.
 5. `oneshot_review` reads `slice_base..HEAD`; a refusal goes to that slice's
-   build turn, and a conflict goes to the owner's board as today.
+   build turn, and a conflict goes to the owner's board as today. An allow
+   records the review and marks the pull request ready (the same ready
+   transition) before anything merges.
 6. On an allow, the isolated merge below runs when auto-merge is authorized;
-   otherwise the owner merges the pull request on GitHub and the next server
-   read records `merge.how = "human"`.
+   otherwise the owner merges the ready pull request on GitHub and the next
+   server read records `merge.how = "human"`.
 7. After the merge the slice's worktree is removed and its branch deleted
    (locally, and on the remote only while the branch's tree is the merged
    commit's, the rule the Review Loop's own cleanup uses), and the next
@@ -203,24 +243,72 @@ merge into `main` meanwhile is picked up at the start of each screen stage's
 worker: the screen branch merges `main` when that is clean, and stops the
 screen stage with the conflicting paths when it is not.
 
+## The screen lane's state
+
+S5–S8 run in the run's own worktree on `oneshot-initial`, recreated at the
+merged `main`. A sliced record does not write the run-level `tests_head`,
+`built_head`, `contract`, `cases`, `runner` and `gate` that the screen stages
+read today, so the screen lane keeps its own record in `oneshot.screen`:
+
+| Field | What it holds |
+| --- | --- |
+| `base` | the `main` commit the screen branch was cut from or last synced with |
+| `head` | the worktree HEAD the current screen stage was opened on |
+| `synced` | the `main` commit merged into the screen branch last |
+| `tests_head`, `contract`, `cases` | built at each screen stage start from every slice whose status is `merged` (and every merged fix): `tests_head` the newest one's, `contract` and `cases` their union |
+| `pins` | `[{slice, tests_head, contract}]`, one entry per merged slice, each compared by `oneshot_pins.differences` against that slice's own `tests_head` |
+| `runner`, `gate` | the adapter's `gate_cmd` and the runner at `head`, as `built_front` already reads them from the adapter |
+
+- S5, S6 and R2 call `oneshot_review.holding` and `approval` with
+  `passed="screen_head"` (the `screen.head` value); a tree that moved off it
+  stops the screen stage with that reason, and `[재개]` takes `screen.head`
+  from the worktree and runs the stage's check again. A screen stage is never
+  bounced to `build`, which `oneshot_review.rebuild` does for the backend lane.
+- `oneshot_front_build.built_front` and `build_front_text` read `screen`'s
+  `pins`, `cases`, `tests_head`, `contract` and `gate` instead of the
+  run-level fields: the pin check runs once per `pins` entry and the
+  pinned-case check over the union of the merged slices' `cases`; `{tests_head}`,
+  `{contract}` and `{gate}` in the build turn's text come from the same place.
+  From `build-front` on, `front_built_head` and the stages that read it
+  (`critique`, `phone`, `pc`, R3) stay exactly as they are.
+- S8 opens the final pull request from the screen branch with no `only`
+  record: a sliced record never writes `oneshot.pr1` (slice publications use
+  `slices[i].pr`), so `specs.opened` creates the final draft, the existing
+  ready step after the text turn takes it out of draft, the run records it as
+  `spec["pr"]`, and its stage becomes `done`. S8 does not wait for the
+  remaining slices: the screen pull request carries the screen work alone, and
+  an open specialized slice or fix pull request stays out of it and out of
+  Review Loop.
+
 ## Isolated auto-merge for reviewed backend slices
 
-Authorization. The `slice-merge` item on the R1 sheet is the owner's
-authorization. Its approval writes on the spec, in the same save as the
-approval itself:
+Authorization. The owner's explicit `slice_merge: true` at R1 (above) writes
+on the spec, in the same save as the approval itself:
 
 ```json
 "auto_merge": {"run": "<oneshot.run>", "r1_round": 2, "at": 1766000000}
 ```
 
-It belongs to that run record only. It is not a `loop.py` setting, `loop.py`
-never reads it, and it authorizes only the backend slice and targeted-fix pull
-requests of this run: the branch is one of `oneshot.slices[].branch` or
-`oneshot.fixes[].branch`, and the pull request number is the one recorded on
-that slice or fix. The final/screen pull request and ordinary Review Loop pull
-requests are never its object. A slice or fix pull request is never handed to
-Review Loop and is not listed, taken or dispatched by it
-(`oneshot_profile.in_run` excludes it while the run is unfinished).
+It belongs to that run record only. It is not a `loop.py` setting, and it
+authorizes only the backend slice and targeted-fix pull requests of this run:
+the branch is one of `oneshot.slices[].branch` or `oneshot.fixes[].branch`,
+and the pull request number is the one recorded on that slice or fix. The
+final/screen pull request and ordinary Review Loop pull requests are never its
+object.
+
+Review Loop does not see slice or fix pull requests. Its lookup that resolves
+a pull request to a specification (`loop.by_pr`, `loop.unlinked`) knows only
+`spec["pr"]` and the run's own branch, so one exclusion rule joins those two
+lookups in `tool/main/loop.py`: a pull request whose number is a
+`slices[].pr.number` or `fixes[].pr.number`, or whose branch is a
+`slices[].branch` or `fixes[].branch`, of any oneshot run is never listed by
+`loop.prs()` and refused by `loop.take()` (409) with that reason, whatever the
+run's stage (`oneshot_slice.loop_excluded(name, number, branch)`). The run's
+own pull request — `spec["pr"]`, branch `oneshot-initial`, S8's final/screen
+pull request — keeps today's rule (`oneshot_profile.in_run`): out of Review
+Loop while the run is unfinished, admitted once its stage is `done`. Nothing
+else in `loop.py` changes: its human `[머지]` authorization, its maintenance
+preparation and its merge path stay as they are (PR #75).
 
 The merge gate (`oneshot_merge.ready`), read under `oneshot._lock` right before
 acting; each failure is a stop reason on the slice and changes nothing:
@@ -232,9 +320,11 @@ acting; each failure is a stop reason on the slice and changes nothing:
   own head and base for the PR are that `head` and `main`
   (`gh pr view <n> --json headRefOid,baseRefName`), with its state and merge
   commit read back (`gh pr view <n> --json state,mergeCommit,baseRefName`) and
-  its draft flag read the same way (`gh pr view --json`); and
-  `specs.current_merge_base(path, base, head)` equals the `base` recorded on
-  the slice;
+  its draft flag read the same way (`gh pr view --json`). A draft is made
+  ready (the same ready transition) and its head is read back after that
+  call; the merge then binds the reviewed head through `--match-head-commit`.
+  Also `specs.current_merge_base(path, base, head)` equals the `base` recorded
+  on the slice;
 - scoped gate: the slice's gate passed on that head, with the slice's pinned
   cases run and passing, and the main regression check passed: the pinned
   cases of every already-merged slice are in the same run's report as
@@ -326,10 +416,15 @@ is `merged`. The server never widens the active slice:
    review is `oneshot_review` on the fix branch's `slice_base..HEAD`.
 3. It merges under the same auto-merge contract, or waits for the owner when
    no auto-merge is authorized.
-4. After the fix merges, the paused slice's branch is brought up to date
-   (current `main` merged into the slice branch) and the slice resumes. A
-   conflict stops the slice with the conflicting paths and both branches left
-   exactly as they are; nothing is force-overwritten.
+4. After the fix merges, the paused slice's branch is brought up to date:
+   the merged `main` is merged into the slice branch (a merge commit, never a
+   rebase), which moves `base` and `slice_base` to that `main` commit and the
+   slice's `head` to the merge commit. The slice then runs its build check —
+   gate, pinned cases, main regression and smoke — and the backend review
+   again on that new head before it may merge; its `oneshot_review.frozen`
+   diffs from the new `slice_base`, so only the slice's own change is read
+   again. A conflict stops the slice with the conflicting paths and both
+   branches left exactly as they are; nothing is force-overwritten.
 5. The fix record keeps `implicated_by` (which worker, the requirement or
    location, and the owner's words when there were any) and `resume_slice`.
 
@@ -347,12 +442,12 @@ exercised only on a synthetic fixture of this shape; nothing in this step runs
 against the live repository.
 
 The endpoints. `GET /api/oneshot/spec/{repo}/rescue` returns the preview and a
-`digest` of it: the checkpoint head and why it was chosen, the modules and
-requirements proposed for Slice 1, the follow-up slices with their modules,
-requirements, planned test ids and contract files, and every item that would
-block the rescue. `POST /api/oneshot/spec/{repo}/rescue` with
-`{"digest": "…"}` applies exactly that preview; a record changed since answers
-409.
+`digest` of it: the checkpoint head and why it was chosen, the file set
+proposed for the core slice, the modules and requirements proposed for Slice
+1, the follow-up slices with their modules, requirements, planned test ids and
+contract files, and every item that would block the rescue.
+`POST /api/oneshot/spec/{repo}/rescue` with `{"digest": "…"}` applies exactly
+that preview; a record changed since answers 409.
 
 Validation, fail closed with nothing written and the exact items listed: the
 record is monolithic (no `slices`); its stage is in the backend lane; no turn
@@ -360,46 +455,67 @@ is in flight and no worker runs; the worktree is the `oneshot-initial`
 checkout of the run's repository and clean (`specs.dirty` false, uncommitted
 paths listed); `design_head` and `tests_head` are commits in the worktree and
 `tests_head` is an ancestor of the chosen head; every path in `contract`
-exists at `tests_head` and at the chosen head; every case in `cases` maps to
-exactly one contract file, and every contract file to a slice.
+exists at `tests_head` and at the chosen head; every case in `cases` maps to a
+contract file — by the `file` the report names, or, where the report names
+none (a `cargo nextest` report omits it, and `oneshot_answers.ran` already
+matches such cases by class and name), by the planned test its class and name
+match in the design, whose contract file is the case's — and every contract
+file to a slice. Only a case that still matches no contract file blocks the
+rescue, listed with its class and name.
 
 The checkpoint. The preview proposes the highest head the run already
-verified: a head an approved measurement names, else the last head whose gate
-passed (`run_cases`), else `tests_head`. The owner keeps it or picks another
-recorded head. Slice 1 gets `walking_skeleton: true`, `head` = the checkpoint,
-`tests_head` = the run's `tests_head`, its `contract` and `cases` = the files
-and cases its modules own, and `base` / `slice_base` = the repository base
-commit on `main`. It is pushed as a draft pull request from `oneshot-initial`,
-now titled and bodied as Slice 1.
+verified: `built_head` when its gate passed (`gate.head == built_head`), else
+a head an approved measurement names, else `tests_head`. The owner keeps it or
+picks another recorded head. Slice 1 is not the monolithic head itself: its
+branch is cut from `main` and only the core slice's files are taken from
+the checkpoint commit (`git checkout` of those paths at that commit), so
+Slice 1's pull request carries the core slice alone and the unresolved
+pipelines' code and tests never reach `main`. The preview proposes that file set —
+`docs/design/**`, the core's contract files, and the paths the product's smoke
+stages declare for the core's stages (`smoke.stages[].owns`) — and the owner
+may add or drop paths. The monolithic head stays reachable: the existing
+`oneshot-initial` branch is pushed as `oneshot-initial-monolith` (local and
+remote, at the same commit) before `oneshot-initial` is created again for
+Slice 1, and `rescue.monolith` records it. Slice 1 gets `walking_skeleton:
+true`, `head` = the rescue commit, `tests_head` = that commit, its `contract`
+and `cases` = the core's files and cases, and `base` / `slice_base` = the
+repository base commit on `main`. It is pushed as a draft pull request from
+`oneshot-initial`, now titled and bodied as Slice 1.
 
 The split. The remaining modules, in design `depends_on` order, become
-`S2..Sn`: each owns its modules and requirements, `depends_on` from the
-modules' own dependencies, `verify` from the design's tests and the plan's
+`S2..Sn` off `main`: each owns its modules and requirements, `depends_on` from
+the modules' own dependencies, `verify` from the design's tests and the plan's
 smoke stages where they match, `status: queued`, and `contract` = the contract
-files its planned tests live in. A contract file whose cases point into two
-slices or into none blocks the rescue and is listed; the preview lets the
-owner place it in a named slice or leave it in Slice 1, and applying without
-that answers 409.
+files its planned tests live in. Their planned tests stay in the design, and
+each follow-up's own tests turn writes them again on its branch — they fail
+there first, because its code is not on `main`, so the red check of the
+tests-first stage holds. A contract file whose cases point into two slices or
+into none blocks the rescue and is listed; the preview lets the owner place it
+in a named slice or leave it in Slice 1, and applying without that answers
+409.
 
-What is preserved. The committed code on `oneshot-initial` and every earlier
-field of the record stay: no field is rewritten or dropped — `reviews`,
-`measures`, `answers`, `rulings`, `escalations`, `told`, the history — and the
-run folder beside the record keeps its measurement ledgers and inputs
-(`review-*.diff`, `answer-design-*`, `measure`, `measure-app`, `smoke`,
-`listen-cache`) as they are. The rescue adds one field and the `slices` list
-beside it:
+What is preserved. The committed code on the monolithic branch and every
+earlier field of the record stay: no field is rewritten or dropped —
+`reviews`, `measures`, `answers`, `rulings`, `escalations`, `told`, the
+history — and the run folder beside the record keeps its measurement ledgers
+and inputs (`review-*.diff`, `answer-design-*`, `measure`, `measure-app`,
+`smoke`, `listen-cache`) as they are. The rescue adds one field and the
+`slices` list beside it:
 
 ```json
 "rescue": {"at": 1766000000, "from_head": "0fee0559a574", "from_tests_head": "418c1ffeb3fe",
            "design_head": "66c036083e80", "core": "S1", "follow_ups": ["S2", "S3"],
+           "monolith": {"branch": "oneshot-initial-monolith", "head": "0fee0559a574"},
            "preserved": {"reviews": 47, "measures": 47, "escalations": 57}}
 ```
 
 Old reviews keep their round numbers; a slice's own reviews start at round 1
 in its record. After the rescue the run is an ordinary sliced run: Slice 1
-goes through its slice checks on the checkpoint head (a measurement the record
-already approved for that head counts as the slice's), its review, its merge,
-then S5 unlocks, and the follow-ups start as they become unblocked.
+goes through its slice checks on its own head (its build turns repair anything
+the core's own cases still fail there, as any slice's do), its review, its
+merge, then S5 unlocks, and the follow-ups start as they become unblocked. The
+monolithic record's approved measurement stays as history; a sliced run's
+measurement is one of the slice's own head.
 
 ## State schema
 
@@ -407,38 +523,46 @@ then S5 unlocks, and the follow-ups start as they become unblocked.
 | --- | --- | --- |
 | `slices` | list, in merge order | one record per slice, the fields named above |
 | `active_slice` | `"S2"` or `""` | the slice a turn or worker is on; empty between slices and in the screen lane |
-| `auto_merge` | `{"run", "r1_round", "at"}` or absent | the R1 authorization for this run's backend slice and fix merges |
+| `auto_merge` | `{"run", "r1_round", "at"}` or absent | the owner's explicit `slice_merge: true` at R1, for this run's backend slice and fix merges |
+| `slice_merge` | `{"run", "r1_round", "auto_merge": false, "at"}` or absent | the owner's recorded `slice_merge: false`, the human merge path |
 | `fixes` | list | targeted fix records: `id`, `slice`, `branch`, `worktree`, `base`, `slice_base`, `head`, `tests_head`, `contract`, `cases`, `pr`, `gate`, `review`, `merge`, `status`, `implicated_by`, `resume_slice`, `working`, `stopped` |
+| `screen` | object or absent | the screen lane's `base`, `head`, `synced`, `tests_head`, `contract`, `cases`, `pins`, `runner` and `gate`, read instead of the run-level S4 fields once Slice 1 has merged |
 | `rescue` | object or absent | the checkpoint-and-split record above |
 | `stage` | adds `slices` | between backend slices: no build turn runs, a merge or the next slice is waited on |
 
-The run-level `tests_head`, `built_head`, `contract`, `cases` and `reviews`
-keep today's meaning for an unsliced record only. For a sliced record the
-active slice's entry is the only copy the S4 stages write and read, and the
-slice records hold the per-slice history after the active slice moves on.
+The run-level `tests_head`, `built_head`, `contract`, `cases`, `reviews` and
+`pr1` keep today's meaning for an unsliced record only: a sliced record never
+writes them (slice publications use `slices[i].pr`; the screen lane uses
+`screen` and S8's final pull request is the task's own `pr`). For a sliced
+record the active slice's entry is the only copy the S4 stages write and read,
+and the slice records hold the per-slice history after the active slice moves
+on.
 
 ## Module ownership
 
 | Module | What it owns in this step |
 | --- | --- |
-| `tool/main/oneshot_sheet.py` | the `oneshot-slices` block, the DAG and ownership checks, the sheet's slice section, slice ids and `slice-merge` in `decidable` |
-| `tool/main/oneshot_spec.py` | stage `slices`, the R1 submission recording `auto_merge`, `active_slice`, resume routing per lane |
-| `tool/main/oneshot_slice.py` (new) | the slice records, the unblocked queue, branch and worktree cut and cleanup, per-slice stores (`spec:<repo>:<sid>`), `current(spec)` |
-| `tool/main/oneshot_merge.py` (new) | the isolated merge gate, the squash merge, the main fast-forward and cleanup |
-| `tool/main/oneshot_build.py` | slice-scoped tests and build checks, the slice's `cases`/`contract`, the main regression check, `record` and `lost_tree` over slice worktrees |
-| `tool/main/oneshot_measure.py` | the slice measurement and its `verify` coverage check, per-slice records |
+| `tool/main/oneshot_sheet.py` | the `oneshot-slices` block, the DAG and ownership checks, the sheet's slice section, slice ids in `decidable`; `slice_merge` kept out of `decidable` and out of the brief's `rest` |
+| `tool/main/oneshot_spec.py` | stage `slices`; the R1 submission's required `slice_merge` field and the `auto_merge` or `slice_merge` write it makes; `active_slice`; resume routing per lane |
+| `tool/main/oneshot_slice.py` (new) | the slice records, the unblocked queue, branch and worktree cut and cleanup, per-slice stores (`spec:<repo>:<sid>`), `current(spec)`, `loop_excluded(name, number, branch)` |
+| `tool/main/oneshot_merge.py` (new) | the isolated merge gate, the ready transition, the squash merge, the main fast-forward and cleanup |
+| `tool/main/oneshot_build.py` | slice-scoped tests and build checks, the slice's `cases`/`contract`, the main regression check, `record` and `lost_tree` over slice worktrees, measurement only when `verify.measure` is not empty |
+| `tool/main/oneshot_measure.py` | the slice measurement, per-slice records |
+| `tool/main/oneshot_measure_plan.py` | the plan check judged for the active slice: its requirements and reachable outside calls, its `verify.smoke`/`verify.measure`, its episodes and deferred checks; a measurement-free slice's empty `metrics` |
 | `tool/main/oneshot_smoke.py` | the slice's declared smoke stages |
-| `tool/main/oneshot_publish.py` | the slice title (at most 80 characters, refreshed with `--title`) and the four-section body |
-| `tool/main/oneshot_review.py` | the `slice_base..HEAD` frozen diff, the slice-scoped prompt, prior refusals, answers and rulings |
-| `tool/main/oneshot_pins.py` | the active slice's pins, and the merged slices' cases as regression checks |
+| `tool/main/oneshot_publish.py` | the slice title (at most 80 characters, refreshed with `--title`) and the four-section body; the slice's own `pr` record, never `pr1` |
+| `tool/main/oneshot_review.py` | the `slice_base..HEAD` frozen diff, the slice-scoped prompt, prior refusals, answers and rulings; `measured_text` required only when `verify.measure` is not empty; `passed="screen_head"` and the screen lane's stop for S5, S6 and R2 |
+| `tool/main/oneshot_pins.py` | the active slice's pins, the screen lane's one comparison per merged slice, and the merged slices' cases as regression checks |
 | `tool/main/oneshot_tell.py`, `oneshot_tell_prompt.py` | slice-scoped defects and requirements in the build and tests turns |
-| `tool/main/oneshot_fix.py` (new) | the targeted fix branch, the active slice's pause and resume |
-| `tool/main/oneshot_rescue.py` (new) | the checkpoint-and-split preview and apply |
-| `tool/main/oneshot_profile.py` | `STAGE_ORDER` with `slices`; `in_run` excluding slice and fix pull requests |
-| `tool/main/oneshot_front.py`, `oneshot_pr.py` | the S5 entry after Slice 1 merges, the screen branch's sync with `main`, S8 on `oneshot-initial` |
+| `tool/main/oneshot_fix.py` (new) | the targeted fix branch, the active slice's pause, merge of `main` into the slice branch, `base`/`slice_base` move and resume |
+| `tool/main/oneshot_rescue.py` (new) | the checkpoint-and-split preview and apply, the core file set, the monolith branch |
+| `tool/main/oneshot_profile.py` | `STAGE_ORDER` with `slices`; `in_run` keeps its meaning for the run's own `pr` |
+| `tool/main/loop.py` | one exclusion rule beside `by_pr` and `unlinked`: slice and fix pull requests are never listed by `prs()` and refused by `take()`; its merge policy untouched |
+| `tool/main/oneshot_front.py`, `oneshot_front_build.py` | the S5 entry after Slice 1 merges; the screen branch's sync with `main`; `screen.head` for S5, S6 and R2; `built_front` and `build_front_text` reading `screen`'s pins, cases and gate |
+| `tool/main/oneshot_pr.py` | S8 on `oneshot-initial`: the final pull request with no `only` record, recorded as `spec["pr"]`, independent of the remaining slices |
 | `tool/prompts/oneshot-design*.md`, `oneshot-tests*.md`, `oneshot-build*.md`, `oneshot-review.md` | the slice rules each turn is given |
-| `web/src/lib/oneshot.ts` | slice types, `STAGES` gains `slices`, labels |
-| `web/src/components/OneshotSpec.tsx` | the R1 slice table and `slice-merge` item, the rescue preview and confirm |
+| `web/src/lib/oneshot.ts` | slice types, `STAGES` gains `slices`, the `slice_merge` field on the R1 submission, labels |
+| `web/src/components/OneshotSpec.tsx` | the R1 slice table, the `slice_merge` two-option control, the rescue preview and confirm |
 | `web/src/components/OneshotTrack.tsx`, `OneshotWindow.tsx` | the slice list and statuses, the active slice on the run row |
 | `web/src/components/OneshotMeasure.tsx` | which slice a measurement belongs to |
 
@@ -461,7 +585,7 @@ slice records hold the per-slice history after the active slice moves on.
   re-runnable and check before doing; a failure stops the slice with Git's
   message and nothing is forced.
 - Pause, fix and resume are idempotent: the fix record is written before its
-  branch is cut, the merge state is read before resuming, and a rebase conflict
+  branch is cut, the merge state is read before resuming, and a merge conflict
   stops with the paths and leaves both branches as they were.
 - Each transition is one save under `oneshot._lock` (the spec file lock), so a
   crash leaves the old record or the new one. The only asymmetry is a GitHub
@@ -486,45 +610,69 @@ Offline (all four, on temporary Git repositories and isolated records in
 - the DAG checks: a cycle, an orphan slice, a module in two slices, an unknown
   module or requirement id, no walking skeleton and two walking skeletons each
   refused with their reason; a valid plan stored in topological order;
+- the R1 authorization: a submission without `slice_merge` refused (400);
+  `모두 승인 (N)`, an edit round and the brief's `rest: true` never write
+  `auto_merge`; `slice_merge: true` writes it in the approval's own save and
+  `slice_merge: false` records the human merge path and writes no
+  `auto_merge`;
 - the lifecycle: a three-slice DAG runs tests → build → gate → smoke →
   measurement → review → merge per slice, each cut off current `main`, the next
   only after the previous merged; the walking skeleton merging starts S5; a
-  stopped slice 2 leaves the screen stage running;
+  stopped slice 2 leaves the screen stage running; a slice's draft PR is made
+  ready only by its review's allow (or by the auto-merge gate before merging);
 - the auto-merge gate refused on each mismatch (moved head, moved base, dirty
   tree, failed gate, missing smoke stage, unapproved measurement, refused
-  review, missing R1 authorization) with nothing changed, and on success
-  fast-forwarding local `main`, removing the worktree and starting the next
-  slice; a PR already merged on GitHub recorded once and never merged twice; a
-  restart in `merging` settled the same way;
-- the PR #75 non-regression: `loop.py`'s merge path, settings and default
-  `auto_merge` unchanged, an ordinary Review Loop PR and the final/screen PR
-  still needing the owner's `[머지]`, a slice or fix PR never listed, taken or
-  dispatched by Review Loop;
+  review, missing R1 authorization, still a draft) with nothing changed, and on
+  success fast-forwarding local `main`, removing the worktree and starting the
+  next slice; a PR already merged on GitHub recorded once and never merged
+  twice; a restart in `merging` settled the same way;
+- the PR #75 non-regression and loop exclusion: `loop.py`'s merge path,
+  settings and default `auto_merge` unchanged, an ordinary Review Loop PR and
+  the final/screen PR still needing the owner's `[머지]`; a slice or fix PR of
+  an unfinished or finished run is never listed by `prs()` and `take()`
+  refuses it (409), while the run's own final PR is admitted after `done`;
+- the screen lane: S5, S6 and R2 hold and approve against `screen.head`, a
+  moved tree stops the stage instead of bouncing to `build`, `built_front`
+  reads `screen`'s pins and cases (one pin comparison per merged slice) and
+  the union of merged slices' cases passes, and S8 opens the final PR from the
+  screen branch with no `only` record and records it as `spec["pr"]` while a
+  still-open slice PR does not block it;
 - the metadata: a Korean title of at most 80 characters refreshed with
   `--title` on an edit, a four-section body with no `R…: <text>` line, and the
   pull request edit call receiving both `--title` and `--body-file`;
 - the review: the frozen diff is `slice_base..HEAD`, the prompt carries only
   the active slice's items, requirements and prior refusals, an unsliced record
-  still reads `start_head..HEAD`;
+  still reads `start_head..HEAD`; a slice with an empty `verify.measure` is
+  reviewed without a measurement, one with a non-empty `verify.measure` is not;
+- the plan check: the plan is judged for the active slice — only its reachable
+  outside calls must be covered, its `verify.smoke` ids must be in
+  `smoke.stages`, its `verify.measure` requirements must be reached, and an
+  empty `metrics` list is accepted only for a slice with an empty
+  `verify.measure`;
 - the pins: a change to the active slice's contract file refused, a change to
   a merged slice's contract file creating a fix instead, a dropped, skipped or
   renamed case of a merged slice failing the main regression check;
 - the prompts: the build, tests and tell text names only the active slice's
   defects and requirements;
-- fix and rescue: a fix PR off `main`, the paused slice resumed after its
-  merge, a conflict stopped with paths and both branches untouched; the rescue
-  on a synthetic monolithic fixture (50+ contract files, retained ledgers)
-  keeps every record and file, fails closed on uncommitted edits, a missing
-  baseline commit or an unmapped contract file, and yields Slice 1 and
-  follow-up slices that then run the sliced lifecycle.
+- fix and rescue: a fix PR off `main`; after it merges, the paused slice's
+  branch takes a merge commit, `base`/`slice_base` and `head` move to it, and
+  the slice's gate and review run again on that head; a conflict stops with
+  paths and both branches untouched; the rescue on a synthetic monolithic
+  fixture (50+ contract tests, retained ledgers, a nextest report whose cases
+  name no file) keeps every record and file, maps file-less cases by class
+  and name, fails closed on uncommitted edits, a missing baseline commit or an
+  unmapped contract file, cuts Slice 1 from `main` with only the core file set
+  so unresolved tests do not ride on it, keeps the monolith as
+  `oneshot-initial-monolith`, and yields follow-up slices that then run the
+  sliced lifecycle.
 
 API evidence (26a, 26c, 26d): the sliced lifecycle through the server's own
 endpoints on an isolated repository and store, including the R1 submission
-with `slice-merge`, `[재개]`, the rescue preview and its 409 on a stale digest,
+with `slice_merge`, `[재개]`, the rescue preview and its 409 on a stale digest,
 and the merge outcome read back. Browser evidence (26d): the web lint, build
-and browser suite over the oneshot screen flows, the R1 slice table and
-authorization item, the rescue preview and confirm, a paused slice showing its
-fix PR, and the walking-skeleton unlock line.
+and browser suite over the oneshot screen flows, the R1 slice table and the
+`slice_merge` control, the rescue preview and confirm, a paused slice showing
+its fix PR, and the walking-skeleton unlock line.
 
 None of these has run: the four code specs are not implemented. This document
 records criteria, not results.
