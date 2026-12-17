@@ -1046,9 +1046,6 @@
     "tool/main/ui_improve.py::taken": {
       "cc": 21
     },
-    "tool/main/ui_live.py::served": {
-      "cc": 21
-    },
     "tool/main/ui_mockup_studio.py::Studio.lock": {
       "cc": 21
     },
@@ -2737,7 +2734,6 @@
     "tool/main/ui_mockups.py::measure_reference -> tool/main/ui_browser.py": 1,
     "tool/main/ui_mockups.py::mockup -> tool/main/channels.py": 1,
     "tool/main/ui_mockups.py::mockup -> tool/main/ui_candidates.py": 1,
-    "tool/main/ui_mockups.py::mockup -> tool/main/work.py": 1,
     "tool/main/ui_mockups.py::save_round -> tool/main/ui_candidates.py": 1,
     "tool/main/ui_mockups.py::shoot_mockups -> tool/main/ui_browser.py": 1,
     "tool/main/ui_mockups.py::shoot_mockups -> tool/main/ui_candidates.py": 1,
