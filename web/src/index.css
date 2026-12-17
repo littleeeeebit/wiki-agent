@@ -805,6 +805,9 @@ html[data-native-shell="android"]:is([data-mobile-layout="portrait"], [data-mobi
 .settings-row > :first-child { min-width: 0; }
 .settings-row > :last-child { flex-shrink: 0; }
 .preferences-input { height: 28px; width: min(340px, 55%); min-width: 0; padding: 0 8px; border: 1px solid var(--input); border-radius: 4px; background: var(--background); font-size: 12.5px; }
+.settings-row .preferences-input[data-key-state=saved] { border-color: var(--st-ready); background: color-mix(in srgb, var(--st-ready) 9%, var(--background)); }
+.preferences-input[data-key-state=saved]::placeholder { color: var(--foreground); }
+.settings-row .preferences-input[data-key-state=pending] { border-color: var(--wait); }
 .preparation-window > .setup-panel { padding: 16px 20px 0; min-height: 0; flex: 1; display: flex; flex-direction: column; }
 .setup-tabs { display: flex; flex-wrap: wrap; gap: 4px; border-bottom: 1px solid var(--border); padding-bottom: 8px; margin-bottom: 16px; }
 .setup-content { min-height: 0; overflow: auto; }

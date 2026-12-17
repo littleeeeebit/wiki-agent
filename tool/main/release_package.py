@@ -73,6 +73,16 @@ def validate_notes(notes, cfg):
             raise ValueError(f"## Features 내용을 제어 문자 없이 1~{limit}자로 작성하세요.")
 
 
+def _package_path(path: str, programs: Path) -> str:
+    # The desktop shell can lack the user Python Scripts directory that a terminal inherits.
+    for tool in ("cmake.exe", "ninja.exe"):
+        if not shutil.which(tool, path=path):
+            match = next(programs.glob(f"Python*/Scripts/{tool}"), None)
+            if match and match.is_file():
+                path = os.pathsep.join(filter(None, (path, str(match.parent))))
+    return path
+
+
 def _build(src: Path, repo: Path, cfg: dict, kit: dict, version: str, platform: str, halt: threading.Event, notes: str):
     note_file = src.parent / "prepared-release-notes.md"
     note_file.write_bytes(notes.encode())
@@ -82,11 +92,15 @@ def _build(src: Path, repo: Path, cfg: dict, kit: dict, version: str, platform: 
                "RELEASE_REPO": str(repo), "RELEASE_NOTES_FILE": str(note_file),
                "RELEASE_VERSION_CODE": str(release.code(version)),
                "RELEASE_PLATFORM": platform, "CARGO_TARGET_DIR": target}
+        if os.name == "nt" and env.get("LOCALAPPDATA"):
+            env["PATH"] = _package_path(env.get("PATH", ""), Path(env["LOCALAPPDATA"]) / "Programs/Python")
         # A single packager can build both targets sequentially. Keep the same quiet limit throughout.
         budget = release.BUILD_SECONDS * len(PLATFORMS[platform])
-        code, _, cut = specs.gate(cfg["build"], src, halt, env=env, timeout=budget, idle=release.QUIET_SECONDS)
+        code, output, cut = specs.gate(cfg["build"], src, halt, env=env, timeout=budget, idle=release.QUIET_SECONDS)
         if code != 0:
             # A project packager can use signing credentials. Its output never reaches the card or a repair.
+            if not cut and "is `cmake` not installed?" in output:
+                raise ValueError("설치 파일 준비 실패 · 배포 환경에서 CMake를 실행할 수 없습니다. CMake 설치와 PATH를 확인하세요.")
             raise ValueError(f"설치 파일 준비 실패 ({cut or code}). 빌드 도구와 프로젝트의 배포 설정을 확인하세요.")
 
 
