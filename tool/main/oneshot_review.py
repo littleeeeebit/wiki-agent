@@ -82,17 +82,34 @@ class MovedError(ValueError):
     """The worktree is no longer the HEAD the build passed."""
 
 
+def tree_of(spec: dict, passed: str = "built_head") -> Path:
+    """The checkout a backend stage reads and holds: the active slice's own worktree when the run has one, else the
+    run's own. The screen lane (`passed` other than `built_head`, or no active slice) always reads the run's."""
+
+    s = oneshot_slice.current(spec) if passed == "built_head" else {}
+    return Path(s.get("worktree") or spec["worktree"])
+
+
+def head_of(spec: dict) -> str:
+    """The HEAD the build passed: the active slice's `head`, or the run's own `built_head`. Empty when no build has
+    passed yet, so the review stops with its reason instead of reading a missing or another lane's commit."""
+
+    return oneshot_slice.reading(spec).get("built_head") or ""
+
+
 @contextmanager
 def seen_at(spec: dict, store):
     """`built_head` checked out detached, hooks off, for the block: the worktree's changes never reach the reviewer."""
 
-    tree, seen = Path(spec["worktree"]), store.folder / "seen"   # Git makes the folders; a leftover goes first
+    tree, seen, head = tree_of(spec), store.folder / "seen", head_of(spec)   # Git makes the folders; a leftover goes first
+    if not head:
+        raise ValueError("빌드를 통과한 HEAD 가 없다 — 빌드 검사 뒤에 리뷰한다")
     off = ["git", "-c", f"core.hooksPath={store.folder / 'no-hooks'}", "worktree"]
     gone = lambda: (specs.sh([*off, "remove", "--force", str(seen)], tree, 120), shutil.rmtree(seen, True),   # noqa: E731
                     specs.sh([*off, "prune"], tree, 60))
     gone()
     try:   # an add that fails or times out after registering the checkout is removed as well
-        if (done := specs.sh([*off, "add", "--detach", str(seen), spec["oneshot"]["built_head"]], tree, 300)).returncode:
+        if (done := specs.sh([*off, "add", "--detach", str(seen), head], tree, 300)).returncode:
             raise ValueError(f"리뷰할 HEAD 를 따로 꺼내지 못했다 — {specs.said(done)}")
         yield seen
     finally:
@@ -104,7 +121,9 @@ def frozen(spec: dict, seen: Path) -> tuple[str, str, int | None]:
     (`slice_base`) — the base commit for an unsliced run — written for `pr_diff` in the reviewer's checkout `seen`
     and kept as the record. A moved tree is `MovedError`."""
 
-    tree, store, head = Path(spec["worktree"]), oneshot_spec.store(spec["repo"]), oneshot_slice.reading(spec)["built_head"]
+    tree, store, head = tree_of(spec), oneshot_spec.store(spec["repo"]), head_of(spec)
+    if not head:
+        raise ValueError("빌드를 통과한 HEAD 가 없다 — 빌드 검사 뒤에 리뷰한다")
     base = oneshot_slice.base(spec)
     if why := moved(spec, tree):
         raise MovedError(why)
@@ -515,7 +534,7 @@ def holding(repo: str, what: str, body, passed: str = "built_head", build: str =
 
     store = oneshot_spec.store(repo)
     spec = oneshot_spec.spec_of(repo)
-    tree = Path(spec["worktree"])
+    tree = tree_of(spec, passed)
     try:
         release = hold(work._busy, work_lock, str(tree), "작업트리를 다른 턴이 쓰고 있다", kind="turn")
     except HTTPException as exc:   # whoever holds it sends the queued instruction when it lets go

@@ -156,10 +156,9 @@ def module_lines(spec: dict) -> list[str]:
 
 def measure_line(spec: dict, head: str) -> str:
     """`- 실측: m12 승인 (<head 앞 12자>)` for the approved measurement of this head; a slice whose `verify.measure`
-    is empty runs none, and says so."""
+    is an explicit empty list runs none, and says so."""
 
-    s = oneshot_slice.current(spec)
-    if s and not (s.get("verify") or {}).get("measure"):
+    if not oneshot_slice.verifying(spec):
         return "- 실측: 없음 — 게이트와 스모크만 확인한다"
     approved = next((m for m in reversed(oneshot_slice.measures(spec))
                      if m.get("head") == head and (m.get("owner") or {}).get("approve")), None)
@@ -240,7 +239,7 @@ def unready(spec: dict, path: Path, halt=None) -> str:
 
     s = oneshot_slice.current(spec)
     n = ((s.get("pr") if s else spec["oneshot"].get("pr1")) or {}).get("number")
-    branch = s.get("branch") if s else specs.branch_of(spec)
+    branch = (s.get("branch") if s else "") or specs.branch_of(spec)
     try:   # the draft's own base (`specs.own_base`), read off GitHub only for a record without one
         base = specs.base_of(spec, path)
         if base.returncode or not base.stdout.strip():
@@ -275,17 +274,20 @@ def drafted(path: Path, n: int, halt=None) -> str:
     return ""
 
 
-def saved_pr(repo: str, spec: dict, pr: dict) -> None:
-    """`pr` on the active slice's record, or on the run's `pr1` for an unsliced run: a sliced record keeps its own
-    pull request and never the monolith's `pr1`."""
+def saved_pr(repo: str, slice_id: str, pr: dict) -> None:
+    """`pr` on the slice's record named `slice_id`, or on the run's `pr1` for an unsliced run: a sliced record
+    keeps its own pull request and never the monolith's `pr1`. The record is read again under the lock, so a slice
+    that changed while GitHub was being written (another slice's status, this slice's head or stop) keeps its
+    fields: only the slice's own `pr` is written."""
 
-    s = oneshot_slice.current(spec)
-    if not s:
-        oneshot_spec.saved(repo, oneshot={"pr1": pr})
-        return
-    slices = [{**x, "pr": pr} if isinstance(x, dict) and x.get("id") == s["id"] else x
-              for x in spec["oneshot"].get("slices") or []]
-    oneshot_spec.saved(repo, oneshot={"slices": slices})
+    with oneshot._lock:
+        spec = oneshot_spec.spec_of(repo)
+        if not slice_id:
+            oneshot_spec.saved(repo, oneshot={"pr1": pr})
+            return
+        slices = [{**x, "pr": pr} if isinstance(x, dict) and x.get("id") == slice_id else x
+                  for x in spec["oneshot"].get("slices") or []]
+        oneshot_spec.saved(repo, oneshot={"slices": slices})
 
 
 def published(repo: str) -> dict:
@@ -295,9 +297,12 @@ def published(repo: str) -> dict:
 
     spec = oneshot_spec.spec_of(repo)
     s = oneshot_slice.current(spec)
-    path, head = Path(s.get("worktree") or spec["worktree"]), s.get("head") or spec["oneshot"]["built_head"]
+    path = Path(s.get("worktree") or spec["worktree"])
     branch = s.get("branch") or specs.branch_of(spec)
     last = (s.get("pr") if s else spec["oneshot"].get("pr1")) or {}
+    head = oneshot_slice.reading(spec).get("built_head") or ""
+    if not head:
+        raise ValueError("빌드를 통과한 HEAD 가 없다 — 빌드 검사를 통과한 뒤에 올린다")
     if why := unready(spec, path):
         raise ValueError(why)
     pushed = prerequisite_review.push(path, spec, ["git", "push", "-u", "origin", f"{head}:refs/heads/{branch}"])
@@ -332,7 +337,7 @@ def published(repo: str) -> dict:
         os.unlink(fh.name)
     pr = {"number": found[0], "url": found[1], "branch": branch, "base": base, "head": head,
           "title": wanted, "body_sha": sha(text)}
-    saved_pr(repo, spec, pr)
+    saved_pr(repo, s.get("id") or "", pr)
     return pr
 
 

@@ -1154,6 +1154,30 @@ def test_a_build_turn_carries_only_the_active_slices_defects_and_changed_items(w
     assert "S1 의 결함" in oneshot_tell.told(o(), "BUILD") and "S2 의 결함" not in oneshot_tell.told(o(), "BUILD")
 
 
+def test_a_retell_keeps_the_active_slices_changed_tests_and_outside_calls(world):  # noqa: F811
+    design = slice_design()
+    design["outside"] = [
+        {"id": "X1", "target": "환율 API", "does": "환율을 받아 온다", "failure": "1로 계산한다",
+         "depends_on": ["R2", "P2"]},
+        {"id": "X2", "target": "번역 API", "does": "번역을 부른다", "failure": "원문을 둔다",
+         "depends_on": ["R3", "P3"]}]
+    at("build", active_slice="S2", design=design, slices=[
+        {"id": "S2", "title": "달별 목록", "modules": ["P2"], "requirements": ["R2"], "tests_head": "t" * 40}])
+    oneshot_spec.saved("budget", oneshot={
+        "retold": [{"changed": ["T2", "X1", "X2", "R3", "P2"], "words": ["바꿔"]}]})
+    tests = oneshot_tell.tests_told(o(), "TESTS")
+    # The slice's own changed test, outside call and endpoint; the other slice's call and requirement stay out.
+    assert tests.split("changed:")[-1].splitlines()[0] == " T2, X1, P2."
+
+
+def test_a_slices_first_tests_turn_is_no_retell_even_with_the_runs_old_tests_head(world):  # noqa: F811
+    at("build", active_slice="S2", tests_head="o" * 40, slices=SLICE_PLAN,
+       retold=[{"changed": ["R2"], "words": ["바꿔"]}])
+    text = oneshot_tell.tests_told(o(), "TESTS")
+    assert "The owner changed the design while it was being built" not in text
+    assert "design items that changed" not in text
+
+
 def test_a_defect_reported_for_a_slice_belongs_to_that_slice(world):  # noqa: F811
     with patch.object(oneshot_build, "send", lambda *a: None):
         at("build", active_slice="S2", slices=SLICE_PLAN)

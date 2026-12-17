@@ -14,8 +14,8 @@ from unittest.mock import patch
 import pytest
 from fastapi import HTTPException
 
-from main import (loop, oneshot, oneshot_build, oneshot_critique, oneshot_review, oneshot_sheet as sheet, oneshot_spec,
-                  query, specs, work)
+from main import (loop, oneshot, oneshot_build, oneshot_critique, oneshot_review, oneshot_sheet as sheet,
+                  oneshot_slice, oneshot_spec, query, specs, work)
 from oneshot_fixtures import git, o
 from test_main import no_machine_settings  # noqa: F401 — the fixture is autouse
 from test_oneshot_spec import DESIGN, GLOSSARY, PROFILE, REQS, fenced, world  # noqa: F401 — `world` is a fixture
@@ -881,12 +881,15 @@ def test_a_finding_for_a_later_kind_build_does_not_block_and_reaches_that_build(
 
 
 def slice_design() -> dict:
-    """`DESIGN`'s parsed design with one more endpoint, serving a requirement no slice here owns."""
+    """`DESIGN`'s parsed design with one more endpoint, serving a requirement no slice here owns, and the outside
+    call its slice calls."""
 
     design = sheet.parsed(DESIGN)
     design["api"] = [*design["api"], {"id": "P3", "method": "DELETE", "path": "/spendings/{id}",
                                       "does": "지출 한 건을 지운다", "request": {}, "response": {}, "errors": [],
                                       "depends_on": ["R3"]}]
+    design["outside"] = [{"id": "X1", "target": "환율 API", "does": "환율을 받아 온다", "failure": "환율을 못 받으면 "
+                          "1로 계산한다", "depends_on": ["R2", "P2"]}]
     return design
 
 
@@ -913,7 +916,7 @@ def test_a_slices_review_diffs_from_its_slice_base_and_reads_only_its_own_part(r
     git(tree, "commit", "-m", "S2 builds")
     head = git(tree, "rev-parse", "HEAD")
     oneshot_spec.saved("budget", requirements=slice_reqs(), oneshot={
-        "design": slice_design(), "built_head": head, "measures": [approved(head)],
+        "design": slice_design(), "measures": [],
         "reviews": [slice_refusal(merged, "다른 조각의 거절", "other area")],
         "slices": [
             {"id": "S1", "title": "걷는 뼈대", "status": "merged", "modules": ["P1"], "requirements": ["R1"],
@@ -921,6 +924,7 @@ def test_a_slices_review_diffs_from_its_slice_base_and_reads_only_its_own_part(r
              "cases": []},
             {"id": "S2", "title": "달별 목록", "status": "active", "modules": ["P2"], "requirements": ["R2"],
              "contract": ["test_budget.py"], "tests_head": slice_base, "slice_base": slice_base, "head": head,
+             "verify": {"smoke": ["separate"], "measure": ["R2"]}, "measures": [approved(head)],
              "reviews": [slice_refusal(slice_base, "이 조각의 이전 거절", "old area")]},
         ], "active_slice": "S2"})
     heard, asking = answers(verdict(head, "approve"))
@@ -932,27 +936,64 @@ def test_a_slices_review_diffs_from_its_slice_base_and_reads_only_its_own_part(r
     assert "budget_app.py" in frozen and "merged_only.py" not in frozen   # slice_base..HEAD, never start_head..HEAD
     assert f"slice base `{slice_base}`" in text
     assert "이 조각의 이전 거절" in text and "다른 조각의 거절" not in text
-    # Its own part of the design and requirements: what P2 reaches, and what rests on it. P1, P3 and R3 stay in the
-    # committed design files.
+    # Its own part of the design and requirements: what P2 reaches, and what rests on it or its requirements. P1,
+    # P3 and R3 stay in the committed design files.
     assert "고른 달의 지출 목록을 돌려준다" in text and "지출 한 건을 적는다" not in text
-    assert "test_a_month_lists_its_spendings" in text and "test_spending_adds_to_the_total" not in text
+    assert "test_a_month_lists_its_spendings" in text and "test_spending_adds_to_the_total" in text
+    assert "환율을 받아 온다" in text       # the outside call resting on the slice's requirement
     assert "지출 한 건을 지운다" not in text and "지출 한 건을 지울 수 있다" not in text
     assert "지난 달 지출을 고르면 그 달 목록이 보인다" in text   # R2, the slice's own requirement
     assert "지출을 적으면 이번 달 합계에 더해진다" in text       # R1, which R2 depends on
     assert "docs/design/backend.md" in text and "docs/design/api.yaml" in text
 
 
+@pytest.mark.parametrize("stale", [False, True])
+def test_a_slice_is_reviewed_at_its_own_head_in_its_own_worktree(world, stale):  # noqa: F811
+    base = git(world, "rev-parse", "HEAD")
+    other = world.parent / "slice2"
+    git(world, "worktree", "add", "-b", "oneshot-initial-s2", str(other), base)
+    (other / "budget_app.py").write_text("def add(amount):\n    return amount\n", encoding="utf-8")
+    git(other, "add", "budget_app.py")
+    git(other, "commit", "-m", "S2 builds")
+    head = git(other, "rev-parse", "HEAD")
+    oneshot_spec.saved("budget", start_head=base, requirements=REQS, oneshot={
+        "glossary": GLOSSARY, "stage": "review", "design": sheet.parsed(DESIGN), "tests_head": base,
+        "contract": ["test_budget.py"], "gate": "uv run pytest", "working": "review", "profile": PROFILE,
+        "models": {"review": {"model": "agy:fixture", "effort": ""}},
+        # an older run-level commit (S1's, or the monolith's): the slice's own head is the one reviewed
+        **({"built_head": base} if stale else {}),
+        "slices": [
+            {"id": "S1", "title": "걷는 뼈대", "status": "merged", "modules": ["P1"], "requirements": ["R1"],
+             "contract": ["test_budget.py"], "tests_head": base, "slice_base": base, "head": base},
+            {"id": "S2", "title": "달별 목록", "status": "active", "modules": ["P2"], "requirements": ["R2"],
+             "branch": "oneshot-initial-s2", "worktree": str(other), "contract": ["test_budget.py"],
+             "tests_head": base, "slice_base": base, "head": head, "verify": {"smoke": [], "measure": []}},
+        ], "active_slice": "S2"})
+    heard, asking = answers(verdict(head, "approve"))
+    with asking:
+        oneshot_review.review("budget")
+    assert o()["stage"] == "split" and o()["reviews"][-1]["head"] == head
+    role, text, where = heard[0]
+    assert where != other and not where.exists()   # its own checkout of the slice's head, removed after
+    frozen = next(oneshot_spec.store("budget").folder.glob("review-*.diff")).read_text(encoding="utf-8")
+    assert "budget_app.py" in frozen              # the slice worktree's commit, never the run's stale head
+
+
 @pytest.mark.parametrize("verify, measured, stage", [
     ({"smoke": ["separate"], "measure": []}, False, "split"),      # gate and smoke alone: no measurement needed
     ({"smoke": [], "measure": ["R2"]}, False, "measure"),         # it measures, and this head has none approved
     ({"smoke": [], "measure": ["R2"]}, True, "split"),            # its own slice's approved measurement counts
+    (None, False, "measure"),                                     # no verify at all: the gate stays
+    ({"smoke": [], "measure": None}, False, "measure"),           # an unfinished verify never skips the gate
 ])
 def test_a_slice_is_reviewed_without_a_measurement_only_when_its_verify_names_none(reviewed, verify, measured, stage):
     tree, head, _ = reviewed
-    oneshot_spec.saved("budget", oneshot={"measures": [], "slices": [
-        {"id": "S2", "title": "달별 목록", "status": "active", "modules": ["P2"], "requirements": ["R2"],
-         "contract": ["test_budget.py"], "tests_head": head, "slice_base": head, "head": head, "verify": verify,
-         "measures": [approved(head)] if measured else []}], "active_slice": "S2"})
+    slice_ = {"id": "S2", "title": "달별 목록", "status": "active", "modules": ["P2"], "requirements": ["R2"],
+              "contract": ["test_budget.py"], "tests_head": head, "slice_base": head, "head": head,
+              "measures": [approved(head)] if measured else []}
+    if verify is not None:
+        slice_["verify"] = verify
+    oneshot_spec.saved("budget", oneshot={"measures": [], "slices": [slice_], "active_slice": "S2"})
     heard, asking = answers(verdict(head, "approve"))
     with asking:
         oneshot_review.review("budget")
@@ -961,3 +1002,44 @@ def test_a_slice_is_reviewed_without_a_measurement_only_when_its_verify_names_no
         assert "실측" in o()["stopped"]["detail"] and not heard
     elif measured:
         assert "The owner ran this HEAD against the real services" in heard[0][1]
+
+
+CORE_DESIGN = {
+    "modules": [
+        {"id": "M1", "name": "PageReader", "contract": "화면의 글자 상자를 읽는다", "calls": ["X2"], "depends_on": ["R2"]},
+        {"id": "M2", "name": "SeenBoxes", "contract": "이미 번역한 상자인지 알려 준다", "calls": ["X1"], "depends_on": ["R1"]},
+    ],
+    "outside": [
+        {"id": "X1", "target": "번역 API", "does": "일본어 대사를 한국어로 옮긴다", "failure": "원문을 둔다", "depends_on": ["R1"]},
+        {"id": "X2", "target": "권한 창", "does": "화면 읽기 권한을 묻는다", "failure": "권한 없이 계속한다", "depends_on": ["R2"]},
+    ],
+    "assumptions": [
+        {"id": "A1", "what": "페이지 넘김을 스크롤 양으로 가른다", "why": "주인이 둘 다 읽는다", "rejected": "설정",
+         "depends_on": ["R1"]},
+        {"id": "A2", "what": "권한은 첫 화면에서 묻는다", "why": "늦게 묻으면 반쯤 읽은 화면이 남는다", "rejected": "나중에",
+         "depends_on": ["R2"]},
+    ],
+    "tests": [
+        {"id": "T1", "test_name": "test_a_box_already_translated_is_skipped", "given": "번역한 상자", "when": "다시 보이면",
+         "then": "번역을 부르지 않는다", "depends_on": ["R1", "M2"]},
+        {"id": "T2", "test_name": "test_a_screen_is_read_once", "given": "화면 한 장", "when": "읽으면", "then": "상자를 준다",
+         "depends_on": ["R2", "M1"]},
+    ],
+    "api": [
+        {"id": "P1", "method": "GET", "path": "/seen", "does": "이미 본 상자를 돌려준다", "depends_on": ["R1", "M2"]},
+        {"id": "P2", "method": "POST", "path": "/read", "does": "화면을 읽는다", "depends_on": ["R2", "M1"]},
+    ],
+}
+
+
+def test_a_core_slices_part_follows_module_calls_and_requirement_anchored_items():
+    # A core design links its outside calls through a module's `calls`, not its depends_on: the part follows both,
+    # and the assumptions, tests and endpoints resting on the slice's requirement come with it. The other slice's
+    # module, call, assumption, test and endpoint stay out.
+    spec_ = {"requirements": [{"id": "R1", "text": "새 말풍선만 번역한다"}, {"id": "R2", "text": "화면을 읽는다"}],
+             "oneshot": {"design": CORE_DESIGN, "active_slice": "S2", "slices": [
+                 {"id": "S1", "title": "화면 읽기", "status": "merged"},
+                 {"id": "S2", "title": "가린 말풍선", "status": "active", "modules": ["M2"], "requirements": ["R1"]}]}}
+    design, reqs = oneshot_slice.part(spec_)
+    shown = {it["id"] for items in design.values() for it in items}
+    assert shown == {"M2", "X1", "A1", "T1", "P1"} and [r["id"] for r in reqs] == ["R1"]

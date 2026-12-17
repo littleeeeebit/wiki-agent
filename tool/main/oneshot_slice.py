@@ -9,10 +9,11 @@ whole design, its `start_head` diff and its own pins. Pure functions: no records
 
 from __future__ import annotations
 
-# The design's item kinds whose items rest on a slice's own items: a flow uses its API rows, a planned test checks
-# its requirements and rows, an assumption explains one of its requirements. They join the slice's part shown to
-# the reviewer, without reaching further into other slices.
-RESTING = ("flows", "tests", "assumptions")
+# The design's item kinds that rest on a slice's own items or requirements: a flow uses its endpoints, a planned
+# test checks its requirements, an assumption explains one of them, an outside call is made by its items. A core
+# design also has endpoints (`api`) that rest on its modules; in a web app the endpoints are the slice's own items.
+RESTING = ("flows", "tests", "assumptions", "outside")
+CORE_RESTING = (*RESTING, "api")
 
 
 def current(spec: dict) -> dict:
@@ -62,11 +63,18 @@ def measures(spec: dict) -> list[dict]:
 
 
 def verifying(spec: dict) -> bool:
-    """Whether this slice measures before its review: a slice whose `verify.measure` is empty is checked by its
-    gate and smoke alone. Every unsliced run measures."""
+    """Whether this slice measures before its review. Only a slice whose `verify.measure` is an explicit empty list
+    has no measurement of its own; a record that leaves `verify`, or its `measure`, out keeps the measurement gate
+    every unsliced run has, so an unfinished record never skips the owner's approval."""
 
     s = current(spec)
-    return True if not s else bool((s.get("verify") or {}).get("measure"))
+    if not s:
+        return True
+    verify = s.get("verify")
+    if not isinstance(verify, dict):
+        return True
+    measure = verify.get("measure")
+    return not (isinstance(measure, list) and not measure)
 
 
 def reading(spec: dict) -> dict:
@@ -84,9 +92,10 @@ def reading(spec: dict) -> dict:
 
 
 def part(spec: dict) -> tuple[dict, list[dict]]:
-    """`(design, requirements)` for the active slice: its owned items and what their `depends_on` reaches (entities
-    and flows among them), the flows, tests and assumptions resting on its items, and the requirements reached.
-    The whole design and every requirement for an unsliced run: nothing of it is filtered."""
+    """`(design, requirements)` for the active slice: its owned items and what their `depends_on` and a core
+    module's `calls` reach (entities and outside calls among them), the flows, tests, assumptions and outside
+    calls resting on its items or requirements, and the requirements reached. The whole design and every
+    requirement for an unsliced run: nothing of it is filtered."""
 
     o = spec.get("oneshot") or {}
     design = {k: v for k, v in (o.get("design") or {}).items() if isinstance(v, list)}
@@ -95,26 +104,21 @@ def part(spec: dict) -> tuple[dict, list[dict]]:
     if not s:
         return design, reqs
     under = {r["id"]: [str(d) for d in r.get("depends_on") or []] for r in reqs}
-    items, needs = _reaches(_items(o), under, s)
-    items |= _resting(design, items)
-    return _only(design, items), [r for r in reqs if r["id"] in needs]
+    items, needs, resting = _closure(design, _items(o), under, s)
+    return _only(design, items | resting), [r for r in reqs if r["id"] in needs]
 
 
 def owns(o: dict) -> set[str] | None:
     """The ids of the active slice's part, read off the run's `oneshot` record alone (a turn's text has no
-    requirements list): its modules, its requirements and the items the modules reach through `depends_on` in the
-    design. `None` when the run has no active slice, so nothing is filtered for an unsliced run."""
+    requirements list): its modules, its requirements, what they reach and the items resting on them. `None` when
+    the run has no active slice, so nothing is filtered for an unsliced run."""
 
     s = current({"oneshot": o})
     if not s:
         return None
-    by_id = _items(o)
-    ids = {str(i) for i in s.get("modules") or []} & set(by_id) | {str(i) for i in s.get("requirements") or []}
-    while True:
-        more = _deps(by_id, ids) - ids
-        if not more:
-            return ids
-        ids |= more
+    design = {k: v for k, v in (o.get("design") or {}).items() if isinstance(v, list)}
+    items, needs, resting = _closure(design, _items(o), {}, s)
+    return items | needs | resting
 
 
 def _items(o: dict) -> dict:
@@ -129,39 +133,46 @@ def _items(o: dict) -> dict:
     return found
 
 
-def _deps(by_id: dict, ids: set[str]) -> set[str]:
-    """The item and requirement ids the design items of `ids` name in their `depends_on`."""
+def _links(item: dict) -> list[str]:
+    """The ids `item` names: its `depends_on`, and the `calls` a core module makes (another module, an outside
+    call, an endpoint)."""
 
-    out = set()
-    for name in ids:
-        for d in by_id.get(name, {}).get("depends_on") or []:
-            if str(d) in by_id or str(d).startswith("R"):
-                out.add(str(d))
-    return out
+    return [str(d) for d in item.get("depends_on") or []] + [str(c) for c in item.get("calls") or []]
 
 
-def _reaches(by_id: dict, under: dict, s: dict) -> tuple[set[str], set[str]]:
-    """The slice's own items and requirements, and what each reaches through `depends_on`: an item reaches the
-    items and requirements it names, a requirement the requirements it names. Only the slice's own items seed
-    the reach, so a requirement another slice shares brings no other slice's modules in."""
+def _closure(design: dict, by_id: dict, under: dict, s: dict) -> tuple[set[str], set[str], set[str]]:
+    """`(items, needs, resting)` for the slice: its own items and requirements, what each reaches through
+    `depends_on` and a module's `calls`, and the items of the resting kinds anchored to any of those ids. Only the
+    slice's own items seed the reach, so a requirement another slice shares brings no other slice's modules in; a
+    resting item joins the part without reaching further into other items."""
 
     items = {str(i) for i in s.get("modules") or [] if str(i) in by_id}
-    needs = {str(i) for i in s.get("requirements") or [] if str(i) in under}
+    needs = {str(i) for i in s.get("requirements") or []}
+    resting: set[str] = set()
+    kinds = CORE_RESTING if "modules" in design else RESTING
     while True:
-        deps = {str(d) for i in items for d in by_id[i].get("depends_on") or []}
-        deps |= {str(d) for r in needs for d in under[r]}
-        more = deps - items - needs
-        if not more:
-            return items, needs
-        items |= more & set(by_id)
-        needs |= more & set(under)
+        reached = {str(d) for i in items for d in _links(by_id[i])}
+        reached |= {str(d) for r in needs for d in under.get(r, ())}
+        more_items = (reached & set(by_id)) - items
+        more_needs = {d for d in reached if d.startswith("R")} - needs
+        anchored = _anchored(design, kinds, items | more_items, needs | more_needs) - items - resting
+        if not (more_items or more_needs or anchored):
+            return items, needs, resting
+        items |= more_items
+        needs |= more_needs
+        resting |= anchored
 
 
-def _resting(design: dict, items: set[str]) -> set[str]:
-    """The flows, tests and assumptions whose `depends_on` names one of `items`."""
+def _anchored(design: dict, kinds: tuple[str, ...], items: set[str], needs: set[str]) -> set[str]:
+    """The resting items whose `depends_on` names one of `items` or one of `needs`."""
 
-    return {it["id"] for sec in RESTING for it in design.get(sec) or []
-            if isinstance(it, dict) and it.get("id") and any(str(d) in items for d in it.get("depends_on") or [])}
+    out = set()
+    for kind in kinds:
+        for it in design.get(kind) or []:
+            if isinstance(it, dict) and it.get("id") and any(
+                    str(d) in items or str(d) in needs for d in it.get("depends_on") or []):
+                out.add(it["id"])
+    return out
 
 
 def _only(design: dict, ids: set[str]) -> dict:

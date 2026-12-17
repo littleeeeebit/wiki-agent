@@ -1186,6 +1186,9 @@ def test_the_draft_body_has_four_sections_and_no_requirement_dump():
     plain = oneshot_publish.body({"goal": "가계부", "requirements": REQS, "oneshot": {"design": SLICE_DESIGN}}, head)
     assert plain.splitlines()[1] == "원샷 백엔드 — 설계와 API: `docs/design/backend.md`, `docs/design/api.yaml`"
     assert "- P1 지출 한 건을 적는다 — R1" in plain and "- P2 고른 달의 지출 목록을 돌려준다 — R1, R2" in plain
+    # A slice whose verify leaves measure out keeps the measurement line: only an explicit empty list means none.
+    open_ = {"oneshot": {"slices": [{"id": "S2", "title": "달별 목록"}], "active_slice": "S2", "measures": []}}
+    assert oneshot_publish.measure_line(open_, head) == "- 실측: 아직 없음"
 
 
 def test_a_slice_publishes_its_concise_title_and_four_section_body_and_refreshes_both(finished):
@@ -1212,6 +1215,56 @@ def test_a_slice_publishes_its_concise_title_and_four_section_body_and_refreshes
     with patch.object(specs, "sh", sliced_github(remote, "oneshot-initial-s2", 7)):
         oneshot_publish.published("budget")
     assert len([c for c in remote.calls if c[:3] == ["gh", "pr", "edit"]]) == 1
+
+
+def test_a_slice_publication_keeps_what_another_slice_wrote_while_it_ran(finished):
+    tree, _ = finished
+    head = git(tree, "rev-parse", "HEAD")
+    oneshot_spec.saved("budget", requirements=REQS, oneshot=sliced_oneshot(head, str(tree)))
+    remote = Remote()
+    written = sliced_github(remote, "oneshot-initial-s2")
+
+    def racing(args, cwd, timeout=60):   # another slice changes while GitHub is being written
+        if args[:3] == ["gh", "pr", "create"]:
+            oneshot_spec.saved("budget", oneshot={"slices": [
+                {**s, "status": "stopped"} if s["id"] == "S1" else s for s in o()["slices"]]})
+        return written(args, cwd, timeout)
+    with patch.object(specs, "sh", racing):
+        pr = oneshot_publish.published("budget")
+    assert pr["number"] == 7 and o()["slices"][1]["pr"]["number"] == 7
+    assert o()["slices"][0]["status"] == "stopped" and o()["slices"][0]["title"] == "걷는 뼈대"
+
+
+def test_a_slice_with_no_built_head_stops_instead_of_pushing_the_runs_commit(finished):
+    tree, _ = finished
+    head = git(tree, "rev-parse", "HEAD")
+    oneshot = sliced_oneshot(head, str(tree))
+    oneshot["slices"][1]["head"] = ""
+    oneshot["built_head"] = "f" * 40   # an older run-level head, as a rescued monolith keeps
+    oneshot_spec.saved("budget", requirements=REQS, oneshot=oneshot)
+    remote = Remote()
+    with patch.object(specs, "sh", sliced_github(remote, "oneshot-initial-s2")), \
+            pytest.raises(ValueError, match="빌드를 통과한 HEAD"):
+        oneshot_publish.published("budget")
+    assert not remote.pushes() and not remote.created()
+
+
+def test_a_slice_without_a_branch_checks_the_runs_branch_for_a_draft(finished):
+    tree, _ = finished
+    head = git(tree, "rev-parse", "HEAD")
+    oneshot = sliced_oneshot(head, str(tree))
+    oneshot["slices"][1]["branch"] = ""
+    oneshot_spec.saved("budget", requirements=REQS, oneshot=oneshot)
+    remote = Remote()
+    written, listed = sliced_github(remote, "oneshot-initial"), []
+
+    def sh(args, cwd, timeout=60):
+        if args[:3] == ["gh", "pr", "list"]:
+            listed.append(args)
+        return written(args, cwd, timeout)
+    with patch.object(specs, "sh", sh):
+        assert oneshot_publish.unready(spec(), Path(tree)) == ""
+    assert listed and listed[0][listed[0].index("--head") + 1] == "oneshot-initial"
 
 
 def test_an_android_app_whose_release_table_fails_is_sent_back_before_its_apk_is_frozen(android, monkeypatch):

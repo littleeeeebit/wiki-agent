@@ -102,10 +102,10 @@ def told(o: dict, text: str) -> str:
 
 def tests_told(o: dict, text: str) -> str:
     """The tests turn's: after a design changed mid-build, the tests and the code exist already. The changed items
-    are the active slice's own, so a turn is never sent to another slice's tests."""
+    are the active slice's own, so a turn is never sent to another slice's tests. The pinned commit is the active
+    slice's own too: a slice without one yet is its first tests-first turn, never a retell."""
 
-    s = oneshot_slice.current({"oneshot": o})
-    pinned = o.get("tests_head") or (s.get("tests_head") if s else "")
+    pinned = oneshot_slice.reading({"oneshot": o}).get("tests_head") or ""
     changed = ((o.get("retold") or [{}])[-1].get("changed") or []) if pinned else []
     mine = oneshot_slice.owns(o)
     if mine is not None:
