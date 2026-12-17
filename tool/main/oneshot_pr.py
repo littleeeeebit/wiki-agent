@@ -154,6 +154,8 @@ installer its release build makes, and how to run it.
 def begin(repo: str) -> None:
     """After R3's approval: the README turn."""
 
+    if not oneshot_build.screen_sync(repo):
+        return
     oneshot_build.send(repo, STAGE, restart(oneshot_spec.spec_of(repo)))
 
 

@@ -12,7 +12,8 @@ from pathlib import Path
 
 from common import masked
 
-from . import oneshot_build, oneshot_listening, oneshot_measure_app as product, oneshot_needs, oneshot_profile
+from . import oneshot_build, oneshot_listening, oneshot_measure_app as product, oneshot_needs, oneshot_profile, \
+    oneshot_slice
 from .oneshot_contract import AD_SCENARIOS, ad_inspections
 from .oneshot_kept import LISTEN, committed, input_report, label_of, launched, plain, strict
 
@@ -45,6 +46,55 @@ def resources(source: dict) -> dict:
     if type(ram) not in (int, float) or not 0 < ram <= sys.float_info.max or set(limits) != {"ram_gb"}:
         raise ValueError("`resources.ram_gb`에는 필요한 가용 RAM을 양수로 적어 주세요.")
     return {"resources": limits}
+
+
+def slice_scope(spec: dict, o: dict) -> tuple[set, dict, dict]:
+    """The requirements, design and slice record a plan is judged for: the active slice's own part, or the whole
+    design of an unsliced run (`26-pipeline-pr-slices.md`, "The slice plan in S3")."""
+
+    slice_ = oneshot_slice.current(spec)
+    if not slice_:
+        return {str(r["id"]) for r in spec.get("requirements") or []}, o.get("design") or {}, {}
+    design, part_reqs = oneshot_slice.part(spec)
+    return {str(r["id"]) for r in part_reqs}, design, slice_
+
+
+def no_measure(slice_: dict) -> bool:
+    """A slice whose `verify.measure` is an explicit empty list: gate and smoke alone, an empty `metrics` its own."""
+
+    return bool(slice_) and isinstance(slice_.get("verify"), dict) and slice_["verify"].get("measure") == []
+
+
+def unnamed(metrics: list, slice_: dict) -> bool:
+    """Why the `metrics` list is refused: none without an empty `verify.measure`, or repeating ids."""
+
+    return (not metrics and not no_measure(slice_)) or len({m["id"] for m in metrics}) != len(metrics)
+
+
+def due_cases(o: dict, design: dict, slice_: dict) -> dict:
+    """The deferred contract checks of the slice's own planned tests, else the run's own."""
+
+    return oneshot_build.deferred({"design": design}) if slice_ else oneshot_build.deferred(o)
+
+
+def inspected(o: dict, design: dict, slice_: dict) -> bool:
+    return ad_inspections({"design": design} if slice_ else o)
+
+
+def verify_problems(slice_: dict, metrics: list, smoke: dict) -> str:
+    """The slice's own check the built plan must answer: its `verify.smoke` stage ids in `smoke.stages` and its
+    `verify.measure` requirements reached by the metrics. Empty when it holds or the run is unsliced."""
+
+    if not slice_:
+        return ""
+    verify = slice_.get("verify") if isinstance(slice_.get("verify"), dict) else {}
+    stages = {st["id"] for st in smoke["stages"]}
+    if missing := [str(x) for x in verify.get("smoke") or [] if str(x) not in stages]:
+        return f"조각 `{slice_['id']}` 의 `verify.smoke` 단계가 스모크 계획에 없다: {', '.join(missing)}"
+    reached = {str(r) for m in metrics for r in m["requirements"]}
+    if missing := [str(x) for x in verify.get("measure") or [] if str(x) not in reached]:
+        return f"조각 `{slice_['id']}` 의 `verify.measure` 를 재는 측정값이 없다: {', '.join(missing)}"
+    return ""
 
 
 def checked(value, spec: dict, path: Path) -> dict:
@@ -121,8 +171,9 @@ def checked(value, spec: dict, path: Path) -> dict:
     serving = [s.get("metrics") for s in during]
     if not all(isinstance(ids, list) and ids and all(isinstance(i, str) for i in ids) for ids in serving):
         raise ValueError("during 의 단계마다 `metrics` 에 그 단계가 있어야 잴 수 있는 측정값 id 를 적는다")
-    reqs = {str(r["id"]) for r in spec.get("requirements") or []}
-    design = o.get("design") or {}
+    # The plan is judged for the active slice (`26-pipeline-pr-slices.md`, "The slice plan in S3"): its own
+    # requirements, outside calls, planned tests and deferred checks; the whole design for an unsliced run.
+    reqs, design, slice_ = slice_scope(spec, o)
     calls = {str(x["id"]) for x in design.get("outside") or []}
     basis_ids = reqs | {str(a["id"]) for a in design.get("assumptions") or []}
     metrics, covered = [], set()
@@ -149,7 +200,7 @@ def checked(value, spec: dict, path: Path) -> dict:
         metrics.append({"id": m["id"], "what": " ".join(m["what"].split()), "unit": str(m.get("unit") or ""),
                         "requirements": list(map(str, rq)), "calls": list(map(str, cl)), "pass": bound,
                         "person": m.get("person", False)})
-    if not metrics or len({m["id"] for m in metrics}) != len(metrics):
+    if unnamed(metrics, slice_):
         raise ValueError("`metrics` 는 id 가 겹치지 않는 하나 이상의 측정값이다")
     person = {m["id"] for m in metrics if m["person"]}
     if stray := sorted({i for ids in serving for i in ids} - person):
@@ -161,8 +212,14 @@ def checked(value, spec: dict, path: Path) -> dict:
     if missing := sorted(calls - covered - excluded):
         raise ValueError(f"실측이 닿지 않는 바깥 호출이 있다: {', '.join(missing)} — 측정값의 `calls` 에 넣어 진짜로 부르거나, "
                          "승인 설계 근거가 있으면 `excluded_calls` 에 적는다")
-    episodes = episodes_of(value.get("episodes"), [m["id"] for m in metrics])
-    if missing := set(oneshot_build.deferred(o).values()) - {e["id"] for e in episodes}:
+    declared_episodes = value.get("episodes") or []
+    if metrics or not no_measure(slice_):
+        episodes = episodes_of(value.get("episodes"), [m["id"] for m in metrics])
+    elif declared_episodes:
+        raise ValueError("측정값이 없는 조각의 `episodes` 는 비운다 — `metrics` 가 비면 재는 에피소드도 없다")
+    else:
+        episodes = []
+    if missing := set(due_cases(o, design, slice_).values()) - {e["id"] for e in episodes}:
         raise ValueError("실측 후 계약 검사에 필요한 에피소드가 없다: " + ", ".join(sorted(missing)))
     if reserved := sorted({n["env"] for _, n in oneshot_needs.secret_needs(spec)
                            if n["env"].upper() in (product.MODE, product.EPISODE, "ONESHOT_EVIDENCE_DIR",
@@ -177,16 +234,18 @@ def checked(value, spec: dict, path: Path) -> dict:
         {"serve": {"command": serve["command"].strip(), "health": serve["health"], "seconds": seconds}}
     from .oneshot_smoke import declared   # it imports this module's neighbours
     smoke = declared(value.get("smoke"))
+    if why := verify_problems(slice_, metrics, smoke):
+        raise ValueError(why)
     defaults = resources(value)
     smoke.update(resources(value["smoke"]) or defaults)
-    for episode, source in zip(episodes, value["episodes"]):
+    for episode, source in zip(episodes, declared_episodes):
         episode.update(resources(source) or defaults)
     common = value.get("listen")
     episodic = isinstance(common, dict) and "version" in common
     if episodic:
         if type(common["version"]) is not int or common["version"] != 2 or set(common) - {"version", "what", "source", "output"}:
             raise ValueError("지원하지 않는 listen 버전 또는 필드입니다")
-        for episode, declared_episode in zip(episodes, value["episodes"]):
+        for episode, declared_episode in zip(episodes, declared_episodes):
             override = declared_episode.get("listen", {})
             if not isinstance(override, dict) or set(override) - {"source", "output"}:
                 raise ValueError(f"{episode['id']}: listen에는 source와 output을 지정합니다")
@@ -195,12 +254,12 @@ def checked(value, spec: dict, path: Path) -> dict:
             episode["listen"] = listened(effective, True, inputs, episodic=True)
         listen = None
     else:
-        if any("listen" in e for e in value["episodes"]):
+        if any("listen" in e for e in declared_episodes):
             raise ValueError("에피소드별 listen에는 최상위 listen.version = 2가 필요합니다")
         listen = listened(common, bool(value.get("clips")), inputs)
     watch = watched_plan(value.get("watch"), bool(value.get("clips")), {e["id"] for e in episodes})
     evaluations(episodes, value["episodes"], watch, listen)
-    if ad_inspections(o):
+    if inspected(o, design, slice_):
         if [e["id"] for e in episodes if e["id"] in AD_SCENARIOS] != AD_SCENARIOS:
             raise ValueError("M10 검수 순서를 확인하세요 — " + ", ".join(AD_SCENARIOS))
         for e in episodes:

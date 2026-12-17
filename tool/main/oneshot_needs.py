@@ -30,7 +30,7 @@ from pydantic import BaseModel
 
 from common import errorlog, folded, masked, overlaps, unescaped
 
-from . import credential_store, oneshot, oneshot_brief as brief, oneshot_sheet as sheet, release, specs
+from . import credential_store, oneshot, oneshot_brief as brief, oneshot_sheet as sheet, oneshot_slice, release, specs
 from .oneshot_spec import VIEWS, idle, saved, spec_of, view
 
 router = APIRouter()
@@ -442,7 +442,9 @@ def settle(path: Path, run, final: str, moving: bool = False) -> bool:
     try:
         if not ((spec := specs.owner(path)) and spec.get("oneshot")):
             return True
-        why = leaked(path, spec, hide, final, last=True)
+        lane = oneshot_slice.by_tree(spec, path)
+        with oneshot_slice.at(lane["id"] if lane else ""):
+            why = leaked(path, spec, hide, final, last=True)
     except Exception as exc:
         errorlog.record("oneshot-scan", type(exc).__name__, path=str(path))
         try:
@@ -452,7 +454,9 @@ def settle(path: Path, run, final: str, moving: bool = False) -> bool:
             why = "비밀 값 검사를 끝내지 못했다 — 턴이 시작할 때 적어 둔 보류가 게시와 다음 단계를 막는다"
     if why and moving and spec:
         try:
-            oneshot_spec.store(spec["repo"]).stop("block", masked(why, hide or {}))
+            lane = oneshot_slice.by_tree(spec, path)
+            with oneshot_slice.at(lane["id"] if lane else ""):
+                oneshot_spec.store(spec["repo"]).stop("block", masked(why, hide or {}))
         except Exception as exc:
             errorlog.record("oneshot-scan", type(exc).__name__, path=str(path))
     return not (why and moving)

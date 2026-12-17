@@ -874,17 +874,19 @@ def test_a_result_set_aside_when_its_inputs_change_or_the_tree_moves_never_stran
     measure.measure("budget", "owner")
     assert o()["measures"][-1]["status"] == "owner"
     head = o()["built_head"]
-    for change in (lambda: oneshot_needs.forget("budget", ENV),   # every route: the general one and the boxes
-                   lambda: measure.give("budget", "M2", measure.Value(value="sk-new", head=head, env=ENV, kind="secret")),
-                   lambda: measure.take_back("budget", "M2", head=head, env=ENV, kind="secret")):
+    routes = (lambda: oneshot_needs.forget("budget", ENV),   # every route: the general one and the boxes
+              lambda: measure.give("budget", "M2", measure.Value(value="sk-new", head=head, env=ENV, kind="secret")),
+              lambda: measure.take_back("budget", "M2", head=head, env=ENV, kind="secret"))
+    for n, change in enumerate(routes):
         with patch.object(measure, "retire", lambda *a, **k: (_ for _ in ()).throw(OSError("disk full"))), \
                 pytest.raises(HTTPException, match="바꾸지 않았다"):   # the result set aside first, or the store kept
             change()
         assert release.secret_read(oneshot_needs.name("budget", ENV)) == KEY and o()["measures"][-1]["status"] == "owner"
         load, reads = measure.specs.load, iter(range(99))
+        leading = 1 if n == 0 else 2   # the measure routes read once more to enter the active slice's lane
 
         def refused(*a, **k):   # the caller's read passes, the set-aside's reread is refused as `specs.load` does
-            return None if next(reads) else load(*a, **k)
+            return None if next(reads) >= leading else load(*a, **k)
         with patch.object(measure.specs, "load", refused), pytest.raises(HTTPException, match="바꾸지 않았다"):
             change()
         assert release.secret_read(oneshot_needs.name("budget", ENV)) == KEY and o()["measures"][-1]["status"] == "owner"
