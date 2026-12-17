@@ -110,8 +110,9 @@ def test_a_refused_continuation_is_kept_joined_so_the_next_resume_never_reads_it
 
 
 def test_labeled_json_fences_and_prose_labeled_fix_replies_are_normalized(turns):
-    """moss-image-tagger, 2026-12-17: DeepSeek wrote `oneshot-entities\\n\\n```json` and on fix wrote
-    `` `oneshot-entities`를 다시 적습니다.\\n\\n```json ``; both must parse and merge cleanly."""
+    """moss-image-tagger, 2026-12-17: DeepSeek wrote a labeled block (`oneshot-entities` then a json fence) and,
+    on the fix, wrote `` `oneshot-entities`를 다시 적습니다. `` with a json fence after it; both must parse
+    and merge cleanly."""
 
     say, asked, rid = turns
     labeled = (
