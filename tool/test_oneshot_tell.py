@@ -1164,9 +1164,10 @@ def test_a_retell_keeps_the_active_slices_changed_tests_and_outside_calls(world)
     at("build", active_slice="S2", design=design, slices=[
         {"id": "S2", "title": "달별 목록", "modules": ["P2"], "requirements": ["R2"], "tests_head": "t" * 40}])
     oneshot_spec.saved("budget", oneshot={
-        "retold": [{"changed": ["T2", "X1", "X2", "R3", "P2"], "words": ["바꿔"]}]})
+        "retold": [{"changed": ["T1", "T2", "X1", "X2", "R3", "P2"], "words": ["바꿔"]}]})
     tests = oneshot_tell.tests_told(o(), "TESTS")
-    # The slice's own changed test, outside call and endpoint; the other slice's call and requirement stay out.
+    # The slice's own changed test, outside call and endpoint. T1 names the shared requirement R1 but another
+    # slice's endpoint, and X2 names another slice's endpoint and requirement: both stay out.
     assert tests.split("changed:")[-1].splitlines()[0] == " T2, X1, P2."
 
 

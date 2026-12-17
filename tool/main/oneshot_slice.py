@@ -9,11 +9,12 @@ whole design, its `start_head` diff and its own pins. Pure functions: no records
 
 from __future__ import annotations
 
-# The design's item kinds that rest on a slice's own items or requirements: a flow uses its endpoints, a planned
-# test checks its requirements, an assumption explains one of them, an outside call is made by its items. A core
-# design also has endpoints (`api`) that rest on its modules; in a web app the endpoints are the slice's own items.
+# The design's item kinds that rest on a slice's own items: a flow uses its endpoints, a planned test names the
+# endpoint or module it checks, an outside call is made by its endpoint, an assumption explains a requirement. A
+# core design also has endpoints (`api`) that rest on its modules. A core's outside calls are not here: its modules
+# reach them through `calls`, and their `depends_on` names only requirements, which any slice may share.
 RESTING = ("flows", "tests", "assumptions", "outside")
-CORE_RESTING = (*RESTING, "api")
+CORE_RESTING = ("tests", "assumptions", "api")
 
 
 def current(spec: dict) -> dict:
@@ -142,9 +143,9 @@ def _links(item: dict) -> list[str]:
 
 def _closure(design: dict, by_id: dict, under: dict, s: dict) -> tuple[set[str], set[str], set[str]]:
     """`(items, needs, resting)` for the slice: its own items and requirements, what each reaches through
-    `depends_on` and a module's `calls`, and the items of the resting kinds anchored to any of those ids. Only the
-    slice's own items seed the reach, so a requirement another slice shares brings no other slice's modules in; a
-    resting item joins the part without reaching further into other items."""
+    `depends_on` and a module's `calls`, and the items of the resting kinds that belong to those. Only the slice's
+    own items seed the reach, so a requirement another slice shares brings no other slice's modules in; a resting
+    item joins the part without reaching further into other items."""
 
     items = {str(i) for i in s.get("modules") or [] if str(i) in by_id}
     needs = {str(i) for i in s.get("requirements") or []}
@@ -155,7 +156,8 @@ def _closure(design: dict, by_id: dict, under: dict, s: dict) -> tuple[set[str],
         reached |= {str(d) for r in needs for d in under.get(r, ())}
         more_items = (reached & set(by_id)) - items
         more_needs = {d for d in reached if d.startswith("R")} - needs
-        anchored = _anchored(design, kinds, items | more_items, needs | more_needs) - items - resting
+        anchored = _anchored(design, kinds, by_id, items | more_items | resting, needs | more_needs)
+        anchored -= items | resting
         if not (more_items or more_needs or anchored):
             return items, needs, resting
         items |= more_items
@@ -163,14 +165,19 @@ def _closure(design: dict, by_id: dict, under: dict, s: dict) -> tuple[set[str],
         resting |= anchored
 
 
-def _anchored(design: dict, kinds: tuple[str, ...], items: set[str], needs: set[str]) -> set[str]:
-    """The resting items whose `depends_on` names one of `items` or one of `needs`."""
+def _anchored(design: dict, kinds: tuple[str, ...], by_id: dict, known: set[str], needs: set[str]) -> set[str]:
+    """The resting items that belong to the slice: one naming a design item of `known` in its `depends_on`, or one
+    whose `depends_on` names requirements alone (an assumption) and names one of `needs`. A resting item that names
+    another slice's item stays out, however many requirements the two slices share."""
 
     out = set()
     for kind in kinds:
         for it in design.get(kind) or []:
-            if isinstance(it, dict) and it.get("id") and any(
-                    str(d) in items or str(d) in needs for d in it.get("depends_on") or []):
+            if not (isinstance(it, dict) and it.get("id")):
+                continue
+            deps = [str(d) for d in it.get("depends_on") or []]
+            item_deps = [d for d in deps if d in by_id]
+            if any(d in known for d in item_deps) if item_deps else any(d in needs for d in deps):
                 out.add(it["id"])
     return out
 

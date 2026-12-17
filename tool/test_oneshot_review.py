@@ -881,15 +881,21 @@ def test_a_finding_for_a_later_kind_build_does_not_block_and_reaches_that_build(
 
 
 def slice_design() -> dict:
-    """`DESIGN`'s parsed design with one more endpoint, serving a requirement no slice here owns, and the outside
-    call its slice calls."""
+    """`DESIGN`'s parsed design with one more endpoint, serving a requirement no slice here owns, its slice's
+    outside call, and a third slice's test and outside call that name the shared requirement R1 through that
+    endpoint alone."""
 
     design = sheet.parsed(DESIGN)
     design["api"] = [*design["api"], {"id": "P3", "method": "DELETE", "path": "/spendings/{id}",
                                       "does": "지출 한 건을 지운다", "request": {}, "response": {}, "errors": [],
                                       "depends_on": ["R3"]}]
-    design["outside"] = [{"id": "X1", "target": "환율 API", "does": "환율을 받아 온다", "failure": "환율을 못 받으면 "
-                          "1로 계산한다", "depends_on": ["R2", "P2"]}]
+    design["outside"] = [
+        {"id": "X1", "target": "환율 API", "does": "환율을 받아 온다", "failure": "환율을 못 받으면 1로 계산한다",
+         "depends_on": ["R2", "P2"]},
+        {"id": "X3", "target": "정산 API", "does": "정산 결과를 보낸다", "failure": "다음에 다시 보낸다",
+         "depends_on": ["R1", "P3"]}]
+    design["tests"] = [*design["tests"], {"id": "T3", "test_name": "test_a_spending_is_deleted", "given": "지출 하나",
+                                          "when": "지우면", "then": "목록에서 빠진다", "depends_on": ["R1", "P3"]}]
     return design
 
 
@@ -936,11 +942,12 @@ def test_a_slices_review_diffs_from_its_slice_base_and_reads_only_its_own_part(r
     assert "budget_app.py" in frozen and "merged_only.py" not in frozen   # slice_base..HEAD, never start_head..HEAD
     assert f"slice base `{slice_base}`" in text
     assert "이 조각의 이전 거절" in text and "다른 조각의 거절" not in text
-    # Its own part of the design and requirements: what P2 reaches, and what rests on it or its requirements. P1,
-    # P3 and R3 stay in the committed design files.
+    # Its own part of the design and requirements: what P2 reaches, and what rests on its items. P1, P3 and R3 stay
+    # in the committed design files, and so do the other slices' test and outside call that only share R1.
     assert "고른 달의 지출 목록을 돌려준다" in text and "지출 한 건을 적는다" not in text
-    assert "test_a_month_lists_its_spendings" in text and "test_spending_adds_to_the_total" in text
-    assert "환율을 받아 온다" in text       # the outside call resting on the slice's requirement
+    assert "test_a_month_lists_its_spendings" in text and "test_spending_adds_to_the_total" not in text
+    assert "환율을 받아 온다" in text       # the outside call resting on the slice's own endpoint
+    assert "test_a_spending_is_deleted" not in text and "정산 결과를 보낸다" not in text
     assert "지출 한 건을 지운다" not in text and "지출 한 건을 지울 수 있다" not in text
     assert "지난 달 지출을 고르면 그 달 목록이 보인다" in text   # R2, the slice's own requirement
     assert "지출을 적으면 이번 달 합계에 더해진다" in text       # R1, which R2 depends on
@@ -1006,12 +1013,14 @@ def test_a_slice_is_reviewed_without_a_measurement_only_when_its_verify_names_no
 
 CORE_DESIGN = {
     "modules": [
-        {"id": "M1", "name": "PageReader", "contract": "화면의 글자 상자를 읽는다", "calls": ["X2"], "depends_on": ["R2"]},
+        {"id": "M1", "name": "PageReader", "contract": "화면의 글자 상자를 읽는다", "calls": ["X2", "X3"],
+         "depends_on": ["R2"]},
         {"id": "M2", "name": "SeenBoxes", "contract": "이미 번역한 상자인지 알려 준다", "calls": ["X1"], "depends_on": ["R1"]},
     ],
     "outside": [
         {"id": "X1", "target": "번역 API", "does": "일본어 대사를 한국어로 옮긴다", "failure": "원문을 둔다", "depends_on": ["R1"]},
         {"id": "X2", "target": "권한 창", "does": "화면 읽기 권한을 묻는다", "failure": "권한 없이 계속한다", "depends_on": ["R2"]},
+        {"id": "X3", "target": "알림 API", "does": "번역이 끝났다고 알린다", "failure": "무시한다", "depends_on": ["R1"]},
     ],
     "assumptions": [
         {"id": "A1", "what": "페이지 넘김을 스크롤 양으로 가른다", "why": "주인이 둘 다 읽는다", "rejected": "설정",
@@ -1034,8 +1043,9 @@ CORE_DESIGN = {
 
 def test_a_core_slices_part_follows_module_calls_and_requirement_anchored_items():
     # A core design links its outside calls through a module's `calls`, not its depends_on: the part follows both,
-    # and the assumptions, tests and endpoints resting on the slice's requirement come with it. The other slice's
-    # module, call, assumption, test and endpoint stay out.
+    # and the assumptions, tests and endpoints resting on the slice's own items or requirement come with it. The
+    # other slice's module, its calls, assumption, test and endpoint stay out, and so does X3, which another
+    # module calls and whose depends_on names only the shared requirement R1.
     spec_ = {"requirements": [{"id": "R1", "text": "새 말풍선만 번역한다"}, {"id": "R2", "text": "화면을 읽는다"}],
              "oneshot": {"design": CORE_DESIGN, "active_slice": "S2", "slices": [
                  {"id": "S1", "title": "화면 읽기", "status": "merged"},
