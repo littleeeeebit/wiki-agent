@@ -85,7 +85,9 @@ the only way a board must work. Submit sends the whole map once.
 
 Built with the app's existing React and Tailwind and native HTML drag
 events; no drag-and-drop library is added. A card's focus follows it into its
-new column.
+new column. The desktop window turns Tauri's own drag-drop handler off
+(`web/src-tauri/src/main.rs` `builder`): on Windows that handler replaces
+WebView2's drop target, so a drag starts and no drop ever reaches the page.
 
 ## S8 — the first pull request
 

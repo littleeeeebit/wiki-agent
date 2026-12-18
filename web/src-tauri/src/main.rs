@@ -155,7 +155,9 @@ z-index:2147483647;pointer-events:none}';document.head.append(s)})";
 /// says so in its title and band, and keeps WebView storage beside its records.
 fn builder<'a>(app: &'a AppHandle, label: &str, url: Url, title: &str) -> WebviewWindowBuilder<'a, tauri::Wry, AppHandle> {
     let root = app.state::<Layout>().root.clone();
-    let built = WebviewWindowBuilder::new(app, label, WebviewUrl::External(url));
+    // HTML5 drag and drop inside the page (the oneshot feature board's cards) needs the shell's own file-drop
+    // handler off: on Windows wry replaces WebView2's drop target, so a drag starts and its drop never comes.
+    let built = WebviewWindowBuilder::new(app, label, WebviewUrl::External(url)).disable_drag_drop_handler();
     if !root.join("maintenance.json").is_file() {
         return built.title(title);
     }
