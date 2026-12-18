@@ -107,6 +107,7 @@ export function ActionMarks({ path, screens, candidates, marks, setMarks, workin
   const viewport = screen.size?.[0] ?? width
   const shot = data?.widths[viewport]
   const picture = screen.shots[viewport] ?? (screen.size && Object.values(screen.shots)[0])
+  const hasPictures = screens.some((s) => Object.keys(s.shots ?? {}).length > 0)
   const all = screens.flatMap(actions)
   const current = actions(screen)
   const original = candidates.ai_marks
@@ -190,7 +191,7 @@ export function ActionMarks({ path, screens, candidates, marks, setMarks, workin
         <button aria-label="다음 화면" disabled={index === screens.length-1} className="p-1 disabled:opacity-30" onClick={() => changeScreen(index+1)}>→</button>
         <span className="text-muted-foreground">{index+1}/{screens.length}</span>
       </div> : <strong>{t(screen.name)}</strong>}
-      {screen.size ? <span>{screen.size.join(' × ')}</span> : <RatioSeg width={width} setWidth={setWidth} />}
+      {hasPictures && (screen.size ? <span>{screen.size.join(' × ')}</span> : <RatioSeg width={width} setWidth={setWidth} />)}
     </div>
     <div className="flex flex-wrap items-center gap-2">
       <Seg label="표시 필터" value={filter} onChange={setFilter} options={[
@@ -199,8 +200,8 @@ export function ActionMarks({ path, screens, candidates, marks, setMarks, workin
       <input type="search" aria-label="일과 화면 문구 검색" placeholder="일과 화면 문구 검색" value={query}
         onChange={e => setQuery(e.target.value)} className="ml-auto min-w-0 rounded-md border border-border bg-background px-3 py-1.5" />
     </div>
-    <div className="grid items-start gap-4 @4xl:grid-cols-[minmax(0,1.45fr)_minmax(340px,1fr)]">
-      <div className="min-w-0 space-y-2 @4xl:sticky @4xl:top-4">
+    <div className={cn('grid items-start gap-4', hasPictures && '@4xl:grid-cols-[minmax(0,1.45fr)_minmax(340px,1fr)]')}>
+      {hasPictures && <div className="min-w-0 space-y-2 @4xl:sticky @4xl:top-4">
         {picture ? <Preview key={picture} src={`/api/image?${new URLSearchParams({ repo, path: picture })}`}
           title={`${screen.name} · ${viewport}px`} shot={shot} marks={marks} focus={focus} selected={picked} jump={jump} clear={clear} />
           : <p>이 폭의 사진이 없습니다.</p>}
@@ -210,8 +211,9 @@ export function ActionMarks({ path, screens, candidates, marks, setMarks, workin
           <button disabled={picked === undefined} onClick={clear} aria-keyshortcuts="Escape"
             className="shrink-0 rounded border border-border px-2 py-1 text-foreground disabled:opacity-40">선택 해제</button>
         </div>
-      </div>
-      <div key={screen.name} ref={list} className="relative max-h-[75vh] space-y-2 overflow-y-auto pr-1">
+      </div>}
+      <div key={screen.name} ref={list} className={cn('relative max-h-[75vh] overflow-y-auto pr-1',
+        hasPictures ? 'space-y-2' : 'grid gap-2 @3xl:grid-cols-2')}>
         {!shown.length && <p className="py-4 text-center text-muted-foreground">조건에 맞는 일이 없습니다.</p>}
         {shown.map(a => {
           const id = a.id
@@ -238,10 +240,10 @@ export function ActionMarks({ path, screens, candidates, marks, setMarks, workin
               onClick={e => { e.stopPropagation(); if (selected === id) clear(); else select(id) }}>{t(a.do)}</button>
             {a.where && <p className="text-xs text-muted-foreground">{t(a.where)}</p>}
             {reason && <p className="truncate text-xs text-muted-foreground" title={t(reason)}>AI 제안 이유: {t(reason)}</p>}
-            {elsewhere ? <button className="rounded bg-secondary px-2 py-1 text-xs hover:underline"
+            {hasPictures && (elsewhere ? <button className="rounded bg-secondary px-2 py-1 text-xs hover:underline"
               onClick={() => setWidth(elsewhere[0])}>{elsewhere[1]}({elsewhere[0]}px){here ? '에서 위치 보기' : '에만 있음'}</button>
               : visible?.length === 0 ? <span className="inline-block rounded bg-secondary px-2 py-1 text-xs text-muted-foreground">초기 화면에 접혀 있음</span>
-              : data && !shot?.actions[id] && <p className="text-xs text-muted-foreground">사진에서 위치를 찾지 못함</p>}
+              : data && !shot?.actions[id] && <p className="text-xs text-muted-foreground">사진에서 위치를 찾지 못함</p>)}
             <div className="flex flex-wrap items-center gap-2">
               <div role="group" aria-label={`${t(a.do)} 표시`} className="flex flex-wrap rounded-md border border-border p-0.5">
                 {Object.entries({ keep: '남김', hide: '숨겨도 됨', drop: '빼도 됨' }).map(([key, label]) =>

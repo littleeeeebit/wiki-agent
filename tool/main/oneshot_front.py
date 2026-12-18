@@ -35,6 +35,7 @@ SHOT_NAME = re.compile(r"S[1-9]\d*-(desktop|phone|window)\.png")
 WINDOW_FILL = 0.9   # a PC preview's picture spans at least this much of each side of the card's window
 
 router = APIRouter()
+WEBAPP_BOARD = None   # set by `oneshot_ui` to hand webapp boards to the `[화면 개선]` pipeline
 
 
 # -- S5 the feature split ---------------------------------------------------------------------
@@ -133,7 +134,8 @@ def split_turn(repo: str, store, spec: dict):
     return lambda: oneshot_spec.saved(repo, oneshot={
         # a design and R2 decisions left from an earlier split were placed on features that are gone
         "stage": "board", "working": None, "inventory": ops, "features": found, "frequency": None,
-        "front": None, "r2": None, "first_screen": first, **({"stopped": oneshot_spec.kind_stop("board")} if held else {})})
+        "front": None, "r2": None, "ui_run": None, "first_screen": first,
+        **({"stopped": oneshot_spec.kind_stop("board")} if held else {})})
 
 
 def review():
@@ -520,7 +522,7 @@ def extra(spec: dict) -> dict:
                         "frequency": o.get("frequency") or {f["id"]: f["class"] for f in o["features"]},
                         **({"kinds": [{"id": k, "name": sheet.KIND_NAMES[k]} for k in kinds_of(o)]}
                            if shape(o) == "kinds" else {})}
-    if o.get("front"):
+    if o.get("front") and not o["front"].get("ui_improve"):
         n = o["front"]["shots"]
         shot = lambda sid, v: f"/api/oneshot/spec/{spec['repo']}/shot/{n}/{sid}-{v}.png"   # noqa: E731
         out["front_sheet"] = screens.sheet(spec, shot)
@@ -537,18 +539,26 @@ oneshot_spec.VIEWS.append(extra)
 
 @router.post("/api/oneshot/spec/{repo}/board")
 def submit_board(repo: str, body: Board) -> dict:
-    """The owner's classes and first-screen line; the frontend design starts from them, from scratch."""
+    """The owner's classes and first-screen line; web apps enter the `[화면 개선]` pipeline from scratch, while
+    native kinds run their own preview design turn."""
 
+    launch_cb = None
     with oneshot._lock:
-        o = oneshot_spec.spec_of(repo)["oneshot"]
+        spec = oneshot_spec.spec_of(repo)
+        o = spec["oneshot"]
         oneshot_spec.idle(o, "board")
         try:
             frequency, first = screens.board(o["features"], body.frequency, body.first_screen,
                                              kinds_of(o) if shape(o) == "kinds" else ())
         except ValueError as exc:
             raise HTTPException(400, str(exc)) from exc
-        oneshot_spec.start(repo, "frontend", stage="frontend", frequency=frequency, first_screen=first,
-                           front=None, r2=None)
+        if shape(o) == "webapp" and WEBAPP_BOARD is not None:
+            launch_cb = WEBAPP_BOARD(repo, spec, frequency, first)
+        else:
+            oneshot_spec.start(repo, "frontend", stage="frontend", frequency=frequency, first_screen=first,
+                               front=None, r2=None, ui_run=None)
+    if launch_cb is not None:
+        launch_cb()
     return oneshot_spec.view(oneshot_spec.spec_of(repo))
 
 

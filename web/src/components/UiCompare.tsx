@@ -110,10 +110,13 @@ export function Compare({ run, screens, open, working, go, drop, more, mix, comp
   const invalid = !mixed && picked?.id === system && !Object.keys(memo).length
   const [hold, toast] = useGrace()
   const after = (i: Item) => viewOf(i, screen.name, screens[0].name)
-  const before = image(screen.shots[String(width)])
-  const shares = useChanged(items.map((i) => [before, image(after(i)?.shots?.[String(width)])]))
-  const group: Shot[] = [{ title: `지금 · ${t(screen.name)}`, shots: screen.shots },
+  const hasBefore = !run.oneshot || Boolean(screen.shots && Object.keys(screen.shots).length)
+  const before = hasBefore ? image(screen.shots[String(width)]) : undefined
+  const shares = useChanged(hasBefore ? items.map((i) => [before, image(after(i)?.shots?.[String(width)])]) : [])
+  const group: Shot[] = [
+    ...(hasBefore ? [{ title: `지금 · ${t(screen.name)}`, shots: screen.shots }] : []),
     ...items.map((i) => ({ title: `후보 ${letter(i.id)} · ${t(named(i))}`, shots: after(i)?.shots ?? {} }))]
+  const shotOffset = hasBefore ? 1 : 0
   const [fw, fh] = frameSize(width, screen.size)
   const phone = !screen.size && fw < 768
   const total = screens.flatMap((s) => s.composition?.actions ?? []).length
@@ -125,8 +128,10 @@ export function Compare({ run, screens, open, working, go, drop, more, mix, comp
     group={group.map((g, k) => k === index ? { ...g, shots } : g)} link={`${w}px`} className="text-destructive" />
   // Each column a subgrid over the same ten rows (four heading rows, five figures, the buttons), so a long line in
   // one column pushes that row down in all of them.
+  const rows = hasBefore ? ROWS : ROWS.slice(1)
+  const span = hasBefore ? (many ? 'row-span-11' : 'row-span-10') : (many ? 'row-span-10' : 'row-span-9')
   const column = (key: string, selected: boolean, children: ReactNode) => <section key={key}
-    className={cn(card, many ? 'row-span-11' : 'row-span-10', 'grid min-w-0 grid-rows-subgrid gap-y-0 [&>*:nth-child(-n+4)]:pb-2',
+    className={cn(card, span, 'grid min-w-0 grid-rows-subgrid gap-y-0 [&>*:nth-child(-n+4)]:pb-2',
       selected && 'border-primary ring-1 ring-primary')}>{children}</section>
   return <>
     <div className="flex flex-wrap items-center gap-2">
@@ -140,8 +145,8 @@ export function Compare({ run, screens, open, working, go, drop, more, mix, comp
         select(i.id, true); setAnchor(undefined); setCustom(false); setNotes({})
       }}>전체 {letter(i.id)}</Btn>)}
     </div>
-    <div className="grid grid-cols-1 gap-4 @2xl:grid-cols-2 @6xl:grid-cols-3">
-      {column('now', false, <>
+    <div className={cn('grid grid-cols-1 gap-4 @2xl:grid-cols-2', hasBefore && '@6xl:grid-cols-3')}>
+      {hasBefore && column('now', false, <>
         <div className="flex min-w-0 items-start gap-2"><h3 className={cn(heading, 'min-w-0 flex-1 break-words')}>지금</h3>
           <span className="rounded bg-secondary px-1.5 text-[11.5px] text-muted-foreground">전</span></div>
         <div className="text-muted-foreground">{t(screen.name)}</div>
@@ -174,22 +179,22 @@ export function Compare({ run, screens, open, working, go, drop, more, mix, comp
             : i.concept?.analogy_domain ? `원리 구성 · ${t(i.concept.analogy_domain)}` : i.concept ? '원리 기반 구성' : ''}</div>
             {done && !!i.problems?.length && <ProblemNote problems={i.problems} className="text-destructive" />}
           </div>
-          {done ? <ShotButton group={group} index={k + 1} width={width} size={screen.size} />
+          {done ? <ShotButton group={group} index={k + shotOffset} width={width} size={screen.size} />
             : <div style={{ aspectRatio: `${fw} / ${fh}` }} className={cn('flex w-full min-w-0 flex-col overflow-y-auto overflow-x-hidden rounded-md bg-gradient-to-br from-secondary to-background px-4 py-3', phone && 'mx-auto max-w-[280px]')}>
               <div className="my-auto min-w-0 space-y-2">
                 <Making item={i} since={run.live?.since} />
                 {i.state === 'repair' && !!i.problems?.length && <ProblemNote problems={i.problems} className="text-[12px] text-wait" />}
               </div></div>}
           {done ? <>
-            {cell(ROWS[0], <span title={diffTitle(shares[k])} className="flex items-center gap-2"><span className="h-1.5 w-20 overflow-hidden rounded bg-secondary">
+            {hasBefore && cell(ROWS[0], <span title={diffTitle(shares[k])} className="flex items-center gap-2"><span className="h-1.5 w-20 overflow-hidden rounded bg-secondary">
               <span className="block h-full bg-primary" style={{ width: `${shares[k] && shares[k] !== 'error' ? shares[k].structural : 0}%` }} /></span>{measured(shares[k])}</span>)}
             {cell(ROWS[1], fates ? listed(fates.dropped, fates.lines ? `설명 ${fates.lines}줄` : '') : '—')}
             {cell(ROWS[2], fates ? listed(fates.folded) : '—')}
-            {cell(ROWS[3], widths.length ? <span className="text-destructive">✗ {widths.map((w) => widthLink(w, k + 1, view?.shots ?? {}))
+            {cell(ROWS[3], widths.length ? <span className="text-destructive">✗ {widths.map((w) => widthLink(w, k + shotOffset, view?.shots ?? {}))
               .flatMap((l, n) => n ? [' · ', l] : [l])}</span> : <span className="text-added">{hasMockups(i) ? '✓ 1920 · 375 통과' : '✓ 8개 폭 통과'}</span>)}
             {cell(ROWS[4], r.all ? <span className={r.reached === r.all ? 'text-added' : 'text-destructive'}>
               {r.reached === r.all ? '✓' : '✗'} {r.reached}/{r.all} 닿음{r.hidden ? ` (숨김 ${r.hidden} 확인)` : ''}</span> : '—')}
-          </> : ROWS.map((label) => <div key={label}>{cell(label, <span className="text-faint">—</span>)}</div>)}
+          </> : rows.map((label) => <div key={label}>{cell(label, <span className="text-faint">—</span>)}</div>)}
           {many && cell('화면 일관성', !i.consistency ? '—' : i.consistency.issues.length
             ? <details>
               <summary className="cursor-pointer text-wait">⚠ 불일치 {i.consistency.issues.length}건</summary>

@@ -60,7 +60,7 @@ def varied(w: ui_improve.Worker, run: dict, item: dict, path: Path) -> tuple[dic
     # The screen the element was picked on; a pick from before several screens is on the first.
     screen = next((s for s in screens if s["name"] == v.get("screen")), screens[0])
     kept = json.loads((ui_improve.folder_of(w.repo.name, w.rid) / "kept.json").read_text(encoding="utf-8"))
-    kept = kept[screen["name"]][str(ui_improve.KEPT_AT)]
+    kept = kept.get(screen["name"], {}).get(str(ui_improve.KEPT_AT), {})
     shots = ui_candidates.views(item, screens)[screen["name"]]["shots"]
     images = tuple(Path(shots[str(width)]) for width in ui_improve.SEEN)
     made = list(v["items"])

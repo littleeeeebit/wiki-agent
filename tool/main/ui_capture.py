@@ -17,8 +17,8 @@ DRAWN = {"image": "그림", "stylesheet": "스타일", "script": "스크립트",
 # The key is what finds it — an href, a name, an id, a test id, else its place among its kind — and `filled` is
 # whether its value or text is there. Wording may change; an element gone, or emptied, is lost. Hidden elements
 # count too: a menu folded on a phone is still the page's. `text` is the visible lines, counted, never compared.
-ATTRS = {"testid": "data-testid", "name": "name", "href": "href", "label": "aria-label", "id": "id",
-         "title": "title", "placeholder": "placeholder"}   # a control's keys besides its text
+ATTRS = {"testid": "data-testid", "feature": "data-feature", "name": "name", "href": "href", "label": "aria-label",
+         "id": "id", "title": "title", "placeholder": "placeholder"}   # a control's keys besides its text
 KEPT = """() => {
   const all = s => [...document.querySelectorAll(s)];
   const said = e => (e.getAttribute('aria-label') || e.value || e.textContent || '').replace(/\\s+/g, ' ').trim();
@@ -75,7 +75,7 @@ KEPT = """() => {
     element_boxes: controls.map(({box}) => box),
   };
 }""".replace("CONTROLS", repr("a[href], button, [role=button], [role=link], [role=tab], [role=menuitem], "
-                              "[role=switch], [role=checkbox], input, select, textarea, summary, [data-testid]")) \
+                              "[role=switch], [role=checkbox], input, select, textarea, summary, [data-testid], [data-feature]")) \
     .replace("ATTRS", repr([list(pair) for pair in ATTRS.items()]))
 # `elements`: each control's keys, never its place (`ui_actions`), and whether it shows.
 KINDS = {"links": "링크", "fields": "입력칸", "buttons": "버튼", "testids": "테스트 id", "headings": "제목"}
