@@ -410,8 +410,8 @@ def built(w, run: dict) -> dict:
                 return
             screens = c.screens_of(latest)
             targets = selected(screens, item)
-            baseline = json.loads((ui_improve.folder_of(w.repo.name, w.rid) / "kept.json").read_text(encoding="utf-8"))
-            kept = {s["name"]: baseline[s["name"]][str(ui_improve.KEPT_AT)] for s in targets}
+            baseline = _baseline(child)
+            kept = {s["name"]: baseline.get(s["name"], {}).get(str(ui_improve.KEPT_AT), {}) for s in targets}
             request = item.get("request") or {}
             if request.get("pins") and not request.get("drawn"):
                 folder = ui_improve.folder_of(w.repo.name, w.rid) / "candidates" / str(item["id"]) / str(len(item.get("rounds", [])))

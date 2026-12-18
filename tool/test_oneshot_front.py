@@ -164,13 +164,20 @@ def test_a_backend_changed_while_the_split_read_it_goes_back_to_the_builds_check
     assert o()["stage"] == "build" and o()["stopped"]["reason"] == "gate" and not o().get("features")
 
 
-def test_the_board_needs_every_feature_placed_and_starts_the_design_from_scratch(world):  # noqa: F811
+def test_the_board_needs_every_feature_placed_and_starts_the_design_from_scratch(world, tmp_path, monkeypatch):  # noqa: F811
+    from main import oneshot_ui as _ui, ui_improve  # noqa: F401
+    monkeypatch.setattr(ui_improve, "RUNS", tmp_path / "ui-runs")
     oneshot_spec.saved("budget", oneshot={"stage": "board", "features": FEATURES, "front": {"old": 1}})
     with pytest.raises(HTTPException):
         front.submit_board("budget", front.Board(frequency={"add-spending": "every"}, first_screen="x"))
-    front.submit_board("budget", front.Board(frequency={**FREQUENCY, "export": "never"}, first_screen=" 오늘  쓴 돈 "))
-    assert o()["working"] == "frontend" and o()["frequency"]["export"] == "never" and o()["front"] is None
+    launched = []
+    with patch.object(ui_improve, "launch", lambda repo, run: launched.append((repo, run))):
+        front.submit_board("budget", front.Board(frequency={**FREQUENCY, "export": "never"}, first_screen=" 오늘  쓴 돈 "))
+    assert o()["stage"] == "r2" and o()["ui_run"] and o()["frequency"]["export"] == "never" and o()["front"] is None
     assert o()["first_screen"] == "오늘 쓴 돈"
+    assert len(launched) == 1 and launched[0][1]["phase"] == "identity"
+    assert launched[0][1]["candidates"]["depth"] == "fresh"
+    assert launched[0][1]["oneshot"]["frequency"]["export"] == "never"
 
 
 # -- S6 placement checks ---------------------------------------------------------------------

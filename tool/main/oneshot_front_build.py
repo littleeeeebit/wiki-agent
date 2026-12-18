@@ -19,7 +19,7 @@ from pathlib import Path
 from wiki import slots_for
 
 from . import oneshot, oneshot_build, oneshot_desktop, oneshot_desktop_look, oneshot_device, oneshot_look, \
-    oneshot_needs, oneshot_owner_data, oneshot_screens as screens, oneshot_spec, runtime, specs
+    oneshot_needs, oneshot_owner_data, oneshot_screens as screens, oneshot_spec, oneshot_ui_text, runtime, specs
 from .oneshot_profile import DEVICES, environment, kinds_of, schema, shape
 from .oneshot_sheet import KIND_NAMES
 
@@ -123,7 +123,8 @@ def front_text(spec: dict) -> str:
         f" · act `{json.dumps(x['act'], ensure_ascii=False)}` · observe `{json.dumps(x['observe'], ensure_ascii=False)}`"
         for x in oneshot_desktop.owner_scripted(o))])) or "- (none)"
     if "android" not in kinds_of(o):
-        return text.replace("{desktop_owed}", pc_owed)
+        out = text.replace("{desktop_owed}", pc_owed)
+        return oneshot_ui_text.build_front_prompt(spec, out) if o["front"].get("ui_improve") else out
     if shape(o) == "kinds":   # the Android parts read only what applies to the Android app
         spec, o = (one := as_kind(spec, "android")), one["oneshot"]
     size = DEVICES[o["profile"]["device"]]

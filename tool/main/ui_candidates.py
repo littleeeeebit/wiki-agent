@@ -14,7 +14,7 @@ from pydantic import BaseModel, Field
 
 from common import worktree_home
 
-from . import refactor, specs, ui_actions, ui_improve, ui_references, ui_refine
+from . import oneshot_ui_text, refactor, specs, ui_actions, ui_improve, ui_references, ui_refine
 from .query import ROOT, current_repo
 from .ui_concepts import CONCEPTS, DEEP_FIELDS, concept_limits, concept_shape
 from .ui_verification import checked, local_repair, missing as missing, repair_text
@@ -98,9 +98,11 @@ def views(item: dict, screens: list[dict]) -> dict:
 
 def seen(screens: list[dict]) -> tuple[Path, ...]:
     images = tuple(Path(s["shots"][str(width)]) for s in screens
-                   for width in (ui_improve.SEEN[:1] if s.get("size") else ui_improve.SEEN))
+                   for width in (ui_improve.SEEN[:1] if s.get("size") else ui_improve.SEEN)
+                   if str(width) in (s.get("shots") or {}))
     if len(images) > ui_improve.MAX_IMAGES:
-        return tuple(Path(s["shots"][str(ui_improve.SEEN[0])]) for s in screens)
+        return tuple(Path(s["shots"][str(ui_improve.SEEN[0])]) for s in screens
+                     if str(ui_improve.SEEN[0]) in (s.get("shots") or {}))
     return images
 
 
@@ -285,8 +287,14 @@ def revise_text(run: dict, screens: list[dict], item: dict, kept: dict) -> str:
                      + f" at {p['width']}px, {round(p['x'] * 100)}% across and "
                      f"{round(p['y'] * 100)}% down: {p['note'] or '(no note; see the request)'}"
                      for n, p in enumerate(request["pins"], 1))
-    text = (f"Revise candidate {item['id']} of {where(screens, selected=True)}. This worktree holds it as it stands; the before "
-            "picture is the screen before any candidate.\n\n"
+    intro = (f"Revise candidate {item['id']} of {where(screens, selected=True)} (greenfield oneshot design built from scratch).\n\n"
+             if run.get("oneshot") else
+             f"Revise candidate {item['id']} of {where(screens, selected=True)}. This worktree holds it as it stands; the before "
+             "picture is the screen before any candidate.\n\n")
+    oneshot_extra = ""
+    if meta := run.get("oneshot"):
+        oneshot_extra = "\n\n" + "\n\n".join(oneshot_ui_text.studio_context(meta, s) for s in screens)
+    text = (intro +
             f"What it keeps: {c['identity']}\n\n{aim(item)}\n\nIts last summary: {item.get('summary', '')}\n\n"
             "The person's request:\n\n" + (request["text"] or ("(only the part below)" if request.get("take")
                                                               else "(only the pins)"))
@@ -294,6 +302,7 @@ def revise_text(run: dict, screens: list[dict], item: dict, kept: dict) -> str:
             + ui_refine.targeted(request) + ui_refine.taken(request)
             + ("" if item.get("mockups") and not request.get("take") and not request.get("deep") else
                "\n\nThe diagnosis's findings, numbered:\n\n" + numbered(screens_of(run) if item.get("mockups") else screens))
+            + oneshot_extra
             + "\n\n" + held_each(kept, run, screens) + "\n\nChange the source in this worktree to do what they asked. "
             + BLOCK)
     if item.get("mockups"):
@@ -344,7 +353,34 @@ def referenced(w: ui_improve.Worker, concepts: list[dict], folder: Path) -> list
 def identified(w: ui_improve.Worker, run: dict) -> dict:
     """The purposes, the hold and two concepts with their references shot; the person confirms them (`confirmed`)."""
 
-    screens, c = screens_of(run), run["candidates"]
+    c = run["candidates"]
+    if meta := run.get("oneshot"):
+        limits = ", ".join(f"`{k}` {v}" for k, v in concept_limits(max(1, min(4, len(meta.get("features") or [])))).items())
+        prompt = oneshot_ui_text.concept_text(meta, concepts=CONCEPTS, limits=limits, labelled=ui_improve.LABELLED)
+
+        def shape_oneshot(v):
+            parsed_screens = oneshot_ui_text.validate_screens(v, meta)
+            purposes = v.get("purposes") or [{"screen": s["name"], "purpose": s["purpose"]} for s in parsed_screens]
+            checked = concept_shape({**v, "purposes": purposes, "hold": v.get("hold", "")},
+                                    [s["name"] for s in parsed_screens], actions=None, depth="fresh")
+            return {**checked, "screens": parsed_screens}
+
+        value = ui_improve.asked(w, run, "identity", prompt, "ui-concepts", shape_oneshot, (), tools="WebSearch,WebFetch")
+        screens, marks, mark_reasons = oneshot_ui_text.build_screens_and_marks(value["screens"], meta)
+        folder = ui_improve.folder_of(w.repo.name, w.rid) / "references"
+        concepts = referenced(w, value["concepts"], folder)
+        if w.halt.is_set():
+            raise refactor.Stop("cancelled")
+        concepts = ui_references.curate_references(w, run, screens, concepts, folder, "fresh", shoot=referenced)
+        ui_improve.removed(w.repo, w.rid)
+        identity = identity_of(value["purposes"], "")
+        return w.note(screens=screens,
+                      candidates={**c, "screens": [s["name"] for s in screens], "depth": "fresh",
+                                  "identity": identity, "label": value["label"], "items": [],
+                                  "purposes": value["purposes"], "hold": "", "concepts": concepts,
+                                  "marks": marks, "ai_marks": dict(marks), "mark_reasons": mark_reasons},
+                      phase="presets", state="waiting")
+    screens = screens_of(run)
     depth = depth_of(c["depth"])
     kept = json.loads((ui_improve.folder_of(w.repo.name, w.rid) / "kept.json").read_text(encoding="utf-8"))
     marked = ui_actions.marked(screens, kept)   # a run diagnosed before the actions has none to mark

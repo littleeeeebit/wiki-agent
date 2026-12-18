@@ -9,6 +9,7 @@ import { SwitchModels } from '@/components/OneshotModels'
 import { Calls, Leaked, Needs } from '@/components/OneshotNeeds'
 import { PcApprove, PcResults } from '@/components/OneshotPc'
 import { Tell, TELLS, Track } from '@/components/OneshotTrack'
+import { OneshotUiPanel } from '@/components/UiImprove'
 import type { Answered } from '@/lib/oneshot'
 import { api, owns, STOP, type Brief, type Decision, type Gate, type Handset, type Palette,
   type PhoneRound, type RunSummary, type SpecView, type Talk, type Tool, kindLabel,
@@ -27,8 +28,8 @@ export const Lead = createContext<ReactNode>(null)
 export function Split({ label, side, sideLabel, children }: { label: string; side: ReactNode; sideLabel: string; children: ReactNode }) {
   const lead = useContext(Lead)
   return (
-    <section aria-label={label} className="grid min-h-0 flex-1 grid-cols-[minmax(0,1fr)_34rem] max-[1500px]:grid-cols-[minmax(0,1fr)_24rem]
-      max-[1100px]:flex max-[1100px]:flex-none max-[1100px]:flex-col">
+    <section aria-label={label} className="grid min-h-[min(100%,40rem)] flex-1 grid-cols-[minmax(0,1fr)_34rem] max-[1500px]:grid-cols-[minmax(0,1fr)_24rem]
+      max-[1100px]:flex max-[1100px]:min-h-0 max-[1100px]:flex-none max-[1100px]:flex-col">
       <div className="flex min-h-0 flex-col overflow-y-auto max-[1100px]:shrink-0 max-[1100px]:overflow-visible">
         {lead && <div className="shrink-0 px-10 pt-6 max-[1500px]:px-7 max-[560px]:px-4">{lead}</div>}
         <Lead.Provider value={null}>{children}</Lead.Provider>
@@ -102,7 +103,8 @@ export function OneshotSpec({ repo, onView }: { repo: string; onView?: (view: Sp
   // A stop saved while its worker is still ending, or the owner's turn holding the worktree, keeps the switch
   // shut until it ends: read on while it lasts (`ending`, the Review Loop's stop past the PR too), not on a stop
   // only the owner can move.
-  const working = !!view?.working || (!!view?.stopped && ['asked', 'design_input'].includes(view.stopped.reason) && !!view.oneshot.tell_pending?.some((w) => w.answers || w.review_key))
+  const working = !!view?.working || view?.ui_run?.state === 'running'
+    || (!!view?.stopped && ['asked', 'design_input'].includes(view.stopped.reason) && !!view.oneshot.tell_pending?.some((w) => w.answers || w.review_key))
     || !!view?.ending || view?.proposal?.editing === 'running' || view?.proposal?.editing === 'needed'
   useEffect(() => {
     if (!working) return
@@ -177,7 +179,7 @@ export function OneshotSpec({ repo, onView }: { repo: string; onView?: (view: Sp
   const unposted = view.stage !== 'measure' && view.measure?.runs.at(-1)?.comment_error   // told past the measure screen
   const leaked = view.needs?.some((n) => n.leaked || n.unsure)
   const faulted = (fault || !!view.phone_owned?.length || !!unposted || leaked) && (
-    <div className="flex flex-col gap-2 px-10 pt-4 max-[1500px]:px-7 max-[560px]:px-4">
+    <div className="flex shrink-0 flex-col gap-2 px-10 pt-4 max-[1500px]:px-7 max-[560px]:px-4">
       <Fault text={[fault, unposted && `${unposted} — 실측 기록은 원샷 화면에 남아 있다`].filter(Boolean).join('\n')} />
       <Leaked needs={view.needs ?? []} />
       {/* Shown on the run, whatever its stage, until the phone is listed again and the cleanup finishes. */}
@@ -217,7 +219,7 @@ export function OneshotSpec({ repo, onView }: { repo: string; onView?: (view: Sp
   const source = view.brief?.source ?? ''   // the R1 sheet the owner sees: a need is given on it
   // Kept secrets can be removed at any stage, the measurement's screen included.
   const needs = (view.needs?.length || view.secrets_kept?.length) ? (
-    <div className="px-10 pt-4 max-[1500px]:px-7 max-[560px]:px-4">
+    <div className="shrink-0 px-10 pt-4 max-[1500px]:px-7 max-[560px]:px-4">
       <Needs key={source} needs={view.needs ?? []} kept={view.secrets_kept ?? []} editable={idle && view.stage === 'r1'} busy={busy}
         give={(id, body) => act(() => api.give(repo, id, body, source))}
         takeBack={(id) => act(() => api.takeBack(repo, id, source))}
@@ -229,8 +231,9 @@ export function OneshotSpec({ repo, onView }: { repo: string; onView?: (view: Sp
   const told = { post: (text: string, asked?: Answered[], turn?: string, defect?: boolean) =>
     act(() => api.tell(repo, text, asked, turn, defect)),
     apply: () => act(() => api.applyTell(repo)) }
-  const tell = !view.working && TELLS.includes(view.stage) ? (
-    <div className="px-10 pt-4 max-[1500px]:px-7 max-[560px]:px-4"><Tell view={view} {...told} /></div>
+  const uiDesigning = view.stage === 'r2' && !!view.ui_run && !view.stopped
+  const tell = (!view.working || uiDesigning) && TELLS.includes(view.stage) ? (
+    <div className="shrink-0 px-10 pt-4 pb-6 max-[1500px]:px-7 max-[560px]:px-4"><Tell view={view} {...told} /></div>
   ) : null
   if (owns(view) && !view.design_review && !view.proposal && view.stopped?.reason !== 'maintenance' && view.stopped?.reason !== 'result_kept') return <>{faulted}{needs}<Owner repo={repo} view={view} busy={busy} act={act} />{tell}</>
   if (view.stopped) {
@@ -255,7 +258,12 @@ export function OneshotSpec({ repo, onView }: { repo: string; onView?: (view: Sp
       {idle && view.stage === 'board' && view.board && (
         <Board name={view.repo} board={view.board} busy={busy} submit={(f, line) => act(() => api.board(repo, f, line))} />
       )}
-      {idle && view.stage === 'r2' && view.front_sheet && o.r2 && (
+      {uiDesigning && view.ui_run && (
+        <OneshotUiPanel repo={repo} run={view.ui_run} busy={busy} onRefresh={() => read(false)}
+          onReopenBoard={() => act(() => api.uiReopenBoard(repo))}
+          onAdopt={(cid) => act(() => api.uiAdopt(repo, cid))} />
+      )}
+      {idle && view.stage === 'r2' && !view.ui_run && view.front_sheet && o.r2 && (
         <Sheet key={`r2-${o.r2.round}-${view.front_brief?.source}`} gate="r2" text={view.front_sheet}
           items={view.front_items ?? []} state={o.r2} busy={busy} palettes={o.front?.tokens.palettes ?? []}
           brief={view.front_brief}
@@ -278,7 +286,7 @@ export function OneshotSpec({ repo, onView }: { repo: string; onView?: (view: Sp
       {view.stage === 'done' && view.summary && <Finished summary={view.summary} />}
       {/* Past the PR the Review Loop runs the work: stopped there, its cell and reviewer change here. */}
       {view.stage === 'done' && switching && <div className="px-10 pb-6 max-[1500px]:px-7 max-[560px]:px-4">{switching}</div>}
-      {view.working && view.stage !== 'done' && <Track view={view} halt={view.working === 'phone' && (
+      {view.working && !uiDesigning && view.stage !== 'done' && <Track view={view} halt={view.working === 'phone' && (
         <section aria-label="휴대폰 회차" className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-border bg-card px-5 py-4">
           <p>휴대폰 <span className="font-mono">{o.phone?.serial}</span> 에서 화면과 시나리오를 검사하는 중이다. 끝나면 설치한 앱을 지운다.</p>
           <Btn disabled={busy} onClick={() => void act(() => api.stopPhone(repo))}>멈춤</Btn>

@@ -2,7 +2,7 @@ import { useEffect, useState } from 'react'
 import { Btn } from '@/components/Modal'
 import { Picture } from '@/components/Picture'
 import { Toolbar, type Choice } from '@/components/Toolbar'
-import { Stages, Said, letter, named, namesOf, type Action, type Candidates, type Item } from '@/components/UiCandidates'
+import { Stages, Said, letter, named, namesOf, type Action, type Candidates, type Item, type OneshotUiBridge } from '@/components/UiCandidates'
 import { ProblemNote, Progress, RatioSeg, RunBar, ShotButton, Spinner, StepBar, Title, card, clock, heading, type Shot, type Step }
   from '@/components/UiKit'
 import { PC, RatioTabs, brokenAt } from '@/components/UiRatio'
@@ -34,7 +34,8 @@ export type Run = { id: string; state: 'running' | 'waiting' | 'stopped' | 'done
   live?: { phase: string; since?: number; last?: string }; candidates?: Candidates; at?: Record<string, number>
   stale?: { tip: string; files: string[] }; task?: string; worktree?: string; pr?: number | null; reverting?: string
   implementation?: string | null
-  history?: { ts: number; state: string }[]; role?: Choice; stopped?: { reason: string; detail: string } | null }
+  history?: { ts: number; state: string }[]; role?: Choice; stopped?: { reason: string; detail: string } | null
+  oneshot?: Record<string, unknown> }
 const EMPTY: Choice = { model: '', effort: '', fast: false }
 export type WorkerChoices = { savedWorker?: Choice; startChoice: Choice }
 export type WorkerControl = { value: Choice; picker: React.ReactNode }
@@ -159,11 +160,41 @@ export function UiSurvey({ worker, repo, korean, busy, options, onOpen, onSpecs 
   </div></PictureRoot.Provider>
 }
 
-function Report({ worker, run, korean, working, onAct, onFresh, onOpen }: {
+/** Reused `[화면 개선]` pipeline embedded inside a oneshot run right after the Feature Board. */
+export function OneshotUiPanel({ repo, run, busy, onRefresh, onReopenBoard, onAdopt }: {
+  repo: string; run: Run; busy: boolean
+  onRefresh: () => void
+  onReopenBoard: () => Promise<boolean>
+  onAdopt: (cid: number) => Promise<boolean>
+}) {
+  const [fault, setFault] = useState('')
+  const [working, setWorking] = useState(false)
+  async function act(path: string, body?: unknown, method = 'POST'): Promise<boolean> {
+    setWorking(true)
+    try {
+      await api.post(path, body, method, repo).then((r) => api.json(r, '화면 설계'))
+      setFault('')
+      return true
+    } catch (err) { setFault(String(err instanceof Error ? err.message : err)); return false }
+    finally { setWorking(false); onRefresh() }
+  }
+  const control: WorkerControl = { value: { fast: false, ...EMPTY }, picker: null }
+  return <PictureRoot.Provider value={repo}>
+    <div className="w-full space-y-4 px-10 py-6 max-[1500px]:px-7 max-[560px]:px-4">
+      {fault && <p role="alert" className="whitespace-pre-wrap break-words rounded-md bg-destructive/10 px-3 py-2 text-destructive">{fault}</p>}
+      <Report worker={control} key={run.id} run={run} korean working={busy || working} onAct={act}
+        onFresh={() => void onReopenBoard()}
+        oneshot={{ reopenBoard: onReopenBoard, adopt: onAdopt }} />
+    </div>
+  </PictureRoot.Provider>
+}
+
+function Report({ worker, run, korean, working, onAct, onFresh, onOpen, oneshot }: {
   worker: WorkerControl
   run: Run; korean: boolean; working: boolean
   onAct: (path: string, body?: unknown, method?: string) => Promise<boolean>; onFresh: () => void
   onOpen?: (sid: string) => void
+  oneshot?: OneshotUiBridge
 }) {
   const [live, onLive] = useLive()
   const findings = (run.screens ?? []).flatMap((s) => s.findings)
@@ -196,11 +227,11 @@ function Report({ worker, run, korean, working, onAct, onFresh, onOpen }: {
   const finished = items.filter((i) => i.state === 'done').length
   const round = (i: typeof focused) => `${(i?.rounds?.length ?? 1) - 1}회차`
   const notes = [
-    names.length ? (names.length > 1 ? `${t(names[0])} 외 ${names.length - 1}` : t(names[0])) : '고르기',
+    oneshot ? '완료' : names.length ? (names.length > 1 ? `${t(names[0])} 외 ${names.length - 1}` : t(names[0])) : '고르기',
     c?.depth ? DEPTH_NAME[c.depth] ?? c.depth : '깊이·목적',
     focused ? `후보 ${letter(focused.id)}` : building ? `${letter(building.id)} 만드는 중` : finished ? `${finished}개 완료` : '2개 비교',
     focused?.rounds?.length ? round(focused) : '우클릭·요청',
-    run.task ?? '작업·PR']
+    oneshot ? '프런트 빌드' : run.task ?? '작업·PR']
   const open = run.state === 'running' || run.state === 'waiting'
   const live1 = live.rid === run.id && live.state !== 'off' && focused && live.cid === focused.id ? live : null
   const framed = live1?.state === 'ready' || live1?.state === 'starting'   // refused or failed: the pictures again
@@ -246,12 +277,12 @@ function Report({ worker, run, korean, working, onAct, onFresh, onOpen }: {
       {back && !live1 && <Btn tone="ghost" disabled={working}
         onClick={() => void onAct(`/api/ui/runs/${run.id}/candidates/focus`, { id: null }, 'PUT')}>← 후보 비교</Btn>}
       {live1 && <Btn tone="ghost" onClick={() => onLive('/api/ui/live/stop')}>실시간 끄기</Btn>}
-      {!open && !live1 && !back && <Btn tone="ghost" disabled={working} onClick={onFresh}>새 진단</Btn>}
+      {!open && !live1 && !back && <Btn tone="ghost" disabled={working} onClick={onFresh}>{oneshot ? '← 기능 보드' : '새 진단'}</Btn>}
     </RunBar>
     {run.state === 'stopped' && stopText && <Stopped text={stopText} />}
     {stage === 0 && run.phase !== 'done' && <ScreensStage run={run} t={t} working={working} onAct={onAct} />}
-    {stage > 0 && c && chosen.length > 0 && <Stages worker={worker} run={run} screens={chosen} working={working} onAct={onAct} t={t}
-      live={live} onLive={onLive} onOpen={onOpen} report={<Reported screens={chosen} t={t} />} />}
+    {stage > 0 && c && (chosen.length > 0 || run.phase === 'identity') && <Stages worker={worker} run={run} screens={chosen} working={working} onAct={onAct} t={t}
+      live={live} onLive={onLive} onOpen={onOpen} report={<Reported screens={chosen} t={t} />} oneshot={oneshot} />}
     {run.state === 'done' && !c && chosen.length > 0 && <details className={card}>
       <summary className="cursor-pointer text-muted-foreground">진단 보고서 · {tierCounts(chosen.flatMap((s) => s.findings))}</summary>
       <Reported screens={chosen} t={t} /></details>}

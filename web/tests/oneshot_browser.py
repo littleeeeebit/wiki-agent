@@ -1254,6 +1254,106 @@ def measurement():
           "the verdict with its HEAD; the owner's ruling shows both sides and needs words for their own")
 
 
+def board_and_ui_reuse():
+    """A tall research history in `<Tell>` never crushes the Feature Board (`Split`), and submitting the board
+    opens the reused `[화면 개선]` pipeline (greenfield compare/refine/adopt with no before column)."""
+
+    view = run("ui-demo", "board", waits=True)
+    view["oneshot"]["research"] = {
+        "direction": "백엔드 수정 딥서칭", "ts": 1, "state": "applied", "converged": True,
+        "rounds": [{"n": i, "word": ("긴 딥서칭 결과 " * 80) + f"라운드 {i}", "verdict": {"converged": i == 4, "items": []}}
+                   for i in range(1, 5)],
+    }
+    ui_run = {
+        "id": "u1234567890abcde", "repo": "ui-demo", "base": "a" * 40, "state": "done", "phase": "done",
+        "oneshot": {"repo": "ui-demo"}, "role": {"model": "deepseek-flash", "effort": ""},
+        "screens": [{"name": "메인", "path": "/", "primary": True, "shots": {}, "findings": [], "kept": {},
+                     "composition": {"wrong": True, "label": "첫 화면", "why": "백지",
+                                     "actions": [{"id": 1, "do": "지출 적기", "keys": ["feature:record"]}]}}],
+        "candidates": {
+            "screens": ["메인"], "depth": "fresh", "identity": "`메인`: 첫 화면", "marks": {"1": "keep"}, "focus": None,
+            "items": [
+                {"id": 1, "preset": "concept", "state": "done", "repairs": 0, "brief": "시안 A",
+                 "label": "간결한 입력 바", "summary": "첫 화면에 입력을 바로 둔다",
+                 "concept": {"name": "간결한 입력", "label": "간결한 입력 바", "line": "입력 중심", "pc": "2단", "phone": "1단",
+                             "analogy_domain": "ledger", "references": []},
+                 "mockups": {"메인": "/m1.html"}, "shots": {"1920": "/s1.png", "375": "/s1p.png"},
+                 "views": {"메인": {"mockup": "/m1.html", "shots": {"1920": "/s1.png", "375": "/s1p.png"}, "findings": [],
+                                    "fates": {"dropped": [], "folded": [], "lines": 0}}},
+                 "rounds": [{"n": 0, "summary": "초안", "label": "초안", "answers": [], "request": None,
+                             "shots": {"1920": "/s1.png", "375": "/s1p.png"}, "findings": [], "files": [], "structural": []}]},
+                {"id": 2, "preset": "concept", "state": "done", "repairs": 0, "brief": "시안 B",
+                 "label": "타임라인 중심", "summary": "시간순 흐름으로 보여준다",
+                 "concept": {"name": "타임라인", "label": "타임라인 중심", "line": "흐름 중심", "pc": "레일", "phone": "피드",
+                             "analogy_domain": "logbook", "references": []},
+                 "mockups": {"메인": "/m2.html"}, "shots": {"1920": "/s2.png", "375": "/s2p.png"},
+                 "views": {"메인": {"mockup": "/m2.html", "shots": {"1920": "/s2.png", "375": "/s2p.png"}, "findings": [],
+                                    "fates": {"dropped": [], "folded": [], "lines": 0}}},
+                 "rounds": [{"n": 0, "summary": "초안", "label": "초안", "answers": [], "request": None,
+                             "shots": {"1920": "/s2.png", "375": "/s2p.png"}, "findings": [], "files": [], "structural": []}]},
+            ],
+        },
+    }
+    state = {"view": view, "adopted": []}
+    fake = FastAPI()
+
+    @fake.api_route("/api/{path:path}", methods=["GET", "POST", "PUT", "DELETE"])
+    async def api(path: str, request: Request):
+        if path == "mobile/status":
+            return {"local": True}
+        if path == "image":
+            return Response(PNG, media_type="image/png")
+        if path.startswith("ui/runs/") and path.endswith("/mockup"):
+            return Response("<!doctype html><html><body><button data-feature='record'>지출 적기</button></body></html>",
+                            media_type="text/html")
+        if path.startswith("ui/runs/") and path.endswith("/candidates/focus"):
+            ui_run["candidates"]["focus"] = (await request.json()).get("id")
+            state["view"] = {**state["view"], "ui_run": ui_run}
+            return ui_run
+        if path == "oneshot-specs":
+            v = state["view"]
+            return {"specs": [{k: v[k] for k in ("repo", "stage", "working", "stopped", "waits")}]}
+        if path == "oneshot":
+            return {"runs": [], "unavailable": {}}
+        if path == "oneshot/spec/ui-demo":
+            return state["view"]
+        if path == "oneshot/spec/ui-demo/board" and request.method == "POST":
+            state["view"] = {**view, "stage": "r2", "ui_run": ui_run}
+            return state["view"]
+        if path == "oneshot/spec/ui-demo/ui/adopt" and request.method == "POST":
+            state["adopted"].append((await request.json())["cid"])
+            state["view"] = {**state["view"], "stage": "build-front", "working": "build-front", "ui_run": None}
+            return state["view"]
+        return fixture(path, request.method)
+
+    fake.mount("/", StaticFiles(directory=ROOT / "web/dist", html=True))
+    errors = []
+    with served(fake) as port, sync_playwright() as p:
+        browser = p.chromium.launch()
+        page = page_of(browser, errors, viewport={"width": 1440, "height": 900})
+        page.goto(f"http://127.0.0.1:{port}/#oneshot/spec%3Aui-demo")
+        board = page.get_by_role("region", name="기능 보드")
+        expect(board).to_be_visible()
+        rect = board.bounding_box()
+        assert rect and rect["height"] >= 500, f"Feature board collapsed under tall Tell block: {rect}"
+        with posting(page):
+            page.get_by_role("button", name="보드 제출").click()
+        expect(page.get_by_role("heading", name="후보 A · 간결한 입력")).to_be_visible()
+        expect(page.get_by_role("heading", name="후보 B · 타임라인")).to_be_visible()
+        assert page.locator("h3", has_text="지금").count() == 0
+        page.get_by_role("button", name="후보 A (간결한 입력) 다듬기 →").click()
+        adopt = page.get_by_role("button", name="이 디자인으로 프런트엔드 만들기 →")
+        expect(adopt).to_be_visible()
+        expect(page.locator("iframe")).to_have_count(1)
+        with posting(page):
+            adopt.click()
+        assert state["adopted"] == [1], state["adopted"]
+        assert not errors, errors
+        browser.close()
+    print("PASS: a tall Tell/research block never crushes the Feature Board, and submitting the board opens the reused "
+          "[화면 개선] compare/refine/adopt pipeline without a before column")
+
+
 if __name__ == "__main__":
     main()
     tracking()
@@ -1261,3 +1361,4 @@ if __name__ == "__main__":
     host_kinds()
     build_confirmation()
     measurement()
+    board_and_ui_reuse()
