@@ -21,6 +21,8 @@ from pathlib import Path
 
 from common import masked, process
 
+from .oneshot_measurement_evidence import measured, next_mode, owner_approval, ready_for_review
+
 CLIPS = {".wav": "audio/wav", ".mp3": "audio/mpeg", ".m4a": "audio/mp4", ".ogg": "audio/ogg", ".opus": "audio/ogg",
          ".flac": "audio/flac", ".mp4": "video/mp4", ".webm": "video/webm"}
 MAX_CLIPS, MAX_CLIP = 12, 64 * 1024 * 1024
@@ -438,11 +440,15 @@ SCRIPT_LOG = "oneshot-script-{}.log"   # an episode's measuring-script output in
 RUNNING: dict[str, dict] = {}   # by repository, the record of the measurement its worker launched last
 
 
+def next_step(o: dict) -> str:
+    return "review" if ready_for_review(o) else next_mode(o)
+
+
 def shown(spec: dict) -> dict:
     """The measurement's plan and its inputs, given or not (never a secret's value), the runs, PR #1, and the
     measurement running now: its number, whose it is and when it started, or None while it is still being set up."""
 
-    from .oneshot_measure import HALTS, has, next_mode, planned   # it imports this module
+    from .oneshot_measure import HALTS, has, planned   # it imports this module
 
     o = spec["oneshot"]
     if not o.get("built_head") or not (o.get("measures") or o.get("stage") == "measure"):
@@ -461,7 +467,8 @@ def shown(spec: dict) -> dict:
             and r.get("head") == o["built_head"] and r.get("n") == len(runs) + 1)
     pending = r.get("approval")
     return {"measure": {"plan": plan and {**plan, "inputs": inputs}, "error": error, "runs": runs,
-                        "pr": o.get("pr1"), "head": o["built_head"], "next": next_mode(o),
+                        "pr": o.get("pr1"), "head": o["built_head"],
+                        "next": next_step(o),
                         "running": {**{k: r[k] for k in ("n", "mode", "ts", "cut", "ended")},
                                     **({"approval": pending} if pending else {}),
                                     **({"gpu": r["gpu"]} if r.get("gpu") is not None else {}),
@@ -528,13 +535,13 @@ def answer_kept(folder: Path, name: str, final: str, streamed: str,
 
 
 def measured_text(o: dict, head: str) -> str:
-    """The real measurement of this HEAD the owner approved (`oneshot_measure`), as the review reads it."""
+    """The current build's measurement and the original owner decision."""
 
-    m = next((m for m in reversed(o.get("measures") or [])
-              if m.get("head") == head and (m.get("owner") or {}).get("approve")), None)
+    m = measured(o, head)
     if not m:
         return ""
-    shown = {"metrics": m.get("metrics"), "notes": m.get("notes", ""), "owner": m["owner"].get("note", ""),
+    approval = owner_approval(o)
+    shown = {"metrics": m.get("metrics"), "notes": m.get("notes", ""), "owner": approval["owner"].get("note", ""),
              **({"ear": m["ear"]} if m.get("ear") else {}), **({"eye": m["eye"]} if m.get("eye") else {})}
     scenarios = []
     for e in m.get("episodes") or []:
@@ -546,6 +553,10 @@ def measured_text(o: dict, head: str) -> str:
             scenarios.append(row)
     if scenarios:
         shown["episodes"] = scenarios
+    if m is not approval:
+        return (f"\nThis HEAD passed automatic measurement. The owner approved the earlier measurement "
+                f"on `{approval['head']}`. The owner note belongs to that approval.\n\n"
+                f"```json\n{json.dumps(shown, ensure_ascii=False)}\n```\n")
     return ("\nThe owner ran this HEAD against the real services and approved the measurement: each metric with "
             "its threshold and whether it passed, the measuring script's notes, what the owner wrote after "
             "listening to the clips" + (", and what the ear (a model hearing the output beside the real original) "

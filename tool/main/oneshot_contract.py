@@ -2,6 +2,8 @@
 
 import re
 
+from .oneshot_measurement_evidence import deferred
+
 
 class Remeasure(str):
     """The accepted candidate has changed since the owner approved its measurement."""
@@ -104,22 +106,6 @@ def evidence_return(o: dict, found: dict) -> dict | None:
         oneshot_critique.stale(current) or oneshot_desktop.owner_owed(current) and not oneshot_pc.passed(current)))
     stage = back["stage"] if back.get("head") == found["head"] and not added and proven else "build-front"
     return {"stage": stage, "owed": checks, "evidence_return": None, "working": stage, "fix": None, "attempts": 0}
-
-
-def deferred(o: dict) -> dict[tuple[str, str, str], str]:
-    return {(b["classname"], t["test_name"], b["file"]): b["episode"]
-            for t in (o.get("design") or {}).get("tests", []) if (b := t.get("after_measure"))}
-
-
-def missing_evidence(o: dict, record: dict) -> str:
-    due = deferred(o)
-    if not due:
-        return ""
-    proven = {(tuple(pin), episode["id"]) for episode in record.get("episodes") or []
-              if episode.get("ok") and episode.get("contracts_passed") for pin in episode.get("contracts") or []}
-    if record.get("head") != o.get("built_head") or record.get("tests_head") != o.get("tests_head") or due.items() - proven:
-        return "이 빌드의 실측 후 계약 검사 통과 기록이 필요하다"
-    return ""
 
 
 AD_SCENARIOS = ["packaged_food", "game", "prepared_food", "franchise", "cosmetics"]

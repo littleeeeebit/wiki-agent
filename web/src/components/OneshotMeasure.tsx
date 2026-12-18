@@ -35,7 +35,8 @@ function Measure({ repo, view, busy, act }: { repo: string; view: SpecView; busy
   const failed = current?.status === 'failed' && !current.input_error
   // A new value measures again at once; with none changed since, this button keeps the value (`kept_input`).
   const disputed = current?.status === 'input' && (view.oneshot.input_since ?? 0) < current.n
-  const missing = failed ? [] : m.plan?.inputs.filter((x) => !x.given) ?? []
+  const review = m.next === 'review'
+  const missing = failed || review ? [] : m.plan?.inputs.filter((x) => !x.given) ?? []
   const owner = m.next === 'owner'
   return (
     <div className={PAD}>
@@ -69,8 +70,9 @@ function Measure({ repo, view, busy, act }: { repo: string; view: SpecView; busy
         )}
         <section aria-label="실측" className={BOX}>
           <h2 className="text-[15px] font-semibold">
-            {waiting ? '2. 주인 실측 — 판정을 기다린다' : owner ? '2. 주인 실측 — 한 번만 한다' : '2. 자동 실측 — 서버가 먼저 잰다'}</h2>
-          {waiting ? <p>주인 실측이 끝났다. 아래 결과를 보고 듣고, 승인하거나 거절한다.</p> : owner ? <>
+            {review ? '2. 실측 완료' : waiting ? '2. 주인 실측 — 판정을 기다린다' : owner ? '2. 주인 실측 — 한 번만 한다' : '2. 자동 실측 — 서버가 먼저 잰다'}</h2>
+          {review ? <p>이전에 주인 실측을 승인했고 수정된 빌드도 자동 실측을 통과했다. 바로 리뷰를 이어갈 수 있다.</p>
+            : waiting ? <p>주인 실측이 끝났다. 아래 결과를 보고 듣고, 승인하거나 거절한다.</p> : owner ? <>
             <p>사람이 필요 없는 항목은 서버가 모두 통과시켰다. {m.plan.app
               ? '이제 통과한 그 PC 프로그램이 이 화면에 뜨고 소리가 난다. 직접 보고 듣는다.'
               : '이제 서버가 백엔드를 다시 띄우고, 사람이 필요한 항목까지 잰다. 끝나면 클립을 직접 듣는다.'}</p>
@@ -78,7 +80,7 @@ function Measure({ repo, view, busy, act }: { repo: string; view: SpecView; busy
           </> : (
             <p>{m.plan.app ? '서버가 이 PC 에서 PC 프로그램을 띄워 사람이 필요 없는 항목을 혼자 잰다. 프로그램 창이 wiki-agent 가 도는 PC 화면에 뜨고 소리가 난다.'
               : '서버가 이 PC 에서 백엔드를 띄워 사람이 필요 없는 항목을 혼자 잰다.'}
-              {' '}통과하지 못한 항목은 이 단계 안에서 빌드 에이전트가 고치고, 서버가 다시 잰다. 모두 통과하면 주인 실측을 한 번 부른다.
+              {' '}통과하지 못한 항목은 빌드 에이전트가 고치고 서버가 다시 잰다. 이미 주인 승인을 받았다면 통과 후 바로 리뷰로 넘어간다.
               {m.plan.listen && !m.plan.episodes.some(e => e.evaluation) && ('silent' in m.plan.listen
                 ? ` 결과물에 소리가 없어 귀가 듣지 않는다 — ${m.plan.listen.silent}`
                 : ' 결과물의 소리는 서버의 귀가 처음부터 끝까지 듣고, 귀가 들은 큰 문제도 실패로 센다.')}
@@ -106,7 +108,7 @@ function Measure({ repo, view, busy, act }: { repo: string; view: SpecView; busy
             <Btn tone="wait" disabled={busy || !!view.working || missing.length > 0 || waiting}
               onClick={() => void act(() => api.measureStart(repo, m.head, current?.n ?? 0))}>
               {failed ? '빌드 에이전트에게 고치게 하기' : disputed ? '이 값이 맞다 — 빌드 에이전트에게 고치게 하기'
-                : owner ? '주인 실측 시작' : '자동 실측 시작'}</Btn>
+                : review ? '리뷰 계속하기' : owner ? '주인 실측 시작' : '자동 실측 시작'}</Btn>
             {missing.length > 0 && <span className="text-wait">아직 넣지 않은 값: {missing.map((x) => x.id).join(', ')}</span>}
           </div>
         </section>
@@ -211,7 +213,7 @@ function Measuring({ repo, view, busy, act }: { repo: string; view: SpecView; bu
       )}
       <p className="text-muted-foreground">{owner
         ? `끝나면: 모든 항목이 기준을 넘으면 ${plan?.clips ? '결과와 클립이 이 화면에 뜨고, 보고 들은 뒤' : '결과가 이 화면에 뜨고, 본 뒤'} 승인하거나 거절한다. 어느 항목이든 기준에 못 미치면 판정 없이 빌드 에이전트가 고친다.`
-        : '끝나면: 모두 통과하면 주인 실측을 부른다. 통과하지 못한 항목이 있으면 보통은 빌드 에이전트가 그 항목만 고치고 서버가 다시 잰다.'}
+        : '모두 통과하면 주인 실측을 요청한다. 이미 승인했다면 바로 리뷰로 넘어간다. 실패한 항목은 빌드 에이전트가 고치고 서버가 다시 잰다.'}
         {' '}실패가 회차 한도에 닿거나 스크립트가 넣은 입력이 틀렸다고 하면 멈추고, 이 화면 위에 이유와 누를 버튼이 뜬다.</p>
     </section>
   )
@@ -312,7 +314,7 @@ function Metrics({ run, plan }: { run?: MeasureRun; plan: Metric[] }) {
 const verdictDue = (r: MeasureRun) => r.status === 'owner' && r.mode === 'owner' && !r.owner
 
 const said = (r: MeasureRun) => (r.owner ? (r.owner.approve ? '주인 승인' : '주인 거절')
-  : r.status === 'owner' ? (r.mode === 'owner' ? '판정 기다림' : '판정하지 않음 — 자동 실측부터 다시') : r.status === 'passed' ? '자동 실측 통과 — 주인 실측 차례'
+  : r.status === 'owner' ? (r.mode === 'owner' ? '판정 기다림' : '판정하지 않음 — 자동 실측부터 다시') : r.status === 'passed' ? '자동 실측 통과'
     : r.status === 'episodes' ? `${r.from ?? ''}부터 통과 — 처음부터 전체를 다시 잰다`
     : r.status === 'input' ? '넣은 값이 틀렸다고 함 — 주인에게 묻는다' : r.status === 'stale' ? '판정하지 않음'
       : r.mode === 'auto' ? '자동 실측 실패 — 빌드가 고친다' : '실패 — 빌드가 고친다') + (r.comment_error ? ` · ${r.comment_error}` : '')
@@ -368,7 +370,6 @@ function Result({ repo, run, busy, act }: { repo: string; run: MeasureRun; busy:
         </div>
       )}
       {run.status === 'failed' && <p className="text-muted-foreground">빌드 에이전트가 통과하지 못한 항목만 받아 고치고, 서버가 고친 커밋으로 다시 잰다.</p>}
-      {run.status === 'passed' && <p className="text-muted-foreground">사람이 필요 없는 항목이 모두 통과했다. 위의 [주인 실측 시작]으로 한 번 직접 보고 듣는다.</p>}
       {waiting && (
         <form className="flex flex-col gap-2" onSubmit={(e) => e.preventDefault()}>
           <label className="flex flex-col gap-1">

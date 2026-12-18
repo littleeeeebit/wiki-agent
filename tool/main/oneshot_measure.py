@@ -45,7 +45,8 @@ from .oneshot_kept import (CLIPS, LAUNCHER, MAX_CLIPS, clips_of, committed, fres
                            spelled, strict, tail)
 from .oneshot_measure_plan import (HEALTH, IID, MAX_MINUTES, MAX_SERVE_SECONDS, MID, OPS, PLAN,  # noqa: F401
                                    MAX_TEXT, checked, planned, report_of, step_problem)
-from .oneshot_measure_episodes import TOLD, cut_text, last_cut, next_mode, oneshot_state, set_aside, failure, failed_metrics  # noqa: F401
+from .oneshot_measure_episodes import TOLD, cut_text, last_cut, oneshot_state, set_aside, failure, failed_metrics  # noqa: F401
+from .oneshot_measurement_evidence import measured, next_mode, owner_approval, ready_for_review
 from .oneshot_publish import commented
 from .oneshot_measure_stop import HALTS, Halted, disk_failed, halted
 from .query import _lock as work_lock, hold
@@ -399,6 +400,12 @@ def decided(repo: str, store, record: dict, since: tuple, hide: dict[str, str] |
         return result(repo, store, record, hide)
 
 
+def to_review(repo: str, runs: list[dict]) -> dict:
+    return oneshot_spec.saved(repo, oneshot={"measures": runs, "stage": "review", "attempts": 0,
+                                             "measure_fails": 0, "episode_from": None, "fix": None,
+                                             "stopped": None, "working": "review"})
+
+
 def result(repo: str, store, record: dict, hide: dict[str, str] | None = None):   # `hide`: the report's mask
     """A measurement saved. One the owner must judge waits; a failure goes to the build agent up to the round cap,
     the run kept at the measurement; a wrong input stops for the owner, whose input it is (`give`, `start`)."""
@@ -413,7 +420,14 @@ def result(repo: str, store, record: dict, hide: dict[str, str] | None = None): 
     if record["status"] == "episodes":   # passed from the episode it failed in: the whole pass, at once, no build
         oneshot_spec.saved(repo, oneshot={"measures": runs, "working": None, "episode_from": None})
         return lambda: whole(repo)
-    if record["status"] == "passed":   # every machine metric passed: the owner measures once, on their own screen
+    if record["status"] == "passed":
+        if owner_approval(o):
+            if not measured({**o, "measures": runs}, o["built_head"]):
+                oneshot_spec.saved(repo, oneshot={"measures": runs})
+                store.stop("measure", "현재 빌드의 전체 실측 통과 기록이 필요하다")
+                return None
+            to_review(repo, runs)
+            return lambda: oneshot_review.begin(repo)
         oneshot_spec.saved(repo, oneshot={"measures": runs, "working": None, "measure_fails": 0, "episode_from": None})
         work.notice("자동 실측 통과 · 주인 실측을 기다린다", f"{repo} · [주인 실측 시작]을 누르면 " + (
             "통과한 PC 프로그램이 이 화면에 뜨고 소리가 난다" if record.get("build") else "사람이 필요한 항목까지 잰다"))
@@ -644,6 +658,10 @@ def start(repo: str, body: Start) -> dict:
         elif o.get("defects_pending"):   # defects the owner saw in this build are repaired before it is measured again
             from . import oneshot_tell   # it imports this module's neighbours
             then = oneshot_tell.mend(repo)
+        elif ready_for_review(o) and body.n == last["n"]:
+            # Older servers parked a repaired build here even after the owner had approved.
+            to_review(repo, o["measures"])
+            then = lambda: oneshot_build.review_module().begin(repo)  # noqa: E731
         elif last and last["head"] == o["built_head"] and last["n"] != o.get("measure_restart_after") and (
                 last["status"] == "failed" and not last.get("input_error") or kept_input(o, last)):
             # The capped failure, or an input the owner kept as it was, goes to the build agent, never measured again;
@@ -742,8 +760,7 @@ def decide(repo: str, body: Decision) -> dict:
                 retire(spec, f"실측한 뒤 작업트리가 바뀌었다 — {why}")
                 then = repair(repo, {"moved": why}, "moved")
             elif body.approve:
-                spec = oneshot_spec.saved(repo, oneshot={"measures": runs, "stage": "review", "attempts": 0,
-                                                         "measure_fails": 0, "fix": None, "working": "review"})
+                spec = to_review(repo, runs)
                 then = lambda: (noted_comment(repo, masked(commented(spec, runs[-1]), hide)),   # noqa: E731
                                 oneshot_review.begin(repo))
             else:
