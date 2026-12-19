@@ -1,6 +1,7 @@
 """The owner speaks to a run while it is built (`docs/plans/oneshot/14-owner-speaks-mid-build.md`)."""
 
 import copy
+import hashlib
 import json
 import os
 import subprocess
@@ -1038,6 +1039,44 @@ def test_a_result_waiting_for_the_owners_verdict_is_set_aside_by_a_rewrite(world
     assert o()["measures"][-1]["status"] == "stale" and "다시 잰다" in o()["measures"][-1]["error"]
 
 
+@pytest.mark.usefixtures("world")
+def test_resume_rechecks_a_rewrite_after_the_elapsed_hours_change(tmp_path):
+    from main import oneshot_convergence, oneshot_measure  # noqa: F401 — registers the measurement sheet
+
+    at("measure", measures=[{"ts": 1000, "status": "owner"}], tell_pending=[{"text": "기록을 남겨", "stage": "measure"}],
+       stopped={"reason": "block", "state": "measure", "detail": "R28"})
+    spec = oneshot_spec.spec_of("budget")
+    spec["oneshot"]["spend"]["longest"]["design"] = 400
+    kind = oneshot_spec.kinds_of(spec["oneshot"])
+
+    def prompt(words):
+        return oneshot_tell.rewrite_prompt(spec, [words], kind, review=False, answered_review=False)
+
+    with patch.object(oneshot_convergence.time, "time", return_value=4600):
+        original = prompt("기록을 남겨")
+    saved = tmp_path / "refused.txt"
+    item = {"id": "R28", "text": "기록을 남긴다"}
+    saved.write_text(fenced("oneshot-spec", {"requirements": [item]}), encoding="utf-8")
+    spec["oneshot"]["pending_answer"] = {
+        "role": "design", "name": sheet.blocks(kind) + ",oneshot-spec,oneshot-removed",
+        "asked": hashlib.sha256(original.encode()).hexdigest(), "at": 4990,
+        "final": str(saved), "streamed": str(saved)}
+    assert prompt("기록을 남겨") == original
+    assert prompt("다른 요청") != original
+    specs.save(spec)
+    assert oneshot_spec.resume("budget")["working"] == "retell"
+    with patch.object(oneshot, "ask", side_effect=AssertionError("unexpected model call")), \
+         patch.object(oneshot_spec, "design_committed", return_value="h" * 40), \
+         patch.object(oneshot_build, "tests_text", return_value="TESTS"), \
+         patch.object(oneshot_build, "send", side_effect=lambda *args, held: held()) as send:
+        oneshot_tell.retell("budget")
+        assert send.call_args.args == ("budget", "tests", "TESTS")
+    after = oneshot_spec.spec_of("budget")
+    assert after["oneshot"]["pending_answer"] is None
+    assert after["requirements"] == [*REQS, {**item, "status": "assumed",
+                                            "source": {"kind": "decision", "locator": "빌드 중 설계 변경 1"}}]
+
+
 def test_a_rewrite_answers_only_what_changes_and_every_other_item_stays_as_stored(world):  # noqa: F811 — the imported fixture, requested by name
     # Seen on 12-03: vtuber's design (106 tests) was too long to write out whole, and the rewrite gave no blocks.
     from test_oneshot_spec import fenced
@@ -1055,6 +1094,11 @@ def test_a_rewrite_answers_only_what_changes_and_every_other_item_stays_as_store
     assert made["assumptions"][:-1] == design["assumptions"] and made["api"] == design["api"] and kept == reqs
     made, _, _, _ = turn(fenced(oneshot_tell.REMOVED, []))   # nothing changes: said so, not by silence
     assert made == design
+    changed = {k: v for k, v in reqs[0].items() if k not in ("source", "status")}
+    assert turn(fenced("oneshot-spec", {"requirements": [changed]}))[1] == reqs
+    for key in ("source", "status"):
+        with pytest.raises(ValueError, match=key):
+            turn(fenced("oneshot-spec", {"requirements": [{**changed, key: None}]}))
     for final, why in (("이 답에는 블록이 없다", "하나도 없다"), (fenced(oneshot_tell.REMOVED, ["T999"]), "없는 id"),
                        (fenced("oneshot-tests", [test]) + fenced(oneshot_tell.REMOVED, [test["id"]]), "지웠다"),
                        (fenced("oneshot-spec", None), "가진 객체"), (fenced("oneshot-spec", {}), "가진 객체"),
