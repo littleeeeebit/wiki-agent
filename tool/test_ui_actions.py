@@ -81,6 +81,8 @@ def test_actions_name_known_controls_and_every_action_takes_one_mark():
                 [{"action": 1, "opener": "text"}]):
         with pytest.raises(ValueError):
             ui_actions.folded_shape(bad, marks)
+    with pytest.raises(ValueError, match=r"\[\]"):
+        ui_actions.folded_shape([{"action": 2, "opener": "label:Menu"}], {"2": "keep"})
 
 
 def test_a_folded_action_is_reached_through_its_opener_and_the_rest_by_their_marks(tmp_path):
