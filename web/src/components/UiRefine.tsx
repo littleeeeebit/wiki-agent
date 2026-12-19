@@ -17,10 +17,11 @@ type Side = 'before' | 'after' | 'overlay' | 'mockup'
 
 /** The refine stage: the one candidate picked, large, its rounds, the request built by right-clicks and pins at the
  * side, and the running screen in its place when it is live. */
-export function Refine({ worker, run, item, screens, t, open, working, live, onLive, act }: {
+export function Refine({ worker, run, item, screens, t, open, working, live, onLive, act, oneshotAdopt }: {
   worker: import('@/components/UiImprove').WorkerControl
   run: Run; item: Item; screens: Screen[]; t: (s: string) => string; open: boolean; working: boolean
   live: Live | null; onLive: (on: boolean) => void; act: (tail: string, body?: unknown) => Promise<boolean>
+  oneshotAdopt?: () => Promise<boolean>
 }) {
   const [width, setWidth] = useState(PC)
   const [backend, setBackend] = useState(false)
@@ -69,8 +70,10 @@ export function Refine({ worker, run, item, screens, t, open, working, live, onL
   const variantBusy = !!item.variants || item.state === 'variants'
   const current = round ?? rounds[rounds.length - 1]
   const next = rounds.length
-  const before = screen.shots[String(width)], after = view?.shots?.[String(width)]
-  const [share] = useChanged([[image(before), image(after)]])
+  const hasBefore = !run.oneshot || Boolean(screen.shots && Object.keys(screen.shots).length)
+  const before = hasBefore ? screen.shots[String(width)] : undefined
+  const after = view?.shots?.[String(width)]
+  const [share] = useChanged(hasBefore ? [[image(before), image(after)]] : [])
   const r = reach(run, screens, (name) => viewOf(shown, name, screens[0].name)?.fates)
   const fates = view?.fates
   const widths = broken(view?.findings)
@@ -91,19 +94,21 @@ export function Refine({ worker, run, item, screens, t, open, working, live, onL
   // The live app opens the tab's screen: the same server, its path.
   const here = live?.url ? { ...live, url: new URL(screen.path, live.url).href } : live
   const framed = !!here && here.state !== 'refused' && here.state !== 'failed'
-  const group: Shot[] = [{ title: `전 · ${t(screen.name)}`, shots: screen.shots },
+  const group: Shot[] = [
+    ...(hasBefore ? [{ title: `전 · ${t(screen.name)}`, shots: screen.shots }] : []),
     { title: `후 · ${current ? `${current.n}회차` : ''} · ${t(screen.name)}`, shots: view?.shots ?? {} }]
-  const big = side === 'overlay'
+  const afterIndex = hasBefore ? 1 : 0
+  const big = side === 'overlay' && hasBefore
     ? <div className="relative">{repo && before && <img src={image(before)} alt={`${screen.name} 전`} className="block w-full rounded-md" />}
       {repo && after && <img src={image(after)} alt="" className="absolute inset-0 w-full rounded-md opacity-50" />}</div>
     : side === 'mockup' && hasMockup ? <Frame key={`${item.id}-${screen.name}-${current?.n}`} frame={frame} width={fw} height={fh} sandbox="allow-scripts"
       url={`/api/ui/runs/${run.id}/candidates/${item.id}/mockup?${new URLSearchParams({ ...(repo ? { repo } : {}), screen: screen.name,
         ...(round ? { round: String(round.n) } : {}), ...(!round && item.variants?.shown ? { variant: String(item.variants.shown) } : {}),
         ...(pinning ? { pick: '1' } : {}) })}`} />
-    : pinning ? <PinBoard src={side === 'before' ? before : after} alt={`${t(screen.name)} ${side === 'before' ? '전' : '후'} · ${width}px`}
-      side={side === 'before' ? 'before' : 'after'} width={width} screen={screen.name} pins={pins} onPin={(p) => setPins([...pins, p])}
-      onMenu={side === 'after' ? menuOn : undefined} />
-    : <ShotButton group={group} index={side === 'before' ? 0 : 1} width={width} size={screen.size} />
+    : pinning ? <PinBoard src={side === 'before' && hasBefore ? before : after} alt={`${t(screen.name)} ${side === 'before' && hasBefore ? '전' : '후'} · ${width}px`}
+      side={side === 'before' && hasBefore ? 'before' : 'after'} width={width} screen={screen.name} pins={pins} onPin={(p) => setPins([...pins, p])}
+      onMenu={side !== 'before' || !hasBefore ? menuOn : undefined} />
+    : <ShotButton group={group} index={side === 'before' && hasBefore ? 0 : afterIndex} width={width} size={screen.size} />
   return <>
     {item.composition && <div className="text-sm font-medium">조합 · {letter(item.composition.system)} 기준
       {Object.entries(item.composition.screens).map(([name, id]) => {
@@ -145,22 +150,22 @@ export function Refine({ worker, run, item, screens, t, open, working, live, onL
       <div className="min-w-0 space-y-3">
         {here && <LiveView live={here} width={width} before={null} working={working} t={t} next={next} making={false} act={act} />}
         <div className="flex flex-wrap items-center gap-2">
-          <Seg label="전후" value={side} onChange={setSide}
+          <Seg label="전후" value={hasBefore || (side !== 'before' && side !== 'overlay') ? side : 'after'} onChange={setSide}
             options={[...(hasMockup ? [['mockup' as const, `실시간 목업${current ? ` (${current.n}회차)` : ''}`] as [Side, string]] : []),
-              ['after', hasMockup ? (screenPins > 0 ? `후 그림 (핀 ${screenPins})` : '후 그림 (핀)') : `후${current ? ` (${current.n}회차)` : ''}${screenPins > 0 ? ` (핀 ${screenPins})` : ''}`],
-              ['before', '전'], ['overlay', '겹쳐 보기']]} />
+              ['after', hasMockup ? `${hasBefore ? '후 ' : ''}그림 (핀${screenPins > 0 ? ` ${screenPins}` : ''})` : `후${current ? ` (${current.n}회차)` : ''}${screenPins > 0 ? ` (핀 ${screenPins})` : ''}`],
+              ...(hasBefore ? [['before', '전'] as [Side, string], ['overlay', '겹쳐 보기'] as [Side, string]] : [])]} />
           <span className="grow" />
           {pinning && side !== 'overlay' && <span className="text-faint">{side === 'mockup'
             ? `${screenPins > 0 ? `핀 ${screenPins}개 · ` : ''}클릭·호버: 목업 조작 · 우클릭: 요소 수정·변형·핀`
             : `${side === 'after' ? '우클릭: 대상 지정 · ' : ''}클릭: 핀 찍기`}</span>}
         </div>
         <div className={cn(width !== PC && 'mx-auto max-w-[375px]')}>{big}</div>
-        <div className="grid gap-4 @2xl:grid-cols-[160px_minmax(0,1fr)]">
-          {side !== 'before' ? <div><div className="mb-1 text-muted-foreground">전</div>
-            <ShotButton group={group} index={0} width={width} size={screen.size} /></div> : <div />}
+        <div className={cn('grid gap-4', hasBefore && '@2xl:grid-cols-[160px_minmax(0,1fr)]')}>
+          {hasBefore && (side !== 'before' ? <div><div className="mb-1 text-muted-foreground">전</div>
+            <ShotButton group={group} index={0} width={width} size={screen.size} /></div> : <div />)}
           <div className="min-w-0 space-y-2">
             <dl className="grid grid-cols-[auto_1fr] gap-x-4 gap-y-1.5">
-              <dt className="text-muted-foreground">바뀐 정도</dt><dd title={diffTitle(share)}><b>{measured(share)}</b> · 전 대비</dd>
+              {hasBefore && <><dt className="text-muted-foreground">바뀐 정도</dt><dd title={diffTitle(share)}><b>{measured(share)}</b> · 전 대비</dd></>}
               <dt className="text-muted-foreground">뺀 것 / 접은 것</dt><dd>뺌 {fates?.dropped.length ?? '—'} · 접음 {fates?.folded.length ?? '—'}
                 {r.all > 0 && <span className={r.reached === r.all ? '' : ' text-destructive'}> · 할 수 있는 일 {r.reached}/{r.all} 닿음</span>}</dd>
               {widths.length > 0 && <><dt className="text-muted-foreground">폭 검사</dt>
@@ -215,14 +220,19 @@ export function Refine({ worker, run, item, screens, t, open, working, live, onL
               if (ok) { setPins([]); setTargets([]) }
               return ok
             }} />}
-          {worker.picker}
-          {hasMockup && <label className="flex items-start gap-2">
-            <input type="checkbox" className="mt-0.5" checked={backend} disabled={working}
-              onChange={(e) => setBackend(e.target.checked)} />
-            이 시안에 필요한 백엔드·API 변경 허용
-          </label>}
-          <Btn className="w-full justify-center" disabled={working || variantBusy || !worker.value.model}
-            onClick={() => act('adopt', hasMockup && backend ? { ...worker.value, backend } : worker.value)}>이대로 적용 →</Btn>
+          {oneshotAdopt ? (
+            <Btn tone="primary" className="w-full justify-center" disabled={working || variantBusy}
+              onClick={() => void oneshotAdopt()}>이 디자인으로 프런트엔드 만들기 →</Btn>
+          ) : <>
+            {worker.picker}
+            {hasMockup && <label className="flex items-start gap-2">
+              <input type="checkbox" className="mt-0.5" checked={backend} disabled={working}
+                onChange={(e) => setBackend(e.target.checked)} />
+              이 시안에 필요한 백엔드·API 변경 허용
+            </label>}
+            <Btn className="w-full justify-center" disabled={working || variantBusy || !worker.value.model}
+              onClick={() => act('adopt', hasMockup && backend ? { ...worker.value, backend } : worker.value)}>이대로 적용 →</Btn>
+          </>}
           <Btn tone="danger" className="w-full justify-center" disabled={working}
             onClick={() => hold(`후보 ${letter(item.id)} 버림`, () => act('drop'))}>이 후보 버리기</Btn>
         </div>}

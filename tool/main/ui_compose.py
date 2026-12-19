@@ -155,7 +155,7 @@ def _render(w, run, item, system, anchor, sources, targets, notes):
                       "Use the shared system for styling, not to replace either selected layout. "
                       "Only patch the Source HTML below. Phone layout reference HTML:\n"
                       + Path(ui_mockups.mockup_paths(phone)[name]).read_text(encoding="utf-8") + "\n")
-        kept = {name: baseline[name][str(ui_improve.KEPT_AT)]} if baseline else {}
+        kept = {name: baseline.get(name, {}).get(str(ui_improve.KEPT_AT), {})} if baseline else {}
         phase = "compose:consistency-repair" if issues else "compose"
         task = (f"{phase}: preserve the selected layout and content of {name}. Match the shared design system "
                 f"from {anchor} at PC and phone widths. Identity: {candidates['identity']}. Depth: {candidates['depth']}.\n"

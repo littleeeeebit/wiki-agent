@@ -131,6 +131,40 @@ def given(key=KEY, url="https://example.test/live"):
     measure.give("budget", "M2", measure.Value(value=key, head=head, env=ENV, kind="secret"))
 
 
+def test_review_repair_requires_a_fresh_auto_pass_but_no_second_owner_round(at_measure):
+    from main import oneshot_review
+    tree, _ = at_measure
+    given()
+    measure.measure("budget")
+    assert measure.next_mode(o()) == "owner"
+    measure.measure("budget")
+    first = o()["measures"][-1]
+    with patch.object(measure, "commented", return_value=""), patch.object(oneshot_review, "begin") as begin:
+        measure.decide("budget", measure.Decision(head=first["head"], n=first["n"], approve=True))
+        begin.assert_called_once_with("budget")
+    git(tree, "commit", "--allow-empty", "-m", "review repair")
+    head = git(tree, "rev-parse", "HEAD")
+    oneshot_spec.saved("budget", oneshot={"stage": "measure", "built_head": head, "working": None})
+    assert not oneshot_review.measured_text(o(), head)
+    with patch.object(oneshot_review, "begin") as begin, patch.object(measure.work, "notice") as notice:
+        measure.measure("budget")
+        begin.assert_called_once_with("budget")
+        notice.assert_not_called()
+    assert o()["stage"] == "review" and o()["working"] == "review"
+    last = o()["measures"][-1]
+    assert last["mode"] == "auto" and last["status"] == "passed" and not last.get("owner")
+    assert first["head"] in oneshot_review.measured_text(o(), head)
+    assert "m3 자동 통과" in measure.oneshot_publish.measure_line(spec(), head)
+    for status in ("episodes", "failed", "stale"):
+        assert not measure.measured({**o(), "measures": [*o()["measures"], {**last, "status": status}]}, head)
+    oneshot_spec.saved("budget", oneshot={"stage": "measure", "working": None})
+    assert measure.shown(spec())["measure"]["next"] == "review"
+    with patch.object(oneshot_review, "begin") as begin:
+        measure.start("budget", measure.Start(head=head, n=last["n"]))
+        begin.assert_called_once_with("budget")
+    assert o()["stage"] == "review" and len(o()["measures"]) == 3
+
+
 def test_ram_defaults_and_overrides(at_measure):
     from main import oneshot_smoke
     from test_oneshot_build import Turn

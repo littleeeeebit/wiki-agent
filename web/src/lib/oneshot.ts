@@ -1,4 +1,5 @@
 import { get, json, post, type ChoiceQuestion } from '@/lib/api'
+import type { Run as UiRun } from '@/components/UiImprove'
 
 /** A `choices` question answered, as the owner saw it (`oneshot_tell.Asked`). */
 export type Answered = ChoiceQuestion & { answer: string; picked: number[] | null }   // `picked`: null when typed
@@ -170,7 +171,7 @@ export type MeasureView = {
             evaluation?: { target: string; gate: string; criteria: string[]; min_score?: number; retry?: string | string[] } }[] } | null
   error: string; runs: MeasureRun[]; pr: { number: number; url: string } | null; head: string
   /** The measurement [실측 시작] runs next: the server's own until it passes, then the owner's once. */
-  next: 'auto' | 'owner'
+  next: 'auto' | 'owner' | 'review'
   /** The most recent failed episode. Its retry rule determines the next starting point. */
   episode_from?: string | null
   /** The measurement running now (`oneshot_kept.shown`): its number, whose, its start in epoch seconds, while its
@@ -254,6 +255,7 @@ export type SpecView = SpecSummary & {
   board?: { features: Feature[]; first_screen: string | Record<string, string> | null; frequency: Record<string, Freq>
             kinds?: { id: string; name: string }[] }
   front_sheet?: string; front_items?: string[]; front_brief?: Brief
+  ui_run?: UiRun | null
   r3_sheet?: string; r3_items?: string[]; r3_brief?: Brief
   summary?: RunSummary
   /** A phone round's cleanup that has not finished: shown until that phone is listed again. */
@@ -322,6 +324,8 @@ export const api = {
   switchModels: (repo: string, models: Models) => post(`${base(repo)}/models`, models).then(answer),
   board: (repo: string, frequency: Record<string, Freq>, first_screen: string | Record<string, string>) =>
     post(`${base(repo)}/board`, { frequency, first_screen }).then(answer),
+  uiReopenBoard: (repo: string) => post(`${base(repo)}/ui/reopen-board`, {}).then(answer),
+  uiAdopt: (repo: string, cid: number) => post(`${base(repo)}/ui/adopt`, { cid }).then(answer),
   decide: (repo: string, gate: string, body: object) => post(`${base(repo)}/${gate}`, body).then(answer),
   // A need given or taken back on the R1 sheet the owner sees (`source`); a kept secret removed at any stage.
   give: (repo: string, id: string, body: { value?: string; confirmed?: boolean }, source = '') =>

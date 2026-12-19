@@ -722,7 +722,7 @@ def test_the_measurement_plan_is_judged_for_the_active_slice(sliced):
 
 
 def test_a_slices_deferred_contract_checks_are_its_own(sliced):
-    from main import oneshot_contract
+    from main import oneshot_contract, oneshot_measurement_evidence as evidence
 
     raw = specs.load("budget", oneshot.BRANCH)
     design = raw["oneshot"]["design"]
@@ -735,6 +735,9 @@ def test_a_slices_deferred_contract_checks_are_its_own(sliced):
     s2 = {**raw, "oneshot": {**raw["oneshot"], "active_slice": "S2"}}["oneshot"]
     assert oneshot_contract.deferred_of(s1) == {}   # T2 is the month list's test, not Slice 1's
     assert list(oneshot_contract.deferred_of(s2).values()) == ["total"]
+    record = {"head": None, "tests_head": None, "episodes": []}
+    assert evidence.missing_evidence(s1, record) == ""
+    assert "필요하다" in evidence.missing_evidence(s2, record)
 
 
 def test_a_slice_lane_sees_its_own_worktree_and_a_merged_slice_never_claims_the_screen_tree(sliced):

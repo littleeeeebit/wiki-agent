@@ -84,10 +84,13 @@ const DEPTHS: [string, string, string][] = [
 const HOLD: Record<string, string> = { polish: '지금 화면의 생김새(색·글꼴 체계·컴포넌트)를 지키고 발견된 곳만 고친다.',
   recompose: '색 팔레트만 고정. 배치·글꼴·간격·구성은 자유롭게 바뀐다.', fresh: '화면의 목적 한 줄만 지킨다. 나머지는 모두 새로.' }
 
+export type OneshotUiBridge = { reopenBoard: () => Promise<boolean>; adopt: (cid: number) => Promise<boolean> }
+
 /** The stages after the screens: the direction, the candidates compared, the one picked refined, and applied. */
-export function Stages({ worker, run, screens, working, onAct, t, live, onLive, onOpen, report }: {
+export function Stages({ worker, run, screens, working, onAct, t, live, onLive, onOpen, report, oneshot }: {
   worker: WorkerControl; run: Run; screens: Diagnosed[]; working: boolean; onAct: Act; t: (s: string) => string
   live: Live; onLive: (path: string) => void; onOpen?: (sid: string) => void; report: ReactNode
+  oneshot?: OneshotUiBridge
 }) {
   const c = run.candidates!
   const path = `/api/ui/runs/${run.id}`
@@ -98,7 +101,8 @@ export function Stages({ worker, run, screens, working, onAct, t, live, onLive, 
   if (run.phase === 'presets' && c.concepts) return <Direction key={`${path}:${run.at?.presets ?? ''}`} path={path} candidates={c} screens={screens}
     working={working || run.state !== 'waiting'} t={t} act={(tail, body, method) => onAct(`${path}/candidates/${tail}`, body, method)}
     onConfirm={(marks) => void onAct(`${path}/candidates/concepts`, marks && { marks })}
-    onBack={() => void onAct(`${path}/back`, { to: 'depth' })} />
+    backLabel={oneshot ? '← 기능 보드 다시 열기' : '← 깊이 다시 고르기'}
+    onBack={() => oneshot ? void oneshot.reopenBoard() : void onAct(`${path}/back`, { to: 'depth' })} />
   const done = run.state === 'done'
   const shown = c.items.find((i) => i.state !== 'dropped' && i.id === (c.adopted?.id ?? c.focus))
   if (c.adopted && shown) return <>
@@ -113,6 +117,7 @@ export function Stages({ worker, run, screens, working, onAct, t, live, onLive, 
   return <>{stale}{shown ? <Refine worker={worker} key={shown.id} run={run} item={shown} screens={screens} t={t} open={done}
     working={working} live={live.rid === run.id && live.cid === shown.id && live.state !== 'off' ? live : null}
     onLive={(on) => onLive(on ? `${path}/candidates/${shown.id}/live` : '/api/ui/live/stop')}
+    oneshotAdopt={oneshot ? () => oneshot.adopt(shown.id) : undefined}
     act={(tail, body) => onAct(`${path}/candidates/${shown.id}/${tail}`, body)} />
     : <Compare run={run} screens={screens} open={done} working={working} t={t}
       go={(id) => void onAct(`${path}/candidates/focus`, { id }, 'PUT')}
@@ -189,10 +194,10 @@ function Finding({ run }: { run: Run }) {
 }
 
 /** Stage 2, last: each screen's purpose, the actions' marks, and the two concepts with their references. */
-function Direction({ path, candidates, screens, working, t, act, onConfirm, onBack }: {
+function Direction({ path, candidates, screens, working, t, act, onConfirm, onBack, backLabel = '← 깊이 다시 고르기' }: {
   path: string; candidates: Candidates; screens: Diagnosed[]; working: boolean; t: (s: string) => string
   act: Act   // under the run's `candidates/`
-  onConfirm: (marks?: Record<string, string>) => void; onBack: () => void
+  onConfirm: (marks?: Record<string, string>) => void; onBack: () => void; backLabel?: string
 }) {
   const listed = screens.filter((s) => s.composition?.actions?.length)
   const [marks, setMarks] = useState<Record<string, string>>(() => Object.fromEntries(
@@ -214,7 +219,7 @@ function Direction({ path, candidates, screens, working, t, act, onConfirm, onBa
       title={`후보 ${letter(n + 1)} · ${c.name}`} t={t} />)}</div>
     <AddReference concepts={concepts} working={working} add={(url, concept) => act('references', { url, concept })} />
     <div className="flex flex-wrap items-center gap-3">
-      <Btn tone="ghost" disabled={working} onClick={onBack}>← 깊이 다시 고르기</Btn>
+      <Btn tone="ghost" disabled={working} onClick={onBack}>{backLabel}</Btn>
       <span className="grow" />
       <Btn tone="primary" disabled={working} onClick={() => onConfirm(candidates.marks ? marks : undefined)}>
         후보 {concepts.length}개 만들기 →</Btn>

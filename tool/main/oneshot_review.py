@@ -520,11 +520,10 @@ def review(repo: str) -> None:
     def body(store, spec, tree):
         seen = oneshot_slice.reading(spec)
         if oneshot_slice.verifying(spec) and not measured_text(seen, seen.get("built_head")):
-            # No review without the owner's approval of this HEAD's real measurement (`oneshot_measure`): a run
-            # that reached the review another way, one from before the measurement included, is measured first.
+            # Owner approval survives repairs, but every repaired HEAD needs fresh evidence.
             # A slice whose `verify.measure` is empty is checked by its gate and smoke alone.
             oneshot_spec.saved(repo, oneshot={"stage": "measure", "attempts": 0})
-            store.stop("measure", "이 빌드의 진짜 환경 실측을 주인이 아직 승인하지 않았다 — 실측을 마치고 승인하면 리뷰한다")
+            store.stop("measure", "리뷰하려면 이 빌드의 실측 통과 기록과 원샷 실행의 주인 승인이 필요하다")
             return None
         found = verdict(store, spec, tree)
         return None if found is None else lambda: decided(repo, store, spec, found)

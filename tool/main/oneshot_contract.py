@@ -3,6 +3,7 @@
 import re
 
 from . import oneshot_slice   # pure: the slice view of the design, no records
+from .oneshot_measurement_evidence import deferred, deferred_of, owned_tests
 
 
 class Remeasure(str):
@@ -111,11 +112,6 @@ def evidence_return(o: dict, found: dict) -> dict | None:
     return {"stage": stage, "owed": checks, "evidence_return": None, "working": stage, "fix": None, "attempts": 0}
 
 
-def deferred(o: dict) -> dict[tuple[str, str, str], str]:
-    return {(b["classname"], t["test_name"], b["file"]): b["episode"]
-            for t in (o.get("design") or {}).get("tests", []) if (b := t.get("after_measure"))}
-
-
 def due_of(o: dict, names: list[str]) -> dict[tuple[str, str, str], str]:
     """The deferred checks of `names`' planned tests alone: a slice's deferred checks are its own, another
     slice's deferred case is never in this slice's report."""
@@ -123,37 +119,12 @@ def due_of(o: dict, names: list[str]) -> dict[tuple[str, str, str], str]:
     return {k: v for k, v in deferred(o).items() if any(named(n, k[1]) for n in names)}
 
 
-def _owned_tests(o: dict, tests: list[dict]) -> list[dict]:
-    """`tests` of the active slice (its own part of the design), or every test of an unsliced run."""
-
-    own = oneshot_slice.owns(o)
-    return tests if own is None else [t for t in tests if t.get("id") in own]
-
-
-def deferred_of(o: dict) -> dict[tuple[str, str, str], str]:
-    """The deferred contract checks of the active slice's planned tests, or the run's own for an unsliced one."""
-
-    return {(b["classname"], t["test_name"], b["file"]): b["episode"]
-            for t in _owned_tests(o, (o.get("design") or {}).get("tests", [])) if (b := t.get("after_measure"))}
-
-
-def missing_evidence(o: dict, record: dict) -> str:
-    due = deferred_of(o)
-    if not due:
-        return ""
-    proven = {(tuple(pin), episode["id"]) for episode in record.get("episodes") or []
-              if episode.get("ok") and episode.get("contracts_passed") for pin in episode.get("contracts") or []}
-    if record.get("head") != o.get("built_head") or record.get("tests_head") != o.get("tests_head") or due.items() - proven:
-        return "이 빌드의 실측 후 계약 검사 통과 기록이 필요하다"
-    return ""
-
-
 AD_SCENARIOS = ["packaged_food", "game", "prepared_food", "franchise", "cosmetics"]
 
 
 def ad_inspections(o: dict) -> bool:
     return set(AD_SCENARIOS) <= {t["after_measure"]["episode"] for t in
-                                 _owned_tests(o, (o.get("design") or {}).get("tests", []))
+                                 owned_tests(o, (o.get("design") or {}).get("tests", []))
                                  if t.get("after_measure") and "M10" in t.get("depends_on", [])}
 
 

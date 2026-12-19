@@ -26,6 +26,7 @@ RUNNING = {"spec": "talk", "design": "design", "r1": "redesign"}   # a later sta
 SHEETS = {"r1"}   # a stage whose sheet stands when its edit turn stopped
 TURNS = {"tests", "build"}   # a stage run as a work turn (`oneshot_build.STAGES`), resumed by sending it again
 VIEWS: list = []   # a later stage's fields for the screen, `fn(spec) -> dict`
+SUMMARIES: list = []   # a later stage's summary overlay, `fn(spec, out) -> dict`
 RECOVERS: list = []   # a later stage's start-up repair of a run an earlier version left, `fn(repo, o)`
 WATCHERS: list = []   # what a server read of a sliced run also settles, `fn(repo)`: `oneshot_build.reconcile`
 MAX_TALK = 4_000
@@ -750,8 +751,12 @@ def read(o: dict, gate: str, given: dict, edited, briefed: bool = False) -> dict
 def summary(spec: dict) -> dict:
     o = spec["oneshot"]
     asked = o["stage"] == "spec" and (o.get("talk") or [{}])[-1].get("role") == "agent"
-    return {"repo": spec["repo"], "stage": o["stage"], "working": o.get("working"), "stopped": o.get("stopped"),
-            "kind": kind_of(o), "kinds": kinds_of(o), "waits": not o.get("working") and not o.get("stopped") and (o["stage"] in WAITS or asked)}
+    out = {"repo": spec["repo"], "stage": o["stage"], "working": o.get("working"), "stopped": o.get("stopped"),
+           "kind": kind_of(o), "kinds": kinds_of(o),
+           "waits": not o.get("working") and not o.get("stopped") and (o["stage"] in WAITS or asked)}
+    for hook in SUMMARIES:
+        out = hook(spec, out)
+    return out
 
 
 @router.get("/api/oneshot-specs")

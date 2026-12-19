@@ -6,7 +6,7 @@ import threading
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from pathlib import Path
 
-from . import refactor, ui_actions, ui_candidates as c, ui_consistency, ui_improve as ui
+from . import oneshot_ui_text, refactor, ui_actions, ui_candidates as c, ui_consistency, ui_improve as ui
 from . import ui_mockup_audit, ui_mockups as mock
 
 FANOUT_WORKERS = 3
@@ -69,8 +69,10 @@ class Studio:
         theme = mock._scheme(self.run, screen, self.kept)
         kept = {name: self.kept.get(name, {}).get(str(ui.KEPT_AT), {})}
         purpose = next((p["purpose"] for p in group.get("purposes", []) if p["screen"] == name), "")
+        oneshot_extra = oneshot_ui_text.studio_context(meta, screen) + "\n" if (meta := self.run.get("oneshot")) else ""
         task = (f"Candidate {self.item['id']}. Design only {name} at {screen['path']} "
                 f"({screen.get('size') or 'desktop and phone'}). Purpose: {purpose}\n"
+                f"{oneshot_extra}"
                 f"Identity: {group['identity']}\nDepth {depth}: {c.DEPTHS[depth]}\n"
                 f"{c.theme_contract([{**screen, 'theme': theme}], depth)}{c.aim(self.item, True)}\n"
                 f"Verdict: {c.verdicts([screen])}\nFindings: {numbered_for(self.screens, [screen])}\n"
@@ -84,8 +86,9 @@ class Studio:
         task += f"ui-mockup:{name} only, then ui-candidate metadata. " + c.BLOCK
         child = self.w.child(self.run)
         try:
+            tools = "" if (previous or self.run.get("oneshot")) else "Read,Glob,Grep"
             value = mock.generated(child, self.run, target, [screen], task, self.path,
-                                   tuple(images[:ui.MAX_IMAGES]), "" if previous else "Read,Glob,Grep",
+                                   tuple(images[:ui.MAX_IMAGES]), tools,
                                    phase="studio:" + phase)
             return value.pop("html")[name], value
         finally:
