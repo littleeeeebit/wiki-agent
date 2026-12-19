@@ -97,12 +97,14 @@ def folded_shape(value, marks: dict[str, str]) -> list[dict]:
     if not isinstance(value, list):
         raise ValueError("`folded` 는 목록이다")
     validation = Validation()
+    hide_ids = sorted((k for k, m in marks.items() if m == "hide"), key=lambda s: (int(s) if s.isdigit() else 0, s))
+    hint = f" (허용: {', '.join(hide_ids)})" if hide_ids else " (`hide` 항목이 없으므로 `folded` 는 `[]` 여야 한다)"
     for n, item in enumerate(value, 1):
         if not isinstance(item, dict):
             validation.errors.append(f"`folded[{n}]` 는 객체다")
             continue
         if marks.get(str(item.get("action"))) != "hide":
-            validation.errors.append(f"`folded[{n}].action` 은 숨겨도 되는 일의 번호다")
+            validation.errors.append(f"`folded[{n}].action` 은 숨겨도 되는(`hide`) 일의 번호다{hint}")
         key = item.get("opener")
         if not isinstance(key, str) or key.partition(":")[0] not in (*ATTRS, "text") or not key.partition(":")[2].strip():
             validation.errors.append(f"`folded[{n}].opener` 는 여는 컨트롤의 키다 (예: label:메뉴)")
@@ -271,7 +273,9 @@ def marked_text(screens: list[dict], marks: dict[str, str]) -> str:
             + "\n\n`keep`: stays on the page at every width; its wording may change while another of its keys still "
             "finds it. `hide`: may fold behind a control (a menu, a disclosure, a tab); when you fold one, add it to "
             'the `ui-candidate` block as `"folded": [{"action": <number>, "opener": "<one key of the control that '
-            'opens it>"}]` — the check clicks that control and looks for the action there. `drop`: may go. '
+            'opens it>"}]` — the check clicks that control and looks for the action there (only actions marked `hide` '
+            'may appear in `folded`; never list `keep` or `drop` actions, and use `"folded": []` when no action on '
+            'this screen is marked `hide`). `drop`: may go. '
             "Whatever the mark, keep every `data-testid`, every control the project's tests or scripts name, and the terms and consent links. Keys read `kind:value`, the kind one of "
             + ", ".join((*ATTRS, "text")) + ".")
 

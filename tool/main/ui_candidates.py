@@ -71,7 +71,9 @@ def candidate_shape(value, count: int, marks: dict | None = None) -> dict:
         validation.errors.append("`answers` 는 발견 번호 목록이다")
     else:
         for i, n in enumerate(answers, 1):
-            if type(n) is not int or not 1 <= n <= count:
+            if count == 0:
+                validation.errors.append(f"`answers[{i}]` 는 발견이 없으므로 `answers` 를 `[]` 로 비워야 한다")
+            elif type(n) is not int or not 1 <= n <= count:
                 validation.errors.append(f"`answers[{i}]` 는 1..{count} 의 발견 번호여야 한다")
     label = validation.check(ui_improve._text, value.get("label"), "label", ui_improve.LABEL)
     extra = {} if marks is None else {"folded": validation.check(ui_actions.folded_shape, value.get("folded"), marks)}

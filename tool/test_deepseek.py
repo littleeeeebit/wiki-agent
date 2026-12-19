@@ -1402,3 +1402,104 @@ def test_dsh_unresumable_batch_reports_uncertain_completion(tree, isolated):
     assert seen == ["initial", "append once"]
     assert events[-1].kind == "error" and events[-1].meta["completion_unknown"] == ["append once"]
     assert not any(e.kind == "done" for e in events)
+
+
+def test_dsh_prompt_stays_alive_while_relay_streams_silently_then_times_out_when_stalled():
+    lines = queue.Queue()
+    reader = Mock()
+    reader.readline.side_effect = lambda *_: lines.get()
+    client = deepseek_dsh.DshAcpClient(io.BytesIO(), reader, io.BytesIO())
+    client.id = "s"
+    clock = Mock()
+    clock.monotonic.return_value = 0.0
+    activity = {"at": 0.0}
+    steps = iter([
+        (200.0, 200.0, False),
+        (500.0, 500.0, False),
+        (750.0, 750.0, False),
+        (900.0, 900.0, {"id": 1, "result": {"stopReason": "end_turn"}}),
+    ])
+
+    def poll(deadline, step):
+        now, active_at, frame = next(steps)
+        if now > deadline:
+            raise TimeoutError("DeepSeek DSH ACP 응답 시간이 초과됐다")
+        clock.monotonic.return_value = now
+        activity["at"] = active_at
+        return frame
+
+    try:
+        with patch.object(deepseek_dsh, "time", clock), patch.object(client, "_poll", poll):
+            result = client.prompt("hi", last_activity=lambda: activity["at"], timeout=600.0)
+        assert result["stopReason"] == "end_turn"
+
+        # Once upstream streaming stops advancing, the turn still times out after `timeout` seconds.
+        clock.monotonic.return_value = 0.0
+        activity["at"] = 0.0
+        stalled = iter([
+            (300.0, 300.0),
+            (600.0, 300.0),
+            (901.0, 300.0),
+        ])
+
+        def poll_stalled(deadline, step):
+            now, active_at = next(stalled)
+            if now > deadline:
+                raise TimeoutError("DeepSeek DSH ACP 응답 시간이 초과됐다")
+            clock.monotonic.return_value = now
+            activity["at"] = active_at
+            return False
+
+        with patch.object(deepseek_dsh, "time", clock), patch.object(client, "_poll", poll_stalled):
+            with pytest.raises(TimeoutError, match="DeepSeek DSH ACP 응답 시간이 초과됐다"):
+                client.prompt("hi", last_activity=lambda: activity["at"], timeout=600.0)
+
+        # Cancellation must not be defeated by ongoing relay activity.
+        cancel = threading.Event()
+        cancel.set()
+        clock.monotonic.return_value = 100.0
+        seen_deadlines = []
+
+        def poll_cancelled(deadline, step):
+            seen_deadlines.append(deadline)
+            raise TimeoutError("DeepSeek DSH ACP 응답 시간이 초과됐다")
+
+        with patch.object(deepseek_dsh, "time", clock), patch.object(client, "_poll", poll_cancelled):
+            with pytest.raises(TimeoutError):
+                client.prompt("hi", cancel_event=cancel, last_activity=lambda: 100.0, timeout=600.0)
+        assert seen_deadlines == [103.0]
+    finally:
+        lines.put(b"")
+        client.abort()
+
+
+def test_relay_tracks_stream_activity_for_dsh_turn_and_ignores_pings(tree, upstream):
+    seen = []
+    events = deepseek_relay.Events("sk-fixture", {}, on_activity=lambda: seen.append(1))
+    events.feed(b'event: ping\ndata: {"type":"ping"}\n\n')
+    events.feed(b'event: error\ndata: {"type":"error","error":{"type":"overloaded_error"}}\n\n')
+    assert seen == []
+    events.feed(b'data: {"type":"content_block_delta","delta":{"type":"thinking_delta","thinking":"step"}}\n\n')
+    assert len(seen) == 1
+
+    relay = deepseek.Relay(upstream[0], tree.parent / ".env")
+    observed = []
+
+    def answer(text, images, **kw):
+        last_activity = kw["last_activity"]
+        assert last_activity() == 0.0
+        status, _, _ = sent(relay.url, {"x-api-key": session._dsh_token}, "/v1/messages?usage=stream")
+        assert status == 200
+        observed.append(last_activity())
+        assert observed[-1] > 0.0
+        kw["on_update"]({"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": "ok"}})
+        return {"stopReason": "end_turn"}
+
+    session = mock_dsh(tree, answer)
+    try:
+        with patch.object(deepseek, "_relay", relay):
+            out = list(session.say("hi"))
+        assert out[-1].kind == "done" and len(observed) == 1
+    finally:
+        session.close()
+        relay.close()
