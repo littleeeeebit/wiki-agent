@@ -1,5 +1,6 @@
 """Bounded design rewrite prompts and validation of requests for owner input."""
 
+import hashlib
 import json
 import re
 from pathlib import Path
@@ -65,6 +66,22 @@ def _referenced_items(spec: dict, said_json: str, kind) -> tuple[dict[str, list[
 
 
 def rewrite_prompt(spec: dict, said: list, kind, *, review: bool, answered_review: bool) -> str:
+    """Recover the original elapsed-time label only if the entire prompt still matches the saved request."""
+
+    o = spec["oneshot"]
+    kept = o.get("pending_answer") or {}
+    if kept.get("role") == "design" and kept.get("at") and oneshot_convergence.boundary(o):
+        # The refusal records completion, not start. Elapsed hours change every six minutes.
+        longest = ((o.get("spend") or {}).get("longest") or {}).get("design", 0)
+        for offset in range(0, int(longest) + 361, 360):
+            context = oneshot_convergence.context(spec, now=kept["at"] - offset)
+            candidate = _rewrite_prompt(spec, said, kind, review, answered_review, context)
+            if hashlib.sha256(candidate.encode()).hexdigest() == kept.get("asked"):
+                return candidate
+    return _rewrite_prompt(spec, said, kind, review, answered_review, oneshot_convergence.context(spec))
+
+
+def _rewrite_prompt(spec: dict, said: list, kind, review: bool, answered_review: bool, context: str) -> str:
     """Build the rewrite prompt. Small/medium designs keep the full inline format; large designs put the owner's
     words, rules, and convergence context first and point to the committed design files so CLI truncation never
     erases the instructions."""
@@ -86,7 +103,7 @@ def rewrite_prompt(spec: dict, said: list, kind, *, review: bool, answered_revie
         f"delete in an `{REMOVED}` block (a JSON list of ids; leave it out when none; when nothing in the "
         "design changes, that block alone, empty). When a requirement changes or is added, an "
         "`oneshot-spec` block with `requirements` holding only those requirements, whole, and `glossary` "
-        "whole only when it changes.\n" + oneshot_convergence.context(spec))
+        "whole only when it changes.\n" + context)
     if review:
         instructions += (
             "\nIf progress needs new input, authorization, or a direction choice, return an oneshot-input JSON "

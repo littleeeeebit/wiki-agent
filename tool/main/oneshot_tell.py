@@ -631,7 +631,10 @@ def rewritten(repo: str) -> tuple[str, str] | None:
                 return oneshot_spec.design_turn(final, attempt, spec, every,
                                                 merge=lambda changes: by_change(spec, changes, kind))
 
-            found = oneshot.turned(authored(store), "design", oneshot_spec.design_prompt(kind), text,
+            system = oneshot_spec.design_prompt(kind) + (
+                "\nFor each rewritten requirement include id, text, and status (confirmed, assumed, undecided, "
+                "or not_applicable). Only mark confirmed when the owner said so. The server assigns source.")
+            found = oneshot.turned(authored(store), "design", system, text,
                                    names, check, Path(spec["worktree"]), halt=cut)
         finally:
             if _cuts.get(repo) is cut:

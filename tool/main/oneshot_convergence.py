@@ -23,14 +23,15 @@ def automatic_reviews(o: dict) -> int:
     return sum(bool(r.get("review_key")) and r.get("ts", 0) > since for r in o.get("retold") or [])
 
 
-def context(spec: dict) -> str:
+def context(spec: dict, *, now: float | None = None) -> str:
     o = spec.get("oneshot") or {}
     if not o:
         return ""
     since = boundary(o)
     retold = sum(r.get("ts", since) >= since for r in o.get("retold") or [])
     escalations = sum(e.get("ts", since) >= since for e in spec.get("escalations") or [])
-    elapsed = f"{max(0, time.time() - since) / 3600:.1f} hours" if since else "no recorded measurement"
+    now = time.time() if now is None else now
+    elapsed = f"{max(0, now - since) / 3600:.1f} hours" if since else "no recorded measurement"
     return (f"\nMeasurement progress: {elapsed} since the last measurement; {retold} design rewrites and "
             f"{escalations} escalations since it. Consecutive reviews without measurement or owner input: "
             f"{automatic_reviews(o)}/{MAX_AUTO_REVIEWS}.\n{PRINCIPLE}\n")

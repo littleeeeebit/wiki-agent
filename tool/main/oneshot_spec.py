@@ -268,7 +268,20 @@ def design_turn(final: str, attempt: int, spec: dict, partial: set[str] | None =
     found = merge(blocks(final)) if merge else blocks(final)   # a rewrite's changes laid over the stored design
     reqs, glossary = spec.get("requirements") or [], spec["oneshot"].get("glossary") or []
     if partial is not None and "oneshot-spec" in found:
-        reqs, glossary = kept(spec, found["oneshot-spec"], f"R1 {spec['oneshot']['r1']['round']}회차 고침")
+        value = found["oneshot-spec"]
+        if merge:
+            where = f"빌드 중 설계 변경 {len(spec['oneshot'].get('retold') or []) + 1}"
+            previous = {r["id"]: r for r in reqs}
+            # A rewrite can omit provenance and status. Never infer owner confirmation for a new item.
+            defaults = {"source": {"kind": "decision", "locator": where}, "status": "assumed"}
+            items = []
+            for item in value["requirements"]:
+                old = previous.get(item["id"], defaults)
+                items.append({"source": old["source"], "status": old["status"], **item})
+            value = {**value, "requirements": items}
+        else:
+            where = f"R1 {spec['oneshot']['r1']['round']}회차 고침"
+        reqs, glossary = kept(spec, value, where)
         if why := ended(reqs):
             raise ValueError(why)
     kind = kinds_of(spec["oneshot"])
@@ -845,7 +858,11 @@ def resume_run(repo: str, body: Resume | None, spec: dict, *, expected: dict | N
         if (stage := turn_stage(o)) not in (*RUNNING, *TURNS, *SHEETS, "review", "board"):   # a repair resumes
             raise HTTPException(409, f"`{o['stage']}` 단계는 다음 단계에서 이어진다")
         if stage in SHEETS or stage == "board":
-            return view(saved(repo, oneshot={**fields, "stopped": None}))
+            resumed = saved(repo, oneshot={**fields, "stopped": None})
+            # A parked sheet has no next worker to pick up a refused rewrite.
+            if (o.get("pending_answer") or {}).get("role") == "design" and oneshot.diverted(store(repo), stage):
+                return view(spec_of(repo))
+            return view(resumed)
         if o["stage"] in RUNNING:
             start(repo, RUNNING[o["stage"]], **fields)
             return view(spec_of(repo))
