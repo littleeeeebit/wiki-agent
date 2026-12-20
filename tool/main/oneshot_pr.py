@@ -324,7 +324,7 @@ def scope(o: dict) -> str:
     if "android" in kinds_of(o):
         return ("\nThe PC app's installer is built from the commit R3 approved, so nothing this turn changes "
                 "reaches it but its `[release.desktop]` table." + paths)
-    return ("\nR3 approved the PC app's build, so this turn changes nothing else of the app: only the README, "
+    return ("\nR3 approved the PC app's build, so this turn changes nothing else of the app: only the README, generated .omm/pipeline/ documents, "
             "`.wiki/`, the CI workflow and a version file it adds holding the version alone. Any other change is "
             "refused." + paths)
 
@@ -345,6 +345,7 @@ def unapproved(path: Path, o: dict, head: str, adapter: dict) -> list[str]:
                             "--diff-filter=A", "-z", approved, head).split("\0"))
     return [n for n in oneshot_build.changed(path, approved)
             if not (n == "README.md" or n.startswith((".wiki/", WORKFLOWS))
+                    or re.fullmatch(r"\.omm/pipeline/(?:[a-z][a-z0-9-]*/){0,2}(?:description\.md|diagram\.mmd|meta\.yaml|bindings\.json)", n)
                     or n == source and n in added and version_file(path, head, n))]
 
 

@@ -724,7 +724,13 @@ def idle(o: dict, stage: str) -> None:
 
 @router.get("/api/oneshot/spec/{repo}")
 def status(repo: str) -> dict:
-    return view(spec_of(repo))
+    spec = spec_of(repo)
+    result = view(spec)
+    measure = result.get("measure") or {}
+    if head := spec["oneshot"].get("built_head"):
+        from . import oneshot_pipeline
+        oneshot_pipeline.ensure(spec, head, measure.get("plan") if measure.get("head") == head else None)
+    return result
 
 
 @router.post("/api/oneshot/spec/{repo}/say")

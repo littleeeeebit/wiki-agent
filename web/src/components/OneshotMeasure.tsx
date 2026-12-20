@@ -1,6 +1,5 @@
 import { useEffect, useState } from 'react'
 import { Btn } from '@/components/Modal'
-import { OneshotChapters } from '@/components/OneshotChapters'
 import { SwitchModels } from '@/components/OneshotModels'
 import { Track } from '@/components/OneshotTrack'
 import { OneshotEvalBoard } from '@/components/OneshotEvalBoard'
@@ -49,7 +48,13 @@ function Measure({ repo, view, busy, act }: { repo: string; view: SpecView; busy
           {m.pr && <> 코드는 <a className="underline" href={m.pr.url} target="_blank" rel="noreferrer">PR #{m.pr.number}</a> 초안에 올라가 있다.</>}
         </p>
       </header>
-      <OneshotEvalBoard view={view} />
+      <OneshotEvalBoard view={view} action={m.plan && <div className="flex flex-wrap items-center gap-3">
+        <Btn tone="wait" disabled={busy || !!view.working || missing.length > 0 || waiting}
+          onClick={() => void act(() => api.measureStart(repo, m.head, current?.n ?? 0))}>
+          {failed ? '빌드 에이전트에게 고치게 하기' : disputed ? '이 값이 맞다 — 빌드 에이전트에게 고치게 하기'
+            : review ? '리뷰 계속하기' : owner ? '주인 실측 시작' : '자동 실측 시작'}</Btn>
+        {missing.length > 0 && <span className="text-wait">아직 넣지 않은 값: {missing.map((x) => x.id).join(', ')}</span>}
+      </div>} />
       {view.stopped && (
         <p role="alert" className="rounded-md bg-wait/10 px-3 py-2">{view.stopped.detail}</p>
       )}
@@ -66,10 +71,11 @@ function Measure({ repo, view, busy, act }: { repo: string; view: SpecView; busy
       )}
       {m.plan && <>
         {m.plan.inputs.length > 0 && (
+          <details open={m.plan.inputs.some(x => !x.given)}><summary className="cursor-pointer">넣을 값 · 입력 안내</summary>
           <section aria-label="넣을 값" className="flex flex-col gap-3">
             <h2 className="text-[15px] font-semibold">1. 넣을 값 — 순서대로 따라 한다</h2>
             {m.plan.inputs.map((x) => <Input key={`${m.head}-${x.id}-${x.env}`} repo={repo} head={m.head} x={x} busy={busy} act={act} />)}
-          </section>
+          </section></details>
         )}
         <section aria-label="실측" className={BOX}>
           <h2 className="text-[15px] font-semibold">
@@ -106,18 +112,12 @@ function Measure({ repo, view, busy, act }: { repo: string; view: SpecView; busy
               </li>
             })}</ul>
           </details>}
-          <Metrics run={current} plan={m.plan.metrics} />
-          <div className="flex flex-wrap items-center gap-3">
-            <Btn tone="wait" disabled={busy || !!view.working || missing.length > 0 || waiting}
-              onClick={() => void act(() => api.measureStart(repo, m.head, current?.n ?? 0))}>
-              {failed ? '빌드 에이전트에게 고치게 하기' : disputed ? '이 값이 맞다 — 빌드 에이전트에게 고치게 하기'
-                : review ? '리뷰 계속하기' : owner ? '주인 실측 시작' : '자동 실측 시작'}</Btn>
-            {missing.length > 0 && <span className="text-wait">아직 넣지 않은 값: {missing.map((x) => x.id).join(', ')}</span>}
-          </div>
+          <details><summary className="cursor-pointer">전체 지표 {m.plan.metrics.length}개</summary><Metrics run={current} plan={m.plan.metrics} /></details>
         </section>
       </>}
-      {m.plan && <OneshotChapters repo={repo} head={m.head} runN={current?.n ?? last?.n ?? null} />}
-      {current && current.status !== 'input' && <Result repo={repo} run={current} busy={busy} act={act} />}
+      {current && current.status !== 'input' && <details open={waiting}>
+        <summary className="cursor-pointer">{current.n}회차 결과 · {said(current)}</summary>
+        <Result repo={repo} run={current} busy={busy} act={act} /></details>}
       {history.length > 0 && (
         <details className="text-muted-foreground">
           <summary>지난 실측 {history.length}회</summary>
@@ -185,7 +185,8 @@ function Measuring({ repo, view, busy, act }: { repo: string; view: SpecView; bu
     <section aria-label="실측 중" className={BOX}>
       <div className="flex flex-wrap items-center justify-between gap-3">
         <h2 className="text-[15px] font-semibold">
-          {run ? `${run.n}회차 ${owner ? '주인' : '자동'} 실측 중` : '실측을 준비하는 중'}</h2>
+          {run?.chapter_id ? `${run.n}회차 · ${run.chapter_id} 단독 테스트 중`
+            : run ? `${run.n}회차 ${owner ? '주인' : '자동'} 실측 중` : '실측을 준비하는 중'}</h2>
         <Btn disabled={busy} onClick={() => void act(() => api.measureStop(repo))}>멈춤</Btn>
       </div>
       {run ? (
@@ -198,7 +199,7 @@ function Measuring({ repo, view, busy, act }: { repo: string; view: SpecView; bu
           {episode && run.cut && !run.ended && !run.approval && <> · 끝날 때까지 기다린다. 출력이 {episode.minutes}분 동안 전혀 없을 때만 멈춘 것으로 보고 끊는다.</>}
         </p>
       ) : <p>PR #1 초안과 넣은 값을 확인하는 중이다. 곧 시작한다.</p>}
-      {m && run && <OneshotChapters repo={repo} head={m.head} runN={run.n} live />}
+      {!run?.approval && <OneshotEvalBoard view={view} />}
       {run?.approval ? <ApproveScenario key={run.approval.key} pending={run.approval} repo={repo} act={act} busy={busy} /> :
       <p>{!owner ? (plan?.app
         ? '내 화면에 실제 PC 프로그램을 띄워 자동 실측 중이다. 소리는 설정의 「실측 프로그램 소리 끄기」를 따른다.'
@@ -206,6 +207,7 @@ function Measuring({ repo, view, busy, act }: { repo: string; view: SpecView; bu
         : run?.ended ? '재기는 끝났다. 더 할 일은 없다. 결과가 뜨기를 기다린다.'
           : !run?.cut ? '아직 할 일은 없다. 실측이 시작되면 이 줄이 바뀐다.'
             : plan?.app ? '화면에 뜬 프로그램을 보고 소리를 듣는다.' : '아래 단계를 한다.'}</p>}
+      {run?.approval && <OneshotEvalBoard view={view} />}
       {owner && !run?.ended && during.length > 0 && <>   {/* now only once the script runs, which opens what they need */}
         <p>{run?.cut ? '지금 할 일:' : '프로그램이 뜨고 실측이 시작되면 할 일:'}</p><Steps steps={during} /></>}
       {measured.length > 0 && (
@@ -216,7 +218,7 @@ function Measuring({ repo, view, busy, act }: { repo: string; view: SpecView; bu
           </ul>
         </details>
       )}
-      <p className="text-muted-foreground">{owner
+      <p className="text-muted-foreground">{run?.chapter_id ? '단독 테스트만으로 전체 실측을 승인하지 않습니다.' : owner
         ? `끝나면: 모든 항목이 기준을 넘으면 ${plan?.clips ? '결과와 클립이 이 화면에 뜨고, 보고 들은 뒤' : '결과가 이 화면에 뜨고, 본 뒤'} 승인하거나 거절한다. 어느 항목이든 기준에 못 미치면 판정 없이 빌드 에이전트가 고친다.`
         : '모두 통과하면 주인 실측을 요청한다. 이미 승인했다면 바로 리뷰로 넘어간다. 실패한 항목은 빌드 에이전트가 고치고 서버가 다시 잰다.'}
         {' '}실패가 회차 한도에 닿거나 스크립트가 넣은 입력이 틀렸다고 하면 멈추고, 이 화면 위에 이유와 누를 버튼이 뜬다.</p>
@@ -319,7 +321,8 @@ function Metrics({ run, plan }: { run?: MeasureRun; plan: Metric[] }) {
  *  (no `mode`) is never one (`oneshot_measure.waiting`). */
 const verdictDue = (r: MeasureRun) => r.status === 'owner' && r.mode === 'owner' && !r.owner
 
-const said = (r: MeasureRun) => (r.owner ? (r.owner.approve ? '주인 승인' : '주인 거절')
+const said = (r: MeasureRun) => (r.status === 'stage' ? `${r.chapter_id} 단독 테스트 ${r.stage_passed ? '통과' : '실패'}`
+  : r.owner ? (r.owner.approve ? '주인 승인' : '주인 거절')
   : r.status === 'owner' ? (r.mode === 'owner' ? '판정 기다림' : '판정하지 않음 — 자동 실측부터 다시') : r.status === 'passed' ? '자동 실측 통과'
     : r.status === 'episodes' ? `${r.from ?? ''}부터 통과 — 처음부터 전체를 다시 잰다`
     : r.status === 'input' ? '넣은 값이 틀렸다고 함 — 주인에게 묻는다' : r.status === 'stale' ? '판정하지 않음'

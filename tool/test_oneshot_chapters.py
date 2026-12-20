@@ -16,7 +16,9 @@ BASE = "/api/oneshot/spec/demo/chapters"
 
 
 def pipeline(*keys):
-    return dict(smoke={"stages": [dict(id=k, owns=[k + "/**"]) for k in keys]},
+    return dict(chapters=[dict(id=k, title=k, metrics=[k+"_ok"], owns=[k+"/**"], episode="main",
+                               depends_on=[keys[i-1]] if i else []) for i, k in enumerate(keys)],
+                smoke={"stages": [dict(id=k, owns=[k + "/**"]) for k in keys]},
                 episodes=[dict(id="main", what="Main", metrics=[k + "_ok" for k in keys])],
                 metrics=[dict(id=k + "_ok") for k in keys])
 
@@ -44,27 +46,17 @@ def test_invalid(bad):
 @pytest.mark.parametrize("keys", [("split", "mix", "export"), ("search", "check"), ("save",)])
 def test_derived(keys, tmp_path):
     plan = pipeline(*keys)
-    logs = tmp_path / "program-logs"
-    logs.mkdir()
-    (logs / "oneshot-state.json").write_text('{"tasks":[{"id":"worker/split","state":"running"}]}', encoding="utf8")
-    rows = chapters.derive_chapters(plan, {}, run_dir=tmp_path)
-    assert all(r["derived"] and r["metrics"] for r in rows)
-    if len(keys) == 1:
-        assert rows[0]["title"] == "Main" and rows[0]["id"] == "main"
-    else:
-        assert [r["id"] for r in rows] == list(keys)
-        assert rows[-1]["depends_on"] == [keys[-2]]
-    if keys[0] == "split":
-        assert rows[0]["task_state"] == "running"
-        initial = chapters.derive_chapters(plan, {})
-        analysis = chapters.analyze_chapters(initial, plan, run_dir=tmp_path)
-        assert analysis["chapters"][0]["state"] == "running"
+    del plan["chapters"]
+    result = chapters.analyze_chapters(chapters.derive_chapters(plan, {}), plan,
+                                       dict(metrics=[dict(id=keys[0] + "_ok", ok=False)]))
+    assert result["root_cause"] == "final-verify"
+    assert result["chapters"][0]["episode"] == "main" and result["derived"]
 
 
 def test_isolation_and_prompt(tmp_path):
     plan = pipeline("draft", "paint", "render")
     rows = chapters.derive_chapters(plan, {})
-    record = dict(n=2, mode="auto", metrics=[dict(id=m["id"], ok=False) for m in plan["metrics"]])
+    record = dict(n=2, mode="auto", metrics=[dict(id=m["id"], ok=m['id'] == 'draft_ok') for m in plan["metrics"]])
     (tmp_path / "chapters.json").write_text('{"chapters":[{"id":"draft","ok":true}]}', encoding="utf8")
     result = chapters.analyze_chapters(rows, plan, record, tmp_path)
     assert [r["state"] for r in result["chapters"]] == ["resolved", "root_cause", "cascaded"]
@@ -333,7 +325,7 @@ def test_repair_never_reads_the_parent_measure_directory(api, invalid, monkeypat
     monkeypatch.setattr(measure.oneshot_build, "build_text", lambda spec: "Build instructions")
     assert chapters.directory("demo", record) is None
     message = measure.fixing(spec)
-    assert "wrong run" not in message and "Repair this upstream chapter" not in message
+    assert "wrong run" not in message and "Repair this upstream chapter first: final-verify" in message
 
 
 def test_loop_caches_workbench_miss_and_load_rejects_non_objects(api, monkeypatch):

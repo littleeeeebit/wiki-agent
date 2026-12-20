@@ -19,7 +19,7 @@ from types import SimpleNamespace
 from common import errorlog, masked
 
 from . import oneshot_build, oneshot_contract, oneshot_logs, oneshot_measure_app as product, oneshot_spec, oneshot_state, specs
-from . import oneshot_chapter_engine as chapters
+from . import oneshot_chapter_engine as chapters, oneshot_stage_cache as stages
 from .oneshot_kept import RUNNING, SCRIPT_LOG, kept_from, plain, strict, written
 
 
@@ -78,7 +78,7 @@ def episodes_run(repo: str, plan: dict, o: dict, tree: Path, raw: Path, env: dic
     # What the program does is watched in every round (`oneshot_state`); the whole-tree stop only in the server's
     # own, which waits for no person. ponytail: a backend run (no PC program) is watched by its script's output only.
     members = getattr(halt, "members", None)
-    bindings = oneshot_contract.deferred(o)
+    bindings = {} if record.get('chapter_id') else oneshot_contract.deferred(o)
     if bindings:
         record["tests_head"] = o["tests_head"]
     for e in episodes:
@@ -94,6 +94,10 @@ def episodes_run(repo: str, plan: dict, o: dict, tree: Path, raw: Path, env: dic
         # a failed or stopped task, or nothing at all happening, is a stop (`oneshot_state.Watch`).
         launch_env = {**env, product.EPISODE: e["id"]}
         chapters.focus_env(specs.SPECS, repo, e["id"], launch_env)
+        cache = RUNNING[repo].get("stage_cache")
+        stages.environment(cache, output, launch_env)
+        if how == 'owner' and any(r.get('stage_command') for r in plan.get('chapters', [])):
+            launch_env['ONESHOT_STAGE_OUT'] = str(output / 'stages')
         if "listen" in e:
             launch_env.update(ONESHOT_LISTEN_RUN=output.name, ONESHOT_LISTEN_HEAD=o["built_head"])
         episode = {"id": e["id"], "ok": False}
@@ -125,12 +129,18 @@ def episodes_run(repo: str, plan: dict, o: dict, tree: Path, raw: Path, env: dic
                                          stalled=(lambda pid: stalled(pid)) if members else None,
                                          **({"service": service} if inspection else {}))
             chapters.collect(RUNNING[repo], output, plan, e["id"], hide)
+            if key := record.get("chapter_id"):
+                verdict = chapters.results(output).get(key, {})
+                if verdict.get("ok") is not True or verdict.get("error"):
+                    cut = cut or masked(str(verdict.get("error") or "단독 테스트 통과 기록이 없습니다."), hide)
             found = report_of(output, {**plan, "metrics": [m for m in plan["metrics"] if m["id"] in e["metrics"]]}, hide, env)
             if inspection and not halt.is_set() and (inspection.error or not (cut or code or "input_error" in found)):
                 if why := inspection.finish(assets["watch"]):
                     cut = episode["error"] = why
             judged = [m for m in found.get("metrics") or [] if how == "owner" or not m["person"]]
             metrics.extend(judged)
+            RUNNING[repo].setdefault('metrics', []).extend(judged)
+            stages.save(cache, output, e['id'], halt, {m['id'] for m in judged if not m['ok']})
             ok = not (cut or code or halt.is_set() or found.keys() - {"metrics", "notes"}) and all(m["ok"] for m in judged)
             episode["ok"] = ok
             if episodic and plain(output / "report.json"):

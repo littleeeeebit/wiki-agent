@@ -39,7 +39,7 @@ from . import (oneshot, oneshot_build, oneshot_escalate, oneshot_measure_app as 
 from . import oneshot_ear as ear_   # plan 23: the ear
 from . import oneshot_smoke as oneshot_smoke   # Re-export cache state for oneshot_kept.shown.
 from . import oneshot_watch as watch_
-from . import oneshot_chapter_engine as chapters
+from . import oneshot_chapter_engine as chapters, oneshot_pipeline, oneshot_stage_cache as stages
 from . import oneshot_episode_evaluation as evaluation
 from .oneshot_kept import (CLIPS, LAUNCHER, MAX_CLIPS, clips_of, committed, fresh,  # noqa: F401
                            GIVEN, RUNNING, input_report, keep_given, kept_from, label_of, launched, plain, shown,
@@ -170,9 +170,9 @@ def _unexpected_reason(failed: Exception, cut: str, found: dict, hide: dict) -> 
     return why
 
 
-def measure(repo: str, mode: str | None = None) -> None:
+def measure(repo: str, mode: str | None = None, chapter_id: str | None = None) -> None:
     """One measurement of the built HEAD: `auto` by the server, `owner` on the owner's screen, the one the record
-    calls for when the worker reads it (`next_mode`). `mode` forces one, for a test; the server never passes it."""
+    calls for when the worker reads it (`next_mode`). Manual isolated tests always use automatic mode."""
 
     from . import oneshot_review   # it imports this module
 
@@ -210,12 +210,21 @@ def measure(repo: str, mode: str | None = None) -> None:
             since = (secrets := reads(now, plan)), changes(repo, secrets)
             o = now["oneshot"]
             env[product.MODE] = how   # the script and the program both know whose measurement it is
+        for name in stages.VARIABLES:
+            env.pop(name, None)
+        cache = stages.prepare(now, plan, tree, store.folder, env, chapter_id, planned) if how == "auto" else None
+        if chapter_id and not (cache and cache.get("target")):
+            store.stop("measure", "앞단 캐시가 없거나 입력이 바뀌었습니다. 전체 실측을 먼저 실행하세요.")
+            return None
         out = store.folder / "measure" / f"m{n}-{o['built_head'][:12]}"
         raw = out.with_name(out.name + ".raw")   # what the script writes; only `kept_from` copies leave it
         if why := fresh(out, raw, hide):   # made only once the run goes ahead: an early stop leaves no folder
             store.stop("measure", why)
             return None
         record, failed = {"n": n, "head": o["built_head"], "ts": time.time(), "folder": out.name, "mode": how}, None
+        plan = oneshot_pipeline.bound(now, o["built_head"], plan)
+        if cache and cache.get("target"):
+            plan = stages.narrow(plan, record, cache, bool(chapter_id))
         ran: list[str] = []   # the episodes run: only their metrics are read and judged
         code, text, cut, found = None, "", "", {}   # what an end that raised before the run said
         watch = oneshot_owner_data.measured(tree)   # the owner's real folders, over the whole measurement
@@ -233,7 +242,8 @@ def measure(repo: str, mode: str | None = None) -> None:
             raise
         # The card's while it runs, this worker's alone (`halt`, fresh per start): its cut-off once the script starts.
         RUNNING[repo] = {"n": n, "head": o["built_head"], "mode": how, "ts": record["ts"], "cut": None, "ended": False,
-                         "halt": halt, "capture": chapters.Capture()}
+                         "halt": halt, "capture": chapters.Capture(), "stage_cache": cache,
+                         "chapter_id": record.get("chapter_id"), "cached_chapters": record.get("cached_chapters", [])}
         data = product.folder(now) / "data" if "app" in plan and how == "auto" else None   # the build's next note
         logs = oneshot_logs.at_start(data) if data else {}
         # One product launch holds the lease for the entire retry sequence.
@@ -443,6 +453,10 @@ def result(repo: str, store, record: dict, hide: dict[str, str] | None = None): 
 
     o = store.get()
     runs = [*(o.get("measures") or []), record]
+    if record.get("manual") and record["status"] in ("failed", "episodes"):
+        record.update(stage_passed=record["status"] == "episodes", status="stage")
+        oneshot_spec.saved(repo, oneshot={"measures": runs, "working": None})
+        return None
     if record["status"] == "owner":
         oneshot_spec.saved(repo, oneshot={"measures": runs, "working": None})
         return None
@@ -747,7 +761,7 @@ def kept_input(o: dict, last: dict) -> bool:   # `last` called an input wrong, a
         and not (bad.get("kind") == "text" and "given" not in bad)
 
 
-def launch(repo: str, spec: dict, plan: dict, *, restart: bool = False) -> None:
+def launch(repo: str, spec: dict, plan: dict, *, restart: bool = False, chapter_id: str | None = None) -> None:
     """The next measurement's worker, under `oneshot._lock`: refused while an input is missing or a result waits."""
 
     o = spec["oneshot"]
@@ -759,7 +773,8 @@ def launch(repo: str, spec: dict, plan: dict, *, restart: bool = False) -> None:
     # A stop before the new verdict must not send the previous failure back to the builder.
     fields = {"episode_from": None, "fix": None, "measure_fails": 0, "measure_fails_seen": [],
               "measure_restart_after": last["n"]} if restart else {}
-    oneshot.start_worker(oneshot_spec.store(repo), "measure", measure, (repo,), fields)
+    args = (repo, 'auto', chapter_id) if chapter_id else (repo,)
+    oneshot.start_worker(oneshot_spec.store(repo), "measure", measure, args, fields)
 
 
 @router.post("/api/oneshot/spec/{repo}/measure/stop")

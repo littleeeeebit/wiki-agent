@@ -4,7 +4,7 @@ import { request as fetch } from '@/lib/mobile'
 import type { MapData } from '@/lib/map_types'
 export type { DocNode, RuleNode, MapData } from '@/lib/map_types'
 export type ArchitectureData = { revision: string; repo: string; installed: boolean; files: number | null;
-  nodes: { path: string; description: string; diagram: string;
+  nodes: { path: string; title?: string; description: string; diagram: string;
     context?: string; constraint?: string; concern?: string; todo?: string; note?: string }[] }
 export const getArchitecture = (repo: string) => get('/api/architecture', repo).then((r) => json<ArchitectureData>(r, '앱 구조'))
 export const addArchitecture = (repo: string) => post('/api/architecture', undefined, 'POST', repo)

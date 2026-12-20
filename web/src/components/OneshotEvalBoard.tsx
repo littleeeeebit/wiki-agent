@@ -1,4 +1,5 @@
-import { useState } from 'react'
+import { OneshotChapters } from './OneshotChapters'
+import { type ReactNode, useState } from 'react'
 import type { EvalTrack, MeasureRun, MeasureView, Metric, SpecView } from '@/lib/oneshot'
 import { cn } from '@/lib/utils'
 
@@ -156,18 +157,25 @@ function OwnerGate({ measure, active, due }: { measure: MeasureView; active?: Ev
   </section>
 }
 
-export function OneshotEvalBoard({ view }: { view: SpecView }) {
+export function OneshotEvalBoard({ view, action }: { view: SpecView; action?: ReactNode }) {
   const [selected, select] = useState('')
   const m = view.measure
-  if (!m?.tracks) return null
-  const active = m.tracks.find(t => t.status !== 'queued' && t.status !== 'approved')
-  const track = m.tracks.find(t => t.id === selected) ?? active ?? m.tracks[0]
+  if (!m || (!m.tracks && view.stage !== 'measure')) return null
+  const tracks = m.tracks ?? []
+  const repairing = (view.working === 'build' || view.working === 'research') && !!m.runs.length
+  const pipeline = (view.stage === 'measure' || repairing) && !!m.head && !!(m.plan || m.runs.length || m.running)
+  const last = m.runs.at(-1)
+  const active = tracks.find(t => t.status === 'failed' || t.status === 'running') ?? tracks.find(t => t.status !== 'queued' && t.status !== 'approved')
+  const track = tracks.find(t => t.id === selected) ?? active ?? tracks[0]
   const due = active?.status === 'needs_owner' || !!m.running?.approval ||
     (view.stage === 'measure' && !view.working && (!!view.stopped || view.waits))
   const spend = m.eval_spend
   return <section aria-label="평가 관제 보드" className="@container rounded-lg border border-border bg-card text-[13px] [overflow-wrap:anywhere]">
     <div className="flex flex-wrap items-baseline justify-between gap-2 px-4 pt-4">
       <h2 className="text-[15px] font-semibold">평가 관제 보드</h2>
+      {action}
+      {pipeline && <p className={due ? 'font-semibold text-wait' : 'text-muted-foreground'}>
+        {due ? '지금 주인 확인 필요' : active?.owner_gate_summary || '전체 통과 후 주인 확인'}</p>}
       {spend && <p className="tabular-nums text-muted-foreground">
         구현 실측 API {dollars(spend.measured_usd)} · 평가 실비용 {dollars(spend.eval_usd)} · 구독 턴 {spend.subscription_calls}회
         {!!spend.unknown_calls && <> · 미보고 {spend.unknown_calls}회</>}
@@ -175,8 +183,8 @@ export function OneshotEvalBoard({ view }: { view: SpecView }) {
         {!!spend.legacy_usd && ' · 구분할 수 없는 이전 비용 제외'}
       </p>}
     </div>
-    {m.tracks.length > 0 && <div role="group" aria-label="평가 부문" className="flex flex-wrap gap-2 px-4 py-3">
-      {m.tracks.map(t => <button key={t.id} type="button" aria-pressed={track === t} onClick={() => select(t.id)}
+    {tracks.length > 0 && <div role="group" aria-label="평가 부문" className="flex flex-wrap gap-2 px-4 py-3">
+      {tracks.map(t => <button key={t.id} type="button" aria-pressed={track === t} onClick={() => select(t.id)}
         className={cn('min-h-10 cursor-pointer rounded-md border border-border px-3 py-1 hover:bg-secondary focus-visible:outline-primary',
           track === t && 'border-primary bg-primary/10')}>
         <strong>{t.index}. {t.id}</strong>{' '}
@@ -186,10 +194,15 @@ export function OneshotEvalBoard({ view }: { view: SpecView }) {
         {' '}· {t.metrics_passed}/{t.metrics_total}
       </button>)}
     </div>}
+    {pipeline && <OneshotChapters repo={view.repo} head={m.head} episode={track?.id}
+      runN={m.running?.n ?? ((repairing || last?.head === m.head) && !m.cut_measures?.length ? last?.n ?? null : null)}
+      live={view.working === 'measure'} missingInputs={m.plan?.inputs.some(x => !x.given)}
+      locked={!!view.working || !m.plan || !!last && last.status === 'owner' && !last.owner} />}
+    <details open={!pipeline}><summary className="cursor-pointer px-4 py-2">사전 테스트 · 평가 근거 · 주인 승인 기록</summary>
     <div className="grid gap-px border-t border-border bg-border *:bg-card @min-[40rem]:grid-cols-[1fr_1.45fr_1fr]">
       <Checks measure={m} />
       <Results key={track?.id} measure={m} track={track} />
       <OwnerGate measure={m} active={active} due={due} />
-    </div>
+    </div></details>
   </section>
 }

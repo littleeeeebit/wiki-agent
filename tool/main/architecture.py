@@ -61,6 +61,14 @@ def read_existing(root: Path) -> dict:
                     p.is_symlink() for p in (target, *target.parents) if p != root):
                 raise ValueError("Architecture documents cannot follow symbolic links")
             node[field] = target.read_text(encoding="utf-8") if target.exists() else ""
+        meta = folder / "meta.yaml"
+        if meta.is_file() and not meta.is_symlink() and meta.stat().st_size <= 65536:
+            try:
+                title = yaml.safe_load(meta.read_text(encoding="utf-8"))
+                if isinstance(title, dict) and isinstance(title.get("title"), str) and re.search("[가-힣]", title["title"]):
+                    node["title"] = title["title"]
+            except (ValueError, yaml.YAMLError):
+                pass
         nodes.append(node)
     revision = hashlib.sha256(json.dumps(nodes, sort_keys=True).encode("utf-8")).hexdigest()
     return {"revision": revision, "files": None, "nodes": nodes, "installed": directory.is_dir(), "repo": root.name}

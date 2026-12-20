@@ -304,6 +304,9 @@ def send(repo: str, stage: str, text: str, held=None) -> None:
         # A gate retry may start a fresh chat with only the refusal.
         if stage == "build-front" and SCREEN_SCOPE not in text:
             text = SCREEN_SCOPE + (MOCK_SCOPE if (o.get("front") or {}).get("ui_improve") else "") + text
+        if stage == "pr" and not spec.get("writing"):
+            from . import oneshot_pipeline
+            text += oneshot_pipeline.sync(spec)
         work.begin(path, chat, lead + text, release, turn)
         oneshot_switch.taken(store, "build")   # the session keeps it from here
     except BaseException as exc:
@@ -969,6 +972,8 @@ def built(path: Path, run, spec: dict, final: str) -> str:
     # `working` names PR #1's push before its worker starts: a server that dies in between leaves it for `recover`.
     oneshot_spec.saved(spec["repo"], oneshot={"stage": "measure", "built_head": verdict["head"], "attempts": 0,
                                               "working": "publish", "fix": None, **recorded})
+    from . import oneshot_pipeline
+    oneshot_pipeline.ensure(spec, verdict['head'], plan)
     specs.note(run, f"백엔드 빌드 통과 · {verdict['head'][:12]}" + (f" · 답한 발견 {len(answers)}개" if answers else ""))
     return ""
 

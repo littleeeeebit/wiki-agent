@@ -151,7 +151,7 @@ export type ScenarioApproval = {
   metrics: (Metric & { value: number | boolean | null; ok: boolean })[]; scores: Record<string, number>
 }
 export type MeasureRun = {
-  n: number; head: string; ts: number; status: 'owner' | 'passed' | 'episodes' | 'failed' | 'input' | 'stale'; code?: number | null
+  n: number; head: string; ts: number; chapter_id?: string; stage_passed?: boolean; status: 'stage' | 'owner' | 'passed' | 'episodes' | 'failed' | 'input' | 'stale'; code?: number | null
   mode?: 'auto' | 'owner'
   /** Plan 18: the episode it started from, each episode it ran in order, and the one it stopped at. */
   from?: string; episodes?: { id: string; ok: boolean; owner?: { approve: boolean; note: string }
@@ -200,7 +200,7 @@ export type MeasureView = {
   // `gpu`, while the measurement waits in the machine's GPU queue: the places ahead, or once at the head what it
   // waits for (the lease, the last job's processes, free memory); absent once the launch may go
   running?: { n: number; mode: 'auto' | 'owner'; ts: number; cut: number | null; ended: boolean; gpu?: number | string | null
-    episode?: string; approval?: ScenarioApproval } | null
+    episode?: string; chapter_id?: string; approval?: ScenarioApproval } | null
 }
 /** An area the builder and the review could not both meet (`oneshot_review.conflicted`). */
 export type Conflict = {
@@ -309,6 +309,8 @@ const answer = (r: Response) => json<SpecView>(r, '원샷 명세')
 export const oneshotSpecs = () => get('/api/oneshot-specs').then((r) => json<{ specs: SpecSummary[] }>(r, '원샷 명세 목록'))
 export type ChapterArtifact = { name: string; path: string; kind: 'audio' | 'video' | 'image' | 'text' | 'json'; summary: string }
 export type ChapterItem = {
+  description?: string; parent?: string; standalone?: boolean; percent?: number
+  readings?: {id: string; ok: boolean; value: number | boolean | null; previous?: number | boolean | null}[]
   id: string; title: string; episode?: string; smoke_stage?: string; depends_on: string[]; derived: boolean
   state: 'resolved' | 'root_cause' | 'cascaded' | 'running' | 'pending'; blocked_by?: string
   owns: string[]; metrics: string[]; failed_metrics: string[]; summary: string; error: string; artifacts: ChapterArtifact[]
@@ -319,6 +321,8 @@ export type FocusCase = {
   source_run_n: number | null; status: 'active' | 'passed' | 'archived'; created_at: number
 }
 export type ChaptersView = {
+  generation?: 'ready' | 'generating' | 'failed' | 'historical' | 'fallback'
+  pages?: { episode: string; parent: string | null; title: string; diagram: string; ids: string[]; nodes: Record<string, string> }[]
   run_n: number | null; head: string; derived: boolean; root_cause: string | null; resolved_count: number; total_count: number
   chapters: ChapterItem[]; focus_cases: FocusCase[]; pinned_cause: string | null
 }
@@ -327,6 +331,8 @@ const chapterRun = (n?: number | null) => n ? `?run_n=${n}` : ''
 
 export const api = {
   chapters: (repo: string, n?: number | null) => get(`${base(repo)}/chapters${chapterRun(n)}`).then(chapterResponse),
+  chapterTest: (repo: string, head: string, chapter_id?: string) =>
+    post(`${base(repo)}/chapters/test`, {head, chapter_id}).then(answer),
   chapterArtifactUrl: (repo: string, n: number, chapter: string, name: string) =>
     `${base(repo)}/chapters/${n}/${chapter}/artifact/${encodeURIComponent(name)}`,
   addFocusCase: (repo: string, body: Omit<FocusCase, 'id' | 'created_at' | 'status'> & { pin_as_root_cause?: boolean }) =>

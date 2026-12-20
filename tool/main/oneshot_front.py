@@ -208,14 +208,15 @@ def shot_one(browser, page_file: Path, view: str, found: list[str]) -> None:
         context.close()
 
 
-def unpacked(tree: Path, into: Path) -> None:
-    """The worktree's HEAD as plain files in `into`: no `.git`, and no link leading out of it."""
+def unpacked(tree: Path, into: Path, rev: str = "HEAD", *, include=None) -> None:
+    """Copy a committed revision without .git or links leading out of it."""
 
-    done = subprocess.run(["git", "archive", "--format=tar", "HEAD"], cwd=tree, capture_output=True, timeout=300)
+    done = subprocess.run(["git", "archive", "--format=tar", rev], cwd=tree, capture_output=True, timeout=300)
     if done.returncode:
         raise ValueError(f"git archive 실패 — {done.stderr.decode(errors='replace').strip()[-300:]}")
     with tarfile.open(fileobj=io.BytesIO(done.stdout)) as tar:
-        tar.extractall(into, filter="data")
+        members = (m for m in tar if m.isfile() and include(Path(m.name))) if include else None
+        tar.extractall(into, members=members, filter="data")
 
 
 def shared(preview: dict) -> dict:

@@ -22,18 +22,26 @@ of `metrics`, repository patterns in `owns` and earlier chapters in
 breaks ties for display. Automatic attribution uses chapter ID to break
 ties between ready stages. A cycle shows the path back to its start.
 
-Without this declaration, two or more smoke stages form a chain in plan
-order. Each inherits its source patterns. Match metrics by unambiguous
-stage names in their IDs, descriptions or episode. Otherwise use one
-chapter per episode, with its description and metrics. Runtime tasks from
-the application's `oneshot-state.json` or the kept program logs add progress
-for matching stage IDs. A missing observation leaves the chapter pending.
+The server generates a Korean OMM map in `raw/specs/<repo>/omm/<head>/pipeline/`
+on the first open or successful build. The architecture model or the spec
+model reads the source. Later builds send changed paths and affected nodes.
+The README turn can copy the map into an absent `.omm/pipeline/`. Each episode
+has a diagram and top-level stages can have detail diagrams. The dashboard
+uses the same graph layout. Select a node to inspect it or double-click to
+open its detail diagram.
+
+The validated bindings use exact metric IDs, task ID globs in `task_patterns`
+and ear/eye stage or kind keys in `ai_stages`. While a map is unavailable,
+the server uses declared chapters, then observed episode tasks and their
+subtasks, with an episode summary where no task was recorded. Historical
+runs use their committed plan without applying later contract requirements.
 
 ## Which chapter to repair
 
 The script may write `{out}/chapters.json` with a `chapters` array of
-`id`, `ok`, `summary`, `error` and `artifacts`. An explicit verdict takes
-precedence over owned metrics, then task and episode evidence. Automatic
+`id`, `ok`, `summary`, `error` and `artifacts`. A positive verdict cannot
+cancel a failed metric, task or major finding. Unassigned failures, ambiguous
+findings and contract failures reach the final verification node. Automatic
 runs skip metrics that need a person. A run-specific owner pin overrides
 the automatic choice.
 
@@ -59,7 +67,7 @@ Check ordinary files and directories at every level. Keep the first copy
 per chapter and source, up to 12 files per run and 64 MiB per media file.
 Skip unreadable or oversized files without losing verdicts. Keep masked text
 previews up to 256 KiB and serve only named evidence in the selected run.
-The owner can expand chapters together to compare their outputs.
+The inspector shows the selected chapter's previews and metric changes.
 
 The workbench at `raw/specs/<repo>/eval-workbench.json` stores version 1,
 `focus_cases` and `pinned_causes` keyed by run number. Saving a symptom,
@@ -67,8 +75,18 @@ time range, query or item list only updates this file. It leaves
 `docs/design/*`, the design and contract, `design_head`, `tests_head` and
 `retell_to` unchanged. It never requests a retell or calls
 `oneshot_pins.hold()`. The episode command receives `ONESHOT_FOCUS_CASES`
-only for active global or matching cases. Scripts may ignore it. A focused
-rerun scheduler and changes to retry policy are outside this step.
+only for active global or matching cases.
+
+## Isolated reruns
+
+Only stages with a checked `stage_command` in the committed plan can run
+alone. A completed stage hands off its intermediate files with a verified
+marker. The key includes its dependencies, source blobs, command, shared
+files, input revisions and `cache_key_inputs`. A repaired build can rerun
+the cause with valid upstream outputs. A failure returns to repair and
+a pass triggers one full measurement. A manual stage test never grants
+approval. See the [script contract](../../../tool/prompts/oneshot-measure-contract.md)
+for the environment variables and file layout.
 
 ## Verification
 
@@ -76,4 +94,6 @@ rerun scheduler and changes to retry policy are outside this step.
 pipeline shapes, task progress, fault attribution, the repair prompt,
 workbench isolation, file containment and masking. Run the measurement
 and build suites alongside it, then build the web client and run
-`web/tests/oneshot_browser.py`.
+`web/tests/oneshot_browser.py` and `web/tests/graph_layout_browser.py`.
+`tool/test_oneshot_pipeline.py` covers incremental generation, historical
+lookup, failure attribution, cache invalidation and the manual route.

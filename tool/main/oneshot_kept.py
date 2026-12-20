@@ -83,6 +83,7 @@ LAUNCHER = frozenset({
     "FUNCNAME", "PIPESTATUS", "COLUMNS", "LINES", "POSIXLY_CORRECT", "BASHPID",
     "ONESHOT_LISTEN_RUN", "ONESHOT_LISTEN_HEAD", "ONESHOT_LISTEN_CONTEXT", "ONESHOT_LISTEN_CONTEXT_FILE", "ONESHOT_AGENT_DIR",
     "ONESHOT_LISTEN_PYTHON", "ONESHOT_LISTEN_CONSUMER_MODULE", "ONESHOT_INSPECTION", "ONESHOT_FOCUS_CASES",
+    "ONESHOT_CHAPTER_ID", "ONESHOT_STAGE_IN", "ONESHOT_STAGE_OUT", "ONESHOT_STAGE_CACHE_DIR",
     "ONESHOT_EVIDENCE_DIR", "ONESHOT_EVIDENCE_HEAD", "ONESHOT_EPISODE", "ONESHOT_MEASURE"})
 
 
@@ -412,6 +413,7 @@ def running_measurement(spec, number, halt):
     return {**{k: r[k] for k in ("n", "mode", "ts", "cut", "ended")},
             **({"approval": r["approval"]} if r.get("approval") else {}),
             **({"gpu": r["gpu"]} if r.get("gpu") is not None else {}),
+            **({"chapter_id": r["chapter_id"]} if r.get("chapter_id") else {}),
             **({"episode": r["episode"]} if r.get("episode") else {})}
 
 
