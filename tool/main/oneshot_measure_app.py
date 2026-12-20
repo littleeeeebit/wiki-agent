@@ -4,7 +4,7 @@ run, the program the owner installs (`running`), never a headless server.
 `docs/plans/oneshot/13-measure-the-product.md` is the design. `.wiki/measure.json` names the program in `app`: its
 `run` block, shaped as the PC app's (`oneshot_desktop.run_of`), and the local `health` address the program's own
 process answers once it is ready. The built copy is frozen (`oneshot_desktop.frozen`) and started in a job of its own:
-automated checks on a private desktop, owner rounds on the interactive desktop. The server's own launches are muted only
+build checks on a private desktop, real episodes on the interactive desktop. The server's own launches are muted only
 while the owner's setting says so (`muted`, plan 18); the owner's (`owner`) are always heard.
 Its `{data}` is one folder kept for the whole run, so a sign-in or a download the program kept is still there for the
 next build. The program is told which measurement it is in by `ONESHOT_MEASURE`, as the script is.
@@ -99,14 +99,14 @@ def folder(spec: dict) -> Path:
 
 
 def started(spec: dict, plan: dict, tree: Path, env: dict, halt, log: Path, hide: dict, mode: str,
-            passed: dict | None = None, holder=None, root: Path | None = None):
+            passed: dict | None = None, holder=None, root: Path | None = None, *, desktop):
     """What the measurement runs, started for the block, which gets the frozen build or `None`: the PC program in
     a run that builds one (`owner` starting the build the server's own measurement `passed`), else the backend.
-    Automated PC checks run on a private desktop and follow the owner's sound setting (`muted`).
+    Only real PC episodes and owner rounds appear on the interactive desktop.
     The GPU lease holder (`gpu_queue.launched`) receives the root and the end proof."""
 
     if "app" in plan:
-        return running(spec, plan, tree, env, halt, log, hide, mode, passed, holder, root)
+        return running(desktop, spec, plan, tree, env, halt, log, hide, mode, passed, holder, root)
     looks = (root or folder(spec)) / "looks" if os.name == "nt" and mode == "auto" else None
     return served(oneshot_build.run_as(plan["serve"]["command"], spec["oneshot"], tree), tree, env,
                   plan["serve"]["health"], plan["serve"]["seconds"], halt, log, hide, holder, looks)
@@ -386,7 +386,7 @@ def changed(build) -> str:
 
 
 @contextmanager
-def running(spec: dict, plan: dict, tree: Path, env: dict, halt, log: Path, hide: dict, mode: str,
+def running(desktop, spec: dict, plan: dict, tree: Path, env: dict, halt, log: Path, hide: dict, mode: str,
             passed: dict | None = None, holder=None, root: Path | None = None):
     """The frozen program started with the measurement's environment and answering `health` with 200 from a
     socket its job holds, for the block, which gets the frozen build; `ValueError` with the end of its log when it
@@ -395,7 +395,7 @@ def running(spec: dict, plan: dict, tree: Path, env: dict, halt, log: Path, hide
     log copied to `log` for the kept folder to mask. A desktop that cannot be opened or cleaned is the owner's
     to see to, never the build's (`RuntimeError`).
 
-    Only owner rounds use the interactive desktop. The server's own (`auto`: its measurement and the build's
+    Both real rounds use the interactive desktop. The server's own (`auto`: its measurement and the build's
     `serve_check`) are muted from before the program runs while the owner's setting says so (`muted`); the
     owner's round is always heard."""
 
@@ -412,13 +412,13 @@ def running(spec: dict, plan: dict, tree: Path, env: dict, halt, log: Path, hide
             raise RuntimeError(f"{why} — [자동 실측 시작]으로 다시 잰다")
         build = passed
     else:
-        desktop = {"run": app["run"], "installer": ""}
-        if why := oneshot_desktop.built(tree, desktop):
+        target = {"run": app["run"], "installer": ""}
+        if why := oneshot_desktop.built(tree, target):
             raise ValueError(why)
         into = root / "app"
         shutil.rmtree(into, ignore_errors=True)
         into.mkdir(parents=True)
-        build = oneshot_desktop.frozen(tree, desktop, into)
+        build = oneshot_desktop.frozen(tree, target, into)
     data = root / "data"
     data.mkdir(parents=True, exist_ok=True)
     launch, copy = build["launch"], Path(build["folder"])
@@ -441,8 +441,7 @@ def running(spec: dict, plan: dict, tree: Path, env: dict, halt, log: Path, hide
             raise ValueError(f"PC 프로그램의 소리를 막지 못해 멈췄다 — {watch.failure}")
 
     try:
-        with desktop_session.look(root / "looks", f"measure-{mode}-{uuid.uuid4().hex[:12]}",
-                                  disposable=True, own=mode == "auto") as look:
+        with desktop(root / "looks", f"measure-{mode}-{uuid.uuid4().hex[:12]}") as look:
             if quiet:
                 watch = look_watch.Watch(look)
             halt.started = time.time()   # whatever this start writes into `data` is newer (`oneshot_state.redone`)

@@ -28,13 +28,6 @@ DONE = ".smoke-done"   # written last into a stage's output: a stage cut halfway
 # Let status polls check the same keys without launching Git or the product.
 LAST_KEYS: dict[str, tuple] = {}
 SKIPPED = ("docs/", ".wiki/")   # no stage reads them; `.wiki/measure.json`'s commands are hashed on their own
-# What a repair after a measurement is told (`oneshot_measure.fixing`).
-REPAIR = ("Find the cause in the code against the real services, fix it, and end this turn on a new commit; the "
-          "measurement runs again before any review. "
-          "Leave stages needing server-only secrets to the server. For local stages, make the failure happen "
-          "in the `smoke` stage it belongs to, and run that stage again "
-          "after the fix to see it pass: the build check runs the smoke before the next measurement, and a fault "
-          "the smoke can show is never left to the measurement.")
 
 
 def declared(value) -> dict:
@@ -110,6 +103,10 @@ def smoked(path: Path, run, spec: dict) -> str:
 
     from . import oneshot_measure
 
+    o = spec["oneshot"]
+    if o["stage"] == "measure" and o.get("fix") == "measure":
+        specs.note(run, "실측 수리 후에는 스모크를 건너뛰고 실제 에피소드를 다시 실행합니다.")
+        return ""
     return oneshot_measure.build_check(path, run, spec, stages)
 
 

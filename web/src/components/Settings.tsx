@@ -205,7 +205,7 @@ export function Settings({ sw, theme, options, loop, onSwitch, onTheme, onLoop, 
           </Row>
         </Part>}
         {sound && <Part title="실측">
-          <Row label="실측 프로그램 소리 끄기" note="자동 실측은 별도 데스크톱에서 실행됩니다. 직접 실측할 때는 내 화면에 창이 열리고 소리가 납니다.">
+          <Row label="실측 프로그램 소리 끄기" note="자동 실측 중에도 내 화면에 프로그램 창이 열립니다. 직접 실측할 때는 항상 소리가 납니다.">
             <input type="checkbox" role="switch" aria-label="실측 프로그램 소리 끄기" className="size-4 accent-primary"
               checked={sound.muted} onChange={(e) => setSound({ muted: e.target.checked })} />
           </Row>

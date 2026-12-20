@@ -526,9 +526,12 @@ def test_a_restart_before_evidence_refresh_dispatch_leaves_a_resumable_build(bui
 
 # -- The build ----------------------------------------------------------------------
 
-def test_a_build_with_a_full_report_a_green_gate_and_every_planned_test_passing_moves_to_the_measurement(built_world):
+@pytest.mark.parametrize("repair", [False, True])
+def test_a_build_with_a_full_report_a_green_gate_and_every_planned_test_passing_moves_to_the_measurement(built_world, repair):
     tree, sent = built_world
     to_build(tree, sent)
+    if repair:
+        oneshot_spec.saved("budget", oneshot={"stage": "measure", "fix": "measure", "episode_from": "video"})
     write(tree, "app.py", APP)
     git(tree, "add", "app.py")
     git(tree, "commit", "-m", "build")
@@ -536,7 +539,10 @@ def test_a_build_with_a_full_report_a_green_gate_and_every_planned_test_passing_
     assert o()["stage"] == "measure" and o()["built_head"] == git(tree, "rev-parse", "HEAD")
     assert o()["working"] == "publish"   # pull request #1 goes up first
     made = list((oneshot_spec.store("budget").folder / "smoke" / "total").glob("*/made"))   # the smoke's stage ran
-    assert len(made) == 1 and made[0].read_text(encoding="utf-8") == "ok"
+    if repair:
+        assert not made and o()["episode_from"] == "video" and not o()["fix"]
+    else:
+        assert len(made) == 1 and made[0].read_text(encoding="utf-8") == "ok"
     begun = []
     with patch("main.oneshot_publish.begin", begun.append):
         then()

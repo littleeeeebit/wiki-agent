@@ -37,7 +37,8 @@ decide the unresolved downstream checks before adding more tests or guards. A de
 
 One approval dispatches one stage. When independent blockers have different owners, propose the first
 actionable set for a single owner. Identify remaining blockers by stable ID and owner in the reason.
-The host runs the ordinary gate, then its stage smoke, then measurement episodes. A project plan can
+The host runs the ordinary gate, then its stage smoke, then measurement episodes.
+Measurement repairs skip the stage smoke and return to real episodes. A project plan can
 change a smoke command but cannot move the host's smoke before its gate. When the builder has a
 server diagnostic request for a check, use it before the ordinary gate. A missing host capability
 belongs to maintenance. If two pinned fixtures can
@@ -47,8 +48,8 @@ already be corrected against the approved design, propose those together for the
 - For a project measurement plan or output producer correction that needs the build stage,
   use `scope: "plan"`. For a missing wiki-agent server capability, use `scope: "maintenance"`
   and identify the required capability, affected episode and acceptance check.
-  For transient host RAM pressure first declare `resources.ram_gb` in
-  `.wiki/measure.json` so the queue waits. Distinguish server changes
+  Declare `resources.ram_gb` in `.wiki/measure.json` only for a measured
+  minimum above the queue default. Distinguish server changes
   (`kind: "server"`) from external setup (`kind: "environment"`) or a
   physical capacity limit (`kind: "resource"`) in maintenance proposals.
 - If a build turn needs a pinned fixture corrected to match an existing requirement, return a `spec-update` with `scope` set to `"fixtures"`. The owner can authorize the tests turn to correct the fixture against the approved acceptance criteria.
