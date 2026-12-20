@@ -31,7 +31,7 @@ from pydantic import BaseModel
 from common import errorlog, folded, masked, overlaps, unescaped
 
 from . import credential_store, oneshot, oneshot_brief as brief, oneshot_sheet as sheet, oneshot_slice, release, specs
-from .oneshot_spec import VIEWS, idle, saved, spec_of, view
+from .oneshot_spec import VIEWS, idle, saved, spec_of, supported, view
 
 router = APIRouter()
 NID = re.compile(r"N[1-9]\d*")
@@ -121,12 +121,16 @@ def name(repo: str, env: str) -> str:
     return f"wiki-agent/oneshot/{repo}/{env}"
 
 
+def has_secret(repo: str, env: str) -> bool:
+    try:
+        return release.secret_read(name(repo, env)) is not None
+    except (OSError, ValueError):
+        return False
+
+
 def held(repo: str, n: dict, kept: dict | None) -> bool:
     if n["kind"] == "secret":
-        try:
-            return release.secret_read(name(repo, n["env"])) is not None
-        except (OSError, ValueError):   # a store that cannot be read, or none on this host, holds nothing
-            return False
+        return has_secret(repo, n["env"])
     if not kept or kept.get("what") != n["what"] or kept.get("kind") != n["kind"]:
         return False
     return n["kind"] == "account" or Path(kept["path"]).is_file()
@@ -597,7 +601,7 @@ def told(spec: dict) -> str:
             lines.append(f"- {nid} {n['what']}, a {'program' if n['kind'] == 'tool' else 'file'} at `{path}` ({uses})")
         else:
             lines.append(f"- {nid} {n['what']}, an account the owner has ({uses})")
-    return "\n".join(lines) or "- none: no outside call needs anything from the owner"
+    return "\n".join(lines) or "- No design needs. Check the committed measurement plan for separate inputs."
 
 
 def kept(repo: str) -> list[str]:
@@ -617,16 +621,19 @@ class Given(BaseModel):
     source: str = ""   # the R1 sheet the owner gave it on (`oneshot_brief.source`); any other is refused with 409
 
 
-def need_of(repo: str, nid: str, source: str) -> tuple[dict, dict]:
-    """`(the spec's oneshot, the need)` while the run waits at R1 with no turn running, on the sheet the owner saw:
-    after a redesign the same id may name another need, and a value meant for the old one never reaches it."""
+def need_of(repo: str, nid: str, source: str, *, giving: bool = False) -> tuple[dict, dict]:
+    """Bind every submission to its sheet. Only a declared secret can be supplied outside idle R1."""
 
     spec = spec_of(repo)
     o = spec["oneshot"]
-    idle(o, "r1")
+    found = owed(o.get("design") or {}).get(nid)
+    if giving and found and found[0]["kind"] == "secret":
+        supported(o)
+    else:
+        idle(o, "r1")
     if source != brief.source(brief.snapshot(spec, "r1")):
         raise HTTPException(409, "시트가 그 사이 바뀌었다 — 다시 불러와 새 시트에서 넣어라")
-    if not (found := owed(o["design"]).get(nid)):
+    if not found:
         raise HTTPException(404, f"설계에 없는 것이다: {nid}")
     return o, found[0]
 
@@ -743,7 +750,7 @@ def give(repo: str, nid: str, body: Given) -> dict:
     what was typed."""
 
     with oneshot._lock:
-        o, n = need_of(repo, nid, body.source)
+        o, n = need_of(repo, nid, body.source, giving=True)
         value = body.value.strip()
         if n["kind"] == "secret":
             if not value or len(value.encode("utf-16-le")) > MAX_SECRET:

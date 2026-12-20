@@ -131,6 +131,125 @@ def given(key=KEY, url="https://example.test/live"):
     measure.give("budget", "M2", measure.Value(value=key, head=head, env=ENV, kind="secret"))
 
 
+def test_live_key_replacement_restarts_the_blocked_smoke_and_measurement(at_measure):
+    from http.server import BaseHTTPRequestHandler, HTTPServer
+    from main import oneshot, oneshot_smoke
+    from test_main import client
+    from test_oneshot_build import SERVE, Turn
+
+    tree, _ = at_measure
+    given(WRONG)
+    blocked = threading.Event()
+    calls = []
+
+    class Service(BaseHTTPRequestHandler):
+        def do_GET(self):
+            status = 200 if self.headers.get("X-Key") == KEY else 402
+            calls.append((self.path, status, self.headers["X-Pid"]))
+            self.send_response(status)
+            self.end_headers()
+            if status == 402:
+                blocked.set()
+
+    with serving(HTTPServer(("127.0.0.1", 0), Service)) as server:
+        probe = f'''import os, sys, time, urllib.request, urllib.error
+req = urllib.request.Request("http://127.0.0.1:{server.server_port}/" + sys.argv[0],
+                             headers={{"X-Key": os.environ["{ENV}"], "X-Pid": str(os.getpid())}})
+try:
+    urllib.request.urlopen(req, timeout=5).close()
+except urllib.error.HTTPError:
+    time.sleep(60)
+    sys.exit(1)
+'''
+        indented = "".join("    " + line for line in probe.splitlines(True))
+        write(tree, "smoke.py", "import sys\nif len(sys.argv) > 2:\n" + indented)
+        write(tree, "serve.py", f'import os\nif not os.environ["{ENV}"].startswith("wrong-"):\n' + indented + SERVE)
+        write(tree, "measure.py", probe + SCRIPT)
+        git(tree, "commit", "-am", "run the service probe")
+        head = git(tree, "rev-parse", "HEAD")
+        oneshot_spec.saved("budget", oneshot={"built_head": None, "stage": "build", "working": "build"})
+        ui = client()
+        route = "/api/oneshot/spec/budget/measure/inputs/"
+        box = ui.get("/api/oneshot/spec/budget").json()["measure_secrets"]
+        assert box["head"] == head and [x["id"] for x in box["inputs"]] == ["M2"]
+        body = {"head": head, "env": ENV, "kind": "secret", "value": KEY}
+        for stale in ({"head": "0" * 40}, {"env": "OTHER_KEY"}, {"kind": "text"}):
+            assert ui.post(route + "M2", json={**body, **stale}).status_code == 409
+        assert ui.post(route + "M1", json={**body, "env": "BUDGET_URL"}).status_code == 409
+
+        def replace():
+            assert blocked.wait(30)
+            blocked.clear()
+            answer = ui.post(route + "M2", json=body)
+            assert answer.status_code == 200 and KEY not in answer.text and WRONG not in answer.text
+
+        for check, old in [(measure.serve_check, "preparing"), (oneshot_smoke.smoked, WRONG)]:
+            assert ui.post(route + "M2", json={**body, "value": old}).status_code == 200
+            results = []
+            child = threading.Thread(target=lambda: results.append(check(tree, Turn(), spec())))
+            child.start()
+            replace()
+            child.join(30)
+            assert results == [""], results
+        oneshot_spec.saved("budget", oneshot={"working": None, "stopped": {"reason": "block", "detail": "402"}})
+        assert ui.post(route + "M2", json={**body, "value": WRONG}).status_code == 200
+        assert o()["stopped"]["reason"] == "block"
+        oneshot_spec.saved("budget", oneshot={"built_head": head, "stage": "measure", "stopped": None})
+        measure.start("budget", measure.Start(head=head))
+        worker = oneshot._workers["spec:budget"]
+        replace()
+        worker.join(30)
+        oneshot._workers["spec:budget"].join(30)
+        assert [m["status"] for m in o()["measures"]] == ["stale", "passed"], o().get("stopped")
+        assert not o().get("measure_fails") and not o().get("working")
+        assert [status for _, status, _ in calls] == [402, 200, 402, 200, 402, 200, 200]
+        assert all(calls[a][2] != calls[b][2] for a, b in [(0, 1), (2, 3), (4, 6)])
+
+
+def test_rotation_in_the_queue_honours_a_manual_stop_before_relaunch(at_measure):
+    given(WRONG)
+    halt = measure.HALTS["budget"] = measure.Halted()
+
+    def queued(*args, **kwargs):
+        measure.give("budget", "M2", measure.Value(value=KEY, head=o()["built_head"], env=ENV, kind="secret"))
+        assert halt.is_set()
+        raise ValueError("cancelled while queued")
+
+    restart = measure.restart_changed
+
+    def stopping(repo, store):
+        measure.stop(repo)
+        restart(repo, store)
+
+    try:
+        with patch.object(measure.gpu_queue, "launched", queued), patch.object(measure, "restart_changed", stopping), \
+                patch.object(measure, "launch") as launch:
+            measure.measure("budget")
+            launch.assert_not_called()
+        assert o()["measures"][-1]["status"] == "stale" and "사람이" in o()["stopped"]["detail"]
+    finally:
+        measure.HALTS.pop("budget", None)
+
+
+def test_replacing_the_maintenance_target_allows_retrying_the_stopped_build(at_measure):
+    from main import oneshot_stuck
+    given(WRONG)
+    head = o()["built_head"]
+    entry = {"ts": time.time(), "escalation": {"target": "M2"},
+             "answer": {"kind": "person", "proposed": "spec-update", "value": {
+                 "scope": "maintenance", "kind": "server", "reason": "replace measurement key"}}}
+    oneshot_spec.saved("budget", escalations=[entry], oneshot={"stage": "build", "working": None,
+                                                              "stopped": {"reason": "block", "detail": "402"}})
+    for key, blocked in [(WRONG, True), (KEY, False)]:
+        view = measure.give("budget", "M2", measure.Value(head=head, kind="secret", env=ENV, value=key))
+        assert view["proposal"]["blocks_resume"] is blocked and view["stopped"]["reason"] == "block"
+    assert "Measurement input M2" in measure.oneshot_build.build_text(spec())
+    entry["escalation"]["target"] = "other"
+    assert oneshot_stuck.proposal({**spec(), "escalations": [entry]})["blocks_resume"]
+    oneshot_spec.resume("budget")
+    assert o()["working"] == "build" and not o()["stopped"]
+
+
 def test_review_repair_requires_a_fresh_auto_pass_but_no_second_owner_round(at_measure):
     from main import oneshot_review
     tree, _ = at_measure

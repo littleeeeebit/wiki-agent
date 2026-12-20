@@ -1162,6 +1162,34 @@ def measurement():
     with oneshot_window(fake) as page:
         page.get_by_role("button").filter(has_text="measure-demo").first.click()
         expect(page.get_by_role("list", name="원샷 단계 9/20").locator("[aria-current=step]")).to_contain_text("진짜 환경 실측")
+        secret = {"id": "M3", "env": "GEMINI_API_KEY", "what": "번역 키", "kind": "secret", "given": True, "guide": []}
+        views["measure-demo"] = {**view, "stage": "build", "working": "build", "measure": None,
+                                 "measure_secrets": {"head": head, "inputs": [secret]},
+                                 "secrets_kept": ["GEMINI_API_KEY"]}
+        page.evaluate("window.dispatchEvent(new Event('spec-changed'))")
+        page.get_by_text("API 키 · 비밀 값 입력 및 교체").click()
+        key = page.get_by_label("M3 번역 키 값")
+        expect(key).to_have_attribute("type", "password")
+        expect(page.get_by_role("button", name="GEMINI_API_KEY 지우기")).to_have_count(0)
+        key.fill("synthetic-replacement")
+        with posting(page):
+            page.get_by_role("button", name="M3 번역 키 넣기").click()
+        assert posted[-1] == ("measure/inputs/M3", {"head": head, "env": "GEMINI_API_KEY", "kind": "secret",
+                                                   "value": "synthetic-replacement"})
+        expect(key).to_have_value("")
+        views["measure-demo"].update(working=None, stopped={"reason": "block", "detail": "HTTP 402"})
+        page.evaluate("window.dispatchEvent(new Event('spec-changed'))")
+        expect(page.get_by_text("HTTP 402")).to_be_visible()
+        page.get_by_text("API 키 · 비밀 값 입력 및 교체").click()
+        expect(key).to_be_editable()
+        # A repair may offer the new commit's inputs before the measurement sheet is ready.
+        views["measure-demo"].update(stage="measure", stopped=None, measure={**view["measure"], "plan": None},
+                                     measure_secrets={"head": head, "inputs": [{**secret, "given": False}]})
+        page.evaluate("window.dispatchEvent(new Event('spec-changed'))")
+        expect(page.get_by_text("입력 필요", exact=True)).to_be_visible()
+        expect(key).to_be_editable()
+        views["measure-demo"] = view
+        page.evaluate("window.dispatchEvent(new Event('spec-changed'))")
         expect(page.get_by_role("link", name="PR #1")).to_have_attribute("href", "https://github.com/o/r/pull/1")
         inputs = page.get_by_role("region", name="넣을 값")
         expect(inputs).to_contain_text("창: 브라우저 — Google Cloud 콘솔")
@@ -1208,7 +1236,7 @@ def measurement():
         page.evaluate("new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(done)))")
         expect(page.get_by_role("region", name="실측 중")).to_be_visible()
         expect(start).to_have_count(0)
-        # Automatic checks run on a private desktop. Only the owner's round opens on their screen.
+        # Automatic PC measurements use the private desktop and follow the owner's sound setting.
         views["measure-demo"]["measure"]["plan"]["app"] = {"run": {"program": "app.exe"}}
         page.evaluate("window.dispatchEvent(new Event('spec-changed'))")
         running = page.get_by_role("region", name="실측 중")
@@ -1230,6 +1258,8 @@ def measurement():
         expect(running).to_contain_text("끝날 때까지 기다린다. 출력이 ")   # no clock, only silence, cuts an episode
         expect(running).to_contain_text("결과와 클립이 이 화면에 뜨고")
         expect(page.get_by_role("button", name="OLD_KEY 지우기")).to_be_visible()   # while it runs as well
+        page.get_by_text("API 키 · 비밀 값 입력 및 교체").click()
+        expect(box).to_be_editable()
         with posting(page):
             running.get_by_role("button", name="멈춤").click()
         result = page.get_by_role("region", name="실측 결과")

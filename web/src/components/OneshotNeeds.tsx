@@ -1,6 +1,6 @@
 import { useState } from 'react'
 import { Btn } from '@/components/Modal'
-import type { Call, Need } from '@/lib/oneshot'
+import type { Call, MeasureInput, Need } from '@/lib/oneshot'
 
 const KIND: Record<Need['kind'], string> = { secret: '비밀 값', account: '계정', tool: '프로그램', file: '파일' }
 const HINT: Partial<Record<Need['kind'], string>> = { secret: '값', tool: '프로그램 이름 또는 경로', file: '파일의 절대 경로' }
@@ -51,17 +51,24 @@ export function Leaked({ needs }: { needs: Need[] }) {
 
 /** What the owner gives the outside calls (`tool/main/oneshot_needs.py`). At R1 each need takes its value and says
  *  whether it is given; R1 approval waits for all of them. A secret goes to Windows Credential Manager and never
- *  comes back to the screen. At any stage, a secret Credential Manager still holds that no need of today's design
- *  names can be removed. The caller keys this on the sheet's `source`, so a draft never outlives its sheet. */
-export function Needs({ needs, kept, editable, busy, give, takeBack, forget }: {
+ *  comes back to the screen. Outside R1 the owner can replace declared secrets. Show each variable once,
+ *  preferring the measurement input when the plan and design share it. */
+export function Needs({ needs, kept, inputs, measureSheet, editable, busy, give, takeBack, forget }: {
   needs: Need[]; kept: string[]; editable: boolean; busy: boolean
+  inputs: MeasureInput[]; measureSheet: boolean
   give: (id: string, body: { value?: string; confirmed?: boolean }) => Promise<boolean>
   takeBack: (id: string) => Promise<boolean>; forget: (env: string) => Promise<boolean>
 }) {
-  const named = new Set(needs.map((n) => n.env).filter(Boolean))
+  const named = new Set([...needs, ...inputs].map((n) => n.env).filter(Boolean))
   const loose = kept.filter((env) => !named.has(env))
-  if (!(editable && needs.length) && !loose.length) return null
+  const secrets: Need[] = [
+    ...inputs.filter(x => !measureSheet && !(editable && needs.some(n => n.env === x.env)))
+      .map(x => ({ ...x, kind: 'secret' as const, calls: ['실측'] })),
+    ...needs.filter(n => !editable && n.kind === 'secret' && !inputs.some(x => x.env === n.env)),
+  ]
+  if (!(editable && needs.length) && !loose.length && !secrets.length) return null
   const missing = needs.filter((n) => !n.given).length
+  const required = secrets.some(n => !n.given)
   return (
     <section aria-label="주인이 줄 것" className="flex flex-col gap-3 rounded-md border border-border px-4 py-3">
       {editable && needs.length > 0 && <>
@@ -74,9 +81,21 @@ export function Needs({ needs, kept, editable, busy, give, takeBack, forget }: {
           {needs.map((n) => <Row key={`${n.id}-${n.kind}-${n.env ?? ''}-${n.what}`} n={n} busy={busy} give={give} takeBack={takeBack} />)}
         </ul>
       </>}
+      {secrets.length > 0 && (
+        <details open={required}>
+          <summary className="cursor-pointer font-medium">API 키 · 비밀 값 입력 및 교체
+            {required && <span className="ml-2 text-wait">입력 필요</span>}
+          </summary>
+          <p className="my-2 text-muted-foreground">채팅 대신 여기에 입력하세요. 이 프로젝트의 키는 Windows 자격 증명 관리자에 저장됩니다.
+            키를 바꾸면 이 키를 쓰는 스모크 검사와 실측이 자동으로 다시 시작됩니다. 이미 멈춘 빌드는 저장 후 재개하세요.</p>
+          <ul className="flex max-h-[40vh] flex-col gap-2 overflow-y-auto">
+            {secrets.map(n => <Row key={n.id} n={n} busy={busy} give={give} takeBack={() => forget(n.env!)} />)}
+          </ul>
+        </details>
+      )}
       {loose.length > 0 && (
         <div className="flex flex-col gap-1.5">
-          <p className="text-muted-foreground">지금 설계가 쓰지 않는데 자격 증명 관리자에 남아 있는 이 저장소의 비밀 값:</p>
+          <p className="text-muted-foreground">이 프로젝트의 자격 증명 관리자에 남아 있는 다른 비밀 값</p>
           {loose.map((env) => (
             <div key={env} className="flex items-center gap-2">
               <code>{env}</code>
@@ -94,9 +113,13 @@ function Row({ n, busy, give, takeBack }: {
   give: (id: string, body: { value?: string; confirmed?: boolean }) => Promise<boolean>; takeBack: (id: string) => Promise<boolean>
 }) {
   const [value, setValue] = useState('')
+  const [saved, setSaved] = useState(false)
   const label = `${n.id} ${n.what}`
   async function send() {
-    if (await give(n.id, n.kind === 'account' ? { confirmed: true } : { value })) setValue('')
+    if (await give(n.id, n.kind === 'account' ? { confirmed: true } : { value })) {
+      setValue('')
+      setSaved(n.kind === 'secret')
+    }
   }
   return (
     <li className="flex flex-col gap-1.5 rounded-md bg-secondary/40 px-3 py-2">
@@ -106,7 +129,7 @@ function Row({ n, busy, give, takeBack }: {
         <span className="text-muted-foreground">
           {KIND[n.kind]}{n.env && <> <code>{n.env}</code></>} · {n.calls.join(', ')}
         </span>
-        <span role="status" className={n.given ? 'text-st-ready' : 'text-wait'}>{n.given ? '주어짐' : '없음'}</span>
+        <span role="status" className={n.given ? 'text-st-ready' : 'text-wait'}>{!n.given ? '없음' : saved ? '저장됨' : '주어짐'}</span>
         {n.leaked && <span role="alert" className="text-destructive">값이 결과에 들어 있다</span>}
         {n.unsure && <span role="status" className="text-wait">검사를 끝내지 못해 확인을 기다린다</span>}
         {n.launch && <span role="status" className="text-wait">에이전트를 띄울 때 서버가 쓰는 이름이라 에이전트에게는 주지 않는다</span>}
@@ -115,7 +138,7 @@ function Row({ n, busy, give, takeBack }: {
       </div>
       <form className="flex items-center gap-2" onSubmit={(e) => { e.preventDefault(); void send() }}>
         {n.kind !== 'account' && (
-          <input aria-label={`${label} ${HINT[n.kind]}`} value={value} onChange={(e) => setValue(e.target.value)}
+          <input aria-label={`${label} ${HINT[n.kind]}`} value={value} onChange={(e) => { setSaved(false); setValue(e.target.value) }}
             type={n.kind === 'secret' ? 'password' : 'text'} autoComplete="off" spellCheck={false}
             placeholder={n.given && n.kind === 'secret' ? '바꾸려면 새 값을 넣는다' : HINT[n.kind]}
             className="min-w-0 flex-1 rounded-md border border-input bg-background px-2 py-1 text-foreground max-[560px]:text-base" />

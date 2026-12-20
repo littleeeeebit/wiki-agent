@@ -506,6 +506,9 @@ def build_text(spec: dict) -> str:
     text = oneshot.prompt("build", kind).replace("{tests_head}", o["tests_head"]).replace("{gate}", o["gate"]) \
         .replace("{contract}", "\n".join(f"- `{f}`" for f in o["contract"])).replace("{tools}", tools_text(o)) \
         .replace("{needs}", oneshot_needs.told(spec))
+    if (revision := o.get("smoke_revision")) and revision.get("id"):
+        text += (f"\n\nMeasurement input {revision['id']} (`{revision['env']}`) changed at {revision['ts']}. "
+                 "The server reloads it for smoke and measurement. Verify the result before claiming success.")
     if handoff := spec.get("maintenance_handoff"):
         text += ("\n\nThe previous server stopped for the reason below. Use the current server contract in this "
                  "turn to complete the remaining product work. Recheck any earlier claim of missing support.\n\n" + handoff)
