@@ -1236,11 +1236,11 @@ def measurement():
         page.evaluate("new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(done)))")
         expect(page.get_by_role("region", name="실측 중")).to_be_visible()
         expect(start).to_have_count(0)
-        # Automatic PC measurements use the private desktop and follow the owner's sound setting.
+        # Automatic PC measurements open on the owner's screen and follow the owner's sound setting.
         views["measure-demo"]["measure"]["plan"]["app"] = {"run": {"program": "app.exe"}}
         page.evaluate("window.dispatchEvent(new Event('spec-changed'))")
         running = page.get_by_role("region", name="실측 중")
-        expect(running).to_contain_text("별도 데스크톱에서 실제 PC 프로그램을 실행해 측정 중이다")
+        expect(running).to_contain_text("내 화면에 실제 PC 프로그램을 띄워 자동 실측 중이다")
         expect(running).to_contain_text("실측 프로그램 소리 끄기")
         expect(page.get_by_role("button", name="보기", exact=True)).to_have_count(0)
         views["measure-demo"]["working"] = None
