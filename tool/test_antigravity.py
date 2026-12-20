@@ -987,8 +987,34 @@ def test_coding_git_view_tracks_worktree_head_and_staged_content(tmp_path):
         assert git("-C", other, "show", ":change.txt", env=env) == f"stage {i}".encode()
 
 
+@pytest.mark.parametrize(("flags", "pattern"), [
+    (["-n", "-E"], "mark[[:digit:]]|last"),
+    (["-i", "-w", "-I"], "mark"),
+    (["-F"], "mark+"),
+    (["-n", "-C", "1"], "mark"),
+    (["-B", "1", "-A", "2"], "mark"),
+    ([], r"mark\|last"),
+    ([], "missing"),
+])
+def test_private_grep_matches_git_output_and_exit_status(tmp_path, flags, pattern):
+    from agent import antigravity_grep
+
+    (tmp_path / "a").write_bytes(b"one\nmark\nthree\nfour\nfive\nmark2\nlast")
+    (tmp_path / "b").write_bytes(b"MARK\nmark+\n")
+    (tmp_path / "c").write_bytes(b"mark\0\n")
+
+    def run(*prefix):
+        result = subprocess.run([*prefix, *flags, "-e", pattern], cwd=tmp_path, capture_output=True, timeout=10)
+        assert not result.stderr
+        return result.returncode, result.stdout
+
+    expected = run("git", "grep", "--no-index", "--no-exclude-standard")
+    assert run(sys.executable, "-I", "-S", "-X", "utf8", antigravity_grep.__file__) == expected
+
+
 @pytest.mark.skipif(os.name != "nt", reason="Windows AppContainer")
-def test_coding_grep_only_searches_visible_tracked_working_files(tmp_path, monkeypatch):
+@pytest.mark.parametrize("denied", [None, "/dev/null", "outside/target.txt"])
+def test_coding_grep_only_searches_visible_tracked_working_files(tmp_path, monkeypatch, denied):
     from agent import antigravity_commands as commands, antigravity_coding as coding, antigravity_git
 
     for suffix in ("; git status", " | Out-File result", " HEAD", " ../other"):
@@ -1003,8 +1029,17 @@ def test_coding_grep_only_searches_visible_tracked_working_files(tmp_path, monke
     (tmp_path / "src/untracked").write_bytes(b"text\n")
     monkeypatch.setattr(coding, "git_view", lambda *args: pytest.fail("unexpected full clone"))
     spawn = commands._spawn_confined
+    launches, output = [], []
+    error = f"fatal: could not open '{denied}' for reading and writing: Permission denied\n"
 
     def confined(win, sid, argv, cwd, env, **kwargs):
+        assert not kwargs["low_token"] and kwargs["capabilities"] is not None
+        launches.append((sid, cwd))
+        if len(launches) == 1 and denied:
+            assert argv[1] == "grep"
+            kwargs["on_output"](error[:10])
+            kwargs["on_output"](error[10:])
+            return 128, error
         # Neither inaccessible ancestors nor a locked default Git config may affect the private search.
         env.pop("GIT_CEILING_DIRECTORIES", None)
         config = Path(env["HOME"]) / ".gitconfig"
@@ -1014,8 +1049,15 @@ def test_coding_grep_only_searches_visible_tracked_working_files(tmp_path, monke
 
     monkeypatch.setattr(commands, "_spawn_confined", confined)
     result = commands.run({"write": True, "repo": str(tmp_path)}, 'git grep -n -E "changed|text" src/',
-                          tmp_path, 30, extra_env=None, permit=lambda: None)
-    assert result == (0, "src/a.py:1:changed\n"), result[1]
+                          tmp_path, 30, extra_env=None, permit=lambda: None, on_output=output.append)
+    assert "".join(output) == result[1]
+    assert len(set(launches)) == 1
+    if denied == "outside/target.txt":
+        assert result == (128, error) and len(launches) == 1
+    else:
+        assert result == (0, "src/a.py:1:changed\n"), result[1]
+        if denied:
+            assert len(launches) == 2
 
 
 @pytest.mark.skipif(os.name != "nt", reason="Windows AppContainer and Git")

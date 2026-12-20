@@ -15,6 +15,7 @@ import tempfile
 import threading
 import time
 import uuid
+import zipfile
 
 from common import shell
 from common.process import background_options
@@ -95,14 +96,18 @@ def python_source():
     return source
 
 
+def _python_binaries(source, runtime):
+    for pattern in ("python.exe", "*.dll", "*.pyd", "python*.zip"):
+        for file in source.glob(pattern):
+            shutil.copyfile(file, runtime / file.name)
+
+
 def python_runtime(tools, source, distributions, win, project_env):
     if source is None:
         return None
     runtime = tools / "python"
     runtime.mkdir()
-    for pattern in ("python.exe", "*.dll", "*.pyd", "python*.zip"):
-        for file in source.glob(pattern):
-            shutil.copyfile(file, runtime / file.name)
+    _python_binaries(source, runtime)
     for folder in ("DLLs", "Lib"):
         if (source / folder).is_dir():
             shutil.copytree(source / folder, runtime / folder, ignore=shutil.ignore_patterns("site-packages", "__pycache__"))
@@ -294,6 +299,57 @@ def _create_checkout(win, base, repo, sid, build, build_home):
     return box, tree, temp
 
 
+def _grep_python(source, temp):
+    # A full toolchain copy can use up the search deadline. The isolated helper needs only pure stdlib modules.
+    _python_binaries(source, temp)
+    if (source / "Lib/os.py").is_file():
+        lib = source / "Lib"
+        with zipfile.ZipFile(temp / "stdlib.zip", "w") as archive:
+            for folder in ("", "collections", "encodings", "pathlib", "re"):
+                for file in (lib / folder).glob("*.py"):
+                    archive.write(file, file.relative_to(lib))
+        (temp / "python._pth").write_text("stdlib.zip\n", encoding="utf-8")
+    shutil.copyfile(Path(__file__).with_name("antigravity_grep.py"), temp / "grep.py")
+    return [str(temp / "python.exe"), "-I", "-S", "-X", "utf8", str(temp / "grep.py")]
+
+
+def _grep(win, sid, caps, tree, temp, env, args, remaining, permit, spawn, on_output):
+    git = shutil.which("git")
+    if not git:
+        raise ValueError("코딩 체크아웃의 Git 상태를 읽으려면 Git이 필요합니다")
+    empty_config = temp / "wiki-empty.gitconfig"
+    empty_config.write_bytes(b"")
+    env.update(GIT_CONFIG_NOSYSTEM="1", GIT_CONFIG_GLOBAL=str(empty_config), GIT_ATTR_NOSYSTEM="1",
+               GIT_DIR=str(temp), GIT_WORK_TREE=str(tree))
+
+    def confined(argv, report):
+        return spawn(win, sid, argv, tree, env, timeout=remaining(), low_token=False,
+                     capabilities=caps, permit=permit, on_output=report)
+
+    denied = "fatal: could not open '/dev/null' for reading and writing: Permission denied"
+    pending = ""
+
+    def report(chunk):
+        nonlocal pending
+        if pending is None:
+            on_output(chunk)
+        else:
+            pending += chunk
+            if not denied.startswith(pending.rstrip("\r\n")):
+                on_output(pending)
+                pending = None
+
+    code, output = confined([git, "grep", "--no-index", "--no-exclude-standard", *args], report if on_output else None)
+    if code == 128 and output.rstrip("\r\n") == denied:
+        # Some Git versions open NUL even with three connected pipes. Keep the same job limits and AppContainer.
+        permit()
+        if source := python_source():
+            return confined([*_grep_python(source, temp), *args], on_output)
+    if pending:
+        on_output(pending)
+    return code, output
+
+
 def run(win, repo, cwd, command, timeout, *, extra_env, permit, on_output, spawn, read_roots=(),
         build_sid=None, build_home=None):
     if not win.unelevated():
@@ -357,16 +413,7 @@ def run(win, repo, cwd, command, timeout, *, extra_env, permit, on_output, spawn
                        JAVA_TOOL_OPTIONS=f'-Duser.home="{build_home}" -Djava.io.tmpdir="{temp}"')
         if grep:
             # Only the matching tracked files are present. Search inside the same container, then discard it.
-            git = shutil.which("git")
-            if not git:
-                raise ValueError("코딩 체크아웃의 Git 상태를 읽으려면 Git이 필요합니다")
-            # Keep repository discovery, config and attributes inside the container even for no-index searches.
-            empty_config = temp / "wiki-empty.gitconfig"
-            empty_config.write_bytes(b"")
-            env.update(GIT_CONFIG_NOSYSTEM="1", GIT_CONFIG_GLOBAL=str(empty_config), GIT_ATTR_NOSYSTEM="1",
-                       GIT_DIR=str(temp), GIT_WORK_TREE=str(tree))
-            return spawn(win, sid, [git, "grep", "--no-index", "--no-exclude-standard", *grep[0]], tree, env,
-                         timeout=remaining(), low_token=False, capabilities=caps, permit=permit, on_output=on_output)
+            return _grep(win, sid, caps, tree, temp, env, grep[0], remaining, permit, spawn, on_output)
         git_pointer = None
         if (repo / ".git").exists():
             metadata = box / "git"
