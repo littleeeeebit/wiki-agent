@@ -586,14 +586,14 @@ class Value(BaseModel):
     kind: str = ""
 
 
-def input_plan(spec: dict) -> tuple[str, dict]:
+def input_plan(spec: dict, *, built_only=False) -> tuple[str, dict]:
     """Smoke reads the current commit, including before the first successful build."""
     o = spec["oneshot"]
     if not spec.get("worktree"):
         raise ValueError("실측 계획을 읽을 작업트리가 없다")
     tree = Path(spec["worktree"])
     building = oneshot_spec.turn_stage(o) in ("tests", "build")
-    head = oneshot_build.head(tree) if building else o.get("built_head")
+    head = oneshot_build.head(tree) if building and not built_only else o.get("built_head")
     if not head:
         raise ValueError("아직 커밋한 실측 계획이 없다")
     return head, planned(tree, spec, head)

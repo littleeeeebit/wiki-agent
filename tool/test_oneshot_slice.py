@@ -720,7 +720,9 @@ def test_the_measurement_plan_is_judged_for_the_active_slice(sliced):
     ns, raw = sliced, specs.load("budget", oneshot.BRANCH)
     assert oneshot_slice.current(raw)["verify"] == {"smoke": [], "measure": []}
     plan = measure_plan(free_port())
-    assert [m["id"] for m in plans.checked(plan, raw, ns.repo)["metrics"]] == ["total_ok"]
+    plan["metrics"][0]["cost_tier"] = "free_local"
+    metric, = plans.checked(plan, raw, ns.repo)["metrics"]
+    assert (metric["id"], metric["cost_tier"]) == ("total_ok", "free_local")
     empty = {**plan, "metrics": [], "episodes": [], "during": []}
     assert plans.checked(empty, raw, ns.repo)["metrics"] == []
     # Only a slice with an empty `verify.measure` may carry an empty metrics list.
@@ -731,6 +733,37 @@ def test_the_measurement_plan_is_judged_for_the_active_slice(sliced):
     other = {**plan, "metrics": [{**plan["metrics"][0], "requirements": ["R2"]}]}
     with pytest.raises(ValueError, match="requirements"):
         plans.checked(other, raw, ns.repo)
+
+
+def test_evaluation_reads_only_the_active_slices_smoke_and_listening_history(sliced, monkeypatch):
+    from main import oneshot_episode_listen, oneshot_smoke
+    from test_oneshot_build import free_port, measure_plan
+
+    monkeypatch.setattr(oneshot, "WORK", sliced.repo / "new")
+    raw = specs.load("budget", oneshot.BRANCH)
+    raw["oneshot"]["stage"] = "build"
+    plan = oneshot_measure_plan.checked(measure_plan(free_port()), raw, sliced.repo)
+    monkeypatch.setattr(oneshot_measure, "input_plan", lambda _: ("head", plan))
+    monkeypatch.setattr(oneshot_measure, "has", lambda *_: False)
+    folder = oneshot.RUNS / "spec-budget-S1"
+    root = folder / "smoke"
+    cache = root / "total/0123456789abcdef"
+    cache.mkdir(parents=True)
+    (cache / oneshot_smoke.DONE).touch()
+    monkeypatch.setitem(oneshot_smoke.LAST_KEYS, root, ("head", None, {"total": cache.name}))
+    agent = folder / "measure-app/agent/smoke"
+    (agent / "input").mkdir(parents=True)
+    (agent / "input/input.json").write_text('{"url":"https://example.test/input"}', encoding="utf-8")
+    (agent / "dub13.log").touch()
+    stage, = oneshot_measure.shown(raw)["measure"]["smoke_status"]
+    assert stage["cached"] and stage["verified"]
+    assert oneshot_episode_listen.history(raw)["url"] == "https://example.test/input"
+    raw["oneshot"]["active_slice"] = "S2"
+    stage, = oneshot_measure.shown(raw)["measure"]["smoke_status"]
+    assert not stage["cached"] and not stage["verified"]
+    with pytest.raises(ValueError, match="dub13"):
+        oneshot_episode_listen.history(raw)
+    assert folder.is_dir() and not oneshot.WORK.exists()
 
 
 def test_a_slices_deferred_contract_checks_are_its_own(sliced):

@@ -21,6 +21,7 @@ import pytest
 from fastapi import HTTPException
 
 from main import oneshot_measure as measure, oneshot_needs, oneshot_spec, release, specs
+from main.oneshot_eval_view import SMOKE_KEYS, evaluation_view
 from test_main import no_machine_settings  # noqa: F401 — the fixture is autouse
 from test_oneshot_build import APP, built_world, check, git, measure_plan, o, report, sheet, spec, to_build, write  # noqa: F401
 from test_oneshot_spec import DESIGN, PROFILE, REQS, world  # noqa: F401 — `world` is a fixture
@@ -163,6 +164,8 @@ assert "GOOGLE_API_KEY" not in os.environ
     assert not oneshot_needs.server_only({gemini, google}, plan["inputs"])
     turn = Turn()
     assert oneshot_smoke.smoked(tree, turn, spec()) == ""
+    stage, = measure.shown(spec())["measure"]["smoke_status"]
+    assert stage["verified"] and stage["cached"]
     assert "M3" in str(turn.events) and value not in str(turn.events)
     assert "server-only" in measure.oneshot_build.build_text(spec())
 
@@ -348,6 +351,149 @@ def test_ram_defaults_and_overrides(at_measure):
             with pytest.raises(ValueError, match="ram_gb"):
                 measure.checked(plan, s, tree)
         del source["resources"]
+
+
+def test_metric_cost_tiers(plan_only):
+    tree, plan, s = plan_only
+    metric = plan["metrics"][0]
+
+    def tier():
+        return measure.checked(plan, s, tree)["metrics"][0]["cost_tier"]
+
+    assert tier() == "free_deterministic"
+    s["oneshot"]["design"]["outside"] = [{"id": "X1"}]
+    metric["calls"] = ["X1"]
+    assert tier() == "paid_external"
+    metric["person"] = True
+    plan["during"] = [{**plan["inputs"][0]["guide"][0], "metrics": [metric["id"]]}]
+    assert tier() == "owner"
+    metric["cost_tier"] = "free_local"
+    assert tier() == "free_local"
+    metric["cost_tier"] = "unknown"
+    with pytest.raises(ValueError, match="cost_tier"):
+        tier()
+
+
+def test_evaluation_view_during_build_and_repair(plan_only, monkeypatch):
+    tree, plan, s = plan_only
+    s.update(repo="fixture", worktree=str(tree))
+    o = s["oneshot"]
+    o.update(stage="build", working="build", cases=[["x", "y", "z"]], contract=["tests.py"])
+    monkeypatch.setattr(measure.oneshot, "WORK", tree)
+    monkeypatch.setattr(measure.oneshot, "RUNS", tree / "old")
+    monkeypatch.setattr(measure, "input_plan", lambda _: ("new", measure.checked(plan, s, tree)))
+    monkeypatch.setattr(measure, "has", lambda *_: False)
+    smoke = tree / "old/spec-fixture/smoke/total/0123456789abcdef"
+    smoke.mkdir(parents=True)
+    monkeypatch.setitem(SMOKE_KEYS, smoke.parents[1], ("new", None, {"total": smoke.name}))
+    (smoke / "smoke.log").write_text("unmasked launch secret", encoding="utf-8")
+    assert measure.shown(s)["measure"]["smoke_status"][0]["log_tail"] == ""
+    (smoke / "smoke.log").write_text("x" * 1_100_000 + " password=private 완료", encoding="utf-8")
+    (smoke / ".smoke-done").touch()
+    view = measure.shown(s)["measure"]
+    assert view["plan"]["metrics"][0]["cost_tier"] == "free_deterministic"
+    stage = view["smoke_status"][0]
+    assert stage["cached"] and stage["verified"] and smoke.exists()
+    assert len(stage["log_tail"]) == 400 and "private" not in stage["log_tail"] and stage["log_tail"].endswith("완료")
+    (smoke / ".smoke-done").unlink()
+    eye = {"usd": 0.25}
+    o.update(stage="measure", built_head="new", fix="measure", spend={"usd": 2.0},
+             measures=[{"n": 1, "head": "old", "owner": {"approve": True, "ts": 12, "note": "ok"}},
+                       {"n": 2, "head": "new", "status": "failed", "episode": "total",
+                        "episodes": [{"id": "total", "eye": eye, "ear": {"usd": 0.1}}],
+                        "eye": {**eye, "episode": "total"}, "metrics": [{"id": "total_ok", "ok": True}]}],
+             cut_measures=[{"n": 3, "why": "password=private", "folder": "private", "episodes": [{"id": "total"}]}])
+    view = measure.shown(s)["measure"]
+    assert not view["smoke_status"][0]["cached"]
+    assert view["tracks"][0]["status"] == "failed" and view["tracks"][0]["free_passed"] == 1
+    assert view["owner_approval"] == {"n": 1, "head": "old", "ts": 12, "note": "ok", "stale": True}
+    assert view["contract_summary"] == {"cases": 1, "files": 1, "after_measure": {}}
+    assert view["eval_spend"]["eval_usd"] == 0.35 and view["eval_spend"]["measured_usd"] == 2
+    assert view["cut_measures"][0]["episode"] == "total" and "private" not in str(view["cut_measures"])
+
+
+def test_repair_board_uses_the_plan_revision_and_falls_back_to_the_last_build(at_measure):
+    tree, _ = at_measure
+    built = o()["built_head"]
+    plan = json.loads((tree / ".wiki/measure.json").read_text(encoding="utf-8"))
+    plan["episodes"][0]["minutes"] = 2
+    write(tree, ".wiki/measure.json", json.dumps(plan, ensure_ascii=False))
+    git(tree, "commit", "-am", "revise the running time")
+    oneshot_spec.saved("budget", oneshot={"fix": "measure", "working": "build"})
+    view = measure.shown(spec())
+    assert view["measure"]["head"] == view["measure_secrets"]["head"] == git(tree, "rev-parse", "HEAD") != built
+    assert view["measure"]["tracks"][0]["minutes"] == 2
+    write(tree, ".wiki/measure.json", "{")
+    git(tree, "commit", "-am", "unfinished plan")
+    view = measure.shown(spec())
+    assert "measure_secrets" not in view and view["measure"]["head"] == built
+    assert view["measure"]["tracks"][0]["minutes"] == 1 and view["measure"]["smoke_status"][0]["id"] == "total"
+
+
+@pytest.mark.parametrize("state, expected", [
+    ({}, "ready"),
+    ({"cut_measures": [{"n": 1}], "stopped": {"reason": "measure"}}, "stopped"),
+    ({"measures": [{"status": "stale"}], "stopped": {"reason": "measure"}}, "stale"),
+    ({"stage": "build", "stopped": {"reason": "gate"}}, "stopped"),
+    ({"working": "measure"}, "running"),
+])
+def test_track_status_before_and_between_runs(plan_only, state, expected):
+    tree, plan, s = plan_only
+    view = evaluation_view({"stage": "measure", "working": None, **state}, measure.checked(plan, s, tree), None)
+    assert view["tracks"][0]["status"] == expected
+
+
+def test_track_approvals_follow_each_owner_decision_in_order(plan_only):
+    tree, plan, s = plan_only
+    plan = measure.checked(plan, s, tree)
+    first = {"id": "total", "owner": {"approve": True}}
+    runs = [{"head": "a", "episodes": [first]},
+            {"head": "b", "episodes": [{"id": "total"}], "owner": {"approve": False}}]
+    o = {"stage": "measure", "built_head": "b", "measures": runs}
+    track, = evaluation_view(o, plan, None)["tracks"]
+    assert track["approved_head"] is None and track["status"] == "failed"
+    first["owner"]["approve"] = False
+    runs[1] = {"head": "b", "owner": {"approve": True, "note": None}, "metrics": [{"id": "total_ok", "ok": True}]}
+    view = evaluation_view(o, plan, None)
+    assert view["owner_approval"]["note"] == ""
+    track, = view["tracks"]
+    assert track["approved_head"] == "b" and track["status"] == "approved" and track["metrics_passed"] == 1
+
+
+def test_partial_rerun_keeps_prior_tracks_latest_passes():
+    plan = {"episodes": [{"id": "video", "what": "video", "minutes": 1, "metrics": ["frames", "judge"]},
+                         {"id": "live", "what": "live", "minutes": 1, "metrics": ["delay"]}],
+            "metrics": [{"id": "frames", "cost_tier": "free_local"}, {"id": "judge", "cost_tier": "paid_external"},
+                        {"id": "delay", "cost_tier": "free_local"}]}
+    runs = [{"head": "a", "episodes": [{"id": "video"}], "metrics": [{"id": "frames", "ok": False}]},
+            {"head": "b", "episodes": [{"id": "video", "owner": {"approve": True}}, {"id": "live"}],
+             "metrics": [{"id": "frames", "ok": True}, {"id": "judge", "ok": True}, {"id": "delay", "ok": False}]},
+            {"head": "c", "from": "live", "status": "partial", "episodes": [{"id": "live"}],
+             "metrics": [{"id": "delay", "ok": True}]}]
+    video, live = evaluation_view({"stage": "measure", "measures": runs}, plan, None)["tracks"]
+    assert video["status"] == "approved" and video["metrics_passed"] == 2
+    assert video["free_passed"] == video["paid_passed"] == live["metrics_passed"] == 1
+
+
+def test_ordered_tracks_follow_the_running_approval_and_preserve_prior_approval():
+    plan = {"episodes": [{"id": key, "what": key, "minutes": 1, "metrics": [key]}
+                         for key in ("video", "sound", "live")],
+            "metrics": [{"id": "video", "cost_tier": "free_local"}, {"id": "sound", "cost_tier": "paid_external"},
+                        {"id": "live", "cost_tier": "owner", "person": True}]}
+    o = {"stage": "measure", "working": "measure", "built_head": "new",
+         "design": {"tests": [{"test_name": "test_sync", "after_measure": {
+             "classname": "video", "file": "test.py", "episode": "sound"}}]},
+         "measures": [{"head": "old", "status": "failed", "episode": "sound", "mode": "auto",
+                       "metrics": [{"id": "video", "ok": True}, {"id": "sound", "ok": False}],
+                       "episodes": [{"id": "video", "owner": {"approve": True}}, {"id": "sound", "ok": False}]}]}
+    live = {"episode": "sound"}
+    view = evaluation_view(o, plan, live)
+    assert [t["status"] for t in view["tracks"]] == ["approved", "running", "queued"]
+    assert view["tracks"][0]["approved_head"] == "old" and view["tracks"][0]["free_passed"] == 1
+    assert view["tracks"][1]["paid_total"] == 1 and view["tracks"][2]["owner_total"] == 1
+    assert view["contract_summary"]["after_measure"] == {"sound": ["test_sync"]}
+    live["approval"] = {"key": "pending"}
+    assert evaluation_view(o, plan, live)["tracks"][1]["status"] == "needs_owner"
 
 
 def test_the_plan_names_each_step_its_copied_value_and_every_outside_call(plan_only):

@@ -36,6 +36,14 @@ MAX_TALK = 4_000
 router = APIRouter()
 
 
+def existing_folder(spec: dict) -> Path:
+    """Read the same folder as the active store without migrating it during a poll."""
+    name = f"spec-{spec['repo']}"
+    if active := oneshot_slice.current(spec):
+        name += f"-{active['id']}"
+    return oneshot.folder(name, read_only=True)
+
+
 def store(repo: str) -> oneshot.Store:
     """The lane's store: the active slice's while a slice's lane runs (key `spec:<repo>:<sid>`), else the run's
     (`spec:<repo>`), whose workers run in the screen lane so a screen turn reads the run's own record."""
@@ -808,6 +816,8 @@ work.READABLE.append(recorded)
 
 def view(spec: dict) -> dict:
     o = spec["oneshot"]
+    if "spend" in o:
+        o = {**o, "spend": oneshot.ledger(o["spend"])}
     # `worktree`: where the run's work turns go, so the screen follows them live as maintenance does.
     out = {"repo": spec["repo"], "oneshot": o, "requirements": spec.get("requirements") or [],
            "worktree": spec.get("worktree") or "", **summary(spec)}
