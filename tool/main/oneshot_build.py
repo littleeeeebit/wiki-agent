@@ -30,6 +30,7 @@ from fastapi import HTTPException
 from . import (connect, oneshot, oneshot_android, oneshot_calls, oneshot_escalate, oneshot_logs, oneshot_lost,
                oneshot_needs, oneshot_owner_data, oneshot_pins, oneshot_spec, oneshot_switch, runtime, specs, work)
 from .oneshot_measurement_evidence import measured, missing_evidence
+from .oneshot_ui_text import MOCK_SCOPE, SCREEN_SCOPE
 from .oneshot_contract import (Remeasure, candidate_changed, cases, deferred, evidence_contract, green,
                                named as named, planned, red, reported)
 from .oneshot_pins import pinned as pinned
@@ -298,6 +299,9 @@ def send(repo: str, stage: str, text: str, held=None) -> None:
         text = oneshot_owner_data.begin(repo, path, store, turn.token, text, note, chat, turn)   # before the send
         if getattr(turn, "disk_floor", None):
             return oneshot_owner_data.unsent(repo, store, path, turn, release)
+        # A gate retry may start a fresh chat with only the refusal.
+        if stage == "build-front" and SCREEN_SCOPE not in text:
+            text = SCREEN_SCOPE + (MOCK_SCOPE if (o.get("front") or {}).get("ui_improve") else "") + text
         work.begin(path, chat, lead + text, release, turn)
         oneshot_switch.taken(store, "build")   # the session keeps it from here
     except BaseException as exc:

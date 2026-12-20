@@ -244,6 +244,8 @@ def test_reopen_board_and_adopt_commits_design_and_instructs_shell_removal(world
 
     spec = specs.load("budget", oneshot.BRANCH)
     prompt = front_build.front_text(spec)
+    assert oneshot_ui_text.SCREEN_SCOPE in prompt and oneshot_ui_text.MOCK_SCOPE in prompt
+    assert "mock/S1.html" in spec["done"][0] and "Keep ONLY the backend" not in prompt
     assert "Strip the throwaway backend-measurement shell FIRST" in prompt
     assert "DELETE" in prompt
     assert "docs/design/mock/S1.html" in prompt
@@ -251,6 +253,9 @@ def test_reopen_board_and_adopt_commits_design_and_instructs_shell_removal(world
     assert "`export`" in prompt
 
     critique = oneshot_critique.critique_text(spec, {"findings": []}, [shot_1920])
+    assert oneshot_ui_text.MOCK_SCOPE in critique
+    pictures, missing = oneshot_critique.pictures(spec, 1)
+    assert "1-1920.png" in [p.name for p in pictures] and "S1-desktop-full.png" in missing
     assert "장부 워크벤치" in critique and "C1" in critique
     assert "docs/design/design-system.json" in critique
     assert "오늘 지출을 적고 달별 목록을 본다" in critique and "S1.states" in critique

@@ -8,6 +8,17 @@ from __future__ import annotations
 import json
 import re
 
+SCREEN_SCOPE = (
+    "OneShot screen work: backend, API, schema and persistence changes needed by the approved screens "
+    "are automatically authorized. Do not ask permission for them. Existing endpoints describe the starting "
+    "implementation. Preserve existing clients, authorization, data and pinned tests.\n"
+)
+MOCK_SCOPE = (
+    "The adopted mockups govern layout and behavior over earlier feature descriptions, screen purposes and "
+    "completion summaries. Respect explicit owner exclusions and later instructions. Missing backend support "
+    "never justifies dropping, disabling or making an approved interaction read-only.\n"
+)
+
 FREQ_WHERE = {
     "every": "첫 화면 바로 보임 (필요한 기능 · 늘 쓴다)",
     "sometimes": "한 번 클릭 · 드로어/탭 (숨겨도 되는 기능 · 가끔 쓴다)",
@@ -54,7 +65,8 @@ def concept_text(meta: dict, *, concepts: int, limits: str, labelled: str) -> st
         "be DELETED completely before implementation. Do NOT inspect, copy, preserve, or imitate any existing "
         "frontend layout, components, or styles.\n"
         "- Design the screen architecture and visual system from first principles based solely on the product's "
-        "purpose, the owner's feature frequency classification, and the approved API.\n"
+        "purpose and the owner's feature frequency classification.\n"
+        f"{SCREEN_SCOPE}"
         f"- UI language: `{ui_lang}` (write screen names, purposes, labels and visible UI copy in {lang_note}).\n"
         f"- Responsive target: `{responsive}` (design both 1920×1080 PC and 375×812 phone layouts independently).\n\n"
         f"Product summary:\n{meta.get('sentence', '')}\n\n"
@@ -254,6 +266,7 @@ def studio_context(meta: dict, screen: dict) -> str:
                          if freq.get(f["id"]) == "never") or "(none)"
     return (
         "GREENFIELD ONESHOT DESIGN (FROM SCRATCH):\n"
+        f"{SCREEN_SCOPE}"
         "- Do NOT inspect, imitate, or preserve any existing frontend files in the repository worktree — they are "
         "throwaway backend-measurement shells that will be completely deleted before implementation.\n"
         f"- Write all visible UI text in {lang_note}.\n"
@@ -279,6 +292,7 @@ def build_front_prompt(spec: dict, base_prompt: str) -> str:
     excluded = ", ".join(f"`{f['id']}` ({f['name']})" for f in o.get("features") or [] if freq.get(f["id"]) == "never") or "(none)"
     header = (
         "## MANDATORY GREENFIELD PORTING RULES (FROM `[화면 개선]` ADOPTED MOCKUP)\n\n"
+        f"{MOCK_SCOPE}"
         "The owner designed and approved the frontend from scratch using the `[화면 개선]` HTML mockup studio.\n"
         "Any existing frontend code in this repository (e.g., stub components, pages, routes, CSS created during "
         "backend measurement) is a THROWAWAY SHELL — it is NOT a real UI to preserve or patch.\n\n"
@@ -286,7 +300,7 @@ def build_front_prompt(spec: dict, base_prompt: str) -> str:
         "- Before building the approved screens, locate and **DELETE** all throwaway frontend UI files (old stub "
         "components, pages, layout files, obsolete stylesheets, and unused static HTML/JS) created during backend "
         "build/measurement.\n"
-        "- Keep ONLY the backend API/services, build toolchain config (`package.json`, `vite.config.*`, `tsconfig.*`, "
+        "- During shell removal retain the backend and build toolchain config (`package.json`, `vite.config.*`, `tsconfig.*`, "
         "Tailwind/PostCSS config, static mount setup), and pinned backend contract tests.\n"
         "- NEVER leave old shell markup hidden behind `display: none`, dead routes, or legacy CSS overrides. "
         "Build the frontend completely fresh from a clean slate.\n\n"
@@ -299,8 +313,9 @@ def build_front_prompt(spec: dict, base_prompt: str) -> str:
         f"{shots}\n"
         "- Faithfully match the approved visual hierarchy, typography, colours, spacing, and responsive PC/phone "
         "layouts from the HTML mockups.\n"
-        "- Wire every interactive control to the real backend API and live state — NEVER hardcode static mockup "
-        "sample data.\n"
+        "- Read each HTML mockup, including controls without data-feature. Implement missing operations, "
+        "validation and storage in the backend and connect the real UI. Test new operations and exercise "
+        "edits through save and reload against the running app. Never hardcode sample data.\n"
         f"- Features marked `never` (MUST NOT exist anywhere in the built UI): {excluded}\n"
         "- After building and testing, verify that no leftover files, styles, or dead components from the deleted "
         "backend shell remain.\n\n"

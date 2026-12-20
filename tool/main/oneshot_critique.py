@@ -24,6 +24,7 @@ from . import oneshot, oneshot_brief as brief, oneshot_build, oneshot_desktop, o
     oneshot_screens as screens, oneshot_spec
 from .oneshot_profile import kinds_of, shape
 from .oneshot_sheet import KIND_NAMES
+from .oneshot_ui_text import MOCK_SCOPE, SCREEN_SCOPE
 from .query import ROOT
 
 CRITIC_PROMPT = (ROOT / "tool/prompts/oneshot-critic.md").read_text(encoding="utf-8")
@@ -63,9 +64,19 @@ def pictures(spec: dict, n: int) -> tuple[list[Path], list[str]]:
     missing or reached through a link: a round the critic cannot see whole is never judged."""
 
     o, base = spec["oneshot"], oneshot_spec.store(spec["repo"]).folder
-    names = [f"{s['id']}-{v}-{state}.png" for state in STATES for s in o["front"]["screens"]
-             for v in front_build.views(o["profile"])][:MAX_IMAGES]
-    found = {name: oneshot_spec.within(base, "build", f"r{n}", name) for name in names}
+    views = front_build.views(o["profile"])
+    names = [f"{s['id']}-{v}-{state}.png" for state in STATES for s in o["front"]["screens"] for v in views]
+    refs = {}
+    if ui := o["front"].get("ui_improve"):
+        from . import ui_improve
+        full = len(views) * len(o["front"]["screens"])
+        for s in o["front"]["screens"]:
+            for v in views:
+                ref = f"{s['id'][1:]}-{1920 if v == 'desktop' else 375}.png"
+                refs[ref] = oneshot_spec.within(ui_improve.RUNS, ui.get("repo", spec["repo"]), ui["run_id"], "adopted", ref)
+        names[full:full] = refs
+    found = {name: refs[name] if name in refs else oneshot_spec.within(base, "build", f"r{n}", name)
+             for name in names[:MAX_IMAGES]}
     return [p for p in found.values() if p and p.is_file()], [k for k, p in found.items() if not (p and p.is_file())]
 
 
@@ -92,7 +103,12 @@ def critique_of(value, spec: dict) -> list[dict]:
 
 def critique_text(spec: dict, look: dict, shown: list[Path]) -> str:
     o = spec["oneshot"]
-    return ("Judge the built frontend from its screenshots, attached in this order:\n\n"
+    scope = SCREEN_SCOPE
+    if o["front"].get("ui_improve"):
+        scope += MOCK_SCOPE + (
+            "Images named N-1920.png or N-375.png are the approved desktop or phone references for screen SN. "
+            "Compare each full state to its reference. Report missing approved controls as high severity.\n")
+    return (scope + "Judge the built frontend from its screenshots, attached in this order:\n\n"
             + "\n".join(f"{i}. `{p.name}`" for i, p in enumerate(shown, 1))
             + f"\n\nThe approved R2 sheet:\n\n{screens.sheet(spec, lambda sid, v: f'{sid}-{v}-full.png')}\n\n"
             f"The owner's frequency map: {json.dumps(o['frequency'], ensure_ascii=False)}\n\nThe chosen palette: "

@@ -150,6 +150,11 @@ again from the new map, and R2 is shown whole, not as a difference.
 
 ### Build
 
+OneShot authorizes backend, API and storage changes needed by the approved
+screens on every build and repair. The adopted mockup governs interactions
+when an earlier summary describes fewer controls. Existing clients and pinned
+contract tests still have to pass. Maintenance keeps its separate opt-in.
+
 R2's approval sends one write turn (stage `build-front`, run like the
 backend's through `oneshot_build.send`) the approved screen map, states,
 chosen palette and the frequency map; the spec's `done` becomes one item per
@@ -236,6 +241,8 @@ and records, per shot:
   itself in view (high).
 - Across every screen, no `never` feature is present and every other feature
   is present somewhere (high).
+- For an adopted HTML mockup with visible editable fields, losing every
+  editable field in the built full state at that viewport is high severity.
 
 Each shot is `<screen>-<viewport>-<state>.png` under the run's folder,
 `build/r<n>/`, one `n` per checked build. The mechanical findings are
@@ -271,7 +278,8 @@ first:
   default, Claude or Codex. A refused or failed image turn stops the run with
   `critique`; it is never treated as a critique that saw nothing wrong.
 - The turn carries the latest round's shots, every screen's `full` state
-  first, then `empty`, `error` and `loading`, at most 24 images, each named
+  first, then the adopted reference screenshots when present, then
+  `empty`, `error` and `loading`, at most 24 images, each named
   in the text in the order attached. A round with one of those shots missing,
   or reached through a link or a junction, is never judged: the run goes
   back to `build-front`, and `[재개]` shoots again.

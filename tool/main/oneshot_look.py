@@ -468,10 +468,16 @@ def _looked(tree: Path, cmd: str, front: dict, frequency: dict, ops: list[str], 
                     if data_state == "full":
                         seeded(tree, url)
                     for s in front["screens"]:
+                        mock = None
+                        if front.get("ui_improve") and data_state == "full":
+                            from .oneshot_spec import within
+                            mock = within(tree, "docs", "design", "mock", f"{s['id']}.html")
+                            if not mock or not mock.is_file():
+                                raise LaunchFailed("mock", f"{s['id']} 채택 목업을 읽을 수 없다")
                         for view in views:
                             for state in states:
                                 halted(stopped)   # a stop ends the look: the app and the browser go below
-                                findings += shot(browser, url, s, view, state, api, folder, shown, hide)
+                                findings += shot(browser, url, s, view, state, api, folder, shown, hide, mock)
                     if data_state == "full":
                         for view in views:
                             findings += placement(browser, url, front, frequency, view, api, stopped)
@@ -618,8 +624,23 @@ def same_picture(page, hide: dict[str, str], picture: str) -> str:
     return "찍는 동안 화면이 다른 문서로 바뀌어 비밀 값이 보이지 않는지 확인하지 못했다"
 
 
+EDITABLE = ("input:visible:enabled:not([readonly]):not([type=button],[type=submit],[type=reset],[type=image]), "
+            "textarea:visible:enabled:not([readonly]), select:visible:enabled, [contenteditable=true]:visible")
+
+
+def mock_fields(browser, mock: Path, viewport: dict) -> int:
+    """Compare rendered fields without running the mock's scripts or fetching external resources."""
+    page = browser.new_page(viewport=viewport, java_script_enabled=False)
+    try:
+        page.route("**/*", lambda route: route.abort())
+        page.set_content(mock.read_text(encoding="utf-8"), timeout=PAGE_MS)
+        return page.locator(EDITABLE).count()
+    finally:
+        page.close()
+
+
 def shot(browser, url: str, s: dict, view: str, state: str, api: re.Pattern, folder: Path, shown: dict,
-         hide: dict[str, str] | None = None) -> list[dict]:
+         hide: dict[str, str] | None = None, mock: Path | None = None) -> list[dict]:
     """One screen shot. With `hide`, the page is still while it is read and shot, and a screen that could show
     one of its values is a high finding and is never shot, since the critic sends its picture to a model."""
 
@@ -635,6 +656,9 @@ def shot(browser, url: str, s: dict, view: str, state: str, api: re.Pattern, fol
                 errors += [why for why in [same_picture(page, hide, picture)] if why]
         wide = page.evaluate("document.documentElement.scrollWidth") > VIEWPORTS[view][0]
         if state == "full":
+            if mock and not page.locator(EDITABLE).count():
+                if count := mock_fields(browser, mock, page.viewport_size):
+                    errors.append(f"채택 목업의 입력란 {count}개가 모두 사라졌다. 필요한 백엔드와 저장 동작까지 구현한다.")
             for f in shown:
                 shown[f] = shown[f] or page.locator(f'[data-feature="{f}"]').count() > 0
     finally:
