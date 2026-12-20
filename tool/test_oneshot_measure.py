@@ -180,34 +180,30 @@ except urllib.error.HTTPError:
         def replace():
             assert blocked.wait(30)
             blocked.clear()
-            start = time.monotonic()
             answer = ui.post(route + "M2", json=body)
             assert answer.status_code == 200 and KEY not in answer.text and WRONG not in answer.text
-            return start
 
         for check, old in [(measure.serve_check, "preparing"), (oneshot_smoke.smoked, WRONG)]:
             assert ui.post(route + "M2", json={**body, "value": old}).status_code == 200
             results = []
             child = threading.Thread(target=lambda: results.append(check(tree, Turn(), spec())))
             child.start()
-            start = replace()
+            replace()
             child.join(30)
             assert results == [""], results
-            print(f"{check.__name__} replaced and passed in {time.monotonic() - start:.2f}s")
         oneshot_spec.saved("budget", oneshot={"working": None, "stopped": {"reason": "block", "detail": "402"}})
         assert ui.post(route + "M2", json={**body, "value": WRONG}).status_code == 200
         assert o()["stopped"]["reason"] == "block"
         oneshot_spec.saved("budget", oneshot={"built_head": head, "stage": "measure", "stopped": None})
         measure.start("budget", measure.Start(head=head))
         worker = oneshot._workers["spec:budget"]
-        start = replace()
+        replace()
         worker.join(30)
         oneshot._workers["spec:budget"].join(30)
         assert [m["status"] for m in o()["measures"]] == ["stale", "passed"], o().get("stopped")
         assert not o().get("measure_fails") and not o().get("working")
         assert [status for _, status, _ in calls] == [402, 200, 402, 200, 402, 200, 200]
         assert all(calls[a][2] != calls[b][2] for a, b in [(0, 1), (2, 3), (4, 6)])
-        print(f"measurement replaced and passed in {time.monotonic() - start:.2f}s", calls)
 
 
 def test_rotation_in_the_queue_honours_a_manual_stop_before_relaunch(at_measure):
