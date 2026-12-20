@@ -304,7 +304,14 @@ def estimate(role: str) -> float:
 
 
 def ledger(spend: dict | None) -> dict:
-    return {"usd": 0.0, "seconds": 0.0, "calls": 0, "unknown": 0, "max": {}, "longest": {}, **(spend or {})}
+    out = {"usd": 0.0, "seconds": 0.0, "calls": 0, "unknown": 0, "max": {}, "longest": {},
+           "estimated_usd": 0.0, "subscription_calls": 0, **(spend or {})}
+    if "measured_usd" not in out:
+        # Older mixed totals cannot be split without the original per-call reports.
+        if out["unknown"] and out["usd"]:
+            out["legacy_usd"], out["usd"] = out["usd"], 0.0
+        out["measured_usd"] = out["usd"]
+    return out
 
 
 def charged(spend: dict, role: str, codex: bool, cost, seconds: float, partial: bool = False) -> dict:
@@ -315,15 +322,17 @@ def charged(spend: dict, role: str, codex: bool, cost, seconds: float, partial: 
     spend["longest"] = {**spend["longest"], role: max(seconds, spend["longest"].get(role, 0.0))}
     spend["calls"] += 1
     if codex:
-        return spend
-    if isinstance(cost, (int, float)) and not isinstance(cost, bool):
-        spend["usd"] = round(spend["usd"] + cost, 6)
+        spend["subscription_calls"] += 1
+    reported = type(cost) in (int, float)
+    if reported:
+        spend["measured_usd"] = round(spend["measured_usd"] + cost, 6)
+        if role == "watch":
+            spend["watch_usd"] = round(spend.get("watch_usd", 0.0) + cost, 6)
         spend["max"] = {**spend["max"], role: max(cost, spend["max"].get(role, 0.0))}
-        if partial:
-            spend["usd"], spend["unknown"] = round(spend["usd"] + estimate(role), 6), spend["unknown"] + 1
-    else:
-        spend["usd"] = round(spend["usd"] + max(estimate(role), spend["max"].get(role, 0.0)), 6)
+    if not codex and (partial or not reported):
+        spend["estimated_usd"] = round(spend["estimated_usd"] + estimate(role), 6)
         spend["unknown"] += 1
+    spend["usd"] = round(spend["measured_usd"] + spend["estimated_usd"], 6)
     return spend
 
 

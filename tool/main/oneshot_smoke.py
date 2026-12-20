@@ -25,14 +25,9 @@ import gpu_queue
 SID = re.compile(r"[a-z][a-z0-9_]{0,40}")
 MAX_MINUTES = 60
 DONE = ".smoke-done"   # written last into a stage's output: a stage cut halfway is never reused
+# Let status polls check the same keys without launching Git or the product.
+LAST_KEYS: dict[str, tuple] = {}
 SKIPPED = ("docs/", ".wiki/")   # no stage reads them; `.wiki/measure.json`'s commands are hashed on their own
-# What a repair after a measurement is told (`oneshot_measure.fixing`).
-REPAIR = ("Find the cause in the code against the real services, fix it, and end this turn on a new commit; the "
-          "measurement runs again before any review. "
-          "Leave stages needing server-only secrets to the server. For local stages, make the failure happen "
-          "in the `smoke` stage it belongs to, and run that stage again "
-          "after the fix to see it pass: the build check runs the smoke before the next measurement, and a fault "
-          "the smoke can show is never left to the measurement.")
 
 
 def declared(value) -> dict:
@@ -108,6 +103,10 @@ def smoked(path: Path, run, spec: dict) -> str:
 
     from . import oneshot_measure
 
+    o = spec["oneshot"]
+    if o["stage"] == "measure" and o.get("fix") == "measure":
+        specs.note(run, "실측 수리 후에는 스모크를 건너뛰고 실제 에피소드를 다시 실행합니다.")
+        return ""
     return oneshot_measure.build_check(path, run, spec, stages)
 
 
@@ -115,7 +114,8 @@ def stages(path, run, spec, plan, env, hide, halt) -> str:
     o = spec["oneshot"]
     try:
         smoke, folder = plan["smoke"], oneshot_spec.store(spec["repo"]).folder / "smoke"
-        stage_keys = keys(tree(path), smoke, o.get("contract") or [])
+        head = oneshot_build.head(path)
+        stage_keys = keys(tree(path, head), smoke, o.get("contract") or [])
         revision = o.get("smoke_revision")
         input_key = digest(smoke["input"]["command"])
         if revision:   # a persisted generation, never a secret or a digest of one
@@ -125,6 +125,7 @@ def stages(path, run, spec, plan, env, hide, halt) -> str:
                                                   and x["env"] == revision["env"] for x in plan["inputs"]):
                 specs.note(run, f"서버 스모크 환경에 {revision['id']} ({revision['env']}) 적용 · 변경 시각 "
                                 + time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(revision["ts"])))
+        LAST_KEYS[spec["repo"]] = (head, revision, dict(zip((s["id"] for s in smoke["stages"]), stage_keys)))
         data = product.folder(spec) / "data"
         data.mkdir(parents=True, exist_ok=True)
         with gpu_queue.launched("smoke", halt, say=lambda line: specs.note(run, line), **smoke.get("resources", {})):

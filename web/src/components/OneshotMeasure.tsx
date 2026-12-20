@@ -3,6 +3,7 @@ import { Btn } from '@/components/Modal'
 import { OneshotChapters } from '@/components/OneshotChapters'
 import { SwitchModels } from '@/components/OneshotModels'
 import { Track } from '@/components/OneshotTrack'
+import { OneshotEvalBoard } from '@/components/OneshotEvalBoard'
 import { api, type Conflict, type Keep, type MeasureInput, type MeasureRun, type Metric, type ScenarioApproval, type SpecView, type Step } from '@/lib/oneshot'
 
 type Act = (fn: () => Promise<SpecView>) => Promise<boolean>
@@ -48,6 +49,7 @@ function Measure({ repo, view, busy, act }: { repo: string; view: SpecView; busy
           {m.pr && <> 코드는 <a className="underline" href={m.pr.url} target="_blank" rel="noreferrer">PR #{m.pr.number}</a> 초안에 올라가 있다.</>}
         </p>
       </header>
+      <OneshotEvalBoard view={view} />
       {view.stopped && (
         <p role="alert" className="rounded-md bg-wait/10 px-3 py-2">{view.stopped.detail}</p>
       )}
@@ -79,7 +81,7 @@ function Measure({ repo, view, busy, act }: { repo: string; view: SpecView; busy
               : '이제 서버가 백엔드를 다시 띄우고, 사람이 필요한 항목까지 잰다. 끝나면 클립을 직접 듣는다.'}</p>
             {m.plan.during.length > 0 && <><p>[주인 실측 시작]을 누른 뒤, 도는 동안 이것을 한다:</p><Steps steps={m.plan.during} /></>}
           </> : (
-            <p>{m.plan.app ? '서버가 별도 데스크톱에서 실제 PC 프로그램을 실행해 자동으로 잰다. 직접 실측을 시작하면 내 화면에 프로그램 창이 뜬다.'
+            <p>{m.plan.app ? '자동 실측과 직접 실측 모두 내 화면에 실제 PC 프로그램 창이 뜬다. 빌드 검사 창은 보이지 않는다.'
               : '서버가 이 PC 에서 백엔드를 띄워 사람이 필요 없는 항목을 혼자 잰다.'}
               {' '}통과하지 못한 항목은 빌드 에이전트가 고치고 서버가 다시 잰다. 이미 주인 승인을 받았다면 통과 후 바로 리뷰로 넘어간다.
               {m.plan.listen && !m.plan.episodes.some(e => e.evaluation) && ('silent' in m.plan.listen
@@ -199,7 +201,7 @@ function Measuring({ repo, view, busy, act }: { repo: string; view: SpecView; bu
       {m && run && <OneshotChapters repo={repo} head={m.head} runN={run.n} live />}
       {run?.approval ? <ApproveScenario key={run.approval.key} pending={run.approval} repo={repo} act={act} busy={busy} /> :
       <p>{!owner ? (plan?.app
-        ? '서버가 별도 데스크톱에서 실제 PC 프로그램을 실행해 측정 중이다. 소리는 설정의 「실측 프로그램 소리 끄기」를 따른다.'
+        ? '내 화면에 실제 PC 프로그램을 띄워 자동 실측 중이다. 소리는 설정의 「실측 프로그램 소리 끄기」를 따른다.'
         : '서버가 백엔드를 띄워 혼자 잰다. 할 일은 없다.')
         : run?.ended ? '재기는 끝났다. 더 할 일은 없다. 결과가 뜨기를 기다린다.'
           : !run?.cut ? '아직 할 일은 없다. 실측이 시작되면 이 줄이 바뀐다.'
@@ -341,7 +343,7 @@ function Result({ repo, run, busy, act }: { repo: string; run: MeasureRun; busy:
         <summary className="cursor-pointer">{e.id} 평가 결과 {e.owner && (e.owner.approve ? '· 직접 승인' : '· 거절')}</summary>
         {e.owner?.note && <p>{e.owner.note}</p>}
         {e.ear && <p>소리에서 확인한 큰 문제 {e.ear.majors}개</p>}
-        {e.eye && Object.entries(e.eye.scores).map(([k, v]) => <p key={k}>{e.eye?.rubric?.[k] ?? k} · {v}점</p>)}
+        {e.eye?.scores && Object.entries(e.eye.scores).map(([k, v]) => <p key={k}>{e.eye?.rubric?.[k] ?? k} · {v}점</p>)}
       </details>)}
       {run.eye && <div className="flex min-w-0 flex-col gap-2" aria-label="영상 평가 결과">
         <p className="flex flex-wrap items-center gap-2">평가 모델 · {run.eye.model}

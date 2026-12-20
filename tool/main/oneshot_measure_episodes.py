@@ -224,7 +224,7 @@ def set_aside(store, record: dict, out: Path, why: str, text: str, found: dict) 
             folder = moved.name
         except OSError as exc:   # kept where it is; the next run of this number moves it aside (`fresh`)
             errorlog.record("measure-set-aside", exc)
-    kept = {k: record[k] for k in ("n", "head", "ts", "mode", "from", "episodes", "logs", "build") if k in record}
+    kept = {k: record[k] for k in ("n", "head", "ts", "mode", "from", "episodes", "eye", "ear", "logs", "build") if k in record}
     entry = {**kept, "folder": folder, "ended": time.time(), "why": why, "tail": (text or "").strip()[-3000:],
              "notes": str(found.get("notes") or "")[-3000:], "error": str(found.get("error") or "")[-1000:]}
     store.put(cut_measures=[*(store.get().get("cut_measures") or []), entry])

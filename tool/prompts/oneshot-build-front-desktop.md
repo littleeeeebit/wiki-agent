@@ -30,8 +30,8 @@ with the test runner's configuration; these files may not change at all:
 
 <!-- shared:conventions -->
 The server copies the program the gate builds out of this worktree and starts
-the copy unpackaged, without elevation. Automated looks, measurements and
-build checks use a private desktop. Owner rounds use the owner's desktop.
+the copy unpackaged, without elevation. Automated looks and build checks use
+a private desktop. Automatic and owner episodes use the owner's desktop.
 The server's own launches are muted only when the
 owner's setting says so. The program never looks for the desktop it is on and
 never mutes itself. It reads the program's controls through UI Automation and

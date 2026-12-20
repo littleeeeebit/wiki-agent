@@ -67,10 +67,12 @@ The server selects the desktop from the round's purpose before launch.
 Automated checks took focus during games and video playback. Duration
 cannot tell whether an episode needs someone at the keyboard.
 
-- On Windows, `auto` and `serve_check` run the real product on a private
-  desktop. The episode command and its children share that desktop. An
-  isolation failure stops the run. Measurements, logs and retry rules stay
-  the same.
+- On Windows, `oneshot_measure.episode_desktop` opens the product on the
+  owner's screen for real episodes, including automatic retries (#448, #472).
+  The script shares that desktop to drive the app. Console helpers stay hidden.
+- Both startup checks use `oneshot_serve_check.private_desktop` to prevent
+  brief windows taking focus (#630). Both paths can set `ONESHOT_MEASURE=auto`,
+  so the shared process manager requires the caller to supply the desktop.
 - Automated web screenshots use full Chromium in headless mode. Native PC
   previews and screen checks open real windows on a private desktop and
   still require window and image evidence. The owned Android emulator
@@ -189,7 +191,7 @@ Tests show:
 - a measurement stopping at the failed episode with `from`, `episodes` and
   `episode` recorded, the next starting from it, a pass from there starting
   the whole pass, and the whole pass reaching the owner;
-- the server's own launch on a private desktop, heard by default, muted
+- the server's visible episode and private build check, heard by default, muted
   with the setting on, ending when the mute fails, and the owner's round
   heard either way;
 - the measurement screen with no viewer and the running episode shown.
@@ -200,4 +202,4 @@ The full gate passes once after the reviewer allows the merge.
 
 | # | Step | Status |
 | --- | --- | --- |
-| 18 | Trials removed, episodes resumed from the failure, automatic checks on a private desktop, visible owner round, [보기] removed | In progress |
+| 18 | Trials removed, episodes resumed from the failure, private build checks, visible automatic and owner episodes, [보기] removed | In progress |

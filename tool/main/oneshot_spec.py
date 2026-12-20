@@ -34,6 +34,10 @@ MAX_TALK = 4_000
 router = APIRouter()
 
 
+def existing_folder(repo: str) -> Path:
+    return oneshot.folder(f"spec-{repo}", read_only=True)
+
+
 def store(repo: str) -> oneshot.Store:
     def get() -> dict:
         return spec_of(repo)["oneshot"]
@@ -696,6 +700,8 @@ work.READABLE.append(recorded)
 
 def view(spec: dict) -> dict:
     o = spec["oneshot"]
+    if "spend" in o:
+        o = {**o, "spend": oneshot.ledger(o["spend"])}
     # `worktree`: where the run's work turns go, so the screen follows them live as maintenance does.
     out = {"repo": spec["repo"], "oneshot": o, "requirements": spec.get("requirements") or [],
            "worktree": spec.get("worktree") or "", **summary(spec)}

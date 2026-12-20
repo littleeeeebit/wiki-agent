@@ -29,7 +29,7 @@ from . import adapter_file, release_verify
 from . import github_release, oneshot_build, oneshot_calls, oneshot_ci, oneshot_device, oneshot_needs, oneshot_spec
 from . import oneshot_owner_data, oneshot_publish, pr_text, release, release_desktop, specs
 from .oneshot_ci import ci_gate as ci_gate
-from .oneshot_profile import kinds_of
+from .oneshot_profile import kinds_of, ledger
 from .query import ROOT
 
 README_PROMPT = (ROOT / "tool/prompts/oneshot-readme.md").read_text(encoding="utf-8")
@@ -732,7 +732,7 @@ def summary(spec: dict) -> dict:
             "gates": [{"gate": g, "rounds": (o.get(g) or {}).get("round", 0), "reading": reading.get(g) or [],
                        "edited": sorted({i for e in reading.get(g) or [] for i in e.get("edited") or []})}
                       for g in ("r1", "r2", "r3")],
-            "spend": o.get("spend") or {}, "critiques": len(o.get("critiques") or []),
+            "spend": ledger(o.get("spend")), "critiques": len(o.get("critiques") or []),
             "looks": len(o.get("looks") or []), "apk": o.get("apk"), "installer": o.get("installer"), "calls": oneshot_calls.summary(spec),
             "ci": (o.get("profile") or {}).get("visibility") == "public" and (o.get("profile") or {}).get("ci") == "github-actions"}
 

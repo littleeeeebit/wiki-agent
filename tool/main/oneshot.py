@@ -141,11 +141,13 @@ class Store:
         return current.get("profile") if self.active(current) else None
 
 
-def folder(name: str) -> Path:
+def folder(name: str, *, read_only: bool = False) -> Path:
     """A stage folder outside every repository; one an older version left in `raw/oneshot` moves there."""
     old, new = RUNS / name, (WORK or RUNS) / name
     with _lock:   # every caller in this process keeps the folder the first one chose
         if WORK and name not in _stay and old.is_dir() and not new.exists():
+            if read_only:
+                return old
             new.parent.mkdir(parents=True, exist_ok=True)
             try:
                 os.replace(old, new)

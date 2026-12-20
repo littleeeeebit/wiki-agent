@@ -5,9 +5,11 @@ The overall design is in the [overview](0-overview.md). The measurement is
 [step 18](18-real-measurement-episodes.md). This step adds one check to the
 build's check, between the contract tests and the measurement.
 
-Goal. A fault that a short run of the real program would show is found by
-that short run, in minutes, and never by a measurement. A smoke that repeats
-reruns only the stages whose code changed since their output was made.
+The initial smoke catches faults that a short run can expose. A repair made
+at the measurement returns to the real episode after the gate and health
+check. On December 20 the repair of `vtuber-ko-dub` measurement 48 spent
+about 19 minutes in the short dub and failed its progress check before
+the repaired program could process the full video.
 
 ## Why this step exists
 
@@ -105,8 +107,10 @@ without declaring it is not; the measurement still catches what that hides.
 
 ### Where it runs
 
-`oneshot_build.built` runs the smoke after the gate, the pinned cases and
-the health check, and before the run is saved at `measure`. It runs:
+When both `stage` and `fix` are `measure`, `oneshot_smoke.smoked` leaves the
+smoke cache untouched and preserves the episode retry point. The plan,
+contract tests and app health check still have to pass. Other builds run
+the smoke after those checks and before publication. It runs:
 
 - in the built worktree, with the gate's environment (`run_as`);
 - under the GPU queue (`gpu_queue.launched("smoke", ...)`), as the health
@@ -126,14 +130,14 @@ cap (`oneshot_escalate.counted`), as a gate failure does.
 - The build turn writes `smoke` beside `episodes`, as part 7 of
   `tool/prompts/oneshot-measure-contract.md`, and runs the stages its change
   reaches before it finishes.
-- A repair after a measurement (`oneshot_measure.fixing`, text in
-  `oneshot_smoke.REPAIR`) is told to reproduce the measured fault in its
-  smoke stage and see that stage pass before committing the fix.
+- A measurement repair fixes the reported cause and commits the change.
+  The server runs the real episodes again before review.
 
 ## Done when
 
-- On a `vtuber-ko-dub` repair that changes only the converting stage, the
+- On a regular build that changes only the converting stage, the
   smoke log shows receive, separate and diarize reused and converting run.
+- A measurement repair reaches the real episode without running a smoke.
 - A fault of m36's kind (a runner's file the core cannot read) fails the
   smoke and never reaches a measurement.
 - A plan with an invalid `smoke` is refused with the reason, in Korean.

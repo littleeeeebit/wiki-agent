@@ -89,6 +89,7 @@ router = APIRouter()
 # Every read-modify-write of a spec file. Apart from `query._lock`, which the
 # holds take: a gate that runs for minutes never waits on a hold.
 _files = threading.RLock()
+_read_errors: dict[tuple[str, str], tuple] = {}
 
 
 # -- The file ---------------------------------------------------------------
@@ -104,16 +105,26 @@ def file_of(repo: str, sid: str) -> Path:
 def load(repo: str, sid: str) -> dict | None:
     # Windows can refuse a read during replacement; it is not a deleted task.
     with _files:
+        path = file_of(repo, sid)
         try:
-            data = json.loads(file_of(repo, sid).read_text(encoding="utf-8"))
-            if not isinstance(data, dict):
-                return None
-            return None if sid == "eval-workbench" and "history" not in data else data
+            spec = json.loads(path.read_text(encoding="utf-8"))
         except FileNotFoundError:
+            _read_errors.pop((repo, sid), None)
             return None
         except (OSError, ValueError) as exc:
-            errorlog.record("task-read", exc, repo=repo, spec=sid)
+            try:
+                info = path.stat()
+                signature = (type(exc), info.st_mtime_ns, info.st_size)
+            except OSError:
+                signature = (type(exc),)
+            if _read_errors.get((repo, sid)) != signature:
+                _read_errors[repo, sid] = signature
+                errorlog.record("task-read", exc, repo=repo, spec=sid)
             return None
+        _read_errors.pop((repo, sid), None)
+        if not isinstance(spec, dict) or (sid == "eval-workbench" and "history" not in spec):
+            return None
+        return spec
 
 
 def save(spec: dict) -> None:

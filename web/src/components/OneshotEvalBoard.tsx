@@ -1,0 +1,195 @@
+import { useState } from 'react'
+import type { EvalTrack, MeasureRun, MeasureView, Metric, SpecView } from '@/lib/oneshot'
+import { cn } from '@/lib/utils'
+
+const status = {
+  approved: '승인됨', needs_owner: '주인 확인 필요', running: '진행 중', failed: '실패', queued: '대기',
+  ready: '실측 대기', active: '실측 대기', stale: '재실측 필요', stopped: '멈춤',
+}
+const tiers = { free_deterministic: '무료', free_local: '로컬', paid_external: '유료·외부', owner: '사람 필요' }
+const sound: Record<string, string> = {
+  naturalness: '자연스러움', speaker_match: '화자 일치', emotion: '감정', timing: '타이밍', completeness: '누락 여부', clean: '음질',
+}
+const badge = 'rounded bg-secondary px-1.5 py-0.5 text-xs font-medium'
+const column = 'min-w-0 space-y-2 p-4 break-keep'
+const dollars = (value: number) => value > 0 && value < 0.01 ? '$0.01 미만' : `$${value.toFixed(2)}`
+const tier = (m: Metric) => m.cost_tier ?? (m.person ? 'owner' : m.calls?.length ? 'paid_external' : 'free_deterministic')
+const value = (v: number | boolean | null, unit: string) =>
+  v == null ? '값 없음' : typeof v === 'boolean' ? v ? '예' : '아니오' : `${v}${unit}`
+
+function Checks({ measure }: { measure: MeasureView }) {
+  const contract = measure.contract_summary
+  return <section className={column}>
+    <h3 className="text-[15px] font-semibold">① 재귀·사전 테스트</h3>
+    <p className="text-muted-foreground">무료 또는 저비용</p>
+    {measure.smoke_status?.map(s => <div key={s.id} className="space-y-1">
+      <div className="flex flex-wrap items-center justify-between gap-1">
+        <code>{s.id}</code>
+        <span className={cn(badge, s.cached && s.verified !== false && 'text-st-ready')}>
+          {!s.cached ? '실행 필요' : s.verified === false ? '이전 캐시 있음' : '캐시 재사용'}
+        </span>
+      </div>
+      <p className="text-muted-foreground">경로 규칙 {s.owns}개 · 무응답 {s.minutes}분 후 중단</p>
+      {s.log_tail && <details><summary className="cursor-pointer">마지막 출력</summary>
+        <pre className="mt-1 whitespace-pre-wrap text-xs">{s.log_tail}</pre></details>}
+    </div>)}
+    {contract && <div className="space-y-1 border-t border-border pt-2">
+      <p>고정 계약 테스트 {contract.cases}개 · 파일 {contract.files}개</p>
+      {Object.entries(contract.after_measure).map(([id, cases]) => <details key={id}>
+        <summary className="cursor-pointer">{id} 실측 후 검사 {cases.length}개</summary>
+        {cases.map((name, i) => <code key={i} className="block">{name}</code>)}
+      </details>)}
+    </div>}
+  </section>
+}
+
+function Findings({ run, id }: { run: MeasureRun; id?: string }) {
+  const episode = run.episodes?.find(e => e.id === id)
+  const nested = id ? undefined : run.episodes
+  const ear = episode?.ear ?? (id && run.ear?.episode && run.ear.episode !== id ? undefined : run.ear)
+  const eye = episode?.eye ?? (id && run.eye?.episode && run.eye.episode !== id ? undefined : run.eye)
+  return <>
+    {(episode?.error || run.error && (!id || !run.episode || id === run.episode)) &&
+      <p className="text-destructive">{episode?.error || run.error}</p>}
+    {nested?.map(e => <Media key={e.id} ear={e.ear} eye={e.eye} />)}
+    <Media ear={nested?.some(e => e.ear) ? undefined : ear} eye={nested?.some(e => e.eye) ? undefined : eye} />
+  </>
+}
+
+function Media({ ear, eye }: Pick<MeasureRun, 'ear' | 'eye'>) {
+  return <>
+    {!!ear?.major?.length && <div className="space-y-2">
+      <h4 className="font-semibold text-destructive">소리 평가 큰 문제 {ear.majors}개</h4>
+      {ear.major.map((f, i) => <div key={i}>
+        <p className="font-medium">{f.start}–{f.end}초 · {sound[f.kind] ?? f.kind}</p>
+        <p>원본 “{f.original}”</p><p>출력 “{f.output}”</p>
+        {(f.heard || f.why) && <p className="text-muted-foreground">{f.heard || f.why}</p>}
+      </div>)}
+    </div>}
+    {ear?.scores && Object.keys(ear.scores).length > 0 && <p className="text-muted-foreground">{Object.entries(ear.scores).map(([k, v]) =>
+      `${sound[k] ?? k} ${v}점`).join(' · ')}</p>}
+    {!!eye?.major?.length && <div className="space-y-2">
+      <h4 className="font-semibold text-destructive">시각 평가 큰 문제 {eye.majors}개</h4>
+      {eye.major.map((f, i) => <div key={i}>
+        <p className="font-medium">{f.start}–{f.end}초 · {f.watched}</p>
+        <p>관찰한 내용 · {f.seen}</p><p>기대했던 결과 · {f.expected}</p>
+      </div>)}
+    </div>}
+  </>
+}
+
+function Results({ measure, track }: { measure: MeasureView; track?: EvalTrack }) {
+  const episode = measure.plan?.episodes.find(e => e.id === track?.id)
+  const all = measure.plan?.metrics ?? measure.runs.at(-1)?.metrics ?? []
+  const metrics = all.filter(m => !episode || episode.metrics.includes(m.id))
+  const runs = measure.runs.filter(r => !episode || r.episodes?.some(e => e.id === episode.id) ||
+    (!r.episodes?.length && measure.plan?.episodes.length === 1 && track?.status !== 'queued'))
+  const run = runs.at(-1)
+  const previous = runs.at(-2)
+  const rule = episode?.evaluation
+  return <section className={column}>
+    <h3 className="text-[15px] font-semibold">② 실측 기준 {run && <span className="font-mono text-muted-foreground">m{run.n}</span>}</h3>
+    {track && <p>{track.what}</p>}
+    {rule?.criteria.map((c, i) => <p key={i}>{c}</p>)}
+    {rule?.min_score && <p>항목별 {rule.min_score}점 이상</p>}
+    {Object.entries(tiers).map(([key, label]) => {
+      const group = metrics.filter(m => tier(m) === key)
+      if (!group.length) return null
+      return <div key={key} className="space-y-2 border-t border-border pt-2">
+        <span className={badge}>{label}</span>
+        {group.map(m => {
+          const now = run?.metrics?.find(x => x.id === m.id)
+          const before = previous?.metrics?.find(x => x.id === m.id)
+          const pending = !now || (run?.mode === 'auto' && m.person)
+          const delta = !pending && typeof now.value === 'number' && typeof before?.value === 'number'
+            && before.unit === now.unit && !(previous?.mode === 'auto' && before.person)
+            ? Number((now.value - before.value).toPrecision(6)) : null
+          return <div key={m.id}>
+            <p>{m.what} <span className="text-muted-foreground">{m.pass.op} {value(m.pass.value, m.unit)}</span></p>
+            {pending ? <p className="text-muted-foreground">측정 대기</p> : <p className="tabular-nums">
+              <span className={now.ok ? 'text-st-ready' : 'text-destructive'}>
+                {now.ok ? '통과' : '실패'} · {value(now.value, now.unit)}
+              </span>
+              {delta != null && <span className="text-muted-foreground"> · m{previous?.n} 대비 {delta > 0 ? '+' : ''}{delta}{now.unit}</span>}
+            </p>}
+          </div>
+        })}
+      </div>
+    })}
+    {run && <Findings run={run} id={track?.id} />}
+    {previous && <details>
+      <summary className="cursor-pointer">지난 회차와 비교 ({runs.length - 1}회)</summary>
+      {runs.slice(0, -1).reverse().map(r => <div key={r.n} className="mt-2 border-t border-border pt-2">
+        <p className="font-mono">m{r.n} · {r.head.slice(0, 8)}</p>
+        {r.metrics?.filter(x => metrics.some(m => m.id === x.id) && !(x.person && r.mode === 'auto')).map(x =>
+          <p key={x.id}>{x.what} · {value(x.value, x.unit)} · {x.ok ? '통과' : '실패'}</p>)}
+        <Findings run={r} id={track?.id} />
+      </div>)}
+    </details>}
+    {!!measure.cut_measures?.length && <details>
+      <summary className="cursor-pointer">중단된 실측 ({measure.cut_measures.length}회)</summary>
+      {measure.cut_measures.map((c, i) => <p key={i} className="mt-1">
+        m{c.n} · {c.head?.slice(0, 8)} · {c.episode} {c.mode === 'owner' ? '주인' : '자동'} 실측 · {c.reason} {c.error}
+      </p>)}
+    </details>}
+  </section>
+}
+
+function OwnerGate({ measure, active, due }: { measure: MeasureView; active?: EvalTrack; due: boolean }) {
+  const approval = measure.owner_approval
+  return <section className={column}>
+    <h3 className="text-[15px] font-semibold">③ 주인 평가 시점</h3>
+    <p className={due ? 'font-semibold text-wait' : 'text-muted-foreground'}>
+      {due ? '지금 주인 확인이 필요합니다' : '지금은 직접 평가할 일이 없습니다'}
+    </p>
+    {active && <p>{active.id} · {active.owner_gate_summary}</p>}
+    <ol className="list-decimal space-y-1 pl-4">
+      <li>부문별 첫 자동 통과 때 한 번 확인합니다. 전체 승인 방식이면 모든 부문이 통과한 뒤 묻습니다.</li>
+      <li>실패 한도에 닿거나 수리가 막혀 멈추면 진행 여부를 묻습니다.</li>
+      <li>승인한 부문은 직접 다시 평가하기 전까지 자동으로 확인을 요청하지 않습니다.</li>
+    </ol>
+    {approval && <div className="flex flex-wrap gap-1">
+      <span className={cn(badge, 'text-st-ready')}>m{approval.n} · {approval.head.slice(0, 8)} 승인됨</span>
+      {approval.stale && <span className={badge}>이후 코드 변경됨</span>}
+      {approval.note && <p className="w-full">{approval.note}</p>}
+    </div>}
+  </section>
+}
+
+export function OneshotEvalBoard({ view }: { view: SpecView }) {
+  const [selected, select] = useState('')
+  const m = view.measure
+  if (!m?.tracks) return null
+  const active = m.tracks.find(t => t.status !== 'queued' && t.status !== 'approved')
+  const track = m.tracks.find(t => t.id === selected) ?? active ?? m.tracks[0]
+  const due = active?.status === 'needs_owner' || !!m.running?.approval ||
+    (view.stage === 'measure' && !view.working && (!!view.stopped || view.waits))
+  const spend = m.eval_spend
+  return <section aria-label="평가 관제 보드" className="@container rounded-lg border border-border bg-card text-[13px] [overflow-wrap:anywhere]">
+    <div className="flex flex-wrap items-baseline justify-between gap-2 px-4 pt-4">
+      <h2 className="text-[15px] font-semibold">평가 관제 보드</h2>
+      {spend && <p className="tabular-nums text-muted-foreground">
+        구현 실측 API {dollars(spend.measured_usd)} · 평가 실비용 {dollars(spend.eval_usd)} · 구독 턴 {spend.subscription_calls}회
+        {!!spend.unknown_calls && <> · 미보고 {spend.unknown_calls}회</>}
+        {!!spend.estimated_usd && <> · 추정 {dollars(spend.estimated_usd)}</>}
+        {!!spend.legacy_usd && ' · 구분할 수 없는 이전 비용 제외'}
+      </p>}
+    </div>
+    {m.tracks.length > 0 && <div role="group" aria-label="평가 부문" className="flex flex-wrap gap-2 px-4 py-3">
+      {m.tracks.map(t => <button key={t.id} type="button" aria-pressed={track === t} onClick={() => select(t.id)}
+        className={cn('min-h-10 cursor-pointer rounded-md border border-border px-3 py-1 hover:bg-secondary focus-visible:outline-primary',
+          track === t && 'border-primary bg-primary/10')}>
+        <strong>{t.index}. {t.id}</strong>{' '}
+        <span className={cn('text-muted-foreground', t.status === 'failed' && 'text-destructive',
+          (t.status === 'needs_owner' || t.status === 'stale' || t.status === 'stopped') && 'text-wait',
+          t.status === 'approved' && 'text-st-ready', t.status === 'running' && 'text-primary')}>{status[t.status]}</span>
+        {' '}· {t.metrics_passed}/{t.metrics_total}
+      </button>)}
+    </div>}
+    <div className="grid gap-px border-t border-border bg-border *:bg-card @min-[40rem]:grid-cols-[1fr_1.45fr_1fr]">
+      <Checks measure={m} />
+      <Results key={track?.id} measure={m} track={track} />
+      <OwnerGate measure={m} active={active} due={due} />
+    </div>
+  </section>
+}

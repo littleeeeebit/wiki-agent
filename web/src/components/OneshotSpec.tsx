@@ -787,7 +787,8 @@ function Finished({ summary }: { summary: RunSummary }) {
             ['풀 리퀘스트', summary.pr
               ? <a key="pr" href={summary.pr.url} target="_blank" rel="noreferrer" className="underline underline-offset-4">#{summary.pr.number}</a> : '없음'],
             ['걸린 시간', `${hours}시간`],
-            [s.unknown ? `비용 (추정 ${s.unknown}턴 포함)` : '비용', `$${(s.usd ?? 0).toFixed(2)}`],
+            [`에이전트 API (평가 턴 포함${s.legacy_usd ? ', 이전 비용 제외' : ''})`, s.measured_usd == null && s.unknown
+              ? '구분 불가' : `$${(s.measured_usd ?? s.usd ?? 0).toFixed(2)}`],
             ['턴', String(s.calls ?? 0)],
           ] as [string, ReactNode][]).map(([k, v]) => (
             <div key={k} className="flex flex-col-reverse gap-1 bg-card px-[18px] py-4">

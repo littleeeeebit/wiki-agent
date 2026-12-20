@@ -19,7 +19,6 @@ import os
 import re
 import shutil
 import stat
-import tempfile
 import time
 from pathlib import Path
 
@@ -35,9 +34,10 @@ import owner_data
 import disk_guard
 
 from . import (oneshot, oneshot_build, oneshot_escalate, oneshot_measure_app as product, oneshot_measure_episodes,
-               oneshot_needs, oneshot_owner_data, oneshot_logs, oneshot_publish, oneshot_smoke, oneshot_spec, release,
+               oneshot_needs, oneshot_owner_data, oneshot_logs, oneshot_publish, oneshot_spec, release,
                runtime, specs, work)
 from . import oneshot_ear as ear_   # plan 23: the ear
+from . import oneshot_smoke as oneshot_smoke   # Re-export cache state for oneshot_kept.shown.
 from . import oneshot_watch as watch_
 from . import oneshot_chapter_engine as chapters
 from . import oneshot_episode_evaluation as evaluation
@@ -49,6 +49,7 @@ from .oneshot_measure_plan import (HEALTH, IID, MAX_MINUTES, MAX_SERVE_SECONDS, 
 from .oneshot_measure_episodes import TOLD, cut_text, last_cut, oneshot_state, set_aside, failure, failed_metrics  # noqa: F401
 from .oneshot_measurement_evidence import measured, next_mode, owner_approval, ready_for_review
 from .oneshot_publish import commented
+from .oneshot_serve_check import serving
 from .oneshot_measure_stop import HALTS, Halted, disk_failed, halted
 from .query import _lock as work_lock, hold
 
@@ -145,40 +146,11 @@ def serve_check(path: Path, run, spec: dict) -> str:
     return build_check(path, run, spec, serving)
 
 
-def serving(path, run, spec, plan, env, hide, halt) -> str:
-    """At the build's gate: the backend starts and answers its health address, or why not."""
+def episode_desktop(root: Path, name: str):
+    """Show the actual product for every episode, including automatic retries (PRs #448 and #472)."""
+    import desktop_session
 
-    try:
-        log = Path(tempfile.mkdtemp(prefix="oneshot-serve-")) / "serve.log"
-        try:   # a server launch: its GPU place and lease first, the floor too, before its deadline starts
-            for again in (False, True):   # a PC program's first-run setup run to its end, then a start setting up nothing
-                with gpu_queue.launched("serve_check", halt, say=lambda line: specs.note(run, line),
-                                        **plan.get("resources", {})) as holder, \
-                        product.started(spec, plan, path, {**env, product.MODE: "auto"}, halt, log, hide, "auto",
-                                        holder=holder):
-                    oneshot_state.settled(halt, again)
-                if not getattr(halt, "members", None):
-                    break   # a backend keeps no setup to do again
-        finally:
-            error = None
-            for _ in range(40):   # a file the ended backend held a moment ago: Windows lets it go shortly
-                try:
-                    shutil.rmtree(log.parent)
-                    break
-                except FileNotFoundError:
-                    break
-                except OSError as exc:
-                    error = exc
-                    time.sleep(0.25)
-            if log.parent.exists():   # never left quietly: the owner's, not the build's (`RuntimeError`)
-                raise RuntimeError(f"빌드 검사의 임시 로그 폴더 `{log.parent}` 를 지우지 못했다"
-                                   f"{f' ({type(error).__name__}: {error})' if error else ''} — 손으로 지운 뒤 [재개]를 누른다")
-    except ValueError as exc:
-        return masked(str(exc), hide)
-    if specs.dirty(path):   # the HEAD the build passed is the one measured, so the tree stays as committed
-        return "백엔드를 띄우자 작업트리가 바뀌었다 — 백엔드가 쓰는 파일(데이터베이스, 로그)은 .gitignore 에 둔다"
-    specs.note(run, "PC 프로그램이 떠서 상태 주소에 답했다" if "app" in plan else "백엔드가 화면 없이 떠서 상태 주소에 답했다")
-    return ""
+    return desktop_session.look(root, name, disposable=True, own=False)
 
 
 def waiting(record: dict | None) -> bool:
@@ -272,7 +244,7 @@ def measure(repo: str, mode: str | None = None) -> None:
             with gpu_queue.launched(f"measure {n}", halt, floor=how != "owner", ram_gb=None if how == "owner" else ram or None,
                                     ahead=lambda wait: RUNNING[repo].update(gpu=wait)) as holder, \
                     product.started(now, plan, tree, env, halt, raw / "serve.log", hide, how,
-                                    (passed or {}).get("build"), holder=holder) as build:
+                                    (passed or {}).get("build"), holder=holder, desktop=episode_desktop) as build:
                 if build:   # the frozen copy measured: the owner's measurement starts this one, never a new one
                     record["build"] = build
                 try:
@@ -589,7 +561,9 @@ def fixing(spec: dict) -> str:
                f"{json.dumps(last.get('metrics') or [], ensure_ascii=False, indent=2)}\n```\n")
     else:
         return ""
-    return chapters.repair_note(spec, last, folder, specs.SPECS, planned) + why + "\n" + oneshot_smoke.REPAIR + "\n\n" + oneshot_build.build_text(spec)
+    return (chapters.repair_note(spec, last, folder, specs.SPECS, planned) + why
+            + "\nFind the cause against the real services, fix it and commit. The server reruns the real "
+            "measurement before review.\n\n" + oneshot_build.build_text(spec))
 
 
 # -- What the owner does ----------------------------------------------------------------------------------
@@ -623,14 +597,14 @@ class Value(BaseModel):
     kind: str = ""
 
 
-def input_plan(spec: dict) -> tuple[str, dict]:
+def input_plan(spec: dict, *, built_only=False) -> tuple[str, dict]:
     """Smoke reads the current commit, including before the first successful build."""
     o = spec["oneshot"]
     if not spec.get("worktree"):
         raise ValueError("실측 계획을 읽을 작업트리가 없다")
     tree = Path(spec["worktree"])
     building = oneshot_spec.turn_stage(o) in ("tests", "build")
-    head = oneshot_build.head(tree) if building else o.get("built_head")
+    head = oneshot_build.head(tree) if building and not built_only else o.get("built_head")
     if not head:
         raise ValueError("아직 커밋한 실측 계획이 없다")
     return head, planned(tree, spec, head)

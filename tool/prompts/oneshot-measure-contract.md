@@ -1,8 +1,9 @@
 ## The real measurement this build must be ready for
 
-For minimum free system RAM in GiB, add `"resources": {"ram_gb": 20}` to
-`.wiki/measure.json`. Use a finite positive number. Override it on `smoke`
-or individual episodes. Automatic measurement waits for the largest requirement
+Use the queue's default memory checks unless measurements establish a higher
+minimum. Only then declare `resources.ram_gb` as a finite positive number of
+GiB on the affected episode or `smoke`. A top-level value also gates startup
+and applies to every stage by default. Automatic measurement waits for the largest requirement
 in its episode sequence. The owner's run skips the memory check. For agent GPU
 jobs set `WIKI_AGENT_GPU_RAM_GB` in the wrapper's parent environment. An inline
 assignment inside the wrapped command takes effect too late. Never kill existing
@@ -55,8 +56,8 @@ script drives, so the window shows what the script does.
      settings, a sign-in, and any runtime or model it downloads. The server
      keeps that folder from one build to the next, so a download or a sign-in
      is done once. The server freezes the folder and starts the program in a
-     job of its own. In `auto`, the measurement and build check run on
-     a private desktop, muted only when the owner's setting says so.
+     job of its own. In `auto`, the build check stays on a private desktop
+     and real episodes open on the owner's desktop. Both follow the owner's mute setting.
      In `owner`, the owner sees and hears the program on their desktop.
      The program opens its windows and sound as any
      program does; it never looks for the desktop it is on, never mutes
@@ -189,7 +190,7 @@ script drives, so the window shows what the script does.
    video takes. Set it well above the longest quiet stretch, and have a long
    step print its progress. It is never a pass bound.
 7. `smoke`: the program's stages run for real on a short input, which the
-   build check runs before any measurement:
+   build check runs before the first measurement:
    `{"input": {"command": "… {out}"}, "stages": [{"id": "separate",
    "owns": ["worker/runners/dbs/**"], "command": "… {in} {out} {data}",
    "minutes": 15}]}`. `input.command` makes the input once into `{out}`: a
@@ -427,13 +428,13 @@ These hold in every turn, whether or not the owner says them.
    missing.
 6. `serve.command`, or the program `app` names, comes up and answers
    `health` with 200 on the committed HEAD.
-7. Every `smoke` stage passes on the committed HEAD. Run the stages your
-   change reaches locally except those needing a server-only secret. A secret
+7. For a measurement repair, leave smoke aside. After the gate and startup
+   check the server reruns the real episodes. For other builds every `smoke`
+   stage must pass. Run affected stages locally except those needing a server-only secret. A secret
    declared only in the measurement plan is server-only. Never run those
    stages by hand or infer the owner's billing or key status from a shell.
    Complete the required done-report and identify pending server checks
-   separately. The server loads current inputs and runs the smoke before
-   any measurement.
+   separately. The server loads current inputs for its checks.
 
 ## When the review sent this build back
 
