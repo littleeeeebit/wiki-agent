@@ -26,6 +26,7 @@ if __package__ == "tool":  # Root conftest imports tool.verify before tool is on
     sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 import debt  # noqa: E402
+from common import errorlog  # noqa: E402
 from main import repo_tools  # noqa: E402
 import wiki  # noqa: E402
 
@@ -51,6 +52,10 @@ class TransientPending(Pending):
 
 class Failure(RuntimeError):
     """A completed check failed; preserve it and return it to the implementation owner."""
+
+    def __init__(self, reason, tail=""):
+        super().__init__(reason)
+        self.tail = tail
 
 
 def policy(repo, *, project=None):
@@ -539,6 +544,54 @@ def submit(repo, api, head, base_oid, record, receipt, halt, deadline):
             raise
 
 
+def failure_excerpt(log):
+    """Share the repair turn across jobs, even when gh labels the entire job UNKNOWN STEP."""
+    jobs = {}
+    for line in log.splitlines():
+        job, _, body = line.partition("\t")
+        step, _, body = body.partition("\t")
+        body = re.sub(r"^\ufeff?\d{4}-\d\d-\d\dT[\d:.]+Z ", "", body)
+        body = re.sub(r"(?:\x1b|\^\[)\[[0-9;]*m", "", body).strip()
+        if body and not body.startswith(("##[group]", "##[endgroup]", "Post job cleanup")):
+            jobs.setdefault(job, {})[body[:500]] = step
+    parts = []
+    for job, lines in jobs.items():
+        size = min(6000, 24000 // len(jobs))
+        failed = [s for s in lines if s.startswith(("FAILED ", "FAIL ", "ERROR "))]
+        errors = [s for s in lines if re.search(r"^E\s+|Error:|fatal:|##\[error\]|Actual value:|^File .*line ", s)
+                  and not s.startswith("##[error]Process completed with exit code")]
+        names = "\n".join(failed)[:size * 2 // 3]
+        details = "\n".join(errors or list(lines)[-15:])
+        steps = ", ".join(dict.fromkeys(s for s in lines.values() if s != "UNKNOWN STEP"))
+        parts.append(f"[{job[:100]}] {steps[:200]}\n{names}\n" + details[-max(1, size - len(names)):])
+    return errorlog.redact("\n\n".join(parts))[:26000]
+
+
+def failed_jobs(api, row):
+    run_id, attempt = row["databaseId"], row["attempt"]
+    try:
+        log = gh_read(api.repo, "run", "view", str(run_id), "--repo", api.cfg["owner"],
+                      "--attempt", str(attempt), "--log-failed")
+        if excerpt := failure_excerpt(log):
+            return excerpt
+    except (OSError, RuntimeError, subprocess.SubprocessError):
+        pass
+    try:
+        jobs = api.request(f"runs/{run_id}/attempts/{attempt}/jobs?per_page=100")["jobs"]
+        names = [job["name"] + ": " + ", ".join(s["name"] for s in job["steps"] if s["conclusion"] == "failure")
+                 for job in jobs if job["conclusion"] == "failure"]
+        return errorlog.redact("\n".join(names)[:4000])
+    except (OSError, RuntimeError, ValueError, KeyError, TypeError, subprocess.SubprocessError):
+        return ""
+
+
+def ci_failure(api, row, dispatch):
+    reason = f"CI {row['conclusion']} — {row['url']} — 자동 재실행하지 않습니다"
+    if row["conclusion"] == "failure":
+        return Failure(reason, failed_jobs(api, row) if dispatch else "")
+    return Pending(reason)
+
+
 def ci_result(repo, api, head, base_oid, record, receipt, dispatch, deadline, halt):
     def lookup():
         return latest(repo, api, head, base_oid)
@@ -563,8 +616,7 @@ def ci_result(repo, api, head, base_oid, record, receipt, dispatch, deadline, ha
             print(f"CI · {row['status']} · {row.get('conclusion') or '진행 중'} · {row['url']}", flush=True)
             if row["status"] == "completed":
                 if row["conclusion"] != "success":
-                    error = Failure if row["conclusion"] == "failure" else Pending
-                    raise error(f"CI {row['conclusion']} — {row['url']} — 자동 재실행하지 않습니다")
+                    raise ci_failure(api, row, dispatch)
                 return read_ci(lambda: attested(api, api.cfg, row, head, base_oid), dispatch, deadline, halt)
         if not dispatch:
             raise TransientPending("CI가 아직 완료되지 않았습니다")
@@ -789,7 +841,7 @@ def verdict(project, repo, base, command, halt, noted=None, local_only=False, re
         result = {"ok": True, "head": proof["head"], "code": 0, "reason": "", "verification": proof,
                   "tail": "VERIFY_PROOF " + json.dumps(proof)}
     except (RuntimeError, ValueError, OSError, subprocess.SubprocessError) as exc:
-        result = {"ok": False, "head": "", "code": 1, "reason": str(exc), "tail": str(exc),
+        result = {"ok": False, "head": "", "code": 1, "reason": str(exc), "tail": getattr(exc, "tail", "") or str(exc),
                   "pending": not isinstance(exc, Failure), "backend": backend_name, "ci_retryable": isinstance(exc, TransientPending)}
     return {**result, "elapsed_seconds": round(time.monotonic() - started, 3)}
 

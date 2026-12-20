@@ -141,6 +141,12 @@ def _captured(cmd, cwd, halt, env, deadline, owned_jobs, kill, output, reader=No
     except ValueError as exc:
         return None, "", str(exc)
 
+    def stop_reason(pid, now, stuck):
+        still = stalled(pid) if stalled and not (halt.is_set() or stuck) else ""
+        if halt.is_set() or now > deadline or stuck or still:
+            return "사람이 멈춤" if halt.is_set() else STUCK if stuck else still or "검증 실행 시간 제한을 넘었다"
+        return ""
+
     def monitor(pid, wait):
         cut, shown = "", time.monotonic()
         size, grew = 0, shown
@@ -163,9 +169,7 @@ def _captured(cmd, cwd, halt, env, deadline, owned_jobs, kill, output, reader=No
                         reader.seek(max(0, os.fstat(reader.fileno()).st_size - 4096))
                         seen(reader.read())
                 stuck = now - grew > (IDLE_SECONDS if idle is None else idle)
-                still = stalled(pid) if stalled and not (halt.is_set() or stuck) else ""
-                if halt.is_set() or now > deadline or stuck or still:
-                    cut = "사람이 멈춤" if halt.is_set() else STUCK if stuck else still or "검증 실행 시간 제한을 넘었다"
+                if cut := stop_reason(pid, now, stuck):
                     code = None
                     break
         mark(f" cut: {cut}" if cut else f" ended {code}")

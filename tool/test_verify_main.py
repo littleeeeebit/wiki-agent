@@ -1,4 +1,5 @@
-"""Step 3 of the maintenance plan: a fix is tried in the main checkout and main always comes back."""
+"""Maintenance cannot start a trial. Older detached checkouts still have a way back."""
+
 
 import json
 import subprocess
@@ -83,55 +84,27 @@ def pair(tmp_path):
     return main, clone, tree
 
 
-def test_a_verdict_returns_main_to_main_and_reaches_the_maintenance_task(pair):
-    main, clone, tree = pair
-    asked = verify_main.ask(clone, "fix-it", tree, "fix-it")
-    assert asked["commit"] == git(tree, "rev-parse", "HEAD")
-
-    verify_main.start(main)
-
-    assert git(main, "rev-parse", "HEAD") == asked["commit"]
-    assert (main / "app.txt").read_text(encoding="utf-8") == "fixed"
-    assert verify_main.state(main) == {"request": None, "verifying": verify_main.read(main / "raw/verifying.json")}
-    assert verify_main.state(main)["verifying"]["task"] == "fix-it", "the record outlives a crash of the server"
-    with pytest.raises(HTTPException, match="이미 다른 수정"):
-        verify_main.ask(clone, "fix-it", tree, "fix-it")
-
-    verify_main.judge(main, "안 됨", "  still breaks on open  ")
-
+def test_stale_requests_cannot_start_a_trial(pair, monkeypatch):
+    main, _, _ = pair
+    monkeypatch.setattr(verify_main, "WIKI", main)
+    monkeypatch.setattr(verify_main.channels, "MAINTENANCE", False)
+    verify_main.write(main / "raw/verify-request.json", {"task": "old"})
+    assert not verify_main.main_state().get("request")
+    assert {route.path for route in verify_main.router.routes if "POST" in route.methods} == {"/api/verify/main/restore"}
+    with pytest.raises(HTTPException):
+        verify_main.restore(main)
     assert git(main, "branch", "--show-current") == "main"
-    assert (main / "app.txt").read_text(encoding="utf-8") == "broken"
-    assert verify_main.state(main) == {"request": None, "verifying": None}
-    [row] = verify_main.verdicts(clone, "fix-it")
-    assert (row["verdict"], row["note"], row["commit"]) == ("안 됨", "still breaks on open", asked["commit"])
 
 
-def test_start_refuses_a_main_checkout_that_is_off_main_or_dirty(pair):
+def test_only_the_recorded_legacy_trial_can_be_restored(pair):
     main, clone, tree = pair
-    verify_main.ask(clone, "fix-it", tree, "fix-it")
-    (main / "app.txt").write_text("edited", encoding="utf-8")
-    with pytest.raises(HTTPException, match="커밋하지 않은 변경"):
-        verify_main.start(main)
-    git(main, "checkout", "-q", "--", "app.txt")
-    git(main, "switch", "-q", "-c", "other")
-    with pytest.raises(HTTPException, match="main 브랜치"):
-        verify_main.start(main)
+    commit = git(tree, "rev-parse", "HEAD")
+    git(main, "fetch", str(clone), "fix-it")
+    verify_main.write(main / "raw/verifying.json", {"commit": commit})
+    with pytest.raises(HTTPException):
+        verify_main.restore(main)
+    git(main, "checkout", "--detach", commit)
+    assert verify_main.restore(main)["failed"] == ""
+    assert git(main, "branch", "--show-current") == "main"
     assert not (main / "raw/verifying.json").exists()
-
-
-def test_start_refuses_a_commit_without_the_way_back(pair):
-    main, clone, tree = pair
-    git(tree, "rm", "-q", "tool/main/verify_main.py")
-    git(tree, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "older base")
-    verify_main.ask(clone, "fix-it", tree, "fix-it")
-    with pytest.raises(HTTPException, match="돌아올 수 없습니다"):
-        verify_main.start(main)
-    assert git(main, "branch", "--show-current") == "main" and not (main / "raw/verifying.json").exists()
-
-
-def test_ask_refuses_uncommitted_work_in_the_task(pair):
-    main, clone, tree = pair
-    (tree / "app.txt").write_text("half", encoding="utf-8")
-    with pytest.raises(HTTPException, match="커밋한 뒤"):
-        verify_main.ask(clone, "fix-it", tree, "fix-it")
-    assert not (main / "raw/verify-request.json").exists()
+    assert not (clone / "raw/verify").exists()

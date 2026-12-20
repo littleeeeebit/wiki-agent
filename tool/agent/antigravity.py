@@ -173,12 +173,7 @@ class Policy:
             self.data["build_sid"] = antigravity_commands.command_sid()
             self.data["build_home"] = str(self.path.parent / "home")
         if runtime is not None:
-            resolved_runtime = runtime.resolve(strict=True)
-            self.data["runtime"] = str(resolved_runtime)
-            prior = [p for p in allowed_runtimes if p.parent == resolved_runtime.parent
-                     and RUNTIME_NAME.fullmatch(p.name) and p.resolve() == p]
-            self.data["allowed_runtimes"] = list(dict.fromkeys(
-                os.path.normcase(str(p)) for p in (resolved_runtime, *prior) if p != self.repo))
+            self._set_runtime(runtime, allowed_runtimes)
         self.wiring_fault = ""
         content = json.dumps(self.data, ensure_ascii=False).encode("utf-8")
         self.path.write_bytes(content)
@@ -202,6 +197,14 @@ class Policy:
         self._waiting = None
         self._command = None
         self._answer = None
+
+    def _set_runtime(self, runtime: Path, allowed_runtimes: tuple[Path, ...]) -> None:
+        resolved_runtime = runtime.resolve(strict=True)
+        self.data["runtime"] = str(resolved_runtime)
+        prior = [p for p in allowed_runtimes if p.parent == resolved_runtime.parent
+                 and RUNTIME_NAME.fullmatch(p.name) and p.resolve() == p]
+        self.data["allowed_runtimes"] = list(dict.fromkeys(
+            os.path.normcase(str(p)) for p in (resolved_runtime, *prior) if p != self.repo))
 
     def listen(self) -> dict:
         """Start before launch; requests stay denied until the admitted worker is bound."""

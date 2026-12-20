@@ -101,10 +101,45 @@ def test_success_is_reused_without_dispatch_or_pytest(hosted_repo, monkeypatch):
 
 @pytest.mark.parametrize("conclusion", ["failure", "cancelled", "timed_out", "skipped", "neutral"])
 def test_failed_ci_is_never_retried_or_replaced_locally(hosted_repo, monkeypatch, conclusion):
+    monkeypatch.setattr(ci, "failed_jobs", lambda *_: "")
     monkeypatch.setattr(ci, "latest", lambda *_: completed(conclusion=conclusion))
     monkeypatch.setattr(ci, "run", lambda args, repo: str(repo))
     with pytest.raises(RuntimeError, match="자동 재실행하지"):
         ci.final(hosted_repo, "main")
+
+
+def test_failed_attempt_supplies_bounded_redacted_job_evidence_only_for_repair(hosted_repo, monkeypatch):
+    def latest(repo, api, *_):
+        api.cfg["owner"] = "o/r"
+        return completed(conclusion="failure", attempt=3)
+
+    monkeypatch.setattr(ci, "latest", latest)
+    monkeypatch.setattr(ci, "run", lambda args, repo: str(repo))
+    logs = Mock(return_value="web\ttest\t2026-12-20T09:00:00Z AssertionError: wrong label\n"
+                + "python\tUNKNOWN STEP\tsetup\n" * 5000
+                + "python\tUNKNOWN STEP\tE   PermissionError: Bearer private-value\n"
+                + "python\tUNKNOWN STEP\tFAILED test_run.py::test_app\n")
+    monkeypatch.setattr(ci, "gh_read", logs)
+    with pytest.raises(ci.Failure):
+        ci.final(hosted_repo, "main", dispatch=False)
+    logs.assert_not_called()
+    result = ci.verdict(hosted_repo, hosted_repo, "main", "", None)
+    logs.assert_called_once_with(hosted_repo, "run", "view", "10", "--repo", "o/r", "--attempt", "3", "--log-failed")
+    assert not result["ok"] and not result["pending"] and result["backend"] == "ci"
+    assert "wrong label" not in result["reason"] and "private-value" not in result["tail"]
+    assert all(s in result["tail"] for s in ("[web]", "wrong label", "[python]", "PermissionError", "test_app"))
+    assert len(result["tail"]) < 500
+
+
+def test_missing_ci_log_uses_failed_steps_from_the_same_attempt(tmp_path, monkeypatch):
+    api = ci.Actions(tmp_path, {"owner": "o/r"})
+    monkeypatch.setattr(ci, "gh_read", Mock(side_effect=RuntimeError("unavailable")))
+    api.request = Mock(return_value={"jobs": [{"name": "tests", "conclusion": "failure",
+                        "steps": [{"name": "run regression checks", "conclusion": "failure"}]}]})
+    assert ci.failed_jobs(api, completed(attempt=2)) == "tests: run regression checks"
+    api.request.assert_called_once_with("runs/10/attempts/2/jobs?per_page=100")
+    api.request.side_effect = ci.Transient("HTTP 503")
+    assert ci.failed_jobs(api, completed()) == ""
 
 
 def dispatching(monkeypatch, error):
@@ -492,6 +527,7 @@ def test_a_continue_after_a_failed_ci_reads_its_rerun_instead_of_refusing(hosted
     """#185 round 1: `again` is a local receipt's; a CI one reads the run's current result."""
 
     run = {"conclusion": "failure"}
+    monkeypatch.setattr(ci, "failed_jobs", lambda *_: "")
     monkeypatch.setattr(ci, "latest", lambda *_: completed(**run))
     monkeypatch.setattr(ci, "run", lambda args, repo: str(repo))
     with pytest.raises(ci.Failure, match="자동 재실행하지"):
