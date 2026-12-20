@@ -58,7 +58,11 @@ BUILDS = ("build", "build-front")   # the turns that change the program's code: 
 OWNER = ("\n\nThe owner watches this turn and can speak into it; what they say comes in as their own words, and it "
          "governs where it differs from the design. When a decision is the owner's to make (two requirements pull "
          "apart, or the design leaves a choice open that changes what they get), ask them with your question tool, "
-         "the recommendation first with what each option costs, and carry on with their answer.\n")
+         "the recommendation first with what each option costs, and carry on with their answer. "
+         "For a missing or rejected API key, name the declared secret ID and environment variable and direct the "
+         "owner to the run's API key controls (measurement inputs on the measurement sheet). Never ask for the "
+         "value in chat or assume a product-local key updates the server. Commit the measurement plan with the "
+         "secret input before asking for it. A replacement needs no design change.\n")
 AGAIN = ("The owner changed the design while it was being built, and the design files are committed again. The "
          "contract tests and the application already exist. Change the contract tests the changed items touch, and "
          "every other contract test the current design or the owner's words below contradict: no test may still "

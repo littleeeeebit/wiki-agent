@@ -9,8 +9,11 @@ from . import runtime
 class Halted(Halt):
     """A stop made before the worker starts; launches are ordered with it through Halt.gate."""
 
+    superseded = None
+
     def is_set(self) -> bool:
-        return super().is_set() or runtime.stopping.is_set()
+        check = self.superseded
+        return super().is_set() or runtime.stopping.is_set() or bool(check and check())
 
 
 HALTS: dict[str, Halted] = {}

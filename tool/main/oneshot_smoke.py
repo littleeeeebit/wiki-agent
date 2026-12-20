@@ -104,27 +104,35 @@ def smoked(path: Path, run, spec: dict) -> str:
     """At the build's check, after the program started and answered: every stage of the plan's `smoke`, each
     reused while its key holds, run from the first that changed; empty when all pass, or why not."""
 
-    from . import oneshot_measure, oneshot_measure_app as product   # they import this module's neighbours
+    from . import oneshot_measure
+
+    return oneshot_measure.build_check(path, run, spec, stages)
+
+
+def stages(path, run, spec, plan, env, hide, halt) -> str:
+    from . import oneshot_measure_app as product
 
     o = spec["oneshot"]
-    hide: dict[str, str] = {}
     try:
-        plan = oneshot_measure.planned(path, spec, "HEAD")
-        env, hide = oneshot_measure.env_of(spec, plan)
         smoke, folder = plan["smoke"], oneshot_spec.store(spec["repo"]).folder / "smoke"
         stage_keys = keys(tree(path), smoke, o.get("contract") or [])
+        revision = o.get("smoke_revision")
+        input_key = digest(smoke["input"]["command"])
+        if revision:   # a persisted generation, never a secret or a digest of one
+            input_key = digest(input_key, revision)
+            stage_keys = [digest(key, revision) for key in stage_keys]
         data = product.folder(spec) / "data"
         data.mkdir(parents=True, exist_ok=True)
-        with gpu_queue.launched("smoke", run.halt, say=lambda line: specs.note(run, line), **smoke.get("resources", {})):
-            given = folder / "input" / digest(smoke["input"]["command"])[:16]
-            if why := step(path, run, o, env, hide, "input", smoke["input"]["command"], given, {}, 30):
+        with gpu_queue.launched("smoke", halt, say=lambda line: specs.note(run, line), **smoke.get("resources", {})):
+            given = folder / "input" / input_key[:16]
+            if why := step(path, run, o, env, hide, halt, "input", smoke["input"]["command"], given, {}, 30):
                 return why
             before = given
             for s, key in zip(smoke["stages"], stage_keys):
                 out = folder / s["id"] / key[:16]
                 if (out / DONE).is_file():
                     specs.note(run, f"스모크 {s['id']}: 바뀐 것이 없어 앞선 결과를 다시 쓴다")
-                elif why := step(path, run, o, env, hide, s["id"], s["command"], out,
+                elif why := step(path, run, o, env, hide, halt, s["id"], s["command"], out,
                                  {"{in}": before, "{data}": data}, s["minutes"]):
                     return why
                 for old in (out.parent.iterdir() if out.parent.is_dir() else ()):
@@ -139,7 +147,7 @@ def smoked(path: Path, run, spec: dict) -> str:
     return ""
 
 
-def step(path: Path, run, o: dict, env: dict, hide: dict, name: str, command: str, out: Path,
+def step(path: Path, run, o: dict, env: dict, hide: dict, halt, name: str, command: str, out: Path,
          places: dict[str, Path], minutes: int) -> str:
     """One run of `command` into `out`, kept only when it passes; the input is made once and kept likewise."""
 
@@ -150,9 +158,10 @@ def step(path: Path, run, o: dict, env: dict, hide: dict, name: str, command: st
     for place, where in {"{out}": out, **places}.items():
         command = command.replace(place, oneshot_build.literal(where.as_posix()))
     specs.note(run, f"스모크 {name}: 실행한다")
-    code, said, cut = specs.gate(oneshot_build.run_as(command, o, path), path, run.halt, env=env, timeout=math.inf,
-                                 idle=minutes * 60, hide=hide, log=out / "smoke.log")
-    if cut or code or run.halt.is_set():
+    code, said, cut = specs.gate(oneshot_build.run_as(command, o, path), path, halt, env=env, timeout=math.inf,
+                                 idle=minutes * 60, hide=hide)
+    (out / "smoke.log").write_text(said or "", encoding="utf-8")
+    if cut or code or halt.is_set():
         return (f"스모크 실패 — {name}: " + (cut or f"명령이 {code} 로 끝났다") +
                 f"\n{(said or '').strip()[-1500:]}")
     (out / DONE).write_text("", encoding="utf-8")
