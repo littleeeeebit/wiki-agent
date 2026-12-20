@@ -586,10 +586,10 @@ def again_for(spec: dict):
 
 
 def approval(repo: str, what: str, then, passed: str = "built_head", build: str = "build", again=None) -> None:
-    """An owner's approval holds the worktree as a turn does, on the HEAD the build passed (`passed`): a
-    tree another turn holds refuses it (409, the decisions kept), and a moved one goes back to the `build`
-    stage's checks before anything is written (or, on the screen lane, stops the stage: `again`). `then(store,
-    spec, tree)` returns true when what follows sends the instruction queued for the worktree itself."""
+    """An owner's approval holds the worktree as a turn does, on the HEAD the build passed (`passed`).
+    A tree another turn holds refuses it (409, the decisions kept), and a moved one goes back to the `build`
+    stage's checks before anything is written (or, on the screen lane, stops the stage: `again`).
+    `then(store, spec, tree)` returns true when what follows sends the instruction queued for the worktree itself."""
 
     spec, store = oneshot_spec.spec_of(repo), oneshot_spec.store(repo)
     passed = passed_of(spec, passed)

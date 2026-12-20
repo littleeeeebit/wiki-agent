@@ -479,7 +479,7 @@ def test_a_github_merge_error_stops_the_slice_and_a_resume_merges_once(sliced):
     oneshot_build.reconcile("budget")
     assert oneshot_slice.find(spec(), "S2")["stopped"]["detail"] == s2["stopped"]["detail"]
     assert [c for c in ns.remote.calls if c[:3] == ["gh", "pr", "merge"]] == calls
-    # [재개] runs the gate again from its first read; the reply is read back and the merge recorded once.
+    # `[재개]` runs the gate again from its first read; the reply is read back and the merge recorded once.
     ns.prs[94].pop("merge_error")
     oneshot_spec.resume("budget")
     thread = oneshot._workers.get("spec:budget:S2")
@@ -785,7 +785,7 @@ def test_a_stopped_slice_resumes_its_gate_while_the_screen_lane_runs(sliced):
     assert stopped["status"] == "stopped" and stopped["stopped"]["reason"] == "merge"
     assert "기반" in stopped["stopped"]["detail"]
     assert o().get("stopped") is None and o()["stage"] == "split"   # a stopped slice never stops the screen lane
-    # The base is back where `main` stands; [재개] runs the gate again from its first read and merges.
+    # The base is back where `main` stands; `[재개]` runs the gate again from its first read and merges.
     main_now = git(ns.repo, "rev-parse", "main")
     save_slice("budget", "S2", base=main_now)
     oneshot_spec.resume("budget")

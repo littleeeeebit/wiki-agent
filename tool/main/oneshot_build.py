@@ -1316,7 +1316,7 @@ def _screen_sync_held(repo: str, tree: Path) -> bool:
 
 
 def _gh_view(path: Path, n: int, fields: str) -> dict:
-    """`gh pr view <n> --json <fields>` read back; `ValueError` when GitHub cannot be read."""
+    """Read pull request `n`'s JSON `fields` via `gh pr view --json`; `ValueError` when GitHub cannot be read."""
 
     try:
         done = specs.sh(["gh", "pr", "view", str(n), "--json", fields], path, 60)
