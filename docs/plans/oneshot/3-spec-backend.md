@@ -171,9 +171,9 @@ sheet and the record cannot disagree. Order, top to bottom:
 6. Folded: flows, full request and response shapes, the glossary.
 
 Length budget: sections 1–5 fit one screen at the app's default size, at most
-seven assumptions and at most twelve API rows unfolded. Over the budget, the
-server sends the blocks back once asking to merge or defer items; still over,
-the extra rows are folded and the sheet says how many.
+seven assumptions and at most twelve API rows unfolded. The sheet folds
+extra endpoints and reports their count. Adding an operation during screen
+work must preserve existing operations and their callers regardless of row count.
 
 ### The translationese check
 

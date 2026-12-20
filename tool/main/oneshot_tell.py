@@ -25,6 +25,7 @@ from common import errorlog
 
 from . import oneshot, oneshot_build, oneshot_sheet as sheet, oneshot_slice, oneshot_spec, runtime, work
 from .oneshot_profile import STAGE_ORDER
+from .oneshot_ui_text import SCREEN_SCOPE
 from .oneshot_tell_prompt import (
     COMPACT_INDEX_BYTES as COMPACT_INDEX_BYTES, COMPACT_ITEMS_BYTES as COMPACT_ITEMS_BYTES,
     COMPACT_PROMPT_BYTES as COMPACT_PROMPT_BYTES, REMOVED as REMOVED, rewrite_prompt as rewrite_prompt, review_input,
@@ -587,6 +588,12 @@ def by_change(spec: dict, found: dict, kind) -> dict:
 
     out = {block: merged(o["design"].get(name) or [], found.get(block, []), block)
            for name, (block, _, _) in sheet.table(kind).items()}
+    if gone:
+        dangling = [f"{block} {item['id']} → {dep}" for block, items in out.items() for item in items
+                    for dep in item.get("depends_on") or [] if dep in gone]
+        if dangling:
+            raise ValueError(f"`{REMOVED}`로 삭제한 항목이 `depends_on`에 남았다 — {', '.join(dangling)}. "
+                             "표 길이 때문에 합쳤다면 기존 항목과 참조를 그대로 두고 필요한 항목만 추가한다.")
     if "oneshot-spec" in found or any(r["id"] in gone for r in reqs):
         value = found.get("oneshot-spec", {})   # a block given is checked as given: `null` or `{}` is no answer
         if not isinstance(value, dict) or "oneshot-spec" in found and not {"requirements", "glossary"} & set(value):
@@ -636,8 +643,14 @@ def rewritten(repo: str) -> tuple[str, str] | None:
                                                 merge=lambda changes: by_change(spec, changes, kind))
 
             system = oneshot_spec.design_prompt(kind) + (
+                "\nPreserve existing endpoints and their callers when adding operations. There is no endpoint "
+                "limit. Before removing any ID, update all references including unchanged tests and flows. "
+                "When correcting an unnecessary merge, return [] for oneshot-removed and replace each affected "
+                "delta block with just the requested changes, keeping all additions."
                 "\nFor each rewritten requirement include id, text, and status (confirmed, assumed, undecided, "
                 "or not_applicable). Only mark confirmed when the owner said so. The server assigns source.")
+            if o["stage"] in FRONT or o.get("retell_to") == "build-front":
+                system += "\n" + SCREEN_SCOPE
             found = oneshot.turned(authored(store), "design", system, text,
                                    names, check, Path(spec["worktree"]), halt=cut)
         finally:

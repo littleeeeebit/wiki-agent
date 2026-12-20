@@ -519,6 +519,7 @@ def test_the_sheet_keeps_its_order_and_folds_past_the_length_budget(world):
                             for n in range(20, 33)]
     design = sheet.parsed(many)
     assert any("가정이 9개" in w for w in sheet.soft(design, REQS, GLOSSARY))
+    assert not any("엔드포인트" in w for w in sheet.soft(design, REQS, GLOSSARY))
     oneshot_spec.saved("budget", requirements=REQS, oneshot={"glossary": GLOSSARY, "design": design})
     text = sheet.sheet(specs.load("budget", oneshot.BRANCH))
     order = ["> 가계부 만들어줘", "## 에이전트가 정한 가정", "## 나중에 되돌리기 어려운 것", "## 데이터와 API",

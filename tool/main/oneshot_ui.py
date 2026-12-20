@@ -199,6 +199,7 @@ def _front_record(run: dict, item: dict, front_screens: list[dict], artifacts: l
         },
         "ui_improve": {
             "run_id": run["id"],
+            "repo": run["repo"],
             "candidate_id": item["id"],
             "concept": concept,
             "summary": item.get("summary", ""),
@@ -264,7 +265,8 @@ def record_ui(repo: str, store, spec: dict, tree: Path, repo_path: Path, run: di
         **run["candidates"], "adopted": {"id": item["id"], "task": oneshot.BRANCH},
     })
     held = oneshot_spec.held({**o, "stage": "build-front", "desktop_build": None})
-    oneshot_spec.saved(repo, done=[f"{s['id']} {screens.place(s)}: {s['purpose']}" for s in front["screens"]],
+    oneshot_spec.saved(repo, done=[f"{s['id']} {screens.place(s)}: 채택한 mock/{s['id']}.html의 화면과 조작을 "
+                                   "실제 데이터와 백엔드로 구현하고 검증한다." for s in front["screens"]],
                        oneshot={"stage": "build-front", "front": front,
                                 "r2": {"round": 1, "decisions": {}, "marks": {}, "palette": "C1"},
                                 "front_head": head, "attempts": 0, "desktop_build": None,
