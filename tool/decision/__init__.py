@@ -41,7 +41,7 @@ from .policy import GEMINI, MODEL, MODELS
 
 __all__ = ("Config", "JevError", "MODELS", "MODES", "choice", "config", "env_file", "evaluate", "noul", "probe", "score",
            "DEFER", "STATUSES", "UNSURE", "Cache", "request", "decide", "checked", "final", "settled_by", "Policy",
-           "policy", "verdict", "claims", "CODE_SETTLES", "second_opinion",
+           "policy", "verdict", "claims", "CODE_SETTLES", "GEMINI", "second_opinion",
            "FAMILIES", "LIMITS", "save", "settings_file", "MAX_BODY", "wire")
 
 HOST = "api.typesafe.ai"
