@@ -3085,6 +3085,39 @@ def test_a_failed_final_gate_goes_to_repair_and_a_new_review(world):
     assert "머지 요청 취소" in spec["merge_progress"]["stage"]
 
 
+def test_maintenance_ci_failure_returns_to_worker_and_merges_after_automatic_checks(world, monkeypatch):
+    mapped(world, "*")
+    spec = pr_spec(world, "fix-ci", 7, gate=None, source={"kind": "problem"})
+    path = Path(spec["worktree"])
+    broken = commit(path, "broken")
+    git(path, "push", "-q", "origin", "fix-ci")
+    verify = specs.verify.verdict
+    checked = []
+
+    def verdict(*args, **kwargs):
+        checked.append(git(path, "rev-parse", "HEAD"))
+        if checked[-1] == broken:
+            return {"ok": False, "code": 1, "backend": "ci", "reason": "CI failure",
+                    "tail": "[web]\nAssertionError: wrong label\n[tests]\nFAILED test_app"}
+        return verify(*args, **kwargs)
+
+    monkeypatch.setattr(specs.verify, "verdict", verdict)
+    Reviewer.replies = [allow, allow]
+    Worker.replies = [CLEANED + "gh login unavailable", unbroken]
+    spec = looped("fix-ci")
+    prompt = Worker.made[-1].heard[-1]
+    assert "HEAD did not change" in prompt
+    assert "wrong label" in prompt and "FAILED test_app" in prompt and "server checks and pushes" in prompt
+    head = world.hub.head(7)
+    assert checked == [broken, head] and head != broken
+    assert [r["head"] for r in spec["rounds"]] == checked
+    assert "automated regression check" in order(world, 7, 2)
+    monkeypatch.setattr(chat_channels, "MAINTENANCE", True)
+    assert spec["state"] == "머지 가능" and specs.view(world.repo, spec)["unproven"] == ""
+    client().post("/api/specs/fix-ci/merge", json={"head": head}).raise_for_status()
+    assert specs.load("proj", "fix-ci")["state"] == "머지됨"
+
+
 def test_a_gate_repair_without_its_test_cleanup_stops_the_loop(world):
     mapped(world, "*")
     path = Path(pr_spec(world, "fix-f3", 7, gate=None)["worktree"])

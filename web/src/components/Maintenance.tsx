@@ -4,40 +4,39 @@ import { get, json } from '@/lib/api'
 import type { Intake, Spec } from '@/lib/api'
 import { Btn, Modal } from '@/components/Modal'
 import { Picker } from '@/components/Toolbar'
-import { TaskVerify, useMainState } from '@/components/VerifyMain'
+import { useMainState } from '@/components/VerifyMain'
 import { cn } from '@/lib/utils'
 
 /** The maintenance app's one flow (docs/plans/maintenance, step 4): every task walks these five. */
-export const STAGES = ['명세', '구현', '리뷰', '메인 확인', '머지'] as const
+export const STAGES = ['명세', '구현', '리뷰', '자동 검증', '머지'] as const
 
 /** Where a task stands in the flow. A stop keeps the place it stopped at. */
 export function stageOf(spec: Spec): number {
   const s = spec.state
   if (s === '정리됨') return 0
   if (s === '작업 중' || (s === '멈춤' && !spec.pr)) return 1
-  if (s === '머지 가능') return spec.main_unverified ? 3 : 4
-  if (s === '머지 대기') return 4
+  if (spec.validation?.phase === 'final_running') return 3
+  if (s === '머지 가능' || s === '머지 대기') return 4
   return 2
 }
 
 /** The rail's groups, in the order a person reads them: what is stuck first, then the flow backwards. */
-export const RAIL_GROUPS = ['멈춤', '머지 가능', '메인 확인 대기', '리뷰 중', '구현 중', '명세 대기'] as const
+export const RAIL_GROUPS = ['멈춤', '머지 가능', '자동 검증 중', '리뷰 중', '구현 중', '명세 대기'] as const
 
 export function railGroup(spec: Spec): (typeof RAIL_GROUPS)[number] {
   if (spec.state === '멈춤') return '멈춤'
-  return (['명세 대기', '구현 중', '리뷰 중', '메인 확인 대기', '머지 가능'] as const)[stageOf(spec)]
+  return (['명세 대기', '구현 중', '리뷰 중', '자동 검증 중', '머지 가능'] as const)[stageOf(spec)]
 }
-
-const problem = (spec: Spec) => spec.source?.kind === 'problem'
 
 /** What the person does next, in one line; the stage's own button sits beside it. */
 function next(spec: Spec, stage: number): string {
   if (spec.state === '멈춤') return `멈춤 — ${spec.stopped?.reason ?? '이유 없음'}. 에이전트 탭에서 답하거나 [재개] 한다.`
+  if (spec.state.startsWith('고치는 중')) return '에이전트가 문제를 수정한 뒤 다시 검사와 리뷰를 받는다.'
   return [
     '명세를 읽고 에이전트 탭의 명세 카드에서 [시작] 을 누른다.',
     '에이전트가 구현하고 PR 을 올린다. 물으면 에이전트 탭에서 답한다.',
     '리뷰 루프가 돈다. 허용되면 다음 단계로 넘어간다.',
-    '메인 앱에서 이 수정으로 문제를 다시 겪어 보고 [해결됨] 또는 [안 됨] 을 고른다.',
+    '서버가 리뷰를 통과한 커밋을 검증한다. 검사에 실패하면 에이전트가 수정하고 다시 리뷰를 받는다.',
     '리뷰 탭에서 [머지] 를 누른다.',
   ][stage]
 }
@@ -49,7 +48,6 @@ export function TaskStages({ spec }: { spec: Spec }) {
   return <div className="shrink-0 max-h-[40dvh] overflow-auto border-b border-border bg-card px-4 py-3">
     <ol aria-label="단계" className="flex flex-wrap items-center gap-1.5 text-[14px]">
       {STAGES.map((label, i) => {
-        const optional = i === 3 && !problem(spec)
         return <li key={label} className="flex items-center gap-1.5">
           {i > 0 && <span aria-hidden className={cn('h-px w-2 sm:w-5', i <= stage ? 'bg-foreground/40' : 'bg-border')} />}
           <span aria-current={i === stage ? 'step' : undefined} className={cn('flex items-center gap-1',
@@ -57,8 +55,8 @@ export function TaskStages({ spec }: { spec: Spec }) {
             <span aria-hidden className={cn('size-2 rounded-full border',
               i < stage ? 'border-transparent bg-foreground/40'
                 : i === stage ? (stopped ? 'border-transparent bg-st-stop' : 'border-transparent bg-wait')
-                  : optional ? 'border-dashed border-faint' : 'border-faint')} />
-            {label}{optional && <span className="text-faint">(선택)</span>}
+                  : 'border-faint')} />
+            {label}
           </span>
         </li>
       })}
@@ -66,7 +64,6 @@ export function TaskStages({ spec }: { spec: Spec }) {
     <div className={cn('mt-2 rounded-md border px-3 py-2 text-[12.5px] leading-relaxed',
       stopped ? 'border-st-stop/40 bg-st-stop/5' : 'border-wait/40 bg-wait/5')}>
       <p><span className="font-heading text-[11px] font-semibold text-wait">다음</span> {next(spec, stage)}</p>
-      {stage >= 2 && spec.worktree && <TaskVerify task={spec.id} approved={spec.approved ?? null} />}
     </div>
   </div>
 }
@@ -95,15 +92,14 @@ export function Entrances({ onIntake, folded = false }: { onIntake: (kind: Intak
       <Icon className="size-3.5" />{label}</button>)}</div>
 }
 
-/** Where the main app stands, read through the maintenance server: the commit it runs, or the fix it tries. */
+/** Where the main app stands, read through the maintenance server: its current checkout. */
 export function MainStatus() {
   const main = useMainState()?.main
   if (!main) return null
-  const line = main.verifying ? `검증 중 · ${main.verifying.task}` : main.request ? `확인 요청 대기 · ${main.request.task}`
-    : `${main.branch || '분리된 HEAD'} · ${main.head}`
+  const line = `${main.branch || '분리된 HEAD'} · ${main.head}`
   return <div className="my-2 shrink-0 rounded-lg border border-border bg-card px-3 py-3 text-sm">
     <p className="font-heading text-[11px] font-semibold text-muted-foreground">메인 앱</p>
-    <p className={cn('mt-0.5 truncate font-mono text-[12px]', (main.verifying || main.request) && 'text-wait')} title={line}>{line}</p>
+    <p className="mt-0.5 truncate font-mono text-[12px]" title={line}>{line}</p>
   </div>
 }
 
@@ -113,7 +109,7 @@ const WINDOWS = [{ value: '30', label: '최근 30분' }, { value: '60', label: '
   { value: '1440', label: '최근 하루' }, { value: '10080', label: '최근 일주일' }]
 
 const PROBLEM = '[문제 고치기] 아래 문제를 고치는 wiki-agent 명세를 하나 써라. 되묻지 말고 완료 조건은 네가 정해라. '
-  + '메인 앱에서 본 증상이 다시 나지 않는 것이 완료 조건에 들어가야 한다. 아래 기록은 메인 앱의 raw/ 에서 읽은 것이다.\n증상: '
+  + '메인 앱을 건드리지 않고 작업트리나 CI에서 신고된 증상을 재현하고 수정 결과를 검증하는 자동 회귀 검사를 완료 조건에 넣어라. 아래 기록은 메인 앱의 raw/ 에서 읽은 것이다.\n증상: '
 export const FEATURE = '[기능 추가] 이것 하나를 wiki-agent 명세로 만들어라. 되묻지 말고 완료 조건은 네가 정해라. 할 일을 줄이지 말고 전부 담아라.\n할 일: '
 
 /** `[문제 고치기]`: pick where the problem showed in the main app; its records ride into the spec conversation. */

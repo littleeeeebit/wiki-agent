@@ -291,6 +291,8 @@ function ReviewBody({ spec, onChanged, on, progressOn = on, onPeek, choice, sett
             최종 검증 · {final?.verification?.backend === 'ci' ? 'GitHub CI · ' : final?.verification?.backend === 'local' ? '로컬 · ' : ''}
             {running ? <GateOr gate={spec.gating} className="text-primary">도는 중</GateOr>
               : !final ? '대기'
+                : final.backend === 'ci' && !final.ok && spec.state.startsWith('고치는 중')
+                  ? '에이전트가 CI 실패 원인을 수정하는 중'
                 : !final.ok ? <span className={final.pending ? 'text-muted-foreground' : 'text-destructive'}>{final.pending ? '준비 대기' : '실패'} — {final.reason}</span>
                   : spec.unproven ? `지난 통과는 이제 안 선다 — ${spec.unproven}`
                     : <span className="text-primary">통과</span>}
