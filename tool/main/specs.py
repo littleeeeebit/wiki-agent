@@ -280,13 +280,18 @@ def owner(path: Path) -> dict | None:
                 if spec and spec.get("worktree") and Path(spec["worktree"]).resolve() == path and branch_of(spec) == branch:
                     return spec
     # A oneshot run's slice or fix worktree: the run's own spec owns it (`oneshot_slice.by_tree`).
-    if path.parent.name.endswith("-worktrees"):
-        repo_name = path.parent.name.removesuffix("-worktrees")
-        if (SPECS / repo_name).is_dir():
-            for spec in listing(repo_name):
-                if spec.get("oneshot") and oneshot_slice.by_tree(spec, path):
-                    return spec
-    return None
+    return _slice_owner(path)
+
+
+def _slice_owner(path: Path) -> dict | None:
+    """The oneshot run spec owning a slice or fix worktree under `<repo>-worktrees`."""
+
+    if not path.parent.name.endswith("-worktrees"):
+        return None
+    repo_name = path.parent.name.removesuffix("-worktrees")
+    if not (SPECS / repo_name).is_dir():
+        return None
+    return next((spec for spec in listing(repo_name) if spec.get("oneshot") and oneshot_slice.by_tree(spec, path)), None)
 
 
 def checkout_idle(repo: Path) -> None:
