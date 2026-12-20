@@ -504,7 +504,8 @@ def sheet(spec: dict, shot) -> str:
 
     o = spec["oneshot"]
     front, feats, frequency = o["front"], o["features"], o["frequency"]
-    marks = (o.get("r2") or {}).get("marks") or {}
+    r2 = o.get("r2") or {}
+    marks = r2.get("marks") or {}
     tag = {"edited": " (고친 항목)", "consequence": " (따라 바뀜)", "again": " (다시 승인)"}
     mark = lambda i: tag.get(marks.get(i), "")   # noqa: E731
     lines = [f"# 화면 설계 — {spec['repo']}", ""]
@@ -526,7 +527,7 @@ def sheet(spec: dict, shot) -> str:
     else:
         lines += ["## 색 배합 (하나를 고른다)", "", "| id | 이름 | " + " | ".join(COLORS) + " |",
                   "| --- | --- | " + " | ".join("---" for _ in COLORS) + " |"]
-        chosen = (o.get("r2") or {}).get("palette")
+        chosen = r2.get("palette")
         lines += [f"| {p['id']}{' (고름)' if p['id'] == chosen else ''} | {_cell(p['name'])} | "
                   + " | ".join(f"`{p['colors'][k]}`" for k in COLORS) + " |" for p in palettes]
     reviewed = "핵심 리뷰" if {"device", "window"} & set(o["profile"]) else "백엔드 리뷰"

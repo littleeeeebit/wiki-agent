@@ -31,6 +31,15 @@ export function railGroup(spec: Spec): (typeof RAIL_GROUPS)[number] {
 /** What the person does next, in one line; the stage's own button sits beside it. */
 function next(spec: Spec, stage: number): string {
   if (spec.state === '멈춤') return `멈춤 — ${spec.stopped?.reason ?? '이유 없음'}. 에이전트 탭에서 답하거나 [재개] 한다.`
+  const final = spec.validation?.final
+  const jobs = final?.verification?.jobs
+  if (jobs?.length) {
+    const progress = `GitHub CI ${jobs.filter(j => j.conclusion === 'success').length}/${jobs.length} 통과`
+    if (stage === 3) return `${progress} · 최종 검증을 통과하면 머지할 수 있습니다.`
+    if (spec.state.startsWith('고치는 중') && final?.verification?.conclusion === 'failure') {
+      return `${progress} · 실패한 검사를 자동 수정한 뒤 다시 리뷰합니다.`
+    }
+  }
   if (spec.state.startsWith('고치는 중')) return '에이전트가 문제를 수정한 뒤 다시 검사와 리뷰를 받는다.'
   return [
     '명세를 읽고 에이전트 탭의 명세 카드에서 [시작] 을 누른다.',

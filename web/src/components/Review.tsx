@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
-import { Btn } from '@/components/Modal'
+import { Btn, Modal } from '@/components/Modal'
 import { Answer } from '@/components/Answer'
 import { Reply } from '@/components/Agent'
 import { Toolbar, type Choice } from '@/components/Toolbar'
@@ -24,6 +24,46 @@ type Props = { spec: Spec | null; onChanged: () => void; on: boolean; progressOn
   repo: string }
 
 const INHERIT = { model: '', effort: '' }
+
+function jobLabel(status: string, conclusion?: string) {
+  if (conclusion === 'success') return '통과'
+  if (conclusion === 'skipped') return '건너뜀'
+  if (conclusion === 'cancelled') return '취소'
+  if (conclusion === 'timed_out') return '시간 초과'
+  if (conclusion === 'failure') return '실패'
+  return conclusion || (status === 'in_progress' ? '진행 중' : '대기')
+}
+
+function SkipCi({ head, disabled, merge }: { head: string; disabled: boolean; merge: () => void }) {
+  const [ask, setAsk] = useState(false)
+  return <>
+    <Btn disabled={disabled} onClick={() => setAsk(true)}>CI 없이 머지</Btn>
+    {ask && <Modal title="CI 없이 머지할까요?" onClose={() => setAsk(false)} foot={<>
+      <Btn onClick={() => setAsk(false)}>취소</Btn>
+      <Btn tone="danger" disabled={disabled} onClick={() => { setAsk(false); merge() }}>이번만 CI 없이 머지</Btn>
+    </>}>
+      <p>이번 머지(커밋 {head.slice(0, 7)})만 Hosted CI 없이 진행합니다. 이후 커밋과 다른 작업은 계속 CI를 실행합니다.</p>
+      <p className="mt-2">진행 중인 CI 대기나 자동 수정을 중단합니다. 머지 준비 커밋이 생기면 독립 리뷰 후 이번 예외를 적용합니다.</p>
+    </Modal>}
+  </>
+}
+
+function mergeWait(spec: Spec) {
+  const last = spec.rounds?.findLast(r => !r.stale)
+  if (last?.verdict !== 'allow' || ['머지 가능', '머지 대기', '머지됨'].includes(spec.state)) return ''
+  const final = spec.validation?.final
+  if (spec.state === '멈춤') return `리뷰는 통과했지만 머지 절차가 멈췄습니다. ${spec.stopped?.reason ?? ''}`
+  if (spec.validation?.phase === 'final_running') {
+    const where = final?.verification?.backend === 'ci' ? 'GitHub CI ' : ''
+    return `리뷰는 통과했습니다. ${where}최종 검증을 모두 통과하면 [머지] 버튼이 열립니다.`
+  }
+  if (spec.state.startsWith('고치는 중')) {
+    const ci = final?.head === last.head && !final.ok && final.backend === 'ci'
+    return ci ? '리뷰는 통과했지만 GitHub CI에서 실패한 검사를 자동으로 수정하고 있습니다. 수정 후 다시 리뷰합니다.'
+      : '리뷰 통과 후 수정 중입니다. 새 커밋은 리뷰와 최종 검증을 다시 받아야 합니다.'
+  }
+  return `R${last.n} 리뷰를 통과했습니다. 최신 커밋의 리뷰와 최종 검증이 확인되면 [머지] 버튼이 열립니다.`
+}
 
 function ResearchPicker({ options, value, inherit, busy, onChange }: {
   options: Options | null; value?: Choice | null; inherit: string; busy: boolean; onChange: (value: Choice) => void
@@ -188,8 +228,19 @@ function ReviewBody({ spec, onChanged, on, progressOn = on, onPeek, choice, sett
   const checked = spec.validation?.round
   const final = spec.validation?.final
   const running = spec.validation?.phase === 'final_running'
+  const wait = mergeWait(spec)
+  const jobs = final?.verification?.jobs
+  const ciLink = final?.verification?.url && (
+    <a className="ml-2 underline" href={final.verification.url} target="_blank" rel="noreferrer">
+      {running ? 'CI 진행 보기' : 'CI 결과'}
+    </a>
+  )
   const proven = !running && spec.unproven === ''
   const merging = !!spec.merge_progress && ['running', 'waiting_review', 'queued'].includes(spec.merge_progress.state)
+  const hosted = final?.head === spec.approved && (final?.verification?.backend ?? final?.backend) === 'ci'
+  const canSkip = !cloud && !proven && hosted && (
+    (running && spec.state.startsWith('리뷰 R')) || spec.state === '머지 가능' ||
+    (!final?.ok && (spec.state === '멈춤' || spec.state.startsWith('고치는 중 R'))))
   return (
     <div className="h-full overflow-y-auto px-5 py-4 text-[.9375rem]">
       <div className="flex items-center gap-2">
@@ -297,10 +348,31 @@ function ReviewBody({ spec, onChanged, on, progressOn = on, onPeek, choice, sett
                   : spec.unproven ? `지난 통과는 이제 안 선다 — ${spec.unproven}`
                     : <span className="text-primary">통과</span>}
             {final && !running && <span className="ml-1 font-mono text-xs text-faint">{final.head.slice(0, 7)}</span>}
-            {final?.verification?.url && <a className="ml-2 underline" href={final.verification.url} target="_blank" rel="noreferrer">CI 결과</a>}
+            {!wait && ciLink}
           </div>
+          {!!jobs?.length && (
+            <ul aria-label="GitHub CI 검사" className="flex flex-wrap gap-x-4 gap-y-1 py-1 text-sm">
+              {jobs.map((job, i) => (
+                <li key={i} className="break-all">
+                  {job.name} · <span className={cn(job.conclusion === 'failure' && 'font-semibold text-destructive',
+                    job.status === 'in_progress' && 'text-primary')}>{jobLabel(job.status, job.conclusion)}</span>
+                </li>
+              ))}
+            </ul>
+          )}
         </div>
       )}
+
+      {wait && (
+        <p role="status" className="mt-3 rounded-md border border-wait/40 bg-wait/5 p-3">
+          {wait}{ciLink}
+        </p>
+      )}
+      {canSkip && spec.approved && <div className="mt-2">
+        <SkipCi key={[spec.repo, spec.id, spec.born, spec.rev, spec.pr.number, spec.approved, rounds.length].join('/')}
+          head={spec.approved} disabled={!!working || spec.merge_progress?.state === 'running'}
+          merge={() => void act('merge', () => api.mergeSpec(spec.id, spec.approved!, spec.repo, { skipCi: true }))} />
+      </div>}
 
       {spec.state === '머지 가능' && spec.approved && (
         <div className="mt-3 rounded-md border border-st-ready/50 p-3">
@@ -416,7 +488,9 @@ function MergeProgress({ spec, pending }: { spec: Spec; pending: boolean }) {
       {active && <span aria-hidden="true" className="ml-auto shrink-0 text-faint">{elapsed}초</span>}
     </div>
     {record?.state === 'waiting_review' && <p className="mt-1 text-faint">
-      {spec.state} · {spec.validation?.phase === 'final_running' ? '최종 게이트 실행 중' : '독립 리뷰와 최종 게이트가 끝나면 요청한 커밋을 머지한다'}
+      {spec.state} · {spec.validation?.phase === 'final_running' ? '최종 게이트 실행 중'
+        : spec.merge_request?.skip_ci ? '준비 커밋의 독립 리뷰를 통과하면 이번만 CI 없이 머지합니다.'
+        : '독립 리뷰와 최종 게이트가 끝나면 요청한 커밋을 머지한다'}
     </p>}
     {!!record?.steps.length && <details className="mt-2 text-muted-foreground">
       <summary className="cursor-pointer">머지 과정 · {record.steps.length}단계</summary>

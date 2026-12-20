@@ -437,6 +437,15 @@ def built_env(spec: dict) -> dict | None:
     return oneshot_needs.gate_env(spec, oneshot_android.build_env() if "android" in kinds_of(spec["oneshot"]) else None)
 
 
+def smoke_input_changed(spec: dict, escalation: dict) -> bool:
+    """A new input for the blocked smoke makes retrying this build a different attempt."""
+    o = spec["oneshot"]
+    revision = o.get("smoke_revision") or {}
+    return bool(o["stage"] == "build" and revision.get("id")
+                and revision["id"] == (escalation.get("escalation") or {}).get("target")
+                and revision["ts"] > escalation["ts"] and oneshot_needs.has_secret(spec["repo"], revision["env"]))
+
+
 def toolchain_text(spec: dict) -> str:
     """The variables a turn sets for its own Android builds, as the server's runs set them."""
 

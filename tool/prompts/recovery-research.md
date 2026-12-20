@@ -19,6 +19,10 @@ edits again, you find out why the earlier fixes failed and what would work.
 End the answer with one fenced block whose info string is `recovery-research`
 and whose body is JSON. Nothing else in the answer is read.
 
+The server publishes these fields as Markdown. Describe checks in prose.
+Never include uncatalogued shell commands in any field, including inline
+code, experiments and quotations. Choose source fragments without commands.
+
 ```text
 {"problem": "the finding and the invariant it breaks, in your words",
  "failed_fixes": ["what each earlier fix changed and why it did not hold"],
