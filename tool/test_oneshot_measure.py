@@ -157,6 +157,8 @@ assert "GOOGLE_API_KEY" not in os.environ
     measure.give("budget", "M3", measure.Value(value=value, head=git(tree, "rev-parse", "HEAD"), env=gemini, kind="secret"))
     shell = host.environment(oneshot_needs.agent(spec())[0])
     assert not {gemini, google}.intersection(shell)
+    gate = measure.oneshot_build.build_gate_env(spec(), plan)
+    assert gate is not None and not {gemini, google}.intersection(gate)
     assert oneshot_needs.server_only({gemini}, plan["inputs"]) == {google}
     assert not oneshot_needs.server_only({gemini, google}, plan["inputs"])
     turn = Turn()

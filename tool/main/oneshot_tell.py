@@ -568,6 +568,16 @@ def retell(repo: str) -> None:
 _cuts: dict[str, threading.Event] = {}   # repo -> the running rewrite's turn, which a word `tell` takes in cuts
 
 
+def check_removed(out: dict, gone: list[str]) -> None:
+    if not gone:
+        return
+    dangling = [f"{block} {item['id']} → {dep}" for block, items in out.items() for item in items
+                for dep in item.get("depends_on") or [] if dep in gone]
+    if dangling:
+        raise ValueError(f"`{REMOVED}`로 삭제한 항목이 `depends_on`에 남았다 — {', '.join(dangling)}. "
+                         "표 길이 때문에 합쳤다면 기존 항목과 참조를 그대로 두고 필요한 항목만 추가한다.")
+
+
 def by_change(spec: dict, found: dict, kind) -> dict:
     """A rewrite's answer, which carries only what changes, as the full blocks a design turn checks. Each item it
     gives replaces the stored item with its id or is added after the rest; each id in `oneshot-removed` goes;
@@ -603,12 +613,7 @@ def by_change(spec: dict, found: dict, kind) -> dict:
 
     out = {block: merged(o["design"].get(name) or [], found.get(block, []), block)
            for name, (block, _, _) in sheet.table(kind).items()}
-    if gone:
-        dangling = [f"{block} {item['id']} → {dep}" for block, items in out.items() for item in items
-                    for dep in item.get("depends_on") or [] if dep in gone]
-        if dangling:
-            raise ValueError(f"`{REMOVED}`로 삭제한 항목이 `depends_on`에 남았다 — {', '.join(dangling)}. "
-                             "표 길이 때문에 합쳤다면 기존 항목과 참조를 그대로 두고 필요한 항목만 추가한다.")
+    check_removed(out, gone)
     if "oneshot-spec" in found or any(r["id"] in gone for r in reqs):
         value = found.get("oneshot-spec", {})   # a block given is checked as given: `null` or `{}` is no answer
         if not isinstance(value, dict) or "oneshot-spec" in found and not {"requirements", "glossary"} & set(value):
@@ -616,6 +621,19 @@ def by_change(spec: dict, found: dict, kind) -> dict:
         out["oneshot-spec"] = {"requirements": merged(reqs, value.get("requirements", []), "oneshot-spec"),
                                "glossary": value["glossary"] if "glossary" in value else o.get("glossary") or []}
     return out
+
+
+def rewrite_system(kind, o: dict) -> str:
+    system = oneshot_spec.design_prompt(kind) + (
+        "\nPreserve existing endpoints and their callers when adding operations. There is no endpoint "
+        "limit. Before removing any ID, update all references including unchanged tests and flows. "
+        "When correcting an unnecessary merge, return [] for oneshot-removed and replace each affected "
+        "delta block with just the requested changes, keeping all additions."
+        "\nFor each rewritten requirement include id, text, and status (confirmed, assumed, undecided, "
+        "or not_applicable). Only mark confirmed when the owner said so. The server assigns source.")
+    if o["stage"] in FRONT or o.get("retell_to") == "build-front":
+        system += "\n" + SCREEN_SCOPE
+    return system
 
 
 def rewritten(repo: str) -> tuple[str, str] | None:
@@ -659,15 +677,7 @@ def rewritten(repo: str) -> tuple[str, str] | None:
                 return oneshot_spec.design_turn(final, attempt, current_spec, every,
                                                 merge=lambda changes: by_change(spec, changes, kind))
 
-            system = oneshot_spec.design_prompt(kind) + (
-                "\nPreserve existing endpoints and their callers when adding operations. There is no endpoint "
-                "limit. Before removing any ID, update all references including unchanged tests and flows. "
-                "When correcting an unnecessary merge, return [] for oneshot-removed and replace each affected "
-                "delta block with just the requested changes, keeping all additions."
-                "\nFor each rewritten requirement include id, text, and status (confirmed, assumed, undecided, "
-                "or not_applicable). Only mark confirmed when the owner said so. The server assigns source.")
-            if o["stage"] in FRONT or o.get("retell_to") == "build-front":
-                system += "\n" + SCREEN_SCOPE
+            system = rewrite_system(kind, o)
             found = oneshot.turned(authored(store), "design", system, text,
                                    names, check, Path(spec["worktree"]), halt=cut)
         finally:

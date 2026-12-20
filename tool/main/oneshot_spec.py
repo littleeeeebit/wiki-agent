@@ -17,7 +17,7 @@ import requirement_fidelity as fidelity
 from fastapi import APIRouter, HTTPException
 from pydantic import BaseModel, StrictBool
 
-from common import is_junction
+from common import within as within
 
 from . import oneshot, oneshot_brief as brief, oneshot_owner_files, oneshot_sheet as sheet, oneshot_slice, specs, work
 from .oneshot_contract import design_prompt
@@ -516,15 +516,6 @@ def design_committed(repo: str, message: str, spec: dict | None = None) -> str |
     for name, render in written.items():
         (tree / name).write_text(render(spec), encoding="utf-8", newline="\n")
     return commit(repo, tree, files, message)
-
-
-def within(base: Path, *parts: str) -> Path | None:
-    """`base / parts`, or `None` when a link or a junction on the way, or where it resolves, leaves `base`."""
-
-    steps = [base.joinpath(*parts[:i]) for i in range(1, len(parts) + 1)]
-    if any(p.is_symlink() or is_junction(p) for p in steps):
-        return None
-    return steps[-1] if steps[-1].resolve().is_relative_to(base.resolve()) else None
 
 
 def own_tree(spec: dict) -> Path | None:

@@ -11,6 +11,7 @@ from fastapi import HTTPException
 
 from main import (
     oneshot,
+    oneshot_build,
     oneshot_critique,
     oneshot_front as front,
     oneshot_front_build as front_build,
@@ -245,6 +246,10 @@ def test_reopen_board_and_adopt_commits_design_and_instructs_shell_removal(world
     spec = specs.load("budget", oneshot.BRANCH)
     prompt = front_build.front_text(spec)
     assert oneshot_ui_text.SCREEN_SCOPE in prompt and oneshot_ui_text.MOCK_SCOPE in prompt
+    retry = oneshot_build.scoped_turn("build-front", spec["oneshot"], "retry")
+    assert retry == oneshot_ui_text.SCREEN_SCOPE + oneshot_ui_text.MOCK_SCOPE + "retry"
+    assert oneshot_build.scoped_turn("build-front", spec["oneshot"], prompt) == prompt
+    assert oneshot_build.scoped_turn("build", spec["oneshot"], "retry") == "retry"
     assert "mock/S1.html" in spec["done"][0] and "Keep ONLY the backend" not in prompt
     assert "Strip the throwaway backend-measurement shell FIRST" in prompt
     assert "DELETE" in prompt

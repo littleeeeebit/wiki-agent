@@ -20,6 +20,7 @@ import re
 import shutil
 import stat
 import time
+from functools import partial
 from pathlib import Path
 
 from fastapi import APIRouter, HTTPException
@@ -141,7 +142,7 @@ def build_check(path: Path, run, spec: dict, check) -> str:
 
 
 def serve_check(path: Path, run, spec: dict) -> str:
-    return build_check(path, run, spec, serving)
+    return build_check(path, run, spec, partial(serving, product=product, specs=specs))
 
 
 def episode_desktop(root: Path, name: str):

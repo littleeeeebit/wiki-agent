@@ -239,6 +239,13 @@ def run_as(command: str, o: dict, path: Path) -> str:
     return "&&".join(parts)
 
 
+def scoped_turn(stage: str, o: dict, text: str) -> str:
+    # A gate retry may start a fresh chat with only the refusal.
+    if stage == "build-front" and SCREEN_SCOPE not in text:
+        return SCREEN_SCOPE + (MOCK_SCOPE if (o.get("front") or {}).get("ui_improve") else "") + text
+    return text
+
+
 def send(repo: str, stage: str, text: str, held=None) -> None:
     """One work turn for `stage` in the spec's worktree, answering only the refusal its `text` was `composed` with;
     a turn that cannot be sent stops the stage, and the instruction the person queued for the worktree goes then.
@@ -306,10 +313,7 @@ def send(repo: str, stage: str, text: str, held=None) -> None:
         text = oneshot_owner_data.begin(repo, path, store, turn.token, text, note, chat, turn)   # before the send
         if getattr(turn, "disk_floor", None):
             return oneshot_owner_data.unsent(repo, store, path, turn, release)
-        # A gate retry may start a fresh chat with only the refusal.
-        if stage == "build-front" and SCREEN_SCOPE not in text:
-            text = SCREEN_SCOPE + (MOCK_SCOPE if (o.get("front") or {}).get("ui_improve") else "") + text
-        work.begin(path, chat, lead + text, release, turn)
+        work.begin(path, chat, lead + scoped_turn(stage, o, text), release, turn)
         oneshot_switch.taken(store, "build")   # the session keeps it from here
     except BaseException as exc:
         oneshot_owner_data.unsent(repo, store, path, turn, release, exc)
@@ -1011,6 +1015,14 @@ def head(path: Path) -> str:
     return specs.sh(["git", "rev-parse", "HEAD"], path).stdout.strip()
 
 
+def build_gate_env(spec: dict, plan: dict) -> dict | None:
+    env = toolchain(spec)
+    design = {n["env"] for _, n in oneshot_needs.secret_needs(spec)}
+    if drop := oneshot_needs.server_only(design, plan["inputs"]):
+        return {k: v for k, v in (os.environ if env is None else env).items() if k.upper() not in drop}
+    return env
+
+
 def built(path: Path, run, spec: dict, final: str) -> str:
     """A done-report meeting every item, the contract tests unchanged, the gate green on a clean HEAD, and
     every node id pinned at the tests commit passing: then the run moves to the backend review."""
@@ -1027,11 +1039,7 @@ def built(path: Path, run, spec: dict, final: str) -> str:
         plan = oneshot_measure.planned(path, spec, "HEAD")   # committed, as the screen reads it: never an ignored file
     except ValueError as e:
         return str(e)
-    env = toolchain(spec)
-    design = {n["env"] for _, n in oneshot_needs.secret_needs(spec)}
-    if drop := oneshot_needs.server_only(design, plan["inputs"]):
-        env = {k: v for k, v in (os.environ if env is None else env).items() if k.upper() not in drop}
-    verdict = judged(path, run, spec, [gate], env)
+    verdict = judged(path, run, spec, [gate], build_gate_env(spec, plan))
     if not verdict["ok"]:
         return f"게이트 실패 — {verdict['reason']}\n{verdict['tail']}"
     if why := held(path, run, spec, verdict, lambda found: sent.ran(found, answers, o, path)) \
