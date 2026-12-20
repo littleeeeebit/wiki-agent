@@ -21,6 +21,11 @@ import apply
 from agent import ChatSession, antigravity, antigravity_cli
 
 
+@pytest.mark.skipif(os.name != "nt", reason="Windows CLI")
+def test_background_cli_disables_the_console_opening_updater(tmp_path):
+    assert antigravity_cli.runtime_environment(tmp_path)["AGY_CLI_DISABLE_AUTO_UPDATE"] == "true"
+
+
 @pytest.fixture(name="acl_fixture")
 def owned_acl_fixture():
     if os.name != "nt":

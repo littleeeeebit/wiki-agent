@@ -320,6 +320,11 @@ def test_a_measurement_runs_the_backend_and_its_script_with_the_inputs_and_the_o
 
 EPISODES = '''import json, os, pathlib, sys
 
+if sys.platform == "win32" and os.environ["ONESHOT_MEASURE"] == "auto":
+    import ctypes
+    u, name = ctypes.windll.user32, ctypes.create_unicode_buffer(256)
+    u.GetUserObjectInformationW(u.GetThreadDesktop(ctypes.windll.kernel32.GetCurrentThreadId()), 2, name, 512, None)
+    assert name.value.startswith("wiki-look-"), name.value
 out, episode = pathlib.Path(sys.argv[1]), os.environ["ONESHOT_EPISODE"]
 live = os.environ.get("BUDGET_URL") == "https://example.test/live"
 metrics = {"total_ok": True} if episode == "first" else {episode + "_ok": live}

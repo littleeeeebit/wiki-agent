@@ -1,4 +1,4 @@
-"""oneshot S7's look at a PC app: the frozen build started on the owner's desktop, once for each screen and
+"""oneshot S7's look at a PC app: the frozen build started on a private desktop, once for each screen and
 state, its windows shot and read by the driver, and the mechanical, placement and coverage findings.
 
 `docs/plans/oneshot/9-kinds.md` ("The look loop", "Screens") is the design, and the research note
@@ -244,7 +244,7 @@ def _look(spec: dict, build: dict, folder: Path, stopped, given: dict, hide: dic
     try:
         # A look whose app carried secrets keeps only the checked shots it copied: its raw evidence goes with it.
         with desktop_session.look(looks, f"look-{build['identity'][:12]}-{uuid.uuid4().hex[:8]}",
-                                  disposable=bool(hide)) as session:
+                                  disposable=bool(hide), own=True) as session:
             runs = Launches(session, build, size(spec["oneshot"]["profile"]), stopped, given=given)
             found = inspect(runs, spec, folder, session.folder / "evidence", hide) + checks(runs, spec, build)
     except desktop_session.Refused as exc:

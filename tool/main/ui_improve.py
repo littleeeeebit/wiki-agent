@@ -424,7 +424,7 @@ def opened(w: Worker, path: Path, profile: dict):
 @contextlib.contextmanager
 def launched(w: Worker, path: Path, profile: dict):
     """The app of the worktree `path` started by the profile's command and filled from its seed file, and a browser
-    on the owner's screen, as the oneshot look is; yields `(browser, url)`."""
+    for automated captures. Yields `(browser, url)`."""
 
     from playwright.sync_api import sync_playwright
 

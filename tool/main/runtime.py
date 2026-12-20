@@ -135,27 +135,18 @@ def _captured(cmd, cwd, halt, env, deadline, owned_jobs, kill, output, reader=No
             times.write(f"{time.strftime('%H:%M:%S')} {os.fstat(output.fileno()).st_size}{what}\n")
             times.flush()
 
-    cut, shown = "", time.monotonic()
-    size, grew = 0, shown
     env = {**(os.environ if env is None else env), "PYTHONUNBUFFERED": "1"}
     try:
         argv, use_shell = (direct, False) if direct is not None else shell.launch("gate", command=cmd)
     except ValueError as exc:
         return None, "", str(exc)
-    proc = subprocess.Popen(argv, shell=use_shell, cwd=cwd, env=env, stdin=subprocess.DEVNULL,
-                            stdout=output, stderr=subprocess.STDOUT, start_new_session=os.name != "nt",
-                            **{**process.background_options(), "creationflags":
-                               process.background_options().get("creationflags", 0) | process.SUSPENDED})
-    job = process.contained(proc)
-    try:
-        if os.name == "nt" and not job:
-            proc.kill()
-            proc.wait(timeout=1)
-            raise OSError("Cannot own the verification process tree")
-        process.resumed(proc)
+
+    def monitor(pid, wait):
+        cut, shown = "", time.monotonic()
+        size, grew = 0, shown
         while True:
             try:
-                proc.wait(timeout=max(0.01, min(0.1, deadline - time.monotonic())))
+                code = wait(timeout=max(0.01, min(0.1, deadline - time.monotonic())))
                 cut = "사람이 멈춤" if halt.is_set() else "검증 실행 시간 제한을 넘었다" \
                     if time.monotonic() > deadline else ""
                 break
@@ -172,23 +163,60 @@ def _captured(cmd, cwd, halt, env, deadline, owned_jobs, kill, output, reader=No
                         reader.seek(max(0, os.fstat(reader.fileno()).st_size - 4096))
                         seen(reader.read())
                 stuck = now - grew > (IDLE_SECONDS if idle is None else idle)
-                still = stalled(proc.pid) if stalled and not (halt.is_set() or stuck) else ""
+                still = stalled(pid) if stalled and not (halt.is_set() or stuck) else ""
                 if halt.is_set() or now > deadline or stuck or still:
                     cut = "사람이 멈춤" if halt.is_set() else STUCK if stuck else still or "검증 실행 시간 제한을 넘었다"
-                    process.killed(job) if job else kill(proc)
-                    try:
-                        proc.wait(timeout=1)
-                    except subprocess.TimeoutExpired:
-                        proc.kill()
+                    code = None
                     break
-        mark(f" cut: {cut}" if cut else f" ended {proc.returncode}")
-        output.seek(0)
-        return None if cut else proc.returncode, output.read(), cut
-    finally:
-        if job and owned_jobs is not None:
-            owned_jobs.append(job)
-        else:
-            process.terminated(job)
+        mark(f" cut: {cut}" if cut else f" ended {code}")
+        return None if cut else code, cut
+
+    # A measurement script and its helpers must see the same desktop as the program they drive.
+    if os.name == "nt" and (desktop := getattr(halt, "measure_desktop", None)):
+        import owned_job
+        job = owned_job.Job()
+        try:
+            root = job.start(argv, cwd, env, desktop, output)
+
+            def wait(timeout):
+                code = job.code(root, wait_ms=int(timeout * 1000))
+                if code is None:
+                    raise subprocess.TimeoutExpired(argv, timeout)
+                return code
+
+            code, cut = monitor(root["pid"], wait)
+        finally:
+            try:
+                proof = job.end()
+                if not proof["clean"]:
+                    raise RuntimeError(f"실측 명령을 끝내지 못했다 — {'; '.join(proof['reasons'])}")
+            finally:
+                job.close()
+    else:
+        proc = subprocess.Popen(argv, shell=use_shell, cwd=cwd, env=env, stdin=subprocess.DEVNULL,
+                                stdout=output, stderr=subprocess.STDOUT, start_new_session=os.name != "nt",
+                                creationflags=process.background_options().get("creationflags", 0) | process.SUSPENDED)
+        job = process.contained(proc)
+        try:
+            if os.name == "nt" and not job:
+                proc.kill()
+                proc.wait(timeout=1)
+                raise OSError("Cannot own the verification process tree")
+            process.resumed(proc)
+            code, cut = monitor(proc.pid, proc.wait)
+            if cut and proc.returncode is None:
+                process.killed(job) if job else kill(proc)
+                try:
+                    proc.wait(timeout=1)
+                except subprocess.TimeoutExpired:
+                    proc.kill()
+        finally:
+            if job and owned_jobs is not None:
+                owned_jobs.append(job)
+            else:
+                process.terminated(job)
+    output.seek(0)
+    return code, output.read(), cut
 
 
 @contextmanager

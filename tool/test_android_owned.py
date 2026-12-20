@@ -193,6 +193,7 @@ def test_a_boot_runs_its_own_closed_server_and_emulator_and_cleans_exactly_them(
         # A missing emulator home made the real emulator retry its lock file forever.
         assert all(Path(env[key]).is_dir() for key in ("ANDROID_AVD_HOME", "ANDROID_EMULATOR_HOME", "ANDROID_USER_HOME"))
         emulator = next(a for a in world.argvs if a[0] == str(world.emulator))
+        assert "-no-window" in emulator
         assert emulator[emulator.index("-gpu") + 1] == "host" and "-wipe-data" in emulator
         home = world.folder / record["folders"][0]
         config = (home / "avd/owned.avd/config.ini").read_text(encoding="utf-8")

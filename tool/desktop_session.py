@@ -1,8 +1,7 @@
 """One desktop look: its record written before anything starts, each app in an owned job with its data in disposable
 folders, cleanup with its proof on every outcome, and recovery of an earlier look's record before the next one starts
-(docs/research/oneshot-desktop-session.md). A look runs on the owner's desktop, where they can see it. A desktop of
-its own (`own`, plan 15b) is still opened and cleaned up when asked, and a record left with one is still recovered,
-but since plan 18 no oneshot launch asks for one."""
+(docs/research/oneshot-desktop-session.md). Automated checks use a desktop of their own. Owner rounds use the
+interactive desktop."""
 
 import ctypes
 import os
@@ -201,9 +200,7 @@ class Look:
     named in `folder`'s record. Use it through `look()`, which runs `close()` on every outcome."""
 
     def __init__(self, root: Path, name: str, disposable: bool = False, own: bool = False):
-        """`own` is a desktop of the look's own, which `open` creates and the cleanup closes and proves gone; no
-        oneshot launch asks for it since plan 18. Otherwise its jobs start on the owner's desktop and the look
-        creates no desktop; its record and proof are the same."""
+        """With `own`, `open` creates a desktop and cleanup closes it and proves it gone."""
 
         self.root = Path(root).absolute()   # a child starts elsewhere: its data paths must not be relative
         self.disposable = disposable   # `evidence` too is removed with the look: its apps carried secrets
@@ -213,7 +210,7 @@ class Look:
         self.probes: list = []   # name-probe handles Windows would not close, still held
         self.jobs: dict[str, owned_job.Job] = {}
         self.desktop = None
-        self.shown: dict[str, int] = {}   # per run, the most windows its members showed at once on the owner's screen
+        self.shown: dict[str, int] = {}   # per run, the most windows its members showed at once on its desktop
         self.closed = False
         held = recover_all(self.root)
         if held:
@@ -337,7 +334,7 @@ class Look:
                 cut = "멈춤"
             elif time.monotonic() > deadline:   # read after the code: an exit it shows happened by now
                 cut = f"{int(seconds)}초 안에 끝나지 않았다"
-            self.shown[key] = max(self.shown.get(key, 0), visible({m["pid"] for m in job.members()}))
+            self.shown[key] = max(self.shown.get(key, 0), visible({m["pid"] for m in job.members()}, self.desktop))
             if cut or code is not None:
                 break
             time.sleep(max(0.0, min(0.2, deadline - time.monotonic())))
@@ -528,16 +525,13 @@ class Look:
                        for pid in native_process.listeners(port) for member in recorded)]
 
 
-def visible(pids: set[int]) -> int:
-    """How many windows of `pids` the owner's screen shows now: visible, not minimized, not cloaked, at least
-    100×50 pixels and on a display, so a hidden, collapsed or off-screen window is never taken for one the owner
-    sees."""
+def visible(pids: set[int], desktop) -> int:
+    """Count real windows of the job on its assigned desktop, excluding minimized and off-screen windows."""
 
     if not pids:
         return 0
     u, dwm = ctypes.windll.user32, ctypes.windll.dwmapi
-    callback = ctypes.WINFUNCTYPE(w.BOOL, w.HWND, w.LPARAM)
-    u.EnumWindows.argtypes = (callback, w.LPARAM)
+    u.EnumDesktopWindows.argtypes = (w.HANDLE, _Each, w.LPARAM)
     u.GetWindowThreadProcessId.argtypes = (w.HWND, ctypes.POINTER(w.DWORD))
     u.IsWindowVisible.argtypes = u.IsIconic.argtypes = (w.HWND,)
     u.GetWindowRect.argtypes = (w.HWND, ctypes.POINTER(w.RECT))
@@ -545,7 +539,7 @@ def visible(pids: set[int]) -> int:
     dwm.DwmGetWindowAttribute.argtypes = (w.HWND, w.DWORD, w.LPVOID, w.DWORD)
     found = []
 
-    @callback
+    @_Each
     def seen(hwnd, _):
         owner, rect, cloaked = w.DWORD(), w.RECT(), w.DWORD()
         u.GetWindowThreadProcessId(hwnd, ctypes.byref(owner))
@@ -558,7 +552,7 @@ def visible(pids: set[int]) -> int:
             found.append(hwnd)
         return True
 
-    u.EnumWindows(seen, 0)
+    u.EnumDesktopWindows(desktop, seen, 0)
     return len(found)
 
 

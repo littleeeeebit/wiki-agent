@@ -148,7 +148,7 @@ def shoot_references(w, concepts: list[dict], folder: Path) -> list[dict]:
         return concepts
     proxy = os.environ.get("HTTPS_PROXY") or os.environ.get("https_proxy")
     with sync_playwright() as p:
-        browser = p.chromium.launch(headless=False, **({"proxy": {"server": proxy}} if proxy else {}))
+        browser = p.chromium.launch(headless=True, channel="chromium", **({"proxy": {"server": proxy}} if proxy else {}))
         try:
             return [{**c, "references": [_capture(w, browser, r, folder, f"{n}-{k}")
                                          for k, r in enumerate(c["references"], 1)]}

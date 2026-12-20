@@ -1,4 +1,4 @@
-# Step 18 — One real measurement, in episodes, on the owner's screen
+# Step 18 — Real measurement in episodes and a visible owner round
 
 The overall design is in the [overview](0-overview.md). The measurement
 itself is [step 13](13-measure-the-product.md); this step sets how much of
@@ -6,7 +6,7 @@ the real input it covers, how a failure is repaired, and where the program
 appears.
 
 Goal. The build's only measurement is the real one: the whole real input,
-the real program, on the owner's screen. When part of it fails, the build
+the real program and a visible owner round. When part of it fails, the build
 fixes that part and the server measures again from there, until it passes
 end to end.
 
@@ -26,7 +26,7 @@ end to end.
 | How much it measures | The whole video the input links to, and 10 minutes of a live broadcast. No sample of the first minutes, no invented time bound |
 | A time limit | None on the work. An episode's `minutes` only catch a hang: that long with no output, up to 240 |
 | A failed part | The build fixes it, and the next measurement starts from the episode that failed. Once a run from there passes to the end, the server measures once more from the first episode |
-| Where the program appears | Always on the owner's desktop, as its own process |
+| Where the program appears | Originally always on the owner's desktop. Revised on 2026-12-20 below |
 | Sound | A setting, on by default. While it is off, the server's own launches are muted; the owner's round is always heard |
 | [보기] | Removed: the window is on the owner's screen |
 | How it ships | One pull request |
@@ -61,10 +61,28 @@ has it. A run from a later episode that passes to the end gets the status
 owner's round, which always runs every episode. The round cap counts every
 failed measurement, as before.
 
-### On the owner's screen
+### Which desktop runs the measurement (2026-12-20)
 
-Every launch, the server's measurement, `serve_check` and the owner's
-round, runs on the owner's desktop. The settings window's 실측 part has one
+The server selects the desktop from the round's purpose before launch.
+Automated checks took focus during games and video playback. Duration
+cannot tell whether an episode needs someone at the keyboard.
+
+- On Windows, `auto` and `serve_check` run the real product on a private
+  desktop. The episode command and its children share that desktop. An
+  isolation failure stops the run. Measurements, logs and retry rules stay
+  the same.
+- Automated web screenshots use full Chromium in headless mode. Native PC
+  previews and screen checks open real windows on a private desktop and
+  still require window and image evidence. The owned Android emulator
+  runs with `-no-window` and supplies screenshots through ADB.
+- The `owner` round and approved checks of the actual display use the
+  interactive desktop. A check that needs the composited screen, such as
+  an overlay over another app, belongs there. A failed screen read on a
+  private desktop supplies no evidence. Set `WIKI_DESKTOP_CAPTURE=1` for
+  the Windows fixture test of an actual screen blit. The default test
+  verifies that the private desktop yields no such pixels.
+
+The settings window's 실측 part has one
 switch, 「실측 프로그램 소리 끄기」, stored in
 `%LOCALAPPDATA%\wiki-agent-data\measure\settings.json` and served at
 `/api/measure/settings` to this machine only. While it is on, the server's
@@ -157,7 +175,7 @@ The run keeps the stage and candidate that requested this evidence refresh. Afte
 ### What goes away
 
 The trial measurement (`oneshot_trial`, `measure-request`, its state and
-card), the hidden desktop for oneshot launches, [보기] and its frames, and
+card), [보기] and its frames, and
 `measure.minutes`. The build's own call of the measurement stays refused
 (15b).
 
@@ -171,7 +189,7 @@ Tests show:
 - a measurement stopping at the failed episode with `from`, `episodes` and
   `episode` recorded, the next starting from it, a pass from there starting
   the whole pass, and the whole pass reaching the owner;
-- the server's own launch on the owner's desktop, heard by default, muted
+- the server's own launch on a private desktop, heard by default, muted
   with the setting on, ending when the mute fails, and the owner's round
   heard either way;
 - the measurement screen with no viewer and the running episode shown.
@@ -182,4 +200,4 @@ The full gate passes once after the reviewer allows the merge.
 
 | # | Step | Status |
 | --- | --- | --- |
-| 18 | Trials removed, episodes resumed from the failure, every launch on the owner's screen with the sound setting, [보기] removed | In progress |
+| 18 | Trials removed, episodes resumed from the failure, automatic checks on a private desktop, visible owner round, [보기] removed | In progress |
