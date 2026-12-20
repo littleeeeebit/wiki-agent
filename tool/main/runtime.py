@@ -124,6 +124,32 @@ def _gate(cmd, cwd, halt, env, timeout, owned_jobs, kill, *, argv=None, idle=Non
         return _captured(cmd, cwd, halt, env, deadline, owned_jobs, kill, output, direct=argv, idle=idle, service=service)
 
 
+def _poll_output(output, reader, seen, size: int, grew: float, now: float, mark) -> tuple[int, float]:
+    """Track child output growth and forward the trailing 4 KB to `seen`."""
+
+    if (now_size := os.fstat(output.fileno()).st_size) != size:
+        size, grew = now_size, now
+        mark()
+    if seen:
+        reader.seek(max(0, os.fstat(reader.fileno()).st_size - 4096))
+        seen(reader.read())
+    return size, grew
+
+
+def _cut_reason(halt, deadline: float, now: float, stuck: bool, still: str) -> str:
+    """Why a running child must be stopped now, or empty to keep waiting."""
+
+    if halt.is_set():
+        return "사람이 멈춤"
+    if stuck:
+        return STUCK
+    if still:
+        return still
+    if now > deadline:
+        return "검증 실행 시간 제한을 넘었다"
+    return ""
+
+
 def _captured(cmd, cwd, halt, env, deadline, owned_jobs, kill, output, reader=None, seen=None, *, direct=None,
               idle=None, times=None, stalled=None, service=None):
     """`gate`'s run into `output`; `seen` gets the last 4 KB of `reader` about once a second; `times` gets a line
@@ -147,8 +173,7 @@ def _captured(cmd, cwd, halt, env, deadline, owned_jobs, kill, output, reader=No
         while True:
             try:
                 code = wait(timeout=max(0.01, min(0.1, deadline - time.monotonic())))
-                cut = "사람이 멈춤" if halt.is_set() else "검증 실행 시간 제한을 넘었다" \
-                    if time.monotonic() > deadline else ""
+                cut = _cut_reason(halt, deadline, time.monotonic(), False, "")
                 break
             except subprocess.TimeoutExpired:
                 now = time.monotonic()
@@ -156,16 +181,10 @@ def _captured(cmd, cwd, halt, env, deadline, owned_jobs, kill, output, reader=No
                     now = grew = time.monotonic()
                 if now - shown >= 1:
                     shown = now
-                    if (now_size := os.fstat(output.fileno()).st_size) != size:
-                        size, grew = now_size, now
-                        mark()
-                    if seen:
-                        reader.seek(max(0, os.fstat(reader.fileno()).st_size - 4096))
-                        seen(reader.read())
+                    size, grew = _poll_output(output, reader, seen, size, grew, now, mark)
                 stuck = now - grew > (IDLE_SECONDS if idle is None else idle)
                 still = stalled(pid) if stalled and not (halt.is_set() or stuck) else ""
-                if halt.is_set() or now > deadline or stuck or still:
-                    cut = "사람이 멈춤" if halt.is_set() else STUCK if stuck else still or "검증 실행 시간 제한을 넘었다"
+                if cut := _cut_reason(halt, deadline, now, stuck, still):
                     code = None
                     break
         mark(f" cut: {cut}" if cut else f" ended {code}")
