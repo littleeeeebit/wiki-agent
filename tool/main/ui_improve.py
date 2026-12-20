@@ -75,6 +75,13 @@ def folder_of(repo: str, rid: str) -> Path:
 
 
 def _preview_status(run):
+    # Older runs copied the optional draft check into every revision's findings.
+    for item in ((run or {}).get("candidates") or {}).get("items", []):
+        if status := (item.get("studio") or {}).get("impeccable_status"):
+            stale = f"Impeccable 초안 검사 미완료 ({status})"
+            for record in [item, *item.get("rounds", [])]:
+                if stale in record.get("problems", []):
+                    record["problems"].remove(stale)
     # Older captures marked HTTP error documents done. Expose them through the usual retry path.
     for card in ((run or {}).get("previews") or {}).get("screens", []):
         for part in card.get("parts", {}).values():
@@ -683,7 +690,8 @@ def live(repo: Path, run: dict) -> dict:
 @router.get("/api/ui/runs")
 def runs() -> dict:
     repo = current_repo()
-    return {"repo": repo.name, "widths": list(WIDTHS), "runs": [live(repo, r) for r in listing(repo.name)]}
+    return {"repo": repo.name, "widths": list(WIDTHS),
+            "runs": [live(repo, r) for r in listing(repo.name) if not r.get("oneshot")]}
 
 
 @router.post("/api/ui/runs")
@@ -696,8 +704,10 @@ def start(body: Start) -> dict:
     role = refactor_api.runnable("진단", body.role).model_dump() if body.role else None
     with _files:
         if run := load(repo.name, body.request_id):
+            if run.get("oneshot"):
+                raise HTTPException(409, "원샷 화면 설계는 원샷에서 이어가세요.")
             return run
-        if any(r["state"] in ("running", "waiting") for r in listing(repo.name)):
+        if any(r["state"] in ("running", "waiting") and not r.get("oneshot") for r in listing(repo.name)):
             raise HTTPException(409, "이 저장소에는 끝나지 않은 화면 진단이 있다 — 그것을 끝내거나 멈춰라")
         if role is None:
             raise HTTPException(400, "진단 모델을 먼저 선택하세요")

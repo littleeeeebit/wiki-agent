@@ -572,14 +572,9 @@ def view(repo: Path, spec: dict) -> dict:
                                                        merge_base(path, allowed["base"], allowed["head"]))
         except (OSError, subprocess.SubprocessError) as exc:
             unproven = f"작업트리를 읽지 못했다 — {exc}"
-    from . import verify_main   # it imports `update`, which this module's importers reach first
-
-    unchecked = verify_main.unverified(spec, allowed["head"]) if allowed else ""
-    unproven = (unproven or unchecked) if spec.get("state") == "머지 가능" else unproven   # "" = merge allowed
     return {**spec, "born": born(spec), **profile_of(spec), **review_contract.view(repo, spec, allowed),
             "gating": _gating.get((spec["repo"], spec["id"])),
             "missing": missing(repo, spec), "approved": allowed["head"] if allowed else None,
-            "main_unverified": unchecked,
             "unproven": unproven, "waiting": bool(spec.get("worktree")) and work.waiting(spec["worktree"])}
 
 
@@ -1184,6 +1179,10 @@ def brief(spec: dict) -> str:
     shown = {**{k: spec.get(k) for k in ("id", "rev", "goal", "out", "done", "grounds", "decisions")},
              **handoff.brief(spec), **profile_of(spec), **({"review": spec["review"]} if spec.get("review") else {}),
              **({"prerequisite_review": spec["prerequisite_review"]} if spec.get("prerequisite_review") else {})}
+    if (spec.get("source") or {}).get("kind") == "problem":
+        shown["verification"] = ("Require an automated regression check for the reported symptom in the task worktree "
+                                 "or CI. Reject a fix without evidence that the check exercises the reported failure. "
+                                 "Keep the running main app untouched. No restart or manual verification.")
     return "```json\n" + json.dumps(shown, ensure_ascii=False, indent=2) + "\n```\n"
 
 

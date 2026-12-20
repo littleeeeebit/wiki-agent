@@ -55,6 +55,10 @@ def granted(data: dict) -> bool:
     return "Bash" in data["tools"]
 
 
+def command_sid() -> str:
+    return "S-1-5-21-" + "-".join(str(int.from_bytes(uuid.uuid4().bytes[:4], "little")) for _ in range(4))
+
+
 def _owned_shell() -> tuple[list[str], str]:
     """Select a non-WindowsApps PowerShell so every descendant remains in the caller's job."""
     detected = shell.detect()
@@ -104,7 +108,7 @@ def prepare(data: dict, args: object) -> tuple[str, Path, int]:
     raw_cwd = args.get("cwd")
     if raw_cwd is not None and (not isinstance(raw_cwd, str) or not raw_cwd.strip() or len(raw_cwd) > 4096 or "\0" in raw_cwd):
         raise ValueError("작업 디렉터리 인수가 올바르지 않습니다")
-    timeout = args.get("timeout", DEFAULT_TIMEOUT)
+    timeout = args.get("timeout", MAX_TIMEOUT if data.get("build_sid") else DEFAULT_TIMEOUT)
     if type(timeout) is not int or not 1 <= timeout <= MAX_TIMEOUT:
         raise ValueError(f"시간 제한은 1~{MAX_TIMEOUT}초 사이의 정수여야 합니다")
     cwd = _resolve_cwd(data, raw_cwd)
@@ -118,6 +122,7 @@ def run(data: dict, command: str, cwd: Path, timeout: int, *,
     if data["write"] and not data.get("verification"):
         read_roots = tuple(Path(p).resolve(strict=True) for p in data.get("read_roots", ()))
         return antigravity_coding.run(win, Path(data["repo"]), cwd, command, timeout, extra_env=extra_env,
+                                      build_sid=data.get("build_sid"), build_home=data.get("build_home"),
                                       permit=permit, on_output=on_output, spawn=_spawn_confined, read_roots=read_roots)
     prefix, form = _owned_shell()
     if form == "ps5":
@@ -133,7 +138,7 @@ def run(data: dict, command: str, cwd: Path, timeout: int, *,
     )
     argv = [str(Path(prefix[0]).resolve(strict=True)), *prefix[1:], script]
     readonly = not data.get("write") or bool(data.get("verification"))
-    sid = "S-1-5-21-" + "-".join(str(int.from_bytes(uuid.uuid4().bytes[:4], "little")) for _ in range(4))
+    sid = command_sid()
     temp_root = Path(os.environ["LOCALAPPDATA"]).resolve() / "Temp"
     cmd_tmp = Path(tempfile.mkdtemp(prefix="wiki-agy-cmd-", dir=temp_root))
     try:
@@ -152,14 +157,14 @@ def run(data: dict, command: str, cwd: Path, timeout: int, *,
         env["TEMP"] = env["TMP"] = str(cmd_tmp)
         env["PYTHONUTF8"] = "1"
         env["PYTHONIOENCODING"] = "utf-8"
-        return _spawn_confined(win, sid, argv, cwd, env, timeout=timeout, readonly=readonly,
+        return _spawn_confined(win, sid, argv, cwd, env, timeout=timeout, low_token=readonly,
                                permit=permit, on_output=on_output)
     finally:
         shutil.rmtree(cmd_tmp, ignore_errors=True)
 
 
 def _spawn_confined(win: Windows, sid: str, argv: list[str], cwd: Path, env: dict[str, str], *,
-                    timeout: int, readonly: bool, permit, on_output=None, capabilities=None) -> tuple[int, str]:
+                    timeout: int, low_token: bool, permit, on_output=None, capabilities=None) -> tuple[int, str]:
     import msvcrt
 
     win.k.CreatePipe.argtypes = [c.c_void_p, c.c_void_p, c.c_void_p, w.DWORD]
@@ -177,9 +182,9 @@ def _spawn_confined(win: Windows, sid: str, argv: list[str], cwd: Path, env: dic
     u.CloseDesktop.restype = w.BOOL
 
     permit()
-    if not readonly and capabilities is None:
+    if low_token == (capabilities is not None):
         raise ValueError("코딩 명령에 필요한 Windows 격리 권한이 없습니다")
-    with (win.readonly_command_token(sid) if readonly else nullcontext(None)) as token, win.lifetime() as (_, job):
+    with (win.readonly_command_token(sid) if low_token else nullcontext(None)) as token, win.lifetime() as (_, job):
         handles, streams, initialized = set(), [], False
         info, attributes = Information(), None
         desktop_name = "wiki-agy-cmd-" + uuid.uuid4().hex
@@ -195,7 +200,7 @@ def _spawn_confined(win: Windows, sid: str, argv: list[str], cwd: Path, env: dic
             pipes = []
             for _ in range(3):
                 reader, writer = w.HANDLE(), w.HANDLE()
-                with win.security(launch_sid=sid, low=readonly) as security:
+                with win.security(launch_sid=sid, low=low_token) as security:
                     security.inherit = True
                     win.check(win.k.CreatePipe(c.byref(reader), c.byref(writer), c.byref(security), 0))
                 handles.update((reader.value, writer.value))
@@ -227,7 +232,7 @@ def _spawn_confined(win: Windows, sid: str, argv: list[str], cwd: Path, env: dic
                 env.items(), key=lambda item: item[0].upper())) + "\0\0")
             command_line = c.create_unicode_buffer(subprocess.list2cmdline(argv))
             permit()
-            with win.security(launch_sid=sid, access=0x1fffff, low=readonly, kernel=True) as security:
+            with win.security(launch_sid=sid, access=0x1fffff, low=low_token, kernel=True) as security:
                 args = (argv[0], command_line, c.byref(security), c.byref(security),
                         True, 0x08080404, environment, str(cwd), c.byref(startup), c.byref(info))
                 if capabilities is not None:

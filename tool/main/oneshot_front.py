@@ -576,6 +576,8 @@ def decide(repo: str, body: R2) -> dict:
         spec = oneshot_spec.spec_of(repo)
         o = spec["oneshot"]
         oneshot_spec.idle(o, "r2")
+        if o.get("ui_run"):
+            raise HTTPException(409, "현재 원샷의 화면 설계에서 시안을 선택하세요.")
         items = screens.decidable(o["front"])
         given, briefed = oneshot_spec.on_brief(spec, "r2", items, body)   # a stale tab reopens nothing either
         if body.reopen:   # the placement was wrong, not the screen: every S6 result and R2 decision goes

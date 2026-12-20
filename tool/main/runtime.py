@@ -167,6 +167,10 @@ def _captured(cmd, cwd, halt, env, deadline, owned_jobs, kill, output, reader=No
     except ValueError as exc:
         return None, "", str(exc)
 
+    def stop_reason(pid, now, stuck):
+        still = stalled(pid) if stalled and not (halt.is_set() or stuck) else ""
+        return _cut_reason(halt, deadline, now, stuck, still)
+
     def monitor(pid, wait):
         cut, shown = "", time.monotonic()
         size, grew = 0, shown
@@ -183,8 +187,7 @@ def _captured(cmd, cwd, halt, env, deadline, owned_jobs, kill, output, reader=No
                     shown = now
                     size, grew = _poll_output(output, reader, seen, size, grew, now, mark)
                 stuck = now - grew > (IDLE_SECONDS if idle is None else idle)
-                still = stalled(pid) if stalled and not (halt.is_set() or stuck) else ""
-                if cut := _cut_reason(halt, deadline, now, stuck, still):
+                if cut := stop_reason(pid, now, stuck):
                     code = None
                     break
         mark(f" cut: {cut}" if cut else f" ended {code}")

@@ -243,7 +243,7 @@ class Studio:
         status = state.get("draft_audit", {}).get("impeccable_status")
         if status:
             studio["impeccable_status"] = status
-        done["problems"] = mock.remaining_problems(done, studio)
+        done["problems"] = mock.remaining_problems(done)
         one = dict(n=0, request=None, composition=self.item.get("composition"), **done)
         c.put(self.w, self.run, self.item, studio=studio, state="done", rounds=[one], **done)
 

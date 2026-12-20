@@ -558,6 +558,7 @@ export type Validation = {
     head: string; base_oid: string; command: string; environment_digest: string; ok: boolean; code: number | null
     reason: string; finished_at: number | null
     pending?: boolean
+    backend?: 'ci' | 'local'
     elapsed_seconds?: number
     verification?: { backend: 'ci' | 'local'; url?: string; run_id?: number; attempt?: number }
   } | null
@@ -623,8 +624,6 @@ export type Spec = TaskIdentity & {
   rounds?: Round[]
   /** The head the last counted round allowed: what `[머지]` is bound to. */
   approved?: string | null
-  /** In the maintenance app: why this problem fix may not merge yet (no `해결됨` on the approved head), or "". */
-  main_unverified?: string
   validation?: Validation
   /** The gate running for this task now (`since` in epoch seconds); the server holds it only while it runs.
    *  `eta`: the whole run in seconds — median and 80% range — or `over` past every earlier run (`gate_eta`). */

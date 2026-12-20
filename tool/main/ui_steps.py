@@ -252,7 +252,7 @@ def back(rid: str, body: Back) -> dict:
         run = ui_improve.mine(repo, rid)
         c = run.get("candidates") or {}
         allowed = {"confirm": "depth", "depth": "presets"}
-        if run["state"] != "waiting" or allowed.get(body.to) != run["phase"] or c.get("items"):
+        if run.get("oneshot") or run["state"] != "waiting" or allowed.get(body.to) != run["phase"] or c.get("items"):
             raise HTTPException(409, "지금은 그 단계로 돌아갈 수 없다")
         if body.to == "confirm":
             return ui_improve.update(repo.name, rid, phase="confirm", screens=None, candidates=None, diagnosis=None)

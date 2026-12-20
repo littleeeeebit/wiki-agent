@@ -45,6 +45,7 @@ export type StudioProgress = {
   screens_total?: number
   polished?: boolean
   repaired?: boolean
+  impeccable_status?: 'done' | 'unavailable' | 'failed' | 'timeout'
 }
 export type Item = Design & { id: number; preset: string; brief: string; concept?: Concept; studio?: StudioProgress
   state: 'queued' | 'built' | 'repair' | 'revise' | 'restore' | 'rebuild' | 'variants' | 'done' | 'dropped' | 'sync_system'
@@ -84,7 +85,7 @@ const DEPTHS: [string, string, string][] = [
 const HOLD: Record<string, string> = { polish: '지금 화면의 생김새(색·글꼴 체계·컴포넌트)를 지키고 발견된 곳만 고친다.',
   recompose: '색 팔레트만 고정. 배치·글꼴·간격·구성은 자유롭게 바뀐다.', fresh: '화면의 목적 한 줄만 지킨다. 나머지는 모두 새로.' }
 
-export type OneshotUiBridge = { reopenBoard: () => Promise<boolean>; adopt: (cid: number) => Promise<boolean> }
+export type OneshotUiBridge = { reopenBoard: () => void; adopt: (cid: number) => Promise<boolean> }
 
 /** The stages after the screens: the direction, the candidates compared, the one picked refined, and applied. */
 export function Stages({ worker, run, screens, working, onAct, t, live, onLive, onOpen, report, oneshot }: {

@@ -355,6 +355,17 @@ An old saved permission toggle cannot downgrade these sessions. Questions
 about the intended result still wait for answers. Read-only review and Cloud
 verification keep their separate execution scopes.
 
+On Windows, a Gemini write session with automatic approval and the server's
+`build` role runs its managed shell with a restricted Low integrity token.
+Build tools can open network connections, query the volume and read files
+available to that token. Low integrity limits writes and does not protect
+the confidentiality of user-readable files. Only run trusted builds.
+Each command works on a private checkout and publishes through the usual
+workspace checks. The session keeps a private home for tool caches, including
+the JVM's `user.home`, until the policy closes. The default build timeout is
+300 seconds. Long commands use `repo_command_poll` after 120 seconds.
+Other coding sessions keep the offline AppContainer.
+
 Implementation and repair agents may commit, push and open their task PR.
 Reused PRs receive the current title, requirements and completion evidence.
 Independent review approval and a passing final gate stop at Merge. Saved

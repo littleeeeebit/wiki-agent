@@ -841,6 +841,50 @@ def test_coding_command_approval_denial_scope_and_bypass(tmp_path, http_client):
         assert "error" in bad["body"]
 
 
+@pytest.mark.skipif(os.name != "nt", reason="Windows restricted build token")
+def test_build_commands_have_a_private_home_and_sockets_but_cannot_write_outside(tmp_path):
+    from agent import antigravity_commands as commands
+
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    control = tmp_path / "outside.txt"
+    control.write_text("protected", encoding="utf-8")
+    env = {"WIKI_AGENT_ROLE": "build"}
+    for write, bypass, verification, inputs in (
+            (True, False, None, env), (True, True, None, {}), (False, True, tmp_path, env)):
+        with antigravity.Policy(repo, "Bash", write, verification, bypass=bypass, command_env=inputs) as policy:
+            assert "build_sid" not in policy.data
+            assert commands.prepare(policy.data, {"command": "echo ok"})[2] == commands.DEFAULT_TIMEOUT
+
+    with antigravity.Policy(repo, "Bash", True, None, bypass=True, command_env=env) as policy:
+        home = Path(policy.data["build_home"])
+        command = """
+import os, socket, sys
+from pathlib import Path
+home = Path.home()
+assert str(home) in os.environ["JAVA_TOOL_OPTIONS"]
+with socket.socket() as sock:
+    sock.bind(("127.0.0.1", 0))
+try:
+    Path(sys.argv[1]).write_text("changed", encoding="utf-8")
+except PermissionError:
+    pass
+else:
+    raise AssertionError("external write succeeded")
+(home / "cache").write_bytes(b"ok")
+Path("result").write_bytes(b"built")
+"""
+        (repo / "probe.py").write_text(command, encoding="utf-8")
+        prepared = commands.prepare(policy.data, {"command": f'python probe.py "{control}"'})
+        assert prepared[2] == commands.MAX_TIMEOUT
+        code, output = commands.run(policy.data, *prepared, extra_env=env, permit=lambda action=None: action and action())
+        assert code == 0, output
+        assert (home / "cache").read_bytes() == b"ok"
+        assert (repo / "result").read_bytes() == b"built"
+        assert control.read_text(encoding="utf-8") == "protected"
+    assert not home.exists()
+
+
 @pytest.mark.skipif(os.name != "nt", reason="Windows AppContainer and NTFS transaction")
 def test_coding_child_gets_workspace_write_access_and_publishes_changes(tmp_path):
     from agent import antigravity_commands as commands

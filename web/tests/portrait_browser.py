@@ -65,6 +65,31 @@ def test_maintenance_opens_on_tasks(screen):
     expect(page.locator(".conversation-pane")).to_be_in_viewport()
 
 
+@pytest.mark.parametrize("running", [True, False])
+def test_maintenance_problem_goes_from_automatic_check_to_merge(screen, running):
+    page, url = screen
+    page.set_viewport_size({"width": 1440, "height": 900})
+    head = "a" * 40
+    spec = {"id": "fixture-task", "repo": "fixture", "rev": 1, "worktree": "fixture-task", "goal": "Fix regression",
+            "out": [], "done": [], "decisions": [], "history": [], "rounds": [], "missing": [],
+            "source": {"kind": "problem"}, "grounds": {"pages": [], "files": [], "rules": []},
+            "pr": {"number": 7, "head": head, "base": "main", "branch": "fixture", "url": "/pull/7"},
+            "state": "리뷰 R1" if running else "머지 가능", "approved": head, "unproven": None if running else "",
+            "validation": {"phase": "final_running" if running else None, "final": {"head": head, "ok": not running}}}
+    page.route("**/api/verify/main", lambda route: route.fulfill(json={"maintenance": True}))
+    page.route("**/api/specs", lambda route: route.fulfill(json={"project": "fixture", "specs": [spec]}))
+    page.goto(url)
+    page.locator(".task-row").filter(has_text="fixture-task").first.click()
+    expect(page.locator('ol[aria-label="단계"] [aria-current="step"]')).to_have_text("자동 검증" if running else "머지")
+    expect(page.get_by_text("메인에서 확인")).to_have_count(0)
+    page.locator(".task-view-tabs").get_by_role("tab", name="리뷰", exact=True).click()
+    merge = page.get_by_role("button", name="머지 ▸", exact=True)
+    if running:
+        expect(merge).to_have_count(0)
+    else:
+        expect(merge).to_be_enabled()
+
+
 @pytest.mark.parametrize("task", ["fixture-task", "second/remote-task"])
 def test_selected_task_heading(screen, task):
     page, url = screen

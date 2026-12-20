@@ -5,6 +5,7 @@ from __future__ import annotations
 import contextlib
 import json
 import re
+import tempfile
 from pathlib import Path
 
 from fastapi import HTTPException
@@ -132,16 +133,34 @@ PATCH = ("Each patch is {\"target\": \"exact unique old HTML\", \"replacement\":
          "Then return the `ui-candidate` metadata block.\n")
 
 
+def revision_request(item: dict) -> dict:
+    return (item.get("variants") if item.get("state") == "variants" else item.get("request")) or {}
+
+
 def revised(text: str, screens: list[dict], item: dict) -> str:
     html = read_mockups(item)
-    request = (item.get("variants") if item.get("state") == "variants" else item.get("request")) or {}
+    request = revision_request(item)
+    layout = ""
+    if item.get("state") == "revise":
+        notes = [request.get("text", ""), *(p.get("note", "") for p in request.get("pins", [])),
+                 *(t.get("note", "") for t in request.get("targets", []))]
+        editable = {s["name"] for s in screens}
+        for name, source in html.items():
+            if name not in editable and any(name.casefold() in note.casefold() for note in notes):
+                text += f"\n\nRead-only reference screen `{name}` (never patch):\n```html\n{source}\n```"
+        views = item.get("views") or {}
+        layout = ui_refine.pin_layout(request, views) + ui_refine.matching_layout(request, views, editable)[0]
+        if len(html) > 1:
+            layout += ("\n\nWhen asked to match another screen, reuse its markup and CSS. Match the measured outer "
+                       "block and inner elements. Adjust parent grid columns, padding, gaps and responsive rules "
+                       "where needed. Changing only inner tags is insufficient. Keep the reference unchanged.")
     instruction = ("Return either ui-patch or ui-mockup fences for the requested screens. " if request.get("deep") or request.get("take") else
                    "Return ONLY localized ui-patch:<ScreenName> JSON arrays with minimal changed hunks; "
                    "do not reprint full HTML unless over 50% of its structure changes. ")
     if len(screens) > 1:
         instruction += "Return fences only for screens that actually change, and omit unchanged screens. "
     return text + "\n\n" + "\n\n".join(
-        f"Current screen `{s['name']}`:\n```html\n{html[s['name']]}\n```" for s in screens) + "\n\n" + instruction + PATCH
+        f"Current screen `{s['name']}`:\n```html\n{html[s['name']]}\n```" for s in screens) + layout + "\n\n" + instruction + PATCH
 
 
 def generated(w, run: dict, item: dict, screens: list[dict], task: str, path: Path, images=(), tools="", *, phase="") -> dict:
@@ -149,17 +168,38 @@ def generated(w, run: dict, item: dict, screens: list[dict], task: str, path: Pa
 
     names = [s["name"] for s in screens]
     previous = read_mockups(item) or None
+    request = revision_request(item)
+    check_size = item.get("state") == "revise" and ui_refine.matching_layout(request, item.get("views", {}), set(names))[1]
+    findings = c.counted(c.screens_of(run))
+    if run.get("oneshot") and not findings:
+        task += '\nThere are no diagnosis findings. Use "answers": [] in the ui-candidate block.\n'
     marks = run["candidates"].get("marks")
     if marks is not None:
         ids = {str(a["id"]) for screen in screens for a in ui_actions.of(screen)}
         marks = {key: mark for key, mark in marks.items() if key in ids}
     def shape(said):
+        nonlocal check_size
         try:
             html = mockup_blocks(said, names, previous, partial=previous is not None)
+            if previous and item.get("state") == "revise":
+                html = {name: body for name, body in html.items() if body != previous[name]}
+                if not html:
+                    raise ValueError("The revision changed no HTML. Apply the requested change to the current source.")
         except ValueError as exc:
             raise refactor.Stop("format", str(exc)) from exc
         value = refactor.fenced("ui-candidate", said)
-        meta = c.candidate_shape(value, c.counted(c.screens_of(run)), marks)
+        meta = c.candidate_shape(value, findings, marks)
+        if check_size:
+            check_size = False  # One measured correction. The final capture reports any remaining difference.
+            with tempfile.TemporaryDirectory(dir=path) as temp:
+                folder = Path(temp)
+                trial = {**item, "mockups": write_mockups(run, {**previous, **html}, folder)}
+                result = shoot_mockups(w, run, trial, folder, screens)
+                layout, differences = ui_refine.matching_layout(request, result["views"], set(names))
+                if differences:
+                    raise ValueError("The browser measured the proposed patch. The requested sizes still differ. "
+                                     "Rework the parent layout in the original source and return the entire patch."
+                                     + layout)
         return {"html": html, **meta}
 
     # asked normally shapes one JSON fence; HTML and metadata must be validated together on the repair turn too.
@@ -169,7 +209,6 @@ def generated(w, run: dict, item: dict, screens: list[dict], task: str, path: Pa
                 return shape(reply)
         opts = {"git_check": False, "isolated": ui_sessions.isolated_for(run["role"])} if phase else {}
         if item.get("mockups") and not phase:
-            request = (item.get("variants") if item.get("state") == "variants" else item.get("request")) or {}
             opts = {"effort": ui_sessions.refine_effort(run["role"], deep=request.get("deep", False),
                     multi_screen=len(screens) > 1, take=bool(request.get("take"))), "isolated": ui_sessions.isolated_for(run["role"]), "git_check": False,
                     "session_key": (w.repo.name, w.rid, item["id"])}
@@ -350,21 +389,21 @@ def write_mockups(run: dict, html: dict[str, str], folder: Path) -> dict[str, st
     return paths
 
 
-def remaining_problems(done, studio):
+def remaining_problems(done):
     problems = [f"{name} · {f.get('rule', 'floor')} · {f['what']}" for name, view in done["views"].items()
                 for f in view["findings"] if f["tier"] == "floor"]
     problems.extend(f"{i['screen']} · {i['kind']} · {i['detail']}" for i in done["consistency"]["issues"]
                     if i["severity"] == "critical")
-    status = (studio or {}).get("impeccable_status")
-    if status and status != "done":
-        problems.append(f"Impeccable 초안 검사 미완료 ({status})")
     return problems
 
 
 def captured_round(w, run: dict, item: dict, folder: Path, targets: list[dict] | None = None,
                    reference_view: dict | None = None) -> tuple[dict, dict]:
     done = shoot_mockups(w, run, item, folder, targets, reference_view, audit=True)
-    done["problems"] = remaining_problems(done, item.get("studio"))
+    done["problems"] = remaining_problems(done)
+    if targets and item.get("request"):
+        _, differences = ui_refine.matching_layout(item["request"], done["views"], {s["name"] for s in targets})
+        done["problems"].extend(differences)
     # Untouched screens retain their screenshots and boxes; HTML is snapshotted for every round.
     for name, view in done["views"].items():
         done["views"][name] = {**view, "mockup": item["mockups"][name]}

@@ -36,7 +36,11 @@ from . import (
 router = APIRouter()
 
 
-class AdoptUi(BaseModel):
+class DesignRun(BaseModel):
+    rid: str
+
+
+class AdoptUi(DesignRun):
     cid: int
 
 
@@ -143,7 +147,7 @@ def live_run(repo_name: str, spec: dict) -> dict | None:
     except ValueError:
         return None
     run = ui_improve.load(repo.name, rid)
-    return ui_improve.live(repo, run) if run else None
+    return ui_improve.live(repo, run) if run and run.get("oneshot") else None
 
 
 def start_webapp_board(repo: str, spec: dict, frequency: dict[str, str], first_screen: str):
@@ -289,16 +293,24 @@ oneshot_spec.SUMMARIES.append(summarize)
 
 
 @router.post("/api/oneshot/spec/{repo}/ui/reopen-board")
-def reopen_board_ui(repo: str) -> dict:
-    """Cancel the active `[화면 개선]` design run and return to the oneshot Feature Board."""
+def reopen_board_ui(repo: str, body: DesignRun) -> dict:
+    """Allow a board correction only before the owner starts making candidates."""
 
     with oneshot._lock:
         spec = oneshot_spec.spec_of(repo)
         o = spec["oneshot"]
         oneshot_spec.idle(o, "r2")
-        if not o.get("ui_run"):
-            raise HTTPException(409, "화면 개선 파이프라인으로 진행 중인 단계가 아니다")
-        cancel_run(repo, o.get("ui_run"))
+        if not body.rid or o.get("ui_run") != body.rid:
+            raise HTTPException(409, "현재 원샷의 화면 설계가 바뀌었습니다. 다시 확인하세요.")
+        path = repo_path_of(repo, spec)
+        with ui_improve._files:  # Serialise with candidates.confirmed, including requests from another window.
+            run = ui_improve.load(path.name, body.rid)
+            if (not run or not run.get("oneshot") or run["phase"] != "presets" or run["state"] != "waiting"
+                    or (run.get("candidates") or {}).get("items")):
+                raise HTTPException(409, "시안 제작을 시작한 뒤에는 기능 보드로 돌아갈 수 없습니다.")
+            ui_improve.update(path.name, body.rid, state="stopped", phase="done",
+                              stopped={"reason": "cancelled", "ts": time.time(), "detail": "기능 보드를 다시 열었다"})
+        ui_improve.removed(path, body.rid)
         return oneshot_spec.view(oneshot_spec.saved(
             repo, oneshot={"stage": "board", "front": None, "r2": None, "ui_run": None}))
 
@@ -312,11 +324,11 @@ def adopt_ui(repo: str, body: AdoptUi) -> dict:
         o = spec["oneshot"]
         oneshot_spec.idle(o, "r2")
         rid = o.get("ui_run")
-        if not rid:
-            raise HTTPException(409, "화면 개선 파이프라인으로 진행 중인 단계가 아니다")
+        if not rid or rid != body.rid:
+            raise HTTPException(409, "현재 원샷의 화면 설계가 바뀌었습니다. 다시 확인하세요.")
         repo_path = repo_path_of(repo, spec)
         run = ui_improve.load(repo_path.name, rid)
-        if not run or run.get("state") != "done":
+        if not run or not run.get("oneshot") or run.get("state") != "done":
             raise HTTPException(409, "후보 제작이 끝난 뒤에 채택할 수 있다")
         item = next((i for i in (run.get("candidates") or {}).get("items", []) if i["id"] == body.cid), None)
         if item is None or item.get("state") != "done":

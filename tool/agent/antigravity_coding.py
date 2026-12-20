@@ -1,6 +1,6 @@
-"""Run a coding shell in a fresh Windows AppContainer with a private workspace."""
+"""Run a restricted Windows coding shell with a private workspace."""
 
-from contextlib import contextmanager, ExitStack
+from contextlib import contextmanager, ExitStack, nullcontext
 import ctypes as c
 from ctypes import wintypes as w
 import hashlib
@@ -275,7 +275,27 @@ def _remove_git_pointer(tree, git_pointer):
         pass
 
 
-def run(win, repo, cwd, command, timeout, *, extra_env, permit, on_output, spawn, read_roots=()):
+def _create_checkout(win, base, repo, sid, build, build_home):
+    if base.is_relative_to(repo):
+        raise ValueError("임시 실행 폴더와 코딩 체크아웃이 겹칩니다")
+    # Test collectors stat the parents. The Low token also needs explicit directory traversal.
+    box = base / "box"
+    envelope = box / "work"
+    for directory in (box, envelope):
+        with win.security(launch_sid=sid, access=0xa0 if build else 0x80) as attributes:
+            win.check(win.k.CreateDirectoryW(str(directory), c.byref(attributes)))
+    tree, temp = envelope / _checkout_name(repo), base / "temp"
+    writable = [tree, temp]
+    if build and not Path(build_home).exists():
+        writable.append(Path(build_home))
+    for target in writable:
+        with win.security(launch_sid=sid, access=0x1301bf, low=True, descendants=True) as attributes:
+            win.check(win.k.CreateDirectoryW(str(target), c.byref(attributes)))
+    return box, envelope, tree, temp
+
+
+def run(win, repo, cwd, command, timeout, *, extra_env, permit, on_output, spawn, read_roots=(),
+        build_sid=None, build_home=None):
     if not win.unelevated():
         raise ValueError("일반 사용자 권한으로 코딩 명령을 실행하세요")
     permit()
@@ -294,23 +314,15 @@ def run(win, repo, cwd, command, timeout, *, extra_env, permit, on_output, spawn
         if left <= 0:
             raise ValueError("격리된 코딩 명령의 실행 시간이 만료되었습니다")
         return left
-    with identity(win, repo) as (sid, caps, reader), ExitStack() as pins, tempfile.TemporaryDirectory(
+    # Build tools need sockets and volume queries. Use the restricted Low token on the same private checkout.
+    build = bool(build_sid and not grep and not operations)
+    scope = nullcontext((build_sid, None, build_sid)) if build else identity(win, repo)
+    with scope as (sid, caps, reader), ExitStack() as pins, tempfile.TemporaryDirectory(
             prefix="wiki-agy-coding-", dir=Path(os.environ["LOCALAPPDATA"]) / "Temp") as name:
         for parent in [*reversed(repo.parents), repo]:
             pins.enter_context(win.handle(parent, access=0x80))
         base = Path(name)
-        if base.is_relative_to(repo):
-            raise ValueError("임시 실행 폴더와 코딩 체크아웃이 겹칩니다")
-        # Test collectors stat the checkout's parent. Grant attributes on these empty parent boxes only.
-        box = base / "box"
-        envelope = box / "work"
-        for directory in (box, envelope):
-            with win.security(launch_sid=sid, access=0x80) as attributes:
-                win.check(win.k.CreateDirectoryW(str(directory), c.byref(attributes)))
-        tree, temp = envelope / _checkout_name(repo), base / "temp"
-        for target in (tree, temp):
-            with win.security(launch_sid=sid, access=0x1301bf, low=True, descendants=True) as attributes:
-                win.check(win.k.CreateDirectoryW(str(target), c.byref(attributes)))
+        box, envelope, tree, temp = _create_checkout(win, base, repo, sid, build, build_home)
         next_check = 0
         def heartbeat():
             nonlocal next_check
@@ -338,6 +350,11 @@ def run(win, repo, cwd, command, timeout, *, extra_env, permit, on_output, spawn
         env = {k: v for k, v in os.environ.items() if k.upper() in
                {"SYSTEMROOT", "WINDIR", "COMSPEC", "PATHEXT", "PATH", "PROCESSOR_ARCHITECTURE", "NUMBER_OF_PROCESSORS"}}
         env.update({k: str(temp) for k in ("TEMP", "TMP", "USERPROFILE", "HOME", "APPDATA", "LOCALAPPDATA")})
+        if build:
+            pins.enter_context(win.handle(Path(build_home), access=0x80))
+            # Windows JVMs derive user.home from the logon profile even when USERPROFILE is redirected.
+            env.update(HOME=build_home, USERPROFILE=build_home, PSModuleAnalysisCachePath=str(temp / "ModuleAnalysisCache"),
+                       JAVA_TOOL_OPTIONS=f'-Duser.home="{build_home}" -Djava.io.tmpdir="{temp}"')
         if grep:
             # Only the matching tracked files are present. Search inside the same container, then discard it.
             git = shutil.which("git")
@@ -346,7 +363,7 @@ def run(win, repo, cwd, command, timeout, *, extra_env, permit, on_output, spawn
             # An empty first entry tells Git not to stat inaccessible ancestors to resolve the ceiling.
             env.update(GIT_CONFIG_NOSYSTEM="1", GIT_CEILING_DIRECTORIES=os.pathsep + envelope.as_posix())
             return spawn(win, sid, [git, "grep", "--no-index", "--no-exclude-standard", *grep[0]], tree, env,
-                         timeout=remaining(), readonly=False, capabilities=caps, permit=permit, on_output=on_output)
+                         timeout=remaining(), low_token=False, capabilities=caps, permit=permit, on_output=on_output)
         git_pointer = None
         if (repo / ".git").exists():
             metadata = box / "git"
@@ -389,7 +406,7 @@ def run(win, repo, cwd, command, timeout, *, extra_env, permit, on_output, spawn
                   "$OutputEncoding = [Console]::OutputEncoding; $global:LASTEXITCODE = 0; & { " + command
                   + "\n}; $ok = $?; if ($LASTEXITCODE) { exit $LASTEXITCODE }; if (!$ok) { exit 1 }")
         argv = [str(tools / "pwsh.exe"), "-NoLogo", "-NoProfile", "-NonInteractive", "-Command", script]
-        code, output = spawn(win, sid, argv, tree / cwd.relative_to(repo), env, timeout=remaining(), readonly=False,
+        code, output = spawn(win, sid, argv, tree / cwd.relative_to(repo), env, timeout=remaining(), low_token=build,
                              capabilities=caps, permit=permit, on_output=on_output)
         permit()
         if code == 124:

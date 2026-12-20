@@ -1,4 +1,4 @@
-"""Step 4 of the maintenance plan: the problem intake reads main's records, and a problem fix needs `해결됨`."""
+"""Step 4 of the maintenance plan: the problem intake reads main's records."""
 
 import json
 import time
@@ -7,7 +7,7 @@ from datetime import datetime, timezone
 import pytest
 from fastapi import HTTPException
 
-from main import maintenance_intake as intake, verify_main
+from main import maintenance_intake as intake
 
 
 @pytest.fixture
@@ -57,18 +57,3 @@ def test_the_context_holds_only_the_task_and_the_window(main_raw):
     assert [t["id"] for t in intake.listing()["repos"][0]["tasks"]] == ["fix-total"], "a zeroed spec is skipped"
     with pytest.raises(HTTPException, match="작업이 없다"):
         intake.context("budget", "../fix-total", 60)
-
-
-def test_a_problem_fix_merges_only_after_solved_on_that_commit(tmp_path, monkeypatch):
-    monkeypatch.setattr(verify_main.channels, "MAINTENANCE", True)
-    monkeypatch.setattr(verify_main, "WIKI", tmp_path)
-    problem = {"id": "fix-it", "source": {"kind": "problem"}}
-    log = tmp_path / "raw" / "verify" / "fix-it.jsonl"
-    log.parent.mkdir(parents=True)
-
-    assert "[해결됨]" in verify_main.unverified(problem, "a" * 40)
-    log.write_text(json.dumps({"commit": "a" * 40, "verdict": "안 됨"}) + "\n"
-                   + json.dumps({"commit": "b" * 40, "verdict": "해결됨"}) + "\n", encoding="utf-8")
-    assert "[해결됨]" in verify_main.unverified(problem, "a" * 40), "solved on another commit does not count"
-    assert verify_main.unverified(problem, "b" * 40) == ""
-    assert verify_main.unverified({"id": "add-it", "source": {"kind": "feature"}}, "a" * 40) == ""
