@@ -275,6 +275,25 @@ def _remove_git_pointer(tree, git_pointer):
         pass
 
 
+def _create_checkout(win, base, repo, sid, build, build_home):
+    if base.is_relative_to(repo):
+        raise ValueError("임시 실행 폴더와 코딩 체크아웃이 겹칩니다")
+    # Test collectors stat the parents. The Low token also needs explicit directory traversal.
+    box = base / "box"
+    envelope = box / "work"
+    for directory in (box, envelope):
+        with win.security(launch_sid=sid, access=0xa0 if build else 0x80) as attributes:
+            win.check(win.k.CreateDirectoryW(str(directory), c.byref(attributes)))
+    tree, temp = envelope / _checkout_name(repo), base / "temp"
+    writable = [tree, temp]
+    if build and not Path(build_home).exists():
+        writable.append(Path(build_home))
+    for target in writable:
+        with win.security(launch_sid=sid, access=0x1301bf, low=True, descendants=True) as attributes:
+            win.check(win.k.CreateDirectoryW(str(target), c.byref(attributes)))
+    return box, envelope, tree, temp
+
+
 def run(win, repo, cwd, command, timeout, *, extra_env, permit, on_output, spawn, read_roots=(),
         build_sid=None, build_home=None):
     if not win.unelevated():
@@ -303,21 +322,7 @@ def run(win, repo, cwd, command, timeout, *, extra_env, permit, on_output, spawn
         for parent in [*reversed(repo.parents), repo]:
             pins.enter_context(win.handle(parent, access=0x80))
         base = Path(name)
-        if base.is_relative_to(repo):
-            raise ValueError("임시 실행 폴더와 코딩 체크아웃이 겹칩니다")
-        # Test collectors stat the parents. The Low token also needs explicit directory traversal.
-        box = base / "box"
-        envelope = box / "work"
-        for directory in (box, envelope):
-            with win.security(launch_sid=sid, access=0xa0 if build else 0x80) as attributes:
-                win.check(win.k.CreateDirectoryW(str(directory), c.byref(attributes)))
-        tree, temp = envelope / _checkout_name(repo), base / "temp"
-        writable = [tree, temp]
-        if build and not Path(build_home).exists():
-            writable.append(Path(build_home))
-        for target in writable:
-            with win.security(launch_sid=sid, access=0x1301bf, low=True, descendants=True) as attributes:
-                win.check(win.k.CreateDirectoryW(str(target), c.byref(attributes)))
+        box, envelope, tree, temp = _create_checkout(win, base, repo, sid, build, build_home)
         next_check = 0
         def heartbeat():
             nonlocal next_check

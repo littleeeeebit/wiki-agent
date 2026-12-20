@@ -801,6 +801,13 @@ def resume(repo: str, body: Resume | None = None) -> dict:
     return resume_run(repo, body, spec)
 
 
+def _check_direct_resume(repo: str, o: dict) -> None:
+    if o.get("inflight") or held(o) or (o.get("desktop_build") and not standing(repo, o["desktop_build"])):
+        raise HTTPException(409, "진행 중인 턴이나 현재 빌드 상태를 확인한 뒤 다시 시도하세요.")
+    if turn_stage(o) not in (*RUNNING, *TURNS, *SHEETS, "review", "board"):
+        raise HTTPException(409, "지금은 이 단계를 재개할 수 없습니다.")
+
+
 def resume_run(repo: str, body: Resume | None, spec: dict, *, expected: dict | None = None) -> dict:
     """For direct application, spec includes the proposed approval and expected is the unchanged record."""
     from . import oneshot_build, oneshot_stuck
@@ -814,10 +821,7 @@ def resume_run(repo: str, body: Resume | None, spec: dict, *, expected: dict | N
             return view(spec)
         confirm = bool(body and body.confirm_ready)
         if expected is not None:
-            if o.get("inflight") or held(o) or (o.get("desktop_build") and not standing(repo, o["desktop_build"])):
-                raise HTTPException(409, "진행 중인 턴이나 현재 빌드 상태를 확인한 뒤 다시 시도하세요.")
-            if turn_stage(o) not in (*RUNNING, *TURNS, *SHEETS, "review", "board"):
-                raise HTTPException(409, "지금은 이 단계를 재개할 수 없습니다.")
+            _check_direct_resume(repo, o)
         if confirm and (o["stopped"]["reason"] != "maintenance" or
                         body.handoff_id is not None and body.handoff_id != o["stopped"].get("handoff_id")):
             raise HTTPException(409, "유지보수 요청이 바뀌었습니다. 다시 확인하세요.")
