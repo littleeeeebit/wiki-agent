@@ -52,6 +52,7 @@ const HINT: Record<Group, string> = {
   evaluator: '자동 선택 시 명세나 구현이 Astra 6.3이면 소리와 화면을 함께 평가하고, 그 외에는 Gemini를 쓴다',
 }
 const NAME: Record<Group, string> = { ...ROLE, research: '딥서칭' }
+const DECISION = 'gemini:gemini-decision-2'
 const ROLES = Object.keys(ROLE) as Group[]
 const PROVIDER: Record<string, string> = { claude: 'Claude', codex: 'Codex', agy: 'Gemini (Antigravity)', gemini: 'Gemini API' }
 const GEMINI_EFFORTS = ['', 'low', 'medium', 'high'].map((id) => ({ id, label: id || 'medium (기본)', note: '' }))
@@ -86,7 +87,8 @@ export function ModelPicker({ value, busy, legend, research = false, onChange }:
     evaluator: { ...(options ?? { projects: [], efforts: [], codex_error: '', codex_pending: false }), models: [
       { id: '', label: '자동 · Astra 6.3 또는 Gemini', note: '명세와 구현 모델에 따라 결정한다', efforts: GEMINI_EFFORTS },
       { id: 'gemini:gemini-4-hydrogen', label: 'Gemini · gemini-4-hydrogen', note: '네이티브 영상', efforts: GEMINI_EFFORTS },
-      ...((value.evaluator?.model.startsWith('gemini:') && value.evaluator.model !== 'gemini:gemini-4-hydrogen')
+      { id: DECISION, label: 'Gemini · gemini-decision-2', note: '눈·귀 선별 후 Hydrogen으로 확인', efforts: GEMINI_EFFORTS },
+      ...((value.evaluator?.model.startsWith('gemini:') && ![DECISION, 'gemini:gemini-4-hydrogen'].includes(value.evaluator.model))
         ? [{ id: value.evaluator.model, label: value.evaluator.model, note: '네이티브 영상', efforts: GEMINI_EFFORTS }] : []),
       ...(options?.models.filter((m) => m.id) ?? []).map((m) => ({
         ...m, note: m.id === 'codex:gpt-6.3-astra' ? '소리와 영상 프레임을 함께 평가한다' : '영상은 프레임으로, 소리는 Gemini로 평가한다',
@@ -101,7 +103,9 @@ export function ModelPicker({ value, busy, legend, research = false, onChange }:
           <span className="w-16 font-medium">{NAME[k]}</span>
           <Toolbar options={choices[k]} value={value[k] ?? NO_ROLE} busy={busy}
             onChange={(c) => onChange({ ...value, [k]: { model: c.model, effort: c.effort } })} />
-          <span className="text-[12px] text-muted-foreground">{HINT[k]}</span>
+          <span className="text-[12px] text-muted-foreground">{k === 'evaluator' && value[k]?.model === DECISION
+            ? '의심 구간만 Hydrogen으로 확인합니다. 더빙 실험에서는 큰 문제 7건 중 4건을 찾아 더빙 누락을 놓칠 수 있습니다. 최소 점수 검사와 광고 제작 중 검수는 Hydrogen이 맡습니다.'
+            : HINT[k]}</span>
         </div>
       ))}
     </fieldset>

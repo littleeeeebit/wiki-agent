@@ -406,6 +406,22 @@ def test_evaluation_view_during_build_and_repair(plan_only, monkeypatch):
     assert view["cut_measures"][0]["episode"] == "total" and "private" not in str(view["cut_measures"])
 
 
+def test_ai_policy_applies_to_existing_plan_and_retires_pending_pass(at_measure):
+    head = o()["built_head"]
+    oneshot_spec.saved("budget", oneshot={"measures": [{"n": 1, "mode": "auto", "status": "passed", "head": head}]})
+    with pytest.raises(HTTPException) as stale:
+        measure.ai_evaluation("budget", measure.AiEvaluation(head="old", policy="off"))
+    assert stale.value.status_code == 409
+    for policy in ("off", "on", "auto"):
+        view = measure.ai_evaluation("budget", measure.AiEvaluation(head=head, policy=policy))
+        assert view["oneshot"]["ai_eval"] == o()["ai_eval"] == policy
+        assert view["measure"]["runs"][-1]["status"] == "stale" and view["measure"]["next"] == "auto"
+    oneshot_spec.saved("budget", oneshot={"working": "measure"})
+    with pytest.raises(HTTPException) as busy:
+        measure.ai_evaluation("budget", measure.AiEvaluation(head=head, policy="off"))
+    assert busy.value.status_code == 409
+
+
 def test_repair_board_uses_the_plan_revision_and_falls_back_to_the_last_build(at_measure):
     tree, _ = at_measure
     built = o()["built_head"]

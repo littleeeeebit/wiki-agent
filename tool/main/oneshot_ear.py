@@ -26,7 +26,7 @@ from pathlib import Path
 
 from common import masked, process
 
-from . import oneshot, oneshot_media
+from . import oneshot, oneshot_decision, oneshot_media
 from .oneshot_kept import LISTEN, cleaned, listen_of, spelled, written
 
 WINDOW = 30   # seconds of sound in one request: the trial's size (2026-12-03)
@@ -34,9 +34,8 @@ FETCH_SECONDS, CUT_SECONDS = 60 * 60, 20 * 60
 
 # The owner's pick (2026-12-03): right on 83 of 89 findings and every spot any model got right, on vtuber-ko-dub m43.
 MODEL = "gemini-4-hydrogen"
-# US dollars per million tokens (input, output with thinking), the standard tier as third-party price pages gave
-# it on 2026-12-03; Google's own page did not list the model yet.
-PRICE = (1.50, 7.50)
+# Standard USD per million tokens (input, output with thinking, cached input).
+PRICE = (1.50, 7.50, .075)
 URL = f"https://generativelanguage.googleapis.com/v1beta/models/{MODEL}:generateContent"
 # The owner's rule for every Gemini call: no safety filter, thinking fixed at medium.
 SAFETY_OFF = [{"category": c, "threshold": "OFF"} for c in (
@@ -123,7 +122,7 @@ def ask(key: str, parts: list, schema: dict | None = None) -> dict:
     raise Deaf("Gemini 가 답하지 않았다")
 
 
-def window(key: str, folder: Path, w: dict, prompt: str, hide=None) -> dict:
+def window(key: str, folder: Path, w: dict, prompt: str, hide=None, *, screen=None) -> dict:
     """One window heard: its scores, and each finding on the input's timeline, `evidence` when it quotes both."""
 
     parts = [{"text": prompt}]
@@ -134,9 +133,17 @@ def window(key: str, folder: Path, w: dict, prompt: str, hide=None) -> dict:
         parts += [{"text": label}, {"inline_data": {"mime_type": LISTEN[p.suffix.lower()],
                                                     "data": base64.b64encode(p.read_bytes()).decode()}}]
     limit = w.get("duration", WINDOW)
-    return oneshot_media.gemini(lambda inputs: ask(key, inputs, schema=SCHEMA), parts,
-                                lambda value: astra_verdict(value, w, limit + 0.1, hide),
-                                PRICE, hide, Deaf, f"귀가 {clock(w['start'])} 창에 판정을 내지 않았다")
+
+    def confirm(hint=""):
+        parts[0]["text"] = prompt + hint
+        return oneshot_media.gemini(lambda inputs: ask(key, inputs, schema=SCHEMA), parts,
+                                    lambda value: astra_verdict(value, w, limit + 0.1, hide),
+                                    PRICE, hide, Deaf, f"귀가 {clock(w['start'])} 창에 판정을 내지 않았다")
+
+    if screen:
+        return oneshot_decision.screen(key, screen, parts[1:] if w.get("original") else parts[-1:],
+                                       KINDS[:-1], w, confirm, Deaf)
+    return confirm()
 
 
 def verdict(answer: dict, w: dict, hide=None) -> dict:
@@ -180,7 +187,7 @@ def mean_scores(windows):
     return scores
 
 
-def heard(folder: Path, spec: dict, plan: dict, key: str | None, halt, *, astra_store=None, hide=None) -> dict | None:
+def heard(folder: Path, spec: dict, plan: dict, key: str | None, halt, *, astra_store=None, hide=None, model=MODEL) -> dict | None:
     """Every window in `folder` (`{out}/listen`) heard, kept whole in `ear.json` beside them; the record's summary
     returned, or `None` when `halt` stopped it. `Deaf` when it could not hear, which stops the run for the owner."""
 
@@ -206,7 +213,11 @@ def heard(folder: Path, spec: dict, plan: dict, key: str | None, halt, *, astra_
                 prompt += f"\nUse offsets within this OUTPUT window only, from 0 to {duration} seconds."
                 return oneshot_media.turn(astra_store, masked(prompt, hide), "oneshot-listen",
                                           lambda v: astra_verdict(v, w, duration, hide), halt, hide, audio=audio, schema=SCHEMA)
-            return window(key, folder, w, prompt, hide)
+            screen = None
+            if model == oneshot_decision.MODEL:
+                screen = {"task": context["what"], "requirements": spec.get("requirements") or [], "criteria": {},
+                          "speakers": given.get("speakers") or [], "script": context["text"]}
+            return window(key, folder, w, prompt, hide, screen=screen)
         except BaseException:
             failed.set()   # before this thread takes another window: none is asked after a failure
             raise
@@ -222,7 +233,7 @@ def heard(folder: Path, spec: dict, plan: dict, key: str | None, halt, *, astra_
     if halt.is_set() or None in windows:
         return None
     findings = [f for w in windows for f in w["findings"]]
-    model = oneshot.ASTRA if astra_store else MODEL
+    model = oneshot.ASTRA if astra_store else model
     written(folder / "ear.json", json.dumps({"model": model, "windows": windows}, ensure_ascii=False, indent=1))
     big = [f for f in findings if major(f)]
     return {"model": model, "windows": len(windows), "major": big[:SHOWN], "majors": len(big),
@@ -394,13 +405,16 @@ def hear(folder: Path, spec: dict, plan: dict, env: dict, cache: Path, halt, hid
     import translate   # the app's keys; imported here, as the measurement is the only reader
 
     try:
-        astra_store = store if store and oneshot.role_config("watch", store)["model"] == oneshot.ASTRA else None
+        chosen = oneshot.role_config("watch", store)["model"] if store else ""
+        astra_store = store if chosen == oneshot.ASTRA else None
+        screen = chosen == f"gemini:{oneshot_decision.MODEL}"
         key = None if astra_store else translate.setting("GEMINI_API_KEY")
         if not astra_store and not key:
             raise Deaf("Gemini 키가 없어 귀가 듣지 못한다 — `.env` 에 GEMINI_API_KEY 를 넣고 [실측 시작]을 누른다")
-        if not prepared(folder, plan, env, cache, halt, original, pcm=bool(astra_store)):
+        if not prepared(folder, plan, env, cache, halt, original, pcm=bool(astra_store) or screen):
             return {}
-        return heard(folder, spec, plan, key, halt, astra_store=astra_store, hide=spelled(hide)) or {}
+        return heard(folder, spec, plan, key, halt, astra_store=astra_store, hide=spelled(hide),
+                     model=oneshot_decision.MODEL if screen else MODEL) or {}
     except (Deaf, oneshot_media.Unavailable) as exc:   # mask before cutting a long message
         said = masked(str(exc), hide)
         raise Deaf(said if len(said) <= 600 else f"{said[:200]} … {said[-400:]}") from None

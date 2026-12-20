@@ -12,7 +12,7 @@ from pydantic import BaseModel, StrictBool
 from common import masked
 
 from . import oneshot, oneshot_ear as ear, oneshot_spec, oneshot_watch as watch
-from .oneshot_kept import LISTEN, RUNNING, WATCH_IMAGE, WATCH_VIDEO, plain
+from .oneshot_kept import LISTEN, RUNNING, WATCH_IMAGE, WATCH_VIDEO, needs_ai, plain
 from .oneshot_measure_stop import HALTS
 
 
@@ -31,6 +31,8 @@ def media(plan, e):
     elif target in ("image", "ui", "text"):
         result["watch"] = {"target": target, "what": what, "criteria": criteria,
                            "output": "watch/output.txt" if target == "text" else "watch/output.png"}
+    if rule.get("min_score"):
+        result["watch"]["min_score"] = rule["min_score"]
     if target in ("audio", "video_audio") or "listen" in e:
         sound = e.get("listen") or plan["listen"]
         result["listen"] = {**sound, "what": "\n".join([sound["what"], what, *criteria])}
@@ -100,7 +102,7 @@ def approval(repo, e, episode, kept, assets, metrics, halt, hide):
 
 def evaluate(repo, e, episode, record, kept, assets, metrics, env, halt, hide):
     rule = e["evaluation"]
-    if rule["gate"] != "owner" and assets:
+    if needs_ai(e, episode) and assets:
         spec, store = oneshot_spec.spec_of(repo), oneshot_spec.store(repo)
 
         def listen():

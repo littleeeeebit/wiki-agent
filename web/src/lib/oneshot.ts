@@ -150,19 +150,21 @@ export type ScenarioApproval = {
   key: string; target: string; files: ('watch' | 'listen' | 'reference')[]; criteria: string[]
   metrics: (Metric & { value: number | boolean | null; ok: boolean })[]; scores: Record<string, number>
 }
+export type AiEvaluation = 'auto' | 'on' | 'off'
 export type MeasureRun = {
+  ai_skipped?: boolean
   n: number; head: string; ts: number; status: 'owner' | 'passed' | 'episodes' | 'failed' | 'input' | 'stale'; code?: number | null
   mode?: 'auto' | 'owner'
   /** Plan 18: the episode it started from, each episode it ran in order, and the one it stopped at. */
-  from?: string; episodes?: { id: string; ok: boolean; owner?: { approve: boolean; note: string }
+  from?: string; episodes?: { id: string; ok: boolean; ai_skipped?: boolean; owner?: { approve: boolean; note: string }
     eye?: MeasureRun['eye']; ear?: MeasureRun['ear']; error?: string }[]; episode?: string | null
   metrics?: (Metric & { value: number | boolean | null; ok: boolean })[]; notes?: string; error?: string
   input_error?: { input: string; why: string }; clips?: string[]; tail?: string
   owner?: { approve: boolean; note: string; ts: number }; comment_error?: string
-  ear?: { model: string; windows: number; majors: number; minor: number; usd?: number; episode?: string
+  ear?: { model: string; windows: number; confirmed_windows?: number; majors: number; minor: number; usd?: number; episode?: string
     major?: { start: number; end: number; kind: string; original: string; output: string; heard?: string; why?: string }[]
     scores?: Record<string, number> }
-  eye?: { model: string; backend: 'native_video' | 'frame_sequence' | 'frames_audio' | 'image' | 'ui' | 'text'; windows: number; scores?: Record<string, number>
+  eye?: { model: string; backend: 'native_video' | 'frame_sequence' | 'frames_audio' | 'image' | 'ui' | 'text'; windows: number; confirmed_windows?: number; scores?: Record<string, number>
     episode?: string; rubric?: Record<string, string>
     major: { start: number; end: number; kind: string; stage?: string; seen: string; expected: string; watched: string }[]
     majors: number; minor: number; usd?: number }
@@ -188,7 +190,7 @@ export type MeasureView = {
           listen?: { what: string } | { silent: string }
           watch?: { what: string } | { no_video: string }
           episodes: { id: string; what: string; metrics: string[]; minutes: number
-            evaluation?: { target: string; gate: string; criteria: string[]; min_score?: number; retry?: string | string[] } }[] } | null
+            evaluation?: { target: string; gate: string; criteria: string[]; min_score?: number; retry?: string | string[]; ai_skipped?: boolean } }[] } | null
   error: string; runs: MeasureRun[]; pr: { number: number; url: string } | null; head: string
   /** The measurement [실측 시작] runs next: the server's own until it passes, then the owner's once. */
   next: 'auto' | 'owner' | 'review'
@@ -236,6 +238,7 @@ export type SpecView = SpecSummary & {
   ending?: boolean
   lost?: Lost | null
   oneshot: {
+    ai_eval?: AiEvaluation
     sentence: string; models?: Partial<Models>; talk?: Talk[]; attempts?: number; critiques?: Critique[]
     /** The model each role's last accepted turn ran on. */
     answering?: Record<string, Role | null>
@@ -398,6 +401,8 @@ export const api = {
   measureTakeBack: (repo: string, head: string, x: MeasureInput) => post(
     `${base(repo)}/measure/inputs/${x.id}?${new URLSearchParams({ head, env: x.env, kind: x.kind })}`, undefined, 'DELETE')
     .then(answer),
+  aiEvaluation: (repo: string, head: string, policy: AiEvaluation) =>
+    post(`${base(repo)}/measure/ai-eval`, { head, policy }).then(answer),
   // `n`: the measurement whose result the screen shows, so a repair it sends is of that result and no later one.
   measureStart: (repo: string, head: string, n = 0) => post(`${base(repo)}/measure/start`, { head, n }).then(answer),
   measureStop: (repo: string) => post(`${base(repo)}/measure/stop`, {}).then(answer),

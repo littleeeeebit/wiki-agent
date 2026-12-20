@@ -295,6 +295,41 @@ def test_native_backend_sends_video_reference_intent_and_rubric_and_masks_result
     assert "secret-token" not in saved and "[N1]" in saved
 
 
+@pytest.mark.parametrize("minimum", [None, 4])
+def test_decision_eye_confirms_and_accounts_for_both_models(tmp_path, minimum):
+    from main.oneshot_eval_view import evaluation_spend
+
+    assets(tmp_path)
+    model = "gemini:gemini-decision-2"
+    store, _ = store_at(tmp_path, {"evaluator": {"model": model, "effort": "medium"}})
+    reply = response(FINDING)
+    reply["usageMetadata"]["cachedContentTokenCount"] = 1000
+    with patch.object(translate, "setting", return_value="test"), patch.object(eye, "prepare_video", prepared), \
+            patch.object(eye.oneshot_decision, "classify", return_value=({"artifact_0": .8}, 1000)) as screen, \
+            patch.object(eye, "ask", return_value=reply) as ask:
+        report = eye.see(tmp_path / "watch", {}, {"watch": {**PLAN, "min_score": minimum}}, store, threading.Event(), {})
+    assert screen.called == (not minimum)
+    assert ask.call_args.args[1] == eye.MODEL and report["majors"] == 1
+    assert report["model"] == ("gemini:" + eye.MODEL if minimum else model)
+    assert report["usd"] == (.004575 if minimum else .004675)
+    history = {"measures": [{"eye": report, "episodes": [{"eye": report}]}]}
+    assert evaluation_spend(history)["eval_usd"] == report["usd"]
+
+
+def test_decision_protocol_rejects_missing_or_invalid_answers(tmp_path):
+    import io
+    decision = eye.oneshot_decision
+    for answers in ({}, {"c1": {"type": "noul", "noul": True}}, {"c1": {"type": "noul", "noul": 1.2}}):
+        raw = json.dumps({"answers": answers, "usage": {"total_input_tokens": 123}}).encode()
+        with patch.object(urllib.request, "urlopen", return_value=io.BytesIO(raw)) as send, pytest.raises(eye.Blind):
+            eye.native_window("test", decision.MODEL, "", "prompt", {"start": 0, "duration": 0, "text": "sample",
+                              "rubric": ("c1",)}, None, context={"criteria": {"c1": "Readable"}})
+        request = send.call_args.args[0]
+        assert request.full_url.endswith("/v1beta/decisions")
+        body = json.loads(request.data)
+        assert body["model"] == "gemini-decision-2" and body["input"][-1] == {"type": "text", "text": "sample"}
+
+
 def test_all_windows_are_aggregated_and_full_findings_outlive_the_record_limit(tmp_path):
     assets(tmp_path)
     store, _ = store_at(tmp_path)
@@ -707,7 +742,9 @@ def test_infrastructure_failure_stops_without_incrementing_measure_fails(watchin
 
 
 @pytest.mark.parametrize("watching", ["missing"], indirect=True)
-def test_missing_declared_output_is_a_product_failure(watching):
+@pytest.mark.parametrize("policy", ["auto", "off"])
+def test_missing_declared_output_is_a_product_failure(watching, policy):
+    oneshot_spec.saved("budget", oneshot={"ai_eval": policy})
     measure.measure("budget", "auto")
     assert "눈이 볼 영상 출력이 없다" in o()["measures"][-1]["error"]
 

@@ -209,7 +209,7 @@ def checked(value, spec: dict, path: Path) -> dict:
             raise ValueError("에피소드별 listen에는 최상위 listen.version = 2가 필요합니다")
         listen = listened(common, bool(value.get("clips")), inputs)
     watch = watched_plan(value.get("watch"), bool(value.get("clips")), {e["id"] for e in episodes})
-    evaluations(episodes, value["episodes"], watch, listen)
+    evaluations(episodes, value["episodes"], watch, listen, o.get("ai_eval", "auto"))
     if ad_inspections(o):
         if [e["id"] for e in episodes if e["id"] in AD_SCENARIOS] != AD_SCENARIOS:
             raise ValueError("M10 검수 순서를 확인하세요 — " + ", ".join(AD_SCENARIOS))
@@ -223,7 +223,16 @@ def checked(value, spec: dict, path: Path) -> dict:
             **({"watch": watch} if watch else {})}
 
 
-def evaluations(episodes, declared, watch, listen):
+def effective_gate(rule, policy):
+    # Keep the evidence contract and any owner decision even when the AI check is disabled.
+    gate = rule["gate"]
+    if gate in ("ai", "ai_owner") and (policy == "off" or policy == "auto" and rule["target"] == "text"):
+        rule.update(gate="owner" if gate == "ai_owner" else "metrics", ai_skipped=True)
+        rule.pop("min_score", None)
+    return rule
+
+
+def evaluations(episodes, declared, watch, listen, policy="auto"):
     """Resolve the video shorthand and explicit scenario rules once, before running any producer."""
     videos = set((watch or {}).get("episodes", []))
     earlier = set()
@@ -265,7 +274,8 @@ def evaluations(episodes, declared, watch, listen):
         if retry not in ("current", "all") and (not isinstance(retry, list) or not retry
                 or not all(isinstance(i, str) and i in earlier for i in retry) or len(set(retry)) != len(retry)):
             raise ValueError(f"{eid}: retry는 current, all 또는 앞선 에피소드 id의 중복 없는 목록입니다")
-        e["evaluation"] = {**rule, "target": target, "gate": gate, "criteria": [c.strip() for c in criteria]}
+        e["evaluation"] = effective_gate({**rule, "target": target, "gate": gate,
+                                          "criteria": [c.strip() for c in criteria]}, policy)
         if video:
             videos.add(eid)
         earlier.add(eid)

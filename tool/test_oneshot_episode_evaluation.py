@@ -19,10 +19,10 @@ from test_main import no_machine_settings  # noqa: F401
 from test_oneshot_watch import store_at
 
 
-def scenarios(*rules, watch=None, listen=None):
+def scenarios(*rules, watch=None, listen=None, policy="auto"):
     episodes = [{"id": name, "what": name, "minutes": 1, "metrics": [name]}
                 for name in ("first", "second", "third", "last")[:len(rules)]]
-    evaluations(episodes, [{"evaluation": r} for r in rules], watch, listen)
+    evaluations(episodes, [{"evaluation": r} for r in rules], watch, listen, policy)
     return {"episodes": episodes, "watch": watch, "listen": listen, "measure": {"command": "run {out}"},
             "metrics": [{"id": e["id"], "person": False, "pass": {"op": "==", "value": True}} for e in episodes]}
 
@@ -127,7 +127,7 @@ def test_whole_measurement_requires_complete_scenario_evidence(case, mode, tmp_p
 
 def test_metrics_then_custom_review_stops_at_first_low_score(tmp_path, monkeypatch, running):
     plan = scenarios(*({"target": target, "criteria": ["Readable"], "min_score": 4}
-                       for target in ("image", "ui", "text", "image")))
+                       for target in ("image", "ui", "text", "image")), policy="on")
     calls = []
 
     def gate(command, tree, halt, env, **kwargs):
@@ -164,7 +164,7 @@ def test_metrics_then_custom_review_stops_at_first_low_score(tmp_path, monkeypat
 def test_approval_only_for_current_evidence_and_stops_cleanly(answer, running, tmp_path, monkeypatch):
     plan = scenarios({"target": "text", "gate": "ai_owner", "criteria": ["Readable"]})
     e, episode = plan["episodes"][0], {"id": "first"}
-    monkeypatch.setattr(review.watch, "see", lambda *args: {"scores": {"c1": 5}, "majors": 0})
+    monkeypatch.setattr(review.watch, "see", lambda *args: pytest.fail("automatic text review"))
     (tmp_path / "watch").mkdir()
     path = tmp_path / "watch/output.txt"
     path.write_text("kept", encoding="utf-8")
@@ -177,6 +177,7 @@ def test_approval_only_for_current_evidence_and_stops_cleanly(answer, running, t
             while "approval" not in live and not result.done() and time.monotonic() < until:
                 time.sleep(.01)
             key = live["approval"]["key"]
+            assert episode["ai_skipped"] and not live["approval"]["scores"]
             assert review.evidence("example", key, "watch").path == path
             with pytest.raises(HTTPException) as stale:
                 review.decide("example", review.Approval(key="expired", approve=True))
@@ -198,6 +199,20 @@ def test_approval_only_for_current_evidence_and_stops_cleanly(answer, running, t
         assert episode["owner"]["approve"] == answer
         assert "reason" in measured_text({"measures": [{"head": "x", "owner": {"approve": True},
                                                         "episodes": [episode]}]}, "x")
+
+
+@pytest.mark.parametrize("target,policy", [("text", "auto"), ("video_audio", "off")])
+def test_skipped_ai_keeps_evidence_but_never_calls_either_model(target, policy, tmp_path, running, monkeypatch):
+    media = {} if target == "text" else {"watch": {"what": "scene", "output": "watch/ad.mp4"},
+                                         "listen": {"what": "speech", "output": "listen/sound.wav"}}
+    plan = scenarios({"target": target, "min_score": 4}, policy=policy, **media)
+    e, episode = plan["episodes"][0], {}
+    assets = review.media(plan, e)
+    assert "watch" in assets and ("listen" in assets) == (target == "video_audio")
+    assert "min_score" not in e["evaluation"]
+    monkeypatch.setattr(oneshot_spec, "store", lambda repo: pytest.fail("unexpected AI evaluation"))
+    assert not review.evaluate("example", e, episode, {}, tmp_path, assets, [], {}, running, {})
+    assert episode == {"ai_skipped": True}
 
 
 def test_astra_scenario_prepares_separate_audio_before_video(tmp_path, running, monkeypatch):

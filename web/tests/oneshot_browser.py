@@ -564,6 +564,12 @@ def main():
         expect(group["리뷰"].get_by_role("combobox", name="모델")).to_contain_text("GPT-6.1-Sol")
         expect(group["명세"].get_by_role("combobox", name="모델")).to_contain_text("모델 선택")
         expect(group["루프 평가"].get_by_role("combobox", name="모델")).to_contain_text("자동 · Astra 6.3 또는 Gemini")
+        evaluator = group["루프 평가"].get_by_role("combobox", name="모델")
+        evaluator.click()
+        page.get_by_role("option", name=re.compile("gemini-decision-2")).click()
+        expect(group["루프 평가"]).to_contain_text("더빙 누락")
+        evaluator.click()
+        page.get_by_role("option", name=re.compile("자동 · Astra")).click()
         # A person's press: the list opens on the press and lies over the trigger before the release,
         # so the click lands on what holds both — never read as a click on the backdrop.
         box = group["명세"].get_by_role("combobox", name="모델").bounding_box()
@@ -1112,7 +1118,7 @@ def measurement():
     view = run("measure-demo", "measure", waits=True)
     # The owner's one measurement (plan 13): the server's own pass is in, so the next one is the owner's.
     view["measure"] = {"plan": PLAN, "error": "", "runs": [], "pr": {"number": 1, "url": "https://github.com/o/r/pull/1"}, "head": head,
-                       "next": "owner"}
+                       "next": "owner", "tracks": []}
     view["secrets_kept"] = ["OLD_KEY"]   # a secret an earlier design held, the plan does not list
     views = {"measure-demo": view}
     chapter = dict(id="first", title="입력 확인", state="root_cause", failed_metrics=["sample_ok"], owns=["first.py"],
@@ -1157,6 +1163,8 @@ def measurement():
                 posted.append((act, await request.json() if request.method == "POST" else None))
                 if act == "measure/inputs/M1":
                     v["measure"]["plan"]["inputs"][0]["given"] = True
+                if act == "measure/ai-eval":
+                    v["oneshot"]["ai_eval"] = posted[-1][1]["policy"]
                 if act == "measure/start":
                     v["working"] = "measure"
                     v["measure"]["running"] = {"n": 1, "mode": "owner", "ts": time.time() - 75, "cut": time.time() + 900,
@@ -1293,6 +1301,13 @@ def measurement():
         views["measure-demo"] = view
         page.evaluate("window.dispatchEvent(new Event('spec-changed'))")
         expect(page.get_by_role("link", name="PR #1")).to_have_attribute("href", "https://github.com/o/r/pull/1")
+        policy = page.get_by_role("combobox", name="눈·귀 AI 평가")
+        expect(policy).to_have_value("auto")
+        for choice in ("off", "on", "auto"):
+            with posting(page):
+                policy.select_option(choice)
+            assert posted[-1] == ("measure/ai-eval", {"head": head, "policy": choice})
+            expect(policy).to_have_value(choice)
         inputs = page.get_by_role("region", name="넣을 값")
         expect(inputs).to_contain_text("창: 브라우저 — Google Cloud 콘솔")
         expect(inputs).to_contain_text("그러면: 위쪽에 새 프로젝트 이름이 보인다")

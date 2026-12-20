@@ -205,6 +205,14 @@ MAX_OUTPUT, MAX_SPEAKERS, MAX_READ, MAX_BESIDE = 2 * 1024 ** 3, 40, 40_000, 1024
 SPEAKERS, READ = "speakers.json", "text.txt"   # beside the output in `{out}/listen/`, each optional
 
 
+def needs_ai(e, episode, policy="auto"):
+    rule = e.get("evaluation", {})
+    if rule.get("ai_skipped") or not rule and policy == "off":
+        episode["ai_skipped"] = True
+        return False
+    return rule.get("gate", "ai") in ("ai", "ai_owner")
+
+
 def listen_of(raw: Path, listen: dict, hide: dict[str, str]) -> dict:
     """What the measuring script left for the ear (plan 23): the product's whole output at `listen.output`, and
     beside it in `listen/` the speakers it knows (`speakers.json`) and the text the output reads aloud (`text.txt`),

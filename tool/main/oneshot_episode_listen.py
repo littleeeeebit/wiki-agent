@@ -9,7 +9,7 @@ import stat
 import tempfile
 
 from . import oneshot_ear as ear, oneshot_listening, oneshot_live_source as live, oneshot_spec
-from .oneshot_kept import kept_from, plain, strict, written
+from .oneshot_kept import kept_from, needs_ai, plain, strict, written
 from . import oneshot_watch as watch
 
 
@@ -157,7 +157,7 @@ def listen_episode(repo, output, plan, declared, episode, env, halt, hide, recor
             if why := kept_from(output, kept, hide, given, video):
                 raise OSError(why)
             episode.update(folder=kept.name, input=source["input"], output=binding["output"])
-            if declared.get("evaluation", {}).get("gate") == "owner":
+            if not needs_ai(declared, episode, spec["oneshot"].get("ai_eval")):
                 return {"state": "ready"}
             selected = {**binding, "source": {**source, "start": args["start_s"]}}
             paired = {**plan, "listen": selected, "episode_listening": True,
