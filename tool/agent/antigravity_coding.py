@@ -171,6 +171,8 @@ def validate_git_marker(repo):
                 Path((linked / "gitdir").read_text(encoding="utf-8").strip()).resolve(strict=True) != marker or
                 (linked / "commondir").read_text(encoding="utf-8").strip().replace("\\", "/") != "../.."):
             raise ValueError("Git 작업트리와 원본 저장소의 연결 정보가 일치하지 않습니다")
+        return linked
+    return marker
 
 
 def _copy_history(repo, metadata, invoke):
@@ -197,7 +199,7 @@ def git_view(repo, tree, metadata, env, remaining):
     """Expose repository history and the real staging state without a writable link to the owner's Git directory."""
     if not (repo / ".git").exists():
         return None
-    validate_git_marker(repo)
+    gitdir = validate_git_marker(repo)
     git = shutil.which("git")
     if not git:
         raise ValueError("코딩 체크아웃의 Git 상태를 읽으려면 Git이 필요합니다")
@@ -211,6 +213,10 @@ def git_view(repo, tree, metadata, env, remaining):
     where = ["--git-dir", str(metadata), "--work-tree", str(tree)]
     invoke([*where, "config", "--unset-all", "remote.origin.url"])
     invoke([*where, "config", "core.bare", "false"])
+    # A bare clone omits remote-tracking tips and the linked worktree's pending merge.
+    if parent := antigravity_git.merge_head(gitdir):
+        invoke([*where, "fetch", "--no-tags", "--no-write-fetch-head", "--", str(repo), parent.decode()])
+        (metadata / "MERGE_HEAD").write_bytes(parent + b"\n")
     index = invoke(["-C", str(repo), "ls-files", "--stage", "-z"])
     staged = set()
     for entry in index.split(b"\0"):
@@ -317,7 +323,8 @@ def run(win, repo, cwd, command, timeout, *, extra_env, permit, on_output, spawn
         if operations:
             real_index = antigravity_git.invoke(repo, ["rev-parse", "--path-format=absolute", "--git-path", "index"])
             index = Path(real_index.stdout.decode().strip())
-            baseline = (*antigravity_git.head(repo), index, antigravity_git.signature(index))
+            baseline = (*antigravity_git.head(repo), index, antigravity_git.signature(index),
+                        antigravity_git.merge_head(index.parent))
         before = workspace.inventory(win, repo, destination=tree, permit=heartbeat, exclude_roots=protected_rel,
                                      tracked_paths=grep[1] if grep else None)
         relative = cwd.relative_to(repo)

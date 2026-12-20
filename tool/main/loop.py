@@ -838,6 +838,19 @@ def merge_preview(path: Path, head: str, base: str) -> dict:
             "detail": specs.said(result)}
 
 
+def prepare_merge(path: Path, branch: str, preview: dict) -> None:
+    """Start the exact merge on the host. The Gemini shell has read-only Git metadata."""
+    if (specs.sh(["git", "branch", "--show-current"], path).stdout.strip() != branch
+            or specs.sh(["git", "rev-parse", "HEAD"], path).stdout.strip() != preview["head"]
+            or specs.dirty(path) or not specs.sh(["git", "rev-parse", "--verify", "-q", "MERGE_HEAD"], path).returncode):
+        raise ValueError("작업 브랜치나 커밋이 달라졌거나 미완료 변경이 있어 병합을 시작하지 않았다")
+    tip = preview["base_oid"]
+    result = specs.sh(["git", "-c", f"core.hooksPath={os.devnull}", "-c", "rerere.enabled=false", "merge",
+                       "--no-commit", "--no-ff", "--no-autostash", "--no-overwrite-ignore", tip], path, 120)
+    if result.returncode not in (0, 1) or specs.sh(["git", "rev-parse", "--verify", "MERGE_HEAD"], path).stdout.strip() != tip:
+        raise ValueError(f"병합을 준비하지 못했다 — {specs.said(result)}")
+
+
 def resolve_merge(loop: Loop, spec: dict, repo: Path, path: Path, preview: dict, base: str) -> bool:
     """One persisted repair per base tip; the resulting commit needs fresh review."""
     reason = f"{base}와 병합 충돌 — 승인된 커밋을 그대로 머지할 수 없다"
@@ -848,18 +861,39 @@ def resolve_merge(loop: Loop, spec: dict, repo: Path, path: Path, preview: dict,
         return stop(loop, loop.repo, loop.sid, Why.EXTERNAL, reason + " — 외부 수정 후 리뷰를 계속한다")
     if spec.get("planning"):
         return stop(loop, loop.repo, loop.sid, Why.PREPARATION, reason + " — 계획 파일 충돌을 먼저 해결한다")
-    if (spec.get("merge_repair") or {}).get("base_oid") == preview["base_oid"]:
+    gemini = deepseek.provider(work.for_spec(spec)["model"]) == "agy"
+    previous = spec.get("merge_repair") or {}
+    # An old Gemini turn could not even start the merge. Allow the host to start it once on the same head.
+    retry = gemini and not previous.get("prepared") and previous.get("head") == preview["head"]
+    if previous.get("base_oid") == preview["base_oid"] and not retry:
         return stop(loop, loop.repo, loop.sid, Why.GATE, reason + " — 한 번의 병합 수정 뒤에도 충돌이 남아 있다")
     saved = change(loop, f"고치는 중 R{len(counted(spec)) + 1}", merge_repair=preview,
                    auto_merge_pending=False)
     if saved is None:
         return False
+    if gemini:
+        release = wait_hold(loop, path)
+        if release is None:
+            return False
+        try:
+            prepare_merge(path, specs.branch_of(saved), preview)
+            saved = change(loop, merge_repair={**preview, "prepared": True})
+            if saved is None:
+                return False
+        finally:
+            release()
+        instructions = ("The server already started this exact merge in your worktree. Inspect git status and the index "
+                        "stages (:1:, :2:, :3:), resolve the conflicts, and stage the resolved files with git add. "
+                        "Use git commit -m to finish the merge. Do not run merge, fetch or push. The server pushes after checks.")
+    else:
+        instructions = (f"{preview['detail']}\n\nInspect both sides and resolve the conflict in this task branch by "
+                        "merging that exact base commit. Commit the integration and push the task branch.")
     prompt = (f"The server tested PR head `{preview['head']}` against the fetched `{base}` tip "
-              f"`{preview['base_oid']}` using git merge-tree. They conflict:\n\n{preview['detail']}\n\n"
-              "Inspect both sides and resolve the conflict in this task branch by merging that exact base commit. "
+              f"`{preview['base_oid']}` using git merge-tree. They conflict.\n\n"
+              f"{instructions} "
               "Preserve both intended behaviors and any uncommitted user changes. Do not force-push, reset, "
               "drop either side wholesale, merge the PR, or claim the old review still applies. "
-              "Commit the integration and push the task branch; the server will run checks and request a fresh review.")
+              "The server will run checks and request a fresh review.")
     if told(loop, saved, path, prompt) is None:
         return False
     head = specs.sh(["git", "rev-parse", "HEAD"], path).stdout.strip()
