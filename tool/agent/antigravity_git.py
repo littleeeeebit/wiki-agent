@@ -4,6 +4,7 @@ from contextlib import contextmanager
 import hashlib
 import os
 from pathlib import Path
+import re
 import shutil
 import subprocess
 import tempfile
@@ -57,6 +58,21 @@ def _tokenize(command):
                 i += 1
         tokens.append(("word", "".join(buf)))
     return tokens
+
+
+def worktree_grep(command):
+    """Recognize a single quoted search with simple pathspecs. Leave shell expressions to PowerShell."""
+    match = re.fullmatch(
+        r"""git[ \t]+grep[ \t]+((?:(?:-[nEFiwI]|-[ABC][ \t]+[0-9]+)[ \t]+)*)"""
+        r"""(?:'([^'\r\n]+)'|"([^"$`\r\n]+)")((?:[ \t]+[\w.][\w./*-]*)*)""", command.strip())
+    if not match:
+        return None
+    flags, single, double, paths = match.groups()
+    pattern = single or double
+    # A bare name can be a revision (e.g. HEAD) rather than a working-tree path.
+    if pattern.startswith("-") or any("/" not in path or ".." in path.split("/") for path in paths.split()):
+        return None
+    return [*flags.split(), "-e", pattern], paths.split()
 
 
 def operation(command):

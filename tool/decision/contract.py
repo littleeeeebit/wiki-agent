@@ -18,10 +18,12 @@ None of the last four is a negative answer, and none carries answers.
 `checked` is what a caller runs before using a result: the request id,
 the schema and the candidates must be the request's.
 
-An answer the policy leaves uncertain may go to a `fallback`: the host model
+Only uncertain answers go to the optional Gemini pass. Its accepted answers
+replace those entries in a copy, keeping the original scores under `second`.
+An answer still uncertain may go to a `fallback`: the host model
 answers the same questions over the same state (reliability PR 5, v2). A kind
 whose uncertain verdict code settles safely (`policy.CODE_SETTLES`) never goes.
-Jev's answers stay as they came; what the host settled sits beside them
+What the host settled sits beside the classifier answers
 under `fallback`, its verdicts replace the uncertain ones, and `final`
 reads a question's settled answer. The host is not Jev: a caller marks
 what the host settled, and nothing it settled is counted as Jev's.
@@ -41,7 +43,7 @@ from typing import Callable
 from common.budget import Budget, Cancelled, Exhausted
 
 from . import JevError, distribution, malformed, unit
-from .policy import CHOICE, CODE_SETTLES, KINDS, NOUL, Policy, verdict
+from .policy import CHOICE, CODE_SETTLES, GEMINI, KINDS, MODEL, NOUL, Policy, verdict
 
 REQUEST = "decision-request/1"
 RESULT = "decision-result/1"
@@ -88,7 +90,7 @@ def request(kind: str, state_en: dict, questions: dict[str, dict], *, allowed: l
             "normalization_version": normalization_version,
             "deadline": time.time() + budget.left(),
             "remaining_budget": {"seconds": round(budget.left(), 3),
-                                 "calls": budget.limits["calls"] - used["calls"],
+                                 "calls": None if budget.limits["calls"] is None else budget.limits["calls"] - used["calls"],
                                  "candidates": budget.limits["candidates"] - used["candidates"],
                                  "tokens": None if budget.limits["tokens"] is None
                                  else budget.limits["tokens"] - used["tokens"]},
@@ -144,13 +146,28 @@ def final(res: dict, name: str) -> dict | float:
 
 
 def settled_by(res: dict, name: str) -> str:
-    """`host` when the fallback settled question `name`, else `jev`."""
+    if name in ((res.get("fallback") or {}).get("answers") or {}):
+        return "host"
+    return GEMINI if name in (res.get("second") or {}).get("accepted", ()) else "jev"
 
-    return "host" if name in ((res.get("fallback") or {}).get("answers") or {}) else "jev"
+
+def reconsider(req, answers, verdicts, budget, trace, pol, cache, second):
+    names = [name for name, value in verdicts.items() if value == "uncertain"]
+    if not names or not second or req["model"] != MODEL or budget.cancel.is_set():
+        return answers, None
+    review = second(req, names, budget, trace, pol, cache)
+    accepted = [name for name in names if review["verdicts"].get(name) in ("yes", "no")]
+    original = {name: answers[name] for name in names}
+    # The primary answers may belong to a cache or a replay tape.
+    answers = dict(answers)
+    for name in accepted:
+        answers[name] = review["answers"][name]
+        verdicts[name] = review["verdicts"][name]
+    return answers, {**review, "original": original, "accepted": accepted}
 
 
 def decide(req: dict, evaluate: Evaluate, budget: Budget, trace: list[dict], pol: Policy,
-           cache: Cache | None = None, fallback: Fallback | None = None) -> dict:
+           cache: Cache | None = None, fallback: Fallback | None = None, *, second=None) -> dict:
     """The DecisionResult for `req`. Never raises for a failed decision: the
     failure is its status and reason. The policy must be the one the request
     names. With a `fallback`, the questions the policy left uncertain go to
@@ -194,6 +211,10 @@ def decide(req: dict, evaluate: Evaluate, budget: Budget, trace: list[dict], pol
     verdicts = {name: verdict(pol, q["decision"], answers[name]) for name, q in req["questions"].items()}
     if hit is None and cache:
         cache.put(req, answers, call)
+    answers, review = reconsider(req, answers, verdicts, budget, trace, pol, cache, second)
+    if budget.cancel.is_set() or (review and review["status"] == "cancelled"):
+        return {**result(req, "cancelled", "cancelled", call=call, elapsed=time.monotonic() - started),
+                "second": review}
     doubt = [name for name, v in verdicts.items()
              if v == "uncertain" and req["questions"][name]["decision"] not in CODE_SETTLES]
     host = None
@@ -204,6 +225,16 @@ def decide(req: dict, evaluate: Evaluate, budget: Budget, trace: list[dict], pol
         budget.aside(time.monotonic() - began)
     for name, answer in (host or {}).get("answers", {}).items():
         verdicts[name] = verdict(pol, req["questions"][name]["decision"], answer)
+    status = "uncertain" if "uncertain" in verdicts.values() else "decided"
+    selected = selections(req, verdicts, answers, host)
+    out = result(req, status, "", answers, verdicts, selected, call,
+                 time.monotonic() - started, cached=hit is not None, fallback=host)
+    if review:
+        out["second"] = review
+    return out
+
+
+def selections(req, verdicts, answers, host):
     selected = []
     for name, q in req["questions"].items():
         if verdicts[name] != "yes":
@@ -212,9 +243,7 @@ def decide(req: dict, evaluate: Evaluate, budget: Budget, trace: list[dict], pol
             selected.append(((host or {}).get("answers") or {}).get(name, answers[name])["choice"])
         elif q["candidate"] is not None:
             selected.append(q["candidate"])
-    status = "uncertain" if "uncertain" in verdicts.values() else "decided"
-    return result(req, status, "", answers, verdicts, list(dict.fromkeys(selected)), call,
-                  time.monotonic() - started, cached=hit is not None, fallback=host)
+    return list(dict.fromkeys(selected))
 
 
 def asked(fallback: Fallback, req: dict, doubt: list[str]) -> dict:

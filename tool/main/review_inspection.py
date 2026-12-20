@@ -13,7 +13,7 @@ from common.budget import Budget, Cancelled, Exhausted
 from . import decisions, review_contract, runtime, specs, verification
 
 POLICY = decision.Policy("review-inspection-5", {"action": {"confidence": 0.6, "margin": 0.2}})
-LIMITS = {"seconds": 15, "calls": 1, "candidates": 0}
+LIMITS = {"seconds": 15, "calls": 2, "candidates": 0}
 DIFF_SECONDS = 2
 PROMPT = {"selection": "Select the smallest set of checks that proves the current task's acceptance. "
           "A required flow must run. Path overlap is candidate context, NOT proof of behavioral relevance: "
@@ -135,7 +135,8 @@ def ask(repo: Path, state: dict, ids: list[str], stage: str, halt, budget: Budge
         if len(json.dumps(req, ensure_ascii=False).encode("utf-8")) > 90000:
             raise ValueError("request_too_large")
         trace = []
-        res = decision.checked(req, decision.decide(req, decisions.transport(cfg), budget, trace, POLICY))
+        res = decision.checked(req, decision.decide(req, decisions.transport(cfg), budget, trace, POLICY,
+                                                    second=decision.second_opinion(cfg)))
         budget.check()
         reason = res["reason_code"] or ("uncertain: " + ", ".join(
             key for key, verdict in res["verdicts"].items() if verdict != "yes") if res["status"] == "uncertain" else "")

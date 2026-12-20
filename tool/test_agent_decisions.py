@@ -57,6 +57,34 @@ def sure(choice: str, questions: dict, confidence: float = 0.9) -> dict:
             "probabilities": {o: confidence if o == choice else rest for o in options}}
 
 
+@pytest.mark.parametrize("confidence,second,expected", [
+    (0.85, None, "fix"), (0.35, "context", "context"), (0.35, "defer", "host"),
+])
+def test_fix_replay_only_asks_gemini_on_doubt(monkeypatch, confidence, second, expected):
+    from eval import action_fallback
+
+    calls = []
+    state = {"findings": ["Missing key raises KeyError."]}
+    options = {c["id"]: c["about"] for c in decisions.fix_offer()}
+    original = {"choice": "fix", "confidence": confidence,
+                "probabilities": {"fix": 0.57, "context": 0.42, "defer": 0.01} if confidence == 0.35
+                else {"fix": 0.90, "context": 0.09, "defer": 0.01}}
+    old = {"answer": original, "call": {"input_digest": action_fallback.input_digest(state, options)}}
+
+    def evaluate(cfg, sent, questions, trace, budget, stage):
+        budget.call()
+        calls.append(cfg.model)
+        assert sent == state and cfg.mode == "shadow"
+        trace.append({"model": cfg.model, "sent": True})
+        return {"action": original if cfg.model == decision.MODEL else sure(second, questions)}
+
+    monkeypatch.setattr(decision, "evaluate", evaluate)
+    cfg = decision.Config("shadow", decision.MODEL, "file", key="first", gemini_key="second")
+    result = action_fallback.replay(state, options, old, cfg)
+    assert result["route"] == expected
+    assert calls == ([decision.MODEL, decision.GEMINI] if second else [decision.MODEL])
+
+
 def evidence(cid: str, path: str, text: str) -> dict:
     return {"chunk_id": cid, "path": path, "text_en": text, "original_text": text,
             "locator": {"path": path, "start_line": 1, "end_line": 2}}

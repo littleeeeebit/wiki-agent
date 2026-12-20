@@ -183,6 +183,10 @@ def call(purposes, owner: str, provider: str | None, *, model: str | None = None
             "cost_known": known, "retry_of": retry_of, "outcome": outcome, **extra}
 
 
+def decision_provider(model):
+    return "gemini" if model == decision.GEMINI else "jev"
+
+
 def jev_call(req: dict, res: dict, *, parent: str | None = None, state_revision: str | None = None,
              retry_of: str | None = None) -> dict | None:
     """The call record of one DecisionRequest and its checked result: one
@@ -193,11 +197,27 @@ def jev_call(req: dict, res: dict, *, parent: str | None = None, state_revision:
     cached = bool(res.get("cached"))
     if not cached and not res.get("sent"):
         return None
-    return call({PURPOSE_OF[q["decision"]] for q in req["questions"].values()}, "jev", "cache" if cached else "jev",
+    provider = "cache" if cached else decision_provider(req.get("model"))
+    elapsed = res.get("elapsed_ms")
+    if elapsed is not None and res.get("second"):
+        elapsed = max(0, elapsed - res["second"]["elapsed_ms"])
+    return call({PURPOSE_OF[q["decision"]] for q in req["questions"].values()}, "jev", provider,
                 model=res.get("model") or req.get("model"), parent=parent,
                 sent={"state": req["state_en"], "questions": req["questions"]}, state_revision=state_revision,
-                elapsed_ms=res.get("elapsed_ms"), tokens=None if cached else res.get("usage"), retry_of=retry_of,
+                elapsed_ms=elapsed, tokens=None if cached else res.get("usage"), retry_of=retry_of,
                 outcome=res["status"], request_id=req["request_id"])
+
+
+def second_call(req: dict, res: dict, *, parent: str | None = None, state_revision: str | None = None) -> dict | None:
+    second = res.get("second")
+    if not second:
+        return None
+    sub = {**req, "request_id": second["request_id"], "model": decision.GEMINI,
+           "questions": {n: req["questions"][n] for n in second["asked"]}}
+    record = jev_call(sub, second, parent=parent, state_revision=state_revision)
+    if record:
+        record["owner"] = "jev_fallback"
+    return record
 
 
 def fallback_call(req: dict, res: dict, *, parent: str | None = None,
