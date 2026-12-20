@@ -261,7 +261,7 @@ def readied(path: Path, run, spec: dict, final: str) -> str:
                 + ("; PC 앱이 있으면 그 job 은 `windows-latest` 에서 돌고, 게이트 step 앞에 선언한 도구마다의 `setup` step"
                    + (", JDK 와 Android SDK 설정" if "android" in kinds_of(o) else "")
                    + ", 그 뒤 도구가 모두 `PATH` 에 있는지 보는 step 을 README 턴이 준 그대로 둔다" if before else ""))
-    if why := oneshot_build.pinned(path, o):
+    if why := (oneshot_build.screen_pinned(path, spec) if o.get("pins") else oneshot_build.pinned(path, o)):
         return why
     # As at S7: the contract's command as the server stored it, then the adapter's gate, then each pinned case.
     ran = [backend, gate] if gate != backend else [gate]

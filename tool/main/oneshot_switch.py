@@ -310,7 +310,7 @@ def document(store: oneshot.Store) -> str:
     """The run as its records hold it, for a model that did not see the turns before: what the owner asked, the
     spec and contract tests, the progress, why it stopped and what is still open."""
 
-    spec = oneshot_spec.spec_of(store.key.removeprefix("spec:")) if store.key.startswith("spec:") else None
+    spec = oneshot_spec.spec_of(store.key.removeprefix("spec:").split(":", 1)[0]) if store.key.startswith("spec:") else None
     o = spec["oneshot"] if spec else store.get()
     out = ["# You take over this run",
            "The owner changed the model for this part of the run while it was stopped. Another model did the work "

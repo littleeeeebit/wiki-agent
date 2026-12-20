@@ -258,7 +258,7 @@ def checked(value, spec: dict, path: Path) -> dict:
             raise ValueError("에피소드별 listen에는 최상위 listen.version = 2가 필요합니다")
         listen = listened(common, bool(value.get("clips")), inputs)
     watch = watched_plan(value.get("watch"), bool(value.get("clips")), {e["id"] for e in episodes})
-    evaluations(episodes, value["episodes"], watch, listen)
+    evaluations(episodes, declared_episodes, watch, listen)
     if inspected(o, design, slice_):
         if [e["id"] for e in episodes if e["id"] in AD_SCENARIOS] != AD_SCENARIOS:
             raise ValueError("M10 검수 순서를 확인하세요 — " + ", ".join(AD_SCENARIOS))

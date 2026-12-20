@@ -104,9 +104,6 @@ def critique(repo: str) -> None:
     """One critique round, holding the worktree on the HEAD the build and its shots passed, as the backend
     review does: a tree that moved goes back to the build's checks, and so does a round with shots missing."""
 
-    if not oneshot_build.screen_sync(repo):
-        return
-
     def body(store, spec, tree):
         o = spec["oneshot"]
         look = o["looks"][-1]

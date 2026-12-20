@@ -291,7 +291,7 @@ def start(store: oneshot.Store, held=None) -> None:
     run with its reason, so no `working` is left without a worker and no hold without its turn; `[지금 반영]` or
     `[재개]` tries again."""
 
-    repo = store.key.removeprefix("spec:")
+    repo = store.key.removeprefix("spec:").split(":", 1)[0]
     try:
         tree = None if store.get().get("working") == "retell" else str(Path(oneshot_spec.spec_of(repo)["worktree"]))
     except BaseException:
@@ -324,7 +324,7 @@ def answered(store: oneshot.Store) -> bool:
     `[지금 반영]`. True while the word still waits, held again by another turn."""
 
     with oneshot._lock:
-        spec = oneshot_spec.spec_of(store.key.removeprefix("spec:"))
+        spec = oneshot_spec.spec_of(store.key.removeprefix("spec:").split(":", 1)[0])
         o = spec["oneshot"]
         stop, words = (o.get("stopped") or {}).get("reason"), taken(o)
         if not (stop == "asked" and any(w.get("answers") for w in words)
@@ -364,7 +364,7 @@ def handoff(store: oneshot.Store) -> bool:
         if due(o := store.get()) or not o.get("defects_pending"):
             start(store)
             return store.get().get("working") == "retell"
-        then = mend(store.key.removeprefix("spec:"))
+        then = mend(store.key.removeprefix("spec:").split(":", 1)[0])
     then()
     return True
 

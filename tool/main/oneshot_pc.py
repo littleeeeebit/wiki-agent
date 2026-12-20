@@ -543,8 +543,6 @@ def owner_round(repo: str) -> None:
     """The worker: the round holds the worktree on the HEAD the look passed, as the critic does. It runs only what
     the stored approval names, still standing; a stop or a shutdown never passes it."""
 
-    if not front_build.sync(repo):
-        return
     halt = _halts.setdefault(repo, threading.Event())
     stopped = lambda: halt.is_set() or runtime.stopping.is_set()   # noqa: E731
 

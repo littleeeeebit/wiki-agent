@@ -43,8 +43,15 @@ def store(repo: str) -> oneshot.Store:
         spec = specs.load(repo, oneshot.BRANCH)
         if spec and oneshot_slice.find(spec, sid):
             return slice_store(repo, sid)
-    st = oneshot.Store(f"spec:{repo}", lambda: spec_of(repo)["oneshot"],
-                       lambda **fields: saved(repo, oneshot=fields)["oneshot"], "stage",
+    def read() -> dict:
+        with oneshot_slice.at(oneshot_slice.SCREEN):
+            return spec_of(repo)["oneshot"]
+
+    def write(**fields) -> dict:
+        with oneshot_slice.at(oneshot_slice.SCREEN):
+            return saved(repo, oneshot=fields)["oneshot"]
+
+    st = oneshot.Store(f"spec:{repo}", read, write, "stage",
                        oneshot.folder(f"spec-{repo}"), lambda o: True)
     st.lane = oneshot_slice.SCREEN
     return st
@@ -54,8 +61,15 @@ def slice_store(repo: str, sid: str) -> oneshot.Store:
     """The active slice's store (`docs/plans/oneshot/26-pipeline-pr-slices.md`, "The active slice and its
     lifecycle"): its own key, folder and state, so one worker per lane holds."""
 
-    st = oneshot.Store(f"spec:{repo}:{sid}", lambda: oneshot_slice.view(specs.load(repo, oneshot.BRANCH), sid),
-                       lambda **fields: saved(repo, oneshot=fields)["oneshot"], "stage",
+    def read() -> dict:
+        with oneshot_slice.at(sid):
+            return oneshot_slice.view(specs.load(repo, oneshot.BRANCH), sid)
+
+    def write(**fields) -> dict:
+        with oneshot_slice.at(sid):
+            return saved(repo, oneshot=fields)["oneshot"]
+
+    st = oneshot.Store(f"spec:{repo}:{sid}", read, write, "stage",
                        oneshot.folder(f"spec-{repo}-{sid}"), lambda o: True)
     st.lane = sid
     return st
@@ -106,7 +120,9 @@ def saved(repo: str, **fields) -> dict:
         spec = raw(repo)
         before, changes = spec["oneshot"].get("stage"), fields.pop("oneshot", {})
         sid = oneshot_slice.lane()
-        if sid and sid != oneshot_slice.SCREEN and oneshot_slice.find(spec, sid):
+        is_slice = bool(sid and sid != oneshot_slice.SCREEN and oneshot_slice.find(spec, sid))
+        rest = changes
+        if is_slice:
             mine, rest = oneshot_slice.split(changes)
             if "built_head" in mine:
                 mine["head"] = mine.pop("built_head")
@@ -116,13 +132,12 @@ def saved(repo: str, **fields) -> dict:
         spec.update(fields)
         specs.save(spec)
     merged = spec["oneshot"]
-    stage = next((s.get("stage") for s in merged.get("slices") or [] if s.get("id") == sid), None) \
-        if sid and sid != oneshot_slice.SCREEN else merged.get("stage")
-    at = [STAGE_ORDER.index(s) if s in STAGE_ORDER else -1 for s in (before, stage)]
-    if 0 <= at[1] < STAGE_ORDER.index("critique") <= at[0] or changes.get("desktop_build", ()) is None:
+    # Compare the run/screen stage before and after: a slice's own stage never retires the screen look mask.
+    at = [STAGE_ORDER.index(s) if s in STAGE_ORDER else -1 for s in (before, merged.get("stage"))]
+    if 0 <= at[1] < STAGE_ORDER.index("critique") <= at[0] or rest.get("desktop_build", ()) is None:
         from . import oneshot_front_build   # it imports this module
         oneshot_front_build.MASKS.pop(repo, None)
-    if sid and sid != oneshot_slice.SCREEN and oneshot_slice.find(spec, sid):
+    if is_slice:
         return lane_view(spec, sid)
     if sid == oneshot_slice.SCREEN and merged.get("screen"):
         return {**spec, "oneshot": oneshot_slice.screen_view(spec)}

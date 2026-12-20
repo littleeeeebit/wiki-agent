@@ -62,6 +62,7 @@ class Turn(work.Run):
     def __init__(self, chat, repo: str, stage: str, codex: bool) -> None:
         super().__init__(chat, task=True)
         self.repo, self.stage, self.codex, self.checked = repo, stage, codex, False
+        self.lane = oneshot_slice.lane()   # pinned at send time: work and heartbeat threads start in an empty lane
         self.token = uuid.uuid4().hex   # names this turn's `inflight`, so a late end clears only its own
         Turn.alive.add(self.token)   # before `send` writes it: a token on record no live turn holds is stale
         self.sender = threading.get_ident()   # `work.begin` ends a turn it could not start on this thread
@@ -98,33 +99,34 @@ class Turn(work.Run):
         # A failed Claude result comes as `done` with `error` (a logged-out CLI's too); a refusal's carries an answer.
         error = next((e["text"] for e in reversed(self.events) if e["kind"] == "error" or e["kind"] == "done" and (
             e.get("meta") or {}).get("error") and not e["meta"].get("refused")), "") or "완료된 답이 없다"
-        store = oneshot_spec.store(self.repo)
-        with oneshot._lock:
-            current = store.get()
-            mine = (current.get("inflight") or {}).get("turn") == self.token
-            own = getattr(self, "stop_detail", None)   # a check's own; else the turn's failure, a lost provider's too
-            stop = {"working": None, "stopped": {   # in the same save as its charge: never one without the other
-                **({"reason": "restart"} if runtime.stopping.is_set() else
-                   {"reason": "disk"} if getattr(self, "disk_floor", None) else
-                   {"reason": "block"} if own else oneshot_lost.reason(error)),
-                "detail": getattr(self, "disk_floor", None) or own or f"작업 턴이 멈췄다 — {error}",
-                "state": current.get("stage")}} if not self.checked and mine and current.get("working") == self.stage else {}
-            store.put(**({"inflight": None} if mine else {}), **stop,
-                      spend=charged(current.get("spend"), self.stage, self.codex,
-                                    (done.get("meta") or {}).get("cost_usd"), time.time() - self.started_at))
-            if mine:   # the owner answered the turn's question as it ended: the answer goes in now
-                owner().answered(store)
-        if mine and self.checked and self.stage == "build":   # the log copies its note named are read (plan 15b)
-            oneshot_logs.removed(self.repo)
+        with oneshot_slice.at(self.lane):
+            store = oneshot_spec.store(self.repo)
+            with oneshot._lock:
+                current = store.get()
+                mine = (current.get("inflight") or {}).get("turn") == self.token
+                own = getattr(self, "stop_detail", None)   # a check's own; else the turn's failure, a lost provider's too
+                stop = {"working": None, "stopped": {   # in the same save as its charge: never one without the other
+                    **({"reason": "restart"} if runtime.stopping.is_set() else
+                       {"reason": "disk"} if getattr(self, "disk_floor", None) else
+                       {"reason": "block"} if own else oneshot_lost.reason(error)),
+                    "detail": getattr(self, "disk_floor", None) or own or f"작업 턴이 멈췄다 — {error}",
+                    "state": current.get("stage")}} if not self.checked and mine and current.get("working") == self.stage else {}
+                store.put(**({"inflight": None} if mine else {}), **stop,
+                          spend=charged(current.get("spend"), self.stage, self.codex,
+                                        (done.get("meta") or {}).get("cost_usd"), time.time() - self.started_at))
+                if mine:   # the owner answered the turn's question as it ended: the answer goes in now
+                    owner().answered(store)
+            if mine and self.checked and self.stage == "build":   # the log copies its note named are read (plan 15b)
+                oneshot_logs.removed(self.repo)
 
     def unsent(self) -> None:
         """`work.begin` refused the turn before it took it: no model ran, so nothing is charged."""
 
         self.settle()
         self.ended.set()
-        store = oneshot_spec.store(self.repo)
         try:
-            with oneshot._lock:   # the grant is cleared by `send`'s release, which follows on every way out
+            with oneshot_slice.at(self.lane), oneshot._lock:   # the grant is cleared by `send`'s release, which follows on every way out
+                store = oneshot_spec.store(self.repo)
                 if (store.get().get("inflight") or {}).get("turn") == self.token:
                     store.put(inflight=None)
         finally:
@@ -897,11 +899,23 @@ def tested(path: Path, run, spec: dict, final: str = "") -> str:
 
     o = spec["oneshot"]
     again = bool(o.get("tests_head"))   # the design changed mid-build: the code exists, so a planned test may pass
-    if specs.sh(["git", "merge-base", "--is-ancestor", o["design_head"], "HEAD"], path).returncode:
-        return f"HEAD 가 승인된 설계 커밋 {o['design_head'][:12]} 위에 있지 않다"
+    # Slice 2+ are cut from `main` after a squash merge, so their baseline is `slice_base` unless a retell
+    # committed a newer `design_head` on the slice branch itself.
+    s = oneshot_slice.current(spec)
+    first = next((x.get("id") for x in o.get("slices") or [] if isinstance(x, dict)), "")
+    anchor = o["design_head"]
+    if s and s.get("id") != first and s.get("slice_base"):
+        anchor = s["slice_base"]
+        if o.get("design_head") and not specs.sh(
+            ["git", "merge-base", "--is-ancestor", s["slice_base"], o["design_head"]], path
+        ).returncode:
+            anchor = o["design_head"]
+    if specs.sh(["git", "merge-base", "--is-ancestor", anchor, "HEAD"], path).returncode:
+        label = "승인된 설계 커밋" if anchor == o["design_head"] else "조각 기반 커밋"
+        return f"HEAD 가 {label} {anchor[:12]} 위에 있지 않다"
     from . import oneshot_stuck
     fixture_from = o.get("fixture_from") or oneshot_stuck.approved_fixture_transition(spec, replay=True)
-    base = fixture_from or o["design_head"]
+    base = fixture_from or anchor
     names = moved = changed(path, base)
     if fixture_from:
         if specs.sh(["git", "merge-base", "--is-ancestor", base, "HEAD"], path).returncode:
@@ -1241,35 +1255,50 @@ def screen_sync(repo: str) -> bool:
     tree = _screen_worktree(raw)
     if tree is None:
         return _screen_stop(repo, o, f"화면 작업트리가 없다: {raw.get('worktree')}")
-    branch = specs.sh(["git", "branch", "--show-current"], tree, 30).stdout.strip()
-    screen_branch = scr.get("branch") or oneshot.BRANCH
-    if branch != screen_branch:
-        return _screen_stop(repo, o, f"화면 작업트리가 화면 브랜치 `{screen_branch}` 가 아니다 — `{branch}`")
     try:
-        repo_path = Path(specs.channels.repo_for(repo))
-    except Exception as exc:   # noqa: BLE001 — the stop names it, nothing forced
-        return _screen_stop(repo, o, f"저장소 자리를 찾지 못했다 — {type(exc).__name__}: {exc}")
-    main = _main_commit(repo_path)
-    if not main:
-        return _screen_stop(repo, o, "`main` 의 커밋을 읽지 못했다 — 화면 단계를 열지 못한다")
-    synced = str(scr.get("synced") or "")
-    if main != synced and specs.dirty(tree):
-        return _screen_stop(repo, o, "화면 작업트리에 커밋하지 않은 변경이 있어 `main` 을 합치지 못했다", "gate")
-    if main != synced:
-        contained = specs.sh(["git", "merge-base", "--is-ancestor", main, "HEAD"], tree, 30)
-        if contained.returncode:
-            why, conflicts = _screen_merge(tree, main)
-            if conflicts:
-                return _screen_stop(repo, o, "`main` 을 화면 브랜치에 합치지 못했다 — 충돌: " + conflicts, "gate")
-            if why:
-                return _screen_stop(repo, o, f"`main` 을 화면 브랜치에 합치지 못했다 — {why}", "gate")
-    head = specs.sh(["git", "rev-parse", "HEAD"], tree, 30).stdout.strip()
-    if not head:
-        return _screen_stop(repo, o, "화면 작업트리의 HEAD 를 읽지 못했다")
-    screen = {**scr, **oneshot_slice.screen_record(raw), "branch": screen_branch,
-              "base": main if main != synced else (scr.get("base") or main), "synced": main, "head": head}
-    oneshot_spec.saved(repo, oneshot={"screen": screen})
-    return True
+        release = hold(work._busy, work_lock, str(tree), "작업트리를 다른 턴이 쓰고 있다", kind="turn")
+    except HTTPException as exc:
+        return _screen_stop(repo, o, f"{exc.detail} — 끝난 뒤 [재개] 로 화면 단계를 다시 연다", "block")
+    try:
+        try:
+            raw = oneshot_spec.raw(repo)
+        except HTTPException:
+            return False
+        o = raw.get("oneshot") or {}
+        scr = o.get("screen")
+        if not scr:
+            return True
+        branch = specs.sh(["git", "branch", "--show-current"], tree, 30).stdout.strip()
+        screen_branch = scr.get("branch") or oneshot.BRANCH
+        if branch != screen_branch:
+            return _screen_stop(repo, o, f"화면 작업트리가 화면 브랜치 `{screen_branch}` 가 아니다 — `{branch}`")
+        try:
+            repo_path = Path(specs.channels.repo_for(repo))
+        except Exception as exc:   # noqa: BLE001 — the stop names it, nothing forced
+            return _screen_stop(repo, o, f"저장소 자리를 찾지 못했다 — {type(exc).__name__}: {exc}")
+        main = _main_commit(repo_path)
+        if not main:
+            return _screen_stop(repo, o, "`main` 의 커밋을 읽지 못했다 — 화면 단계를 열지 못한다")
+        synced = str(scr.get("synced") or "")
+        if main != synced and specs.dirty(tree):
+            return _screen_stop(repo, o, "화면 작업트리에 커밋하지 않은 변경이 있어 `main` 을 합치지 못했다", "gate")
+        if main != synced:
+            contained = specs.sh(["git", "merge-base", "--is-ancestor", main, "HEAD"], tree, 30)
+            if contained.returncode:
+                why, conflicts = _screen_merge(tree, main)
+                if conflicts:
+                    return _screen_stop(repo, o, "`main` 을 화면 브랜치에 합치지 못했다 — 충돌: " + conflicts, "gate")
+                if why:
+                    return _screen_stop(repo, o, f"`main` 을 화면 브랜치에 합치지 못했다 — {why}", "gate")
+        head = specs.sh(["git", "rev-parse", "HEAD"], tree, 30).stdout.strip()
+        if not head:
+            return _screen_stop(repo, o, "화면 작업트리의 HEAD 를 읽지 못했다")
+        screen = {**scr, **oneshot_slice.screen_record(raw), "branch": screen_branch,
+                  "base": main if main != synced else (scr.get("base") or main), "synced": main, "head": head}
+        oneshot_spec.saved(repo, oneshot={"screen": screen})
+        return True
+    finally:
+        release()
 
 
 def _gh_view(path: Path, n: int, fields: str) -> dict:
@@ -1384,6 +1413,13 @@ def _merge_pr(repo: str, spec: dict, s: dict, tree: Path) -> str:
     return ""
 
 
+def _merge_live(repo: str, sid: str) -> bool:
+    """Whether a merge worker thread for slice `sid` is running right now."""
+
+    thread = oneshot._workers.get(f"spec:{repo}:{sid}")
+    return bool(thread and thread.is_alive() and thread is not threading.current_thread())
+
+
 def merge_worker(repo: str) -> None:
     """The gate read again under the lock, the ready transition, the squash merge bound to the reviewed head, the
     state read back, the record and the cleanup — or the stop, changing nothing."""
@@ -1397,6 +1433,8 @@ def merge_worker(repo: str) -> None:
     with oneshot._lock:
         spec = oneshot_spec.spec_of(repo)
         s = oneshot_slice.current(spec)
+        if not s or s.get("merge") or s.get("status") == "merged":
+            return
         pr = s.get("pr") or {}
         if not pr.get("number"):
             store.stop("merge", "조각의 PR 기록이 없다")
@@ -1424,21 +1462,28 @@ def _repo_main(repo: str) -> str:
         return ""
 
 
-def _landed(repo: str, s: dict, commit: str, how: str, pr: dict) -> None:
+def _landed(repo: str, s: dict, commit: str, how: str | None, pr: dict) -> bool:
     """Record the merge on the slice, fast-forward local `main`, remove the worktree and branches, then — outside
     the slice lane — unlock S5 when the walking skeleton merged, and start the next unblocked slice."""
 
     with oneshot._lock:
         sid = s["id"]
-        active = oneshot_spec.raw(repo)["oneshot"].get("active_slice") or ""
+        raw = oneshot_spec.raw(repo)
+        fresh = oneshot_slice.find(raw, sid)
+        if not fresh or fresh.get("merge") or fresh.get("status") == "merged":
+            return False   # already landed by another worker or poll
+        resolved_how = how or (
+            "auto" if fresh.get("status") == "merging" or fresh.get("stage") == "merging"
+            or fresh.get("working") == "merge" else "human")
+        active = raw["oneshot"].get("active_slice") or ""
         oneshot_spec.saved(repo, oneshot={
-            "merge": {"commit": commit, "base": "main", "at": time.time(), "how": how}, "stage": "merged",
-            "working": None, "stopped": None, "pr": {**(s.get("pr") or {}), "merged": True}})
+            "merge": {"commit": commit, "base": "main", "at": time.time(), "how": resolved_how}, "stage": "merged",
+            "working": None, "stopped": None, "pr": {**(fresh.get("pr") or pr or {}), "merged": True}})
         if active == sid:   # between slices: the next cut picks the next one
             oneshot_spec.saved(repo, oneshot={"active_slice": ""})
-    notes = _cleanup(repo, s, commit)
+    notes = _cleanup(repo, fresh, commit)
     if notes:
-        oneshot_spec.saved(repo, oneshot={"slices": [{**x, "cleanup": notes} if x.get("id") == s["id"] else x
+        oneshot_spec.saved(repo, oneshot={"slices": [{**x, "cleanup": notes} if x.get("id") == sid else x
                                                      for x in oneshot_spec.raw(repo)["oneshot"].get("slices") or []]})
     with oneshot_slice.at(""):
         raw = oneshot_spec.raw(repo)
@@ -1450,6 +1495,7 @@ def _landed(repo: str, s: dict, commit: str, how: str, pr: dict) -> None:
                 "reason": "folder", "state": o.get("stage"),
                 "detail": "머지한 `main` 커밋을 읽지 못해 화면 브랜치를 열지 못했다"}})
         advance_slice(repo)
+    return True
 
 
 def _cleanup(repo: str, s: dict, commit: str) -> list[str]:
@@ -1535,15 +1581,19 @@ def _remote_deleted(repo_path: Path, branch: str, head: str, commit: str) -> lis
     return []
 
 
-def _waiting(raw: dict) -> list[dict]:
+def _waiting(raw: dict, repo: str = "") -> list[dict]:
     o = raw.get("oneshot") or {}
     return [s for s in o.get("slices") or [] if isinstance(s, dict)
             and (s.get("pr") or {}).get("number") and not s.get("merge")
             and (s.get("review") or {}).get("verdict") == "approve"
-            and (not s.get("working") or s.get("working") == "merge")]
+            and (not s.get("working") or s.get("working") == "merge")
+            and not (repo and _merge_live(repo, s["id"]))]
 
 
 def _settle_slice(repo: str, raw: dict, s: dict) -> None:
+    sid = s["id"]
+    if _merge_live(repo, sid):
+        return
     tree = Path(s.get("worktree") or raw["worktree"])
     if not tree.is_dir():
         return
@@ -1552,16 +1602,28 @@ def _settle_slice(repo: str, raw: dict, s: dict) -> None:
     except (ValueError, OSError, subprocess.SubprocessError):
         return
     if said.get("state") == "MERGED":
-        auto = s.get("status") == "merging" or s.get("stage") == "merging" or s.get("working") == "merge"
-        with oneshot_slice.at(s["id"]):
-            _landed(repo, s, oneshot_merge.merge_commit(said) or s.get("head") or "",
-                    "auto" if auto else "human", s["pr"])
-    elif s.get("status") == "merging" or s.get("stage") == "merging":
-        # A crash or a lost reply between the GitHub write and the record: back to the gate, never merged twice.
-        with oneshot_slice.at(s["id"]):
-            stopped = s.get("stopped") or {"reason": "restart", "state": "review",
-                                           "detail": "머지 도중 서버가 다시 켜졌다 — [재개] 로 게이트를 다시 읽는다"}
-            oneshot_spec.saved(repo, oneshot={"stage": "review", "working": None, "stopped": stopped})
+        with oneshot_slice.at(sid):
+            with oneshot._lock:
+                fresh_raw = oneshot_spec.raw(repo)
+                fresh = oneshot_slice.find(fresh_raw, sid)
+                if (not fresh or fresh.get("merge") or fresh.get("status") == "merged"
+                        or _merge_live(repo, sid) or fresh.get("working") not in (None, "", "merge")):
+                    return
+                commit = oneshot_merge.merge_commit(said) or fresh.get("head") or ""
+            _landed(repo, fresh, commit, None, fresh.get("pr") or s["pr"])
+    else:
+        with oneshot._lock:
+            fresh_raw = oneshot_spec.raw(repo)
+            fresh = oneshot_slice.find(fresh_raw, sid)
+            if (not fresh or fresh.get("merge") or fresh.get("status") == "merged"
+                    or _merge_live(repo, sid) or fresh.get("working") not in (None, "", "merge")):
+                return
+            if fresh.get("status") == "merging" or fresh.get("stage") == "merging" or fresh.get("working") == "merge":
+                # A crash or a lost reply between the GitHub write and the record: back to the gate, never merged twice.
+                with oneshot_slice.at(sid):
+                    stopped = fresh.get("stopped") or {"reason": "restart", "state": "review",
+                                                       "detail": "머지 도중 서버가 다시 켜졌다 — [재개] 로 게이트를 다시 읽는다"}
+                    oneshot_spec.saved(repo, oneshot={"stage": "review", "working": None, "stopped": stopped})
 
 
 def reconcile(repo: str) -> None:
@@ -1573,7 +1635,7 @@ def reconcile(repo: str) -> None:
         raw = oneshot_spec.raw(repo)
     except HTTPException:
         return
-    for s in _waiting(raw):
+    for s in _waiting(raw, repo):
         _settle_slice(repo, raw, s)
 
 

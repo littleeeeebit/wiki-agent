@@ -9,15 +9,18 @@ import json
 import os
 import shutil
 import subprocess
+import threading
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
 
 import pytest
-from fastapi import HTTPException
+from fastapi import FastAPI, HTTPException
+from fastapi.testclient import TestClient
 
-from main import loop, oneshot, oneshot_brief as brief, oneshot_build, oneshot_merge, oneshot_pins, \
-    oneshot_sheet as sheet, oneshot_slice, oneshot_spec, specs
+from main import loop, oneshot, oneshot_brief as brief, oneshot_build, oneshot_critique, oneshot_front_build, \
+    oneshot_measure, oneshot_measure_plan, oneshot_merge, oneshot_pc, oneshot_phone, oneshot_pins, oneshot_pr, \
+    oneshot_review, oneshot_sheet as sheet, oneshot_slice, oneshot_spec, specs, work
 from oneshot_fixtures import git, o, spec, write
 from test_main import no_machine_settings  # noqa: F401 — the fixture is autouse
 from test_oneshot_spec import (DESIGN, GLOSSARY, PROFILE, REQS, STACK, answer, everything, fenced, on_sheet,  # noqa: F401
@@ -873,3 +876,491 @@ def test_review_loop_never_lists_or_takes_a_slice_pull_request(sliced):
     assert loop.settings()["auto_merge"] is False and loop.DEFAULTS["auto_merge"] is False
     assert oneshot_profile.in_run({"oneshot": {"stage": "split", "pr": {"number": 83}}})
     assert not oneshot_profile.in_run({"oneshot": {"stage": "done", "pr": {"number": 83}}})
+
+
+# -- Review round 1 regressions and isolated HTTP API evidence (F1-F9) ----------------------------------
+
+def _squash_merge_slice1(ns, contract_file: str = "test_s1.py", contract_text: str = "def test_one(): pass\n"):
+    """Real squash merge of S1 into `main` so `design_head` and `tests_head` are NOT ancestors of `main`."""
+
+    tree = Path(spec()["worktree"])
+    write(tree, "docs/design/backend.md", "# design\n")
+    git(tree, "add", "docs/design/backend.md")
+    git(tree, "commit", "-qm", "record design")
+    design_head = git(tree, "rev-parse", "HEAD")
+    with oneshot_slice.at(""):
+        oneshot_spec.saved("budget", oneshot={"design_head": design_head})
+    write(tree, "app_s1.py", "VALUE = 1\n")
+    write(tree, contract_file, contract_text)
+    git(tree, "add", "app_s1.py", contract_file)
+    git(tree, "commit", "-qm", "S1 work")
+    head1 = git(tree, "rev-parse", "HEAD")
+    subprocess.run(["git", "merge", "--squash", head1], cwd=ns.repo, check=True, capture_output=True)
+    git(ns.repo, "commit", "-qm", "squash S1")
+    squash = git(ns.repo, "rev-parse", "main")
+    git(ns.repo, "push", "-q", "origin", "main")
+    assert subprocess.run(["git", "merge-base", "--is-ancestor", design_head, squash], cwd=ns.repo).returncode != 0
+    assert subprocess.run(["git", "merge-base", "--is-ancestor", head1, squash], cwd=ns.repo).returncode != 0
+    save_slice("budget", "S1", stage="review", working=None, head=head1, tests_head=head1,
+               contract=[contract_file], cases=[["tests", "test_one", contract_file]],
+               gate={"command": "pytest", "head": head1, "passed": True, "at": 1.0},
+               smoke={"head": head1, "stages": []}, regression={"head": head1, "ok": True, "cases": 0},
+               pr={"number": 111, "url": "https://github.com/o/budget/pull/111", "branch": oneshot.BRANCH,
+                   "base": "main", "head": head1},
+               review={"verdict": "approve", "head": head1, "findings": []})
+    ns.prs[111] = {"head": head1, "base": "main", "branch": oneshot.BRANCH, "draft": False,
+                   "state": "MERGED", "merge": squash}
+    with patch.object(oneshot_spec, "start", lambda *a, **k: None):
+        with oneshot_slice.at("S1"):
+            oneshot_build.merge_worker("budget")
+    return SimpleNamespace(design_head=design_head, tests_head=head1, squash=squash)
+
+
+def test_slice_worktree_owner_resolves_for_later_slices(sliced):
+    ns = sliced
+    assert oneshot_build.cut_slice("budget", specs.load("budget", oneshot.BRANCH), "S2") == ""
+    s2 = oneshot_slice.find(spec(), "S2")
+    s2_tree = Path(s2["worktree"])
+    found = specs.owner(s2_tree)
+    assert found is not None and found["repo"] == "budget" and found["id"] == oneshot.BRANCH
+    unrelated = s2_tree.parent / "unrelated-worktree"
+    unrelated.mkdir(exist_ok=True)
+    assert specs.owner(unrelated) is None
+    assert ns.repo.is_dir()
+
+
+def test_tested_on_later_slice_after_real_squash_merge_uses_slice_base(sliced):
+    ns = sliced
+    _squash_merge_slice1(ns, "test_s1.py", "def test_spending_adds_to_the_total(): assert True\n")
+    s2 = oneshot_slice.find(spec(), "S2")
+    s2_tree = Path(s2["worktree"])
+    assert s2["slice_base"] == git(ns.repo, "rev-parse", "main")
+    write(s2_tree, "test_s2.py", "def test_a_month_lists_its_spendings(): assert False\n")
+    run = SimpleNamespace(halt=threading.Event(), notes=[], turn="t1", put=lambda e: None,
+                          chat=SimpleNamespace(id="c", parent_id=None))
+    runner = fenced("oneshot-runner", {"command": "pytest --junitxml={report}", "contract": ["test_s2.py"], "config": []})
+    failing = [("test_s2", "test_a_month_lists_its_spendings", "test_s2.py", "failed")]
+    with oneshot_slice.at("S2"), \
+            patch.object(oneshot_build, "junit", lambda *a, **k: failing), \
+            patch.object(oneshot_build.oneshot_owner_data, "read", lambda repo: ""):
+        why = oneshot_build.tested(s2_tree, run, oneshot_spec.spec_of("budget"), "wrote tests\n" + runner)
+    assert why == "", why
+    s2_after = oneshot_slice.find(spec(), "S2")
+    assert s2_after["tests_head"] and s2_after["contract"] == ["test_s2.py"]
+    assert s2_after["stage"] == "build"
+    # S1's file stays intact on main/S2 and was never treated as part of S2's diff.
+    committed = git(s2_tree, "show", "--name-only", "--format=", s2_after["tests_head"]).splitlines()
+    assert "app_s1.py" not in committed and "test_s2.py" in committed
+
+    # A retell committing a newer design_head on S2 itself becomes the anchor instead of slice_base.
+    write(s2_tree, "docs/design/backend.md", "# updated on S2\n")
+    git(s2_tree, "add", "docs/design/backend.md")
+    git(s2_tree, "commit", "-qm", "retell design on S2")
+    retold_head = git(s2_tree, "rev-parse", "HEAD")
+    with oneshot_slice.at("S2"):
+        oneshot_spec.saved("budget", oneshot={"design_head": retold_head})
+        with patch.object(oneshot_build, "junit", lambda *a, **k: [("test_s2", "test_a_month_lists_its_spendings",
+                                                                    "test_s2.py", "passed")]), \
+                patch.object(oneshot_build.oneshot_owner_data, "read", lambda repo: ""):
+            why = oneshot_build.tested(s2_tree, run, oneshot_spec.spec_of("budget"), "updated\n" + runner)
+    assert why == "", why
+
+
+def test_reconcile_skips_live_merge_worker_and_never_reverts_or_double_lands(sliced):
+    ns = sliced
+    m = mergeable(ns, "S2", 121)
+    save_slice("budget", "S2", stage="merging", working="merge")
+
+    # (a) Live merge worker registered: reconcile skips it without calling `_gh_view` or altering status.
+    gate_ev, release_ev = threading.Event(), threading.Event()
+
+    def fake_worker():
+        gate_ev.set()
+        release_ev.wait(5)
+
+    worker = threading.Thread(target=fake_worker, daemon=True)
+    worker.start()
+    assert gate_ev.wait(5)
+    oneshot._workers["spec:budget:S2"] = worker
+    try:
+        with patch.object(oneshot_build, "_gh_view", side_effect=AssertionError("must not query live worker")):
+            oneshot_build.reconcile("budget")
+    finally:
+        release_ev.set()
+        worker.join(5)
+        oneshot._workers.pop("spec:budget:S2", None)
+    s2 = oneshot_slice.find(spec(), "S2")
+    assert s2["stage"] == "merging" and s2["working"] == "merge" and not s2.get("stopped")
+
+    # (b) Stale OPEN read racing with merge landing: once locked, `_settle_slice` sees `merge` and keeps it.
+    entered, proceed = threading.Event(), threading.Event()
+    real_gh_view = oneshot_build._gh_view
+
+    def racing_view(path, n, fields):
+        if n == 121 and not entered.is_set():
+            entered.set()
+            assert proceed.wait(5)
+            return {"state": "OPEN", "mergeCommit": None}
+        return real_gh_view(path, n, fields)
+
+    reconciler = threading.Thread(target=oneshot_build.reconcile, args=("budget",), daemon=True)
+    with patch.object(oneshot_build, "_gh_view", racing_view), \
+            patch.object(oneshot_spec, "start", lambda *a, **k: None):
+        reconciler.start()
+        assert entered.wait(5)
+        with oneshot_slice.at("S2"):
+            assert oneshot_build._landed("budget", oneshot_slice.find(spec(), "S2"), m.head, "auto", m.slice["pr"])
+        proceed.set()
+        reconciler.join(5)
+    s2 = oneshot_slice.find(spec(), "S2")
+    assert s2["status"] == "merged" and s2["stage"] == "merged" and s2["merge"]["commit"] == m.head
+
+    # (c) Concurrent `_landed` calls land and clean up strictly once.
+    m3 = mergeable(ns, "S3", 122)
+    cleanups = []
+    with patch.object(oneshot_build, "_cleanup", lambda *a: cleanups.append(a) or []), \
+            patch.object(oneshot_build, "advance_slice", lambda repo: ""):
+        results = []
+        barrier = threading.Barrier(2)
+
+        def call_land():
+            barrier.wait(5)
+            with oneshot_slice.at("S3"):
+                results.append(oneshot_build._landed("budget", m3.slice, m3.head, "auto", m3.slice["pr"]))
+
+        t1 = threading.Thread(target=call_land)
+        t2 = threading.Thread(target=call_land)
+        t1.start()
+        t2.start()
+        t1.join(5)
+        t2.join(5)
+    assert sorted(results) == [False, True] and len(cleanups) == 1
+
+    # (d) Crash recovery with no live worker: `working="merge"` and OPEN PR goes back to review/stopped.
+    ns.prs[123] = {"head": m3.head, "base": "main", "branch": "oneshot-initial-s3", "draft": False, "state": "OPEN"}
+    with oneshot_slice.at("S3"):
+        oneshot_spec.saved("budget", oneshot={"merge": None, "stage": "review", "working": "merge",
+                                              "pr": {**m3.slice["pr"], "number": 123}})
+    oneshot_build.reconcile("budget")
+    s3 = oneshot_slice.find(spec(), "S3")
+    assert s3["stage"] == "review" and s3["status"] == "stopped" and s3["stopped"]["reason"] == "restart"
+    assert s3.get("working") is None
+
+
+def test_slice_store_and_turn_preserve_lane_across_threads(sliced):
+    # (a) `slice_store.put` from a fresh thread writes only to S1, never the run record.
+    err = []
+
+    def beat():
+        try:
+            assert oneshot_slice.lane() == ""
+            oneshot_spec.slice_store("budget", "S1").put(inflight={"role": "build", "turn": "tok-beat"})
+        except BaseException as exc:  # noqa: BLE001
+            err.append(exc)
+
+    t = threading.Thread(target=beat)
+    t.start()
+    t.join(5)
+    assert not err
+    assert oneshot_slice.find(spec(), "S1")["inflight"]["turn"] == "tok-beat"
+    assert not spec()["oneshot"].get("inflight")
+
+    # (b) Screen store captured in SCREEN lane writes to run record even if called inside a slice lane.
+    screen_store = oneshot_spec.store("budget")
+    with oneshot_slice.at("S2"):
+        screen_store.put(owner_note="screen-only")
+    assert o().get("owner_note") == "screen-only"
+    assert not oneshot_slice.find(spec(), "S2").get("owner_note")
+
+    # (c) `Turn.finish` and `Turn.unsent` run on a fresh thread still clear/stop S1, not the run record.
+    chat = SimpleNamespace(id="s1", settled=None)
+    with oneshot_slice.at("S1"), patch.object(oneshot, "heartbeat", lambda *a, **k: None):
+        turn = oneshot_build.Turn(chat, "budget", "build", False)
+    try:
+        save_slice("budget", "S1", stage="build", working="build", stopped=None,
+                   inflight={"role": "build", "turn": turn.token, "codex": False, "sent": 1.0})
+        turn.events.append({"kind": "error", "text": "boom"})
+        closer = threading.Thread(target=turn.finish)
+        closer.start()
+        closer.join(5)
+    finally:
+        turn.ended.set()
+    s1 = oneshot_slice.find(spec(), "S1")
+    assert s1["inflight"] is None and s1["working"] is None and s1["stopped"] is not None
+    assert "boom" in s1["stopped"]["detail"]
+    assert not o().get("inflight") and not o().get("stopped")
+
+    with oneshot_slice.at("S1"), patch.object(oneshot, "heartbeat", lambda *a, **k: None):
+        turn2 = oneshot_build.Turn(SimpleNamespace(id="s2", settled=None), "budget", "build", False)
+    try:
+        save_slice("budget", "S1", inflight={"role": "build", "turn": turn2.token, "codex": False, "sent": 1.0})
+        unsender = threading.Thread(target=turn2.unsent)
+        unsender.start()
+        unsender.join(5)
+    finally:
+        turn2.ended.set()
+    assert oneshot_slice.find(spec(), "S1")["inflight"] is None
+    assert not o().get("inflight")
+
+
+def test_oneshot_pr_readied_uses_screen_pins_after_squash_merge(sliced):
+    ns = sliced
+    sq = _squash_merge_slice1(ns, "test_s1.py", "def test_one(): assert True\n")
+    screen_tree = Path(spec()["worktree"])
+    assert subprocess.run(["git", "merge-base", "--is-ancestor", sq.tests_head,
+                           git(screen_tree, "rev-parse", "HEAD")], cwd=screen_tree).returncode != 0
+    write(screen_tree, ".wiki/adapter.toml", '[slots]\ngate_cmd = "pytest"\n')
+    write(screen_tree, "README.md", "# Budget\nRun pytest.\n")
+    git(screen_tree, "add", ".wiki/adapter.toml", "README.md")
+    git(screen_tree, "commit", "-qm", "adapter and readme")
+    readme_head = git(screen_tree, "rev-parse", "HEAD")
+    with oneshot_slice.at(oneshot_slice.SCREEN):
+        oneshot_spec.saved("budget", done=["pytest"], oneshot={
+            "stage": "pr", "front_built_head": sq.squash,
+            "screen": {**o()["screen"], "gate": "pytest", "head": readme_head}})
+    run = SimpleNamespace(halt=threading.Event(), notes=[], turn="pr1", put=lambda e: None,
+                          chat=SimpleNamespace(id="c", parent_id=None))
+    report = fenced("done-report", [{"item": "pytest", "pass": True, "evidence": "ok"}])
+    verdict = {"ok": True, "head": readme_head, "tail": "1 passed"}
+    with oneshot_slice.at(oneshot_slice.SCREEN), \
+            patch.object(oneshot_pr, "kept_adapter", lambda *a, **k: {"slots": {"gate_cmd": "pytest"}}), \
+            patch.object(oneshot_pr, "unapproved", lambda *a, **k: []), \
+            patch.object(oneshot_build, "judged", lambda *a, **k: verdict), \
+            patch.object(oneshot_build, "held", lambda *a, **k: ""), \
+            patch.object(oneshot_build.oneshot_owner_data, "read", lambda repo: ""):
+        assert oneshot_pr.readied(screen_tree, run, oneshot_spec.spec_of("budget"), report) == ""
+        write(screen_tree, "test_s1.py", "def test_one(): assert False\n")
+        why = oneshot_pr.readied(screen_tree, run, oneshot_spec.spec_of("budget"), report)
+    assert "test_s1.py" in why
+
+
+def test_slice_saves_never_evict_screen_look_masks(sliced):
+    unlock_screen_lane(sliced, 131)
+    with oneshot_slice.at(oneshot_slice.SCREEN):
+        oneshot_spec.saved("budget", oneshot={"stage": "critique"})
+    oneshot_front_build.MASKS["budget"] = (1, {"secret": "[N1]"})
+    try:
+        save_slice("budget", "S2", stage="build")
+        assert oneshot_front_build.MASKS.get("budget") == (1, {"secret": "[N1]"})
+        with oneshot_slice.at(oneshot_slice.SCREEN):
+            oneshot_spec.saved("budget", oneshot={"stage": "build-front"})
+        assert "budget" not in oneshot_front_build.MASKS
+        oneshot_front_build.MASKS["budget"] = (2, {"secret": "[N2]"})
+        with oneshot_slice.at(oneshot_slice.SCREEN):
+            oneshot_spec.saved("budget", oneshot={"desktop_build": None})
+        assert "budget" not in oneshot_front_build.MASKS
+    finally:
+        oneshot_front_build.MASKS.pop("budget", None)
+
+
+def test_screen_sync_holds_worktree_lock_and_front_built_head_stages_skip_sync(sliced):
+    ns = sliced
+    m1 = unlock_screen_lane(ns, 141)
+    tree = Path(spec()["worktree"])
+    write(ns.repo, "main_only.py", "main = True\n")
+    git(ns.repo, "add", "main_only.py")
+    git(ns.repo, "commit", "-qm", "main advanced")
+    release = work_hold(str(tree))
+    real_sh = specs.sh
+    git_calls = []
+
+    def spy_sh(args, cwd=None, timeout=60, run=None):
+        if args[:2] == ["git", "merge"]:
+            git_calls.append(list(args))
+        return real_sh(args, cwd, timeout, run)
+
+    try:
+        with patch.object(specs, "sh", spy_sh):
+            assert not oneshot_build.screen_sync("budget")
+    finally:
+        release()
+    assert not git_calls
+    assert o()["stopped"]["reason"] == "block"
+    assert o()["screen"]["synced"] == m1.head and not (tree / "main_only.py").exists()
+
+    # `critique`, `phone_round`, and `owner_round` must not call `screen_sync` before checking `front_built_head`.
+    seen = []
+    with patch.object(oneshot_build, "screen_sync", side_effect=AssertionError("must not sync")), \
+            patch.object(oneshot_review, "holding", lambda repo, what, body, passed, *a, **k: seen.append((what, passed))):
+        oneshot_critique.critique("budget")
+        oneshot_phone.phone_round("budget")
+        oneshot_pc.owner_round("budget")
+    assert seen == [("화면 비평", "front_built_head"), ("휴대폰 회차", "front_built_head"),
+                    ("주인 화면 회차", "front_built_head")]
+
+
+def work_hold(key: str):
+    from main.query import _lock as work_lock, hold
+    return hold(work._busy, work_lock, key, "busy", kind="turn")
+
+
+def test_measure_plan_allows_omitted_or_null_episodes_for_measure_free_slice(sliced):
+    from test_oneshot_build import measure_plan
+
+    ns, raw = sliced, specs.load("budget", oneshot.BRANCH)
+    base = {**measure_plan(8123), "metrics": [], "during": []}
+    omitted = {k: v for k, v in base.items() if k != "episodes"}
+    nulled = {**base, "episodes": None}
+    assert oneshot_measure_plan.checked(omitted, raw, ns.repo)["episodes"] == []
+    assert oneshot_measure_plan.checked(nulled, raw, ns.repo)["episodes"] == []
+    with pytest.raises(ValueError, match="episodes"):
+        oneshot_measure_plan.checked({**base, "episodes": [{"id": "e1", "what": "w", "metrics": [], "minutes": 1}]},
+                                     raw, ns.repo)
+
+
+def test_slice_http_api_routes_and_isolation(tmp_path, oneshot_base, world):  # noqa: F811
+    app = FastAPI()
+    app.include_router(oneshot_spec.router)
+    app.include_router(oneshot_measure.router)
+    app.include_router(oneshot_review.router)
+    app.include_router(loop.router)
+
+    # (a) R1 HTTP validation: missing -> 400, non-bool StrictBool -> 422, false/true -> 200.
+    at_r1(world, slices=True)
+    design = sheet.parsed(SLICE_PLAN)
+    with TestClient(app) as client:
+        source = client.get("/api/oneshot/spec/budget").json()["brief"]["source"]
+        payload = {"source": source, "decisions": every_item(design)}
+        assert client.post("/api/oneshot/spec/budget/r1", json=payload).status_code == 400
+        assert client.post("/api/oneshot/spec/budget/r1", json={**payload, "slice_merge": "true"}).status_code == 422
+        assert client.post("/api/oneshot/spec/budget/r1", json={**payload, "slice_merge": 1}).status_code == 422
+        denied = client.post("/api/oneshot/spec/budget/r1", json={**payload, "slice_merge": False})
+        assert denied.status_code == 200
+        assert o()["slice_merge"]["auto_merge"] is False and "auto_merge" not in o()
+
+        # Re-open R1 and approve with `slice_merge: true`.
+        at_r1(world, slices=True)
+        source = client.get("/api/oneshot/spec/budget").json()["brief"]["source"]
+        approved = client.post("/api/oneshot/spec/budget/r1",
+                               json={"source": source, "decisions": every_item(design), "slice_merge": True})
+        assert approved.status_code == 200
+        assert approved.json()["oneshot"]["auto_merge"]["run"] == o()["run"]
+
+        # Prepare a real bare origin so GET reconciliation and PR exclusion run over real Git + fake gh.
+        origin = tmp_path / "api-origin.git"
+        env = {**os.environ, **oneshot_base[1]}
+        subprocess.run(["git", "branch", "-m", "main"], cwd=world, env=env, check=True, capture_output=True)
+        subprocess.run(["git", "init", "--bare", "-b", "main", str(origin)], env=env, check=True, capture_output=True)
+        git(world, "remote", "add", "origin", str(origin))
+        git(world, "push", "-q", "-u", "origin", "main")
+        ns = SimpleNamespace(repo=world, prs={})
+        ns.remote = Remote(ns)
+        # S1 tree is `world` in the `world` fixture; give S1 a linked worktree branch so reconcile checks it cleanly.
+        from test_oneshot_build import measure_plan
+        plan = measure_plan(8123)
+        with patch.object(specs.channels, "repo_for", lambda name: world), \
+                patch.object(specs, "sh", ns.remote), \
+                patch.object(oneshot_spec, "start", lambda *a, **k: None), \
+                patch.object(oneshot_build, "begin", lambda repo: None), \
+                patch.object(oneshot_measure, "planned", lambda *a, **k: plan), \
+                patch.object(oneshot_measure, "launch", lambda repo, sp, pl, **kw: (
+                    oneshot_spec.saved(repo, oneshot={"working": "measure"}), None)[1]), \
+                patch.object(oneshot_measure, "commented", lambda *a, **k: ""), \
+                patch.object(oneshot_review, "begin", lambda repo: None), \
+                patch.object(loop, "project", lambda: "budget"), \
+                patch.object(loop, "current_repo", lambda: world), \
+                patch.object(loop, "unlinked", lambda repo, branch: None):
+            # GET reconciliation: human merge on S1 unlocks S5 and starts S2.
+            s1_tree = Path(oneshot_slice.find(spec(), "S1")["worktree"])
+            write(s1_tree, "api_s1.py", "ok = True\n")
+            git(s1_tree, "add", "api_s1.py")
+            git(s1_tree, "commit", "-qm", "S1 api")
+            head1 = git(s1_tree, "rev-parse", "HEAD")
+            subprocess.run(["git", "merge", "--ff-only", head1], cwd=world, check=True, capture_output=True)
+            git(world, "push", "-q", "origin", "main")
+            save_slice("budget", "S1", stage="review", working=None, head=head1, tests_head=head1,
+                       contract=["api_s1.py"], cases=[],
+                       gate={"command": "pytest", "head": head1, "passed": True, "at": 1.0},
+                       smoke={"head": head1, "stages": []}, regression={"head": head1, "ok": True, "cases": 0},
+                       pr={"number": 201, "url": "https://github.com/o/budget/pull/201", "branch": oneshot.BRANCH,
+                           "base": "main", "head": head1},
+                       review={"verdict": "approve", "head": head1, "findings": []})
+            ns.prs[201] = {"head": head1, "base": "main", "branch": oneshot.BRANCH, "draft": False,
+                           "state": "MERGED", "merge": head1}
+            view_resp = client.get("/api/oneshot/spec/budget")
+            assert view_resp.status_code == 200
+            body = view_resp.json()
+            assert body["stage"] == "split" and body["oneshot"]["active_slice"] == "" and o()["active_slice"] == "S2"
+            assert oneshot_slice.find(spec(), "S1")["merge"]["how"] == "human"
+
+            # POST /resume on a stopped slice resumes S2 without touching the screen lane.
+            m2 = mergeable(ns, "S2", 202)
+            save_slice("budget", "S2", stage="review", working=None,
+                       stopped={"reason": "merge", "state": "review", "detail": "paused"})
+            gate_ev, release_ev = threading.Event(), threading.Event()
+
+            def live_merge():
+                gate_ev.set()
+                release_ev.wait(5)
+
+            with patch.object(oneshot_build, "merge_worker", lambda repo: live_merge()):
+                resumed = client.post("/api/oneshot/spec/budget/resume", json={"confirm_ready": False})
+                assert resumed.status_code == 200 and gate_ev.wait(5)
+                try:
+                    # GET while live merge worker runs must not revert S2 to stopped.
+                    during = client.get("/api/oneshot/spec/budget")
+                    assert during.status_code == 200
+                    assert not oneshot_slice.find(spec(), "S2").get("stopped")
+                finally:
+                    release_ev.set()
+                    t = oneshot._workers.get("spec:budget:S2")
+                    if t:
+                        t.join(5)
+                    oneshot._workers.pop("spec:budget:S2", None)
+
+            # @in_lane measure endpoints act on S2's record, leaving run-level `measures` empty.
+            measure_rec = {"n": 1, "head": m2.head, "folder": "m1", "status": "owner", "mode": "owner",
+                           "clips": ["clip.mp4"], "owner": None, "episodes": []}
+            clip_file = oneshot_spec.slice_store("budget", "S2").folder / "measure" / "m1" / "clips" / "clip.mp4"
+            clip_file.parent.mkdir(parents=True, exist_ok=True)
+            clip_file.write_bytes(b"mp4")
+            save_slice("budget", "S2", stage="measure", working=None, stopped=None, built_head=m2.head,
+                       measures=[measure_rec], measure=measure_rec)
+            given = client.post("/api/oneshot/spec/budget/measure/inputs/M1",
+                                json={"value": "http://127.0.0.1:9999", "head": m2.head,
+                                      "env": "BUDGET_URL", "kind": "text"})
+            assert given.status_code == 200
+            deleted = client.delete("/api/oneshot/spec/budget/measure/inputs/M1",
+                                    params={"head": m2.head, "env": "BUDGET_URL", "kind": "text"})
+            assert deleted.status_code == 200
+            assert client.post("/api/oneshot/spec/budget/measure/inputs/M1",
+                               json={"value": "http://127.0.0.1:9999", "head": m2.head,
+                                     "env": "BUDGET_URL", "kind": "text"}).status_code == 200
+            save_slice("budget", "S2", measures=[], measure=None)
+            assert client.post("/api/oneshot/spec/budget/measure/start",
+                               json={"head": "0" * 40, "n": 0}).status_code == 409
+            assert client.post("/api/oneshot/spec/budget/measure/start",
+                               json={"head": m2.head, "n": 0}).status_code == 200
+            assert oneshot_slice.find(spec(), "S2")["working"] == "measure"
+            assert not o().get("working")
+            assert client.post("/api/oneshot/spec/budget/measure/stop").status_code == 200
+            save_slice("budget", "S2", stage="measure", working=None, stopped=None,
+                       measures=[measure_rec], measure=measure_rec)
+            clip_resp = client.get("/api/oneshot/spec/budget/measure/1/clips/clip.mp4")
+            assert clip_resp.status_code == 200 and clip_resp.content == b"mp4"
+            decided = client.post("/api/oneshot/spec/budget/measure/decide",
+                                  json={"head": m2.head, "n": 1, "approve": True, "note": ""})
+            assert decided.status_code == 200
+            assert oneshot_slice.find(spec(), "S2")["measures"][-1]["owner"]["approve"] is True
+            assert not o().get("measures")
+
+            # POST /conflict acts in S2's slice lane without writing run-level rulings/conflicts.
+            save_slice("budget", "S2", stage="conflict", working=None, stopped=None,
+                       reviews=[{"head": m2.head, "verdict": "refuse", "findings": []}],
+                       conflicts=[{"key": "c1", "area": "api"}])
+            ruled = client.post("/api/oneshot/spec/budget/conflict",
+                                json={"head": m2.head, "rulings": {"c1": {"keep": "build", "note": ""}}})
+            assert ruled.status_code == 200
+            assert oneshot_slice.find(spec(), "S2")["rulings"]["c1"]["keep"] == "build"
+            assert not o().get("rulings")
+
+            # GET /api/prs and POST /api/loops exclude slice PR 202 and keep ordinary PR 203.
+            ns.prs[203] = {"head": "1" * 40, "base": "main", "branch": "other-task", "draft": False,
+                           "url": "https://github.com/o/budget/pull/203"}
+            listed = client.get("/api/prs")
+            assert listed.status_code == 200
+            nums = [r["number"] for r in listed.json()["rows"]]
+            assert 202 not in nums and 203 in nums
+            taken = client.post("/api/loops", json={"prs": [202]})
+            assert taken.status_code == 200 and "조각" in taken.json()["results"][0]["error"]
+            assert loop.settings()["auto_merge"] is False

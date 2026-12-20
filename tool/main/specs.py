@@ -271,20 +271,21 @@ def owner(path: Path) -> dict | None:
         # External worktree managers may name the folder independently of its branch.
         projects.append(path.parent.name)
     projects = [name for name in projects if (SPECS / name).is_dir()]
-    if not projects:
-        return None
-    branch = sh(["git", "branch", "--show-current"], path).stdout.strip()
-    sid = folder_for(branch)
-    if sid:
-        for name in projects:
-            spec = load(name, sid)
-            if spec and spec.get("worktree") and Path(spec["worktree"]).resolve() == path and branch_of(spec) == branch:
-                return spec
+    if projects:
+        branch = sh(["git", "branch", "--show-current"], path).stdout.strip()
+        sid = folder_for(branch)
+        if sid:
+            for name in projects:
+                spec = load(name, sid)
+                if spec and spec.get("worktree") and Path(spec["worktree"]).resolve() == path and branch_of(spec) == branch:
+                    return spec
     # A oneshot run's slice or fix worktree: the run's own spec owns it (`oneshot_slice.by_tree`).
     if path.parent.name.endswith("-worktrees"):
-        for spec in listing(path.parent.name.removesuffix("-worktrees")):
-            if spec.get("oneshot") and oneshot_slice.by_tree(spec, path):
-                return spec
+        repo_name = path.parent.name.removesuffix("-worktrees")
+        if (SPECS / repo_name).is_dir():
+            for spec in listing(repo_name):
+                if spec.get("oneshot") and oneshot_slice.by_tree(spec, path):
+                    return spec
     return None
 
 

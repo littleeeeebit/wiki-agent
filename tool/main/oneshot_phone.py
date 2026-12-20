@@ -332,8 +332,6 @@ def phone_round(repo: str) -> None:
     """The worker: the round holds the worktree on the HEAD the emulator's look passed, as the critic does.
     Its halt was cleared by the pick that started it: a stop accepted since then is never lost."""
 
-    if not oneshot_build.screen_sync(repo):
-        return
     halt = _halts.setdefault(repo, threading.Event())
     stopped = lambda: halt.is_set() or runtime.stopping.is_set()   # noqa: E731
 
