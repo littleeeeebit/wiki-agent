@@ -44,7 +44,7 @@ from . import oneshot_chapter_engine as chapters
 from . import oneshot_episode_evaluation as evaluation
 from .oneshot_kept import (CLIPS, LAUNCHER, MAX_CLIPS, clips_of, committed, fresh,  # noqa: F401
                            GIVEN, RUNNING, input_report, keep_given, kept_from, label_of, launched, plain, shown,
-                           spelled, strict, tail)
+                           screen_revision, spelled, strict, tail)
 from .oneshot_measure_plan import (HEALTH, IID, MAX_MINUTES, MAX_SERVE_SECONDS, MID, OPS, PLAN,  # noqa: F401
                                    MAX_TEXT, checked, planned, report_of, step_problem)
 from .oneshot_measure_episodes import TOLD, cut_text, last_cut, oneshot_state, set_aside, failure, failed_metrics  # noqa: F401
@@ -170,7 +170,7 @@ def missing_verdict(asset, assess, verdict, record):
 def legacy_review(o, record, listen, watched):
     """Retain and validate legacy outputs even when the owner disables the two model calls."""
     if o.get("ai_eval") == "off":
-        if listen or watched:
+        if "output" in (listen or {}) or "output" in (watched or {}):
             record["ai_skipped"] = True
         return False
     return True
@@ -317,7 +317,8 @@ def measure(repo: str, mode: str | None = None) -> None:
         if found.get("io") and not disk_failed(halt):   # a disk cancellation may leave an incomplete report
             return unjudged(found["io"])
         # The ear hears what the script ended on with its report: a metric that failed still gets its notes.
-        assess = legacy_review(o, record, listen, watched) and not cut and not code and not {"error", "input_error"} & found.keys()
+        assess = (not cut and not code and not {"error", "input_error"} & found.keys()
+                  and legacy_review(o, record, listen, watched))
         if assess and listen and "output" in listen and not halt.is_set():
             try:   # wiki-agent fetches the original itself, never the product (owner, 2026-12-03)
                 record |= {"ear": e} if (e := ear_.hear(out / "listen", now, plan, env, store.folder / "listen-cache",
@@ -668,7 +669,7 @@ def ai_evaluation(repo: str, body: AiEvaluation) -> dict:
         if o.get("stage") not in ("tests", "build", "measure") or o.get("working") == "measure":
             raise HTTPException(409, "실측 전이나 실측이 멈췄을 때 설정을 바꿀 수 있습니다.")
         try:
-            head, _ = input_plan(spec)
+            head, _ = screen_revision(spec, input_plan)
         except (OSError, ValueError):
             raise HTTPException(409, "현재 실측 계획을 읽을 수 없습니다.") from None
         if head != body.head:
@@ -677,7 +678,7 @@ def ai_evaluation(repo: str, body: AiEvaluation) -> dict:
             last = (o.get("measures") or [{}])[-1]
             restart = {"measure_restart_after": last["n"]} if last.get("status") == "failed" else {}
             spec = retire(spec, "눈·귀 AI 평가 설정이 바뀌어 다시 실측합니다.",
-                          ai_eval=body.policy, episode_from=None, **restart)
+                          ai_eval=body.policy, episode_from=None, measure_fails=0, measure_fails_seen=[], **restart)
     return oneshot_spec.view(spec)
 
 

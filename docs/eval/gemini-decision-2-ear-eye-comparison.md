@@ -87,4 +87,4 @@ python $script @source --verify > "$dir/confirmed.jsonl"
 python $script --summary "$dir/timed.jsonl" --verified "$dir/confirmed.jsonl"
 ```
 
-The script replays the selected path. The earlier unguided trial used the same confirmation calls with the suggestion text omitted. Timing, usage and model outputs may vary on rerun.
+The script replays the selected path. The earlier unguided trial used the same confirmation calls with the suggestion text omitted. For the two book samples, the original baseline sent the raw output as a second text part while confirmation quoted it inside the prompt. The replay now quotes it in a single part for both verdicts. The table preserves the original measurements. Excluding these samples leaves 18/22 matches. Timing, usage and model outputs may vary on rerun.

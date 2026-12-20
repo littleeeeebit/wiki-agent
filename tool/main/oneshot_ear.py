@@ -122,7 +122,7 @@ def ask(key: str, parts: list, schema: dict | None = None) -> dict:
     raise Deaf("Gemini 가 답하지 않았다")
 
 
-def window(key: str, folder: Path, w: dict, prompt: str, hide=None, *, screen=None) -> dict:
+def window(key: str, folder: Path, w: dict, prompt: str, hide=None, *, screen=None, halt=None) -> dict | None:
     """One window heard: its scores, and each finding on the input's timeline, `evidence` when it quotes both."""
 
     parts = [{"text": prompt}]
@@ -142,7 +142,7 @@ def window(key: str, folder: Path, w: dict, prompt: str, hide=None, *, screen=No
 
     if screen:
         return oneshot_decision.screen(key, screen, parts[1:] if w.get("original") else parts[-1:],
-                                       KINDS[:-1], w, confirm, Deaf)
+                                       KINDS[:-1], w, confirm, Deaf, halt)
     return confirm()
 
 
@@ -217,7 +217,7 @@ def heard(folder: Path, spec: dict, plan: dict, key: str | None, halt, *, astra_
             if model == oneshot_decision.MODEL:
                 screen = {"task": context["what"], "requirements": spec.get("requirements") or [], "criteria": {},
                           "speakers": given.get("speakers") or [], "script": context["text"]}
-            return window(key, folder, w, prompt, hide, screen=screen)
+            return window(key, folder, w, prompt, hide, screen=screen, halt=halt)
         except BaseException:
             failed.set()   # before this thread takes another window: none is asked after a failure
             raise

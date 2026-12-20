@@ -6,6 +6,7 @@ reached (`oneshot_ear.ask` is replaced), nor the network (`oneshot_ear.fetched` 
 except where a test needs the real one.
 """
 
+import http.client
 import json
 import shutil
 import subprocess
@@ -432,6 +433,28 @@ def test_decision_ear_only_charges_confirmation_when_flagged(tmp_path, probabili
     assert result["majors"] == result["confirmed_windows"] == len(calls) == int(probability >= .5)
     assert result["usd"] == (.0061 if calls else .0001)
     assert bool(result["scores"]) == bool(calls)
+
+
+@pytest.mark.parametrize("failure", [http.client.IncompleteRead(b"private"), http.client.BadStatusLine("private")])
+def test_decision_ear_wraps_broken_http_responses(tmp_path, failure):
+    with patch.object(oneshot_ear.oneshot_decision, "classify", side_effect=failure), pytest.raises(oneshot_ear.Deaf) as exc:
+        oneshot_ear.window("test", tmp_path, {"start": 0, "duration": 1}, "prompt", screen={"criteria": {}})
+    assert "private" not in str(exc.value)
+
+
+def test_decision_ear_stops_before_paid_confirmation(tmp_path):
+    folder = windows_in(tmp_path, 1)
+    halt = threading.Event()
+
+    def stop(*args):
+        halt.set()
+        return {"clean_0": 1}, 100
+
+    with patch.object(oneshot_ear.oneshot_decision, "classify", stop), patch.object(oneshot_ear, "ask") as ask:
+        assert oneshot_ear.heard(folder, {}, {"listen": {"what": "dub"}}, "test", halt,
+                                 model="gemini-decision-2") is None
+    ask.assert_not_called()
+    assert halt.is_set() and not (folder / "ear.json").exists()
 
 
 def test_an_answer_that_is_not_a_verdict_is_deaf_never_a_pass(tmp_path):

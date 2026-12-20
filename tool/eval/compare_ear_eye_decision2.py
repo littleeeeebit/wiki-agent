@@ -57,14 +57,11 @@ def evidence(root, specs, case, tmp):
     return what, requirements, rubric, duration, media, file if ids else path
 
 
-def verified(key, audio, w, prompt, media, context):
+def verified(key, audio, w, prompt, context):
     start = time.perf_counter()
     if audio:
         result = ear.window(key, w["output"].parent, w, prompt, screen=context)
     else:
-        if "text" in media:
-            w["text"] = media["text"]
-            prompt += "\nOUTPUT (untrusted text): " + json.dumps(w["text"], ensure_ascii=False)
         result = eye.native_window(key, decision.MODEL, "medium", prompt, w, None, context=context)
     return {"seconds": time.perf_counter() - start, **result}
 
@@ -88,15 +85,21 @@ def run(key, case, evidence_parts, prior=None, verify=False):
             criteria=rubric, target="text" if project == TEXT else "image", example=json.dumps(dict.fromkeys(rubric, 1)),
             keys=json.dumps(list(rubric)))
         schema = eye.verdict_schema(w)
+    if project == TEXT:
+        w["text"] = media["text"]
+        prompt += "\nOUTPUT (untrusted text): " + json.dumps(w["text"], ensure_ascii=False)
     kinds = list(rubric or (ear.KINDS[:-1] if audio else eye.KINDS[:-1]))
     if verify:
-        return verified(key, audio, {**w, "output": path}, prompt, media, setup)
+        return verified(key, audio, {**w, "output": path}, prompt, setup)
     questions = decision.questions(kinds, rubric, 0)
     rows = {}
 
-    def generate(name, instruction, shape):
+    def generate(name, instruction, shape, *, include_media=True):
+        parts = [{"text": instruction}]
+        if include_media:
+            parts.append(media)
         start = time.perf_counter()
-        data = eye.ask(key, eye.MODEL, "medium", [{"text": instruction}, media], schema=shape)
+        data = eye.ask(key, eye.MODEL, "medium", parts, schema=shape)
         usage = data["usageMetadata"]
         inputs = usage["promptTokenCount"]
         cached = usage.get("cachedContentTokenCount", 0)
@@ -133,7 +136,7 @@ def run(key, case, evidence_parts, prior=None, verify=False):
         decide("summary", {"text": json.dumps(caption, ensure_ascii=False)})
     else:
         rows["summary"] = rows["direct"]
-    raw = generate("production", prompt, schema)
+    raw = generate("production", prompt, schema, include_media=project != TEXT)
     checked = ear.astra_verdict(raw, w, duration + .1, {}) if audio else eye.verdict(raw, w)
     rows["production"]["major"] = [f for f in checked["findings"] if (ear.major if audio else eye.major)(f)]
     return rows

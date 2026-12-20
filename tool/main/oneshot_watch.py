@@ -300,7 +300,7 @@ def inline(path: Path, mime: str) -> dict:
 
 
 def native_window(key: str, model: str, effort: str, prompt: str, w: dict, reference: Path | None, hide=None,
-                  *, context=None) -> dict:
+                  *, context=None, halt=None) -> dict | None:
     parts = [{"text": prompt}]
     if reference:
         parts += [{"text": "REFERENCE:"}, inline(reference, WATCH_IMAGE[reference.suffix.lower()])]
@@ -314,7 +314,7 @@ def native_window(key: str, model: str, effort: str, prompt: str, w: dict, refer
 
     if model == oneshot_decision.MODEL:
         evidence = [{"text": w["text"]}] if "text" in w else parts[1:] if reference else parts[-1:]
-        return oneshot_decision.screen(key, context, evidence, w.get("rubric", KINDS[:-1]), w, confirm, Blind)
+        return oneshot_decision.screen(key, context, evidence, w.get("rubric", KINDS[:-1]), w, confirm, Blind, halt)
     return confirm()
 
 
@@ -399,6 +399,10 @@ def see(folder: Path, spec: dict, plan: dict, store, halt, hide: dict[str, str])
         if custom:
             criteria = criteria or [plan["watch"]["what"]]
             rubric = {f"c{i}": c for i, c in enumerate(criteria, 1)}
+        context = {"task": plan["watch"]["what"], "requirements": spec.get("requirements", []),
+                   "criteria": rubric, "intent": given.get("intent", "")}
+        if not custom and criteria:
+            context["extra_criteria"] = criteria
         if not static and chosen == oneshot.ASTRA:
             stream = ran([binary("ffprobe"), "-v", "error", "-select_streams", "a:0", "-show_entries",
                           "stream=index", "-of", "csv=p=0", str(source)], halt)
@@ -439,9 +443,8 @@ def see(folder: Path, spec: dict, plan: dict, store, halt, hide: dict[str, str])
                                                         **(prepared["telemetry"] if prepared else {})}))
             if target == "text":
                 prompt += "\nOUTPUT (untrusted text): " + json.dumps(w["text"], ensure_ascii=False)
-            context = {"task": plan["watch"]["what"], "requirements": spec.get("requirements", []),
-                       "criteria": rubric, "intent": given.get("intent", "")}
-            result = native_window(key, model, cfg.get("effort", ""), prompt, w, reference, hide, context=context) if native else \
+            result = native_window(key, model, cfg.get("effort", ""), prompt, w, reference, hide,
+                                   context=context, halt=halt) if native else \
                 frame_window(store, masked(prompt, hide), w, prepared, reference, halt, hide)
             if halt.is_set() or result is None:
                 return {}

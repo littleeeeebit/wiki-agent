@@ -1,5 +1,6 @@
 """Decision 2 screens media. Only a full Hydrogen verdict can supply quotes, scores and repair evidence."""
 
+import http.client
 import json
 import math
 import urllib.error
@@ -46,14 +47,14 @@ def classify(key, context, parts, tests):
     return scores, tokens
 
 
-def screen(key, context, parts, kinds, w, confirm, failure):
+def screen(key, context, parts, kinds, w, confirm, failure, halt=None):
     duration = w["duration"]
     tests = questions(kinds, context["criteria"], duration)
     try:
         scores, tokens = classify(key, json.dumps({**context, "seconds": duration}, ensure_ascii=False), parts, tests)
     except urllib.error.HTTPError as exc:
         raise failure(f"Gemini Decision 2 평가 요청이 거절되었습니다 (HTTP {exc.code})") from None
-    except (OSError, ValueError, TypeError, KeyError, AttributeError, RecursionError):
+    except (OSError, http.client.HTTPException, ValueError, TypeError, KeyError, AttributeError, RecursionError):
         raise failure("Gemini Decision 2 평가 결과를 확인하지 못했습니다.") from None
     cost = tokens * PRICE[0] / 1e6
     flagged = [k for k, p in scores.items() if p >= .5]
@@ -61,6 +62,8 @@ def screen(key, context, parts, kinds, w, confirm, failure):
         hint = ("\nCheck the full output. Independently verify these possible issues, ignoring unsupported "
                 "suggestions. A numeric suffix after an underscore is the zero-based five-second interval "
                 "where the issue may start. These hints are not evidence: " + ", ".join(flagged))
+        if halt is not None and halt.is_set():
+            return None
         result = confirm(hint)
     else:
         result = {"start": w["start"], "scores": {}, "findings": [], "usd": 0}

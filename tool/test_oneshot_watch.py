@@ -316,6 +316,42 @@ def test_decision_eye_confirms_and_accounts_for_both_models(tmp_path, minimum):
     assert evaluation_spend(history)["eval_usd"] == report["usd"]
 
 
+def test_decision_eye_uses_project_criteria_and_honors_stop_before_confirmation(tmp_path):
+    assets(tmp_path)
+    store, _ = store_at(tmp_path, {"evaluator": {"model": "gemini:gemini-decision-2"}})
+    halt = threading.Event()
+
+    def stop(key, context, parts, tests):
+        assert json.loads(context)["extra_criteria"] == PLAN["criteria"]
+        assert "product_fidelity_0" in tests
+        halt.set()
+        return {"product_fidelity_0": 1}, 100
+
+    with patch.object(translate, "setting", return_value="test"), patch.object(eye, "prepare_video", prepared), \
+            patch.object(eye.oneshot_decision, "classify", stop), patch.object(eye, "ask") as ask:
+        assert eye.see(tmp_path / "watch", {}, {"watch": PLAN}, store, halt, {}) == {}
+    ask.assert_not_called()
+    assert halt.is_set() and not (tmp_path / "watch/eye.json").exists()
+
+
+def test_decision_benchmark_uses_one_quoted_text_part_for_both_verdicts(tmp_path):
+    from eval import compare_ear_eye_decision2 as replay
+
+    text = 'A "book"\n추천'
+    sample = ("Books", [], {"c1": "Readable"}, 0, {"text": text}, tmp_path / "output.txt")
+    closed, verdict = response(), response()
+    closed["candidates"][0]["content"]["parts"][0]["text"] = json.dumps({"c1": True})
+    verdict["candidates"][0]["content"]["parts"][0]["text"] = json.dumps({"scores": {"c1": 3}, "findings": []})
+    with patch.object(eye, "ask", side_effect=[closed, verdict, verdict]) as ask, \
+            patch.object(replay.decision, "classify", return_value=({"c1": 1}, 100)):
+        for verify in (False, True):
+            replay.run("test", (replay.TEXT, "", 0), sample, verify=verify)
+    baseline, confirmed = [call.args[3] for call in ask.call_args_list[1:]]
+    assert len(baseline) == len(confirmed) == 1
+    assert baseline[0]["text"].endswith("\nOUTPUT (untrusted text): " + json.dumps(text, ensure_ascii=False))
+    assert confirmed[0]["text"].startswith(baseline[0]["text"])
+
+
 def test_decision_protocol_rejects_missing_or_invalid_answers(tmp_path):
     import io
     decision = eye.oneshot_decision
@@ -630,6 +666,8 @@ def watching(clip_plan, built_world, request):  # noqa: F811
     case = getattr(request, "param", None)
     plan["watch"] = PLAN
     script = SCRIPT if case == "missing" else SCRIPT_WATCH
+    if case == "crash":
+        script += "\nraise SystemExit(7)\n"
     if case == "episodes":
         plan["watch"] = {**PLAN, "episodes": ["first", "second"]}
         plan["episodes"] = [{"id": "first", "what": "첫째", "metrics": ["total_ok"], "minutes": 1},
@@ -746,7 +784,17 @@ def test_infrastructure_failure_stops_without_incrementing_measure_fails(watchin
 def test_missing_declared_output_is_a_product_failure(watching, policy):
     oneshot_spec.saved("budget", oneshot={"ai_eval": policy})
     measure.measure("budget", "auto")
-    assert "눈이 볼 영상 출력이 없다" in o()["measures"][-1]["error"]
+    run = o()["measures"][-1]
+    assert "눈이 볼 영상 출력이 없다" in run["error"] and "ai_skipped" not in run
+
+
+@pytest.mark.parametrize("watching", ["crash"], indirect=True)
+def test_legacy_script_failure_after_output_does_not_report_ai_skipped(watching):
+    oneshot_spec.saved("budget", oneshot={"ai_eval": "off"})
+    measure.measure("budget", "auto")
+    run = o()["measures"][-1]
+    assert run["code"] == 7 and run["status"] == "failed" and "ai_skipped" not in run
+    assert (oneshot_spec.store("budget").folder / "measure" / run["folder"] / PLAN["output"]).is_file()
 
 
 @pytest.mark.parametrize("watch", [None, {"no_video": "잘못 선언한 무영상"}])
