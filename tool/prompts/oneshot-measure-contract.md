@@ -317,6 +317,22 @@ script drives, so the window shows what the script does.
       array of earlier episode IDs to rerun in plan order before the failed
       episode. A partial pass still requires a complete run on the fixed build.
 
+### Optional pipeline chapters
+
+For a multi-stage product, declare top-level `chapters` in `.wiki/measure.json`.
+Give each stage a unique `id` matching `[a-z][a-z0-9_-]{0,40}` and a readable
+`title` (1–80 characters). Include relevant `episode` and `smoke_stage` IDs,
+acyclic `depends_on` chapter IDs, `owns` repository path patterns, `metrics`
+IDs and an optional `artifact` with a relative output path, kind and summary.
+Use audio, video, image, text or json. Keep paths under `{out}` and omit secrets.
+
+The script may also write `{out}/chapters.json`, for example
+`{"chapters":[{"id":"first","ok":false,"summary":"No rows","error":"Empty output","artifacts":[{"name":"sample","kind":"json","path":"first/sample.json","summary":"First result"}]}]}`.
+When `ONESHOT_FOCUS_CASES` is set, read that JSON file's active `focus_cases`
+for this episode or all episodes. Use their `slice` (start_s/end_s, query or
+items) as extra diagnostic inputs. Always run the required episode and write
+the complete report. Never edit the workbench.
+
 ## The guides the owner follows
 
 The owner is not a developer. They follow each input's `guide` and each

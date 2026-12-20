@@ -1115,6 +1115,10 @@ def measurement():
                        "next": "owner"}
     view["secrets_kept"] = ["OLD_KEY"]   # a secret an earlier design held, the plan does not list
     views = {"measure-demo": view}
+    chapter = dict(id="first", title="입력 확인", state="root_cause", failed_metrics=["sample_ok"], owns=["first.py"],
+                   artifacts=[dict(name="sample", kind="text", summary="일부 결과")])
+    checklist = dict(chapters=[chapter], root_cause="first", resolved_count=0, total_count=1, derived=True,
+                     head=head, run_n=1, focus_cases=[])
     posted: list = []
     # The next read of the run: what it read when asked, held until released (`taken` once it has it), marked late.
     slow: list[tuple[threading.Event, threading.Event]] = []
@@ -1126,6 +1130,12 @@ def measurement():
             return {"specs": [{k: v.get(k) for k in ("repo", "stage", "working", "stopped", "waits")} for v in views.values()]}
         if path.startswith("oneshot/spec/measure-demo/measure/1/clips/"):
             return Response(b"RIFF", media_type="audio/wav")
+        if path == "oneshot/spec/measure-demo/chapters/1/first/artifact/sample":
+            return Response("일부 결과 [hidden]", media_type="text/plain")
+        if path.startswith("oneshot/spec/measure-demo/chapters"):
+            if path.endswith("/focus"):
+                checklist["focus_cases"].append(dict(await request.json(), id="fc_01", status="active"))
+            return checklist
         if path == "oneshot/spec/measure-demo" and request.method == "GET" and slow:
             (taken, release), read = slow.pop(), copy.deepcopy(views["measure-demo"])
             taken.set()
@@ -1263,6 +1273,14 @@ def measurement():
             running.get_by_role("button", name="멈춤").click()
         result = page.get_by_role("region", name="실측 결과")
         expect(result).to_contain_text("18분 동안 끊김 없이 받았다")
+        panel = page.get_by_role("region", name="파이프라인 챕터")
+        expect(panel).to_contain_text("현재 원인 지점 · 1장 입력 확인")
+        expect(panel.locator("pre")).to_have_text("일부 결과 [hidden]")
+        panel.get_by_role("button", name="집중 테스트로 따기").click()
+        panel.get_by_label("제목").fill("빈 입력")
+        panel.get_by_label("증상 설명").fill("결과가 비었습니다")
+        panel.get_by_role("button", name="집중 테스트 저장").click()
+        expect(panel.get_by_role("article")).to_contain_text("결과가 비었습니다")
         expect(result.locator("audio")).to_have_count(1)
         expect(page.get_by_role("button", name="거절 — 빌드가 고친다")).to_be_disabled()
         result.get_by_role("textbox").fill("목소리가 자연스럽다")

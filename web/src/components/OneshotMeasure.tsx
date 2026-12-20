@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react'
 import { Btn } from '@/components/Modal'
+import { OneshotChapters } from '@/components/OneshotChapters'
 import { SwitchModels } from '@/components/OneshotModels'
 import { Track } from '@/components/OneshotTrack'
 import { api, type Conflict, type Keep, type MeasureInput, type MeasureRun, type Metric, type ScenarioApproval, type SpecView, type Step } from '@/lib/oneshot'
@@ -113,6 +114,7 @@ function Measure({ repo, view, busy, act }: { repo: string; view: SpecView; busy
           </div>
         </section>
       </>}
+      {m.plan && <OneshotChapters repo={repo} head={m.head} runN={current?.n ?? last?.n ?? null} />}
       {current && current.status !== 'input' && <Result repo={repo} run={current} busy={busy} act={act} />}
       {history.length > 0 && (
         <details className="text-muted-foreground">
@@ -194,6 +196,7 @@ function Measuring({ repo, view, busy, act }: { repo: string; view: SpecView; bu
           {episode && run.cut && !run.ended && !run.approval && <> · 끝날 때까지 기다린다. 출력이 {episode.minutes}분 동안 전혀 없을 때만 멈춘 것으로 보고 끊는다.</>}
         </p>
       ) : <p>PR #1 초안과 넣은 값을 확인하는 중이다. 곧 시작한다.</p>}
+      {m && run && <OneshotChapters repo={repo} head={m.head} runN={run.n} live />}
       {run?.approval ? <ApproveScenario key={run.approval.key} pending={run.approval} repo={repo} act={act} busy={busy} /> :
       <p>{!owner ? (plan?.app
         ? '서버가 별도 데스크톱에서 실제 PC 프로그램을 실행해 측정 중이다. 소리는 설정의 「실측 프로그램 소리 끄기」를 따른다.'

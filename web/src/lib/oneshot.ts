@@ -287,7 +287,36 @@ export const setDeepSettings = (body: DeepSettings) =>
 export const base = (repo: string) => `/api/oneshot/spec/${repo}`
 const answer = (r: Response) => json<SpecView>(r, '원샷 명세')
 export const oneshotSpecs = () => get('/api/oneshot-specs').then((r) => json<{ specs: SpecSummary[] }>(r, '원샷 명세 목록'))
+export type ChapterArtifact = { name: string; path: string; kind: 'audio' | 'video' | 'image' | 'text' | 'json'; summary: string }
+export type ChapterItem = {
+  id: string; title: string; episode?: string; smoke_stage?: string; depends_on: string[]; derived: boolean
+  state: 'resolved' | 'root_cause' | 'cascaded' | 'running' | 'pending'; blocked_by?: string
+  owns: string[]; metrics: string[]; failed_metrics: string[]; summary: string; error: string; artifacts: ChapterArtifact[]
+}
+export type FocusCase = {
+  id: string; chapter_id: string; episode_id?: string | null; title: string; symptom: string
+  slice: { start_s?: number | null; end_s?: number | null; query: string; items: string[] }
+  source_run_n: number | null; status: 'active' | 'passed' | 'archived'; created_at: number
+}
+export type ChaptersView = {
+  run_n: number | null; head: string; derived: boolean; root_cause: string | null; resolved_count: number; total_count: number
+  chapters: ChapterItem[]; focus_cases: FocusCase[]; pinned_cause: string | null
+}
+const chapterResponse = (r: Response) => json<ChaptersView>(r, '파이프라인 챕터')
+const chapterRun = (n?: number | null) => n ? `?run_n=${n}` : ''
+
 export const api = {
+  chapters: (repo: string, n?: number | null) => get(`${base(repo)}/chapters${chapterRun(n)}`).then(chapterResponse),
+  chapterArtifactUrl: (repo: string, n: number, chapter: string, name: string) =>
+    `${base(repo)}/chapters/${n}/${chapter}/artifact/${encodeURIComponent(name)}`,
+  addFocusCase: (repo: string, body: Omit<FocusCase, 'id' | 'created_at' | 'status'> & { pin_as_root_cause?: boolean }) =>
+    post(`${base(repo)}/chapters/focus`, body).then(chapterResponse),
+  updateFocusCase: (repo: string, id: string, patch: Partial<Pick<FocusCase, 'status' | 'title' | 'symptom' | 'slice'>>, n?: number | null) =>
+    post(`${base(repo)}/chapters/focus/${id}${chapterRun(n)}`, patch, 'PATCH').then(chapterResponse),
+  deleteFocusCase: (repo: string, id: string, n?: number | null) =>
+    post(`${base(repo)}/chapters/focus/${id}${chapterRun(n)}`, undefined, 'DELETE').then(chapterResponse),
+  pinChapterCause: (repo: string, run_n: number, chapter_id: string | null, note?: string) =>
+    post(`${base(repo)}/chapters/pin-cause`, { run_n, chapter_id, note }).then(chapterResponse),
   view: (repo: string) => get(base(repo)).then(answer),
   say: (repo: string, text: string) => post(`${base(repo)}/say`, { text }).then(answer),
   // The owner's words to the build agent mid-build (`oneshot_tell.tell`).

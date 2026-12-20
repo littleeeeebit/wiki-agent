@@ -39,6 +39,7 @@ from . import (oneshot, oneshot_build, oneshot_escalate, oneshot_measure_app as 
                runtime, specs, work)
 from . import oneshot_ear as ear_   # plan 23: the ear
 from . import oneshot_watch as watch_
+from . import oneshot_chapter_engine as chapters
 from . import oneshot_episode_evaluation as evaluation
 from .oneshot_kept import (CLIPS, LAUNCHER, MAX_CLIPS, clips_of, committed, fresh,  # noqa: F401
                            GIVEN, RUNNING, input_report, keep_given, kept_from, label_of, launched, plain, shown,
@@ -260,7 +261,7 @@ def measure(repo: str, mode: str | None = None) -> None:
             raise
         # The card's while it runs, this worker's alone (`halt`, fresh per start): its cut-off once the script starts.
         RUNNING[repo] = {"n": n, "head": o["built_head"], "mode": how, "ts": record["ts"], "cut": None, "ended": False,
-                         "halt": halt}
+                         "halt": halt, "capture": chapters.Capture()}
         data = product.folder(now) / "data" if "app" in plan and how == "auto" else None   # the build's next note
         logs = oneshot_logs.at_start(data) if data else {}
         # One product launch holds the lease for the entire retry sequence.
@@ -300,6 +301,7 @@ def measure(repo: str, mode: str | None = None) -> None:
                 left = kept_from(raw, out, hide,   # every exit, a stop or a failed read included, keeps no secret
                                  listen if listen and "output" in listen else None,
                                  **({"watch": watched} if watched and "output" in watched else {}))
+                left = RUNNING[repo].pop("capture").finish(out, left)
                 if data:
                     record["logs"] = oneshot_logs.measured(data, logs, hide, repo, record, out)
         halt.seen = seen   # this attempt's (`halt` is fresh per start): every later stop of it says it (`halted`)
@@ -578,7 +580,8 @@ def fixing(spec: dict) -> str:
                f"{json.dumps(last.get('metrics') or [], ensure_ascii=False, indent=2)}\n```\n")
     else:
         return ""
-    return why + "\n" + oneshot_smoke.REPAIR + "\n\n" + oneshot_build.build_text(spec)
+    folder = oneshot_spec.store(spec["repo"]).folder / "measure" / last.get("folder", "")
+    return chapters.repair_note(spec, last, folder, specs.SPECS, planned) + why + "\n" + oneshot_smoke.REPAIR + "\n\n" + oneshot_build.build_text(spec)
 
 
 # -- What the owner does ----------------------------------------------------------------------------------

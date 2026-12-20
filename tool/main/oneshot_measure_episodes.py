@@ -19,6 +19,7 @@ from types import SimpleNamespace
 from common import errorlog, masked
 
 from . import oneshot_build, oneshot_contract, oneshot_logs, oneshot_measure_app as product, oneshot_spec, oneshot_state, specs
+from . import oneshot_chapter_engine as chapters
 from .oneshot_kept import RUNNING, SCRIPT_LOG, kept_from, plain, strict, written
 
 
@@ -92,6 +93,7 @@ def episodes_run(repo: str, plan: dict, o: dict, tree: Path, raw: Path, env: dic
         # No bound on how long it works (owner, 2026-12-01): only `minutes` with no output at all is a hang, and
         # a failed or stopped task, or nothing at all happening, is a stop (`oneshot_state.Watch`).
         launch_env = {**env, product.EPISODE: e["id"]}
+        chapters.focus_env(specs.SPECS, repo, e["id"], launch_env)
         if "listen" in e:
             launch_env.update(ONESHOT_LISTEN_RUN=output.name, ONESHOT_LISTEN_HEAD=o["built_head"])
         episode = {"id": e["id"], "ok": False}
@@ -122,6 +124,7 @@ def episodes_run(repo: str, plan: dict, o: dict, tree: Path, raw: Path, env: dic
                                          idle=e["minutes"] * 60, hide=hide, log=raw / SCRIPT_LOG.format(e["id"]),
                                          stalled=(lambda pid: stalled(pid)) if members else None,
                                          **({"service": service} if inspection else {}))
+            chapters.collect(RUNNING[repo], output, plan, e["id"], hide)
             found = report_of(output, {**plan, "metrics": [m for m in plan["metrics"] if m["id"] in e["metrics"]]}, hide, env)
             if inspection and not halt.is_set() and (inspection.error or not (cut or code or "input_error" in found)):
                 if why := inspection.finish(assets["watch"]):
@@ -195,6 +198,7 @@ def episodes_run(repo: str, plan: dict, o: dict, tree: Path, raw: Path, env: dic
                 episode["error"] = cut
         texts.append(f"[{e['id']}]\n{(said or '').strip()}")
         ran.append(e["id"])
+        RUNNING[repo]["episodes"] = list(record["episodes"])
         if not folded(raw, merged, e["id"]) or not ok or halt.is_set():
             break
     if not (raw / "report.json").exists():   # what was measured, as one report to keep
