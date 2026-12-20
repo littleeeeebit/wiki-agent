@@ -448,17 +448,23 @@ def shown(spec: dict) -> dict:
     """The measurement's plan and its inputs, given or not (never a secret's value), the runs, PR #1, and the
     measurement running now: its number, whose it is and when it started, or None while it is still being set up."""
 
-    from .oneshot_measure import HALTS, has, planned   # it imports this module
+    from .oneshot_measure import HALTS, has, input_plan   # it imports this module
 
     o = spec["oneshot"]
-    if not o.get("built_head") or not (o.get("measures") or o.get("stage") == "measure"):
-        return {}
+    extra = {}
     plan, error = None, ""
-    if o.get("stage") == "measure":
+    if spec.get("worktree") and (o.get("built_head") or o.get("stage") in ("tests", "build")):
         try:
-            plan = planned(Path(spec["worktree"]), spec, o["built_head"])
-        except ValueError as exc:
+            head, plan = input_plan(spec)
+        except (OSError, ValueError) as exc:
             error = str(exc)
+        if plan and (o.get("stage") != "measure" or head != o.get("built_head")):
+            secrets = [{**x, "given": has(spec, x)} for x in plan["inputs"] if x["kind"] == "secret"]
+            if secrets:
+                extra["measure_secrets"] = {"head": head, "inputs": secrets}
+            plan = None
+    if not o.get("built_head") or not (o.get("measures") or o.get("stage") == "measure"):
+        return extra
     inputs = [{**x, "given": has(spec, x)} for x in (plan or {}).get("inputs") or []]
     runs = [{k: v for k, v in m.items() if k != "folder"} for m in o.get("measures") or []]
     # Only the worker running now: a retry's fresh `halt` sets an earlier attempt's aside, and so does a saved run.
@@ -466,7 +472,7 @@ def shown(spec: dict) -> dict:
     live = (o.get("working") == "measure" and r.get("halt") is not None and r.get("halt") is HALTS.get(spec["repo"])
             and r.get("head") == o["built_head"] and r.get("n") == len(runs) + 1)
     pending = r.get("approval")
-    return {"measure": {"plan": plan and {**plan, "inputs": inputs}, "error": error, "runs": runs,
+    return {**extra, "measure": {"plan": plan and {**plan, "inputs": inputs}, "error": error, "runs": runs,
                         "pr": o.get("pr1"), "head": o["built_head"],
                         "next": next_step(o),
                         "running": {**{k: r[k] for k in ("n", "mode", "ts", "cut", "ended")},

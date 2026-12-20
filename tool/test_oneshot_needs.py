@@ -275,11 +275,15 @@ def test_a_refused_body_never_comes_back_in_the_answer():
     assert answer.status_code == 422 and marker not in answer.text and answer.json()["detail"][0]["loc"]
 
 
-def test_a_need_can_be_given_only_at_r1_with_no_turn_running(at_r1):
+def test_only_a_secret_can_be_given_outside_idle_r1(at_r1):
     oneshot_spec.saved("budget", oneshot={"working": "redesign"})
     with pytest.raises(HTTPException) as e:
         give("N2", confirmed=True)
     assert e.value.status_code == 409 and not o().get("given")
+    oneshot_spec.saved("budget", oneshot={"stage": "build", "working": "build"})
+    shown = give("N1", value="test-rotation")
+    assert shown["needs"][0]["given"] and "test-rotation" not in str(shown)
+    assert needs.gate_env(oneshot_spec.spec_of("budget"), {})[ENV] == "test-rotation"
 
 
 def test_a_redesign_that_changes_what_a_need_is_asks_again_but_a_secret_stays_under_its_env(at_r1):
@@ -376,7 +380,7 @@ def test_every_gate_the_run_runs_has_each_given_secret_and_the_prompts_name_only
 
 def test_a_run_whose_calls_need_nothing_is_told_so():
     assert needs.told({"repo": "budget", "oneshot": {"design": sheet.parsed(DESIGN, "android")}}) == \
-        "- none: no outside call needs anything from the owner"
+        "- No design needs. Check the committed measurement plan for separate inputs."
 
 
 @pytest.fixture(params=[["webapp"], ["android"], ["desktop"], ["webapp", "desktop"]],

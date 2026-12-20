@@ -264,7 +264,8 @@ function Input({ repo, head, x, busy, act }: { repo: string; head: string; x: Me
       <div className="flex flex-wrap items-baseline gap-x-2">
         <span className="font-mono">{x.id}</span>
         <span className="font-medium">{x.what}</span>
-        <span className="text-muted-foreground">{x.kind === 'secret' ? '비밀 값 · Windows 자격 증명 관리자에만 들어간다' : '보통 값'}</span>
+        <span className="text-muted-foreground">{x.kind === 'secret'
+          ? <><code>{x.env}</code> · 비밀 값 · Windows 자격 증명 관리자에만 들어간다</> : '보통 값'}</span>
         <span role="status" className={x.given ? 'text-st-ready' : 'text-wait'}>{x.given ? '넣음' : '없음'}</span>
         {x.given && <Btn tone="ghost" onClick={() => setOpen(!open)}>{open ? '안내 접기' : '안내 보기'}</Btn>}
       </div>

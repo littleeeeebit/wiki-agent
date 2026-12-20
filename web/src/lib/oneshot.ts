@@ -251,6 +251,7 @@ export type SpecView = SpecSummary & {
   sheet?: string; items?: string[]; brief?: Brief
   /** The design's needs, and every `env` Credential Manager holds a secret of this repository under. */
   needs?: Need[]; secrets_kept?: string[]
+  measure_secrets?: { head: string; inputs: MeasureInput[] }
   // Several kinds: `kinds` is set, and `first_screen` holds one line for each kind.
   board?: { features: Feature[]; first_screen: string | Record<string, string> | null; frequency: Record<string, Freq>
             kinds?: { id: string; name: string }[] }

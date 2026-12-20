@@ -96,15 +96,22 @@ def proposal(spec: dict) -> dict | None:
             edit = {"editing": "failed", "edit_error": saved["error"]}
         else:
             edit = {"editing": "needed"}
+    new_input = False
     if answer["value"].get("scope") == "maintenance" and text:
         candidate = maintenance_request(spec, text)
         edit.update(kind=candidate["oneshot"]["stopped"]["kind"], requires_update=server_transition(candidate))
+        # A new input for the blocked smoke makes retrying this build a different attempt.
+        revision = o.get("smoke_revision") or {}
+        if (o["stage"] == "build" and not edit["requires_update"] and revision.get("id")
+                and revision["id"] == escalation.get("target") and revision["ts"] > last["ts"]):
+            from . import oneshot_needs
+            new_input = oneshot_needs.has_secret(spec["repo"], revision["env"])
     return {"ts": last["ts"], "text": text, "limit": MAX_PROPOSAL, "condition": condition, **edit,
             "scope": answer["value"].get("scope", "design"),
             **({"binding": binding} if binding else {}),
             "pin_conflict": last.get("source") == "pin-check",
             "fixtures_only": answer["value"].get("scope") == "fixtures" and bool(answer["value"].get("changes")),
-            "blocks_resume": not (o.get("defects_pending") or o.get("tell_pending") or new_builder)}
+            "blocks_resume": not (o.get("defects_pending") or o.get("tell_pending") or new_builder or new_input)}
 
 
 def maintenance_request(spec: dict, text: str) -> dict:

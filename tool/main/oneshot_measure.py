@@ -70,10 +70,7 @@ def has(spec: dict, x: dict) -> bool:
         except (ValueError, OSError):
             return False
     if x["kind"] == "secret":
-        try:
-            return release.secret_read(oneshot_needs.name(spec["repo"], x["env"])) is not None
-        except (OSError, ValueError):
-            return False
+        return oneshot_needs.has_secret(spec["repo"], x["env"])
     held = kept(spec).get(x["env"]) or {}
     return bool(held.get("value")) and held.get("what") == x["what"]
 
@@ -114,22 +111,46 @@ def env_of(spec: dict, plan: dict, base: dict | None = None) -> tuple[dict, dict
 
 # -- Starting what is measured: `oneshot_measure_app` ------------------------------------------------
 
+def build_check(path: Path, run, spec: dict, check) -> str:
+    """Stop only the child with outdated credentials. The build turn and its stop stay live."""
+    repo = spec["repo"]
+    try:
+        plan = planned(path, spec, "HEAD")
+        names = reads(spec, plan)
+        while True:
+            with oneshot._lock:
+                current = oneshot_spec.spec_of(repo)
+                env, hide = env_of(current, plan)
+                before = changes(repo, names)
+            oneshot_owner_data.also(repo, hide)
+            halt = Halted()
+            halt.gate = getattr(run.halt, "gate", halt.gate)
+            halt.superseded = lambda before=before: run.halt.is_set() or changes(repo, names) != before
+            why = check(path, run, current, plan, env, hide, halt)
+            if run.halt.is_set() or runtime.stopping.is_set() or changes(repo, names) == before:
+                return why
+            specs.note(run, "비밀 값이 바뀌어 새 값으로 검사를 다시 시작합니다.")
+    except ValueError as exc:
+        return str(exc)
+
+
 def serve_check(path: Path, run, spec: dict) -> str:
-    """At the build's gate: the plan holds and the backend starts and answers its health address, or why not."""
+    return build_check(path, run, spec, serving)
+
+
+def serving(path, run, spec, plan, env, hide, halt) -> str:
+    """At the build's gate: the backend starts and answers its health address, or why not."""
 
     try:
-        plan = planned(path, spec, "HEAD")   # the plan the commit holds, as the measurement reads it
-        env, hide = env_of(spec, plan)
-        oneshot_owner_data.also(spec["repo"], hide)   # a measurement's secret it launches with: the watch masks it
         log = Path(tempfile.mkdtemp(prefix="oneshot-serve-")) / "serve.log"
         try:   # a server launch: its GPU place and lease first, the floor too, before its deadline starts
             for again in (False, True):   # a PC program's first-run setup run to its end, then a start setting up nothing
-                with gpu_queue.launched("serve_check", run.halt, say=lambda line: specs.note(run, line),
+                with gpu_queue.launched("serve_check", halt, say=lambda line: specs.note(run, line),
                                         **plan.get("resources", {})) as holder, \
-                        product.started(spec, plan, path, {**env, product.MODE: "auto"}, run.halt, log, hide, "auto",
+                        product.started(spec, plan, path, {**env, product.MODE: "auto"}, halt, log, hide, "auto",
                                         holder=holder):
-                    oneshot_state.settled(run.halt, again)
-                if not getattr(run.halt, "members", None):
+                    oneshot_state.settled(halt, again)
+                if not getattr(halt, "members", None):
                     break   # a backend keeps no setup to do again
         finally:
             error = None
@@ -146,7 +167,7 @@ def serve_check(path: Path, run, spec: dict) -> str:
                 raise RuntimeError(f"빌드 검사의 임시 로그 폴더 `{log.parent}` 를 지우지 못했다"
                                    f"{f' ({type(error).__name__}: {error})' if error else ''} — 손으로 지운 뒤 [재개]를 누른다")
     except ValueError as exc:
-        return masked(str(exc), hide) if "hide" in locals() else str(exc)
+        return masked(str(exc), hide)
     if specs.dirty(path):   # the HEAD the build passed is the one measured, so the tree stays as committed
         return "백엔드를 띄우자 작업트리가 바뀌었다 — 백엔드가 쓰는 파일(데이터베이스, 로그)은 .gitignore 에 둔다"
     specs.note(run, "PC 프로그램이 떠서 상태 주소에 답했다" if "app" in plan else "백엔드가 화면 없이 떠서 상태 주소에 답했다")
@@ -200,6 +221,7 @@ def measure(repo: str, mode: str | None = None) -> None:
                 store.stop("measure", f"아직 넣지 않은 입력이 있다: {', '.join(missing)}")   # no failure counted
                 return None
             since = (secrets := reads(now, plan)), changes(repo, secrets)
+            o = now["oneshot"]
             env[product.MODE] = how   # the script and the program both know whose measurement it is
         out = store.folder / "measure" / f"m{n}-{o['built_head'][:12]}"
         raw = out.with_name(out.name + ".raw")   # what the script writes; only `kept_from` copies leave it
@@ -230,6 +252,7 @@ def measure(repo: str, mode: str | None = None) -> None:
         # One product launch holds the lease for the entire retry sequence.
         sequence = oneshot_measure_episodes.sequence(o, plan, how)
         ram = max((e.get("resources", {}).get("ram_gb", 0) for e in sequence), default=0)
+        halt.superseded = lambda: changes(repo, secrets) != since[1]
         try:
             with gpu_queue.launched(f"measure {n}", halt, floor=how != "owner", ram_gb=None if how == "owner" else ram or None,
                                     ahead=lambda wait: RUNNING[repo].update(gpu=wait)) as holder, \
@@ -246,6 +269,7 @@ def measure(repo: str, mode: str | None = None) -> None:
         except Exception as exc:   # unforeseen: a masked owner stop once the folder is dealt with
             failed = exc
         finally:
+            halt.superseded = None   # teardown and the verdict distinguish replacement from an owner's stop
             try:
                 watched = owner_data.reason(watch.close())
             finally:
@@ -394,10 +418,27 @@ def decided(repo: str, store, record: dict, since: tuple, hide: dict[str, str] |
             return lambda: oneshot_tell.handoff(store)   # run once `holding` lets the tree go
         if halted(repo, store, hide):
             return None
-        if changes(repo, since[0]) != since[1]:   # every sentence the owner reads masked whole (13e)
+        if changes(repo, since[0]) != since[1] and not getattr(halt, "disk_trip", None):
+            if all(oneshot_needs.has_secret(repo, name) for name in since[0]):
+                record = {**record, "status": "stale", "error": masked("비밀 값이 바뀌어 새 값으로 실측을 다시 시작합니다.", hide)}
+                store.put(measures=[*(store.get().get("measures") or []), record])
+                return lambda: restart_changed(repo, store)
             record = {**record, "status": "stale", "error": masked("; ".join(filter(None, [   # a watch's verdict kept
                 "실측하는 동안 비밀 값이 바뀌었다 — [실측 시작]으로 다시 잰다", record.get("watch")])), hide)}
         return result(repo, store, record, hide)
+
+
+def restart_changed(repo: str, store) -> None:
+    """After releasing the worktree, honour a stop that arrived during teardown."""
+    with oneshot._lock:
+        if halted(repo, store):
+            return
+        spec = oneshot_spec.spec_of(repo)
+        try:
+            _, plan = input_plan(spec)
+            launch(repo, spec, plan)
+        except (ValueError, HTTPException) as exc:
+            store.stop("measure", str(exc))
 
 
 def to_review(repo: str, runs: list[dict]) -> dict:
@@ -557,7 +598,20 @@ class Value(BaseModel):
     kind: str = ""
 
 
-def shown_input(spec: dict, plan: dict, iid: str, body: Value) -> dict:
+def input_plan(spec: dict) -> tuple[str, dict]:
+    """Smoke reads the current commit, including before the first successful build."""
+    o = spec["oneshot"]
+    if not spec.get("worktree"):
+        raise ValueError("실측 계획을 읽을 작업트리가 없다")
+    tree = Path(spec["worktree"])
+    building = oneshot_spec.turn_stage(o) in ("tests", "build")
+    head = oneshot_build.head(tree) if building else o.get("built_head")
+    if not head:
+        raise ValueError("아직 커밋한 실측 계획이 없다")
+    return head, planned(tree, spec, head)
+
+
+def shown_input(head: str, plan: dict, iid: str, body: Value) -> dict:
     """The input the owner's screen showed, or 409 when the plan they followed is not this one. Its change retires
     a result waiting for the owner's verdict: a secret's through `oneshot_needs.stored`, before the store changes;
     a plain value's in the same save as the value (`plain_input`)."""
@@ -565,7 +619,7 @@ def shown_input(spec: dict, plan: dict, iid: str, body: Value) -> dict:
     x = next((x for x in plan["inputs"] if x["id"] == iid), None)
     if x is None:
         raise HTTPException(404, f"실측 계획에 없는 입력이다: {iid}")
-    if (body.head, body.env, body.kind) != (spec["oneshot"].get("built_head"), x["env"], x["kind"]):
+    if (body.head, body.env, body.kind) != (head, x["env"], x["kind"]):
         raise HTTPException(409, "실측 계획이 그 사이 바뀌었다 — 다시 불러와 새 칸에 넣는다")
     return x
 
@@ -593,11 +647,20 @@ def give(repo: str, iid: str, body: Value) -> dict:
     """One input the owner got by following its steps: a secret to Credential Manager, other text to the spec."""
 
     with oneshot._lock:
-        spec, plan, _ = measuring(repo)
+        if body.kind == "secret":
+            spec = oneshot_spec.spec_of(repo)
+            oneshot_spec.supported(spec["oneshot"])
+            try:
+                head, plan = input_plan(spec)
+            except (OSError, ValueError, KeyError) as exc:
+                raise HTTPException(409, f"실측 계획을 확인할 수 없다 — {exc}") from None
+        else:
+            spec, plan, _ = measuring(repo)
+            head = spec["oneshot"]["built_head"]
         value = body.value.strip()
         if not value or len(value) > MAX_TEXT:
             raise HTTPException(400, f"값이 비었거나 {MAX_TEXT}자를 넘는다")
-        x = shown_input(spec, plan, iid, body)
+        x = shown_input(head, plan, iid, body)
         if x["kind"] == "secret":
             oneshot_needs.stored(repo, x["env"], value)
         else:
@@ -628,7 +691,7 @@ def remeasure(repo: str) -> None:
 def take_back(repo: str, iid: str, head: str = "", env: str = "", kind: str = "") -> dict:
     with oneshot._lock:
         spec, plan, _ = measuring(repo)
-        x = shown_input(spec, plan, iid, Value(head=head, env=env, kind=kind))
+        x = shown_input(spec["oneshot"]["built_head"], plan, iid, Value(head=head, env=env, kind=kind))
         if x["kind"] == "secret":
             oneshot_needs.stored(repo, x["env"], None)
         else:
@@ -822,13 +885,19 @@ def secret_changed(repo: str, env: str):   # the fields to put back if the store
     """A secret about to change by any route (these boxes, the R1 sheet, `forget`): a waiting result no longer ran
     with it. A running one is set aside when it ends, by `changes`, counted once the store changed."""
     o = (spec := oneshot_spec.spec_of(repo))["oneshot"]   # a changed value is measured again, never sent to the build
+    revision = {"ts": time.time()}
     try:   # one no measurement reads (`reads`) leaves the results and a dispute as they are
-        if env.upper() not in reads(spec, planned(Path(spec["worktree"]), spec, o["built_head"])):
+        _, plan = input_plan(spec)
+        if env.upper() not in reads(spec, plan):
             return {}
+        for x in plan["inputs"]:
+            if x["kind"] == "secret" and x["env"] == env:
+                revision.update(id=x["id"], env=env)
     except (KeyError, OSError, ValueError):   # no plan to read: taken as one it reads
         pass
-    retire(spec, "비밀 값이 바뀌었다 — 이 결과는 판정하지 않고 다시 잰다", input_since=len(o.get("measures") or []))
-    return {"measures": o.get("measures") or [], "input_since": o.get("input_since")}
+    retire(spec, "비밀 값이 바뀌었다 — 이 결과는 판정하지 않고 다시 잰다", input_since=len(o.get("measures") or []),
+           smoke_revision=revision)
+    return {"measures": o.get("measures") or [], "input_since": o.get("input_since"), "smoke_revision": o.get("smoke_revision")}
 
 
 oneshot_needs.CHANGED.append(secret_changed)
