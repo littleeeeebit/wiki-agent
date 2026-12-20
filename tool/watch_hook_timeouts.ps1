@@ -32,7 +32,7 @@ try {
                     catch { continue }
                 }
                 if ($command -match 'watch_hook|Get-CimInstance|pytest| -c ') { continue }
-                if ($command -notmatch '[\\/](hook\.py|host_boundary\.py|codex_pretool\.py|inject\.py|session_state\.py|declared_continuation\.py|sync\.py)(?:[\x22\x27\s]|$)') { continue }
+                if ($command -notmatch '[\\/](hook\.py|host_boundary\.py|codex_pretool\.py|inject\.py|session_state\.py|declared_continuation\.py|requirement_fidelity\.py|sync\.py)(?:[\x22\x27\s]|$)') { continue }
                 $hook = $Matches[1]
                 $children = @($processes | Where-Object ParentProcessId -eq $process.ProcessId | ForEach-Object {
                     @{pid = $_.ProcessId; name = $_.Name; created_utc = $_.CreationDate.ToUniversalTime().ToString('o')}

@@ -81,6 +81,14 @@ def with_slice(o: dict, word: dict) -> dict:
     return {**word, "slice": o["active_slice"]} if o.get("active_slice") else word
 
 
+def current_defects(o: dict) -> list[str]:
+    sid = o.get("active_slice") or ""
+    cutoff = max((r.get("ts", 0) for r in o.get("retold") or []
+                  if r.get("scope") != "maintenance" and r.get("changed") != []), default=0)
+    return [w["text"] for w in o.get("told") or []   # `reported`: no design changed for these
+            if w.get("defect") and (not cutoff or w.get("ts", 0) > cutoff) and (not sid or w.get("slice") == sid)]
+
+
 def told(o: dict, text: str) -> str:
     """A work turn's `text` with what the owner said during the build, which the design now follows, and the line
     that they watch and can be asked. The defects are the active slice's own: a defect another slice's build turn
@@ -93,9 +101,7 @@ def told(o: dict, text: str) -> str:
         if len(json.dumps([*previous, *words], ensure_ascii=False, indent=2)) > MAX_HISTORY:
             break
         words = [*previous, *words]
-    sid = o.get("active_slice") or ""
-    seen = [w["text"] for w in o.get("told") or []   # `reported`: no design changed for these
-            if w.get("defect") and (not sid or w.get("slice") == sid)]
+    seen = current_defects(o)
     return text + ("\n\nDuring the build the owner said this, in their own words, and the design was rewritten to "
                    f"follow it (recent entries only; docs/design/ is the current contract and older entries remain "
                    f"in the run's audit history):\n\n{json.dumps(words, ensure_ascii=False, indent=2)}\n" if words else "") + (
@@ -630,7 +636,7 @@ def rewritten(repo: str) -> tuple[str, str] | None:
 
             def check(final, attempt):
                 if review:
-                    if request := review_input(oneshot_spec.blocks(final), answered_review=answered_review, limit=MAX_TELL):
+                    if request := review_input(oneshot_spec.blocks(final), spec=spec, answered_review=answered_review, limit=MAX_TELL):
                         return request
                 return oneshot_spec.design_turn(final, attempt, spec, every,
                                                 merge=lambda changes: by_change(spec, changes, kind))

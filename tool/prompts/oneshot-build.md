@@ -1,5 +1,11 @@
 This turn implements the backend the person approved, against its contract tests.
 
+Account for every approved outcome. Keeping a provider safeguard or offering a
+fallback cannot establish completion of a different requirement. Report unmet
+items and concrete blockers explicitly and escalate before claiming success.
+For an owner-requested external skill, consult its documentation as a reference
+inside the worktree if permitted. Respect protected paths and report any limit.
+
 The design is committed in this worktree: `docs/design/backend.md` and
 `docs/design/api.yaml`. The contract tests were committed at `{tests_head}`
 and are pinned with the test tool's configuration; these files may not change

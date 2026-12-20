@@ -152,6 +152,13 @@ def to_build(tree, sent):
 
 # -- Tests first --------------------------------------------------------------------
 
+def test_missing_outcome_cannot_pass_in_done_report(built_world):
+    tree, _ = built_world
+    run = Turn()
+    oneshot_build.checked(tree, run, spec(), told() + fenced("done-report", [{"evidence": "No provider bypass was added."}]))
+    assert "미충족" in run.stop_detail and not getattr(run, "passed", False)
+
+
 def test_the_tests_turns_gate_write_keeps_every_other_adapter_table(built_world):
     tree, sent = built_world
     adapter = tree / ".wiki/adapter.toml"

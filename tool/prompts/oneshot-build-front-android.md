@@ -1,6 +1,12 @@
 This turn builds the Android app's screens the person approved, on the core
 that is built and reviewed.
 
+Account for every approved outcome. Keeping a provider safeguard or offering a
+fallback cannot establish completion of a different requirement. Report unmet
+items and concrete blockers explicitly and escalate before claiming success.
+For an owner-requested external skill, consult its documentation as a reference
+inside the worktree if permitted. Respect protected paths and report any limit.
+
 The design is committed in this worktree: `docs/design/screens.md`, with the
 mock sources under `docs/design/mock/` and their pictures under
 `docs/design/shots/`. The approved screens, states, type scale, spacing,

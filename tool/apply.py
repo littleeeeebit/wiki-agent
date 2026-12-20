@@ -38,9 +38,10 @@ BUILTIN = {"tomllib": "tomllib"}
 HOOK_MARK = "inject.py"
 SESSION_MARK = "session_state.py"
 SYNC_MARK = "sync.py"
+FIDELITY_MARK = "requirement_fidelity.py"
 CONTINUATION_MARK = "declared_continuation.py"
 # Every script this wiki wires by name, besides the pages' `enforce.pretooluse`.
-OWNED = (HOOK_MARK, SESSION_MARK, SYNC_MARK, CONTINUATION_MARK, "keepalive.py",
+OWNED = (HOOK_MARK, SESSION_MARK, SYNC_MARK, CONTINUATION_MARK, FIDELITY_MARK, "keepalive.py",
          "codex_pretool.py", "claude_pretool.py", "host_boundary.py", "deny.py", "guard.py")
 
 # Recognize the retired bridge by its executable/script, never by an
@@ -456,6 +457,7 @@ def configure(settings: dict, project: Path | None, adapter: str | None, python:
     host = agent if project else ""
     wrap = (lambda entry: dispatched(entry, agent)) if project is None else (lambda entry: entry)
     denies, scripts = declared()
+    fidelity = script_entry(python, FIDELITY_MARK, "요구사항 이탈 확인")
     if agent == "codex":
         entries = [
             ("UserPromptSubmit", HOOK_MARK, hook_entry(python, adapter, where)),
@@ -464,6 +466,7 @@ def configure(settings: dict, project: Path | None, adapter: str | None, python:
              script_entry(python, "codex_pretool.py", "위키: 도구 실행 검사")),
             ("Stop", SYNC_MARK, sync_entry(python, where)),
             ("Stop", CONTINUATION_MARK, continuation_entry(python)),
+            ("Stop", FIDELITY_MARK, fidelity),
         ]
         changes = []
         for event, mark, entry in entries:
@@ -471,7 +474,7 @@ def configure(settings: dict, project: Path | None, adapter: str | None, python:
             if sys.platform == "win32":
                 # The resolver supplies the chosen version's invocation form.
                 entry["hooks"][0]["command"] = shell.resolve("hook", command=entry["hooks"][0]["command"])
-            if mark == CONTINUATION_MARK:
+            if mark in (CONTINUATION_MARK, FIDELITY_MARK):
                 entry["hooks"][0]["command"] += " --codex"
             if event in ("SessionStart", "UserPromptSubmit"):
                 # A measured injection reaches about 20,000 characters. At the
@@ -494,6 +497,7 @@ def configure(settings: dict, project: Path | None, adapter: str | None, python:
             wrap(sync_entry(python, where)),
             wrap(continuation_entry(python)),
         ) + (retire_denies(settings, denies) if project else [])
+        changes += put_hook(settings, "Stop", FIDELITY_MARK, wrap(fidelity))
     # Native wiring and terminal transport removal are applied together so
     # an upgrade cannot leave a missing script in a host event.
     for event, groups in settings.get("hooks", {}).items():
