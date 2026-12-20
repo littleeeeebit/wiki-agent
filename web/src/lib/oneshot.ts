@@ -324,8 +324,8 @@ export const api = {
   switchModels: (repo: string, models: Models) => post(`${base(repo)}/models`, models).then(answer),
   board: (repo: string, frequency: Record<string, Freq>, first_screen: string | Record<string, string>) =>
     post(`${base(repo)}/board`, { frequency, first_screen }).then(answer),
-  uiReopenBoard: (repo: string) => post(`${base(repo)}/ui/reopen-board`, {}).then(answer),
-  uiAdopt: (repo: string, cid: number) => post(`${base(repo)}/ui/adopt`, { cid }).then(answer),
+  uiReopenBoard: (repo: string, rid: string) => post(`${base(repo)}/ui/reopen-board`, { rid }).then(answer),
+  uiAdopt: (repo: string, rid: string, cid: number) => post(`${base(repo)}/ui/adopt`, { rid, cid }).then(answer),
   decide: (repo: string, gate: string, body: object) => post(`${base(repo)}/${gate}`, body).then(answer),
   // A need given or taken back on the R1 sheet the owner sees (`source`); a kept secret removed at any stage.
   give: (repo: string, id: string, body: { value?: string; confirmed?: boolean }, source = '') =>

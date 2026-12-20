@@ -11,6 +11,7 @@ A round's `fates` say, per screen, which actions it dropped and which it folded,
 from __future__ import annotations
 
 import json
+import re
 from pathlib import Path
 
 from fastapi import HTTPException
@@ -107,6 +108,56 @@ def pin_layout(request: dict, views: dict) -> str:
             lines.append(f"Pin {n} on `{name}` at {pin['width']}px, measured boxes (x, y, width, height):")
             lines.extend(f"{b[4]} {tuple(round(v, 2) for v in b[:4])}" for b in boxes[-6:])
     return "\n\n" + "\n".join(lines) if lines else ""
+
+
+def matching_layout(request: dict, views: dict, editable: set[str]) -> tuple[str, list[str]]:
+    """Compare a right-clicked block with the same visible content on a named reference screen."""
+
+    lines, problems, cache = [], [], {}
+
+    def block(name, width, text):
+        shot = views.get(name, {}).get("shots", {}).get(str(width))
+        if not shot:
+            return []
+        if shot not in cache:
+            try:
+                cache[shot] = json.loads(Path(shot).with_suffix(".boxes.json").read_text(encoding="utf-8"))
+            except (OSError, ValueError):
+                cache[shot] = []
+        boxes = cache[shot]
+        matches = [b for b in boxes if " ".join(b[6].split()) == text]
+        # A wrapper and its contents can have identical text. Do not guess between separate copies.
+        if not matches or any(not b[4].startswith(matches[0][4] + " > ") for b in matches[1:]):
+            return []
+        root = matches[0]
+        children = [b for b in boxes if b[4].startswith(root[4] + " > ")]
+        return [root, *children[:6]]
+
+    for target in request.get("targets") or []:
+        name = target.get("screen") or request.get("screen")
+        text = " ".join(target.get("text", "").split())
+        note = request.get("text", "") + " " + target.get("note", "")
+        if name not in editable or not text or len(text) >= 120:
+            continue
+        for ref in views.keys() - editable:
+            if ref.casefold() not in note.casefold():
+                continue
+            for width in ui_improve.SEEN:
+                current, expected = block(name, width, text), block(ref, width, text)
+                if not current or not expected:
+                    continue
+                for screen, boxes in ((name, current), (ref, expected)):
+                    lines.append(f"`{screen}` at {width}px, measured boxes (x, y, width, height):")
+                    lines.extend(f"{b[4]} {tuple(round(v, 2) for v in b[:4])}" for b in boxes)
+                w, h = current[0][2:4]
+                rw, rh = expected[0][2:4]
+                if (abs(w - rw) > 1 or abs(h - rh) > 1) and re.search(r"똑같|동일|일치|\bexact(?:ly)?\b|\bidentical\b", note, re.I):
+                    lines.append(f"Required at {width}px: resize {current[0][4]} from {w:g}×{h:g} to {rw:g}×{rh:g}. "
+                                 "Patch the enclosing column width and outer spacing too. Remove extra card padding "
+                                 "and borders absent from the reference. Do not force a fixed height.")
+                    problems.append(f"{name} · {width}px · ‘{text[:32]}’ 크기가 {ref}와 다릅니다 "
+                                    f"({w:g}×{h:g} / 기준 {rw:g}×{rh:g}).")
+    return ("\n\n" + "\n".join(lines) if lines else ""), problems
 
 
 def fates(actions: list[dict], folded: list[dict], before: dict, after: dict) -> dict:

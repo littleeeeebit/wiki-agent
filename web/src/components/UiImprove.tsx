@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react'
-import { Btn } from '@/components/Modal'
+import { Btn, Modal } from '@/components/Modal'
 import { Picture } from '@/components/Picture'
 import { Toolbar, type Choice } from '@/components/Toolbar'
 import { Stages, Said, letter, named, namesOf, type Action, type Candidates, type Item, type OneshotUiBridge } from '@/components/UiCandidates'
@@ -102,8 +102,9 @@ export function UiSurvey({ worker, repo, korean, busy, options, onOpen, onSpecs 
         if (stale) return
         if (next?.repo !== repo || !Array.isArray(next.runs))
           throw new Error(`${repo}의 진단 기록을 확인하지 못했습니다.`)
-        setRuns(next.runs); setReadError('')
-        const top = next.runs[0]
+        const maintenance = next.runs.filter((run) => !run.oneshot)
+        setRuns(maintenance); setReadError('')
+        const top = maintenance[0]
         if (top?.state === 'running' || MOVING.test(top?.reverting ?? top?.task ?? ''))
           timer = window.setTimeout(read, top?.phase === 'preview' ? 1000 : 3000)
       }).catch((err) => { if (!stale) setReadError(String(err instanceof Error ? err.message : err)) })
@@ -164,11 +165,12 @@ export function UiSurvey({ worker, repo, korean, busy, options, onOpen, onSpecs 
 export function OneshotUiPanel({ repo, run, busy, onRefresh, onReopenBoard, onAdopt }: {
   repo: string; run: Run; busy: boolean
   onRefresh: () => void
-  onReopenBoard: () => Promise<boolean>
+  onReopenBoard: (rid: string) => Promise<boolean>
   onAdopt: (cid: number) => Promise<boolean>
 }) {
   const [fault, setFault] = useState('')
   const [working, setWorking] = useState(false)
+  const [confirmBoard, setConfirmBoard] = useState(false)
   async function act(path: string, body?: unknown, method = 'POST'): Promise<boolean> {
     setWorking(true)
     try {
@@ -183,8 +185,12 @@ export function OneshotUiPanel({ repo, run, busy, onRefresh, onReopenBoard, onAd
     <div className="w-full space-y-4 px-10 py-6 max-[1500px]:px-7 max-[560px]:px-4">
       {fault && <p role="alert" className="whitespace-pre-wrap break-words rounded-md bg-destructive/10 px-3 py-2 text-destructive">{fault}</p>}
       <Report worker={control} key={run.id} run={run} korean working={busy || working} onAct={act}
-        onFresh={() => void onReopenBoard()}
-        oneshot={{ reopenBoard: onReopenBoard, adopt: onAdopt }} />
+        oneshot={{ reopenBoard: () => setConfirmBoard(true), adopt: onAdopt }} />
+      {confirmBoard && run.phase === 'presets' && run.state === 'waiting' && !run.candidates?.items.length &&
+        <Modal title="기능 보드를 다시 열까요?" onClose={() => setConfirmBoard(false)} locked={busy} foot={<>
+          <Btn disabled={busy} onClick={() => setConfirmBoard(false)}>설계 계속하기</Btn>
+          <Btn tone="danger" disabled={busy || working} onClick={() => void onReopenBoard(run.id)}>기능 보드 다시 열기</Btn>
+        </>}>현재 설계 방향을 버리고 기능 보드로 돌아갑니다. 시안을 만들기 시작하면 돌아갈 수 없습니다.</Modal>}
     </div>
   </PictureRoot.Provider>
 }
@@ -192,7 +198,7 @@ export function OneshotUiPanel({ repo, run, busy, onRefresh, onReopenBoard, onAd
 function Report({ worker, run, korean, working, onAct, onFresh, onOpen, oneshot }: {
   worker: WorkerControl
   run: Run; korean: boolean; working: boolean
-  onAct: (path: string, body?: unknown, method?: string) => Promise<boolean>; onFresh: () => void
+  onAct: (path: string, body?: unknown, method?: string) => Promise<boolean>; onFresh?: () => void
   onOpen?: (sid: string) => void
   oneshot?: OneshotUiBridge
 }) {
@@ -264,10 +270,10 @@ function Report({ worker, run, korean, working, onAct, onFresh, onOpen, oneshot 
     : finished ? `완료 · 후보 ${finished}개` : '끝'
   const stopText = run.stopped && ((run.stopped.detail && run.stopped.detail !== run.stopped.reason ? run.stopped.detail
     : STOP_REASON[run.stopped.reason]) || run.stopped.detail || run.stopped.reason)
-  return <section aria-label="화면 개선" className="@container space-y-4">
+  return <section aria-label={oneshot ? '원샷 프런트엔드 설계' : '화면 개선'} className="@container space-y-4">
     <Title text={titleOf(run, focused, framed)}
       line={run.phase === 'confirm' && !fault ? '고른 화면만 8개 폭으로 진단하고, 후보는 고른 화면을 함께 고친다.' : undefined} />
-    <StepBar at={stage} notes={notes} />
+    <StepBar at={stage} notes={notes} steps={oneshot ? ['기능 보드', '설계 방향', '시안 비교', '수정 요청', '프런트엔드 제작'] : undefined} />
     <RunBar moving={moving} tone={run.state === 'stopped' || fault ? 'stop' : task === '머지됨' ? 'ok' : 'plain'}
       state={said} since={run.state === 'running' ? run.live?.since ?? run.at?.[run.phase] : undefined} id={run.id.slice(0, 8)}
       meta={live1?.state === 'ready' ? '미사용 30분 후 자동 종료' : run.role && `${run.role.model} · ${run.role.effort}`
@@ -277,7 +283,7 @@ function Report({ worker, run, korean, working, onAct, onFresh, onOpen, oneshot 
       {back && !live1 && <Btn tone="ghost" disabled={working}
         onClick={() => void onAct(`/api/ui/runs/${run.id}/candidates/focus`, { id: null }, 'PUT')}>← 후보 비교</Btn>}
       {live1 && <Btn tone="ghost" onClick={() => onLive('/api/ui/live/stop')}>실시간 끄기</Btn>}
-      {!open && !live1 && !back && <Btn tone="ghost" disabled={working} onClick={onFresh}>{oneshot ? '← 기능 보드' : '새 진단'}</Btn>}
+      {onFresh && !open && !live1 && !back && <Btn tone="ghost" disabled={working} onClick={onFresh}>새 진단</Btn>}
     </RunBar>
     {run.state === 'stopped' && stopText && <Stopped text={stopText} />}
     {stage === 0 && run.phase !== 'done' && <ScreensStage run={run} t={t} working={working} onAct={onAct} />}

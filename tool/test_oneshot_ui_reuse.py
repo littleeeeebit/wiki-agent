@@ -7,6 +7,7 @@ import threading
 from unittest.mock import patch
 
 import pytest
+from fastapi import HTTPException
 
 from main import (
     oneshot,
@@ -19,6 +20,7 @@ from main import (
     ui_candidates,
     ui_improve,
     ui_mockup_audit,
+    ui_steps,
 )
 from oneshot_fixtures import o
 from test_main import no_machine_settings  # noqa: F401
@@ -158,9 +160,16 @@ def test_reopen_board_and_adopt_commits_design_and_instructs_shell_removal(world
     launched = []
     with patch.object(ui_improve, "launch", lambda repo, run: launched.append((repo, run))):
         front.submit_board("budget", front.Board(frequency={**FREQUENCY, "export": "never"}, first_screen="오늘 쓴 돈"))
-    # Reopen board returns cleanly to `board` and drops `ui_run`.
-    reopened = oneshot_ui.reopen_board_ui("budget")
+    path, design = launched[0]
+    ref = oneshot_ui.DesignRun(rid=design["id"])
+    ui_improve.update(path.name, ref.rid, phase="presets", state="waiting")
+    with patch.object(ui_steps, "current_repo", return_value=path), pytest.raises(HTTPException):
+        ui_steps.back(ref.rid, ui_steps.Back(to="depth"))
+    # Correct the board before starting any candidate.
+    reopened = oneshot_ui.reopen_board_ui("budget", ref)
     assert reopened["stage"] == "board" and o().get("ui_run") is None
+    with patch.object(ui_improve, "current_repo", return_value=path), pytest.raises(HTTPException):
+        ui_improve.resume(ref.rid)
 
     # Submit again, simulate a finished candidate mockup, and adopt it into oneshot `build-front`.
     launched.clear()
@@ -168,6 +177,12 @@ def test_reopen_board_and_adopt_commits_design_and_instructs_shell_removal(world
         front.submit_board("budget", front.Board(frequency={**FREQUENCY, "export": "never"}, first_screen="오늘 쓴 돈"))
     repo_path, run = launched[0]
     rid = run["id"]
+    ui_improve.update(repo_path.name, rid, state="waiting", phase="presets")
+    with pytest.raises(HTTPException):
+        oneshot_ui.reopen_board_ui("budget", ref)
+    with pytest.raises(HTTPException):
+        front.decide("budget", front.R2(reopen=True))
+    assert o()["stage"] == "r2" and o()["ui_run"] == rid
     folder = ui_improve.folder_of(repo_path.name, rid) / "candidates" / "1" / "0"
     (folder / "screens").mkdir(parents=True, exist_ok=True)
     html_file = folder / "screens" / "1.html"
@@ -203,9 +218,19 @@ def test_reopen_board_and_adopt_commits_design_and_instructs_shell_removal(world
         }],
     })
 
+    with patch.object(ui_improve, "current_repo", return_value=repo_path):
+        assert ui_improve.runs()["runs"] == []
+    for request in (ref, oneshot_ui.DesignRun(rid=rid)):
+        with pytest.raises(HTTPException) as refused:
+            oneshot_ui.reopen_board_ui("budget", request)
+        assert refused.value.status_code == 409
+    with pytest.raises(HTTPException):
+        oneshot_ui.adopt_ui("budget", oneshot_ui.AdoptUi(rid=ref.rid, cid=1))
+    assert o()["stage"] == "r2" and o()["ui_run"] == rid
+    assert oneshot_ui.live_run("budget", oneshot_spec.spec_of("budget"))["candidates"]["items"][0]["state"] == "done"
     begun = []
     with patch.object(oneshot_ui.oneshot_front_build, "begin", begun.append):
-        after = oneshot_ui.adopt_ui("budget", oneshot_ui.AdoptUi(cid=1))
+        after = oneshot_ui.adopt_ui("budget", oneshot_ui.AdoptUi(rid=rid, cid=1))
 
     assert begun == ["budget"]
     assert after["stage"] == "build-front"
