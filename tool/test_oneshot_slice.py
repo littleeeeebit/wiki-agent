@@ -1284,12 +1284,10 @@ def test_slice_http_api_routes_and_isolation(slice_checkout, world):  # noqa: F8
         ns = SimpleNamespace(repo=repo, prs={})
         ns.remote = Remote(ns)
         from test_oneshot_build import measure_plan
-        plan = measure_plan(8123)
         with patch.object(specs.channels, "repo_for", lambda name: repo), \
                 patch.object(specs, "sh", ns.remote), \
                 patch.object(oneshot_spec, "start", lambda *a, **k: None), \
                 patch.object(oneshot_build, "begin", lambda repo: None), \
-                patch.object(oneshot_measure, "planned", lambda *a, **k: plan), \
                 patch.object(oneshot_measure, "launch", lambda repo, sp, pl, **kw: (
                     oneshot_spec.saved(repo, oneshot={"working": "measure"}), None)[1]), \
                 patch.object(oneshot_measure, "commented", lambda *a, **k: ""), \
@@ -1325,6 +1323,11 @@ def test_slice_http_api_routes_and_isolation(slice_checkout, world):  # noqa: F8
             assert oneshot_slice.find(spec(), "S1")["merge"]["how"] == "human"
 
             # POST /resume on a stopped slice resumes S2 without touching the screen lane.
+            s2_tree = Path(oneshot_slice.find(spec(), "S2")["worktree"])
+            plan = measure_plan(8123)
+            plan["metrics"][0]["requirements"] = ["R2"]
+            write(s2_tree, ".wiki/measure.json", json.dumps(plan))
+            git(s2_tree, "add", ".wiki/measure.json")
             m2 = mergeable(ns, "S2", 202)
             save_slice("budget", "S2", stage="review", working=None,
                        stopped={"reason": "merge", "state": "review", "detail": "paused"})
@@ -1338,6 +1341,8 @@ def test_slice_http_api_routes_and_isolation(slice_checkout, world):  # noqa: F8
                 resumed = client.post("/api/oneshot/spec/budget/resume", json={"confirm_ready": False})
                 assert resumed.status_code == 200 and gate_ev.wait(5)
                 try:
+                    evaluation = resumed.json()["measure"]
+                    assert evaluation["head"] == m2.head and evaluation["tracks"][0]["free_total"] == 1
                     # GET while live merge worker runs must not revert S2 to stopped.
                     during = client.get("/api/oneshot/spec/budget")
                     assert during.status_code == 200
