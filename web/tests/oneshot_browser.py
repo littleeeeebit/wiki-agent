@@ -1111,8 +1111,8 @@ def measurement():
     head = "a" * 40
     view = run("measure-demo", "measure", waits=True)
     # The owner's one measurement (plan 13): the server's own pass is in, so the next one is the owner's.
-    view["measure"] = {"plan": PLAN, "error": "", "runs": [], "pr": {"number": 1, "url": "https://github.com/o/r/pull/1"}, "head": head,
-                       "next": "owner"}
+    view["measure"] = {"plan": copy.deepcopy(PLAN), "error": "", "runs": [], "head": head, "next": "owner",
+                       "pr": {"number": 1, "url": "https://github.com/o/r/pull/1"}}
     view["secrets_kept"] = ["OLD_KEY"]   # a secret an earlier design held, the plan does not list
     views = {"measure-demo": view}
     posted: list = []
@@ -1208,13 +1208,13 @@ def measurement():
         page.evaluate("new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(done)))")
         expect(page.get_by_role("region", name="실측 중")).to_be_visible()
         expect(start).to_have_count(0)
-        # The server's own launch of a PC program opens on the owner's screen (plan 18): no viewer, the sound
-        # following the owner's setting.
+        # Automatic checks run on a private desktop. Only the owner's round opens on their screen.
         views["measure-demo"]["measure"]["plan"]["app"] = {"run": {"program": "app.exe"}}
         page.evaluate("window.dispatchEvent(new Event('spec-changed'))")
-        expect(page.get_by_role("region", name="실측 중")).to_contain_text("PC 프로그램 창이 이 화면에 떠서 돈다")
+        running = page.get_by_role("region", name="실측 중")
+        expect(running).to_contain_text("별도 데스크톱에서 실제 PC 프로그램을 실행해 측정 중이다")
+        expect(running).to_contain_text("실측 프로그램 소리 끄기")
         expect(page.get_by_role("button", name="보기", exact=True)).to_have_count(0)
-        del views["measure-demo"]["measure"]["plan"]["app"]
         views["measure-demo"]["working"] = None
         views["measure-demo"]["measure"].pop("running")
         page.evaluate("window.dispatchEvent(new Event('spec-changed'))")
@@ -1222,7 +1222,7 @@ def measurement():
         with posting(page):
             start.click()
         assert posted[-1] == ("measure/start", {"head": head, "n": 0}), posted   # no result shown yet
-        running = page.get_by_role("region", name="실측 중")
+        expect(running).to_contain_text("화면에 뜬 프로그램을 보고 소리를 듣는다")
         expect(running).to_contain_text("「허용」")
         expect(running).to_contain_text("1회차 주인 실측 중")   # which one, since when, and what follows
         expect(running).to_contain_text(re.compile(r"에 시작 · 1분 1\d초 지났다 · 에피소드 live — 생방송 10분을 받아 더빙한다"))

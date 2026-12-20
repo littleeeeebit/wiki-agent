@@ -2339,8 +2339,7 @@ def pruned(repo: Path, branch: str, approved: str) -> str:
     """The remote branch goes only while it still stands on the merged
     commit. Deleted unconditionally, a push made after the merge was lost."""
 
-    done = specs.sh(["git", "push", f"--force-with-lease=refs/heads/{branch}:{approved}", "origin",
-                     "--delete", branch], repo, 120)
+    done = specs.delete_remote_branch(repo, branch, approved)
     if not done.returncode:
         return f"원격 브랜치 `{branch}` 를 지웠다"
     if "remote ref does not exist" in (done.stderr or ""):

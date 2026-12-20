@@ -682,6 +682,13 @@ def sh(args: list[str], cwd: Path, timeout: float = 60, run=None) -> subprocess.
                errors="replace", timeout=timeout, stdin=subprocess.DEVNULL)
 
 
+def delete_remote_branch(repo: Path, branch: str, approved: str) -> subprocess.CompletedProcess:
+    """Delete only the remote ref that still points to the approved head."""
+
+    return sh(["git", "push", f"--force-with-lease=refs/heads/{branch}:{approved}", "origin",
+               "--delete", branch], repo, 120)
+
+
 def status(path: Path, *flags: str) -> subprocess.CompletedProcess:
     """`git status --porcelain` without the untracked files the app writes
     (`HARVESTED`: start-hook decision records, cleared conversations' memory);

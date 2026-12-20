@@ -1598,8 +1598,7 @@ def _remote_deleted(repo_path: Path, branch: str, head: str, commit: str) -> lis
     two = specs.sh(["git", "rev-parse", f"{commit}^{{tree}}"], repo_path, 30)
     if one.returncode or two.returncode or one.stdout.strip() != two.stdout.strip():
         return [f"원격 브랜치 `{branch}` 는 머지 커밋과 나무가 달라 남긴다"]
-    done = specs.sh(["git", "push", f"--force-with-lease=refs/heads/{branch}:{head}", "origin", "--delete", branch],
-                    repo_path, 120)
+    done = specs.delete_remote_branch(repo_path, branch, head)
     if done.returncode and "remote ref does not exist" not in (done.stderr or ""):
         return [f"원격 브랜치 `{branch}` 를 지우지 못했다 — {specs.said(done)}"]
     return []

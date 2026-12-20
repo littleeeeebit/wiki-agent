@@ -268,17 +268,18 @@ class Remote:
 
 
 @pytest.fixture
-def sliced(tmp_path, oneshot_base):
+def sliced(tmp_path, oneshot_base, monkeypatch):
     """A repository on `main` with a bare origin and the run's `oneshot-initial` worktree, and a three-slice plan
     approved at R1 with the auto-merge authorization on the record."""
 
     base, identity = oneshot_base
     repo = tmp_path / "budget"
     shutil.copytree(base, repo)
-    env = {**os.environ, **identity}
-    subprocess.run(["git", "branch", "-m", "main"], cwd=repo, env=env, check=True, capture_output=True)
+    for key, value in identity.items():
+        monkeypatch.setenv(key, value)
+    git(repo, "branch", "-m", "main")
     origin = tmp_path / "origin.git"
-    subprocess.run(["git", "init", "--bare", "-b", "main", str(origin)], env=env, check=True, capture_output=True)
+    git(repo, "init", "--bare", "-b", "main", str(origin))
     git(repo, "remote", "add", "origin", str(origin))
     git(repo, "push", "-q", "-u", "origin", "main")
     from workspace import create
@@ -397,6 +398,7 @@ def test_slices_merge_in_order_and_the_walking_skeleton_unlocks_the_screen_lane(
     assert s3["status"] == "queued" and not s3.get("worktree")
     # Slice 2 measures (its `verify.measure` is R2): without the owner's approval the auto-merge refuses.
     m2 = mergeable(ns, "S2", 22)
+    git(m2.tree, "push", "-q", "origin", m2.slice["branch"])
     with oneshot_slice.at("S2"):
         assert "실측" in oneshot_build._gate("budget", oneshot_spec.spec_of("budget"), m2.slice, m2.tree)
     approved = {"n": 1, "head": m2.head, "owner": {"approve": True, "note": "", "ts": 2.0}, "status": "passed"}
@@ -407,6 +409,7 @@ def test_slices_merge_in_order_and_the_walking_skeleton_unlocks_the_screen_lane(
     s2 = oneshot_slice.find(spec(), "S2")
     assert s2["status"] == "merged" and s2["merge"]["commit"] == m2.head
     assert not Path(s2["worktree"]).is_dir()
+    assert not git(ns.origin, "branch", "--list", s2["branch"])
     # S3 starts once S2 merged, cut off the new main; the screen lane's stage is untouched by the slice lane.
     s3 = oneshot_slice.find(spec(), "S3")
     assert s3["status"] == "active" and s3["base"] == m2.head and o()["stage"] == "split"

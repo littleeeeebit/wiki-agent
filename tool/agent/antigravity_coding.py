@@ -291,7 +291,7 @@ def _create_checkout(win, base, repo, sid, build, build_home):
     for target in writable:
         with win.security(launch_sid=sid, access=0x1301bf, low=True, descendants=True) as attributes:
             win.check(win.k.CreateDirectoryW(str(target), c.byref(attributes)))
-    return box, envelope, tree, temp
+    return box, tree, temp
 
 
 def run(win, repo, cwd, command, timeout, *, extra_env, permit, on_output, spawn, read_roots=(),
@@ -322,7 +322,7 @@ def run(win, repo, cwd, command, timeout, *, extra_env, permit, on_output, spawn
         for parent in [*reversed(repo.parents), repo]:
             pins.enter_context(win.handle(parent, access=0x80))
         base = Path(name)
-        box, envelope, tree, temp = _create_checkout(win, base, repo, sid, build, build_home)
+        box, tree, temp = _create_checkout(win, base, repo, sid, build, build_home)
         next_check = 0
         def heartbeat():
             nonlocal next_check
@@ -360,8 +360,8 @@ def run(win, repo, cwd, command, timeout, *, extra_env, permit, on_output, spawn
             git = shutil.which("git")
             if not git:
                 raise ValueError("코딩 체크아웃의 Git 상태를 읽으려면 Git이 필요합니다")
-            # An empty first entry tells Git not to stat inaccessible ancestors to resolve the ceiling.
-            env.update(GIT_CONFIG_NOSYSTEM="1", GIT_CEILING_DIRECTORIES=os.pathsep + envelope.as_posix())
+            # No-index grep needs no repository. Pin discovery to the empty private folder to avoid parent probes.
+            env.update(GIT_CONFIG_NOSYSTEM="1", GIT_DIR=str(temp))
             return spawn(win, sid, [git, "grep", "--no-index", "--no-exclude-standard", *grep[0]], tree, env,
                          timeout=remaining(), low_token=False, capabilities=caps, permit=permit, on_output=on_output)
         git_pointer = None

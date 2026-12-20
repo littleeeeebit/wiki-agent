@@ -1001,6 +1001,14 @@ def test_coding_grep_only_searches_visible_tracked_working_files(tmp_path, monke
     (tmp_path / "src/a.py").write_bytes(b"changed\n")
     (tmp_path / "src/untracked").write_bytes(b"text\n")
     monkeypatch.setattr(coding, "git_view", lambda *args: pytest.fail("unexpected full clone"))
+    spawn = commands._spawn_confined
+
+    def confined(win, sid, argv, cwd, env, **kwargs):
+        # A ceiling that Git cannot match must not send it looking through inaccessible parents.
+        env.pop("GIT_CEILING_DIRECTORIES", None)
+        return spawn(win, sid, argv, cwd, env, **kwargs)
+
+    monkeypatch.setattr(commands, "_spawn_confined", confined)
     result = commands.run({"write": True, "repo": str(tmp_path)}, 'git grep -n -E "changed|text" src/',
                           tmp_path, 30, extra_env=None, permit=lambda: None)
     assert result == (0, "src/a.py:1:changed\n")
