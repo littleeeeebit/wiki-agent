@@ -17,7 +17,7 @@ from pathlib import Path, PurePosixPath
 
 from common import masked
 
-from . import oneshot_build, oneshot_spec, specs
+from . import oneshot_build, oneshot_measure_app as product, oneshot_spec, specs
 
 import gpu_queue
 
@@ -110,8 +110,6 @@ def smoked(path: Path, run, spec: dict) -> str:
 
 
 def stages(path, run, spec, plan, env, hide, halt) -> str:
-    from . import oneshot_measure_app as product
-
     o = spec["oneshot"]
     try:
         smoke, folder = plan["smoke"], oneshot_spec.store(spec["repo"]).folder / "smoke"

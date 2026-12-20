@@ -76,8 +76,11 @@ def test_the_server_measures_first_and_calls_the_owner_once_every_machine_metric
     measure.HALTS["budget"] = halt = measure.Halted()
     measure.RUNNING["budget"] = {"n": run["n"] + 1, "head": run["head"], "ts": 7.0, "mode": "owner", "cut": 9.0,
                                  "ended": False, "halt": halt}
-    assert measure.shown(spec())["measure"]["running"] == {"n": run["n"] + 1, "mode": "owner", "ts": 7.0, "cut": 9.0,
-                                                           "ended": False}
+    current = {"n": run["n"] + 1, "mode": "owner", "ts": 7.0, "cut": 9.0, "ended": False}
+    assert measure.shown(spec())["measure"]["running"] == current
+    details = {"gpu": 0, "episode": "first", "approval": {"key": "confirm"}}
+    measure.RUNNING["budget"].update(details, files={"watch": "private.mp4"})
+    assert measure.shown(spec())["measure"]["running"] == {**current, **details}
     measure.HALTS["budget"] = measure.Halted()   # a retry's own, before its worker launches: the earlier one is aside
     assert measure.shown(spec())["measure"]["running"] is None
     oneshot_spec.saved("budget", oneshot={"working": None})

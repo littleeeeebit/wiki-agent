@@ -50,6 +50,25 @@ def word(spec: dict, value: dict) -> str:
         "하지 않을 것:\n" + "\n".join(f"- {x}" for x in out) if out else "") if part)
 
 
+def proposal_text(spec: dict, last: dict, text: str) -> tuple[str, dict]:
+    if last.get("source") == "pin-check" and text:
+        count = len(last["answer"]["value"]["changes"])
+        return (f"고정 계약 파일 {count}개의 변경을 계약 테스트 단계에서 검토합니다. "
+                "아래 전체 파일 목록과 내용 해시에 대한 검토를 승인합니다."), {"pin_details": text}
+    if len(text) <= MAX_PROPOSAL:
+        return text, {}
+    saved = last.get("proposal_edit") or {}
+    if saved.get("source") != text:
+        saved = {}
+    if saved.get("text"):
+        return saved["text"], {"editing": "ready", "original": text}
+    if (spec["repo"], last["ts"]) in oneshot_proposal_edit.ACTIVE:
+        return text, {"editing": "running"}
+    if saved.get("error"):
+        return text, {"editing": "failed", "edit_error": saved["error"]}
+    return text, {"editing": "needed"}
+
+
 def proposal(spec: dict) -> dict | None:
     """The last escalation's design change the server held for the owner, while the run is stopped on it at a stage
     that takes a design word (`oneshot_tell.OPEN`) and no word was said since."""
@@ -78,34 +97,13 @@ def proposal(spec: dict) -> dict | None:
         condition = str(escalation.get("condition") or escalation.get("conflict") or "")
     switched = o.get("switched") or {}
     new_builder = switched.get("ts", 0) > last["ts"] and "build" in (switched.get("roles") or [])
-    edit = {}
-    if last.get("source") == "pin-check" and text:
-        edit = {"pin_details": text}
-        text = (f"고정 계약 파일 {len(answer['value']['changes'])}개의 변경을 계약 테스트 단계에서 검토합니다. "
-                "아래 전체 파일 목록과 내용 해시에 대한 검토를 승인합니다.")
-    elif len(text) > MAX_PROPOSAL:
-        saved = last.get("proposal_edit") or {}
-        if saved.get("source") != text:
-            saved = {}
-        if saved.get("text"):
-            edit = {"editing": "ready", "original": text}
-            text = saved["text"]
-        elif (spec["repo"], last["ts"]) in oneshot_proposal_edit.ACTIVE:
-            edit = {"editing": "running"}
-        elif saved.get("error"):
-            edit = {"editing": "failed", "edit_error": saved["error"]}
-        else:
-            edit = {"editing": "needed"}
+    text, edit = proposal_text(spec, last, text)
     new_input = False
     if answer["value"].get("scope") == "maintenance" and text:
         candidate = maintenance_request(spec, text)
         edit.update(kind=candidate["oneshot"]["stopped"]["kind"], requires_update=server_transition(candidate))
-        # A new input for the blocked smoke makes retrying this build a different attempt.
-        revision = o.get("smoke_revision") or {}
-        if (o["stage"] == "build" and not edit["requires_update"] and revision.get("id")
-                and revision["id"] == escalation.get("target") and revision["ts"] > last["ts"]):
-            from . import oneshot_needs
-            new_input = oneshot_needs.has_secret(spec["repo"], revision["env"])
+        if not edit["requires_update"]:
+            new_input = oneshot_build.smoke_input_changed(spec, escalation.get("target"), last["ts"])
     return {"ts": last["ts"], "text": text, "limit": MAX_PROPOSAL, "condition": condition, **edit,
             "scope": answer["value"].get("scope", "design"),
             **({"binding": binding} if binding else {}),

@@ -444,6 +444,23 @@ def next_step(o: dict) -> str:
     return "review" if ready_for_review(o) else next_mode(o)
 
 
+def running(spec: dict, halts: dict, number: int) -> dict | None:
+    """A retry replaces the halt token and a saved run advances the expected number."""
+    o = spec["oneshot"]
+    r = RUNNING.get(spec["repo"]) or {}
+    if (o.get("working") != "measure" or r.get("halt") is None or r["halt"] is not halts.get(spec["repo"])
+            or r.get("head") != o["built_head"] or r.get("n") != number):
+        return None
+    current = {k: r[k] for k in ("n", "mode", "ts", "cut", "ended")}
+    if approval := r.get("approval"):
+        current["approval"] = approval
+    if (gpu := r.get("gpu")) is not None:
+        current["gpu"] = gpu
+    if episode := r.get("episode"):
+        current["episode"] = episode
+    return current
+
+
 def shown(spec: dict) -> dict:
     """The measurement's plan and its inputs, given or not (never a secret's value), the runs, PR #1, and the
     measurement running now: its number, whose it is and when it started, or None while it is still being set up."""
@@ -467,19 +484,10 @@ def shown(spec: dict) -> dict:
         return extra
     inputs = [{**x, "given": has(spec, x)} for x in (plan or {}).get("inputs") or []]
     runs = [{k: v for k, v in m.items() if k != "folder"} for m in o.get("measures") or []]
-    # Only the worker running now: a retry's fresh `halt` sets an earlier attempt's aside, and so does a saved run.
-    r = RUNNING.get(spec["repo"]) or {}
-    live = (o.get("working") == "measure" and r.get("halt") is not None and r.get("halt") is HALTS.get(spec["repo"])
-            and r.get("head") == o["built_head"] and r.get("n") == len(runs) + 1)
-    pending = r.get("approval")
     return {**extra, "measure": {"plan": plan and {**plan, "inputs": inputs}, "error": error, "runs": runs,
-                        "pr": o.get("pr1"), "head": o["built_head"],
-                        "next": next_step(o),
-                        "running": {**{k: r[k] for k in ("n", "mode", "ts", "cut", "ended")},
-                                    **({"approval": pending} if pending else {}),
-                                    **({"gpu": r["gpu"]} if r.get("gpu") is not None else {}),
-                                    **({"episode": r["episode"]} if r.get("episode") else {})} if live else None,
-                        "episode_from": o.get("episode_from")}}
+                                 "pr": o.get("pr1"), "head": o["built_head"], "next": next_step(o),
+                                 "running": running(spec, HALTS, len(runs) + 1),
+                                 "episode_from": o.get("episode_from")}}
 
 
 class Journal:

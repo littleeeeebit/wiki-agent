@@ -244,6 +244,8 @@ def test_replacing_the_maintenance_target_allows_retrying_the_stopped_build(at_m
         view = measure.give("budget", "M2", measure.Value(head=head, kind="secret", env=ENV, value=key))
         assert view["proposal"]["blocks_resume"] is blocked and view["stopped"]["reason"] == "block"
     assert "Measurement input M2" in measure.oneshot_build.build_text(spec())
+    with patch.object(oneshot_needs, "has_secret", return_value=False):
+        assert oneshot_stuck.proposal(spec())["blocks_resume"]
     entry["escalation"]["target"] = "other"
     assert oneshot_stuck.proposal({**spec(), "escalations": [entry]})["blocks_resume"]
     oneshot_spec.resume("budget")

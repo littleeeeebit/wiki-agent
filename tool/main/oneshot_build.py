@@ -499,6 +499,14 @@ def tests_text(spec: dict) -> str:
 MEASURE_CONTRACT = (ROOT / "tool/prompts/oneshot-measure-contract.md").read_text(encoding="utf-8")
 
 
+def smoke_input_changed(spec: dict, target: str | None, since: float) -> bool:
+    """Only a replacement still available for the blocked smoke permits a fresh build attempt."""
+    o = spec["oneshot"]
+    revision = o.get("smoke_revision") or {}
+    return bool(o["stage"] == "build" and target and revision.get("id") == target and revision["ts"] > since
+                and oneshot_needs.has_secret(spec["repo"], revision["env"]))
+
+
 def build_text(spec: dict) -> str:
     from . import oneshot_repair_diagnostic as diagnostic
     o = spec["oneshot"]
