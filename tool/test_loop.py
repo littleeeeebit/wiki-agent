@@ -216,6 +216,7 @@ def keep(*kept, korean=None):
 
 
 CLEANED = '```test-cleanup\n{"audited": ["test_fix.py"], "removed": []}\n```\n\n'
+REPORTED = '```done-report\n[{"item":"python gate.py","pass":true,"evidence":"focused check passed at HEAD"}]\n```'
 
 
 def fixed(*entries, name=None, broken=False, cleanup=CLEANED):
@@ -418,7 +419,8 @@ def test_legacy_pending_auto_merge_cannot_authorize_a_merge(world):
     assert not any(c[:3] == ["gh", "pr", "merge"] for c in world.hub.calls)
 
 
-def test_merge_click_commits_wiki_indexes_and_omm_then_reviews_that_head(world):
+@pytest.mark.parametrize("skip_ci", [False, True])
+def test_merge_click_commits_wiki_indexes_and_omm_then_reviews_that_head(world, skip_ci):
     spec = pr_spec(world, "prepared-docs", 12, file="docs/feature.md")
     path = Path(spec["worktree"])
     (path / ".omm").mkdir()
@@ -426,20 +428,28 @@ def test_merge_click_commits_wiki_indexes_and_omm_then_reviews_that_head(world):
     git(path, "push", "origin", spec["id"])
     ready = looped(spec["id"])
     original = specs.approved(ready)["head"]
+    if skip_ci:
+        specs.validate("proj", spec["id"], final={"head": original, "ok": False, "backend": "ci"})
+        specs.update("proj", spec["id"], state="멈춤", stopped={"reason": loop.Why.CI.value})
     calls = []
     def scan(root, since, **kwargs):
         calls.append((root, kwargs.get("model")))
         (root / ".omm/description.md").write_text("# Architecture\n\nCurrent architecture.\n", encoding="utf-8")
-    with patch.object(maintenance.architecture, "changed", scan):
-        response = client().post(f"/api/specs/{spec['id']}/merge", json={"head": original})
-        response.raise_for_status()
+    with patch.object(maintenance.architecture, "changed", scan), patch.object(loop, "finalized", wraps=loop.finalized) as gate:
+        response = client().post(f"/api/specs/{spec['id']}/merge", json={"head": original, "skip_ci": skip_ci})
+        assert response.status_code == 200, response.text
         waited(lambda: not loop._loops)
     fresh = specs.load("proj", spec["id"])
     assert fresh["state"] == "머지됨" and fresh["cleanup_complete"], fresh
     assert len(fresh["rounds"]) == 2
     prepared = fresh["maintenance"]["head"]
     assert prepared != original and fresh["rounds"][-1]["head"] == prepared
-    assert fresh["validation"]["final"]["head"] == prepared
+    assert not fresh["merge_request"]
+    if skip_ci:
+        gate.assert_not_called()
+        assert not (fresh["validation"].get("final") or {}).get("ok")
+    else:
+        assert fresh["validation"]["final"]["head"] == prepared
     command = next(c for c in world.hub.calls if c[:3] == ["gh", "pr", "merge"])
     assert command[-1] == prepared
     assert calls == [(path, "claude-test")], "once, on the model the settings chose"
@@ -538,12 +548,15 @@ def test_merge_intent_does_not_follow_a_later_repair_head(world):
     assert not any(c[:3] == ["gh", "pr", "merge"] for c in world.hub.calls)
 
 
-@pytest.mark.parametrize("repair,merges", [("docs/fixed.md", True), (".omm/fixed/description.md", True),
-                                           ("fixed.py", False)])
-def test_merge_intent_follows_a_reviewed_document_repair_of_the_prepared_head(world, repair, merges):
+@pytest.mark.parametrize("repair,merges,skip_ci", [("docs/fixed.md", True, False), (".omm/fixed/description.md", True, False),
+                                                   ("fixed.py", False, False), ("docs/fixed.md", False, True)])
+def test_merge_intent_follows_a_reviewed_document_repair_of_the_prepared_head(world, repair, merges, skip_ci):
     spec = looped(pr_spec(world, "request-repair", 12)["id"])
     prepared = specs.approved(spec)["head"]
-    specs.update("proj", spec["id"], merge_request={"head": prepared, "base": "main", "rev": 1, "pr": 12})
+    request = {"head": prepared, "base": "main", "rev": 1, "pr": 12}
+    if skip_ci:
+        request.update(skip_ci=True, round=2)
+    specs.update("proj", spec["id"], merge_request=request)
     path = Path(spec["worktree"])
     (path / repair).parent.mkdir(parents=True, exist_ok=True)
     repaired = commit(path, repair, "# Fixed\n\nThe reviewer's correction.\n")
@@ -554,6 +567,7 @@ def test_merge_intent_follows_a_reviewed_document_repair_of_the_prepared_head(wo
         assert done["state"] == "머지됨" and merged[-1][-1] == repaired, done
     else:
         assert done["state"] == "머지 가능" and not merged and not done["merge_request"]
+        assert done["validation"]["final"]["ok"] and done["validation"]["final"]["head"] == repaired
         assert "머지 요청 취소" in done["merge_progress"]["stage"]
 
 
@@ -1296,12 +1310,14 @@ def test_a_refusal_goes_to_the_work_cell_through_the_gate_and_up(world):
     pr_spec(world, "fix-b", 7)
     finding = "[P1] a.txt:1 — 값이 틀렸다"
     Reviewer.replies = [deny(finding, "[P2] b.txt:2 — 이름"), allow, keep()]
-    Worker.replies = [fixed((finding, "fixed"), broken=True), unbroken]
+    Worker.replies = [fixed((finding, "fixed"), broken=True), unbroken, REPORTED]
     spec = looped("fix-b")
     assert spec["state"] == "머지 가능" and [r["verdict"] for r in spec["rounds"]] == ["deny", "allow"]
     heard = Worker.made[-1].heard
     assert "[P1] a.txt:1" in heard[0] and "b.txt:2" not in heard[0], "P2 는 작업 셀에 보내지 않는다"
     assert "python gate.py" in heard[1] and "failed" in heard[1]
+    assert "current-head `done-report`" in heard[1] and "newly committed HEAD" in heard[2] and len(heard) == 3
+    assert spec["report_at"]["head"] == spec["rounds"][1]["head"]
     assert world.hub.head(7) == git(Path(spec["worktree"]), "rev-parse", "HEAD"), "고친 것이 올라갔다"
     second = order(world, 7, 2)
     assert '"action": "fixed"' in second and "Since round 1" in second
@@ -2695,11 +2711,14 @@ def test_conflicting_base_is_repaired_before_review_and_preserves_both_sides(wor
     assert git(Path(spec["worktree"]), "merge-base", "HEAD", "origin/main") == old_base
     assert not git(Path(spec["worktree"]), "status", "--porcelain")
     assert git(Path(spec["worktree"]), "rev-parse", "HEAD") == spec["pr"]["head"]
-    Worker.replies = [integrate_conflict]
+    Worker.replies = [integrate_conflict, REPORTED]
     fresh = looped(spec["id"])
     assert fresh["state"] == "머지 가능", fresh
     assert len(fresh["rounds"]) == 1 and fresh["rounds"][0]["head"] != spec["pr"]["head"]
     assert len(Worker.made) == 1 and "git merge-tree" in Worker.made[0].heard[0]
+    initial, follow = Worker.made[0].heard
+    assert "current-head `done-report`" in initial and "newly committed HEAD" in follow
+    assert fresh["report_at"]["head"] == fresh["rounds"][0]["head"]
     assert fresh["validation"]["final"]["head"] == fresh["rounds"][0]["head"]
     assert (Path(spec["worktree"]) / "collision.txt").read_text(encoding="utf-8") == "upstream behavior\ntask behavior\n"
 
@@ -2974,6 +2993,158 @@ def round_of(w, spec: dict) -> dict:
     return {"head": head, **specs.for_round(w.repo, path, spec, "main"), "ok": True, "finished_at": 1.0}
 
 
+@pytest.mark.parametrize("change", ["restart", "registered", "queued", "merged", "local", "preservation"])
+def test_skip_ci_rechecks_ownership_after_waiting_for_admission(world, change):
+    spec = allowed_spec(world, "ci-admission", 7)
+    sid, head = spec["id"], spec["pr"]["head"]
+    final = {"head": head, "backend": "ci", "ok": False, "verification": {"backend": "ci"}}
+    specs.validate("proj", sid, final=final)
+    admitted = loop.admitted
+
+    @contextmanager
+    def raced(repo, sid):
+        state = {"restart": "리뷰 R1", "queued": "머지 대기", "merged": "머지됨"}.get(change, "머지 가능")
+        if change == "local":
+            final["backend"] = "local"
+        specs.validate(repo, sid, phase="final_running", final=final)
+        specs.update(repo, sid, state=state)
+        specs.merge_progress(repo, sid, "another request", "queued" if change == "queued" else "running")
+        active = {(repo, sid): loop.Loop(repo, sid)} if change in ("restart", "registered") else {}
+        with patch.dict(loop._loops, active), admitted(repo, sid), patch.object(
+                loop.review_contract, "preservation_command", return_value="preserve" if change == "preservation" else ""):
+            before = specs.load(repo, sid)
+            try:
+                yield
+            finally:
+                assert specs.load(repo, sid) == before
+
+    with patch.object(loop, "admitted", raced), patch.object(maintenance, "prepare") as prepare:
+        response = client().post(f"/api/specs/{sid}/merge", json={"head": head, "skip_ci": True})
+    assert response.status_code == 409, response.text
+    prepare.assert_not_called()
+
+
+def test_skip_ci_does_not_stop_a_loop_reserved_for_deletion(world):
+    spec = allowed_spec(world, "ci-delete", 7)
+    sid, head = spec["id"], spec["pr"]["head"]
+    specs.update("proj", sid, state="리뷰 R1")
+    before = specs.validate("proj", sid, phase="final_running", final={"head": head, "backend": "ci", "ok": False})
+    with patch.dict(loop._deleting, {("proj", sid): threading.get_ident()}), patch.object(loop, "stop") as stop:
+        response = client().post(f"/api/specs/{sid}/merge", json={"head": head, "skip_ci": True})
+    assert response.status_code == 409 and specs.load("proj", sid) == before
+    stop.assert_not_called()
+
+
+@pytest.mark.parametrize("reason", [loop.Why.WRONG_BASE, loop.Why.LEFT_QUEUE, loop.Why.NO_REPO, loop.Why.NO_WORKTREE,
+                                    None])
+def test_skip_ci_refuses_unavailable_or_closed_pr_before_preparation(world, reason):
+    spec = allowed_spec(world, "ci-unavailable", 7)
+    sid, head = spec["id"], spec["pr"]["head"]
+    specs.validate("proj", sid, final={"head": head, "backend": "ci", "ok": False})
+    if reason:
+        specs.update("proj", sid, state="멈춤", stopped={"reason": reason.value})
+    else:
+        world.hub.prs[7]["state"] = "CLOSED"
+    with patch.object(maintenance, "prepare") as prepare, patch.object(loop, "kick") as kick:
+        response = client().post(f"/api/specs/{sid}/merge", json={"head": head, "skip_ci": True})
+    assert response.status_code == 409, response.text
+    prepare.assert_not_called()
+    kick.assert_not_called()
+    assert not any(c[:3] == ["gh", "pr", "merge"] for c in world.hub.calls)
+
+
+@pytest.mark.parametrize("dirty_on_stop", [False, True])
+def test_skip_ci_joins_the_active_loop_without_attesting_or_changing_the_next_gate(world, dirty_on_stop):
+    spec = allowed_spec(world, "ci-once", 7)
+    head = spec["pr"]["head"]
+    entered = threading.Event()
+    web = client()
+    url = "/api/specs/ci-once/merge"
+    world.hub.merge_as = "queued"
+    settings = loop.settings()
+
+    def waiting(repo, path, base, command, halt, **kwargs):
+        kwargs["on_update"]({"backend": "ci", "status": "in_progress"})
+        entered.set()
+        waited(halt.is_set)
+        if dirty_on_stop:
+            (path / "unfinished.txt").write_text("unfinished", encoding="utf-8")
+        return {"ok": False, "backend": "ci", "reason": "interrupted", "tail": "", "pending": True}
+
+    with patch.object(specs.verify, "verdict", waiting), patch.object(specs.verify, "confirm") as confirm:
+        loop.kick("proj", spec["id"])
+        assert entered.wait(INTEGRATION_WAIT)
+        active = loop._loops["proj", spec["id"]]
+        assert web.post(url, json={"head": head}).status_code == 409
+        assert web.post(url, json={"head": head, "skip_ci": "true"}).status_code == 422
+        assert web.post(url, json={"head": "a" * 40, "skip_ci": True}).status_code == 409
+        assert not active.halt.is_set()
+        response = web.post(url, json={"head": head, "skip_ci": True})
+        assert active.halt.is_set() and not active.thread.is_alive()
+        confirm.assert_not_called()
+    if dirty_on_stop:
+        assert response.status_code == 409 and not any(c[:3] == ["gh", "pr", "merge"] for c in world.hub.calls)
+        return
+    assert response.status_code == 200, response.text
+    done = specs.load("proj", spec["id"])
+    assert not done["validation"]["final"]["ok"] and not done["validation"]["phase"]
+    assert not done["merge_request"] and loop.settings() == settings
+    assert any("이번 머지만" in step["text"] for step in done["merge_progress"]["steps"])
+    assert [c[-3:] for c in world.hub.calls if c[:3] == ["gh", "pr", "merge"]] == [["--squash", "--match-head-commit", head]]
+    other = allowed_spec(world, "ci-next", 8)
+    specs.validate("proj", "ci-next", final=final_of(world, other, ok=False, backend="ci"))
+    with patch.object(loop, "kick") as kick:
+        assert web.post("/api/specs/ci-next/merge", json={"head": other["pr"]["head"]}).status_code == 409
+        kick.assert_called_once()
+
+
+@pytest.mark.parametrize("backend", ["ci", "local"])
+def test_skip_ci_only_after_a_hosted_confirmation_was_deferred(world, backend):
+    spec = allowed_spec(world, "deferred-merge", 7)
+    head = spec["pr"]["head"]
+    specs.validate("proj", spec["id"], final=final_of(world, spec, verification={"backend": backend}))
+    with pytest.raises(loop.Deferred):
+        loop.defer_ci(world.repo, spec, specs.verify.TransientPending("timeout"))
+    paused = specs.load("proj", spec["id"])
+    assert loop.paused_for_ci(paused) and not (paused["validation"]["final"] or {}).get("ok")
+    response = client().post("/api/specs/deferred-merge/merge", json={"head": head, "skip_ci": True})
+    assert response.status_code == (200 if backend == "ci" else 409), response.text
+    assert any(c[:3] == ["gh", "pr", "merge"] for c in world.hub.calls) == (backend == "ci")
+
+
+def test_skip_ci_prepared_request_expires_on_another_review_even_of_the_same_commit():
+    approved = {"head": "h", "base": "main", "verdict": "allow"}
+    spec = {"rev": 1, "pr": {"number": 7}, "rounds": [approved],
+            "merge_request": {"head": "h", "base": "main", "pr": 7, "rev": 1, "round": 1, "skip_ci": True}}
+    assert loop.skip_requested(spec, "h", "main")
+    for change in ({"rev": 2}, {"pr": {"number": 8}}, {"rounds": [approved, approved]}):
+        assert not loop.skip_requested({**spec, **change}, "h", "main")
+    assert not loop.skip_requested(spec, "h", "other")
+
+
+@pytest.mark.parametrize("block", ["dirty", "moved", "remote", "conflict", "deny", "cloud", "local", "contract"])
+def test_skip_ci_preserves_other_merge_guards(world, block):
+    spec = allowed_spec(world, "ci-blocked", 7)
+    path = Path(spec["worktree"])
+    specs.validate("proj", spec["id"], final=final_of(world, spec, ok=False, backend="local" if block == "local" else "ci"))
+    if block == "dirty":
+        (path / "dirty.txt").write_text("dirty", encoding="utf-8")
+    elif block == "moved":
+        commit(path, "moved.txt")
+    elif block == "remote":
+        world.hub.push_elsewhere(7)
+    elif block == "conflict":
+        conflicting_base(world, "ci-blocked.txt")
+    elif block == "deny":
+        specs.update("proj", spec["id"], rounds=[{**spec["rounds"][0], "verdict": "deny"}])
+    elif block == "cloud":
+        specs.update("proj", spec["id"], implementation_environment="claude-cloud")
+    with patch.object(loop.review_contract, "merge_problem", return_value="blocked" if block == "contract" else ""):
+        response = client().post("/api/specs/ci-blocked/merge", json={"head": spec["pr"]["head"], "skip_ci": True})
+    assert response.status_code == 409, response.text
+    assert not any(c[:3] == ["gh", "pr", "merge"] for c in world.hub.calls)
+
+
 def test_a_targeted_pass_cannot_merge_and_the_loop_runs_only_the_final_gate(world):
     """Every other reason `specs.proven` refuses is its own unit test
     (`test_specs.py`); `merge` asks it, and each refusal takes this path."""
@@ -3073,12 +3244,14 @@ def test_a_failed_final_gate_goes_to_repair_and_a_new_review(world):
     specs.update("proj", "fix-f2", merge_request={"head": broken, "base": "main", "rev": spec["rev"], "pr": 7})
     seen = []
     Reviewer.replies = [allow, allow]
-    Worker.replies = [lambda path, halt: seen.append(specs.load("proj", "fix-f2")["merge_progress"]) or unbroken(path, halt)]
+    Worker.replies = [lambda path, halt: seen.append(specs.load("proj", "fix-f2")["merge_progress"])
+                      or unbroken(path, halt) + "\n\n" + REPORTED]
     spec = looped("fix-f2")
     assert "python gate.py" in Worker.made[-1].heard[0] and "failed" in Worker.made[-1].heard[0]
     assert spec["state"] == "머지 가능" and spec["rounds"][0]["head"] == broken and len(spec["rounds"]) == 2
     assert spec["validation"]["final"]["ok"] and spec["validation"]["final"]["head"] == world.hub.head(7) != broken
     assert "test-cleanup" in Worker.made[-1].heard[0], "a gate repair is asked for its cleanup too"
+    assert len(Worker.made[-1].heard) == 1 and spec["report_at"]["head"] == world.hub.head(7)
     assert seen[0]["state"] == "waiting_review" and seen[0]["stage"].startswith("최종 검증 실패 — 고치는 중 R1 · ")
     assert "\n" not in seen[0]["stage"], "the gate's tail stays out of the merge screen"
     assert not spec["merge_request"] and spec["merge_progress"]["state"] == "blocked"
@@ -3087,35 +3260,88 @@ def test_a_failed_final_gate_goes_to_repair_and_a_new_review(world):
 
 def test_maintenance_ci_failure_returns_to_worker_and_merges_after_automatic_checks(world, monkeypatch):
     mapped(world, "*")
-    spec = pr_spec(world, "fix-ci", 7, gate=None, source={"kind": "problem"})
+    spec = pr_spec(world, "fix-ci", 7, gate=None, source={"kind": "problem"}, review={"evidence": ["api"]})
     path = Path(spec["worktree"])
     broken = commit(path, "broken")
     git(path, "push", "-q", "origin", "fix-ci")
+    specs.update("proj", "fix-ci", report_at={"head": broken, "rev": 1}, report=[{"item": GATE, "pass": True}])
     verify = specs.verify.verdict
     checked = []
+    live = {"backend": "ci", "status": "in_progress", "url": "https://example.test/run", "run_id": 10,
+            "jobs": [{"name": "web", "status": "in_progress", "conclusion": ""}]}
+    failed = {**live, "status": "completed", "conclusion": "failure",
+              "jobs": [{"name": "web", "status": "completed", "conclusion": "failure"}]}
 
     def verdict(*args, **kwargs):
         checked.append(git(path, "rev-parse", "HEAD"))
         if checked[-1] == broken:
+            with patch.object(specs, "validate", wraps=specs.validate) as saved:
+                kwargs["on_update"](live)
+                kwargs["on_update"](live.copy())
+                assert saved.call_count == 1
+            current = specs.load("proj", "fix-ci")
+            validation = current["validation"]
+            assert validation["phase"] == "final_running" and validation["final"]["verification"] == live
+            assert specs.proven(current, broken, validation["final"]["base_oid"], validation["final"]["environment_digest"])
             return {"ok": False, "code": 1, "backend": "ci", "reason": "CI failure",
+                    "verification": failed,
                     "tail": "[web]\nAssertionError: wrong label\n[tests]\nFAILED test_app"}
         return verify(*args, **kwargs)
 
+    def fix(path, halt):
+        current = specs.load("proj", "fix-ci")
+        final = current["validation"]["final"]
+        assert not final["ok"] and final["verification"] == failed
+        assert specs.proven(current, broken, final["base_oid"], final["environment_digest"])
+        return unbroken(path, halt)
+
     monkeypatch.setattr(specs.verify, "verdict", verdict)
     Reviewer.replies = [allow, allow]
-    Worker.replies = [CLEANED + "gh login unavailable", unbroken]
+    Worker.replies = [CLEANED + "gh login unavailable", fix, REPORTED]
     spec = looped("fix-ci")
-    prompt = Worker.made[-1].heard[-1]
+    initial, prompt, follow = Worker.made[-1].heard
+    assert "current-head `done-report` block for revision 1" in initial and "newly committed HEAD" in follow
     assert "HEAD did not change" in prompt
     assert "wrong label" in prompt and "FAILED test_app" in prompt and "server checks and pushes" in prompt
     head = world.hub.head(7)
     assert checked == [broken, head] and head != broken
     assert [r["head"] for r in spec["rounds"]] == checked
+    assert spec["report_at"]["head"] == head
+    assert "focused check passed at HEAD" in order(world, 7, 2)
     assert "automated regression check" in order(world, 7, 2)
     monkeypatch.setattr(chat_channels, "MAINTENANCE", True)
     assert spec["state"] == "머지 가능" and specs.view(world.repo, spec)["unproven"] == ""
     client().post("/api/specs/fix-ci/merge", json={"head": head}).raise_for_status()
     assert specs.load("proj", "fix-ci")["state"] == "머지됨"
+
+
+def test_repair_report_waits_for_prerequisite_review(tmp_path):
+    task = loop.Loop("proj", "fix")
+    spec = {"done": [GATE], "rev": 1, "prerequisite_review": True}
+    with patch.object(specs, "load", return_value=spec), patch.object(loop, "told") as sent:
+        assert not loop.report_request(spec)
+        assert loop.refresh_report(task, tmp_path, "new")
+        sent.assert_not_called()
+        spec["prerequisite_review_result"] = {"completed": True}
+        assert loop.refresh_report(task, tmp_path, "new")
+        sent.assert_called_once()
+
+
+def test_repair_report_request_is_local_and_bounded(tmp_path):
+    task = SimpleNamespace(repo="proj", sid="fix", halt=threading.Event())
+    spec = {"done": [GATE], "rev": 2, "report_at": {"head": "new", "rev": 2},
+            "report": [{"item": GATE, "pass": False}]}
+    for change in ({"planning": True}, {"done": []}, {"implementation_environment": "claude-cloud"},
+                   {"implementation_environment": "external"}):
+        assert not loop.report_request({**spec, **change})
+    with patch.object(specs, "load", return_value=spec), patch.object(loop, "told", return_value="No evidence") as sent:
+        assert loop.refresh_report(task, tmp_path, "new")
+        assert sent.call_count == 1 and "revision 2" in sent.call_args.args[-1]
+        assert spec["report"][0]["pass"] is False
+        spec["report"][0]["pass"] = True
+        assert loop.refresh_report(task, tmp_path, "new") and sent.call_count == 1
+        spec["report_at"]["rev"] = 1
+        assert loop.refresh_report(task, tmp_path, "new") and sent.call_count == 2
 
 
 def test_a_gate_repair_without_its_test_cleanup_stops_the_loop(world):

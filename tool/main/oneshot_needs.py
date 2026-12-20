@@ -269,10 +269,10 @@ def agent(spec: dict | None) -> tuple[dict, dict]:
     # A local smoke cannot follow a measurement key change. Do not substitute a host credential.
     inputs = []
     if spec.get("worktree") and spec["oneshot"].get("stage") in ("tests", "build", "measure"):
-        from . import oneshot_measure
-
+        if INPUT_PLAN is None:
+            raise RuntimeError("실측 계획을 읽을 수 없어 작업 환경을 준비하지 못했습니다")
         try:
-            _, plan = oneshot_measure.input_plan(spec)
+            _, plan = INPUT_PLAN(spec)
             inputs = plan["inputs"]
         except (OSError, ValueError, KeyError):
             if last := (spec["oneshot"].get("smoke_revision") or {}).get("env"):
@@ -656,6 +656,7 @@ def need_of(repo: str, nid: str, source: str, *, giving: bool = False) -> tuple[
     return o, found[0]
 
 
+INPUT_PLAN = None   # Registered alongside the change listener by oneshot_measure.
 CHANGED: list = []   # `f(repo, env)` before any secret changes, by any route; returns what `settled` puts back
                      # if the store then refuses, the `oneshot` fields, or `None`: `oneshot_measure` registers one
 CHANGES: dict[str, dict[str, int]] = {}   # per repository and name: a measurement sees a change to one it read

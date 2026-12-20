@@ -293,7 +293,8 @@ def asked(spec: dict, key: str, s: dict) -> str:
                   f"outcome: {(a.get('outcome') or {}).get('result', 'unknown')}" for a in earlier]
         lines.append("")
     lines += ["Find why the fixes did not hold before anyone edits again, then end with the "
-              "`recovery-research` block."]
+              "`recovery-research` block. Describe checks in prose. Do not include uncatalogued shell commands "
+              "in the prose or any field of the block."]
     return "\n".join(lines)
 
 
@@ -356,6 +357,17 @@ def rendered(spec: dict, key: str, s: dict, found: dict) -> str:
     out += ["## Experiment", "", found["experiment"], "", "## Result", "", PENDING, "",
             "## Unresolved limits", "", found["limits"], ""]
     return "\n".join(out)
+
+
+def checked_page(path: Path, content: str) -> str:
+    if (path / "tool/common/shell_catalogue.py").is_file():
+        import shell_lint
+
+        commands = shell_lint.catalogue(path)
+        for command in shell_lint.instructions(content):
+            if not shell_lint.catalogued(command, commands):
+                raise ValueError("Describe the uncatalogued shell command in prose instead of quoting it.")
+    return content
 
 
 def charge(lp, key: str, s: dict, **spent) -> None:
@@ -442,6 +454,7 @@ def research(lp, spec: dict, path: Path, key: str, s: dict) -> bool:
             return False
         try:
             found = read(final, path)
+            content = checked_page(path, rendered(spec, key, s, found))
             break
         except ValueError as exc:
             if attempt:
@@ -457,7 +470,6 @@ def research(lp, spec: dict, path: Path, key: str, s: dict) -> bool:
     if release is None:
         return False
     try:
-        content = rendered(spec, key, s, found)
         (path / rel).parent.mkdir(parents=True, exist_ok=True)
         planning.atomic(path / rel, content)
         planning.committed(path, [rel], f"docs: research {key} before fixing it again (cycle {s['active']['cycle']})")

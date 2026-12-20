@@ -560,7 +560,11 @@ export type Validation = {
     pending?: boolean
     backend?: 'ci' | 'local'
     elapsed_seconds?: number
-    verification?: { backend: 'ci' | 'local'; url?: string; run_id?: number; attempt?: number }
+    verification?: {
+      backend: 'ci' | 'local'; url?: string; run_id?: number; attempt?: number; workflow?: string
+      status?: string; conclusion?: string
+      jobs?: { name: string; status: string; conclusion?: string }[]
+    }
   } | null
   phase: 'final_running' | null
 }
@@ -624,6 +628,7 @@ export type Spec = TaskIdentity & {
   rounds?: Round[]
   /** The head the last counted round allowed: what `[머지]` is bound to. */
   approved?: string | null
+  merge_request?: { head: string; base: string; rev: number; pr: number; skip_ci?: boolean } | null
   validation?: Validation
   /** The gate running for this task now (`since` in epoch seconds); the server holds it only while it runs.
    *  `eta`: the whole run in seconds — median and 80% range — or `over` past every earlier run (`gate_eta`). */
@@ -776,8 +781,9 @@ export const getLoops = () =>
 /** A running turn in any project; `spec` is the task that owns its worktree, if one does. */
 /** `cell`: the model the turn runs on. */
 export type TurnRow = { path: string; repo: string; spec: TaskIdentity | null; turn?: string; cell?: { model: string; effort: string; fast?: boolean } }
-export const mergeSpec = (id: string, head: string, owner?: string) =>
-  post(`/api/specs/${id}/merge`, { head }, 'POST', owner).then((r) => json<Spec>(r, '머지'))
+export const mergeSpec = (id: string, head: string, owner?: string, options?: { skipCi?: boolean }) =>
+  post(`/api/specs/${id}/merge`, options?.skipCi ? { head, skip_ci: true } : { head }, 'POST', owner)
+    .then((r) => json<Spec>(r, '머지'))
 export const settleSpec = (id: string, choice: 'accept' | 'reopen', owner?: string) =>
   post(`/api/specs/${id}/settle`, { choice }, 'POST', owner).then((r) => json<Spec>(r, '끝내기'))
 export const resumeSpec = (spec: Spec, note = '', limits?: ResearchLimits, cell?: Spec['cell'], research_model?: ResearchModel) =>

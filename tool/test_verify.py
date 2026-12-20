@@ -27,7 +27,8 @@ def hosted_repo(tmp_path, monkeypatch):
     monkeypatch.setattr(ci, "locked", lambda *_: nullcontext())
     monkeypatch.setattr(ci, "backend", lambda *_, **kw: "ci")
     monkeypatch.setattr(ci, "CI_DISPATCH_CONFIRM_SECONDS", 0)
-    monkeypatch.setattr(ci.Actions, "request", lambda *_: pytest.fail("unexpected network call"))
+    monkeypatch.setattr(ci.Actions, "request", lambda _, path: {"jobs": []}
+                        if "/attempts/" in path else pytest.fail("unexpected network call"))
     monkeypatch.setattr(ci, "attested", lambda repo, cfg, row, head, base_oid: {
         "head": head, "base_oid": base_oid, "run_id": row["databaseId"], "attempt": row["attempt"],
         "url": row["url"], "workflow": cfg["workflow"], "backend": "ci"})
@@ -73,6 +74,15 @@ def test_local_full_suites_are_refused_but_focused_and_collection_remain_availab
     assert ci.local_full_run(config), "A local self-hosted runner still uses this PC"
     monkeypatch.setenv("RUNNER_ENVIRONMENT", "github-hosted")
     assert not ci.local_full_run(config)
+
+
+def test_round_lints_the_task_tree_without_host_wiring(monkeypatch, tmp_path):
+    root = Path(ci.__file__).resolve().parents[1]
+    monkeypatch.setenv("WIKI_ROOT", str(tmp_path))
+    monkeypatch.setattr(specs, "merge_base", lambda *_: BASE)
+    selected = specs.selected(tmp_path, root, "main", "fallback")
+    assert selected["commands"][0].split(" && ") == [
+        "python -m ruff check tool laya", "python tool/debt.py check", "python tool/lint.py --check --no-wiring --wiki ."]
 
 
 def test_only_exact_identity_matches_and_the_newest_failure_wins(monkeypatch, tmp_path):
@@ -129,6 +139,59 @@ def test_failed_attempt_supplies_bounded_redacted_job_evidence_only_for_repair(h
     assert "wrong label" not in result["reason"] and "private-value" not in result["tail"]
     assert all(s in result["tail"] for s in ("[web]", "wrong label", "[python]", "PermissionError", "test_app"))
     assert len(result["tail"]) < 500
+
+
+def test_shard_failures_keep_their_own_locations_and_diffs():
+    def lines(job, step, *messages):
+        return "".join(f"{job}\t{step}\t2026-12-20T09:00:00.123Z {s}\n" for s in messages)
+
+    log = lines("python (1)", "UNKNOWN STEP", "___ test_owner_data ___",
+                "E   TypeError: unexpected keyword", r"tool\test_oneshot_owner_data.py:421: TypeError")
+    tests = ["ERROR at teardown of test_cleanup", "test_coding_grep_only_searches_visible_tracked_working_files",
+             "test_path", "test_checkout", "test_report"]
+    for i, name in enumerate(tests):
+        log += lines("python (2)", "Windows tests", f"___ {name} ___", 'File "runner.py", line 27',
+                     "E   assert (128, 'fatal: Permission denied') == (0, '')",
+                     "E   + " + "a" * 580 + f"/hidden/path-{i}", rf"tool\test_run.py:{i+1}: AssertionError")
+    log += lines("identity", "Identity and static checks", "docs/research/review-example.md: 미등록 명령")
+    log += lines("web", "Playwright", "AssertionError: wrong label", "Actual value: Bearer private-value")
+    log += lines("build", "Compile", "fatal: " + "x" * 50000)
+    tail = ci.failure_excerpt(log)
+    assert len(tail) <= 26000 and "private-value" not in tail
+    assert r"tool\test_oneshot_owner_data.py:421: TypeError" in tail and "unexpected keyword" in tail
+    assert "[identity] Identity and static checks" in tail and "review-example.md" in tail
+    assert "[web] Playwright" in tail and "wrong label" in tail and "[build] Compile" in tail and "fatal:" in tail
+    for i, name in enumerate(tests):
+        block = tail.split(f"___ {name} ___\n")[1].split("___ ")[0]
+        assert 'File "runner.py", line 27' in block and "fatal: Permission denied" in block
+        assert f"/hidden/path-{i}" in block and rf"tool\test_run.py:{i+1}: AssertionError" in block
+
+
+@pytest.mark.parametrize("conclusion", ["success", "failure"])
+def test_progress_is_attempt_specific_and_never_a_proof(hosted_repo, monkeypatch, conclusion):
+    running = completed(status="in_progress", conclusion=None)
+    end = completed(conclusion=conclusion)
+    monkeypatch.setattr(ci, "latest", Mock(side_effect=[running, running, running, end, completed(), completed()]))
+    monkeypatch.setattr(ci, "run", lambda *_: str(hosted_repo))
+    monkeypatch.setattr(ci, "failed_jobs", lambda *_: "bad job")
+    jobs = Mock(side_effect=[{"jobs": [{"name": "tests", "status": "queued"}]}, ci.Transient("503"),
+                             {"jobs": [{"name": "tests", "status": "in_progress"}]},
+                             {"jobs": [{"name": "tests", "status": "completed", "conclusion": conclusion}]}])
+    monkeypatch.setattr(ci.Actions, "request", jobs)
+    updates = []
+    halt = SimpleNamespace(is_set=lambda: False, wait=lambda _: False)
+    result = ci.verdict(hosted_repo, hosted_repo, "main", "", halt, on_update=updates.append)
+    assert [u["jobs"][0]["status"] for u in updates] == ["queued", "in_progress", "completed"]
+    assert all(call.args == ("runs/10/attempts/1/jobs?per_page=100",) for call in jobs.call_args_list)
+    assert updates[-1]["conclusion"] == conclusion and updates[-1]["url"] == end["url"]
+    assert all("head" not in u and "base_oid" not in u for u in updates)
+    if conclusion == "success":
+        assert result["ok"] and "jobs" not in result["verification"]
+        ci.confirm(hosted_repo, hosted_repo, "main", "", result["verification"])
+    else:
+        assert not result["ok"] and result["verification"] == updates[-1]
+    with pytest.raises(ci.Pending):
+        ci.confirm(hosted_repo, hosted_repo, "main", "", updates[-1])
 
 
 def test_missing_ci_log_uses_failed_steps_from_the_same_attempt(tmp_path, monkeypatch):
@@ -597,7 +660,7 @@ def test_windows_shards_cover_each_module_once_and_propagate_failure(tmp_path, m
         assert stopped.value.code == 1
     selected = [str(Path(arg).as_posix()) for call in calls for arg in call if arg.endswith('.py')]
     assert sorted(selected) == sorted(files)
-    assert all('-u' in call and '-v' in call and call[call.index('-n') + 1] == '4' for call in calls)
+    assert all('-u' in call and '-vv' in call and call[call.index('-n') + 1] == '4' for call in calls)
     assert {s['with']['path'] for s in job['steps'] if 'upload-artifact' in s.get('uses', '') and
             '${{ matrix.shard }}' in s['with']['name']} == {'pytest-windows.xml', 'pytest-costs.json'}
 

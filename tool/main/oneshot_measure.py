@@ -75,13 +75,17 @@ def has(spec: dict, x: dict) -> bool:
     return bool(held.get("value")) and held.get("what") == x["what"]
 
 
-def env_of(spec: dict, plan: dict, base: dict | None = None) -> tuple[dict, dict[str, str]]:
-    """The measurement's environment: the gate's (or `base`), with design secrets, inputs, and host Colab runner."""
+def measurement_base(spec, base):
     inherited = base is None
     if inherited:   # `oneshot_build.built_env`, its design secrets read strictly
         android = "android" in oneshot_build.kinds_of(spec["oneshot"])
         base = oneshot_needs.gate_env(spec, oneshot_build.oneshot_android.build_env() if android else None, True)
-    env = {**(os.environ if base is None else base), **(colab_runner.env_vars() if inherited else {})}
+    return {**(os.environ if base is None else base), **(colab_runner.env_vars() if inherited else {})}
+
+
+def env_of(spec: dict, plan: dict, base: dict | None = None) -> tuple[dict, dict[str, str]]:
+    """The measurement's environment: the gate's (or `base`), with design secrets, inputs, and host Colab runner."""
+    env = measurement_base(spec, base)
     design = {n["env"].upper() for _, n in oneshot_needs.secret_needs(spec)}
     if drop := oneshot_needs.server_only(design, plan["inputs"]):
         env = {k: v for k, v in env.items() if k.upper() not in drop}
@@ -910,6 +914,7 @@ def secret_changed(repo: str, env: str):   # the fields to put back if the store
     return {"measures": o.get("measures") or [], "input_since": o.get("input_since"), "smoke_revision": o.get("smoke_revision")}
 
 
+oneshot_needs.INPUT_PLAN = input_plan
 oneshot_needs.CHANGED.append(secret_changed)
 oneshot_spec.SHEETS.add("measure")
 oneshot_spec.WAITS.add("measure")
