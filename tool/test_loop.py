@@ -7,6 +7,7 @@ the remote branch all run through git itself."""
 
 import asyncio
 import json
+import os
 import re
 import shutil
 import subprocess
@@ -2701,6 +2702,57 @@ def test_conflicting_base_is_repaired_before_review_and_preserves_both_sides(wor
     assert len(Worker.made) == 1 and "git merge-tree" in Worker.made[0].heard[0]
     assert fresh["validation"]["final"]["head"] == fresh["rounds"][0]["head"]
     assert (Path(spec["worktree"]) / "collision.txt").read_text(encoding="utf-8") == "upstream behavior\ntask behavior\n"
+
+
+def test_host_merge_refuses_changed_heads_and_preserves_pending_work(world):
+    spec = pr_spec(world, "stale-conflict", 7, file="collision.txt")
+    tip = conflicting_base(world)
+    path = Path(spec["worktree"])
+    preview = loop.merge_preview(path, spec["pr"]["head"], "main")
+    with pytest.raises(ValueError, match="병합을 시작하지 않았다"):
+        loop.prepare_merge(path, spec["id"], {**preview, "head": tip})
+    (path / "collision.txt").write_bytes(b"owner")
+    git(path, "add", "collision.txt")
+    with pytest.raises(ValueError, match="병합을 시작하지 않았다"):
+        loop.prepare_merge(path, spec["id"], preview)
+    assert git(path, "show", ":collision.txt") == "owner"
+    assert git_command(["git", "rev-parse", "--verify", "MERGE_HEAD"], path).returncode
+
+
+@pytest.mark.skipif(os.name != "nt", reason="Gemini coding broker requires Windows")
+def test_gemini_retries_old_unprepared_conflict_and_publishes_both_parents(world):
+    from agent import antigravity_coding, antigravity_commands
+
+    spec = pr_spec(world, "gemini-conflict", 7, file="collision.txt", cell={"model": "agy:test"})
+    tip = conflicting_base(world)
+    path = Path(spec["worktree"])
+    head = spec["pr"]["head"]
+    spec["merge_repair"] = loop.merge_preview(path, head, "main")
+    specs.save(spec)
+
+    def resolve(path, halt):
+        shadow = world.tmp / "shadow"
+        shadow.mkdir()
+        antigravity_coding.git_view(path, shadow, world.tmp / "metadata", dict(os.environ), lambda: 30)
+        assert git(shadow, "rev-parse", "MERGE_HEAD") == tip != git(shadow, "rev-parse", "main")
+        assert not git(shadow, "remote")
+        assert git(shadow, "show", ":3:collision.txt") == "upstream behavior"
+        assert git(shadow, "show", f"{tip}:collision.txt") == "upstream behavior"
+        (path / "collision.txt").write_text("upstream behavior\ntask behavior\n", encoding="utf-8")
+        code, output = antigravity_commands.run(
+            {"write": True, "repo": str(path)}, 'git add collision.txt && git commit -m "Integrate both behaviors"',
+            path, 60, extra_env=None, permit=lambda action=None: action() if action else None)
+        assert not code, output
+        return CLEANED + "Resolved."
+
+    Worker.replies = [resolve]
+    fresh = looped(spec["id"])
+    assert fresh["state"] == "머지 가능", fresh.get("stopped")
+    assert fresh["merge_repair"]["prepared"] and "Do not run merge, fetch or push" in Worker.made[0].heard[0]
+    assert git(path, "log", "-1", "--format=%P") == f"{head} {tip}"
+    assert not git(path, "status", "--porcelain")
+    assert git_command(["git", "rev-parse", "--verify", "MERGE_HEAD"], path).returncode
+    assert world.hub.head(7) == fresh["rounds"][0]["head"] == git(path, "rev-parse", "HEAD")
 
 
 def test_merge_rechecks_conflict_when_base_moves_without_changing_merge_base(world):
