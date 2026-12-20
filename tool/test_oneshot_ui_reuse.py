@@ -11,6 +11,7 @@ from fastapi import HTTPException
 
 from main import (
     oneshot,
+    oneshot_critique,
     oneshot_front as front,
     oneshot_front_build as front_build,
     oneshot_spec,
@@ -241,12 +242,18 @@ def test_reopen_board_and_adopt_commits_design_and_instructs_shell_removal(world
     assert (world / "docs/design/shots/S1-375.png").is_file()
     assert subprocess.run(["git", "status", "--porcelain"], cwd=world, capture_output=True, text=True).stdout == ""
 
-    prompt = front_build.front_text(specs.load("budget", oneshot.BRANCH))
+    spec = specs.load("budget", oneshot.BRANCH)
+    prompt = front_build.front_text(spec)
     assert "Strip the throwaway backend-measurement shell FIRST" in prompt
     assert "DELETE" in prompt
     assert "docs/design/mock/S1.html" in prompt
     assert "docs/design/design-system.json" in prompt
     assert "`export`" in prompt
+
+    critique = oneshot_critique.critique_text(spec, {"findings": []}, [shot_1920])
+    assert "장부 워크벤치" in critique and "C1" in critique
+    assert "docs/design/design-system.json" in critique
+    assert "오늘 지출을 적고 달별 목록을 본다" in critique and "S1.states" in critique
 
 
 def test_action_audit_checks_data_feature_with_empty_baseline():
