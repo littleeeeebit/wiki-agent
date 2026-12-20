@@ -168,7 +168,30 @@ In the Cycle 2 fix turn (after the server commits `docs/research/review-oneshot-
 
 ## Result
 
-pending — the fix records what it observed here, with the tests and the commit.
+Git history corrects the draft's chronology. Replaying the merge preview
+of `860affc1` against `210dc698` returned 1 with conflicts in
+`tool/main/oneshot_needs.py` and `web/tests/oneshot_browser.py`.
+`f4149cf1` merged those parents. Its single-parent successor `8a9d90be`
+repaired the structural gate. Both commits postdate the previous report.
+
+At `bdd2f97f` (merge base `210dc698`), fetching main and running
+`git merge-tree --write-tree HEAD origin/main` against `a7004e5f` returned 0.
+`test_slice_http_api_routes_and_isolation` passed in the seven-module
+precheck on Windows 11 with Python 3.13.9 and pytest 8.3.5. FastAPI
+rejected missing and non-boolean R1 choices with 400 and 422. Both boolean
+choices returned 200. After the simulated GitHub merge, GET returned 200,
+removed the real S1 branch from the temporary bare origin, preserved main
+at the merged commit and opened the split alongside S2. Resume, measurement
+and conflict requests stayed in S2. The ordinary PR list excluded the slice.
+
+The additional build, push, cleanup, merge and evidence checks passed
+90 cases. These included `test_every_server_push_of_commits_goes_through_the_evidence_check`
+and `test_the_remote_branch_goes_only_while_it_stands_on_the_merged_commit`.
+The screen tests live in `test_oneshot_front.py` and `test_oneshot_ui_reuse.py`.
+The unqualified lint check reported 19 host hook wiring differences.
+`python tool/lint.py --check --no-wiring` found no worktree issues.
+The F10 result records three Windows cleanup failures in the first batch.
+The next live review and final verification remain unobserved.
 
 ## Unresolved limits
 

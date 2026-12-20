@@ -168,7 +168,38 @@ In the Round 9 repair turn: (1) Inspect `git log --oneline -n 5` and `git show -
 
 ## Result
 
-pending — the fix records what it observed here, with the tests and the commit.
+The merge was `f4149cf1` with parents `860affc1` and `210dc698`.
+`8a9d90be` followed it with a separate seven-file gate repair. The two
+research commits through `bdd2f97f` changed only Markdown. At that head,
+the merge base was `210dc698` and the preview against fetched main
+`a7004e5f` exited 0.
+
+On Windows 11, Python 3.13.9 and pytest 8.3.5, the seven modules in the
+experiment ran with `-q -n 4 --maxfail=5`. The first result was 233 passed,
+one failure and two setup errors in 760.39 s. All three affected test
+directories recorded a held private desktop in `desktop-session.json`.
+Windows still allowed the desktop to open by name. Two builds stayed at
+the build stage. The third test recorded a failed automatic measurement
+and kept the next round automatic despite a passing machine metric.
+
+Running these three cases alone with `-n 0` passed in 59.55 s on the same
+commit. This leaves the concurrent run unstable. No cleanup checks changed.
+
+- `test_approved_checkpoint_restart_keeps_failure_and_rechecks_fresh_evidence`
+- `test_a_secret_inside_the_owners_sentence_stays_masked_on_its_way_to_the_build`
+- `test_the_owners_measurement_is_chosen_with_the_values_it_measures`
+
+The browser fixture and web sources changed since `5bb9611`. At `bdd2f97f`,
+`npm --prefix web run build && python web/tests/oneshot_browser.py` built
+the current sources and printed seven passes, including measurement input
+replacement in the synthetic application.
+
+The separate 90-case precheck included four passing cases of
+`test_repair_report_reaches_the_next_frozen_reviewer_handoff` and two of
+`test_stale_implementation_report_is_not_presented_as_current_evidence`.
+The fixtures passed current observations through to the reviewer and
+withheld observations for a different head or revision. Only the app can
+confirm what the next live reviewer receives after this result is committed.
 
 ## Unresolved limits
 
