@@ -207,6 +207,8 @@ def adopt(rid: str, cid: int, body: Adoption = Adoption()) -> dict:
     cell = checked_cell(options)
     repo = current_repo()
     run, item = owned(repo, rid, cid)
+    if run.get("oneshot"):
+        raise HTTPException(409, "원샷 시안은 원샷에서 프런트엔드로 만들 수 있습니다.")
     if item.get("variants"):
         raise HTTPException(409, "변형 하나를 채택하거나 그만둔 뒤에 적용한다")
     ui_live.stop(rid, cid)   # its worktree holds the branch the task replaces

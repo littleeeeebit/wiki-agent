@@ -259,9 +259,9 @@ export function OneshotSpec({ repo, onView }: { repo: string; onView?: (view: Sp
         <Board name={view.repo} board={view.board} busy={busy} submit={(f, line) => act(() => api.board(repo, f, line))} />
       )}
       {uiDesigning && view.ui_run && (
-        <OneshotUiPanel repo={repo} run={view.ui_run} busy={busy} onRefresh={() => read(false)}
-          onReopenBoard={() => act(() => api.uiReopenBoard(repo))}
-          onAdopt={(cid) => act(() => api.uiAdopt(repo, cid))} />
+        <OneshotUiPanel key={view.ui_run.id} repo={repo} run={view.ui_run} busy={busy} onRefresh={() => read(false)}
+          onReopenBoard={(rid) => act(() => api.uiReopenBoard(repo, rid))}
+          onAdopt={(cid) => act(() => api.uiAdopt(repo, view.ui_run!.id, cid))} />
       )}
       {idle && view.stage === 'r2' && !view.ui_run && view.front_sheet && o.r2 && (
         <Sheet key={`r2-${o.r2.round}-${view.front_brief?.source}`} gate="r2" text={view.front_sheet}

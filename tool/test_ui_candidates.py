@@ -256,6 +256,43 @@ def test_oneshot_revision_uses_named_reference_and_retries_unchanged_html(mockup
     assert ui_mockups.read_mockups(saved)["Home"] == reference
 
 
+def test_matching_layout_measures_outer_block_even_when_inner_content_matches(tmp_path):
+    request = {"screen": "Detail", "targets": [{"text": "Progress\n9 / 24", "note": "Match Desk exactly"}]}
+    views = {}
+    for name, width in (("Desk", 480), ("Detail", 450)):
+        shot = tmp_path / f"{name}.png"
+        views[name] = {"shots": {"1920": str(shot)}}
+        boxes = [[10, 10, width, 160, "section", "section", "Progress 9 / 24"],
+                 [20, 20, 410, 140, "section > div", "div", "Progress 9 / 24"]]
+        shot.with_suffix(".boxes.json").write_text(json.dumps(boxes), encoding="utf-8")
+    prompt, problems = ui_refine.matching_layout(request, views, {"Detail"})
+    assert "section (10, 10, 480, 160)" in prompt and "section (10, 10, 450, 160)" in prompt
+    assert len(problems) == 1 and "450×160" in problems[0]
+    assert ui_refine.matching_layout(request, views, set(views)) == ("", [])
+    views["Detail"] = views["Desk"]
+    assert ui_refine.matching_layout(request, views, {"Detail"})[1] == []
+
+
+def test_exact_match_retries_a_real_patch_that_leaves_the_parent_too_small(mockup_run):
+    from main import ui_mockups
+
+    repo, run, worker = mockup_run
+    original = MOCK_HTML.replace("button{", "button{width:140px;")
+    target = original.replace("140px", "220px")
+    _, item = ui_mockups.save_round(worker, run, run["candidates"]["items"][0], {"Home": original, "Other": target})
+    ui_improve.update(repo.name, run["id"], state="done", oneshot={"sentence": "Orders"},
+                      candidates={**run["candidates"], "items": [item]})
+    ui_candidates.revise(run["id"], 1, ui_candidates.Revision(screen="Home", scope="current", targets=[
+        ui_refine.Target(tag="button", selector="button", text="Save", note="Match Other exactly")]))
+    replies = [mockup_reply(["Home"], original.replace("140px", "150px")), mockup_reply(["Home"], target)]
+    with patch.object(ui_candidates.refactor, "turn", side_effect=replies) as turn:
+        result = ui_candidates.built(worker, ui_improve.load(repo.name, run["id"]))
+    assert "The browser measured" in turn.call_args.args[2] and "from 150×" in turn.call_args.args[2]
+    saved = result["candidates"]["items"][0]
+    assert len(saved["rounds"]) == 2 and ui_mockups.read_mockups(saved)["Home"] == target
+    assert not any("크기가" in msg for msg in saved["problems"])
+
+
 def test_mockup_partial_revision_preserves_untouched_screens_html_and_shots(mockup_run):
     from main import ui_mockups
 
