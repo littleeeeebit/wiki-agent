@@ -1215,8 +1215,13 @@ def test_slice_http_api_routes_and_isolation(tmp_path, oneshot_base, world):  # 
     app.include_router(oneshot_review.router)
     app.include_router(loop.router)
 
+    # Name the test checkout `budget` to match the spec record and production `connect.added`/`channels.repo_for`.
+    repo = tmp_path / "budget"
+    shutil.copytree(world, repo)
+    specs.update("budget", oneshot.BRANCH, worktree=str(repo))
+
     # (a) R1 HTTP validation: missing -> 400, non-bool StrictBool -> 422, false/true -> 200.
-    at_r1(world, slices=True)
+    at_r1(repo, slices=True)
     design = sheet.parsed(SLICE_PLAN)
     with TestClient(app) as client:
         source = client.get("/api/oneshot/spec/budget").json()["brief"]["source"]
@@ -1229,7 +1234,7 @@ def test_slice_http_api_routes_and_isolation(tmp_path, oneshot_base, world):  # 
         assert o()["slice_merge"]["auto_merge"] is False and "auto_merge" not in o()
 
         # Re-open R1 and approve with `slice_merge: true`.
-        at_r1(world, slices=True)
+        at_r1(repo, slices=True)
         source = client.get("/api/oneshot/spec/budget").json()["brief"]["source"]
         approved = client.post("/api/oneshot/spec/budget/r1",
                                json={"source": source, "decisions": every_item(design), "slice_merge": True})
@@ -1239,16 +1244,16 @@ def test_slice_http_api_routes_and_isolation(tmp_path, oneshot_base, world):  # 
         # Prepare a real bare origin so GET reconciliation and PR exclusion run over real Git + fake gh.
         origin = tmp_path / "api-origin.git"
         env = {**os.environ, **oneshot_base[1]}
-        subprocess.run(["git", "branch", "-m", "main"], cwd=world, env=env, check=True, capture_output=True)
+        subprocess.run(["git", "branch", "-m", "main"], cwd=repo, env=env, check=True, capture_output=True)
         subprocess.run(["git", "init", "--bare", "-b", "main", str(origin)], env=env, check=True, capture_output=True)
-        git(world, "remote", "add", "origin", str(origin))
-        git(world, "push", "-q", "-u", "origin", "main")
-        ns = SimpleNamespace(repo=world, prs={})
+        git(repo, "remote", "add", "origin", str(origin))
+        git(repo, "push", "-q", "-u", "origin", "main")
+        ns = SimpleNamespace(repo=repo, prs={})
         ns.remote = Remote(ns)
-        # S1 tree is `world` in the `world` fixture; give S1 a linked worktree branch so reconcile checks it cleanly.
+        # S1 tree is `repo` itself; give S1 a linked worktree branch so reconcile checks it cleanly.
         from test_oneshot_build import measure_plan
         plan = measure_plan(8123)
-        with patch.object(specs.channels, "repo_for", lambda name: world), \
+        with patch.object(specs.channels, "repo_for", lambda name: repo), \
                 patch.object(specs, "sh", ns.remote), \
                 patch.object(oneshot_spec, "start", lambda *a, **k: None), \
                 patch.object(oneshot_build, "begin", lambda repo: None), \
@@ -1258,7 +1263,7 @@ def test_slice_http_api_routes_and_isolation(tmp_path, oneshot_base, world):  # 
                 patch.object(oneshot_measure, "commented", lambda *a, **k: ""), \
                 patch.object(oneshot_review, "begin", lambda repo: None), \
                 patch.object(loop, "project", lambda: "budget"), \
-                patch.object(loop, "current_repo", lambda: world), \
+                patch.object(loop, "current_repo", lambda: repo), \
                 patch.object(loop, "unlinked", lambda repo, branch: None):
             # GET reconciliation: human merge on S1 unlocks S5 and starts S2.
             s1_tree = Path(oneshot_slice.find(spec(), "S1")["worktree"])
@@ -1266,8 +1271,8 @@ def test_slice_http_api_routes_and_isolation(tmp_path, oneshot_base, world):  # 
             git(s1_tree, "add", "api_s1.py")
             git(s1_tree, "commit", "-qm", "S1 api")
             head1 = git(s1_tree, "rev-parse", "HEAD")
-            subprocess.run(["git", "merge", "--ff-only", head1], cwd=world, check=True, capture_output=True)
-            git(world, "push", "-q", "origin", "main")
+            subprocess.run(["git", "merge", "--ff-only", head1], cwd=repo, check=True, capture_output=True)
+            git(repo, "push", "-q", "origin", "main")
             save_slice("budget", "S1", stage="review", working=None, head=head1, tests_head=head1,
                        contract=["api_s1.py"], cases=[],
                        gate={"command": "pytest", "head": head1, "passed": True, "at": 1.0},
