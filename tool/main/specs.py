@@ -122,6 +122,8 @@ def load(repo: str, sid: str) -> dict | None:
                 errorlog.record("task-read", exc, repo=repo, spec=sid)
             return None
         _read_errors.pop((repo, sid), None)
+        if not isinstance(spec, dict) or (sid == "eval-workbench" and "history" not in spec):
+            return None
         return spec
 
 
@@ -131,6 +133,8 @@ def save(spec: dict) -> None:
         file = file_of(spec["repo"], spec["id"])
         birth = spec["history"][0]["ts"]
         current = load(spec["repo"], spec["id"])
+        if spec["id"] == "eval-workbench" and current is None:
+            raise HTTPException(409, "집중 테스트에 쓰는 이름입니다. 다른 작업 이름을 선택하세요.")
         if current is not None and current["history"][0]["ts"] != birth:
             raise HTTPException(410, "이 이름으로 새 작업이 만들어졌다. 이전 작업은 저장할 수 없다")
         if current is None:
@@ -401,7 +405,7 @@ def taken(repo: Path, name: str) -> bool:
 
     branch = subprocess.run(["git", "-C", str(repo), "rev-parse", "--verify", "--quiet", f"refs/heads/{name}"],
                             capture_output=True, timeout=10)
-    return file_of(repo.name, name).exists() or (worktree_home(repo) / name).exists() or branch.returncode == 0
+    return name == "eval-workbench" or file_of(repo.name, name).exists() or (worktree_home(repo) / name).exists() or branch.returncode == 0
 
 
 def unique(repo: Path, base: str) -> str:
@@ -867,6 +871,8 @@ def connect_orphans(body: orphan_links.Approval):
     approval, pairs = orphan_links.approved(repo, body.ids)
     with _files:
         for path in (SPECS / repo.name).glob("*.json"):
+            if path.stem == "eval-workbench":
+                continue
             prior = load(repo.name, path.stem)
             if prior is None:
                 raise HTTPException(503, "기존 작업을 읽지 못했습니다. 다시 시도하세요")

@@ -3679,6 +3679,12 @@ _rows: dict[Path, tuple[tuple[int, int], dict | None, float]] = {}
 _rows_lock = threading.Lock()   # one reader fills a miss; the others wait for it instead of parsing it again
 
 
+def rail_row(spec):
+    if spec and (LOOPING.fullmatch(spec["state"]) or spec["state"] in ("머지 가능", "머지 대기", "멈춤")):
+        return {**{k: v for k, v in specs.summary(spec).items() if k != "waiting"}, "cell": spec.get("cell")}
+    return None
+
+
 def looping() -> list[dict]:
     """Every project's specs in a loop state, newest first per project; only changed files are read again."""
 
@@ -3694,14 +3700,11 @@ def looping() -> list[dict]:
             if seen_row is None or seen_row[0] != key:
                 task = specs.TASK.fullmatch(file.stem)
                 spec = specs.load(file.parent.name, file.stem) if task else None
-                if task and spec is None:   # a refused read (Windows mid-replace): asked again next time
+                if task and spec is None and file.stem != "eval-workbench":  # Retry refused task reads, cache the workbench miss.
                     if seen_row and seen_row[1]:
                         found.append(seen_row)
                     continue
-                # `cell`: the task's work model, for the rail's other-projects group (`/api/loops`).
-                row = {**{k: v for k, v in specs.summary(spec).items() if k != "waiting"}, "cell": spec.get("cell")} if spec and (
-                    LOOPING.fullmatch(spec["state"]) or spec["state"] in ("머지 가능", "머지 대기", "멈춤")) else None
-                seen_row = _rows[file] = (key, row, spec["history"][0]["ts"] if spec else 0.0)
+                seen_row = _rows[file] = (key, rail_row(spec), spec["history"][0]["ts"] if spec else 0.0)
             if seen_row[1]:
                 found.append(seen_row)
         for gone in set(_rows) - seen:

@@ -17,7 +17,7 @@ import pytest
 from fastapi import FastAPI, HTTPException
 from fastapi.testclient import TestClient
 
-from main import loop, oneshot, oneshot_brief as brief, oneshot_build, oneshot_critique, oneshot_front_build, \
+from main import loop, oneshot, oneshot_brief as brief, oneshot_build, oneshot_chapters, oneshot_critique, oneshot_front_build, \
     oneshot_measure, oneshot_measure_plan, oneshot_merge, oneshot_pc, oneshot_phone, oneshot_pins, oneshot_pr, \
     oneshot_review, oneshot_sheet as sheet, oneshot_slice, oneshot_spec, specs, work
 from oneshot_fixtures import git, o, spec, write
@@ -1243,7 +1243,9 @@ def test_measure_plan_allows_omitted_or_null_episodes_for_measure_free_slice(sli
     base = {**measure_plan(8123), "metrics": [], "during": []}
     omitted = {k: v for k, v in base.items() if k != "episodes"}
     nulled = {**base, "episodes": None}
-    assert oneshot_measure_plan.checked(omitted, raw, ns.repo)["episodes"] == []
+    omitted["chapters"] = [{"id": "smoke", "title": "Smoke", "smoke_stage": "total"}]
+    checked = oneshot_measure_plan.checked(omitted, raw, ns.repo)
+    assert checked["episodes"] == [] and checked["chapters"][0]["smoke_stage"] == "total"
     assert oneshot_measure_plan.checked(nulled, raw, ns.repo)["episodes"] == []
     with pytest.raises(ValueError, match="episodes"):
         oneshot_measure_plan.checked({**base, "episodes": [{"id": "e1", "what": "w", "metrics": [], "minutes": 1}]},
@@ -1254,6 +1256,7 @@ def test_slice_http_api_routes_and_isolation(slice_checkout, world):  # noqa: F8
     app = FastAPI()
     app.include_router(oneshot_spec.router)
     app.include_router(oneshot_measure.router)
+    app.include_router(oneshot_chapters.router)
     app.include_router(oneshot_review.router)
     app.include_router(loop.router)
 
@@ -1326,6 +1329,8 @@ def test_slice_http_api_routes_and_isolation(slice_checkout, world):  # noqa: F8
             s2_tree = Path(oneshot_slice.find(spec(), "S2")["worktree"])
             plan = measure_plan(8123)
             plan["metrics"][0]["requirements"] = ["R2"]
+            plan["chapters"] = [{"id": "sum", "title": "Sum", "episode": "total", "metrics": ["total_ok"],
+                                 "artifact": {"path": "result.txt", "kind": "text"}}]
             write(s2_tree, ".wiki/measure.json", json.dumps(plan))
             git(s2_tree, "add", ".wiki/measure.json")
             m2 = mergeable(ns, "S2", 202)
@@ -1366,6 +1371,23 @@ def test_slice_http_api_routes_and_isolation(slice_checkout, world):  # noqa: F8
                                 json={"value": "http://127.0.0.1:9999", "head": m2.head,
                                       "env": "BUDGET_URL", "kind": "text"})
             assert given.status_code == 200
+            # The chapter routes must use S2's plan and evidence even though the screen lane is at split.
+            write(clip_file.parents[1], "result.txt", "S2 result")
+            chapters = "/api/oneshot/spec/budget/chapters"
+            board = client.get(chapters, params={"run_n": 1})
+            assert board.status_code == 200 and board.json()["head"] == m2.head
+            artifact = client.get(chapters + "/1/sum/artifact/result.txt")
+            assert artifact.status_code == 200 and artifact.text == "S2 result"
+            focus = client.post(chapters + "/focus", json={"chapter_id": "sum", "source_run_n": 1,
+                                                           "title": "Check sum", "symptom": "Missing value"})
+            assert focus.status_code == 200
+            case = chapters + "/focus/" + focus.json()["focus_cases"][0]["id"]
+            updated = client.patch(case, json={"status": "passed"})
+            assert updated.status_code == 200 and updated.json()["focus_cases"][0]["status"] == "passed"
+            removed = client.delete(case)
+            assert removed.status_code == 200 and removed.json()["focus_cases"] == []
+            pin = client.post(chapters + "/pin-cause", json={"run_n": 1, "chapter_id": "sum"})
+            assert pin.status_code == 200 and pin.json()["pinned_cause"] == "sum"
             deleted = client.delete("/api/oneshot/spec/budget/measure/inputs/M1",
                                     params={"head": m2.head, "env": "BUDGET_URL", "kind": "text"})
             assert deleted.status_code == 200

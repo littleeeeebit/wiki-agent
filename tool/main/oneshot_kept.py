@@ -22,24 +22,11 @@ from pathlib import Path
 from common import errorlog, masked, process
 
 from .oneshot_eval_view import SMOKE_DONE, SMOKE_KEYS, evaluation_view
+from .oneshot_evidence_files import MAX_CLIP, MAX_CLIPS, plain, staged, strict, written
 from .oneshot_measurement_evidence import measured, next_mode, owner_approval, ready_for_review
 
 CLIPS = {".wav": "audio/wav", ".mp3": "audio/mpeg", ".m4a": "audio/mp4", ".ogg": "audio/ogg", ".opus": "audio/ogg",
          ".flac": "audio/flac", ".mp4": "video/mp4", ".webm": "video/webm"}
-MAX_CLIPS, MAX_CLIP = 12, 64 * 1024 * 1024
-
-
-def strict(text: str):
-    """JSON whose numbers are numbers: `NaN`, `Infinity` or a float too large for one is `ValueError`, so a plan,
-    a report and the screen built from them always serialize again."""
-
-    def number(s: str) -> float:
-        if not math.isfinite(v := float(s)):
-            raise ValueError("유한한 수가 아닌 값이 있다")   # never the token itself: it may be a secret
-        return v
-    value = json.loads(text, parse_constant=number, parse_float=number)
-    json.dumps(value, ensure_ascii=False).encode("utf-8")   # a lone surrogate escape is `UnicodeEncodeError`
-    return value
 
 
 def same_number(text: str, v: int | float) -> bool:
@@ -95,7 +82,7 @@ LAUNCHER = frozenset({
     "EUID", "GROUPS", "SHELLOPTS", "BASHOPTS", "BASH", "HISTCMD", "HISTFILE", "HISTSIZE", "MAILCHECK", "DIRSTACK",
     "FUNCNAME", "PIPESTATUS", "COLUMNS", "LINES", "POSIXLY_CORRECT", "BASHPID",
     "ONESHOT_LISTEN_RUN", "ONESHOT_LISTEN_HEAD", "ONESHOT_LISTEN_CONTEXT", "ONESHOT_LISTEN_CONTEXT_FILE", "ONESHOT_AGENT_DIR",
-    "ONESHOT_LISTEN_PYTHON", "ONESHOT_LISTEN_CONSUMER_MODULE", "ONESHOT_INSPECTION",
+    "ONESHOT_LISTEN_PYTHON", "ONESHOT_LISTEN_CONSUMER_MODULE", "ONESHOT_INSPECTION", "ONESHOT_FOCUS_CASES",
     "ONESHOT_EVIDENCE_DIR", "ONESHOT_EVIDENCE_HEAD", "ONESHOT_EPISODE", "ONESHOT_MEASURE"})
 
 
@@ -114,19 +101,6 @@ def committed(path: Path, rev: str, name: str) -> bytes | None:
                               stdin=subprocess.DEVNULL, timeout=60, **process.background_options())
         out.seek(0)
         return None if done.returncode else out.read()
-
-
-def plain(p: Path, kind: int = stat.S_IFREG) -> bool:
-    """`p` is a file (or, with `stat.S_IFDIR`, a folder) of its own: no symbolic link, junction or other reparse
-    point, and a file with no second hard link. So nothing kept or served is a file the measurement did not write.
-    Only a missing entry is "no": any other failed look (`OSError`) is raised, never taken for an absent file."""
-
-    try:
-        st = os.lstat(p)
-    except (FileNotFoundError, NotADirectoryError):
-        return False
-    return not getattr(st, "st_file_attributes", 0) & stat.FILE_ATTRIBUTE_REPARSE_POINT \
-        and stat.S_IFMT(st.st_mode) == kind and (kind == stat.S_IFDIR or st.st_nlink == 1)
 
 
 def clips_of(out: Path, hide: dict[str, str]) -> list[str]:
@@ -197,22 +171,6 @@ def fresh(out: Path, raw: Path, hide: dict[str, str]) -> str:
             return f"이전 실측 폴더를 옮기지 못했다 ({type(exc).__name__}) — 그 폴더를 확인하고 [실측 시작]을 누른다"
     raw.mkdir(parents=True)
     return ""
-
-
-def staged(p: Path, write) -> None:
-    """`p` only once `write` has written all of it beside, under a `.part` name: a failed write leaves no
-    partial file there, and no `.part`."""
-
-    part = p.with_name(p.name + ".part")
-    try:
-        write(part)
-        os.replace(part, p)
-    finally:
-        part.unlink(missing_ok=True)
-
-
-def written(p: Path, text: str) -> None:
-    staged(p, lambda part: part.write_text(text, encoding="utf-8"))
 
 
 def spelled(hide: dict[str, str]) -> dict[str, str]:

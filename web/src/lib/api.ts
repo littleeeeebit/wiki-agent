@@ -233,12 +233,24 @@ function moved(res: Response) {
 
 export const get = async (url: string, owner?: string, signal?: AbortSignal) => fetch(url, { headers: await scoped(url, owner), signal })
 
+function errorDetail(detail: unknown): string {
+  if (typeof detail === 'string') return detail
+  if (!Array.isArray(detail)) return ''
+  return detail.flatMap((issue) => {
+    if (typeof issue?.msg !== 'string') return []
+    const field = Array.isArray(issue.loc)
+      ? issue.loc.filter((v: unknown) => (typeof v === 'string' && v !== 'body') || typeof v === 'number').join('.')
+      : ''
+    return [field ? `${field} — ${issue.msg}` : issue.msg]
+  }).join('\n')
+}
+
 export async function json<T>(res: Response, what: string): Promise<T> {
   if (!res.ok) {
     moved(res)
     let detail = ''
     try {
-      detail = (await res.json()).detail ?? ''
+      detail = errorDetail((await res.json()).detail)
     } catch {
       // With a body that is not JSON, the status code is all there is to say.
     }
@@ -375,7 +387,7 @@ async function events<E>(res: Response, onEvent: (ev: E) => void, error: (text: 
     moved(res)
     let detail = ''
     try {
-      detail = (await res.json()).detail ?? ''
+      detail = errorDetail((await res.json()).detail)
     } catch {
       // The status code is all there is to say.
     }

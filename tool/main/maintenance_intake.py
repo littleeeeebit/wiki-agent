@@ -69,7 +69,8 @@ def spec_files(raw: Path, repo: str) -> list[Path]:
     folder = raw / "specs" / repo
     if repo != Path(repo).name or not folder.is_dir():
         raise HTTPException(404, f"메인에 {repo} 저장소 기록이 없다")
-    return sorted(folder.glob("*.json"), key=lambda p: p.stat().st_mtime, reverse=True)
+    return sorted((p for p in folder.glob("*.json") if p.stem != "eval-workbench"),
+                  key=lambda p: p.stat().st_mtime, reverse=True)
 
 
 def maintenance(spec: dict, *, preview=False) -> dict:
