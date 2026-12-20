@@ -273,6 +273,23 @@ def test_an_exit_message_never_stands_in_for_a_held_handle_that_is_not_signalled
     assert not job._gone({"pid": 101, "handle": 201, "identity": None, "exited": True})
     assert job._gone({"pid": 101, "handle": None, "identity": None, "exited": True})
 
+    monkeypatch.setattr(job, "_count", lambda: owned_job._Accounting(total=1))
+    monkeypatch.setattr(job, "joined", [{"pid": 101, "handle": 201, "identity": None, "exited": True}])
+    proof = job.end(0)
+    assert not proof["clean"] and proof["held_left"] == 1 and proof["held_members"] == []
+
+
+def test_pid_reuse_never_gives_an_unidentified_member_the_old_root_identity(job, monkeypatch):
+    root = {"pid": 101, "created": 1, "exe": "root.exe"}
+    monkeypatch.setattr(job, "roots", [{"pid": 101, "handle": 200, "identity": root}])
+    monkeypatch.setattr(job, "joined", [{"pid": 101, "handle": 201, "identity": None, "exited": False}])
+    monkeypatch.setattr(job.k, "WaitForSingleObject", lambda handle, _: 0 if handle == 200 else 258)
+    monkeypatch.setattr(job, "_count", lambda: owned_job._Accounting(total=2))
+
+    proof = job.end(0)
+    assert root in proof["members"] and proof["held_left"] == 1
+    assert proof["held_members"] == []
+
 
 def test_a_termination_windows_refused_never_gives_a_clean_proof(job, monkeypatch):
     monkeypatch.setattr(job.k, "TerminateJobObject", lambda *_: 0)
@@ -291,6 +308,7 @@ def test_a_root_whose_join_message_was_lost_is_still_held_by_its_creation_handle
     proof = job.end(0.5)
 
     assert proof["joined"] == 0 and proof["held_left"] == 1
+    assert proof["held_members"] == proof["members"] == [job.roots[0]["identity"]]
     assert f"no exit proven for root pid {job.roots[0]['pid']}" in proof["reasons"]
 
 
@@ -316,6 +334,7 @@ def test_a_root_that_joined_but_could_not_be_opened_is_still_held_by_its_creatio
     proof = job.end(0.5)
 
     assert proof["held_left"] == 1 and f"no exit proven for root pid {root['pid']}" in proof["reasons"]
+    assert proof["held_members"] == proof["members"] == [root]
 
 
 def test_a_port_that_cannot_be_read_is_never_taken_for_a_quiet_one(job, monkeypatch):

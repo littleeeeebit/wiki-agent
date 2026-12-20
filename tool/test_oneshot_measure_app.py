@@ -393,6 +393,38 @@ def test_the_program_must_answer_from_its_own_job_and_not_end(at_measure, tmp_pa
             pass
 
 
+@pytest.mark.parametrize("clean", [True, False])
+def test_only_the_looks_final_exit_proof_reaches_the_holder(at_measure, tmp_path, clean):  # noqa: F811
+    tree, _ = at_measure
+    job, proofs = Job(), []
+    member = {"pid": 4242, "created": 1, "exe": "app.exe"}
+    late = {"clean": False, "reasons": ["no exit proven for pid 4242"], "held_left": 1}
+    final = {"clean": clean, "reasons": [] if clean else late["reasons"], "members": [member]}
+    stand_in = session(tmp_path, job, {"ready": True})
+    opened = stand_in.look
+
+    @contextlib.contextmanager
+    def look(*args, **kwargs):
+        with opened(*args, **kwargs) as inner:
+            try:
+                yield inner
+            finally:
+                assert not proofs
+                inner.record["jobs"]["app"].update(proof=job.end(30), members=[member])
+                if not clean:
+                    raise stand_in.Refused(late["reasons"][0])
+
+    stand_in.look = look
+    holder = types.SimpleNamespace(root=lambda identity: None, ended=lambda proof, members: proofs.append((proof, members)))
+    with patch.dict(sys.modules, desktop_session=stand_in), patch.object(job, "end", side_effect=[late, final]), \
+            patch.object(product, "answers", side_effect=[None, 200]), patch.object(product, "vouched", return_value=True), \
+            (contextlib.nullcontext() if clean else pytest.raises(RuntimeError, match="no exit proven")), \
+            product.running(spec(), {"app": program(tree), "inputs": []}, tree, {}, measure.Halted(),
+                            tmp_path / "app.log", {}, "auto", holder=holder):
+        pass
+    assert proofs == [(final, [member])]
+
+
 def test_a_look_whose_record_cannot_be_written_still_leaves_its_members_noted(at_measure, tmp_path):  # noqa: F811
     tree, _ = at_measure
     s, plan = spec(), {"app": program(tree), "inputs": []}

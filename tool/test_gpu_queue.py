@@ -264,14 +264,17 @@ def test_the_servers_launch_waits_in_line_and_stops_there(queue):
 
 # -- The holder note ---------------------------------------------------------------------------------------------
 
-def test_a_note_left_by_an_unproven_end_holds_the_next_holder(queue):
+@pytest.mark.parametrize("held", [False, True])
+def test_a_note_left_by_an_unproven_end_holds_the_next_holder(queue, held):
     proc = sleeper()
     try:
         member = native_process.identity(proc.pid)
         with gpu_queue.held("server", say=Lines()) as holder:   # a server holder whose job did not end cleanly
             holder.root(member)
-            holder.ended({"clean": False, "terminated": True, "total": 1, "joined": 1, "members": [member]})
-        assert json.loads((queue / "holder").read_text(encoding="utf-8"))["processes"] == [member]
+            holder.ended({"clean": False, "terminated": True, "total": 1, "joined": 1, "members": [member],
+                          **({"held_members": [member], "held_left": 1} if held else {})})
+        note = json.loads((queue / "holder").read_text(encoding="utf-8"))
+        assert note["processes"] == [member] and note["inconclusive"] is False
         lines, order, waits = Lines(), [], []
         t, _ = background("next", lines=lines, order=order, ahead=waits.append)
         until(lambda: any(f"{proc.pid}" in line for line in lines))
@@ -281,6 +284,27 @@ def test_a_note_left_by_an_unproven_end_holds_the_next_holder(queue):
         assert order == ["next"] and not (queue / "holder").exists()
         # the card's wait at the head names the processes, and goes only when the launch may go
         assert any(isinstance(w, str) and str(proc.pid) in w for w in waits) and waits[-1] is None
+    finally:
+        proc.kill()
+
+
+def test_a_held_process_that_exited_before_finish_releases_only_a_fully_tracked_job(queue):
+    proc = sleeper()
+    try:
+        member = native_process.identity(proc.pid)
+        proof = {"clean": False, "terminated": True, "total": 1, "joined": 1, "members": [member],
+                 "held_left": 1, "held_members": [member]}
+        with gpu_queue.held("server", say=Lines()) as holder:
+            holder.ended(proof)
+            proc.kill()
+            proc.wait(10)
+        assert not (queue / "holder").exists()
+        assert gpu_queue.unproven(proof, [{**member, "parent": -1}])[1] is False
+        assert gpu_queue.unproven(proof, [{**member, "created": 1}])[1] is True
+        for missing in ({"held_members": []}, {"held_members": None}, {"held_left": 2}, {"terminated": False},
+                        {"port_error": 5}, {"strays": 1}, {"total": 0}, {"total": None}):
+            assert gpu_queue.unproven({**proof, **missing}, [member])[1] is True
+        assert gpu_queue.unproven(proof, [])[1] is True
     finally:
         proc.kill()
 

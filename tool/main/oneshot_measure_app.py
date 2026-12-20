@@ -428,12 +428,6 @@ def running(spec: dict, plan: dict, tree: Path, env: dict, halt, log: Path, hide
     (root / "looks").mkdir(exist_ok=True)
     output, look = Captured(hide), None   # the program's output stays in memory until it is masked
 
-    def unended() -> None:   # a started job whose proof the holder never got: what the look learned stays noted
-        if holder is not None and holder.proof is None and look is not None and look.record["jobs"]:
-            jobs = look.record["jobs"]
-            import gpu_queue   # no proof read: the unread proof, with its reason
-            holder.ended({**((jobs.get("app") or {}).get("proof") or gpu_queue.UNREAD), "clean": False},
-                         [m for entry in jobs.values() for m in entry["members"]])
     quiet, watch = mode == "auto" and muted(), None
 
     def ready() -> None:   # the root still suspended: the holder told, then the muting in place before it runs
@@ -495,35 +489,32 @@ def running(spec: dict, plan: dict, tree: Path, env: dict, halt, log: Path, hide
             finally:
                 look.observe()
                 job = look.jobs.get("app")
-                end = job.end(END_SECONDS) if job is not None else {"clean": True}
+                if job is not None:
+                    job.end(END_SECONDS)   # stop before unmuting and draining the pipe. The look proves exit.
                 if watch is not None:   # muted to the program's end
                     watch.stop()
-                if holder is not None and job is not None:
-                    holder.ended(end)
                 try:   # only the masked text is ever written, here, for the kept folder
                     log.parent.mkdir(parents=True, exist_ok=True)
                     log.write_text(output.text(5), encoding="utf-8")
                 except OSError:
                     pass   # no log is kept: the measurement says what it says without it
-                if not end["clean"]:
-                    raise RuntimeError(f"PC 프로그램을 끝내지 못했다 — {'; '.join(end['reasons'])}")
                 unmuted()   # whatever the script made of a program the muting ended, the reason is the muting
-            try:
-                why = oneshot_desktop.altered(build)
-            except (OSError, ValueError) as exc:   # the host could not read the copy: never shown as changed
-                raise RuntimeError(f"PC 앱 사본을 다시 읽지 못했다 ({type(exc).__name__})") from None
-            if why:   # it wrote beside itself: a pass would stand for a copy no longer there
-                raise ValueError(f"PC 프로그램이 실행 중에 자기 사본을 바꿨다 — 쓰는 것은 모두 `{{data}}` 아래에 둔다 ({why})")
+        try:
+            why = oneshot_desktop.altered(build)
+        except (OSError, ValueError) as exc:   # the host could not read the copy: never shown as changed
+            raise RuntimeError(f"PC 앱 사본을 다시 읽지 못했다 ({type(exc).__name__})") from None
+        if why:   # it wrote beside itself: a pass would stand for a copy no longer there
+            raise ValueError(f"PC 프로그램이 실행 중에 자기 사본을 바꿨다 — 쓰는 것은 모두 `{{data}}` 아래에 둔다 ({why})")
     except desktop_session.Halted:   # stopped before the program ran: never started
         raise ValueError("사람이 멈췄다") from None
     except desktop_session.Refused as exc:   # the desktop, never the build: opening it or cleaning it up
-        unended()
+        unmuted()
         raise RuntimeError(f"PC 프로그램의 데스크톱을 열거나 치우지 못했다 — {masked(str(exc), hide)}. 남은 것은 "
                            f"`{root / 'looks'}` 에 있다 — 손으로 지운 뒤 다시 시작한다") from exc
-    except BaseException:   # any other exit, its cleanup's own I/O included: a started job's end stays unproven
-        unended()
-        raise
     finally:
+        if holder is not None and look is not None and (entry := look.record["jobs"].get("app")):
+            import gpu_queue
+            holder.ended(entry.get("proof") or gpu_queue.UNREAD, entry["members"])
         output.writer.close()   # a desktop refused before the start: the reader still ends
         if watch is not None:   # every other way out: stopped once more, a no-op after the first
             watch.stop()
