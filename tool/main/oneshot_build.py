@@ -23,6 +23,8 @@ from pathlib import Path
 from types import SimpleNamespace
 from xml.etree import ElementTree
 
+import requirement_fidelity as fidelity
+
 from common import errorlog, masked
 from common.powershell_syntax import syntax
 from fastapi import HTTPException
@@ -794,7 +796,9 @@ def judged_turn(path: Path, run, spec: dict, final: str, stage: str, hide, why: 
     run.checked = True
     check, stop, _, after = STAGES[stage]
     try:
-        why = why or check(path, run, spec, final)
+        if not why:
+            fidelity.check(spec, final)
+            why = check(path, run, spec, final)
     except diagnostic.MissingHistory as exc:
         detail = oneshot_owner_data.joined(repo, run, str(exc))
         if not floor_stopped(repo, run):

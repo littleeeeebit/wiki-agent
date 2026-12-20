@@ -1,6 +1,12 @@
 This turn implements the core the person approved, which every kind they
 picked shares, against its contract tests.
 
+Account for every approved outcome. Keeping a provider safeguard or offering a
+fallback cannot establish completion of a different requirement. Report unmet
+items and concrete blockers explicitly and escalate before claiming success.
+For an owner-requested external skill, consult its documentation as a reference
+inside the worktree if permitted. Respect protected paths and report any limit.
+
 The design is committed in this worktree: `docs/design/core.md`,
 `docs/design/core.json` and, when a web app is among the kinds,
 `docs/design/api.yaml` for its server's endpoints. The contract tests were

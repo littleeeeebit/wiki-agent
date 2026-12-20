@@ -174,6 +174,13 @@ def test_installed_pretool_denies_the_async_tool_itself(installed):
         }) == {}
 
 
+def test_installed_fidelity(installed, monkeypatch):
+    monkeypatch.setenv("WIKI_AGENT_ROLE", "build")
+    answer = run_hook(installed, "Stop", {"last_assistant_message": "No provider bypass was added."},
+                      "requirement_fidelity.py")
+    assert answer["decision"] == "block"
+
+
 @pytest.mark.parametrize("message,active,blocked", [
     ("지금 이어서 하겠습니다.", False, True),
     ("지금 이어서 하겠습니다.", True, False),

@@ -77,6 +77,7 @@ def test_a_deny_no_page_declares_any_more_leaves_checkouts_but_never_the_users_o
         assert "Bash(mine*)" in settings["permissions"]["deny"] and "deny 제거: Bash(sed -i*)" in changes
     user = old()
     configure(user, None, None, PY, "claude")
+    assert sum("requirement_fidelity.py" in c for c in commands(user, "Stop")) == 1
     assert user["permissions"]["deny"] == old()["permissions"]["deny"], "사용자 설정의 deny 는 그 사람의 것이다"
 
 

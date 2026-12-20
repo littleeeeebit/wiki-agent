@@ -5,6 +5,8 @@ import json
 import re
 from pathlib import Path
 
+import requirement_fidelity as fidelity
+
 from . import oneshot_convergence, oneshot_sheet as sheet, oneshot_slice, oneshot_spec, specs
 
 
@@ -116,6 +118,8 @@ def _rewrite_prompt(spec: dict, said: list, kind, review: bool, answered_review:
             "must not contain commas. The UI already provides a free-text answer; do not add Other or custom "
             "input options. When only free-form material such as a file path is needed, oneshot-input alone "
             "is allowed. Input requests must not be mixed with design blocks or oneshot-plan.")
+    instructions += ("\nPreserve the approved outcomes. Never use an input request or plan to substitute an "
+                     "unrequested restriction or fallback. State blockers and ask for a decision.")
     if answered_review:
         instructions += ("\nIf the owner's supplied input resolves the question under the current design, return "
                          "a single oneshot-plan JSON string stating which input to verify and the next authorized "
@@ -155,11 +159,12 @@ def _rewrite_prompt(spec: dict, said: list, kind, review: bool, answered_review:
     return "\n".join(parts)
 
 
-def review_input(blocks: dict, *, answered_review: bool, limit: int) -> dict | None:
+def review_input(blocks: dict, *, answered_review: bool, limit: int, spec: dict | None = None) -> dict | None:
     """Validate an input request or an answered review's plan; None leaves the answer to the design checker."""
 
     if not {"oneshot-input", "choices", "oneshot-plan"} & blocks.keys():
         return None
+    fidelity.check(spec, blocks)
     plan = "oneshot-plan" in blocks
     name = "oneshot-plan" if plan else "oneshot-input"
     if (plan and (len(blocks) != 1 or not answered_review)

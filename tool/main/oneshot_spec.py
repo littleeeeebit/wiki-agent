@@ -11,6 +11,8 @@ import stat
 import time
 from pathlib import Path
 
+import requirement_fidelity as fidelity
+
 from fastapi import APIRouter, HTTPException
 from pydantic import BaseModel, StrictBool
 
@@ -101,6 +103,7 @@ def kept(spec: dict, value, where: str) -> tuple[list[dict], list[dict]]:
     sources = {r["id"]: r["source"] for r in previous}
     if gone := [r["id"] for r in previous if r["source"]["kind"] == "original" and r["id"] not in {x["id"] for x in reqs}]:
         raise ValueError(f"주인의 말에서 온 요구를 지웠다: {', '.join(gone)}")
+    fidelity.requirements(spec, reqs, where)
     reqs = [{**r, "source": sources.get(r["id"]) or (r["source"] if where == "S2" else
                                                       {"kind": "decision", "locator": where})} for r in reqs]
     if where != "S2":   # which kinds a requirement applies to is the owner's, settled in S2: an edit keeps it
@@ -171,6 +174,7 @@ def spec_turn(final: str, spec: dict):
             raise ValueError("`kinds_mismatch` 는 `requirement`(요구 id)와 `reason` 을 가진 객체다")
         if choices:
             raise ValueError("`kinds_mismatch` 를 내는 턴은 아무것도 묻지 않는다")
+        fidelity.check(spec, mismatch["reason"])
         mismatch = {"requirement": mismatch["requirement"], "reason": mismatch["reason"].strip()}
     said = oneshot.BLOCK.sub("", final).strip()
     return reqs, glossary, stack, choices, said, mismatch
@@ -286,6 +290,7 @@ def design_turn(final: str, attempt: int, spec: dict, partial: set[str] | None =
             raise ValueError(why)
     kind = kinds_of(spec["oneshot"])
     design = sheet.parsed(found, kind)
+    fidelity.design_changes(spec, design)
     if partial is not None:   # an approval outside the reach survives, so nothing outside it may move
         old, new = sheet.every(spec["oneshot"]["design"], spec.get("requirements") or []), sheet.every(design, reqs)
         if moved := sorted(i for i in old if i not in partial and old[i] != new.get(i)):
@@ -352,8 +357,9 @@ def redesign(repo: str, comments: dict[str, str], reach: list[str]) -> None:
             f"\n\nReplace every item in this set and keep the rest as it is: {', '.join(reach)}. Return every "
             "design block in full, and an `oneshot-spec` block in full when a requirement changes.\n")
     kind = kinds_of(spec["oneshot"])
+    current_spec = {**spec, "oneshot": {**spec["oneshot"], "edit_comments": comments}}
     found = oneshot.turned(store(repo), "design", design_prompt(kind), text, sheet.blocks(kind) + ",oneshot-spec",
-                           lambda final, attempt: design_turn(final, attempt, spec, set(reach)), Path(spec["worktree"]))
+                           lambda final, attempt: design_turn(final, attempt, current_spec, set(reach)), Path(spec["worktree"]))
     if found is None:
         return
     made, reqs, glossary, warnings = found

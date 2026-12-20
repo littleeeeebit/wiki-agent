@@ -82,6 +82,23 @@ def with_slice(o: dict, word: dict) -> dict:
     return {**word, "slice": o["active_slice"]} if o.get("active_slice") else word
 
 
+def design_cutoff(o: dict) -> float | None:
+    sid = o.get("active_slice") or ""
+    owned = oneshot_slice.owns(o) or set()
+    return max((r["ts"] for r in o.get("retold") or []
+                if r.get("scope") != "maintenance" and r.get("changed") and r.get("ts") is not None
+                and (not sid or r.get("slice") == sid or not owned.isdisjoint(r["changed"]))), default=None)
+
+
+def current_defects(o: dict) -> list[str]:
+    sid = o.get("active_slice") or ""
+    cutoff = design_cutoff(o)
+    pending = {(w.get("ts"), w["text"]) for w in o.get("defects_pending") or []}
+    return [w["text"] for w in o.get("told") or []
+            if w.get("defect") and (not sid or w.get("slice") == sid)
+            and (cutoff is None or w.get("ts") is None or w["ts"] > cutoff or (w["ts"], w["text"]) in pending)]
+
+
 def told(o: dict, text: str) -> str:
     """A work turn's `text` with what the owner said during the build, which the design now follows, and the line
     that they watch and can be asked. The defects are the active slice's own: a defect another slice's build turn
@@ -94,9 +111,7 @@ def told(o: dict, text: str) -> str:
         if len(json.dumps([*previous, *words], ensure_ascii=False, indent=2)) > MAX_HISTORY:
             break
         words = [*previous, *words]
-    sid = o.get("active_slice") or ""
-    seen = [w["text"] for w in o.get("told") or []   # `reported`: no design changed for these
-            if w.get("defect") and (not sid or w.get("slice") == sid)]
+    seen = current_defects(o)
     return text + ("\n\nDuring the build the owner said this, in their own words, and the design was rewritten to "
                    f"follow it (recent entries only; docs/design/ is the current contract and older entries remain "
                    f"in the run's audit history):\n\n{json.dumps(words, ensure_ascii=False, indent=2)}\n" if words else "") + (
@@ -635,11 +650,13 @@ def rewritten(repo: str) -> tuple[str, str] | None:
                 names += ",oneshot-plan"
             every = set(sheet.every(o["design"], reqs))
 
+            current_spec = {**spec, "oneshot": {**o, "tell_pending": pending}}
+
             def check(final, attempt):
                 if review:
-                    if request := review_input(oneshot_spec.blocks(final), answered_review=answered_review, limit=MAX_TELL):
+                    if request := review_input(oneshot_spec.blocks(final), spec=current_spec, answered_review=answered_review, limit=MAX_TELL):
                         return request
-                return oneshot_spec.design_turn(final, attempt, spec, every,
+                return oneshot_spec.design_turn(final, attempt, current_spec, every,
                                                 merge=lambda changes: by_change(spec, changes, kind))
 
             system = oneshot_spec.design_prompt(kind) + (
