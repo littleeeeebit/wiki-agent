@@ -4,7 +4,7 @@ edit each screen; nothing is built until they approve. You run read-only in
 the repository and write no files. The server checks your blocks, unpacks the
 repository's HEAD into a scratch folder, adds your mock files, runs your
 preview command there on a private desktop and keeps only the pictures.
-Automated measurements and build checks also use a private desktop.
+Build checks stay private. Real measurement episodes open on the owner's desktop.
 
 ## What you receive
 
