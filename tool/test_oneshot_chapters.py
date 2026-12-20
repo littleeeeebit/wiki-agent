@@ -8,7 +8,7 @@ import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
-from main import loop, oneshot_chapters as chapters, oneshot_measure as measure, specs
+from main import loop, oneshot, oneshot_chapters as chapters, oneshot_measure as measure, specs
 from main.oneshot_chapters import engine
 from test_oneshot_measure import plan_only  # noqa: F401
 
@@ -89,7 +89,9 @@ def api(tmp_path, monkeypatch):
     spec = dict(repo="demo", worktree=str(tmp_path), oneshot=dict(built_head="abc", measures=[record],
                 design={"x": 1}, design_head="x", tests_head="y", contract=["z"], retell_to=None))
     plan = pipeline("parse", "summarize")
-    monkeypatch.setattr(chapters.oneshot_spec, "spec_of", lambda repo: spec)
+    load = specs.load
+    monkeypatch.setattr(specs, "load", lambda repo, sid: spec if (repo, sid) == ("demo", oneshot.BRANCH)
+                        else load(repo, sid))
     monkeypatch.setattr(chapters.oneshot_spec, "store", lambda repo: SimpleNamespace(folder=tmp_path))
     monkeypatch.setattr(chapters, "planned", lambda *args: plan)
     monkeypatch.setattr(chapters, "env_of", lambda *args: ({}, {"private-key": "[hidden]"}))
@@ -194,6 +196,55 @@ def test_pins_only_change_the_selected_run_and_feed_the_repair(api, monkeypatch)
     monkeypatch.setattr(measure, "planned", lambda *args: plan)
     monkeypatch.setattr(measure.oneshot_build, "build_text", lambda spec: "Build instructions")
     assert measure.fixing(spec).startswith("Repair this upstream chapter first: parse")
+
+
+@pytest.mark.parametrize("route", ["pin-cause", "focus"])
+@pytest.mark.parametrize("first", ["parse", "extract"])
+def test_chapter_pins_belong_to_the_slice_that_measured_the_run(api, route, first):
+    client, folder, spec, plan = api
+    o = spec["oneshot"]
+    s1 = dict(id="S1", head="abc", measures=[dict(n=1, head="abc", folder="run")])
+    s2 = dict(id="S2", head="def", measures=[dict(n=1, head="def", folder="run",
+                                                metrics=[dict(id="summarize_ok", ok=False)])])
+    o.update(run="example", active_slice="S1", slices=[s1, s2])
+    plan.update(pipeline(first, "summarize"))
+    body = (dict(run_n=1) if route == "pin-cause" else
+            dict(source_run_n=1, title="Example", symptom="Missing", pin_as_root_cause=True))
+    pinned = client.post(BASE + "/" + route, json=dict(body, chapter_id=first))
+    assert pinned.status_code == 200 and pinned.json()["pinned_cause"] == first
+    first_pins = chapters.load_workbench("demo")["pinned_causes"]
+
+    s1["status"] = "merged"
+    o["active_slice"] = "S2"
+    plan.update(pipeline("parse", "summarize"))
+    board = client.get(BASE + "?run_n=1")
+    assert board.status_code == 200 and board.json()["head"] == "def"
+    assert board.json()["pinned_cause"] is None and board.json()["root_cause"] == "summarize"
+    view = chapters.oneshot_spec.lane_view(spec, "S2")
+
+    def repair():
+        return engine.repair_note(view, s2["measures"][0], folder, specs.SPECS, chapters.planned)
+
+    assert repair().startswith("Repair this upstream chapter first: summarize")
+    for chapter, expected in (("parse", "parse"), (None, "summarize")):
+        changed = client.post(BASE + "/pin-cause", json=dict(run_n=1, chapter_id=chapter))
+        assert changed.status_code == 200 and changed.json()["pinned_cause"] == chapter
+        assert repair().startswith(f"Repair this upstream chapter first: {expected}")
+        pins = chapters.load_workbench("demo")["pinned_causes"]
+        assert all(pins[key] == value for key, value in first_pins.items())
+    assert pins == first_pins
+    o.update(run="next", active_slice="S1", slices=[dict(s1, status="measure")])
+    assert client.get(BASE + "?run_n=1").json()["pinned_cause"] is None
+
+
+@pytest.mark.parametrize("legacy", [{"pinned_causes": {"2": "parse"}}, {"pinned_root_cause": "parse"}])
+def test_only_unsliced_runs_read_legacy_chapter_pins(api, legacy):
+    client, _, spec, _ = api
+    chapters.save_workbench("demo", chapters.load_workbench("demo") | legacy)
+    assert client.get(BASE).json()["pinned_cause"] == "parse"
+    o = spec["oneshot"]
+    o.update(active_slice="S1", slices=[dict(id="S1", head="abc", measures=o["measures"])])
+    assert client.get(BASE).json()["pinned_cause"] is None
 
 
 def test_dependent_pass_is_untrusted_and_an_unrelated_branch_stays_pending():
