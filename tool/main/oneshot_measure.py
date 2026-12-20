@@ -83,6 +83,8 @@ def env_of(spec: dict, plan: dict, base: dict | None = None) -> tuple[dict, dict
         base = oneshot_needs.gate_env(spec, oneshot_build.oneshot_android.build_env() if android else None, True)
     env = {**(os.environ if base is None else base), **(colab_runner.env_vars() if inherited else {})}
     design = {n["env"].upper() for _, n in oneshot_needs.secret_needs(spec)}
+    if drop := oneshot_needs.server_only(design, plan["inputs"]):
+        env = {k: v for k, v in env.items() if k.upper() not in drop}
     secrets, texts = {}, {}
     for x in plan["inputs"]:
         if x["kind"] == "secret":

@@ -412,8 +412,12 @@ These hold in every turn, whether or not the owner says them.
 6. `serve.command`, or the program `app` names, comes up and answers
    `health` with 200 on the committed HEAD.
 7. Every `smoke` stage passes on the committed HEAD. Run the stages your
-   change reaches yourself before you finish; a stage that fails sends the
-   build back before any measurement.
+   change reaches locally except those needing a server-only secret. A secret
+   declared only in the measurement plan is server-only. Never run those
+   stages by hand or infer the owner's billing or key status from a shell.
+   Complete the required done-report and identify pending server checks
+   separately. The server loads current inputs and runs the smoke before
+   any measurement.
 
 ## When the review sent this build back
 

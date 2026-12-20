@@ -934,10 +934,14 @@ def built(path: Path, run, spec: dict, final: str) -> str:
     try:
         answers = sent.answered(path, spec, final, getattr(run, "token", None))
         gate = run_as(o["gate"], o, path)   # the worktree as it is now: a file the build moved out is refused
-        oneshot_measure.planned(path, spec, "HEAD")   # committed, as the screen reads it: never an ignored file
+        plan = oneshot_measure.planned(path, spec, "HEAD")   # committed, as the screen reads it: never an ignored file
     except ValueError as e:
         return str(e)
-    verdict = judged(path, run, spec, [gate], toolchain(spec))
+    env = toolchain(spec)
+    design = {n["env"] for _, n in oneshot_needs.secret_needs(spec)}
+    if drop := oneshot_needs.server_only(design, plan["inputs"]):
+        env = {k: v for k, v in (os.environ if env is None else env).items() if k.upper() not in drop}
+    verdict = judged(path, run, spec, [gate], env)
     if not verdict["ok"]:
         return f"게이트 실패 — {verdict['reason']}\n{verdict['tail']}"
     if why := held(path, run, spec, verdict, lambda found: sent.ran(found, answers, o, path)) \

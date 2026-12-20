@@ -131,6 +131,39 @@ def given(key=KEY, url="https://example.test/live"):
     measure.give("budget", "M2", measure.Value(value=key, head=head, env=ENV, kind="secret"))
 
 
+def test_only_server_smoke_uses_the_measurement_key_instead_of_host_keys(at_measure, monkeypatch):
+    from common import host
+    from main import oneshot_smoke
+    from test_oneshot_build import Turn
+
+    tree, _ = at_measure
+    gemini, google = "GEMINI_API_KEY", "GOOGLE_API_KEY"
+    monkeypatch.setenv(gemini, "AL-host-test")
+    monkeypatch.setenv(google, "other-host-test")
+    store = {}
+    monkeypatch.setattr(release, "secret_read", store.get)
+    monkeypatch.setattr(release, "secret_write", store.__setitem__)
+    plan = json.loads((tree / ".wiki/measure.json").read_text(encoding="utf-8"))
+    plan["inputs"][-1].update(id="M3", env=gemini)
+    write(tree, ".wiki/measure.json", json.dumps(plan, ensure_ascii=False))
+    write(tree, "smoke.py", '''import os
+assert os.environ["GEMINI_API_KEY"] == "AQ.synthetic-replacement"
+assert "GOOGLE_API_KEY" not in os.environ
+''')
+    git(tree, "commit", "-am", "check the key supplied to smoke")
+    oneshot_spec.saved("budget", oneshot={"stage": "build", "working": "build", "built_head": None})
+    value = "AQ.synthetic-replacement"
+    measure.give("budget", "M3", measure.Value(value=value, head=git(tree, "rev-parse", "HEAD"), env=gemini, kind="secret"))
+    shell = host.environment(oneshot_needs.agent(spec())[0])
+    assert not {gemini, google}.intersection(shell)
+    assert oneshot_needs.server_only({gemini}, plan["inputs"]) == {google}
+    assert not oneshot_needs.server_only({gemini, google}, plan["inputs"])
+    turn = Turn()
+    assert oneshot_smoke.smoked(tree, turn, spec()) == ""
+    assert "M3" in str(turn.events) and value not in str(turn.events)
+    assert "server-only" in measure.oneshot_build.build_text(spec())
+
+
 def test_live_key_replacement_restarts_the_blocked_smoke_and_measurement(at_measure):
     from http.server import BaseHTTPRequestHandler, HTTPServer
     from main import oneshot, oneshot_smoke
