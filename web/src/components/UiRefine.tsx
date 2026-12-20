@@ -69,6 +69,7 @@ export function Refine({ worker, run, item, screens, t, open, working, live, onL
   const [fw, fh] = frameSize(width, screen.size)
   const variantBusy = !!item.variants || item.state === 'variants'
   const current = round ?? rounds[rounds.length - 1]
+  const draftCheck = current?.n === 0 && item.studio?.impeccable_status
   const next = rounds.length
   const hasBefore = !run.oneshot || Boolean(screen.shots && Object.keys(screen.shots).length)
   const before = hasBefore ? screen.shots[String(width)] : undefined
@@ -175,6 +176,9 @@ export function Refine({ worker, run, item, screens, t, open, working, live, onL
             </dl>
             <details className={cn(card, 'py-2')}>
               <summary className="cursor-pointer text-muted-foreground">검사 발견 · 바뀐 파일 · 커밋</summary>
+              {draftCheck && <p className="mt-2">Impeccable 초안 검사 · {{
+                done: '완료', unavailable: '로컬 검사기가 없어 건너뜀', failed: '실패', timeout: '시간 초과',
+              }[draftCheck]}</p>}
               {shown.request && <p className="mt-2">요청 — {asked(shown.request, t, many)}</p>}
               {!!shown.structural?.length && <p className="mt-2 text-wait">구조 변경 — {shown.structural.join(', ')}</p>}
               {!!item.reverted?.length && <p className="mt-1 text-faint">되돌린 테스트 파일 — {item.reverted.join(', ')}</p>}

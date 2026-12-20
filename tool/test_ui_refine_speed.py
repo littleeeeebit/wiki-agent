@@ -317,7 +317,7 @@ def test_existing_mockups_never_create_worktrees(monkeypatch, tmp_path, state):
     monkeypatch.setattr(ui_mockups, "read_mockups", lambda item: {"Home": "<html/>"})
     monkeypatch.setattr(ui_mockups, "save_round", lambda *args: None)
     monkeypatch.setattr(ui_variants, "varied", lambda *args: None)
-    worker = SimpleNamespace(repo=tmp_path, rid="r", child=lambda run: object(), collect=lambda child: None, note=lambda: None)
+    worker = SimpleNamespace(repo=tmp_path, rid="r", child=lambda run: worker, collect=lambda child: None, note=lambda: None)
     assert ui_mockups.built(worker, run) is run
 
 

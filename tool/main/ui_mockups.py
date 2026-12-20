@@ -135,6 +135,17 @@ PATCH = ("Each patch is {\"target\": \"exact unique old HTML\", \"replacement\":
 def revised(text: str, screens: list[dict], item: dict) -> str:
     html = read_mockups(item)
     request = (item.get("variants") if item.get("state") == "variants" else item.get("request")) or {}
+    if item.get("state") == "revise":
+        notes = [request.get("text", ""), *(p.get("note", "") for p in request.get("pins", [])),
+                 *(t.get("note", "") for t in request.get("targets", []))]
+        editable = {s["name"] for s in screens}
+        for name, source in html.items():
+            if name not in editable and any(name.casefold() in note.casefold() for note in notes):
+                text += f"\n\nRead-only reference screen `{name}` (never patch):\n```html\n{source}\n```"
+        text += ui_refine.pin_layout(request, item.get("views") or {})
+        if len(html) > 1:
+            text += ("\n\nWhen asked to match another screen, reuse its actual markup and CSS, including parent "
+                     "layout, width, padding and responsive rules. Keep the reference unchanged.")
     instruction = ("Return either ui-patch or ui-mockup fences for the requested screens. " if request.get("deep") or request.get("take") else
                    "Return ONLY localized ui-patch:<ScreenName> JSON arrays with minimal changed hunks; "
                    "do not reprint full HTML unless over 50% of its structure changes. ")
@@ -156,6 +167,10 @@ def generated(w, run: dict, item: dict, screens: list[dict], task: str, path: Pa
     def shape(said):
         try:
             html = mockup_blocks(said, names, previous, partial=previous is not None)
+            if previous and item.get("state") == "revise":
+                html = {name: body for name, body in html.items() if body != previous[name]}
+                if not html:
+                    raise ValueError("The revision changed no HTML. Apply the requested change to the current source.")
         except ValueError as exc:
             raise refactor.Stop("format", str(exc)) from exc
         value = refactor.fenced("ui-candidate", said)
@@ -350,21 +365,18 @@ def write_mockups(run: dict, html: dict[str, str], folder: Path) -> dict[str, st
     return paths
 
 
-def remaining_problems(done, studio):
+def remaining_problems(done):
     problems = [f"{name} · {f.get('rule', 'floor')} · {f['what']}" for name, view in done["views"].items()
                 for f in view["findings"] if f["tier"] == "floor"]
     problems.extend(f"{i['screen']} · {i['kind']} · {i['detail']}" for i in done["consistency"]["issues"]
                     if i["severity"] == "critical")
-    status = (studio or {}).get("impeccable_status")
-    if status and status != "done":
-        problems.append(f"Impeccable 초안 검사 미완료 ({status})")
     return problems
 
 
 def captured_round(w, run: dict, item: dict, folder: Path, targets: list[dict] | None = None,
                    reference_view: dict | None = None) -> tuple[dict, dict]:
     done = shoot_mockups(w, run, item, folder, targets, reference_view, audit=True)
-    done["problems"] = remaining_problems(done, item.get("studio"))
+    done["problems"] = remaining_problems(done)
     # Untouched screens retain their screenshots and boxes; HTML is snapshotted for every round.
     for name, view in done["views"].items():
         done["views"][name] = {**view, "mockup": item["mockups"][name]}

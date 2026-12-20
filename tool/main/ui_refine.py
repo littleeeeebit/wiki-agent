@@ -71,21 +71,42 @@ def size_of(picture: Path) -> tuple[int, int]:
     return int.from_bytes(head[:4], "big"), int.from_bytes(head[4:], "big")
 
 
+def boxes_at(picture: Path, x: float, y: float) -> list:
+    file = picture.with_suffix(".boxes.json")
+    if not file.is_file():
+        return []
+    width, height = size_of(picture)
+    px, py = x * width, y * height
+    return [b for b in json.loads(file.read_text(encoding="utf-8"))
+            if b[0] <= px <= b[0] + b[2] and b[1] <= py <= b[1] + b[3]]
+
+
 def under(picture: Path, x: float, y: float) -> dict | None:
     """The element under the point `(x, y)`, fractions of the picture: the smallest box holding it."""
 
-    file = picture.with_suffix(".boxes.json")
-    if not file.is_file():
-        return None
-    width, height = size_of(picture)
-    px, py = x * width, y * height
-    inside = [b for b in json.loads(file.read_text(encoding="utf-8"))
-              if b[0] <= px <= b[0] + b[2] and b[1] <= py <= b[1] + b[3]]
+    inside = boxes_at(picture, x, y)
     if not inside:
         return None
     b = min(inside, key=lambda b: b[2] * b[3])
     return {"selector": b[4], "tag": b[5], "text": b[6], "html": b[7],
             "run": {"count": b[8], "selector": b[9]} if b[8] >= 3 else None}
+
+
+def pin_layout(request: dict, views: dict) -> str:
+    lines = []
+    for n, pin in enumerate(request.get("pins", []), 1):
+        name = pin.get("screen") or request.get("screen")
+        shots = views.get(name, {}).get("shots", {})
+        if pin["side"] != "after" or not (path := shots.get(str(pin["width"]))):
+            continue
+        try:
+            boxes = boxes_at(Path(path), pin["x"], pin["y"])
+        except (OSError, ValueError):
+            continue  # The annotated picture still travels with the request.
+        if boxes:
+            lines.append(f"Pin {n} on `{name}` at {pin['width']}px, measured boxes (x, y, width, height):")
+            lines.extend(f"{b[4]} {tuple(round(v, 2) for v in b[:4])}" for b in boxes[-6:])
+    return "\n\n" + "\n".join(lines) if lines else ""
 
 
 def fates(actions: list[dict], folded: list[dict], before: dict, after: dict) -> dict:
