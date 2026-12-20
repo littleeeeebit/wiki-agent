@@ -1,11 +1,11 @@
 """The owner's desktop round's Windows side (`owner_round.py`, plan 9e5b): bindings proven before every read, the
 window-bound read's order (item, proof, frame pool), the fixture's words. The capture helper runs as a stand-in;
-the two real runs here touch no app of the owner's: the helper is built and asked `--check`, and the fixture shows
-on the owner's desktop, where every run is seen (plan 13f), one fixture at a time across the test workers (`alone`)."""
+the fixture and its probe share a private desktop. Only the screen blit needs the input desktop."""
 
 from __future__ import annotations
 
 import json
+import os
 import subprocess
 import sys
 import tempfile
@@ -340,7 +340,7 @@ def test_the_fixture_shows_its_page_and_is_bound_by_its_job_and_title(tmp_path):
     import desktop_session
 
     page = owner_round.words()
-    with alone(), desktop_session.look(tmp_path, "fixture") as session:   # on the owner's desktop, seen
+    with alone(), desktop_session.look(tmp_path, "fixture", own=True) as session:
         folder = session.reserve("files")
         (folder / "words.txt").write_text(" ".join(page), encoding="utf-8")
         (folder / "marks.txt").write_text("\n".join(owner_round.marks(640, 360)), encoding="utf-8")
@@ -348,7 +348,7 @@ def test_the_fixture_shows_its_page_and_is_bound_by_its_job_and_title(tmp_path):
                                    "--words", str(folder / "words.txt"), "--marks", str(folder / "marks.txt"),
                                    "--rect", "40", "40", "640", "360", "--out", str(folder / "window.json")], folder)
         named = owner_round._waited(folder / "window.json", owner_round.FIXTURE_SECONDS, threading.Event())
-        # A handle is read only from its own desktop: the probe runs on the owner's, as the round's server does.
+        # A handle is read only from its own desktop: the probe runs alongside the fixture.
         probe = (f"import json, owner_round; seen = owner_round.window({named['hwnd']}); print(json.dumps({{**seen, "
                  f"'titled': owner_round.fixtures(), 'none': sorted(owner_round.shown([])), "
                  f"'shown': sorted(owner_round.shown([{{'pid': seen['pid']}}]))}}))")
@@ -397,7 +397,7 @@ u.SetWindowPos(hwnd, -2, 0, 0, 0, 0, 0x413)                # no longer topmost, 
 u.SetWindowPos(hwnd, 0, 0, 0, 0, 0, 0x497)                 # hidden, past its guard
 import time; time.sleep(0.5)                               # what passed the guard, undone by the fixture at once
 after = state()
-# The marks, where the fixture paints them: read off the window on the owner's desktop, where the test shows it.
+# The marks, where the fixture paints them: read off the window on the fixture's desktop.
 box, origin = w.RECT(), w.POINT()
 u.GetWindowRect(hwnd, ctypes.byref(box))
 u.ClientToScreen(hwnd, ctypes.byref(origin))
@@ -428,7 +428,8 @@ def test_the_fixture_refuses_every_change_paints_its_marks_and_the_helper_reads_
     if not (owner_round.FRAMEWORK / "csc.exe").is_file():
         pytest.skip("no .NET Framework compiler here")
     exe, here = owner_round.helper(tmp_path / "tools"), Path(owner_round.__file__).parent
-    with alone(), desktop_session.look(tmp_path, "guard") as session:   # on the owner's desktop, seen
+    interactive = os.environ.get("WIKI_DESKTOP_CAPTURE") == "1"
+    with alone(), desktop_session.look(tmp_path, "guard", own=not interactive) as session:
         folder = session.reserve("files")
         (folder / "words.txt").write_text(" ".join(owner_round.words()), encoding="utf-8")
         (folder / "marks.txt").write_text("\n".join(owner_round.marks(640, 360)), encoding="utf-8")
@@ -466,7 +467,10 @@ def test_the_fixture_refuses_every_change_paints_its_marks_and_the_helper_reads_
         # fixture paints, where it paints it, and that frame is kept: the fixture is topmost, and no other topmost
         # window covers it here (`oneshot_fixture.py`). One that covered a mark would leave the check pending; the
         # marks run along the edges only, so one inside them alone would be in the kept frame.
-        assert surface("surface") == {"read": True, "width": 640, "height": 360, "kept": True}
+        if interactive:
+            assert surface("surface") == {"read": True, "width": 640, "height": 360, "kept": True}
+        else:
+            assert surface("surface") == {"read": False, "unavailable": True, "why": "BitBlt failed", "kept": False}
         # A window region set on the fixture, which its marks along the edges would not show: never undone by the
         # fixture, so the helper's check right after the blit always finds it.
         shape = ("import ctypes; u, g = ctypes.windll.user32, ctypes.windll.gdi32; "

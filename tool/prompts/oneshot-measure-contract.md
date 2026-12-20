@@ -55,10 +55,10 @@ script drives, so the window shows what the script does.
      settings, a sign-in, and any runtime or model it downloads. The server
      keeps that folder from one build to the next, so a download or a sign-in
      is done once. The server freezes the folder and starts the program in a
-     job of its own, always on the owner's desktop, where they see its
-     window. In `auto`, the server's own measurement and the build check,
-     its sound is muted only while the owner's setting says so; in `owner`
-     they always hear it. The program opens its windows and sound as any
+     job of its own. In `auto`, the measurement and build check run on
+     a private desktop, muted only when the owner's setting says so.
+     In `owner`, the owner sees and hears the program on their desktop.
+     The program opens its windows and sound as any
      program does; it never looks for the desktop it is on, never mutes
      itself and never needs the speakers to be heard. The server starts the script without a console
      window; the script starts each console helper of its own the same way

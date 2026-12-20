@@ -4,7 +4,7 @@ run, the program the owner installs (`running`), never a headless server.
 `docs/plans/oneshot/13-measure-the-product.md` is the design. `.wiki/measure.json` names the program in `app`: its
 `run` block, shaped as the PC app's (`oneshot_desktop.run_of`), and the local `health` address the program's own
 process answers once it is ready. The built copy is frozen (`oneshot_desktop.frozen`) and started in a job of its own:
-every launch on the owner's desktop, where they see its window. The server's own launches (`auto`) are muted only
+automated checks on a private desktop, owner rounds on the interactive desktop. The server's own launches are muted only
 while the owner's setting says so (`muted`, plan 18); the owner's (`owner`) are always heard.
 Its `{data}` is one folder kept for the whole run, so a sign-in or a download the program kept is still there for the
 next build. The program is told which measurement it is in by `ONESHOT_MEASURE`, as the script is.
@@ -102,21 +102,21 @@ def started(spec: dict, plan: dict, tree: Path, env: dict, halt, log: Path, hide
             passed: dict | None = None, holder=None, root: Path | None = None):
     """What the measurement runs, started for the block, which gets the frozen build or `None`: the PC program in
     a run that builds one (`owner` starting the build the server's own measurement `passed`), else the backend.
-    Every launch is on the owner's desktop; `auto`, the server's own (the build's health check and its
-    measurement), is muted while the owner's setting says so (`muted`). `holder` is the GPU lease's
-    (`gpu_queue.launched`), told the root and the end proof."""
+    Automated PC checks run on a private desktop and follow the owner's sound setting (`muted`).
+    The GPU lease holder (`gpu_queue.launched`) receives the root and the end proof."""
 
     if "app" in plan:
         return running(spec, plan, tree, env, halt, log, hide, mode, passed, holder, root)
+    looks = (root or folder(spec)) / "looks" if os.name == "nt" and mode == "auto" else None
     return served(oneshot_build.run_as(plan["serve"]["command"], spec["oneshot"], tree), tree, env,
-                  plan["serve"]["health"], plan["serve"]["seconds"], halt, log, hide, holder)
+                  plan["serve"]["health"], plan["serve"]["seconds"], halt, log, hide, holder, looks)
 
 
 # -- Starting the backend, in a run without a PC app ----------------------------------------------------
 
 @contextmanager
 def served(command: str, path: Path, env: dict, health: str, seconds: int, halt, log: Path, hide: dict,
-           holder=None):
+           holder=None, looks: Path | None = None):
     """The backend started in a job of its own and answering `health` with 200, for the block; `ValueError` with
     the end of its log when it exits, or does not answer in `seconds`. Killed with everything it started after.
     On Windows its job is `owned_job`'s, ended with that proof; `holder` (`gpu_queue.Holder`) is told its root
@@ -127,7 +127,17 @@ def served(command: str, path: Path, env: dict, health: str, seconds: int, halt,
     argv, use_shell = shell.launch("gate", command=command)
     log.parent.mkdir(parents=True, exist_ok=True)
     if os.name == "nt":
-        yield from owned_backend(argv, path, env, health, seconds, halt, log, hide, holder)
+        if looks is not None:
+            import desktop_session
+            looks.mkdir(parents=True, exist_ok=True)
+            with desktop_session.look(looks, f"backend-{uuid.uuid4().hex[:12]}", own=True) as look:
+                halt.measure_desktop = look.record["desktop"]
+                try:
+                    yield from owned_backend(argv, path, env, health, seconds, halt, log, hide, holder)
+                finally:
+                    halt.measure_desktop = None
+        else:
+            yield from owned_backend(argv, path, env, health, seconds, halt, log, hide, holder)
         return
     with log.open("w+", encoding="utf-8", errors="replace") as output:
         proc = subprocess.Popen(argv, shell=use_shell, cwd=path, env={**env, "PYTHONUNBUFFERED": "1"},
@@ -186,7 +196,7 @@ def owned_backend(argv: list[str], path: Path, env: dict, health: str, seconds: 
     try:
         with log.open("wb") as output:
             try:
-                root = job.start(argv, path, {**env, "PYTHONUNBUFFERED": "1"}, None, output,
+                root = job.start(argv, path, {**env, "PYTHONUNBUFFERED": "1"}, getattr(halt, "measure_desktop", None), output,
                                  before_resume=holder.root if holder is not None else None, last=last,
                                  gate=getattr(halt, "gate", None))
             except owned_job.Refused as exc:
@@ -385,7 +395,7 @@ def running(spec: dict, plan: dict, tree: Path, env: dict, halt, log: Path, hide
     log copied to `log` for the kept folder to mask. A desktop that cannot be opened or cleaned is the owner's
     to see to, never the build's (`RuntimeError`).
 
-    Every launch runs on the owner's desktop (plan 18). The server's own (`auto`: its measurement and the build's
+    Only owner rounds use the interactive desktop. The server's own (`auto`: its measurement and the build's
     `serve_check`) are muted from before the program runs while the owner's setting says so (`muted`); the
     owner's round is always heard."""
 
@@ -437,7 +447,8 @@ def running(spec: dict, plan: dict, tree: Path, env: dict, halt, log: Path, hide
             raise ValueError(f"PC 프로그램의 소리를 막지 못해 멈췄다 — {watch.failure}")
 
     try:
-        with desktop_session.look(root / "looks", f"measure-{mode}-{uuid.uuid4().hex[:12]}", disposable=True) as look:
+        with desktop_session.look(root / "looks", f"measure-{mode}-{uuid.uuid4().hex[:12]}",
+                                  disposable=True, own=mode == "auto") as look:
             if quiet:
                 watch = look_watch.Watch(look)
             halt.started = time.time()   # whatever this start writes into `data` is newer (`oneshot_state.redone`)
@@ -476,7 +487,11 @@ def running(spec: dict, plan: dict, tree: Path, env: dict, halt, log: Path, hide
                     time.sleep(1)
                 else:
                     raise ValueError(why)
-                yield build
+                halt.measure_desktop = look.record["desktop"]
+                try:
+                    yield build
+                finally:
+                    halt.measure_desktop = None
             finally:
                 look.observe()
                 job = look.jobs.get("app")

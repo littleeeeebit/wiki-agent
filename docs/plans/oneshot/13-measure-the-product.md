@@ -34,7 +34,7 @@ in `raw/specs/vtuber-ko-dub/oneshot-initial.json` under `oneshot.measures`.
 | How it ships | One pull request: this plan and all of 13a to 13c, never split. Once it is merged, the stopped `vtuber-ko-dub` run goes through it with no other change |
 | An input the script calls wrong (2026-11-25) | The owner gave it, so the owner is asked first, on the measurement screen, with the script's reason. A new value is measured again at once, with no build between. Pressing `[실측 시작]` with the same value says it stands, and the build agent fixes the program. The rule holds for any input, never for one kind of failure (13e) |
 | Where a repair happens (2026-11-25) | Inside the measurement. Once the run reaches it, the stage and the screen never go back before the owner approves: a failed metric, a refusal, a plan that no longer holds and a moved tree are all repaired by a build turn while the run stays at the measurement (13f) |
-| What the owner can see (2026-11-25) | Everything a oneshot runs. Every launch of the program, the server's own (its measurement and the build check's start) included, opens on the owner's screen; the server's own are muted while the owner's setting says so, and the clips stay (plan 18). The screen looks, the browser looks, the emulator and the owner's round open there too; no headless browser, no hidden window (13f) |
+| What the owner can see (revised 2026-12-20) | Owner rounds and approved screen captures use the interactive desktop. Automated checks retain real measurements and screenshots without taking focus. See [step 18](18-real-measurement-episodes.md). |
 
 ## Design
 
@@ -82,9 +82,9 @@ reach as not reached, never as passed.
 
 After every build turn whose gate passes, the server measures by itself.
 
-- It launches the frozen program on the owner's desktop, muted from before
-  it runs while the owner's setting says so (plan 18). The owner sees its
-  window as it runs and hears what it said in the clips. The server, the search daemon and the
+- It launches the frozen program on a private desktop, muted from before
+  it runs while the owner's setting says so (plan 18). The owner can
+  review the clips. The server, the search daemon and the
   tests start every console child without a window
   (`process.hide_child_consoles`), and the contract has the script start
   its own console helpers the same way; in their own measurement the owner
@@ -204,22 +204,15 @@ question and a running result as they are. An input an earlier version
 disputed at its round cap is measured again first, its count cleared, so the
 owner is asked about it.
 
-The owner can see whatever a oneshot runs. Every launch of the program, the
-server's own measurement and the build check's start included, runs on the
-owner's desktop; the server's own are muted while the owner's setting says so
-(plan 18). The screen looks and the owner's round run there too. The driver keeps a window's shot only while that window is still the
-app's after it is drawn, since another program's window can reuse a handle
-there. The browser looks run a headed browser, and the emulator opens its
-window. A PC screen preview shows each screen in a window on the owner's
-display for at least a second while it is shot. The server samples the job's
-windows every 0.2 s (`desktop_session.Look.shown`); one visible, not
-minimized, not cloaked and on a display counts. Pictures drawn with none, by
-a headless browser, an offscreen render or a window placed off every display,
-are sent back to the designer. Accepted limit: no picture is matched to the
-window it was shot from. The guard catches a preview that forgot its window,
-not one that opens a blank window on purpose; the owner sees the pictures at
-R2. The cost, accepted: windows open on the owner's screen while the
-server works, and its test runs open them too.
+The [step 18 display policy](18-real-measurement-episodes.md) supersedes
+the original requirement to show every launch. A native PC preview opens
+each window for at least a second on the private desktop. The server
+samples that job's windows every 0.2 s (`desktop_session.Look.shown`).
+Only visible windows on a display that are neither minimized nor cloaked
+count. A preview with no such window goes back to the designer. This
+check cannot match each picture to the window that produced it. The owner
+reviews the pictures at R2. The driver still verifies window ownership
+after capture because Windows can reuse a handle.
 
 A program that leaves the owner's screen empty, opens no window of its own,
 or plays no sound the owner can hear is the owner's to refuse; the note says
@@ -234,4 +227,4 @@ which.
 | 13c | The owner's one measurement on their own screen, with sound, after every machine metric passed | In this pull request |
 | 13d | The `vtuber-ko-dub` run goes through 13a–13c: its build turn writes the first screen, the server measures until it passes, then the owner measures once | After the merge |
 | 13e | An input the script calls wrong stops for the owner on the measurement screen: a new value measures again at once, the same value kept goes to the build | In this pull request |
-| 13f | The run stays at the measurement through every repair; nothing a oneshot runs is out of the owner's sight | In this pull request |
+| 13f | The run stays at the measurement through every repair. Step 18 governs window visibility. | In this pull request |

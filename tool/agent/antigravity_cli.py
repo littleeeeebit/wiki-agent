@@ -61,6 +61,8 @@ def runtime_environment(runtime: Path) -> dict:
     env["PATH"] = str(system32)
     env["PATHEXT"] = ".EXE;.CMD;.BAT"
     env["ComSpec"] = str(system32 / "cmd.exe")
+    # The updater starts its own visible `agy --version` console even under CREATE_NO_WINDOW.
+    env["AGY_CLI_DISABLE_AUTO_UPDATE"] = "true"
     for key, folder in (("HOME", "home"), ("USERPROFILE", "home"), ("APPDATA", "roaming"),
                         ("LOCALAPPDATA", "local"), ("TEMP", "tmp"), ("TMP", "tmp")):
         directory = runtime / folder

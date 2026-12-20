@@ -78,7 +78,7 @@ function Measure({ repo, view, busy, act }: { repo: string; view: SpecView; busy
               : '이제 서버가 백엔드를 다시 띄우고, 사람이 필요한 항목까지 잰다. 끝나면 클립을 직접 듣는다.'}</p>
             {m.plan.during.length > 0 && <><p>[주인 실측 시작]을 누른 뒤, 도는 동안 이것을 한다:</p><Steps steps={m.plan.during} /></>}
           </> : (
-            <p>{m.plan.app ? '서버가 이 PC 에서 PC 프로그램을 띄워 사람이 필요 없는 항목을 혼자 잰다. 프로그램 창이 wiki-agent 가 도는 PC 화면에 뜨고 소리가 난다.'
+            <p>{m.plan.app ? '서버가 별도 데스크톱에서 실제 PC 프로그램을 실행해 자동으로 잰다. 직접 실측을 시작하면 내 화면에 프로그램 창이 뜬다.'
               : '서버가 이 PC 에서 백엔드를 띄워 사람이 필요 없는 항목을 혼자 잰다.'}
               {' '}통과하지 못한 항목은 빌드 에이전트가 고치고 서버가 다시 잰다. 이미 주인 승인을 받았다면 통과 후 바로 리뷰로 넘어간다.
               {m.plan.listen && !m.plan.episodes.some(e => e.evaluation) && ('silent' in m.plan.listen
@@ -196,7 +196,7 @@ function Measuring({ repo, view, busy, act }: { repo: string; view: SpecView; bu
       ) : <p>PR #1 초안과 넣은 값을 확인하는 중이다. 곧 시작한다.</p>}
       {run?.approval ? <ApproveScenario key={run.approval.key} pending={run.approval} repo={repo} act={act} busy={busy} /> :
       <p>{!owner ? (plan?.app
-        ? 'PC 프로그램 창이 이 화면에 떠서 돈다. 소리는 설정의 「실측 프로그램 소리 끄기」를 따른다. 서버가 혼자 재는 중이라 할 일은 없다.'
+        ? '서버가 별도 데스크톱에서 실제 PC 프로그램을 실행해 측정 중이다. 소리는 설정의 「실측 프로그램 소리 끄기」를 따른다.'
         : '서버가 백엔드를 띄워 혼자 잰다. 할 일은 없다.')
         : run?.ended ? '재기는 끝났다. 더 할 일은 없다. 결과가 뜨기를 기다린다.'
           : !run?.cut ? '아직 할 일은 없다. 실측이 시작되면 이 줄이 바뀐다.'

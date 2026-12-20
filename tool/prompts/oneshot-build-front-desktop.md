@@ -24,9 +24,9 @@ with the test runner's configuration; these files may not change at all:
 
 <!-- shared:conventions -->
 The server copies the program the gate builds out of this worktree and starts
-the copy unpackaged, without elevation, on the owner's desktop, where they
-see it, for each look, for its own launches (the measurement and the build
-check) and for the owner's round. Its own launches are muted only when the
+the copy unpackaged, without elevation. Automated looks, measurements and
+build checks use a private desktop. Owner rounds use the owner's desktop.
+The server's own launches are muted only when the
 owner's setting says so. The program never looks for the desktop it is on and
 never mutes itself. It reads the program's controls through UI Automation and
 acts only through automation patterns, never synthetic input.
@@ -177,7 +177,7 @@ The server checks, in order:
    declared by, its case as stored on disk. The server then records every
    copied file's digest with the launch settings and names the build by
    them. A change to any file or setting is a new build.<!-- /shared -->
-6. <!-- shared:look -->The server starts the frozen copy on the owner's desktop
+6. <!-- shared:look -->The server starts the frozen copy on a private desktop
    once for each screen and state, as the conventions above describe, and
    shoots and reads its windows. It refuses: a program that does not start,
    that shows no main window or more than one at startup, or that changes a

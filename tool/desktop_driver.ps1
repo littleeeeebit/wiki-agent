@@ -1,6 +1,6 @@
 param([Parameter(Mandatory)][string]$Request)
 # The desktop look's driver (docs/research/oneshot-desktop-session.md, "Reading and driving it"). It runs as its own
-# Windows PowerShell 5.1 process on the owner's desktop, in a job of its own, so the server can end it when a
+# Windows PowerShell 5.1 process on the app's desktop, in a job of its own, so the server can end it when a
 # deadline passes. It chooses the app's main window once, sizes it without activation, and then for each state
 # shoots every visible top-level window of the app with PrintWindow and reads the UI Automation control view. It
 # acts only through patterns and sends no synthetic input, no window message and no clipboard.
@@ -35,7 +35,7 @@ public static class Desk {
   [DllImport("kernel32")] public static extern bool CloseHandle(IntPtr h);
   [StructLayout(LayoutKind.Sequential)] public struct RECT { public int L, T, R, B; }
   public static IntPtr App = IntPtr.Zero;   // the app's job, opened for query only
-  public static List<IntPtr> Visible() {   // EnumWindows sees this thread's desktop only: the owner's
+  public static List<IntPtr> Visible() {   // EnumWindows sees this thread's desktop only
     var found = new List<IntPtr>();
     EnumWindows((h, l) => { if (IsWindowVisible(h)) found.Add(h); return true; }, IntPtr.Zero);
     return found;
@@ -410,7 +410,7 @@ try {
   $deadline = (Get-Date).AddSeconds([double]$ask.wait_seconds)
   do { $candidates = @(Candidates); if ($candidates.Count) { break }   # @(): a single window stays a list
        Start-Sleep -Milliseconds 200 } while ((Get-Date) -lt $deadline)
-  if ($candidates.Count -eq 0) { Refuse "the app showed no window on the owner's desktop" }
+  if ($candidates.Count -eq 0) { Refuse "the app showed no window on the assigned desktop" }
   Settle
   Enter "choose"
   $candidates = @(Candidates)
