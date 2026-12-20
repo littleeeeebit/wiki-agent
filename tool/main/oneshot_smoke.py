@@ -13,6 +13,7 @@ import json
 import math
 import re
 import shutil
+import time
 from pathlib import Path, PurePosixPath
 
 from common import masked
@@ -28,7 +29,8 @@ SKIPPED = ("docs/", ".wiki/")   # no stage reads them; `.wiki/measure.json`'s co
 # What a repair after a measurement is told (`oneshot_measure.fixing`).
 REPAIR = ("Find the cause in the code against the real services, fix it, and end this turn on a new commit; the "
           "measurement runs again before any review. "
-          "Before you commit, make the failure happen in the `smoke` stage it belongs to, and run that stage again "
+          "Leave stages needing server-only secrets to the server. For local stages, make the failure happen "
+          "in the `smoke` stage it belongs to, and run that stage again "
           "after the fix to see it pass: the build check runs the smoke before the next measurement, and a fault "
           "the smoke can show is never left to the measurement.")
 
@@ -121,6 +123,10 @@ def stages(path, run, spec, plan, env, hide, halt) -> str:
         if revision:   # a persisted generation, never a secret or a digest of one
             input_key = digest(input_key, revision)
             stage_keys = [digest(key, revision) for key in stage_keys]
+            if revision.get("env") in env and any(x["kind"] == "secret" and x["id"] == revision["id"]
+                                                  and x["env"] == revision["env"] for x in plan["inputs"]):
+                specs.note(run, f"서버 스모크 환경에 {revision['id']} ({revision['env']}) 적용 · 변경 시각 "
+                                + time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(revision["ts"])))
         data = product.folder(spec) / "data"
         data.mkdir(parents=True, exist_ok=True)
         with gpu_queue.launched("smoke", halt, say=lambda line: specs.note(run, line), **smoke.get("resources", {})):
