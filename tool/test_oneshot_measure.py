@@ -21,6 +21,7 @@ import pytest
 from fastapi import HTTPException
 
 from main import oneshot_measure as measure, oneshot_needs, oneshot_spec, release, specs
+from main.oneshot_eval_view import evaluation_view
 from test_main import no_machine_settings  # noqa: F401 — the fixture is autouse
 from test_oneshot_build import APP, built_world, check, git, measure_plan, o, report, sheet, spec, to_build, write  # noqa: F401
 from test_oneshot_spec import DESIGN, PROFILE, REQS, world  # noqa: F401 — `world` is a fixture
@@ -344,6 +345,84 @@ def test_ram_defaults_and_overrides(at_measure):
             with pytest.raises(ValueError, match="ram_gb"):
                 measure.checked(plan, s, tree)
         del source["resources"]
+
+
+def test_metric_cost_tiers(plan_only):
+    tree, plan, s = plan_only
+    metric = plan["metrics"][0]
+
+    def tier():
+        return measure.checked(plan, s, tree)["metrics"][0]["cost_tier"]
+
+    assert tier() == "free_deterministic"
+    s["oneshot"]["design"]["outside"] = [{"id": "X1"}]
+    metric["calls"] = ["X1"]
+    assert tier() == "paid_external"
+    metric["person"] = True
+    plan["during"] = [{**plan["inputs"][0]["guide"][0], "metrics": [metric["id"]]}]
+    assert tier() == "owner"
+    metric["cost_tier"] = "free_local"
+    assert tier() == "free_local"
+    metric["cost_tier"] = "unknown"
+    with pytest.raises(ValueError, match="cost_tier"):
+        tier()
+
+
+def test_evaluation_view_during_build_and_repair(plan_only, monkeypatch):
+    tree, plan, s = plan_only
+    s.update(repo="fixture", worktree=str(tree))
+    o = s["oneshot"]
+    o.update(stage="build", working="build", cases=[["x", "y", "z"]], contract=["tests.py"])
+    monkeypatch.setattr(measure.oneshot, "WORK", tree)
+    monkeypatch.setattr(measure.oneshot, "RUNS", tree / "old")
+    monkeypatch.setattr(measure, "input_plan", lambda _: ("new", measure.checked(plan, s, tree)))
+    monkeypatch.setattr(measure, "has", lambda *_: False)
+    smoke = tree / "old/spec-fixture/smoke/total/0123456789abcdef"
+    smoke.mkdir(parents=True)
+    (smoke / ".smoke-done").touch()
+    (smoke / "smoke.log").write_text("x" * 600 + " password=private", encoding="utf-8")
+    monkeypatch.setitem(measure.oneshot_smoke.LAST_KEYS, "fixture", ("new", None, {"total": smoke.name}))
+    view = measure.shown(s)["measure"]
+    assert view["plan"]["metrics"][0]["cost_tier"] == "free_deterministic"
+    stage = view["smoke_status"][0]
+    assert stage["cached"] and stage["verified"] and smoke.exists()
+    assert len(stage["log_tail"]) == 400 and "private" not in stage["log_tail"]
+    (smoke / ".smoke-done").unlink()
+    eye = {"usd": 0.25}
+    o.update(stage="measure", built_head="new", fix="measure", spend={"usd": 2.0},
+             measures=[{"n": 1, "head": "old", "owner": {"approve": True, "ts": 12, "note": "ok"}},
+                       {"n": 2, "head": "new", "status": "failed", "episode": "total",
+                        "episodes": [{"id": "total", "eye": eye, "ear": {"usd": 0.1}}],
+                        "eye": {**eye, "episode": "total"}, "metrics": [{"id": "total_ok", "ok": True}]}],
+             cut_measures=[{"n": 3, "why": "password=private", "folder": "private", "episodes": [{"id": "total"}]}])
+    view = measure.shown(s)["measure"]
+    assert not view["smoke_status"][0]["cached"]
+    assert view["tracks"][0]["status"] == "failed" and view["tracks"][0]["free_passed"] == 1
+    assert view["owner_approval"] == {"n": 1, "head": "old", "ts": 12, "note": "ok", "stale": True}
+    assert view["contract_summary"] == {"cases": 1, "files": 1, "after_measure": {}}
+    assert view["eval_spend"]["eval_usd"] == 0.35 and view["eval_spend"]["measured_usd"] == 2
+    assert view["cut_measures"][0]["episode"] == "total" and "private" not in str(view["cut_measures"])
+
+
+def test_ordered_tracks_follow_the_running_approval_and_preserve_prior_approval():
+    plan = {"episodes": [{"id": key, "what": key, "minutes": 1, "metrics": [key]}
+                         for key in ("video", "sound", "live")],
+            "metrics": [{"id": "video", "cost_tier": "free_local"}, {"id": "sound", "cost_tier": "paid_external"},
+                        {"id": "live", "cost_tier": "owner", "person": True}]}
+    o = {"stage": "measure", "working": "measure", "built_head": "new",
+         "design": {"tests": [{"test_name": "test_sync", "after_measure": {
+             "classname": "video", "file": "test.py", "episode": "sound"}}]},
+         "measures": [{"head": "old", "status": "failed", "episode": "sound", "mode": "auto",
+                       "metrics": [{"id": "video", "ok": True}, {"id": "sound", "ok": False}],
+                       "episodes": [{"id": "video", "owner": {"approve": True}}, {"id": "sound", "ok": False}]}]}
+    live = {"episode": "sound"}
+    view = evaluation_view(o, plan, live)
+    assert [t["status"] for t in view["tracks"]] == ["approved", "running", "queued"]
+    assert view["tracks"][0]["approved_head"] == "old" and view["tracks"][0]["free_passed"] == 1
+    assert view["tracks"][1]["paid_total"] == 1 and view["tracks"][2]["owner_total"] == 1
+    assert view["contract_summary"]["after_measure"] == {"sound": ["test_sync"]}
+    live["approval"] = {"key": "pending"}
+    assert evaluation_view(o, plan, live)["tracks"][1]["status"] == "needs_owner"
 
 
 def test_the_plan_names_each_step_its_copied_value_and_every_outside_call(plan_only):

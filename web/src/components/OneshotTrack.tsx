@@ -3,6 +3,7 @@ import { Reply } from '@/components/Agent'
 import { Choices } from '@/components/Blocks'
 import { Btn } from '@/components/Modal'
 import { Split, Title } from '@/components/OneshotSpec'
+import { OneshotEvalBoard } from '@/components/OneshotEvalBoard'
 import { getSwitch, modeOf, type Switch, type TranslationMode } from '@/lib/api'
 import { api, stageLabel, type Answered,type Critique, type Inflight, type Research, type Review, type SpecView } from '@/lib/oneshot'
 import { useWork } from '@/lib/work'
@@ -39,6 +40,7 @@ export function Track({ view, halt, post, apply, act, busy = false }: {
     <Split label={`${stageLabel(view.stage, kinds)} 진행`} sideLabel="기록" side={<Record view={view} />}>
       <div className="flex flex-col gap-5 px-10 pt-5 pb-8 max-[1500px]:px-7 max-[560px]:px-4">
         {halt}
+        {['tests', 'build', 'measure', 'review'].includes(view.stage) && <OneshotEvalBoard view={view} />}
         {view.stopped?.reason === 'design_input' && view.stopped.choices && <Choices
           key={view.stopped.review_key ?? view.stopped.detail} value={view.stopped.choices} korean={false}
           busy={sending || !!o.tell_pending?.length || !!view.working || !canTell} onSay={answer} />}
@@ -400,7 +402,11 @@ function Record({ view }: { view: SpecView }) {
     // Beside the spending, the gate runs that reached each outside call (`oneshot_calls.reached`).
     ...(o.design?.outside?.length
       ? [['바깥 호출', o.design.outside.map((x) => `${x.id} ${o.calls?.[x.id] ?? 0}번`).join(' · ')] as [string, string]] : []),
-    ['쓴 것', [money(spent.usd), spent.seconds != null && clock(spent.seconds), spent.calls != null && `호출 ${spent.calls}번`]
+    ['쓴 것', [spent.measured_usd != null ? `실측 API ${money(spent.measured_usd)}` : !spent.unknown && money(spent.usd),
+      !!spent.estimated_usd && `추정 ${money(spent.estimated_usd)}`,
+      !!spent.subscription_calls && `구독 ${spent.subscription_calls}턴`, !!spent.unknown && `미보고 ${spent.unknown}턴`,
+      (spent.legacy_usd || (spent.unknown && spent.measured_usd == null)) && '이전 비용 구분 불가',
+      spent.seconds != null && clock(spent.seconds), spent.calls != null && `호출 ${spent.calls}번`]
       .filter(Boolean).join(' · ') || '아직 없다'],
   ]
   return (

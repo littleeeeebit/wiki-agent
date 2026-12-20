@@ -89,6 +89,7 @@ router = APIRouter()
 # Every read-modify-write of a spec file. Apart from `query._lock`, which the
 # holds take: a gate that runs for minutes never waits on a hold.
 _files = threading.RLock()
+_read_errors: dict[tuple[str, str], tuple] = {}
 
 
 # -- The file ---------------------------------------------------------------
@@ -104,13 +105,23 @@ def file_of(repo: str, sid: str) -> Path:
 def load(repo: str, sid: str) -> dict | None:
     # Windows can refuse a read during replacement; it is not a deleted task.
     with _files:
+        path = file_of(repo, sid)
         try:
-            return json.loads(file_of(repo, sid).read_text(encoding="utf-8"))
+            spec = json.loads(path.read_text(encoding="utf-8"))
         except FileNotFoundError:
             return None
         except (OSError, ValueError) as exc:
-            errorlog.record("task-read", exc, repo=repo, spec=sid)
+            try:
+                info = path.stat()
+                signature = (type(exc), info.st_mtime_ns, info.st_size)
+            except OSError:
+                signature = (type(exc),)
+            if _read_errors.get((repo, sid)) != signature:
+                _read_errors[repo, sid] = signature
+                errorlog.record("task-read", exc, repo=repo, spec=sid)
             return None
+        _read_errors.pop((repo, sid), None)
+        return spec
 
 
 def save(spec: dict) -> None:

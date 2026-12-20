@@ -2,6 +2,7 @@ import { useEffect, useState } from 'react'
 import { Btn } from '@/components/Modal'
 import { SwitchModels } from '@/components/OneshotModels'
 import { Track } from '@/components/OneshotTrack'
+import { OneshotEvalBoard } from '@/components/OneshotEvalBoard'
 import { api, type Conflict, type Keep, type MeasureInput, type MeasureRun, type Metric, type ScenarioApproval, type SpecView, type Step } from '@/lib/oneshot'
 
 type Act = (fn: () => Promise<SpecView>) => Promise<boolean>
@@ -47,6 +48,7 @@ function Measure({ repo, view, busy, act }: { repo: string; view: SpecView; busy
           {m.pr && <> 코드는 <a className="underline" href={m.pr.url} target="_blank" rel="noreferrer">PR #{m.pr.number}</a> 초안에 올라가 있다.</>}
         </p>
       </header>
+      <OneshotEvalBoard view={view} />
       {view.stopped && (
         <p role="alert" className="rounded-md bg-wait/10 px-3 py-2">{view.stopped.detail}</p>
       )}
@@ -338,7 +340,7 @@ function Result({ repo, run, busy, act }: { repo: string; run: MeasureRun; busy:
         <summary className="cursor-pointer">{e.id} 평가 결과 {e.owner && (e.owner.approve ? '· 직접 승인' : '· 거절')}</summary>
         {e.owner?.note && <p>{e.owner.note}</p>}
         {e.ear && <p>소리에서 확인한 큰 문제 {e.ear.majors}개</p>}
-        {e.eye && Object.entries(e.eye.scores).map(([k, v]) => <p key={k}>{e.eye?.rubric?.[k] ?? k} · {v}점</p>)}
+        {e.eye?.scores && Object.entries(e.eye.scores).map(([k, v]) => <p key={k}>{e.eye?.rubric?.[k] ?? k} · {v}점</p>)}
       </details>)}
       {run.eye && <div className="flex min-w-0 flex-col gap-2" aria-label="영상 평가 결과">
         <p className="flex flex-wrap items-center gap-2">평가 모델 · {run.eye.model}

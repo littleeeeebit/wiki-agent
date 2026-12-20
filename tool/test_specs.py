@@ -57,6 +57,23 @@ def test_adopted_worktree_uses_registered_branch_and_history(tmp_path, monkeypat
     assert specs.owner(checkout) is None and work.recall(checkout) == []
 
 
+def test_corrupt_spec_logs_once_until_changed_or_read_successfully(tmp_path, monkeypatch):
+    monkeypatch.setattr(specs, "SPECS", tmp_path)
+    path = specs.file_of("fixture", "broken")
+    path.parent.mkdir()
+    with patch.object(specs.errorlog, "record") as log:
+        assert specs.load("fixture", "broken") is None
+        log.assert_not_called()
+        for count, bad in enumerate(("", "{"), 1):
+            path.write_text(bad, encoding="utf-8")
+            for _ in range(3):
+                assert specs.load("fixture", "broken") is None
+            assert log.call_count == count
+        path.write_text("{}", encoding="utf-8")
+        assert specs.load("fixture", "broken") == {}
+        assert ("fixture", "broken") not in specs._read_errors
+
+
 def test_spec_read_waits_for_its_atomic_replacement(tmp_path, monkeypatch):
     monkeypatch.setattr(specs, "SPECS", tmp_path)
     monkeypatch.setattr(specs, "publish", lambda *_: None)

@@ -171,6 +171,15 @@ def major(f: dict) -> bool:
     return f["severity"] == "major" and f["evidence"] and f["kind"] != "scope"
 
 
+def mean_scores(windows):
+    scores = {}
+    for key in KINDS[:-1]:
+        values = [v for w in windows if type(v := w.get("scores", {}).get(key)) in (int, float)]
+        if values:
+            scores[key] = round(sum(values) / len(values), 2)
+    return scores
+
+
 def heard(folder: Path, spec: dict, plan: dict, key: str | None, halt, *, astra_store=None, hide=None) -> dict | None:
     """Every window in `folder` (`{out}/listen`) heard, kept whole in `ear.json` beside them; the record's summary
     returned, or `None` when `halt` stopped it. `Deaf` when it could not hear, which stops the run for the owner."""
@@ -217,7 +226,7 @@ def heard(folder: Path, spec: dict, plan: dict, key: str | None, halt, *, astra_
     written(folder / "ear.json", json.dumps({"model": model, "windows": windows}, ensure_ascii=False, indent=1))
     big = [f for f in findings if major(f)]
     return {"model": model, "windows": len(windows), "major": big[:SHOWN], "majors": len(big),
-            "minor": len(findings) - len(big), "usd": round(sum(w["usd"] for w in windows), 4)}
+            "scores": mean_scores(windows), "minor": len(findings) - len(big), "usd": round(sum(w["usd"] for w in windows), 4)}
 
 
 NO_OUTPUT = "귀가 들을 출력이 없다 — `listen.output`"

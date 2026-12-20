@@ -281,6 +281,7 @@ def test_a_major_quoted_finding_fails_the_servers_measurement_and_leads_the_repa
     run = o()["measures"][-1]
     assert run["status"] == "failed" and run["metrics"][0]["ok"]   # every metric passed; the ear did not
     assert run["ear"]["majors"] == 2 and [f["start"] for f in run["ear"]["major"]] == [65.0, 95.0]   # original's time
+    assert measure.shown(spec())["measure"]["runs"][-1]["ear"]["scores"]["timing"] == 2
     text = sent[-1][2]
     assert sent[-1][1] == "build" and "귀가 큰 문제 2개를 들었다 — 1:05 Gigi" in text
     assert text.index("«ドアを開けて» / output «무음»") < text.index("The metrics")   # what was heard comes first

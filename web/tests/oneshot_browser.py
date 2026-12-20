@@ -1188,6 +1188,40 @@ def measurement():
         page.evaluate("window.dispatchEvent(new Event('spec-changed'))")
         expect(page.get_by_text("입력 필요", exact=True)).to_be_visible()
         expect(key).to_be_editable()
+        repair = copy.deepcopy(view["measure"])
+        repair["plan"]["episodes"].append({"id": "later", "what": "다음 부문", "metrics": [], "minutes": 5})
+        repair.update(
+            tracks=[{"index": 1, "id": "live", "what": "생방송 지연", "status": "failed", "metrics_total": 1,
+                     "metrics_passed": 0, "owner_gate_summary": "전체 자동 실측 통과 후 확인"},
+                    {"index": 2, "id": "later", "what": "다음 부문", "status": "queued",
+                                           "metrics_total": 0, "metrics_passed": 0}],
+            eval_spend={"measured_usd": 2, "eval_usd": 0.25, "subscription_calls": 3},
+            smoke_status=[{"id": "receive", "owns": 2, "minutes": 5, "cached": True}],
+            cut_measures=[{"n": 2, "head": head, "reason": "직접 중단"}],
+            owner_approval={"n": 1, "head": "b" * 40, "stale": True},
+            runs=[{"n": n, "head": head, "status": "failed", "episode": "live",
+                   "metrics": [{**PLAN["metrics"][0], "value": delay, "ok": False}],
+                   "episodes": [{"id": "live", "ok": False, "ear": {"majors": 1, "major": [
+                       {"start": 4, "end": 7, "kind": "timing", "original": "hello", "output": "안녕"}]}}]}
+                  for n, delay in [(1, 80), (2, 72)]])
+        views["measure-demo"].update(working="build", measure=repair)
+        page.evaluate("window.dispatchEvent(new Event('spec-changed'))")
+        board = page.get_by_role("region", name="평가 관제 보드")
+        for phrase in ("캐시 재사용", "유료·외부", "AI 평가 $0.25", "이후 코드 변경됨", "m1 대비 -8초", "4–7초"):
+            expect(board).to_contain_text(phrase)
+        expect(board.get_by_text("원본 “hello”").first).to_be_visible()
+        page.set_viewport_size({"width": 390, "height": 844})
+        assert board.evaluate("e => e.scrollWidth <= e.clientWidth")
+        page.set_viewport_size({"width": 1600, "height": 960})
+        board.get_by_text("중단된 실측", exact=False).click()
+        expect(board.get_by_text("직접 중단", exact=False)).to_be_visible()
+        board.get_by_role("button", name="2. later").click()
+        expect(board.get_by_text("다음 부문")).to_be_visible()
+        views["measure-demo"].update(working="research")
+        page.evaluate("window.dispatchEvent(new Event('spec-changed'))")
+        expect(page.get_by_text("서버가 딥서칭으로", exact=False)).to_be_visible()
+        board.get_by_role("button", name="1. live").click()
+        expect(board.get_by_text("출력 “안녕”").first).to_be_visible()
         views["measure-demo"] = view
         page.evaluate("window.dispatchEvent(new Event('spec-changed'))")
         expect(page.get_by_role("link", name="PR #1")).to_have_attribute("href", "https://github.com/o/r/pull/1")
