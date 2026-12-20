@@ -75,6 +75,13 @@ def folder_of(repo: str, rid: str) -> Path:
 
 
 def _preview_status(run):
+    # Older runs copied the optional draft check into every revision's findings.
+    for item in ((run or {}).get("candidates") or {}).get("items", []):
+        if status := (item.get("studio") or {}).get("impeccable_status"):
+            stale = f"Impeccable 초안 검사 미완료 ({status})"
+            for record in [item, *item.get("rounds", [])]:
+                if stale in record.get("problems", []):
+                    record["problems"].remove(stale)
     # Older captures marked HTTP error documents done. Expose them through the usual retry path.
     for card in ((run or {}).get("previews") or {}).get("screens", []):
         for part in card.get("parts", {}).values():

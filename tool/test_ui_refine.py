@@ -48,6 +48,10 @@ def test_a_shot_keeps_its_boxes_and_a_right_click_finds_the_element_and_its_run(
     found = ui_refine.under(tmp_path / "375.png", (row[0] + 2) / width, (row[1] + 2) / height)
     assert (found["tag"], found["text"]) == ("span", "Order 2")
     assert found["run"] == {"count": 4, "selector": "ul#orders > li.row"}   # the rows, not the total line
+    request = {"pins": [{"screen": "Orders", "side": "after", "width": 375,
+                         "x": (row[0] + 2) / width, "y": (row[1] + 2) / height}]}
+    layout = ui_refine.pin_layout(request, {"Orders": {"shots": {"375": str(tmp_path / "375.png")}}})
+    assert "Pin 1 on `Orders` at 375px" in layout and row[4] in layout and str(round(row[2], 2)) in layout
     button = next(b for b in boxes if b[5] == "button")
     alone = ui_refine.under(tmp_path / "375.png", (button[0] + 5) / width, (button[1] + 5) / height)
     assert alone["tag"] == "button" and alone["run"] is None

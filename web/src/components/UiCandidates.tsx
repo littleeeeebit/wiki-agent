@@ -45,6 +45,7 @@ export type StudioProgress = {
   screens_total?: number
   polished?: boolean
   repaired?: boolean
+  impeccable_status?: 'done' | 'unavailable' | 'failed' | 'timeout'
 }
 export type Item = Design & { id: number; preset: string; brief: string; concept?: Concept; studio?: StudioProgress
   state: 'queued' | 'built' | 'repair' | 'revise' | 'restore' | 'rebuild' | 'variants' | 'done' | 'dropped' | 'sync_system'
