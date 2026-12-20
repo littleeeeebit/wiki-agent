@@ -634,11 +634,13 @@ def rewritten(repo: str) -> tuple[str, str] | None:
                 names += ",oneshot-plan"
             every = set(sheet.every(o["design"], reqs))
 
+            current_spec = {**spec, "oneshot": {**o, "tell_pending": pending}}
+
             def check(final, attempt):
                 if review:
-                    if request := review_input(oneshot_spec.blocks(final), spec=spec, answered_review=answered_review, limit=MAX_TELL):
+                    if request := review_input(oneshot_spec.blocks(final), spec=current_spec, answered_review=answered_review, limit=MAX_TELL):
                         return request
-                return oneshot_spec.design_turn(final, attempt, spec, every,
+                return oneshot_spec.design_turn(final, attempt, current_spec, every,
                                                 merge=lambda changes: by_change(spec, changes, kind))
 
             system = oneshot_spec.design_prompt(kind) + (

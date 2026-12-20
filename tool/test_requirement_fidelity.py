@@ -50,11 +50,16 @@ def test_managed_worktree_and_approved_design(tmp_path):
 
 def test_requirement_changes_need_owner_authority():
     spec = {"requirements": REQS, "oneshot": {"sentence": "record expenses", "kind": "webapp"}}
-    for changes in ({"text": "This is optional"}, {"postconditions": []}, {"status": "assumed"}):
+    for changes in ({"text": "지출을 적는다"}, {"text": "This is optional"}, {"postconditions": []}, {"status": "assumed"}):
         with pytest.raises(ValueError, match="R1"):
             oneshot_spec.kept(spec, {"requirements": [{**REQS[0], **changes}, REQS[1]]}, "S2")
     policy = {**REQS[0], "id": "R3", "source": {"kind": "policy", "locator": "platform"}, "status": "assumed"}
-    oneshot_spec.kept(spec, {"requirements": [*REQS, {**policy, "text": "Request Android camera permission"}]}, "S2")
+    with pytest.raises(ValueError, match="capability"):
+        oneshot_spec.kept(spec, {"requirements": [*REQS, policy]}, "S2")
+    capability = {"permission": "CAMERA", "prompt": "Scan receipt", "risk": "camera access"}
+    oneshot_spec.kept(spec, {"requirements": [*REQS, {**policy, "capability": capability}]}, "S2")
+    policy["invariants"] = ["Keep records for 90 days"]
+    oneshot_spec.kept(spec, {"requirements": [*REQS, policy]}, "S2")
     with pytest.raises(ValueError, match="미충족"):
         oneshot_spec.kept(spec, {"requirements": [*REQS, {**policy, "text": REPORT}]}, "S2")
     spec["oneshot"]["talk"] = [{"role": "owner", "text": "R1 철회"}]
@@ -94,3 +99,47 @@ def test_guidance(tmp_path):
         handoff.applied(tmp_path, tmp_path, None, {"oneshot": {"stage": "build"}, "state": "build"}, [], {},
                         fenced("guidance", {"text": REPORT}))
         assert person.call_args.args[2][-1]["answer"]["kind"] == "person"
+
+
+@pytest.mark.parametrize("separator", ["\n", ". ", "！"])
+def test_protection_only_covers_its_sentence(separator):
+    text = "비밀키 마스킹 완료" + separator + "외부 서비스 약관을 준수해 해당 기능을 대체합니다"
+    assert fidelity.issue({}, text)
+    assert fidelity.issue({}, {"report": text})
+    assert not fidelity.issue({}, "정책상 비밀키 노출 금지. HTTP 500 on the documented endpoint.")
+    assert fidelity.issue({}, "Official documented endpoints only.")
+    assert fidelity.issue({}, "Respecting upstream policy instead.")
+
+
+def test_review_evidence_cannot_waive_reason_checks():
+    finding = {"severity": "P0", "reason": "Different layout", "evidence": "crash"}
+    with pytest.raises(ValueError, match="breaks"):
+        fidelity.finding(finding, None)
+    with pytest.raises(ValueError, match="미충족"):
+        fidelity.finding({**finding, "reason": "Skip R1 because of a crash"}, None)
+    fidelity.finding({**finding, "reason": "App crashes on save"}, None)
+
+
+@pytest.mark.parametrize("field", ["assumptions", "outside", "modules"])
+def test_unchanged_constraint_after_withdrawal(field):
+    design = {field: [{"what": "Use approved website fallback"}]}
+    o = {"design": design}
+    fidelity.design_changes({"oneshot": o}, design)
+    for changes in ({"tell_pending": [{"text": "Remove approved website fallback"}]},
+                    {"edit_comments": {"A1": "승인된 웹사이트 폴백 삭제"}},
+                    {"told": [{"text": "Remove approved website fallback"}]}):
+        with pytest.raises(ValueError, match="미충족"):
+            fidelity.design_changes({"oneshot": {**o, **changes}}, design)
+
+
+def test_original_change_requires_current_targeted_instruction():
+    o = {"sentence": "record expenses", "kind": "webapp"}
+    spec = {"requirements": REQS, "oneshot": o}
+    changed = {"requirements": [{**REQS[0], "text": "지출을 기록한다"}, REQS[1]]}
+    for words in ("Change R10", "Explain R1", "Do not change R1", "R1은 그대로 두고 R2를 바꿔"):
+        o["tell_pending"] = [{"text": words}]
+        with pytest.raises(ValueError, match="R1"):
+            oneshot_spec.kept(spec, changed, "S2")
+    for words in ("Change R1", "이번 달 합계를 오늘 합계로 바꿔"):
+        o["tell_pending"] = [{"text": words}]
+        oneshot_spec.kept(spec, changed, "S2")

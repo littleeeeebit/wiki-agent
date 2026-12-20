@@ -103,7 +103,7 @@ def kept(spec: dict, value, where: str) -> tuple[list[dict], list[dict]]:
     sources = {r["id"]: r["source"] for r in previous}
     if gone := [r["id"] for r in previous if r["source"]["kind"] == "original" and r["id"] not in {x["id"] for x in reqs}]:
         raise ValueError(f"주인의 말에서 온 요구를 지웠다: {', '.join(gone)}")
-    fidelity.requirements(spec, reqs)
+    fidelity.requirements(spec, reqs, where)
     reqs = [{**r, "source": sources.get(r["id"]) or (r["source"] if where == "S2" else
                                                       {"kind": "decision", "locator": where})} for r in reqs]
     if where != "S2":   # which kinds a requirement applies to is the owner's, settled in S2: an edit keeps it
@@ -357,9 +357,7 @@ def redesign(repo: str, comments: dict[str, str], reach: list[str]) -> None:
             f"\n\nReplace every item in this set and keep the rest as it is: {', '.join(reach)}. Return every "
             "design block in full, and an `oneshot-spec` block in full when a requirement changes.\n")
     kind = kinds_of(spec["oneshot"])
-    edits = [{"role": "owner", "text": f"{key} {comment}"} for key, comment in comments.items()]
-    o = spec["oneshot"]
-    current_spec = {**spec, "oneshot": {**o, "talk": [*(o.get("talk") or []), *edits]}}
+    current_spec = {**spec, "oneshot": {**spec["oneshot"], "edit_comments": comments}}
     found = oneshot.turned(store(repo), "design", design_prompt(kind), text, sheet.blocks(kind) + ",oneshot-spec",
                            lambda final, attempt: design_turn(final, attempt, current_spec, set(reach)), Path(spec["worktree"]))
     if found is None:
