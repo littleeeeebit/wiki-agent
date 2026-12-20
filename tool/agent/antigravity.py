@@ -158,7 +158,8 @@ class Policy:
                  allowed_runtimes: tuple[Path, ...] = (),
                  results: list[str] | None = None, read_roots=(), local_reads=False, hub_root=None) -> None:
         self.repo = repo.resolve()
-        private_temp = Path(os.environ["LOCALAPPDATA"]) / "Temp" if runtime is not None and os.name == "nt" else None
+        build = write and bypass and not verification and (command_env or {}).get("WIKI_AGENT_ROLE") == "build"
+        private_temp = Path(os.environ["LOCALAPPDATA"]) / "Temp" if (runtime or build) and os.name == "nt" else None
         self.folder = tempfile.TemporaryDirectory(prefix="wiki-agy-policy-", dir=private_temp, ignore_cleanup_errors=True)
         self.path = Path(self.folder.name) / "policy.json"
         self.server = "wiki_reads_" + uuid.uuid4().hex[:12]
@@ -168,6 +169,9 @@ class Policy:
                      "server": self.server, "evidence": evidence or {},
                      "local_reads": local_reads, "hub_root": str(hub_root) if hub_root else None,
                      "read_roots": [str(Path(p).resolve(strict=True)) for p in read_roots]}
+        if build:
+            self.data["build_sid"] = antigravity_commands.command_sid()
+            self.data["build_home"] = str(self.path.parent / "home")
         if runtime is not None:
             resolved_runtime = runtime.resolve(strict=True)
             self.data["runtime"] = str(resolved_runtime)
