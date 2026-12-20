@@ -61,7 +61,7 @@ export type Reading = { round: number; seconds: number | null; opened: string[];
 export type RunSummary = {
   sentence: string; pr: { number: number; url: string; branch: string } | null; critiques: number; looks: number
   gates: { gate: string; rounds: number; edited: string[]; reading: Reading[] }[]
-  spend: { usd?: number; seconds?: number; calls?: number; unknown?: number }
+  spend: Spend
   /** An Android app's debug APK on a draft prerelease (`oneshot_pr.released`), or why it is not there. */
   apk?: { url?: string; name?: string; error?: string } | null
   installer?: { url?: string; name?: string; error?: string } | null
@@ -135,8 +135,13 @@ export type PcRound = {
 /** One step the owner takes, in one window (`oneshot_measure.step_problem`); the build agent writes them. */
 export type Step = { window: string; do: string; see: string; url?: string; copy?: string; metrics?: string[] }
 export type MeasureInput = { id: string; what: string; kind: 'secret' | 'text'; env: string; guide: Step[]; given: boolean }
+type Spend = {
+  usd?: number; seconds?: number; calls?: number; unknown?: number
+  measured_usd?: number; estimated_usd?: number; subscription_calls?: number; legacy_usd?: number
+}
 export type Metric = {
   id: string; what: string; unit: string; requirements: string[]; calls: string[]
+  cost_tier?: 'free_deterministic' | 'free_local' | 'paid_external' | 'owner'
   pass: { op: string; value: number | boolean }; person?: boolean
 }
 /** One real measurement (`oneshot_measure.measure`): the server's own (`auto`), `passed` once every metric that
@@ -150,18 +155,33 @@ export type MeasureRun = {
   mode?: 'auto' | 'owner'
   /** Plan 18: the episode it started from, each episode it ran in order, and the one it stopped at. */
   from?: string; episodes?: { id: string; ok: boolean; owner?: { approve: boolean; note: string }
-    eye?: { scores: Record<string, number>; rubric?: Record<string, string> }; ear?: { majors: number } }[]; episode?: string | null
+    eye?: MeasureRun['eye']; ear?: MeasureRun['ear']; error?: string }[]; episode?: string | null
   metrics?: (Metric & { value: number | boolean | null; ok: boolean })[]; notes?: string; error?: string
   input_error?: { input: string; why: string }; clips?: string[]; tail?: string
   owner?: { approve: boolean; note: string; ts: number }; comment_error?: string
-  ear?: { model: string; windows: number; majors: number; minor: number }
+  ear?: { model: string; windows: number; majors: number; minor: number; usd?: number; episode?: string
+    major?: { start: number; end: number; kind: string; original: string; output: string; heard?: string; why?: string }[]
+    scores?: Record<string, number> }
   eye?: { model: string; backend: 'native_video' | 'frame_sequence' | 'frames_audio' | 'image' | 'ui' | 'text'; windows: number; scores?: Record<string, number>
     episode?: string; rubric?: Record<string, string>
     major: { start: number; end: number; kind: string; stage?: string; seen: string; expected: string; watched: string }[]
     majors: number; minor: number; usd?: number }
 }
+export type EvalTrack = {
+  id: string; index: number; what: string; minutes: number
+  status: 'approved' | 'needs_owner' | 'running' | 'failed' | 'active' | 'queued' | 'ready' | 'stale' | 'stopped'
+  metrics_total: number; metrics_passed: number; free_total: number; free_passed: number
+  paid_total: number; paid_passed: number; owner_total: number; owner_passed: number
+  evaluation_target: string; evaluation_gate: string; owner_gate_summary: string; approved_head: string | null
+}
 /** The measurement stage (`oneshot_measure.shown`): the plan the build agent committed, or why it does not hold. */
 export type MeasureView = {
+  tracks?: EvalTrack[]
+  smoke_status?: { id: string; owns: number; minutes: number; cached: boolean; verified?: boolean; log_tail: string }[]
+  cut_measures?: { n: number; head: string; ts: number; mode?: string; episode?: string | null; reason?: string; error?: string }[]
+  owner_approval?: { n: number; head: string; ts: number; note: string; stale: boolean } | null
+  contract_summary?: { cases: number; files: number; after_measure: Record<string, string[]> }
+  eval_spend?: { eval_usd: number; measured_usd: number; estimated_usd: number; subscription_calls: number; unknown_calls: number; legacy_usd?: number }
   plan: { serve?: { command: string; health: string }; app?: { health: string }; measure: { command: string }
           inputs: MeasureInput[]; during: Step[]; metrics: Metric[]; clips: boolean
           /** Plan 23: what the server's ear hears, or why the output makes no sound. */
@@ -237,7 +257,7 @@ export type SpecView = SpecSummary & {
     defects_pending?: { text: string; ts: number }[]
     /** The owner's deep search (`oneshot_research`): researched and rebutted until it converges or four rounds. */
     research?: Research | null
-    spend?: { usd?: number; seconds?: number; calls?: number }
+    spend?: Spend
     /** The gate runs that reached each outside call (`oneshot_calls.reached`), by call id. */
     calls?: Record<string, number>; design?: { outside?: { id: string; target: string }[] }
     stack?: { part: string; choice: string; why: string; status: string; tools?: Tool[] }[]

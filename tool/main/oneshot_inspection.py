@@ -247,7 +247,8 @@ def review(store, halt, hide, prompt, stage, images=(), *, scenario="", count=0,
             raise watch.Blind(str(exc)) from None
     if halt.is_set() or not result:
         raise watch.Blind("검수 응답을 받지 못했습니다")
-    return {**result["answer"], "reviewer": f"{chosen}/{secrets.token_hex(12)}", "usd": result["usd"]}
+    return {**result["answer"], "reviewer": f"{chosen}/{secrets.token_hex(12)}", "usd": result["usd"],
+            "direct_usd": result["usd"] if key else 0}
 
 
 def coverage_error(points, count):
@@ -298,6 +299,7 @@ Return brand_name, product_name, key_benefit, direction, causes (array) and even
     written(sealed, data)
     seals[sealed] = data.encode()
     row = {"stage": "reconstruction", "input": display, "reviewer": blind["reviewer"], "usd": blind["usd"],
+           "direct_usd": blind["direct_usd"],
            "sealed_response": f"sealed-{request['round_id']}.json", "sha256": hashlib.sha256(seals[sealed]).hexdigest(), "sealed_at": time.time()}
     rows.append(row)
     actual = strict(data)
@@ -313,7 +315,7 @@ Return brand_name, product_name, key_benefit, direction, causes (array) and even
                          "feasibility", [reference])
     rows.append({**feasibility, "stage": "feasibility", "source_sha256": source_hash})
     for stage in ("sources", "text_free", "final"):
-        group = {"stage": stage, "sha256": [], "observations": [], "reviewers": [], "usd": 0}
+        group = {"stage": stage, "sha256": [], "observations": [], "reviewers": [], "usd": 0, "direct_usd": 0}
         rows.append(group)
         for index, (path, sha) in enumerate(files[stage]):
             images, count = sheets(path, path.parent / f"{stage}-{len(group['sha256'])}", halt)
@@ -344,6 +346,7 @@ Return brand_name, product_name, key_benefit, direction, causes (array) and even
             group["reviewers"].append(result["reviewer"])
             group["reviewer"] = ", ".join(group["reviewers"])
             group["usd"] += result["usd"]
+            group["direct_usd"] += result["direct_usd"]
             for point in result["observations"]:
                 end = point.pop("through", None)
                 if end is None:
@@ -559,6 +562,7 @@ class Inspection:
         response = encode(result)
         written(folder / "response.json", response)
         summary = {"round_id": str(number), "sha256": hashlib.sha256(response.encode()).hexdigest()}
+        summary["direct_usd"] = round(sum(row["direct_usd"] for row in result["stage_comparisons"]), 6)
         self.episode["inspections"].append(summary)
         if self.error:
             summary["error"] = result["error"]

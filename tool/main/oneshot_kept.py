@@ -19,8 +19,9 @@ import tempfile
 import time
 from pathlib import Path
 
-from common import masked, process
+from common import errorlog, masked, process
 
+from .oneshot_eval_view import evaluation_view
 from .oneshot_measurement_evidence import measured, next_mode, owner_approval, ready_for_review
 
 CLIPS = {".wav": "audio/wav", ".mp3": "audio/mpeg", ".m4a": "audio/mp4", ".ogg": "audio/ogg", ".opus": "audio/ogg",
@@ -456,34 +457,83 @@ def running_measurement(spec, number, halt):
             **({"episode": r["episode"]} if r.get("episode") else {})}
 
 
+def smoke_stage(root, stage, key, marker):
+    row = {"id": stage["id"], "owns": len(stage["owns"]), "minutes": stage["minutes"],
+           "cached": False, "verified": bool(key), "log_tail": ""}
+    folder = root / stage["id"]
+    try:
+        if not all(plain(p, stat.S_IFDIR) for p in (root.parent, root, folder)):
+            return row
+        candidates = [folder / key[:16]] if key else folder.iterdir()
+        dirs = [d for d in candidates if plain(d, stat.S_IFDIR)]
+        if dirs:
+            out = max(dirs, key=lambda d: d.stat().st_mtime_ns)
+            row["cached"] = plain(out / marker)
+            log = out / "smoke.log"   # The gate masks launch secrets before publishing the marker.
+            if row["cached"] and plain(log):
+                with log.open("rb") as stream:
+                    size = stream.seek(0, os.SEEK_END)
+                    stream.seek(max(0, size - 8192))
+                    tail = stream.read(8192).decode("utf-8", errors="replace")
+                row["log_tail"] = errorlog.redact(tail)[-400:]
+    except OSError:
+        pass   # the builder can replace a cache directory during a poll
+    return row
+
+
+def screen_revision(spec, input_plan):
+    try:
+        return input_plan(spec)
+    except (OSError, ValueError):
+        o = spec["oneshot"]
+        if o.get("stage") == "measure" and o.get("fix") and o.get("built_head"):
+            return input_plan(spec, built_only=True)
+        raise
+
+
+def screen_plan(spec, input_plan, has):
+    o = spec["oneshot"]
+    extra = {}
+    plan, error, head = None, "", o.get("built_head")
+    if spec.get("worktree") and (o.get("built_head") or o.get("stage") in ("tests", "build")):
+        try:
+            head, plan = screen_revision(spec, input_plan)
+        except (OSError, ValueError) as exc:
+            error = str(exc)
+    if plan:
+        inputs = [{**x, "given": has(spec, x)} for x in plan["inputs"]]
+        plan = {**plan, "inputs": inputs}
+        if o.get("stage") != "measure" or head != o.get("built_head"):
+            if secrets := [x for x in inputs if x["kind"] == "secret"]:
+                extra["measure_secrets"] = {"head": head, "inputs": secrets}
+    return head, plan, error, extra
+
+
 def shown(spec: dict) -> dict:
     """The measurement's plan and its inputs, given or not (never a secret's value), the runs, PR #1, and the
     measurement running now: its number, whose it is and when it started, or None while it is still being set up."""
 
-    from .oneshot_measure import HALTS, has, input_plan   # it imports this module
+    from .oneshot_measure import HALTS, has, input_plan, oneshot_spec, oneshot_smoke   # it imports this module
 
     o = spec["oneshot"]
-    extra = {}
-    plan, error = None, ""
-    if spec.get("worktree") and (o.get("built_head") or o.get("stage") in ("tests", "build")):
-        try:
-            head, plan = input_plan(spec)
-        except (OSError, ValueError) as exc:
-            error = str(exc)
-        if plan and (o.get("stage") != "measure" or head != o.get("built_head")):
-            secrets = [{**x, "given": has(spec, x)} for x in plan["inputs"] if x["kind"] == "secret"]
-            if secrets:
-                extra["measure_secrets"] = {"head": head, "inputs": secrets}
-            plan = None
-    if not o.get("built_head") or not (o.get("measures") or o.get("stage") == "measure"):
+    head, plan, error, extra = screen_plan(spec, input_plan, has)
+    if o.get("stage") not in ("tests", "build", "measure", "review"):
+        plan = None
+    if not plan and not (o.get("built_head") and (o.get("measures") or o.get("stage") == "measure")):
         return extra
-    inputs = [{**x, "given": has(spec, x)} for x in (plan or {}).get("inputs") or []]
     runs = [{k: v for k, v in m.items() if k != "folder"} for m in o.get("measures") or []]
-    return {**extra, "measure": {"plan": plan and {**plan, "inputs": inputs}, "error": error, "runs": runs,
-                        "pr": o.get("pr1"), "head": o["built_head"],
-                        "next": next_step(o),
-                        "running": running_measurement(spec, len(runs) + 1, HALTS.get(spec["repo"])),
-                        "episode_from": o.get("episode_from")}}
+    running = running_measurement(spec, len(runs) + 1, HALTS.get(spec["repo"]))
+    repo = spec["repo"]
+    root = oneshot_spec.existing_folder(repo) / "smoke"
+    at, revision, keys = oneshot_smoke.LAST_KEYS.get(repo, (None, None, {}))
+    if at != head or revision != o.get("smoke_revision"):
+        keys = {}
+    smoke = [smoke_stage(root, s, keys.get(s["id"]), oneshot_smoke.DONE)
+             for s in (plan or {}).get("smoke", {}).get("stages", [])]
+    return {**extra, "measure": {"plan": plan, "error": error, "runs": runs,
+                        "pr": o.get("pr1"), "head": head,
+                        "next": next_step(o), "running": running, "episode_from": o.get("episode_from"),
+                        "smoke_status": smoke, **evaluation_view(o, plan or {}, running)}}
 
 
 class Journal:

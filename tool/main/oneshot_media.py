@@ -72,6 +72,10 @@ def check_verdict(value, schema, duration):
             raise ValueError(f"findings[{i}]: expected 0 <= start <= end <= {duration} seconds")
 
 
+def report_cost(windows, *, direct):
+    return {"usd_source": "direct" if direct else "watch", "usd": round(sum(w["usd"] for w in windows), 6)}
+
+
 def gemini(request, parts, check, price, hide, failure, message):
     usd = 0.0
     for attempt in range(2):
@@ -101,7 +105,7 @@ def turn(store, prompt: str, name: str, check, halt, hide: dict, *, images=(), a
     # A refused evaluation must not write a provider/block stop into the product's build state.
     with tempfile.TemporaryDirectory(prefix="oneshot-media-", ignore_cleanup_errors=True) as directory:
         state = {"models": store.get().get("models"), "spend": store.get().get("spend"), "stage": "watch"}
-        before_usd = (state["spend"] or {}).get("usd", 0)
+        before_usd = oneshot.ledger(state["spend"])["measured_usd"]
         local = oneshot.Store(f"watch:{store.key}", lambda: state, lambda **v: state.update(v) or state,
                               "stage", store.folder / "media-refused", lambda _: True)
         deadline = threading.Event()
@@ -133,4 +137,4 @@ def turn(store, prompt: str, name: str, check, halt, hide: dict, *, images=(), a
             raise Unavailable("미디어 평가가 멈췄다 — " + masked(str(detail), hide))
         if deadline.is_set() or result is None or result is oneshot.CUT:
             raise Unavailable("미디어 평가가 거절되었거나 시간 안에 유효한 판정을 내지 않았다")
-        return {**result, "usd": max(0.0, (state.get("spend") or {}).get("usd", 0) - before_usd)}
+        return {**result, "usd": max(0.0, round(oneshot.ledger(state["spend"])["measured_usd"] - before_usd, 6))}

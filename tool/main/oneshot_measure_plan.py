@@ -47,6 +47,14 @@ def resources(source: dict) -> dict:
     return {"resources": limits}
 
 
+def cost_tier(metric: dict) -> str:
+    default = "owner" if metric.get("person") else "paid_external" if metric.get("calls") else "free_deterministic"
+    tier = metric.get("cost_tier", default)
+    if tier not in ("free_deterministic", "free_local", "paid_external", "owner"):
+        raise ValueError(f"{metric['id']}: `cost_tier`는 free_deterministic, free_local, paid_external, owner 중 하나입니다")
+    return tier
+
+
 def checked(value, spec: dict, path: Path) -> dict:
     """`.wiki/measure.json`, as the server runs it; `ValueError` says what is wrong, in the owner's words."""
 
@@ -148,7 +156,7 @@ def checked(value, spec: dict, path: Path) -> dict:
         covered |= set(map(str, cl))
         metrics.append({"id": m["id"], "what": " ".join(m["what"].split()), "unit": str(m.get("unit") or ""),
                         "requirements": list(map(str, rq)), "calls": list(map(str, cl)), "pass": bound,
-                        "person": m.get("person", False)})
+                        "person": m.get("person", False), "cost_tier": cost_tier(m)})
     if not metrics or len({m["id"] for m in metrics}) != len(metrics):
         raise ValueError("`metrics` 는 id 가 겹치지 않는 하나 이상의 측정값이다")
     person = {m["id"] for m in metrics if m["person"]}
