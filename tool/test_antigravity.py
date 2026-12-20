@@ -9,6 +9,7 @@ import shutil
 import subprocess
 import sys
 import threading
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
 from email.message import Message
 from pathlib import Path
@@ -291,7 +292,9 @@ def http_client():
 
         def ask(config, method="tools/list", params=None, headers=None, payload=None):
             request = payload if payload is not None else {"jsonrpc": "2.0", "id": 1, "method": method, "params": params or {}}
-            timeout = 60 if (params or {}).get("name") == "repo_command" else 4
+            # A cold command may occupy an entire server response window before it can be polled.
+            command = (params or {}).get("name") in ("repo_command", "repo_command_poll")
+            timeout = antigravity.antigravity_commands.MCP_SLICE_SECONDS + 5 if command else 4
             proc.stdin.write(json.dumps({"config": config, "request": request, "headers": headers or {}, "timeout": timeout}) + "\n")
             proc.stdin.flush()
             return replies.get(timeout=timeout + 2)
@@ -803,28 +806,26 @@ def test_coding_command_approval_denial_scope_and_bypass(tmp_path, http_client):
         marker = tmp_path / "coded.txt"
         cmd = f'& "{sys.executable}" -c "import pathlib; pathlib.Path(\'coded.txt\').write_text(\'ok\')"'
         # Denied command does not execute.
-        result_box = []
-        t = threading.Thread(target=lambda: result_box.append(ask(config, "tools/call", {
-            "name": "repo_command", "arguments": {"command": cmd}})))
-        t.start()
-        card = chat._events.get(timeout=5)["event"]
-        assert card.kind == "approval" and card.meta["tool"] == "Bash" and card.meta["session"] is False
-        with pytest.raises(ValueError, match="한 번만"):
-            chat.answer(card.meta["id"], True, "session")
-        assert chat.answer(card.meta["id"], False, "once") is True
-        t.join(timeout=10)
-        assert "error" in result_box[0]["body"] and not marker.exists()
+        request = {"name": "repo_command", "arguments": {"command": cmd}}
+        with ThreadPoolExecutor(max_workers=1) as client:
+            denied = client.submit(ask, config, "tools/call", request)
+            card = chat._events.get(timeout=5)["event"]
+            assert card.kind == "approval" and card.meta["tool"] == "Bash" and card.meta["session"] is False
+            with pytest.raises(ValueError, match="한 번만"):
+                chat.answer(card.meta["id"], True, "session")
+            assert chat.answer(card.meta["id"], False, "once") is True
+            assert "error" in denied.result(timeout=10)["body"] and not marker.exists()
 
-        # Approved once executes inside checkout.
-        result_box.clear()
-        t = threading.Thread(target=lambda: result_box.append(ask(config, "tools/call", {
-            "name": "repo_command", "arguments": {"command": cmd}})))
-        t.start()
-        card = chat._events.get(timeout=5)["event"]
-        assert chat.answer(card.meta["id"], True, "once") is True
-        t.join(timeout=60)
-        assert result_box, "the approved coding command did not return within 60 seconds"
-        assert result_box[0]["status"] == 200 and not result_box[0]["body"]["result"]["isError"]
+            # Approved once executes inside checkout. The HTTP client bounds each request.
+            approved = client.submit(ask, config, "tools/call", request)
+            card = chat._events.get(timeout=5)["event"]
+            assert chat.answer(card.meta["id"], True, "once") is True
+            reply = approved.result()
+        if pending := reply["body"].get("result", {}).get("structuredContent"):
+            assert reply["status"] == 200 and pending["status"] == "running"
+            reply = ask(config, "tools/call", {"name": "repo_command_poll",
+                                               "arguments": {"command_id": pending["command_id"]}})
+        assert reply["status"] == 200 and not reply["body"]["result"]["isError"]
         assert marker.read_text(encoding="utf-8") == "ok"
     finally:
         chat.close()
@@ -1004,14 +1005,17 @@ def test_coding_grep_only_searches_visible_tracked_working_files(tmp_path, monke
     spawn = commands._spawn_confined
 
     def confined(win, sid, argv, cwd, env, **kwargs):
-        # A ceiling that Git cannot match must not send it looking through inaccessible parents.
+        # Neither inaccessible ancestors nor a locked default Git config may affect the private search.
         env.pop("GIT_CEILING_DIRECTORIES", None)
-        return spawn(win, sid, argv, cwd, env, **kwargs)
+        config = Path(env["HOME"]) / ".gitconfig"
+        config.touch()
+        with win.handle(config, access=0x80000000, share=0):
+            return spawn(win, sid, argv, cwd, env, **kwargs)
 
     monkeypatch.setattr(commands, "_spawn_confined", confined)
     result = commands.run({"write": True, "repo": str(tmp_path)}, 'git grep -n -E "changed|text" src/',
                           tmp_path, 30, extra_env=None, permit=lambda: None)
-    assert result == (0, "src/a.py:1:changed\n")
+    assert result == (0, "src/a.py:1:changed\n"), result[1]
 
 
 @pytest.mark.skipif(os.name != "nt", reason="Windows AppContainer and Git")
@@ -1026,7 +1030,7 @@ def test_coding_tools_and_commit_on_assigned_branch(tmp_path, monkeypatch):
             action()
 
     def run(command):
-        code, output = commands.run({"write": True, "repo": str(tmp_path)}, command, tmp_path, 60,
+        code, output = commands.run({"write": True, "repo": str(tmp_path)}, command, tmp_path, commands.DEFAULT_TIMEOUT,
                                     extra_env={"WIKI_AGENT_ROLE": "build", "pytest_addopts": "--strict-markers"}, permit=permit)
         assert code == 0, output
         return output
@@ -1091,7 +1095,7 @@ def test_coding_container_preserves_repo_name_mocks_shell_git_isolation_and_chai
     def git(*args):
         return subprocess.run(["git", "-C", str(repo), *args], check=True, capture_output=True).stdout.strip()
     def run(command):
-        return commands.run({"write": True, "repo": str(repo)}, command, repo, 60,
+        return commands.run({"write": True, "repo": str(repo)}, command, repo, commands.DEFAULT_TIMEOUT,
                             extra_env=None, permit=lambda a=None: a() if a else None)
 
     git("init", "-q", "-b", "assigned")

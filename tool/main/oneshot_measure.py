@@ -419,7 +419,8 @@ def decided(repo: str, store, record: dict, since: tuple, hide: dict[str, str] |
         if halted(repo, store, hide):
             return None
         if changes(repo, since[0]) != since[1] and not getattr(halt, "disk_trip", None):
-            if all(oneshot_needs.has_secret(repo, name) for name in since[0]):
+            # Rotating a key cannot clear a watch verdict or authorize another run over the owner's data.
+            if not record.get("watch") and all(oneshot_needs.has_secret(repo, name) for name in since[0]):
                 record = {**record, "status": "stale", "error": masked("비밀 값이 바뀌어 새 값으로 실측을 다시 시작합니다.", hide)}
                 store.put(measures=[*(store.get().get("measures") or []), record])
                 return lambda: restart_changed(repo, store)

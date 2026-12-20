@@ -360,8 +360,11 @@ def run(win, repo, cwd, command, timeout, *, extra_env, permit, on_output, spawn
             git = shutil.which("git")
             if not git:
                 raise ValueError("코딩 체크아웃의 Git 상태를 읽으려면 Git이 필요합니다")
-            # No-index grep needs no repository. Pin discovery to the empty private folder to avoid parent probes.
-            env.update(GIT_CONFIG_NOSYSTEM="1", GIT_DIR=str(temp))
+            # Keep repository discovery, config and attributes inside the container even for no-index searches.
+            empty_config = temp / "wiki-empty.gitconfig"
+            empty_config.write_bytes(b"")
+            env.update(GIT_CONFIG_NOSYSTEM="1", GIT_CONFIG_GLOBAL=str(empty_config), GIT_ATTR_NOSYSTEM="1",
+                       GIT_DIR=str(temp), GIT_WORK_TREE=str(tree))
             return spawn(win, sid, [git, "grep", "--no-index", "--no-exclude-standard", *grep[0]], tree, env,
                          timeout=remaining(), low_token=False, capabilities=caps, permit=permit, on_output=on_output)
         git_pointer = None
