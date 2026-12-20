@@ -195,7 +195,18 @@ In the fix turn for `oneshot-slice-dag-and-auto-merge`: (1) update `test_slice_h
 
 ## Result
 
-pending — the fix records what it observed here, with the tests and the commit.
+On `5bb9611` (base `13bdde24`), `test_slice_http_api_routes_and_isolation` passed
+but a wrapper around the real `specs.delete_remote_branch` counted zero calls.
+With the revised test on `28467db` (test blob `5701b566`), the same probe counted
+one call for S1. The bare origin held the approved S1 head before
+`GET /api/oneshot/spec/budget`. After HTTP 200 the S1 ref was gone, main still
+pointed at that head, the screen was at split and S2 was active. Returning
+success without deleting the ref made the new absence assertion fail.
+
+The pre-commit run passed 57 cases including the slice file,
+`test_the_remote_branch_goes_only_while_it_stands_on_the_merged_commit`,
+`test_every_server_push_of_commits_goes_through_the_evidence_check` and the
+report handoff tests. The next live review and final verification remain open.
 
 ## Unresolved limits
 

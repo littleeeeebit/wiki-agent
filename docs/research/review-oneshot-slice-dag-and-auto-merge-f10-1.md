@@ -155,7 +155,25 @@ In the Round 8 repair turn: (1) Run all five focused checks named in Round 8 on 
 
 ## Result
 
-pending — the fix records what it observed here, with the tests and the commit.
+On a detached checkout of `5bb9611` (base `13bdde24`), Windows 11, Python
+3.13.9 and pytest 8.3.5 with global Git configuration disabled, seven cases
+passed in 17.57 s across these tests.
+
+- `test_coding_grep_only_searches_visible_tracked_working_files`
+- `test_a_shadow_record_and_a_rotated_langfuse_key_are_redacted_too` (two cases)
+- `test_a_run_counts_an_exit_read_by_its_deadline_and_starts_nothing_once_halted`
+- `test_slices_merge_in_order_and_the_walking_skeleton_unlocks_the_screen_lane`
+- `test_the_remote_branch_goes_only_while_it_stands_on_the_merged_commit`
+- `test_every_server_push_of_commits_goes_through_the_evidence_check`
+
+`python web/tests/oneshot_browser.py` printed seven passes including
+`measurement` using the existing build of the same web sources.
+On the repair tree based on `28467db`,
+`test_repair_report_reaches_the_next_frozen_reviewer_handoff` passed all
+four cases and `test_stale_implementation_report_is_not_presented_as_current_evidence`
+passed both cases. The fixtures delivered current observations and withheld
+those with a different head or revision. The next live reviewer handoff
+remains unobserved.
 
 ## Unresolved limits
 
