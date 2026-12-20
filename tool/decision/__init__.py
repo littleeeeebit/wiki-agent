@@ -23,6 +23,7 @@ writes the key.
 
 from __future__ import annotations
 
+import functools
 import http.client
 import json
 import math
@@ -40,7 +41,7 @@ from .policy import GEMINI, MODEL, MODELS
 
 __all__ = ("Config", "JevError", "MODELS", "MODES", "choice", "config", "env_file", "evaluate", "noul", "probe", "score",
            "DEFER", "STATUSES", "UNSURE", "Cache", "request", "decide", "checked", "final", "settled_by", "Policy",
-           "policy", "verdict", "claims", "CODE_SETTLES",
+           "policy", "verdict", "claims", "CODE_SETTLES", "GEMINI", "second_opinion",
            "FAMILIES", "LIMITS", "save", "settings_file", "MAX_BODY", "wire")
 
 HOST = "api.typesafe.ai"
@@ -107,6 +108,7 @@ class Config:
     # uncertain goes to it (`knowledge.host_decides`). Not a setting: whoever knows the run's model sets it
     # with `dataclasses.replace`; empty is the default Claude backend.
     host: str = ""
+    gemini_key: str = field(default="", repr=False)
 
     def status(self) -> dict:
         """What may be shown or logged: no part of the key."""
@@ -228,9 +230,28 @@ def config(project: str | Path | None = None) -> Config:
     # `mode_source` still says where active came from: a form seeded from it keeps the saved mode.
     canary = mode == "active" and bool(saved["active_projects"]) and (
         project is None or canonical(project) not in saved["active_projects"])
+    gemini_key = settings.pick(found, "GEMINI_API_KEY")[0] if model == MODEL and mode != "off" else ""
     return Config("shadow" if canary else mode, model, key_source, problem, key, mode_source,
                   tuple(saved["disabled_sources"]), {**QUESTION, **saved["limits"]}, tuple(saved["active_projects"]),
-                  canary, file_mode=file_mode)
+                  canary, file_mode=file_mode, gemini_key=gemini_key or "")
+
+
+def second_opinion(cfg: Config, policy_for=None):
+    """Bind the second transport without sending anything or invoking a host."""
+    if cfg.mode == "off" or cfg.model != MODEL or not cfg.gemini_key or not cfg.key or cfg.problem:
+        return None
+    gemini = Config(cfg.mode, GEMINI, "configured", key=cfg.gemini_key)
+
+    def ask(req, names, budget, trace, pol, cache):
+        rule = policy_for(GEMINI) if policy_for else pol
+        sub = request(req["decision_kind"], req["state_en"], {n: req["questions"][n] for n in names},
+                      allowed=req["allowed_candidate_ids"], model=GEMINI, prompt_version=req["prompt_version"],
+                      policy_version=rule.version, normalization_version=req["normalization_version"],
+                      budget=budget, trace_id=req["trace_id"])
+        result = checked(sub, decide(sub, functools.partial(evaluate, gemini), budget, trace, rule, cache))
+        return {**result, "asked": names}
+
+    return ask
 
 
 def noul(text: str) -> dict:

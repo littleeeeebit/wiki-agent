@@ -360,8 +360,12 @@ class DeepSeekSession:
 
         def worker():
             try:
-                result = client.prompt(text, images, on_update=on_update, on_permission=on_permission,
-                                       cancel_event=self._dsh_stop, timeout=timeout)
+                result = client.prompt(
+                    text, images, on_update=on_update, on_permission=on_permission,
+                    cancel_event=self._dsh_stop,
+                    last_activity=lambda: getattr(requests, "last_activity", 0.0),
+                    timeout=timeout,
+                )
                 events.put(("done", result))
             except Exception as exc:
                 events.put(("error", str(exc) or type(exc).__name__))

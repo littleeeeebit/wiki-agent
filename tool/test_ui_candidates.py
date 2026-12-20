@@ -733,6 +733,8 @@ def test_polish_holds_the_composition_in_the_concept_and_builder_requests_and_de
     for bad in ({"summary": "s", "label": "l", "answers": [3]}, {"summary": "s", "answers": []}):
         with pytest.raises(ValueError):
             ui_candidates.candidate_shape(bad, 2)
+    with pytest.raises(ValueError, match=r"\[\]"):
+        ui_candidates.candidate_shape({"summary": "s", "label": "l", "answers": [1]}, 0)
 
 
 def test_an_element_is_lost_when_it_is_gone_or_empty_never_when_its_wording_changes():

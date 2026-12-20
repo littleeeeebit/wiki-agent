@@ -131,8 +131,8 @@ def settled(page) -> None:
 
 def browser(chromium):
     # Chromium owns the ephemeral loopback listener and its temporary profile.
-    return chromium.launch(headless=False, args=["--enable-automation", "--remote-debugging-address=127.0.0.1",
-                                                 "--remote-debugging-port=0"])
+    return chromium.launch(headless=True, channel="chromium",
+                           args=["--enable-automation", "--remote-debugging-address=127.0.0.1", "--remote-debugging-port=0"])
 
 
 def port(browser) -> int:

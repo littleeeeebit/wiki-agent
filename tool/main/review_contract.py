@@ -42,7 +42,7 @@ SHADOW = json.loads((query.ROOT / "tool/prompts/review-shadow.json").read_text(e
 # confidence bar alone recalled 0.77 of the required candidates on the 2026-11-04 calibration families;
 # this, 0.96. A rule of the recorded policy, so a frozen record replays under its own threshold.
 POLICY = decision.Policy("review-contract-shadow-3", {"action": {"confidence": 0.6, "margin": 0.2, "add_at": 0.25}})
-SHADOW_LIMITS = {"seconds": 15, "calls": 1, "candidates": 8}
+SHADOW_LIMITS = {"seconds": 15, "calls": 2, "candidates": 8}
 CONTEXT_CHARS = 24000
 RUBRIC = {name: (query.ROOT / f"tool/prompts/review-{name}.md").read_text(encoding="utf-8").strip()
           for name in ("plan", "code")}
@@ -725,7 +725,8 @@ def shadow(spec: dict, paths: list[str] | None, contract: dict, halt, *, budget=
                                prompt_version=prompt_version, policy_version=POLICY.version,
                                normalization_version=normalization, budget=budget)
         trace = []
-        res = decision.checked(req, decision.decide(req, decisions.transport(cfg), budget, trace, POLICY))
+        res = decision.checked(req, decision.decide(req, decisions.transport(cfg), budget, trace, POLICY,
+                                                    second=decision.second_opinion(cfg)))
         if halt.is_set() and res["status"] in ("decided", "uncertain"):
             out.update(request=req, result=res, frozen_digest=verification.sha({"request": req, "result": res}),
                        context_digest=verification.sha(state_en), policy=POLICY.record(), trace=trace)

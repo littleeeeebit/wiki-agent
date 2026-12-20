@@ -878,6 +878,28 @@ def test_translation_off_sends_nothing():
     assert web.get("/api/switch").json()["translate"] is False
 
 
+def test_maintenance_inherits_the_main_overlay_without_sharing_loop_settings(tmp_path, monkeypatch):
+    from common.paths import onboarding_file
+
+    clone = tmp_path / "maintenance"
+    clone.mkdir()
+    (clone / "maintenance.json").write_text(json.dumps({"main": ".."}), encoding="utf-8")
+    monkeypatch.delenv("WIKI_DATA_HOME", raising=False)
+    main = tmp_path / "raw/chat/main.json"
+    main.parent.mkdir(parents=True)
+    main.write_text('{"translation_mode":"partial","rounds":7}', encoding="utf-8")
+    local = clone / "raw/chat/main.json"
+    local.parent.mkdir(parents=True)
+    local.write_text('{"translation_mode":"full","rounds":2}', encoding="utf-8")
+    monkeypatch.setattr(main_app, "SWITCH", onboarding_file(clone, packaged=False).parent / "raw/chat/main.json")
+    web = client()
+    assert web.get("/api/switch").json()["mode"] == "partial"
+    web.post("/api/switch", json={"mode": "off"}).raise_for_status()
+    monkeypatch.setattr(main_app, "SWITCH", main)
+    assert web.get("/api/switch").json()["mode"] == "off"
+    assert [json.loads(p.read_text(encoding="utf-8"))["rounds"] for p in (main, local)] == [7, 2]
+
+
 @pytest.mark.parametrize("mode", ["off", "full", "partial"])
 def test_translation_modes_persist_and_preserve_loop_settings(mode):
     from main import loop as main_loop

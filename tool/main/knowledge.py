@@ -406,7 +406,7 @@ class Tape:
     source text, so it is written only where somebody asks. Whether a run had
     a fallback is one of its `inputs`; a tape from before it had none."""
 
-    LANES = ("normalize", "split", "decisions", "fallback", "rounds", "clock")
+    LANES = ("normalize", "split", "decisions", "gemini", "fallback", "rounds", "clock")
 
     def __init__(self, data: dict | None = None):
         self.data = {lane: list((data or {}).get(lane, [])) for lane in self.LANES}
@@ -452,7 +452,7 @@ class Flow:
 
     def __init__(self, query: str, brief: str, k: int, *, omitted: dict | None, available: list[str],
                  repo_id: str, graph: bool, model: str, live: bool, budget: Budget, pol: decision.Policy,
-                 evaluate=None, normalize=None, divide=None, first=None, mend=None,
+                 evaluate=None, second=None, normalize=None, divide=None, first=None, mend=None,
                  cache: decision.Cache | None = None, required: bool = False,
                  external: bool = False, tape: Tape | None = None, replay: Tape | None = None, emit=None,
                  audiences: list[str] | None = None, cause: dict | None = None, fallback: bool = False,
@@ -471,6 +471,7 @@ class Flow:
         # Retrieval a caller requires whatever the route says: a direct draft that needed a fact (stage 7).
         self.required = required
         self.evaluate, self.normalize, self.divide, self.first, self.mend = evaluate, normalize, divide, first, mend
+        self.second = second
         self.tape, self.replay = tape, replay
         self.state = "normalize"
         self.started = time.monotonic()
@@ -527,6 +528,9 @@ class Flow:
             self.tape.keep(lane, {"value": value, "calls": used["calls"] - before["calls"],
                                   "tokens": used["tokens"] - before["tokens"]})
         return value
+
+    def gemini(self, *args):
+        return self.outside("gemini", lambda: self.second(*args))
 
     def host(self, state: dict, questions: dict, stage: str) -> dict:
         """The host model's word on what Jev left uncertain (`host_decides`),
@@ -610,19 +614,13 @@ class Flow:
         # analysis row's 17.6 s retrieval (answer-path.md, L1): its judge requests fall back to no one.
         host = self.fallback and (self.analysis_judge or not (kind == "judge" and self.dossier["analysis"]))
         # A replay reads every decision from the tape, the cached ones too.
+        second = self.second if self.replay is None else self.replay.data["gemini"]
         res = decision.checked(req, decision.decide(req, evaluate, self.budget, trace, self.pol,
                                                     None if self.replay is not None else self.cache,
-                                                    self.host if host else None))
-        if record := tracing.jev_call(req, {**res, "cached": True} if replayed.get("cached") else res):
-            self.called(record)
-        if record := tracing.fallback_call(req, res):
-            self.called(record)
-        if res["cached"] and self.tape is not None:
-            self.tape.keep("decisions", {"value": {"answers": res["answers"], "model": res["model"],
-                                                   "usage": res["usage"], "sent": False, "cached": True},
-                                         "calls": 0, "tokens": 0})
+                                                    self.host if host else None, second=self.gemini if second else None))
+        self.record_calls(req, res, replayed.get("cached"))
         self.dossier["decisions"].append({
-            "request_id": req["request_id"], "kind": kind,
+            "request_id": req["request_id"], "kind": kind, "second": res.get("second"),
             "questions": {n: {"decision": q["decision"], "candidate": q["candidate"]}
                           for n, q in questions.items()},
             **{name: res[name] for name in ("status", "reason_code", "answers", "verdicts",
@@ -638,6 +636,17 @@ class Flow:
             if halted == "deadline":
                 raise Exhausted("deadline")
         return res
+
+    def record_calls(self, req, res, replayed_cache):
+        primary = {**res, "cached": True} if replayed_cache else res
+        for record in (tracing.jev_call(req, primary), tracing.second_call(req, res), tracing.fallback_call(req, res)):
+            if record:
+                self.called(record)
+        if res["cached"] and self.tape is not None:
+            original = {**res["answers"], **(res.get("second") or {}).get("original", {})}
+            self.tape.keep("decisions", {"value": {"answers": original, "model": res["model"],
+                                                   "usage": res["usage"], "sent": False, "cached": True},
+                                         "calls": 0, "tokens": 0})
 
     # -- transitions -------------------------------------------------------------------
 
@@ -1034,7 +1043,7 @@ class Flow:
             out = self.outside("rounds", lambda: self.mend(base, result, need, given))
             self.dossier["repairs"].append(out["note"])
             if need == "external" and "fetched" in out["note"]:
-                # The arXiv search, then Jev grading what it returned (`grade_papers`): two requests.
+                # The arXiv search, then each grading request that went out.
                 self.called(tracing.call("research", "code", "arxiv", sent=self.query_en,
                                          outcome="ok" if out["note"]["fetched"] else "failed"))
                 # Each request sent, finished or not when the fetch returned or was abandoned: the
@@ -1044,7 +1053,8 @@ class Flow:
                         self.called(tracing.call("normalize", "translator", "translator", model=translate.MODEL,
                                                  outcome="ok" if entry["status"] in evidence.USABLE else "failed"))
                     elif entry.get("sent"):
-                        self.called(tracing.call("grade", "jev", "jev", model=entry.get("model"),
+                        provider = tracing.decision_provider(entry.get("model_requested"))
+                        self.called(tracing.call("grade", "jev", provider, model=entry.get("model"),
                                                  elapsed_ms=entry.get("elapsed_ms"), tokens=entry.get("usage"),
                                                  outcome="failed" if "error" in entry else
                                                  "ok" if "answers" in entry else "in_flight"))
@@ -1168,6 +1178,8 @@ def prepare(query: str, project: str | Path | None, state: str = "", k: int = 8,
     flow = Flow(**inputs, host=cfg.host, budget=budget, pol=pol, cache=cache if live else None, tape=tape,
                 emit=run.step if run is not None else None,
                 evaluate=watched(run, "jev", functools.partial(decision.evaluate, cfg)),
+                second=decision.second_opinion(cfg, functools.partial(
+                    decision.policy, prompt_version=PROMPT_VERSION, kind_versions=KIND_VERSIONS)),
                 normalize=watched(run, "normalizing", functools.partial(english, project=project)),
                 divide=lambda question, seconds: translate.parts(question, time.monotonic() + seconds),
                 first=lambda req: (retrieve_from_daemon(req, project, min(2.0, budget.left()), start=False,
@@ -1721,7 +1733,7 @@ class Grounding:
                                normalization_version="claims", budget=budget, trace_id=self.run_id)
         res = self.decided(req, budget)
         gen["rejoined"] = {"request_id": req["request_id"], "status": res["status"], "usage": res["usage"],
-                           "answers": res["answers"], "fallback": res["fallback"]}
+                           "answers": res["answers"], "fallback": res["fallback"], "second": res.get("second")}
         if res["status"] not in ("decided", "uncertain"):
             return
         for rid, cids in again.items():
@@ -1738,8 +1750,9 @@ class Grounding:
         host = (lambda state, questions, stage: host_decides(state, questions, stage, self.cancel,
                                                              self.cfg.host)) if self.fallback else None
         res = decision.checked(req, decision.decide(req, self.evaluate, budget, self.trace, self.pol, self.cache,
-                                                    host))
+                                                    host, second=decision.second_opinion(self.cfg, decision.claims.fitted_policy)))
         for record in (tracing.jev_call(req, res, parent=self.run_id),
+                       tracing.second_call(req, res, parent=self.run_id),
                        tracing.fallback_call(req, res, parent=self.run_id)):
             if record:
                 self.called.append(record)
@@ -1835,7 +1848,7 @@ class Grounding:
                                policy_version=self.pol.version, normalization_version="|".join(sorted(versions)),
                                budget=budget, trace_id=self.run_id)
         res = self.decided(req, budget)
-        gen["decision"] = {"request_id": req["request_id"], "policy": self.pol.record(),
+        gen["decision"] = {"request_id": req["request_id"], "policy": self.pol.record(), "second": res.get("second"),
                            **{k: res[k] for k in ("status", "reason_code", "answers", "verdicts", "model", "usage",
                                                   "elapsed_ms", "cached", "fallback")}}
         host = [name for name in res["answers"] if decision.settled_by(res, name) == "host"]
@@ -2488,6 +2501,24 @@ def add_papers(project: str | Path | None, query: str | None = None, ids: list[s
             "papers": [sources.brief(r) | {"relevance": r["relevance"], "error": r["error"]} for r in out]}
 
 
+def grade_scores(cfg, state, questions, trace, budget, stage):
+    """Use the same uncertainty gate for paper and graph scores as for retrieval."""
+    papers = stage == "papers"
+    second = decision.second_opinion(cfg, decision.policy if papers else None)
+    if not second:
+        return decision.evaluate(cfg, state, questions, trace, budget, stage)
+    pol = decision.policy(cfg.model) if papers else decision.Policy(
+        knowledge_graph.POLICY, {"useful": {"no": knowledge_graph.DROP, "yes": knowledge_graph.ADOPT}})
+    typed = {n: {"decision": "useful", "candidate": None, "question": q} for n, q in questions.items()}
+    req = decision.request(stage, state, typed, allowed=[], model=cfg.model, prompt_version=stage,
+                           policy_version=pol.version, normalization_version="", budget=budget)
+    res = decision.checked(req, decision.decide(req, functools.partial(decision.evaluate, cfg), budget, trace, pol,
+                                                second=second))
+    if res["status"] not in ("decided", "uncertain"):
+        raise decision.JevError(res["reason_code"] or res["status"])
+    return res["answers"]
+
+
 def grade_papers(query: str, entries: list[dict], cfg: decision.Config,
                  budget: Budget | None = None, trace: list | None = None) -> tuple[dict[int, float], list]:
     """Jev's relevance of each abstract to the query, to decide what to read.
@@ -2504,7 +2535,7 @@ def grade_papers(query: str, entries: list[dict], cfg: decision.Config,
                                        "including a partial answer or a contradiction? Topic overlap alone is "
                                        "insufficient.") for i in range(len(entries))}
     try:
-        got = decision.evaluate(cfg, state, questions, trace, budget or Budget(**QUESTION), "papers")
+        got = grade_scores(cfg, state, questions, trace, budget or Budget(**QUESTION), "papers")
     except Exception as error:  # noqa: BLE001 — no grade is no ranking, never a rejection
         trace.append({"fallback": type(error).__name__, "reason": getattr(error, "category", "")})
         return {}, trace
@@ -2912,7 +2943,7 @@ def supported(items: list[tuple[dict, dict]], cfg: decision.Config, budget: Budg
     state = {"passages": [{"id": ids[c["chunk_id"]], "heading": c["heading"], "text": english_[c["chunk_id"]]["text"]}
                           for c in chunks if c["chunk_id"] in ids], "claims": claims}
     try:
-        got = decision.evaluate(cfg, state, questions, trace, budget, "graph_support")
+        got = grade_scores(cfg, state, questions, trace, budget, "graph_support")
     except Exception as error:  # noqa: BLE001 — no verdict is no verdict, never a rejection
         trace.append({"fallback": type(error).__name__, "reason": getattr(error, "category", "")})
         return withdrawn
@@ -2960,7 +2991,7 @@ def contradictions(index, repo: str, versions: str, cfg: decision.Config, budget
             "time? A difference of scope or version, or one passage only adding detail, is not a contradiction.")
             for i, (_a, _b, subject, _e, _s) in enumerate(asked)}
         try:
-            got = decision.evaluate(cfg, state, questions, trace, budget, "graph_contradiction")
+            got = grade_scores(cfg, state, questions, trace, budget, "graph_contradiction")
         except Exception as error:  # noqa: BLE001
             trace.append({"fallback": type(error).__name__, "reason": getattr(error, "category", "")})
             continue
@@ -3437,7 +3468,7 @@ def secrets(cfg: decision.Config) -> list[str]:
     A question, a passage or a draft may quote one, and full text goes to
     the record and the trace (reviews of #43, rounds 1 and 2)."""
 
-    return [cfg.key, *translate.keys(), *tracing.secrets()]
+    return [cfg.key, cfg.gemini_key, *translate.keys(), *tracing.secrets()]
 
 
 def scrub(value, cfg: decision.Config):

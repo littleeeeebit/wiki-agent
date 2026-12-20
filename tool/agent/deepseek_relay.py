@@ -23,6 +23,7 @@ import shutil
 import ssl
 import tempfile
 import threading
+import time
 import urllib.parse
 
 import h11
@@ -143,6 +144,17 @@ def rewritten_json(raw: bytes, key: str, observe=None) -> bytes:
         raise TooDeep from exc
 
 
+class TurnRequests(list):
+    """Per-turn usage list that also tracks the monotonic timestamp of the last upstream progress."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.last_activity: float = 0.0
+
+    def touch(self, at: float | None = None) -> None:
+        self.last_activity = time.monotonic() if at is None else at
+
+
 class TooDeep(ValueError):
     """JSON nested past what the scrubber can read: the answer is refused, or the stream ends, rather than passed on
     scrubbed only literally."""
@@ -155,17 +167,22 @@ class Events:
     the fields read here are the fields any of them reads, blank lines included. A CR is a line end at once; an LF right after it, even in the next chunk,
     is dropped. A BOM split across chunks waits for its last byte."""
 
-    def __init__(self, key: str, usage=None):
+    def __init__(self, key: str, usage=None, on_activity=None):
         self.usage = usage
+        self.on_activity = on_activity
         self.provisional = {}
         self.key, self.pending, self.after_cr = key, b"", False
         self.line_start, self.held = True, b""   # at the start of a line; the first bytes of a BOM seen there
         self.broken = False   # an event could not go on: the stream ends after the events before it
 
     def _observe(self, value):
-        if self.usage is None or not isinstance(value, dict):
+        if not isinstance(value, dict):
             return
         kind = value.get("type")
+        if self.on_activity is not None and kind not in (None, "ping", "error"):
+            self.on_activity()
+        if self.usage is None:
+            return
         if kind == "error":
             self._invalidate()
         elif kind == "message_stop":
@@ -301,7 +318,7 @@ class Relay:
         self.upstream_port = parts.port or (443 if self.tls else 80)
         self.env = env
         self.token = secrets.token_urlsafe(32)
-        self._turns: dict[str, list[dict]] = {}
+        self._turns: dict[str, TurnRequests] = {}
         self._lock = threading.Lock()
         self.tasks: set[asyncio.Task] = set()
         self.writers: set[asyncio.StreamWriter] = set()   # until their transport is gone, not just their task
@@ -347,7 +364,7 @@ class Relay:
     @contextmanager
     def measure(self, token: str):
         """A session token is valid only during its current turn. In-flight replies keep their original bucket."""
-        requests = []
+        requests = TurnRequests()
         with self._lock:
             self._turns[token] = requests
         try:
@@ -356,7 +373,7 @@ class Relay:
             with self._lock:
                 self._turns.pop(token)
 
-    def _admit(self, headers: list[tuple[str, str]]) -> list[dict] | None:
+    def _admit(self, headers: list[tuple[str, str]]) -> TurnRequests | None:
         """The request carries the token, at most once in each credential header, and no other credential."""
 
         given = {name: [v for k, v in headers if k == name]
@@ -368,7 +385,7 @@ class Relay:
         if not all(v in (token, f"Bearer {token}") for v in sent):
             return None
         if token == self.token:
-            return []
+            return TurnRequests()
         with self._lock:
             return self._turns.get(token)
 
@@ -505,7 +522,7 @@ class Relay:
             if method == "POST" and path.partition("?")[0] == "/v1/messages" and reply.status_code == 200:
                 usage = {}
                 turn.append(usage)
-            await self._stream(conn, writer, reply, next_up, key, usage)
+            await self._stream(conn, writer, reply, next_up, key, usage, on_activity=getattr(turn, "touch", None))
         except (OSError, asyncio.TimeoutError, h11.ProtocolError) as exc:
             if conn.our_state is h11.SEND_RESPONSE:
                 await answer(conn, writer, 502, f"DeepSeek 에 닿지 못했다 — {type(exc).__name__}")
@@ -513,7 +530,26 @@ class Relay:
         finally:
             up_writer.transport.abort()
 
-    async def _stream(self, conn, writer, reply: h11.Response, next_up, key: str, usage) -> None:
+    async def _stream_json(self, conn, writer, start: h11.Response, chunks, key: str, usage, on_activity) -> None:
+        body = bytearray()   # one JSON answer, cleaned whole before a byte of it goes out
+        async for chunk in chunks():
+            body += chunk
+            if len(body) > LONGEST_BODY:
+                return await answer(conn, writer, 502, "DeepSeek 의 답이 너무 크다 — 넘기지 않는다")
+        # What is not plainly JSON the scrubber cannot read the way a client might: it does not go on. Written
+        # again before any of the answer is sent.
+        try:
+            cleaned = clean_body(bytes(body), key, usage)
+        except ValueError:
+            return await answer(conn, writer, 502, "DeepSeek 의 답이 읽을 수 있는 JSON 이 아니다 — 넘기지 않는다")
+        if on_activity is not None:
+            on_activity()
+        writer.write(conn.send(start))
+        await send_body(writer, conn, cleaned)
+        writer.write(conn.send(h11.EndOfMessage()))
+        return await drained(writer)
+
+    async def _stream(self, conn, writer, reply: h11.Response, next_up, key: str, usage, on_activity=None) -> None:
         async def chunks():
             while isinstance(event := await next_up(), h11.Data):
                 yield bytes(event.data)
@@ -536,24 +572,10 @@ class Relay:
             return await answer(conn, writer, 502, "DeepSeek 의 답 형식이 모호하거나 압축돼 있다 — 넘기지 않는다")
         start = h11.Response(status_code=reply.status_code, headers=octets(kept + [("connection", "close")]))
         if kind != "text/event-stream":
-            body = bytearray()   # one JSON answer, cleaned whole before a byte of it goes out
-            async for chunk in chunks():
-                body += chunk
-                if len(body) > LONGEST_BODY:
-                    return await answer(conn, writer, 502, "DeepSeek 의 답이 너무 크다 — 넘기지 않는다")
-            # What is not plainly JSON the scrubber cannot read the way a client might: it does not go on. Written
-            # again before any of the answer is sent.
-            try:
-                cleaned = clean_body(bytes(body), key, usage)
-            except ValueError:
-                return await answer(conn, writer, 502, "DeepSeek 의 답이 읽을 수 있는 JSON 이 아니다 — 넘기지 않는다")
-            writer.write(conn.send(start))
-            await send_body(writer, conn,cleaned)
-            writer.write(conn.send(h11.EndOfMessage()))
-            return await drained(writer)
+            return await self._stream_json(conn, writer, start, chunks, key, usage, on_activity)
         writer.write(conn.send(start))
         await drained(writer)
-        events = Events(key, usage)
+        events = Events(key, usage, on_activity=on_activity)
         async for chunk in chunks():
             ready = events.feed(chunk)   # a whole event goes on the moment it is complete
             if ready:

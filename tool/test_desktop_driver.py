@@ -28,7 +28,7 @@ def python(code):
 
 
 def test_the_main_window_is_sized_to_the_card_shot_and_read(tmp_path):
-    with desktop_session.look(tmp_path, "tk") as look:
+    with desktop_session.look(tmp_path, "tk", own=True) as look:
         look.start("app", python(WINDOW), tmp_path)
         report = desktop_driver.drive(look, "app", (640, 480), [], settle_ms=500)
 
@@ -45,7 +45,7 @@ def test_the_main_window_is_sized_to_the_card_shot_and_read(tmp_path):
 
 def test_without_shots_each_state_is_read_and_no_window_is_shot(tmp_path):
     # The owner's desktop round's mode (plan 9e5b): PrintWindow is never called there, so nothing is shot.
-    with desktop_session.look(tmp_path, "tk") as look:
+    with desktop_session.look(tmp_path, "tk", own=True) as look:
         look.start("app", python(WINDOW), tmp_path)
         report = desktop_driver.drive(look, "app", (640, 480), [], settle_ms=500, shoot=False)
     start = report["states"][0]
@@ -61,7 +61,7 @@ LATER = ("import pathlib, subprocess, sys, time; marker = pathlib.Path(sys.argv[
 
 
 def test_a_window_a_later_child_of_the_app_opens_is_the_apps(tmp_path):
-    with desktop_session.look(tmp_path, "later") as look:
+    with desktop_session.look(tmp_path, "later", own=True) as look:
         root = look.start("app", [sys.executable, "-c", LATER, str(look.folder)], tmp_path)
         report = desktop_driver.drive(look, "app", (640, 480), [], settle_ms=500)
 
@@ -87,7 +87,7 @@ second = tkinter.Tk(); second.title("two"); second.after(60000, second.destroy);
 
 
 def test_a_main_window_replaced_after_its_choice_is_a_refusal_before_any_action(tmp_path):
-    with desktop_session.look(tmp_path, "swapped") as look:
+    with desktop_session.look(tmp_path, "swapped", own=True) as look:
         look.start("app", [sys.executable, "-c", SWAPPED, str(look.folder)], tmp_path)
         report = desktop_driver.drive(look, "app", (640, 480), [{"name": "go", "action": "invoke", "id": "go"}],
                                       settle_ms=3000)
@@ -98,7 +98,7 @@ def test_a_main_window_replaced_after_its_choice_is_a_refusal_before_any_action(
 
 
 def test_two_candidate_windows_at_startup_are_a_refusal(tmp_path):
-    with desktop_session.look(tmp_path, "two") as look:
+    with desktop_session.look(tmp_path, "two", own=True) as look:
         look.start("app", python(TWO), tmp_path)
         report = desktop_driver.drive(look, "app", (640, 480), [], settle_ms=500)
 
@@ -111,7 +111,7 @@ OWNED = ("import tkinter; root = tkinter.Tk(); root.title('main'); dialog = tkin
 
 
 def test_a_window_the_main_window_owns_at_startup_is_no_candidate_and_is_shot_with_the_state(tmp_path):
-    with desktop_session.look(tmp_path, "owned") as look:
+    with desktop_session.look(tmp_path, "owned", own=True) as look:
         look.start("app", python(OWNED), tmp_path)
         report = desktop_driver.drive(look, "app", (640, 480), [], settle_ms=500)
 
@@ -126,7 +126,7 @@ def test_a_window_the_main_window_owns_at_startup_is_no_candidate_and_is_shot_wi
 def test_a_halt_while_the_driver_runs_ends_it_at_once(tmp_path):
     reads = []   # the driver's start reads it twice, as it is recorded and just before it runs; its watch then finds it set
     halt = types.SimpleNamespace(is_set=lambda: reads.append(1) or len(reads) > 2)
-    with desktop_session.look(tmp_path, "halt") as look:
+    with desktop_session.look(tmp_path, "halt", own=True) as look:
         look.start("app", python(NONE), tmp_path)   # no window: the driver would wait out its first-window wait
         started = time.monotonic()
         report = desktop_driver.drive(look, "app", (640, 480), [], wait=30, settle_ms=200, halt=halt)
@@ -134,11 +134,11 @@ def test_a_halt_while_the_driver_runs_ends_it_at_once(tmp_path):
 
 
 def test_an_app_that_shows_no_window_is_a_refusal(tmp_path):
-    with desktop_session.look(tmp_path, "none") as look:
+    with desktop_session.look(tmp_path, "none", own=True) as look:
         look.start("app", python(NONE), tmp_path)
         report = desktop_driver.drive(look, "app", (640, 480), [], wait=2, settle_ms=200)
 
-    assert report["refusal"] == "the app showed no window on the owner's desktop"
+    assert report["refusal"] == "the app showed no window on the assigned desktop"
 
 
 STAND_IN = """
@@ -165,7 +165,7 @@ def stand_in(tmp_path, monkeypatch, script):
     monkeypatch.setattr(desktop_driver, "SCRIPT", path)
     monkeypatch.setattr(desktop_driver, "PHASE_SECONDS", 1)
     monkeypatch.setattr(desktop_driver, "arguments", lambda script_, request: [str(script_), json.dumps(script), str(request)])
-    with desktop_session.look(tmp_path, "stand_in") as look:
+    with desktop_session.look(tmp_path, "stand_in", own=True) as look:
         look.start("app", python(NONE), tmp_path)
         began = time.monotonic()
         report = desktop_driver.drive(look, "app", (640, 480), [], wait=30, settle_ms=0)
@@ -246,7 +246,7 @@ def test_a_wpf_list_counts_the_items_its_read_did_not_reach(tmp_path, kind, virt
 
     script = tmp_path / "lists.ps1"
     script.write_text(WPF_LISTS, encoding="utf-8")
-    with desktop_session.look(tmp_path, f"{kind}-{virtual}") as look:
+    with desktop_session.look(tmp_path, f"{kind}-{virtual}", own=True) as look:
         look.start("app", [str(desktop_driver.POWERSHELL), "-NoProfile", "-ExecutionPolicy", "Bypass", "-File",
                            str(script), kind, virtual], tmp_path)
         report = desktop_driver.drive(look, "app", (400, 300), [], wait=30, settle_ms=1000)
@@ -279,7 +279,7 @@ def test_a_container_that_only_scrolls_leaves_its_read_not_whole_while_it_scroll
 
     script = tmp_path / "scroller.ps1"
     script.write_text(WPF_SCROLLER, encoding="utf-8")
-    with desktop_session.look(tmp_path, f"scroller-{rows}") as look:
+    with desktop_session.look(tmp_path, f"scroller-{rows}", own=True) as look:
         look.start("app", [str(desktop_driver.POWERSHELL), "-NoProfile", "-ExecutionPolicy", "Bypass", "-File",
                            str(script), str(rows)], tmp_path)
         report = desktop_driver.drive(look, "app", (400, 300), [], wait=30, settle_ms=1000)
@@ -380,7 +380,7 @@ def test_an_owned_window_that_carries_the_id_is_no_second_target_in_the_main_win
     script = tmp_path / "owned.ps1"
     script.write_text(WPF_OWNED, encoding="utf-8")
     step = {"name": "try", "action": "invoke", "id": "open-search", "expect": {"id": "open-search"}}
-    with desktop_session.look(tmp_path, "owned-id") as look:
+    with desktop_session.look(tmp_path, "owned-id", own=True) as look:
         look.start("app", [str(desktop_driver.POWERSHELL), "-NoProfile", "-ExecutionPolicy", "Bypass", "-File",
                            str(script)], tmp_path)
         report = desktop_driver.drive(look, "app", (400, 300), [step], wait=20, settle_ms=800)
@@ -406,7 +406,7 @@ def test_a_check_reads_a_controls_value_and_toggle_state_after_its_steps(tmp_pat
     script.write_text(WPF_FORM, encoding="utf-8")
     steps = [{"name": "type", "action": "set_value", "id": "source", "value": "안녕", "expect": {"id": "source", "value": "안녕"}},
              {"name": "on", "action": "toggle", "id": "translate-on", "expect": {"id": "translate-on", "toggle": want}}]
-    with desktop_session.look(tmp_path, f"form-{want}") as look:
+    with desktop_session.look(tmp_path, f"form-{want}", own=True) as look:
         look.start("app", [str(desktop_driver.POWERSHELL), "-NoProfile", "-ExecutionPolicy", "Bypass", "-File",
                            str(script)], tmp_path)
         report = desktop_driver.drive(look, "app", (400, 300), steps, wait=30, settle_ms=800)
@@ -423,7 +423,7 @@ def test_a_steps_baseline_and_before_state_are_read_with_its_target_found_just_b
     steps = [{"name": "one", "action": "set_value", "id": "source", "value": "a", "baseline": str(there)},
              {"name": "two", "action": "set_value", "id": "source", "value": "b", "before": True,
               "baseline": str(tmp_path / "none.txt")}]
-    with desktop_session.look(tmp_path, "baseline") as look:
+    with desktop_session.look(tmp_path, "baseline", own=True) as look:
         look.start("app", [str(desktop_driver.POWERSHELL), "-NoProfile", "-ExecutionPolicy", "Bypass", "-File",
                            str(script)], tmp_path)
         report = desktop_driver.drive(look, "app", (400, 300), steps, wait=30, settle_ms=300)
@@ -448,7 +448,7 @@ def test_a_report_file_that_is_not_utf8_has_no_baseline_text(tmp_path):
     script, bad = tmp_path / "form.ps1", tmp_path / "bad.txt"
     script.write_text(WPF_FORM, encoding="utf-8")
     bad.write_bytes(b"\xffapple river garden")
-    with desktop_session.look(tmp_path, "badtext") as look:
+    with desktop_session.look(tmp_path, "badtext", own=True) as look:
         look.start("app", [str(desktop_driver.POWERSHELL), "-NoProfile", "-ExecutionPolicy", "Bypass", "-File",
                            str(script)], tmp_path)
         report = desktop_driver.drive(look, "app", (400, 300), [
@@ -478,7 +478,7 @@ def test_an_id_that_is_not_whole_utf16_leaves_its_window_read_not_whole(tmp_path
     script = tmp_path / "form.ps1"   # the app names its control `seen` + U+D800, which UTF-8 would carry as U+FFFD
     script.write_text(WPF_FORM.replace('$A::SetAutomationId($box, "source")',
                                        '$A::SetAutomationId($box, "seen" + [char]0xD800)'), encoding="utf-8")
-    with desktop_session.look(tmp_path, "badid") as look:
+    with desktop_session.look(tmp_path, "badid", own=True) as look:
         look.start("app", [str(desktop_driver.POWERSHELL), "-NoProfile", "-ExecutionPolicy", "Bypass", "-File",
                            str(script)], tmp_path)
         report = desktop_driver.drive(look, "app", (400, 300), [
@@ -581,7 +581,7 @@ def test_a_value_that_is_not_whole_utf16_is_read_as_unknown_never_with_a_replace
     script.write_text(WPF_FORM.replace('$A::SetName($box, "원문")',
                                        '$A::SetName($box, "원문"); $box.Text = "apple " + [char]0xD800 + "river"'),
                       encoding="utf-8")
-    with desktop_session.look(tmp_path, "surrogate") as look:
+    with desktop_session.look(tmp_path, "surrogate", own=True) as look:
         look.start("app", [str(desktop_driver.POWERSHELL), "-NoProfile", "-ExecutionPolicy", "Bypass", "-File",
                            str(script)], tmp_path)
         report = desktop_driver.drive(look, "app", (400, 300), [
@@ -600,7 +600,7 @@ def test_a_documents_text_is_read_whole_or_marked_unknown_past_the_bound(tmp_pat
         "$A::SetName($rich, 'log'); $rich.Document.Blocks.Clear(); "
         f"$rich.Document.Blocks.Add((New-Object System.Windows.Documents.Paragraph((New-Object System.Windows.Documents.Run(('x' * {length - 12}) + 'token s3cr3t'))))); "
         "[void]$panel.Children.Add($rich); [void]$panel.Children.Add($box)"), encoding="utf-8")
-    with desktop_session.look(tmp_path, f"rich-{length}") as look:
+    with desktop_session.look(tmp_path, f"rich-{length}", own=True) as look:
         look.start("app", [str(desktop_driver.POWERSHELL), "-NoProfile", "-ExecutionPolicy", "Bypass", "-File",
                            str(script)], tmp_path)
         report = desktop_driver.drive(look, "app", (400, 300), [], wait=30, settle_ms=800)
@@ -694,7 +694,7 @@ def test_a_driver_that_exits_after_an_intermediate_report_leaves_a_finding(tmp_p
 
 
 def test_a_key_that_is_not_one_plain_component_is_refused_before_any_path(tmp_path):
-    with desktop_session.look(tmp_path, "keys") as look:
+    with desktop_session.look(tmp_path, "keys", own=True) as look:
         look.start("app", python(NONE), tmp_path)
         evidence = sorted(path.name for path in (look.folder / "evidence").iterdir())
         folders = list(look.record["folders"])
@@ -821,7 +821,7 @@ def test_the_request_names_the_apps_job_not_its_pids(tmp_path, monkeypatch):
         seen.update(json.loads((look.folder / "evidence" / key / "request.json").read_text(encoding="utf-8")))
         raise desktop_session.Refused("stop here")
 
-    with desktop_session.look(tmp_path, "request") as look:
+    with desktop_session.look(tmp_path, "request", own=True) as look:
         look.start("app", python(NONE), tmp_path)
         name = look.jobs["app"].name
         monkeypatch.setattr(desktop_session.Look, "start", starting)
@@ -840,7 +840,7 @@ FIXTURE = desktop_driver.Path(__file__).parent.parent / "docs" / "research" / "o
 @pytest.mark.skipif(sys.platform != "win32" or not __import__("os").environ.get("WIKI_DESKTOP_EDGE"),
                     reason="a real Edge run, on request: WIKI_DESKTOP_EDGE=1")
 def test_the_edge_fixture_is_driven_through_a_pattern_and_its_cleanup_is_proven(tmp_path):
-    with desktop_session.look(tmp_path, "edge") as look:
+    with desktop_session.look(tmp_path, "edge", own=True) as look:
         profile = look.reserve("edge")
         look.start("app", [EDGE, f"--user-data-dir={profile}", "--no-first-run", "--lang=en-US", "--force-renderer-accessibility",
                            "--window-size=800,600", f"--app={FIXTURE.as_uri()}"], tmp_path)

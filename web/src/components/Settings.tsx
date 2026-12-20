@@ -205,7 +205,7 @@ export function Settings({ sw, theme, options, loop, onSwitch, onTheme, onLoop, 
           </Row>
         </Part>}
         {sound && <Part title="실측">
-          <Row label="실측 프로그램 소리 끄기" note="자동 실측 중에도 프로그램 창은 열립니다. 직접 실측할 때는 소리가 납니다.">
+          <Row label="실측 프로그램 소리 끄기" note="자동 실측은 별도 데스크톱에서 실행됩니다. 직접 실측할 때는 내 화면에 창이 열리고 소리가 납니다.">
             <input type="checkbox" role="switch" aria-label="실측 프로그램 소리 끄기" className="size-4 accent-primary"
               checked={sound.muted} onChange={(e) => setSound({ muted: e.target.checked })} />
           </Row>
@@ -402,7 +402,7 @@ function JevPart({ onEdited }: { onEdited: Dispatch<SetStateAction<(() => Promis
           ))}
         </div>
       </fieldset>
-      <Row label="사용할 모델" note={model === 'gemini-decision-2' ? 'Google Gemini API 키를 사용합니다.' : 'TypeSafe API 키를 사용합니다.'}>
+      <Row label="사용할 모델" note={model === 'gemini-decision-2' ? 'Google Gemini API 키를 사용합니다.' : 'TypeSafe API 키를 사용합니다. Gemini 키가 있으면 Jev가 확신하지 못한 질문과 판단에 필요한 입력을 Google에 보내 한 번 더 확인합니다.'}>
         <select aria-label="사용할 모델" className={field} value={model} disabled={working === 'probe'}
           onChange={(e) => setModel(e.target.value)}>
           {!jev.models.includes(jev.model) && <option value={jev.model}>{jev.model}</option>}

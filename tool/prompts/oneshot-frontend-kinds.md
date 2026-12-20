@@ -8,8 +8,7 @@ web screen's mock page and shoots it in a browser. For each native kind, the
 Android app and the PC app, it unpacks the repository's HEAD into a scratch
 folder of that kind's own, adds that kind's mock files, runs that kind's
 preview command there, and keeps only the pictures: the Android preview with
-no emulator, the PC preview in a look on the owner's desktop, where they
-see it.
+no emulator, the PC preview on a private desktop.
 
 ## What you receive
 
@@ -73,7 +72,7 @@ never repeated.
   Electron, its pages rendered by a screenshot of a headed browser window,
   never a headless one; for WinUI or
   WPF, a snapshot of each screen shown in a window of its own. Each screen
-  is shown in a window on the owner's display, for at least a second, while
+  is shown in a window on the private desktop for at least a second while
   it is shot; a preview that shows no window there is refused, whatever it
   drew. A feature's control has the
   `AutomationId` `feature:<id>` (a web view element's `id`, or XAML's

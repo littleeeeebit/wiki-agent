@@ -65,7 +65,7 @@ validator remains available for checks; it does not gate normal conversation.
 | --- | --- | --- |
 | `TYPESAFE_API_KEY` | The hub's `.env` | The key; never displayed or traced |
 | `WIKI_JEV_MODE` | `.env`, overridden by the app's saved settings | `off`, `shadow` or `active` |
-| `WIKI_JEV_MODEL` | `.env` | Classification model, default `jev-1.14.0`. A model selected in Settings overrides this value for new runs. `jev-1.14.0` uses `TYPESAFE_API_KEY`. Selecting `gemini-decision-2` sends the same decision inputs to the [Google Decisions API](https://aistudio.google.com/docs/decisions-api) with `GEMINI_API_KEY`. |
+| `WIKI_JEV_MODEL` | `.env` | Classification model, default `jev-1.14.0`. Settings override this value for new runs. Jev uses `TYPESAFE_API_KEY`. When `GEMINI_API_KEY` is available, both active and shadow runs send only uncertain questions with their shared input state to [Google Decisions](https://aistudio.google.com/docs/decisions-api) for one `gemini-decision-2` pass within the same budget. Confident answers and failed requests skip this pass. Remaining doubts follow the usual host or code path. Selecting Gemini directly uses only Gemini. |
 | `WIKI_GRAPH_RETRIEVAL` | `.env` | `off` restores RRF alone |
 | Mode, disabled source families, limits, canary checkouts | `raw/jev/settings.json`, written by the app's settings and `tool/eval/rollout.py` | Read by each new run; a run in flight keeps its own |
 | `LANGFUSE_*` | `.env` | Where run traces go (`tool/main/tracing.py`) |

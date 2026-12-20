@@ -180,6 +180,7 @@ def session(tmp_path: Path, job: Job, seen: dict):
     class Look:
         def __init__(self, root, name, disposable, own):
             self.folder, self.jobs, self.record = Path(root) / name, {}, {"jobs": {}}
+            self.record["desktop"] = "wiki-look-test" if own else None
             (self.folder / "evidence").mkdir(parents=True)
             seen.update(disposable=disposable, own=own)
 
@@ -221,9 +222,10 @@ def test_the_frozen_program_starts_with_its_data_the_inputs_and_whose_measuremen
             patch.object(product, "answers", lambda url: next(answers)), \
             patch.object(product, "vouched", lambda pids, url, status=False: pids == {4242}):
         with product.running(s, plan, tree, env, halt, tmp_path / "out" / "serve.log", {}, "auto") as build:
-            assert not job.ended
+            assert not job.ended and halt.measure_desktop == "wiki-look-test"
+    assert halt.measure_desktop is None
     data = product.folder(s) / "data"
-    assert seen["disposable"] and not seen["own"] and seen["key"] == "app"   # the owner's desktop, as every launch
+    assert seen["disposable"] and seen["own"] and seen["key"] == "app"
     assert Path(seen["argv"][0]).name == "app.exe" and product.folder(s) in Path(seen["argv"][0]).parents
     assert seen["argv"][1:] == ["--data", str(data)] and data.is_dir()
     assert seen["extra"]["ONESHOT_MEASURE"] == "auto" and seen["extra"]["BUDGET_URL"] == "https://example.test/live"
@@ -303,10 +305,10 @@ def test_the_servers_own_launch_is_muted_only_by_the_owners_setting_and_a_failed
         return seen, job, build
 
     seen, job, build = launch("auto")   # the measurement's and `serve_check`'s: `auto`, heard by default
-    assert not seen["own"] and Watch.made == []
+    assert seen["own"] and Watch.made == []
     assert product.save_muted(True) is True and product.muted() is True
     seen, job, build = launch("auto")
-    assert not seen["own"] and Watch.made[0].job is job   # the owner's desktop, muted
+    assert seen["own"] and Watch.made[0].job is job
     assert Watch.made[0].stopped == (True, False)   # after the program ended, before the look closes
     seen, _, _ = launch("owner", passed=build)   # the owner's round: always heard, whatever the setting
     assert not seen["own"] and Watch.made == []
@@ -562,7 +564,7 @@ def test_the_builds_check_starts_a_set_up_program_again_and_refuses_setup_done_t
 
 def test_the_builds_check_and_the_servers_measurement_launch_on_their_own_desktop_and_keep_the_logs(
         with_person, tmp_path, monkeypatch):
-    """Both launch on the owner's desktop, muted only by the owner's setting (the launch test above)."""
+    """Both launch on a private desktop and follow the owner's sound setting."""
 
     tree, sent = with_person
     monkeypatch.setattr(oneshot_logs.tempfile, "gettempdir", lambda: str(tmp_path))

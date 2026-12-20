@@ -378,7 +378,8 @@ def ask(point: str, options: dict[str, str], state: dict, cfg: decision.Config, 
     # a form choice's doubt runs code's baseline instead.
     host = (lambda s, q, stage: knowledge.host_decides(s, q, stage, budget.cancel, cfg.host)) \
         if knowledge.falls_back(cfg) and point in PROMPTS else None
-    res = decision.checked(req, decision.decide(req, transport(cfg), budget, [], pol, None, host))
+    res = decision.checked(req, decision.decide(req, transport(cfg), budget, [], pol, None, host,
+                                                second=decision.second_opinion(cfg)))
     picked = res["selected_candidate_ids"]
     return {"request_id": req["request_id"], "status": res["status"], "reason": res["reason_code"],
             "answer": res["answers"].get("action"), "verdict": res["verdicts"].get("action"),
@@ -386,6 +387,7 @@ def ask(point: str, options: dict[str, str], state: dict, cfg: decision.Config, 
             "elapsed_ms": res["elapsed_ms"], "fallback": res["fallback"],
             "by": decision.settled_by(res, "action") if "action" in res["answers"] else None,
             "call": tracing.jev_call(req, res, state_revision=revision, retry_of=retry_of),
+            "second": res.get("second"), "second_call": tracing.second_call(req, res, state_revision=revision),
             "fallback_call": tracing.fallback_call(req, res, state_revision=revision)}
 
 
@@ -623,8 +625,9 @@ def said(pick: Pick) -> str:
     rec = pick.record
     if rec is None:
         return ""
-    if rec["basis"] == "jev":
-        return f"Jev 확신 {rec['jev']['answer']['confidence']:.2f}"
+    if rec["basis"] in ("jev", decision.GEMINI):
+        model = "Jev" if rec["basis"] == "jev" else "Gemini"
+        return f"{model} 확신 {rec['jev']['answer']['confidence']:.2f}"
     return {"deferred": "Jev 가 미룸 — 원래 순서", "uncertain": "Jev 가 확실하지 않음 — 원래 순서",
             "invalidated": "제안이 두 번 낡음 — 원래 순서"}.get(rec["basis"], f"Jev 판정 없음({rec['basis']}) — 원래 순서")
 

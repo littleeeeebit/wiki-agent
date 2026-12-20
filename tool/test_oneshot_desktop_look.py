@@ -195,6 +195,7 @@ def test_the_frozen_program_is_started_for_each_state_with_its_settings_and_the_
     import desktop_session
     [session] = (looks / "looks").iterdir()
     record = desktop_session.load(session)
+    assert record["desktop"].startswith("wiki-look-")
     assert record["state"] == "proven" and record["proof"]["clean"], record
     assert not any(p.name.startswith("data") for p in session.iterdir())   # each `{data}` folder removed
 
@@ -204,7 +205,7 @@ def test_a_look_whose_clean_teardown_ends_past_its_deadline_goes_back_to_the_bui
     import desktop_session
 
     @contextmanager
-    def slow(root, name, disposable=False):
+    def slow(root, name, disposable=False, own=False):
         yield type("Look", (), {"folder": tmp_path})()
         monkeypatch.setattr(pc_look, "LOOK_SECONDS", 0)   # the clock crosses the deadline while the desktop ends
 
@@ -222,7 +223,7 @@ def test_a_look_whose_cleanup_is_not_proven_stops_the_stage(tmp_path):
     import desktop_session
 
     @contextmanager
-    def held(root, name, disposable=False):
+    def held(root, name, disposable=False, own=False):
         yield type("Look", (), {"folder": tmp_path})()
         raise desktop_session.Refused("the desktop look is held: pid 4 is still running")
 

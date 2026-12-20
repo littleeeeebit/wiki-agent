@@ -492,6 +492,23 @@ class DshAcpClient:
             on_update(update)
         return True
 
+    def _extend_deadline(
+        self,
+        deadline: float,
+        timeout: float,
+        waiting: bool,
+        cancelled: bool,
+        last_activity,
+    ) -> tuple[float, bool]:
+        if cancelled:
+            return deadline, waiting
+        if waiting or self._pending_permissions:
+            waiting = bool(self._pending_permissions)
+            deadline = time.monotonic() + timeout + (0.2 if waiting else 0)
+        if last_activity is not None and (active := last_activity()):
+            deadline = max(deadline, active + timeout)
+        return deadline, waiting
+
     def prompt(
         self,
         text: str,
@@ -500,6 +517,7 @@ class DshAcpClient:
         on_update=None,
         on_permission=None,
         cancel_event: threading.Event | None = None,
+        last_activity=None,
         timeout: float = 600.0,
     ) -> dict:
         if not self.id:
@@ -523,9 +541,7 @@ class DshAcpClient:
                 self.cancel()
                 cancelled = True
                 deadline = min(deadline, time.monotonic() + 3.0)
-            if not cancelled and (waiting or self._pending_permissions):
-                waiting = bool(self._pending_permissions)
-                deadline = time.monotonic() + timeout + (0.2 if waiting else 0)
+            deadline, waiting = self._extend_deadline(deadline, timeout, waiting, cancelled, last_activity)
             msg = self._poll(deadline, step=0.2)
             if msg is False:
                 continue

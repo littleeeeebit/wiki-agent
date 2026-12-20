@@ -272,7 +272,7 @@ class Job:
                 and not isinstance(count, int) and count.total == len(self.joined) and count.active == 0
                 and self.port_error is None)
 
-    def code(self, root: dict) -> int | None:
+    def code(self, root: dict, wait_ms: int = 0) -> int | None:
         """The exit code of the root `start` returned as `root`, read from its creation handle once that handle
         is signalled, or `None` while it runs or for a root this job did not start. Each read also follows one
         bounded batch of the members that joined meanwhile, so a child that starts and exits while its root runs
@@ -282,7 +282,7 @@ class Job:
         held = next((r["handle"] for r in self.roots if r["identity"] and native_process.same(r["identity"], root)),
                     None)
         found = w.DWORD()
-        if held is None or self.k.WaitForSingleObject(held, 0) != 0 \
+        if held is None or self.k.WaitForSingleObject(held, wait_ms) != 0 \
                 or not self.k.GetExitCodeProcess(held, ctypes.byref(found)):
             return None
         return found.value

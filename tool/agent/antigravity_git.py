@@ -4,6 +4,7 @@ from contextlib import contextmanager
 import hashlib
 import os
 from pathlib import Path
+import re
 import shutil
 import subprocess
 import tempfile
@@ -57,6 +58,21 @@ def _tokenize(command):
                 i += 1
         tokens.append(("word", "".join(buf)))
     return tokens
+
+
+def worktree_grep(command):
+    """Recognize a single quoted search with simple pathspecs. Leave shell expressions to PowerShell."""
+    match = re.fullmatch(
+        r"""git[ \t]+grep[ \t]+((?:(?:-[nEFiwI]|-[ABC][ \t]+[0-9]+)[ \t]+)*)"""
+        r"""(?:'([^'\r\n]+)'|"([^"$`\r\n]+)")((?:[ \t]+[\w.][\w./*-]*)*)""", command.strip())
+    if not match:
+        return None
+    flags, single, double, paths = match.groups()
+    pattern = single or double
+    # A bare name can be a revision (e.g. HEAD) rather than a working-tree path.
+    if pattern.startswith("-") or any("/" not in path or ".." in path.split("/") for path in paths.split()):
+        return None
+    return [*flags.split(), "-e", pattern], paths.split()
 
 
 def operation(command):
@@ -119,6 +135,16 @@ def signature(path):
         return hashlib.file_digest(stream, "sha256").digest()
 
 
+def merge_head(gitdir):
+    try:
+        parent = (gitdir / "MERGE_HEAD").read_bytes().strip()
+    except FileNotFoundError:
+        return None
+    if not re.fullmatch(rb"[0-9a-f]{40}|[0-9a-f]{64}", parent):
+        raise ValueError("병합 대상 커밋을 하나로 확인할 수 없습니다")
+    return parent
+
+
 @contextmanager
 def index_lock(index):
     lock = index.with_name(index.name + ".lock")
@@ -162,28 +188,38 @@ def _parse_add(args, repo, cwd):
 
 
 def _apply_step(kind, parsed, repo, tree, metadata, before, baseline, permit):
-    ref, old, index, original = baseline
-    if head(repo) != (ref, old) or signature(index) != original:
-        raise ValueError("준비하는 동안 Git 브랜치 또는 인덱스가 변경되었습니다")
+    ref, old, index, original, parent = baseline
+
+    def check():
+        if head(repo) != (ref, old) or signature(index) != original or merge_head(index.parent) != parent:
+            raise ValueError("준비하는 동안 Git 브랜치, 인덱스 또는 병합 대상이 변경되었습니다")
+
+    check()
     if kind == "commit":
         message = parsed
         with index_lock(index), tempfile.TemporaryDirectory(dir=metadata.parent) as scratch:
-            if signature(index) != original or head(repo) != (ref, old):
-                raise ValueError("Git 브랜치 또는 인덱스가 변경되었습니다")
+            check()
             if original is None:
                 return 1, "nothing to commit", baseline
             staged = Path(scratch) / "index"
             shutil.copyfile(index, staged)
             oid = invoke(repo, ["write-tree"], env={"GIT_INDEX_FILE": str(staged)}).stdout.strip()
-            if old and oid == invoke(repo, ["rev-parse", "HEAD^{tree}"]).stdout.strip():
+            if old and not parent and oid == invoke(repo, ["rev-parse", "HEAD^{tree}"]).stdout.strip():
                 return 1, "nothing to commit", baseline
             parents = ["-p", old.decode()] if old else []
+            if parent:
+                parents.extend(["-p", parent.decode()])
             commit = invoke(repo, ["commit-tree", "--no-gpg-sign", oid.decode(), *parents, "-F", "-"],
                             data=message.encode("utf-8")).stdout.strip().decode()
             prior = old.decode() if old else "0" * len(commit)
-            permit(lambda: invoke(repo, ["update-ref", "-m", "commit: " + message.splitlines()[0], ref, commit, prior]))
+            def publish():
+                check()
+                invoke(repo, ["update-ref", "-m", "commit: " + message.splitlines()[0], ref, commit, prior])
+                if parent:
+                    invoke(repo, ["merge", "--quit"])
+            permit(publish)
             summary = f"[{ref.removeprefix('refs/heads/')} {commit[:12]}] {message.splitlines()[0]}"
-            return 0, summary, (ref, commit.encode(), index, original)
+            return 0, summary, (ref, commit.encode(), index, original, None)
 
     flags, paths = parsed
     env = {"GIT_DIR": str(metadata), "GIT_WORK_TREE": str(tree), "GIT_CONFIG_GLOBAL": os.devnull, "GIT_CONFIG_NOSYSTEM": "1"}
@@ -213,8 +249,7 @@ def _apply_step(kind, parsed, repo, tree, metadata, before, baseline, permit):
     zero = b"0" * (len(old) if old else len(next(iter(objects), b"0" * 40)))
     changes = b"".join(updated.get(p, b"0 " + zero + b"\t" + p.encode()) + b"\0" for p in files)
     with index_lock(index) as lock, tempfile.TemporaryDirectory(dir=metadata.parent) as scratch:
-        if signature(index) != original or head(repo) != (ref, old):
-            raise ValueError("스테이징 중 Git 브랜치 또는 인덱스가 변경되었습니다")
+        check()
         next_index = Path(scratch) / "index"
         if original is not None:
             shutil.copyfile(index, next_index)
@@ -222,7 +257,7 @@ def _apply_step(kind, parsed, repo, tree, metadata, before, baseline, permit):
         updated_signature = signature(next_index)
         shutil.copyfile(next_index, lock)
         permit(lambda: lock.replace(index))
-    return 0, "", (ref, old, index, updated_signature)
+    return 0, "", (ref, old, index, updated_signature, parent)
 
 
 def apply(operations, repo, cwd, tree, metadata, before, baseline, permit):

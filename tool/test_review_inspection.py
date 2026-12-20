@@ -25,6 +25,28 @@ def test_diff_context_includes_late_code_instead_of_only_the_first_large_documen
     assert context["files"] == 2 and context["truncated"] and len(context["text"]) <= 10000
 
 
+def test_only_uncertain_review_flows_use_the_second_call(tmp_path, monkeypatch):
+    cfg = decision.Config("active", decision.MODEL, "file", key="first", gemini_key="second")
+    monkeypatch.setattr(decision, "config", lambda repo: cfg)
+    calls = []
+
+    def decide(model, state, questions, trace, budget, stage):
+        budget.call()
+        calls.append((model.model, list(questions)))
+        choice = "covered" if model.model == decision.MODEL else "insufficient"
+        return {cid: {"choice": choice, "confidence": 0.4 if cid == "b" and choice == "covered" else 0.99,
+                      "probabilities": {opt: float(opt == choice) for opt in q["criteria"]}}
+                for cid, q in questions.items()}
+
+    monkeypatch.setattr(decision, "evaluate", decide)
+    state = {"input_identity": "binding", "grounds": [], "flows": [{"id": "a"}, {"id": "b"}]}
+    record = review_inspection.ask(tmp_path, state, ["a", "b"], "judgment", threading.Event(),
+                                   Budget(**review_inspection.LIMITS))
+    assert calls == [(decision.MODEL, ["a", "b"]), (decision.GEMINI, ["b"])]
+    assert review_inspection.choices(record, "binding", ["a", "b"], {"covered", "insufficient"}) == {
+        "a": "covered", "b": "insufficient"}
+
+
 def routing(calls, *, skip=(), judgment="covered"):
     def inspect(state, questions, trace, budget, stage):
         phase = "selection" if "run" in next(iter(questions.values()))["criteria"] else "judgment"

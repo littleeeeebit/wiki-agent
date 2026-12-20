@@ -31,6 +31,7 @@ class Capabilities(c.Structure):
 _tools_capability = "wikiAgentCommandTools" + uuid.uuid4().hex
 _preparing = threading.Lock()
 _prepared = None
+_history = None
 
 
 @contextmanager
@@ -170,13 +171,35 @@ def validate_git_marker(repo):
                 Path((linked / "gitdir").read_text(encoding="utf-8").strip()).resolve(strict=True) != marker or
                 (linked / "commondir").read_text(encoding="utf-8").strip().replace("\\", "/") != "../.."):
             raise ValueError("Git 작업트리와 원본 저장소의 연결 정보가 일치하지 않습니다")
+        return linked
+    return marker
+
+
+def _copy_history(repo, metadata, invoke):
+    """Keep one host-only bare clone. Every command still gets private files and a fresh index."""
+    global _history
+    def refs():
+        return invoke(["ls-remote", "--symref", "--", str(repo)])
+
+    current = refs()
+    cached = _history
+    if cached and cached[:2] == (repo, current):
+        bare = cached[2]
+    else:
+        temp = Path(os.environ["LOCALAPPDATA"]) / "Temp" if os.name == "nt" else None
+        bare = tempfile.TemporaryDirectory(prefix="wiki-agy-history-", dir=temp)
+        # --no-local excludes hardlinks and unreachable objects from the original repository.
+        invoke(["clone", "--bare", "--no-local", "--no-hardlinks", "--", str(repo), bare.name])
+        if current and not (Path(bare.name) / "shallow").exists() and refs() == current:
+            _history = repo, current, bare
+    shutil.copytree(bare.name, metadata, dirs_exist_ok=True, copy_function=shutil.copyfile)
 
 
 def git_view(repo, tree, metadata, env, remaining):
     """Expose repository history and the real staging state without a writable link to the owner's Git directory."""
     if not (repo / ".git").exists():
         return None
-    validate_git_marker(repo)
+    gitdir = validate_git_marker(repo)
     git = shutil.which("git")
     if not git:
         raise ValueError("코딩 체크아웃의 Git 상태를 읽으려면 Git이 필요합니다")
@@ -186,11 +209,14 @@ def git_view(repo, tree, metadata, env, remaining):
         return subprocess.run([git, "--no-optional-locks", "-c", "core.fsmonitor=false", "-c", "core.hooksPath=NUL", *args],
                               input=data, stdin=stdin, stdout=stdout or subprocess.PIPE, stderr=subprocess.PIPE,
                               check=True, env=clean, timeout=remaining(), **background_options()).stdout
-    # --no-local avoids hardlinks to the original objects, including for a linked worktree.
-    invoke(["clone", "--bare", "--no-local", "--no-hardlinks", "--", str(repo), str(metadata)])
+    _copy_history(repo, metadata, invoke)
     where = ["--git-dir", str(metadata), "--work-tree", str(tree)]
     invoke([*where, "config", "--unset-all", "remote.origin.url"])
     invoke([*where, "config", "core.bare", "false"])
+    # A bare clone omits remote-tracking tips and the linked worktree's pending merge.
+    if parent := antigravity_git.merge_head(gitdir):
+        invoke([*where, "fetch", "--no-tags", "--no-write-fetch-head", "--", str(repo), parent.decode()])
+        (metadata / "MERGE_HEAD").write_bytes(parent + b"\n")
     index = invoke(["-C", str(repo), "ls-files", "--stage", "-z"])
     staged = set()
     for entry in index.split(b"\0"):
@@ -236,6 +262,19 @@ def _checkout_name(repo: Path) -> str:
     return "checkout"
 
 
+def _remove_git_pointer(tree, git_pointer):
+    dot_git = tree / ".git"
+    try:
+        info = dot_git.lstat()
+        if (not (info.st_file_attributes & stat.FILE_ATTRIBUTE_REPARSE_POINT)
+                and stat.S_ISREG(info.st_mode) and info.st_nlink == 1
+                and info.st_size == len(git_pointer)
+                and dot_git.read_bytes() == git_pointer):
+            dot_git.unlink()
+    except OSError:
+        pass
+
+
 def run(win, repo, cwd, command, timeout, *, extra_env, permit, on_output, spawn, read_roots=()):
     if not win.unelevated():
         raise ValueError("일반 사용자 권한으로 코딩 명령을 실행하세요")
@@ -246,6 +285,7 @@ def run(win, repo, cwd, command, timeout, *, extra_env, permit, on_output, spawn
         raise ValueError("읽기 전용 참조 폴더는 작업 폴더와 겹칠 수 없습니다")
     protected_rel = tuple(r.relative_to(repo) for r in resolved_roots if repo in r.parents)
     operations = antigravity_git.operation(command)
+    grep = antigravity_git.worktree_grep(command) if cwd == repo and (repo / ".git").exists() else None
     if operations and not (repo / ".git").exists():
         raise ValueError("Git 저장소에서 실행하세요")
     deadline = time.monotonic() + timeout
@@ -283,8 +323,10 @@ def run(win, repo, cwd, command, timeout, *, extra_env, permit, on_output, spawn
         if operations:
             real_index = antigravity_git.invoke(repo, ["rev-parse", "--path-format=absolute", "--git-path", "index"])
             index = Path(real_index.stdout.decode().strip())
-            baseline = (*antigravity_git.head(repo), index, antigravity_git.signature(index))
-        before = workspace.inventory(win, repo, destination=tree, permit=heartbeat, exclude_roots=protected_rel)
+            baseline = (*antigravity_git.head(repo), index, antigravity_git.signature(index),
+                        antigravity_git.merge_head(index.parent))
+        before = workspace.inventory(win, repo, destination=tree, permit=heartbeat, exclude_roots=protected_rel,
+                                     tracked_paths=grep[1] if grep else None)
         relative = cwd.relative_to(repo)
         if workspace.private(relative) or any(relative == ex or ex in relative.parents for ex in protected_rel):
             raise ValueError("보호된 폴더를 작업 디렉터리로 사용할 수 없습니다")
@@ -296,6 +338,15 @@ def run(win, repo, cwd, command, timeout, *, extra_env, permit, on_output, spawn
         env = {k: v for k, v in os.environ.items() if k.upper() in
                {"SYSTEMROOT", "WINDIR", "COMSPEC", "PATHEXT", "PATH", "PROCESSOR_ARCHITECTURE", "NUMBER_OF_PROCESSORS"}}
         env.update({k: str(temp) for k in ("TEMP", "TMP", "USERPROFILE", "HOME", "APPDATA", "LOCALAPPDATA")})
+        if grep:
+            # Only the matching tracked files are present. Search inside the same container, then discard it.
+            git = shutil.which("git")
+            if not git:
+                raise ValueError("코딩 체크아웃의 Git 상태를 읽으려면 Git이 필요합니다")
+            # An empty first entry tells Git not to stat inaccessible ancestors to resolve the ceiling.
+            env.update(GIT_CONFIG_NOSYSTEM="1", GIT_CEILING_DIRECTORIES=os.pathsep + envelope.as_posix())
+            return spawn(win, sid, [git, "grep", "--no-index", "--no-exclude-standard", *grep[0]], tree, env,
+                         timeout=remaining(), readonly=False, capabilities=caps, permit=permit, on_output=on_output)
         git_pointer = None
         if (repo / ".git").exists():
             metadata = box / "git"
@@ -344,16 +395,7 @@ def run(win, repo, cwd, command, timeout, *, extra_env, permit, on_output, spawn
         if code == 124:
             return code, output + "\n(시간 제한으로 코딩 파일 변경을 반영하지 않았습니다)"
         if git_pointer is not None:
-            dot_git = tree / ".git"
-            try:
-                info = dot_git.lstat()
-                if (not (info.st_file_attributes & stat.FILE_ATTRIBUTE_REPARSE_POINT)
-                        and stat.S_ISREG(info.st_mode) and info.st_nlink == 1
-                        and info.st_size == len(git_pointer)
-                        and dot_git.read_bytes() == git_pointer):
-                    dot_git.unlink()
-            except OSError:
-                pass
+            _remove_git_pointer(tree, git_pointer)
         after = workspace.inventory(win, tree, permit=heartbeat, output=True, git_repo=repo, previous=before,
                                     exclude_roots=protected_rel)
         workspace.publish(win, repo, tree, before, after, permit, exclude_roots=protected_rel)
