@@ -2993,6 +2993,66 @@ def round_of(w, spec: dict) -> dict:
     return {"head": head, **specs.for_round(w.repo, path, spec, "main"), "ok": True, "finished_at": 1.0}
 
 
+@pytest.mark.parametrize("change", ["restart", "registered", "queued", "merged", "local", "preservation"])
+def test_skip_ci_rechecks_ownership_after_waiting_for_admission(world, change):
+    spec = allowed_spec(world, "ci-admission", 7)
+    sid, head = spec["id"], spec["pr"]["head"]
+    final = {"head": head, "backend": "ci", "ok": False, "verification": {"backend": "ci"}}
+    specs.validate("proj", sid, final=final)
+    admitted = loop.admitted
+
+    @contextmanager
+    def raced(repo, sid):
+        state = {"restart": "리뷰 R1", "queued": "머지 대기", "merged": "머지됨"}.get(change, "머지 가능")
+        if change == "local":
+            final["backend"] = "local"
+        specs.validate(repo, sid, phase="final_running", final=final)
+        specs.update(repo, sid, state=state)
+        specs.merge_progress(repo, sid, "another request", "queued" if change == "queued" else "running")
+        active = {(repo, sid): loop.Loop(repo, sid)} if change in ("restart", "registered") else {}
+        with patch.dict(loop._loops, active), admitted(repo, sid), patch.object(
+                loop.review_contract, "preservation_command", return_value="preserve" if change == "preservation" else ""):
+            before = specs.load(repo, sid)
+            try:
+                yield
+            finally:
+                assert specs.load(repo, sid) == before
+
+    with patch.object(loop, "admitted", raced), patch.object(maintenance, "prepare") as prepare:
+        response = client().post(f"/api/specs/{sid}/merge", json={"head": head, "skip_ci": True})
+    assert response.status_code == 409, response.text
+    prepare.assert_not_called()
+
+
+def test_skip_ci_does_not_stop_a_loop_reserved_for_deletion(world):
+    spec = allowed_spec(world, "ci-delete", 7)
+    sid, head = spec["id"], spec["pr"]["head"]
+    specs.update("proj", sid, state="리뷰 R1")
+    before = specs.validate("proj", sid, phase="final_running", final={"head": head, "backend": "ci", "ok": False})
+    with patch.dict(loop._deleting, {("proj", sid): threading.get_ident()}), patch.object(loop, "stop") as stop:
+        response = client().post(f"/api/specs/{sid}/merge", json={"head": head, "skip_ci": True})
+    assert response.status_code == 409 and specs.load("proj", sid) == before
+    stop.assert_not_called()
+
+
+@pytest.mark.parametrize("reason", [loop.Why.WRONG_BASE, loop.Why.LEFT_QUEUE, loop.Why.NO_REPO, loop.Why.NO_WORKTREE,
+                                    None])
+def test_skip_ci_refuses_unavailable_or_closed_pr_before_preparation(world, reason):
+    spec = allowed_spec(world, "ci-unavailable", 7)
+    sid, head = spec["id"], spec["pr"]["head"]
+    specs.validate("proj", sid, final={"head": head, "backend": "ci", "ok": False})
+    if reason:
+        specs.update("proj", sid, state="멈춤", stopped={"reason": reason.value})
+    else:
+        world.hub.prs[7]["state"] = "CLOSED"
+    with patch.object(maintenance, "prepare") as prepare, patch.object(loop, "kick") as kick:
+        response = client().post(f"/api/specs/{sid}/merge", json={"head": head, "skip_ci": True})
+    assert response.status_code == 409, response.text
+    prepare.assert_not_called()
+    kick.assert_not_called()
+    assert not any(c[:3] == ["gh", "pr", "merge"] for c in world.hub.calls)
+
+
 @pytest.mark.parametrize("dirty_on_stop", [False, True])
 def test_skip_ci_joins_the_active_loop_without_attesting_or_changing_the_next_gate(world, dirty_on_stop):
     spec = allowed_spec(world, "ci-once", 7)
@@ -3253,6 +3313,18 @@ def test_maintenance_ci_failure_returns_to_worker_and_merges_after_automatic_che
     assert spec["state"] == "머지 가능" and specs.view(world.repo, spec)["unproven"] == ""
     client().post("/api/specs/fix-ci/merge", json={"head": head}).raise_for_status()
     assert specs.load("proj", "fix-ci")["state"] == "머지됨"
+
+
+def test_repair_report_waits_for_prerequisite_review(tmp_path):
+    task = loop.Loop("proj", "fix")
+    spec = {"done": [GATE], "rev": 1, "prerequisite_review": True}
+    with patch.object(specs, "load", return_value=spec), patch.object(loop, "told") as sent:
+        assert not loop.report_request(spec)
+        assert loop.refresh_report(task, tmp_path, "new")
+        sent.assert_not_called()
+        spec["prerequisite_review_result"] = {"completed": True}
+        assert loop.refresh_report(task, tmp_path, "new")
+        sent.assert_called_once()
 
 
 def test_repair_report_request_is_local_and_bounded(tmp_path):

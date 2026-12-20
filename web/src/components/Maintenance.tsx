@@ -33,7 +33,7 @@ function next(spec: Spec, stage: number): string {
   if (spec.state === '멈춤') return `멈춤 — ${spec.stopped?.reason ?? '이유 없음'}. 에이전트 탭에서 답하거나 [재개] 한다.`
   const final = spec.validation?.final
   const jobs = final?.verification?.jobs
-  if (jobs?.length) {
+  if (jobs?.length && final?.head === spec.approved) {
     const progress = `GitHub CI ${jobs.filter(j => j.conclusion === 'success').length}/${jobs.length} 통과`
     if (stage === 3) return `${progress} · 최종 검증을 통과하면 머지할 수 있습니다.`
     if (spec.state.startsWith('고치는 중') && final?.verification?.conclusion === 'failure') {

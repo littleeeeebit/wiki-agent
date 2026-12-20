@@ -818,8 +818,11 @@ def gh_json(repo: Path, args: list[str], timeout: float = 60) -> dict:
     return json.loads(done.stdout)
 
 
-def pr_head(repo: Path, n: int, *, timeout: float = 60) -> tuple[str, str]:
-    view = gh_json(repo, ["pr", "view", str(n), "--json", "headRefOid,baseRefName"], timeout)
+def pr_head(repo: Path, n: int, *, timeout: float = 60, require_open: bool = False) -> tuple[str, str]:
+    fields = "headRefOid,baseRefName,state" if require_open else "headRefOid,baseRefName"
+    view = gh_json(repo, ["pr", "view", str(n), "--json", fields], timeout)
+    if require_open and view.get("state") != "OPEN":
+        raise HTTPException(409, "열려 있는 PR만 머지할 수 있습니다")
     return view["headRefOid"], view["baseRefName"]
 
 
@@ -1202,6 +1205,8 @@ def reusable(spec: dict, head: str, chosen: dict) -> bool:
 def report_request(spec: dict | None) -> str:
     if not spec or not spec.get("done") or spec.get("planning") or verification.cloud(spec) \
             or spec.get("implementation_environment") not in (None, "local"):
+        return ""
+    if spec.get("prerequisite_review") and not (spec.get("prerequisite_review_result") or {}).get("completed"):
         return ""
     return ("\n\nRun the affected focused checks on the newly committed HEAD. Include the commands and observations "
             f"for every completion condition in a current-head `done-report` block for revision {spec['rev']} "
@@ -2710,6 +2715,8 @@ def stop_ci(repo, spec, head):
     target = ci_target(spec, head)
     sid = spec["id"]
     with _lock, specs._files:
+        if (repo, sid) in _deleting:
+            raise Deferred(409, "삭제하는 중인 작업이다")
         fresh = specs.load(repo, sid)
         if not fresh or born(fresh) != born(spec) or ci_target(fresh, head) != target:
             raise HTTPException(409, "머지할 작업이나 리뷰가 바뀌었습니다")
@@ -2736,26 +2743,39 @@ def check_ci_wait(spec, head):
     validation = spec.get("validation") or {}
     final = validation.get("final") or {}
     backend = (final.get("verification") or {}).get("backend") or final.get("backend")
-    hosted = backend == "ci" and final.get("head") == head
-    waiting = (spec["state"] in ("머지 가능", "멈춤") or spec["state"].startswith("고치는 중 R")
+    hosted = backend == "ci" and final.get("backend", backend) == "ci" and final.get("head") == head
+    stopped = (spec.get("stopped") or {}).get("reason")
+    waiting = (spec["state"] == "머지 가능" or spec["state"].startswith("고치는 중 R")
+               or spec["state"] == "멈춤" and stopped not in (
+                   Why.WRONG_BASE.value, Why.LEFT_QUEUE.value, Why.NO_REPO.value, Why.NO_WORKTREE.value)
                or spec["state"].startswith("리뷰 R") and validation.get("phase") == "final_running")
     if not waiting or not hosted or review_contract.preservation_command(spec):
         raise HTTPException(409, "리뷰를 통과하고 GitHub CI 검증만 남은 작업이 아닙니다")
+
+
+def check_skip_admission(repo, fresh, head, target):
+    """The loop or gate can change while the click waits for the merge lock."""
+    current = ci_target(fresh, head)
+    if fresh["state"] not in ("머지 가능", "멈춤"):
+        raise HTTPException(409, f"머지할 수 있는 상태가 아니다 — {fresh['state']}")
+    if target is not None:
+        if (repo, fresh["id"]) in _loops or current != target:
+            raise HTTPException(409, "머지할 작업이나 리뷰가 바뀌었습니다")
+        check_ci_wait(fresh, head)
+    elif not skip_requested(fresh, head, current["base"]):
+        raise HTTPException(409, "CI 없이 머지할 수 있는 요청이 아닙니다")
 
 
 def merge_spec(repo: Path, spec: dict, body: Merge, *, prepare: bool = True) -> dict:
     """The guarded merge for a click or its explicitly authorized prepared head."""
     target = stop_ci(repo.name, spec, body.head) if prepare and body.skip_ci else None
     with admitted(repo.name, spec["id"]):
-        with specs._files:   # the check and its first progress line on the same task, never a replacement
+        with _lock, specs._files:   # recheck ownership before writing any progress or clearing a gate
             fresh = specs.load(repo.name, spec["id"])
             if fresh is None or fresh["history"][0]["ts"] != spec["history"][0]["ts"]:
                 raise HTTPException(410, "명세가 바뀌었다. 다시 선택하세요")
             if body.skip_ci:
-                current = ci_target(fresh, body.head)
-                authorized = current == target if prepare else skip_requested(fresh, body.head, current["base"])
-                if not authorized:
-                    raise HTTPException(409, "CI 없이 머지할 수 있는 요청이 아닙니다")
+                check_skip_admission(repo.name, fresh, body.head, target)
                 if (fresh.get("validation") or {}).get("phase") == "final_running":
                     fresh = specs.validate(repo.name, spec["id"], born(spec), phase=None)
             specs.merge_progress(repo.name, spec["id"], "리뷰·게이트·GitHub 머지 상태 확인 중", reset=prepare)
@@ -2767,7 +2787,9 @@ def merge_spec(repo: Path, spec: dict, body: Merge, *, prepare: bool = True) -> 
             raise
         except Exception as exc:
             with specs._files:   # only on the task this merge was asked for, never one made again under its ID
-                if on_task(repo.name, spec, merge_request=None) is not None:
+                current = specs.load(repo.name, spec["id"])
+                if current and born(current) == born(spec) and current.get("state") not in ("머지 대기", "머지됨"):
+                    specs.update(repo.name, spec["id"], merge_request=None)
                     specs.merge_progress(repo.name, spec["id"], f"머지 중단 — {getattr(exc, 'detail', str(exc))}", "blocked")
             if isinstance(exc, verification.Replaced):
                 raise HTTPException(410, "명세가 바뀌었다. 다시 선택하세요") from exc
@@ -2833,7 +2855,7 @@ def require_merge_proof(repo: Path, path: Path, spec: dict, allowed: dict) -> No
 def preview_merge_base(repo: Path, path: Path, spec: dict, allowed: dict, *, defer: bool, skip_ci: bool) -> str:
     sid, n = spec["id"], spec["pr"]["number"]
     try:
-        remote, base = pr_head(repo, n)
+        remote, base = pr_head(repo, n, require_open=True) if skip_ci else pr_head(repo, n)
     except (RuntimeError, ValueError, OSError, subprocess.SubprocessError) as exc:
         if defer and specs.verify.transport(exc):
             defer_ci(repo, spec, exc)

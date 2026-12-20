@@ -48,9 +48,14 @@ function SkipCi({ head, disabled, merge }: { head: string; disabled: boolean; me
   </>
 }
 
+function mergeUnavailable(spec: Spec) {
+  return spec.state === '멈춤' && ['검토하지 않은 base 에 머지됨', '머지 대기에서 빠짐', '저장소 없음', '작업트리 없음']
+    .includes(spec.stopped?.reason ?? '')
+}
+
 function mergeWait(spec: Spec) {
   const last = spec.rounds?.findLast(r => !r.stale)
-  if (last?.verdict !== 'allow' || ['머지 가능', '머지 대기', '머지됨'].includes(spec.state)) return ''
+  if (last?.verdict !== 'allow' || mergeUnavailable(spec) || ['머지 가능', '머지 대기', '머지됨'].includes(spec.state)) return ''
   const final = spec.validation?.final
   if (spec.state === '멈춤') return `리뷰는 통과했지만 머지 절차가 멈췄습니다. ${spec.stopped?.reason ?? ''}`
   if (spec.validation?.phase === 'final_running') {
@@ -58,7 +63,7 @@ function mergeWait(spec: Spec) {
     return `리뷰는 통과했습니다. ${where}최종 검증을 모두 통과하면 [머지] 버튼이 열립니다.`
   }
   if (spec.state.startsWith('고치는 중')) {
-    const ci = final?.head === last.head && !final.ok && final.backend === 'ci'
+    const ci = final?.head === last.head && final.head === spec.approved && !final.ok && final.backend === 'ci'
     return ci ? '리뷰는 통과했지만 GitHub CI에서 실패한 검사를 자동으로 수정하고 있습니다. 수정 후 다시 리뷰합니다.'
       : '리뷰 통과 후 수정 중입니다. 새 커밋은 리뷰와 최종 검증을 다시 받아야 합니다.'
   }
@@ -237,8 +242,9 @@ function ReviewBody({ spec, onChanged, on, progressOn = on, onPeek, choice, sett
   )
   const proven = !running && spec.unproven === ''
   const merging = !!spec.merge_progress && ['running', 'waiting_review', 'queued'].includes(spec.merge_progress.state)
-  const hosted = final?.head === spec.approved && (final?.verification?.backend ?? final?.backend) === 'ci'
-  const canSkip = !cloud && !proven && hosted && (
+  const currentFinal = !!final && final.head === spec.approved
+  const hosted = currentFinal && final.backend !== 'local' && (final.verification?.backend ?? final.backend) === 'ci'
+  const canSkip = !cloud && !proven && hosted && !mergeUnavailable(spec) && (
     (running && spec.state.startsWith('리뷰 R')) || spec.state === '머지 가능' ||
     (!final?.ok && (spec.state === '멈춤' || spec.state.startsWith('고치는 중 R'))))
   return (
@@ -342,13 +348,13 @@ function ReviewBody({ spec, onChanged, on, progressOn = on, onPeek, choice, sett
             최종 검증 · {final?.verification?.backend === 'ci' ? 'GitHub CI · ' : final?.verification?.backend === 'local' ? '로컬 · ' : ''}
             {running ? <GateOr gate={spec.gating} className="text-primary">도는 중</GateOr>
               : !final ? '대기'
-                : final.backend === 'ci' && !final.ok && spec.state.startsWith('고치는 중')
+                : currentFinal && final.backend === 'ci' && !final.ok && spec.state.startsWith('고치는 중')
                   ? '에이전트가 CI 실패 원인을 수정하는 중'
                 : !final.ok ? <span className={final.pending ? 'text-muted-foreground' : 'text-destructive'}>{final.pending ? '준비 대기' : '실패'} — {final.reason}</span>
                   : spec.unproven ? `지난 통과는 이제 안 선다 — ${spec.unproven}`
                     : <span className="text-primary">통과</span>}
             {final && !running && <span className="ml-1 font-mono text-xs text-faint">{final.head.slice(0, 7)}</span>}
-            {!wait && ciLink}
+            {(!wait || !currentFinal) && ciLink}
           </div>
           {!!jobs?.length && (
             <ul aria-label="GitHub CI 검사" className="flex flex-wrap gap-x-4 gap-y-1 py-1 text-sm">
@@ -365,7 +371,7 @@ function ReviewBody({ spec, onChanged, on, progressOn = on, onPeek, choice, sett
 
       {wait && (
         <p role="status" className="mt-3 rounded-md border border-wait/40 bg-wait/5 p-3">
-          {wait}{ciLink}
+          {wait}{currentFinal && ciLink}
         </p>
       )}
       {canSkip && spec.approved && <div className="mt-2">

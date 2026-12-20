@@ -144,9 +144,30 @@ def main():
         with page.expect_response("**/api/specs/fixture-task/merge"):
             page.get_by_role("button", name="머지 ▸", exact=True).click()
         assert not skip.count() and merges[-1] == {"head": head}
+        spec.update(state="멈춤", unproven=None, validation={"phase": None, "final": final})
+        for reason in ("검토하지 않은 base 에 머지됨", "머지 대기에서 빠짐", "저장소 없음", "작업트리 없음"):
+            spec["stopped"] = {"reason": reason, "detail": ""}
+            page.goto(f"http://127.0.0.1:{port}")
+            row.click(timeout=10000)
+            page.get_by_role("tab", name="리뷰", exact=True).click()
+            page.get_by_text(f"멈춤 — {reason}", exact=True).wait_for()
+            assert not skip.count() and not page.get_by_text("리뷰는 통과했지만 머지 절차가 멈췄습니다", exact=False).count()
+
+        newer = "b" * 40
+        spec.update(state="고치는 중 R2", stopped=None, approved=newer, pr={**spec["pr"], "head": newer},
+                    rounds=[approved, {**approved, "n": 2, "head": newer}])
+        page.goto(f"http://127.0.0.1:{port}")
+        row.click(timeout=10000)
+        page.get_by_role("tab", name="리뷰", exact=True).click()
+        page.get_by_text("에이전트가 문제를 수정한 뒤", exact=False).wait_for()
+        banner = page.get_by_role("status").filter(has_text="리뷰 통과 후 수정 중입니다")
+        banner.wait_for()
+        assert not banner.get_by_role("link").count() and not skip.count()
+        assert link.get_attribute("href") == url
+        assert not page.get_by_text("에이전트가 CI 실패 원인을 수정하는 중", exact=False).count()
         assert not errors, errors
         browser.close()
-    print("PASS: single Win32 approval migrates to per-app list, multiple app approvals and owned-binary JSON survive browser saves")
+    print("PASS: native approval settings, one-time CI confirmation, stopped PRs and previous-head CI status")
 
 
 if __name__ == "__main__":
