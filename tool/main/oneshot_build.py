@@ -24,6 +24,8 @@ from pathlib import Path
 from types import SimpleNamespace
 from xml.etree import ElementTree
 
+import requirement_fidelity as fidelity
+
 from common import errorlog, masked, worktree_home
 from common.powershell_syntax import syntax
 from fastapi import HTTPException
@@ -33,6 +35,7 @@ from . import (connect, oneshot, oneshot_android, oneshot_calls, oneshot_escalat
                oneshot_merge, oneshot_needs, oneshot_owner_data, oneshot_pins, oneshot_slice, oneshot_spec,
                oneshot_switch, runtime, specs, work)
 from .oneshot_measurement_evidence import measured, missing_evidence
+from .oneshot_ui_text import MOCK_SCOPE, SCREEN_SCOPE
 from .oneshot_contract import (Remeasure, candidate_changed, cases, deferred, evidence_contract, green,
                                named as named, planned, red, reported)
 from .oneshot_pins import pinned as pinned
@@ -303,6 +306,9 @@ def send(repo: str, stage: str, text: str, held=None) -> None:
         text = oneshot_owner_data.begin(repo, path, store, turn.token, text, note, chat, turn)   # before the send
         if getattr(turn, "disk_floor", None):
             return oneshot_owner_data.unsent(repo, store, path, turn, release)
+        # A gate retry may start a fresh chat with only the refusal.
+        if stage == "build-front" and SCREEN_SCOPE not in text:
+            text = SCREEN_SCOPE + (MOCK_SCOPE if (o.get("front") or {}).get("ui_improve") else "") + text
         work.begin(path, chat, lead + text, release, turn)
         oneshot_switch.taken(store, "build")   # the session keeps it from here
     except BaseException as exc:
@@ -456,6 +462,15 @@ def built_env(spec: dict) -> dict | None:
     return oneshot_needs.gate_env(spec, oneshot_android.build_env() if "android" in kinds_of(spec["oneshot"]) else None)
 
 
+def smoke_input_changed(spec: dict, escalation: dict) -> bool:
+    """A new input for the blocked smoke makes retrying this build a different attempt."""
+    o = spec["oneshot"]
+    revision = o.get("smoke_revision") or {}
+    return bool(o["stage"] == "build" and revision.get("id")
+                and revision["id"] == (escalation.get("escalation") or {}).get("target")
+                and revision["ts"] > escalation["ts"] and oneshot_needs.has_secret(spec["repo"], revision["env"]))
+
+
 def toolchain_text(spec: dict) -> str:
     """The variables a turn sets for its own Android builds, as the server's runs set them."""
 
@@ -497,14 +512,6 @@ def tests_text(spec: dict) -> str:
 
 # Every build turn ends on the real measurement it must be ready for (`oneshot_measure`).
 MEASURE_CONTRACT = (ROOT / "tool/prompts/oneshot-measure-contract.md").read_text(encoding="utf-8")
-
-
-def smoke_input_changed(spec: dict, target: str | None, since: float) -> bool:
-    """Only a replacement still available for the blocked smoke permits a fresh build attempt."""
-    o = spec["oneshot"]
-    revision = o.get("smoke_revision") or {}
-    return bool(o["stage"] == "build" and target and revision.get("id") == target and revision["ts"] > since
-                and oneshot_needs.has_secret(spec["repo"], revision["env"]))
 
 
 def build_text(spec: dict) -> str:
@@ -842,7 +849,9 @@ def judged_turn(path: Path, run, spec: dict, final: str, stage: str, hide, why: 
     run.checked = True
     check, stop, _, after = STAGES[stage]
     try:
-        why = why or check(path, run, spec, final)
+        if not why:
+            fidelity.check(spec, final)
+            why = check(path, run, spec, final)
     except diagnostic.MissingHistory as exc:
         detail = oneshot_owner_data.joined(repo, run, str(exc))
         if not floor_stopped(repo, run):
@@ -1018,7 +1027,11 @@ def built(path: Path, run, spec: dict, final: str) -> str:
         plan = oneshot_measure.planned(path, spec, "HEAD")   # committed, as the screen reads it: never an ignored file
     except ValueError as e:
         return str(e)
-    verdict = judged(path, run, spec, [gate], toolchain(spec))
+    env = toolchain(spec)
+    design = {n["env"] for _, n in oneshot_needs.secret_needs(spec)}
+    if drop := oneshot_needs.server_only(design, plan["inputs"]):
+        env = {k: v for k, v in (os.environ if env is None else env).items() if k.upper() not in drop}
+    verdict = judged(path, run, spec, [gate], env)
     if not verdict["ok"]:
         return f"게이트 실패 — {verdict['reason']}\n{verdict['tail']}"
     if why := held(path, run, spec, verdict, lambda found: sent.ran(found, answers, o, path)) \

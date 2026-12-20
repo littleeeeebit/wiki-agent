@@ -427,7 +427,10 @@ def test_a_p1_names_what_it_breaks_and_a_p0_may_stand_without(reviewed):
     with pytest.raises(ValueError, match="R9"):   # an id the design does not hold
         oneshot_review.verdict_of({"verdict": "refuse", "head": head, "findings": [{**bare, "breaks": ["R9"]}]}, head,
                                   rules=rules)
-    crash = {**bare, "severity": "P0"}
+    with pytest.raises(ValueError, match="breaks"):
+        oneshot_review.verdict_of({"verdict": "refuse", "head": head, "findings": [{**bare, "severity": "P0"}]}, head,
+                                  rules=rules)
+    crash = {**bare, "severity": "P0", "reason": "App crashes on save"}
     assert oneshot_review.verdict_of({"verdict": "refuse", "head": head, "findings": [crash]}, head, rules=rules)[
         "findings"] == [crash]
 

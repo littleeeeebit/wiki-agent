@@ -34,7 +34,7 @@ in `raw/specs/vtuber-ko-dub/oneshot-initial.json` under `oneshot.measures`.
 | How it ships | One pull request: this plan and all of 13a to 13c, never split. Once it is merged, the stopped `vtuber-ko-dub` run goes through it with no other change |
 | An input the script calls wrong (2026-11-25) | The owner gave it, so the owner is asked first, on the measurement screen, with the script's reason. A new value is measured again at once, with no build between. Pressing `[실측 시작]` with the same value says it stands, and the build agent fixes the program. The rule holds for any input, never for one kind of failure (13e) |
 | Where a repair happens (2026-11-25) | Inside the measurement. Once the run reaches it, the stage and the screen never go back before the owner approves: a failed metric, a refusal, a plan that no longer holds and a moved tree are all repaired by a build turn while the run stays at the measurement (13f) |
-| What the owner can see (revised 2026-12-20) | Owner rounds and approved screen captures use the interactive desktop. Automated checks retain real measurements and screenshots without taking focus. See [step 18](18-real-measurement-episodes.md). |
+| What the owner can see (revised 2026-12-20) | Automatic episodes, owner rounds and approved screen captures use the interactive desktop. Startup checks and previews stay private. See [step 18](18-real-measurement-episodes.md). |
 
 ## Design
 
@@ -82,7 +82,7 @@ reach as not reached, never as passed.
 
 After every build turn whose gate passes, the server measures by itself.
 
-- It launches the frozen program on a private desktop, muted from before
+- It launches the frozen program on the owner's desktop, muted from before
   it runs while the owner's setting says so (plan 18). The owner can
   review the clips. The server, the search daemon and the
   tests start every console child without a window

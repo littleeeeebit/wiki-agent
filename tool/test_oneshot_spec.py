@@ -116,7 +116,7 @@ def asked_stack() -> None:
 # -- S2 -------------------------------------------------------------------------------
 
 def test_the_conversation_ends_only_when_nothing_is_undecided_and_every_original_has_a_scenario(world):
-    undecided = [{**REQS[0]}, {**REQS[1], "status": "undecided"}]
+    undecided = [{**REQS[0], "postconditions": []}, {**REQS[1], "status": "undecided"}]
     ask = {"questions": [{"question": "지난 달도 보나요?", "options": [{"label": "예"}, {"label": "아니요"}]}]}
     with replies(fenced("oneshot-spec", {"requirements": undecided, "glossary": GLOSSARY}) + fenced("choices", ask)):
         oneshot_spec.talk("budget")
@@ -521,6 +521,7 @@ def test_the_sheet_keeps_its_order_and_folds_past_the_length_budget(world):
                             for n in range(20, 33)]
     design = sheet.parsed(many)
     assert any("가정이 9개" in w for w in sheet.soft(design, REQS, GLOSSARY))
+    assert not any("엔드포인트" in w for w in sheet.soft(design, REQS, GLOSSARY))
     oneshot_spec.saved("budget", requirements=REQS, oneshot={"glossary": GLOSSARY, "design": design})
     text = sheet.sheet(specs.load("budget", oneshot.BRANCH))
     order = ["> 가계부 만들어줘", "## 에이전트가 정한 가정", "## 나중에 되돌리기 어려운 것", "## 데이터와 API",
@@ -655,9 +656,9 @@ def test_the_end_rule_reads_the_sources_as_stored_and_an_original_cannot_be_drop
     oneshot_spec.saved("budget", requirements=REQS, oneshot={"glossary": GLOSSARY})
     swapped = [{**REQS[0], "source": {"kind": "policy", "locator": "x"}, "postconditions": []},
                {**REQS[1], "source": {"kind": "original", "locator": "x"}, "depends_on": []}]
-    with replies(fenced("oneshot-spec", {"requirements": swapped, "glossary": GLOSSARY})):
+    with replies(*[fenced("oneshot-spec", {"requirements": swapped, "glossary": GLOSSARY})] * 2):
         oneshot_spec.talk("budget")
-    assert o()["stage"] == "spec" and "R1" in o()["open"]
+    assert o()["stage"] == "spec" and "R1" in o()["stopped"]["detail"]
     dropped = fenced("oneshot-spec", {"requirements": [{**REQS[1], "depends_on": []}], "glossary": GLOSSARY})
     with replies(dropped, dropped):
         oneshot_spec.talk("budget")

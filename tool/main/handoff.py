@@ -25,6 +25,8 @@ import threading
 import time
 from pathlib import Path
 
+import requirement_fidelity as fidelity
+
 KINDS = ("fix", "change", "feature", "refactor", "docs")
 ROLES = {"current": "the contract for this task",
          "legacy": "an earlier design: context only; do not change what it describes unless the task says so",
@@ -486,6 +488,11 @@ def person(spec: dict, run, history: list[dict], reason: str):
     return ended(spec, run, reason)
 
 
+def guidance(value) -> None:
+    if not isinstance(value, dict) or not isinstance(value.get("text"), str) or not value["text"].strip():
+        raise ValueError("`guidance` 는 {\"text\": ...} 여야 한다")
+
+
 def applied(repo: Path, path: Path, run, spec: dict, past: list[dict], entry: dict, answer: str):
     """The author's answer put into effect, and the implementer's next turn."""
 
@@ -512,8 +519,9 @@ def applied(repo: Path, path: Path, run, spec: dict, past: list[dict], entry: di
                                           f"멈췄다. 답을 보고 에이전트 칸에서 이어 가라:\n{said[:6000]}")
     try:
         if name == "guidance":
-            if not isinstance(value, dict) or not isinstance(value.get("text"), str) or not value["text"].strip():
-                raise ValueError("`guidance` 는 {\"text\": ...} 여야 한다")
+            guidance(value)
+            if oneshot and (why := fidelity.issue(spec, value["text"])):
+                return person(spec, run, held, why)
             # `at`, the escalation's own moment: a reply that repeats the last one's text is still a new one
             # to deliver (the loop tells owed answers apart by equality, `loop.handed`).
             owed = {"kind": name, "rev": spec["rev"], "text": value["text"], "at": entry["ts"]}

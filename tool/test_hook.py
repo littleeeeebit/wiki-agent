@@ -399,7 +399,8 @@ def test_only_a_command_that_runs_the_dispatcher_is_ours():
     # Trust goes by identity: exactly the commands this install writes.
     mine = apply.installed("codex", sys.executable)
     commands = {c for _e, c in mine}
-    assert len(mine) == 5 and all(apply.ours(c) for c in commands)
+    assert len(mine) == 6 and all(apply.ours(c) for c in commands)
+    assert any(e == "Stop" and "requirement_fidelity.py" in c and "--codex" in c for e, c in mine)
     for stranger in (f'"C:/other.exe" "{path}" codex inject.py',                 # another program
                      f'"{sys.executable}" "{path}" codex setup_agents.py --global',  # never wired
                      f'& "{sys.executable}" "{path}" codex inject.py --codex'):     # a flag we never add there

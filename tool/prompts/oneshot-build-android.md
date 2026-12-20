@@ -1,6 +1,12 @@
 This turn implements the Android app's core the person approved, against its
 contract tests.
 
+Account for every approved outcome. Keeping a provider safeguard or offering a
+fallback cannot establish completion of a different requirement. Report unmet
+items and concrete blockers explicitly and escalate before claiming success.
+For an owner-requested external skill, consult its documentation as a reference
+inside the worktree if permitted. Respect protected paths and report any limit.
+
 The design is committed in this worktree: `docs/design/core.md` and
 `docs/design/core.json`. The contract tests were committed at `{tests_head}`
 and are pinned with the test runner's configuration; these files may not

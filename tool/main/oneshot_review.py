@@ -24,6 +24,8 @@ from contextlib import contextmanager
 from pathlib import Path
 from types import SimpleNamespace
 
+import requirement_fidelity as fidelity
+
 from fastapi import APIRouter, HTTPException
 from pydantic import BaseModel
 
@@ -333,7 +335,7 @@ def canonical(path: str) -> str:
 def ruled(spec: dict, tree: Path, head: str) -> dict:
     """What this round's verdict must meet, adapted to the rounds before it (`verdict_of`): the ids a P1 names,
     the areas refused twice that now need `repro`, and, while the repairs do not converge, the lines changed
-    since the last review that a new area's P1 must point at. A P0 is never held back. The rounds, answers and
+    since the last review that a new area's P1 must point at. P0 bypasses narrowing. The rounds, answers and
     rulings are the active slice's own."""
 
     o = oneshot_slice.reading(spec)
@@ -356,7 +358,7 @@ def ruled(spec: dict, tree: Path, head: str) -> dict:
 def rules_text(rules: dict) -> str:
     said = ""
     if rules.get("anchors"):
-        said += f"\nThe ids a P1's `breaks` may name: {', '.join(sorted(rules['anchors']))}.\n"
+        said += f"\nThe ids a P0 or P1 finding's `breaks` may name: {', '.join(sorted(rules['anchors']))}.\n"
     if rules.get("repeated"):
         said += ("\nThese areas were refused in two rounds or more: " + ", ".join(f"`{a}`" for a in sorted(rules["repeated"]))
                  + ". A P0 or P1 finding in one of them carries `repro`: the ordinary inputs or actions, in order, and "
@@ -459,8 +461,7 @@ def verdict_of(value, head: str, devices: dict[str, set[str]] | None = None, rul
     blocking_all = [f for f in findings if f["severity"] != "P2"]   # one handed to a later build or a device too:
     if not all(area_of(f) for f in blocking_all):                   # the owner's rulings match it by its area
         raise ValueError("P0·P1 발견마다 그것이 걸린 동작 방식의 이름 `area` 를 적는다")
-    for f in blocking_all if rules else ():
-        held(f, rules)
+    check_findings(blocking_all, rules)
     if value["verdict"] == "approve" and serious:
         raise ValueError("P0·P1 발견이 있는데 승인했다")
     if value["verdict"] == "refuse" and not serious:
@@ -481,6 +482,13 @@ def later_ok(f: dict, kinds) -> bool:
     later = f["later"]
     return f["severity"] == "P1" and isinstance(later, dict) and later.get("kind") in (kinds or set()) \
         and isinstance(later.get("what"), str) and bool(later["what"].strip())
+
+
+def check_findings(findings: list[dict], rules: dict | None) -> None:
+    for f in findings:
+        fidelity.finding(f, rules)
+        if rules:
+            held(f, rules)
 
 
 def held(f: dict, rules: dict) -> None:
@@ -777,7 +785,7 @@ def verdict(store, spec: dict, tree: Path) -> dict | None:
             found = oneshot.turned(store, "review", oneshot.prompt("review", shape(spec["oneshot"])),
                                    review_text(spec, head, how, rules), "oneshot-review",
                                    lambda value: verdict_of(value, head, deferrable(spec),
-                                                            {**rules, "seen": seen,
+                                                            {**rules, "spec": spec, "seen": seen,
                                                              "contract": oneshot_slice.reading(spec)["contract"]}), seen)
     except MovedError as exc:   # the approved HEAD is no longer the tree: the build checks it again
         rebuild(spec["repo"], store, f"리뷰 직전에 작업트리가 바뀌었다 — {exc}")

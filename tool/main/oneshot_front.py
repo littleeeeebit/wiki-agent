@@ -28,6 +28,7 @@ from common import is_junction, shell
 from . import oneshot, oneshot_android, oneshot_brief as brief, oneshot_build, oneshot_front_build, \
     oneshot_screens as screens, oneshot_sheet as sheet, oneshot_spec, runtime, specs
 from .oneshot_profile import DEVICES, kinds_of, shape
+from .oneshot_ui_text import SCREEN_SCOPE
 
 SHOT_SECONDS = 15_000   # Playwright's milliseconds per page
 PREVIEW_SECONDS = 1800   # an Android preview's first run downloads its Gradle dependencies
@@ -378,7 +379,7 @@ def front_text(spec: dict) -> str:
                      f"included.\n\n{oneshot_build.tools_text(o)}\n")
     else:
         designed, parts, shot = "backend", "served endpoints", f"Viewports shot: {', '.join(views(o['profile']))}\n"
-    return (oneshot_spec.design_text(spec) + f"\nThe {designed} design:\n\n{json.dumps(o['design'], ensure_ascii=False)}"
+    return (SCREEN_SCOPE + oneshot_spec.design_text(spec) + f"\nThe {designed} design:\n\n{json.dumps(o['design'], ensure_ascii=False)}"
             f"\n\nThe features, each with its {parts}:\n\n{json.dumps(o['features'], ensure_ascii=False)}"
             f"\n\nThe owner's frequency map:\n\n{json.dumps(o['frequency'], ensure_ascii=False)}"
             f"\n\nThe first screen is for: " + (json.dumps(o["first_screen"], ensure_ascii=False)   # one line per kind

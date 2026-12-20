@@ -247,15 +247,37 @@ def gate_env(spec: dict, env: dict | None, strict: bool = False) -> dict | None:
     return {**base, **secrets(spec, strict)}
 
 
+def server_only(design: set[str], inputs: list[dict]) -> set[str]:
+    """Names to clear before a local check or before injecting the measurement's own values."""
+    names = {x["env"] for x in inputs if x["kind"] == "secret"}
+    # Google clients may choose either variable. Neither may fall back to the server's own key.
+    google = {"GEMINI_API_KEY", "GOOGLE_API_KEY"}
+    if google & (names | design):
+        names.update(google)
+    return names - design
+
+
 def agent(spec: dict | None) -> tuple[dict, dict]:
     """A oneshot build session's environment over the server's, and what it shows instead of each value: every
     given secret by its `env`, and `None` (dropped) for one the design names but the store does not hold."""
 
-    if not (spec or {}).get("oneshot") or not (needs := secret_needs(spec)):
+    if not (spec or {}).get("oneshot"):
         return {}, {}
     given = secrets(spec)
     # A launch name (`LAUNCH`) never reaches the agent: the launch overrides it or reads it as its own login.
-    env = {n["env"]: given.get(n["env"]) for _, n in needs if not LAUNCH.fullmatch(n["env"])}
+    env = {n["env"]: given.get(n["env"]) for _, n in secret_needs(spec) if not LAUNCH.fullmatch(n["env"])}
+    # A local smoke cannot follow a measurement key change. Do not substitute a host credential.
+    inputs = []
+    if spec.get("worktree") and spec["oneshot"].get("stage") in ("tests", "build", "measure"):
+        if INPUT_PLAN is None:
+            raise RuntimeError("실측 계획을 읽을 수 없어 작업 환경을 준비하지 못했습니다")
+        try:
+            _, plan = INPUT_PLAN(spec)
+            inputs = plan["inputs"]
+        except (OSError, ValueError, KeyError):
+            if last := (spec["oneshot"].get("smoke_revision") or {}).get("env"):
+                inputs = [{"kind": "secret", "env": last}]
+    env.update({k: None for k in server_only(set(env), inputs) if not LAUNCH.fullmatch(k)})
     return env, hidden(spec, given)   # every given value masked, a launch name's too: the gate's output carries it
 
 
@@ -638,6 +660,7 @@ def need_of(repo: str, nid: str, source: str, *, giving: bool = False) -> tuple[
     return o, found[0]
 
 
+INPUT_PLAN = None   # Registered alongside the change listener by oneshot_measure.
 CHANGED: list = []   # `f(repo, env)` before any secret changes, by any route; returns what `settled` puts back
                      # if the store then refuses, the `oneshot` fields, or `None`: `oneshot_measure` registers one
 CHANGES: dict[str, dict[str, int]] = {}   # per repository and name: a measurement sees a change to one it read

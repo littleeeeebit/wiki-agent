@@ -25,6 +25,7 @@ from common import errorlog
 
 from . import oneshot, oneshot_build, oneshot_sheet as sheet, oneshot_slice, oneshot_spec, runtime, work
 from .oneshot_profile import STAGE_ORDER
+from .oneshot_ui_text import SCREEN_SCOPE
 from .oneshot_tell_prompt import (
     COMPACT_INDEX_BYTES as COMPACT_INDEX_BYTES, COMPACT_ITEMS_BYTES as COMPACT_ITEMS_BYTES,
     COMPACT_PROMPT_BYTES as COMPACT_PROMPT_BYTES, REMOVED as REMOVED, rewrite_prompt as rewrite_prompt, review_input,
@@ -81,6 +82,23 @@ def with_slice(o: dict, word: dict) -> dict:
     return {**word, "slice": o["active_slice"]} if o.get("active_slice") else word
 
 
+def design_cutoff(o: dict) -> float | None:
+    sid = o.get("active_slice") or ""
+    owned = oneshot_slice.owns(o) or set()
+    return max((r["ts"] for r in o.get("retold") or []
+                if r.get("scope") != "maintenance" and r.get("changed") and r.get("ts") is not None
+                and (not sid or r.get("slice") == sid or not owned.isdisjoint(r["changed"]))), default=None)
+
+
+def current_defects(o: dict) -> list[str]:
+    sid = o.get("active_slice") or ""
+    cutoff = design_cutoff(o)
+    pending = {(w.get("ts"), w["text"]) for w in o.get("defects_pending") or []}
+    return [w["text"] for w in o.get("told") or []
+            if w.get("defect") and (not sid or w.get("slice") == sid)
+            and (cutoff is None or w.get("ts") is None or w["ts"] > cutoff or (w["ts"], w["text"]) in pending)]
+
+
 def told(o: dict, text: str) -> str:
     """A work turn's `text` with what the owner said during the build, which the design now follows, and the line
     that they watch and can be asked. The defects are the active slice's own: a defect another slice's build turn
@@ -93,9 +111,7 @@ def told(o: dict, text: str) -> str:
         if len(json.dumps([*previous, *words], ensure_ascii=False, indent=2)) > MAX_HISTORY:
             break
         words = [*previous, *words]
-    sid = o.get("active_slice") or ""
-    seen = [w["text"] for w in o.get("told") or []   # `reported`: no design changed for these
-            if w.get("defect") and (not sid or w.get("slice") == sid)]
+    seen = current_defects(o)
     return text + ("\n\nDuring the build the owner said this, in their own words, and the design was rewritten to "
                    f"follow it (recent entries only; docs/design/ is the current contract and older entries remain "
                    f"in the run's audit history):\n\n{json.dumps(words, ensure_ascii=False, indent=2)}\n" if words else "") + (
@@ -587,6 +603,12 @@ def by_change(spec: dict, found: dict, kind) -> dict:
 
     out = {block: merged(o["design"].get(name) or [], found.get(block, []), block)
            for name, (block, _, _) in sheet.table(kind).items()}
+    if gone:
+        dangling = [f"{block} {item['id']} → {dep}" for block, items in out.items() for item in items
+                    for dep in item.get("depends_on") or [] if dep in gone]
+        if dangling:
+            raise ValueError(f"`{REMOVED}`로 삭제한 항목이 `depends_on`에 남았다 — {', '.join(dangling)}. "
+                             "표 길이 때문에 합쳤다면 기존 항목과 참조를 그대로 두고 필요한 항목만 추가한다.")
     if "oneshot-spec" in found or any(r["id"] in gone for r in reqs):
         value = found.get("oneshot-spec", {})   # a block given is checked as given: `null` or `{}` is no answer
         if not isinstance(value, dict) or "oneshot-spec" in found and not {"requirements", "glossary"} & set(value):
@@ -628,16 +650,24 @@ def rewritten(repo: str) -> tuple[str, str] | None:
                 names += ",oneshot-plan"
             every = set(sheet.every(o["design"], reqs))
 
+            current_spec = {**spec, "oneshot": {**o, "tell_pending": pending}}
+
             def check(final, attempt):
                 if review:
-                    if request := review_input(oneshot_spec.blocks(final), answered_review=answered_review, limit=MAX_TELL):
+                    if request := review_input(oneshot_spec.blocks(final), spec=current_spec, answered_review=answered_review, limit=MAX_TELL):
                         return request
-                return oneshot_spec.design_turn(final, attempt, spec, every,
+                return oneshot_spec.design_turn(final, attempt, current_spec, every,
                                                 merge=lambda changes: by_change(spec, changes, kind))
 
             system = oneshot_spec.design_prompt(kind) + (
+                "\nPreserve existing endpoints and their callers when adding operations. There is no endpoint "
+                "limit. Before removing any ID, update all references including unchanged tests and flows. "
+                "When correcting an unnecessary merge, return [] for oneshot-removed and replace each affected "
+                "delta block with just the requested changes, keeping all additions."
                 "\nFor each rewritten requirement include id, text, and status (confirmed, assumed, undecided, "
                 "or not_applicable). Only mark confirmed when the owner said so. The server assigns source.")
+            if o["stage"] in FRONT or o.get("retell_to") == "build-front":
+                system += "\n" + SCREEN_SCOPE
             found = oneshot.turned(authored(store), "design", system, text,
                                    names, check, Path(spec["worktree"]), halt=cut)
         finally:

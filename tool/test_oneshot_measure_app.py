@@ -22,6 +22,7 @@ import pytest
 from fastapi import HTTPException
 
 from main import oneshot_logs, oneshot_measure as measure, oneshot_measure_app as product, oneshot_publish, oneshot_spec
+from main.oneshot_serve_check import private_desktop
 from test_main import no_machine_settings  # noqa: F401 — the fixture is autouse
 from test_oneshot_build import built_world, check, git, o, report, spec, write  # noqa: F401
 from test_oneshot_measure import ENV, KEY, SCRIPT, at_measure, given, plan_only  # noqa: F401 — fixtures
@@ -224,7 +225,7 @@ def test_the_frozen_program_starts_with_its_data_the_inputs_and_whose_measuremen
             patch.dict(os.environ, {"SERVER_ONLY_TOKEN": "s3cret"}), \
             patch.object(product, "answers", lambda url: next(answers)), \
             patch.object(product, "vouched", lambda pids, url, status=False: pids == {4242}):
-        with product.running(s, plan, tree, env, halt, tmp_path / "out" / "serve.log", {}, "auto") as build:
+        with product.running(private_desktop, s, plan, tree, env, halt, tmp_path / "out" / "serve.log", {}, "auto") as build:
             assert not job.ended and halt.measure_desktop == "wiki-look-test"
     assert halt.measure_desktop is None
     data = product.folder(s) / "data"
@@ -243,7 +244,7 @@ def test_the_frozen_program_starts_with_its_data_the_inputs_and_whose_measuremen
     with patch.dict(sys.modules, desktop_session=session(tmp_path, Job(), seen)), \
             patch.object(product, "answers", lambda url: next(answers)), \
             patch.object(product, "vouched", lambda pids, url, status=False: True):
-        with product.running(s, plan, tree, env, halt, tmp_path / "out" / "serve.log", {}, "owner", build) as same:
+        with product.running(measure.episode_desktop, s, plan, tree, env, halt, tmp_path / "out" / "serve.log", {}, "owner", build) as same:
             assert same == build
     assert seen["disposable"] and not seen["own"] and seen["extra"]["ONESHOT_MEASURE"] == "owner"   # the owner's screen
     assert seen["argv"][0] == str(Path(build["folder"]) / "app.exe")   # the copy that passed
@@ -252,7 +253,7 @@ def test_the_frozen_program_starts_with_its_data_the_inputs_and_whose_measuremen
     with patch.dict(sys.modules, desktop_session=session(tmp_path, Job(), {})), \
             patch.object(product, "answers", lambda url: None):
         with pytest.raises(RuntimeError, match="자동 실측부터|자동 실측 시작"), \
-                product.running(s, plan, tree, env, halt, tmp_path / "o.log", {}, "owner", build):
+                product.running(measure.episode_desktop, s, plan, tree, env, halt, tmp_path / "o.log", {}, "owner", build):
             pass
     assert product.changed(None) and product.changed({"identity": ""})
 
@@ -287,7 +288,7 @@ def test_the_servers_own_launch_is_muted_only_by_the_owners_setting_and_a_failed
     monkeypatch.setenv("WIKI_AGENT_MEASURE_HOME", str(tmp_path / "settings"))
     assert product.muted() is False   # heard until the owner turns the sound off (owner, 2026-12-01)
 
-    def launch(mode, failing=None, passed=None):
+    def launch(mode, failing=None, passed=None, *, desktop=measure.episode_desktop):
         Watch.made, Watch.failing, Watch.closed, seen, job = [], failing, False, {"ready": True}, Job()
         answers = iter([None, 200])
         stand_in = session(tmp_path, job, seen)
@@ -302,16 +303,16 @@ def test_the_servers_own_launch_is_muted_only_by_the_owners_setting_and_a_failed
         with patch.dict(sys.modules, desktop_session=stand_in, look_watch=fake), \
                 patch.object(product, "answers", lambda url: next(answers)), \
                 patch.object(product, "vouched", lambda pids, url, status=False: True):
-            with product.running(s, plan, tree, {}, measure.Halted(), tmp_path / f"{mode}.log", {}, mode,
-                                 passed) as build:
+            with product.started(s, plan, tree, {}, measure.Halted(), tmp_path / f"{mode}.log", {}, mode,
+                                 passed, desktop=desktop) as build:
                 pass
         return seen, job, build
 
-    seen, job, build = launch("auto")   # the measurement's and `serve_check`'s: `auto`, heard by default
+    seen, job, build = launch("auto", desktop=private_desktop)   # serve_check stays private even when sound is enabled
     assert seen["own"] and Watch.made == []
     assert product.save_muted(True) is True and product.muted() is True
     seen, job, build = launch("auto")
-    assert seen["own"] and Watch.made[0].job is job
+    assert not seen["own"] and Watch.made[0].job is job
     assert Watch.made[0].stopped == (True, False)   # after the program ended, before the look closes
     seen, _, _ = launch("owner", passed=build)   # the owner's round: always heard, whatever the setting
     assert not seen["own"] and Watch.made == []
@@ -329,27 +330,27 @@ def test_the_program_must_answer_from_its_own_job_and_not_end(at_measure, tmp_pa
     with patch.dict(sys.modules, desktop_session=session(tmp_path, Job(), {})), \
             patch.object(product, "answers", lambda url: 200):
         with pytest.raises(ValueError, match="이미 다른 프로그램"), \
-                product.running(s, plan, tree, {}, measure.Halted(), tmp_path / "a.log", {}, "auto"):
+                product.running(measure.episode_desktop, s, plan, tree, {}, measure.Halted(), tmp_path / "a.log", {}, "auto"):
             pass
     answers = iter([None, 200])
     with patch.dict(sys.modules, desktop_session=session(tmp_path, job := Job(), {})), \
             patch.object(product, "answers", lambda url: next(answers)), \
             patch.object(product, "vouched", lambda pids, url, status=False: False):
         with pytest.raises(ValueError, match="띄운 PC 프로그램이 아니다"), \
-                product.running(s, plan, tree, {}, measure.Halted(), tmp_path / "b.log", {}, "auto"):
+                product.running(measure.episode_desktop, s, plan, tree, {}, measure.Halted(), tmp_path / "b.log", {}, "auto"):
             pass
     assert job.ended
     with patch.dict(sys.modules, desktop_session=session(tmp_path, Job(done=True), {})), \
             patch.object(product, "answers", lambda url: None):
         with pytest.raises(ValueError, match="떠 있지 않고 끝났다"), \
-                product.running(s, plan, tree, {}, measure.Halted(), tmp_path / "c.log", {}, "auto"):
+                product.running(measure.episode_desktop, s, plan, tree, {}, measure.Halted(), tmp_path / "c.log", {}, "auto"):
             pass
     answers, statuses = iter([None, 200, 200]), iter([False, True])   # its own socket, ready on the second read
     with patch.dict(sys.modules, desktop_session=session(tmp_path, Job(), {})), \
             patch.object(product, "answers", lambda url: next(answers)), \
             patch.object(product, "vouched", lambda pids, url, status=False: next(statuses) if status else True), \
             patch.object(product.time, "sleep", lambda s: None):
-        with product.running(s, plan, tree, {}, measure.Halted(), tmp_path / "e.log", {}, "auto") as build:
+        with product.running(measure.episode_desktop, s, plan, tree, {}, measure.Halted(), tmp_path / "e.log", {}, "auto") as build:
             pass
     (product.folder(s) / "data" / "oneshot-state.json").unlink()
     answers = iter([None, 200])   # up and answering, but keeping no state file: refused, the build's to fix
@@ -358,17 +359,17 @@ def test_the_program_must_answer_from_its_own_job_and_not_end(at_measure, tmp_pa
             patch.object(product, "vouched", lambda pids, url, status=False: True), \
             patch.object(product.time, "sleep", lambda s: None):
         with pytest.raises(ValueError, match="oneshot-state.json"), \
-                product.running(s, plan, tree, {}, measure.Halted(), tmp_path / "e2.log", {}, "auto"):
+                product.running(measure.episode_desktop, s, plan, tree, {}, measure.Halted(), tmp_path / "e2.log", {}, "auto"):
             pass
     with patch.dict(sys.modules, desktop_session=session(tmp_path, Job(), {"refuse": "program"})), \
             patch.object(product, "answers", lambda url: None):
         with pytest.raises(ValueError, match="띄우지 못했다"), \
-                product.running(s, plan, tree, {}, measure.Halted(), tmp_path / "f.log", {}, "auto"):
+                product.running(measure.episode_desktop, s, plan, tree, {}, measure.Halted(), tmp_path / "f.log", {}, "auto"):
             pass   # Windows would not run it: the build's to fix, never a desktop stop
     with patch.dict(sys.modules, desktop_session=session(tmp_path, Job(), {"refuse": "host"})), \
             patch.object(product, "answers", lambda url: None):
         with pytest.raises(RuntimeError, match="데스크톱"), \
-                product.running(s, plan, tree, {}, measure.Halted(), tmp_path / "f2.log", {}, "auto"):
+                product.running(measure.episode_desktop, s, plan, tree, {}, measure.Halted(), tmp_path / "f2.log", {}, "auto"):
             pass   # the host could not make the job: the owner's, never a repair spent
     answers = iter([None, 200])
     with patch.dict(sys.modules, desktop_session=session(tmp_path, Job(), {})), \
@@ -376,14 +377,14 @@ def test_the_program_must_answer_from_its_own_job_and_not_end(at_measure, tmp_pa
             patch.object(product, "vouched", lambda pids, url, status=False: True), \
             patch.object(product.oneshot_desktop, "altered", lambda build: (_ for _ in ()).throw(PermissionError())):
         with pytest.raises(RuntimeError, match="다시 읽지 못했다"), \
-                product.running(s, plan, tree, {}, measure.Halted(), tmp_path / "f3.log", {}, "auto"):
+                product.running(measure.episode_desktop, s, plan, tree, {}, measure.Halted(), tmp_path / "f3.log", {}, "auto"):
             pass   # a copy the host cannot read is never shown as one the program changed
     answers = iter([None, 200])
     with patch.dict(sys.modules, desktop_session=session(tmp_path, Job(), {})), \
             patch.object(product, "answers", lambda url: next(answers)), \
             patch.object(product, "vouched", lambda pids, url, status=False: True):
         with pytest.raises(ValueError, match="자기 사본을 바꿨다"), \
-                product.running(s, plan, tree, {}, measure.Halted(), tmp_path / "g.log", {}, "auto") as build:
+                product.running(measure.episode_desktop, s, plan, tree, {}, measure.Halted(), tmp_path / "g.log", {}, "auto") as build:
             (Path(build["folder"]) / "cache.bin").write_bytes(b"beside itself")
     refusing = session(tmp_path, Job(), {})
 
@@ -392,8 +393,40 @@ def test_the_program_must_answer_from_its_own_job_and_not_end(at_measure, tmp_pa
     refusing.look = refused   # a desktop that cannot be opened or cleaned is never charged to the build
     with patch.dict(sys.modules, desktop_session=refusing), patch.object(product, "answers", lambda url: None):
         with pytest.raises(RuntimeError, match="데스크톱"), \
-                product.running(s, plan, tree, {}, measure.Halted(), tmp_path / "d.log", {}, "auto"):
+                product.running(measure.episode_desktop, s, plan, tree, {}, measure.Halted(), tmp_path / "d.log", {}, "auto"):
             pass
+
+
+@pytest.mark.parametrize("clean", [True, False])
+def test_only_the_looks_final_exit_proof_reaches_the_holder(at_measure, tmp_path, clean):  # noqa: F811
+    tree, _ = at_measure
+    job, proofs = Job(), []
+    member = {"pid": 4242, "created": 1, "exe": "app.exe"}
+    late = {"clean": False, "reasons": ["no exit proven for pid 4242"], "held_left": 1}
+    final = {"clean": clean, "reasons": [] if clean else late["reasons"], "members": [member]}
+    stand_in = session(tmp_path, job, {"ready": True})
+    opened = stand_in.look
+
+    @contextlib.contextmanager
+    def look(*args, **kwargs):
+        with opened(*args, **kwargs) as inner:
+            try:
+                yield inner
+            finally:
+                assert not proofs
+                inner.record["jobs"]["app"].update(proof=job.end(30), members=[member])
+                if not clean:
+                    raise stand_in.Refused(late["reasons"][0])
+
+    stand_in.look = look
+    holder = types.SimpleNamespace(root=lambda identity: None, ended=lambda proof, members: proofs.append((proof, members)))
+    with patch.dict(sys.modules, desktop_session=stand_in), patch.object(job, "end", side_effect=[late, final]), \
+            patch.object(product, "answers", side_effect=[None, 200]), patch.object(product, "vouched", return_value=True), \
+            (contextlib.nullcontext() if clean else pytest.raises(RuntimeError, match="no exit proven")), \
+            product.running(measure.episode_desktop, spec(), {"app": program(tree), "inputs": []}, tree, {}, measure.Halted(),
+                            tmp_path / "app.log", {}, "auto", holder=holder):
+        pass
+    assert proofs == [(final, [member])]
 
 
 def test_a_look_whose_record_cannot_be_written_still_leaves_its_members_noted(at_measure, tmp_path):  # noqa: F811
@@ -415,14 +448,14 @@ def test_a_look_whose_record_cannot_be_written_still_leaves_its_members_noted(at
     with patch.dict(sys.modules, desktop_session=stand_in), patch.object(product, "answers", lambda url: next(answers)), \
             patch.object(product, "vouched", lambda pids, url, status=False: True):
         with pytest.raises(OSError, match="record not written"), \
-                product.running(s, plan, tree, {}, measure.Halted(), tmp_path / "o.log", {}, "auto", holder=holder):
+                product.running(measure.episode_desktop, s, plan, tree, {}, measure.Halted(), tmp_path / "o.log", {}, "auto", holder=holder):
             pass
     assert proofs == [(gpu_queue.UNREAD, [member])]
     proofs.clear()   # a desktop refused before any job was made: nothing to account for, nothing noted
     with patch.dict(sys.modules, desktop_session=session(tmp_path, Job(), {"refuse": "host"})), \
             patch.object(product, "answers", lambda url: None):
         with pytest.raises(RuntimeError, match="데스크톱"), \
-                product.running(s, plan, tree, {}, measure.Halted(), tmp_path / "r.log", {}, "auto", holder=holder):
+                product.running(measure.episode_desktop, s, plan, tree, {}, measure.Halted(), tmp_path / "r.log", {}, "auto", holder=holder):
             pass
     assert proofs == []
 
@@ -565,9 +598,9 @@ def test_the_builds_check_starts_a_set_up_program_again_and_refuses_setup_done_t
     assert "준비를 또 했다" in why and "`runtime/venv/Lib`" in why and starts == ["auto", "auto"]
 
 
-def test_the_builds_check_and_the_servers_measurement_launch_on_their_own_desktop_and_keep_the_logs(
+def test_only_the_real_episode_requests_a_visible_launch_and_keeps_the_logs(
         with_person, tmp_path, monkeypatch):
-    """Both launch on a private desktop and follow the owner's sound setting."""
+    """The two auto paths differ by purpose, even when they launch the same binary."""
 
     tree, sent = with_person
     monkeypatch.setattr(oneshot_logs.tempfile, "gettempdir", lambda: str(tmp_path))
@@ -577,7 +610,7 @@ def test_the_builds_check_and_the_servers_measurement_launch_on_their_own_deskto
 
     @contextlib.contextmanager
     def started(now, plan, tree, env, halt, log, hide, mode, *a, **k):
-        modes.append(mode)
+        modes.append((mode, k["desktop"]))
         if len(modes) > 1:   # the measurement's launch (the check's would move the test's tree)
             data = product.folder(now) / "data"
             data.mkdir(parents=True, exist_ok=True)
@@ -590,7 +623,7 @@ def test_the_builds_check_and_the_servers_measurement_launch_on_their_own_deskto
         assert measure.serve_check(tree, run, spec()) == ""
         given(url="https://example.test/other")   # the measurement fails: the repair goes to the build
         started_once()
-    assert modes == ["auto", "auto"]
+    assert modes == [("auto", private_desktop), ("auto", measure.episode_desktop)]
     last = o()["measures"][-1]
     copy = oneshot_logs.root("budget") / f"measurement-{last['n']}-{int(last['ts'])}" / "app.log"
     assert KEY not in copy.read_text(encoding="utf-8") and str(copy) in sent[-1][2]
@@ -605,7 +638,7 @@ def test_the_programs_output_reaches_the_disk_only_masked(at_measure, tmp_path):
     with patch.dict(sys.modules, desktop_session=session(tmp_path, Job(), seen)), \
             patch.object(product, "answers", lambda url: next(answers)), \
             patch.object(product, "vouched", lambda pids, url, status=False: True):
-        with product.running(s, plan, tree, {}, measure.Halted(), tmp_path / "k.log", {KEY: "[M2]"}, "auto"):
+        with product.running(measure.episode_desktop, s, plan, tree, {}, measure.Halted(), tmp_path / "k.log", {KEY: "[M2]"}, "auto"):
             pass
     assert not any(seen["evidence"].iterdir())   # never a raw log a failed cleanup could leave behind
     assert (tmp_path / "k.log").read_text(encoding="utf-8") == "printed [M2] by mistake"

@@ -40,7 +40,12 @@ at most three questions:
   scope. Later turns ask only what the design will depend on.
 - A requirement's `id` is `R1`, `R2`, … and stays the same across turns.
   `source.kind` is `original` when the item comes from the person's own words,
-  `decision` when it comes from an answer, and `policy` when you added it.
+  `decision` when it comes from an answer, and `policy` only for platform permissions
+  or explicit technical invariants. Preserve original text and postconditions.
+  Only an explicit owner withdrawal permits `not_applicable`. Never invent
+  content, terms, provider restrictions or a fallback as an assumed requirement.
+  Reserve `kinds_mismatch` for a physical or platform impossibility. Report
+  any other blocker separately and ask for a decision.
   `locator` says where: the sentence, or which answer.
 - `status` is `confirmed` once the person said so, `assumed` when you decide
   something they did not ask about, `undecided` while a question about it is

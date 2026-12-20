@@ -19,7 +19,6 @@ import os
 import re
 import shutil
 import stat
-import tempfile
 import time
 from pathlib import Path
 
@@ -35,7 +34,7 @@ import owner_data
 import disk_guard
 
 from . import (oneshot, oneshot_build, oneshot_escalate, oneshot_measure_app as product, oneshot_measure_episodes,
-               oneshot_needs, oneshot_owner_data, oneshot_logs, oneshot_publish, oneshot_smoke, oneshot_spec, release,
+               oneshot_needs, oneshot_owner_data, oneshot_logs, oneshot_publish, oneshot_spec, release,
                runtime, specs, work)
 from . import oneshot_ear as ear_   # plan 23: the ear
 from . import oneshot_watch as watch_
@@ -48,6 +47,7 @@ from .oneshot_measure_plan import (HEALTH, IID, MAX_MINUTES, MAX_SERVE_SECONDS, 
 from .oneshot_measure_episodes import TOLD, cut_text, last_cut, oneshot_state, set_aside, failure, failed_metrics  # noqa: F401
 from .oneshot_measurement_evidence import measured, next_mode, owner_approval, ready_for_review
 from .oneshot_publish import commented
+from .oneshot_serve_check import serving
 from .oneshot_measure_stop import HALTS, Halted, disk_failed, halted
 from .query import _lock as work_lock, hold
 
@@ -75,14 +75,20 @@ def has(spec: dict, x: dict) -> bool:
     return bool(held.get("value")) and held.get("what") == x["what"]
 
 
-def env_of(spec: dict, plan: dict, base: dict | None = None) -> tuple[dict, dict[str, str]]:
-    """The measurement's environment: the gate's (or `base`), with design secrets, inputs, and host Colab runner."""
+def measurement_base(spec, base):
     inherited = base is None
     if inherited:   # `oneshot_build.built_env`, its design secrets read strictly
         android = "android" in oneshot_build.kinds_of(spec["oneshot"])
         base = oneshot_needs.gate_env(spec, oneshot_build.oneshot_android.build_env() if android else None, True)
-    env = {**(os.environ if base is None else base), **(colab_runner.env_vars() if inherited else {})}
+    return {**(os.environ if base is None else base), **(colab_runner.env_vars() if inherited else {})}
+
+
+def env_of(spec: dict, plan: dict, base: dict | None = None) -> tuple[dict, dict[str, str]]:
+    """The measurement's environment: the gate's (or `base`), with design secrets, inputs, and host Colab runner."""
+    env = measurement_base(spec, base)
     design = {n["env"].upper() for _, n in oneshot_needs.secret_needs(spec)}
+    if drop := oneshot_needs.server_only(design, plan["inputs"]):
+        env = {k: v for k, v in env.items() if k.upper() not in drop}
     secrets, texts = {}, {}
     for x in plan["inputs"]:
         if x["kind"] == "secret":
@@ -138,40 +144,11 @@ def serve_check(path: Path, run, spec: dict) -> str:
     return build_check(path, run, spec, serving)
 
 
-def serving(path, run, spec, plan, env, hide, halt) -> str:
-    """At the build's gate: the backend starts and answers its health address, or why not."""
+def episode_desktop(root: Path, name: str):
+    """Show the actual product for every episode, including automatic retries (PRs #448 and #472)."""
+    import desktop_session
 
-    try:
-        log = Path(tempfile.mkdtemp(prefix="oneshot-serve-")) / "serve.log"
-        try:   # a server launch: its GPU place and lease first, the floor too, before its deadline starts
-            for again in (False, True):   # a PC program's first-run setup run to its end, then a start setting up nothing
-                with gpu_queue.launched("serve_check", halt, say=lambda line: specs.note(run, line),
-                                        **plan.get("resources", {})) as holder, \
-                        product.started(spec, plan, path, {**env, product.MODE: "auto"}, halt, log, hide, "auto",
-                                        holder=holder):
-                    oneshot_state.settled(halt, again)
-                if not getattr(halt, "members", None):
-                    break   # a backend keeps no setup to do again
-        finally:
-            error = None
-            for _ in range(40):   # a file the ended backend held a moment ago: Windows lets it go shortly
-                try:
-                    shutil.rmtree(log.parent)
-                    break
-                except FileNotFoundError:
-                    break
-                except OSError as exc:
-                    error = exc
-                    time.sleep(0.25)
-            if log.parent.exists():   # never left quietly: the owner's, not the build's (`RuntimeError`)
-                raise RuntimeError(f"빌드 검사의 임시 로그 폴더 `{log.parent}` 를 지우지 못했다"
-                                   f"{f' ({type(error).__name__}: {error})' if error else ''} — 손으로 지운 뒤 [재개]를 누른다")
-    except ValueError as exc:
-        return masked(str(exc), hide)
-    if specs.dirty(path):   # the HEAD the build passed is the one measured, so the tree stays as committed
-        return "백엔드를 띄우자 작업트리가 바뀌었다 — 백엔드가 쓰는 파일(데이터베이스, 로그)은 .gitignore 에 둔다"
-    specs.note(run, "PC 프로그램이 떠서 상태 주소에 답했다" if "app" in plan else "백엔드가 화면 없이 떠서 상태 주소에 답했다")
-    return ""
+    return desktop_session.look(root, name, disposable=True, own=False)
 
 
 def waiting(record: dict | None) -> bool:
@@ -182,6 +159,14 @@ def waiting(record: dict | None) -> bool:
 
 
 # -- One measurement ---------------------------------------------------------------------------------------
+
+def _unexpected_reason(failed: Exception, cut: str, found: dict, hide: dict) -> str:
+    why = f"실측이 예상하지 못한 오류로 멈췄다 — {masked(f'{type(failed).__name__}: {failed}', hide)}"
+    if cut:
+        found["error"] = masked(cut, hide)
+        why = f"{found['error']}; {why}"
+    return why
+
 
 def measure(repo: str, mode: str | None = None) -> None:
     """One measurement of the built HEAD: `auto` by the server, `owner` on the owner's screen, the one the record
@@ -257,7 +242,7 @@ def measure(repo: str, mode: str | None = None) -> None:
             with gpu_queue.launched(f"measure {n}", halt, floor=how != "owner", ram_gb=None if how == "owner" else ram or None,
                                     ahead=lambda wait: RUNNING[repo].update(gpu=wait)) as holder, \
                     product.started(now, plan, tree, env, halt, raw / "serve.log", hide, how,
-                                    (passed or {}).get("build"), holder=holder) as build:
+                                    (passed or {}).get("build"), holder=holder, desktop=episode_desktop) as build:
                 if build:   # the frozen copy measured: the owner's measurement starts this one, never a new one
                     record["build"] = build
                 try:
@@ -311,7 +296,7 @@ def measure(repo: str, mode: str | None = None) -> None:
         if isinstance(failed, (watch_.Blind, ear_.Deaf)) and not disk_failed(halt):
             return unjudged(str(failed))
         if failed and not disk_failed(halt):   # a disk cancellation is judged as a build failure below
-            return unjudged(f"실측이 예상하지 못한 오류로 멈췄다 — {masked(f'{type(failed).__name__}: {failed}', hide)}")
+            return unjudged(_unexpected_reason(failed, cut, found, hide))
         if found.get("io") and not disk_failed(halt):   # a disk cancellation may leave an incomplete report
             return unjudged(found["io"])
         # The ear hears what the script ended on with its report: a metric that failed still gets its notes.
@@ -565,7 +550,8 @@ def fixing(spec: dict) -> str:
                f"{json.dumps(last.get('metrics') or [], ensure_ascii=False, indent=2)}\n```\n")
     else:
         return ""
-    return why + "\n" + oneshot_smoke.REPAIR + "\n\n" + oneshot_build.build_text(spec)
+    return (why + "\nFind the cause against the real services, fix it and commit. The server reruns the real "
+            "measurement before review.\n\n" + oneshot_build.build_text(spec))
 
 
 # -- What the owner does ----------------------------------------------------------------------------------
@@ -925,6 +911,7 @@ def secret_changed(repo: str, env: str):   # the fields to put back if the store
     return {"measures": o.get("measures") or [], "input_since": o.get("input_since"), "smoke_revision": o.get("smoke_revision")}
 
 
+oneshot_needs.INPUT_PLAN = input_plan
 oneshot_needs.CHANGED.append(secret_changed)
 oneshot_spec.SHEETS.add("measure")
 oneshot_spec.WAITS.add("measure")

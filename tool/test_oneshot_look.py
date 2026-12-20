@@ -173,6 +173,23 @@ def browser():
             browser.close()
 
 
+def test_adopted_fields_cannot_be_replaced_by_read_only_values(browser, tmp_path):
+    mock = tmp_path / "S3.html"
+    mock.write_text('<input type="number"><input type="password"><input disabled>', encoding="utf-8")
+
+    def full(html, reference):
+        page = browser.new_page()
+        page.set_content(html)
+        with patch.object(look, "opened", lambda *a: page):
+            return look.shot(browser, "", {"id": "S3", "route": "/settings"}, "desktop", "full",
+                             re.compile("$^"), tmp_path, {}, mock=reference)
+
+    gone, = full('<input readonly><input hidden>', mock)
+    assert gone["severity"] == "high" and "입력란 2개" in gone["what"]
+    assert full(mock.read_text(encoding="utf-8"), mock) == []
+    assert full("<span>0.6</span>", None) == []
+
+
 def shot_of(browser, html, folder, hide, ready=None):
     page = browser.new_page(offline=True)
     page.set_content(html)

@@ -154,6 +154,17 @@ def test_the_research_block_is_checked(tmp_path):
             recovery.read(broken, tmp_path)
 
 
+def test_research_rejects_uncatalogued_shell_examples_before_commit():
+    assert "uncatalogued shell commands" in recovery.PROMPT
+    state = {"trigger": {"kind": "repeat", "rounds": [1, 2]}, "active": {"cycle": 1, "round": 2}}
+    root = Path(__file__).resolve().parents[1]
+    page = recovery.rendered({}, "F1", state, FOUND)
+    assert recovery.checked_page(root, page) == page
+    unsafe = recovery.rendered({}, "F1", state, {**FOUND, "experiment": "Try `pytest example.py --uncatalogued`."})
+    with pytest.raises(ValueError, match="uncatalogued"):
+        recovery.checked_page(root, unsafe)
+
+
 def test_the_page_goes_to_research_or_the_plan_folder():
     assert recovery.page_of({"id": "Fix-X"}, "F1", 2) == "docs/research/review-fix-x-f1-2.md"
     assert recovery.page_of({"id": "p", "planning": {"artifact_root": "docs/plans/p"}}, "unidentified", 1) \
@@ -223,6 +234,7 @@ def test_the_fourth_raise_is_researched_with_the_settings_limits_and_committed_b
     def research(text, halt):
         order.append("research")
         assert "Round 4" in text and "Correction then: fixed" in text
+        assert "uncatalogued shell commands" in text
         assert spec["goal"] in text
         return researched()
 

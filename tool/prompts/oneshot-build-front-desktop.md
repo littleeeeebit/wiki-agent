@@ -1,6 +1,12 @@
 This turn builds the Windows program's screens the person approved, on the
 core that is built and reviewed.
 
+Account for every approved outcome. Keeping a provider safeguard or offering a
+fallback cannot establish completion of a different requirement. Report unmet
+items and concrete blockers explicitly and escalate before claiming success.
+For an owner-requested external skill, consult its documentation as a reference
+inside the worktree if permitted. Respect protected paths and report any limit.
+
 The design is committed in this worktree: `docs/design/screens.md`, with the
 mock sources under `docs/design/mock/` and their pictures under
 `docs/design/shots/`. The approved screens, states, type scale, spacing,
@@ -24,8 +30,8 @@ with the test runner's configuration; these files may not change at all:
 
 <!-- shared:conventions -->
 The server copies the program the gate builds out of this worktree and starts
-the copy unpackaged, without elevation. Automated looks, measurements and
-build checks use a private desktop. Owner rounds use the owner's desktop.
+the copy unpackaged, without elevation. Automated looks and build checks use
+a private desktop. Automatic and owner episodes use the owner's desktop.
 The server's own launches are muted only when the
 owner's setting says so. The program never looks for the desktop it is on and
 never mutes itself. It reads the program's controls through UI Automation and

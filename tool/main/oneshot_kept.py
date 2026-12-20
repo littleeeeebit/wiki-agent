@@ -444,21 +444,16 @@ def next_step(o: dict) -> str:
     return "review" if ready_for_review(o) else next_mode(o)
 
 
-def running(spec: dict, halts: dict, number: int) -> dict | None:
-    """A retry replaces the halt token and a saved run advances the expected number."""
+def running_measurement(spec, number, halt):
     o = spec["oneshot"]
     r = RUNNING.get(spec["repo"]) or {}
-    if (o.get("working") != "measure" or r.get("halt") is None or r["halt"] is not halts.get(spec["repo"])
+    if (o.get("working") != "measure" or halt is None or r.get("halt") is not halt
             or r.get("head") != o["built_head"] or r.get("n") != number):
         return None
-    current = {k: r[k] for k in ("n", "mode", "ts", "cut", "ended")}
-    if approval := r.get("approval"):
-        current["approval"] = approval
-    if (gpu := r.get("gpu")) is not None:
-        current["gpu"] = gpu
-    if episode := r.get("episode"):
-        current["episode"] = episode
-    return current
+    return {**{k: r[k] for k in ("n", "mode", "ts", "cut", "ended")},
+            **({"approval": r["approval"]} if r.get("approval") else {}),
+            **({"gpu": r["gpu"]} if r.get("gpu") is not None else {}),
+            **({"episode": r["episode"]} if r.get("episode") else {})}
 
 
 def shown(spec: dict) -> dict:
@@ -485,9 +480,10 @@ def shown(spec: dict) -> dict:
     inputs = [{**x, "given": has(spec, x)} for x in (plan or {}).get("inputs") or []]
     runs = [{k: v for k, v in m.items() if k != "folder"} for m in o.get("measures") or []]
     return {**extra, "measure": {"plan": plan and {**plan, "inputs": inputs}, "error": error, "runs": runs,
-                                 "pr": o.get("pr1"), "head": o["built_head"], "next": next_step(o),
-                                 "running": running(spec, HALTS, len(runs) + 1),
-                                 "episode_from": o.get("episode_from")}}
+                        "pr": o.get("pr1"), "head": o["built_head"],
+                        "next": next_step(o),
+                        "running": running_measurement(spec, len(runs) + 1, HALTS.get(spec["repo"])),
+                        "episode_from": o.get("episode_from")}}
 
 
 class Journal:

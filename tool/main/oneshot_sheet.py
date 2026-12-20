@@ -586,9 +586,8 @@ def soft(design: dict, reqs: list[dict], glossary: list[dict]) -> list[str]:
     found = []
     if len(design["assumptions"]) > MAX_ASSUMPTIONS:
         found.append(f"가정이 {len(design['assumptions'])}개다 — {MAX_ASSUMPTIONS}개 이하로 합치거나 미뤄라")
-    for name, what in (("modules", "모듈이"), ("api", "엔드포인트가")):   # several kinds' core may have both
-        if len(rows := design.get(name, [])) > MAX_ROWS:
-            found.append(f"{what} {len(rows)}개다 — {MAX_ROWS}개 이하로 합치거나 미뤄라")
+    if len(rows := design.get("modules", [])) > MAX_ROWS:
+        found.append(f"모듈이 {len(rows)}개다 — {MAX_ROWS}개 이하로 합치거나 미뤄라")
     for where, text in strings(design, reqs, glossary):
         hits = translationese(text)
         if len(hits) >= THRESHOLD:

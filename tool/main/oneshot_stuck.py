@@ -69,6 +69,11 @@ def proposal_text(spec: dict, last: dict, text: str) -> tuple[str, dict]:
     return text, {"editing": "needed"}
 
 
+def builder_changed(o: dict, since: float) -> bool:
+    switched = o.get("switched") or {}
+    return switched.get("ts", 0) > since and "build" in (switched.get("roles") or [])
+
+
 def proposal(spec: dict) -> dict | None:
     """The last escalation's design change the server held for the owner, while the run is stopped on it at a stage
     that takes a design word (`oneshot_tell.OPEN`) and no word was said since."""
@@ -95,21 +100,18 @@ def proposal(spec: dict) -> dict | None:
     else:
         escalation = last.get("escalation") or {}
         condition = str(escalation.get("condition") or escalation.get("conflict") or "")
-    switched = o.get("switched") or {}
-    new_builder = switched.get("ts", 0) > last["ts"] and "build" in (switched.get("roles") or [])
     text, edit = proposal_text(spec, last, text)
     new_input = False
     if answer["value"].get("scope") == "maintenance" and text:
         candidate = maintenance_request(spec, text)
         edit.update(kind=candidate["oneshot"]["stopped"]["kind"], requires_update=server_transition(candidate))
-        if not edit["requires_update"]:
-            new_input = oneshot_build.smoke_input_changed(spec, escalation.get("target"), last["ts"])
+        new_input = not edit["requires_update"] and oneshot_build.smoke_input_changed(spec, last)
     return {"ts": last["ts"], "text": text, "limit": MAX_PROPOSAL, "condition": condition, **edit,
             "scope": answer["value"].get("scope", "design"),
             **({"binding": binding} if binding else {}),
             "pin_conflict": last.get("source") == "pin-check",
             "fixtures_only": answer["value"].get("scope") == "fixtures" and bool(answer["value"].get("changes")),
-            "blocks_resume": not (o.get("defects_pending") or o.get("tell_pending") or new_builder or new_input)}
+            "blocks_resume": not (o.get("defects_pending") or o.get("tell_pending") or builder_changed(o, last["ts"]) or new_input)}
 
 
 def maintenance_request(spec: dict, text: str) -> dict:

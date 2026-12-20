@@ -222,12 +222,20 @@ def proven(proof: dict | None) -> dict | None:
     return None if proof is None else {k: proof.get(k) for k in PROVEN}
 
 
+def _held_uncovered(proof: dict, members: list[dict]) -> bool:
+    # Older proofs count outstanding handles without naming them. Never infer coverage from a member count.
+    held = proof.get("held_members") or []
+    return len(held) != (proof.get("held_left") or 0) or any(
+        not m or not all(m.get(k) for k in ("pid", "created", "exe"))
+        or not any(native_process.same(m, known) for known in members) for m in held)
+
+
 def unproven(proof: dict | None, members: list[dict]) -> tuple[list[dict], bool, list[str]]:
     """After a job's end: (the members not proven to have exited, whether the proof itself failed, its gap).
 
     Inconclusive only when the proof failed: the job was not terminated (or the proof does not say it was), its
     count could not be read or is below the members that joined, its messages could not be read, a root refused at start is not proven ended, or a member it held (by
-    handle, named or not) has not exited. A gap in what it
+    handle) cannot be followed by identity. Named survivors keep the note until gone. A gap in what it
     followed (the job counted more processes than reported joining, or a member never held has no proven exit) is
     not: once the job was terminated and every member it held has exited, the lease goes, the gap recorded. No
     Windows or driver interface proves an unseen member's GPU work done, so the owner accepted on 2026-12-03 that
@@ -242,7 +250,7 @@ def unproven(proof: dict | None, members: list[dict]) -> tuple[list[dict], bool,
     gap = [f"the job counted {total} processes; {joined} were followed"] if total is not None and total > joined else []
     gap += [f"{unnamed} member(s) never held have no proven exit"] if unnamed > 0 else []
     blind = total is None or total < joined or not proof.get("terminated") or proof.get("port_error") is not None \
-        or bool(proof.get("strays")) or bool(proof.get("held_left"))
+        or bool(proof.get("strays")) or _held_uncovered(proof, members)
     return left, blind, gap
 
 

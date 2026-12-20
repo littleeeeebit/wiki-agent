@@ -362,13 +362,10 @@ class Job:
             self._pump(max(1, min(100, int(remaining * 1000))))
         accounting = self._count()
         read = not isinstance(accounting, int)
-        left = [entry["identity"] or {"pid": entry["pid"]} for entry in self.joined if not self._gone(entry)]
+        left = [entry for entry in self.joined if not self._gone(entry)]
         reasons = [f"no exit proven for pid {member['pid']}" for member in left]
-        # A root's creation handle is held whether or not its join message came: its exit is proven by it alone.
-        # Left out only when a joined member holds that same process by its own handle and is already counted.
-        held = {entry["pid"] for entry in self.joined if entry["handle"] and not self._gone(entry)}
-        roots_left = [pid for pid in self._roots_left() if pid not in held]
-        reasons += [f"no exit proven for root pid {pid}" for pid in roots_left]
+        roots_left, identities, members = self._end_snapshot(left)
+        reasons += [f"no exit proven for root pid {root['pid']}" for root in roots_left]
         strays = self._strays()
         if strays:
             reasons.append(f"{strays} root(s) refused at start not proven ended")
@@ -382,18 +379,28 @@ class Job:
             reasons.append(f"cannot read the job's messages: Windows error {self.port_error}")
         # The proof's own failures, apart from a gap in what it followed: `gpu_queue.unproven` tells them apart.
         return {"clean": not reasons, "reasons": reasons, "joined": len(self.joined),
-                "unnamed": sum(1 for member in left if "created" not in member),   # not proven gone, never held
+                "unnamed": sum(1 for entry in left if not entry["handle"]),
                 "total": accounting.total if read else None, "active": accounting.active if read else None,
-                "members": [entry["identity"] for entry in self.joined if entry["identity"]],
+                "members": members,
                 "terminated": bool(terminated), "terminate_error": failure,
                 "count_error": None if read else accounting, "port_error": self.port_error, "strays": strays,
-                "held_left": sum(1 for entry in self.joined if entry["handle"] and not self._gone(entry))
-                + len(roots_left)}
+                "held_left": len(identities), "held_members": [m for m in identities if m]}
 
-    def _roots_left(self) -> list[int]:
-        """The pids of the roots whose creation handle has not signalled."""
+    def _end_snapshot(self, left: list[dict]) -> tuple[list[dict], list[dict | None], list[dict]]:
+        # Count each unsignalled root handle even if its join was lost, unless already counted among held members.
+        held = [entry for entry in left if entry["handle"]]
+        held_pids = {entry["pid"] for entry in held}
+        roots_left = [root for root in self._roots_left() if root["pid"] not in held_pids]
+        # A reused pid cannot supply a missing identity from an earlier root.
+        identities = [entry["identity"] for entry in held + roots_left]
+        members = [entry["identity"] for entry in self.joined if entry["identity"]]
+        members.extend(root["identity"] for root in self.roots if root["identity"] and root["identity"] not in members)
+        return roots_left, identities, members
 
-        return [root["pid"] for root in self.roots if self.k.WaitForSingleObject(root["handle"], 0) != 0]
+    def _roots_left(self) -> list[dict]:
+        """The roots whose creation handle has not signalled."""
+
+        return [root for root in self.roots if self.k.WaitForSingleObject(root["handle"], 0) != 0]
 
     def _strays(self) -> int:
         """How many roots refused at start are still not proven ended."""

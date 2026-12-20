@@ -104,7 +104,7 @@ def build_front_text(spec: dict) -> str:
 def front_text(spec: dict) -> str:
     o = spec["oneshot"]
     palette = next(p for p in o["front"]["tokens"]["palettes"] if p["id"] == o["r2"]["palette"])
-    text = SHARED.sub(lambda m: m.group(2), oneshot.prompt(STAGE, shape(o)))
+    text = oneshot_ui_text.SCREEN_SCOPE + SHARED.sub(lambda m: m.group(2), oneshot.prompt(STAGE, shape(o)))
     if shape(o) == "kinds":
         text = for_kinds(text, kinds_of(o))
     text = text.replace("{tests_head}", o["tests_head"]).replace("{gate}", o["gate"]) \

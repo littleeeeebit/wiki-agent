@@ -1094,6 +1094,8 @@ def test_a_rewrite_answers_only_what_changes_and_every_other_item_stays_as_store
     assert made["assumptions"][:-1] == design["assumptions"] and made["api"] == design["api"] and kept == reqs
     made, _, _, _ = turn(fenced(oneshot_tell.REMOVED, []))   # nothing changes: said so, not by silence
     assert made == design
+    with pytest.raises(ValueError, match="oneshot-tests T1 → P1.*oneshot-tests T2 → P2"):
+        turn(fenced(oneshot_tell.REMOVED, ["P1", "P2"]))
     changed = {k: v for k, v in reqs[0].items() if k not in ("source", "status")}
     assert turn(fenced("oneshot-spec", {"requirements": [changed]}))[1] == reqs
     for key in ("source", "status"):
