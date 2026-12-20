@@ -129,6 +129,7 @@ if eid == "live":
     assert len({e["folder"] for e in last["episodes"] if e.get("ear")}) == len(used)
     assert {e["ear"]["model"] for e in last["episodes"] if e.get("ear")} == {
         oneshot.ASTRA if astra else oneshot_ear.MODEL}
+    assert {e["ear"]["usd_source"] for e in last["episodes"] if e.get("ear")} == {"watch" if astra else "direct"}
 
 
 def windows(n_output, n_original):

@@ -289,7 +289,7 @@ def test_native_backend_sends_video_reference_intent_and_rubric_and_masks_result
         assert expected in prompt
     assert summary["backend"] == "native_video" and summary["windows"] == 1 and summary["majors"] == 1
     assert store.get()["answering"]["watch"] == {"model": model or "gemini:" + eye.MODEL, "effort": "low"}
-    assert summary["usd"] == (0.006 if not model else 0.0)
+    assert summary["usd_source"] == "direct" and summary["usd"] == (0.006 if not model else 0.0)
     assert "secret-token" not in json.dumps(summary)
     saved = (tmp_path / "watch/eye.json").read_text(encoding="utf-8")
     assert "secret-token" not in saved and "[N1]" in saved
@@ -360,6 +360,7 @@ def test_frame_sequence_uses_independent_read_only_watch_role_and_identical_sche
             patch.object(oneshot, "ask", ask):
         summary = eye.see(tmp_path / "watch", {}, {"watch": PLAN}, store, threading.Event(), {"secret-token": "[N1]"})
     assert summary["model"] == model and summary["backend"] == "frame_sequence" and summary["majors"] == 1
+    assert summary["usd_source"] == "watch"
     assert summary["major"][0]["start"] == 31 and not state.get("stopped")
     assert len(requests[0][3]) == 3 and requests[0][3][0].name == "source.jpg"
     labels = requests[0][2].split("Images in order:\n", 1)[1]

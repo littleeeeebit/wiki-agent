@@ -169,7 +169,7 @@ export type MeasureRun = {
 }
 export type EvalTrack = {
   id: string; index: number; what: string; minutes: number
-  status: 'approved' | 'needs_owner' | 'running' | 'failed' | 'active' | 'queued'
+  status: 'approved' | 'needs_owner' | 'running' | 'failed' | 'active' | 'queued' | 'ready' | 'stale' | 'stopped'
   metrics_total: number; metrics_passed: number; free_total: number; free_passed: number
   paid_total: number; paid_passed: number; owner_total: number; owner_passed: number
   evaluation_target: string; evaluation_gate: string; owner_gate_summary: string; approved_head: string | null

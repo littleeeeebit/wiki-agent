@@ -469,12 +469,26 @@ def smoke_stage(root, stage, key, marker):
         if dirs:
             out = max(dirs, key=lambda d: d.stat().st_mtime_ns)
             row["cached"] = plain(out / marker)
-            log = out / "smoke.log"   # already masked by the gate with the secrets used at launch
-            if plain(log) and log.stat().st_size <= 1_000_000:
-                row["log_tail"] = errorlog.redact(log.read_text(encoding="utf-8", errors="replace"))[-400:]
+            log = out / "smoke.log"   # The gate masks launch secrets before publishing the marker.
+            if row["cached"] and plain(log):
+                with log.open("rb") as stream:
+                    size = stream.seek(0, os.SEEK_END)
+                    stream.seek(max(0, size - 8192))
+                    tail = stream.read(8192).decode("utf-8", errors="replace")
+                row["log_tail"] = errorlog.redact(tail)[-400:]
     except OSError:
         pass   # the builder can replace a cache directory during a poll
     return row
+
+
+def screen_revision(spec, input_plan):
+    try:
+        return input_plan(spec)
+    except (OSError, ValueError):
+        o = spec["oneshot"]
+        if o.get("stage") == "measure" and o.get("fix") and o.get("built_head"):
+            return input_plan(spec, built_only=True)
+        raise
 
 
 def screen_plan(spec, input_plan, has):
@@ -483,7 +497,7 @@ def screen_plan(spec, input_plan, has):
     plan, error, head = None, "", o.get("built_head")
     if spec.get("worktree") and (o.get("built_head") or o.get("stage") in ("tests", "build")):
         try:
-            head, plan = input_plan(spec)
+            head, plan = screen_revision(spec, input_plan)
         except (OSError, ValueError) as exc:
             error = str(exc)
     if plan:
@@ -517,7 +531,7 @@ def shown(spec: dict) -> dict:
     smoke = [smoke_stage(root, s, keys.get(s["id"]), oneshot_smoke.DONE)
              for s in (plan or {}).get("smoke", {}).get("stages", [])]
     return {**extra, "measure": {"plan": plan, "error": error, "runs": runs,
-                        "pr": o.get("pr1"), "head": o.get("built_head") or head,
+                        "pr": o.get("pr1"), "head": head,
                         "next": next_step(o), "running": running, "episode_from": o.get("episode_from"),
                         "smoke_status": smoke, **evaluation_view(o, plan or {}, running)}}
 

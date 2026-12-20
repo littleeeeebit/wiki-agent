@@ -325,12 +325,12 @@ def charged(spend: dict, role: str, codex: bool, cost, seconds: float, partial: 
         spend["subscription_calls"] += 1
     reported = type(cost) in (int, float)
     if reported:
-        spend["measured_usd"] += cost
+        spend["measured_usd"] = round(spend["measured_usd"] + cost, 6)
         if role == "watch":
-            spend["watch_usd"] = spend.get("watch_usd", 0.0) + cost
+            spend["watch_usd"] = round(spend.get("watch_usd", 0.0) + cost, 6)
         spend["max"] = {**spend["max"], role: max(cost, spend["max"].get(role, 0.0))}
     if not codex and (partial or not reported):
-        spend["estimated_usd"] += estimate(role)
+        spend["estimated_usd"] = round(spend["estimated_usd"] + estimate(role), 6)
         spend["unknown"] += 1
     spend["usd"] = round(spend["measured_usd"] + spend["estimated_usd"], 6)
     return spend

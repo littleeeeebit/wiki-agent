@@ -35,6 +35,12 @@ from test_specs import SUMMARIZED, Remote
 README = "# 가계부\n\n오늘 쓴 돈을 적는다.\n\n## 설치\n\n`uv sync`\n\n## 실행\n\n`uv run python -m app`\n"
 
 
+def test_finished_spend_uses_the_same_legacy_ledger_as_the_run():
+    old = {"usd": 42, "unknown": 1}
+    spend = oneshot_pr.summary({"oneshot": {"spend": old}})["spend"]
+    assert spend == oneshot.ledger(old) and spend["legacy_usd"] == 42 and spend["measured_usd"] == 0
+
+
 @pytest.fixture
 def finished(world):  # noqa: F811 — the imported fixture, requested by name
     write(world, "test_budget.py", CONTRACT)

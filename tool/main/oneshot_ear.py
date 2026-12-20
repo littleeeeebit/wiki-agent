@@ -226,7 +226,8 @@ def heard(folder: Path, spec: dict, plan: dict, key: str | None, halt, *, astra_
     written(folder / "ear.json", json.dumps({"model": model, "windows": windows}, ensure_ascii=False, indent=1))
     big = [f for f in findings if major(f)]
     return {"model": model, "windows": len(windows), "major": big[:SHOWN], "majors": len(big),
-            "scores": mean_scores(windows), "minor": len(findings) - len(big), "usd": round(sum(w["usd"] for w in windows), 4)}
+            "scores": mean_scores(windows), "minor": len(findings) - len(big),
+            **oneshot_media.report_cost(windows, direct=not astra_store)}
 
 
 NO_OUTPUT = "귀가 들을 출력이 없다 — `listen.output`"

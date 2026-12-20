@@ -433,7 +433,7 @@ def see(folder: Path, spec: dict, plan: dict, store, halt, hide: dict[str, str])
                    "scores": {k: round(sum(w["scores"][k] for w in results) / len(results), 2) for k in results[0]["scores"]},
                    **({"rubric": rubric} if custom else {}),
                    "major": big[:SHOWN], "majors": len(big), "minor": len(findings) - len(big),
-                   "usd": round(sum(w["usd"] for w in results), 4)}
+                   **oneshot_media.report_cost(results, direct=native)}
         written(folder / "eye.json", json.dumps(hidden({**summary, "windows": results}, hide), ensure_ascii=False, indent=1))
         with oneshot._lock:
             store.put(answering={**(store.get().get("answering") or {}),

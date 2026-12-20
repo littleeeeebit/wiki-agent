@@ -72,6 +72,10 @@ def check_verdict(value, schema, duration):
             raise ValueError(f"findings[{i}]: expected 0 <= start <= end <= {duration} seconds")
 
 
+def report_cost(windows, *, direct):
+    return {"usd_source": "direct" if direct else "watch", "usd": round(sum(w["usd"] for w in windows), 6)}
+
+
 def gemini(request, parts, check, price, hide, failure, message):
     usd = 0.0
     for attempt in range(2):
@@ -133,4 +137,4 @@ def turn(store, prompt: str, name: str, check, halt, hide: dict, *, images=(), a
             raise Unavailable("미디어 평가가 멈췄다 — " + masked(str(detail), hide))
         if deadline.is_set() or result is None or result is oneshot.CUT:
             raise Unavailable("미디어 평가가 거절되었거나 시간 안에 유효한 판정을 내지 않았다")
-        return {**result, "usd": max(0.0, oneshot.ledger(state["spend"])["measured_usd"] - before_usd)}
+        return {**result, "usd": max(0.0, round(oneshot.ledger(state["spend"])["measured_usd"] - before_usd, 6))}

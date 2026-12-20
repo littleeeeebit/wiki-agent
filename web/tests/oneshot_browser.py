@@ -1203,11 +1203,17 @@ def measurement():
                    "metrics": [{**PLAN["metrics"][0], "value": delay, "ok": False}],
                    "episodes": [{"id": "live", "ok": False, "ear": {"majors": 1, "major": [
                        {"start": 4, "end": 7, "kind": "timing", "original": "hello", "output": "안녕"}]}}]}
-                  for n, delay in [(1, 80), (2, 72)]])
-        views["measure-demo"].update(working="build", measure=repair)
+                  for n, delay in [(3, 80), (4, 72)]])
+        repair["runs"][:0] = [{"n": n, "head": head, "status": "failed", "error": "이전 기동 실패"}
+                              for n in (1, 2)]
+        spend = {"measured_usd": 2.1, "legacy_usd": 20, "calls": 2}
+        views["measure-demo"].update(working="build", measure=repair, oneshot={**view["oneshot"], "spend": spend})
         page.evaluate("window.dispatchEvent(new Event('spec-changed'))")
         board = page.get_by_role("region", name="평가 관제 보드")
-        for phrase in ("캐시 재사용", "유료·외부", "AI 평가 $0.25", "이후 코드 변경됨", "m1 대비 -8초", "4–7초"):
+        record = page.get_by_role("complementary", name="기록")
+        expect(record).to_contain_text("에이전트 API (평가 턴 포함) $2.10")
+        expect(record).to_contain_text("이전 비용 구분 불가")
+        for phrase in ("캐시 재사용", "유료·외부", "구현 실측 API $2.00", "평가 실비용 $0.25", "이후 코드 변경됨", "m3 대비 -8초", "4–7초"):
             expect(board).to_contain_text(phrase)
         expect(board.get_by_text("원본 “hello”").first).to_be_visible()
         page.set_viewport_size({"width": 390, "height": 844})
@@ -1217,11 +1223,40 @@ def measurement():
         expect(board.get_by_text("직접 중단", exact=False)).to_be_visible()
         board.get_by_role("button", name="2. later").click()
         expect(board.get_by_text("다음 부문")).to_be_visible()
+        expect(board.get_by_text("이전 기동 실패")).to_have_count(0)
+        expect(board.get_by_text("지난 회차와 비교", exact=False)).to_have_count(0)
         views["measure-demo"].update(working="research")
         page.evaluate("window.dispatchEvent(new Event('spec-changed'))")
         expect(page.get_by_text("서버가 딥서칭으로", exact=False)).to_be_visible()
         board.get_by_role("button", name="1. live").click()
         expect(board.get_by_text("출력 “안녕”").first).to_be_visible()
+        last = repair["runs"][-1]
+        ear = last["episodes"][0]["ear"]
+        ear["scores"] = {}
+        eye = {"majors": 1, "major": [{"start": 1, "end": 2, "watched": "자막", "seen": "잘림", "expected": "전체"}]}
+        last["episodes"][0]["eye"] = eye
+        views["measure-demo"].update(working="build", measure={**repair, "plan": None, "tracks": [],
+                                                               "runs": [{**last, "ear": ear, "eye": eye}]})
+        page.evaluate("window.dispatchEvent(new Event('spec-changed'))")
+        expect(board.get_by_role("group", name="평가 부문")).to_have_count(0)
+        expect(board.get_by_text("관찰한 내용 · 잘림")).to_have_count(1)
+        expect(board.get_by_text("원본 “hello”")).to_have_count(1)
+        expect(board.locator("p:empty")).to_have_count(0)
+        for stage, status, label, reason in [
+            ("measure", "ready", "실측 대기", None), ("measure", "stopped", "멈춤", "measure"),
+            ("measure", "stale", "재실측 필요", "measure"), ("build", "stopped", "멈춤", "gate"),
+        ]:
+            repair["tracks"][0]["status"] = status
+            views["measure-demo"] = {**view, "stage": stage, "stopped": reason and {"reason": reason, "detail": label},
+                                     "measure": {**repair, "runs": [], "next": "auto"}}
+            page.evaluate("window.dispatchEvent(new Event('spec-changed'))")
+            expect(board.get_by_role("button", name="1. live")).to_contain_text(label)
+            expect(board.get_by_text("진행 중")).to_have_count(0)
+        views["measure-demo"] = run("measure-demo", "done", summary={"spend": spend, "gates": [], "looks": 0, "critiques": 0})
+        page.evaluate("window.dispatchEvent(new Event('spec-changed'))")
+        summary = page.get_by_role("region", name="실행 요약")
+        expect(summary).to_contain_text("에이전트 API (평가 턴 포함, 이전 비용 제외)")
+        expect(summary).to_contain_text("$2.10")
         views["measure-demo"] = view
         page.evaluate("window.dispatchEvent(new Event('spec-changed'))")
         expect(page.get_by_role("link", name="PR #1")).to_have_attribute("href", "https://github.com/o/r/pull/1")

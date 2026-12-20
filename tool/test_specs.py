@@ -69,6 +69,11 @@ def test_corrupt_spec_logs_once_until_changed_or_read_successfully(tmp_path, mon
             for _ in range(3):
                 assert specs.load("fixture", "broken") is None
             assert log.call_count == count
+        path.unlink()
+        assert specs.load("fixture", "broken") is None
+        assert ("fixture", "broken") not in specs._read_errors
+        path.write_text("{", encoding="utf-8")
+        assert specs.load("fixture", "broken") is None and log.call_count == 3
         path.write_text("{}", encoding="utf-8")
         assert specs.load("fixture", "broken") == {}
         assert ("fixture", "broken") not in specs._read_errors

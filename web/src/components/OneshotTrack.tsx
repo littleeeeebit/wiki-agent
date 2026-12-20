@@ -402,7 +402,7 @@ function Record({ view }: { view: SpecView }) {
     // Beside the spending, the gate runs that reached each outside call (`oneshot_calls.reached`).
     ...(o.design?.outside?.length
       ? [['바깥 호출', o.design.outside.map((x) => `${x.id} ${o.calls?.[x.id] ?? 0}번`).join(' · ')] as [string, string]] : []),
-    ['쓴 것', [spent.measured_usd != null ? `실측 API ${money(spent.measured_usd)}` : !spent.unknown && money(spent.usd),
+    ['쓴 것', [spent.measured_usd != null ? `에이전트 API (평가 턴 포함) ${money(spent.measured_usd)}` : !spent.unknown && money(spent.usd),
       !!spent.estimated_usd && `추정 ${money(spent.estimated_usd)}`,
       !!spent.subscription_calls && `구독 ${spent.subscription_calls}턴`, !!spent.unknown && `미보고 ${spent.unknown}턴`,
       (spent.legacy_usd || (spent.unknown && spent.measured_usd == null)) && '이전 비용 구분 불가',

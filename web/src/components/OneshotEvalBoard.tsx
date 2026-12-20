@@ -3,7 +3,8 @@ import type { EvalTrack, MeasureRun, MeasureView, Metric, SpecView } from '@/lib
 import { cn } from '@/lib/utils'
 
 const status = {
-  approved: '승인됨', needs_owner: '주인 확인 필요', running: '진행 중', active: '진행 중', failed: '실패', queued: '대기',
+  approved: '승인됨', needs_owner: '주인 확인 필요', running: '진행 중', failed: '실패', queued: '대기',
+  ready: '실측 대기', active: '실측 대기', stale: '재실측 필요', stopped: '멈춤',
 }
 const tiers = { free_deterministic: '무료', free_local: '로컬', paid_external: '유료·외부', owner: '사람 필요' }
 const sound: Record<string, string> = {
@@ -44,13 +45,14 @@ function Checks({ measure }: { measure: MeasureView }) {
 
 function Findings({ run, id }: { run: MeasureRun; id?: string }) {
   const episode = run.episodes?.find(e => e.id === id)
-  const ear = episode?.ear ?? (!run.ear?.episode || run.ear.episode === id ? run.ear : undefined)
-  const eye = episode?.eye ?? (!run.eye?.episode || run.eye.episode === id ? run.eye : undefined)
+  const nested = id ? undefined : run.episodes
+  const ear = episode?.ear ?? (id && run.ear?.episode && run.ear.episode !== id ? undefined : run.ear)
+  const eye = episode?.eye ?? (id && run.eye?.episode && run.eye.episode !== id ? undefined : run.eye)
   return <>
     {(episode?.error || run.error && (!id || !run.episode || id === run.episode)) &&
       <p className="text-destructive">{episode?.error || run.error}</p>}
-    {!id && run.episodes?.map(e => <Media key={e.id} ear={e.ear} eye={e.eye} />)}
-    <Media ear={ear} eye={eye} />
+    {nested?.map(e => <Media key={e.id} ear={e.ear} eye={e.eye} />)}
+    <Media ear={nested?.some(e => e.ear) ? undefined : ear} eye={nested?.some(e => e.eye) ? undefined : eye} />
   </>
 }
 
@@ -61,10 +63,10 @@ function Media({ ear, eye }: Pick<MeasureRun, 'ear' | 'eye'>) {
       {ear.major.map((f, i) => <div key={i}>
         <p className="font-medium">{f.start}–{f.end}초 · {sound[f.kind] ?? f.kind}</p>
         <p>원본 “{f.original}”</p><p>출력 “{f.output}”</p>
-        <p className="text-muted-foreground">{f.heard ?? f.why}</p>
+        {(f.heard || f.why) && <p className="text-muted-foreground">{f.heard || f.why}</p>}
       </div>)}
     </div>}
-    {ear?.scores && <p className="text-muted-foreground">{Object.entries(ear.scores).map(([k, v]) =>
+    {ear?.scores && Object.keys(ear.scores).length > 0 && <p className="text-muted-foreground">{Object.entries(ear.scores).map(([k, v]) =>
       `${sound[k] ?? k} ${v}점`).join(' · ')}</p>}
     {!!eye?.major?.length && <div className="space-y-2">
       <h4 className="font-semibold text-destructive">시각 평가 큰 문제 {eye.majors}개</h4>
@@ -80,13 +82,14 @@ function Results({ measure, track }: { measure: MeasureView; track?: EvalTrack }
   const episode = measure.plan?.episodes.find(e => e.id === track?.id)
   const all = measure.plan?.metrics ?? measure.runs.at(-1)?.metrics ?? []
   const metrics = all.filter(m => !episode || episode.metrics.includes(m.id))
-  const runs = measure.runs.filter(r => !episode || !r.episodes?.length || r.episodes.some(e => e.id === episode.id))
+  const runs = measure.runs.filter(r => !episode || r.episodes?.some(e => e.id === episode.id) ||
+    (!r.episodes?.length && measure.plan?.episodes.length === 1 && track?.status !== 'queued'))
   const run = runs.at(-1)
   const previous = runs.at(-2)
   const rule = episode?.evaluation
   return <section className={column}>
     <h3 className="text-[15px] font-semibold">② 실측 기준 {run && <span className="font-mono text-muted-foreground">m{run.n}</span>}</h3>
-    <p>{track?.what}</p>
+    {track && <p>{track.what}</p>}
     {rule?.criteria.map((c, i) => <p key={i}>{c}</p>)}
     {rule?.min_score && <p>항목별 {rule.min_score}점 이상</p>}
     {Object.entries(tiers).map(([key, label]) => {
@@ -166,23 +169,23 @@ export function OneshotEvalBoard({ view }: { view: SpecView }) {
     <div className="flex flex-wrap items-baseline justify-between gap-2 px-4 pt-4">
       <h2 className="text-[15px] font-semibold">평가 관제 보드</h2>
       {spend && <p className="tabular-nums text-muted-foreground">
-        실측 API {dollars(spend.measured_usd)} · AI 평가 {dollars(spend.eval_usd)} · 구독 턴 {spend.subscription_calls}회
+        구현 실측 API {dollars(spend.measured_usd)} · 평가 실비용 {dollars(spend.eval_usd)} · 구독 턴 {spend.subscription_calls}회
         {!!spend.unknown_calls && <> · 미보고 {spend.unknown_calls}회</>}
         {!!spend.estimated_usd && <> · 추정 {dollars(spend.estimated_usd)}</>}
         {!!spend.legacy_usd && ' · 구분할 수 없는 이전 비용 제외'}
       </p>}
     </div>
-    <div role="group" aria-label="평가 부문" className="flex flex-wrap gap-2 px-4 py-3">
+    {m.tracks.length > 0 && <div role="group" aria-label="평가 부문" className="flex flex-wrap gap-2 px-4 py-3">
       {m.tracks.map(t => <button key={t.id} type="button" aria-pressed={track === t} onClick={() => select(t.id)}
         className={cn('min-h-10 cursor-pointer rounded-md border border-border px-3 py-1 hover:bg-secondary focus-visible:outline-primary',
           track === t && 'border-primary bg-primary/10')}>
         <strong>{t.index}. {t.id}</strong>{' '}
         <span className={cn('text-muted-foreground', t.status === 'failed' && 'text-destructive',
-          t.status === 'needs_owner' && 'text-wait', t.status === 'approved' && 'text-st-ready',
-          (t.status === 'running' || t.status === 'active') && 'text-primary')}>{status[t.status]}</span>
+          (t.status === 'needs_owner' || t.status === 'stale' || t.status === 'stopped') && 'text-wait',
+          t.status === 'approved' && 'text-st-ready', t.status === 'running' && 'text-primary')}>{status[t.status]}</span>
         {' '}· {t.metrics_passed}/{t.metrics_total}
       </button>)}
-    </div>
+    </div>}
     <div className="grid gap-px border-t border-border bg-border *:bg-card @min-[40rem]:grid-cols-[1fr_1.45fr_1fr]">
       <Checks measure={m} />
       <Results key={track?.id} measure={m} track={track} />

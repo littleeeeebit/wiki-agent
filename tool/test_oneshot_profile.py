@@ -28,5 +28,24 @@ def test_legacy_unpriced_turns_do_not_become_reported_dollars():
 def test_cli_evaluation_is_not_counted_again_as_build_spend():
     spend = profile.charged({"usd": 5}, "watch", False, 0.25, 1)
     assert spend["measured_usd"] == 5.25
-    view = evaluation_spend({"spend": spend, "measures": [{"eye": {"usd": 0.25}, "ear": {"usd": 0.5}}]})
+    view = evaluation_spend({"spend": spend, "measures": [{"eye": {"model": "codex:test", "usd": 0.25},
+                                                          "ear": {"model": "gemini-4-hydrogen", "usd": 0.5}}]})
     assert view["measured_usd"] == 5 and view["eval_usd"] == 0.75
+
+
+def test_watch_without_reports_and_direct_cut_costs_survive_once(monkeypatch):
+    spend = profile.charged({}, "build", False, 0.1, 1)
+    for cost in (0.1, 0.2):
+        spend = profile.charged(spend, "watch", False, cost, 1)
+    assert spend["watch_usd"] == 0.3 and spend["measured_usd"] == 0.4
+    assert evaluation_spend({"spend": spend})["eval_usd"] == 0.3
+    eye = {"model": "gemini:test", "usd": 0.0558}
+    cut = {"eye": {**eye, "episode": "first"}, "episodes": [
+        {"id": "first", "eye": eye, "ear": {"model": "codex:astra", "usd": 0.1},
+         "inspections": [{"direct_usd": 0.02}, {"error": "cut"}]}]}
+    run = {"eye": {"usd_source": "watch", "usd": 0.1}, "ear": {"usd_source": "direct", "usd": 0.01}}
+    view = evaluation_spend({"spend": spend, "measures": [run], "cut_measures": [cut, {"ear": {"usd": 0.1}}]})
+    assert view["measured_usd"] == 0.1 and view["eval_usd"] == 0.4858
+    assert evaluation_spend({"spend": {**spend, "watch_usd": 0.55}})["measured_usd"] == 0
+    monkeypatch.setattr(profile, "estimate", lambda role: 0.2)
+    assert profile.charged({"estimated_usd": 0.1}, "watch", False, None, 1)["estimated_usd"] == 0.3

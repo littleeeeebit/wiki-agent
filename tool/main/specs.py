@@ -109,6 +109,7 @@ def load(repo: str, sid: str) -> dict | None:
         try:
             spec = json.loads(path.read_text(encoding="utf-8"))
         except FileNotFoundError:
+            _read_errors.pop((repo, sid), None)
             return None
         except (OSError, ValueError) as exc:
             try:

@@ -135,11 +135,14 @@ def test_native_mismatch_and_seal_survive_a_later_refusal(tmp_path, monkeypatch)
             raise service.watch.Blind("unavailable")
         assert "Brand" not in parts[0]["text"]
         value = {**BRIEF, "brand_name": "Other", "events": [{"cut_id": "a", "event": ""}], "direction": "", "causes": []}
-        return {"candidates": [{"content": {"parts": [{"text": json.dumps(value)}]}}]}
+        return {"candidates": [{"content": {"parts": [{"text": json.dumps(value)}]}}],
+                "usageMetadata": {"promptTokenCount": 1234}}
 
     monkeypatch.setattr(service.watch, "evaluator", lambda store: ({}, "gemini:test", "test", "key"))
+    monkeypatch.setitem(service.watch.PRICES, "test", (1, 2))
     monkeypatch.setattr(service.watch, "ask", ask)
     assert host.poll()
+    assert host.episode["inspections"][0]["direct_usd"] == 0.001234
     reply = json.loads((out / "inspection-1.json").read_bytes())
     blind, = reply["stage_comparisons"]
     assert not any(blind["comparison"][k] for k in ("events", "direction", "causes"))
