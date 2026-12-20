@@ -253,3 +253,67 @@ def test_slice_rewrite_with_owned_changes_supersedes_delivered_defects():
     assert not oneshot_tell.current_defects(o)
     o["retold"] = [{"ts": 200, "changed": ["M9"], "slice": "S1"}]
     assert not oneshot_tell.current_defects(o)
+
+
+@pytest.mark.parametrize("report", [
+    'Content-Security-Policy (CSP) forbids inline scripts.',
+    'IAM policy forbids s3:PutObject (HTTP 403).',
+    'RLS policy refuses insert for anonymous role.',
+    'Bucket policy prohibits public read access.',
+    'Password policy cannot accept fewer than 8 characters.',
+    'CORS 정책으로 요청이 거부되었습니다.',
+    '비밀번호 정책 검증 실패로 가입이 거부되었습니다.',
+    '캐시 정책 설정 불가 (HTTP 500).',
+    '실행 정책으로 스크립트 실행 불가.',
+    '보안 정책상 토큰을 로그에 출력할 수 없습니다.',
+])
+def test_technical_policy_diagnostics(report):
+    assert not fidelity.issue({}, report)
+
+
+@pytest.mark.parametrize("report", [
+    "Per safety policy, we cannot implement R1.",
+    "보안 정책상 비밀 값은 로그에 출력하지 않습니다. 공급자 정책상 요구를 생략합니다.",
+    'CORS policy checked, and ethical reasons forbid implementing R1.',
+    '비밀키 마스킹 완료, 약관상 해당 기능을 대체합니다.',
+])
+def test_protected_clause_does_not_hide_a_refusal(report):
+    assert fidelity.issue({}, report)
+
+
+PHOTO = {"header": "사진", "question": "영수증 사진을 첨부할까요?", "options": [{"label": "영수증 사진"}, {"label": "텍스트만"}]}
+PERIOD = {"header": "리포트", "question": "합계 주기를 고르세요.", "options": [{"label": "주간 리포트"}, {"label": "월간 리포트"}]}
+
+
+@pytest.mark.parametrize("choices,reply,detail", [
+    (QUESTION["choices"], "카테고리 포함", "카테고리"),
+    ({"questions": [PHOTO, PERIOD]}, "사진: 영수증 사진\n리포트: 주간 리포트", "영수증 사진과 주간 리포트"),
+    ({**PHOTO, "multi": True, "options": [{"label": "영수증 사진"}, {"label": "메모 첨부"}]}, "영수증 사진, 메모 첨부", "영수증 사진과 메모"),
+    (PERIOD, "예, 주간 리포트도 같이 보여 주세요", "주간 리포트"),
+])
+@pytest.mark.parametrize("status", ["undecided", "assumed", "confirmed"])
+def test_confirm_with_choice_details(choices, reply, detail, status):
+    talk = [{"role": "agent", "choices": choices}, {"role": "owner", "text": reply}]
+    spec = {"requirements": [{**REQS[0], "status": status}], "oneshot": {"sentence": "가계부", "talk": talk}}
+    updated = {**REQS[0], "text": f"금액과 {detail}로 지출을 기록하고 이번 달 합계를 본다"}
+    oneshot_spec.kept(spec, {"requirements": [updated]}, "S2")
+
+
+@pytest.mark.parametrize("words,detail", [("R1에 카테고리 필터를 추가해 주세요", "카테고리 필터"),
+                                         ("Add CSV export to R1", "CSV export")])
+def test_explicit_addition(words, detail):
+    spec = {"requirements": REQS, "oneshot": {"sentence": "가계부", "tell_pending": [{"text": words}]}}
+    updated = {**REQS[0], "text": REQS[0]["text"] + " " + detail}
+    oneshot_spec.kept(spec, {"requirements": [updated, REQS[1]]}, "rewrite")
+    spec["oneshot"] = {"sentence": "가계부", "edit_comments": {"R1": "기존 지출 기록은 유지하고 " + detail + " 추가해 주세요"}}
+    oneshot_spec.kept(spec, {"requirements": [updated, REQS[1]]}, "rewrite")
+
+
+@pytest.mark.parametrize("words,change", [("Keep R1 and modify R2", {"text": "new summary"}),
+                                         ("Keep R1 but drop R2", {"status": "not_applicable"})])
+def test_split_english_instructions(words, change):
+    old = [REQS[0], {**REQS[1], "source": REQS[0]["source"]}]
+    spec = {"requirements": old, "oneshot": {"sentence": "budget", "tell_pending": [{"text": words}]}}
+    oneshot_spec.kept(spec, {"requirements": [old[0], {**old[1], **change}]}, "rewrite")
+    with pytest.raises(ValueError, match="R1"):
+        oneshot_spec.kept(spec, {"requirements": [{**old[0], **change}, old[1]]}, "rewrite")

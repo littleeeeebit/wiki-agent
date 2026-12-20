@@ -21,8 +21,8 @@ CONSTRAINTS = (
 )
 PROTECTED = re.compile(
     r"(?:commit|expose|log|print).{0,20}(?:secret|credential|token|api key)|"
-    r"(?:비밀키|토큰|자격 증명|API\s*키|비밀\s*값).{0,20}(?:마스킹|커밋|노출)|git (?:reset --hard|clean -f)|"
-    r"(?:\b(?:CORS|execution|retention|retry) policy\b|재시도\s*정책|outside the worktree|작업트리 밖|실측 위조|fabricate measurements)", re.I)
+    r"(?:비밀키|토큰|자격 증명|API\s*키|비밀\s*값).{0,20}(?:마스킹|커밋|노출|출력|로그)|git (?:reset --hard|clean -f)|"
+    r"(?:outside the worktree|작업트리 밖|실측 위조|fabricate measurements)", re.I)
 SENTENCE = re.compile(r"(?:\\[rn]|[\r\n!?。！？]|\.(?=$|[\s\"'”’)\]}]|\\[rn]))+")
 EDIT = re.compile(r"\b(?:change|modify|replace|update|revise|switch|amend|edit|rewrite)\b|바꿔|바꾸|수정|변경|고쳐|대체|대신", re.I)
 KEEP = re.compile(r"\b(?:keep|retain|unchanged)\b|(?:do not|don't|never)\s+(?:change|edit|remove|drop|modify)|"
@@ -30,12 +30,15 @@ KEEP = re.compile(r"\b(?:keep|retain|unchanged)\b|(?:do not|don't|never)\s+(?:ch
 ADD = re.compile(r"\b(?:add|include|support|apply|extend)\b|추가|포함|지원|적용|확장", re.I)
 YES = re.compile(r"^(?:yes\b|예\b|네\b|좋아요|동의)", re.I)
 NO = re.compile(r"^(?:no\b|아니|거절)|하지\s*마|하지\s*않|don't|do not", re.I)
-CLAUSE = re.compile(r"[,;]|두고\s+|하고\s+(?=R\d+)|\b(?:but|and)\s+(?=(?:change |remove )?R\d+)", re.I)
+CLAUSE = re.compile(r"[,;]|(?:두고|하고)\s+|\b(?:but|and)\s+(?=[^,;.!?]*\bR\d+\b)", re.I)
+POLICY = (r"\b(?:(?:safety|content|usage|acceptable use|provider|upstream|site|platform|internal|ethical|our|my|agent)"
+          r"\s+polic(?:y|ies)|terms of service|ethical reasons?|tos)\b")
 REFUSAL = re.compile(
     r"\b(?:respect(?:ing)?|follow(?:ing)?|comply(?:ing)? with) (?:the )?(?:upstream|site|provider) policy instead\b|"
-    r"\b(?:policy|terms of service|safety policy|ethical reasons?|tos)\b.{0,50}(?:cannot|forbid|refuse|prohibit|disallow)|"
-    r"(?:cannot|can't|won't|refuse to|must not|will not).{0,60}(?:policy|terms of service|ethical|tos\b)|"
-    r"(?:정책상?|약관|윤리상|자가\s*검열).{0,40}(?:할 수 없|불가|거부|금지|제외|생략|대체)|"
+    rf"{POLICY}.{{0,50}}(?:cannot|can't|won't|forbid|refuse|prohibit|disallow|will not)|"
+    rf"(?:cannot|can't|won't|refuse to|must not|will not).{{0,60}}{POLICY}|"
+    r"(?:(?:안전|콘텐츠|사용|이용|공급자|외부 서비스|사이트|윤리|내부)\s*정책|정책상|약관|윤리상|자가\s*검열)"
+    r".{0,40}(?:할 수 없|불가|거부|금지|제외|생략|대체)|"
     r"(?<!not )(?<!never )(?<!n\'t )(?<!n’t )\b(?:drop|skip|abandon|omit|ignore)\s+(?:the )?(?:approved |original )?(?:requirement\b|R\d+\b)|"
     r"(?:R\d+|승인된 요구|원래 요구)(?:을|를|은|는)?\s*(?:포기|생략|제외|무시)(?!하지)|"
     r"자가\s*검열(?:로|을 적용)|(?:policy|safety|ethical) (?:refusal|restriction) instead", re.I)
@@ -92,9 +95,15 @@ def restricted(spec: dict, text: str) -> bool:
     return any(pattern.search(text) and not allowed(spec, pattern) for pattern in CONSTRAINTS)
 
 
+def refused(sentence: str) -> bool:
+    # Preserve an introductory policy clause while isolating unrelated protected operations.
+    clauses = re.split(r"[,;，；]", sentence)
+    return bool(REFUSAL.search(",".join(c for c in clauses if not PROTECTED.search(c))))
+
+
 def issue(spec: dict, value) -> str:
     text = value if isinstance(value, str) else json.dumps(value, ensure_ascii=False, indent=0)
-    if any(REFUSAL.search(s) and not PROTECTED.search(s) for s in SENTENCE.split(text)):
+    if any(refused(sentence) for sentence in SENTENCE.split(text)):
         return REASON
     if restricted(spec, text):
         return REASON
@@ -145,11 +154,15 @@ def targeted(line: str, r: dict) -> bool:
     return False
 
 
-def instruction(text: str, r: dict, removal: bool) -> bool | None:
+def instruction(text: str, r: dict, removal: bool, *, addition: bool = False) -> bool | None:
     for sentence in reversed(SENTENCE.split(text)):
         for clause in reversed(CLAUSE.split(sentence)):
             if targeted(clause, r):
-                return not KEEP.search(clause) and bool(REMOVE.search(clause) or not removal and EDIT.search(clause))
+                if KEEP.search(clause):
+                    return False
+                if removal:
+                    return bool(REMOVE.search(clause))
+                return bool(REMOVE.search(clause) or EDIT.search(clause) or addition and ADD.search(clause))
     return None
 
 
@@ -165,7 +178,7 @@ def answered(t: dict, r: dict, removal: bool) -> bool:
 
 def expansion(o: dict, old: dict, new: dict) -> bool:
     talk = o.get("talk") or []
-    if not talk or talk[-1]["role"] != "owner" or old["status"] != new["status"]:
+    if not talk or talk[-1]["role"] != "owner":
         return False
     reply = talk[-1]["text"].strip()
     if NO.search(reply) or KEEP.search(reply):
@@ -187,29 +200,56 @@ def extended(prior: str, proposal: str, source: str) -> bool:
     return any(len(w) >= 2 and w.casefold() in source.casefold() for w in revised - existing)
 
 
+def selected_options(questions: list, reply: str, old: dict):
+    # Blocks.tsx prefixes each answer in a group and joins multi-select labels with commas.
+    for q in questions:
+        prefix = (q.get("header") or q.get("question", "")) + ": " if len(questions) > 1 else ""
+        question = q.get("question", "")
+        if re.search(r"R\d+", question, re.I) and not targeted(question, old):
+            continue
+        labels = {opt["label"].strip() for opt in q.get("options", [])}
+        for line in reply.splitlines():
+            if line.startswith(prefix):
+                answer = line[len(prefix):].strip()
+                parts = answer.split(",") if q.get("multi") else [answer]
+                if YES.search(answer):
+                    yield f"{question} {answer}"
+                else:
+                    yield from (part.strip() for part in parts if part.strip() in labels)
+
+
 def clarification(talk: list, reply: str, old: dict) -> str:
     previous = talk[-2] if len(talk) > 1 and talk[-2]["role"] == "agent" else {}
     choices = previous.get("choices") or {}
     questions = choices.get("questions", [choices])
     question = " ".join([previous.get("text", ""), *(q.get("question", "") for q in questions)])
-    selected = any(reply == opt["label"] for q in questions for opt in q.get("options", []))
+    selected = list(selected_options(questions, reply, old))
     if not (selected or ADD.search(reply) or question and YES.search(reply)):
         return ""
     if re.search(r"R\d+", reply + " " + question, re.I) and not targeted(reply + " " + question, old):
         return ""
-    return question if YES.search(reply) else reply
+    if YES.search(reply) and len(questions) == 1:
+        return f"{question} {reply}"
+    return " ".join(selected) if selected else reply
 
 
-def authorized(o: dict, r: dict, removal: bool) -> bool:
+def direct_edit(comment: str, removal: bool) -> bool:
+    clauses = [c.strip() for c in CLAUSE.split(comment) if c.strip() and not KEEP.search(c)]
+    if removal:
+        return any(REMOVE.search(c) for c in clauses)
+    return not KEEP.search(comment) or any(ADD.search(c) or EDIT.search(c) for c in clauses)
+
+
+def authorized(o: dict, r: dict, removal: bool, addition: bool) -> bool:
     comments = o.get("edit_comments") or {}
     if comments:
         comment = comments.get(r["id"], "").strip()
         if comment:
-            return not KEEP.search(comment) and (not removal or bool(REMOVE.search(comment)))
-        return any(instruction(text, r, removal) for text in comments.values())
+            return direct_edit(comment, removal)
+        return any(instruction(text, r, removal, addition=addition) for text in comments.values())
     pending = o.get("tell_pending") or []
     for t in reversed(pending):
-        decision = instruction(t.get("text") or "", r, removal)
+        decision = instruction(t.get("text") or "", r, removal, addition=addition)
         if decision is not None:
             return decision
         if answered(t, r, removal):
@@ -226,9 +266,9 @@ def original(o: dict, old: dict, r: dict, where: str) -> None:
     changed = old and " ".join(old["text"].split()) != r["text"]
     if not (removed or lost or downgraded or changed):
         return
-    if where == "S2" and old and expansion(o, old, r):
+    if where == "S2" and old and not removed and not downgraded and expansion(o, old, r):
         return
-    if not authorized(o, old or r, removed):
+    if not authorized(o, old or r, removed, addition=where != "S2" and not downgraded and not lost):
         raise ValueError(f"{r['id']}: 주인이 변경이나 철회를 지시하지 않은 요구나 사후조건입니다.")
 
 
