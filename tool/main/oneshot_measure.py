@@ -526,6 +526,18 @@ def repair(repo: str, fields: dict, fix: str = "measure"):
     return lambda: oneshot_build.send(repo, "build", text)
 
 
+def repair_files(folder, bad):
+    log = chapters.safe_file(folder, "serve.log")
+    given = chapters.safe_file(folder, GIVEN)
+    typed = ""
+    if given and (bad or {}).get("given") is True:
+        try:
+            typed = given.read_text(encoding="utf-8")
+        except (OSError, ValueError):
+            pass  # An unavailable quote must not block the repair.
+    return typed, tail(log, {}) if log else ""
+
+
 def fixing(spec: dict) -> str:
     """The build turn after the committed plan no longer held, the measurement of the built HEAD failed, or the
     owner refused it; empty when none of them stands. `[재개]` sends it again (`oneshot_review.build_turn`)."""
@@ -540,15 +552,12 @@ def fixing(spec: dict) -> str:
     last = (o.get("measures") or [None])[-1]
     if not last or last["head"] != o.get("built_head"):
         return ""
+    folder = chapters.run_folder(oneshot_spec.store(spec["repo"]).folder / "measure", last)
     if last["status"] in ("failed", "input"):
         auto, bad = last.get("mode") == "auto", last.get("input_error")
         # The text this measurement gave the script, masked when kept (`keep_given`): a sentence where a value was
         # asked is the owner saying what they mean.
-        kept_text = oneshot_spec.store(spec["repo"]).folder / "measure" / last.get("folder", "") / GIVEN
-        try:
-            typed = kept_text.read_text(encoding="utf-8") if (bad or {}).get("given") is True and plain(kept_text) else ""
-        except (OSError, ValueError):   # unreadable, or not UTF-8: the turn goes without the quote, never stuck
-            typed = ""
+        typed, log = repair_files(folder, bad)
         why = (f"The {'server' + chr(39) + 's own ' if auto else ''}real measurement of HEAD `{last['head']}` failed: "
                + (f"the measuring script reported the owner's input `{bad['input']}` as wrong: {bad['why']}\n\nThe owner "
                   "was shown this and kept the input as it is: it stands. Check it against the real service outside "
@@ -570,7 +579,7 @@ def fixing(spec: dict) -> str:
                + (f"The report's notes:\n\n```\n{last['notes']}\n```\n\n" if last.get("notes") else "")
                + f"The end of the measuring script's output:\n\n```\n{last.get('tail', '')[-1500:]}\n```\n\n"
                f"The end of the log of what it measured (the program, or the backend):\n\n```\n"
-               f"{tail(oneshot_spec.store(spec['repo']).folder / 'measure' / last.get('folder', '') / 'serve.log', {})}\n```\n"
+               f"{log}\n```\n"
                + (f"\n{logs}\n" if (logs := oneshot_logs.note(last.get("logs") or [])) else ""))
     elif (last.get("owner") or {}).get("approve") is False:
         why = (f"The owner listened to the real measurement of HEAD `{last['head']}` and refused it. They wrote, in "
@@ -580,7 +589,6 @@ def fixing(spec: dict) -> str:
                f"{json.dumps(last.get('metrics') or [], ensure_ascii=False, indent=2)}\n```\n")
     else:
         return ""
-    folder = oneshot_spec.store(spec["repo"]).folder / "measure" / last.get("folder", "")
     return chapters.repair_note(spec, last, folder, specs.SPECS, planned) + why + "\n" + oneshot_smoke.REPAIR + "\n\n" + oneshot_build.build_text(spec)
 
 

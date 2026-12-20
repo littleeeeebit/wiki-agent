@@ -19,7 +19,8 @@ unique lowercase slug `id` and a readable `title` of at most 80 characters.
 Optional fields bind it to an existing `episode`, a `smoke_stage`, an array
 of `metrics`, repository patterns in `owns` and earlier chapters in
 `depends_on`. Dependencies determine execution order. Declaration order
-breaks ties. A cycle is an error that shows the path back to its start.
+breaks ties for display. Automatic attribution uses chapter ID to break
+ties between ready stages. A cycle shows the path back to its start.
 
 Without this declaration, two or more smoke stages form a chain in plan
 order. Each inherits its source patterns. Match metrics by unambiguous
@@ -40,7 +41,7 @@ the automatic choice.
 | --- | --- |
 | `resolved` | The chapter passed and all dependencies resolved. |
 | `root_cause` | The earliest failure in dependency order or the owner's pin for this run. |
-| `cascaded` | A later failure or an untrusted dependent. Its `blocked_by` identifies the cause. |
+| `cascaded` | Any other failure or an untrusted dependent. Its `blocked_by` identifies the selected repair priority, even on independent branches. |
 | `running` | The current task or episode is executing. |
 | `pending` | There is no trusted verdict yet. |
 
@@ -54,7 +55,9 @@ Declare a single `artifact` on the chapter or name several in the script's
 manifest. Each has a relative `path`, a `kind` (audio, video, image, text or
 json) and an optional `summary`. Manifest entries can supply a display
 `name`. Capture them before each episode's output is removed or reused.
-Check ordinary files and directories at every level. Keep masked text
+Check ordinary files and directories at every level. Keep the first copy
+per chapter and source, up to 12 files per run and 64 MiB per media file.
+Skip unreadable or oversized files without losing verdicts. Keep masked text
 previews up to 256 KiB and serve only named evidence in the selected run.
 The owner can expand chapters together to compare their outputs.
 

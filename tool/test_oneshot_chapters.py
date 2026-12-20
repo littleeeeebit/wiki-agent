@@ -8,7 +8,7 @@ import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
-from main import oneshot_chapters as chapters, oneshot_measure as measure, specs
+from main import loop, oneshot_chapters as chapters, oneshot_measure as measure, specs
 from main.oneshot_chapters import engine
 from test_oneshot_measure import plan_only  # noqa: F401
 
@@ -215,3 +215,139 @@ def test_preexisting_task_with_the_workbench_name_survives(api):
     assert client.post(BASE + "/focus", json=dict(chapter_id="parse", title="Case", symptom="No rows")).status_code == 409
     assert path.read_text(encoding="utf8") == original
     assert specs.listing("demo") == [json.loads(original)]
+
+
+def test_shared_output_preserves_verdict_and_first_copy(tmp_path):
+    raw = tmp_path / "raw"
+    raw.mkdir()
+    plan = {"chapters": [dict(id="global", title="Global", artifact=dict(kind="text", path="one.txt")),
+                         dict(id="second", title="Second", episode="two")]}
+    (raw / "one.txt").write_text("sample", encoding="utf8")
+    manifest = raw / "chapters.json"
+    manifest.write_text('{"chapters":[{"id":"global","ok":false,"summary":"first","error":"why"}]}', encoding="utf8")
+    capture = engine.Capture()
+    capture.collect(raw, plan, "one", {})
+    manifest.write_text('{"chapters":[{"id":"second","ok":true}]}', encoding="utf8")
+    capture.collect(raw, plan, "two", {})
+    assert capture.finish(tmp_path, "") == ""
+    rows = engine.results(tmp_path)
+    assert rows["second"]["ok"] is True
+    first = rows["global"]
+    assert (first["ok"], first["summary"], first["error"]) == (False, "first", "why")
+    assert len(first["artifacts"]) == len(list((tmp_path / "intermediate").iterdir())) == 1
+
+
+def test_capture_bounds_media_and_skips_io_failures(tmp_path, monkeypatch):
+    raw = tmp_path / "raw"
+    raw.mkdir()
+    monkeypatch.setattr(engine, "MAX_CLIP", 5)
+    monkeypatch.setattr(engine, "MAX_CLIPS", 2)
+    plan = {"chapters": []}
+    results = []
+    for key in ("large", "locked", "one", "two", "over"):
+        (raw / f"{key}.png").write_bytes(b"123456" if key == "large" else b"12345")
+        plan["chapters"].append(dict(id=key, title=key, artifact=dict(kind="image", path=f"{key}.png")))
+        results.append(dict(id=key, ok=True))
+    (raw / "chapters.json").write_text(json.dumps(dict(chapters=results)), encoding="utf8")
+    copy_media = engine.copy_media
+
+    def copy(source, part, size):
+        if source.stem == "locked":
+            part.write_bytes(b"1")
+            raise PermissionError
+        copy_media(source, part, size)
+
+    monkeypatch.setattr(engine, "copy_media", copy)
+    capture = engine.Capture()
+    capture.collect(raw, plan, "main", {})
+    assert capture.finish(tmp_path, "") == ""
+    assert all(row["ok"] for row in capture.rows.values())
+    assert [key for key, row in capture.rows.items() if row["artifacts"]] == ["one", "two"]
+    assert len(list((tmp_path / "intermediate").iterdir())) == 2
+
+
+def test_collection_error_does_not_abort_the_episode_report(api, tmp_path, monkeypatch):
+    _, _, spec, plan = api
+    runner = measure.oneshot_measure_episodes
+    plan["measure"] = {"command": "run {out}"}
+    plan["episodes"][0]["minutes"] = 1
+    for metric in plan["metrics"]:
+        metric.update({"pass": {"op": "==", "value": True}, "person": False})
+
+    def unavailable(*args):
+        raise OSError("locked")
+
+    def gate(*args, **kwargs):
+        (tmp_path / "report.json").write_text('{"metrics":{"parse_ok":true,"summarize_ok":true}}', encoding="utf8")
+        return 0, "", None
+
+    monkeypatch.setitem(runner.RUNNING, "demo", {"capture": engine.Capture()})
+    monkeypatch.setattr(engine.Capture, "collect", unavailable)
+    monkeypatch.setattr(specs, "gate", gate)
+    monkeypatch.setattr(runner.oneshot_build, "run_as", lambda command, *args: command)
+    record = spec["oneshot"]["measures"][0]
+    runner.episodes_run("demo", plan, {}, tmp_path, tmp_path, {}, threading.Event(), {}, "auto", record)
+    assert record["episodes"][0]["ok"] is True
+
+
+@pytest.mark.parametrize("pin, cause", [(None, "b"), ("c", "c"), ("d", "d")])
+def test_failure_priority_is_stable_across_independent_branches(pin, cause):
+    rows = [dict(id=k, depends_on={"b": ["a"], "d": ["c"]}.get(k, []), metrics=[k]) for k in "abcd"]
+    record = dict(n=4, metrics=[dict(id=k, ok=k not in "bc") for k in "abcd"])
+    board = {"pinned_causes": {"4": pin}}
+    for order in (rows, rows[2:] + rows[:2]):
+        analysis = chapters.analyze_chapters(order, {}, record, workbench=board)
+        states = {c["id"]: (c["state"], c.get("blocked_by")) for c in analysis["chapters"]}
+        assert analysis["root_cause"] == cause
+        assert states["a"] == ("resolved", None)
+        for key in "bcd":
+            assert states[key] == (("root_cause", None) if key == cause else ("cascaded", cause))
+
+
+@pytest.mark.parametrize("as_string", [True, False])
+def test_app_and_run_paths_retain_masked_task_error(tmp_path, as_string):
+    logs = tmp_path / "program-logs"
+    logs.mkdir()
+    task = {"id": "worker/parse", "state": "failed", "error": "bad private-key"}
+    state = {"tasks": [task]}
+    (logs / "oneshot-state.json").write_text(json.dumps(state), encoding="utf8")
+    plan = pipeline("parse", "summarize")
+    app, run = (str(logs), str(tmp_path)) if as_string else (logs, tmp_path)
+    for rows, live in [(chapters.derive_chapters(plan, {"app_data": app}), None),
+                       (chapters.derive_chapters(plan, {}, run_dir=run), None),
+                       (chapters.derive_chapters(plan, {}), state)]:
+        analysis = chapters.analyze_chapters(rows, plan, live_state=live, hide={"private-key": "[K]"})
+        assert analysis["chapters"][0]["error"] == "bad [K]"
+        assert "private-key" not in json.dumps(analysis)
+        assert "bad [K]" in chapters.repair_focus_text(analysis)
+
+
+@pytest.mark.parametrize("invalid", [None, "", "..", "run/..", "missing", 3])
+def test_repair_never_reads_the_parent_measure_directory(api, invalid, monkeypatch):
+    _, folder, spec, plan = api
+    record = spec["oneshot"]["measures"][0]
+    record.update(status="failed", error="No result", folder=invalid)
+    (folder.parent / "chapters.json").write_text('{"chapters":[{"id":"parse","ok":false}]}', encoding="utf8")
+    (folder.parent / "serve.log").write_text("wrong run", encoding="utf8")
+    monkeypatch.setattr(measure, "planned", lambda *args: plan)
+    monkeypatch.setattr(measure.oneshot_build, "build_text", lambda spec: "Build instructions")
+    assert chapters.directory("demo", record) is None
+    message = measure.fixing(spec)
+    assert "wrong run" not in message and "Repair this upstream chapter" not in message
+
+
+def test_loop_caches_workbench_miss_and_load_rejects_non_objects(api, monkeypatch):
+    chapters.save_workbench("demo", chapters.load_workbench("demo"))
+    monkeypatch.setattr(loop, "_rows", {})
+    calls = []
+    real = specs.load
+    monkeypatch.setattr(specs, "load", lambda repo, sid: calls.append(sid) or real(repo, sid))
+    assert loop.looping() == loop.looping() == []
+    assert calls == ["eval-workbench"]
+    file = specs.file_of("demo", "eval-workbench")
+    for text in ("null", "[]", "5"):
+        file.write_text(text, encoding="utf8")
+        assert real("demo", "eval-workbench") is None
+    file.write_text('{"repo":"demo","id":"eval-workbench","state":"리뷰 R1","history":[{"ts":1}],"worktree":null}',
+                    encoding="utf8")
+    assert loop.looping()[0]["id"] == "eval-workbench"

@@ -21,12 +21,11 @@ from pathlib import Path
 
 from common import masked, process
 
-from .oneshot_evidence_files import plain, staged, strict, written
+from .oneshot_evidence_files import MAX_CLIP, MAX_CLIPS, plain, staged, strict, written
 from .oneshot_measurement_evidence import measured, next_mode, owner_approval, ready_for_review
 
 CLIPS = {".wav": "audio/wav", ".mp3": "audio/mpeg", ".m4a": "audio/mp4", ".ogg": "audio/ogg", ".opus": "audio/ogg",
          ".flac": "audio/flac", ".mp4": "video/mp4", ".webm": "video/webm"}
-MAX_CLIPS, MAX_CLIP = 12, 64 * 1024 * 1024
 
 
 def same_number(text: str, v: int | float) -> bool:

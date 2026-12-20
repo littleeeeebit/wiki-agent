@@ -6,7 +6,6 @@ import json
 import ntpath
 import re
 import secrets
-import shutil
 import stat
 import tempfile
 import threading
@@ -16,7 +15,7 @@ from pathlib import Path, PureWindowsPath
 from fastapi import HTTPException
 
 from common import masked, swap
-from .oneshot_evidence_files import plain, strict, written
+from .oneshot_evidence_files import MAX_CLIP, MAX_CLIPS, plain, staged, strict, written
 
 SLUG = r"[a-z][a-z0-9_-]{0,40}"
 FOCUS = "ONESHOT_FOCUS_CASES"
@@ -131,10 +130,21 @@ def automatic(plan):
     return rows
 
 
+def run_folder(base, record):
+    folder = record.get("folder")
+    try:
+        if relative(folder) and "/" not in folder and plain(base, stat.S_IFDIR) and plain(base / folder, stat.S_IFDIR):
+            return base / folder
+    except OSError:
+        pass
+    return None
+
+
 def safe_file(base, path):
     if not base or not relative(path):
         return None
     try:
+        base = Path(base)
         if not plain(base, stat.S_IFDIR):
             return None
         current = base
@@ -168,8 +178,13 @@ def tasks(state):
 
 def task_state(row, observed):
     key = row.get("smoke_stage", row["id"])
-    states = [t.get("state") for t in observed if matches(key, t["id"])]
-    return next((s for s in ("failed", "running", "done") if s in states), None)
+    matching = [t for t in observed if matches(key, t["id"])]
+    for state in ("failed", "running", "done"):
+        for task in matching:
+            if task.get("state") == state:
+                error = task.get("error")
+                return state, error if state == "failed" and isinstance(error, str) else ""
+    return None, ""
 
 
 def derive_chapters(plan, spec, run_record=None, run_dir=None):
@@ -185,7 +200,7 @@ def derive_chapters(plan, spec, run_record=None, run_dir=None):
         if len(episodes) == 1:
             item.setdefault("episode", episodes[0])
         if observed:
-            item["task_state"] = task_state(row, observed)
+            item["task_state"], item["task_error"] = task_state(row, observed)
         result.append(item)
     return result
 
@@ -230,12 +245,26 @@ def preview(file, hide):
     return safe[:LIMIT].decode("utf-8", errors="ignore")
 
 
+def copy_media(source, part, size):
+    # Limit the read as well as the initial stat in case the producer keeps writing.
+    with source.open("rb") as reader, part.open("xb") as writer:
+        while size:
+            chunk = reader.read(min(size, 1024 * 1024))
+            if not chunk:
+                raise OSError("Incomplete artifact")
+            writer.write(chunk)
+            size -= len(chunk)
+        if reader.read(1):
+            raise OSError("Artifact changed during capture")
+
+
 class Capture:
     """Snapshot each episode before the next command replaces its output or the listener discards it."""
 
     def __init__(self):
         self.rows = {}
         self.temp = None
+        self.sources = set()
 
     def collect(self, output, plan, episode, hide):
         manifest = results(output)
@@ -244,22 +273,45 @@ class Capture:
         for row in derive_chapters(plan, {}):
             if row.get("episode", episode) != episode:
                 continue
-            result = manifest.get(row["id"], {})
+            key = row["id"]
+            result = manifest.get(key, {})
             data = evidence(result, hide)
-            files = list(artifacts(output, row, result, hide))
+            previous = self.rows.get(key, {})
+            files = list(previous.get("artifacts", []))
+            self.append_files(output, row, result, files, hide)
             if files or data:
-                self.rows[row["id"]] = dict(id=row["id"], **data, artifacts=[
-                    self.copy(output, item, hide) for item in files])
+                self.rows[key] = {**previous, **data, "id": key, "artifacts": files}
+
+    def append_files(self, output, row, result, files, hide):
+        names = {f["name"] for f in files}
+        for item in artifacts(output, row, result, hide):
+            if len(self.sources) >= MAX_CLIPS:
+                break
+            source = (row["id"], output / item["path"])
+            if source in self.sources or item["name"] in names:
+                continue
+            try:
+                copied = self.copy(output, item, hide)
+            except OSError:
+                continue
+            if copied:
+                files.append(copied)
+                self.sources.add(source)
+                names.add(item["name"])
 
     def copy(self, output, item, hide):
+        source = safe_file(output, item["path"])
+        if not source:
+            return None
+        if source.suffix.lower() not in TEXT and not 0 < (size := source.stat().st_size) <= MAX_CLIP:
+            return None
         if not self.temp:
             self.temp = tempfile.TemporaryDirectory(dir=output.parent)
-        source = output / item["path"]
         target = Path(self.temp.name) / (secrets.token_hex(12) + source.suffix.lower())
         if source.suffix.lower() in TEXT:
             written(target, preview(source, hide))
         else:
-            shutil.copyfile(source, target, follow_symlinks=False)
+            staged(target, lambda part: copy_media(source, part, size))
         return {**item, "path": "intermediate/" + target.name}
 
     def finish(self, out, failed):
@@ -294,11 +346,13 @@ def checks(chapter, plan, record, result, live):
 
 
 def fallback(chapter, record, live):
-    state = task_state(chapter, tasks(live)) or chapter.get("task_state")
+    state, error = task_state(chapter, tasks(live))
+    if not state:
+        state, error = chapter.get("task_state"), chapter.get("task_error", "")
     episode = chapter.get("episode")
     event = next((e for e in record.get("episodes") or [] if e["id"] == episode), {})
     if state:
-        return {"failed": False, "done": True, "running": "running"}[state], [], ""
+        return {"failed": False, "done": True, "running": "running"}[state], [], error
     if live and not event and not live.get("ended") and (live.get("chapter_id") == chapter["id"]
                                           or episode and live.get("episode") == episode):
         return "running", [], ""
@@ -315,8 +369,8 @@ def pin_for(workbench, record):
     return pin
 
 
-def classify(row, verdict, root, pinned, resolved, blocked):
-    if row["id"] == pinned or not pinned and not root and verdict is False:
+def classify(row, verdict, root, resolved, blocked):
+    if row["id"] == root:
         return "root_cause"
     if root and (verdict is False or not blocked.isdisjoint(row.get("depends_on", []))):
         return "cascaded"
@@ -335,20 +389,23 @@ def analyze_chapters(chapters, plan, run_record=None, run_dir=None, live_state=N
     record = run_record or {}
     live_state = observations(chapters, run_dir, live_state)
     manifest = (live_state or {}).get("chapter_results") or results(run_dir)
-    pinned = pin_for(workbench or {}, record)
-    if pinned not in {c["id"] for c in chapters}:
-        pinned = None
-    root, resolved, blocked, rows = None, set(), set(), []
+    details = {c["id"]: evidence(manifest.get(c["id"], {}), hide) for c in chapters}
+    outcomes = {c["id"]: checks(c, plan, record, details[c["id"]], live_state) for c in chapters}
+    root = pin_for(workbench or {}, record)
+    if root not in outcomes:
+        # Break ties between independent failures by ID while keeping the display in plan order.
+        candidates = ordered(sorted(chapters, key=lambda c: c["id"]))
+        root = next((c["id"] for c in candidates if outcomes[c["id"]][0] is False), None)
+    resolved, blocked, rows = set(), set(), []
     for row in ordered(chapters):
         key = row["id"]
         result = manifest.get(key, {})
-        data = evidence(result, hide)
-        verdict, failed, error = checks(row, plan, record, data, live_state)
-        state = classify(row, verdict, root, pinned, resolved, blocked)
-        item = {**row, "state": state, "failed_metrics": failed, "summary": data.get("summary", ""),
+        verdict, failed, error = outcomes[key]
+        state = classify(row, verdict, root, resolved, blocked)
+        item = {**row, "state": state, "failed_metrics": failed, "summary": details[key].get("summary", ""),
                 "error": masked(error, hide), "artifacts": list(artifacts(run_dir, row, result, hide))}
+        item.pop("task_error", None)
         if state == "root_cause":
-            root = key
             blocked.add(key)
         elif state == "resolved":
             resolved.add(key)
@@ -440,5 +497,8 @@ def repair_note(spec, last, folder, root, planned):
 
 def collect(live, output, plan, episode, hide):
     if capture := live.get("capture"):
-        capture.collect(output, plan, episode, hide)
+        try:
+            capture.collect(output, plan, episode, hide)
+        except OSError:
+            pass  # Optional diagnostics must not prevent reading the episode report.
         live["chapter_results"] = capture.rows.copy()

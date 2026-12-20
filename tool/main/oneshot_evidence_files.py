@@ -6,6 +6,8 @@ import os
 import stat
 from pathlib import Path
 
+MAX_CLIPS, MAX_CLIP = 12, 64 * 1024 * 1024
+
 
 def strict(text: str):
     """JSON whose numbers are numbers: `NaN`, `Infinity` or a float too large for one is `ValueError`, so a plan,

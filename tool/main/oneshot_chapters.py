@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import secrets
-import stat
 import time
 from pathlib import Path
 from typing import Literal
@@ -14,9 +13,9 @@ from pydantic import BaseModel, ConfigDict, Field, ValidationError, model_valida
 
 from . import oneshot_chapter_engine as engine, oneshot_spec, specs
 from .oneshot_chapter_engine import (MEDIA, TEXT, analyze_chapters, artifacts, derive_chapters, document,
-                                     pin_for, preview, relative, results, safe_file, tasks)
+                                     pin_for, preview, results, safe_file, tasks)
 from .oneshot_chapter_engine import declared_chapters, repair_focus_text  # noqa: F401
-from .oneshot_kept import RUNNING, plain
+from .oneshot_kept import RUNNING
 from .oneshot_measure import env_of, planned, product
 
 router = APIRouter(prefix="/api/oneshot/spec/{repo}/chapters")
@@ -45,11 +44,7 @@ def selected(spec, run_n):
 
 
 def directory(repo, record):
-    folder = record.get("folder")
-    base = oneshot_spec.store(repo).folder / "measure"
-    if relative(folder) and "/" not in folder and plain(base, stat.S_IFDIR):
-        return base / folder
-    return None
+    return engine.run_folder(oneshot_spec.store(repo).folder / "measure", record)
 
 
 def context(spec, run_n):

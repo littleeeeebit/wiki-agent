@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { Btn } from '@/components/Modal'
 import { get } from '@/lib/api'
 import { api, type ChapterArtifact, type ChapterItem, type ChaptersView } from '@/lib/oneshot'
@@ -42,13 +42,18 @@ function FocusForm({ repo, row, n, save, close }: {
     const values = new FormData(event.currentTarget)
     const read = (key: string) => String(values.get(key) ?? '').trim()
     const start = read('start'), end = read('end')
-    if ((start || end) && (!start || !end || +end <= +start)) {
+    const title = read('title'), symptom = read('symptom')
+    if (!title || !symptom) {
+      setError('제목과 증상 설명을 입력하세요.')
+      return
+    }
+    if ((start || end) && (!start || !end || !Number.isFinite(+start) || !Number.isFinite(+end) || +start < 0 || +end <= +start)) {
       setError('시작과 끝을 모두 입력하고 끝을 시작보다 크게 지정하세요.')
       return
     }
     setError('')
     const saved = await save(api.addFocusCase(repo, {
-      chapter_id: row.id, episode_id: row.episode, source_run_n: n, title: read('title'), symptom: read('symptom'),
+      chapter_id: row.id, episode_id: row.episode, source_run_n: n, title, symptom,
       slice: { start_s: start ? +start : null, end_s: end ? +end : null, query: read('query'), items: [] },
     }))
     if (saved) close()
@@ -70,37 +75,45 @@ function Checklist({ repo, head, runN, live }: Props) {
   const [open, setOpen] = useState<Record<string, boolean>>({})
   const [editing, setEditing] = useState('')
   const [busy, setBusy] = useState(false)
-  const [error, setError] = useState('')
+  const [fetchError, setFetchError] = useState('')
+  const [actionError, setActionError] = useState('')
+  const revision = useRef(0)
   useEffect(() => {
-    if (busy) return
     let active = true
     let timer: number | undefined
     async function refresh() {
+      const before = revision.current
       try {
         const data = await api.chapters(repo, runN)
-        if (active) setView(data)
+        if (active && before === revision.current) {
+          setView(data)
+          setFetchError('')
+        }
       } catch (e) {
-        if (active) setError(String(e))
+        if (active && before === revision.current) setFetchError(String(e))
       }
       if (live && active) timer = window.setTimeout(refresh, 4000)
     }
     void refresh()
     return () => { active = false; clearTimeout(timer) }
-  }, [repo, runN, live, busy])
+  }, [repo, runN, live])
   const save: Save = async (request) => {
     setBusy(true)
-    setError('')
+    setActionError('')
     try {
-      setView(await request)
+      const saved = await request
+      revision.current++ // Discard reads started before this write finished.
+      setView(saved)
+      setFetchError('')
       return true
     } catch (e) {
-      setError(String(e))
+      setActionError(String(e))
       return false
     } finally {
       setBusy(false)
     }
   }
-  if (!view) return error ? <p role="alert" className="text-destructive">{error}</p> : null
+  if (!view) return fetchError ? <p role="alert" className="text-destructive">{fetchError}</p> : null
   const chapter = (id?: string | null) => {
     const i = view.chapters.findIndex((c) => c.id === id)
     return i < 0 ? id : `${i + 1}장 ${view.chapters[i].title}`
@@ -113,7 +126,8 @@ function Checklist({ repo, head, runN, live }: Props) {
         {view.derived ? '설계/스모크에서 자동 분리됨' : '실측 계획에 명시됨'}</span>
     </header>
     {view.root_cause && <strong className="block text-destructive">현재 원인 지점 · {chapter(view.root_cause)} {view.pinned_cause && '(고정)'}</strong>}
-    {error && <p role="alert" className="text-destructive">{error}</p>}
+    {fetchError && <p role="alert" className="text-destructive">{fetchError}</p>}
+    {actionError && <p role="alert" className="text-destructive">{actionError}</p>}
     <fieldset disabled={busy} className="min-w-0">
       <ol className="divide-y divide-border">
         {view.chapters.map((row) => {

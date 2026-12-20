@@ -1119,6 +1119,8 @@ def measurement():
                    artifacts=[dict(name="sample", kind="text", summary="일부 결과")])
     checklist = dict(chapters=[chapter], root_cause="first", resolved_count=0, total_count=1, derived=True,
                      head=head, run_n=1, focus_cases=[])
+    chapter_calls = []
+    fail_poll = threading.Event()
     posted: list = []
     # The next read of the run: what it read when asked, held until released (`taken` once it has it), marked late.
     slow: list[tuple[threading.Event, threading.Event]] = []
@@ -1133,8 +1135,15 @@ def measurement():
         if path == "oneshot/spec/measure-demo/chapters/1/first/artifact/sample":
             return Response("일부 결과 [hidden]", media_type="text/plain")
         if path.startswith("oneshot/spec/measure-demo/chapters"):
+            chapter_calls.append(request.method)
+            if request.method == "GET" and fail_poll.is_set():
+                fail_poll.clear()
+                return JSONResponse({"detail": "일시적 조회 오류"}, status_code=503)
             if path.endswith("/focus"):
-                checklist["focus_cases"].append(dict(await request.json(), id="fc_01", status="active"))
+                case = await request.json()
+                if case["title"] == "invalid":
+                    return JSONResponse({"detail": [{"loc": ["body", "title"], "msg": "제목을 확인하세요."}]}, status_code=422)
+                checklist["focus_cases"].append(dict(case, id="fc_01", status="active"))
             return checklist
         if path == "oneshot/spec/measure-demo" and request.method == "GET" and slow:
             (taken, release), read = slow.pop(), copy.deepcopy(views["measure-demo"])
@@ -1266,6 +1275,9 @@ def measurement():
         expect(running).not_to_contain_text("프로그램을 띄우는 중")   # its script started
         expect(running).to_contain_text("끝날 때까지 기다린다. 출력이 ")   # no clock, only silence, cuts an episode
         expect(running).to_contain_text("결과와 클립이 이 화면에 뜨고")
+        fail_poll.set()
+        expect(running).to_contain_text("일시적 조회 오류", timeout=10000)
+        expect(running).not_to_contain_text("일시적 조회 오류", timeout=10000)
         expect(page.get_by_role("button", name="OLD_KEY 지우기")).to_be_visible()   # while it runs as well
         page.get_by_text("API 키 · 비밀 값 입력 및 교체").click()
         expect(box).to_be_editable()
@@ -1277,10 +1289,22 @@ def measurement():
         expect(panel).to_contain_text("현재 원인 지점 · 1장 입력 확인")
         expect(panel.locator("pre")).to_have_text("일부 결과 [hidden]")
         panel.get_by_role("button", name="집중 테스트로 따기").click()
-        panel.get_by_label("제목").fill("빈 입력")
+        chapter_calls.clear()
+        save = panel.get_by_role("button", name="집중 테스트 저장")
+        panel.get_by_label("제목").fill("   ")
         panel.get_by_label("증상 설명").fill("결과가 비었습니다")
-        panel.get_by_role("button", name="집중 테스트 저장").click()
+        save.click()
+        expect(panel.get_by_role("alert")).to_contain_text("제목과 증상 설명")
+        assert chapter_calls == []
+        panel.get_by_label("제목").fill("invalid")
+        save.click()
+        expect(panel.get_by_role("alert")).to_contain_text("title — 제목을 확인하세요.")
+        panel.get_by_label("제목").fill("빈 입력")
+        save.click()
         expect(panel.get_by_role("article")).to_contain_text("결과가 비었습니다")
+        expect(panel.get_by_role("alert")).to_have_count(0)
+        page.evaluate("new Promise(done => requestAnimationFrame(() => requestAnimationFrame(done)))")
+        assert chapter_calls == ["POST", "POST"], chapter_calls
         expect(result.locator("audio")).to_have_count(1)
         expect(page.get_by_role("button", name="거절 — 빌드가 고친다")).to_be_disabled()
         result.get_by_role("textbox").fill("목소리가 자연스럽다")

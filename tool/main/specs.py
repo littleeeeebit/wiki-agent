@@ -106,6 +106,8 @@ def load(repo: str, sid: str) -> dict | None:
     with _files:
         try:
             data = json.loads(file_of(repo, sid).read_text(encoding="utf-8"))
+            if not isinstance(data, dict):
+                return None
             return None if sid == "eval-workbench" and "history" not in data else data
         except FileNotFoundError:
             return None
