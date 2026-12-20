@@ -81,12 +81,21 @@ def with_slice(o: dict, word: dict) -> dict:
     return {**word, "slice": o["active_slice"]} if o.get("active_slice") else word
 
 
+def design_cutoff(o: dict) -> float | None:
+    sid = o.get("active_slice") or ""
+    owned = oneshot_slice.owns(o) or set()
+    return max((r["ts"] for r in o.get("retold") or []
+                if r.get("scope") != "maintenance" and r.get("changed") and r.get("ts") is not None
+                and (not sid or r.get("slice") == sid or not owned.isdisjoint(r["changed"]))), default=None)
+
+
 def current_defects(o: dict) -> list[str]:
     sid = o.get("active_slice") or ""
-    cutoff = max((r.get("ts", 0) for r in o.get("retold") or []
-                  if r.get("scope") != "maintenance" and r.get("changed") != []), default=0)
-    return [w["text"] for w in o.get("told") or []   # `reported`: no design changed for these
-            if w.get("defect") and (not cutoff or w.get("ts", 0) > cutoff) and (not sid or w.get("slice") == sid)]
+    cutoff = design_cutoff(o)
+    pending = {(w.get("ts"), w["text"]) for w in o.get("defects_pending") or []}
+    return [w["text"] for w in o.get("told") or []
+            if w.get("defect") and (not sid or w.get("slice") == sid)
+            and (cutoff is None or w.get("ts") is None or w["ts"] > cutoff or (w["ts"], w["text"]) in pending)]
 
 
 def told(o: dict, text: str) -> str:

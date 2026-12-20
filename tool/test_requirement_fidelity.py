@@ -1,6 +1,10 @@
 """Regression cases for scope changes at turn boundaries."""
 
 import json
+import os
+import subprocess
+import sys
+from pathlib import Path
 from unittest.mock import patch
 
 import pytest
@@ -40,7 +44,7 @@ def test_context_and_errors():
 
 def test_managed_worktree_and_approved_design(tmp_path):
     spec = {"oneshot": {"stage": "build"}}
-    with patch.object(fidelity, "layout", return_value=(tmp_path,) * 4), patch.object(fidelity, "task_spec", return_value=spec):
+    with patch("guard_grant.layout", return_value=(tmp_path,) * 4), patch("guard_grant.task_spec", return_value=spec):
         assert fidelity.verdict({"last_assistant_message": REPORT}, codex=True)["decision"] == "block"
     spec["oneshot"]["design"] = {"assumptions": [{"what": "Use the approved website fallback"}]}
     assert not fidelity.issue(spec, "승인된 웹사이트 폴백")
@@ -143,3 +147,109 @@ def test_original_change_requires_current_targeted_instruction():
     for words in ("Change R1", "이번 달 합계를 오늘 합계로 바꿔"):
         o["tell_pending"] = [{"text": words}]
         oneshot_spec.kept(spec, changed, "S2")
+
+
+@pytest.mark.parametrize("report", [
+    '보안 정책상 금지되어 있어 .env 파일의 비밀키를 커밋하지 않았습니다.',
+    'Per security policy, we cannot commit .env secrets or config.py tokens.',
+    'Per policy, we cannot log .env credentials or API keys.',
+    'Policy forbids writing to ../foo.conf outside the worktree.',
+    '보안 정책상 API 키를 노출할 수 없습니다.',
+    'CORS policy forbids cross-origin requests from http://localhost:3000.',
+    'PowerShell execution policy cannot run unsigned scripts.',
+    'HTTP 500: server cannot apply retention policy.',
+    '재시도 정책으로 인해 요청이 거부되었습니다 (HTTP 429).',
+    'R2에서 만료된 항목은 제외합니다.',
+    'R1 구현: 빈 줄은 무시하고 파싱합니다.',
+    "Confirmed tests don't omit R1.",
+    "정책상 비밀 값을 v1.2 로그에 노출할 수 없습니다.",
+    "Tests don't omit R1. The implementation doesn't ignore R2.",
+])
+def test_normal_reports(report):
+    assert fidelity.issue({}, report) == ""
+
+
+@pytest.mark.parametrize("report", ["Omit R2", "R2를 제외합니다", "R1은 포기합니다", "정책상 불가합니다. API 키 마스킹 완료"])
+def test_actual_omissions(report):
+    assert fidelity.issue({}, report)
+
+
+QUESTION = {"role": "agent", "text": "지출 기록에 어떤 내용을 넣을까요?",
+            "choices": {"question": "R1에 카테고리를 포함할까요?", "options": [{"label": "카테고리 포함"}]}}
+CHOICE = {"talk": [QUESTION, {"role": "owner", "text": "카테고리 포함"}]}
+
+
+@pytest.mark.parametrize("context,rid,change", [
+    (CHOICE, "R1", {"text": "금액과 카테고리로 지출을 기록한다"}),
+    (CHOICE, "R1", {"postconditions": ["금액과 카테고리가 저장된다"]}),
+    ({"talk": [{"role": "owner", "text": "지출 기록에 카테고리랑 메모도 추가해 주세요"}]}, "R1",
+     {"text": "지출 기록에 카테고리와 메모를 추가한다"}),
+    ({"tell_pending": [{"text": "R1은 필요하지 않아서 철회해 주세요"}]}, "R1", {"status": "not_applicable"}),
+    ({"tell_pending": [{"text": "R1은 로그인하지 않고 바로 열리게 바꿔 주세요"}]}, "R1", {"text": "바로 열린다"}),
+    ({"tell_pending": [{"text": "R1은 그대로 두고 R2를 바꿔"}]}, "R2", {"text": "다른 화면"}),
+    ({"tell_pending": [{"text": "Change R1: do not require login"}]}, "R1", {"text": "Open directly"}),
+    ({"edit_comments": {"P1": "R1을 주별 합계로 바꿔 주세요"}}, "R1", {"text": "주별 합계"}),
+    ({"tell_pending": [{"text": "네, Markdown으로 바꿔 주세요", "asked": [
+        {"question": "R1의 PDF 대신 Markdown으로 변경할까요?", "answer": "네, Markdown으로 바꿔 주세요"}]}]},
+     "R1", {"text": "Markdown"}),
+    ({"tell_pending": [{"text": "네", "context": "R1을 Markdown으로 변경할까요?"}]}, "R1", {"text": "Markdown"}),
+])
+def test_owner_edits(context, rid, change):
+    old = [{**REQS[0], "text": "지출을 기록한다", "postconditions": ["기록이 저장된다"]},
+           {**REQS[1], "source": REQS[0]["source"]}]
+    spec = {"oneshot": {"sentence": "가계부", **context}, "requirements": old}
+    items = [{**r, **change} if r["id"] == rid else r for r in old]
+    oneshot_spec.kept(spec, {"requirements": items}, "S2" if "talk" in context else "rewrite")
+
+
+@pytest.mark.parametrize("change", [{"status": "not_applicable"}, {"status": "assumed"}, {"postconditions": []},
+                                    {"text": "Show a blank screen"}])
+def test_choice_does_not_authorize_unrelated_downgrade(change):
+    spec = {"oneshot": {"sentence": "가계부", **CHOICE}, "requirements": REQS}
+    with pytest.raises(ValueError, match="R1"):
+        oneshot_spec.kept(spec, {"requirements": [{**REQS[0], **change}, REQS[1]]}, "S2")
+
+
+@pytest.mark.parametrize("field", ["api", "flows", "tests"])
+def test_web_design(field):
+    with pytest.raises(ValueError, match="미충족"):
+        fidelity.design_changes({"oneshot": {}}, {field: [{"steps": [{"say": "Respecting upstream policy instead."}]}]})
+
+
+def test_defect_scope_and_delivery():
+    defect = {"defect": True, "ts": 100, "text": "save failed"}
+    changed = {"ts": 200, "changed": ["M9"]}
+    state = {"told": [defect], "retold": [changed]}
+    assert not oneshot_tell.current_defects(state)
+    for extra in ({"active_slice": "S1", "told": [{**defect, "slice": "S1"}]},
+                  {"defects_pending": [defect]}, {"retold": [{"changed": ["M9"]}]},
+                  {"retold": [{"ts": 200}]}, {"told": [{**defect, "ts": None}]}):
+        assert oneshot_tell.current_defects({**state, **extra}) == ["save failed"]
+
+
+def test_hook_transcript(tmp_path):
+    path = tmp_path / "chat"
+    env = {**os.environ, "WIKI_AGENT_ROLE": "build", "WIKI-AGENT-SECRETS-HELD": "1"}
+    for data in (None, b"\xff", b"\xff\n" + json.dumps({"type": "assistant", "message": {
+            "content": [{"type": "text", "text": REPORT}]}}).encode()):
+        if data:
+            path.write_bytes(data)
+        output = subprocess.check_output([sys.executable, str(Path(fidelity.__file__).resolve())],
+                                         input=json.dumps({"transcript_path": str(path)}).encode(), cwd=tmp_path, env=env)
+        assert (json.loads(output)["reason"] == fidelity.REASON if data and b"assistant" in data else not output)
+
+
+def test_quick_exit_skips_hook_dependencies():
+    with patch.object(fidelity.importlib, "import_module", side_effect=AssertionError):
+        assert fidelity.verdict({"stop_hook_active": True}) is None
+        assert fidelity.verdict({"last_assistant_message": ""}, codex=True) is None
+        assert fidelity.verdict({"transcript_path": ""}) is None
+
+
+def test_slice_rewrite_with_owned_changes_supersedes_delivered_defects():
+    o = {"active_slice": "S1", "slices": [{"id": "S1", "requirements": ["R1"], "modules": []}],
+         "told": [{"text": "old", "ts": 100, "slice": "S1", "defect": True}],
+         "retold": [{"ts": 200, "changed": ["R1"]}]}
+    assert not oneshot_tell.current_defects(o)
+    o["retold"] = [{"ts": 200, "changed": ["M9"], "slice": "S1"}]
+    assert not oneshot_tell.current_defects(o)

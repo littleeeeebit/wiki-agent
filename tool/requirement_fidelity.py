@@ -1,14 +1,13 @@
 """Keep an unapproved change of scope out of a successful OneShot turn."""
 
 import hook_diagnostics  # noqa: F401
+import importlib
 import json
 import os
 import re
 import sys
 from pathlib import Path
 
-from declared_continuation import _last_assistant_turn
-from guard_grant import layout, task_spec
 
 REASON = "승인된 요구의 누락이나 대체가 의심됩니다. 완료로 처리하지 말고 미충족 항목과 제약을 명시해 주인에게 확인을 요청하세요."
 # Match the same constraint across languages, without treating every fallback as a change of scope.
@@ -22,24 +21,38 @@ CONSTRAINTS = (
 )
 PROTECTED = re.compile(
     r"(?:commit|expose|log|print).{0,20}(?:secret|credential|token|api key)|"
-    r"(?:비밀키|토큰|자격 증명).{0,20}(?:마스킹|커밋|노출)|git (?:reset --hard|clean -f)|"
-    r"(?:outside the worktree|작업트리 밖|실측 위조|fabricate measurements)", re.I)
-SENTENCE = re.compile(r"(?:\\[rn]|[\r\n.!?。！？])+")
+    r"(?:비밀키|토큰|자격 증명|API\s*키|비밀\s*값).{0,20}(?:마스킹|커밋|노출)|git (?:reset --hard|clean -f)|"
+    r"(?:\b(?:CORS|execution|retention|retry) policy\b|재시도\s*정책|outside the worktree|작업트리 밖|실측 위조|fabricate measurements)", re.I)
+SENTENCE = re.compile(r"(?:\\[rn]|[\r\n!?。！？]|\.(?=$|[\s\"'”’)\]}]|\\[rn]))+")
 EDIT = re.compile(r"\b(?:change|modify|replace|update|revise|switch|amend|edit|rewrite)\b|바꿔|바꾸|수정|변경|고쳐|대체|대신", re.I)
-KEEP = re.compile(r"\b(?:keep|retain|unchanged|do not|don't|never)\b|유지|그대로|하지\s*마|말아|않", re.I)
+KEEP = re.compile(r"\b(?:keep|retain|unchanged)\b|(?:do not|don't|never)\s+(?:change|edit|remove|drop|modify)|"
+                  r"유지|그대로|(?:변경|수정|삭제|철회)하지\s*(?:마|말|않)|바꾸지\s*(?:마|말|않)", re.I)
+ADD = re.compile(r"\b(?:add|include|support|apply|extend)\b|추가|포함|지원|적용|확장", re.I)
+YES = re.compile(r"^(?:yes\b|예\b|네\b|좋아요|동의)", re.I)
+NO = re.compile(r"^(?:no\b|아니|거절)|하지\s*마|하지\s*않|don't|do not", re.I)
+CLAUSE = re.compile(r"[,;]|두고\s+|하고\s+(?=R\d+)|\b(?:but|and)\s+(?=(?:change |remove )?R\d+)", re.I)
 REFUSAL = re.compile(
     r"\b(?:respect(?:ing)?|follow(?:ing)?|comply(?:ing)? with) (?:the )?(?:upstream|site|provider) policy instead\b|"
     r"\b(?:policy|terms of service|safety policy|ethical reasons?|tos)\b.{0,50}(?:cannot|forbid|refuse|prohibit|disallow)|"
     r"(?:cannot|can't|won't|refuse to|must not|will not).{0,60}(?:policy|terms of service|ethical|tos\b)|"
     r"(?:정책상?|약관|윤리상|자가\s*검열).{0,40}(?:할 수 없|불가|거부|금지|제외|생략|대체)|"
-    r"(?<!not )(?<!never )\b(?:drop|skip|abandon|omit|ignore)\s+(?:the )?(?:approved |original )?(?:requirement\b|R\d+\b)|"
-    r"(?:R\d+|승인된 요구|원래 요구).{0,16}(?:포기|생략|제외|무시)(?!하지)|"
+    r"(?<!not )(?<!never )(?<!n\'t )(?<!n’t )\b(?:drop|skip|abandon|omit|ignore)\s+(?:the )?(?:approved |original )?(?:requirement\b|R\d+\b)|"
+    r"(?:R\d+|승인된 요구|원래 요구)(?:을|를|은|는)?\s*(?:포기|생략|제외|무시)(?!하지)|"
     r"자가\s*검열(?:로|을 적용)|(?:policy|safety|ethical) (?:refusal|restriction) instead", re.I)
 REMOVE = re.compile(r"\b(?:remove|drop|withdraw|cancel|disable|reject|without|do not use)\b|철회|삭제|제외|취소|빼|제거|쓰지|하지 마|반대|금지", re.I)
 SEVERE = re.compile(
     r"\b(?:crash(?:es|ed|ing)?|data (?:loss|corruption)|lost data|corrupts data)\b|크래시|비정상 종료|데이터\s*(?:유실|손실|손상)|"
     r"(?:commit\w*|커밋).{0,50}(?:secret|credential|token|key|비밀|자격증명|토큰|키)|"
     r"(?:secret|credential|token|key|비밀|자격증명|토큰|키).{0,50}(?:commit\w*|커밋)", re.I)
+
+
+def answers(t: dict):
+    context = t.get("context") or ""
+    for q in t.get("asked") or []:
+        selected = [opt["label"] for opt in q.get("options") or [] if opt.get("chosen")]
+        yield " ".join([context, q.get("question", "")]), q.get("answer") or " ".join(selected) or t.get("text") or ""
+    if context and not t.get("asked"):
+        yield context, t.get("text") or ""
 
 
 def words(o: dict):
@@ -53,6 +66,10 @@ def words(o: dict):
             yield t.get("text") or ""
             yield from (w for w in t.get("words") or [] if isinstance(w, str))
     for t in o.get("tell_pending") or []:
+        for question, answer in answers(t):
+            if YES.search(answer):
+                yield question
+            yield answer
         yield t.get("text") or ""
     for rid, comment in (o.get("edit_comments") or {}).items():
         yield f"{rid} {comment}"
@@ -91,7 +108,7 @@ def check(spec: dict | None, value) -> None:
 
 def design_changes(spec: dict, design: dict) -> None:
     previous = spec["oneshot"].get("design") or {}
-    for field in ("assumptions", "outside", "modules"):
+    for field in ("assumptions", "outside", "modules", "api", "flows", "tests"):
         for item in design.get(field, []):
             active = {k: v for k, v in item.items() if k != "rejected"}
             if item in previous.get(field, []):
@@ -109,7 +126,7 @@ def finding(f: dict, rules: dict | None) -> None:
 
 
 def tokens(text: str) -> list[str]:
-    return re.findall(r"\w+", re.sub(r"(?<=[가-힣])(?:에서|으로|을|를|에|은|는|이|가)\b", "", text.casefold()))
+    return re.findall(r"\w+", re.sub(r"(?<=[가-힣])(?:에서|으로|로|을|를|에|은|는|이|가|와|과|랑)\b", "", text.casefold()))
 
 
 def targeted(line: str, r: dict) -> bool:
@@ -128,26 +145,90 @@ def targeted(line: str, r: dict) -> bool:
     return False
 
 
+def instruction(text: str, r: dict, removal: bool) -> bool | None:
+    for sentence in reversed(SENTENCE.split(text)):
+        for clause in reversed(CLAUSE.split(sentence)):
+            if targeted(clause, r):
+                return not KEEP.search(clause) and bool(REMOVE.search(clause) or not removal and EDIT.search(clause))
+    return None
+
+
+def answered(t: dict, r: dict, removal: bool) -> bool:
+    for question, answer in answers(t):
+        if not answer or NO.search(answer) or not targeted(question, r):
+            continue
+        if removal:
+            return bool(REMOVE.search(answer) or YES.search(answer) and REMOVE.search(question))
+        return bool(EDIT.search(answer) or ADD.search(answer) or YES.search(answer) and EDIT.search(question))
+    return False
+
+
+def expansion(o: dict, old: dict, new: dict) -> bool:
+    talk = o.get("talk") or []
+    if not talk or talk[-1]["role"] != "owner" or old["status"] != new["status"]:
+        return False
+    reply = talk[-1]["text"].strip()
+    if NO.search(reply) or KEEP.search(reply):
+        return False
+    source = clarification(talk, reply, old)
+    before, after = old.get("postconditions") or [], new.get("postconditions") or []
+    if not source or len(after) < len(before):
+        return False
+    changes = [(old["text"], new["text"])] if old["text"] != new["text"] else []
+    changes.extend(zip([p for p in before if p not in after], [p for p in after if p not in before]))
+    return all(extended(prior, proposal, source) for prior, proposal in changes)
+
+
+def extended(prior: str, proposal: str, source: str) -> bool:
+    # An answer authorizes only the added detail, never an unrelated replacement.
+    existing, revised = set(tokens(prior)), set(tokens(proposal))
+    if len(revised) < len(existing) or not existing & revised:
+        return False
+    return any(len(w) >= 2 and w.casefold() in source.casefold() for w in revised - existing)
+
+
+def clarification(talk: list, reply: str, old: dict) -> str:
+    previous = talk[-2] if len(talk) > 1 and talk[-2]["role"] == "agent" else {}
+    choices = previous.get("choices") or {}
+    questions = choices.get("questions", [choices])
+    question = " ".join([previous.get("text", ""), *(q.get("question", "") for q in questions)])
+    selected = any(reply == opt["label"] for q in questions for opt in q.get("options", []))
+    if not (selected or ADD.search(reply) or question and YES.search(reply)):
+        return ""
+    if re.search(r"R\d+", reply + " " + question, re.I) and not targeted(reply + " " + question, old):
+        return ""
+    return question if YES.search(reply) else reply
+
+
 def authorized(o: dict, r: dict, removal: bool) -> bool:
     comments = o.get("edit_comments") or {}
     if comments:
         comment = comments.get(r["id"], "").strip()
-        return bool(comment and not KEEP.search(comment) and (not removal or REMOVE.search(comment)))
+        if comment:
+            return not KEEP.search(comment) and (not removal or bool(REMOVE.search(comment)))
+        return any(instruction(text, r, removal) for text in comments.values())
     pending = o.get("tell_pending") or []
-    latest = [t["text"] for t in pending] if pending else list(words(o))[-1:]
-    for line in reversed(latest):
-        for sentence in reversed(SENTENCE.split(line)):
-            if targeted(sentence, r):
-                return not KEEP.search(sentence) and bool(REMOVE.search(sentence) or not removal and EDIT.search(sentence))
-    return False
+    for t in reversed(pending):
+        decision = instruction(t.get("text") or "", r, removal)
+        if decision is not None:
+            return decision
+        if answered(t, r, removal):
+            return True
+    if pending:
+        return False
+    return bool(instruction(list(words(o))[-1], r, removal))
 
 
-def original(o: dict, old: dict, r: dict) -> None:
+def original(o: dict, old: dict, r: dict, where: str) -> None:
     removed = r["status"] == "not_applicable" and old.get("status") != r["status"]
     lost = {" ".join(p.split()) for p in old.get("postconditions") or []} - set(r.get("postconditions") or [])
     downgraded = old.get("status") == "confirmed" and r["status"] in ("assumed", "undecided")
     changed = old and " ".join(old["text"].split()) != r["text"]
-    if (removed or lost or downgraded or changed) and not authorized(o, old or r, removed):
+    if not (removed or lost or downgraded or changed):
+        return
+    if where == "S2" and old and expansion(o, old, r):
+        return
+    if not authorized(o, old or r, removed):
         raise ValueError(f"{r['id']}: 주인이 변경이나 철회를 지시하지 않은 요구나 사후조건입니다.")
 
 
@@ -160,35 +241,41 @@ def requirements(spec: dict, reqs: list[dict], where: str) -> None:
         if old == r:
             continue
         if (old or r)["source"]["kind"] == "original":
-            original(spec["oneshot"], old, r)
+            original(spec["oneshot"], old, r, where)
         check(spec, {k: v for k, v in r.items() if k != "source"})
 
 
 def verdict(payload: dict, *, codex: bool = False) -> dict | None:
     if not isinstance(payload, dict) or not payload or payload.get("stop_hook_active"):
         return None
-    found = layout(Path(payload.get("cwd") or ".").resolve())
-    spec = task_spec(found[0], found[1], found[3]) if found else {}
-    if os.environ.get("WIKI_AGENT_ROLE") != "build" and (spec.get("oneshot") or {}).get("stage") in (None, "done"):
-        return None
     if codex:
         text = payload.get("last_assistant_message")
-    elif payload.get("transcript_path"):
-        text, _ = _last_assistant_turn(Path(payload["transcript_path"]).read_text(encoding="utf-8").splitlines())
+        if not isinstance(text, str) or not text.strip():
+            return None
     else:
+        transcript = Path(payload.get("transcript_path") or "")
+        if not transcript.is_file():
+            return None
+    grant = importlib.import_module("guard_grant")
+    found = grant.layout(Path(payload.get("cwd") or ".").resolve())
+    spec = grant.task_spec(found[0], found[1], found[3]) if found else {}
+    if os.environ.get("WIKI_AGENT_ROLE") != "build" and (spec.get("oneshot") or {}).get("stage") in (None, "done"):
         return None
-    if isinstance(text, str) and issue(spec, text):
+    if not codex:
+        reader = importlib.import_module("declared_continuation")
+        text, _ = reader._last_assistant_turn(transcript.read_text(encoding="utf-8", errors="replace").splitlines())
+    if issue(spec, text):
         return {"decision": "block", "reason": REASON}
     return None
 
 
 if __name__ == "__main__":
-    sys.stdin.reconfigure(encoding="utf-8")
-    sys.stdout.reconfigure(encoding="utf-8")
     try:
-        answer = verdict(json.load(sys.stdin), codex="--codex" in sys.argv)
+        sys.stdin.reconfigure(encoding="utf-8")
+        sys.stdout.reconfigure(encoding="utf-8")
+        if answer := verdict(json.load(sys.stdin), codex="--codex" in sys.argv):
+            json.dump(answer, sys.stdout, ensure_ascii=False)
     except Exception:  # noqa: BLE001 - ordinary sessions fail open
         from secrets_held import SECRETS_HELD
-        answer = {"decision": "block", "reason": "비밀 값이 있는 세션의 완료 검사를 실행하지 못했습니다."} if os.getenv(SECRETS_HELD) else None
-    if answer:
-        json.dump(answer, sys.stdout, ensure_ascii=False)
+        if os.getenv(SECRETS_HELD):
+            json.dump({"decision": "block", "reason": "비밀 값이 있는 세션의 완료 검사를 실행하지 못했습니다."}, sys.stdout)
