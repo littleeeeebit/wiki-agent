@@ -13,6 +13,7 @@ from pathlib import Path
 from common import masked
 
 from . import oneshot_build, oneshot_listening, oneshot_measure_app as product, oneshot_needs, oneshot_profile
+from . import oneshot_chapter_engine
 from .oneshot_contract import AD_SCENARIOS, ad_inspections
 from .oneshot_kept import LISTEN, committed, input_report, label_of, launched, plain, strict
 
@@ -174,7 +175,7 @@ def checked(value, spec: dict, path: Path) -> dict:
         raise ValueError("실측 후 계약 검사에 필요한 에피소드가 없다: " + ", ".join(sorted(missing)))
     if reserved := sorted({n["env"] for _, n in oneshot_needs.secret_needs(spec)
                            if n["env"].upper() in (product.MODE, product.EPISODE, "ONESHOT_EVIDENCE_DIR",
-                                                   "ONESHOT_EVIDENCE_HEAD", "ONESHOT_INSPECTION")}):
+                                                   "ONESHOT_EVIDENCE_HEAD", "ONESHOT_INSPECTION", "ONESHOT_FOCUS_CASES")}):
         raise ValueError(f"디자인의 비밀 값 이름 `{reserved[0]}` 는 실측이 스크립트와 프로그램에 넘기는 이름이다 — 디자인에서 "
                          "그 비밀 값의 이름을 바꾼다")
     if desktop and (clash := sorted(({x["env"].upper() for x in inputs} | {n["env"].upper() for _, n in
@@ -185,6 +186,7 @@ def checked(value, spec: dict, path: Path) -> dict:
         {"serve": {"command": serve["command"].strip(), "health": serve["health"], "seconds": seconds}}
     from .oneshot_smoke import declared   # it imports this module's neighbours
     smoke = declared(value.get("smoke"))
+    chapters = oneshot_chapter_engine.optional(value, episodes, metrics, smoke)
     defaults = resources(value)
     smoke.update(resources(value["smoke"]) or defaults)
     for episode, source in zip(episodes, value["episodes"]):
@@ -214,7 +216,7 @@ def checked(value, spec: dict, path: Path) -> dict:
         for e in episodes:
             if e["id"] in AD_SCENARIOS and not e.get("evaluation", {}).get("inspection"):
                 raise ValueError(f"{e['id']}: 실측 후 검사 전에 M10에 검수 결과를 반환하려면 evaluation.inspection=ad가 필요합니다")
-    return {**launch, **defaults, "measure": {"command": measure["command"].strip()}, "episodes": episodes, "smoke": smoke,
+    return {**launch, **defaults, **chapters, "measure": {"command": measure["command"].strip()}, "episodes": episodes, "smoke": smoke,
             "inputs": inputs, "during": during, "metrics": metrics, "clips": bool(value.get("clips")),
             **({"excluded_calls": excluded_calls} if excluded_calls else {}),
             **({"listen": listen} if listen else {}),
