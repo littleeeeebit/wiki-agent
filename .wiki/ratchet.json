@@ -650,9 +650,6 @@
     "tool/main/oneshot_kept.py::listen_of": {
       "cc": 22
     },
-    "tool/main/oneshot_kept.py::shown": {
-      "cc": 22
-    },
     "tool/main/oneshot_kept.py::watch_of": {
       "cc": 22
     },
@@ -672,7 +669,7 @@
       "cc": 24
     },
     "tool/main/oneshot_measure.py::fixing": {
-      "cc": 29
+      "cc": 25
     },
     "tool/main/oneshot_measure.py::measure.body": {
       "cc": 147
@@ -844,7 +841,7 @@
       "cc": 23
     },
     "tool/main/oneshot_watch.py::see": {
-      "cc": 58
+      "cc": 57
     },
     "tool/main/planning.py::checked": {
       "cc": 23
