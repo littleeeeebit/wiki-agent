@@ -122,7 +122,7 @@ local = "python -m ruff check tool laya && python tool/lint.py --check && python
     if re.search(r"""["']push["']""", line) and "stash" not in line and "prerequisite_review.push(" not in line and "--force-with-lease=refs/heads/{branch}:{approved}" not in line
 - Applicability: Explains the exact origin of `5bb9611` (`specs.delete_remote_branch` in `tool/main/specs.py:685-690`): `finalized()` after Round 7 failed on this static check, causing `repair_final()` to refactor remote-branch deletion without emitting a `done-report`.
 - Counterevidence: The refactor in `5bb9611` is already committed and matches the allowlisted literal `--force-with-lease=refs/heads/{branch}:{approved}`.
-- Validation: Confirmed by running `pytest tool/test_prerequisite_review.py::test_every_server_push_of_commits_goes_through_the_evidence_check` on the final commit.
+- Validation: Confirmed by running `tool/test_prerequisite_review.py::test_every_server_push_of_commits_goes_through_the_evidence_check` on the final commit.
 
 ### S10 — Slice HTTP API isolation test setup
 
@@ -186,12 +186,25 @@ F9 recurs in Rounds 2, 6, and 8 because of an asymmetric evidence-binding lifecy
 ## Alternatives
 
 - Edit `tool/main/loop.py` (`resolve_merge`, `repair`, `corrected`, `rereview`) inside this PR to require and validate a current-head `done-report` whenever `review.evidence` includes `api`/`browser`/`desktop`. Not chosen first because it expands `oneshot-slice-dag-and-auto-merge` beyond its declared goal into general Review Loop orchestration (`tool/main/loop.py`) and risks widening review scope; it should be tracked as a separate `review-routing` / Review Loop follow-up task.
-- Simply rerun `pytest tool/test_oneshot_slice.py::test_slice_http_api_routes_and_isolation` on `5bb9611` and answer `not-reproduced` with a `done-report`. Not chosen first because: (a) recovery requires editing and committing `## Result` in the research page (`recovery.py:497-508`), which itself creates a new commit after `5bb9611` (`unfixed` at `loop.py:2038`), so evidence MUST be recorded on the post-commit HEAD; (b) `test_slice_http_api_routes_and_isolation` currently exits `_drop_branch` early without hitting `specs.delete_remote_branch` (`oneshot_build.py:1582-1584`); and (c) without pre-checking the full gate's likely failure points, `finalized()` could trigger yet another `repair_final()` commit after Round 9.
+- Simply rerun `tool/test_oneshot_slice.py::test_slice_http_api_routes_and_isolation` on `5bb9611` and answer `not-reproduced` with a `done-report`. Not chosen first because: (a) recovery requires editing and committing `## Result` in the research page (`recovery.py:497-508`), which itself creates a new commit after `5bb9611` (`unfixed` at `loop.py:2038`), so evidence MUST be recorded on the post-commit HEAD; (b) `test_slice_http_api_routes_and_isolation` currently exits `_drop_branch` early without hitting `specs.delete_remote_branch` (`oneshot_build.py:1582-1584`); and (c) without pre-checking the full gate's likely failure points, `finalized()` could trigger yet another `repair_final()` commit after Round 9.
 - Add a root `verification.json` catalog and local verification setup for `wiki-agent`. Not chosen first because `review_contract.select()` only enables `registered_runtime` when `verification.cloud(spec)` is true (`review_contract.py:239-241, 275`), and adding a repository-wide verification manifest is wholly out of scope for `oneshot-slice-dag-and-auto-merge`.
 
 ## Experiment
 
-In the fix turn for `oneshot-slice-dag-and-auto-merge`: (1) update `test_slice_http_api_routes_and_isolation` (`tool/test_oneshot_slice.py:1247-1293`) so S1 runs on a real linked worktree branch (`oneshot-initial`) pushed to the bare `origin`, and assert after `GET /api/oneshot/spec/budget` that the remote branch was deleted on `origin` via `specs.delete_remote_branch` (while preserving all existing R1, `/resume`, `@in_lane` measure, `/conflict`, `/api/prs`, and `/api/loops` assertions); (2) write `## Result` into the research page, audit tests (`test-cleanup`), and verify `python -m ruff check tool laya`, `python tool/debt.py check`, `pytest tool/test_prerequisite_review.py::test_every_server_push_of_commits_goes_through_the_evidence_check`, `pytest tool/test_loop.py -k pruned`, and `pytest tool/test_oneshot_slice.py` all pass so `finalized()` will not fail and spawn a post-review `repair_final()` commit; (3) commit all changes cleanly and verify `git status` is clean; (4) ONLY AFTER that final commit, run `python -m pytest -v tool/test_oneshot_slice.py::test_slice_http_api_routes_and_isolation` (and affected `5bb9611` tests) against that exact `HEAD` and merge base (`git merge-base origin/main HEAD`), then emit a complete `done-report` (containing the exact final `HEAD` SHA, merge base SHA, command, Python/pytest environment, and expected/observed HTTP route assertions), `test-cleanup`, and `disposition` in the same final turn. Confirmation: in Round 9, `review_contract.render()` displays the non-empty current-head `done-report` matching `contract['head']`, `GET /api/oneshot/spec/budget` proves `specs.delete_remote_branch` over real Git + HTTP `TestClient`, and `finalized()` passes without spawning a new commit.
+1. In `test_slice_http_api_routes_and_isolation`, push the linked S1 branch
+   to the temporary bare origin. After `GET /api/oneshot/spec/budget`, check
+   that `specs.delete_remote_branch` removed that ref and left main at the
+   approved head. Keep the R1, resume, measurement, conflict and PR assertions.
+2. Record the observations, audit the tests and check the round gate. Run
+   `tool/test_oneshot_slice.py`, the push evidence test in
+   `tool/test_prerequisite_review.py` and the remote branch cleanup test
+   in `tool/test_loop.py`.
+3. Commit the results and any repair. With a clean worktree, rerun the API
+   test and affected `5bb9611` cases on that commit. Record the head, merge
+   base, commands, Python and pytest versions and expected and observed HTTP
+   results in the `done-report` alongside `test-cleanup` and `disposition`.
+4. Check whether Round 9 receives the report for its exact head and whether
+   final verification finishes without another repair commit.
 
 ## Result
 
