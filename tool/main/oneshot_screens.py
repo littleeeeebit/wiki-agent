@@ -517,11 +517,18 @@ def sheet(spec: dict, shot) -> str:
             lines += [f"## {KIND_NAMES[k]}", ""]
         lines += placed(group, own, frequency, views(o["profile"], k), o["first_screen"][k] if k else o["first_screen"],
                         mark, shot, h)
-    lines += ["## 색 배합 (하나를 고른다)", "", "| id | 이름 | " + " | ".join(COLORS) + " |",
-              "| --- | --- | " + " | ".join("---" for _ in COLORS) + " |"]
-    chosen = (o.get("r2") or {}).get("palette")
-    lines += [f"| {p['id']}{' (고름)' if p['id'] == chosen else ''} | {_cell(p['name'])} | "
-              + " | ".join(f"`{p['colors'][k]}`" for k in COLORS) + " |" for p in front["tokens"]["palettes"]]
+    palettes = front["tokens"]["palettes"]
+    if ui := front.get("ui_improve"):
+        # An adopted mockup defines its colours in CSS, outside the four-colour R2 palette.
+        (palette,) = palettes
+        lines += ["## 채택한 시안", "", f"{palette['id']} · {palette['name']}", "",
+                  f"색 배합은 `{ui['design_system']}`의 `#ui-design-tokens`를 따른다."]
+    else:
+        lines += ["## 색 배합 (하나를 고른다)", "", "| id | 이름 | " + " | ".join(COLORS) + " |",
+                  "| --- | --- | " + " | ".join("---" for _ in COLORS) + " |"]
+        chosen = (o.get("r2") or {}).get("palette")
+        lines += [f"| {p['id']}{' (고름)' if p['id'] == chosen else ''} | {_cell(p['name'])} | "
+                  + " | ".join(f"`{p['colors'][k]}`" for k in COLORS) + " |" for p in palettes]
     reviewed = "핵심 리뷰" if {"device", "window"} & set(o["profile"]) else "백엔드 리뷰"
     lines += ["", f"<details><summary>화면마다의 상태, {reviewed}</summary>", ""]
     for s in front["screens"]:
