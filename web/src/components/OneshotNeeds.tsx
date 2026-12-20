@@ -66,6 +66,7 @@ export function Needs({ needs, kept, inputs, measureSheet, editable, busy, give,
       .map(x => ({ ...x, kind: 'secret' as const, calls: ['실측'] })),
     ...needs.filter(n => !editable && n.kind === 'secret' && !inputs.some(x => x.env === n.env)),
   ]
+  secrets.sort((a, b) => Number(a.given) - Number(b.given))
   if (!(editable && needs.length) && !loose.length && !secrets.length) return null
   const missing = needs.filter((n) => !n.given).length
   const required = secrets.some(n => !n.given)
@@ -132,7 +133,7 @@ function Row({ n, busy, give, takeBack }: {
         <span role="status" className={n.given ? 'text-st-ready' : 'text-wait'}>{!n.given ? '없음' : saved ? '저장됨' : '주어짐'}</span>
         {n.leaked && <span role="alert" className="text-destructive">값이 결과에 들어 있다</span>}
         {n.unsure && <span role="status" className="text-wait">검사를 끝내지 못해 확인을 기다린다</span>}
-        {n.launch && <span role="status" className="text-wait">에이전트를 띄울 때 서버가 쓰는 이름이라 에이전트에게는 주지 않는다</span>}
+        {n.launch && <span role="status" className="text-muted-foreground">서버가 실행하는 검사와 실측에만 사용하며 에이전트에는 전달하지 않습니다.</span>}
         {!!n.started?.length && <span role="status" className="text-wait">
           {n.started.join(', ')} 화면 검사가 앱을 띄울 때 쓰는 이름이라 그 화면 검사의 앱에는 주지 않는다</span>}
       </div>

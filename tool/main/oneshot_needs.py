@@ -36,10 +36,12 @@ from .oneshot_spec import VIEWS, idle, saved, spec_of, supported, view
 router = APIRouter()
 NID = re.compile(r"N[1-9]\d*")
 ENV = re.compile(r"[A-Z][A-Z0-9_]*")
-# What the agent's launch sets or drops (`common.host.environment`, `agent.deepseek.environment`), and what an
-# agent CLI reads as its own login: a need of that name would never reach the agent as given.
+# Reserved launch settings cannot be declared as product secrets.
 LAUNCH = re.compile(r"WIKI_AGENT_.*|ORCA_.*|RELEASE_KEY_PASSWORD|ANTHROPIC_.*|CLAUDE_.*|DEEPSEEK_API_KEY|"
-                    r"OPENAI_API_KEY|CODEX_.*|ONESHOT_LISTEN_.*|ONESHOT_AGENT_DIR")
+                    r"CODEX_.*|ONESHOT_LISTEN_.*|ONESHOT_AGENT_DIR")
+# Product SDKs and agent CLIs share these names. Only server-run checks get the project's values.
+GOOGLE_KEYS = {"GEMINI_API_KEY", "GOOGLE_API_KEY"}
+GATE_ONLY = {"OPENAI_API_KEY", *GOOGLE_KEYS}
 # What a look sets when it starts the product (`oneshot_look.served`, `oneshot_desktop.LOOK_ENV` and `OWNED_ENV`), and
 # the measurement's mode (plan 13): a need of that name would reach the started app as that value, never the owner's.
 STARTED = re.compile(r"PORT|APP_DATA_DIR|PYTHONUNBUFFERED|ONESHOT_(SCREEN|STATE|MEASURE)|APPDATA|LOCALAPPDATA|TEMP|TMP")
@@ -136,6 +138,10 @@ def held(repo: str, n: dict, kept: dict | None) -> bool:
     return n["kind"] == "account" or Path(kept["path"]).is_file()
 
 
+def gate_only(env: str) -> bool:
+    return env in GATE_ONLY or bool(LAUNCH.fullmatch(env))  # includes previously approved launch names
+
+
 def shown(spec: dict) -> list[dict]:
     """Every need with the calls that need it and whether it is given, for the screen; never a secret's value."""
 
@@ -143,7 +149,7 @@ def shown(spec: dict) -> list[dict]:
     kept = o.get("given") or {}
     return [{**n, "calls": [x["id"] for x in calls], "given": held(spec["repo"], n, kept.get(nid)),
              "leaked": nid in marked(o), "unsure": nid in unsure(o) - marked(o),
-             "launch": bool(LAUNCH.fullmatch(n.get("env") or "")),
+             "launch": gate_only(n.get("env") or ""),
              "started": [sheet.KIND_NAMES[k] for k in kept_from(spec, n.get("env") or "")]}
             for nid, (n, calls) in owed(o.get("design") or {}).items()]
 
@@ -243,7 +249,8 @@ def gate_env(spec: dict, env: dict | None, strict: bool = False) -> dict | None:
 
     if not (declared := {n["env"].upper() for _, n in secret_needs(spec)}):
         return env
-    base = {k: v for k, v in (os.environ if env is None else env).items() if k.upper() not in declared}
+    drop = declared | server_only(declared, [])
+    base = {k: v for k, v in (os.environ if env is None else env).items() if k.upper() not in drop}
     return {**base, **secrets(spec, strict)}
 
 
@@ -251,21 +258,19 @@ def server_only(design: set[str], inputs: list[dict]) -> set[str]:
     """Names to clear before a local check or before injecting the measurement's own values."""
     names = {x["env"] for x in inputs if x["kind"] == "secret"}
     # Google clients may choose either variable. Neither may fall back to the server's own key.
-    google = {"GEMINI_API_KEY", "GOOGLE_API_KEY"}
-    if google & (names | design):
-        names.update(google)
+    if GOOGLE_KEYS & (names | design):
+        names.update(GOOGLE_KEYS)
     return names - design
 
 
 def agent(spec: dict | None) -> tuple[dict, dict]:
-    """A oneshot build session's environment over the server's, and what it shows instead of each value: every
-    given secret by its `env`, and `None` (dropped) for one the design names but the store does not hold."""
+    """A build session's environment and masks. Drop absent and server-only project keys from the shell."""
 
     if not (spec or {}).get("oneshot"):
         return {}, {}
     given = secrets(spec)
-    # A launch name (`LAUNCH`) never reaches the agent: the launch overrides it or reads it as its own login.
-    env = {n["env"]: given.get(n["env"]) for _, n in secret_needs(spec) if not LAUNCH.fullmatch(n["env"])}
+    declared = {n["env"] for _, n in secret_needs(spec)}
+    env = {key: None if key in GATE_ONLY else given.get(key) for key in declared if not LAUNCH.fullmatch(key)}
     # A local smoke cannot follow a measurement key change. Do not substitute a host credential.
     inputs = []
     if spec.get("worktree") and spec["oneshot"].get("stage") in ("tests", "build", "measure"):
@@ -420,7 +425,8 @@ def given_in(spec: dict, env: dict | None, own: frozenset[str] | set[str] = froz
     need's row and the build prompt say that start runs without it (`shown`, `told`)."""
 
     have = {k.upper(): v for k, v in (env or {}).items()}
-    return {n["env"]: have.get(n["env"].upper()) for _, n in secret_needs(spec) if n["env"].upper() not in own}
+    given = {n["env"]: have.get(n["env"].upper()) for _, n in secret_needs(spec) if n["env"].upper() not in own}
+    return given | dict.fromkeys(server_only(set(given), []) - own)
 
 
 def held_in(text: str, hide: dict) -> list[str]:
@@ -607,7 +613,7 @@ def told(spec: dict) -> str:
     lines = []
     for nid, (n, calls) in owed(spec["oneshot"].get("design") or {}).items():
         uses = ", ".join(x["id"] for x in calls)
-        if n["kind"] == "secret" and LAUNCH.fullmatch(n["env"]):   # never in the agent's shell (`agent`)
+        if n["kind"] == "secret" and gate_only(n["env"]):
             lines.append(f"- `{n['env']}`: {nid} {n['what']}, a secret the server's gate alone has: it is not in "
                          f"your shell, so do not set, read or repair it there; the gate runs its live check ({uses})")
         elif n["kind"] == "secret" and (kept := kept_from(spec, n["env"])):   # a look's own value wins (`given_in`)

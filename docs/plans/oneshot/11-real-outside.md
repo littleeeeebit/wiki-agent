@@ -350,11 +350,13 @@ any refusal. Decided with the owner on 2026-11-24.
 
 ### What the agent holds, and what it costs
 
-The build agent runs the gate itself while it works, so its turns get the
-secrets in the same environment the server's gate has. The build prompt
-forbids printing them.
+The build agent can run checks locally with the project's secrets. The
+server runs checks that require `OPENAI_API_KEY`, `GEMINI_API_KEY` or
+`GOOGLE_API_KEY` because agent CLIs can use these names for authentication.
+These keys stay out of the agent's shell. The build prompt forbids printing
+secrets.
 
-The worktree's session is started with each given secret set, and a secret
+The worktree's session starts with each permitted secret set, and a secret
 the design names but the store does not hold is dropped, as in a gate
 (`oneshot_needs.agent`). A session whose secrets changed, given or removed,
 starts again before its next turn and resumes its conversation. The session

@@ -1201,6 +1201,20 @@ def measurement():
         expect(page.get_by_text("HTTP 402")).to_be_visible()
         page.get_by_text("API 키 · 비밀 값 입력 및 교체").click()
         expect(key).to_be_editable()
+        # A changed contract adds missing design keys ahead of the saved measurement inputs.
+        views["measure-demo"].update(brief={"source": "s" * 64}, needs=[
+            {"id": "N8", "env": "OPENAI_API_KEY", "what": "OpenAI", "kind": "secret", "calls": ["X4", "X10"],
+             "given": False, "launch": True},
+            {"id": "N9", "env": "GEMINI_API_KEY", "what": "Gemini", "kind": "secret", "calls": ["X10"], "given": True}])
+        page.evaluate("window.dispatchEvent(new Event('spec-changed'))")
+        fields = page.get_by_role("region", name="주인이 줄 것").locator("input[type=password]")
+        expect(fields).to_have_count(2)
+        expect(fields.first).to_have_attribute("aria-label", "N8 OpenAI 값")
+        fields.first.fill("synthetic-openai")
+        with posting(page):
+            page.get_by_role("button", name="N8 OpenAI 넣기").click()
+        assert posted[-1] == ("needs/N8", {"source": "s" * 64, "value": "synthetic-openai"})
+        del views["measure-demo"]["needs"], views["measure-demo"]["brief"]
         # A repair may offer the new commit's inputs before the measurement sheet is ready.
         views["measure-demo"].update(stage="measure", stopped=None, measure={**view["measure"], "plan": None},
                                      measure_secrets={"head": head, "inputs": [{**secret, "given": False}]})
