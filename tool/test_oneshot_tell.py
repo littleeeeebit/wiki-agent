@@ -104,6 +104,41 @@ def changed_reqs() -> list:
 
 
 @pytest.mark.usefixtures("world")
+def test_contract_rewrite_adds_shared_provider_keys_to_the_running_sheet(monkeypatch):
+    from main import oneshot_needs as needs
+
+    values = {}
+    monkeypatch.setattr(needs.release, "secret_read", values.get)
+    monkeypatch.setattr(needs.release, "secret_write", values.__setitem__)
+    monkeypatch.setattr(needs, "kept", lambda repo: [])
+    at("measure", working="retell", tell_pending=[{"text": "Add both providers", "stage": "measure", "contract": True}])
+    first = {"id": "N8", "kind": "secret", "env": "OPENAI_API_KEY", "what": "OpenAI"}
+    second = {"id": "N9", "kind": "secret", "env": "GEMINI_API_KEY", "what": "Gemini"}
+    call = {"id": "X4", "target": "Embeddings", "does": "embed", "failure": "stop", "depends_on": ["R1", "P1"],
+            "needs": [first]}
+    delta = fenced("oneshot-outside", [call, {**call, "id": "X10", "target": "Evaluation", "needs": [first, second]}])
+    monkeypatch.setattr(oneshot, "turned", lambda store, role, system, text, names, check, *a, **kw: check(delta, 1))
+    monkeypatch.setattr(oneshot_spec, "design_committed", lambda *a: "d" * 40)
+    assert oneshot_tell.rewritten("budget")[0] == "tests"
+    view = oneshot_spec.status("budget")
+    assert [(n["id"], n["calls"], n["given"]) for n in view["needs"]] == [
+        ("N8", ["X4", "X10"], False), ("N9", ["X10"], False)]
+    inherited = {key: "host" for key in ("OPENAI_API_KEY", "GEMINI_API_KEY", "GOOGLE_API_KEY")}
+    assert not needs.gate_env(oneshot_spec.spec_of("budget"), inherited)
+    for nid, value in [("N8", "synthetic-openai"), ("N9", "synthetic-gemini"), ("N8", "replacement-openai")]:
+        view = needs.give("budget", nid, needs.Given(value=value, source=view["brief"]["source"]))
+        assert value not in json.dumps(view)
+    spec = oneshot_spec.spec_of("budget")
+    assert not needs.unready(spec)
+    env, hide = needs.agent(spec)
+    assert all(env[key] is None for key in inherited)
+    gate = needs.gate_env(spec, inherited)
+    assert gate == {"OPENAI_API_KEY": "replacement-openai", "GEMINI_API_KEY": "synthetic-gemini"}
+    assert needs.given_in(spec, gate) == {**gate, "GOOGLE_API_KEY": None}
+    assert hide == {"replacement-openai": "[N8]", "synthetic-gemini": "[N9]"}
+
+
+@pytest.mark.usefixtures("world")
 def test_design_review_reenters_for_new_evidence_and_requires_input_for_a_repeat(monkeypatch):
     from main import oneshot_stuck
     store = oneshot_spec.store("budget")
