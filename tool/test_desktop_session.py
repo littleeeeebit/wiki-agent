@@ -106,7 +106,7 @@ def test_a_run_counts_an_exit_read_by_its_deadline_and_starts_nothing_once_halte
         return value
 
     look = SimpleNamespace(folder=tmp_path, jobs={"preview": SimpleNamespace(code=read, members=lambda: [])},
-                           start=lambda *a: {"pid": 1}, observe=lambda: None, shown={})
+                           start=lambda *a: {"pid": 1}, observe=lambda: None, shown={}, desktop=None)
     code, _, cut = desktop_session.Look.run(look, "preview", ["x"], tmp_path, 0.05, threading.Event())
     assert code is None and cut
     halted = threading.Event()

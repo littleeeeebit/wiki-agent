@@ -185,6 +185,14 @@ def waiting(record: dict | None) -> bool:
 
 # -- One measurement ---------------------------------------------------------------------------------------
 
+def _unexpected_reason(failed: Exception, cut: str, found: dict, hide: dict) -> str:
+    why = f"실측이 예상하지 못한 오류로 멈췄다 — {masked(f'{type(failed).__name__}: {failed}', hide)}"
+    if cut:
+        found["error"] = masked(cut, hide)
+        why = f"{found['error']}; {why}"
+    return why
+
+
 def measure(repo: str, mode: str | None = None) -> None:
     """One measurement of the built HEAD: `auto` by the server, `owner` on the owner's screen, the one the record
     calls for when the worker reads it (`next_mode`). `mode` forces one, for a test; the server never passes it."""
@@ -313,7 +321,7 @@ def measure(repo: str, mode: str | None = None) -> None:
         if isinstance(failed, (watch_.Blind, ear_.Deaf)) and not disk_failed(halt):
             return unjudged(str(failed))
         if failed and not disk_failed(halt):   # a disk cancellation is judged as a build failure below
-            return unjudged(f"실측이 예상하지 못한 오류로 멈췄다 — {masked(f'{type(failed).__name__}: {failed}', hide)}")
+            return unjudged(_unexpected_reason(failed, cut, found, hide))
         if found.get("io") and not disk_failed(halt):   # a disk cancellation may leave an incomplete report
             return unjudged(found["io"])
         # The ear hears what the script ended on with its report: a metric that failed still gets its notes.

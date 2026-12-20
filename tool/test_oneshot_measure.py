@@ -4,6 +4,7 @@ See `docs/plans/oneshot/12-review-converges-on-measurement.md`. The backend and 
 stand-ins the test commits, started for real by the server; GitHub is not reached (`published` is replaced).
 """
 
+import contextlib
 import json
 import math
 import os
@@ -1323,6 +1324,30 @@ def test_a_failed_copy_still_removes_the_scripts_folder_and_leaves_no_partial_re
     with patch.object(oneshot_kept.os, "replace", lambda *a: (_ for _ in ()).throw(OSError("disk full"))):
         why = measure.kept_from(raw, tmp_path / "m2", {})
     assert why and sorted(p.name for p in (tmp_path / "m2").iterdir()) == []   # no report and no `.part` left
+
+
+@pytest.mark.parametrize("clean", [True, False])
+def test_a_stalled_episode_survives_product_teardown(at_measure, clean):
+    given()
+    cut = "video:separating stalled for five minutes"
+
+    @contextlib.contextmanager
+    def started(*args, **kwargs):
+        yield None
+        if not clean:
+            raise RuntimeError(f"no exit proven for pid 40484 {KEY}")
+
+    with patch.object(measure.product, "started", started), patch.object(measure.oneshot_build, "send"), \
+            patch.object(measure.oneshot_measure_episodes, "episodes_run", return_value=(None, "", cut, [])):
+        measure.measure("budget", "auto")
+    if clean:
+        last = o()["measures"][-1]
+        assert last["status"] == "failed" and cut in last["error"] and o()["fix"] == "measure"
+    else:
+        last = o()["cut_measures"][-1]
+        assert cut in last["error"]
+        for reason in (last["why"], o()["stopped"]["detail"]):
+            assert cut in reason and "no exit proven" in reason and KEY not in reason
 
 
 def test_a_defect_reported_mid_measurement_reaches_the_repair_even_when_the_teardown_fails(at_measure):
