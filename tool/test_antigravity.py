@@ -1012,6 +1012,16 @@ def test_private_grep_matches_git_output_and_exit_status(tmp_path, flags, patter
     assert run(sys.executable, "-I", "-S", "-X", "utf8", antigravity_grep.__file__) == expected
 
 
+def test_grep_only_discards_the_private_interpreters_leading_stderr_warning():
+    from agent import antigravity_commands as commands
+
+    warning = b"Failed to find real location of temp/python.exe"
+    errors = b"Failed to find real location of other/python.exe\nerror\n" + warning + b"\n"
+    data = warning + b"\n" + warning + b"\r\n" + errors
+    assert b"".join(commands._pipe_chunks(io.BytesIO(data), warning.decode())) == errors
+    assert b"".join(commands._pipe_chunks(io.BytesIO(data), None)) == data
+
+
 @pytest.mark.skipif(os.name != "nt", reason="Windows AppContainer")
 @pytest.mark.parametrize("denied", [None, "/dev/null", "outside/target.txt"])
 def test_coding_grep_only_searches_visible_tracked_working_files(tmp_path, monkeypatch, denied):
@@ -1040,6 +1050,11 @@ def test_coding_grep_only_searches_visible_tracked_working_files(tmp_path, monke
             kwargs["on_output"](error[:10])
             kwargs["on_output"](error[10:])
             return 128, error
+        if denied == "/dev/null":
+            # Reproduce the hosted Windows interpreter's startup diagnostic in the private helper.
+            script = Path(env["TEMP"]) / "grep.py"
+            warning = f"Failed to find real location of {argv[0]}\n"
+            script.write_bytes(f"import sys\nsys.stderr.write({warning!r})\n".encode() + script.read_bytes())
         # Neither inaccessible ancestors nor a locked default Git config may affect the private search.
         env.pop("GIT_CEILING_DIRECTORIES", None)
         config = Path(env["HOME"]) / ".gitconfig"

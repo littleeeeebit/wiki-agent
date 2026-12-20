@@ -322,9 +322,9 @@ def _grep(win, sid, caps, tree, temp, env, args, remaining, permit, spawn, on_ou
     env.update(GIT_CONFIG_NOSYSTEM="1", GIT_CONFIG_GLOBAL=str(empty_config), GIT_ATTR_NOSYSTEM="1",
                GIT_DIR=str(temp), GIT_WORK_TREE=str(tree))
 
-    def confined(argv, report):
+    def confined(argv, report, startup_warning=None):
         return spawn(win, sid, argv, tree, env, timeout=remaining(), low_token=False,
-                     capabilities=caps, permit=permit, on_output=report)
+                     capabilities=caps, permit=permit, on_output=report, startup_warning=startup_warning)
 
     denied = "fatal: could not open '/dev/null' for reading and writing: Permission denied"
     pending = ""
@@ -344,7 +344,9 @@ def _grep(win, sid, caps, tree, temp, env, args, remaining, permit, spawn, on_ou
         # Some Git versions open NUL even with three connected pipes. Keep the same job limits and AppContainer.
         permit()
         if source := python_source():
-            return confined([*_grep_python(source, temp), *args], on_output)
+            helper = _grep_python(source, temp)
+            # CPython can run the private copy even when it cannot resolve its ancestors.
+            return confined([*helper, *args], on_output, f"Failed to find real location of {helper[0]}")
     if pending:
         on_output(pending)
     return code, output
