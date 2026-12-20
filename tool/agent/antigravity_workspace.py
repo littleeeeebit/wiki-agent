@@ -1,6 +1,7 @@
 """Broker a coding command's private workspace back to its assigned NTFS checkout."""
 
 import ctypes as c
+from concurrent.futures import ThreadPoolExecutor
 from ctypes import wintypes as w
 from contextlib import ExitStack, contextmanager
 import hashlib
@@ -16,17 +17,14 @@ from .read_tools import private
 
 def _contents(stream, output=None):
     digest = hashlib.sha256()
-    while chunk := stream.read(1024 * 1024):
+    while chunk := stream.read(64 * 1024):
         digest.update(chunk)
         if output is not None:
             output.write(chunk)
     return digest.digest()
 
 
-def inventory(win, root, *, destination=None, permit, output=False, git_repo=None, previous=(), exclude_roots=()):
-    """Copy ordinary entries under pinned parents, applying the same Git rules in both directions."""
-    result = {}
-    git_repo = git_repo or root
+def _index(root, git_repo, previous, tracked_paths):
     git = []
     keep = set(previous)
     gitlinks = set()
@@ -35,7 +33,8 @@ def inventory(win, root, *, destination=None, permit, output=False, git_repo=Non
         gitdir = subprocess.check_output([*prefix, "-C", str(git_repo), "rev-parse", "--absolute-git-dir"],
                                          timeout=30, **background_options()).decode().strip()
         git = [*prefix, "-C", str(root), "--git-dir", gitdir, "--work-tree", str(root)]
-        index = subprocess.check_output([*git, "ls-files", "--stage", "-z"], timeout=30, **background_options())
+        index = subprocess.check_output([*git, "ls-files", "--stage", "-z", "--", *(tracked_paths or ())],
+                                        timeout=30, **background_options())
         for row in index.split(b"\0"):
             if row:
                 mode, _, name = row.partition(b"\t")
@@ -45,8 +44,24 @@ def inventory(win, root, *, destination=None, permit, output=False, git_repo=Non
                 else:
                     keep.add(path)
         keep.update(parent for rel in tuple(keep) for parent in rel.parents)
+    return git, keep, gitlinks
 
-    with ExitStack() as pins:
+
+def inventory(win, root, *, destination=None, permit, output=False, git_repo=None, previous=(), exclude_roots=(),
+              tracked_paths=None):
+    """Copy ordinary entries under pinned parents, applying the same Git rules in both directions."""
+    result = {}
+    git, keep, gitlinks = _index(root, git_repo or root, previous, tracked_paths)
+
+    def snapshot(rel):
+        item = root / rel
+        with win.handle(item, access=0x80000000, share=3), item.open("rb") as source, ExitStack() as stack:
+            if os.fstat(source.fileno()).st_nlink == 1:
+                out = stack.enter_context((destination / rel).open("xb")) if destination else None
+                return _contents(source, out)
+
+    # Windows can stall each open for a scan. Drain all reads before releasing the parent handles.
+    with ExitStack() as pins, ThreadPoolExecutor(max_workers=4) as readers:
         directories = [root]
         while directories:
             entries = {}
@@ -63,7 +78,7 @@ def inventory(win, root, *, destination=None, permit, output=False, git_repo=Non
                         if output:
                             raise ValueError(f"읽기 전용 참조 폴더에 생성한 결과를 반영할 수 없습니다: {rel}")
                         continue
-                    if rel in gitlinks:
+                    if rel in gitlinks or (tracked_paths is not None and rel not in keep):
                         continue
                     try:
                         entries[rel] = item.lstat()
@@ -82,6 +97,7 @@ def inventory(win, root, *, destination=None, permit, output=False, git_repo=Non
                         raise ValueError(check.stderr.decode(errors="replace"))
                     ignored = {Path(name.decode()) for name in check.stdout.split(b"\0") if name}
             directories = []
+            files = []
             for rel, info in entries.items():
                 if rel in ignored:
                     continue
@@ -96,11 +112,13 @@ def inventory(win, root, *, destination=None, permit, output=False, git_repo=Non
                     result[rel] = None
                     directories.append(item)
                 elif stat.S_ISREG(info.st_mode) and info.st_nlink == 1:
-                    with win.handle(item, access=0x80000000, share=3), item.open("rb") as source, ExitStack() as stack:
-                        if os.fstat(source.fileno()).st_nlink == 1:
-                            result[rel] = _contents(source, stack.enter_context(out.open("xb")) if out else None)
+                    files.append(rel)
                 elif output:
                     raise ValueError("다른 경로와 공유하는 파일을 코딩 결과로 반영할 수 없습니다")
+            for rel, digest in zip(files, readers.map(snapshot, files)):
+                permit()
+                if digest is not None:
+                    result[rel] = digest
     return result
 
 

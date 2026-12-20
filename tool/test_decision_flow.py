@@ -278,6 +278,96 @@ def test_a_confident_answer_never_reaches_the_host():
     assert res["status"] == "decided" and res["fallback"] is None
 
 
+def test_all_confident_kinds_skip_gemini_even_on_cache_hits():
+    from decision.policy import CHOICE, NOUL
+
+    questions = {k: {"decision": k, "candidate": None, "question": decision.noul(k)} for k in NOUL}
+    answers = {k: float(i % 2) for i, k in enumerate(NOUL)}
+    for kind in CHOICE:
+        questions[kind] = {"decision": kind, "candidate": None, "question": decision.choice(kind, {"a": "A", "b": "B"})}
+        answers[kind] = {"choice": "a", "confidence": 0.99, "probabilities": {"a": 0.99, "b": 0.01}}
+    request = {**req(questions), "model": decision.MODEL}
+    cache = decision.Cache()
+    for cached in (False, True):
+        res = decision.decide(request, returning(answers), Budget(5, 2, 0), [], POLICY, cache,
+                              second=lambda *a: pytest.fail("confident decision asked Gemini"))
+        assert res["status"] == "decided" and res["cached"] == cached
+
+
+def test_only_uncertain_questions_reach_gemini_and_only_remaining_doubts_reach_host(monkeypatch):
+    cfg = decision.Config("active", decision.MODEL, "file", key="primary", gemini_key="secondary")
+    questions = {n: {"decision": kind, "candidate": None, "question": decision.noul(n)}
+                 for n, kind in (("yes", "coverage"), ("no", "coverage"), ("maybe", "useful"), ("unsure", "route"))}
+    request = {**req(questions), "model": cfg.model}
+    first = {"yes": 0.8, "no": 0.2, "maybe": 0.5, "unsure": 0.6}
+    calls = []
+
+    def evaluate(model, state, sent, trace, budget, stage):
+        calls.append((model.key, list(sent)))
+        return {"maybe": 0.01, "unsure": 0.5}
+
+    def host(state, sent, stage):
+        calls.append(("host", list(sent)))
+        return {"answers": {"unsure": "yes"}}
+
+    monkeypatch.setattr(decision, "evaluate", evaluate)
+    res = decision.decide(request, returning(first), Budget(5, 2, 0), [], POLICY, fallback=host,
+                          second=decision.second_opinion(cfg))
+    assert calls == [("secondary", ["maybe", "unsure"]), ("host", ["unsure"])]
+    assert res["verdicts"] == {"yes": "yes", "no": "no", "maybe": "no", "unsure": "yes"}
+    assert [decision.settled_by(res, n) for n in questions] == ["jev", "jev", decision.GEMINI, "host"]
+    assert first["maybe"] == 0.5
+
+
+@pytest.mark.parametrize("failure", [decision.JevError("network"), {"x": 1.2}, Exhausted("calls"), Cancelled()])
+def test_failed_second_opinion_never_becomes_a_negative(monkeypatch, failure):
+    cfg = decision.Config("active", decision.MODEL, "file", key="primary", gemini_key="secondary")
+    monkeypatch.setattr(decision, "evaluate", lambda cfg, *args: returning(failure)(*args))
+    res = decision.decide({**req(), "model": cfg.model}, returning({"x": 0.5}), Budget(5, 2, 0), [], POLICY,
+                          second=decision.second_opinion(cfg))
+    if isinstance(failure, Cancelled):
+        assert res["status"] == "cancelled" and not res["answers"]
+    else:
+        assert res["status"] == "uncertain" and res["answers"] == {"x": 0.5}
+
+
+@pytest.mark.parametrize("stage", ["papers", "graph_support", "graph_contradiction"])
+def test_grades_recheck_only_the_middle_band(monkeypatch, stage):
+    cfg = decision.Config("active", decision.MODEL, "file", key="first", gemini_key="second")
+    calls = []
+
+    def evaluate(model, state, questions, trace, budget, stage):
+        calls.append((model.model, list(questions)))
+        return {"a": 0.01, "b": 0.5, "c": 0.99} if model.model == decision.MODEL else {"b": 0.99}
+
+    monkeypatch.setattr(decision, "evaluate", evaluate)
+    scores = knowledge.grade_scores(cfg, {}, {n: decision.noul(n) for n in "abc"}, [], Budget(5, 2, 0), stage)
+    assert scores == {"a": 0.01, "b": 0.99, "c": 0.99}
+    assert calls == [(decision.MODEL, list("abc")), (decision.GEMINI, ["b"])]
+
+
+def test_cached_and_replayed_second_opinions_do_not_send_again(world, monkeypatch):
+    cfg = decision.Config("active", decision.MODEL, "file", key="key-one", gemini_key="key-two")
+    cache, calls = decision.Cache(), []
+
+    def evaluate(model, state, questions, trace, budget, stage):
+        budget.call()
+        calls.append((model.model, list(questions)))
+        trace.append({"model": model.model, "sent": True})
+        return {n: 0.5 if n == "retrieve" and model.model == decision.MODEL else 0.0 for n in questions}
+
+    monkeypatch.setattr(decision, "evaluate", evaluate)
+    monkeypatch.setattr(knowledge, "english", lambda texts, *a, **k: english(texts, 0))
+    monkeypatch.setattr(knowledge, "host_decides", lambda *a: pytest.fail("unexpected host"))
+    for providers in (["jev", "gemini"], ["cache", "cache"]):
+        out = knowledge.prepare("What is 17 multiplied by 6?", world[1], cfg=cfg, record=True, cache=cache)
+        assert out["direct"] and [r["provider"] for r in out["calls"]] == providers
+        assert "key-two" not in json.dumps(out)
+        replay = knowledge.replay(json.loads(json.dumps(out["tape"])))
+        assert replay["matches"] and replay["calls_match"]
+    assert len(calls) == 2 and calls[1] == (decision.GEMINI, ["retrieve"])
+
+
 def test_an_uncertain_route_goes_to_the_host_and_its_word_replays_from_the_tape(monkeypatch):
     # direct-02 held out: "What is 17 multiplied by 6?" was retrieved for and withheld, where A answered it.
     calls = []

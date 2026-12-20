@@ -180,11 +180,13 @@ def judge(spec: dict, offered: list[dict], cfg: decision.Config, *, cancel=None,
                      for i, c in zip(ids, offered)}
         req = decision.request("relevance", state, questions, allowed=ids, model=cfg.model, prompt_version=VERSION,
                                policy_version=pol.version, normalization_version=version, budget=budget)
-        res = decision.checked(req, decision.decide(req, decisions.transport(cfg), budget, [], pol))
+        res = decision.checked(req, decision.decide(req, decisions.transport(cfg), budget, [], pol,
+                                                    second=decision.second_opinion(cfg)))
     except Exception as exc:  # noqa: BLE001 — a broken filter loads everything; it never drops silently
         return {**rec, "reason": f"error:{type(exc).__name__}", "kept": keep, "dropped": []}
     rec["jev"] = {"request_id": req["request_id"], "status": res["status"], "reason": res["reason_code"],
-                  "model": res["model"], "usage": res["usage"], "elapsed_ms": res["elapsed_ms"]}
+                  "model": res["model"], "usage": res["usage"], "elapsed_ms": res["elapsed_ms"],
+                  "second": res.get("second")}
     if res["status"] not in READY:
         return {**rec, "reason": f"{res['status']}:{res['reason_code']}", "kept": keep, "dropped": []}
     judged = [({"path": c["path"], "p": res["answers"][i]}, res["verdicts"][i]) for i, c in zip(ids, offered)]

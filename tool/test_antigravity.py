@@ -930,6 +930,36 @@ def test_coding_git_view_tracks_worktree_head_and_staged_content(tmp_path):
     assert git("-C", shadow, "show", ":change.txt", env=env) == b"staged"
     (shadow / "sub").mkdir()
     assert git("-C", shadow / "sub", "status", "--porcelain", env=env) == b"AM change.txt"
+    for i in range(2):
+        if i:
+            git("-C", linked, "-c", "user.name=Fixture", "-c", "user.email=test@localhost", "commit", "-qm", "next")
+        (linked / "change.txt").write_bytes(f"stage {i}".encode())
+        git("-C", linked, "add", "change.txt")
+        other = tmp_path / f"copy{i}"
+        other.mkdir()
+        git_view(linked, other, tmp_path / f"git{i}", env, lambda: 30)
+        assert git("-C", other, "rev-parse", "HEAD", env=env) == git("-C", linked, "rev-parse", "HEAD")
+        assert git("-C", other, "show", ":change.txt", env=env) == f"stage {i}".encode()
+
+
+@pytest.mark.skipif(os.name != "nt", reason="Windows AppContainer")
+def test_coding_grep_only_searches_visible_tracked_working_files(tmp_path, monkeypatch):
+    from agent import antigravity_commands as commands, antigravity_coding as coding, antigravity_git
+
+    for suffix in ("; git status", " | Out-File result", " HEAD", " ../other"):
+        assert antigravity_git.worktree_grep('git grep -n "text"' + suffix) is None
+    assert antigravity_git.worktree_grep('git grep "$env:PATH"') is None
+    subprocess.run(["git", "init", "-q", str(tmp_path)], check=True)
+    (tmp_path / "src").mkdir()
+    for name in ("src/a.py", "src/.env", "elsewhere"):
+        (tmp_path / name).write_bytes(b"text\n")
+    subprocess.run(["git", "-C", str(tmp_path), "add", "-f", "."], check=True)
+    (tmp_path / "src/a.py").write_bytes(b"changed\n")
+    (tmp_path / "src/untracked").write_bytes(b"text\n")
+    monkeypatch.setattr(coding, "git_view", lambda *args: pytest.fail("unexpected full clone"))
+    result = commands.run({"write": True, "repo": str(tmp_path)}, 'git grep -n -E "changed|text" src/',
+                          tmp_path, 30, extra_env=None, permit=lambda: None)
+    assert result == (0, "src/a.py:1:changed\n")
 
 
 @pytest.mark.skipif(os.name != "nt", reason="Windows AppContainer and Git")

@@ -70,8 +70,7 @@ router = APIRouter()
 
 
 # -- Settings ---------------------------------------------------------------
-# Three values beside the translation switch, in `raw/chat/main.json`. The
-# settings modal of stage 6 takes them over.
+# Loop settings stay local to each server.
 
 def _file() -> Path:
     return query.LOGS / "main.json"

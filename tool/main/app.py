@@ -58,7 +58,7 @@ DIST = ROOT / "web" / "dist"
 SCREEN_BUILDING = ("<!doctype html><meta charset=utf-8><meta http-equiv=refresh content=3>"
                    "<title>wiki-agent</title><body style='font:14px system-ui;padding:24px;background:#14161a;"
                    "color:#eceae5'>화면을 새 코드에 맞춰 다시 빌드하는 중이다. 끝나면 저절로 열린다.")
-SWITCH = query.LOGS / "main.json"
+SWITCH = onboarding.FILE.parent / "raw/chat/main.json"
 
 
 @asynccontextmanager
@@ -354,7 +354,9 @@ TRANSLATE_SECONDS = 60.0    # an overlay renders whole answers; the hook's 6s cu
 
 def translation_mode() -> str:
     try:
-        saved = json.loads(SWITCH.read_text(encoding="utf-8"))
+        # Both servers share the overlay. Only read the legacy file, which also owns local loop settings.
+        shared = SWITCH.with_name("translation.json")
+        saved = json.loads((shared if shared.exists() else SWITCH).read_text(encoding="utf-8"))
         mode = saved.get("translation_mode")
         if mode in ("off", "full", "partial"):
             return mode
@@ -374,7 +376,8 @@ class Switch(BaseModel):
 
 @app.get("/api/switch")
 def switch() -> dict:
-    return {"translate": translating(), "mode": translation_mode(), "usage": translate.usage()}
+    mode = translation_mode()
+    return {"translate": mode != "off", "mode": mode, "usage": translate.usage()}
 
 
 @app.post("/api/switch")
@@ -382,8 +385,7 @@ def flip(body: Switch) -> dict:
     if body.mode is None and body.translate is None:
         raise HTTPException(400, "번역 모드를 선택하세요")
     mode = body.mode or ("full" if body.translate else "off")
-    # The loop's settings share the file; they are kept.
-    settings_file.saved(SWITCH, {"translate": mode != "off", "translation_mode": mode})
+    settings_file.saved(SWITCH.with_name("translation.json"), {"translation_mode": mode})
     work.feed.put({"kind": "sync"})
     return switch()
 

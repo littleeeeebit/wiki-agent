@@ -297,6 +297,8 @@ export default function App({ windowActive, theme, onTheme }: { windowActive: bo
   useEffect(() => {
     if (!repo) return
     const both = () => {
+      // The maintenance server has its own feed, but shares the translation setting.
+      api.getSwitch().then(setSw).catch(() => {})
       refresh()
       readSpecs()
       readPrs()

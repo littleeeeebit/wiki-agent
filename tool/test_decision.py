@@ -71,6 +71,17 @@ def test_file_then_environment_then_default_and_blank_wins(monkeypatch):
 
 # -- Configuration ----------------------------------------------------------
 
+def test_second_opinion_needs_both_keys_and_jev_as_primary(tmp_path, monkeypatch):
+    keys = "TYPESAFE_API_KEY=primary-key\nGEMINI_API_KEY=second-key\n"
+    env(tmp_path, monkeypatch, keys)
+    cfg = decision.config()
+    assert decision.second_opinion(cfg) and "second-key" not in repr(cfg) + json.dumps(cfg.status())
+    for text in ("TYPESAFE_API_KEY=primary-key", "GEMINI_API_KEY=second-key",
+                 keys + "WIKI_JEV_MODE=off", keys + "WIKI_JEV_MODEL=gemini-decision-2"):
+        env(tmp_path, monkeypatch, text)
+        assert decision.second_opinion(decision.config()) is None
+
+
 def test_the_file_key_is_used_and_never_enters_the_environment(tmp_path, monkeypatch):
     env(tmp_path, monkeypatch, "TYPESAFE_API_KEY=file-secret\n")
     monkeypatch.setenv("TYPESAFE_API_KEY", "env-secret")
