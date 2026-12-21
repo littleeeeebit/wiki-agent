@@ -242,6 +242,7 @@ def run_as(command: str, o: dict, path: Path) -> str:
 def scoped_turn(stage: str, o: dict, text: str, spec: dict | None = None) -> str:
     if o.get("resume_slice"):
         text = (f"Targeted fix for {o['slice']}. Change only its modules {o['modules']} and regression tests. "
+                f"Include the slice ID in new test filenames (e.g. test_{o['slice'].lower()}_regression). "
                 f"Leave pinned contracts intact. Defect: {o['implicated_by']}\n\n" + text)
     # A gate retry may start a fresh chat with only the refusal.
     if stage == "build-front" and SCREEN_SCOPE not in text:
@@ -1167,6 +1168,10 @@ def cross_slice(spec: dict, worker: str, text: str, paths=(), **fields):
         return None
     repo = spec["repo"]
     path = Path(s["worktree"])
+    if worker in ("tests", "build"):
+        text = oneshot_fix.failures(text)
+        if not text and not paths:
+            return None
     owners = oneshot_fix.ownership(specs.sh, path, spec)
     hits = oneshot_fix.implicated(spec, owners, text, paths)
     if not hits:
@@ -1176,8 +1181,6 @@ def cross_slice(spec: dict, worker: str, text: str, paths=(), **fields):
         current = oneshot_slice.current(raw)
         if current.get("id") != s["id"] or current.get("paused"):
             return lambda: True
-        if len(hits) != 1:
-            raise ValueError(f"수정할 조각 하나와 해당 경로를 지정하세요 — {hits}")
         sid, locations = next(iter(hits.items()))
         target = oneshot_slice.find(raw, sid)
         root = Path(specs.channels.repo_for(repo))
@@ -1223,7 +1226,10 @@ def route_turn(path, run, spec, stage, final, why):
 def failed_check_fix(spec, stage, why, hide):
     # The server's gate may be the first to name a broken upstream file.
     if stage in ("tests", "build") and type(why) is str and why:
-        return cross_slice(spec, stage, masked(why, hide))
+        try:
+            return cross_slice(spec, stage, masked(why, hide))
+        except (ValueError, OSError, subprocess.SubprocessError) as exc:
+            raise ValueError(f"{why}\n{exc}") from exc
 
 
 def fix_turn(path, run, spec, stage, final):
@@ -1261,7 +1267,14 @@ def pending_fix(repo):
     words = s.get("defects_pending") or []
     for word in words:
         if word.get("upstream"):
-            return cross_slice(spec, "owner", word["text"], defects_pending=[w for w in words if w != word])
+            remaining = [w for w in words if w != word]
+            try:
+                return cross_slice(spec, "owner", word["text"], defects_pending=remaining)
+            except (ValueError, OSError, subprocess.SubprocessError) as exc:
+                # Older servers could enqueue an ambiguous report. Surface it once and release the handoff.
+                oneshot_spec.store(repo).put(working=None, defects_pending=remaining, stopped={
+                    "reason": "block", "state": s["stage"], "detail": f"{exc}\n{word['text']}"})
+                return lambda: True
 
 
 def owner_fix(repo, text):

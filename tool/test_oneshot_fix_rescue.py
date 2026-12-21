@@ -8,7 +8,7 @@ import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
-from main import (oneshot, oneshot_build as build, oneshot_contract, oneshot_measure, oneshot_pins,
+from main import (oneshot, oneshot_build as build, oneshot_contract, oneshot_fix, oneshot_measure, oneshot_pins,
                   oneshot_publish, oneshot_rescue, oneshot_review, oneshot_slice, oneshot_spec, oneshot_tell, specs)
 from oneshot_fixtures import git, o, spec, write
 from test_main import no_machine_settings  # noqa: F401
@@ -51,7 +51,7 @@ def project(sliced, monkeypatch):  # noqa: F811
     monkeypatch.setattr(build, "send", lambda repo, stage, text: ns.sent.append((oneshot_slice.lane(), stage)))
     monkeypatch.setattr(oneshot_spec, "handoff", lambda *args: None)
     app = FastAPI()
-    for module in (oneshot_rescue, oneshot_spec, oneshot_tell):
+    for module in (oneshot_rescue, oneshot_spec, oneshot_tell, oneshot_measure):
         app.include_router(module.router)
     with TestClient(app) as client:
         ns.client = client
@@ -176,6 +176,61 @@ def check_partitions(ns, legacy):
     assert first["cases"] == legacy["cases"][::3]
 
 
+def test_rescue_orders_core_and_follow_ups_by_calls(project):
+    record = monolith(project)
+    design = record["oneshot"]["design"]
+    design["modules"] = [
+        dict(id=f"M{i}", name=f"p{i}", depends_on=[f"R{min(i, 2)}"],
+             calls=[f"M{i - 1}"] if i > 1 else []) for i in (3, 2, 1)]
+    for test in design["tests"]:
+        test["depends_on"] = [d.replace("P", "M") for d in test["depends_on"]]
+    specs.save(record)
+    url = API + "/rescue"
+    plan = project.client.get(url).json()
+    assert not plan["blockers"]
+    assert plan["core"]["modules"] == ["M1"]
+    assert [(r["modules"], r["depends_on"]) for r in plan["follow_ups"]] == [
+        (["M2"], ["S1"]), (["M3"], ["S2"])]
+    rows = [plan["core"], *plan["follow_ups"]]
+    shuffled = {r["id"]: r for r in reversed(rows)}
+    assert oneshot_rescue.ordered_slices(shuffled, design, record["requirements"]) == rows
+    chosen = project.client.get(url, params={"core": ["M2", "M1"]}).json()
+    assert not chosen["blockers"] and chosen["core"]["modules"] == ["M1", "M2"]
+    assert project.client.get(url, params={"core": ["M2"]}).json()["blockers"]
+
+
+@pytest.mark.parametrize("fault", ["checkout", "commit", "inventory", "save", "notification"])
+def test_failed_checkpoint_rolls_back_and_allows_retry(project, monkeypatch, fault):
+    ns = project
+    before = monolith(ns)
+    url = API + "/rescue"
+    digest = ns.client.get(url).json()["digest"]
+    worktrees = git(ns.repo, "worktree", "list", "--porcelain")
+    original = oneshot_rescue.git
+
+    def fail_git(tree, *args):
+        if fault in args:
+            raise ValueError(fault)
+        return original(tree, *args)
+
+    def fail_save(*args, **kwargs):
+        raise OSError(fault)
+
+    with monkeypatch.context() as m:
+        m.setattr(oneshot_rescue, "git", fail_git)
+        if fault == "inventory":
+            m.setattr(specs, "dirty", lambda tree: tree.name == oneshot_rescue.BRANCH)
+        if fault == "save":
+            m.setattr(oneshot_spec, "saved", fail_save)
+        if fault == "notification":
+            m.setattr(specs, "publish", fail_save)
+        reject(ns, digest, oneshot_rescue.BRANCH if fault == "inventory" else fault)
+    assert git(ns.repo, "worktree", "list", "--porcelain") == worktrees
+    assert spec() == before and all(p.read_bytes() == content for p, content in ns.history.items())
+    retry = ns.client.get(url).json()
+    assert not retry["blockers"] and retry["digest"] == digest
+
+
 def test_rescue_rejects_dirty_missing_and_unmapped_without_writes(project):
     ns = project
     before = monolith(ns)
@@ -225,6 +280,94 @@ def prepare(ns, conflict=False):
     return tree, before, first.squash
 
 
+@pytest.fixture
+def dependent(project):
+    """Two committed owners without smoke globs, with a third slice working on their combined result."""
+    ns = project
+    raw = spec()
+    state = raw["oneshot"]
+    state.update(stage="build", active_slice="S3")
+    write(ns.tree, "app_s1.py", "VALUE = 0\n")
+    commit(ns.tree, "Existing source")
+    for i, row in enumerate(state["slices"][:2], 1):
+        name = f"test_s{i}.py"
+        write(ns.tree, f"app_s{i}.py", f"VALUE = {i}\n")
+        write(ns.tree, name, "def test_value(): pass\n")
+        head = commit(ns.tree, f"Implement slice {i}")
+        row.update(status="merged", stage="merged", merge={"commit": head}, contract=[name],
+                   gate={"command": "pytest"}, verify={"smoke": [], "measure": []})
+    git(ns.repo, "merge", "--ff-only", head)
+    state["slices"][2].update(stage="build", status="active", requirements=["R3"], worktree=str(ns.tree),
+                              branch=oneshot.BRANCH, head=head, slice_base=head, base=head, tests_head=head)
+    specs.save(raw)
+    return ns
+
+
+def test_passing_references_and_local_failures_stay_in_the_slice(dependent):
+    with oneshot_slice.at("S3"):
+        current = oneshot_spec.spec_of(REPO)
+        for stage in ("tests", "build"):
+            for report_text in ("Implemented P3 calling P1", "R1 and app_s1.py verified", "test_s1.py passed",
+                                "P1 and P2 are dependencies", "No failures in test_s1.py", "Added regression tests for P1"):
+                assert build.fix_turn(dependent.tree, Turn(), current, stage, report_text) is None
+        why = "test_s1.py PASSED\ntest_s2.py PASSED\nFAILED test_local.py::test_total"
+        assert build.failed_check_fix(current, "build", why, None) is None
+        assert active()["id"] == "S3" and not o().get("fixes")
+        with pytest.raises(ValueError, match="test_local.py"):
+            build.failed_check_fix(current, "build", why + "\nFAILED test_s1.py\nFAILED test_s2.py", None)
+        assert build.failed_check_fix(current, "build", why + "\nFAILED test_s1.py::test_value", None)
+        assert active()["slice"] == "S1"
+
+
+def test_no_smoke_scope_uses_modified_sources_and_named_additions(dependent):
+    assert build.owner_fix(REPO, "R1 fails")
+    current = oneshot_spec.lane_view(spec(), "F1")
+    changed = ["app_s1.py", "app_s1_helper.py", "tests/test_s1_regression.py",
+               "other.py", "app_s2.py", "tests/test_s2_regression.py", "tests/test_other.py", ".wiki/app_s1.py"]
+    assert oneshot_fix.scope(specs.sh, dependent.tree, current, changed) == sorted(changed[3:])
+
+
+def test_busy_owner_rejects_ambiguous_report_before_queue_or_halt(dependent):
+    save_slice(REPO, "S3", stage="measure", working="measure")
+    with patch.object(oneshot_tell, "halt_measurement") as halt:
+        response = dependent.client.post(API + "/tell", json={"defect": True, "text": "R1 and R2 fail"})
+        assert response.status_code == 409 and "S1" in response.text and "S2" in response.text
+        halt.assert_not_called()
+    assert not active().get("defects_pending") and not o().get("fixes")
+
+
+def test_stale_ambiguous_queue_stops_once_with_owner_evidence(dependent):
+    """Every handoff consumes an invalid legacy entry once, preserving its text in the stop."""
+    word = {"upstream": True, "text": "R1 and R2 fail"}
+    with oneshot_slice.at("S3"):
+        store = oneshot_spec.store(REPO)
+        for handoff in (lambda: oneshot_tell.handoff(store), lambda: oneshot_tell.diverted(store, "build"),
+                        lambda: oneshot_measure.result(REPO, store, {"status": "failed"})(),
+                        lambda: oneshot_review.decided(REPO, store, oneshot_spec.spec_of(REPO), {"verdict": "approve"})(),
+                        lambda: build.fix_turn(dependent.tree, Turn(), oneshot_spec.spec_of(REPO), "build", "")()):
+            store.put(working="build", stopped=None, defects_pending=[word])
+            assert handoff()
+            assert word["text"] in active()["stopped"]["detail"]
+            assert not active()["working"] and not active()["defects_pending"]
+            assert build.pending_fix(REPO) is None
+
+
+def test_measurement_decline_rejects_ambiguity_then_returns_fix_lane(dependent, monkeypatch):
+    head = active()["head"]
+    last = dict(n=1, head=head, mode="owner", status="owner")
+    save_slice(REPO, "S3", stage="measure", measures=[last])
+    monkeypatch.setattr(oneshot_measure, "planned", lambda *a: {"inputs": []})
+    monkeypatch.setattr(oneshot_measure, "env_of", lambda *a: ({}, {}))
+    url = API + "/measure/decide"
+    request = dict(head=head, n=1, approve=False)
+    ambiguous = dependent.client.post(url, json=dict(request, note="R1 and R2 fail"))
+    assert ambiguous.status_code == 409 and active()["measures"] == [last]
+    response = dependent.client.post(url, json=dict(request, note="R1 fails"))
+    assert response.status_code == 200, response.text
+    assert response.json()["oneshot"]["active_slice"] == active()["id"] == "F1"
+    assert o()["slices"][2]["measures"][-1]["owner"]["note"] == "R1 fails"
+
+
 def checked_candidate(ns, monkeypatch, expected):
     """Exercise the real pin, regression, publication and review handoffs with deterministic process results."""
     seen = []
@@ -272,6 +415,7 @@ def test_fix_retry_keeps_its_scope_and_only_the_pr_turn_syncs_pipeline_docs():
         pipeline.sync.return_value = " with pipeline docs"
         retry = build.scoped_turn("build", fix, "retry", {"oneshot": fix})
         assert "S1" in retry and "P1" in retry and "R1 fails" in retry and retry.endswith("retry")
+        assert "test_s1_regression" in retry
         assert build.scoped_turn("pr", {}, "summary", {"writing": True}) == "summary"
         pipeline.sync.assert_not_called()
         spec = {"oneshot": {}}
@@ -295,6 +439,7 @@ def test_targeted_fix_merges_main_preserves_pins_and_rechecks(project, monkeypat
     with pytest.raises(ValueError, match="other.py"):
         build.check_scope(path, oneshot_spec.lane_view(spec(), "F1"), ["other.py"])
     write(path, "app_s1.py", "VALUE = 3\n")
+    write(path, "tests/test_s1_regression.py", "from app_s1 import VALUE\n\ndef test_fixed(): assert VALUE == 3\n")
     commit(path, "Fix the walking skeleton")
     fixed = checked_candidate(ns, monkeypatch, "F1")
     assert active()["run_cases"] == [["tests", "test_one", "test_s1.py"]]

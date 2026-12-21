@@ -124,12 +124,12 @@ def cases_by_file(tree, o, files, errors):
 
 def groups(design, core):
     modules = {m["id"]: m for m in design.get("modules") or design["api"]}
-    graph = {i: [d for d in m["depends_on"] if d in modules] for i, m in modules.items()}
+    graph = {i: [d for d in oneshot_slice._links(m) if d in modules] for i, m in modules.items()}
     ordered = list(TopologicalSorter(graph).static_order())
     core = core or ordered[:1]
     if not core or set(core) - modules.keys() or len(set(core)) != len(core):
         raise ValueError(f"핵심 모듈을 확인하세요 — {core}")
-    rows = [core, *([i] for i in ordered if i not in core)]
+    rows = [[i for i in ordered if i in core], *([i] for i in ordered if i not in core)]
     owner = {i: f"S{n}" for n, group in enumerate(rows, 1) for i in group}
     return slice_rows(rows, owner, modules, graph)
 
@@ -235,10 +235,14 @@ def partition(spec, tree, checkpoint, options, errors):
     plan = json.loads(git(tree, "show", f"{checkpoint}:.wiki/measure.json")) if ".wiki/measure.json" in files else {}
     stages = verify(rows, plan, spec)
     chosen = core_files(rows, files, stages, options, errors)
+    return ordered_slices(rows, o["design"], spec["requirements"]), chosen
+
+
+def ordered_slices(rows, design, requirements):
     plain = [{k: v for k, v in row.items() if k not in ("contract", "cases", "tests")} for row in rows.values()]
     slices = oneshot_sheet._slices({"slices": plain})
-    oneshot_sheet.slices_checked({**o["design"], "slices": slices}, spec["requirements"])
-    return list(rows.values()), chosen
+    oneshot_sheet.slices_checked({**design, "slices": slices}, requirements)
+    return [{**rows[s["id"]], **s} for s in slices]
 
 
 def preview(spec, root, options):
@@ -265,31 +269,70 @@ def preview(spec, root, options):
     return result
 
 
-def checkpoint_core(root, plan):
-    tree = worktree_home(root) / BRANCH
-    git(root, "worktree", "add", "-b", BRANCH, str(tree), plan["base"])
+def checkpoint_core(tree, plan):
     files = plan["files"]
     for start in range(0, len(files), 32):
         git(tree, "--literal-pathspecs", "checkout", plan["checkpoint"], "--", *files[start:start + 32])
     git(tree, "commit", "-m", "Checkpoint the verified core on Slice 1")
-    head = git(tree, "rev-parse", "HEAD")
+    return git(tree, "rev-parse", "HEAD")
+
+
+def verify_checkpoint(tree, plan, head):
     actual = inventory(tree, head)
     expected = inventory(tree, plan["base"])
     source = inventory(tree, plan["checkpoint"])
-    expected.update({p: source[p] for p in files})
+    expected.update({p: source[p] for p in plan["files"]})
     if actual != expected or specs.dirty(tree):
         raise ValueError(f"체크포인트 파일을 확인하세요 — {tree}")
-    return tree, head
+
+
+def discard_checkpoint(root, tree, plan, head, branched):
+    # A failed checkout or commit can leave staged checkpoint blobs. Never discard other edits.
+    args = ["worktree", "remove"]
+    if (git(tree, "rev-parse", "HEAD") != head
+            or git(tree, "branch", "--show-current") != (BRANCH if branched else "")
+            or git(tree, "ls-files", "--others", "-z") or git(tree, "diff", "--name-only", "-z")):
+        raise ValueError(f"복구 작업트리가 변경됐습니다 — {tree}")
+    diff = ["diff", "--cached", "--no-renames", "--name-only", "-z"]
+    staged = set(git(tree, *diff, "HEAD").split("\0")) - {""}
+    if staged:
+        if (head != plan["base"] or staged - set(plan["files"])
+                or staged.intersection(git(tree, *diff, plan["checkpoint"]).split("\0"))):
+            raise ValueError(f"복구용 파일과 다른 변경이 있습니다 — {tree}")
+        args.append("--force")
+    git(root, *args, str(tree))
+    if branched:
+        git(root, "update-ref", "-d", f"refs/heads/{BRANCH}", head)
 
 
 def migrate(spec, root, plan):
+    tree = worktree_home(root) / BRANCH
+    head, branched = plan["base"], False
+    git(root, "worktree", "add", "--detach", str(tree), head)
+    try:
+        head = checkpoint_core(tree, plan)
+        verify_checkpoint(tree, plan, head)
+        git(tree, "switch", "-c", BRANCH)
+        branched = True
+        return save_checkpoint(spec, plan, tree, head)
+    except Exception:
+        # The atomic spec write can succeed before its notification fails.
+        try:
+            if branched and oneshot_spec.raw(spec["repo"])["oneshot"].get("rescue"):
+                specs.save(spec)
+        finally:
+            if not branched or oneshot_spec.raw(spec["repo"]) == spec:
+                discard_checkpoint(root, tree, plan, head, branched)
+        raise
+
+
+def save_checkpoint(spec, plan, tree, head):
     o = spec["oneshot"]
     proposed = [plan["core"], *plan["follow_ups"]]
     slices = oneshot_slice.plan(proposed, spec)
     for row, suggestion in zip(slices, proposed):
         row.update(contract=suggestion["contract"], tests=suggestion["tests"])
     first = slices[0]
-    tree, head = checkpoint_core(root, plan)
     first.update(worktree=str(tree), branch=BRANCH, head=head, tests_head=head, base=plan["base"],
                  slice_base=plan["base"], stage="build", status="active", working="build",
                  cases=plan["core"]["cases"], runner=o["runner"], runner_root=o.get("runner_root", ""),
@@ -327,7 +370,7 @@ def apply(repo: str, body: Apply):
                     or git(root, "rev-parse", "refs/heads/main") != plan["base"]):
                 raise HTTPException(409, "실행 기록이나 작업트리가 바뀌었습니다.")
             migrate(spec, root, plan)
-        except (ValueError, OSError, subprocess.SubprocessError) as exc:
+        except (ValueError, OSError, RuntimeError, subprocess.SubprocessError) as exc:
             raise HTTPException(409, str(exc)) from exc
         finally:
             release()

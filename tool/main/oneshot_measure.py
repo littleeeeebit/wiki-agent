@@ -19,6 +19,7 @@ import os
 import re
 import shutil
 import stat
+import subprocess
 import time
 from functools import partial
 from pathlib import Path
@@ -976,12 +977,16 @@ def decide(repo: str, body: Decision) -> dict:
         finally:
             let_go()
     then()
-    return oneshot_spec.view(oneshot_spec.spec_of(repo))
+    with oneshot_spec.lane_of(oneshot_spec.raw(repo)):
+        return oneshot_spec.view(oneshot_spec.spec_of(repo))
 
 
 def declined(repo, spec, runs):
-    return (oneshot_build.cross_slice(spec, "owner", runs[-1]["owner"]["note"], measures=runs)
-            or repair(repo, {"measures": runs}))
+    try:
+        then = oneshot_build.cross_slice(spec, "owner", runs[-1]["owner"]["note"], measures=runs)
+    except (ValueError, OSError, subprocess.SubprocessError) as exc:
+        raise HTTPException(409, str(exc)) from exc
+    return then or repair(repo, {"measures": runs})
 
 
 def noted_comment(repo: str, why: str) -> None:

@@ -33,7 +33,7 @@ def ownership(sh, tree, spec):
         commit = s["merge"]["commit"]
         globs = patterns(sh, tree, s)
         names = (git(sh, tree, "ls-tree", "-rz", "--name-only", commit) if globs else
-                 git(sh, tree, "diff", "--name-only", "--diff-filter=A", "--no-renames", "-z", commit + "^", commit))
+                 git(sh, tree, "diff", "--name-only", "--diff-filter=AM", "--no-renames", "-z", commit + "^", commit))
         for name in names.split("\0"):
             if not name or name.startswith(("docs/", ".wiki/", ".github/")):
                 continue
@@ -42,6 +42,16 @@ def ownership(sh, tree, spec):
         for name in s.get("contract") or []:
             owners.setdefault(name, set()).add(s["id"])
     return owners
+
+
+def failures(text):
+    """Keep diagnoses and failed case lines, excluding passing tests and dependency descriptions."""
+    signal = re.compile(r"\b(?:fail(?:s|ed|ing|ures?)?|errors?|broken|defects?|regressed|bug|crash(?:ed|es)?)\b"
+                        r"|실패|오류|결함|깨졌", re.I)
+    green = re.compile(r"\b(?:pass(?:ed|ing|es)?|skipped|ok|(?:no|zero|0)\s+(?:fail\w*|errors?|defects?))\b"
+                       r"|통과|성공", re.I)
+    return "\n".join(part for part in re.split(r"[\n;,]|[.!?]\s+", text)
+                     if signal.search(part) and not green.search(part))
 
 
 def implicated(spec, owners, text, changed):
@@ -58,6 +68,8 @@ def implicated(spec, owners, text, changed):
         if name in changed or (name in text and re.search(r"(?<![\w./-])" + re.escape(name) + r"(?![\w/-])", text)):
             for sid in slices:
                 hits.setdefault(sid, []).append(name)
+    if len(hits) > 1:
+        raise ValueError(f"수정할 조각 하나와 해당 경로를 지정하세요 — {hits}")
     return hits
 
 
@@ -85,14 +97,30 @@ def record(spec, repo_path, main, target, source, evidence, locations, paused_he
     return fields
 
 
+def related_addition(name, target, owned, globs):
+    """A new test must name the slice, a module or one of its files. Without globs use source siblings."""
+    file = PurePosixPath(name)
+    sources = [p for p in owned if p.as_posix() not in target["contract"]]
+    if any(file.full_match(p) for p in globs):
+        return True
+    if re.search(r"(^|[./_-])(?:tests?|spec)(?=[./_-]|$)", name, re.I):
+        labels = [target["id"], *target["modules"], *(p.stem for p in owned)]
+        return any(re.search(r"(?<![a-z0-9])" + re.escape(label) + r"(?![a-z0-9])", file.stem, re.I)
+                   for label in labels)
+    return not globs and any(file.parent == p.parent and file.suffix == p.suffix
+                             and file.stem.startswith((p.stem + "_", p.stem + "-")) for p in sources)
+
+
 def scope(sh, path, spec, changed):
     fix = oneshot_slice.current(spec)
     owners = ownership(sh, path, spec)
     target = oneshot_slice.find(spec, fix["slice"])
     globs = patterns(sh, path, target)
-    return sorted(name for name in changed if owners.get(name) != {target["id"]}
-                  and (name in owners or name.startswith((".wiki/", "docs/", ".github/"))
-                       or not any(PurePosixPath(name).full_match(p) for p in globs)))
+    owned = {PurePosixPath(name) for name, ids in owners.items() if ids == {target["id"]}}
+    existing = set(git(sh, path, "ls-tree", "-rz", "--name-only", fix["slice_base"]).split("\0"))
+    return sorted(name for name in changed if PurePosixPath(name) not in owned
+                  and (name in existing or name in owners or name.startswith((".wiki/", "docs/", ".github/"))
+                       or not related_addition(name, target, owned, globs)))
 
 
 def checkout(sh, repo_path, s):
