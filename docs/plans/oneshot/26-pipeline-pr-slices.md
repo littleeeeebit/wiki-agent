@@ -708,8 +708,9 @@ its fix PR, and the walking-skeleton unlock line.
 
 On 2026-12-21 the following focused checks ran in the task worktree.
 
-- `python -m pytest -q -n 0 tool/test_oneshot_slice.py tool/test_oneshot_fix_rescue.py tool/test_oneshot_spec.py tool/test_oneshot_brief.py`
-  passed 210 tests. The Windows account could not create a symbolic link, so
+- The focused pytest run passed 210 tests across `tool/test_oneshot_slice.py`,
+  `tool/test_oneshot_fix_rescue.py`, `tool/test_oneshot_spec.py` and
+  `tool/test_oneshot_brief.py`. The Windows account could not create a symbolic link, so
   the design-file symlink test skipped. The four focused HTTP cases passed
   again after adding the manual merge choice on the R1 brief.
 - The FastAPI tests used temporary Git repositories, an isolated store and
@@ -717,8 +718,8 @@ On 2026-12-21 the following focused checks ran in the task worktree.
   S5 opening while the next slice runs, resume, a paused slice and its fix PR,
   and rescue with a stale digest (409) and a preserved monolith.
 - `npm --prefix web run lint` and `npm --prefix web run build` passed with
-  warnings. `python -X utf8 web/tests/oneshot_browser.py` and
-  `python -X utf8 web/tests/oneshot_proposal_browser.py` passed against
+  warnings. Both browser suites, `web/tests/oneshot_browser.py` and
+  `web/tests/oneshot_proposal_browser.py`, passed against
   `web/dist` with synthetic runs. Chromium checked the two R1 submission
   paths, ordered PR links, the S5 unlock, targeted fixes, resume and rescue
   preview, cancellation, blockers and retry. The progress rows stayed aligned
