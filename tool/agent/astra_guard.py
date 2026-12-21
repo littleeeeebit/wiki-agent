@@ -130,6 +130,15 @@ class AstraGuard:
     def status(self):
         return _read(self.state, EMPTY)
 
+    def recheck(self):
+        # Invalidate before returning the completed turn. Concurrent turns join the same check.
+        lock = _lock(self.home / "astra-guard.lock")
+        if lock is None:
+            return
+        with lock:
+            saved(self.state, {"expires_at": 0})
+        threading.Thread(target=self.ensure_ready, daemon=True).start()
+
     def _watcher(self, state):
         if not self.settings()["enabled"]:
             return 0
@@ -150,7 +159,7 @@ class AstraGuard:
     def ensure_ready(self, halt=None, *, force=False):
         stopped = halt.is_set if isinstance(halt, threading.Event) else halt or (lambda: False)
         initial = self.status()
-        if not force and initial["status"] == "healthy" and not initial["probe_in_flight"] and not self._due(initial):
+        if not force and self.fresh(initial):
             return initial
         self.home.mkdir(parents=True, exist_ok=True)
         before = initial["checked_at"]
@@ -170,6 +179,9 @@ class AstraGuard:
             time.sleep(0.1)
         raise InterruptedError
 
+    def fresh(self, state):
+        return state["status"] == "healthy" and not state["probe_in_flight"] and not self._due(state)
+
     @staticmethod
     def _due(state):
         if state["status"] == "healthy":
@@ -181,7 +193,7 @@ class AstraGuard:
         try:
             status, reason = _check(stopped)
         except InterruptedError:
-            saved(self.state, EMPTY)
+            saved(self.state, {"probe_in_flight": False})
             raise
         now = time.time()
         healthy = status == "healthy"
@@ -193,12 +205,19 @@ class AstraGuard:
         return state
 
     def watch(self):
+        self.home.mkdir(parents=True, exist_ok=True)
         lock = _lock(self.home / "astra-guard-watch.lock")
         if lock is None:
             return
         with lock:
+            misses = 0
             while self.settings()["enabled"]:
                 state = self.status()
+                if state["status"] == "unchecked" and misses < 3:
+                    misses += 1
+                    time.sleep(0.2)
+                    continue
+                misses = 0
                 if not state["status"].startswith("degraded_"):
                     return
                 if self._due(state):

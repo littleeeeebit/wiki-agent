@@ -21,7 +21,7 @@ from fastapi import APIRouter, HTTPException
 from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, Field
 
-from agent import deepseek, read_tools
+from agent import deepseek, guard, read_tools
 from .agent_session import ChatSession
 from common import errorlog, worktree_home
 from common import settings as settings_file
@@ -924,7 +924,7 @@ def wait_hold(loop: Loop, path: Path):
     return None
 
 
-def ask(loop: Loop, chat: ChatSession, text: str, instruction: str = "") -> str:
+def ask(loop: Loop, chat: ChatSession, text: str | Callable[[], tuple[str, str]], instruction: str = "") -> str:
     """One turn of the review cell. Quota exhaustion pauses the entire step."""
 
     final, failed, answered = "", "", ""
@@ -946,14 +946,27 @@ def ask(loop: Loop, chat: ChatSession, text: str, instruction: str = "") -> str:
         _review_runs[(loop.repo, loop.sid)] = run
     work.feed.put({"kind": "review", "repo": loop.repo, "id": loop.sid, "turn": run.turn})
     loop.chat = chat
+    sent = text
+
+    def turn():
+        def render():
+            nonlocal sent, instruction
+            sent, instruction = text()
+            return sent
+
+        if not callable(text):
+            return chat.say(text, loop.halt)
+        # Only Astra can change providers between attempts of the same turn.
+        return chat.say(render if getattr(chat, "intended_model", None) == guard.model else render(), loop.halt)
+
     try:
-        for ev in chat.say(text, loop.halt):
+        for ev in turn():
             payload = {"kind": "tool" if ev.kind == "context" else ev.kind, "text": ev.text, "meta": ev.meta,
                        "session_id": chat.id, "parent_id": None}
             if verification.cloud(spec):
                 payload = verification.sanitize(payload, redaction)
             run.put(payload)
-            if ev.kind == "compaction" and ev.meta.get("phase") == "completed" and chat.steer(restated(spec, path, text, instruction)):
+            if ev.kind == "compaction" and ev.meta.get("phase") == "completed" and chat.steer(restated(spec, path, sent, instruction)):
                 run.put({"kind": "tool", "text": "압축 뒤 명세를 다시 넣었다", "meta": {}, "session_id": chat.id,
                          "parent_id": None})
             if ev.kind == "done":
@@ -1937,20 +1950,28 @@ def stepped(loop: Loop) -> bool:
     # The changed paths decide the criteria before the review, never after.
     if loop.halt.is_set():
         return False
-    review_instruction = instruction(spec, path, n, head, base, chat.is_codex, profile, base_oid, contract,
-                                     agy=deepseek.of(chat) == "agy", ui_digest=ui_digest)
-    order.write_text(review_instruction, encoding="utf-8")
-
     settings = verification.redaction(verification.local(repo), path) if verification.cloud(spec) else {}
     # The round record lives outside the worktree. Supply it directly rather
     # than widening the reviewer's filesystem access to raw session storage.
-    ask_for = f"Review the instruction below (recorded at `{order}`):\n\n{review_instruction}"
-    first = ask_for
+    first = ask_for = f"Review the instruction below (recorded at `{order}`):"
+    provider = review_instruction = ""
+
+    def request():
+        nonlocal provider, review_instruction
+        changed = provider != deepseek.of(chat)
+        if changed:
+            provider = deepseek.of(chat)
+            review_instruction = instruction(spec, path, n, head, base, chat.is_codex, profile, base_oid, contract,
+                                             agy=provider == "agy", ui_digest=ui_digest)
+            order.write_text(review_instruction, encoding="utf-8")
+        prompt = f"{ask_for}\n\n{review_instruction}" if changed or ask_for == first else ask_for
+        return prompt, review_instruction
+
     recovered = format_retry = False
     while True:
         resumed = bool(chat.session_id)
         try:
-            answer = ask(loop, chat, ask_for, review_instruction)
+            answer = ask(loop, chat, request)
         except RuntimeError as exc:
             result = _review_runtime_failure(loop, spec, path, chat, n, exc, settings, resumed, recovered, format_retry)
             if isinstance(result, bool):

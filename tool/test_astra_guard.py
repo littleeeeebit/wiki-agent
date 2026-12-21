@@ -208,9 +208,75 @@ def test_healthy_capacity_keeps_backoff_and_cliff_rechecks(tmp_path, monkeypatch
     chat._say = Mock(side_effect=[[Event("error", error)],
                                   [Event("done", "ok", {"tokens": {"out": 500, "reasoning": 39}})]])
     assert [e.meta.get("tool") for e in chat.say("one")] == ["busy", None]
+    guard.ensure_ready()
     assert ag._probe.call_count == 3
     assert not ag.cliff("low", {"out": 500, "reasoning": 0})
     assert not ag.cliff("high", {"out": 500, "reasoning": 40})
+
+
+def test_cliff_delivers_done_and_releases_slot_during_probe(tmp_path):
+    chat = ChatSession(tmp_path, model=ag.ASTRA, effort="high")
+    chat._say = Mock(return_value=[Event("done", "ok", {"tokens": {"out": 600, "reasoning": 10}})])
+    guard.ensure_ready()
+    probing, resume = threading.Event(), threading.Event()
+
+    def slow_probe(_):
+        probing.set()
+        assert resume.wait(5)
+
+    ag._probe.side_effect = slow_probe
+    with ThreadPoolExecutor(1) as pool:
+        result = pool.submit(list, chat.say("one"))
+        try:
+            assert probing.wait(3)
+            assert result.result(timeout=1)[-1].kind == "done"
+            assert not guard._active and guard.status()["expires_at"] == 0
+        finally:
+            resume.set()
+            guard.ensure_ready()
+
+
+def test_cancel_during_capacity_probe_skips_backoff(tmp_path):
+    halt = threading.Event()
+    chat = ChatSession(tmp_path, model=ag.ASTRA)
+    chat._say = Mock(return_value=[Event("error", "at capacity", {"tokens": {"in": 2, "out": 1}})])
+    guard.ensure_ready()
+
+    def cancel(_):
+        halt.set()
+        raise InterruptedError
+
+    ag._probe.side_effect = cancel
+    events = list(chat.say("one", halt))
+    assert [(e.kind, e.text) for e in events] == [("error", "멈췄다.")]
+    assert events[0].meta["tokens"] == {"in": 2, "out": 1}
+
+
+@pytest.mark.parametrize("status", ["degraded_luna", "degraded_unverified"])
+def test_cancel_preserves_degraded_watch(monkeypatch, status):
+    state = dict(status=status, next_probe_at=123, watcher_pid=45, reason="unsupported")
+    saved(guard.state, state)
+    monkeypatch.setattr(ag, "_check", Mock(side_effect=InterruptedError))
+    with pytest.raises(InterruptedError):
+        guard.ensure_ready(force=True)
+    assert guard.status() == ag.EMPTY | state
+
+
+def test_watcher_starts_without_home_and_retries_transient_read(tmp_path, monkeypatch):
+    ag.AstraGuard(tmp_path / "new").watch()
+    saved(guard.state, dict(status="degraded_unverified", next_probe_at=1))
+    read = Path.read_text
+    failures = [guard.state]
+
+    def transient(path, *args, **kwargs):
+        if failures and path == failures[0]:
+            failures.pop()
+            raise PermissionError
+        return read(path, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "read_text", transient)
+    guard.watch()
+    assert guard.status()["status"] == "healthy"
 
 
 def test_slots_cancel_close_and_change_limit(tmp_path):
@@ -263,6 +329,64 @@ def test_hook_shortcuts_and_watcher(tmp_path, monkeypatch):
     assert spawn.call_args.args[0][-1] == "--watch" and guard.status()["watcher_pid"] == 42
 
 
+def test_hook_parse_errors_pass_but_confirmed_astra_probe_failure_blocks(tmp_path, monkeypatch):
+    monkeypatch.setenv("CODEX_HOME", str(tmp_path))
+    (tmp_path / "config.toml").write_text("model = [broken", encoding="utf-8")
+    guard.save({"enabled": False})
+    parse = Mock(wraps=astra_guard_hook.tomllib.loads)
+    monkeypatch.setattr(astra_guard_hook.tomllib, "loads", parse)
+    assert astra_guard_hook.verdict({}) == {}
+    parse.assert_not_called()
+    guard.save({"enabled": True})
+    assert astra_guard_hook.verdict({}) == {}
+    parse.assert_called_once()
+    ag._probe.assert_not_called()
+    monkeypatch.setattr(guard, "ensure_ready", Mock(side_effect=OSError))
+    assert astra_guard_hook.verdict({"model": ag.ASTRA})["decision"] == "block"
+    result = subprocess.run([sys.executable, astra_guard_hook.__file__], input="", capture_output=True,
+                            env={**os.environ, "WIKI_DATA_HOME": str(tmp_path)}, encoding="utf-8", timeout=20)
+    assert result.returncode == 0 and json.loads(result.stdout) == {}
+
+
+def test_hook_leaves_managed_codex_to_session_only(tmp_path, monkeypatch):
+    monkeypatch.setattr(chat_session, "cli_command", lambda name: [name])
+    spawn = Mock(side_effect=OSError)
+    monkeypatch.setattr(chat_session.subprocess, "Popen", spawn)
+    for model in ("sonnet", ag.ASTRA):
+        chat = ChatSession(tmp_path, model=model, tools="", env={"WIKI_AGENT_MODEL": "inherited"})
+        with pytest.raises(OSError):
+            chat._spawn()
+        child = spawn.call_args.kwargs["env"]
+        assert child.get("WIKI_AGENT_MODEL") == (model if chat.is_codex else None)
+    monkeypatch.setenv("WIKI_AGENT_MANAGED", child["WIKI_AGENT_MANAGED"])
+    monkeypatch.setenv("WIKI_AGENT_MODEL", child["WIKI_AGENT_MODEL"])
+    ag._probe.side_effect = RuntimeError("unsupported audio")
+    assert astra_guard_hook.verdict({"model": ag.ASTRA}) == {}
+    assert astra_guard_hook.verdict({}) == {}
+    ag._probe.assert_not_called()
+    monkeypatch.delenv("WIKI_AGENT_MODEL")
+    assert astra_guard_hook.verdict({"model": ag.ASTRA})["decision"] == "block"
+    monkeypatch.setenv("CODEX_HOME", str(tmp_path))
+    (tmp_path / "config.toml").write_text('model = "gpt-6.3-astra"', encoding="utf-8")
+    monkeypatch.setenv("WIKI_AGENT_MODEL", "sonnet")
+    assert astra_guard_hook.verdict({})["decision"] == "block"
+
+
+def test_expired_during_app_start_routes_before_sending(tmp_path, monkeypatch):
+    guard.save(dict(mode="fallback", fallback_model="sonnet"))
+    chat = ChatSession(tmp_path, model=ag.ASTRA)
+    chat.fallback_available = lambda *_: True
+    clock = Mock(return_value=1000)
+    monkeypatch.setattr(ag.time, "time", clock)
+    ag._probe.side_effect = [None, RuntimeError("unsupported audio")]
+    guard.ensure_ready()
+    clock.return_value = 1299
+    chat.ensure = lambda: setattr(clock, "return_value", 1301)
+    chat._say_cli = lambda *_: iter([Event("done", chat.model)])
+    assert list(chat.say("hello"))[-1].text == "sonnet"
+    assert ag._probe.call_count == 2
+
+
 def test_only_one_watcher_survives_across_processes(tmp_path):
     saved(guard.state, dict(status="degraded_unverified", next_probe_at=time.time() + 180))
     cmd = [sys.executable, str(Path(astra_guard_hook.__file__)), "--watch"]
@@ -301,13 +425,25 @@ def test_machine_settings_and_manual_probe():
                        ("max_codex_concurrent", True), ("max_codex_concurrent", 0), ("max_codex_concurrent", 11)]:
         assert web.post(url, json=ag.DEFAULTS | {key: value}).status_code == 422
     for model in (ag.ASTRA, "unlisted"):
-        assert web.post(url, json=ag.DEFAULTS | dict(fallback_model=model)).status_code == 400
+        assert web.post(url, json=ag.DEFAULTS | dict(mode="fallback", fallback_model=model)).status_code == 400
     chosen = ag.DEFAULTS | dict(mode="fallback", fallback_model="sonnet", max_codex_concurrent=3)
     assert web.post(url, json=chosen).json() == chosen == web.get(url).json()
     assert web.get(base + "status").json()["status"] == "unchecked"
     for _ in range(2):
         assert web.post(base + "probe").json()["status"] == "healthy"
     assert ag._probe.call_count == 2
+
+
+def test_inactive_fallback_cannot_lock_settings(monkeypatch):
+    web = TestClient(app.app, base_url="http://127.0.0.1:8787")
+    url = "/api/astra-guard/settings"
+    available = Mock(return_value=False)
+    monkeypatch.setattr(channels, "fallback_available", available)
+    for enabled, mode in [(True, "wait"), (False, "wait"), (False, "fallback")]:
+        body = ag.DEFAULTS | dict(enabled=enabled, mode=mode, fallback_model="codex:removed", max_codex_concurrent=4)
+        assert web.post(url, json=body).json() == body
+        assert web.post(url, json=body | dict(fallback_model=ag.ASTRA)).status_code == 400
+    available.assert_not_called()
 
 
 def test_unavailable_codex_catalog_does_not_hold_the_turn(monkeypatch):

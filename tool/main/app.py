@@ -251,7 +251,8 @@ def get_astra_settings() -> dict:
 @app.post("/api/astra-guard/settings")
 def set_astra_settings(body: AstraSettings) -> dict:
     model = body.fallback_model
-    if model and (model == agent.guard.model or not channels.fallback_available(model, body.fallback_effort)):
+    active = body.enabled and body.mode == "fallback" and model
+    if model == agent.guard.model or (active and not channels.fallback_available(model, body.fallback_effort)):
         raise HTTPException(400, "사용 가능한 대체 모델과 추론 강도를 선택하세요.")
     return agent.guard.save(body.model_dump())
 

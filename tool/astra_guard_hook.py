@@ -17,19 +17,27 @@ BLOCK = {
 def verdict(payload):
     if os.environ.get("WIKI_ASTRA_PROBE") == "1":
         return {}
-    model = payload.get("model") or os.environ.get("WIKI_AGENT_MODEL")
+    from agent import guard
+    if not guard.settings()["enabled"]:
+        return {}
+    # ChatSession checks again after app-server startup and owns waiting or switching.
+    managed = os.environ.get("WIKI_AGENT_MODEL", "")
+    if os.environ.get("WIKI_AGENT_MANAGED") != "1" or not managed.startswith("codex:"):
+        managed = ""
+    model = payload.get("model") or managed
     if not model:
         home = Path(os.environ.get("CODEX_HOME") or Path.home() / ".codex")
         try:
             model = tomllib.loads((home / "config.toml").read_text(encoding="utf-8")).get("model")
-        except FileNotFoundError:
+        except (OSError, ValueError):
             return {}
-    if model not in ("gpt-6.3-astra", "codex:gpt-6.3-astra"):
+    if model not in ("gpt-6.3-astra", guard.model) or managed == guard.model:
         return {}
-    from agent import guard
-    if not guard.settings()["enabled"]:
-        return {}
-    return {} if guard.ensure_ready()["status"] == "healthy" else BLOCK
+    try:
+        return {} if guard.ensure_ready()["status"] == "healthy" else BLOCK
+    except Exception:
+        traceback.print_exc(file=sys.stderr)
+        return {"decision": "block", "reason": "GPT-6.3 Astra 보호 검사에 실패해 전송을 차단했습니다."}
 
 
 if __name__ == "__main__":
@@ -44,4 +52,4 @@ if __name__ == "__main__":
     except Exception:
         traceback.print_exc(file=sys.stderr)
         if "--watch" not in sys.argv:
-            print(json.dumps({"decision": "block", "reason": "GPT-6.3 Astra 보호 검사에 실패해 전송을 차단했습니다."}))
+            print("{}")

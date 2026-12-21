@@ -144,9 +144,11 @@ def patiently(once, over, mark, reroute=lambda: False):
         elif worked:
             cost = None
         again = again or worked
-        if reroute():
-            continue
-        yield from _wait(attempt, again, busy, over, mark)
+        switched = reroute()
+        if not over():
+            if switched:
+                continue
+            yield from _wait(attempt, again, busy, over, mark)
         if over():   # what the refused attempts reported is spent: it goes with the stop, never re-estimated
             yield mark(Event("error", "멈췄다.", _error_usage(spent(False), carried, sent=False)))
             return

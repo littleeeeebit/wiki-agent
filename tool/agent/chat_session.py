@@ -29,6 +29,7 @@ import time
 import uuid
 import weakref
 from collections import deque
+from collections.abc import Callable
 from contextlib import ExitStack
 from pathlib import Path
 
@@ -182,6 +183,10 @@ def _agent_message(item, final, question):
     return progress, message, question
 
 
+class _RouteExpired(Exception):
+    """No input sent yet. Release the slot before probing or waiting."""
+
+
 class ChatSession(AntigravitySession, DeepSeekSession):
     """One channel's live conversation. One turn runs at a time."""
 
@@ -237,6 +242,7 @@ class ChatSession(AntigravitySession, DeepSeekSession):
         # Claude's config). Held from here, so a restart or a `--resume` goes
         # on as the same account even if the server's environment changed.
         self._env = environment(env)
+        self._env.pop("WIKI_AGENT_MODEL", None)
         self._coding_env = {k: self._env[k] for k in (env or {}) if k in self._env}
         if self.verification is not None:
             # Keep routine tool caches and transient output out of the reviewed source.
@@ -424,9 +430,14 @@ class ChatSession(AntigravitySession, DeepSeekSession):
             self._halt = halt
         try:
             self.ensure()
-        except Exception:
-            if halt is None or not halt.is_set():
-                raise
+        except BaseException as exc:
+            if isinstance(exc, Exception) and halt is not None and halt.is_set():
+                return
+            self.close()
+            raise
+        # A cold app-server can outlive the cached result. No turn has started yet.
+        if self.app and self.model == ASTRA and guard.settings()["enabled"] and not guard.fresh(guard.status()):
+            raise _RouteExpired
 
     def _claude_options(self) -> list[str]:
         cmd = []
@@ -446,6 +457,12 @@ class ChatSession(AntigravitySession, DeepSeekSession):
             self._spawn_dsh(TURN_TIMEOUT)
             return True
         return False
+
+    def _cli_environment(self):
+        named = {**self._env, "WIKI_AGENT_JOB": JOB_PREFIX + self.job_uuid}
+        if self.is_codex:
+            named["WIKI_AGENT_MODEL"] = self.model
+        return deepseek.environment(self.model, named)
 
     def _spawn(self) -> None:
         if not self.model:
@@ -554,9 +571,8 @@ class ChatSession(AntigravitySession, DeepSeekSession):
             # The job is named so the pretool hook inside it can read the session's own processes and mark a GPU
             # job it queued (`gpu_job`); a fresh name per process, so a closed one's mark is never this one's.
             self.job_uuid = uuid.uuid4().hex
-            named = {**self._env, "WIKI_AGENT_JOB": JOB_PREFIX + self.job_uuid, "WIKI_AGENT_MODEL": self.model}
             proc = subprocess.Popen(
-                cmd, cwd=str(self.repo), env=deepseek.environment(self.model, named),
+                cmd, cwd=str(self.repo), env=self._cli_environment(),
                 stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                 stderr=subprocess.PIPE, text=True, encoding="utf-8",
                 errors="replace", bufsize=1, creationflags=SUSPENDED, start_new_session=os.name != "nt",
@@ -1108,7 +1124,7 @@ class ChatSession(AntigravitySession, DeepSeekSession):
             # A queue can outlive the probe or fallback. Recheck without holding a slot.
             guard.release()
 
-    def _guarded(self, text, halt, again, images, audio, over, pending):
+    def _guarded(self, request, halt, again, images, audio, over, pending):
         try:
             acquired = yield from self._admit(over)
         except InterruptedError:
@@ -1118,6 +1134,7 @@ class ChatSession(AntigravitySession, DeepSeekSession):
             if over():
                 yield Event("error", "멈췄다.", {"unsent": True})
                 return
+            text = request()
             if self._handoff or (again and self._fallback_active and not self.session_id):
                 text = f"Recent conversation (context only):\n{self._handoff}\nCurrent request:\n{text}"
                 if again:
@@ -1136,12 +1153,14 @@ class ChatSession(AntigravitySession, DeepSeekSession):
         self._history.append(f"User: {text[-5980:]}\nAssistant: {event.text[-5980:]}\n")
         while sum(map(len, self._history)) > 12000:
             self._history.popleft()
-        if self.model == ASTRA and cliff(self.effort, event.meta.get("tokens") or {}) and not over():
-            self._capacity(over)
+        if (self.model == ASTRA and cliff(self.effort, event.meta.get("tokens") or {})
+                and not over() and guard.settings()["enabled"]):
+            guard.recheck()
 
-    def say(self, text: str, halt: threading.Event | None = None, images: tuple = (), *, audio: tuple = ()):
+    def say(self, text: str | Callable[[], str], halt: threading.Event | None = None, images: tuple = (), *, audio: tuple = ()):
         """Stream one turn at a time. Check `halt` after startup because `stop()` needs a running process.
         On a busy provider, `chat_busy` retries or continues with the same attachments until `halt` or `end`.
+        A callable builds provider-specific text after routing each attempt.
         Only the Codex app-server accepts `audio`."""
 
         def mark(event: Event) -> Event:
@@ -1152,6 +1171,12 @@ class ChatSession(AntigravitySession, DeepSeekSession):
         ended = self._ended = threading.Event()   # this say's own: the next one cannot clear it
         over = lambda: ended.is_set() or _ending or bool(halt and halt.is_set())  # noqa: E731 -- `end`, `end_all` or `halt`
         pending = DshFollowups() if self.is_deepseek or self.intended_model == ASTRA else None
+        sent = ""
+
+        def request():
+            nonlocal sent
+            sent = text() if callable(text) else text
+            return sent
 
         def attempt(again):
             if self.is_deepseek and self.isolated and pending and pending.active:
@@ -1160,9 +1185,14 @@ class ChatSession(AntigravitySession, DeepSeekSession):
             try:
                 options = {"followups": pending} if self.is_deepseek else {}
                 if self.intended_model == ASTRA or self.is_codex:
-                    yield from self._guarded(text, halt, again and not self.isolated, images, audio, over, pending)
+                    while True:
+                        try:
+                            yield from self._guarded(request, halt, again and not self.isolated, images, audio, over, pending)
+                            return
+                        except _RouteExpired:
+                            continue
                 else:
-                    yield from self._say(text, halt, again and not self.isolated, images, audio, **options)
+                    yield from self._say(request(), halt, again and not self.isolated, images, audio, **options)
             except Exception as exc:
                 if not (self.is_deepseek and pending):
                     raise
@@ -1170,7 +1200,7 @@ class ChatSession(AntigravitySession, DeepSeekSession):
 
         for event in chat_busy.patiently(attempt, over, mark, lambda: self._capacity(over)):
             if self.intended_model == ASTRA:
-                self._remember(text, event, over)
+                self._remember(sent, event, over)
             if self.is_deepseek and event.kind in ("done", "error"):
                 self._dsh_usage(event.meta.get("tokens"))
                 if pending:
@@ -1192,11 +1222,7 @@ class ChatSession(AntigravitySession, DeepSeekSession):
             yield Event("error", "앞 턴이 아직 안 끝났다.")
             return
         try:
-            try:
-                self._ensure_turn(halt)
-            except BaseException:
-                self.close()
-                raise
+            self._ensure_turn(halt)
             if halt is not None and halt.is_set():
                 # From here on `_proc` is set, so a later stop reaches it.
                 self.close()
