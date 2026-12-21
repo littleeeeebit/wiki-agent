@@ -672,7 +672,7 @@
       "cc": 25
     },
     "tool/main/oneshot_measure.py::measure.body": {
-      "cc": 147
+      "cc": 140
     },
     "tool/main/oneshot_measure_app.py::running": {
       "cc": 35,
@@ -682,10 +682,10 @@
       "cc": 31
     },
     "tool/main/oneshot_measure_episodes.py::episodes_run.run_product": {
-      "cc": 24
+      "cc": 21
     },
     "tool/main/oneshot_measure_plan.py::checked": {
-      "cc": 147
+      "cc": 143
     },
     "tool/main/oneshot_measure_plan.py::episodes_of": {
       "cc": 24
