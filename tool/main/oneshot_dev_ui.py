@@ -1,0 +1,215 @@
+"""Own inspection processes and the lifetime of their loopback feedback credentials."""
+
+import hmac
+import secrets
+import tempfile
+import threading
+import time
+from contextvars import copy_context
+from pathlib import Path
+
+from common import masked
+from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Request
+from pydantic import Field
+
+from . import oneshot_dev_lock, oneshot_tell
+from . import release, mobile, oneshot, oneshot_chapters as chapters, oneshot_measure as measure, oneshot_spec, runtime
+from .oneshot_dev_session import close, registry, windows, sessions, session, shutdown  # noqa: F401
+from .oneshot_omm_triage import latest
+
+router = APIRouter(prefix="/api/oneshot/spec/{repo}")
+
+
+def inspect_product(spec, plan, env, hide, window):
+    repo = spec["repo"]
+    halt = window["halt"]
+    try:
+        with tempfile.TemporaryDirectory(prefix="oneshot-dev-") as temp:
+            root = Path(temp)
+            env[measure.product.MODE] = "dev"
+            with session(spec, plan, env, hide, root, False, window["base"]) as entry, measure.product.started(
+                    spec, plan, Path(spec["worktree"]), env, halt, root / "serve.log", hide, "dev",
+                    root=root, desktop=measure.episode_desktop,
+                    data_dir=measure.product.folder(spec) / "data" if "app" in plan else None):
+                alive = getattr(halt, "alive", None) or getattr(halt, "members", None)
+                window["ready"].set()
+                while not halt.is_set() and sessions.get(repo) is entry and time.monotonic() < entry["expires"]:
+                    if alive and not alive():
+                        break
+                    time.sleep(.2)
+    except Exception as exc:
+        window["error"] = masked(str(exc), hide) or "점검 창을 실행하지 못했습니다."
+    finally:
+        with registry:
+            if windows.get(repo) is window:
+                windows.pop(repo)
+        window["ready"].set()
+
+
+class Open(chapters.Input):
+    head: str | None = None
+
+
+@router.get("/dev-ui")
+@measure.in_lane
+def status(repo: str):
+    entry = sessions.get(repo)
+    if entry:
+        return entry["public"]
+    return dict(open=False, url=None, head=None, latest_measure_dir=None, attached_to_measurement=False)
+
+
+@router.post("/dev-ui/close")
+@measure.in_lane
+def dismiss(repo: str):
+    close(repo)
+    return status(repo)
+
+
+def start(spec, plan):
+    repo = spec["repo"]
+    env, hide = measure.env_of(spec, plan)
+    window = dict(halt=measure.Halted(), ready=threading.Event(), base=oneshot_spec.existing_folder(spec))
+    thread = threading.Thread(target=copy_context().run, args=(inspect_product, spec, plan, env, hide, window), daemon=True)
+    window["thread"] = thread
+    with registry:
+        windows[repo] = window
+        try:
+            thread.start()
+        except BaseException:
+            windows.pop(repo)
+            raise
+    return window
+
+
+@router.post("/dev-ui/open")
+@measure.in_lane
+def launch(repo: str, body: Open | None = None):
+    with oneshot._lock:
+        spec = oneshot_spec.spec_of(repo)
+        o = spec["oneshot"]
+        head = o.get("built_head")
+        if not head or body and body.head and body.head != head:
+            raise HTTPException(409, "현재 빌드를 다시 확인해 주세요.")
+        if runtime.stopping.is_set() or o.get("working") and o["working"] != "measure":
+            raise HTTPException(409, "빌드가 끝난 뒤 점검 창을 열어 주세요.")
+        if o.get("working") == "measure" or repo in sessions or repo in windows:
+            return {**status(repo), "head": head, "already_running": True,
+                    "attached_to_measurement": o.get("working") == "measure"}
+        tree = Path(spec["worktree"])
+        try:
+            plan = measure.planned(tree, spec, head)
+            if "app" not in plan and "serve" not in plan:
+                raise ValueError("이 빌드에는 개발자 점검 화면이 없습니다.")
+            if measure.specs.dirty(tree) or release.git(tree, "rev-parse", "HEAD").strip() != head:
+                raise ValueError("빌드한 커밋과 작업 폴더가 다릅니다.")
+            window = start(spec, plan)
+        except (OSError, ValueError) as exc:
+            raise HTTPException(409, str(exc)) from None
+    window["ready"].wait()
+    if window.get("error"):
+        raise HTTPException(409, window["error"])
+    return status(repo)
+
+
+def authorize(repo, request):
+    if not loopback(request):
+        raise HTTPException(403, "이 PC에서만 보낼 수 있습니다.")
+    entry = sessions.get(repo)
+    if not entry or time.monotonic() >= entry["expires"] or not hmac.compare_digest(
+            request.headers.get("authorization", "").encode(), ("Bearer " + entry["token"]).encode()):
+        raise HTTPException(401, "점검 창을 다시 열어 주세요.")
+    return entry
+
+
+class Feedback(chapters.Input):
+    chapter_id: str | None = None
+    episode_id: str | None = None
+    slice: chapters.Slice = chapters.Slice()
+    artifact_ref: str | None = None
+    symptom: str = Field(min_length=1, max_length=2000)
+    title: str | None = Field(None, min_length=1, max_length=80)
+
+
+def record_case(spec, case, n, pin):
+    repo = spec["repo"]
+    with chapters.engine.workbench_lock:
+        board = chapters.load_workbench(repo)
+        case.update(id="fc_" + secrets.token_hex(6), status="active", created_at=time.time(), source_run_n=n,
+                    title=case.get("title") or case["symptom"][:60])
+        board["focus_cases"].append(case)
+        if pin and case["chapter_id"]:
+            board["pinned_causes"][chapters.pin_key(spec, n)] = dict(
+                chapter_id=case["chapter_id"], note=case["symptom"], head=spec["oneshot"]["built_head"])
+        chapters.save_workbench(repo, board)
+
+
+async def validated_feedback(repo: str, request: Request):
+    authorize(repo, request)
+    try:
+        return Feedback.model_validate_json(await request.body())
+    except ValueError:
+        raise HTTPException(422, "단계, 증상과 구간 형식을 확인해 주세요.") from None
+
+
+@router.post("/chapters/feedback")
+@measure.in_lane
+def feedback(repo: str, request: Request, background: BackgroundTasks, body: Feedback = Depends(validated_feedback)):
+    with oneshot._lock:
+        entry = authorize(repo, request)
+        spec = oneshot_spec.spec_of(repo)
+        o = spec["oneshot"]
+        if o.get("built_head") != entry["public"]["head"]:
+            raise HTTPException(409, "점검한 빌드가 바뀌었습니다.")
+        if body.artifact_ref is not None and not chapters.engine.relative(body.artifact_ref):
+            raise HTTPException(422, "산출물 경로를 확인해 주세요.")
+        payload = body.model_dump_json()
+        if masked(payload, entry["hide"]) != payload:
+            raise HTTPException(422, "비밀 값을 제외하고 입력해 주세요.")
+        n, _, completed = chapters.validate_target(repo, None, body.chapter_id, body.episode_id)
+        case = body.model_dump()
+        n = n or latest(o).get("n")
+        attached = entry["public"]["attached_to_measurement"]
+        action = "interrupting_measure" if o.get("working") == "measure" else "queued"
+        if o.get("stage") == "measure" and not oneshot_tell.parked(spec):
+            action = "repair_started"
+
+        def save():
+            record_case(spec, case, n, not attached and completed == o["built_head"])
+            # Send the response before closing the product that relayed this request.
+            if not attached:
+                background.add_task(close, repo, entry)
+
+        receipt = oneshot_tell.reported_structured(repo, case, save, background)
+        return dict(ok=True, focus_case_id=case["id"], chapter_id=body.chapter_id, action=receipt.get("action", action))
+
+
+def loopback(request):
+    return mobile.local(request) and request.client and request.client.host in ("127.0.0.1", "::1")
+
+
+def local_owner(repo, request):
+    if not loopback(request):
+        raise HTTPException(403, "이 PC에서만 PIN을 바꿀 수 있습니다.")
+    oneshot_spec.spec_of(repo)
+
+
+@router.post("/dev-lock")
+async def configure(repo: str, request: Request):
+    local_owner(repo, request)
+    try:
+        data = await request.json()
+        oneshot_dev_lock.set_pin(repo, data.get("pin") if isinstance(data, dict) and set(data) == {"pin"} else None)
+    except (OSError, ValueError):
+        raise HTTPException(400, "PIN 저장에 실패했습니다. 4~128자와 Windows 자격 증명 관리자를 확인하세요.") from None
+    return {"configured": True}
+
+
+@router.delete("/dev-lock")
+def forget(repo: str, request: Request):
+    local_owner(repo, request)
+    try:
+        oneshot_dev_lock.clear_pin(repo)
+    except (OSError, ValueError):
+        raise HTTPException(400, "PIN을 지우지 못했습니다. Windows 자격 증명 관리자를 확인하세요.") from None
+    return {"configured": False}

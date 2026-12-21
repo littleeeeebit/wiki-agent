@@ -1127,6 +1127,9 @@ def measurement():
     view["measure"] = {"plan": copy.deepcopy(PLAN), "error": "", "runs": [], "head": head, "next": "owner", "tracks": [],
                        "pr": {"number": 1, "url": "https://github.com/o/r/pull/1"}}
     view["secrets_kept"] = ["OLD_KEY"]   # a secret an earlier design held, the plan does not list
+    view["measure"]["plan"]["dev_ui"] = {"mode": "route"}
+    view["dev_lock"] = {"required": True, "configured": False}
+    inspection = {"open": False, "url": None, "attached_to_measurement": False, "head": head}
     views = {"measure-demo": view}
     chapter = dict(id="first", title="입력 확인", state="root_cause", failed_metrics=["sample_ok"], owns=["first.py"],
                    artifacts=[dict(name="sample", kind="text", summary="일부 결과")])
@@ -1140,7 +1143,9 @@ def measurement():
              for k, s in (("output", "cascaded"), ("read", "resolved"), ("parse", "running"))]
     checklist = dict(chapters=[chapter, *nodes], root_cause="first", resolved_count=1, total_count=4, derived=False,
                      pages=[flow(None, "first", "output"), flow("first", "read", "parse")],
-                     head=head, run_n=1, focus_cases=[])
+                     head=head, run_n=1, focus_cases=[], feedback=[dict(ts=1, text="음성 누락", chapter_id="first")],
+                     last_diagnosis=dict(ambiguous=False, root_cause="first", why="원본에 음성이 없습니다.",
+                                         checked_upstream=[dict(node="first", evidence="sample.txt", verdict="fault")]))
     chapter_calls, chapter_reads = [], []
     fail_poll = threading.Event()
     posted: list = []
@@ -1154,6 +1159,10 @@ def measurement():
             return {"specs": [{k: v.get(k) for k in ("repo", "stage", "working", "stopped", "waits")} for v in views.values()]}
         if path.startswith("oneshot/spec/measure-demo/measure/1/clips/"):
             return Response(b"RIFF", media_type="audio/wav")
+        if path.startswith("oneshot/spec/measure-demo/dev-ui"):
+            if request.method == "POST":
+                inspection["open"] = path.endswith("/open")
+            return inspection
         if path == "oneshot/spec/measure-demo/chapters/1/first/artifact/sample":
             return Response("일부 결과 [hidden]", media_type="text/plain")
         if path.startswith("oneshot/spec/measure-demo/chapters"):
@@ -1207,6 +1216,9 @@ def measurement():
     with oneshot_window(fake) as page:
         page.get_by_role("button").filter(has_text="measure-demo").first.click()
         expect(page.get_by_role("list", name="원샷 단계 9/20").locator("[aria-current=step]")).to_contain_text("진짜 환경 실측")
+        page.get_by_role("button", name="개발자 점검 창 열기").click()
+        page.get_by_role("button", name="개발자 점검 창 닫기").click()
+        expect(page.get_by_label("출시용 개발자 PIN")).to_have_attribute("type", "password")
         secret = {"id": "M3", "env": "GEMINI_API_KEY", "what": "번역 키", "kind": "secret", "given": True, "guide": []}
         views["measure-demo"] = {**view, "stage": "build", "working": "build", "measure": None,
                                  "measure_secrets": {"head": head, "inputs": [secret]},
@@ -1292,6 +1304,13 @@ def measurement():
         expect(panel.locator("g[data-node=output] .detail-hint")).to_have_count(0)
         expect(panel.locator("path[data-from=first][data-to=output]")).to_have_css("stroke-width", "3.6px")
         assert chapter_reads[-1] == "4", chapter_reads
+        expect(panel).to_contain_text("음성 누락")
+        panel.get_by_text("최근 진단", exact=False).click()
+        expect(panel.get_by_text("원본에 음성이 없습니다.")).to_be_visible()
+        for width in (400, 1100, 1440, 1920):
+            page.set_viewport_size({"width": width, "height": 1280})
+            expect(first if width == 1920 else panel).to_be_visible()
+            assert board.evaluate("e => e.scrollWidth <= e.clientWidth"), width
         svg = panel.locator(".architecture-diagram svg").first
         previous_id = svg.get_attribute("id")
         page.evaluate("""() => {
@@ -1457,6 +1476,7 @@ def measurement():
         assert posted[-1] == ("measure/start", {"head": head, "n": 0}), posted   # no result shown yet
         expect(running).to_contain_text("화면에 뜬 프로그램을 보고 소리를 듣는다")
         expect(running).to_contain_text("「허용」")
+        expect(page.get_by_text("실시간 체크포인트", exact=False)).to_be_visible()
         expect(running).to_contain_text("1회차 주인 실측 중")   # which one, since when, and what follows
         expect(running).to_contain_text(re.compile(r"에 시작 · 1분 1\d초 지났다 · 에피소드 live — 생방송 10분을 받아 더빙한다"))
         expect(running).not_to_contain_text("프로그램을 띄우는 중")   # its script started

@@ -4,7 +4,7 @@ import remarkGfm from 'remark-gfm'
 import { Choices } from '@/components/Blocks'
 import { Btn, Zoom } from '@/components/Modal'
 import { Board } from '@/components/OneshotBoard'
-import { Owner } from '@/components/OneshotMeasure'
+import { DevLock, Owner } from '@/components/OneshotMeasure'
 import { SwitchModels } from '@/components/OneshotModels'
 import { Calls, Leaked, Needs } from '@/components/OneshotNeeds'
 import { PcApprove, PcResults } from '@/components/OneshotPc'
@@ -357,6 +357,7 @@ export function OneshotSpec({ repo, onView }: { repo: string; onView?: (view: Sp
         <Halt title={STOP[view.stopped.reason] ?? view.stopped.reason} detail={view.stopped.detail}>{resume}</Halt>
         {view.stage === 'r3' && o.pc?.results ? <PcResults title="주인 화면 회차 — 통과" results={o.pc.results} /> : null}
         {needs}
+        {view.stage === 'pr' && <DevLock key={repo} view={view} />}
       </>} /></>
     )
   }
@@ -403,6 +404,7 @@ export function OneshotSpec({ repo, onView }: { repo: string; onView?: (view: Sp
       {view.stage === 'done' && view.summary && <Finished summary={view.summary} />}
       {/* Past the PR the Review Loop runs the work: stopped there, its cell and reviewer change here. */}
       {view.stage === 'done' && switching && <div className="px-10 pb-6 max-[1500px]:px-7 max-[560px]:px-4">{switching}</div>}
+      {view.stage === 'pr' && <DevLock key={repo} view={view} />}
       {view.working && !uiDesigning && view.stage !== 'done' && <Track view={view} act={act} busy={busy} halt={view.working === 'phone' && (
         <section aria-label="휴대폰 회차" className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-border bg-card px-5 py-4">
           <p>휴대폰 <span className="font-mono">{o.phone?.serial}</span> 에서 화면과 시나리오를 검사하는 중이다. 끝나면 설치한 앱을 지운다.</p>

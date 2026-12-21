@@ -251,9 +251,13 @@ def record_ui(repo: str, store, spec: dict, tree: Path, repo_path: Path, run: di
     o = spec["oneshot"]
     picked = ui_candidates.screens_of(run)
     purposes = {p["screen"]: p["purpose"] for p in (run.get("candidates") or {}).get("purposes") or []}
+    front_screens = _front_screens(picked, purposes)
+    try:
+        screens.check_debug_screen(front_screens, o.get("features") or [], o.get("frequency") or {})
+    except ValueError as exc:
+        raise HTTPException(409, str(exc)) from exc
     view_map = ui_candidates.views(item, picked)
     artifacts = ui_adopt.adopted_mockups(repo_path, run, item)
-    front_screens = _front_screens(picked, purposes)
     front = _front_record(run, item, front_screens, artifacts)
     copies = _design_copies(spec, item, front, picked, view_map, Path(artifacts[-1]))
     if not _write_copies(tree, store, copies):

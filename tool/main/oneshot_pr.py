@@ -25,6 +25,7 @@ import android_owned
 from common import errorlog, masked
 from wiki import slots_for
 
+from . import oneshot_dev_lock
 from . import adapter_file, release_verify
 from . import github_release, oneshot_build, oneshot_calls, oneshot_ci, oneshot_device, oneshot_needs, oneshot_spec
 from . import oneshot_owner_data, oneshot_publish, pr_text, release, release_desktop, specs
@@ -156,7 +157,13 @@ def begin(repo: str) -> None:
 
     if not oneshot_build.screen_sync(repo):
         return
-    oneshot_build.send(repo, STAGE, restart(oneshot_spec.spec_of(repo)))
+    spec = oneshot_spec.spec_of(repo)
+    try:
+        require_lock(spec)
+    except oneshot_build.OwnerAction as exc:
+        oneshot_spec.store(repo).stop(STAGE, str(exc))
+        return
+    oneshot_build.send(repo, STAGE, restart(spec))
 
 
 def restart(spec: dict) -> str:
@@ -234,6 +241,7 @@ def readied(path: Path, run, spec: dict, final: str) -> str:
     adapter's whole gate green on the clean, committed HEAD."""
 
     o = spec["oneshot"]
+    require_lock(spec)
     if why := oneshot_build.reported(spec, final):
         return why
     names = oneshot_build.changed(path, o.get("front_built_head") or o["tests_head"])
@@ -415,7 +423,8 @@ def release_checked(path: Path, spec: dict, head: str, halt: threading.Event, fr
             raise ValueError(f"`build` 는 {oneshot_build.CHAIN}")
         if far := outside(table["build"]):   # the checkout is all it reads: no worktree file after R3
             raise ValueError(f"`build` 가 체크아웃 밖의 경로를 가리킨다 — {far}: 저장소 안의 상대 경로만 쓴다")
-        return {**table, "build": oneshot_build.run_as(table["build"], o, src)}
+        return {**table, "build": oneshot_build.run_as(table["build"], o, src),
+                "_dev_env": oneshot_dev_lock.release_env(spec, hide)}
 
     def freeze(installer, seen, later, at):
         copy = kept(spec, head, hide or {}, "installer", installer)
@@ -751,3 +760,8 @@ def extra(spec: dict) -> dict:
 
 
 oneshot_spec.VIEWS.append(extra)
+
+
+def require_lock(spec):
+    if oneshot_dev_lock.has_dev_ui(spec) and not oneshot_dev_lock.has_pin(spec["repo"]):
+        raise oneshot_build.OwnerAction(oneshot_dev_lock.MISSING)

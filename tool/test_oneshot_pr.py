@@ -1288,3 +1288,17 @@ def test_a_resumed_s8_starts_again_from_its_readme_turn(finished):
     oneshot_spec.resume("budget")
     assert sent[-1][1] == "pr" and "README.md" in sent[-1][2] and not spec().get("writing")
     assert json.loads(json.dumps(o()["stopped"])) is None
+
+
+@pytest.mark.parametrize("mid_turn", [False, True])
+def test_pin_requires_owner_action_without_a_retry(finished, monkeypatch, mid_turn):
+    tree, sent = finished
+    oneshot_spec.saved("budget", oneshot={"dev_ui": True})
+    monkeypatch.setattr(oneshot_pr.oneshot_dev_lock, "has_pin", lambda repo: False)
+    if mid_turn:
+        readme(tree)
+        assert check(tree, answer(report())) is None
+    else:
+        oneshot_pr.begin("budget")
+    assert not sent and not o()["working"]
+    assert "PIN" in o()["stopped"]["detail"]

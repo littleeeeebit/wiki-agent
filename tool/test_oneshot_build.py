@@ -65,8 +65,11 @@ SERVE = '''import http.server, sys
 
 class Health(http.server.BaseHTTPRequestHandler):
     def do_GET(self):
-        self.send_response(200 if self.path == "/health" else 404)
+        self.send_response(200 if self.path in ("/health", "/dev") else 404)
+        self.send_header("Content-Type", "text/html")
         self.end_headers()
+        if self.path == "/dev":
+            self.wfile.write(b'<ul id="dev-ui:stages"><li>Total</li></ul><output id="dev-ui:artifacts">0</output><button id="dev-ui:feedback">Report</button>')
 
     def log_message(self, *args):
         pass

@@ -34,13 +34,30 @@ You never run the measurement yourself. A shell call that sets
 what you want measured, diagnostic logging included, and finish the build:
 the server measures the HEAD the build check passed.
 
-In a run that builds a PC app (`desktop`), the measurement runs the program
-the owner will install, never a headless server. So this turn also writes the
-program's first screen: an address box, start and stop, the video or
-broadcast playing with the converted sound, and the speakers found. It is the
-screen a person uses for the measured flow, nothing more; later stages build
-the other screens on it. The program's process serves the same local API the
-script drives, so the window shows what the script does.
+Before S5–S7 the product's first screen is a domain-specific developer debugging workbench.
+Run the actual installed PC program for desktop, with the same local API the script drives.
+For a measured app with multiple smoke stages, multiple metrics in an episode, media
+(clips, listen or watch), or chapters, declare chapters and this dev_ui in .wiki/measure.json:
+```json
+{"dev_ui":{"mode":"route","route":"/dev","skeleton":{"stages":"dev-ui:stages","artifacts":"dev-ui:artifacts","feedback":"dev-ui:feedback"},"lock":{"feature_id":"dev-debug","release_hash_env":"ONESHOT_DEV_LOCK_HASH"}}}
+```
+Serve that route on the health origin, marking visible working controls with matching id or data-dev-ui.
+For desktop use mode embedded and report dev_ui.ready true and dev_ui.skeleton with stages, artifacts
+and feedback all true in oneshot-state.json only when the controls are wired and visible.
+With ONESHOT_DEV_UI=1 show completed stages, compare intermediate artifacts and rerun isolated
+stages against read-only ONESHOT_STAGE_CACHE_DIR and ONESHOT_LATEST_MEASURE_DIR. In auto mode
+never wait for a human. Keep inspection separate and read-only alongside the scripted flow.
+Read ONESHOT_STAGE_OUT as stages finish. For isolated media episodes the long-lived product
+reads current-episode.json in its parent for the active id and stage_out path. Treat this as
+read-only and accept only sibling episode .raw directories and their stages subdirectory. Show the actual data, such as synchronized audio tracks,
+a timeline, retrieval ranks or a JSON diff. Use interface-design and dashboard-design for dense
+hierarchy, quiet normal states and salient failures, web-design-guidelines and shadcn for accessible
+controls, happy-path-audit and unhappy-paths for one-click reporting, loading, errors and interruptions.
+A single 수정 요청 sends chapter_id (nullable), episode_id, slice (start_s/end_s, query, items),
+artifact_ref (relative), symptom and optional title via the product backend to ONESHOT_FEEDBACK_URL
+using Bearer ONESHOT_FEEDBACK_TOKEN. Never expose it to the browser, files, logs or reports.
+S5–S7 retain this as dev-debug, rarely, under 설정 / 고급 > 개발자 디버그, never on S1.
+Release packaging embeds ONESHOT_DEV_LOCK_HASH and requires owner verification before mounting it.
 
 1. `serve`, or `app` in a `desktop` run (never both).
    - `serve`: `{"command": "…", "health": "http://127.0.0.1:<port>/<path>",
@@ -345,8 +362,10 @@ Exercise active matching focus cases, and write the stage's required metrics in 
 and an explicit ok verdict in {out}/chapters.json. Exit nonzero on failure. Never manufacture evidence.
 The server follows a successful automatic isolated test with a separate, complete regression run.
 
-The script may also write `{out}/chapters.json`, for example
-`{"chapters":[{"id":"first","ok":false,"summary":"No rows","error":"Empty output","artifacts":[{"name":"sample","kind":"json","path":"first/sample.json","summary":"First result"}]}]}`.
+For every episode declare owns and nonempty artifacts on each stage, at least two chapters
+for a multi-stage flow. Publish each completed file atomically, then replace the cumulative
+`{out}/chapters.json` immediately. Reference the actual path relative to {out}, for example
+`{"chapters":[{"id":"first","ok":false,"summary":"No rows","error":"Empty output","artifacts":[{"name":"sample","kind":"json","path":"stages/first/intermediate/sample.json","summary":"First result"}]}]}`.
 When `ONESHOT_FOCUS_CASES` is set, read that JSON file's active `focus_cases`
 for this episode or all episodes. Use their `slice` (start_s/end_s, query or
 items) as extra diagnostic inputs. Always run the required episode and write

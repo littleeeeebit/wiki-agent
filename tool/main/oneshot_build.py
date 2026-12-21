@@ -31,6 +31,8 @@ from common.powershell_syntax import syntax
 from fastapi import HTTPException
 from workspace import create
 
+from . import oneshot_omm_triage as triage
+from . import oneshot_dev_session
 from . import (connect, oneshot, oneshot_android, oneshot_calls, oneshot_escalate, oneshot_logs, oneshot_lost,
                oneshot_fix, oneshot_merge, oneshot_needs, oneshot_owner_data, oneshot_pins, oneshot_slice, oneshot_spec,
                oneshot_switch, runtime, specs, work)
@@ -259,6 +261,7 @@ def send(repo: str, stage: str, text: str, held=None) -> None:
 
     let_go = held or (lambda: None)
     try:
+        oneshot_dev_session.close(repo)
         store = oneshot_spec.store(repo)
         if stopped_for_kind(repo) or (not held and oneshot.diverted(store, stage)) or not resolve_tools(repo, stage):
             return let_go()
@@ -542,7 +545,7 @@ def build_text(spec: dict) -> str:
                  "turn to complete the remaining product work. Recheck any earlier claim of missing support.\n\n" + handoff)
     return owner().told(o, text.replace("{toolchain}", toolchain_text(spec)) if kind == "android" else text) \
         + "\n" + MEASURE_CONTRACT + evidence_contract(o) + oneshot_owner_data.resources_text(spec) \
-        + (diagnostic.REQUEST if diagnostic.required(spec) else "")
+        + (diagnostic.REQUEST if diagnostic.required(spec) else "") + triage.prompt(spec)
 
 
 def begin(repo: str) -> None:
@@ -843,6 +846,40 @@ def _checked(path: Path, run, spec: dict, final: str):
         oneshot_owner_data.joined(repo, run)
 
 
+class OwnerAction(ValueError):
+    """Only the owner can resolve this stop. Retrying the turn would spend the same budget again."""
+
+
+def repair_anchor(o, path):
+    built, tests = o["built_head"], o.get("tests_head")
+    # A retell can commit a new contract after the last build, before the first repair.
+    if tests and tests != built and not specs.sh(["git", "merge-base", "--is-ancestor", built, tests], path).returncode:
+        return tests
+    return built
+
+
+def diagnosis_fields(spec, final, path):
+    if not triage.pending(spec):
+        return {}
+    o = spec["oneshot"]
+    value = oneshot_spec.blocks(final).get("oneshot-diagnosis")
+    return triage.check(spec, final, value, changed(path, repair_anchor(o, path)))
+
+
+def ambiguity(stage, final, spec, path, why):
+    if why:
+        return why
+    if stage == "build" and specs.asks(final):
+        try:
+            if fields := diagnosis_fields(spec, final, path):
+                if not fields["last_diagnosis"]["ambiguous"] or specs.dirty(path) or head(path) != repair_anchor(spec["oneshot"], path):
+                    return "원인이 모호한 상태에서는 코드를 바꾸지 마세요."
+                oneshot_spec.saved(spec["repo"], oneshot=fields)
+        except (OSError, ValueError) as exc:
+            return str(exc)
+    return ""
+
+
 def judged_turn(path: Path, run, spec: dict, final: str, stage: str, hide, why: str):
     from . import oneshot_reference_result as terminal, oneshot_repair_diagnostic as diagnostic
     repo = spec["repo"]
@@ -858,6 +895,7 @@ def judged_turn(path: Path, run, spec: dict, final: str, stage: str, hide, why: 
         return None
     if not why and (hand := HANDOVERS.get(stage)) and hand[0](spec):
         return hand[1](path, run, spec, final)
+    why = ambiguity(stage, final, spec, path, why)
     if asks_owner(stage, final, why):
         oneshot_spec.store(repo).stop("asked", "구현 에이전트가 묻는다 — 작업 로그에서 답하면 설계에 반영하고 이어 간다",
                                       turn=run.turn)   # the turn whose question it is: only its answer counts
@@ -871,7 +909,7 @@ def judged_turn(path: Path, run, spec: dict, final: str, stage: str, hide, why: 
             why = check(path, run, spec, final)
             if following := failed_check_fix(spec, stage, why, hide):
                 return following
-    except diagnostic.MissingHistory as exc:
+    except (diagnostic.MissingHistory, OwnerAction) as exc:
         detail = oneshot_owner_data.joined(repo, run, str(exc))
         if not floor_stopped(repo, run):
             oneshot_spec.store(repo).stop("block", masked(detail, hide))
@@ -1065,6 +1103,7 @@ def built(path: Path, run, spec: dict, final: str) -> str:
     if why := sent.unchanged(path, o, getattr(run, "token", None)) or reported(spec, final) or pinned(path, o):
         return why
     try:
+        diagnosis = diagnosis_fields(spec, final, path)
         answers = sent.answered(path, spec, final, getattr(run, "token", None))
         gate = run_as(o["gate"], o, path)   # the worktree as it is now: a file the build moved out is refused
         plan = oneshot_measure.planned(path, spec, "HEAD")   # committed, as the screen reads it: never an ignored file
@@ -1089,7 +1128,7 @@ def built(path: Path, run, spec: dict, final: str) -> str:
                  "regression": {"head": verdict["head"], "ok": True, "cases": len(oneshot_pins.regression(spec))}}
     # `working` names PR #1's push before its worker starts: a server that dies in between leaves it for `recover`.
     oneshot_spec.saved(spec["repo"], oneshot={"stage": "measure", "built_head": verdict["head"], "attempts": 0,
-                                              "working": "publish", "fix": None, **recorded, **extra})
+                                              "working": "publish", "fix": None, "dev_ui": bool(plan.get("dev_ui")), **diagnosis, **recorded, **extra})
     if oneshot_spec.PIPELINE:
         oneshot_spec.PIPELINE.ensure(spec, verdict["head"], plan)
     specs.note(run, f"백엔드 빌드 통과 · {verdict['head'][:12]}" + (f" · 답한 발견 {len(answers)}개" if answers else ""))
@@ -1161,7 +1200,7 @@ def held(path: Path, run, spec: dict, verdict: dict, also=lambda found: "") -> s
 
 # -- Slices: branch, worktree, merge and the screen unlock (`26-pipeline-pr-slices.md`) ----------------------
 
-def cross_slice(spec: dict, worker: str, text: str, paths=(), **fields):
+def cross_slice(spec: dict, worker: str, text: str, paths=(), *, details=None, **fields):
     """Pause and reserve a single fix before any Git writes. Dispatch once the caller releases its tree."""
     s = oneshot_slice.current(spec)
     if not s or s.get("resume_slice") or not oneshot_slice.merged(spec):
@@ -1187,6 +1226,11 @@ def cross_slice(spec: dict, worker: str, text: str, paths=(), **fields):
         main = _main_commit(root)
         oneshot_fix.git(specs.sh, root, "merge-base", "--is-ancestor", target["merge"]["commit"], main)
         updated = oneshot_fix.record(raw, root, main, target, worker, text, locations, head(path))
+        if details:
+            # Save the case before committing the handoff. A failed write must not park a cut.
+            metadata = details()
+            updated["told"][-1].update(metadata)
+            updated["fixes"][-1]["implicated_by"].update(metadata)
         oneshot_spec.saved(repo, oneshot={**updated, **fields})
     return lambda: start_fix(repo, updated["active_slice"])
 
@@ -1269,7 +1313,8 @@ def pending_fix(repo):
         if word.get("upstream"):
             remaining = [w for w in words if w != word]
             try:
-                return cross_slice(spec, "owner", word["text"], defects_pending=remaining)
+                return cross_slice(spec, "owner", word["text"], defects_pending=remaining,
+                                   details=lambda: feedback_fields(word.get("feedback")))
             except (ValueError, OSError, subprocess.SubprocessError) as exc:
                 # Older servers could enqueue an ambiguous report. Surface it once and release the handoff.
                 oneshot_spec.store(repo).put(working=None, defects_pending=remaining, stopped={
@@ -1277,7 +1322,14 @@ def pending_fix(repo):
                 return lambda: True
 
 
-def owner_fix(repo, text):
+def feedback_fields(case):
+    if not case:
+        return {}
+    return dict(source="dev_ui", focus_case_id=case["id"], feedback=case,
+                chapter_id=case["chapter_id"], episode_id=case["episode_id"], artifact_ref=case["artifact_ref"])
+
+
+def owner_fix(repo, text, details=None):
     raw = oneshot_spec.raw(repo)
     s = oneshot_slice.current(raw)
     if not s or s.get("resume_slice") or not oneshot_slice.merged(raw):
@@ -1287,12 +1339,14 @@ def owner_fix(repo, text):
             raise ValueError(f"{s['id']} 병합 상태를 먼저 확인하세요")
         spec = oneshot_spec.spec_of(repo)
         if not (s.get("inflight") or s.get("working")):
-            return cross_slice(spec, "owner", text)
+            return cross_slice(spec, "owner", text, details=details)
         owners = oneshot_fix.ownership(specs.sh, Path(spec["worktree"]), spec)
         if not oneshot_fix.implicated(spec, owners, text, ()):
             return None
         # A live turn still owns the tree and its charge. Divert its handoff, never steer an inline fix.
         word = {"text": text, "upstream": True, "ts": time.time(), "stage": s["stage"]}
+        if details:
+            word.update(details())
         oneshot_spec.saved(repo, oneshot={"defects_pending": [*(s.get("defects_pending") or []), word]})
         return lambda: True
 

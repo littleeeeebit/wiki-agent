@@ -12,6 +12,37 @@ const VIDEO = /\.(mp4|webm)$/i
 
 /** The two backend stages the owner acts in (`owns`): ruling between the builder and the review, and the
  *  measurement, running or waiting. */
+export function DevLock({ view }: { view: SpecView }) {
+  const configured = view.dev_lock?.configured
+  const [pending, wait] = useState(false)
+  const [error, fail] = useState('')
+  if (!view.dev_lock?.required) return null
+  async function save(pin?: string) {
+    wait(true)
+    fail('')
+    try {
+      await api.devLock(view.repo, pin)
+      window.dispatchEvent(new Event('spec-changed'))
+    } catch (e) { fail(String(e)) } finally { wait(false) }
+  }
+  return <form className="flex min-w-0 flex-wrap items-center gap-2 px-4 py-3 text-sm" onSubmit={event => {
+    event.preventDefault()
+    const form = event.currentTarget
+    const pin = String(new FormData(form).get('pin'))
+    form.reset()
+    void save(pin)
+  }}>
+    <label className="flex min-w-0 flex-wrap items-center gap-2">출시용 개발자 PIN
+      <input name="pin" type="password" autoComplete="new-password" required minLength={4} maxLength={128}
+        className="min-w-0 rounded-md border border-border bg-background px-2 py-1" />
+    </label>
+    <span role="status" className={configured ? 'text-ok' : 'text-wait'}>{configured ? '설정됨' : '출시 전 설정 필요'}</span>
+    <Btn type="submit" disabled={pending}>{configured ? 'PIN 변경' : 'PIN 저장'}</Btn>
+    {configured && <Btn type="button" disabled={pending} onClick={() => void save()}>PIN 삭제</Btn>}
+    {error && <p role="alert" className="text-warn">{error}</p>}
+  </form>
+}
+
 export function Owner({ repo, view, busy, act }: { repo: string; view: SpecView; busy: boolean; act: Act }) {
   if (view.stage === 'conflict') return <Conflicts repo={repo} view={view} busy={busy} act={act} />
   if (view.working) return <Track view={view} act={view.working === 'measure' ? undefined : act} busy={busy}
@@ -50,6 +81,7 @@ function Measure({ repo, view, busy, act }: { repo: string; view: SpecView; busy
           {m.pr && <> 코드는 <a className="underline" href={m.pr.url} target="_blank" rel="noreferrer">PR #{m.pr.number}</a> 초안에 올라가 있다.</>}
         </p>
       </header>
+      <DevLock key={repo} view={view} />
       <OneshotEvalBoard view={view} act={act} busy={busy} action={m.plan && <div className="flex flex-wrap items-center gap-3">
         <Btn tone="wait" disabled={busy || !!view.working || missing.length > 0 || waiting}
           onClick={() => void act(() => api.measureStart(repo, m.head, current?.n ?? 0))}>

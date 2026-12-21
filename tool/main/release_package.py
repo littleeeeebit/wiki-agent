@@ -88,7 +88,8 @@ def _build(src: Path, repo: Path, cfg: dict, kit: dict, version: str, platform: 
     note_file.write_bytes(notes.encode())
     # MSBuild's nested Vulkan shader build exceeds MAX_PATH under the checkout.
     with tempfile.TemporaryDirectory(dir=src.anchor if os.name == "nt" else None, prefix="r") as target:
-        env = {**release.environment(kit), **release.build_version(src.parent, version, platform != "windows"),
+        base, masks = release.package_environment(kit, release_desktop.package_table(src, repo.name, {}))
+        env = {**base, **release.build_version(src.parent, version, platform != "windows"),
                "RELEASE_REPO": str(repo), "RELEASE_NOTES_FILE": str(note_file),
                "RELEASE_VERSION_CODE": str(release.code(version)),
                "RELEASE_PLATFORM": platform, "CARGO_TARGET_DIR": target}
@@ -96,7 +97,7 @@ def _build(src: Path, repo: Path, cfg: dict, kit: dict, version: str, platform: 
             env["PATH"] = _package_path(env.get("PATH", ""), Path(env["LOCALAPPDATA"]) / "Programs/Python")
         # A single packager can build both targets sequentially. Keep the same quiet limit throughout.
         budget = release.BUILD_SECONDS * len(PLATFORMS[platform])
-        code, output, cut = specs.gate(cfg["build"], src, halt, env=env, timeout=budget, idle=release.QUIET_SECONDS)
+        code, output, cut = specs.gate(cfg["build"], src, halt, env=env, timeout=budget, idle=release.QUIET_SECONDS, **masks)
         if code != 0:
             # A project packager can use signing credentials. Its output never reaches the card or a repair.
             if not cut and "is `cmake` not installed?" in output:

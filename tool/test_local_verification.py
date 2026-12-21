@@ -1328,8 +1328,13 @@ def test_review_controls_in_real_browser(cloud_world, monkeypatch):
             playwright.expect(agent.get_by_text("진행상황.\n두 번째 진행 줄.", exact=True)).to_be_visible()
             progress = agent.get_by_text("진행상황.\n두 번째 진행 줄.", exact=True)
             assert progress.evaluate("element => getComputedStyle(element).whiteSpace") == "pre-wrap"
+            agent.get_by_text("Bash · 동작 확인 중", exact=True).click()
             playwright.expect(agent.get_by_text("· Bash · 동작 확인 중 · $ git status\ngit diff", exact=True)).to_be_visible()
             assert not any("git status" in text for text in translations)
+            agent.get_by_role("group", name="프로젝트 리뷰 모델").get_by_role("combobox", name="모델", exact=True).click()
+            with page.expect_response(lambda r: "/api/loop/settings" in r.url and r.request.method == "POST") as reply:
+                page.get_by_role("option", name="Review test", exact=True).click()
+            assert reply.value.status == 200 and loop.settings()["review_models"]["proj"]["model"] == "codex:review"
             page.get_by_role("tab", name="터미널", exact=True).click()
             page.locator(".xterm-helper-textarea").focus()
             page.keyboard.insert_text("user-command")
@@ -1359,10 +1364,6 @@ def test_review_controls_in_real_browser(cloud_world, monkeypatch):
             playwright.expect(rendered).to_be_visible()
             assert not any("hidden-command" in text or "long-worktree" in text for text in translations)
             page.get_by_role("tab", name="리뷰", exact=True).click()
-            page.get_by_role("region", name="리뷰 세션").get_by_role("combobox", name="모델", exact=True).click()
-            with page.expect_response(lambda r: "/api/loop/settings" in r.url and r.request.method == "POST") as reply:
-                page.get_by_role("option", name="Review test", exact=True).click()
-            assert reply.value.status == 200 and loop.settings()["review_model"] == "codex:review"
             page.get_by_role("button", name="클라우드 인계 지시 보기", exact=True).click()
             playwright.expect(page.get_by_role("textbox", name="클라우드 구현자에게 전달할 지시")).to_have_value(re.compile("cloud-handoff"))
             page.get_by_role("button", name="프로젝트 검증 설정", exact=True).click()

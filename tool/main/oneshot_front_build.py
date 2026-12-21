@@ -18,6 +18,7 @@ from pathlib import Path
 
 from wiki import slots_for
 
+from . import oneshot_dev_lock
 from . import oneshot, oneshot_build, oneshot_desktop, oneshot_desktop_look, oneshot_device, oneshot_look, \
     oneshot_needs, oneshot_owner_data, oneshot_screens as screens, oneshot_spec, oneshot_ui_text, runtime, specs
 from .oneshot_profile import DEVICES, environment, kinds_of, schema, shape
@@ -164,6 +165,7 @@ def built_front(path: Path, run, spec: dict, final: str) -> str:
     green on a clean HEAD, every planned test passing, and the app shot with no high finding."""
 
     o = spec["oneshot"]
+    debug_placement(spec, o)
     if why := oneshot_build.reported(spec, final) or _pinned(path, spec, o):
         return why
     slots = slots_for(None, path)
@@ -342,3 +344,12 @@ def generation(repo: str, o: dict) -> None:
 
 
 oneshot_spec.RECOVERS.insert(0, generation)   # first, whichever device module loaded before this one
+
+
+def debug_placement(spec, o):
+    if oneshot_dev_lock.has_dev_ui(spec):
+        try:
+            screens.debug_screen(o["front"]["screens"], o["frequency"])
+        except (KeyError, TypeError, AttributeError, ValueError) as exc:
+            raise oneshot_build.OwnerAction("승인한 화면에서 개발자 디버그 배치를 확인할 수 없습니다. "
+                                           "화면 설계에서 설정 / 고급 화면에 배치한 뒤 다시 승인하세요.") from exc

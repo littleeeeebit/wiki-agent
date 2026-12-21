@@ -1,0 +1,13 @@
+{
+  "repo": "Dammyjay93/interface-design",
+  "commit": "2f9be3206855bcb2d1d0af262c8bae25cba6658d",
+  "source_path": ".claude/skills/interface-design",
+  "license": "MIT",
+  "fetched_at": "2026-12-21T03:29:43.184490+00:00",
+  "sha256": {
+    "agents/openai.yaml": "752d0810d593b5cc88b34ea8e0c101b50d0ec1c4c8091be369544f73f3a2ea2e",
+    "LICENSE": "54c405ef24e71634b73c994133d028e7a96d1906f42615366296d6583dcaba8f",
+    "reference/system-template.md": "d76b413d43abb064746c3e16ced8b56046f7e73da14b2064db7377fee63d4856",
+    "SKILL.md": "720b31a31276e899fbe3006a33cbfeaceb77a73ba4c27b80d29afd38c8b7b208"
+  }
+}

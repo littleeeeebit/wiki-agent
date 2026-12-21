@@ -15,7 +15,7 @@ from common import masked
 from . import (oneshot_build, oneshot_chapter_engine, oneshot_listening, oneshot_measure_app as product,
                oneshot_needs, oneshot_profile, oneshot_slice)
 from .oneshot_contract import AD_SCENARIOS, ad_inspections
-from .oneshot_kept import LISTEN, committed, input_report, label_of, launched, plain, strict
+from .oneshot_kept import DEV_ENV, LISTEN, committed, input_report, label_of, launched, plain, strict
 
 PLAN = ".wiki/measure.json"
 IID = re.compile(r"M[1-9]\d*")
@@ -122,6 +122,52 @@ def check_stages(chapters, episodes, path, tools):
             episode = next(e for e in episodes if e["id"] == row["episode"])
             if not set(row["metrics"]) <= set(episode["metrics"]):
                 raise ValueError("단계 명령의 지표는 같은 에피소드에 있어야 합니다.")
+
+
+def multi_stage(value):
+    return len(value.get("smoke", {}).get("stages", [])) >= 2 or any(
+        len(e.get("metrics", [])) >= 2 for e in value.get("episodes", []))
+
+
+def requires_dev_workbench(value, spec):
+    if spec["oneshot"].get("stage") == "done" or no_measure(oneshot_slice.current(spec)):
+        return False
+    return ("chapters" in value or multi_stage(value) or any(source.get(k)
+            for source in [value, *value.get("episodes", [])] for k in ("clips", "listen", "watch")))
+
+
+def workbench(value, spec, chapters, desktop):
+    required = requires_dev_workbench(value, spec)
+    if not required and "dev_ui" not in value:
+        return {}
+    ui = value.get("dev_ui")
+    rows = chapters.get("chapters", [])
+    if required and len(rows) < (2 if multi_stage(value) else 1):
+        raise ValueError("다단계 실측에는 chapters와 dev_ui가 필요합니다. 각 단계를 별도로 선언하세요.")
+    if not isinstance(ui, dict) or ui.get("mode") != ("embedded" if desktop else "route"):
+        raise ValueError("dev_ui.mode는 PC에서 embedded, 웹에서 route입니다.")
+    check_route(ui, desktop)
+    skeleton = ui.get("skeleton")
+    keys = {"stages", "artifacts", "feedback"}
+    if not isinstance(skeleton, dict) or set(skeleton) != keys or not all(
+            isinstance(i, str) and i.strip() for i in skeleton.values()) or len(set(skeleton.values())) != 3:
+        raise ValueError("dev_ui.skeleton에 stages, artifacts, feedback의 서로 다른 식별자가 필요합니다.")
+    if ui.get("lock") != {"feature_id": "dev-debug", "release_hash_env": "ONESHOT_DEV_LOCK_HASH"}:
+        raise ValueError("dev_ui.lock에 dev-debug와 ONESHOT_DEV_LOCK_HASH를 지정하세요.")
+    if required:
+        check_checkpoints(value, rows)
+    return {"dev_ui": ui}
+
+
+def check_checkpoints(value, rows):
+    for row in rows:
+        if not row["owns"] or not row.get("artifacts") or not row.get("episode"):
+            raise ValueError(f"{row['id']}에 episode, owns, artifacts를 지정하세요.")
+        if row.get("cache_key_inputs") and not row.get("stage_command"):
+            raise ValueError(f"{row['id']} 단독 실행에 stage_command가 필요합니다.")
+    for e in value.get("episodes", []):
+        if not any(r["episode"] == e["id"] for r in rows):
+            raise ValueError(f"{e['id']} 에피소드에 chapters를 지정하세요.")
 
 
 def checked(value, spec: dict, path: Path) -> dict:
@@ -245,7 +291,7 @@ def checked(value, spec: dict, path: Path) -> dict:
     if missing := set(due_cases(o, design, slice_).values()) - {e["id"] for e in episodes}:
         raise ValueError("실측 후 계약 검사에 필요한 에피소드가 없다: " + ", ".join(sorted(missing)))
     if reserved := sorted({n["env"] for _, n in oneshot_needs.secret_needs(spec)
-                           if n["env"].upper() in (product.MODE, product.EPISODE, "ONESHOT_EVIDENCE_DIR",
+                           if n["env"].upper() in (*DEV_ENV, "ONESHOT_DEV_LOCK_HASH", product.MODE, product.EPISODE, "ONESHOT_EVIDENCE_DIR",
                                                    "ONESHOT_EVIDENCE_HEAD", "ONESHOT_INSPECTION", "ONESHOT_FOCUS_CASES",
                                                    "ONESHOT_CHAPTER_ID", "ONESHOT_STAGE_IN", "ONESHOT_STAGE_OUT",
                                                    "ONESHOT_STAGE_CACHE_DIR")}):
@@ -292,7 +338,7 @@ def checked(value, spec: dict, path: Path) -> dict:
         for e in episodes:
             if e["id"] in AD_SCENARIOS and not e.get("evaluation", {}).get("inspection"):
                 raise ValueError(f"{e['id']}: 실측 후 검사 전에 M10에 검수 결과를 반환하려면 evaluation.inspection=ad가 필요합니다")
-    return {**launch, **defaults, **chapters, "measure": {"command": measure["command"].strip()}, "episodes": episodes, "smoke": smoke,
+    return {**launch, **defaults, **chapters, **workbench(value, spec, chapters, desktop), "measure": {"command": measure["command"].strip()}, "episodes": episodes, "smoke": smoke,
             "inputs": inputs, "during": during, "metrics": metrics, "clips": bool(value.get("clips")),
             **({"excluded_calls": excluded_calls} if excluded_calls else {}),
             **({"listen": listen} if listen else {}),
@@ -600,3 +646,9 @@ def report_of(out: Path, plan: dict, hide: dict[str, str], env: dict | None = No
         ok = bool(number and OPS[m["pass"]["op"]](v, m["pass"]["value"]))
         rows.append({**m, "value": v if number else None, "ok": ok})
     return {"metrics": rows, "notes": masked(str(value.get("notes") or ""), hide)[:MAX_TEXT]}
+
+
+def check_route(ui, desktop):
+    if not desktop and (not isinstance(ui.get("route"), str) or not re.fullmatch(r"/[\w/-]+", ui["route"])
+                        or "//" in ui["route"]):
+        raise ValueError("dev_ui.route에 /dev 같은 로컬 경로를 적어 주세요.")

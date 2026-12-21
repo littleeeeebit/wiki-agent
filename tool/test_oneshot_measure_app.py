@@ -41,12 +41,19 @@ STEP = {"window": "브라우저 — Google 로그인", "do": "계정을 고른�
 def with_person(at_measure):  # noqa: F811 — the imported fixture, by its name
     tree, sent = at_measure
     assert PERSON != SCRIPT
-    write(tree, "measure.py", PERSON)
+    write(tree, "measure.py", PERSON + """
+status = out / "stages/login/intermediate"
+status.mkdir(parents=True)
+(status / "status.json").write_text(json.dumps(report.get("metrics", {}).get("signed_in")))
+(out / "chapters.json").write_text(json.dumps(dict(chapters=[dict(id=k, ok=True) for k in ("total", "login")])))
+""")
     plan = json.loads((tree / ".wiki/measure.json").read_text(encoding="utf-8"))
     plan["metrics"].append({"id": "signed_in", "what": "Google 로그인이 됐다", "requirements": ["R1"], "person": True,
                             "pass": {"op": "==", "value": True}})
     plan["during"] = [{**STEP, "metrics": ["signed_in"]}]
     plan["episodes"][0]["metrics"].append("signed_in")
+    plan["chapters"].append(dict(id="login", title="로그인", owns=["measure.py"], episode="total", metrics=["signed_in"],
+                                 artifacts=[dict(path="stages/login/intermediate/status.json", kind="json")]))
     write(tree, ".wiki/measure.json", json.dumps(plan, ensure_ascii=False))
     git(tree, "add", "-A")
     git(tree, "commit", "-m", "person")
@@ -100,7 +107,9 @@ def test_a_failed_machine_metric_goes_back_alone_and_the_server_measures_again(w
     run = o()["measures"][-1]
     assert run["mode"] == "auto" and run["status"] == "failed" and o()["stage"] == "measure" and o()["fix"] == "measure"
     text = sent[-1][2]
-    assert "total_ok=False" in text and "signed_in" not in text   # only what failed, never the person metric
+    # The pipeline index includes all metric bindings. Only failed machine metrics enter the failure report.
+    report_text, index = text.split(".omm/pipeline/bindings.json", 1)
+    assert "total_ok=False" in report_text and "signed_in" not in report_text and "signed_in" in index
     assert [m["id"] for m in measure.failed_metrics(run)] == ["total_ok"]
     git(tree, "commit", "--allow-empty", "-m", "fix")
     check(tree, "고쳤다.\n" + report())
@@ -148,6 +157,7 @@ def test_a_run_that_builds_a_pc_app_measures_its_program_never_a_server(at_measu
         with pytest.raises(ValueError, match="`serve` 는 적지 않는다"):
             measure.checked({**plan, "app": app}, s, tree)
         served = {k: v for k, v in plan.items() if k != "serve"}
+        served["dev_ui"]["mode"] = "embedded"
         assert measure.checked({**served, "app": app}, s, tree)["app"]["run"]["program"] == "app.exe"
         with pytest.raises(ValueError, match="ONESHOT_MEASURE"):   # the server's to set
             measure.checked({**served, "app": {**app, "run": {**app["run"], "env": {"ONESHOT_MEASURE": "owner"}}}}, s, tree)
@@ -576,6 +586,7 @@ def test_the_builds_check_starts_a_set_up_program_again_and_refuses_setup_done_t
     def program_that(reinstalls: bool):
         @contextlib.contextmanager
         def started(now, plan, tree, env, halt, log, hide, mode, *a, **k):   # as `running` leaves it on `halt`
+            plan["app"] = {}
             halt.started, halt.members, halt.finished, halt.data = time.time(), lambda: [], lambda: False, data
             starts.append(mode)
             (data / "app.log").write_text(f"start {len(starts)}\n", encoding="utf-8")
@@ -585,7 +596,8 @@ def test_the_builds_check_starts_a_set_up_program_again_and_refuses_setup_done_t
                 venv.mkdir(parents=True)
                 for i in range(1200):
                     (venv / f"m{i}.py").write_text("x", encoding="utf-8")
-            (data / "oneshot-state.json").write_text('{"ready": true, "tasks": []}', encoding="utf-8")
+            (data / "oneshot-state.json").write_text(json.dumps(dict(ready=True, tasks=[], dev_ui=dict(
+                ready=True, skeleton=dict(stages=True, artifacts=True, feedback=True)))), encoding="utf-8")
             yield None
         return started
 
@@ -611,6 +623,9 @@ def test_only_the_real_episode_requests_a_visible_launch_and_keeps_the_logs(
     @contextlib.contextmanager
     def started(now, plan, tree, env, halt, log, hide, mode, *a, **k):
         modes.append((mode, k["desktop"]))
+        halt.data = tmp_path
+        (tmp_path / "oneshot-state.json").write_text(json.dumps(dict(ready=True, tasks=[], dev_ui=dict(
+            ready=True, skeleton=dict(stages=True, artifacts=True, feedback=True)))), encoding="utf8")
         if len(modes) > 1:   # the measurement's launch (the check's would move the test's tree)
             data = product.folder(now) / "data"
             data.mkdir(parents=True, exist_ok=True)

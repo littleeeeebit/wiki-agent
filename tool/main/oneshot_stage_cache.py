@@ -69,18 +69,32 @@ def cached(folder, key):
         return False
 
 
-def prune(root, keep):
-    """Only retire cache entries created by this server under its private cache root."""
-    if not plain(root, stat.S_IFDIR):
-        return
+def prune(root, keep=None):
+    """Without current keys, retire only the previous run's unverified checkpoints."""
+    try:
+        if not plain(root, stat.S_IFDIR):
+            return
+        if keep is not None:
+            prune_entries(root, keep)
+        checkpoints = root / "checkpoints"
+        if plain(checkpoints, stat.S_IFDIR):
+            prune_entries(checkpoints, {name for name in keep or () if not (root / name).exists()})
+    except OSError:
+        pass  # A busy cache must not interrupt a measurement.
+
+
+def prune_entries(root, keep):
     for folder in root.iterdir():
-        if folder.name in keep or not re.fullmatch("[a-f0-9]{64}", folder.name):
-            continue
-        if engine.document(folder, ".stage-done").get("key") == folder.name:
-            shutil.rmtree(folder, ignore_errors=True)
+        if folder.name not in keep and re.fullmatch("[a-f0-9]{64}", folder.name):
+            discard(folder)
 
 
-def publish(root, name, output, key, halt):
+def discard(folder):
+    if engine.document(folder, ".stage-done").get("key") == folder.name:
+        shutil.rmtree(folder, ignore_errors=True)
+
+
+def publish(root, name, output, key, halt, hide=None):
     base = output / "stages" / key / "intermediate"
     root.mkdir(exist_ok=True)
     if not all(plain(p, stat.S_IFDIR) for p in (root, output, base.parent.parent, base.parent)):
@@ -90,16 +104,27 @@ def publish(root, name, output, key, halt):
         stage.mkdir()
         files = {}
         for file in files_under(base):
-            if halt.is_set():
+            if halt is not None and halt.is_set():
                 return
             path = file.relative_to(base.parent).as_posix()
             if not engine.relative(path):
                 raise ValueError("Invalid cache file")
             target = stage / path
             target.parent.mkdir(parents=True, exist_ok=True)
+            if not 0 < file.stat().st_size <= engine.MAX_CLIP:
+                raise ValueError("Invalid checkpoint size")
+            if hide and file.suffix.lower() in engine.TEXT:
+                from common import masked
+                text = file.read_text(encoding="utf8")
+                if masked(text, hide) != text:
+                    if halt is not None:
+                        raise ValueError("Private checkpoint")
+                    written(target, masked(text, hide))
+                    files[path] = checksum(target)
+                    continue
             shutil.copyfile(file, target)
             files[path] = checksum(target)
-        if files and not halt.is_set():
+        if files and (halt is None or not halt.is_set()):
             written(stage / "chapters.json", json.dumps({"chapters": [{"id": key, "ok": True}]}))
             files["chapters.json"] = checksum(stage / "chapters.json")
             written(stage / ".stage-done", json.dumps(dict(key=name, files=files)))
@@ -118,6 +143,35 @@ def verified_rows(cache, output, episode, metrics):
             yield row
 
 
+def with_checkpoints(cache, plan, folder, hide):
+    if not cache:
+        cache = dict(root=folder / "stage-cache", rows=plan["chapters"], keys={}, person=set())
+        prune(cache["root"])
+    return {**cache, "dev_ui": True, "hide": hide}
+
+
+def completed(cache, output, episode, hide):
+    # A cut has no metric verdict. Preserve its completed checkpoints separately from reusable inputs.
+    root = cache.get("previous", cache["root"]) / "checkpoints"
+    if not engine.plain(root.parent, stat.S_IFDIR):
+        root.parent.mkdir(exist_ok=True)
+    if not engine.plain(root.parent, stat.S_IFDIR):
+        return
+    manifest = engine.results(output)
+    for row in cache["rows"]:
+        key = row["id"]
+        item = manifest.get(key, {})
+        if row.get("episode") != episode or item.get("ok") is not True or item.get("error"):
+            continue
+        name = cache["keys"].get(key) or digest("evidence", output.name, key)
+        if any((base / name).exists() for base in (root, root.parent, cache["root"])):
+            continue
+        try:
+            publish(root, name, output, key, None, hide)
+        except (OSError, ValueError, RecursionError):
+            continue
+
+
 def save(cache, output, episode, halt, report, *, cut, code, tasks):
     if not cache or cache.get("target") or halt.is_set() or cut or code != 0:
         return
@@ -131,7 +185,7 @@ def save(cache, output, episode, halt, report, *, cut, code, tasks):
         try:
             if (root / name).exists() or not valid_inputs(cache, row):
                 continue
-            publish(root, name, output, row["id"], halt)
+            publish(root, name, output, row["id"], halt, cache.get("hide"))
         except (OSError, ValueError, RecursionError):
             continue  # Optional acceleration must not discard the measurement.
 
@@ -150,17 +204,30 @@ def pending(cache, episode, halt, episodic):
         return
     with temp as folder:
         staged = Path(folder)
-        yield {**cache, "root": staged, "previous": root}
-        if not episode["ok"] or halt.is_set():
-            return
+        verified = False
         try:
-            root.mkdir(exist_ok=True)
-            if plain(root, stat.S_IFDIR):
-                for name in cache["keys"].values():
-                    if (staged / name).exists() and not (root / name).exists():
-                        (staged / name).replace(root / name)
-        except OSError:
-            pass  # A missing handoff falls back to a full measurement.
+            yield {**cache, "root": staged, "previous": root}
+            verified = episode["ok"] and not halt.is_set()
+        finally:
+            if verified or cache.get("dev_ui"):
+                promote(staged, root, cache["keys"].values(), verified)
+
+
+def promote(staged, root, names, verified):
+    try:
+        root.mkdir(exist_ok=True)
+        if not plain(root, stat.S_IFDIR):
+            return
+        dest = root if verified else root / "checkpoints"
+        dest.mkdir(exist_ok=True)
+        if plain(dest, stat.S_IFDIR):
+            for name in names:
+                if (staged / name).exists() and not (root / name).exists() and not (dest / name).exists():
+                    (staged / name).replace(dest / name)
+                    if verified and plain(root / "checkpoints", stat.S_IFDIR):
+                        discard(root / "checkpoints" / name)
+    except OSError:
+        pass  # A missing handoff falls back to a full measurement.
 
 
 def valid_inputs(cache, row):

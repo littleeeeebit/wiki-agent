@@ -2,6 +2,7 @@
 
 import json
 import threading
+from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
@@ -25,6 +26,10 @@ def pipeline(*keys):
 
 def test_checked_and_cycle_path(plan_only):  # noqa: F811
     path, plan, spec = plan_only
+    assert measure.checked(plan, spec, path)["chapters"]
+    spec["oneshot"]["stage"] = "done"
+    plan.pop("dev_ui")
+    plan.pop("chapters")
     assert "chapters" not in measure.checked(plan, spec, path)
     plan["chapters"] = [dict(id="b", title="Finish", depends_on=["a"]),
                         dict(id="a", title="First", episode="total", smoke_stage="total", metrics=["total_ok"])]
@@ -394,3 +399,25 @@ def test_loop_caches_workbench_miss_and_load_rejects_non_objects(api, monkeypatc
     file.write_text('{"repo":"demo","id":"eval-workbench","state":"리뷰 R1","history":[{"ts":1}],"worktree":null}',
                     encoding="utf8")
     assert loop.looping()[0]["id"] == "eval-workbench"
+
+
+def test_open_media_does_not_interrupt_capture(tmp_path, monkeypatch):
+    raw = tmp_path / "raw"
+    raw.mkdir()
+    (raw / "one.txt").write_text("sample", encoding="utf8")
+    plan = {"chapters": [dict(id="parse", title="Parse", artifact=dict(kind="text", path="one.txt"))]}
+    capture = engine.Capture()
+    capture.collect(raw, plan, "one", {})
+    source = Path(capture.temp.name)
+    replace = Path.replace
+
+    def busy(path, dest):
+        if path == source:
+            raise PermissionError("media in use")
+        return replace(path, dest)
+
+    monkeypatch.setattr(Path, "replace", busy)
+    with next(source.iterdir()).open("rb"):
+        assert capture.finish(tmp_path, "") == ""
+    entry = engine.results(tmp_path)["parse"]["artifacts"][0]
+    assert (tmp_path / entry["path"]).read_text(encoding="utf8") == "sample"

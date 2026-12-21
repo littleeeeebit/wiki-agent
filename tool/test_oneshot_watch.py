@@ -630,8 +630,10 @@ def test_real_ffmpeg_audio_longer_than_video_never_adds_an_empty_tail_or_seeks_p
 
 
 @pytest.fixture
-def clip_plan(built_world):  # noqa: F811
+def clip_plan(built_world, monkeypatch):  # noqa: F811
     tree, _ = built_world
+    # These tests call measure directly, bypassing start and its fresh stop flag.
+    monkeypatch.setitem(measure.HALTS, "budget", measure.Halted())
     plan = prepare_plan(json.loads((tree / ".wiki/measure.json").read_text(encoding="utf-8")))
     with patch.object(measure.oneshot_publish, "published", side_effect=AssertionError("unexpected publication")):
         yield tree, plan
@@ -645,7 +647,8 @@ def commit_clip(tree, plan, script, *, sent=None):
     else:
         write(tree, "test_budget.py", TESTS)
     write(tree, "app.py", APP)
-    write(tree, ".wiki/measure.json", json.dumps(plan, ensure_ascii=False))
+    from test_oneshot_measure import debugging
+    write(tree, ".wiki/measure.json", json.dumps(debugging(plan), ensure_ascii=False))
     write(tree, "measure.py", script)
     git(tree, "add", "-A")
     git(tree, "commit", "-m", "video measurement")

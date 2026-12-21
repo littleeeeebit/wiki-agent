@@ -7,6 +7,7 @@ from pathlib import Path
 
 import requirement_fidelity as fidelity
 
+from . import oneshot_omm_triage as triage
 from . import oneshot_convergence, oneshot_sheet as sheet, oneshot_slice, oneshot_spec, specs
 
 
@@ -89,6 +90,7 @@ def _rewrite_prompt(spec: dict, said: list, kind, review: bool, answered_review:
     erases the instructions."""
 
     o = spec["oneshot"]
+    context += triage.pipeline_context(spec, max_bytes=6000)
     said_json = json.dumps(said, ensure_ascii=False)
     instructions = (
         "\n\nWhile the product was being built, the owner said this, in their own words. An entry with `answering` "

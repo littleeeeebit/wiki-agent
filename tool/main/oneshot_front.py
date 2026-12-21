@@ -25,6 +25,7 @@ from pydantic import BaseModel
 
 from common import is_junction, shell
 
+from . import oneshot_dev_lock
 from . import oneshot, oneshot_android, oneshot_brief as brief, oneshot_build, oneshot_front_build, \
     oneshot_screens as screens, oneshot_sheet as sheet, oneshot_spec, runtime, specs
 from .oneshot_profile import DEVICES, kinds_of, shape
@@ -49,6 +50,10 @@ def served(spec: dict) -> list[str]:
 
 
 def inventory(spec: dict) -> list[str]:
+    return core_inventory(spec) + (["dev-debug"] if oneshot_dev_lock.has_dev_ui(spec) else [])
+
+
+def core_inventory(spec: dict) -> list[str]:
     """What the features are read from: the served API, or an approved core — every module in the server's own
     copy of the design, a web app's endpoints when several kinds share it, and every requirement with a
     platform capability."""
@@ -68,6 +73,8 @@ def part_kinds(spec: dict) -> dict[str, list[str]]:
     kinds = kinds_of(o)
     reached = {k: sheet.reach(o["design"], reqs, k) for k in kinds}
     out = {i: [k for k in kinds if i in reached[k]] for i in inventory(spec)}
+    if "dev-debug" in out:
+        out["dev-debug"] = kinds
     return out | {r["id"]: [k for k in kinds if k in (r.get("kinds") or kinds)] for r in reqs if r.get("capability")}
 
 
@@ -94,6 +101,7 @@ def listed(spec: dict, ops: list[str]) -> str:
     said |= {p["id"]: f"`{p['method']} {p['path']}` — {p['does']}" for p in design.get("api", [])}
     said |= {r["id"]: f"`{r['capability']['permission']}` — {r['text']}" for r in spec.get("requirements") or []
              if r.get("capability")}
+    said["dev-debug"] = "Developer workbench under advanced settings, rarely"
     used = part_kinds(spec) if shape(spec["oneshot"]) == "kinds" else {}
     return "Every part of the approved core, its modules and its platform capabilities:\n\n" + \
         "\n".join(f"- `{i}` {said[i]}" + (f" (used by: {', '.join(used[i]) or 'none'})" if used else "")

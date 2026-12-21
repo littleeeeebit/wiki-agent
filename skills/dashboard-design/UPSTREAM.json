@@ -1,0 +1,25 @@
+{
+  "repo": "abdiraimov-otabek/dashboard-design-skill",
+  "commit": "16253ae8fdb9a04c397baa3f58afc1de90b82d06",
+  "source_path": "skills/dashboard-design",
+  "license": "MIT",
+  "fetched_at": "2026-12-21T03:29:43.191177+00:00",
+  "sha256": {
+    "LICENSE": "6c9bb2ab802afd0fabed9c0a9539e2841ad23b12d0c3408ec5d0aa8a0780694e",
+    "references/case-study-datafast.md": "62c018b049f84099e1ca346d9b0b79abdc5a0e3646bbce9e2fd9a98c079d66f7",
+    "references/case-study-school-dashboard.md": "8433e5882177cf500ddf7e6efdba628764f0f0b78aefe8611e1c908129163c13",
+    "references/components.md": "9b14ae4107511386032cb86092a4f181ec969e00120fa740c6c63dcc8e17cae8",
+    "references/inspiration.md": "e6fe2edf0ea46fdd64be9bee51c8d773d43376617bd7c8f10283016e29bbb9f2",
+    "references/layout-ideas.md": "ec966f9394f8de72cbaf8b788dd0335ece6b14d58905f073412ec3651ebf006e",
+    "references/layout.md": "7fb2a5b9c0e153ff3209e1fdaccf944fc303eeaf82c3fcca937083a98d0faf61",
+    "references/motion.md": "ee436545ce671ff94833520156472796c10abb465da028beb9f8f0021c12cf1c",
+    "references/perception.md": "3fb8c857828f4f2cbd2680ff4c21bc5550cc2f8cfd9661010a038d6b4e72493a",
+    "references/playbooks.md": "a5ab924630a533e0420e72656db51b44843a7792909d6e3dd5f925bb2080f3c5",
+    "references/qa.md": "29b0c6b8609ef82d77618e310ab0c1ce1d4d304f91b63c843a10d3ab35e6596b",
+    "references/snippets.md": "227b77834f7fe6f90c485d2019d96f91913f5260f138b4fa65a7d46afd56f0ff",
+    "references/sources.md": "6f831b9fd52f36b1855461e136ebfcf01c3cc666fe3f4e33e8f88670f36469f2",
+    "references/swiftui.md": "3b07eabe3665fea39f3a66ec9829c5e0831b9c572737eae644b5c135c3b0deca",
+    "references/tokens.md": "adea7d6215915fce1310b32cb015334c06d0e92aeff8782c3c43a90186486b43",
+    "SKILL.md": "1d7b903074315b084d1b38987488db5e6c913986c65db90b19f2f96bbb99754b"
+  }
+}

@@ -68,11 +68,16 @@ def test_episode_listening_uses_each_output_and_its_own_original(listening, faul
         start = {"artifact": "listen-source.json", "field": "start_s"} if eid == "live" else i + 1
         plan["episodes"].append({**template, "id": eid, "metrics": [eid],
                                  "listen": {"source": {"input": inp, "start_s": start}}})
-    write(tree, ".wiki/measure.json", json.dumps(plan, ensure_ascii=False))
+    from test_oneshot_measure import debugging
+    write(tree, ".wiki/measure.json", json.dumps(debugging(plan), ensure_ascii=False))
     write(tree, "measure.py", """
 import hashlib, json, os, pathlib, subprocess, sys
 out = pathlib.Path(sys.argv[1])
 eid = os.environ["ONESHOT_EPISODE"]
+stage = out / "stages" / eid / "intermediate"
+stage.mkdir(parents=True)
+(stage / "sample.json").write_text(json.dumps(eid))
+(out / "chapters.json").write_text(json.dumps(dict(chapters=[dict(id=eid, ok=True)])))
 (out / "report.json").write_text(json.dumps({"metrics": {eid: True}}))
 (out / "listen").mkdir()
 (out / "clips").mkdir()

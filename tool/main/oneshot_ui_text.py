@@ -52,6 +52,9 @@ def concept_text(meta: dict, *, concepts: int, limits: str, labelled: str) -> st
     features = meta.get("features") or []
     freq = meta.get("frequency") or {}
     grouped = {k: [f for f in features if freq.get(f["id"]) == k] for k in ("every", "sometimes", "rarely", "never")}
+    debug = ("Place dev-debug only as rarely on a non-primary settings or advanced screen, never S1 or /. "
+             "Its purpose or route must include 설정, 고급, settings or advanced.\n"
+             if any(f["id"] == "dev-debug" for f in features) else "")
     profile = meta.get("profile") or {}
     ui_lang = profile.get("ui_language", "ko")
     responsive = profile.get("responsive", "desktop-mobile")
@@ -76,6 +79,7 @@ def concept_text(meta: dict, *, concepts: int, limits: str, labelled: str) -> st
         f"1. `every` (REQUIRED — MUST appear on the primary screen `/` immediately visible without clicking):\n{_fmt_features(grouped['every'])}\n\n"
         f"2. `sometimes` (MAY HIDE — one click away via tab, drawer, modal, or a secondary screen):\n{_fmt_features(grouped['sometimes'])}\n\n"
         f"3. `rarely` (MAY HIDE — settings/secondary screen or tucked behind secondary navigation):\n{_fmt_features(grouped['rarely'])}\n\n"
+        f"{debug}"
         f"4. `never` (EXCLUDED — MUST NOT appear on any screen):\n{_fmt_features(grouped['never'])}\n\n"
         f"Served backend API operations (screen routes MUST NOT collide with these paths):\n{api_lines}\n\n"
         "First, decide the minimal, clean set of screens (`screens`, typically 1 to 4 screens). "
@@ -163,6 +167,14 @@ def _check_coverage(primaries: list[set[str]], features: list[dict], freq: dict[
         errors.append("어느 화면에도 놓이지 않은 기능이 있다: " + ", ".join(missing_active))
 
 
+def debug_screen(screens, frequency):
+    placed = [s for s in screens if "dev-debug" in s["features"]]
+    if frequency.get("dev-debug") != "rarely" or not placed or any(
+            s["id"] == "S1" or s["primary"] or s["reached"] == "start" or not re.search(
+                "설정|고급|settings|advanced", s["purpose"] + s.get("route", ""), re.I) for s in placed):
+        raise ValueError("dev-debug는 첫 화면(S1)이 아닌 설정 / 고급 화면에 rarely로 배치하세요.")
+
+
 def validate_screens(value, meta: dict) -> list[dict]:
     """Validate the greenfield `screens` array against the owner's Feature Board and API paths."""
 
@@ -199,6 +211,9 @@ def validate_screens(value, meta: dict) -> list[dict]:
     _check_coverage(primaries, features, freq, placed, errors)
     if errors:
         raise ValueError("\n".join(errors))
+    if "dev-debug" in known_ids:
+        debug_screen([dict(s, id=f"S{i}", route=s["path"], reached="start" if s["path"] == "/" else "one-click")
+                      for i, s in enumerate(parsed, 1)], freq)
     return parsed
 
 

@@ -3,7 +3,10 @@
 import shutil
 import tempfile
 import time
+from html.parser import HTMLParser
 from pathlib import Path
+from urllib.error import HTTPError
+from urllib.parse import urljoin, urlsplit
 
 import gpu_queue
 from common import masked
@@ -17,10 +20,101 @@ def private_desktop(root: Path, name: str):
     return desktop_session.look(root, name, disposable=True, own=True)
 
 
+def dev_url(plan):
+    if "serve" in plan:
+        return "http://" + urlsplit(plan["serve"]["health"]).netloc + plan.get("dev_ui", {}).get("route", "/")
+    return None
+
+
+class StaticMarkers(HTMLParser):
+    """Plain HTML can be checked without launching another browser inside the measurement lease."""
+
+    def __init__(self):
+        super().__init__()
+        self.markers = set()
+        self.dynamic = False
+
+    def handle_starttag(self, tag, attrs):
+        fields = dict(attrs)
+        if tag in {"script", "style", "link", "template", "noscript", "details", "dialog", "meta", "svg"} or (
+                fields.keys() & {"style", "hidden", "disabled", "inert", "aria-hidden"}):
+            self.dynamic = True
+        if tag in {"div", "article", "section", "button", "form", "textarea", "output", "ol", "ul", "table", "aside"}:
+            self.markers.update((fields.get("id"), fields.get("data-dev-ui")))
+
+
+def route(url):
+    parts = urlsplit(url)
+    return parts.scheme, parts.netloc, parts.path.rstrip("/")
+
+
+def static_page(url, required, opener):
+    try:
+        with opener.open(url, timeout=5) as response:
+            if response.status != 200 or route(response.geturl()) != route(url):
+                raise ValueError("개발자 화면 경로가 200으로 응답하지 않았습니다.")
+            if response.headers.get_content_type() != "text/html":
+                return False
+            data = response.read(1024 * 1024 + 1)
+    except HTTPError as exc:
+        # The static probe never follows redirects. Let the browser check a slash redirect.
+        with exc:
+            target = exc.headers.get("Location")
+            if exc.code in (301, 302, 303, 307, 308) and target and route(urljoin(url, target)) == route(url):
+                return False
+        raise ValueError("개발자 화면 경로가 200으로 응답하지 않았습니다.") from exc
+    except OSError as exc:
+        raise ValueError("개발자 화면 경로를 열 수 없습니다.") from exc
+    if len(data) > 1024 * 1024:
+        return False
+    page = StaticMarkers()
+    page.feed(data.decode("utf8", "replace"))
+    page.close()
+    return not page.dynamic and set(required.values()) <= page.markers
+
+
+def skeleton(plan, halt, opener=None):
+    if not (ui := plan.get("dev_ui")):
+        return
+    required = ui["skeleton"]
+    if "app" in plan:
+        state, error = oneshot_state.read(halt.data)
+        dev = (state or {}).get("dev_ui")
+        if error or not isinstance(dev, dict) or dev.get("ready") is not True:
+            raise ValueError("oneshot-state.json의 dev_ui.ready가 필요합니다.")
+        shown = dev.get("skeleton")
+        missing = [k for k in required if not isinstance(shown, dict) or shown.get(k) is not True]
+    elif opener and static_page(dev_url(plan), required, opener):
+        return
+    else:
+        from playwright.sync_api import Error, sync_playwright
+        try:
+            with sync_playwright() as pw:
+                browser = pw.chromium.launch()
+                page = browser.new_page()
+                url = dev_url(plan)
+                response = page.goto(url, timeout=15000)
+                if not response or response.status != 200 or route(page.url) != route(url):
+                    raise ValueError("개발자 화면 경로가 200으로 응답하지 않았습니다.")
+                visible = """ids => ids.filter(id => !Array.from(document.querySelectorAll('[data-dev-ui],[id]'))
+                    .some(el => (el.id === id || el.dataset.devUi === id) && el.getClientRects().length
+                        && getComputedStyle(el).visibility !== 'hidden' && !el.disabled))"""
+                deadline = time.monotonic() + 5
+                while (missing := page.evaluate(visible, list(required.values()))) and time.monotonic() < deadline:
+                    time.sleep(.1)
+                browser.close()
+        except Error as exc:
+            raise ValueError("개발자 화면을 확인하지 못했습니다.") from exc
+    if missing:
+        raise ValueError("개발자 화면에 필요한 요소가 없습니다 — " + ", ".join(missing))
+
+
 def serving(path, run, spec, plan, env, hide, halt, *, product, specs) -> str:
     """At the build's gate: the backend starts and answers its health address, or why not."""
 
     try:
+        if plan.get("dev_ui"):
+            env = {**env, "ONESHOT_DEV_UI": "1"}
         log = Path(tempfile.mkdtemp(prefix="oneshot-serve-")) / "serve.log"
         try:   # a server launch: its GPU place and lease first, the floor too, before its deadline starts
             for again in (False, True):   # a PC program's first-run setup run to its end, then a start setting up nothing
@@ -29,6 +123,7 @@ def serving(path, run, spec, plan, env, hide, halt, *, product, specs) -> str:
                         product.started(spec, plan, path, {**env, product.MODE: "auto"}, halt, log, hide, "auto",
                                         holder=holder, desktop=private_desktop):
                     oneshot_state.settled(halt, again)
+                    skeleton(plan, halt, getattr(product, "NO_REDIRECT", None))
                 if not getattr(halt, "members", None):
                     break   # a backend keeps no setup to do again
         finally:

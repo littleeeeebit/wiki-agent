@@ -13,6 +13,8 @@ not planned yet, so Windows warns before running the installer.
 """
 
 from __future__ import annotations
+from . import oneshot_dev_lock
+from .oneshot_evidence_files import strict
 
 import ctypes
 import hashlib
@@ -444,3 +446,12 @@ def newer(version: str, than: str) -> bool:
 
     mine, theirs = parts(version), parts(than)
     return mine is not None and theirs is not None and mine > theirs
+
+
+def package_table(src, repo, table):
+    """Determine lock requirements from the pristine release checkout before running its build."""
+    plan = src / ".wiki/measure.json"
+    if not plan.is_file() or not strict(plan.read_text(encoding="utf8")).get("dev_ui"):
+        return table
+    spec = {"repo": repo, "oneshot": {"dev_ui": True}}
+    return {**table, "_dev_env": oneshot_dev_lock.release_env(spec)}

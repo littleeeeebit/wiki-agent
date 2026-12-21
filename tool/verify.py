@@ -26,6 +26,7 @@ if __package__ == "tool":  # Root conftest imports tool.verify before tool is on
     sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 import debt  # noqa: E402
+from common.file_lock import Pending, locked  # noqa: E402
 from common import errorlog  # noqa: E402
 from main import repo_tools  # noqa: E402
 import wiki  # noqa: E402
@@ -40,10 +41,6 @@ HARVESTED = (".wiki/decisions/", ".wiki/memory/")
 FINAL_SECONDS = 2 * 60 * 60
 CI_TRANSPORT_GRACE_SECONDS = 15 * 60
 CI_DISPATCH_CONFIRM_SECONDS = 180
-
-
-class Pending(RuntimeError):
-    """Preparation or interrupted work needs attention, not an implementation repair."""
 
 
 class TransientPending(Pending):
@@ -153,32 +150,6 @@ def run(args, repo):
             if attempt == 2:
                 raise Transient(error)
         time.sleep(2 ** attempt)
-
-
-@contextmanager
-def locked(path):
-    """Keep the lock file and refuse a second owner promptly."""
-    with path.open("a+b") as handle:
-        handle.seek(0)
-        try:
-            if os.name == "nt":
-                import msvcrt
-
-                msvcrt.locking(handle.fileno(), msvcrt.LK_NBLCK, 1)
-            else:
-                import fcntl
-
-                fcntl.flock(handle.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
-        except (BlockingIOError, PermissionError) as exc:
-            raise Pending("이 저장소의 다른 최종 검증이 진행 중입니다. 중복 실행하지 않았습니다") from exc
-        try:
-            yield
-        finally:
-            handle.seek(0)
-            if os.name == "nt":
-                msvcrt.locking(handle.fileno(), msvcrt.LK_UNLCK, 1)
-            else:
-                fcntl.flock(handle.fileno(), fcntl.LOCK_UN)
 
 
 def identity(repo, base):

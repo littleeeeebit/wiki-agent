@@ -31,7 +31,7 @@ SCREEN_STAGES = ("split", "board", "frontend", "r2", "build-front", "critique", 
 # The stage machine's fields a slice owns: written into its record while a slice's lane runs, never the run's.
 SLICE_FIELDS = frozenset({
     "stage", "working", "stopped", "inflight", "attempts", "owner_note", "owner_watch", "turn_head", "sent_refusal",
-    "last_build_retry", "defects_pending", "tests_head", "built_head", "contract", "cases", "runner", "runner_root",
+    "last_diagnosis", "dev_ui", "last_build_retry", "defects_pending", "tests_head", "built_head", "contract", "cases", "runner", "runner_root",
     "gate", "smoke", "regression", "verify", "reviews", "review", "answers", "rulings", "conflicts", "refused", "replacing",
     "replaced", "later", "owed", "fix", "run_cases", "measures", "stage_tests", "cut_measures",
     "measure", "measure_fails", "measure_fails_seen",
@@ -488,3 +488,20 @@ def _only(design: dict, ids: set[str]) -> dict:
 
     kept = {sec: [it for it in items if isinstance(it, dict) and it.get("id") in ids] for sec, items in design.items()}
     return {sec: items for sec, items in kept.items() if items}
+
+
+def design_cutoff(o: dict) -> float | None:
+    sid = o.get("active_slice") or ""
+    owned = owns(o) or set()
+    return max((r["ts"] for r in o.get("retold") or []
+                if r.get("scope") != "maintenance" and r.get("changed") and r.get("ts") is not None
+                and (not sid or r.get("slice") == sid or not owned.isdisjoint(r["changed"]))), default=None)
+
+
+def current_defects(o: dict) -> list[str]:
+    sid = o.get("active_slice") or ""
+    cutoff = design_cutoff(o)
+    pending = {(w.get("ts"), w["text"]) for w in o.get("defects_pending") or []}
+    return [w["text"] for w in o.get("told") or []
+            if w.get("defect") and (not sid or w.get("slice") == sid)
+            and (cutoff is None or w.get("ts") is None or w["ts"] > cutoff or (w["ts"], w["text"]) in pending)]

@@ -36,6 +36,8 @@ import gpu_queue
 import owner_data
 import disk_guard
 
+from . import oneshot_omm_triage as triage
+from . import oneshot_dev_session
 from . import (oneshot, oneshot_build, oneshot_escalate, oneshot_measure_app as product, oneshot_measure_episodes,
                oneshot_needs, oneshot_owner_data, oneshot_logs, oneshot_publish, oneshot_spec, release,
                runtime, specs, work)
@@ -84,7 +86,8 @@ def measurement_base(spec, base):
     if inherited:   # `oneshot_build.built_env`, its design secrets read strictly
         android = "android" in oneshot_build.kinds_of(spec["oneshot"])
         base = oneshot_needs.gate_env(spec, oneshot_build.oneshot_android.build_env() if android else None, True)
-    return {**(os.environ if base is None else base), **(colab_runner.env_vars() if inherited else {})}
+    env = {**(os.environ if base is None else base), **(colab_runner.env_vars() if inherited else {})}
+    return {k: v for k, v in env.items() if k.upper() not in product.DEV_ENV | {"ONESHOT_DEV_LOCK_HASH"}}
 
 
 def env_of(spec: dict, plan: dict, base: dict | None = None) -> tuple[dict, dict[str, str]]:
@@ -190,6 +193,18 @@ def chapter_plan(spec, record, reader=None):
     return pipeline_map.bound(specs.SPECS, spec, record["head"], plan)
 
 
+def triage_context(spec, head=None):
+    if not head:
+        return specs.SPECS, oneshot_spec.store(spec["repo"]).folder
+    plan = chapter_plan(spec, {"head": head})
+    if oneshot_spec.PIPELINE:
+        oneshot_spec.PIPELINE.ensure(spec, head, plan)
+    return plan
+
+
+triage.context_for = triage_context
+
+
 def repair_target(spec, folder):
     o = spec["oneshot"]
     last = (o.get("measures") or [{}])[-1]
@@ -198,6 +213,10 @@ def repair_target(spec, folder):
         board = chapters.load_workbench(specs.SPECS, spec["repo"])
         return chapters.diagnosis(spec, last, base, board, chapter_plan)["root_cause"]
     return None
+
+
+def stage_checkpoints(cache, plan, folder, hide):
+    return stages.with_checkpoints(cache, plan, folder, hide) if plan.get("dev_ui") else cache
 
 
 def prepare_stages(spec, tree, store, env, plan, record, requested):
@@ -242,6 +261,7 @@ def measure(repo: str, mode: str | None = None, chapter_id: str | None = None) -
 
     from . import oneshot_review   # it imports this module
 
+    oneshot_dev_session.close(repo)   # Join the inspection thread outside the launch lock.
     halt = HALTS.setdefault(repo, Halted())   # `start` made a fresh one: a stop pressed since still holds
 
     def body(store, spec, tree):
@@ -302,10 +322,12 @@ def measure(repo: str, mode: str | None = None, chapter_id: str | None = None) -
             watch.close()
             raise
         # The card's while it runs, this worker's alone (`halt`, fresh per start): its cut-off once the script starts.
+        cache = stage_checkpoints(cache, plan, store.folder, hide)
         RUNNING[repo] = {"n": n, "head": o["built_head"], "mode": how, "ts": record["ts"], "cut": None, "ended": False,
                          "halt": halt, "capture": chapters.Capture(), "stage_cache": cache,
                          "chapter_id": record.get("chapter_id"), "manual": record.get("manual", False),
-                         "cached_chapters": record.get("cached_chapters", [])}
+                         "cached_chapters": record.get("cached_chapters", []),
+                         "raw_dir": raw, "stage_out": raw / "stages", "out_dir": out}
         data = product.folder(now) / "data" if "app" in plan and how == "auto" else None   # the build's next note
         logs = oneshot_logs.at_start(data) if data else {}
         # One product launch holds the lease for the entire retry sequence.
@@ -315,6 +337,7 @@ def measure(repo: str, mode: str | None = None, chapter_id: str | None = None) -
         try:
             with gpu_queue.launched(f"measure {n}", halt, floor=how != "owner", ram_gb=None if how == "owner" else ram or None,
                                     ahead=lambda wait: RUNNING[repo].update(gpu=wait)) as holder, \
+                    oneshot_dev_session.session(now, plan, env, hide, raw, True, store.folder), \
                     product.started(now, plan, tree, env, halt, raw / "serve.log", hide, how,
                                     (passed or {}).get("build"), holder=holder, desktop=episode_desktop) as build:
                 if build:   # the frozen copy measured: the owner's measurement starts this one, never a new one
@@ -616,10 +639,10 @@ def fixing(spec: dict) -> str:
                  "what belongs to the build, or undo it, and finish the turn; the build check and a new measurement "
                  "follow.\n\n") + oneshot_build.build_text(spec))
     last = (o.get("measures") or [None])[-1]
-    if not last or last["head"] != o.get("built_head"):
-        return ""
+    if (repair := interrupted_repair(spec, o, last)) is not None:
+        return repair
     folder = chapters.run_folder(oneshot_spec.store(spec["repo"]).folder / "measure", last)
-    if last["status"] in ("failed", "input"):
+    if last.get("status") in ("failed", "input"):
         auto, bad = last.get("mode") == "auto", last.get("input_error")
         # The text this measurement gave the script, masked when kept (`keep_given`): a sentence where a value was
         # asked is the owner saying what they mean.
@@ -1060,3 +1083,14 @@ oneshot_needs.INPUT_PLAN = input_plan
 oneshot_needs.CHANGED.append(secret_changed)
 oneshot_spec.SHEETS.add("measure")
 oneshot_spec.WAITS.add("measure")
+
+
+def interrupted_repair(spec, o, last):
+    if last_cut(o) or not last or last["head"] != o.get("built_head"):
+        if not (o.get("fix") == "measure" or chapters.current_defects(o)):
+            return ""
+        record = triage.latest(o)
+        base = oneshot_spec.store(spec["repo"]).folder / "measure"
+        note = chapters.repair_note(spec, record, chapters.run_folder(base, record), specs.SPECS, chapter_plan) if record else ""
+        return note + cut_text(spec) + oneshot_build.build_text(spec)
+    return None

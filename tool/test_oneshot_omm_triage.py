@@ -1,0 +1,198 @@
+"""Step 28. Evidence-backed attribution without writing the product tree."""
+
+import json
+import shutil
+
+import pytest
+
+from main import oneshot_omm_triage as triage, oneshot_measure as measure, oneshot_chapters as chapters
+from oneshot_fixtures import git, write
+from test_oneshot_spec import fenced
+from test_oneshot_chapters import api  # noqa: F401
+
+
+def test_upstream_evidence_and_ambiguity(api, monkeypatch):  # noqa: F811
+    _, folder, spec, plan = api
+    record = spec["oneshot"]["measures"][-1]
+    record["owner"] = dict(approve=False, note="leaking")
+    spec["oneshot"]["fix"] = "measure"
+    monkeypatch.setattr(measure, "planned", lambda *a: plan)
+    (folder / "serve.log").write_text("sample", encoding="utf8")
+    analysis = chapters.analyze_chapters(chapters.derive_chapters(plan, spec), plan, record, spec=spec)
+    assert analysis["triage_required"] and not analysis["root_cause"] and triage.pending(spec)
+    assert "parse" in triage.pipeline_context(spec) and "serve.log" in triage.prompt(spec)
+    proof = dict(root_cause="parse", checked_upstream=[dict(node="parse", evidence="serve.log sample", verdict="fault")],
+                 why="분리 단계에서 누락", owns_touched=["parse/file.py"], ambiguous=False)
+    for bad in (None, {**proof, "root_cause": "missing"}, {**proof, "root_cause": "final-verify"},
+                {**proof, "checked_upstream": []}, {**proof, "ambiguous": True}):
+        with pytest.raises(ValueError):
+            triage.check(spec, "", bad, ["parse/file.py"])
+    fields = triage.check(spec, "", proof, ["parse/file.py"])
+    assert fields["last_diagnosis"] == fields["measures"][-1]["diagnosis"] == proof
+    spec["oneshot"].update(fields)
+    assert not triage.pending(spec)
+    proof.update(ambiguous=True, owns_touched=[])
+    assert triage.pending(spec)
+    proof["checked_upstream"][0]["verdict"] = "ok"
+    proof["checked_upstream"].append(dict(node="summarize", evidence="serve.log sample", verdict="fault"))
+    choices = dict(question="어디인가요?", options=[dict(label="parse"), dict(label="summarize")])
+    assert triage.check(spec, "```choices\n" + json.dumps(choices) + "\n```", proof, [])["last_diagnosis"]["ambiguous"]
+    assert not (folder.parent.parent / ".omm").exists()
+    assert not triage.pipeline_context(spec, max_bytes=2)
+    compact = triage.pipeline_context(spec, max_bytes=240)
+    assert len(compact.encode()) <= 240 and isinstance(json.loads(compact.splitlines()[-1]), dict)
+    with pytest.raises(ValueError, match="choices"):
+        triage.check(spec, "```choices\n" + json.dumps(choices).replace("parse", "unrelated") + "\n```", proof, [])
+
+
+def test_cut_and_different_head(api, monkeypatch):  # noqa: F811
+    _, folder, spec, plan = api
+    o = spec["oneshot"]
+    monkeypatch.setattr(measure, "planned", lambda *a: plan)
+    monkeypatch.setattr(measure.oneshot_build, "build_text", triage.prompt)
+    o.update(fix="measure", told=[dict(defect=True, text="noise")])
+    for key in ("cut_measures", "measures"):
+        o["measures"], o["cut_measures"] = [], []
+        o[key] = [dict(n=1, head="abc" if key == "cut_measures" else "old", why="stop", folder=folder.name)]
+        text = measure.fixing(spec)
+        assert text.count(".omm/pipeline/bindings.json") == 1 and "oneshot-diagnosis" in text
+
+
+def test_all_repair_prompts_use_the_current_pipeline(api, monkeypatch):  # noqa: F811
+    from pathlib import Path
+    from threading import Lock
+    from types import SimpleNamespace
+
+    from main import oneshot_tell as tell
+    from test_oneshot_measure import PROFILE
+
+    _, folder, spec, plan = api
+    build = measure.oneshot_build
+    o = spec["oneshot"]
+    o.update(intent=dict(kind="webapp"), profile=PROFILE, sentence="demo", gate="test", stage="measure",
+             told=[dict(defect=True, text="missing audio", ts=1)], measures=[])
+    monkeypatch.setattr(measure, "planned", lambda *a: plan)
+    monkeypatch.setattr(measure.oneshot_spec, "saved", lambda repo, oneshot: o.update(oneshot) or spec)
+    sent = []
+    monkeypatch.setattr(build, "send", lambda repo, stage, text: sent.append(text))
+    sent.append(build.build_text(spec))
+    sent.append(tell.rewrite_prompt(spec, ["missing audio"], "webapp", review=False, answered_review=False))
+    tell.mend("demo")()
+    chat = SimpleNamespace(id="c", parent_id=None, steer=lambda text: sent.append(text) or True)
+    run = SimpleNamespace(repo="demo", done=False, chat=chat, wake=Lock(), put=lambda event: None)
+    monkeypatch.setattr(build, "Turn", SimpleNamespace)
+    monkeypatch.setattr(tell.work, "attached", lambda _: run)
+    assert tell.steered(spec, "missing audio", defect=True)
+    assert len(sent) == 4
+    for text in sent:
+        assert text.count(".omm/pipeline/bindings.json") == 1
+        assert "parse" in text and "summarize" in text
+    assert not (Path(spec["worktree"]) / ".omm").exists()
+
+
+def test_repair_includes_regressions_without_crossing_ownership(api):  # noqa: F811
+    _, _, _, plan = api
+    rows = {r["id"]: r for r in plan["chapters"]}
+    rows["summarize"]["owns"].extend(["tests/summary.py", "parse/shared.py"])
+
+    def verify(*paths):
+        triage.verify_scope({"ambiguous": False}, "parse", rows, {"parse": "fault"}, paths, paths, "")
+
+    for name in ("tests/case.py", "pkg/test/a.ts", "__tests__/b.ts", "test_parse.py", "parse_test.py",
+                 "x.test.jsx", "x.spec.ts", "parser_test.rs", "parser_test.go"):
+        verify("parse/code.py", name)
+    verify("parse/shared.py")
+    for paths in (["test_parse.py"], ["parse/code.py", "unowned.py"], ["parse/code.py", "summarize/code.py"],
+                  ["parse/code.py", "tests/summary.py"], ["parse/code.py", "summarize/test_x.py"]):
+        with pytest.raises(ValueError, match="owns"):
+            verify(*paths)
+
+
+@pytest.mark.parametrize("source", ["report", "failure", "ran", "unknown"])
+def test_final_verification_checks_relevant_episodes_and_shared_nodes(api, monkeypatch, source):  # noqa: F811
+    _, folder, spec, plan = api
+    o = spec["oneshot"]
+    last = triage.latest(o)
+    plan["chapters"].extend([dict(id="other", episode="later"), dict(id="shared")])
+    monkeypatch.setattr(measure, "planned", lambda *a: plan)
+    (folder / "serve.log").write_text("ok", encoding="utf8")
+    if source != "unknown":
+        last["episodes"] = [dict(id="main")]
+    if source in ("report", "failure"):
+        last["episodes"].append(dict(id="later"))
+        last["episode"] = "main"
+    if source == "report":
+        last["episode"] = "later"
+        o["told"] = [dict(text="noise", defect=True, episode_id="main")]
+    checks = [dict(node=k, evidence="serve.log", verdict="ok") for k in ("parse", "summarize", "shared")]
+    proof = dict(root_cause="final-verify", checked_upstream=checks, why="상류 통과", owns_touched=[], ambiguous=False)
+    for omitted in ("summarize", "shared"):
+        with pytest.raises(ValueError, match="final-verify"):
+            triage.check(spec, "", dict(proof, checked_upstream=[c for c in checks if c["node"] != omitted]), [])
+    if source == "unknown":
+        with pytest.raises(ValueError, match="final-verify"):
+            triage.check(spec, "", proof, [])
+        checks.append(dict(node="other", evidence="serve.log", verdict="ok"))
+    assert triage.check(spec, "", proof, [])["last_diagnosis"] == proof
+
+
+def test_pin_cannot_hide_a_new_failure_with_the_same_number(api):  # noqa: F811
+    _, _, spec, _ = api
+    o = spec["oneshot"]
+    o["fix"] = "measure"
+    record = o["measures"][-1]
+    record.update(owner={"approve": False})
+    board = chapters.load_workbench("demo")
+    board["pinned_causes"]["2"] = dict(chapter_id="parse", head="abc")
+    chapters.save_workbench("demo", board)
+    assert not triage.pending(spec)
+    record["head"] = o["built_head"] = "new"
+    assert triage.pending(spec)
+
+
+@pytest.mark.parametrize("first", ["parse/file.py", "summarize/file.py", "empty"])
+def test_retry_checks_the_entire_repair(api, first, oneshot_base, tmp_path, monkeypatch):  # noqa: F811
+    _, folder, spec, plan = api
+    build = measure.oneshot_build
+    base, identity = oneshot_base
+    tree = shutil.copytree(base, tmp_path / "repair")
+    for name, value in identity.items():
+        monkeypatch.setenv(name, value)
+    monkeypatch.setattr(measure, "planned", lambda *a: plan)
+    (folder / "serve.log").write_text("sample", encoding="utf8")
+    spec["worktree"] = str(tree)
+    o = spec["oneshot"]
+    o.update(fix="measure", built_head=build.head(tree))
+    o["measures"][-1].update(head=o["built_head"], owner={"approve": False})
+    write(tree, "contract.py", "contract")
+    git(tree, "add", "-A")
+    git(tree, "commit", "-qm", "Retell contract")
+    o["tests_head"] = build.head(tree)
+    if first != "empty":
+        write(tree, first, "one")
+        git(tree, "add", "-A")
+    git(tree, "commit", "--allow-empty", "-qm", "First attempt")
+    o["turn_head"] = build.head(tree)
+    proof = dict(root_cause="parse", checked_upstream=[dict(node="parse", evidence="serve.log sample", verdict="fault")],
+                 why="분리 단계에서 누락", owns_touched=[], ambiguous=first == "empty")
+    if first == "empty":
+        proof["checked_upstream"][0]["verdict"] = "ok"
+        proof["checked_upstream"].append(dict(node="summarize", evidence="serve.log sample", verdict="fault"))
+        choices = dict(question="어디인가요?", options=[dict(label="parse"), dict(label="summarize")])
+        final = fenced("oneshot-diagnosis", proof) + fenced("choices", choices)
+        assert "코드를 바꾸지" in build.ambiguity("build", final, spec, tree, "")
+        return
+    second = "tests/test_parse.py" if first.startswith("parse/") else "parse/file.py"
+    write(tree, second, "two")
+    git(tree, "add", "-A")
+    git(tree, "commit", "-qm", "Second attempt")
+    proof["owns_touched"] = [first, second]
+    final = fenced("oneshot-diagnosis", proof)
+    if first.startswith("parse/"):
+        assert build.diagnosis_fields(spec, final, tree)["last_diagnosis"] == proof
+    else:
+        with pytest.raises(ValueError, match="owns 및"):
+            build.diagnosis_fields(spec, final, tree)
+        proof["owns_touched"] = [second]
+        with pytest.raises(ValueError, match="owns_touched"):
+            build.diagnosis_fields(spec, fenced("oneshot-diagnosis", proof), tree)

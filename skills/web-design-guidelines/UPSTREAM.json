@@ -1,0 +1,14 @@
+{
+  "repo": "vercel-labs/agent-skills",
+  "commit": "18e8440f8e9eebe072fe1617bf19af957e942a97",
+  "source_path": "skills/web-design-guidelines",
+  "license": "MIT",
+  "fetched_at": "2026-12-21T03:29:43.215335+00:00",
+  "license_repo": "vercel-labs/web-interface-guidelines",
+  "license_commit": "434b7f91364665f2f733b310ec54809bf8f37937",
+  "sha256": {
+    "LICENSE": "6cd1609c9c12233507cdd2ce0d32e9a721e3c27494951be06b90090deeeb7af2",
+    "references/command.md": "d246b026f4f29b5823a9cc857f9edf3d2507002e055e32040cadeaf3b38e0234",
+    "SKILL.md": "360b1240acfffa95e76373db9f837a1f28aba8f6d4c361e3d588be0eaefaa070"
+  }
+}

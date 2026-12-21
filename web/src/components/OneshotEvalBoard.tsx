@@ -1,5 +1,7 @@
 import { OneshotChapters } from './OneshotChapters'
-import { type ReactNode, useState } from 'react'
+import { Btn } from './Modal'
+import { type Inspection } from '@/lib/oneshot'
+import { type ReactNode, useEffect, useState } from 'react'
 import { api, type AiEvaluation, type EvalTrack, type MeasureRun, type MeasureView, type Metric, type SpecView } from '@/lib/oneshot'
 import { cn } from '@/lib/utils'
 
@@ -160,6 +162,36 @@ function OwnerGate({ measure, active, due }: { measure: MeasureView; active?: Ev
   </section>
 }
 
+function InspectionControls({ repo, head, live }: { repo: string; head: string; live: boolean }) {
+  const [state, show] = useState<Inspection>()
+  const [error, fail] = useState('')
+  const [pending, wait] = useState(false)
+  useEffect(() => {
+    let active = true
+    const load = () => void api.inspection(repo).then(v => { if (active) show(v) }).catch(() => {})
+    load()
+    const timer = setInterval(load, 4000)
+    return () => { active = false; clearInterval(timer) }
+  }, [repo, head, live])
+  const close = state?.open && !state.attached_to_measurement
+  async function toggle() {
+    wait(true)
+    fail('')
+    try {
+      const result = await api.inspection(repo, close ? 'close' : 'open', head)
+      show(result)
+      if (result.url && result.open) window.open(result.url, '_blank', 'noopener,noreferrer')
+    } catch (e) { fail(String(e)) } finally { wait(false) }
+  }
+  return <div className="flex min-w-0 flex-wrap items-center gap-2">
+    <Btn disabled={pending} onClick={() => void toggle()}>{close ? '개발자 점검 창 닫기' : '개발자 점검 창 열기'}</Btn>
+    {pending && <span role="status">처리 중…</span>}
+    {state?.attached_to_measurement && <span className="text-progress">실측 창에서 점검 중</span>}
+    {state?.url && <a href={state.url} target="_blank" rel="noreferrer" className="text-ok underline">점검 화면 보기</a>}
+    {error && <p role="alert" className="text-warn">{error}</p>}
+  </div>
+}
+
 export function OneshotEvalBoard({ view, act, busy, action }: {
   view: SpecView; action?: ReactNode; act?: (fn: () => Promise<SpecView>) => Promise<boolean>; busy?: boolean
 }) {
@@ -184,6 +216,7 @@ export function OneshotEvalBoard({ view, act, busy, action }: {
     <div className="flex flex-wrap items-baseline justify-between gap-2 px-4 pt-4">
       <h2 className="text-[15px] font-semibold">평가 관제 보드</h2>
       {action}
+      {m.head && m.plan && <InspectionControls repo={view.repo} head={m.head} live={!!m.running} />}
       {pipeline && <p className={due ? 'font-semibold text-wait' : 'text-muted-foreground'}>
         {due ? '지금 주인 확인 필요' : active?.owner_gate_summary || '전체 통과 후 주인 확인'}</p>}
       {spend && <p className="tabular-nums text-muted-foreground">

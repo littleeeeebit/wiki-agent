@@ -4,12 +4,14 @@ from __future__ import annotations
 
 import secrets
 import time
+from pathlib import Path
 from typing import Literal
 
 from fastapi import APIRouter, HTTPException
 from fastapi.responses import FileResponse, PlainTextResponse
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, model_validator
 
+from . import oneshot_dev_session
 from . import oneshot, oneshot_measure, oneshot_chapter_engine as engine, oneshot_pipeline as pipeline, oneshot_spec, specs
 from .oneshot_chapter_engine import (MEDIA, TEXT, analyze_chapters, derive_chapters, document,
                                      pin_key, preview, results, retained_artifacts, safe_file, tasks)
@@ -33,11 +35,11 @@ def selected(spec, run_n):
     o = spec["oneshot"]
     runs = o.get("measures") or []
     live = RUNNING.get(spec["repo"]) if o.get("working") == "measure" else None
-    if live and live.get("head") == o.get("built_head") and run_n in (None, live["n"]):
+    if live and live.get("head") == o.get("built_head") and run_n in (None, 0, live["n"]):
         if live.get("manual"):
             return {**live, "n": None}, live
         return live, live
-    if run_n is None:
+    if run_n in (0, None):
         if cut := last_cut(o):
             return {**cut, "n": None}, None
         if runs and runs[-1]["head"] == o.get("built_head"):
@@ -64,9 +66,36 @@ def context(spec, run_n):
         if live:
             raise HTTPException(409, "실측 입력값을 확인해 주세요.") from exc
         return record, None, plan, None, {}  # No file reads when the masking values are unavailable.
-    if live and "app" in plan:
-        live = {**live, "tasks": tasks(document(product.folder(spec), "data/oneshot-state.json"))}
+    if live:
+        hide.update(oneshot_dev_session.masks(spec["repo"]))
+        base = live.get("raw_dir")
+        live = {**live, "chapter_results": {**live.get("chapter_results", {}), **results(base)}}
+        if "app" in plan:
+            live["tasks"] = tasks(document(product.folder(spec), "data/oneshot-state.json"))
+        return record, live, plan, base, hide
     return record, live, plan, directory(spec["repo"], record), hide
+
+
+def available(base, row, live, hide):
+    if not live:
+        yield from retained_artifacts(base, row, results(base).get(row["id"], {}), hide)
+        return
+    result = live["chapter_results"].get(row["id"], {})
+    if not isinstance(result.get("ok"), bool):
+        return
+    seen = set()
+    try:
+        for item in engine.stage_artifacts(base, row, result, hide):
+            seen.add(item["name"])
+            yield item
+    except OSError:
+        pass  # The episode may have moved its output into capture.
+    capture = live.get("capture")
+    if capture and (temp := capture.temp):
+        for item in capture.rows.get(row["id"], {}).get("artifacts", []):
+            if item["name"] not in seen:
+                seen.add(item["name"])
+                yield {**item, "path": Path(item["path"]).name, "captured": temp.name}
 
 
 def inspect_run(repo, run_n):
@@ -82,11 +111,18 @@ def inspect_run(repo, run_n):
     previous = next((r for r in reversed(runs) if r.get("n", 0) < (record.get("n") or len(runs)+1)), {})
     before = {m["id"]: m.get("value") for m in previous.get("metrics") or []}
     measured = {m["id"]: m for m in record.get("metrics") or []}
+    declared = {r["id"]: r for r in rows}
     for row in analysis["chapters"]:
+        if live:
+            row["artifacts"] = list(available(base, declared.get(row["id"], row), live, hide))
+            for item in row["artifacts"]:
+                item.pop("captured", None)
         row["standalone"] = bool(row.pop("stage_command", "")) and not plan.get('display_only')
         row["readings"] = [dict(id=k, value=measured[k].get("value"), ok=measured[k].get("ok"), previous=before.get(k))
                            for k in row["metrics"] if k in measured]
-    return dict(**analysis, generation=generation, pages=list(pipeline.pages(analysis["chapters"], plan)),
+    o = spec["oneshot"]
+    feedback = [w for w in o.get("told", []) if w.get("source") == "dev_ui"]
+    return dict(**analysis, last_diagnosis=o.get("last_diagnosis"), feedback=feedback[-5:], generation=generation, pages=list(pipeline.pages(analysis["chapters"], plan)),
                 head=record["head"], run_n=record.get("n"), focus_cases=board["focus_cases"])
 
 
@@ -96,20 +132,54 @@ def view(repo: str, run_n: int | None = None):
     return inspect_run(repo, run_n)
 
 
+class LiveMedia(FileResponse):
+    """Defer headers until the file is open, since capture may move after stat."""
+
+    async def __call__(self, scope, receive, send):
+        pending, started = None, False
+
+        async def forward(message):
+            nonlocal pending, started
+            if message["type"] == "http.response.start":
+                pending = message
+                return
+            if pending:
+                headers, pending = pending, None
+                await send(headers)
+                started = True
+            await send(message)
+
+        try:
+            await super().__call__({**scope, "extensions": {}}, receive, forward)
+        except (OSError, RuntimeError) as exc:
+            # Starlette can wrap the open failure before producing any headers.
+            if started or (isinstance(exc, RuntimeError) and not isinstance(exc.__context__, OSError)
+                           and not isinstance(exc.__cause__, OSError) and "does not exist" not in str(exc)):
+                raise
+            await PlainTextResponse("해당 산출물이 없습니다.", status_code=404)(scope, receive, send)
+
+
 @router.get("/{run_n}/{chapter_id}/artifact/{name}")
 @in_lane
 def artifact(repo: str, run_n: int, chapter_id: str, name: str):
     spec = oneshot_spec.spec_of(repo)
-    record, _, plan, base, hide = context(spec, run_n)
-    chapter = next((c for c in derive_chapters(plan, spec, record, base) if c["id"] == chapter_id), None)
+    record, live, plan, base, hide = context(spec, run_n)
+    chapter = next((c for c in derive_chapters(plan, spec, live or record, base) if c["id"] == chapter_id), None)
     if chapter:
-        for item in retained_artifacts(base, chapter, results(base).get(chapter_id, {}), hide):
-            if item["name"] != name or not (file := safe_file(base, item["path"])):
+        for item in available(base, chapter, live, hide):
+            if item["name"] != name or not (file := safe_file(item.get("captured", base), item["path"])):
                 continue
             headers = {"X-Content-Type-Options": "nosniff", "Cache-Control": "no-store"}
-            if file.suffix.lower() in TEXT:
-                return PlainTextResponse(preview(file, hide), headers=headers)
-            return FileResponse(file, media_type=MEDIA[file.suffix.lower()], headers=headers)
+            try:
+                info = file.stat()
+                if not 0 < info.st_size <= engine.MAX_CLIP:
+                    continue
+                if file.suffix.lower() in TEXT:
+                    return PlainTextResponse(preview(file, hide), headers=headers)
+                response = LiveMedia if live else FileResponse
+                return response(file, media_type=MEDIA[file.suffix.lower()], headers=headers, stat_result=info)
+            except OSError:
+                break  # Finalization moved the capture between lookup and read.
     raise HTTPException(404, "해당 산출물이 없습니다.")
 
 
@@ -194,17 +264,18 @@ def validate_target(repo, n, chapter_id, episode=None):
         raise HTTPException(422, "챕터를 확인해 주세요.")
     if n is not None and record.get("manual"):
         raise HTTPException(422, "단독 테스트에는 원인을 고정할 수 없습니다.")
-    if episode and (episode not in [e["id"] for e in plan["episodes"]] or row.get("episode", episode) != episode):
+    if episode and (episode not in [e["id"] for e in plan["episodes"]] or row and row.get("episode", episode) != episode):
         raise HTTPException(422, "에피소드를 확인해 주세요.")
     n = record.get("n")
-    return n, pin_key(spec, n)
+    completed = record.get("head") if not live and n and record in spec["oneshot"].get("measures", []) else None
+    return n, pin_key(spec, n), completed
 
 
 @router.post("/focus")
 @in_lane
 def add(repo: str, body: Focus):
-    n, key = validate_target(repo, body.source_run_n, body.chapter_id, body.episode_id)
-    if body.pin_as_root_cause and not n:
+    n, key, head = validate_target(repo, body.source_run_n, body.chapter_id, body.episode_id)
+    if body.pin_as_root_cause and not head:
         raise HTTPException(422, "실측 후 원인을 고정할 수 있습니다.")
     with engine.workbench_lock:
         board = load_workbench(repo)
@@ -212,7 +283,7 @@ def add(repo: str, body: Focus):
         case.update(id="fc_" + secrets.token_hex(6), status="active", created_at=time.time(), source_run_n=n)
         board["focus_cases"].append(case)
         if body.pin_as_root_cause:
-            board["pinned_causes"][key] = {"chapter_id": body.chapter_id, "note": body.symptom}
+            board["pinned_causes"][key] = {"chapter_id": body.chapter_id, "note": body.symptom, "head": head}
         save_workbench(repo, board)
     return inspect_run(repo, n)
 
@@ -252,12 +323,14 @@ def delete(repo: str, case_id: str, run_n: int | None = None):
 @router.post("/pin-cause")
 @in_lane
 def pin(repo: str, body: Pin):
-    _, key = validate_target(repo, body.run_n, body.chapter_id)
+    _, key, head = validate_target(repo, body.run_n, body.chapter_id)
+    if not head:
+        raise HTTPException(422, "실측 후 원인을 고정할 수 있습니다.")
     with engine.workbench_lock:
         board = load_workbench(repo)
         if body.chapter_id is None:
             board["pinned_causes"].pop(key, None)
         else:
-            board["pinned_causes"][key] = body.model_dump()
+            board["pinned_causes"][key] = dict(body.model_dump(), head=head)
         save_workbench(repo, board)
     return inspect_run(repo, body.run_n)

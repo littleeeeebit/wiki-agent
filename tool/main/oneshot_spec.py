@@ -20,6 +20,7 @@ from pydantic import BaseModel, StrictBool
 
 from common import within as within
 
+from . import oneshot_dev_lock
 from . import oneshot, oneshot_brief as brief, oneshot_owner_files, oneshot_sheet as sheet, oneshot_slice, specs, work
 from .oneshot_contract import design_prompt
 from .oneshot_profile import (STAGE_ORDER, current, environment, held, kind_of, kinds_of, supported, stacked, tooled,
@@ -871,6 +872,7 @@ def _view(spec: dict) -> dict:
         out["sheet"] = sheet.sheet(spec)
         out["items"] = sheet.decidable(o["design"], spec.get("requirements") or [])
         out["brief"] = brief.shown(spec)
+    out["dev_lock"] = oneshot_dev_lock.status(spec)
     for more in VIEWS:
         out.update(more(spec))
     return out
