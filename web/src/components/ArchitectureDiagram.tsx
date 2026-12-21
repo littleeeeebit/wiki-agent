@@ -14,7 +14,7 @@ function layoutFlow(drawing: SVGSVGElement) {
   if (drawing.querySelector('g.cluster')) return
   const nodes = new Map<string, SVGGElement>()
   const incoming = new Map<string, Set<string>>()
-  let width = 350, height = 90
+  let width = 270, height = 100
   for (const node of drawing.querySelectorAll<SVGGElement>('g.node')) {
     const id = node.dataset.node
     const box = node.querySelector<SVGRectElement>(':scope > rect.label-container')
@@ -27,8 +27,12 @@ function layoutFlow(drawing: SVGSVGElement) {
   if (!nodes.size) return
 
   const links = []
-  const captions = new Map(Array.from(drawing.querySelectorAll<SVGGElement>('.edgeLabel [data-id]'),
-    (label) => [label.dataset.id, label.closest('.edgeLabel')]))
+  // Mermaid already measured the text. Detached SVGs cannot use getBBox().
+  const captions = new Map(Array.from(drawing.querySelectorAll<SVGGElement>('.edgeLabel [data-id]'), label => {
+    const rect = label.querySelector<SVGRectElement>('rect.background')
+    return [label.dataset.id, { group: label.closest('.edgeLabel'), width: rect?.width.baseVal.value ?? 0,
+      height: rect?.height.baseVal.value ?? 0 }] as const
+  }))
   for (const link of drawing.querySelectorAll<SVGPathElement>('path.flowchart-link')) {
     const key = link.dataset.id
     if (!key) return
@@ -71,14 +75,23 @@ function layoutFlow(drawing: SVGSVGElement) {
     }
   }
 
-  const pitch = height + 54
-  const span = Math.max(...rows.map(row => row.length)) * (width + 140)
+  const maxWidth = Math.max(...rows.map(row => row.length))
+  // A feedback edge or shortcut still needs the layered layout and an outside return path.
+  const chain = rows.length >= 2 && maxWidth === 1 && links.length === rows.length - 1
+  if (!chain) width = Math.max(350, width)
+  const columns = chain ? (rows.length === 4 ? 2 : Math.min(3, rows.length)) : maxWidth
+  const gap = Math.max(64, ...links.map(({ caption }) => (caption?.width ?? 0) + 32))
+  const pitch = height + Math.max(60, ...links.map(({ caption }) => (caption?.height ?? 0) + 32))
+  const span = chain ? columns * (width + gap) - gap : columns * (width + 140)
+  const depth = chain ? Math.ceil(rows.length / columns) : rows.length
   const centers = new Map<string, { x: number; y: number; rank: number }>()
   rows.forEach((row, rank) => row.forEach((id, index) => {
     const node = nodes.get(id)!
-    const x = span * (index + .5) / row.length
-    const y = pitch * (rank + .5)
-    centers.set(id, { x, y, rank })
+    const level = chain ? Math.floor(rank / columns) : rank
+    const column = level % 2 ? columns - 1 - rank % columns : rank % columns
+    const x = chain ? width / 2 + column * (width + gap) : span * (index + .5) / row.length
+    const y = pitch * (level + .5)
+    centers.set(id, { x, y, rank: level })
     node.setAttribute('transform', `translate(${x} ${y})`)
     const box = node.querySelector('rect.label-container')!
     box.setAttribute('width', String(width))
@@ -93,18 +106,23 @@ function layoutFlow(drawing: SVGSVGElement) {
     node.querySelector<SVGGElement>('g.label')?.style.setProperty('translate', '36px 0')
   }))
 
-  let left = 0, right = 0
+  let left = 0, right = 0, minX = 0, maxX = span
   for (const { link, from, to, caption } of links) {
     const a = centers.get(from)!, b = centers.get(to)!
     const side = Math.sign(b.x - a.x)
     const sy = a.y + height / 2, ey = b.y - height / 2 - 2
     const mid = (sy + ey) / 2
     let d: string, x: number, y: number
-    if (b.rank === a.rank + 1) {
+    const half = (caption?.width ?? 0) / 2
+    if (chain && a.rank === b.rank) {
+      d = `M${a.x + side * width / 2} ${a.y} H${b.x - side * (width / 2 + 2)}`
+      x = (a.x + b.x) / 2
+      y = a.y - (caption?.height ?? 0) / 2 - 8
+    } else if (b.rank === a.rank + 1) {
       const start = a.x + side * 50, end = b.x - side * 50
       const bend = Math.sign(end - start) * 12
       d = side ? `M${start} ${sy} V${mid-12} q0 12 ${bend} 12 H${end-bend} q${bend} 0 ${bend} 12 V${ey}` : `M${a.x} ${sy} V${ey}`
-      x = side ? (start + end) / 2 : a.x + 94
+      x = side ? (start + end) / 2 : a.x + (a.x > span / 2 ? -1 : 1) * (half + 12)
       y = mid
       link.style.strokeDasharray = link.classList.contains('edge-pattern-dotted') ? '4 4' : 'none'
     } else {
@@ -115,14 +133,16 @@ function layoutFlow(drawing: SVGSVGElement) {
       const exit = a.y + out * (height / 2 + 13)
       const entry = b.y - out * (height / 2 + 13)
       d = `M${a.x + sign*90} ${a.y + out*height/2} V${exit} H${x} V${entry} H${b.x + sign*90} V${b.y - out*(height/2 + 2)}`
+      x += sign * (half + 12)
       link.style.strokeDasharray = '5 5'
     }
     link.setAttribute('d', d)
     link.style.stroke = side < 0 ? 'var(--progress)' : side > 0 ? 'var(--added)' : 'var(--ui-accent)'
-    caption?.setAttribute('transform', `translate(${x} ${y})`)
+    minX = Math.min(minX, x - half)
+    maxX = Math.max(maxX, x + half)
+    caption?.group?.setAttribute('transform', `translate(${x} ${y})`)
   }
-  const margin = Math.max(left, right) * 36 + 68
-  drawing.setAttribute('viewBox', `${-margin} 0 ${span + 2 * margin} ${pitch * rows.length}`)
+  drawing.setAttribute('viewBox', `${minX - 18} 0 ${maxX - minX + 36} ${pitch * depth}`)
 }
 
 /** The fitted drawing is the minimum zoom; navigation only targets saved children. */

@@ -24,7 +24,11 @@ ties between ready stages. A cycle shows the path back to its start.
 
 The server generates a Korean OMM map in `raw/specs/<repo>/omm/<head>/pipeline/`
 on the first open or successful build. The architecture model or the spec
-model reads the source. Later builds send changed paths and affected nodes.
+model reads the source. Version 2 of `bindings.json` records the source DAG,
+short Korean flow labels and optional `edge_flows` keyed by predecessor ID.
+The first open replaces an older snapshot only after validation succeeds.
+A rejected answer gets one correction with the validation error. Later
+builds send changed paths and affected nodes from version 2 maps.
 The README turn can copy the map into an absent `.omm/pipeline/`. Each episode
 has a diagram and top-level stages can have detail diagrams. The dashboard
 uses the same graph layout. Select a node to inspect it or double-click to

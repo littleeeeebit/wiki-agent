@@ -689,6 +689,8 @@ html[data-native-shell="android"]:is([data-mobile-layout="portrait"], [data-mobi
 .architecture-diagram :is([data-kind=terminal],[data-kind=checklist]) {--tone:var(--progress)}
 .architecture-diagram [data-kind=event] {--tone:var(--wait)}
 .architecture-diagram g.node[data-kind] > rect.label-container {rx:12px}
+.architecture-diagram .edgeLabel rect.background {rx:5px}
+.architecture-diagram .edgeLabel {pointer-events:none}
 .pipeline-content {display:grid;gap:16px;grid-template-columns:minmax(0,2.25fr) minmax(260px,1fr)}
 .pipeline-content .architecture-diagram {height:clamp(360px,50dvh,620px)}
 .pipeline-content aside {max-height:calc(50dvh + 56px)}
@@ -700,7 +702,7 @@ html[data-native-shell="android"]:is([data-mobile-layout="portrait"], [data-mobi
 .pipeline .architecture-diagram [data-state] > rect {stroke-width:2px!important}
 .pipeline .architecture-diagram [aria-pressed=true] > rect {stroke-width:4px!important;filter:drop-shadow(0 0 5px var(--tone))}
 .pipeline .architecture-diagram button[aria-pressed=true] {outline:2px solid var(--tone);outline-offset:-2px}
-.pipeline .architecture-diagram .stage-badge {font-size:14px!important;font-weight:650;fill:var(--tone)!important}
+.pipeline .architecture-diagram .stage-badge {font-size:16px!important;font-weight:650;fill:var(--tone)!important}
 @container (max-width:620px) {
   .pipeline-content {grid-template-columns:minmax(0,1fr)}
   .pipeline-content aside {max-height:none}
