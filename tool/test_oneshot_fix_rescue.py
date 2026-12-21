@@ -267,13 +267,22 @@ def test_rescue_orders_core_and_follow_ups_by_calls(project):
     assert project.client.get(url, params={"core": ["M2"]}).json()["blockers"]
 
 
-@pytest.mark.parametrize("fault", ["checkout", "commit", "inventory", "save", "notification"])
-def test_failed_checkpoint_rolls_back_and_allows_retry(project, monkeypatch, fault):
+def test_failed_checkpoint_rolls_back_and_allows_retry(project, monkeypatch):
     ns = project
     before = monolith(ns)
     url = API + "/rescue"
     digest = ns.client.get(url).json()["digest"]
     worktrees = git(ns.repo, "worktree", "list", "--porcelain")
+    # Each retry must work on the very same checkout and preview as the failed attempt.
+    for fault in ("checkout", "commit", "inventory", "save", "notification"):
+        fail_checkpoint(ns, monkeypatch, fault, digest)
+        assert git(ns.repo, "worktree", "list", "--porcelain") == worktrees, fault
+        assert spec() == before and all(p.read_bytes() == content for p, content in ns.history.items()), fault
+        retry = ns.client.get(url).json()
+        assert not retry["blockers"] and retry["digest"] == digest, fault
+
+
+def fail_checkpoint(ns, monkeypatch, fault, digest):
     original = oneshot_rescue.git
 
     def fail_git(tree, *args):
@@ -293,10 +302,6 @@ def test_failed_checkpoint_rolls_back_and_allows_retry(project, monkeypatch, fau
         if fault == "notification":
             m.setattr(specs, "publish", fail_save)
         reject(ns, digest, oneshot_rescue.BRANCH if fault == "inventory" else fault)
-    assert git(ns.repo, "worktree", "list", "--porcelain") == worktrees
-    assert spec() == before and all(p.read_bytes() == content for p, content in ns.history.items())
-    retry = ns.client.get(url).json()
-    assert not retry["blockers"] and retry["digest"] == digest
 
 
 def test_rescue_rejects_dirty_missing_and_unmapped_without_writes(project):

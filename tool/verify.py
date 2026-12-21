@@ -560,7 +560,8 @@ def job_excerpt(lines, size):
     for line in lines:
         if re.fullmatch(r"_+ .+ _+", line):
             blocks.append([line])
-        elif line.startswith(("FAILED ", "FAIL ", "ERROR ")):
+        elif line.startswith(("FAILED ", "FAIL ", "ERROR ", "Windows test cost exceeds budget.")) or (
+                line.startswith("Windows suite cost:") and "'over_budget': True" in line):
             summary.append(line)
         elif re.search(r'^E\s+|^File ".+", line \d+|^.+\.py:\d+:|Error:|fatal:|##\[error\]|Actual value:|미등록 명령', line) \
                 and not line.startswith("##[error]Process completed with exit code"):
