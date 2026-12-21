@@ -631,7 +631,24 @@ def test_workflow_runs_only_requested_candidates_and_refuses_private_jobs():
     assert "npm --prefix web run build" in steps and "task_browser.py" in steps
 
 
-def test_windows_shards_cover_each_module_once_and_propagate_failure(tmp_path, monkeypatch):
+@pytest.fixture(params=[("bin", True), ("cmd", True), ("bin", False), ("custom", True)])
+def windows_git_path(tmp_path, monkeypatch, request):
+    folder, bundled = request.param
+    launcher = tmp_path / "Git" / folder
+    launcher.mkdir(parents=True)
+    (launcher / "git.exe").touch()
+    native = launcher.parent / "mingw64/bin"
+    if bundled:
+        native.mkdir(parents=True)
+        (native / "git.exe").touch()
+    path = [str(tmp_path), str(launcher)]
+    monkeypatch.setenv("PATH", os.pathsep.join(path))
+    if bundled and folder != "custom":
+        path.insert(1, str(native))
+    return os.pathsep.join(path)
+
+
+def test_windows_shards_cover_each_module_once_and_propagate_failure(tmp_path, monkeypatch, windows_git_path):
     import yaml
 
     root = Path(ci.__file__).resolve().parent.parent
@@ -648,7 +665,13 @@ def test_windows_shards_cover_each_module_once_and_propagate_failure(tmp_path, m
         path.touch()
     monkeypatch.chdir(tmp_path)
     calls = []
-    monkeypatch.setattr(subprocess, 'call', lambda args: calls.append(args) or 1)
+
+    def launch(args, *, env):
+        calls.append(args)
+        assert env["PATH"] == windows_git_path
+        return 1
+
+    monkeypatch.setattr(subprocess, 'call', launch)
     assert step['env']['PYTEST_SHARDS'] == '${{ strategy.job-total }}'
     monkeypatch.setenv('PYTEST_SHARDS', str(len(job['strategy']['matrix']['shard'])))
     monkeypatch.syspath_prepend(str(root))
