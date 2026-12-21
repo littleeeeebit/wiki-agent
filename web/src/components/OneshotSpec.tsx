@@ -10,7 +10,7 @@ import { Calls, Leaked, Needs } from '@/components/OneshotNeeds'
 import { PcApprove, PcResults } from '@/components/OneshotPc'
 import { sliceProgress, Tell, TELLS, Track } from '@/components/OneshotTrack'
 import { OneshotUiPanel } from '@/components/UiImprove'
-import type { Answered, RescuePreview, SlicePlan } from '@/lib/oneshot'
+import type { Answered, RescueOptions, RescuePreview, SlicePlan } from '@/lib/oneshot'
 import { api, owns, STOP, type Brief, type Decision, type Gate, type Handset, type Palette,
   type PhoneRound, type RunSummary, type SpecView, type Talk, type Tool, kindLabel,
   ownedNotice, toolText,
@@ -81,7 +81,7 @@ const error = (err: unknown) => String(err instanceof Error ? err.message : err)
 
 function canRescue(view: SpecView) {
   const o = view.oneshot
-  return !o.slices?.length && !o.rescue && !view.working && !o.inflight
+  return !o.slices?.length && !o.rescue
     && ['tests', 'build', 'measure', 'review', 'conflict'].includes(view.stage)
 }
 
@@ -116,16 +116,104 @@ function slicePlan(slices: SlicePlan[], open?: (name: string) => void) {
   )
 }
 
+function rescueOptions(plan: RescuePreview, options: RescueOptions, edit: (change: RescueOptions) => void) {
+  const { warnings, placements, defaults } = plan
+  const core = options.core ?? plan.core?.modules ?? []
+  const slices = plan.core ? [plan.core, ...(plan.follow_ups ?? [])] : []
+  const select = 'min-h-10 max-w-full rounded-md border border-border bg-background px-2 max-[560px]:min-h-11 max-[560px]:text-base'
+  const check = 'flex min-h-10 items-center gap-2 max-[560px]:min-h-11'
+  const flag = (key: 'slice_merge' | 'close_pr1' | 'adopt_drift' | 'commit_dirty', label: string, initial = false) =>
+    <label className={check}><input type="checkbox" checked={options[key] ?? initial}
+      onChange={e => edit({ [key]: e.target.checked })} />{label}</label>
+  const place = options.place ?? []
+  const add = options.add ?? [], drop = options.drop ?? []
+  const files = new Set(plan.files)
+  return <>
+    <div className="flex flex-wrap items-center gap-x-6 gap-y-2">
+      <label className="flex flex-wrap items-center gap-2">체크포인트
+        <select className={select} value={options.checkpoint ?? plan.checkpoint ?? ''}
+          onChange={e => edit({ checkpoint: e.target.value, add: [], drop: [] })}>
+          {plan.checkpoints.map(head => <option key={head} value={head}>{head.slice(0, 12)}</option>)}
+        </select>
+      </label>
+      <fieldset className="flex min-w-0 flex-wrap items-center gap-x-4">
+        <legend className="float-left me-3 leading-10">S1 핵심 모듈</legend>
+        {plan.modules.map(id => <label key={id} className={check}>
+          <input type="checkbox" checked={core.includes(id)} disabled={core.length === 1 && core.includes(id)}
+            onChange={e => edit({ core: e.target.checked ? [...core, id] : core.filter(x => x !== id), place: [], add: [], drop: [] })} />{id}
+        </label>)}
+      </fieldset>
+    </div>
+    <Fault text={plan.blockers.join('\n')} />
+    {plan.needs_repin && <details className="text-[13px]">
+      <summary className="cursor-pointer">계약 변경 {warnings.blob_diffs.length}개 · 연결되지 않은 사례 {warnings.unmapped_cases.length}개 · 미배정 테스트 {warnings.unassigned_tests.length}개</summary>
+      <p>{[...warnings.blob_diffs, ...warnings.unmapped_cases, ...warnings.unassigned_tests].join(', ')}</p>
+    </details>}
+    {slices.length > 0 && <>
+      {slicePlan(slices)}
+      <details>
+        <summary className="cursor-pointer">계약 파일 배치 {Object.keys(placements).length}개</summary>
+        <div className="mt-2 grid max-h-64 gap-1 overflow-y-auto">
+          {Object.entries(placements).map(([path, sid]) => {
+            const override = place.find(item => item.slice(item.indexOf(':') + 1) === path)
+            const others = place.filter(item => item !== override)
+            return <label key={path} className="flex items-center justify-between gap-2">
+              <code className="min-w-0 text-[12px]">{path}</code>
+              <select className={select} value={override?.split(':')[0] ?? ''}
+                onChange={e => edit({ place: e.target.value ? [...others, e.target.value + ':' + path] : others })}>
+                <option value="">자동 {override ? '' : sid}</option>
+                {slices.map(s => <option key={s.id}>{s.id}</option>)}
+              </select>
+            </label>
+          })}
+        </div>
+      </details>
+      <details>
+        <summary className="cursor-pointer">S1에 가져올 파일 {files.size}개</summary>
+        <div className="mt-2 max-h-64 overflow-y-auto">
+          {plan.available_files.map(path => {
+            const fixed = path.startsWith('docs/design/') || Object.hasOwn(placements, path)
+            const included = add.includes(path) || (files.has(path) && !drop.includes(path))
+            return <label key={path} className={check}>
+              <input type="checkbox" disabled={fixed} checked={included} onChange={() => edit({
+                add: included ? add.filter(p => p !== path) : [...add, path],
+                drop: included ? [...drop, path] : drop.filter(p => p !== path),
+              })} /><code className="min-w-0 text-[12px]">{path}</code>
+            </label>
+          })}
+        </div>
+      </details>
+    </>}
+    <div className="border-t border-border pt-2">
+      {!!warnings.dirty.length && <details>
+        <summary className="cursor-pointer">커밋하지 않은 변경 {warnings.dirty.length}개 · S1에서 제외</summary>
+        <pre className="max-h-40 overflow-auto font-mono text-[12px] whitespace-pre-wrap">{warnings.dirty.join('\n')}</pre>
+      </details>}
+      {flag('commit_dirty', '추적하지 않은 파일을 포함해 모든 변경을 oneshot-initial에 커밋')}
+      {flag('adopt_drift', '체크포인트의 계약을 채택하고 S1 테스트를 다시 고정')}
+      {flag('slice_merge', '리뷰와 검사를 통과한 백엔드 조각 PR 자동 머지', defaults.slice_merge)}
+      {defaults.close_pr1 && flag('close_pr1', '기존 PR #1에 S1 링크를 남기고 닫기', true)}
+    </div>
+    <p className="text-[13px] text-muted-foreground">기존 브랜치와 실측·리뷰 기록은 보존합니다. 새 브랜치에 S1 초안 PR을 열고 {options.adopt_drift ? '계약 테스트' : '빌드'}부터 이어갑니다.</p>
+  </>
+}
+
 export function OneshotSpec({ repo, onView }: { repo: string; onView?: (view: SpecView) => void }) {
   const [view, setView] = useState<SpecView | null>(null)
   const [fault, setFault] = useState('')
   const [busy, setBusy] = useState(false)
   const [preview, setPreview] = useState<RescuePreview | 'loading' | null>(null)
+  const [options, setOptions] = useState<RescueOptions>({})
+  const [refreshing, setRefreshing] = useState(false)
+  const [confirm, setConfirm] = useState<'stop' | 'pause' | null>(null)
   const rescueGeneration = useRef(0)
   const target = useRef('')
   const cancelPreview = useCallback(() => {
     rescueGeneration.current++
     setPreview(null)
+    setOptions({})
+    setConfirm(null)
+    setRefreshing(false)
   }, [])
 
   const acted = useRef(0)   // a read sent before the owner's last action finished never replaces what it returned
@@ -187,11 +275,11 @@ export function OneshotSpec({ repo, onView }: { repo: string; onView?: (view: Sp
   }, [read, tree])
 
   /** Whether the server took it: a refused answer stays in its box to be sent again. */
-  async function act(fn: () => Promise<SpecView>) {
+  async function act(fn: () => Promise<SpecView>, keepPlan = false) {
     if (writing.current) return false
     writing.current = true
     const mine = ++acted.current
-    cancelPreview()
+    if (!keepPlan) cancelPreview()
     setFault('')
     setBusy(true)
     try {
@@ -212,45 +300,75 @@ export function OneshotSpec({ repo, onView }: { repo: string; onView?: (view: Sp
     }
   }
 
-  async function inspect() {
+  const inspect = useCallback(async (next: RescueOptions) => {
     const mine = ++rescueGeneration.current
     setFault('')
-    setPreview('loading')
+    setConfirm(null)
+    setRefreshing(true)
+    setPreview(previous => previous ?? 'loading')
     try {
-      const plan = await api.rescuePreview(repo)
+      const plan = await api.rescuePreview(repo, next)
       if (mine === rescueGeneration.current) setPreview(plan)
     } catch (err) {
       if (mine !== rescueGeneration.current) return
       setPreview(null)
       setFault(error(err))
+    } finally {
+      if (mine === rescueGeneration.current) setRefreshing(false)
     }
-  }
+  }, [repo])
+
+  const planKey = JSON.stringify([view?.working, view?.oneshot.inflight?.turn, view?.oneshot.pause_for_rescue, view?.ending,
+    options.checkpoint, options.core, options.place, options.add, options.drop, options.adopt_drift])
+  const lastPlan = useRef(planKey)
+  useLayoutEffect(() => {
+    if (lastPlan.current !== planKey && preview && !busy) void inspect(options)
+    if (!busy) lastPlan.current = planKey
+  }, [planKey, preview, busy, inspect, options])
 
   if (!view) return <Top><p role="status" className="text-muted-foreground">{fault || '읽는 중…'}</p></Top>
   const o = view.oneshot
   const android = ['android', 'desktop'].includes(o.intent?.kind ?? '')   // the six parts (`oneshot_profile.parts`)
   const idle = !view.working && !view.stopped
+  const plan = preview && preview !== 'loading' ? preview : null
+  const active = plan?.active_turn
+  const edit = (change: RescueOptions) => {
+    setConfirm(null)
+    setOptions({ ...options, ...change })
+  }
+  const apply = () => plan && active && void act(() => api.rescue(repo, {
+    ...plan.defaults, ...options, digest: plan.digest, turn: active.turn, mode: active.running ? 'stop_and_apply' : 'now',
+  }))
+  const pause = () => active && void act(() => api.pauseRescue(repo, !active.pause_pending, active.turn), true)
+  const ready = plan?.digest && plan.core && !!plan.files?.length && !plan.blockers.length
   const backend = canRescue(view) ? (
     <section aria-label="체크포인트로 조각 분리" className="shrink-0 px-10 pt-4 wrap-anywhere max-[1500px]:px-7 max-[560px]:px-4">
-      {!preview ? <Btn disabled={busy} onClick={() => void inspect()}>체크포인트로 조각 나누기 · 미리보기</Btn> :
-        <div className="flex flex-col gap-3 rounded-md border border-border bg-card px-4 py-3">
-          {preview === 'loading' ? <p role="status">체크포인트 확인 중…</p> : <>
-            <Fault text={preview.blockers.join('\n')} />
-            {preview.core && <>
-              <h3 className="font-semibold">첫 조각과 후속 조각 · {preview.checkpoint?.slice(0, 12)} ({
-                preview.reason === 'built_head' ? '빌드 통과' : preview.reason === 'measure' ? '실측 승인' : '계약 테스트'})</h3>
-              {slicePlan([preview.core, ...(preview.follow_ups ?? [])])}
-              <details>
-                <summary className="cursor-pointer">S1에 가져올 파일 {preview.files?.length}개</summary>
-                <pre className="max-h-48 overflow-auto font-mono text-[12px] whitespace-pre-wrap">{preview.files?.join('\n')}</pre>
-              </details>
-              <p>기존 브랜치와 초안 PR, 실측·리뷰 기록은 그대로 둡니다. 새 브랜치에서 S1 초안 PR을 열고 빌드를 이어갑니다.</p>
-            </>}
-          </>}
-          <div className="flex flex-wrap gap-3">
-            <Btn onClick={cancelPreview}>취소</Btn>
-            {preview !== 'loading' && !preview.blockers.length && preview.core && !!preview.files?.length && preview.digest &&
-              <Btn tone="wait" disabled={busy} onClick={() => void act(() => api.rescue(repo, preview.digest))}>확인하고 조각 나누기</Btn>}
+      {!preview ? <Btn className={cn(GO, 'h-auto min-h-9 max-w-full py-2 whitespace-normal')} disabled={busy} onClick={() => void inspect(options)}>
+        {o.pause_for_rescue ? '이번 턴 뒤 멈춤 예약됨 · ' : ''}체크포인트로 조각 나누기 · 미리보기</Btn> :
+        <div className="flex max-h-[65dvh] flex-col overflow-y-auto rounded-md border border-border bg-card max-[1100px]:max-h-none">
+          <fieldset disabled={busy} className="flex min-w-0 shrink-0 flex-col gap-4 p-4">
+            <h3 className="font-heading text-[14px] font-semibold">첫 조각과 후속 조각
+              {plan && (plan.reason === 'built_head' ? ' · 빌드 통과' : plan.reason === 'measure' ? ' · 실측 승인' :
+                plan.reason === 'tests_head' ? ' · 계약 테스트' : '')}</h3>
+            {plan && rescueOptions(plan, options, edit)}
+          </fieldset>
+          <div className="sticky bottom-0 flex flex-wrap items-center gap-2 border-t border-border bg-card px-4 py-3">
+            {refreshing && <span role="status">체크포인트 확인 중…</span>}
+            {confirm && <p className="basis-full">{confirm === 'stop' ? '진행 중인 턴을 중단하고 지금 조각을 나눌까요?' :
+              '이번 턴을 마치고 멈출까요? 조각은 다시 확인한 뒤 나눕니다.'}</p>}
+            <Btn className={GO} disabled={busy} onClick={() => confirm ? setConfirm(null) : cancelPreview()}>취소</Btn>
+            {active?.running && !active.can_stop && !confirm &&
+              <Btn className={GO} disabled={busy || refreshing} onClick={() => void inspect(options)}>다시 확인</Btn>}
+            {active && (confirm ?
+              <Btn className={GO} tone="wait" disabled={busy || refreshing} onClick={confirm === 'stop' ? apply : pause}>
+                {confirm === 'stop' ? '중단하고 분리 확인' : '멈춤 예약 확인'}</Btn> :
+              active.running ? <>
+                {(active.working || active.turn) && <Btn className={GO} disabled={busy || refreshing}
+                  onClick={() => active.pause_pending ? pause() : setConfirm('pause')}>
+                  {active.pause_pending ? '멈춤 예약 취소' : '이번 턴이 끝나면 멈추기'}</Btn>}
+                <Btn className={GO} tone="wait" disabled={busy || refreshing || !ready || !active.can_stop}
+                  onClick={() => setConfirm('stop')}>현재 턴 중단하고 지금 나누기</Btn>
+              </> : ready && <Btn className={GO} tone="wait" disabled={busy || refreshing} onClick={apply}>확인하고 조각 나누기</Btn>)}
           </div>
         </div>}
     </section>

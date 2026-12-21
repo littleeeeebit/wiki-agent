@@ -109,20 +109,27 @@ class Turn(work.Run):
             with oneshot._lock:
                 current = store.get()
                 mine = (current.get("inflight") or {}).get("turn") == self.token
-                own = getattr(self, "stop_detail", None)   # a check's own; else the turn's failure, a lost provider's too
-                stop = {"working": None, "stopped": {   # in the same save as its charge: never one without the other
-                    **({"reason": "restart"} if runtime.stopping.is_set() else
-                       {"reason": "disk"} if getattr(self, "disk_floor", None) else
-                       {"reason": "block"} if own else oneshot_lost.reason(error)),
-                    "detail": getattr(self, "disk_floor", None) or own or f"작업 턴이 멈췄다 — {error}",
-                    "state": current.get("stage")}} if not self.checked and mine and current.get("working") == self.stage else {}
+                self.rescue_paused = mine and current.get("pause_for_rescue") and not current.get("slices")
+                stop = self.end_fields(current, error) if mine else {}
                 store.put(**({"inflight": None} if mine else {}), **stop,
                           spend=charged(current.get("spend"), self.stage, self.codex,
                                         (done.get("meta") or {}).get("cost_usd"), time.time() - self.started_at))
-                if mine:   # the owner answered the turn's question as it ended: the answer goes in now
+                if mine and not self.rescue_paused:
                     owner().answered(store)
             if mine and self.checked and self.stage == "build":   # the log copies its note named are read (plan 15b)
                 oneshot_logs.removed(self.repo)
+
+    def end_fields(self, current, error):
+        if self.rescue_paused:
+            return oneshot_spec.rescue_stop(current)
+        if self.checked or current.get("working") != self.stage:
+            return {}
+        own = getattr(self, "stop_detail", None)
+        disk = getattr(self, "disk_floor", None)
+        return {"working": None, "stopped": {
+            **({"reason": "restart"} if runtime.stopping.is_set() else
+               {"reason": "disk"} if disk else {"reason": "block"} if own else oneshot_lost.reason(error)),
+            "detail": disk or own or f"작업 턴이 멈췄다 — {error}", "state": current.get("stage")}}
 
     def unsent(self) -> None:
         """`work.begin` refused the turn before it took it: no model ran, so nothing is charged."""
@@ -522,6 +529,9 @@ def tests_text(spec: dict) -> str:
     if spec["oneshot"].get("rescue") and (s := oneshot_slice.current(spec)):
         text += (f"\nRecreate only {s['id']}'s planned tests. Keep these assigned contract paths: {s['contract']}. "
                  f"The historical sources are at {spec['oneshot']['rescue']['from_tests_head']}.")
+        if not s.get("tests_head") and repinning(spec["oneshot"]):
+            text += ("\nThe rescued core already includes implementation. Re-pin its checkpoint tests and config. "
+                     "Planned tests may already pass. Keep their assertions and report every planned case.")
     return owner().tests_told(spec["oneshot"], text.replace("{toolchain}", toolchain_text(spec)) if kind == "android"
                               else text) + evidence_contract(spec["oneshot"]) + oneshot_owner_data.resources_text(spec)
 
@@ -824,7 +834,10 @@ def checked(path: Path, run, spec: dict, final: str):
     merged runs in the screen lane, so the check reads and writes the record the turn really belongs to."""
 
     with oneshot_slice.at(lane_of(spec, path)):
-        return _checked(path, run, spec, final)
+        following = _checked(path, run, spec, final)
+        if callable(following):
+            return lambda: not getattr(run, "rescue_paused", False) and following()
+        return following
 
 
 def _checked(path: Path, run, spec: dict, final: str):
@@ -988,13 +1001,18 @@ def _tested_anchor(path: Path, spec: dict, o: dict) -> tuple[str, str]:
     return anchor, ""
 
 
+def repinning(o):
+    rescue = o.get("rescue") or {}
+    return bool(o.get("tests_head") or (rescue.get("adopt_drift") and o.get("active_slice") == rescue["core"]))
+
+
 def tested(path: Path, run, spec: dict, final: str = "") -> str:
     """The turn names its test command and files, and every planned test fails in that command's JUnit report
     because the application is not there yet: then the server writes the command into the adapter as the gate,
     commits the turn's files, and pins the contract files, the tool's configuration and each planned case."""
 
     o = spec["oneshot"]
-    again = bool(o.get("tests_head"))   # the design changed mid-build: the code exists, so a planned test may pass
+    again = repinning(o)   # the app exists, so a planned test may pass
     anchor, why = _tested_anchor(path, spec, o)
     if why:
         return why
@@ -1498,15 +1516,10 @@ def unlock_screen(repo: str, spec: dict, main: str) -> bool:
         repo_path = Path(specs.channels.repo_for(repo))
     except Exception as exc:   # noqa: BLE001 — the stop is the slice's to see, nothing forced
         return _screen_stop(repo, o, f"저장소 자리를 찾지 못했다 — {type(exc).__name__}: {exc}")
-    branch, tree = oneshot.BRANCH, worktree_home(repo_path) / oneshot.BRANCH
-    if o.get("rescue"):
-        branch, tree = oneshot.BRANCH + "-screen", Path(spec["worktree"])
-        try:
-            _rescue_screen(tree, o, branch, main)
-        except (ValueError, OSError, subprocess.SubprocessError) as exc:
-            return _screen_stop(repo, o, str(exc))
+    branch = oneshot.BRANCH + ("-screen" if o.get("rescue") else "")
+    tree = worktree_home(repo_path) / branch
     if tree.is_dir():
-        if specs.sh(["git", "rev-parse", "HEAD"], tree, 30).stdout.strip() != main:
+        if head(tree) != main or (o.get("rescue") and not screen_checkout(repo_path, tree, branch)):
             return _screen_stop(repo, o, f"화면 브랜치 자리에 다른 작업트리가 있다: {tree}")
     else:
         try:
@@ -1521,13 +1534,12 @@ def unlock_screen(repo: str, spec: dict, main: str) -> bool:
     return True
 
 
-def _rescue_screen(tree, o, branch, main):
-    current = oneshot_fix.git(specs.sh, tree, "branch", "--show-current")
-    if current == branch:
-        return
-    if current != oneshot.BRANCH or head(tree) != o["rescue"]["monolith"]["head"] or specs.dirty(tree):
-        raise ValueError(f"기존 작업트리를 확인하세요 — {tree}")
-    oneshot_fix.git(specs.sh, tree, "switch", "--no-overwrite-ignore", "-c", branch, main)
+def screen_checkout(root, tree, branch):
+    common = ["git", "rev-parse", "--path-format=absolute", "--git-common-dir"]
+    expected = specs.sh(common, root).stdout.strip()
+    return (expected and expected == specs.sh(common, tree).stdout.strip()
+            and specs.sh(["git", "branch", "--show-current"], tree).stdout.strip() == branch
+            and not specs.dirty(tree))
 
 
 def _screen_merge(tree: Path, main: str) -> tuple[str, str]:

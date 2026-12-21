@@ -1646,6 +1646,11 @@ def slice_workflow():
     legacy = run("legacy", "build", stopped={"reason": "gate", "detail": "계약 검사 실패"})
     views = {"budget": review, "legacy": legacy}
     preview = {"digest": "old", "checkpoint": "b" * 40, "reason": "built_head", "blockers": [],
+               "active_turn": {"running": False, "working": None, "turn": "", "can_stop": False, "pause_pending": False},
+               "checkpoints": ["b" * 40, "a" * 40], "modules": ["P1", "P2", "P3"],
+               "available_files": ["api.yaml", "test_core.rs", "other.rs"], "placements": {"test_core.rs": "S1"},
+               "warnings": {"dirty": [], "blob_diffs": [], "unmapped_cases": [], "unassigned_tests": []},
+               "defaults": {"slice_merge": True, "close_pr1": True}, "needs_repin": False,
                "core": plan[0], "follow_ups": [{**plan[1], "tests": ["T2"], "contract": ["test_month.rs"]}, plan[2]],
                "files": ["api.yaml", "test_core.rs"]}
     posted = []
@@ -1676,7 +1681,8 @@ def slice_workflow():
             if request.method == "GET":
                 if action == "rescue":
                     data = copy.deepcopy(preview)
-                    await asyncio.to_thread(hold.wait, 10)
+                    if "adopt_drift" not in request.query_params:
+                        await asyncio.to_thread(hold.wait, 10)
                     return data
                 return views[repo]
             body = await request.json()
@@ -1690,7 +1696,7 @@ def slice_workflow():
                 views[repo]["oneshot"]["slices"][1].update(status="active", stopped=None)
                 return run(repo, "build")
             if action == "rescue":
-                accepted = body == {"digest": "new"}
+                accepted = body["digest"] == "new"
                 if accepted:
                     started(repo)
                 else:
@@ -1700,6 +1706,7 @@ def slice_workflow():
                 if accepted:
                     view = views[repo]
                     view["oneshot"]["slices"][0]["pr"] = pr(204)
+                    view["oneshot"]["rescue"] = {"pr1_close_error": "기존 PR을 닫지 못했습니다."}
                     return view
             return JSONResponse({"detail": "체크포인트가 바뀌었습니다. 다시 확인하세요."}, status_code=409)
         return fixture(path, request.method)
@@ -1796,15 +1803,25 @@ def slice_workflow():
         expect(inspect).to_be_visible()
         with page.expect_response("**/legacy/rescue"):
             hold.set()
-        preview["blockers"] = ["dirty.rs"]
+        preview["blockers"] = ["계약 변경"]
         inspect.click()
-        expect(rescue.get_by_role("alert")).to_have_text("dirty.rs")
+        expect(rescue.get_by_role("alert")).to_have_text("계약 변경")
         expect(confirm).to_have_count(0)
-        rescue.get_by_role("button", name="취소").click()
+        # The older option read finishes last. It must not restore a blocked proposal.
+        hold.clear()
+        with page.expect_request("**/legacy/rescue?checkpoint=*"):
+            rescue.get_by_role("combobox", name="체크포인트").select_option("a" * 40)
         preview["blockers"] = []
+        with page.expect_request("**/legacy/rescue?*adopt_drift=true"):
+            rescue.get_by_label("체크포인트의 계약을 채택", exact=False).check()
+        expect(confirm).to_be_enabled()
+        with page.expect_response("**/legacy/rescue?checkpoint=*"):
+            hold.set()
+        expect(confirm).to_be_enabled()
+        rescue.get_by_role("button", name="취소").click()
         inspect.click()
         rescue.get_by_text("S1에 가져올 파일", exact=False).click()
-        expect(rescue.get_by_text("test_core.rs", exact=False)).to_be_visible()
+        expect(rescue.get_by_role("checkbox", name="test_core.rs")).to_be_checked()
         rescue.locator("summary").nth(1).click()
         expect(rescue.get_by_text("계약 파일 test_month.rs")).to_be_visible()
         assert not any(repo == "legacy" for repo, _, _ in posted)
@@ -1822,7 +1839,8 @@ def slice_workflow():
                     assert inspect.count() == 1 and inspect.is_disabled()
                 finally:
                     finish.set()
-            assert posted[-1] == ("legacy", "rescue", {"digest": digest})
+            assert posted[-1] == ("legacy", "rescue", {"digest": digest, "turn": "", "mode": "now",
+                                                       "slice_merge": True, "close_pr1": True})
             if digest == "old":
                 fault = page.get_by_text("체크포인트가 바뀌었습니다. 다시 확인하세요.")
                 expect(fault).to_be_visible()
@@ -1835,6 +1853,7 @@ def slice_workflow():
         expect(rescue).to_have_count(0)
         expect(progress).to_contain_text("직접 머지")
         expect(progress.get_by_role("link", name="PR #204")).to_be_visible()
+        expect(progress).to_contain_text("기존 PR을 닫지 못했습니다.")
         assert sum(repo == "legacy" for repo, _, _ in posted) == 2
     print("PASS: R1 slice DAG and grant, ordered PRs, S5, targeted fix, resume, rescue cancellation, blockers, 409 and retry")
 

@@ -7,17 +7,19 @@ import subprocess
 import time
 from graphlib import TopologicalSorter
 from pathlib import Path, PurePosixPath
+from typing import Literal
 
 from common import worktree_home
 from fastapi import APIRouter, HTTPException, Query
 from pydantic import BaseModel, ConfigDict
 
 from . import (oneshot, oneshot_build, oneshot_contract, oneshot_publish, oneshot_sheet, oneshot_slice,
-               oneshot_spec, specs, work)
+               oneshot_spec, oneshot_switch, specs, work)
 from .query import _lock as work_lock, hold
 
 router = APIRouter()
 BRANCH = "oneshot-initial-s1"
+STOP_TIMEOUT = 15
 
 
 class Options(BaseModel):
@@ -27,10 +29,22 @@ class Options(BaseModel):
     place: list[str] = []  # S2:path for a shared file or runner configuration
     add: list[str] = []
     drop: list[str] = []
+    adopt_drift: bool = False
 
 
 class Apply(Options):
     digest: str
+    mode: Literal["now", "stop_and_apply"] = "now"
+    turn: str = ""
+    slice_merge: bool = True
+    close_pr1: bool = True
+    commit_dirty: bool = False
+
+
+class Pause(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    pause: bool
+    turn: str = ""
 
 
 def git(tree, *args):
@@ -60,25 +74,35 @@ def baselines(o, selected, tree, errors):
             errors.append(f"{key} — {rev or '커밋 없음'}")
     if not errors and specs.sh(["git", "merge-base", "--is-ancestor", o["tests_head"], checkpoint], tree).returncode:
         errors.append(f"tests_head {o['tests_head']} → {checkpoint}")
-    return checkpoint, reason
+    return checkpoint, reason, list(dict.fromkeys(h for h in [*choices.values(), *measured] if h))
+
+
+def monolithic(o):
+    return not o.get("slices") and not o.get("rescue") and o.get("stage") in (
+        "tests", "build", "measure", "review", "conflict")
+
+
+def active_turn(spec):
+    o, path = spec["oneshot"], spec["worktree"]
+    run = work._runs.get(path)
+    token = (o.get("inflight") or {}).get("turn") or ""
+    live = run is not None and not run.done
+    busy = oneshot_switch.ending(f"spec:{spec['repo']}", spec)
+    return {"running": bool(o.get("working") or o.get("inflight") or live or busy),
+            "working": o.get("working"), "turn": token, "pause_pending": bool(o.get("pause_for_rescue")),
+            "can_stop": bool(live and token and getattr(run, "token", None) == token)}
 
 
 def validate(spec, root, tree, errors):
     o = spec["oneshot"]
-    if o.get("slices") or o.get("rescue") or o.get("stage") not in ("tests", "build", "measure", "review", "conflict"):
+    if not monolithic(o):
         errors.append(f"단일 백엔드 실행이 아닙니다 — {o.get('stage')}")
-    worker = oneshot._workers.get(f"spec:{spec['repo']}")
-    if o.get("working") or o.get("inflight") or worker and worker.is_alive():
-        errors.append(f"진행 중 — {o.get('working') or o.get('inflight') or worker.name}")
-    if any(Path(path).resolve() == tree for path in list(work._busy)):
-        errors.append(f"사용 중 — {tree}")
     if not tree.is_dir() or oneshot_spec.own_tree(spec) != tree or git(tree, "branch", "--show-current") != oneshot.BRANCH:
         errors.append(f"oneshot-initial 작업트리 — {tree}")
         return
     if git(tree, "rev-parse", "--path-format=absolute", "--git-common-dir") != git(
             root, "rev-parse", "--path-format=absolute", "--git-common-dir"):
         errors.append(f"다른 저장소 — {tree}")
-    errors.extend(git(tree, "-c", "core.quotepath=false", "status", "--porcelain", "-uall").splitlines())
     if (worktree_home(root) / BRANCH).exists() or git(root, "branch", "--list", BRANCH):
         errors.append(f"이미 있는 브랜치 또는 경로 — {BRANCH}")
 
@@ -105,14 +129,14 @@ def cases_by_file(tree, o, files, errors):
     tests = o["design"]["tests"]
     index = test_sources(tree, files)
     found = {f: [] for f in files}
-    for case in o["cases"]:
+    for case in o.get("cases") or []:
         cls, name, file = case
         matches = [t for t in tests if oneshot_contract.named(t["test_name"], name)]
         if len(matches) != 1:
             errors.append(f"{cls}::{name} — {file}")
             continue
         test = matches[0]
-        paths = [oneshot_build.source(tree, file, o.get("runner_root", ""))] if file else index.get(test["test_name"], [])
+        paths = [oneshot_build.source(tree, file, o.get("runner_root", ""))] if file else index.get(test["test_name"].lower(), [])
         if len(paths) > 1:
             paths = [p for p in paths if PurePosixPath(p).stem in re.split(r"\W+", cls)]
         if len(paths) != 1 or paths[0] not in found:
@@ -147,30 +171,51 @@ def slice_rows(rows, owner, modules, graph):
     return result
 
 
+def destination(rows, deps):
+    # Rows are in dependency order, including S10 and later.
+    return next((sid for sid, row in rows.items() if deps.intersection(row["modules"])), "S1")
+
+
 def assign(rows, files, options, errors):
     placements = {}
     for value in options.place:
         sid, _, path = value.partition(":")
         if sid not in rows or path not in files or path in placements:
-            errors.append(value)
+            errors.append(f"계약 파일 배치 — {value}")
+            continue
         placements[path] = sid
     for path, pairs in files.items():
         deps = {d for _, t in pairs for d in t["depends_on"]}
-        targets = [sid for sid, row in rows.items() if deps.intersection(row["modules"])]
-        if len(targets) == 1:
-            if path in placements and placements[path] != targets[0]:
-                errors.append(f"{path} — {targets[0]}")
-            sid = targets[0]
-        elif path in placements:
-            sid = placements[path]
-        else:
-            errors.append(f"{path} — 조각 지정 필요 {targets}")
-            continue
-        row = rows[sid]
+        row = rows[placements.setdefault(path, destination(rows, deps))]
         row["contract"].append(path)
         row["cases"].extend(c for c, _ in pairs)
         row["tests"] = sorted(set(row["tests"]) | {t["id"] for _, t in pairs})
         row["requirements"] = sorted(set(row["requirements"]) | {i for i in deps if i.startswith("R")})
+    return placements
+
+
+def assign_missing(rows, tests, warnings, errors):
+    ids = [i for row in rows.values() for i in row["tests"]]
+    for test in tests:
+        if ids.count(test["id"]) > 1:
+            errors.append(f"여러 조각에 중복된 테스트 — {test['id']}")
+        elif test["id"] not in ids:
+            warnings["unassigned_tests"].append(test["id"])
+            rows[destination(rows, set(test["depends_on"]))]["tests"].append(test["id"])
+
+
+def smoke_matches(row, stage):
+    # Match whole identifiers across "Watch session", watch_session and src/watch-session/**.
+    def words(text):
+        return re.findall(r"[^\W_]+", text.casefold())
+
+    labels = [words(label) for label in [*row["modules"], *row["title"].split(" · ")]]
+    for text in [stage["id"], *stage.get("owns", [])]:
+        tokens = words(text)
+        for label in labels:
+            if label and any(tokens[i:i + len(label)] == label for i in range(len(tokens))):
+                return True
+    return False
 
 
 def verify(rows, plan, spec):
@@ -185,8 +230,7 @@ def verify(rows, plan, spec):
         reached = oneshot_sheet.reached_requirements(part, spec["requirements"])
         row["requirements"] = sorted(set(row["requirements"]) | (reached - owned)) or sorted(reached)
         owned.update(row["requirements"])
-        labels = {name.lower() for name in [*row["modules"], *row["title"].split(" · ")]}
-        smoke = [s["id"] for s in stages if s["id"].lower() in labels]
+        smoke = [s["id"] for s in stages if smoke_matches(row, s)]
         deferred = {d for t in design["tests"] if t["id"] in row["tests"] and t.get("after_measure")
                     for d in t["depends_on"] if d.startswith("R")}
         row["verify"] = {"smoke": smoke, "measure": sorted(deferred | metrics.intersection(row["requirements"]))}
@@ -208,34 +252,45 @@ def core_files(rows, files, stages, options, errors):
             continue
         group.update(f for f in files if f not in contracts and any(PurePosixPath(f).full_match(p) for p in stage["owns"]))
     chosen = required | (selected - set(options.drop))
+    errors.extend(sorted((set(options.drop) - files.keys()) | (set(options.add) & set(options.drop))))
     errors.extend(sorted((chosen & follow) | (chosen - files.keys()) | (set(options.drop) & required)))
     return sorted(chosen)
 
 
-def partition(spec, tree, checkpoint, options, errors):
-    o = spec["oneshot"]
+def partition(spec, tree, options, result):
+    o, checkpoint = spec["oneshot"], result["checkpoint"]
+    warnings, errors = result["warnings"], result["blockers"]
     files = inventory(tree, checkpoint)
+    result["available_files"] = sorted(files)
     pinned = inventory(tree, o["tests_head"])
-    if not o.get("contract") or not o.get("cases"):
-        errors.append("contract / cases")
+    if not o.get("contract"):
+        errors.append("contract")
     blobs = {}
-    for path in o["contract"]:
-        if path not in pinned or path not in files or pinned[path] != files[path] or path in blobs:
+    for path in o.get("contract") or []:
+        if path not in pinned or path not in files or path in blobs:
             errors.append(f"{path} — {o['tests_head']} / {checkpoint}")
-        else:
-            blobs[path] = pinned[path]
+            continue
+        if pinned[path] != files[path]:
+            warnings["blob_diffs"].append(path)
+        blobs[path] = files[path]
     if not o.get("runner") or not o.get("gate"):
         errors.append("runner / gate")
     if not any(p.startswith("docs/design/") for p in files):
         errors.append(f"docs/design/ — {checkpoint}")
     rows = groups(o["design"], options.core)
-    assign(rows, cases_by_file(tree, o, blobs, errors), options, errors)
-    ids = [i for row in rows.values() for i in row["tests"]]
-    errors.extend(t["id"] for t in o["design"]["tests"] if ids.count(t["id"]) != 1)
+    pairs = cases_by_file(tree, o, blobs, warnings["unmapped_cases"])
+    result["placements"] = assign(rows, pairs, options, errors)
+    assign_missing(rows, o["design"]["tests"], warnings, errors)
+    drift = warnings["blob_diffs"] + warnings["unmapped_cases"] + warnings["unassigned_tests"]
+    result["needs_repin"] = bool(drift)
+    if drift and not options.adopt_drift:
+        errors.append("체크포인트의 계약을 다시 고정해야 합니다 — " + ", ".join(drift))
     plan = json.loads(git(tree, "show", f"{checkpoint}:.wiki/measure.json")) if ".wiki/measure.json" in files else {}
     stages = verify(rows, plan, spec)
-    chosen = core_files(rows, files, stages, options, errors)
-    return ordered_slices(rows, o["design"], spec["requirements"]), chosen
+    result.update(core=rows["S1"], follow_ups=list(rows.values())[1:],
+                  files=core_files(rows, files, stages, options, errors))
+    ordered = ordered_slices(rows, o["design"], spec["requirements"])
+    result.update(core=ordered[0], follow_ups=ordered[1:])
 
 
 def ordered_slices(rows, design, requirements):
@@ -245,27 +300,41 @@ def ordered_slices(rows, design, requirements):
     return [{**rows[s["id"]], **s} for s in slices]
 
 
+def dirty_paths(tree):
+    return git(tree, "-c", "core.quotepath=false", "status", "--porcelain", "-uall").splitlines()
+
+
 def preview(spec, root, options):
     tree = Path(spec["worktree"]).resolve()
-    errors = []
-    result = {"blockers": errors}
+    o, errors = spec["oneshot"], []
+    design = o.get("design") or {}
+    warnings = {"dirty": [], "blob_diffs": [], "unmapped_cases": [], "unassigned_tests": []}
+    result = {"blockers": errors, "active_turn": active_turn(spec), "checkpoints": [], "warnings": warnings,
+              "modules": [m["id"] for m in design.get("modules") or design.get("api") or []],
+              "available_files": [], "placements": {}, "needs_repin": False,
+              "defaults": {"slice_merge": True, "close_pr1": bool(o.get("pr1"))}}
     try:
         validate(spec, root, tree, errors)
         if not tree.is_dir():
             raise ValueError(str(tree))
+        warnings["dirty"] = dirty_paths(tree)
         if base := spec.get("start_head"):
             if not re.fullmatch("[0-9a-f]{40,64}", base) or specs.sh(
                     ["git", "merge-base", "--is-ancestor", base, "refs/heads/main"], tree).returncode:
                 errors.append(f"start_head — {base}")
-        checkpoint, reason = baselines(spec["oneshot"], options.checkpoint, tree, errors)
-        result.update(checkpoint=checkpoint, reason=reason, head=git(tree, "rev-parse", "HEAD"),
+        checkpoint, reason, choices = baselines(o, options.checkpoint, tree, errors)
+        result.update(checkpoint=checkpoint, reason=reason, checkpoints=choices, head=git(tree, "rev-parse", "HEAD"),
                       base=git(root, "rev-parse", "refs/heads/main"))
         if not errors:
-            rows, files = partition(spec, tree, checkpoint, options, errors)
-            result.update(core=rows[0], follow_ups=rows[1:], files=files)
+            partition(spec, tree, options, result)
     except (ValueError, KeyError, TypeError, AttributeError, OSError, subprocess.SubprocessError) as exc:
         errors.append(str(exc))
-    result["digest"] = hashlib.sha256(json.dumps([spec, result], sort_keys=True).encode()).hexdigest()
+    # Closing a turn charges spend, clears grants and changes its stop. Bind the split and its inputs.
+    inputs = {k: o.get(k) for k in ("run", "stage", "design", "design_head", "tests_head", "built_head", "cases",
+                                    "contract", "runner", "runner_root", "gate", "pr1")}
+    structure = {k: v for k, v in result.items() if k not in ("active_turn", "warnings", "blockers")}
+    payload = [spec["repo"], spec["worktree"], spec.get("start_head"), spec.get("requirements"), inputs, structure]
+    result["digest"] = hashlib.sha256(json.dumps(payload, sort_keys=True).encode()).hexdigest()
     return result
 
 
@@ -305,7 +374,7 @@ def discard_checkpoint(root, tree, plan, head, branched):
         git(root, "update-ref", "-d", f"refs/heads/{BRANCH}", head)
 
 
-def migrate(spec, root, plan):
+def migrate(spec, root, plan, body):
     tree = worktree_home(root) / BRANCH
     head, branched = plan["base"], False
     git(root, "worktree", "add", "--detach", str(tree), head)
@@ -314,7 +383,7 @@ def migrate(spec, root, plan):
         verify_checkpoint(tree, plan, head)
         git(tree, "switch", "-c", BRANCH)
         branched = True
-        return save_checkpoint(spec, plan, tree, head)
+        return save_checkpoint(spec, plan, tree, head, body)
     except Exception:
         # The atomic spec write can succeed before its notification fails.
         try:
@@ -326,7 +395,7 @@ def migrate(spec, root, plan):
         raise
 
 
-def save_checkpoint(spec, plan, tree, head):
+def save_checkpoint(spec, plan, tree, head, body):
     o = spec["oneshot"]
     proposed = [plan["core"], *plan["follow_ups"]]
     slices = oneshot_slice.plan(proposed, spec)
@@ -337,43 +406,113 @@ def save_checkpoint(spec, plan, tree, head):
                  slice_base=plan["base"], stage="build", status="active", working="build",
                  cases=plan["core"]["cases"], runner=o["runner"], runner_root=o.get("runner_root", ""),
                  gate={"command": o["gate"], "passed": False})
-    rescue = {"at": time.time(), "from_head": plan["checkpoint"], "from_tests_head": o["tests_head"],
+    if body.adopt_drift:
+        first.update(stage="tests", working="tests", tests_head="", cases=[])
+    choice = {"run": o["run"], "rescue": True, "at": time.time()}
+    rescue = {"at": choice["at"], "from_head": plan["checkpoint"], "from_tests_head": o["tests_head"],
+              "close_pr1": body.close_pr1, "adopt_drift": body.adopt_drift,
               "design_head": o["design_head"], "core": first["id"], "follow_ups": [s["id"] for s in slices[1:]],
               "monolith": {"branch": oneshot.BRANCH, "head": plan["head"], "pr1": o.get("pr1")},
               "preserved": {k: len(source.get(k) or []) for source, k in
                             [(o, "reviews"), (o, "measures"), (spec, "escalations")]}}
-    return oneshot_spec.saved(spec["repo"], oneshot={"stage": "build", "stopped": None, "pr1": None,
-                              "active_slice": first["id"], "slices": slices, "rescue": rescue})
+    return oneshot_spec.saved(spec["repo"], oneshot={
+        "stage": first["stage"], "working": None, "stopped": None, "pr1": None, "pause_for_rescue": False,
+        "active_slice": first["id"], "slices": slices, "rescue": rescue,
+        "auto_merge": choice if body.slice_merge else None,
+        "slice_merge": None if body.slice_merge else {**choice, "auto_merge": False}})
 
 
 @router.get("/api/oneshot/spec/{repo}/rescue")
 def inspect(repo: str, options: Options = Query()):
     with oneshot._lock:
         spec = oneshot_spec.spec_of(repo)
-        return preview(spec, Path(specs.channels.repo_for(repo)), options)
+    return preview(spec, Path(specs.channels.repo_for(repo)), options)
+
+
+@router.post("/api/oneshot/spec/{repo}/rescue/pause")
+def pause(repo: str, body: Pause):
+    with oneshot._lock:
+        spec = oneshot_spec.spec_of(repo)
+        o = spec["oneshot"]
+        if not monolithic(o) or body.pause and not (o.get("working") or o.get("inflight")):
+            raise HTTPException(409, "진행 중인 단일 백엔드 작업이 아닙니다.")
+        if body.turn and body.turn != active_turn(spec)["turn"]:
+            raise HTTPException(409, "작업 턴이 바뀌었습니다.")
+        return oneshot_spec.view(oneshot_spec.saved(repo, oneshot={"pause_for_rescue": body.pause}))
+
+
+def confirmed(spec, root, body):
+    plan = preview(spec, root, body)
+    if plan["blockers"]:
+        raise HTTPException(409, plan["blockers"])
+    if body.digest != plan["digest"]:
+        raise HTTPException(409, "실행 기록이나 체크포인트가 바뀌었습니다. 다시 확인하세요.")
+    return plan
+
+
+def stop_turn(repo, root, body):
+    with oneshot._lock:
+        spec = oneshot_spec.spec_of(repo)
+        plan = confirmed(spec, root, body)
+        active = plan["active_turn"]
+        if not active["can_stop"] or active["turn"] != body.turn:
+            raise HTTPException(409, "화면의 작업 턴이 지금 도는 턴이 아닙니다.")
+        path = spec["worktree"]
+        run = work._runs.get(path)
+        if getattr(run, "token", None) != body.turn or run.done:
+            raise HTTPException(409, "작업 턴이 바뀌었습니다.")
+        stop = work.Stop(path=path, turn=run.turn)
+    # Both work.stop's save barrier and Turn.closing can need the spec lock.
+    try:
+        work.stop(stop)
+    except HTTPException as exc:
+        raise HTTPException(409, "작업 턴이 바뀌었습니다.") from exc
+    deadline = time.monotonic() + STOP_TIMEOUT
+    while time.monotonic() < deadline:
+        current = oneshot_spec.spec_of(repo)
+        active = active_turn(current)
+        if active["turn"] and active["turn"] != body.turn:
+            raise HTTPException(409, "작업 턴이 바뀌었습니다.")
+        if not active["running"]:
+            return plan
+        time.sleep(0.05)
+    raise HTTPException(409, "작업 턴이 아직 끝나지 않았습니다. 잠시 뒤 다시 확인하세요.")
+
+
+def cut(spec, root, plan, body):
+    tree = Path(spec["worktree"])
+    release = hold(work._busy, work_lock, spec["worktree"], "작업트리가 사용 중입니다", kind="turn")
+    try:
+        if (oneshot_spec.raw(spec["repo"]) != spec or git(tree, "rev-parse", "HEAD") != plan["head"]
+                or git(tree, "branch", "--show-current") != oneshot.BRANCH
+                or git(root, "rev-parse", "refs/heads/main") != plan["base"]):
+            raise HTTPException(409, "실행 기록이나 작업트리가 바뀌었습니다.")
+        if body.commit_dirty and plan["warnings"]["dirty"]:
+            if dirty_paths(tree) != plan["warnings"]["dirty"]:
+                raise HTTPException(409, "커밋할 파일이 바뀌었습니다.")
+            git(tree, "add", "-A")
+            git(tree, "commit", "-m", "WIP: Preserve monolithic work before splitting backend slices")
+            plan["head"] = git(tree, "rev-parse", "HEAD")
+        migrate(spec, root, plan, body)
+    except (ValueError, OSError, RuntimeError, subprocess.SubprocessError) as exc:
+        raise HTTPException(409, str(exc)) from exc
+    finally:
+        release()
 
 
 @router.post("/api/oneshot/spec/{repo}/rescue")
 def apply(repo: str, body: Apply):
+    spec = oneshot_spec.spec_of(repo)
+    root = Path(specs.channels.repo_for(spec["repo"]))
+    prior = stop_turn(repo, root, body) if body.mode == "stop_and_apply" else None
     with oneshot._lock:
         spec = oneshot_spec.spec_of(repo)
-        root = Path(specs.channels.repo_for(repo))
-        plan = preview(spec, root, body)
-        if plan["blockers"]:
-            raise HTTPException(409, plan["blockers"])
-        if body.digest != plan["digest"]:
-            raise HTTPException(409, "실행 기록이나 체크포인트가 바뀌었습니다. 다시 확인하세요.")
-        release = hold(work._busy, work_lock, spec["worktree"], "작업트리가 사용 중입니다", kind="turn")
-        try:
-            tree = Path(spec["worktree"])
-            if (specs.dirty(tree) or oneshot_spec.raw(repo) != spec or git(tree, "rev-parse", "HEAD") != plan["head"]
-                    or git(root, "rev-parse", "refs/heads/main") != plan["base"]):
-                raise HTTPException(409, "실행 기록이나 작업트리가 바뀌었습니다.")
-            migrate(spec, root, plan)
-        except (ValueError, OSError, RuntimeError, subprocess.SubprocessError) as exc:
-            raise HTTPException(409, str(exc)) from exc
-        finally:
-            release()
+        plan = confirmed(spec, root, body)
+        if active_turn(spec)["running"] or (not prior and body.turn):
+            raise HTTPException(409, "작업 턴이 진행 중이거나 바뀌었습니다.")
+        if prior and body.commit_dirty and prior["warnings"]["dirty"] != plan["warnings"]["dirty"]:
+            raise HTTPException(409, "커밋할 파일이 바뀌었습니다.")
+        cut(spec, root, plan, body)
     with oneshot_slice.at("S1"):
         try:
             oneshot_publish.published(repo)

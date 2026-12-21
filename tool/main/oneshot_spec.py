@@ -142,6 +142,9 @@ def saved(repo: str, **fields) -> dict:
             spec["oneshot"] = oneshot_slice.apply(spec["oneshot"], sid, mine, rest)
         else:
             spec["oneshot"] = {**spec["oneshot"], **changes}
+            # An independent stop already prevents handoff. Keep its diagnosis and consume the pause.
+            if changes.get("stopped") and spec["oneshot"].get("pause_for_rescue"):
+                spec["oneshot"]["pause_for_rescue"] = False
         spec.update(fields)
         specs.save(spec)
     merged = spec["oneshot"]
@@ -325,6 +328,22 @@ def begin(repo: str) -> None:
     """At the commit point: the first S2 turn."""
 
     handoff(repo, "talk")
+
+
+def rescue_stop(o):
+    # An approved review can already have saved the next stage before releasing its hold.
+    stage = "review" if o["stage"] == "split" else o["stage"]
+    return {"stage": stage, "working": None, "pause_for_rescue": False,
+            "stopped": {"reason": "rescue", "state": stage, "detail": "조각 분리를 위해 작업을 멈췄습니다."}}
+
+
+def pause_worker(store):
+    with oneshot._lock:
+        o = store.get()
+        if not o.get("pause_for_rescue") or o.get("slices"):
+            return False
+        store.put(**rescue_stop(o))
+        return True
 
 
 def handoff(repo: str, work: str, **fields) -> None:
