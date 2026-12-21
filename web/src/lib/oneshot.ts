@@ -51,7 +51,22 @@ const DEFAULT_NAME: Partial<Record<keyof Models, string>> = {
 }
 export const modelName = (role: keyof Models, m: Role = NO_ROLE) =>
   `${m.model === 'claude:default' ? 'Claude 기본' : m.model || DEFAULT_NAME[role] || '모델 미선택'}${m.effort ? ` · ${m.effort}` : ''}`
+export type SlicePlan = {
+  id: string; title: string; walking_skeleton: boolean; depends_on: string[]
+  modules: string[]; requirements: string[]; verify: { smoke: string[]; measure: string[] }
+  tests?: string[]; contract?: string[]
+}
+export type Slice = SlicePlan & {
+  status: 'queued' | 'active' | 'measure' | 'review' | 'merging' | 'merged' | 'paused' | 'stopped'
+  stage: string; working?: string | null; stopped?: SpecSummary['stopped']
+  pr?: { number: number; url: string } | null; review?: { verdict: string } | null
+}
+export type RescuePreview = {
+  digest: string; blockers: string[]; checkpoint?: string; reason?: string
+  core?: SlicePlan; follow_ups?: SlicePlan[]; files?: string[]
+}
 export type SpecSummary = {
+  active_slice?: string; slice_stopped?: boolean
   repo: string; stage: string; working: string | null; waits: boolean; kind?: string; kinds?: string[]
   /** `counted`: the critiques a cap stop reached (`oneshot_critique`); `turn`: the work-log turn that asked. */
   stopped: { reason: string; detail: string; counted?: number; turn?: string; review_key?: string | null;
@@ -239,6 +254,10 @@ export type SpecView = SpecSummary & {
   ending?: boolean
   lost?: Lost | null
   oneshot: {
+    run?: string; slices?: Slice[]; screen?: { branch: string }
+    fixes?: (Slice & { slice: string; resume_slice: string })[]
+    auto_merge?: { run: string; r1_round: number }; slice_merge?: { run: string; r1_round: number; auto_merge: false }
+    rescue?: { from_head: string }; built_head?: string; tests_head?: string
     ai_eval?: AiEvaluation
     sentence: string; models?: Partial<Models>; talk?: Talk[]; attempts?: number; critiques?: Critique[]
     /** The model each role's last accepted turn ran on. */
@@ -263,7 +282,7 @@ export type SpecView = SpecSummary & {
     research?: Research | null
     spend?: Spend
     /** The gate runs that reached each outside call (`oneshot_calls.reached`), by call id. */
-    calls?: Record<string, number>; design?: { outside?: { id: string; target: string }[] }
+    calls?: Record<string, number>; design?: { slices?: SlicePlan[]; outside?: { id: string; target: string }[] }
     stack?: { part: string; choice: string; why: string; status: string; tools?: Tool[] }[]
     r1?: Gate; r2?: Gate; r3?: Gate; front?: { tokens: { palettes: Palette[] } }; phone?: PhoneRound; pc?: PcRound
     owed?: { id: string; kind: string; source?: string; requirement: string; check: string }[]
@@ -347,7 +366,16 @@ export const api = {
     post(`${base(repo)}/chapters/focus/${id}${chapterRun(n)}`, undefined, 'DELETE').then(chapterResponse),
   pinChapterCause: (repo: string, run_n: number, chapter_id: string | null, note?: string) =>
     post(`${base(repo)}/chapters/pin-cause`, { run_n, chapter_id, note }).then(chapterResponse),
-  view: (repo: string) => get(base(repo)).then(answer),
+  view: (repo: string) => get(base(repo), repo).then(answer),
+  rescuePreview: (repo: string) => get(`${base(repo)}/rescue`, repo).then(r => json<RescuePreview>(r, '조각 분리 미리보기')),
+  rescue: async (repo: string, digest: string) => {
+    const r = await post(`${base(repo)}/rescue`, { digest }, 'POST', repo)
+    if (r.status === 409) {
+      const { detail } = await r.json()
+      throw new Error(Array.isArray(detail) ? detail.join('\n') : detail)
+    }
+    return answer(r)
+  },
   say: (repo: string, text: string) => post(`${base(repo)}/say`, { text }).then(answer),
   // The owner's words to the build agent mid-build (`oneshot_tell.tell`).
   // `asked`: the work-log questions the words answer, each with its options (`oneshot_tell.Asked`); `turn`: theirs.
@@ -377,7 +405,7 @@ export const api = {
   confirmBuild: (repo: string, part: string, choice: string, tools: Tool[]) =>
     post(`${base(repo)}/build`, { part, choice, tools }).then(answer),
   resume: (repo: string, options?: { confirm_ready: boolean; handoff_id?: number | null }) =>
-    post(`${base(repo)}/resume`, options ?? {}).then(answer),
+    post(`${base(repo)}/resume`, options ?? {}, 'POST', repo).then(answer),
   designReview: (repo: string, key: string, keep = false) =>
     post(`${base(repo)}/design-review`, { key, keep }).then(answer),
   // A stopped run's models (plan 21a): the next turn of each changed role starts from the server's handoff.
@@ -386,7 +414,7 @@ export const api = {
     post(`${base(repo)}/board`, { frequency, first_screen }).then(answer),
   uiReopenBoard: (repo: string, rid: string) => post(`${base(repo)}/ui/reopen-board`, { rid }).then(answer),
   uiAdopt: (repo: string, rid: string, cid: number) => post(`${base(repo)}/ui/adopt`, { rid, cid }).then(answer),
-  decide: (repo: string, gate: string, body: object) => post(`${base(repo)}/${gate}`, body).then(answer),
+  decide: (repo: string, gate: string, body: object) => post(`${base(repo)}/${gate}`, body, 'POST', repo).then(answer),
   // A need given or taken back on the R1 sheet the owner sees (`source`); a kept secret removed at any stage.
   give: (repo: string, id: string, body: { value?: string; confirmed?: boolean }, source = '') =>
     post(`${base(repo)}/needs/${id}`, { ...body, source }).then(answer),
@@ -426,7 +454,8 @@ export const api = {
 // The stages in order. `talk` and `gate` wait for the owner; the rest run on their own.
 export const STAGES: { id: string; label: string; kind: 'talk' | 'gate' | 'auto' }[] = [
   { id: 'spec', label: '요구 대화', kind: 'talk' }, { id: 'design', label: '백엔드 설계', kind: 'auto' },
-  { id: 'r1', label: 'R1 백엔드 설계', kind: 'gate' }, { id: 'tests', label: '계약 테스트', kind: 'auto' },
+  { id: 'r1', label: 'R1 백엔드 설계', kind: 'gate' }, { id: 'slices', label: '조각 머지', kind: 'auto' },
+  { id: 'tests', label: '계약 테스트', kind: 'auto' },
   { id: 'build', label: '백엔드 빌드', kind: 'auto' }, { id: 'measure', label: '진짜 환경 실측', kind: 'gate' },
   { id: 'review', label: '백엔드 리뷰', kind: 'auto' }, { id: 'conflict', label: '주인 결정', kind: 'gate' },
   { id: 'split', label: '기능 나누기', kind: 'auto' }, { id: 'board', label: '기능 보드', kind: 'talk' },

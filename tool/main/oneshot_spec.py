@@ -10,6 +10,7 @@ import re
 import stat
 import time
 from contextlib import contextmanager
+from functools import wraps
 from pathlib import Path
 
 import requirement_fidelity as fidelity
@@ -782,12 +783,51 @@ def read(o: dict, gate: str, given: dict, edited, briefed: bool = False) -> dict
     return {**earlier, gate: [*(earlier.get(gate) or []), entry]}
 
 
+def active_lane(spec: dict) -> dict:
+    # A screen view clears active_slice so its own workers never write to the backend.
+    return oneshot_slice.current(spec) or next((s for s in oneshot_slice.lanes(spec["oneshot"])
+                                                if s.get("status") not in ("queued", "merged", "paused")), {})
+
+
+def displayed_slice(spec: dict) -> str:
+    """Show the backend until the screen opens, then bring back its measurement and conflict controls."""
+    active = active_lane(spec)
+    if active.get("stage") and (not spec["oneshot"].get("screen") or active["stage"] in ("measure", "conflict")):
+        return active["id"]
+    return ""
+
+
+def displayed(spec: dict) -> dict:
+    o = spec["oneshot"]
+    if sid := displayed_slice(spec):
+        return lane_view(spec, sid)
+    if o.get("screen") and o.get("stage") in oneshot_slice.SCREEN_STAGES:
+        return {**spec, "oneshot": oneshot_slice.screen_view(spec)}
+    return spec
+
+
+def on_displayed_lane(action):
+    """Controls shared by the screen and backend must address the worker whose state they show."""
+    @wraps(action)
+    def wrapped(repo, *args, **kwargs):
+        with oneshot_slice.at(displayed_slice(spec_of(repo))):
+            return action(repo, *args, **kwargs)
+    return wrapped
+
+
 def summary(spec: dict) -> dict:
+    return _summary(displayed(spec))
+
+
+def _summary(spec: dict) -> dict:
     o = spec["oneshot"]
     asked = o["stage"] == "spec" and (o.get("talk") or [{}])[-1].get("role") == "agent"
     out = {"repo": spec["repo"], "stage": o["stage"], "working": o.get("working"), "stopped": o.get("stopped"),
            "kind": kind_of(o), "kinds": kinds_of(o),
            "waits": not o.get("working") and not o.get("stopped") and (o["stage"] in WAITS or asked)}
+    if o.get("slices"):
+        active = active_lane(spec)
+        out.update(active_slice=active.get("id", ""), slice_stopped=bool(active.get("stopped")))
     for hook in SUMMARIES:
         out = hook(spec, out)
     return out
@@ -809,19 +849,24 @@ def recorded(path: str) -> bool:
     window reads another project's run after a restart (`work.known`)."""
 
     return any(run.get("spec") and (spec := specs.load(run["spec"]["repo"], oneshot.BRANCH))
-               and spec.get("worktree") == path for run in oneshot.runs())
+               and (spec.get("worktree") == path or oneshot_slice.current(spec).get("worktree") == path)
+               for run in oneshot.runs())
 
 
 work.READABLE.append(recorded)
 
 
 def view(spec: dict) -> dict:
+    return _view(displayed(spec))
+
+
+def _view(spec: dict) -> dict:
     o = spec["oneshot"]
     if "spend" in o:
         o = {**o, "spend": oneshot.ledger(o["spend"])}
     # `worktree`: where the run's work turns go, so the screen follows them live as maintenance does.
     out = {"repo": spec["repo"], "oneshot": o, "requirements": spec.get("requirements") or [],
-           "worktree": spec.get("worktree") or "", **summary(spec)}
+           "worktree": spec.get("worktree") or "", **_summary(spec)}
     if o.get("design"):
         out["sheet"] = sheet.sheet(spec)
         out["items"] = sheet.decidable(o["design"], spec.get("requirements") or [])
@@ -848,8 +893,8 @@ def status(repo: str) -> dict:
     if (spec.get("oneshot") or {}).get("slices"):
         for watch in WATCHERS:
             watch(repo)
-        spec = spec_of(repo)
-    result = view(spec)
+        spec = displayed(raw(repo))
+    result = _view(spec)
     measure = result.get("measure") or {}
     if PIPELINE and (head := spec["oneshot"].get("built_head")):
         PIPELINE.ensure(spec, head, measure.get("plan") if measure.get("head") == head else None)

@@ -174,6 +174,7 @@ class Tell(BaseModel):
 
 
 @router.post("/api/oneshot/spec/{repo}/tell")
+@oneshot_spec.on_displayed_lane
 def tell(repo: str, body: Tell) -> dict:
     text = body.text.strip()
     if not text or len(text) > MAX_TELL:
@@ -262,6 +263,7 @@ def take(repo: str, text: str, asked: list[dict] = (), turn: str = "", contract:
 
 
 @router.post("/api/oneshot/spec/{repo}/tell/apply")
+@oneshot_spec.on_displayed_lane
 def apply(repo: str) -> dict:
     """`[지금 반영]`: words a parked run holds, taken in now."""
 
@@ -431,6 +433,7 @@ def halt_measurement(halt):
 
 
 @router.post("/api/oneshot/spec/{repo}/tell/defects")
+@oneshot_spec.on_displayed_lane
 def as_defects(repo: str) -> dict:
     """`[결함 보고로 돌리기]`: the words waiting for the design were a defect the owner saw, sent before the kinds were
     told apart: out of the design's queue, reported as `reported` reports them. An answer to the agent's question

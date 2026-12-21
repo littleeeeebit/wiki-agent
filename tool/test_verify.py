@@ -153,11 +153,16 @@ def test_shard_failures_keep_their_own_locations_and_diffs():
         log += lines("python (2)", "Windows tests", f"___ {name} ___", 'File "runner.py", line 27',
                      "E   assert (128, 'fatal: Permission denied') == (0, '')",
                      "E   + " + "a" * 580 + f"/hidden/path-{i}", rf"tool\test_run.py:{i+1}: AssertionError")
+    log += lines("python (3)", "Windows tests", "Windows suite cost: {'normalized': 4001, 'limit': 3900, 'over_budget': True}",
+                 "Windows test cost exceeds budget. Inspect pytest-costs.json.",
+                 "fastapi/testclient.py:1: StarletteDeprecationWarning: deprecated client")
     log += lines("identity", "Identity and static checks", "docs/research/review-example.md: 미등록 명령")
     log += lines("web", "Playwright", "AssertionError: wrong label", "Actual value: Bearer private-value")
     log += lines("build", "Compile", "fatal: " + "x" * 50000)
     tail = ci.failure_excerpt(log)
     assert len(tail) <= 26000 and "private-value" not in tail
+    assert "[python (3)] Windows tests" in tail and "'normalized': 4001" in tail
+    assert "Windows test cost exceeds budget" in tail
     assert r"tool\test_oneshot_owner_data.py:421: TypeError" in tail and "unexpected keyword" in tail
     assert "[identity] Identity and static checks" in tail and "review-example.md" in tail
     assert "[web] Playwright" in tail and "wrong label" in tail and "[build] Compile" in tail and "fatal:" in tail

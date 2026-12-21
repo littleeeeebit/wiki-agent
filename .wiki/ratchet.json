@@ -87,7 +87,7 @@
       "cc": 31
     },
     "tool/agent/chat_session.py::ChatSession._drain": {
-      "cc": 280
+      "cc": 277
     },
     "tool/agent/chat_session.py::ChatSession._open_thread": {
       "cc": 27

@@ -77,7 +77,8 @@ def schedule(repo: str, ts: float, retry: bool = False) -> None:
         key = (repo, ts)
         ACTIVE.add(key)
         try:
-            threading.Thread(target=run, args=(repo, shown, spec), daemon=True, name=f"proposal-edit:{repo}").start()
+            edit = oneshot_spec.lane_of(spec)(run)
+            threading.Thread(target=edit, args=(repo, shown, spec), daemon=True, name=f"proposal-edit:{repo}").start()
         except BaseException:
             ACTIVE.discard(key)
             raise

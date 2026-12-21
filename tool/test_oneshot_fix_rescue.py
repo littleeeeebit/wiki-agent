@@ -9,11 +9,13 @@ from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
 from main import (oneshot, oneshot_build as build, oneshot_contract, oneshot_fix, oneshot_measure, oneshot_pins,
-                  oneshot_publish, oneshot_rescue, oneshot_review, oneshot_slice, oneshot_spec, oneshot_tell, specs)
+                  oneshot_publish, oneshot_rescue, oneshot_review, oneshot_slice, oneshot_spec, oneshot_stuck,
+                  oneshot_switch, oneshot_tell, specs)
 from oneshot_fixtures import git, o, spec, write
 from test_main import no_machine_settings  # noqa: F401
 from test_oneshot_build import Turn, measure_plan, report
 from test_oneshot_slice import _squash_merge_slice1, save_slice, slice_checkout, sliced  # noqa: F401
+from test_oneshot_switch import AFTER, BEFORE, logins  # noqa: F401
 
 REPO = "budget"
 API = "/api/oneshot/spec/budget"
@@ -51,7 +53,7 @@ def project(sliced, monkeypatch):  # noqa: F811
     monkeypatch.setattr(build, "send", lambda repo, stage, text: ns.sent.append((oneshot_slice.lane(), stage)))
     monkeypatch.setattr(oneshot_spec, "handoff", lambda *args: None)
     app = FastAPI()
-    for module in (oneshot_rescue, oneshot_spec, oneshot_tell, oneshot_measure):
+    for module in (oneshot_rescue, oneshot_spec, oneshot_tell, oneshot_measure, oneshot_switch, oneshot_stuck):
         app.include_router(module.router)
     with TestClient(app) as client:
         ns.client = client
@@ -100,6 +102,64 @@ def monolith(ns):
     return spec()
 
 
+def test_stopped_slice_controls_use_the_displayed_worker(project, logins, monkeypatch):  # noqa: F811
+    oneshot_spec.saved(REPO, oneshot={"models": BEFORE})
+    monkeypatch.setattr(oneshot_switch, "logged_in", lambda who: False)
+    save_slice(REPO, "S1", stage="build", stopped={"reason": "provider", "provider": "claude"})
+    view = project.client.get(API).json()
+    assert view["switchable"] and view["lost"]["provider"] == "claude"
+    switched = project.client.post(API + "/models", json=AFTER)
+    assert switched.status_code == 200, switched.text
+    assert o()["models"] == AFTER and active()["stopped"]["reason"] == "provider"
+    save_slice(REPO, "S1", stopped={"reason": "design_input", "review_key": "q", "detail": "Choose"})
+    assert project.client.get(API).json()["design_review"] == "q"
+    kept = project.client.post(API + "/design-review", json={"key": "q", "keep": True})
+    assert kept.status_code == 200 and active()["stopped"]["reason"] == "result_kept"
+    save_slice(REPO, "S1", stopped={"reason": "asked", "turn": "t1"})
+    monkeypatch.setattr(oneshot_tell, "start", lambda store: None)
+    answer = {"turn": "t1", "text": "yes", "asked": [{"question": "Include fees?", "answer": "yes"}]}
+    assert project.client.post(API + "/tell", json=answer).status_code == 200
+    assert active()["tell_pending"][0]["answers"] == "t1" and not o().get("tell_pending")
+
+
+def test_active_lane_owns_detail_and_rail(project):
+    """The same worker, stop or owner decision must reach both reads, even beside a screen."""
+    write(oneshot.RUNS, "run.json", json.dumps({"spec": {"repo": REPO}}))
+    for sid in ("S1", "F1"):
+        if sid == "F1":
+            prepare(project)
+            start_owner_fix(project)
+            assert o()["screen"]
+        tree = active()["worktree"]
+        head = git(Path(tree), "rev-parse", "HEAD")
+        for stage, working, reason in [
+            ("tests", "tests", ""), ("build", "build", ""), ("review", "review", ""),
+            ("build", None, "maintenance"), ("build", None, "asked"),
+            ("measure", "measure", ""), ("measure", None, ""), ("conflict", None, ""),
+        ]:
+            if sid == "F1" and stage not in ("measure", "conflict"):
+                continue
+            stopped = {"reason": reason, "detail": "waiting"} if reason else None
+            live = {"role": "build", "turn": 1} if working == "build" else None
+            save_slice(REPO, sid, stage=stage, working=working, stopped=stopped, inflight=live,
+                       head=head, reviews=[{"head": head}], conflicts=[{"key": "sum"}])
+            detail = project.client.get(API).json()
+            row, = project.client.get("/api/oneshot-specs").json()["specs"]
+            for view in (detail, row):
+                assert (view["active_slice"], view["stage"], view["working"]) == (sid, stage, working)
+                assert view["stopped"] == stopped
+                assert view["waits"] == (not working and not stopped)
+            assert detail["worktree"] == tree and detail["oneshot"].get("inflight") == live
+            assert oneshot_spec.recorded(tree)
+            if reason == "maintenance":
+                assert detail["maintenance"]["can_resume"]
+            if stage == "measure":
+                assert detail["measure"]["head"] == head
+            if stage == "conflict":
+                assert detail["oneshot"]["reviews"][-1]["head"] == head
+                assert detail["oneshot"]["conflicts"] == [{"key": "sum"}]
+
+
 def test_rescue_preview_apply_preserves_history_and_isolates_pins(project):
     ns = project
     before = monolith(ns)
@@ -118,6 +178,14 @@ def test_rescue_preview_apply_preserves_history_and_isolates_pins(project):
     specs.save(before)
     data = ns.client.post(url, json={"digest": first["digest"]})
     assert data.status_code == 200, data.text
+    core = active()
+    for view in (data.json(), ns.client.get(API).json()):
+        assert view["working"] == "build" and view["worktree"] == core["worktree"]
+        assert view["oneshot"]["reviews"] == [] and view["oneshot"]["measures"] == []
+    save_slice(REPO, "S1", stage="measure", working=None)
+    measurement = ns.client.get(API).json()["measure"]
+    assert measurement["head"] == core["head"] != legacy["built_head"]
+    assert measurement["pr"] == core["pr"] and measurement["runs"] == []
     assert ns.client.post(url, json={"digest": first["digest"]}).status_code == 409
     check_history(ns, before)
     check_partitions(ns, legacy)
@@ -199,13 +267,22 @@ def test_rescue_orders_core_and_follow_ups_by_calls(project):
     assert project.client.get(url, params={"core": ["M2"]}).json()["blockers"]
 
 
-@pytest.mark.parametrize("fault", ["checkout", "commit", "inventory", "save", "notification"])
-def test_failed_checkpoint_rolls_back_and_allows_retry(project, monkeypatch, fault):
+def test_failed_checkpoint_rolls_back_and_allows_retry(project, monkeypatch):
     ns = project
     before = monolith(ns)
     url = API + "/rescue"
     digest = ns.client.get(url).json()["digest"]
     worktrees = git(ns.repo, "worktree", "list", "--porcelain")
+    # Each retry must work on the very same checkout and preview as the failed attempt.
+    for fault in ("checkout", "commit", "inventory", "save", "notification"):
+        fail_checkpoint(ns, monkeypatch, fault, digest)
+        assert git(ns.repo, "worktree", "list", "--porcelain") == worktrees, fault
+        assert spec() == before and all(p.read_bytes() == content for p, content in ns.history.items()), fault
+        retry = ns.client.get(url).json()
+        assert not retry["blockers"] and retry["digest"] == digest, fault
+
+
+def fail_checkpoint(ns, monkeypatch, fault, digest):
     original = oneshot_rescue.git
 
     def fail_git(tree, *args):
@@ -225,10 +302,6 @@ def test_failed_checkpoint_rolls_back_and_allows_retry(project, monkeypatch, fau
         if fault == "notification":
             m.setattr(specs, "publish", fail_save)
         reject(ns, digest, oneshot_rescue.BRANCH if fault == "inventory" else fault)
-    assert git(ns.repo, "worktree", "list", "--porcelain") == worktrees
-    assert spec() == before and all(p.read_bytes() == content for p, content in ns.history.items())
-    retry = ns.client.get(url).json()
-    assert not retry["blockers"] and retry["digest"] == digest
 
 
 def test_rescue_rejects_dirty_missing_and_unmapped_without_writes(project):
@@ -442,6 +515,10 @@ def test_targeted_fix_merges_main_preserves_pins_and_rechecks(project, monkeypat
     write(path, "tests/test_s1_regression.py", "from app_s1 import VALUE\n\ndef test_fixed(): assert VALUE == 3\n")
     commit(path, "Fix the walking skeleton")
     fixed = checked_candidate(ns, monkeypatch, "F1")
+    view = ns.client.get(API).json()
+    assert view["active_slice"] == "F1" and view["oneshot"]["slices"][1]["status"] == "paused"
+    fix = view["oneshot"]["fixes"][0]
+    assert fix["pr"]["url"] == f"https://github.com/o/budget/pull/{fix['pr']['number']}"
     assert active()["run_cases"] == [["tests", "test_one", "test_s1.py"]]
     assert "run_cases" not in o()
     assert active()["smoke"]["stages"] == ["total"]

@@ -209,6 +209,22 @@ def test_the_r1_brief_asks_the_walking_skeleton_and_the_authorization_apart(worl
     assert out["R1"] == {"approve": True} and out["S1"] == {"approve": True}   # rest approved the rest
     assert "slice_merge" not in out   # the authorization is a field beside `decisions`, never a sheet item
 
+    # Answering "manual" in the brief acknowledges the choice without editing a slice or granting auto-merge.
+    entry = {"source": brief.source(snap),
+             "sections": [{"name": name, "text": "지출을 기록합니다."} for name in brief.R1_SECTIONS],
+             "confirm": [{"key": key, "text": "확인합니다."} for key in lines]}
+    oneshot_spec.saved("budget", oneshot={"brief": {"r1": entry}})
+    app = FastAPI()
+    app.include_router(oneshot_spec.router)
+    with TestClient(app) as client:
+        response = client.post("/api/oneshot/spec/budget/r1", json={
+            "source": entry["source"], "rest": True, "decisions": {}, "slice_merge": False,
+            "lines": {**given, "slice_merge": {"edit": "직접 머지"}}})
+    assert response.status_code == 200, response.text
+    record = response.json()["oneshot"]
+    assert record["slice_merge"]["auto_merge"] is False and "auto_merge" not in record
+    assert record["slices"][0]["id"] == "S1" and not record["reading"]["r1"][-1]["edited"]
+
 
 # -- The sliced lifecycle over real Git and a fake GitHub ------------------------------------------------
 
@@ -1297,11 +1313,8 @@ def test_measure_plan_allows_omitted_or_null_episodes_for_measure_free_slice(sli
 
 def test_slice_http_api_routes_and_isolation(slice_checkout, world):  # noqa: F811
     app = FastAPI()
-    app.include_router(oneshot_spec.router)
-    app.include_router(oneshot_measure.router)
-    app.include_router(oneshot_chapters.router)
-    app.include_router(oneshot_review.router)
-    app.include_router(loop.router)
+    for module in (oneshot_spec, oneshot_measure, oneshot_chapters, oneshot_review, loop):
+        app.include_router(module.router)
 
     repo, origin, tree = slice_checkout
     specs.update("budget", oneshot.BRANCH, worktree=str(tree), workspace_mode="worktree", branch=oneshot.BRANCH)
@@ -1313,8 +1326,8 @@ def test_slice_http_api_routes_and_isolation(slice_checkout, world):  # noqa: F8
         source = client.get("/api/oneshot/spec/budget").json()["brief"]["source"]
         payload = {"source": source, "decisions": every_item(design)}
         assert client.post("/api/oneshot/spec/budget/r1", json=payload).status_code == 400
-        assert client.post("/api/oneshot/spec/budget/r1", json={**payload, "slice_merge": "true"}).status_code == 422
-        assert client.post("/api/oneshot/spec/budget/r1", json={**payload, "slice_merge": 1}).status_code == 422
+        for invalid in ("true", 1):
+            assert client.post("/api/oneshot/spec/budget/r1", json={**payload, "slice_merge": invalid}).status_code == 422
         denied = client.post("/api/oneshot/spec/budget/r1", json={**payload, "slice_merge": False})
         assert denied.status_code == 200
         assert o()["slice_merge"]["auto_merge"] is False and "auto_merge" not in o()
@@ -1322,10 +1335,13 @@ def test_slice_http_api_routes_and_isolation(slice_checkout, world):  # noqa: F8
         # Re-open R1 and approve with `slice_merge: true`.
         at_r1(tree, slices=True)
         source = client.get("/api/oneshot/spec/budget").json()["brief"]["source"]
-        approved = client.post("/api/oneshot/spec/budget/r1",
-                               json={"source": source, "decisions": every_item(design), "slice_merge": True})
+        with patch.object(oneshot_build, "begin", lambda repo: save_slice(repo, "S1", working="tests")):
+            approved = client.post("/api/oneshot/spec/budget/r1",
+                                   json={"source": source, "decisions": every_item(design), "slice_merge": True})
         assert approved.status_code == 200
-        assert approved.json()["oneshot"]["auto_merge"]["run"] == o()["run"]
+        accepted = approved.json()
+        assert accepted["oneshot"]["auto_merge"]["run"] == o()["run"]
+        assert (accepted["active_slice"], accepted["working"]) == ("S1", "tests")
 
         ns = SimpleNamespace(repo=repo, prs={})
         ns.remote = Remote(ns)
@@ -1365,7 +1381,10 @@ def test_slice_http_api_routes_and_isolation(slice_checkout, world):  # noqa: F8
             assert not git(origin, "branch", "--list", oneshot.BRANCH)
             assert git(origin, "rev-parse", "main") == head1
             body = view_resp.json()
-            assert body["stage"] == "split" and body["oneshot"]["active_slice"] == "" and o()["active_slice"] == "S2"
+            assert body["stage"] == "split" and body["oneshot"]["active_slice"] == ""
+            assert body["active_slice"] == o()["active_slice"] == "S2" and not body["slice_stopped"]
+            assert [s["status"] for s in body["oneshot"]["slices"]] == ["merged", "active", "queued"]
+            assert body["oneshot"]["slices"][0]["pr"]["url"] == "https://github.com/o/budget/pull/201"
             assert oneshot_slice.find(spec(), "S1")["merge"]["how"] == "human"
 
             # POST /resume on a stopped slice resumes S2 without touching the screen lane.
@@ -1379,6 +1398,7 @@ def test_slice_http_api_routes_and_isolation(slice_checkout, world):  # noqa: F8
             m2 = mergeable(ns, "S2", 202)
             save_slice("budget", "S2", stage="review", working=None,
                        stopped={"reason": "merge", "state": "review", "detail": "paused"})
+            assert client.get("/api/oneshot/spec/budget").json()["slice_stopped"]
             gate_ev, release_ev = threading.Event(), threading.Event()
 
             def live_merge():
@@ -1410,6 +1430,9 @@ def test_slice_http_api_routes_and_isolation(slice_checkout, world):  # noqa: F8
             clip_file.write_bytes(b"mp4")
             save_slice("budget", "S2", stage="measure", working=None, stopped=None, built_head=m2.head,
                        measures=[measure_rec], measure=measure_rec)
+            measurement = client.get("/api/oneshot/spec/budget").json()
+            assert measurement["stage"] == "measure" and measurement["measure"]["head"] == m2.head
+            assert measurement["measure"]["runs"][0]["n"] == 1
             given = client.post("/api/oneshot/spec/budget/measure/inputs/M1",
                                 json={"value": "http://127.0.0.1:9999", "head": m2.head,
                                       "env": "BUDGET_URL", "kind": "text"})
@@ -1460,8 +1483,11 @@ def test_slice_http_api_routes_and_isolation(slice_checkout, world):  # noqa: F8
             save_slice("budget", "S2", stage="conflict", working=None, stopped=None,
                        reviews=[{"head": m2.head, "verdict": "refuse", "findings": []}],
                        conflicts=[{"key": "c1", "area": "api"}])
+            board = client.get("/api/oneshot/spec/budget").json()
+            assert board["stage"] == "conflict" and board["oneshot"]["conflicts"][0]["key"] == "c1"
             ruled = client.post("/api/oneshot/spec/budget/conflict",
-                                json={"head": m2.head, "rulings": {"c1": {"keep": "build", "note": ""}}})
+                                json={"head": board["oneshot"]["reviews"][-1]["head"],
+                                      "rulings": {"c1": {"keep": "build", "note": ""}}})
             assert ruled.status_code == 200
             assert oneshot_slice.find(spec(), "S2")["rulings"]["c1"]["keep"] == "build"
             assert not o().get("rulings")
