@@ -3468,7 +3468,7 @@ def secrets(cfg: decision.Config) -> list[str]:
     A question, a passage or a draft may quote one, and full text goes to
     the record and the trace (reviews of #43, rounds 1 and 2)."""
 
-    return [cfg.key, cfg.gemini_key, *translate.keys(), *tracing.secrets()]
+    return [key for key in (cfg.key, cfg.gemini_key, *translate.keys(), *tracing.secrets()) if key]
 
 
 def scrub(value, cfg: decision.Config):

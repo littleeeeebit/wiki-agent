@@ -362,10 +362,22 @@ def fallback(chapter, record, live):
     return (False if why else event.get("ok")), [], why
 
 
-def pin_for(workbench, record):
-    pin = workbench.get("pinned_causes", {}).get(str(record.get("n"))) or workbench.get("pinned_root_cause")
+def pin_key(spec, n):
+    # Measurement numbers restart in each slice. Only unsliced runs own the legacy numeric keys.
+    o = (spec or {}).get("oneshot") or {}
+    if sid := o.get("active_slice"):
+        return f"{o.get('run', '')}:{sid}:{n}"
+    return str(n)
+
+
+def pin_for(workbench, record, spec=None):
+    n = record.get("n")
+    key = pin_key(spec, n)
+    pin = workbench.get("pinned_causes", {}).get(key)
+    if not pin and key == str(n):
+        pin = workbench.get("pinned_root_cause")
     if isinstance(pin, dict):
-        return pin.get("chapter_id") if pin.get("run_n", record.get("n")) == record.get("n") else None
+        return pin.get("chapter_id") if pin.get("run_n", n) == n else None
     return pin
 
 
@@ -385,13 +397,14 @@ def observations(chapters, run_dir, live):
     return {"tasks": tasks(document(run_dir, "program-logs/oneshot-state.json"))}
 
 
-def analyze_chapters(chapters, plan, run_record=None, run_dir=None, live_state=None, workbench=None, *, hide=None):
+def analyze_chapters(chapters, plan, run_record=None, run_dir=None, live_state=None, workbench=None, *,
+                     hide=None, spec=None):
     record = run_record or {}
     live_state = observations(chapters, run_dir, live_state)
     manifest = (live_state or {}).get("chapter_results") or results(run_dir)
     details = {c["id"]: evidence(manifest.get(c["id"], {}), hide) for c in chapters}
     outcomes = {c["id"]: checks(c, plan, record, details[c["id"]], live_state) for c in chapters}
-    root = pin_for(workbench or {}, record)
+    root = pinned = pin_for(workbench or {}, record, spec)
     if root not in outcomes:
         # Break ties between independent failures by ID while keeping the display in plan order.
         candidates = ordered(sorted(chapters, key=lambda c: c["id"]))
@@ -413,7 +426,7 @@ def analyze_chapters(chapters, plan, run_record=None, run_dir=None, live_state=N
             item["blocked_by"] = root
             blocked.add(key)
         rows.append(item)
-    return dict(chapters=rows, root_cause=root, resolved_count=len(resolved), total_count=len(rows),
+    return dict(chapters=rows, root_cause=root, pinned_cause=pinned, resolved_count=len(resolved), total_count=len(rows),
                 derived=any(r.get("derived") for r in rows))
 
 
@@ -490,7 +503,7 @@ def repair_note(spec, last, folder, root, planned):
         plan = planned(Path(spec["worktree"]), spec, last["head"])
         board = load_workbench(root, spec["repo"])
         rows = derive_chapters(plan, spec, last, folder)
-        return repair_focus_text(analyze_chapters(rows, plan, last, folder, workbench=board))
+        return repair_focus_text(analyze_chapters(rows, plan, last, folder, workbench=board, spec=spec))
     except (HTTPException, OSError, KeyError, ValueError):
         return ""  # A historical plan can be unavailable during repair.
 

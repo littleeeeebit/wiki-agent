@@ -20,6 +20,7 @@ import re
 import shutil
 import stat
 import time
+from functools import partial
 from pathlib import Path
 
 from fastapi import APIRouter, HTTPException
@@ -37,7 +38,6 @@ from . import (oneshot, oneshot_build, oneshot_escalate, oneshot_measure_app as 
                oneshot_needs, oneshot_owner_data, oneshot_logs, oneshot_publish, oneshot_spec, release,
                runtime, specs, work)
 from . import oneshot_ear as ear_   # plan 23: the ear
-from . import oneshot_smoke as oneshot_smoke   # Re-export cache state for oneshot_kept.shown.
 from . import oneshot_watch as watch_
 from . import oneshot_chapter_engine as chapters
 from . import oneshot_episode_evaluation as evaluation
@@ -143,7 +143,7 @@ def build_check(path: Path, run, spec: dict, check) -> str:
 
 
 def serve_check(path: Path, run, spec: dict) -> str:
-    return build_check(path, run, spec, serving)
+    return build_check(path, run, spec, partial(serving, product=product, specs=specs))
 
 
 def episode_desktop(root: Path, name: str):
@@ -407,7 +407,8 @@ def decided(repo: str, store, record: dict, since: tuple, hide: dict[str, str] |
         if halted(repo, store, hide):
             return None
         if changes(repo, since[0]) != since[1] and not getattr(halt, "disk_trip", None):
-            if all(oneshot_needs.has_secret(repo, name) for name in since[0]):
+            # Rotating a key cannot clear a watch verdict or authorize another run over the owner's data.
+            if not record.get("watch") and all(oneshot_needs.has_secret(repo, name) for name in since[0]):
                 record = {**record, "status": "stale", "error": masked("비밀 값이 바뀌어 새 값으로 실측을 다시 시작합니다.", hide)}
                 store.put(measures=[*(store.get().get("measures") or []), record])
                 return lambda: restart_changed(repo, store)
@@ -641,7 +642,26 @@ def retire(spec: dict, why: str, top: dict | None = None, **fields) -> dict:
     return oneshot_spec.saved(spec["repo"], oneshot=fields, **(top or {})) if fields or top else spec
 
 
+def in_lane(fn):
+    """A measure request about a sliced run runs in the active slice's lane — the slice that is measuring — and an
+    unsliced run's is untouched (`26-pipeline-pr-slices.md`, "The active slice and its lifecycle")."""
+
+    import functools
+
+    @functools.wraps(fn)
+    def wrapped(repo, *a, **k):
+        try:
+            raw = oneshot_spec.raw(repo)
+        except HTTPException:
+            return fn(repo, *a, **k)
+        with oneshot_spec.lane_of(raw):
+            return fn(repo, *a, **k)
+
+    return wrapped
+
+
 @router.post("/api/oneshot/spec/{repo}/measure/inputs/{iid}")
+@in_lane
 def give(repo: str, iid: str, body: Value) -> dict:
     """One input the owner got by following its steps: a secret to Credential Manager, other text to the spec."""
 
@@ -687,6 +707,7 @@ def remeasure(repo: str) -> None:
 
 
 @router.delete("/api/oneshot/spec/{repo}/measure/inputs/{iid}")
+@in_lane
 def take_back(repo: str, iid: str, head: str = "", env: str = "", kind: str = "") -> dict:
     with oneshot._lock:
         spec, plan, _ = measuring(repo)
@@ -704,6 +725,7 @@ class Start(BaseModel):
 
 
 @router.post("/api/oneshot/spec/{repo}/measure/start")
+@in_lane
 def start(repo: str, body: Start) -> dict:
     with oneshot._lock:   # the request checked, then the owner's waiting words, then the old plan (`oneshot_tell`)
         if body.head != (now := at_measure(repo)["oneshot"]).get("built_head"):
@@ -763,6 +785,7 @@ def launch(repo: str, spec: dict, plan: dict, *, restart: bool = False) -> None:
 
 
 @router.post("/api/oneshot/spec/{repo}/measure/stop")
+@in_lane
 def stop(repo: str) -> dict:
     with oneshot._lock:   # a stop accepted here is seen by `decided`, which saves the outcome under it
         if halt := HALTS.get(repo):
@@ -781,6 +804,7 @@ class Decision(BaseModel):
 
 
 @router.post("/api/oneshot/spec/{repo}/measure/decide")
+@in_lane
 def decide(repo: str, body: Decision) -> dict:
     """The owner's verdict on the measurement they listened to: approval goes to the review, which reads it; a
     refusal, with what they heard, goes to the build agent."""
@@ -848,6 +872,7 @@ def noted_comment(repo: str, why: str) -> None:
 
 
 @router.get("/api/oneshot/spec/{repo}/measure/{n}/clips/{name}")
+@in_lane
 def clip(repo: str, n: int, name: str) -> FileResponse:
     spec = oneshot_spec.spec_of(repo)
     record = next((m for m in spec["oneshot"].get("measures") or [] if m["n"] == n), None)

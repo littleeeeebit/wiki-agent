@@ -2,7 +2,8 @@
 
 import re
 
-from .oneshot_measurement_evidence import deferred
+from . import oneshot_slice   # pure: the slice view of the design, no records
+from .oneshot_measurement_evidence import deferred, deferred_of, owned_tests
 
 
 class Remeasure(str):
@@ -39,8 +40,11 @@ def design_prompt(kinds: list[str]) -> str:
 
 
 def planned(spec: dict) -> list[dict]:
+    """The planned tests of the active slice (its own part of the design), or every test of an unsliced run."""
+
+    design = oneshot_slice.part(spec)[0] if oneshot_slice.current(spec) else spec["oneshot"]["design"]
     return [{k: t[k] for k in ("id", "test_name", "given", "when", "then", "depends_on", "after_measure") if k in t}
-            for t in spec["oneshot"]["design"]["tests"]]
+            for t in design.get("tests") or []]
 
 
 def checked_binding(binding, where: str) -> dict:
@@ -108,16 +112,24 @@ def evidence_return(o: dict, found: dict) -> dict | None:
     return {"stage": stage, "owed": checks, "evidence_return": None, "working": stage, "fix": None, "attempts": 0}
 
 
+def due_of(o: dict, names: list[str]) -> dict[tuple[str, str, str], str]:
+    """The deferred checks of `names`' planned tests alone: a slice's deferred checks are its own, another
+    slice's deferred case is never in this slice's report."""
+
+    return {k: v for k, v in deferred(o).items() if any(named(n, k[1]) for n in names)}
+
+
 AD_SCENARIOS = ["packaged_food", "game", "prepared_food", "franchise", "cosmetics"]
 
 
 def ad_inspections(o: dict) -> bool:
-    return set(AD_SCENARIOS) <= {t["after_measure"]["episode"] for t in (o.get("design") or {}).get("tests", [])
-                            if t.get("after_measure") and "M10" in t.get("depends_on", [])}
+    return set(AD_SCENARIOS) <= {t["after_measure"]["episode"] for t in
+                                 owned_tests(o, (o.get("design") or {}).get("tests", []))
+                                 if t.get("after_measure") and "M10" in t.get("depends_on", [])}
 
 
 def evidence_contract(o: dict) -> str:
-    if not (bindings := deferred(o)):
+    if not (bindings := deferred_of(o)):
         return ""
     extra = ""
     if ad_inspections(o):
@@ -147,7 +159,7 @@ def red(spec: dict, found: list[tuple[str, str, str, str]], again: bool = False)
     names = [t["test_name"] for t in planned(spec)]
     if missing := [n for n in names if not any(named(n, c[1]) for c in found)]:
         return "JUnit 보고서에 없는 계획 테스트: " + ", ".join(missing) + " — 테스트 이름이 `test_name` 그대로여야 한다"
-    due = deferred(spec["oneshot"])
+    due = due_of(spec["oneshot"], names)
     for key in due:
         if [c[3] for c in found if c[:3] == key] != ["skipped"]:
             return f"실측 후 검사 {key}는 고정된 이름과 파일로 한 번 보류돼야 한다"

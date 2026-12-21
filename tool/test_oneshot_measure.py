@@ -21,7 +21,7 @@ import pytest
 from fastapi import HTTPException
 
 from main import oneshot_measure as measure, oneshot_needs, oneshot_spec, release, specs
-from main.oneshot_eval_view import evaluation_view
+from main.oneshot_eval_view import SMOKE_KEYS, evaluation_view
 from test_main import no_machine_settings  # noqa: F401 — the fixture is autouse
 from test_oneshot_build import APP, built_world, check, git, measure_plan, o, report, sheet, spec, to_build, write  # noqa: F401
 from test_oneshot_spec import DESIGN, PROFILE, REQS, world  # noqa: F401 — `world` is a fixture
@@ -158,10 +158,14 @@ assert "GOOGLE_API_KEY" not in os.environ
     measure.give("budget", "M3", measure.Value(value=value, head=git(tree, "rev-parse", "HEAD"), env=gemini, kind="secret"))
     shell = host.environment(oneshot_needs.agent(spec())[0])
     assert not {gemini, google}.intersection(shell)
+    gate = measure.oneshot_build.build_gate_env(spec(), plan)
+    assert gate is not None and not {gemini, google}.intersection(gate)
     assert oneshot_needs.server_only({gemini}, plan["inputs"]) == {google}
     assert not oneshot_needs.server_only({gemini, google}, plan["inputs"])
     turn = Turn()
     assert oneshot_smoke.smoked(tree, turn, spec()) == ""
+    stage, = measure.shown(spec())["measure"]["smoke_status"]
+    assert stage["verified"] and stage["cached"]
     assert "M3" in str(turn.events) and value not in str(turn.events)
     assert "server-only" in measure.oneshot_build.build_text(spec())
 
@@ -279,6 +283,8 @@ def test_replacing_the_maintenance_target_allows_retrying_the_stopped_build(at_m
         view = measure.give("budget", "M2", measure.Value(head=head, kind="secret", env=ENV, value=key))
         assert view["proposal"]["blocks_resume"] is blocked and view["stopped"]["reason"] == "block"
     assert "Measurement input M2" in measure.oneshot_build.build_text(spec())
+    with patch.object(oneshot_needs, "has_secret", return_value=False):
+        assert oneshot_stuck.proposal(spec())["blocks_resume"]
     entry["escalation"]["target"] = "other"
     assert oneshot_stuck.proposal({**spec(), "escalations": [entry]})["blocks_resume"]
     oneshot_spec.resume("budget")
@@ -379,7 +385,7 @@ def test_evaluation_view_during_build_and_repair(plan_only, monkeypatch):
     monkeypatch.setattr(measure, "has", lambda *_: False)
     smoke = tree / "old/spec-fixture/smoke/total/0123456789abcdef"
     smoke.mkdir(parents=True)
-    monkeypatch.setitem(measure.oneshot_smoke.LAST_KEYS, "fixture", ("new", None, {"total": smoke.name}))
+    monkeypatch.setitem(SMOKE_KEYS, smoke.parents[1], ("new", None, {"total": smoke.name}))
     (smoke / "smoke.log").write_text("unmasked launch secret", encoding="utf-8")
     assert measure.shown(s)["measure"]["smoke_status"][0]["log_tail"] == ""
     (smoke / "smoke.log").write_text("x" * 1_100_000 + " password=private 완료", encoding="utf-8")
@@ -1210,17 +1216,19 @@ def test_a_result_set_aside_when_its_inputs_change_or_the_tree_moves_never_stran
     measure.measure("budget", "owner")
     assert o()["measures"][-1]["status"] == "owner"
     head = o()["built_head"]
-    for change in (lambda: oneshot_needs.forget("budget", ENV),   # every route: the general one and the boxes
-                   lambda: measure.give("budget", "M2", measure.Value(value="sk-new", head=head, env=ENV, kind="secret")),
-                   lambda: measure.take_back("budget", "M2", head=head, env=ENV, kind="secret")):
+    routes = (lambda: oneshot_needs.forget("budget", ENV),   # every route: the general one and the boxes
+              lambda: measure.give("budget", "M2", measure.Value(value="sk-new", head=head, env=ENV, kind="secret")),
+              lambda: measure.take_back("budget", "M2", head=head, env=ENV, kind="secret"))
+    for n, change in enumerate(routes):
         with patch.object(measure, "retire", lambda *a, **k: (_ for _ in ()).throw(OSError("disk full"))), \
                 pytest.raises(HTTPException, match="바꾸지 않았다"):   # the result set aside first, or the store kept
             change()
         assert release.secret_read(oneshot_needs.name("budget", ENV)) == KEY and o()["measures"][-1]["status"] == "owner"
         load, reads = measure.specs.load, iter(range(99))
+        leading = 1 if n == 0 else 2   # the measure routes read once more to enter the active slice's lane
 
         def refused(*a, **k):   # the caller's read passes, the set-aside's reread is refused as `specs.load` does
-            return None if next(reads) else load(*a, **k)
+            return None if next(reads) >= leading else load(*a, **k)
         with patch.object(measure.specs, "load", refused), pytest.raises(HTTPException, match="바꾸지 않았다"):
             change()
         assert release.secret_read(oneshot_needs.name("budget", ENV)) == KEY and o()["measures"][-1]["status"] == "owner"

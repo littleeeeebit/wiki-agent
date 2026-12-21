@@ -1,0 +1,15 @@
+created: 2026-12-20T21:36:08.908Z
+updated: 2026-12-20T21:36:09.138Z
+update_count: 2
+last_field: diagram
+kind: nested-class
+title: oneshot
+children:
+  - authorization
+  - build
+  - lanes
+  - merge
+  - plan
+  - screen
+parentPath:
+  - workflows

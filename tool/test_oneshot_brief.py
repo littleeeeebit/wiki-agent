@@ -249,7 +249,7 @@ def test_a_submission_on_a_gate_that_changed_is_refused_and_the_stale_brief_is_n
     design = o()["design"]
     changed = {**design, "assumptions": [{**design["assumptions"][0], "what": "달은 25일에 끊는다"}]}
     oneshot_spec.saved("budget", oneshot={"design": changed})   # the same ids, another A1
-    stale = oneshot_spec.Decisions(source=gate["source"], decisions={}, lines=BOTH, rest=True)
+    stale = oneshot_spec.Decisions(source=gate["source"], decisions={}, lines=BOTH, rest=True, slice_merge=False)
     with pytest.raises(HTTPException) as refused:
         oneshot_spec.decide("budget", stale)
     assert refused.value.status_code == 409 and o()["stage"] == "r1" and o()["r1"]["decisions"] == {}
@@ -259,7 +259,7 @@ def test_a_submission_on_a_gate_that_changed_is_refused_and_the_stale_brief_is_n
         oneshot_spec.decide("budget", on_sheet(decisions={}, lines=BOTH, rest=True))
     assert refused.value.status_code == 409 and "요약이 없다" in refused.value.detail
     with pytest.raises(HTTPException) as refused:
-        oneshot_spec.decide("budget", oneshot_spec.Decisions(decisions={}))   # no `source` at all
+        oneshot_spec.decide("budget", oneshot_spec.Decisions(decisions={}, slice_merge=False))   # no `source` at all
     assert refused.value.status_code == 409
 
 

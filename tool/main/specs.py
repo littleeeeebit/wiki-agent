@@ -40,7 +40,7 @@ from session_state import active_page, decisions, plans, steps_block
 from wiki import adapter_path, slots_for
 from workspace import TASK, create, folder_for
 
-from . import channels, gate_eta, handoff, orphan_links, pr_text, prerequisite_review, query, repo_tools, review_contract, runtime, sweep, work
+from . import channels, gate_eta, handoff, oneshot_slice, orphan_links, pr_text, prerequisite_review, query, repo_tools, review_contract, runtime, sweep, work
 from .chat_attachments import attachment_dir, refined, relocate, snapshot as attachment_snapshot, spec_note
 from .pr_text import body_of
 from .decisions import extra_check, recommend, registered
@@ -287,16 +287,27 @@ def owner(path: Path) -> dict | None:
         # External worktree managers may name the folder independently of its branch.
         projects.append(path.parent.name)
     projects = [name for name in projects if (SPECS / name).is_dir()]
-    if not projects:
+    if projects:
+        branch = sh(["git", "branch", "--show-current"], path).stdout.strip()
+        sid = folder_for(branch)
+        if sid:
+            for name in projects:
+                spec = load(name, sid)
+                if spec and spec.get("worktree") and Path(spec["worktree"]).resolve() == path and branch_of(spec) == branch:
+                    return spec
+    # A oneshot run's slice or fix worktree: the run's own spec owns it (`oneshot_slice.by_tree`).
+    return _slice_owner(path)
+
+
+def _slice_owner(path: Path) -> dict | None:
+    """The oneshot run spec owning a slice or fix worktree under `<repo>-worktrees`."""
+
+    if not path.parent.name.endswith("-worktrees"):
         return None
-    branch = sh(["git", "branch", "--show-current"], path).stdout.strip()
-    sid = folder_for(branch)
-    if sid:
-        for name in projects:
-            spec = load(name, sid)
-            if spec and spec.get("worktree") and Path(spec["worktree"]).resolve() == path and branch_of(spec) == branch:
-                return spec
-    return None
+    repo_name = path.parent.name.removesuffix("-worktrees")
+    if not (SPECS / repo_name).is_dir():
+        return None
+    return next((spec for spec in listing(repo_name) if spec.get("oneshot") and oneshot_slice.by_tree(spec, path)), None)
 
 
 def checkout_idle(repo: Path) -> None:
@@ -685,6 +696,13 @@ def sh(args: list[str], cwd: Path, timeout: float = 60, run=None) -> subprocess.
             return done
     return run(args, cwd=cwd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, encoding="utf-8",
                errors="replace", timeout=timeout, stdin=subprocess.DEVNULL)
+
+
+def delete_remote_branch(repo: Path, branch: str, approved: str) -> subprocess.CompletedProcess:
+    """Delete only the remote ref that still points to the approved head."""
+
+    return sh(["git", "push", f"--force-with-lease=refs/heads/{branch}:{approved}", "origin",
+               "--delete", branch], repo, 120)
 
 
 def status(path: Path, *flags: str) -> subprocess.CompletedProcess:
@@ -1594,8 +1612,11 @@ def _opened(repo: Path, path: Path, run, spec: dict):
         if run.halt.is_set():   # right before the pull request is written: nothing on GitHub changes after a Stop
             return failed(run, spec, "사람이 멈춤 — push 는 했고 PR 은 만들지 않았다")
         o = spec.get("oneshot") or {}   # a oneshot's opens as a draft: it leaves draft after its watch's read
+        # Only an unsliced record binds its publication to `pr1`: a sliced or rescued run's S8 draft is the run's
+        # own (`26-pipeline-pr-slices.md`, "The screen lane's state"), its monolith's PR kept in `rescue.monolith`.
+        only = None if o.get("slices") else (o.get("pr1") or {}).get("number")
         n, url = pull_request(path, branch, base.stdout.strip(), pr_text.title_of(spec),
-                              body_of(spec, "" if files.returncode else files.stdout), (o.get("pr1") or {}).get("number"),
+                              body_of(spec, "" if files.returncode else files.stdout), only,
                               draft=bool(o), halt=run.halt)
     except RuntimeError as exc:
         return failed(run, spec, str(exc))
@@ -1739,12 +1760,14 @@ def _check(path: Path, run, final: str):
     repo = channels.repo_for(spec["repo"]) if spec else None
     if spec is None or repo is None:
         return None
+    from . import oneshot_build, oneshot_needs, oneshot_owner_data, refactor_run, release_setup
+    lane, spec = oneshot_build.turn_context(spec, repo, path)
+    oneshot_slice.set_lane(lane)   # a slice's or the screen lane's own record, not the run's
     if asks(final):
         work.notice("에이전트가 답을 기다린다", f"{spec['repo']} · {spec['id']}")
     if spec.get("planning") and spec["planning"].get("phase") != "handoff" and spec["state"] == "작업 중":
         # A plan goes up through `planning` only; a done report here publishes nothing.
         return None
-    from . import oneshot_build, oneshot_needs, oneshot_owner_data, refactor_run, release_setup
     owns, found, hide = oneshot_build.owns(spec), handoff.found(blocks(final)[1]), getattr(run.chat, "hide", None)
     # Scanned before any block sends or saves: carried secrets, published or not, or an unfinished oneshot's holds.
     if spec.get("oneshot") and (hide or owns) and (found or not owns) and (why := oneshot_needs.leaked(path, spec, hide, final)):

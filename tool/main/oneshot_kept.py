@@ -21,7 +21,7 @@ from pathlib import Path
 
 from common import errorlog, masked, process
 
-from .oneshot_eval_view import evaluation_view
+from .oneshot_eval_view import SMOKE_DONE, SMOKE_KEYS, evaluation_view
 from .oneshot_evidence_files import MAX_CLIP, MAX_CLIPS, plain, staged, strict, written
 from .oneshot_measurement_evidence import measured, next_mode, owner_approval, ready_for_review
 
@@ -471,7 +471,7 @@ def shown(spec: dict) -> dict:
     """The measurement's plan and its inputs, given or not (never a secret's value), the runs, PR #1, and the
     measurement running now: its number, whose it is and when it started, or None while it is still being set up."""
 
-    from .oneshot_measure import HALTS, has, input_plan, oneshot_spec, oneshot_smoke   # it imports this module
+    from .oneshot_measure import HALTS, has, input_plan, oneshot_spec   # it imports this module
 
     o = spec["oneshot"]
     head, plan, error, extra = screen_plan(spec, input_plan, has)
@@ -481,12 +481,11 @@ def shown(spec: dict) -> dict:
         return extra
     runs = [{k: v for k, v in m.items() if k != "folder"} for m in o.get("measures") or []]
     running = running_measurement(spec, len(runs) + 1, HALTS.get(spec["repo"]))
-    repo = spec["repo"]
-    root = oneshot_spec.existing_folder(repo) / "smoke"
-    at, revision, keys = oneshot_smoke.LAST_KEYS.get(repo, (None, None, {}))
+    root = oneshot_spec.existing_folder(spec) / "smoke"
+    at, revision, keys = SMOKE_KEYS.get(root, (None, None, {}))
     if at != head or revision != o.get("smoke_revision"):
         keys = {}
-    smoke = [smoke_stage(root, s, keys.get(s["id"]), oneshot_smoke.DONE)
+    smoke = [smoke_stage(root, s, keys.get(s["id"]), SMOKE_DONE)
              for s in (plan or {}).get("smoke", {}).get("stages", [])]
     return {**extra, "measure": {"plan": plan, "error": error, "runs": runs,
                         "pr": o.get("pr1"), "head": head,

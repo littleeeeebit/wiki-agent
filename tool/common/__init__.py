@@ -25,6 +25,15 @@ def is_junction(path) -> bool:
         return False
 
 
+def within(base: Path, *parts: str) -> Path | None:
+    """`base / parts`, or `None` when a link or a junction on the way, or where it resolves, leaves `base`."""
+
+    steps = [base.joinpath(*parts[:i]) for i in range(1, len(parts) + 1)]
+    if any(p.is_symlink() or is_junction(p) for p in steps):
+        return None
+    return steps[-1] if steps[-1].resolve().is_relative_to(base.resolve()) else None
+
+
 def read_record(file: Path) -> dict | None:
     """A JSON record, or `None` when its file does not exist."""
     import json
