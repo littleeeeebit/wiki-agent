@@ -168,6 +168,20 @@ def test_flow_checks_and_join_labels(bad):
             pipeline.validate([*rows[:2], {**rows[-1], **override}], video())
 
 
+@pytest.mark.parametrize("child_first", [True, False])
+@pytest.mark.parametrize("child_label", [{}, {"receive": "세부 음성"}])
+def test_overview_prefers_parent_label_on_shared_edge(child_first, child_label):
+    source = mapped_node("receive", "video")
+    parent = mapped_node("convert", "video", deps=["receive"], edge_flows={"receive": "원본 음성"})
+    child = mapped_node("extract", "video", deps=["receive"], parent="convert", edge_flows=child_label)
+    rows = [source, child, parent] if child_first else [source, parent, child]
+    drawing = next(pipeline.pages(rows, video()))["diagram"]
+    assert drawing.count("receive -->") == 1
+    assert 'receive -->|"원본 음성"| convert' in drawing
+    parent.pop("edge_flows")
+    assert pipeline.overview(rows)["convert"]["edge_flows"] == child_label
+
+
 def test_vtuber_terminal_metrics_and_conversion_drilldown():
     groups = [
         ("setup", "setup_ready setup_progress_shown"),

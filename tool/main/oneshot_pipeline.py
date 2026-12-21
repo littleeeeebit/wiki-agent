@@ -55,11 +55,16 @@ def overview(relevant):
         if target not in top:
             continue
         deps = top[target]["depends_on"]
+        flows = top[target]["edge_flows"]
         for dep in row.get("depends_on", []):
-            if dep in parents and parents[dep] != target and parents[dep] not in deps:
-                deps.append(parents[dep])
-                if flow := row.get("edge_flows", {}).get(dep):
-                    top[target]["edge_flows"][parents[dep]] = flow
+            source = parents.get(dep)
+            if not source or source == target:
+                continue
+            if source not in deps:
+                deps.append(source)
+            flow = row.get("edge_flows", {}).get(dep)
+            if flow and (row["id"] == target or source not in flows):
+                flows[source] = flow
     return top
 
 

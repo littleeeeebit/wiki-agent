@@ -168,6 +168,7 @@ export function OneshotEvalBoard({ view, act, busy, action }: {
   if (!m || (!m.plan && !m.runs.length && !m.running)) return null
   const tracks = m.tracks ?? []
   const pipeline = ['tests', 'build', 'measure', 'review'].includes(view.stage) && !!m.head
+    && (view.stage === 'measure' || !!m.runs.length || !!m.running)
   const showLast = view.stage === 'build' || view.stage === 'review' || view.working === 'build' || view.working === 'research'
   const last = m.runs.at(-1)
   const cut = m.cut_measures?.at(-1)
