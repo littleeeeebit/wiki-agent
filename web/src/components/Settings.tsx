@@ -162,8 +162,6 @@ export function Settings({ sw, theme, options, loop, onSwitch, onTheme, onLoop, 
       setSound(saved); setSavedSound(saved)
     }
     if (astra && astraEdited) {
-      const n = astra.max_codex_concurrent
-      if (!Number.isInteger(n) || n < 1 || n > 10) throw new Error('Codex 동시 실행 수는 1~10 사이의 정수로 입력하세요.')
       const saved = await api.setAstraSettings(astra)
       if (mine !== generation.current) return
       setAstra(saved); setSavedAstra(saved)
@@ -258,11 +256,6 @@ export function Settings({ sw, theme, options, loop, onSwitch, onTheme, onLoop, 
                 (v) => setAstra({ ...astra, fallback_effort: v }))}
             </span>
           </Row>}
-          <Row label="Codex 최대 동시 실행 수">
-            <input type="number" min={1} max={10} step={1} aria-label="Codex 최대 동시 실행 수" className={`${field} w-20`}
-              value={Number.isNaN(astra.max_codex_concurrent) ? '' : astra.max_codex_concurrent}
-              onChange={(e) => setAstra({ ...astra, max_codex_concurrent: e.target.value === '' ? NaN : Number(e.target.value) })} />
-          </Row>
           <Row label={working === 'astra' || status?.probe_in_flight ? '검사 중…' : !status ? '상태 확인 중' :
             { unchecked: '검사 전', healthy: status.expired ? '검사 만료' : '정상',
               degraded_luna: '5.6 Luna 우회 의심 · 오디오 미지원', degraded_unverified: '검증 실패' }[status.status]}

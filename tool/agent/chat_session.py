@@ -1112,39 +1112,24 @@ class ChatSession(AntigravitySession, DeepSeekSession):
         except InterruptedError:
             return False
 
-    def _admit(self, over):
-        while True:
-            if self.intended_model == ASTRA:
-                yield from self._route(over)
-            if not self.is_codex or not guard.settings()["enabled"]:
-                return False
-            waited = yield from guard.acquire(over)
-            if not waited or self.intended_model != ASTRA:
-                return True
-            # A queue can outlive the probe or fallback. Recheck without holding a slot.
-            guard.release()
-
     def _guarded(self, request, halt, again, images, audio, over, pending):
         try:
-            acquired = yield from self._admit(over)
+            if self.intended_model == ASTRA:
+                yield from self._route(over)
         except InterruptedError:
             yield Event("error", "멈췄다.", {"unsent": True})
             return
-        try:
-            if over():
-                yield Event("error", "멈췄다.", {"unsent": True})
-                return
-            text = request()
-            if self._handoff or (again and self._fallback_active and not self.session_id):
-                text = f"Recent conversation (context only):\n{self._handoff}\nCurrent request:\n{text}"
-                if again:
-                    text += "\n" + chat_busy.CONTINUE
-                    again = False
-            options = {"followups": pending} if self.is_deepseek else {}
-            yield from self._say(text, halt, again, images, audio, **options)
-        finally:
-            if acquired:
-                guard.release()
+        if over():
+            yield Event("error", "멈췄다.", {"unsent": True})
+            return
+        text = request()
+        if self._handoff or (again and self._fallback_active and not self.session_id):
+            text = f"Recent conversation (context only):\n{self._handoff}\nCurrent request:\n{text}"
+            if again:
+                text += "\n" + chat_busy.CONTINUE
+                again = False
+        options = {"followups": pending} if self.is_deepseek else {}
+        yield from self._say(text, halt, again, images, audio, **options)
 
     def _remember(self, text, event, over):
         if event.kind != "done" or event.meta.get("error"):

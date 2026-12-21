@@ -932,7 +932,6 @@ export type AstraSettings = {
   mode: 'wait' | 'fallback'
   fallback_model: string
   fallback_effort: string
-  max_codex_concurrent: number
 }
 export type AstraStatus = {
   status: 'unchecked' | 'healthy' | 'degraded_luna' | 'degraded_unverified'

@@ -35,8 +35,6 @@ def isolated(tmp_path, monkeypatch):
     monkeypatch.setattr(ag, "_probe", Mock(return_value=None))
     monkeypatch.delenv("WIKI_ASTRA_PROBE", raising=False)
     monkeypatch.delenv("WIKI_AGENT_MODEL", raising=False)
-    yield
-    assert guard._active == 0
 
 
 @pytest.mark.parametrize("message", [
@@ -233,7 +231,7 @@ def test_healthy_capacity_keeps_backoff_and_cliff_rechecks(tmp_path, monkeypatch
     assert not ag.cliff("high", {"out": 500, "reasoning": 40})
 
 
-def test_cliff_delivers_done_and_releases_slot_during_probe(tmp_path, recheck_workers):
+def test_cliff_delivers_done_during_probe(tmp_path, recheck_workers):
     chat = ChatSession(tmp_path, model=ag.ASTRA, effort="high")
     chat._say = Mock(return_value=[Event("done", "ok", {"tokens": {"out": 600, "reasoning": 10}})])
     guard.ensure_ready()
@@ -249,7 +247,7 @@ def test_cliff_delivers_done_and_releases_slot_during_probe(tmp_path, recheck_wo
         try:
             assert probing.wait(3)
             assert result.result(timeout=1)[-1].kind == "done"
-            assert not guard._active and guard.status()["expires_at"] == 0
+            assert guard.status()["expires_at"] == 0
         finally:
             resume.set()
             guard.ensure_ready()
@@ -298,20 +296,28 @@ def test_watcher_starts_without_home_and_retries_transient_read(tmp_path, monkey
     assert guard.status()["status"] == "healthy"
 
 
-def test_slots_cancel_close_and_change_limit(tmp_path):
-    first, second = [ChatSession(tmp_path, model="codex:other") for _ in range(2)]
-    for chat in (first, second):
-        chat._say = lambda *_: iter([Event("delta", "started")])
-    held = first.say("one")
-    assert next(held).kind == "delta"
+def test_codex_sessions_run_independently_with_legacy_limit(tmp_path):
+    saved(guard.config, {"max_codex_concurrent": 1})
+    streams = []
+    try:
+        for i in range(12):
+            chat = ChatSession(tmp_path / str(i), model=ag.ASTRA if i % 2 == 0 else "codex:other")
+            chat._say = lambda *_: iter([Event("delta", "started")])
+            streams.append(chat.say("start"))
+            assert next(streams[-1]).kind == "delta"
+        ag._probe.assert_called_once()
+    finally:
+        for stream in streams:
+            stream.close()
+
+
+def test_cancel_before_codex_send(tmp_path):
+    chat = ChatSession(tmp_path, model="codex:other")
+    chat._say = Mock()
     halt = threading.Event()
-    blocked = second.say("two", halt)
-    assert next(blocked).kind == "tool"
     halt.set()
-    assert list(blocked)[-1].meta["unsent"]
-    guard.save({"max_codex_concurrent": 2})
-    assert list(second.say("three"))[0].kind == "delta"
-    held.close()
+    assert list(chat.say("stop", halt))[-1].meta["unsent"]
+    chat._say.assert_not_called()
     ag._probe.assert_not_called()
 
 
@@ -439,13 +445,13 @@ def test_machine_settings_and_manual_probe():
     web = TestClient(app.app, base_url="http://127.0.0.1:8787")
     base = "/api/astra-guard/"
     url = base + "settings"
+    saved(guard.config, {"max_codex_concurrent": 1})
     assert web.get(url).json() == ag.DEFAULTS
-    for key, value in [("enabled", 1), ("mode", "other"), ("max_codex_concurrent", "2"),
-                       ("max_codex_concurrent", True), ("max_codex_concurrent", 0), ("max_codex_concurrent", 11)]:
+    for key, value in [("enabled", 1), ("mode", "other"), ("max_codex_concurrent", 1)]:
         assert web.post(url, json=ag.DEFAULTS | {key: value}).status_code == 422
     for model in (ag.ASTRA, "unlisted"):
         assert web.post(url, json=ag.DEFAULTS | dict(mode="fallback", fallback_model=model)).status_code == 400
-    chosen = ag.DEFAULTS | dict(mode="fallback", fallback_model="sonnet", max_codex_concurrent=3)
+    chosen = ag.DEFAULTS | dict(mode="fallback", fallback_model="sonnet")
     assert web.post(url, json=chosen).json() == chosen == web.get(url).json()
     assert web.get(base + "status").json()["status"] == "unchecked"
     for _ in range(2):
@@ -459,7 +465,7 @@ def test_inactive_fallback_cannot_lock_settings(monkeypatch):
     available = Mock(return_value=False)
     monkeypatch.setattr(channels, "fallback_available", available)
     for enabled, mode in [(True, "wait"), (False, "wait"), (False, "fallback")]:
-        body = ag.DEFAULTS | dict(enabled=enabled, mode=mode, fallback_model="codex:removed", max_codex_concurrent=4)
+        body = ag.DEFAULTS | dict(enabled=enabled, mode=mode, fallback_model="codex:removed")
         assert web.post(url, json=body).json() == body
         assert web.post(url, json=body | dict(fallback_model=ag.ASTRA)).status_code == 400
     available.assert_not_called()

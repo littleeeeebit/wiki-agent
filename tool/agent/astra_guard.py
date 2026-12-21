@@ -15,11 +15,10 @@ from common.host import environment
 from common.paths import DATA
 from common.process import background_options
 from common.settings import saved
-from .chat_events import Event
 from .chat_local import CodexServer
 
 ASTRA = "codex:gpt-6.3-astra"
-DEFAULTS = dict(enabled=True, mode="wait", fallback_model="", fallback_effort="high", max_codex_concurrent=1)
+DEFAULTS = dict(enabled=True, mode="wait", fallback_model="", fallback_effort="high")
 EMPTY = dict(status="unchecked", reason="", checked_at=0, expires_at=0, next_probe_at=0,
              probe_in_flight=False, watcher_pid=0)
 UNSUPPORTED = re.compile(r"audio[ _-]?(?:inputs?)?.{0,40}(?:unsupported|not (?:supported|allowed))"
@@ -117,11 +116,10 @@ class AstraGuard:
         self.home = home
         self.state = home / "astra-guard.json"
         self.config = home / "astra-guard-settings.json"
-        self._slots = threading.Lock()
-        self._active = 0
 
     def settings(self):
-        return _read(self.config, DEFAULTS)
+        settings = _read(self.config, DEFAULTS)
+        return {key: settings[key] for key in DEFAULTS}
 
     def save(self, values):
         saved(self.config, values)
@@ -224,25 +222,6 @@ class AstraGuard:
                     self.ensure_ready()
                 else:
                     time.sleep(min(1, max(0, state["next_probe_at"] - time.time())))
-
-    def acquire(self, stopped):
-        warned = False
-        while not stopped():
-            settings = self.settings()
-            limit = settings["max_codex_concurrent"]
-            with self._slots:
-                if not settings["enabled"] or self._active < limit:
-                    self._active += 1
-                    return warned
-            if not warned:
-                yield Event("tool", f"Codex 동시 실행 한도({limit}개)에 도달해 대기한다.", {"tool": "astra_guard"})
-                warned = True
-            time.sleep(0.2)
-        raise InterruptedError
-
-    def release(self):
-        with self._slots:
-            self._active -= 1
 
 
 guard = AstraGuard()

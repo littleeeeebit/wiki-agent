@@ -55,11 +55,10 @@
    - 추론 토큰 절벽 급락 감지 시: 요청 effort가 `high`, `xhigh`, `max`, `ultra` 중 하나이고, 완료된 턴의 `out >= 500`인데 `reasoning / out < 0.08` 또는 `reasoning <= 20`인 경우 (`openai/codex#69605` 실측 근거).
 3. 백그라운드 3분 재검사: 상태가 `degraded_luna` 또는 `degraded_unverified`인 동안 180초(3분) 간격으로 오디오 프로브를 실행한다. 프로브가 `healthy`로 돌아오면 즉시 상태를 갱신하고 대기 중인 세션/워처를 깨운다.
 
-### 3.4 Codex 동시 실행 제한 (재플래그 예방)
+### 3.4 Independent Codex sessions
 
-- `astra_guard.py`에 설정 가능한 동시성 제한기(기본 최대 1개, 허용 범위 1~10)를 둔다.
-- `ChatSession`에서 Codex 턴이 실행될 때 슬롯을 획득하고 턴 종료/중단(`finally`) 시 반드시 반납한다.
-- 대기 중에는 `halt` / `end` 신호로 즉시 취소 가능해야 하며, 대기 사유를 한국어 `tool` 이벤트로 알린다.
+Codex sessions run independently across projects and within a project. The app imposes no concurrency limit.
+Concurrent Astra requests share the audio check. Each `ChatSession` still runs one turn at a time.
 
 ## 4. `wiki-agent` 앱 동작
 
@@ -72,8 +71,7 @@
   "enabled": true,
   "mode": "wait",
   "fallback_model": "",
-  "fallback_effort": "high",
-  "max_codex_concurrent": 1
+  "fallback_effort": "high"
 }
 ```
 
@@ -83,7 +81,7 @@
   - `mode == "fallback"`인데 `fallback_model`이 비어 있거나 사용 불가하면 안전하게 `"wait"` 모드로 동작한다(열화된 Astra로 절대 그냥 보내지 않는다).
 - 서버 라우트 (`tool/main/app.py`):
   - `GET /api/astra-guard/settings`
-  - `POST /api/astra-guard/settings` (엄격 검증: `enabled: StrictBool`, `mode: Literal["wait", "fallback"]`, `fallback_model: str`, `fallback_effort: str`, `max_codex_concurrent: StrictInt` 1~10; `fallback_model`이 비어 있지 않으면 `channels`에 등록된 유효 모델인지 검증).
+  - `POST /api/astra-guard/settings` (엄격 검증: `enabled: StrictBool`, `mode: Literal["wait", "fallback"]`, `fallback_model: str`, `fallback_effort: str`. `fallback_model`이 비어 있지 않으면 `channels`에 등록된 유효 모델인지 검증).
   - `GET /api/astra-guard/status` (현재 상태, 사유, 마지막 검사 시각, 다음 재검사 시각 반환).
   - `POST /api/astra-guard/probe` (수동 즉시 재검사 트리거 후 최신 상태 반환).
   - 위 쓰기 경로들을 `tool/main/app.py`의 `machine_settings` 집합에 등록해 독립 설정 창(`SettingsWindow`)에서 `X-Project` 없이 저장 가능하게 한다.
@@ -95,7 +93,6 @@
 - 보호 활성화 토글
 - 대응 모드 선택 (`3분 간격 오디오 검사 후 자동 재개` / `설정된 대체 모델로 자동 전환`)
 - 대체 모델 + 추론 강도 선택기 (`options.models`, `effortPicker` 재사용; `codex:gpt-6.3-astra` 자기 자신은 제외)
-- Codex 최대 동시 실행 수 입력 (기본 `1`, 1~10)
 - 현재 상태 표시(정상 / 5.6 Luna 우회 감지 / 검증 실패) + 마지막 검사 시각 + `지금 다시 검사` 버튼
 
 ### 4.3 `ChatSession` 통합 (`tool/agent/chat_session.py`, `tool/agent/chat_busy.py`)
@@ -183,7 +180,7 @@
    - `fallback_model` 미설정 시 안전하게 `wait` 모드로 폴백.
    - PR 리뷰 루프 대체 모델 전환 시 실제 수행 모델명 기록 검증.
    - `chat_busy`에서 Astra `at capacity` 시 무한 재시도 대신 즉시 오디오 프로브 연동.
-   - Codex 동시 실행 제한(기본 1개, 설정 변경 반영, `halt` 취소 가능).
+   - Independent Codex sessions start concurrently even when an old settings file specifies a limit.
    - 추론 토큰 절벽 급락 시 캐시 무효화 및 재검사 트리거.
    - `tool/astra_guard_hook.py`: `WIKI_ASTRA_PROBE=1` 통과, 비-Astra 모델 통과, `healthy` 캐시 즉시 통과, `degraded_*` 시 `decision: "block"` 및 백그라운드 워처 기동, 비연결 폴더에서도 전역 동작.
    - `/api/astra-guard/settings`, `/status`, `/probe` API 및 `machine_settings` 허용 검증.

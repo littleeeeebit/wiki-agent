@@ -245,7 +245,6 @@ class AstraSettings(BaseModel, extra="forbid"):
     mode: Literal["wait", "fallback"]
     fallback_model: str
     fallback_effort: str
-    max_codex_concurrent: StrictInt = Field(ge=1, le=10)
 
 
 @app.get("/api/astra-guard/settings")
