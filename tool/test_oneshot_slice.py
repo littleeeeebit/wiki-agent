@@ -236,6 +236,7 @@ class Remote:
             n, fields = int(args[3]), args[args.index("--json") + 1].split(",")
             pr = self.ns.prs.get(n) or {}
             data = {"state": pr.get("state", "OPEN"), "headRefOid": pr.get("head"), "baseRefName": pr.get("base", "main"),
+                    "headRefName": pr.get("branch"), "isCrossRepository": False,
                     "isDraft": pr.get("draft", False),
                     "mergeCommit": {"oid": pr["merge"]} if pr.get("merge") else None}
             return self.ok(args, json.dumps({f: data.get(f) for f in fields}))
@@ -1082,7 +1083,8 @@ def test_reconcile_skips_live_merge_worker_and_never_reverts_or_double_lands(sli
     def racing_view(path, n, fields):
         if n == 121 and not entered.is_set():
             entered.set()
-            assert proceed.wait(5)
+            # The competing landing fetches and cleans up a real worktree before releasing this read.
+            assert proceed.wait(120)
             return {"state": "OPEN", "mergeCommit": None}
         return real_gh_view(path, n, fields)
 

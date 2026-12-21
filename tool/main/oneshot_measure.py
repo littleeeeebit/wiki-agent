@@ -19,6 +19,7 @@ import os
 import re
 import shutil
 import stat
+import subprocess
 import time
 from functools import partial
 from pathlib import Path
@@ -521,6 +522,10 @@ def result(repo: str, store, record: dict, hide: dict[str, str] | None = None): 
     if record.get("manual"):
         return save_stage(repo, store, record)
     runs = [*(o.get("measures") or []), record]
+    if o.get("active_slice") and o.get("defects_pending"):
+        oneshot_spec.saved(repo, oneshot={"measures": runs})
+        if then := oneshot_build.pending_fix(repo):
+            return then
     if record["status"] == "owner":
         oneshot_spec.saved(repo, oneshot={"measures": runs, "working": None})
         return None
@@ -549,12 +554,23 @@ def result(repo: str, store, record: dict, hide: dict[str, str] | None = None): 
         oneshot_spec.saved(repo, oneshot={"measures": runs, **at})
         store.stop("measure-input", masked(record["input_error"]["asked"], hide))
         return None
+    if o.get("active_slice") and (then := upstream_failure(repo, store, record, runs, hide)):
+        return then
     count = oneshot_escalate.counted(o, "measure_fails", masked(failure(record), hide))   # a new failure is progress
     if (fails := count["measure_fails"]) >= oneshot_review.cap():   # the same failure: researched, never parked
         oneshot_spec.saved(repo, oneshot={"measures": runs, **count, **at})
         why = masked(f"실측이 {fails}번 실패했다 — {failure(record)}", hide)   # masked whole, as shown
         return lambda: oneshot_escalate.stuck(repo, store, "measure", "build", why, "measure")
     return repair(repo, {"measures": runs, **count, **at})
+
+
+def upstream_failure(repo, store, record, runs, hide):
+    evidence = masked(json.dumps([record.get("error"), failed_metrics(record)], ensure_ascii=False), hide)
+    try:
+        return oneshot_build.cross_slice(oneshot_spec.spec_of(repo), "measure", evidence, measures=runs)
+    except (ValueError, OSError) as exc:
+        store.put(measures=runs, working=None, stopped={"reason": "measure", "state": "measure", "detail": str(exc)})
+        return lambda: False
 
 
 def whole(repo: str) -> None:
@@ -957,11 +973,20 @@ def decide(repo: str, body: Decision) -> dict:
                 then = lambda: (noted_comment(repo, masked(commented(spec, runs[-1]), hide)),   # noqa: E731
                                 oneshot_review.begin(repo))
             else:
-                then = repair(repo, {"measures": runs})
+                then = declined(repo, spec, runs)
         finally:
             let_go()
     then()
-    return oneshot_spec.view(oneshot_spec.spec_of(repo))
+    with oneshot_spec.lane_of(oneshot_spec.raw(repo)):
+        return oneshot_spec.view(oneshot_spec.spec_of(repo))
+
+
+def declined(repo, spec, runs):
+    try:
+        then = oneshot_build.cross_slice(spec, "owner", runs[-1]["owner"]["note"], measures=runs)
+    except (ValueError, OSError, subprocess.SubprocessError) as exc:
+        raise HTTPException(409, str(exc)) from exc
+    return then or repair(repo, {"measures": runs})
 
 
 def noted_comment(repo: str, why: str) -> None:

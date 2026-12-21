@@ -1234,11 +1234,14 @@ def measurement():
         with posting(page):
             page.get_by_role("button", name="N8 OpenAI 넣기").click()
         assert posted[-1] == ("needs/N8", {"source": "s" * 64, "value": "synthetic-openai"})
+        # The field clears when the page applies the save. Earlier refreshes can be discarded as stale.
+        expect(fields.first).to_have_value("")
         del views["measure-demo"]["needs"], views["measure-demo"]["brief"]
         # A repair may offer the new commit's inputs before the measurement sheet is ready.
         views["measure-demo"].update(stage="measure", stopped=None, measure={**view["measure"], "plan": None},
                                      measure_secrets={"head": head, "inputs": [{**secret, "given": False}]})
         page.evaluate("window.dispatchEvent(new Event('spec-changed'))")
+        expect(fields).to_have_count(1)
         expect(page.get_by_text("입력 필요", exact=True)).to_be_visible()
         expect(key).to_be_editable()
         repair = copy.deepcopy(view["measure"])

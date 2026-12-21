@@ -42,7 +42,8 @@ from common import settings as settings_file
 from . import architecture, channels, connect, improvements, loop, mobile, oneshot, oneshot_android, oneshot_critique, oneshot_front, oneshot_needs, oneshot_pc, oneshot_phone, oneshot_research, oneshot_spec, oneshot_stuck, oneshot_switch, planning, powershell, query, recovery, refactor, refactor_api, release_api, runtime, specs, suite, survey, update, verification, wiring, work
 from .runtime import server_owner
 from . import onboarding
-from . import maintenance_intake, oneshot_chapters, oneshot_measure, oneshot_review, oneshot_tell, oneshot_ui, orphan_links, repo_tools, ui_improve, verify_main
+from . import (maintenance_intake, oneshot_chapters, oneshot_measure, oneshot_rescue, oneshot_review, oneshot_tell,
+               oneshot_ui, orphan_links, repo_tools, ui_improve, verify_main)
 from . import ui_adopt, ui_candidates, ui_compose, ui_hand, ui_live, ui_refine, ui_steps, ui_variants  # noqa: F401 — register routes
 
 # On Windows `mimetypes` reads the registry, where `.js` is commonly
@@ -187,6 +188,7 @@ app.include_router(planning.router)
 app.include_router(oneshot.router)
 app.include_router(oneshot_android.router)
 app.include_router(oneshot_spec.router)
+app.include_router(oneshot_rescue.router)
 app.include_router(oneshot_needs.router)
 app.include_router(oneshot_review.router)
 app.include_router(oneshot_measure.router)

@@ -33,7 +33,8 @@ SLICE_FIELDS = frozenset({
     "stage", "working", "stopped", "inflight", "attempts", "owner_note", "owner_watch", "turn_head", "sent_refusal",
     "last_build_retry", "defects_pending", "tests_head", "built_head", "contract", "cases", "runner", "runner_root",
     "gate", "smoke", "regression", "verify", "reviews", "review", "answers", "rulings", "conflicts", "refused", "replacing",
-    "replaced", "later", "owed", "fix", "measures", "stage_tests", "cut_measures", "measure", "measure_fails", "measure_fails_seen",
+    "replaced", "later", "owed", "fix", "run_cases", "measures", "stage_tests", "cut_measures",
+    "measure", "measure_fails", "measure_fails_seen",
     "measure_restart_after", "episode_from", "evidence_return", "fixture_from", "retell_to", "defect", "review_key",
     "tell_pending", "pr", "merge", "head", "slice_base", "base", "branch", "worktree", "paused",
 })
@@ -79,7 +80,11 @@ def find(spec: dict, sid: str) -> dict:
     """The slice named `sid` on the run's record, or `{}`."""
 
     o = spec.get("oneshot") or {}
-    return next((s for s in o.get("slices") or [] if isinstance(s, dict) and s.get("id") == sid), {})
+    return next((s for s in lanes(o) if s.get("id") == sid), {})
+
+
+def lanes(o: dict):
+    return (s for key in ("slices", "fixes") for s in o.get(key) or [] if isinstance(s, dict))
 
 
 def by_tree(spec: dict, path) -> dict:
@@ -91,11 +96,7 @@ def by_tree(spec: dict, path) -> dict:
         tree = Path(path).resolve()
     except OSError:
         return {}
-    for s in (spec.get("oneshot") or {}).get("slices") or []:
-        if isinstance(s, dict) and s.get("status") != "merged" and s.get("worktree") \
-                and Path(s["worktree"]).resolve() == tree:
-            return s
-    for s in (spec.get("oneshot") or {}).get("fixes") or []:
+    for s in lanes(spec.get("oneshot") or {}):
         if isinstance(s, dict) and s.get("status") != "merged" and s.get("worktree") \
                 and Path(s["worktree"]).resolve() == tree:
             return s
@@ -196,7 +197,9 @@ def view(spec: dict, sid: str) -> dict:
     writes one slice while the run's record keeps the screen lane's."""
 
     o, s = spec.get("oneshot") or {}, find(spec, sid)
-    out = {**o, **s, "active_slice": sid, "built_head": s.get("head") or "",
+    # A legacy run's history and a concurrent screen turn must never become this lane's state.
+    shared = {k: v for k, v in o.items() if k not in SLICE_FIELDS}
+    out = {**shared, **s, "active_slice": sid, "built_head": s.get("head") or "",
            "tests_head": s.get("tests_head") or "", "contract": [str(f) for f in s.get("contract") or []],
            "cases": list(s.get("cases") or []), "reviews": list(s.get("reviews") or []),
            "answers": list(s.get("answers") or []), "rulings": dict(s.get("rulings") or {}),
@@ -251,7 +254,7 @@ def _status(s: dict, mine: dict) -> None:
         s["status"] = "merged"
     elif "stopped" in mine and mine["stopped"]:
         s["status"] = "stopped"
-    elif mine.get("paused"):
+    elif s.get("paused"):
         s["status"] = "paused"
     elif "stopped" in mine or "stage" in mine or "working" in mine:
         s["status"] = STATUS.get(s.get("stage") or "", s.get("status") if s.get("status") in ("queued", "paused")
@@ -264,7 +267,8 @@ def apply(o: dict, sid: str, mine: dict, rest: dict) -> dict:
     row is in the backend lane it is really in."""
 
     slices, found = [], None
-    for s in o.get("slices") or []:
+    key = "fixes" if find({"oneshot": o}, sid).get("resume_slice") else "slices"
+    for s in o.get(key) or []:
         if isinstance(s, dict) and s.get("id") == sid:
             s = {**s, **mine}
             if "built_head" in mine:
@@ -276,7 +280,7 @@ def apply(o: dict, sid: str, mine: dict, rest: dict) -> dict:
             _status(s, mine)
             found = s
         slices.append(s)
-    out = {**o, **rest, "slices": rest.get("slices", slices)}   # a whole rewritten list in `rest` wins
+    out = {**o, **rest, key: rest.get(key, slices)}
     if found is not None and "stage" in mine and not o.get("screen"):
         out["stage"] = mine["stage"]
     return out
@@ -371,9 +375,16 @@ def _union_cases(parts: list[dict]) -> list[list]:
 
 
 def _pins(parts: list[dict]) -> list[dict]:
-    return [{"slice": s.get("id") or s.get("slice") or "",
-             "commit": (s.get("merge") or {}).get("commit") or s.get("head") or "",
-             "contract": [str(f) for f in s.get("contract") or []]} for s in parts]
+    # A repaired contract has one effective pin. Keep the earlier records as history.
+    seen, pins = set(), []
+    for s in reversed(parts):
+        files = [f for f in s.get("contract") or [] if f not in seen]
+        if files or not s.get("contract"):
+            pins.append({"slice": s.get("id") or s.get("slice") or "",
+                         "commit": (s.get("merge") or {}).get("commit") or s.get("head") or "",
+                         "contract": files})
+        seen.update(files)
+    return pins[::-1]
 
 
 # -- What the slice lane reads off the design ------------------------------------------------------------
@@ -445,10 +456,14 @@ def _closure(design: dict, by_id: dict, under: dict, s: dict) -> tuple[set[str],
         anchored = _anchored(design, kinds, by_id, items | more_items | resting, needs | more_needs)
         anchored -= items | resting
         if not (more_items or more_needs or anchored):
-            return items, needs, resting
+            break
         items |= more_items
         needs |= more_needs
         resting |= anchored
+    if "tests" in s:
+        resting -= {t["id"] for t in design.get("tests", [])}
+        resting.update(s["tests"])
+    return items, needs, resting
 
 
 def _anchored(design: dict, kinds: tuple[str, ...], by_id: dict, known: set[str], needs: set[str]) -> set[str]:

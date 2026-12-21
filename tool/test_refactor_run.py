@@ -56,7 +56,17 @@ def surveyed_in(mode: str, *specs_: dict) -> dict:
     query.config("refactor", "proj")["refactor_mode"] = mode
     Host.answers = {"survey": {**ONE, "specs": list(specs_)}}
     api = client()
-    run = settled(api, start(api, f"survey-{mode}-0001", mode).json()["id"])
+    checkout = refactor_survey.checkout
+
+    def read_only(w, run):
+        # The baseline gate creates and checks the tree. Only our read-only Host uses it afterwards.
+        if run["phase"] in ("map", "pipelines", "integrate"):
+            return refactor_survey.place(w.repo, w.rid)
+        return checkout(w, run)
+
+    # Host supplies a fixed map regardless of the scanner's ranking.
+    with patch.object(refactor_survey, "checkout", read_only), patch.object(refactor, "hotspots", return_value=[]):
+        run = settled(api, start(api, f"survey-{mode}-0001", mode).json()["id"])
     assert run["state"] == "done", run["stopped"]
     return run
 
