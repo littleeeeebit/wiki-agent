@@ -36,6 +36,7 @@ sys.path.insert(0, str(HERE))
 
 # The scripts that read a target repository and need to be told which one.
 PROJECT = {"inject.py", "session_state.py", "sync.py"}
+GLOBAL = {"astra_guard_hook.py"}
 LEGACY = {"claude": ".claude/settings.json", "codex": ".codex/hooks.json"}
 
 
@@ -81,6 +82,8 @@ def legacy(top: Path, host: str, script: str) -> bool:
     so while an old install is still there it keeps the job.
     """
 
+    if script in GLOBAL:
+        return False
     try:
         text = (top / LEGACY[host]).read_text(encoding="utf-8")
     except (OSError, KeyError):
@@ -102,6 +105,10 @@ def legacy(top: Path, host: str, script: str) -> bool:
         for group in groups
         for h in group.get("hooks", [])
     )
+
+
+def scope(cwd, script):
+    return (cwd, cwd) if script in GLOBAL else project_for(cwd)
 
 
 def main(argv: list[str]) -> int:
@@ -129,7 +136,7 @@ def main(argv: list[str]) -> int:
         cwd = Path(json.loads(raw.decode("utf-8") or "{}").get("cwd") or os.getcwd())
     except (ValueError, AttributeError):
         cwd = Path.cwd()
-    found = project_for(cwd)
+    found = scope(cwd, script)
     if found is None:
         return closed(script, "훅이 이 작업의 프로젝트를 찾지 못했다")
     project, top = found

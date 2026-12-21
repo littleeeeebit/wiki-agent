@@ -1204,6 +1204,22 @@ def test_guarded_setup_rechecks_settings_and_binds_one_round(world, monkeypatch)
     assert loop.cell({**queued, "review_again": False}, Path(queued["worktree"])).model == "opus"
 
 
+def test_review_records_the_fallback_in_the_round_and_progress(world):
+    pr_spec(world, "fallback", 7)
+
+    def switched(first, text):
+        chat = Reviewer.made[-1]
+        chat.intended_model, chat.model = "codex:gpt-6.3-astra", "codex:other"
+        return allow(first, text)
+
+    Reviewer.replies = [switched, keep()]
+    record = looped("fallback")["rounds"][0]["reviewer"]
+    progress = (loop.folder("proj", 7) / "progress.jsonl").read_text(encoding="utf-8")
+    for row in (record, json.loads(progress.splitlines()[0])):
+        assert row["model"] == row["actual_model"] == "codex:other"
+        assert row["fallback_from"] == "codex:gpt-6.3-astra"
+
+
 def test_the_reviewer_is_its_own_read_only_session_and_a_setting_applies_next_round(world):
     pr_spec(world, "fix-w", 7)
     finding, current = "[P1] a.txt:1 — 틀렸다", ["codex:first"]

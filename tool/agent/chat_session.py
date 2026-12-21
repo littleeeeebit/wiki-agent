@@ -37,6 +37,7 @@ from common.answer_blocks import BLOCK, question_block
 from common.host import INSTRUCTIONS, environment, skill_config
 from common.process import SUSPENDED, contained, killed, resumed, terminated
 from .chat_antigravity import AntigravitySession
+from .astra_guard import ASTRA, cliff, guard
 from .chat_deepseek import DeepSeekSession, DshFollowups
 
 from .chat_events import Event, _claude_hook, _hook, _patch_meta, _result_meta, _tool_brief, _tool_meta, _user, merged
@@ -256,8 +257,13 @@ class ChatSession(AntigravitySession, DeepSeekSession):
         self.choices = choices
         # Changing model or effort restarts the process and resumes a compatible conversation.
         self.model = _normalized_model(model)
+        self.intended_model = self.model
+        self._fallback_active = False
+        self._history = deque(maxlen=6)
+        self._handoff = ""
         self.model_name = self.model or ""
         self.effort = effort or None
+        self.intended_effort = self.effort
         self.fast = fast
         self.isolated = isolated
         self.session_id: str | None = resume
@@ -548,7 +554,7 @@ class ChatSession(AntigravitySession, DeepSeekSession):
             # The job is named so the pretool hook inside it can read the session's own processes and mark a GPU
             # job it queued (`gpu_job`); a fresh name per process, so a closed one's mark is never this one's.
             self.job_uuid = uuid.uuid4().hex
-            named = {**self._env, "WIKI_AGENT_JOB": JOB_PREFIX + self.job_uuid}
+            named = {**self._env, "WIKI_AGENT_JOB": JOB_PREFIX + self.job_uuid, "WIKI_AGENT_MODEL": self.model}
             proc = subprocess.Popen(
                 cmd, cwd=str(self.repo), env=deepseek.environment(self.model, named),
                 stdin=subprocess.PIPE, stdout=subprocess.PIPE,
@@ -918,8 +924,17 @@ class ChatSession(AntigravitySession, DeepSeekSession):
     def reconfigure(self, model: str | None, effort: str | None, fast: bool | None = None) -> None:
         """Restart next turn, resuming only on the same provider. New providers poll their own limits."""
 
-        fast = self.fast if fast is None else fast
         model = _normalized_model(model)
+        if model != self.intended_model:
+            self._history.clear()
+            self._handoff = ""
+        self.intended_model, self.intended_effort = model, effort or None
+        if self._fallback_active and model == ASTRA:
+            return
+        self._fallback_active = False
+        self._configure(model, effort, self.fast if fast is None else fast)
+
+    def _configure(self, model, effort, fast):
         if model == self.model and (effort or None) == self.effort and fast == self.fast:
             return
         if deepseek.provider(model) != deepseek.provider(self.model):
@@ -1035,6 +1050,95 @@ class ChatSession(AntigravitySession, DeepSeekSession):
 
     # -- One turn -----------------------------------------------------------
 
+    @staticmethod
+    def fallback_available(model, effort):
+        provider = deepseek.provider(model)
+        try:
+            if provider == "agy":
+                antigravity_cli.executable(antigravity_cli.configured_path())
+            else:
+                cli_command("dsh" if model == deepseek.MODEL else provider)
+        except (OSError, ValueError):
+            return False
+        return guard.catalog is None or guard.catalog(model, effort)
+
+    def _route(self, over):
+        waiting = False
+        while not over():
+            settings = guard.settings()
+            model, effort = ASTRA, self.intended_effort
+            if settings["enabled"] and guard.ensure_ready(over)["status"] != "healthy":
+                model, effort = settings["fallback_model"], settings["fallback_effort"]
+                if not (settings["mode"] == "fallback" and model and model != ASTRA
+                        and self.fallback_available(model, effort)):
+                    if not waiting:
+                        yield Event("tool", "GPT-6.3 Astra 오디오 미지원 또는 검증 실패로 3분마다 재검사하며 대기한다.",
+                                    {"tool": "astra_guard"})
+                        waiting = True
+                    time.sleep(0.2)
+                    continue
+            if model != self.model or (effort or None) != self.effort:
+                self._configure(model, effort, self.fast)
+                self.session_id = self._resume = self._lost = None
+                self._fallback_active = model != ASTRA
+                self._handoff = "".join(self._history)
+                message = (f"GPT-6.3 Astra 이상 감지 — 설정된 대체 모델({model})로 전환해 계속 진행한다"
+                           if self._fallback_active else "GPT-6.3 Astra 정상 복구 확인 — 6.3 Astra로 자동 복귀한다")
+                yield Event("tool", message, {"tool": "astra_guard"})
+            return
+        raise InterruptedError
+
+    def _capacity(self, over):
+        if self.model != ASTRA or over() or not guard.settings()["enabled"]:
+            return False
+        try:
+            return guard.ensure_ready(over, force=True)["status"] != "healthy"
+        except InterruptedError:
+            return False
+
+    def _admit(self, over):
+        while True:
+            if self.intended_model == ASTRA:
+                yield from self._route(over)
+            if not self.is_codex or not guard.settings()["enabled"]:
+                return False
+            waited = yield from guard.acquire(over)
+            if not waited or self.intended_model != ASTRA:
+                return True
+            # A queue can outlive the probe or fallback. Recheck without holding a slot.
+            guard.release()
+
+    def _guarded(self, text, halt, again, images, audio, over, pending):
+        try:
+            acquired = yield from self._admit(over)
+        except InterruptedError:
+            yield Event("error", "멈췄다.", {"unsent": True})
+            return
+        try:
+            if over():
+                yield Event("error", "멈췄다.", {"unsent": True})
+                return
+            if self._handoff or (again and self._fallback_active and not self.session_id):
+                text = f"Recent conversation (context only):\n{self._handoff}\nCurrent request:\n{text}"
+                if again:
+                    text += "\n" + chat_busy.CONTINUE
+                    again = False
+            options = {"followups": pending} if self.is_deepseek else {}
+            yield from self._say(text, halt, again, images, audio, **options)
+        finally:
+            if acquired:
+                guard.release()
+
+    def _remember(self, text, event, over):
+        if event.kind != "done" or event.meta.get("error"):
+            return
+        self._handoff = ""
+        self._history.append(f"User: {text[-5980:]}\nAssistant: {event.text[-5980:]}\n")
+        while sum(map(len, self._history)) > 12000:
+            self._history.popleft()
+        if self.model == ASTRA and cliff(self.effort, event.meta.get("tokens") or {}) and not over():
+            self._capacity(over)
+
     def say(self, text: str, halt: threading.Event | None = None, images: tuple = (), *, audio: tuple = ()):
         """Stream one turn at a time. Check `halt` after startup because `stop()` needs a running process.
         On a busy provider, `chat_busy` retries or continues with the same attachments until `halt` or `end`.
@@ -1042,28 +1146,35 @@ class ChatSession(AntigravitySession, DeepSeekSession):
 
         def mark(event: Event) -> Event:
             event.session_id, event.parent_id = self.id, self.parent_id
+            if self._fallback_active:
+                event.meta.update(actual_model=self.model, fallback_from=ASTRA)
             return event
         ended = self._ended = threading.Event()   # this say's own: the next one cannot clear it
         over = lambda: ended.is_set() or _ending or bool(halt and halt.is_set())  # noqa: E731 -- `end`, `end_all` or `halt`
-        pending = DshFollowups() if self.is_deepseek else None
-        options = {"followups": pending} if pending is not None else {}
+        pending = DshFollowups() if self.is_deepseek or self.intended_model == ASTRA else None
 
         def attempt(again):
-            if self.isolated and pending and pending.active:
+            if self.is_deepseek and self.isolated and pending and pending.active:
                 yield Event("error", "격리 세션의 추가 지시는 이어서 처리할 수 없습니다.")
                 return
             try:
-                yield from self._say(text, halt, again and not self.isolated, images, audio, **options)
+                options = {"followups": pending} if self.is_deepseek else {}
+                if self.intended_model == ASTRA or self.is_codex:
+                    yield from self._guarded(text, halt, again and not self.isolated, images, audio, over, pending)
+                else:
+                    yield from self._say(text, halt, again and not self.isolated, images, audio, **options)
             except Exception as exc:
-                if not pending:
+                if not (self.is_deepseek and pending):
                     raise
                 yield Event("error", f"추가 지시를 이어서 보낼 수 없습니다 ({type(exc).__name__}).")
 
-        for event in chat_busy.patiently(attempt, over, mark):
-            if pending is not None and event.kind in ("done", "error"):
+        for event in chat_busy.patiently(attempt, over, mark, lambda: self._capacity(over)):
+            if self.intended_model == ASTRA:
+                self._remember(text, event, over)
+            if self.is_deepseek and event.kind in ("done", "error"):
                 self._dsh_usage(event.meta.get("tokens"))
-            if pending and event.kind in ("error", "done"):
-                pending.report(event)
+                if pending:
+                    pending.report(event)
             yield event
 
     def _say(self, text: str, halt: threading.Event | None = None, again: bool = False,
@@ -1255,7 +1366,7 @@ class ChatSession(AntigravitySession, DeepSeekSession):
                         yield event
                 elif "id" in ev and ev.get("error"):
                     error = ev["error"]
-                    message = str(error.get("message") if isinstance(error, dict) else error)
+                    message = chat_busy.codex_error(error)
                     if ev["id"] != self._start_rpc:
                         # A `turn/steer` refused; the turn goes on without it.
                         yield Event("tool", f"끼어들기 실패 · {message}"[:120])
@@ -1318,7 +1429,7 @@ class ChatSession(AntigravitySession, DeepSeekSession):
                     self._closing()   # Codex holds no queue: a late steer is refused by the CLI
                     turn = params.get("turn") or {}
                     if turn.get("status") == "failed":
-                        yield Event("error", str((turn.get("error") or {}).get("message") or "Codex 요청 실패"),
+                        yield Event("error", chat_busy.codex_error(turn.get("error")),
                                     {"tokens": used} if any(used.values()) else {})
                         return
                     yield Event("done", final, {

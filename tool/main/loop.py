@@ -464,7 +464,7 @@ def cell(spec: dict, path: Path) -> ChatSession:
            "WIKI_VERIFICATION_BROWSER": local.get("browser_tool", "")} if verify_dir is not None else {}
     with _lock:
         chat = _cells.get(key)
-    if (chat is not None and deepseek.of(chat) == deepseek.provider(model)
+    if (chat is not None and deepseek.requested_provider(chat) == deepseek.provider(model)
             and getattr(chat, "verification", None) == verify_dir
             and getattr(chat, "read_roots", ()) == read_roots and getattr(chat, "_attachment_note", "") == attachment_note
             and all(chat._env.get(k) == v for k, v in env.items())):
@@ -503,10 +503,17 @@ def cell(spec: dict, path: Path) -> ChatSession:
     return chat
 
 
+def _review_model(chat):
+    requested = getattr(chat, "intended_model", None)
+    if requested and requested != chat.model:
+        return {"model": chat.model, "actual_model": chat.model, "fallback_from": requested}
+    return {"model": chat.model}
+
+
 def reviewer(chat: ChatSession) -> dict:
     """Who gave a verdict: the review cell's own session, model and effort."""
 
-    return {"session_id": chat.session_id, "cell": chat.id, "model": chat.model, "effort": chat.effort,
+    return {"session_id": chat.session_id, "cell": chat.id, **_review_model(chat), "effort": chat.effort,
             "tools": chat.tools, "mode": "cloud-verification" if getattr(chat, "verification", None) else "read-only"}
 
 
@@ -969,7 +976,7 @@ def ask(loop: Loop, chat: ChatSession, text: str, instruction: str = "") -> str:
             kept = folder(loop.repo, spec["pr"]["number"])
             kept.mkdir(parents=True, exist_ok=True)
             row = {"role": "assistant", "turn": run.turn, "ts": time.time(), "started_at": run.started_at,
-                   "cell": chat.id, "model": chat.model, "cancelled": loop.halt.is_set(),
+                   "cell": chat.id, **_review_model(chat), "cancelled": loop.halt.is_set(),
                    "text": verification.redact(final, redaction) if redaction else final,
                    "steps": work.steps(run.events), "error": verification.redact(failed, redaction) if redaction else failed}
             with (kept / "progress.jsonl").open("a", encoding="utf-8", newline="\n") as fh:

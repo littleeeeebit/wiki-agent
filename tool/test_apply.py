@@ -65,6 +65,17 @@ def test_an_empty_settings_file_gets_everything():
     assert len(changes) == 4, changes
 
 
+def test_astra_guard_is_global_and_timeout_drift_is_repaired():
+    from apply import configure, drift
+    settings = {}
+    configure(settings, None, None, PY, "codex")
+    check, = (h for group in settings["hooks"]["UserPromptSubmit"] for h in group["hooks"]
+              if runs(h["command"], "astra_guard_hook.py"))
+    assert check["timeout"] == 45 and not drift(settings, None, "codex")
+    check["timeout"] = 10
+    assert "astra_guard_hook.py" in str(drift(settings, None, "codex"))
+
+
 def test_a_deny_no_page_declares_any_more_leaves_checkouts_but_never_the_users_own_settings():
     from apply import configure, keep_denies
 

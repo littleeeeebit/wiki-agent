@@ -254,6 +254,8 @@ DOCUMENTED = (
     'pwsh -NoProfile',
     "pwsh -c 'Set-Location ..'",
     'pytest -q',
+    'python -m pytest -q',
+    'python tool/astra_guard_hook.py --watch',
     'pytest -q -x',
     'pytest tool/',
     'pytest tool/test_guard.py',

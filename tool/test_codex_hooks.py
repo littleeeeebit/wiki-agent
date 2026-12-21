@@ -47,6 +47,7 @@ def connect(root: Path):
     assert again.returncode == 0, again.stderr
     assert target.read_bytes() == before
     settings = json.loads(before)
+    assert "astra_guard_hook.py" not in json.dumps(settings)  # Installed only at user level.
     assert settings["hooks"]["SessionEnd"] == other["hooks"]["SessionEnd"]
     return project, settings
 

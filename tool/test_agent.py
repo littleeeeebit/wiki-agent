@@ -193,6 +193,7 @@ def test_codex_asks_with_a_choices_block_and_claude_never_sees_it(tree):
     assert ChatSession(tree, choices=True).asking == ""
     # Decided per host at start-up, so a session moved to Codex asks Codex's way.
     claude.reconfigure("codex:m", None)
+    assert claude.intended_model == "codex:m"
     assert "```choices" in claude.asking
 
 

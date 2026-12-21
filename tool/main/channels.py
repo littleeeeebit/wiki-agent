@@ -176,6 +176,26 @@ def runnable(label: str, role: Role) -> Role:
     return role
 
 
+def fallback_seen(model: str, effort: str) -> bool:
+    """Turn admission stays cancellable even while the provider refreshes its model list."""
+    if model.startswith("codex:"):
+        models, _, _ = codex_models_seen()
+        return any(m["id"] == model and any(e["id"] == effort for e in m["efforts"]) for m in models)
+    if model.startswith("agy:"):
+        models, _, _ = agy_catalog.read()
+        return not effort and any(m["id"] == model for m in models or [])
+    return fallback_available(model, effort)
+
+
+def fallback_available(model: str, effort: str) -> bool:
+    if not model.startswith(("codex:", "agy:")) and not any(m["id"] == model for m in MODELS):
+        return False
+    try:
+        return effort in efforts_of(model)
+    except (RuntimeError, OSError, ValueError, HTTPException):
+        return False
+
+
 def efforts_of(model: str) -> set[str]:
     """The efforts `model` takes: a Codex model's own list — empty for a model
     Codex does not list — else the Claude CLI's five and the CLI default."""

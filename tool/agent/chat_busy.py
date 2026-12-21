@@ -3,8 +3,8 @@
 rfg_rag #70's review loop stopped on "Selected model is at capacity. Please
 try a different model." after one immediate retry. Every model turn goes
 through `ChatSession.say`, so the wait lives there once: review, repair,
-planning, refactoring and the chat focuses alike. The model is never
-switched — a review names its reviewer.
+planning, refactoring and the chat focuses alike. Astra can request a
+fresh routing decision before the next attempt.
 """
 
 from __future__ import annotations
@@ -23,6 +23,15 @@ WAITS = (30, 60, 120, 240, 480, 600)   # seconds; the last repeats
 # session keeps what it did, so it goes on rather than starting over.
 CONTINUE = ("The provider stopped your previous turn at capacity before it finished. Continue the same task "
             "from where you stopped; do not redo steps that already completed.")
+
+def codex_error(error):
+    if not isinstance(error, dict):
+        return str(error or "Codex 요청 실패")
+    text = str(error.get("message") or "Codex 요청 실패")
+    if "overloaded" in str(error).lower() and not BUSY.search(text):
+        return f"server_overloaded · {text}"
+    return text
+
 
 def refused(event: Event) -> bool:
     """Codex says it with an `error`; Claude with a `done` whose result is an error.
@@ -79,7 +88,16 @@ def _error_usage(meta, carried, *, sent):
     return meta
 
 
-def patiently(once, over, mark):
+def _wait(attempt, again, busy, over, mark):
+    delay = WAITS[min(attempt, len(WAITS) - 1)]
+    what = "이어서 하라고" if again else "같은 요청을"
+    yield mark(Event("tool", f"모델 용량 초과 — {delay}초 뒤 {what} 다시 보낸다: {busy.text}"[:300], {"tool": "busy"}))
+    ends = time.monotonic() + delay
+    while not over() and time.monotonic() < ends:
+        time.sleep(0.25)
+
+
+def patiently(once, over, mark, reroute=lambda: False):
     """The events of `once(again)` — one turn — sent again while the provider
     refuses it as full, the longest wait repeating, until it is taken or
     `over()` — a stop, the session's end, the server's — says to give up.
@@ -104,7 +122,8 @@ def patiently(once, over, mark):
                 if refused(event):
                     busy = event
                     break
-                worked = worked or event.kind in ("delta", "tool", "approval")
+                if event.meta.get("tool") != "astra_guard":
+                    worked = worked or event.kind in ("delta", "tool", "approval")
                 if event.kind == "done":
                     event.meta = charged(event.meta, carried, cost)
                 elif event.kind == "error" and attempt:   # the attempts before it went out: never unsent, spend kept
@@ -125,15 +144,9 @@ def patiently(once, over, mark):
         elif worked:
             cost = None
         again = again or worked
-        delay = WAITS[min(attempt, len(WAITS) - 1)]
-        what = "이어서 하라고" if again else "같은 요청을"
-        # A `tool` step, not `context`: `context` on record means the CLI's
-        # conversation could not be resumed, and this one still can. `busy`: the host waits, the model does not move.
-        yield mark(Event("tool", f"모델 용량 초과 — {delay}초 뒤 {what} 다시 보낸다: {busy.text}"[:300], {"tool": "busy"}))
-        ends = time.monotonic() + delay
-        # ponytail: polls a quarter second; one Event per stop if that ever costs.
-        while not over() and time.monotonic() < ends:
-            time.sleep(0.25)
+        if reroute():
+            continue
+        yield from _wait(attempt, again, busy, over, mark)
         if over():   # what the refused attempts reported is spent: it goes with the stop, never re-estimated
             yield mark(Event("error", "멈췄다.", _error_usage(spent(False), carried, sent=False)))
             return
