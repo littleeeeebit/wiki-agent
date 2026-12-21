@@ -65,7 +65,7 @@ def episode_contracts(record, o):
 
 
 def stage_environment(cache, output, launch, plan):
-    declared = any(r.get("stage_command") for r in plan.get("chapters", []))
+    declared = plan.get("dev_ui") or any(r.get("stage_command") for r in plan.get("chapters", []))
     stages.environment(cache, output, launch, declared)
 
 
@@ -87,6 +87,28 @@ def save_stages(cache, output, episode, halt, report, cut, code):
             return
         tasks.extend(chapters.tasks(state))
     stages.save(cache, output, episode, halt, report, cut=cut, code=code, tasks=tasks)
+
+
+def current_episode(raw, output, episode, plan):
+    if output != raw and plan.get("dev_ui"):
+        written(raw / "current-episode.json", json.dumps({"id": episode, "stage_out": str(output / "stages")}))
+
+
+def save_checkpoints(cache, output, episode, hide):
+    if cache and cache.get("dev_ui"):
+        try:
+            stages.completed(cache, output, episode, hide)
+        except (OSError, ValueError, RecursionError):
+            pass  # Capture still retains the masked evidence for the owner.
+
+
+def checkpoint_error(cut, code, halt, found, output, plan, episode, record, hide):
+    if not (cut or code or halt.is_set() or "input_error" in found or found.get("error")
+            or any(m.get("ok") is False and not m.get("person") for m in found.get("metrics", []))):
+        if why := chapters.checkpoints(output, plan, episode["id"], record.get("chapter_id"), hide):
+            episode["error"] = why
+            return why
+    return cut
 
 
 def judged_metrics(report, how):
@@ -122,13 +144,15 @@ def episodes_run(repo: str, plan: dict, o: dict, tree: Path, raw: Path, env: dic
         output = Path(tempfile.mkdtemp(dir=raw.parent, prefix=f"{raw.stem}-{e['id']}-", suffix=".raw")) if episodic else raw
         command = oneshot_build.run_as(plan["measure"]["command"].replace(
             "{out}", oneshot_build.literal(output.as_posix())), o, tree)
-        RUNNING[repo].update(cut=time.time(), episode=e["id"])   # when the episode began
+        RUNNING[repo].update(cut=time.time(), episode=e["id"], raw_dir=output, stage_out=output / "stages")   # when the episode began
         # No bound on how long it works (owner, 2026-12-01): only `minutes` with no output at all is a hang, and
         # a failed or stopped task, or nothing at all happening, is a stop (`oneshot_state.Watch`).
         launch_env = {**env, product.EPISODE: e["id"]}
+        launch_env.pop("ONESHOT_FEEDBACK_TOKEN", None)
         chapters.focus_env(specs.SPECS, repo, e["id"], launch_env)
         cache = RUNNING[repo].get("stage_cache")
         stage_environment(cache, output, launch_env, plan)
+        current_episode(raw, output, e["id"], plan)
         if "listen" in e:
             launch_env.update(ONESHOT_LISTEN_RUN=output.name, ONESHOT_LISTEN_HEAD=o["built_head"])
         episode = {"id": e["id"], "ok": False}
@@ -159,12 +183,12 @@ def episodes_run(repo: str, plan: dict, o: dict, tree: Path, raw: Path, env: dic
                                          idle=e["minutes"] * 60, hide=hide, log=raw / SCRIPT_LOG.format(e["id"]),
                                          stalled=(lambda pid: stalled(pid)) if members else None,
                                          **({"service": service} if inspection else {}))
-            chapters.collect(RUNNING[repo], output, plan, e["id"], hide)
             cut = cut or isolated_error(record, output, hide)
             found = report_of(output, {**plan, "metrics": [m for m in plan["metrics"] if m["id"] in e["metrics"]]}, hide, env)
             if inspection and not halt.is_set() and (inspection.error or not (cut or code or "input_error" in found)):
                 if why := inspection.finish(assets["watch"]):
                     cut = episode["error"] = why
+            cut = checkpoint_error(cut, code, halt, found, output, plan, episode, record, hide)
             judged = judged_metrics(found, how)
             metrics.extend(judged)
             RUNNING[repo].setdefault('metrics', []).extend(judged)
@@ -213,8 +237,10 @@ def episodes_run(repo: str, plan: dict, o: dict, tree: Path, raw: Path, env: dic
                 else:
                     run_product()
                     run_checks()
-                save_stages(pending, output, e["id"], halt, found, cut, code)
             finally:
+                chapters.collect(RUNNING[repo], output, plan, e["id"], hide)
+                save_stages(pending, output, e["id"], halt, found, cut, code)
+                save_checkpoints(cache, output, e["id"], hide)
                 if episodic and output.exists():
                     kept = output.with_suffix("")
                     video = watch.watched(output, assets, hide)

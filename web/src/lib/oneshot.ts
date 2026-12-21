@@ -185,7 +185,7 @@ export type MeasureView = {
   owner_approval?: { n: number; head: string; ts: number; note: string; stale: boolean } | null
   contract_summary?: { cases: number; files: number; after_measure: Record<string, string[]> }
   eval_spend?: { eval_usd: number; measured_usd: number; estimated_usd: number; subscription_calls: number; unknown_calls: number; legacy_usd?: number }
-  plan: { serve?: { command: string; health: string }; app?: { health: string }; measure: { command: string }
+  plan: { dev_ui?: { mode: string }; serve?: { command: string; health: string }; app?: { health: string }; measure: { command: string }
           inputs: MeasureInput[]; during: Step[]; metrics: Metric[]; clips: boolean
           /** Plan 23: what the server's ear hears, or why the output makes no sound. */
           listen?: { what: string } | { silent: string }
@@ -221,7 +221,9 @@ export type Inflight = {
   moved?: number; doing?: string; wrote?: number; waiting?: string
 }
 
+export type Inspection = { open: boolean; attached_to_measurement: boolean; head: string | null; url: string | null }
 export type SpecView = SpecSummary & {
+  dev_lock?: { required: boolean; configured: boolean }
   design_review?: string | null
   /** Where the run's work turns go: the screen follows them as maintenance does. */
   worktree?: string
@@ -325,6 +327,9 @@ export type FocusCase = {
   source_run_n: number | null; status: 'active' | 'passed' | 'archived'; created_at: number
 }
 export type ChaptersView = {
+  feedback?: { text: string; chapter_id?: string; ts: number }[]
+  triage_required?: boolean
+  last_diagnosis?: { root_cause: string; ambiguous: boolean; why: string; checked_upstream: {node: string; evidence: string; verdict: string}[] }
   generation?: 'ready' | 'generating' | 'failed' | 'historical' | 'fallback'
   pages?: { episode: string; parent: string | null; title: string; diagram: string; ids: string[]; nodes: Record<string, string> }[]
   run_n: number | null; head: string; derived: boolean; root_cause: string | null; resolved_count: number; total_count: number
@@ -334,6 +339,13 @@ const chapterResponse = (r: Response) => json<ChaptersView>(r, '파이프라인 
 const chapterRun = (n?: number | null) => n ? `?run_n=${n}` : ''
 
 export const api = {
+  inspection: (repo: string, action?: 'open' | 'close', head?: string) => {
+    const url = `${base(repo)}/dev-ui`
+    return (action ? post(`${url}/${action}`, { head }) : get(url)).then(r => json<Inspection>(r, '개발자 점검 창'))
+  },
+  devLock: (repo: string, pin?: string) =>
+    post(`${base(repo)}/dev-lock`, pin ? { pin } : undefined, pin ? 'POST' : 'DELETE')
+      .then(r => json<{configured: boolean}>(r, '개발자 잠금')),
   chapters: (repo: string, n?: number | null) => get(`${base(repo)}/chapters${chapterRun(n)}`).then(chapterResponse),
   chapterTest: (repo: string, head: string, chapter_id?: string) =>
     post(`${base(repo)}/chapters/test`, {head, chapter_id}).then(answer),

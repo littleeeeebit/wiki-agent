@@ -38,6 +38,13 @@ def covers(after: set, before: set) -> bool:
     return before <= after or any(e.startswith("top(") for e in after)
 
 
+@pytest.fixture(autouse=True)
+def isolated_network(monkeypatch):
+    # Simulated Git remotes must not inherit the host's network routing.
+    for name in ("http_proxy", "https_proxy", "all_proxy", "HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY"):
+        monkeypatch.delenv(name, raising=False)
+
+
 @pytest.fixture
 def repo(tmp_path, monkeypatch):
     """An attached checkout outside the temporary roots, with a gate, a check and a `[guard]` table."""

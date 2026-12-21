@@ -25,6 +25,10 @@ def pipeline(*keys):
 
 def test_checked_and_cycle_path(plan_only):  # noqa: F811
     path, plan, spec = plan_only
+    assert measure.checked(plan, spec, path)["chapters"]
+    spec["oneshot"]["stage"] = "done"
+    plan.pop("dev_ui")
+    plan.pop("chapters")
     assert "chapters" not in measure.checked(plan, spec, path)
     plan["chapters"] = [dict(id="b", title="Finish", depends_on=["a"]),
                         dict(id="a", title="First", episode="total", smoke_stage="total", metrics=["total_ok"])]

@@ -61,6 +61,13 @@ COMMANDS = {
 # Exact CLI and PowerShell examples in current and historical documentation.
 # These are an inventory, not permission to execute a research example.
 DOCUMENTED = (
+    "$env:PYTHONPATH = 'tool'",
+    "$env:PYTHONUTF8 = '1'",
+    '$project = "$HOME/PycharmProjects/wiki-agent"',
+    "$script = 'tool/eval/compare_ear_eye_decision2.py'",
+    '$source = @(\'--specs\', "$project/raw/specs", \'--env\', "$project/.env")',
+    '$dir = New-Item -ItemType Directory -Path "$env:TEMP/ear-eye-$PID"',
+    'python $script --summary "$dir/timed.jsonl" --verified "$dir/confirmed.jsonl"',
     'python -u tool/eval/agent_text_ablation.py run',
     'adb -s <serial> install -r raw/android/wiki-agent.apk',
     'adb -s emulator-5586 install -r raw/android/wiki-agent.apk',
@@ -431,6 +438,9 @@ COMMANDS["unresolved-target-example"] = Command("", None, None,
 
 # Examples whose output/syntax requires 7 have no ps5 form.
 REQUIRES_SEVEN = (
+    ('python $script @source > "$dir/base.jsonl"', ('UTF-8 default encoding',)),
+    ('python $script @source --localize "$dir/base.jsonl" > "$dir/timed.jsonl"', ('UTF-8 default encoding',)),
+    ('python $script @source --verify > "$dir/confirmed.jsonl"', ('UTF-8 default encoding',)),
     ('New-Item -ItemType SymbolicLink … ; Set-Content link x', ('UTF-8 default encoding',)),
     ('Copy-Item -Recurse ..\\d d; Set-Content d\\link\\f x', ('UTF-8 default encoding',)),
     ('Copy-Item -Recurse a b; Set-Content b\\x y', ('UTF-8 default encoding',)),

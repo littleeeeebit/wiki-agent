@@ -23,6 +23,8 @@ from pydantic import BaseModel
 
 from common import errorlog
 
+from . import oneshot_omm_triage as triage
+from .oneshot_slice import current_defects, design_cutoff  # noqa: F401
 from . import oneshot, oneshot_build, oneshot_sheet as sheet, oneshot_slice, oneshot_spec, runtime, work
 from .oneshot_profile import STAGE_ORDER
 from .oneshot_ui_text import SCREEN_SCOPE
@@ -80,23 +82,6 @@ def with_slice(o: dict, word: dict) -> dict:
     their own slice's words only."""
 
     return {**word, "slice": o["active_slice"]} if o.get("active_slice") else word
-
-
-def design_cutoff(o: dict) -> float | None:
-    sid = o.get("active_slice") or ""
-    owned = oneshot_slice.owns(o) or set()
-    return max((r["ts"] for r in o.get("retold") or []
-                if r.get("scope") != "maintenance" and r.get("changed") and r.get("ts") is not None
-                and (not sid or r.get("slice") == sid or not owned.isdisjoint(r["changed"]))), default=None)
-
-
-def current_defects(o: dict) -> list[str]:
-    sid = o.get("active_slice") or ""
-    cutoff = design_cutoff(o)
-    pending = {(w.get("ts"), w["text"]) for w in o.get("defects_pending") or []}
-    return [w["text"] for w in o.get("told") or []
-            if w.get("defect") and (not sid or w.get("slice") == sid)
-            and (cutoff is None or w.get("ts") is None or w["ts"] > cutoff or (w["ts"], w["text"]) in pending)]
 
 
 def told(o: dict, text: str) -> str:
@@ -389,7 +374,11 @@ def handoff(store: oneshot.Store) -> bool:
     return True
 
 
-def reported(repo: str, text: str) -> dict:
+def reported_structured(repo, case, save, background):
+    return reported(repo, case["symptom"], case=case, save=save, background=background)
+
+
+def reported(repo: str, text: str, *, case=None, save=None, background=None) -> dict:
     """A defect the owner saw in the program, which changes no design: never through the design model. Said into
     the build turn that runs; a measurement running stops and hands it on; a run resting at the measurement starts
     its repair now; anywhere else it waits for the next build turn. Every build turn after carries it (`told`)."""
@@ -397,6 +386,10 @@ def reported(repo: str, text: str) -> dict:
     def change(spec: dict):
         o = spec["oneshot"]
         said = with_slice(o, {"text": text, "ts": time.time(), "stage": o["stage"], "into_turn": False, "defect": True})
+        if case is not None:
+            save()
+            said.update(source="dev_ui", focus_case_id=case["id"], feedback=case,
+                        chapter_id=case["chapter_id"], episode_id=case["episode_id"], artifact_ref=case["artifact_ref"])
         o = oneshot_spec.saved(repo, oneshot={"told": [*(o.get("told") or []), said],
                                               "defects_pending": [*(o.get("defects_pending") or []), said]})["oneshot"]
         if o.get("working") in BUILDS and steered(spec, text, defect=True):   # a build turn fixes it now
@@ -412,7 +405,7 @@ def reported(repo: str, text: str) -> dict:
                 halt.flag()
         else:
             return repaired(repo, spec)
-    return defects(repo, change)
+    return defects(repo, change, background)
 
 
 @router.post("/api/oneshot/spec/{repo}/tell/defects")
@@ -438,7 +431,7 @@ def as_defects(repo: str) -> dict:
     return defects(repo, change)
 
 
-def defects(repo: str, change) -> dict:
+def defects(repo: str, change, background=None) -> dict:
     """`change(spec)` run under `oneshot._lock` on a run the owner may speak to; the repair turn it may return
     starts once the lock is let go, taking the tree itself."""
 
@@ -453,6 +446,11 @@ def defects(repo: str, change) -> dict:
         if (spec["oneshot"].get("stopped") or {}).get("reason") in ("result_kept", "design_input"):
             raise HTTPException(409, "이 결과에서는 구현 결함 보고를 시작할 수 없습니다.")
         then = change(spec)
+    if background is not None:
+        if then:
+            from contextvars import copy_context
+            background.add_task(copy_context().run, then)
+        return {}
     if then:
         then()
     return oneshot_spec.view(oneshot_spec.spec_of(repo))
@@ -493,6 +491,8 @@ def steered(spec: dict, text: str, asked: list | None = None, defect: bool = Fal
     if not isinstance(run, oneshot_build.Turn) or run.repo != spec["repo"]:
         return False
     with run.wake:
+        if defect:
+            text += triage.pipeline_context(spec, max_bytes=8000) + triage.INSTRUCTIONS
         said = spoken({"text": text, "asked": asked})
         if run.done or not run.chat.steer((SAW if defect else STEERED).format(
                 text=said if isinstance(said, str) else json.dumps(said, ensure_ascii=False, indent=2))):

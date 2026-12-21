@@ -87,7 +87,7 @@ def _rounds(repo: Path, ref: str, halt: threading.Event, repair, expect: str | N
                 src = release.checkout(repo, sha, at)
                 for kind in [k for k in release.KINDS if k in cfg]:   # every declared kind, from the one checkout
                     try:
-                        built = release.build(src, cfg[kind], ver, kit, halt,
+                        built = release.build(src, release_desktop.package_table(src, repo.name, cfg[kind]), ver, kit, halt,
                                               **({"read": release_desktop.readable} if kind == "desktop" else {}))
                     except release.BuildFailed as exc:   # the source's: repairable. A stop or the machine's is raised.
                         failed = str(exc)

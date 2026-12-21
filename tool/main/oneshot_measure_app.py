@@ -32,7 +32,7 @@ from common import Veil, masked, process, shell
 from common.host import PROXY
 
 from . import oneshot_build, oneshot_desktop, oneshot_needs, oneshot_spec, oneshot_state
-from .oneshot_kept import spelled, tail
+from .oneshot_kept import DEV_ENV, spelled, tail
 
 MODE = "ONESHOT_MEASURE"   # `auto`: the server's measurement, no person; `owner`: the owner's, on their screen
 EPISODE = "ONESHOT_EPISODE"   # the plan's episode the measuring command runs now (plan 18)
@@ -139,7 +139,7 @@ def served(command: str, path: Path, env: dict, health: str, seconds: int, halt,
         else:
             yield from owned_backend(argv, path, env, health, seconds, halt, log, hide, holder)
         return
-    with log.open("w+", encoding="utf-8", errors="replace") as output:
+    with backend_log(log, hide, env) as output:
         proc = subprocess.Popen(argv, shell=use_shell, cwd=path, env={**env, "PYTHONUNBUFFERED": "1"},
                                 stdin=subprocess.DEVNULL, stdout=output, stderr=subprocess.STDOUT,
                                 start_new_session=os.name != "nt",
@@ -177,6 +177,19 @@ def answering(code, mine, health: str, seconds: int, halt, log: Path, hide: dict
         time.sleep(1)
 
 
+@contextmanager
+def backend_log(log, hide, env):
+    if not env.get("ONESHOT_FEEDBACK_TOKEN"):
+        with log.open("wb") as writer:
+            yield writer
+        return
+    output = Captured(hide)
+    try:
+        yield output.writer
+    finally:
+        log.write_text(output.text(1), encoding="utf8")
+
+
 def owned_backend(argv: list[str], path: Path, env: dict, health: str, seconds: int, halt, log: Path, hide: dict,
                   holder=None):
     """`served` on Windows: created inside an owned job from its first instruction, its end proven, never a zero
@@ -194,23 +207,23 @@ def owned_backend(argv: list[str], path: Path, env: dict, health: str, seconds: 
         if halt.is_set():
             raise ValueError("사람이 멈췄다")
     try:
-        with log.open("wb") as output:
+        with backend_log(log, hide, env) as output:
             try:
                 root = job.start(argv, path, {**env, "PYTHONUNBUFFERED": "1"}, getattr(halt, "measure_desktop", None), output,
                                  before_resume=holder.root if holder is not None else None, last=last,
                                  gate=getattr(halt, "gate", None))
             except owned_job.Refused as exc:
                 raise ValueError(f"백엔드 프로세스를 묶어 둘 수 없었다 — {exc}") from None
-        try:
-            answering(lambda: job.code(root), lambda: vouched({m["pid"] for m in job.members()}, health),
-                      health, seconds, halt, log, hide)
-            yield
-        finally:   # judged here, as the PC program's: a failed launch never hides an unended backend
-            proof, proven = job.end(END_SECONDS), True
-            if holder is not None:
-                holder.ended(proof)
-            if not proof["clean"]:   # the owner's stop; the launch's own failure stays as its context
-                raise RuntimeError(f"백엔드를 끝내지 못했다 — {'; '.join(proof.get('reasons') or [])}")
+            try:
+                answering(lambda: job.code(root), lambda: vouched({m["pid"] for m in job.members()}, health),
+                          health, seconds, halt, log, hide)
+                yield
+            finally:   # judged here, as the PC program's: a failed launch never hides an unended backend
+                proof, proven = job.end(END_SECONDS), True
+                if holder is not None:
+                    holder.ended(proof)
+                if not proof["clean"]:   # the owner's stop; the launch's own failure stays as its context
+                    raise RuntimeError(f"백엔드를 끝내지 못했다 — {'; '.join(proof.get('reasons') or [])}")
     finally:
         # A start that failed after its process existed (rolled back, perhaps unconfirmed): its end is proven for
         # the holder too, so the next job never takes the lease over an exit nobody saw.
@@ -316,8 +329,10 @@ def environment(spec: dict, plan: dict, launch_env: dict, env: dict, mode: str) 
     Windows. Every other name the server holds is dropped (`None`), so
     no credential the measurement does not name reaches the program, nor its log."""
 
-    named = {x["env"].upper() for x in plan["inputs"]} | {n["env"].upper() for _, n in oneshot_needs.secret_needs(spec)}
+    named = DEV_ENV | {x["env"].upper() for x in plan["inputs"]} | {n["env"].upper() for _, n in oneshot_needs.secret_needs(spec)}
     # defaults: a launch setting wins, `{data}` too; the download ceiling's proxy (plan 17) is no credential
+    if any(k.upper() in DEV_ENV | {"ONESHOT_DEV_LOCK_HASH"} for k in launch_env):
+        raise ValueError("개발자 점검 환경 변수는 서버에서 지정합니다.")
     runtime = {k: v for k, v in env.items() if k.upper() in RUNTIME | PROXY}
     merged: dict = {}
     for part in (runtime, launch_env, {k: v for k, v in env.items() if k.upper() in named}, {MODE: mode}):

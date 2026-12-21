@@ -1,0 +1,12 @@
+{
+  "repo": "Trystan-SA/product-engineer-skills",
+  "commit": "5e0534c97f29b82a5e2077000eb1cb8732f03296",
+  "source_path": "skills/unhappy-paths",
+  "license": "MIT",
+  "fetched_at": "2026-12-21T03:29:43.244103+00:00",
+  "requested_commit": "5e0534c97f29b82a5e077000eb1cb8732f03296",
+  "sha256": {
+    "LICENSE": "2a309cf919e921f08baa031214d4074a5ace0cbe0d49e80b55280bb572b739ca",
+    "SKILL.md": "2a4ae3a75d13c316379f83ba0f7da85da2e3d23073dd5236e68f4aa3ecaaed79"
+  }
+}

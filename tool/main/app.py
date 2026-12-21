@@ -42,7 +42,7 @@ from common import settings as settings_file
 from . import architecture, channels, connect, improvements, loop, mobile, oneshot, oneshot_android, oneshot_critique, oneshot_front, oneshot_needs, oneshot_pc, oneshot_phone, oneshot_research, oneshot_spec, oneshot_stuck, oneshot_switch, planning, powershell, query, recovery, refactor, refactor_api, release_api, runtime, specs, suite, survey, update, verification, wiring, work
 from .runtime import server_owner
 from . import onboarding
-from . import maintenance_intake, oneshot_chapters, oneshot_measure, oneshot_review, oneshot_tell, oneshot_ui, orphan_links, repo_tools, ui_improve, verify_main
+from . import maintenance_intake, oneshot_dev_session, oneshot_dev_ui, oneshot_chapters, oneshot_measure, oneshot_review, oneshot_tell, oneshot_ui, orphan_links, repo_tools, ui_improve, verify_main
 from . import ui_adopt, ui_candidates, ui_compose, ui_hand, ui_live, ui_refine, ui_steps, ui_variants  # noqa: F401 — register routes
 
 # On Windows `mimetypes` reads the registry, where `.js` is commonly
@@ -125,6 +125,7 @@ def going_down() -> None:
 
     with oneshot._lock:
         runtime.stopping.set()
+        oneshot_dev_ui.shutdown()
     # Idle workspace subscriptions can otherwise outwait the desktop host's shutdown deadline.
     with work.feed.wake:
         work.feed.done = True
@@ -191,6 +192,7 @@ app.include_router(oneshot_needs.router)
 app.include_router(oneshot_review.router)
 app.include_router(oneshot_measure.router)
 app.include_router(oneshot_chapters.router)
+app.include_router(oneshot_dev_ui.router)
 app.include_router(oneshot_tell.router)
 app.include_router(oneshot_front.router)
 app.include_router(oneshot_ui.router)
@@ -321,6 +323,15 @@ def screen_error(body: ScreenError) -> dict:
     errorlog.record("screen", body.message, stack=body.stack)
     return {"ok": True}
 
+
+def product_screen(request, remote, screen):
+    if not remote and request.method == "POST" and request.url.path.endswith("/chapters/feedback"):
+        parts = request.url.path.split("/")
+        if len(parts) == 7 and parts[1:4] == ["api", "oneshot", "spec"]:
+            screen = parts[4]  # The endpoint authenticates the repo-bound product session.
+    return screen
+
+
 @app.middleware("http")
 async def only_this_screen(request: Request, call_next):
     """Keep the local origin guard and require pairing on the explicit tunnel."""
@@ -361,6 +372,7 @@ async def only_this_screen(request: Request, call_next):
         "/api/mobile/start", "/api/mobile/link", "/api/mobile/stop",
         "/api/folders", "/api/folders/browse",
     }
+    screen = product_screen(request, remote, screen)
     if not screen and request.method != "GET" and not pairing and not setup and not machine_settings:
         return refused(400, "어느 프로젝트의 화면인지 모르는 쓰기는 받지 않는다")
     token, screened = query.claimed.set(unquote(screen) if screen else None), query.screened.set(True)
@@ -768,7 +780,7 @@ def main() -> int:
     # taking the agent processes with it.
     ap.add_argument("--exit-with-stdin", action="store_true", help=argparse.SUPPRESS)
     args = ap.parse_args()
-    mobile.companion.port = args.port
+    mobile.companion.port = oneshot_dev_session.port = args.port
     if args.mobile_origin:
         try:
             origin = AnyHttpUrl(args.mobile_origin)

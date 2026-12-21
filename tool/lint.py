@@ -744,7 +744,22 @@ def pinned_originals(root: Path, names: list[str]) -> set[str]:
             continue
         digests[name] = hashlib.sha256(raw).hexdigest()
         recorded.update(SHA256.findall(raw.decode("utf-8", "replace").lower()))
-    return {name for name, digest in digests.items() if digest in recorded}
+    originals = {name for name, digest in digests.items() if digest in recorded}
+    for manifest in (root / "skills").glob("*/UPSTREAM.json"):
+        import json
+        try:
+            data = json.loads(manifest.read_text(encoding="utf8"))
+            if re.fullmatch("[a-f0-9]{40}", data["commit"]) and data["repo"]:
+                for relative, digest in data["sha256"].items():
+                    path = Path(relative)
+                    if path.anchor or ".." in path.parts:
+                        continue
+                    name = (manifest.parent / path).relative_to(root).as_posix()
+                    if name in digests and digests[name] == digest:
+                        originals.add(name)
+        except (OSError, KeyError, ValueError, TypeError, AttributeError):
+            continue
+    return originals
 
 
 def loud_emphasis(wiki: Path = WIKI) -> list[tuple[str, str]]:

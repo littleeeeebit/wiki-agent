@@ -80,7 +80,7 @@ def prune(root, keep):
             shutil.rmtree(folder, ignore_errors=True)
 
 
-def publish(root, name, output, key, halt):
+def publish(root, name, output, key, halt, hide=None):
     base = output / "stages" / key / "intermediate"
     root.mkdir(exist_ok=True)
     if not all(plain(p, stat.S_IFDIR) for p in (root, output, base.parent.parent, base.parent)):
@@ -90,16 +90,27 @@ def publish(root, name, output, key, halt):
         stage.mkdir()
         files = {}
         for file in files_under(base):
-            if halt.is_set():
+            if halt is not None and halt.is_set():
                 return
             path = file.relative_to(base.parent).as_posix()
             if not engine.relative(path):
                 raise ValueError("Invalid cache file")
             target = stage / path
             target.parent.mkdir(parents=True, exist_ok=True)
+            if not 0 < file.stat().st_size <= engine.MAX_CLIP:
+                raise ValueError("Invalid checkpoint size")
+            if hide and file.suffix.lower() in engine.TEXT:
+                from common import masked
+                text = file.read_text(encoding="utf8")
+                if masked(text, hide) != text:
+                    if halt is not None:
+                        raise ValueError("Private checkpoint")
+                    written(target, masked(text, hide))
+                    files[path] = checksum(target)
+                    continue
             shutil.copyfile(file, target)
             files[path] = checksum(target)
-        if files and not halt.is_set():
+        if files and (halt is None or not halt.is_set()):
             written(stage / "chapters.json", json.dumps({"chapters": [{"id": key, "ok": True}]}))
             files["chapters.json"] = checksum(stage / "chapters.json")
             written(stage / ".stage-done", json.dumps(dict(key=name, files=files)))
@@ -118,6 +129,34 @@ def verified_rows(cache, output, episode, metrics):
             yield row
 
 
+def with_checkpoints(cache, plan, folder, hide):
+    if not cache:
+        cache = dict(root=folder / "stage-cache", rows=plan["chapters"], keys={}, person=set())
+    return {**cache, "dev_ui": True, "hide": hide}
+
+
+def completed(cache, output, episode, hide):
+    # A cut has no metric verdict. Preserve its completed checkpoints separately from reusable inputs.
+    root = cache.get("previous", cache["root"]) / "checkpoints"
+    if not engine.plain(root.parent, stat.S_IFDIR):
+        root.parent.mkdir(exist_ok=True)
+    if not engine.plain(root.parent, stat.S_IFDIR):
+        return
+    manifest = engine.results(output)
+    for row in cache["rows"]:
+        key = row["id"]
+        item = manifest.get(key, {})
+        if row.get("episode") != episode or item.get("ok") is not True or item.get("error"):
+            continue
+        name = cache["keys"].get(key) or digest("evidence", output.name, key)
+        if (root / name).exists() or (cache["root"] / name).exists():
+            continue
+        try:
+            publish(root, name, output, key, None, hide)
+        except (OSError, ValueError, RecursionError):
+            continue
+
+
 def save(cache, output, episode, halt, report, *, cut, code, tasks):
     if not cache or cache.get("target") or halt.is_set() or cut or code != 0:
         return
@@ -131,7 +170,7 @@ def save(cache, output, episode, halt, report, *, cut, code, tasks):
         try:
             if (root / name).exists() or not valid_inputs(cache, row):
                 continue
-            publish(root, name, output, row["id"], halt)
+            publish(root, name, output, row["id"], halt, cache.get("hide"))
         except (OSError, ValueError, RecursionError):
             continue  # Optional acceleration must not discard the measurement.
 

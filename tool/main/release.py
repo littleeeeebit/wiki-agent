@@ -456,6 +456,10 @@ def build_version(work: Path, release: str, android: bool) -> dict:
             **({"RELEASE_VERSION_CODE": str(codes["versionCode"])} if codes else {})}
 
 
+def developer_lock(android):
+    return {k: v for k, v in android.get("_dev_env", {}).items() if k == "ONESHOT_DEV_LOCK_HASH"}
+
+
 def build(path: Path, android: dict, release: str, kit: dict, halt: threading.Event, read=None, drop=frozenset()):
     """The adapter's build command of one kind (`android`, or `desktop` with `read`) in the attempt's checkout,
     given `RELEASE_VERSION`, Android's `RELEASE_VERSION_CODE` and `RELEASE_TAURI_CONFIG`, an overlay beside the
@@ -466,9 +470,13 @@ def build(path: Path, android: dict, release: str, kit: dict, halt: threading.Ev
     for k in made:   # a file the commit carries is not this build's output
         if output(path, android, release, k).exists():
             raise ValueError(f"`{android[k]}` 가 빌드 전부터 체크아웃에 있다 — 빌드가 만든 파일만 검사한다")
-    env = {**{k: v for k, v in environment(kit).items() if k.upper() not in drop},
+    lock = developer_lock(android)
+    denied = drop | {"ONESHOT_DEV_LOCK_HASH", "ONESHOT_DEV_UI", "ONESHOT_FEEDBACK_TOKEN", "ONESHOT_FEEDBACK_URL"}
+    env = {**{k: v for k, v in environment(kit).items() if k.upper() not in denied},
+           **lock,
            **build_version(path.parent, release, "exe" not in android)}
-    exited, out, cut = specs.gate(android["build"], path, halt, env=env, timeout=BUILD_SECONDS, idle=QUIET_SECONDS)
+    exited, out, cut = specs.gate(android["build"], path, halt, env=env, timeout=BUILD_SECONDS, idle=QUIET_SECONDS,
+                                  **({"hide": {v: "[dev-lock]" for v in lock.values()}} if lock else {}))
     if exited != 0:
         tail = errorlog.redact("\n".join(out.splitlines()[-40:]))
         said = f"빌드 실패 — {cut or f'{exited} 로 끝났다'}\n{tail}"

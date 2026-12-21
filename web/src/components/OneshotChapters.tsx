@@ -172,6 +172,15 @@ function Checklist({ repo, head, runN, live, locked, missingInputs, episode }: P
         {episodes.map(id => <Btn key={id} aria-pressed={id === track} onClick={() => { switchEpisode(id); enter('') }}>
           {id}</Btn>)}
       </div>}
+    {live && <p role="status" className="text-progress tabular-nums">실시간 체크포인트 · 산출물 {view.chapters.reduce((n, c) => n + c.artifacts.length, 0)}개</p>}
+    {view.feedback?.map(f => <p key={f.ts} className="break-words text-wait">수정 요청 · {chapter(f.chapter_id) || '단계 미지정'} · {f.text}</p>)}
+    {view.triage_required && <p className="text-wait">상류 단계부터 원인 확인 필요</p>}
+    {view.last_diagnosis && <details className="break-words">
+      <summary>최근 진단 · {view.last_diagnosis.ambiguous ? '주인 확인 필요' : chapter(view.last_diagnosis.root_cause)}</summary>
+      <p>{view.last_diagnosis.why}</p>
+      {view.last_diagnosis.checked_upstream.map(c => <p key={c.node} className={c.verdict === 'ok' ? 'text-ok' : 'text-warn'}>
+        {chapter(c.node)} · {c.evidence}</p>)}
+    </details>}
     {root && <strong className="block text-destructive">현재 원인 지점 · {root.title} {view.pinned_cause && '(고정)'}</strong>}
     {fetchError && <p role="alert" className="text-destructive">{fetchError}</p>}
     {actionError && <p role="alert" className="text-destructive">{actionError}</p>}
@@ -199,7 +208,7 @@ function Checklist({ repo, head, runN, live, locked, missingInputs, episode }: P
             return <p key={m.id} className={m.ok ? 'text-st-ready' : 'text-destructive'}>{m.id} · {m.ok ? '통과' : '실패'}
               {' '}{String(m.value ?? '값 없음')}{delta != null && ` (이전 대비 ${delta > 0 ? '+' : ''}${delta})`}</p>
           })}
-          {n && row.artifacts.map(a => <Preview key={a.name} item={a} url={api.chapterArtifactUrl(repo, n, row.id, a.name)} />)}
+          {row.artifacts.map(a => <Preview key={a.name} item={a} url={api.chapterArtifactUrl(repo, n ?? 0, row.id, a.name)} />)}
           <div className="flex flex-wrap gap-2">
             {n && <Btn onClick={() => void save(api.pinChapterCause(repo, n, pinned ? null : row.id))}>
               {pinned ? '원인 고정 해제' : '이 단계를 원인으로 고정'}</Btn>}

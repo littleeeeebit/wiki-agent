@@ -52,7 +52,7 @@ def _text(item: dict, key: str, where: str) -> str:
 def api_paths(ops: list[str]) -> re.Pattern:
     """A URL path any operation answers: `{id}` matches one segment."""
 
-    templates = sorted({op.split(" ", 1)[1] for op in ops})
+    templates = sorted({op.split(" ", 1)[1] for op in ops if op != "dev-debug"})
     parts = [re.sub(r"\\\{[^/]*?\\\}", "[^/]+", re.escape(t)) for t in templates]
     return re.compile("(?:" + "|".join(parts) + r")/?") if parts else re.compile(r"(?!)")
 
@@ -105,6 +105,7 @@ def features(value, ops: list[str], key: str = "endpoints") -> list[dict]:
             owner[e] = item["id"]
         out.append({"id": item["id"], "name": _text(item, "name", where), key: list(endpoints),
                     "class": item["class"], "why": _text(item, "why", where)})
+    debug_feature(ops, out, key)
     if missing := [e for e in ops if e not in owner]:
         raise ValueError(f"어느 기능에도 없는 {what}다: {', '.join(missing)}")
     return out
@@ -117,6 +118,8 @@ def board(found: list[dict], frequency, first_screen, kinds: list[str] = ()) -> 
     ids = [f["id"] for f in found]
     if not isinstance(frequency, dict) or set(frequency) != set(ids):
         raise ValueError("모든 기능을 한 칸에 하나씩 놓아야 한다")
+    if frequency.get("dev-debug", "rarely") != "rarely":
+        raise ValueError("dev-debug는 드물게 쓰는 설정에만 둘 수 있습니다.")
     if bad := [k for k, v in frequency.items() if v not in CLASSES]:
         raise ValueError(f"없는 칸이다: {', '.join(bad)}")
     line = lambda s: isinstance(s, str) and 1 <= len(s.strip()) <= 200   # noqa: E731
@@ -341,6 +344,19 @@ def sized(size: tuple[int, int] | None, device: dict) -> bool:
                                     for got, want in zip(size, (device["width"], device["height"])))
 
 
+def check_debug_screen(screens, feats, frequency):
+    if any(f["id"] == "dev-debug" for f in feats) or "dev-debug" in frequency:
+        debug_screen(screens, frequency)
+
+
+def debug_screen(screens, frequency):
+    placed = [s for s in screens if "dev-debug" in s["features"]]
+    if frequency.get("dev-debug") != "rarely" or not placed or any(
+            s["id"] == "S1" or s["primary"] or s["reached"] == "start" or not re.search(
+                "설정|고급|settings|advanced", s["purpose"] + s.get("route", ""), re.I) for s in placed):
+        raise ValueError("dev-debug는 첫 화면(S1)이 아닌 설정 / 고급 화면에 rarely로 배치하세요.")
+
+
 def design(found: dict, feats: list[dict], frequency: dict[str, str], kind: str = "webapp") -> dict:
     """The four S6 blocks, shape-checked and checked against the owner's map. A native kind's mocks are its
     preview's sources, drawn by the stack's own preview tool."""
@@ -348,6 +364,7 @@ def design(found: dict, feats: list[dict], frequency: dict[str, str], kind: str 
     if missing := [b for b in BLOCKS.split(",") if b not in found]:
         raise ValueError(f"블록이 빠졌다: {', '.join(missing)}")
     screens = _screens(found["oneshot-screens"], {f["id"] for f in feats}, kind)
+    check_debug_screen(screens, feats, frequency)
     native = kind in NATIVE
     # A screen opens at its own route on the app's one port, so the API must not answer the same path.
     api = api_paths([e for f in feats for e in f.get("endpoints") or []])
@@ -544,3 +561,11 @@ def sheet(spec: dict, shot) -> str:
     lines += ["", f"- {reviewed}: {review.get('verdict', '없음')} (`{str(review.get('head', ''))[:12]}`), "
                   f"발견 {len(review.get('findings') or [])}개", "", "</details>", ""]
     return "\n".join(lines)
+
+
+def debug_feature(ops, out, key):
+    if "dev-debug" in ops:
+        feature = next((f for f in out if f["id"] == "dev-debug"), None)
+        if not feature or feature["class"] != "rarely" or feature[key] != ["dev-debug"]:
+            raise ValueError("dev-debug는 별도의 rarely 기능으로 지정하세요.")
+        feature.update(name="개발자 디버그", why="개발자 디버깅 화면(출시 시 주인 PIN으로 잠김)")

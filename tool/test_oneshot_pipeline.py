@@ -303,7 +303,7 @@ def test_snapshot_incremental_and_read_only(tmp_path, monkeypatch):
 def test_commands_require_a_checked_plan(plan_only):  # noqa: F811
     path, plan, spec = plan_only
     plan["chapters"] = [dict(id="total", title="합계 확인", episode="total", owns=["app.py"],
-                             stage_command="run", cache_key_inputs=["version-1"])]
+                             artifacts=plan["chapters"][0]["artifacts"], stage_command="run", cache_key_inputs=["version-1"])]
     with pytest.raises(ValueError, match="stage_command"):
         measure.checked(plan, spec, path)
     plan["chapters"][0].update(stage_command=plan["measure"]["command"])

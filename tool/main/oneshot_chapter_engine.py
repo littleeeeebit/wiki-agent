@@ -16,6 +16,7 @@ from pathlib import Path, PureWindowsPath
 from fastapi import HTTPException
 
 from common import masked, swap
+from .oneshot_slice import current_defects
 from .oneshot_evidence_files import MAX_CLIP, MAX_CLIPS, plain, staged, strict, written
 
 SLUG = r"[a-z][a-z0-9_-]{0,40}"
@@ -275,6 +276,39 @@ def artifacts(base, result, hide, *, declarations=()):
         yield dict(name=name, kind=item["kind"], path=item["path"], summary=masked(item.get("summary", ""), hide)[:500])
 
 
+def declarations(chapter):
+    folder = f"stages/{chapter['id']}/intermediate/"
+    for item in [*chapter.get("artifacts", []), chapter.get("artifact")]:
+        if artifact_valid(item):
+            yield item
+            if not item["path"].startswith(folder):
+                yield {**item, "path": folder + Path(item["path"]).name}
+
+
+def stage_artifacts(base, chapter, result, hide):
+    key = chapter["id"]
+    folder = f"stages/{key}/intermediate/"
+    for item in artifacts(base, result, hide, declarations=declarations(chapter)):
+        if item["path"].startswith(folder) and 0 < (base / item["path"]).stat().st_size <= MAX_CLIP:
+            yield item
+
+
+def checkpoints(output, plan, episode, target, hide):
+    if not plan.get("dev_ui"):
+        return ""
+    manifest = results(output)
+    for row in plan["chapters"]:
+        key = row["id"]
+        if row.get("episode") != episode or target and key != target or not row.get("artifacts"):
+            continue
+        item = manifest.get(key, {})
+        if not any(stage_artifacts(output, row, item, hide)) or not isinstance(item.get("ok"), bool):
+            return f"{key} 단계의 chapters.json 판정과 실제 intermediate 산출물이 필요합니다."
+        if item.get("error") or not item["ok"]:
+            return f"{key} 단계의 chapters.json 검증을 통과하지 못했습니다."
+    return ""
+
+
 def retained_artifacts(base, chapter, result, hide):
     # Older runs kept a declared output in place, before capture wrote an artifact list.
     declared = () if "artifacts" in result else (chapter.get("artifact"),)
@@ -344,8 +378,7 @@ class Capture:
 
     def append_files(self, output, row, result, files, hide):
         names = {f["name"] for f in files}
-        declared = [*row.get("artifacts", []), row.get("artifact")]
-        for item in artifacts(output, result, hide, declarations=declared):
+        for item in artifacts(output, result, hide, declarations=declarations(row)):
             if len(self.sources) >= MAX_CLIPS:
                 break
             source = (row["id"], output / item["path"])
@@ -364,7 +397,7 @@ class Capture:
         source = safe_file(output, item["path"])
         if not source:
             return None
-        if source.suffix.lower() not in TEXT and not 0 < (size := source.stat().st_size) <= MAX_CLIP:
+        if not 0 < (size := source.stat().st_size) <= MAX_CLIP:
             return None
         if not self.temp:
             self.temp = tempfile.TemporaryDirectory(dir=output.parent)
@@ -377,12 +410,12 @@ class Capture:
 
     def finish(self, out, failed):
         try:
-            if failed or not self.rows:
+            if not self.rows or not plain(out, stat.S_IFDIR):
                 return failed
             if self.temp:
                 Path(self.temp.name).replace(out / "intermediate")
             written(out / "chapters.json", json.dumps({"chapters": list(self.rows.values())}, ensure_ascii=False))
-            return ""
+            return failed
         except OSError as exc:
             return f"챕터 결과를 보관하지 못했습니다 ({type(exc).__name__}). 디스크를 확인하고 다시 실측하세요."
         finally:
@@ -480,8 +513,6 @@ def other_failures(source, record, isolated, final, live):
         isolated['errors'].append(f"{source['id']} 에피소드 실패")
     if reason := source.get("input_error"):
         final["errors"].append(reason.get("why") or reason.get("asked") or "실측 입력 확인 필요")
-    if (source.get("owner") or {}).get("approve") is False:
-        final["errors"].append(source["owner"].get("note") or "주인 거절")
 
 
 def final_verdict(rows, chapters, record, plan, metrics, ignored, final, isolated):
@@ -560,12 +591,7 @@ def analyze_chapters(chapters, plan, run_record=None, run_dir=None, live_state=N
     manifest = live.get("chapter_results") or results(run_dir)
     chapters = bind(chapters, record, manifest, live, observed, plan)
     root = pinned = pin_for(workbench or {}, record, spec)
-    if root not in {c['id'] for c in chapters}:
-        # Break ties between independent failures by ID while keeping the display in plan order.
-        # A failed subtask identifies the cause more precisely than its parent summary.
-        parents = {r.get("parent") for r in chapters if r.get("verdict") is False}
-        candidates = ordered(sorted(chapters, key=lambda c: (c["id"] in parents, c["id"])))
-        root = next((c["id"] for c in candidates if c.get("verdict") is False), None)
+    root, feedback = attributed(spec, record, chapters, pinned)
     resolved, blocked, rows = set(), set(), []
     for row in ordered(chapters):
         key = row["id"]
@@ -583,7 +609,7 @@ def analyze_chapters(chapters, plan, run_record=None, run_dir=None, live_state=N
             item["blocked_by"] = root
             blocked.add(key)
         rows.append(item)
-    return dict(chapters=rows, root_cause=root, pinned_cause=pinned, resolved_count=len(resolved), total_count=len(rows),
+    return dict(chapters=rows, triage_required=bool(feedback and not root), unattributed_feedback=feedback, root_cause=root, pinned_cause=pinned, resolved_count=len(resolved), total_count=len(rows),
                 derived=any(r.get("derived") for r in rows))
 
 
@@ -688,3 +714,30 @@ def collect(live, output, plan, episode, hide):
         except OSError:
             pass  # Optional diagnostics must not prevent reading the episode report.
         live["chapter_results"] = capture.rows.copy()
+
+
+def attributed(spec, record, chapters, root):
+    o = (spec or {}).get("oneshot", {})
+    pending = outstanding(o)
+    feedback = [w["text"] for w in pending if not w.get("chapter_id")]
+    owner = record.get("owner") or {}
+    if owner.get("approve") is False and (not record.get("diagnosis") or record["diagnosis"].get("ambiguous")):
+        feedback.append(owner.get("note") or "주인 거절")
+    root = root or next((w["chapter_id"] for w in reversed(pending) if w.get("chapter_id")), None)
+    if root in {c["id"] for c in chapters}:
+        return root, feedback
+    if feedback:
+        return None, feedback
+    if chapters:
+        # Break ties between independent failures by ID while keeping the display in plan order.
+        # A failed subtask identifies the cause more precisely than its parent summary.
+        parents = {r.get("parent") for r in chapters if r.get("verdict") is False}
+        candidates = ordered(sorted(chapters, key=lambda c: (c["id"] in parents, c["id"])))
+        root = next((c["id"] for c in candidates if c.get("verdict") is False), None)
+    return root, feedback
+
+
+def outstanding(o):
+    active = set(current_defects(o))
+    return [w for w in o.get("told") or [] if w.get("defect") and w.get("text") in active
+            and (not o.get("active_slice") or w.get("slice") == o["active_slice"]) and (not w.get("diagnosis") or w["diagnosis"].get("ambiguous"))]

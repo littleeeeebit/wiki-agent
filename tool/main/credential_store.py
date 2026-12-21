@@ -7,7 +7,7 @@ from contextlib import ExitStack, contextmanager
 from ctypes import wintypes
 
 import owner_data
-import verify
+from common.file_lock import Pending, locked
 from common import is_junction
 
 LOCK_SECONDS = 60
@@ -48,9 +48,9 @@ def credentials():
     with ExitStack() as stack:
         while True:
             try:
-                stack.enter_context(verify.locked(folder / "lock"))
+                stack.enter_context(locked(folder / "lock"))
                 break
-            except verify.Pending:
+            except Pending:
                 if time.monotonic() >= deadline:
                     raise OSError("다른 요청이 자격 증명 저장소를 쓰고 있다 — 끝난 뒤 다시 하라") from None
                 time.sleep(0.2)

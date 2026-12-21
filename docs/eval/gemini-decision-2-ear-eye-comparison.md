@@ -57,12 +57,12 @@ Each time is the sum of sequential request wall times, excluding media preparati
 
 ## Differences on the retained files
 
-- **Missed window** — m47 dub at 68–69 s “엣 나니” and 85–89 s “어쓰고 그렇지 않아 아다기”. Hydrogen marked both as incomplete translation. The 60 s cut received 0.219 and 0.357 for completeness in the corresponding bins. No question reached 0.5.
-- **Missed after confirmation** — m47 dub at 201–203.6 s “어 떨어진다 떨어져 버렸” cut off. The 180 s window went to Hydrogen for another issue. The timed screen gave the audio defect 0.254 and the fresh verdict omitted it. On m5 game at 0–6 s, the baseline said “The front plate text is garbled and morphs across frames.” The timed screen gave product fidelity 0.381 and confirmation missed it.
-- **Additional observation** — m9 cosmetics at 8–9 s, the selected path added “Translucent oversized lip products overlap the 5-product layout as a ghosted transition.” Hydrogen originally flagged illegible labels there. The new artifact counts as a relative false positive pending human review.
-- **Possible overcall** — m6 franchise at 0–6 s, confirmation added “Static wide shot of the building with identical framing throughout.” The baseline flagged a lighting discontinuity at 2–3 s, with no major visual-variety finding. On m12 live at 6–10 s the new verdict added “그나이 안신시테 나이스 라이” between the baseline's two speech findings.
-- **Caption error** — m17 video was supplied as audio only. A caption described a “plain white background”. The caption route also flagged completeness at 0–5 s (0.710) without a matching reference major. Descriptions can introduce unsupported details.
-- **Text tradeoff** — m20 had mid-word cuts in recommendation reasons. On m21, availability “UNKNOWN” and a contradictory nonfiction label were flagged. Skipping text AI saves the call but leaves semantic checks to deterministic assertions or the owner.
+- Missed window — m47 dub at 68–69 s “엣 나니” and 85–89 s “어쓰고 그렇지 않아 아다기”. Hydrogen marked both as incomplete translation. The 60 s cut received 0.219 and 0.357 for completeness in the corresponding bins. No question reached 0.5.
+- Missed after confirmation — m47 dub at 201–203.6 s “어 떨어진다 떨어져 버렸” cut off. The 180 s window went to Hydrogen for another issue. The timed screen gave the audio defect 0.254 and the fresh verdict omitted it. On m5 game at 0–6 s, the baseline said “The front plate text is garbled and morphs across frames.” The timed screen gave product fidelity 0.381 and confirmation missed it.
+- Additional observation — m9 cosmetics at 8–9 s, the selected path added “Translucent oversized lip products overlap the 5-product layout as a ghosted transition.” Hydrogen originally flagged illegible labels there. The new artifact counts as a relative false positive pending human review.
+- Possible overcall — m6 franchise at 0–6 s, confirmation added “Static wide shot of the building with identical framing throughout.” The baseline flagged a lighting discontinuity at 2–3 s, with no major visual-variety finding. On m12 live at 6–10 s the new verdict added “그나이 안신시테 나이스 라이” between the baseline's two speech findings.
+- Caption error — m17 video was supplied as audio only. A caption described a “plain white background”. The caption route also flagged completeness at 0–5 s (0.710) without a matching reference major. Descriptions can introduce unsupported details.
+- Text tradeoff — m20 had mid-word cuts in recommendation reasons. On m21, availability “UNKNOWN” and a contradictory nonfiction label were flagged. Skipping text AI saves the call but leaves semantic checks to deterministic assertions or the owner.
 
 ## Product behavior
 
@@ -80,7 +80,7 @@ $env:PYTHONUTF8 = '1'
 $project = "$HOME/PycharmProjects/wiki-agent"
 $script = 'tool/eval/compare_ear_eye_decision2.py'
 $source = @('--specs', "$project/raw/specs", '--env', "$project/.env")
-$dir = New-Item -ItemType Directory -Path (Join-Path $env:TEMP ([guid]::NewGuid()))
+$dir = New-Item -ItemType Directory -Path "$env:TEMP/ear-eye-$PID"
 python $script @source > "$dir/base.jsonl"
 python $script @source --localize "$dir/base.jsonl" > "$dir/timed.jsonl"
 python $script @source --verify > "$dir/confirmed.jsonl"

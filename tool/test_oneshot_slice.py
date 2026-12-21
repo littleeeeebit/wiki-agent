@@ -1368,9 +1368,11 @@ def test_slice_http_api_routes_and_isolation(slice_checkout, world):  # noqa: F8
 
             # POST /resume on a stopped slice resumes S2 without touching the screen lane.
             s2_tree = Path(oneshot_slice.find(spec(), "S2")["worktree"])
-            plan = measure_plan(8123)
+            from test_oneshot_measure import debugging
+            plan = debugging(measure_plan(8123))
             plan["metrics"][0]["requirements"] = ["R2"]
             plan["chapters"] = [{"id": "sum", "title": "Sum", "episode": "total", "metrics": ["total_ok"],
+                                 "owns": ["measure.py"], "artifacts": plan["chapters"][0]["artifacts"],
                                  "artifact": {"path": "result.txt", "kind": "text"}}]
             write(s2_tree, ".wiki/measure.json", json.dumps(plan))
             git(s2_tree, "add", ".wiki/measure.json")

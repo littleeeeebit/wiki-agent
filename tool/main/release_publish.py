@@ -289,7 +289,7 @@ def _pressed(repo: Path, name: str, attempt: str, shown: str, bump: str | None, 
         src = release.checkout(repo, sha, f"{attempt}/src")
         shipped, seen = [], {}
         for kind in [k for k in release.KINDS if k in cfg]:   # every declared kind, from the one checkout
-            shipped.append((kind, _made(kind, src, cfg[kind], chosen, work, f"{repo_slug.split('/')[1]}-{chosen}",
+            shipped.append((kind, _made(kind, src, release_desktop.package_table(src, repo_slug.split('/')[1], cfg[kind]), chosen, work, f"{repo_slug.split('/')[1]}-{chosen}",
                                         key, kit, before[kind] or None, seen, halt)))
         release.discard(repo, f"{attempt}/src")   # large; the signed APK and the installer beside it go up
         _go(halt)

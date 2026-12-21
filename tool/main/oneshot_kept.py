@@ -13,15 +13,14 @@ import math
 import os
 import shutil
 import stat
-import subprocess
 import sys
-import tempfile
 import time
 from pathlib import Path
 
-from common import errorlog, masked, process
+from common import errorlog, masked
 
 from .oneshot_eval_view import SMOKE_DONE, SMOKE_KEYS, evaluation_view
+from .oneshot_evidence_files import committed as committed
 from .oneshot_evidence_files import MAX_CLIP, MAX_CLIPS, plain, staged, strict, written
 from .oneshot_measurement_evidence import measured, next_mode, owner_approval, ready_for_review
 
@@ -75,7 +74,9 @@ def cleaned(value, hide: dict[str, str]):
 # What the launcher, not the owner, sets in the script's and the backend's environment: the server's own launch
 # (`common.python_environment`, `specs.gate`, `runtime.gate`), PowerShell 7, which prefixes `PSModulePath`, and
 # a POSIX shell's start (`sh -c` is dash or bash), which sets or resets these as it reads its environment.
-LAUNCHER = frozenset({
+DEV_ENV = {"ONESHOT_DEV_UI", "ONESHOT_FEEDBACK_TOKEN", "ONESHOT_FEEDBACK_URL", "ONESHOT_LATEST_MEASURE_DIR",
+           "ONESHOT_STAGE_OUT", "ONESHOT_STAGE_CACHE_DIR"}
+LAUNCHER = frozenset({*DEV_ENV, "ONESHOT_DEV_LOCK_HASH",
     "PATH", "TMP", "TEMP", "TMPDIR", "PYTHONUNBUFFERED", "PSMODULEPATH",
     "PWD", "OLDPWD", "IFS", "OPTIND", "OPTARG", "PPID", "SHLVL", "PS1", "PS2", "PS3", "PS4", "LINENO", "RANDOM",
     "SECONDS", "SRANDOM", "EPOCHSECONDS", "EPOCHREALTIME", "HOSTNAME", "HOSTTYPE", "MACHTYPE", "OSTYPE", "UID",
@@ -91,17 +92,6 @@ def launched(name: str) -> bool:
     """Whether the launcher would decide `name`'s value instead of the owner (`LAUNCHER`, or any `BASH_` name)."""
 
     return name.upper() in LAUNCHER or name.upper().startswith("BASH_")
-
-
-def committed(path: Path, rev: str, name: str) -> bytes | None:
-    """`name` as commit `rev` holds it, byte for byte, or `None` when it does not. Git writes into a file, not a
-    pipe, as `specs.sh` does on Windows: a timeout never waits for a pipe a child of git still holds open."""
-
-    with tempfile.TemporaryFile() as out:
-        done = subprocess.run(["git", "show", f"{rev}:{name}"], cwd=path, stdout=out, stderr=subprocess.DEVNULL,
-                              stdin=subprocess.DEVNULL, timeout=60, **process.background_options())
-        out.seek(0)
-        return None if done.returncode else out.read()
 
 
 def clips_of(out: Path, hide: dict[str, str]) -> list[str]:

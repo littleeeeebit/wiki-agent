@@ -10,6 +10,7 @@ from fastapi import APIRouter, HTTPException
 from fastapi.responses import FileResponse, PlainTextResponse
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, model_validator
 
+from . import oneshot_dev_session
 from . import oneshot, oneshot_measure, oneshot_chapter_engine as engine, oneshot_pipeline as pipeline, oneshot_spec, specs
 from .oneshot_chapter_engine import (MEDIA, TEXT, analyze_chapters, derive_chapters, document,
                                      pin_key, preview, results, retained_artifacts, safe_file, tasks)
@@ -33,11 +34,11 @@ def selected(spec, run_n):
     o = spec["oneshot"]
     runs = o.get("measures") or []
     live = RUNNING.get(spec["repo"]) if o.get("working") == "measure" else None
-    if live and live.get("head") == o.get("built_head") and run_n in (None, live["n"]):
+    if live and live.get("head") == o.get("built_head") and run_n in (None, 0, live["n"]):
         if live.get("manual"):
             return {**live, "n": None}, live
         return live, live
-    if run_n is None:
+    if run_n in (0, None):
         if cut := last_cut(o):
             return {**cut, "n": None}, None
         if runs and runs[-1]["head"] == o.get("built_head"):
@@ -64,9 +65,29 @@ def context(spec, run_n):
         if live:
             raise HTTPException(409, "실측 입력값을 확인해 주세요.") from exc
         return record, None, plan, None, {}  # No file reads when the masking values are unavailable.
-    if live and "app" in plan:
-        live = {**live, "tasks": tasks(document(product.folder(spec), "data/oneshot-state.json"))}
+    if live:
+        hide.update(oneshot_dev_session.masks(spec["repo"]))
+        base = live.get("raw_dir")
+        live = {**live, "chapter_results": {**live.get("chapter_results", {}), **results(base)}}
+        if "app" in plan:
+            live["tasks"] = tasks(document(product.folder(spec), "data/oneshot-state.json"))
+        return record, live, plan, base, hide
     return record, live, plan, directory(spec["repo"], record), hide
+
+
+def available(base, row, live, hide):
+    if not live:
+        yield from retained_artifacts(base, row, results(base).get(row["id"], {}), hide)
+        return
+    result = live["chapter_results"].get(row["id"], {})
+    if result.get("ok") is not True:
+        return
+    yield from engine.stage_artifacts(base, row, result, hide)
+    capture = live.get("capture")
+    if capture and capture.temp:
+        from pathlib import Path
+        for item in capture.rows.get(row["id"], {}).get("artifacts", []):
+            yield {**item, "path": Path(item["path"]).name, "captured": True}
 
 
 def inspect_run(repo, run_n):
@@ -82,11 +103,16 @@ def inspect_run(repo, run_n):
     previous = next((r for r in reversed(runs) if r.get("n", 0) < (record.get("n") or len(runs)+1)), {})
     before = {m["id"]: m.get("value") for m in previous.get("metrics") or []}
     measured = {m["id"]: m for m in record.get("metrics") or []}
+    declared = {r["id"]: r for r in rows}
     for row in analysis["chapters"]:
+        if live:
+            row["artifacts"] = list(available(base, declared.get(row["id"], row), live, hide))
         row["standalone"] = bool(row.pop("stage_command", "")) and not plan.get('display_only')
         row["readings"] = [dict(id=k, value=measured[k].get("value"), ok=measured[k].get("ok"), previous=before.get(k))
                            for k in row["metrics"] if k in measured]
-    return dict(**analysis, generation=generation, pages=list(pipeline.pages(analysis["chapters"], plan)),
+    o = spec["oneshot"]
+    feedback = [w for w in o.get("told", []) if w.get("source") == "dev_ui"]
+    return dict(**analysis, last_diagnosis=o.get("last_diagnosis"), feedback=feedback[-5:], generation=generation, pages=list(pipeline.pages(analysis["chapters"], plan)),
                 head=record["head"], run_n=record.get("n"), focus_cases=board["focus_cases"])
 
 
@@ -100,11 +126,12 @@ def view(repo: str, run_n: int | None = None):
 @in_lane
 def artifact(repo: str, run_n: int, chapter_id: str, name: str):
     spec = oneshot_spec.spec_of(repo)
-    record, _, plan, base, hide = context(spec, run_n)
+    record, live, plan, base, hide = context(spec, run_n)
     chapter = next((c for c in derive_chapters(plan, spec, record, base) if c["id"] == chapter_id), None)
     if chapter:
-        for item in retained_artifacts(base, chapter, results(base).get(chapter_id, {}), hide):
-            if item["name"] != name or not (file := safe_file(base, item["path"])):
+        for item in available(base, chapter, live, hide):
+            folder = live["capture"].temp.name if item.get("captured") else base
+            if item["name"] != name or not (file := safe_file(folder, item["path"])) or not 0 < file.stat().st_size <= engine.MAX_CLIP:
                 continue
             headers = {"X-Content-Type-Options": "nosniff", "Cache-Control": "no-store"}
             if file.suffix.lower() in TEXT:
@@ -194,7 +221,7 @@ def validate_target(repo, n, chapter_id, episode=None):
         raise HTTPException(422, "챕터를 확인해 주세요.")
     if n is not None and record.get("manual"):
         raise HTTPException(422, "단독 테스트에는 원인을 고정할 수 없습니다.")
-    if episode and (episode not in [e["id"] for e in plan["episodes"]] or row.get("episode", episode) != episode):
+    if episode and (episode not in [e["id"] for e in plan["episodes"]] or row and row.get("episode", episode) != episode):
         raise HTTPException(422, "에피소드를 확인해 주세요.")
     n = record.get("n")
     return n, pin_key(spec, n)

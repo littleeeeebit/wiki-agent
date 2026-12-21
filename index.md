@@ -53,6 +53,12 @@ matches their `triggers`; `preference` pages stay here until opened
 | Skill | What |
 | --- | --- |
 | [`after-merge`](skills/after-merge/SKILL.md) | Cleanup steps and wiki lint after merge |
+| [`dashboard-design`](skills/dashboard-design/SKILL.md) | Vendored from abdiraimov-otabek/dashboard-design-skill |
+| [`happy-path-audit`](skills/happy-path-audit/SKILL.md) | Vendored from Trystan-SA/product-engineer-skills |
+| [`interface-design`](skills/interface-design/SKILL.md) | Vendored from Dammyjay93/interface-design |
+| [`shadcn`](skills/shadcn/SKILL.md) | Vendored from shadcn-ui/ui |
+| [`unhappy-paths`](skills/unhappy-paths/SKILL.md) | Vendored from Trystan-SA/product-engineer-skills |
+| [`web-design-guidelines`](skills/web-design-guidelines/SKILL.md) | Vendored from vercel-labs/agent-skills |
 | [`design-pass`](skills/design-pass/SKILL.md) | Five-step UI design and measurement order |
 | [`retrospect`](skills/retrospect/SKILL.md) | Count session friction into wiki candidates |
 | [`review-loop`](skills/review-loop/SKILL.md) | Review round procedure and result format |

@@ -45,10 +45,24 @@ else:
 (out / "clips").mkdir()
 (out / "clips" / "sample.wav").write_bytes(b"RIFF")
 (out / "report.json").write_text(json.dumps(report, ensure_ascii=False), encoding="utf-8")
+eid = os.environ["ONESHOT_EPISODE"]
+stage = out / "stages" / eid / "intermediate"
+stage.mkdir(parents=True, exist_ok=True)
+(stage / "sample.json").write_text(json.dumps(eid))
+(out / "chapters.json").write_text(json.dumps(dict(chapters=[dict(id=eid, ok=True)])))
 print("used", key)
 '''
 KEY = "sk-measure-" + "7" * 20
 WRONG = "wrong-" + "8" * 16   # a key the stand-in's service refuses
+
+
+def debugging(plan):
+    plan["dev_ui"] = dict(mode="route", route="/dev", skeleton={k: "dev-ui:" + k for k in ("stages", "artifacts", "feedback")},
+                          lock=dict(feature_id="dev-debug", release_hash_env="ONESHOT_DEV_LOCK_HASH"))
+    plan["chapters"] = [dict(id=e["id"], title=e["what"], episode=e["id"], owns=["measure.py"], metrics=e["metrics"],
+                             artifacts=[dict(kind="json", path=f"stages/{e['id']}/intermediate/sample.json")])
+                        for e in plan["episodes"]]
+    return plan
 
 
 def prepare_plan(plan):
@@ -57,7 +71,7 @@ def prepare_plan(plan):
                            "guide": [step, step, {**step, "copy": "키"}]})
     plan["clips"] = True
     plan["listen"] = {"silent": "이 대역의 클립은 소리 없는 머리글뿐이다"}   # plan 23: a plan with clips says what is heard
-    return plan
+    return debugging(plan)
 
 
 @pytest.fixture
@@ -601,7 +615,7 @@ def test_a_measurement_runs_the_backend_and_its_script_with_the_inputs_and_the_o
     assert KEY not in json.dumps(o(), ensure_ascii=False) and f"[{ENV}]" in run["notes"]
     assert release.secret_read(oneshot_needs.name("budget", ENV)) == KEY
     folder = oneshot_spec.store("budget").folder / "measure" / run["folder"]   # what is kept shows no secret
-    assert sorted(p.name for p in folder.iterdir()) == ["clips", "oneshot-script-total.log",
+    assert sorted(p.name for p in folder.iterdir()) == ["chapters.json", "clips", "intermediate", "oneshot-script-total.log",
                                                          "oneshot-script-total.log.times", "report.json", "serve.log"]
     assert sorted(p.name for p in folder.parent.iterdir()) == [run["folder"]]   # the script's own folder is gone
     assert not any(KEY in p.read_text(encoding="utf-8", errors="replace") for p in folder.rglob("*.*"))
@@ -658,6 +672,11 @@ if sys.platform == "win32" and os.environ["ONESHOT_MEASURE"] == "auto":
     u.GetUserObjectInformationW(u.GetThreadDesktop(ctypes.windll.kernel32.GetCurrentThreadId()), 2, name, 512, None)
     assert name.value.startswith("wiki-look-"), name.value
 out, episode = pathlib.Path(sys.argv[1]), os.environ["ONESHOT_EPISODE"]
+eid = os.environ["ONESHOT_EPISODE"]
+stage = out / "stages" / eid / "intermediate"
+stage.mkdir(parents=True, exist_ok=True)
+(stage / "sample.json").write_text(json.dumps(eid))
+(out / "chapters.json").write_text(json.dumps(dict(chapters=[dict(id=eid, ok=True)])))
 live = os.environ.get("BUDGET_URL") == "https://example.test/live"
 metrics = {"total_ok": True} if episode == "first" else {episode + "_ok": live}
 (out / "clips").mkdir(exist_ok=True)
@@ -673,7 +692,7 @@ def test_a_failed_episode_stops_there_the_next_measurement_starts_from_it_and_a_
     plan["metrics"].append({"id": "second_ok", "what": "두 번째", "requirements": ["R1"], "pass": {"op": "==", "value": True}})
     plan["episodes"] = [{"id": "first", "what": "첫째", "metrics": ["total_ok"], "minutes": 1},
                         {"id": "second", "what": "둘째", "metrics": ["second_ok"], "minutes": 1}]
-    write(tree, ".wiki/measure.json", json.dumps(plan, ensure_ascii=False))
+    write(tree, ".wiki/measure.json", json.dumps(debugging(plan), ensure_ascii=False))
     git(tree, "add", "-A")
     git(tree, "commit", "-m", "episodes")
     oneshot_spec.saved("budget", oneshot={"stage": "build", "working": "build"})
@@ -709,6 +728,7 @@ def test_isolated_stage_runs_real_script_before_whole_regression(at_measure):
     tree, sent = at_measure
     plan = json.loads((tree / ".wiki/measure.json").read_text(encoding="utf8"))
     plan["chapters"] = [dict(id=k, title="결과 확인", owns=[k+".txt"], episode="total",
+                             artifacts=[dict(kind="text", path=f"stages/{k}/intermediate/data.txt")],
                              stage_command=plan["measure"]["command"], cache_key_inputs=["BUDGET_URL"],
                              metrics=["total_ok"] if i else [], depends_on=["read"] if i else [])
                         for i, k in enumerate(("read", "check"))]
@@ -724,6 +744,10 @@ else:
     path = pathlib.Path(os.environ["ONESHOT_STAGE_OUT"]) / "read/intermediate"
     path.mkdir(parents=True)
     (path / "data").write_text("cached")
+    (path / "data.txt").write_text("cached")
+stage = out / "stages/check/intermediate"
+stage.mkdir(parents=True)
+(stage / "data.txt").write_text("checked")
 ok = pathlib.Path("check.txt").read_text().strip() == "fixed"
 rows = [] if isolated else [dict(id="read", ok=True)]
 rows.append(dict(id="check", ok=ok))
@@ -761,7 +785,7 @@ def test_approved_checkpoint_restart_keeps_failure_and_rechecks_fresh_evidence(a
     plan = json.loads((tree / ".wiki/measure.json").read_text(encoding="utf-8"))
     plan["metrics"] = [{**plan["metrics"][0], "id": eid + "_ok"} for eid in ids]
     plan["episodes"] = [{"id": eid, "what": eid, "metrics": [eid + "_ok"], "minutes": 1} for eid in ids]
-    write(tree, ".wiki/measure.json", json.dumps(plan))
+    write(tree, ".wiki/measure.json", json.dumps(debugging(plan)))
     write(tree, "measure.py", EPISODES)
     git(tree, "add", "-A")
     git(tree, "commit", "-m", "episodes")
@@ -824,7 +848,7 @@ def test_bound_ad_plan_keeps_the_repair_first_and_all_following_scenarios_in_ord
         plan["metrics"].append({**plan["metrics"][0], "id": k})
         plan["episodes"].append({"id": k, "what": k, "minutes": 1, "metrics": [k],
                                  "evaluation": {"target": "video", "inspection": "ad"}})
-    assert measure.checked(plan, s, tree)["episodes"][-1]["id"] == "cosmetics"
+    assert measure.checked(debugging(plan), s, tree)["episodes"][-1]["id"] == "cosmetics"
     plan["episodes"].reverse()
     with pytest.raises(ValueError, match="M10"):
         measure.checked(plan, s, tree)
