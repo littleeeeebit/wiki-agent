@@ -348,4 +348,8 @@ oneshot_spec.RECOVERS.insert(0, generation)   # first, whichever device module l
 
 def debug_placement(spec, o):
     if oneshot_dev_lock.has_dev_ui(spec):
-        screens.debug_screen(o["front"]["screens"], o["frequency"])
+        try:
+            screens.debug_screen(o["front"]["screens"], o["frequency"])
+        except (KeyError, TypeError, AttributeError, ValueError) as exc:
+            raise oneshot_build.OwnerAction("승인한 화면에서 개발자 디버그 배치를 확인할 수 없습니다. "
+                                           "화면 설계에서 설정 / 고급 화면에 배치한 뒤 다시 승인하세요.") from exc

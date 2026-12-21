@@ -11,6 +11,7 @@ import struct
 import zlib
 
 from .oneshot_profile import kinds_of
+from .oneshot_ui_text import debug_screen
 from .oneshot_sheet import KIND_NAMES, translationese
 
 CLASSES = ("every", "sometimes", "rarely", "never")
@@ -347,14 +348,6 @@ def sized(size: tuple[int, int] | None, device: dict) -> bool:
 def check_debug_screen(screens, feats, frequency):
     if any(f["id"] == "dev-debug" for f in feats) or "dev-debug" in frequency:
         debug_screen(screens, frequency)
-
-
-def debug_screen(screens, frequency):
-    placed = [s for s in screens if "dev-debug" in s["features"]]
-    if frequency.get("dev-debug") != "rarely" or not placed or any(
-            s["id"] == "S1" or s["primary"] or s["reached"] == "start" or not re.search(
-                "설정|고급|settings|advanced", s["purpose"] + s.get("route", ""), re.I) for s in placed):
-        raise ValueError("dev-debug는 첫 화면(S1)이 아닌 설정 / 고급 화면에 rarely로 배치하세요.")
 
 
 def design(found: dict, feats: list[dict], frequency: dict[str, str], kind: str = "webapp") -> dict:

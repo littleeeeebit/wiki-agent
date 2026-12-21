@@ -31,9 +31,10 @@ def inspect_product(spec, plan, env, hide, window):
                     spec, plan, Path(spec["worktree"]), env, halt, root / "serve.log", hide, "dev",
                     root=root, desktop=measure.episode_desktop,
                     data_dir=measure.product.folder(spec) / "data" if "app" in plan else None):
+                alive = getattr(halt, "alive", None) or getattr(halt, "members", None)
                 window["ready"].set()
                 while not halt.is_set() and sessions.get(repo) is entry and time.monotonic() < entry["expires"]:
-                    if getattr(halt, "members", None) and not halt.members():
+                    if alive and not alive():
                         break
                     time.sleep(.2)
     except Exception as exc:
@@ -90,11 +91,11 @@ def launch(repo: str, body: Open | None = None):
         head = o.get("built_head")
         if not head or body and body.head and body.head != head:
             raise HTTPException(409, "현재 빌드를 다시 확인해 주세요.")
+        if runtime.stopping.is_set() or o.get("working") and o["working"] != "measure":
+            raise HTTPException(409, "빌드가 끝난 뒤 점검 창을 열어 주세요.")
         if o.get("working") == "measure" or repo in sessions or repo in windows:
             return {**status(repo), "head": head, "already_running": True,
                     "attached_to_measurement": o.get("working") == "measure"}
-        if runtime.stopping.is_set() or o.get("working") in ("build", "tests", "build-front", "pr"):
-            raise HTTPException(409, "빌드가 끝난 뒤 점검 창을 열어 주세요.")
         tree = Path(spec["worktree"])
         try:
             plan = measure.planned(tree, spec, head)
@@ -130,15 +131,16 @@ class Feedback(chapters.Input):
     title: str | None = Field(None, min_length=1, max_length=80)
 
 
-def record_case(spec, case, n):
+def record_case(spec, case, n, pin):
     repo = spec["repo"]
     with chapters.engine.workbench_lock:
         board = chapters.load_workbench(repo)
         case.update(id="fc_" + secrets.token_hex(6), status="active", created_at=time.time(), source_run_n=n,
                     title=case.get("title") or case["symptom"][:60])
         board["focus_cases"].append(case)
-        if n and case["chapter_id"]:
-            board["pinned_causes"][chapters.pin_key(spec, n)] = dict(chapter_id=case["chapter_id"], note=case["symptom"])
+        if pin and case["chapter_id"]:
+            board["pinned_causes"][chapters.pin_key(spec, n)] = dict(
+                chapter_id=case["chapter_id"], note=case["symptom"], head=spec["oneshot"]["built_head"])
         chapters.save_workbench(repo, board)
 
 
@@ -164,21 +166,22 @@ def feedback(repo: str, request: Request, background: BackgroundTasks, body: Fee
         payload = body.model_dump_json()
         if masked(payload, entry["hide"]) != payload:
             raise HTTPException(422, "비밀 값을 제외하고 입력해 주세요.")
-        n, _ = chapters.validate_target(repo, None, body.chapter_id, body.episode_id)
+        n, _, completed = chapters.validate_target(repo, None, body.chapter_id, body.episode_id)
         case = body.model_dump()
-        n = n or latest(spec["oneshot"]).get("n")
+        n = n or latest(o).get("n")
+        attached = entry["public"]["attached_to_measurement"]
         action = "interrupting_measure" if o.get("working") == "measure" else "queued"
         if o.get("stage") == "measure" and not oneshot_tell.parked(spec):
             action = "repair_started"
 
         def save():
-            record_case(spec, case, n)
+            record_case(spec, case, n, not attached and completed == o["built_head"])
             # Send the response before closing the product that relayed this request.
-            if not entry["public"]["attached_to_measurement"]:
+            if not attached:
                 background.add_task(close, repo, entry)
 
-        oneshot_tell.reported_structured(repo, case, save, background)
-        return dict(ok=True, focus_case_id=case["id"], chapter_id=body.chapter_id, action=action)
+        receipt = oneshot_tell.reported_structured(repo, case, save, background)
+        return dict(ok=True, focus_case_id=case["id"], chapter_id=body.chapter_id, action=receipt.get("action", action))
 
 
 def loopback(request):

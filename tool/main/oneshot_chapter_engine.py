@@ -7,6 +7,7 @@ import json
 import ntpath
 import re
 import secrets
+import shutil
 import stat
 import tempfile
 import threading
@@ -400,7 +401,7 @@ class Capture:
         if not 0 < (size := source.stat().st_size) <= MAX_CLIP:
             return None
         if not self.temp:
-            self.temp = tempfile.TemporaryDirectory(dir=output.parent)
+            self.temp = tempfile.TemporaryDirectory(dir=output.parent, ignore_cleanup_errors=True)
         target = Path(self.temp.name) / (secrets.token_hex(12) + source.suffix.lower())
         if source.suffix.lower() in TEXT:
             written(target, preview(source, hide))
@@ -413,7 +414,16 @@ class Capture:
             if not self.rows or not plain(out, stat.S_IFDIR):
                 return failed
             if self.temp:
-                Path(self.temp.name).replace(out / "intermediate")
+                source, target = Path(self.temp.name), out / "intermediate"
+                try:
+                    source.replace(target)
+                except OSError:
+                    # A reader can keep the directory in place on Windows.
+                    target.mkdir()
+                    for file in source.iterdir():
+                        if not plain(file):
+                            raise OSError("Invalid captured file")
+                        shutil.copyfile(file, target / file.name)
             written(out / "chapters.json", json.dumps({"chapters": list(self.rows.values())}, ensure_ascii=False))
             return failed
         except OSError as exc:
@@ -565,7 +575,7 @@ def pin_for(workbench, record, spec=None):
     if not pin and key == str(n):
         pin = workbench.get("pinned_root_cause")
     if isinstance(pin, dict):
-        return pin.get("chapter_id") if pin.get("run_n", n) == n else None
+        return pin.get("chapter_id") if pin.get("run_n", n) == n and pin.get("head") in (None, record.get("head")) else None
     return pin
 
 
@@ -701,7 +711,7 @@ def repair_note(spec, last, folder, root, planned):
         board = load_workbench(root, spec["repo"])
         analysis = diagnosis(spec, last, folder, board, planned)
         pin = board["pinned_causes"].get(pin_key(spec, last.get("n")))
-        note = pin.get("note") if isinstance(pin, dict) else ""
+        note = pin.get("note") if isinstance(pin, dict) and pin_for(board, last, spec) else ""
         return repair_focus_text(dict(analysis, focus_cases=board["focus_cases"], pin_note=note))
     except (HTTPException, OSError, KeyError, ValueError):
         return "Check the failed measurement and its final verification evidence first.\n\n"

@@ -284,3 +284,27 @@ def test_action_audit_checks_data_feature_with_empty_baseline():
               "folded": []}
     ui_mockup_audit.check_actions(res_ok, screen, 1920, marks, record, before={})
     assert res_ok["floor"] == []
+
+
+def test_greenfield_debug_screen_is_checked_before_adoption(tmp_path):
+    debug = dict(id="dev-debug", name="디버그", why="개발자 점검")
+    meta = dict(features=[*FEATURES, debug], dev_ui=True,
+                frequency={**FREQUENCY, "export": "never", "dev-debug": "rarely"})
+    prompt = oneshot_ui_text.concept_text(meta, concepts=2, limits="", labelled="")
+    assert "dev-debug" in prompt and "settings or advanced" in prompt
+    reply = _concepts_reply()
+    first = reply["screens"][0]
+    first["features"].append("dev-debug")
+    with pytest.raises(ValueError, match="dev-debug"):
+        oneshot_ui_text.validate_screens(reply, meta)
+    run = dict(screens=[first], candidates={"screens": [first["name"]]})
+    spec = dict(repo="demo", oneshot=meta)
+    with pytest.raises(HTTPException) as exc:
+        oneshot_ui.record_ui("demo", None, spec, tmp_path, tmp_path, run, {})
+    assert exc.value.status_code == 409 and "dev-debug" in exc.value.detail
+    meta["front"] = {"screens": oneshot_ui._front_screens([first], {})}
+    with pytest.raises(oneshot_build.OwnerAction):
+        front_build.built_front(tmp_path, None, spec, "")
+    first["features"].pop()
+    reply["screens"].append(dict(name="고급", purpose="고급 설정", path="/settings", primary=False, features=["dev-debug"]))
+    assert oneshot_ui_text.validate_screens(reply, meta)[1]["features"] == ["dev-debug"]

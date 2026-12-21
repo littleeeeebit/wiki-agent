@@ -16,8 +16,11 @@ import lint
 import setup_agents
 from main import oneshot_dev_ui as ui, oneshot_measure as measure, oneshot_tell as tell, oneshot_spec
 from main import oneshot_dev_session as sessions, oneshot_chapters as chapters, oneshot_stage_cache as cache
-from test_oneshot_build import free_port
+from test_main import no_machine_settings  # noqa: F401
+from test_oneshot_build import SERVE, free_port, measure_plan
 from test_oneshot_chapters import api  # noqa: F401
+from test_oneshot_fix_rescue import (REPO, active, dependent, oneshot_slice, project, save_slice,  # noqa: F401
+                                     slice_checkout, sliced)
 from test_oneshot_measure import at_measure, built_world, world  # noqa: F401
 
 BASE = "/api/oneshot/spec/demo"
@@ -54,10 +57,12 @@ def test_originals_and_install_targets(tmp_path, monkeypatch):
     assert not lint.pinned_originals(tmp_path, [own, original])
 
 
-@pytest.mark.parametrize("running", [True, False])
-def test_feedback_session(api, monkeypatch, running):  # noqa: F811
+@pytest.mark.parametrize("running,cut", [(True, False), (False, False), (False, True)])
+def test_feedback_session(api, monkeypatch, running, cut):  # noqa: F811
     _, folder, spec, plan = api
     spec["oneshot"].update(stage="measure", working="measure" if running else None, stopped=None)
+    if cut:
+        spec["oneshot"]["cut_measures"] = [dict(n=3, head="abc", folder="run", ts=1)]
     plan["dev_ui"] = dict(mode="embedded")
     app = FastAPI()
     app.include_router(ui.router)
@@ -89,7 +94,10 @@ def test_feedback_session(api, monkeypatch, running):  # noqa: F811
             assert response.json()["action"] == ("interrupting_measure" if running else "repair_started")
             board = chapters.load_workbench("demo")
             assert board["focus_cases"][0]["id"] == response.json()["focus_case_id"]
-            assert board["pinned_causes"]["2"]["chapter_id"] == "parse"
+            if running or cut:
+                assert not board["pinned_causes"]
+            else:
+                assert board["pinned_causes"]["2"] == dict(chapter_id="parse", head="abc", note="stem leaks")
             assert spec["oneshot"]["defects_pending"][0]["source"] == "dev_ui"
             assert bool(getattr(halt, "told", False)) == halt.is_set() == running
             assert sent == ([] if running else ["demo"])
@@ -283,3 +291,95 @@ def test_live_media_can_move_between_stat_and_streaming(api, monkeypatch, tmp_pa
 
     monkeypatch.setattr(chapters.FileResponse, "__call__", finish)
     assert client.get(url).status_code == 404
+
+
+@pytest.mark.parametrize("live", [False, True])
+def test_feedback_hands_a_merged_owner_its_case(dependent, monkeypatch, tmp_path, live):  # noqa: F811
+    build = tell.oneshot_build
+    save_slice(REPO, "S3", stage="measure", built_head=active()["head"], working="measure" if live else None)
+    monkeypatch.setattr(build, "unstuck", lambda repo: None)
+    monkeypatch.setattr(chapters, "validate_target", lambda *args: (None, None, None))
+    halt = measure.Halted()
+    monkeypatch.setitem(measure.HALTS, REPO, halt)
+    app = FastAPI()
+    app.include_router(ui.router)
+    env = {}
+    with oneshot_slice.at("S3"):
+        spec = oneshot_spec.spec_of(REPO)
+    data = dict(symptom="R1 is broken in app_s1.py", chapter_id="parse", episode_id="main", artifact_ref="clip.wav")
+    with sessions.session(spec, {"dev_ui": {"mode": "embedded"}}, env, {}, tmp_path, live, tmp_path):
+        with TestClient(app, base_url="http://127.0.0.1", client=("127.0.0.1", 3210)) as client:
+            response = client.post(f"/api/oneshot/spec/{REPO}/chapters/feedback", json=data,
+                                   headers={"Authorization": "Bearer " + env[sessions.TOKEN]})
+    assert response.status_code == 200, response.text
+    case = chapters.load_workbench(REPO)["focus_cases"][0]
+    assert response.json()["focus_case_id"] == case["id"]
+    assert response.json()["action"] == ("upstream_fix_queued" if live else "upstream_fix_started")
+    metadata = dict(source="dev_ui", focus_case_id=case["id"], feedback=case,
+                    chapter_id="parse", episode_id="main", artifact_ref="clip.wav")
+    if live:
+        assert halt.is_set() and not dependent.sent
+        assert active()["defects_pending"][-1] | metadata == active()["defects_pending"][-1]
+        save_slice(REPO, "S3", working=None)
+        with oneshot_slice.at("S3"):
+            build.pending_fix(REPO)()
+    assert active()["slice"] == "S1" and dependent.sent == [("F1", "build")]
+    for word in (active()["implicated_by"], oneshot_spec.raw(REPO)["oneshot"]["told"][-1]):
+        assert word | metadata == word
+
+
+def test_inspection_rejects_other_workers(api):  # noqa: F811
+    _, _, spec, _ = api
+    spec["oneshot"]["working"] = "retell"
+    app = FastAPI()
+    app.include_router(ui.router)
+    with TestClient(app) as client:
+        assert client.post(BASE + "/dev-ui/open").status_code == 409
+
+
+@pytest.mark.parametrize("success", [False, True])
+def test_staged_checkpoint_is_kept_once_and_pruned(tmp_path, success):
+    root = tmp_path / "stage-cache"
+    raw = tmp_path / "raw"
+    clip = raw / "stages/parse/intermediate/file.txt"
+    clip.parent.mkdir(parents=True)
+    clip.write_text("test", encoding="utf8")
+    (raw / "chapters.json").write_text('{"chapters":[{"id":"parse","ok":true}]}', encoding="utf8")
+    name = "a" * 64
+    state = dict(root=root, dev_ui=True, rows=[dict(id="parse", episode="one")], keys={"parse": name})
+    halt = threading.Event()
+    with cache.pending(state, {"ok": success}, halt, True) as pending:
+        cache.publish(pending["root"], name, raw, "parse", halt)
+        cache.completed(pending, raw, "one", {})
+        assert not (root / "checkpoints" / name).exists()
+    assert (root / name).exists() == success
+    assert (root / "checkpoints" / name).exists() != success
+    if not success:
+        with cache.pending(state, {"ok": True}, halt, True) as pending:
+            cache.publish(pending["root"], name, raw, "parse", halt)
+        assert not (root / "checkpoints" / name).exists()
+    cache.with_checkpoints(None, {"chapters": state["rows"]}, tmp_path, {})
+    assert (root / name).exists()
+    cache.publish(root / "checkpoints", "b" * 64, raw, "parse", None)
+    cache.prune(root, set())
+    assert not list(root.rglob(".stage-done"))
+
+
+def test_web_inspection_retires_when_the_server_exits(api, monkeypatch, tmp_path):  # noqa: F811
+    _, _, spec, _ = api
+    plan = measure_plan(free_port())
+    server = SERVE.replace('if self.path == "/dev":', 'if self.path == "/dev":\n            raise SystemExit(2)')
+    (tmp_path / "serve.py").write_text(server, encoding="utf8")
+    monkeypatch.setattr(measure.oneshot_build, "run_as", lambda command, *args: command)
+    window = dict(ready=threading.Event(), halt=measure.Halted(), base=tmp_path)
+    monkeypatch.setitem(ui.windows, "demo", window)
+    thread = threading.Thread(target=ui.inspect_product, args=(spec, plan, dict(os.environ), {}, window))
+    thread.start()
+    try:
+        assert window["ready"].wait(25) and "error" not in window
+        assert measure.product.answers(plan["serve"]["health"].replace("/health", "/dev")) == 200
+        thread.join(10)
+        assert not thread.is_alive() and "demo" not in sessions.sessions and "demo" not in ui.windows
+    finally:
+        window["halt"].flag()
+        thread.join(10)

@@ -157,7 +157,13 @@ def begin(repo: str) -> None:
 
     if not oneshot_build.screen_sync(repo):
         return
-    oneshot_build.send(repo, STAGE, restart(oneshot_spec.spec_of(repo)))
+    spec = oneshot_spec.spec_of(repo)
+    try:
+        require_lock(spec)
+    except oneshot_build.OwnerAction as exc:
+        oneshot_spec.store(repo).stop(STAGE, str(exc))
+        return
+    oneshot_build.send(repo, STAGE, restart(spec))
 
 
 def restart(spec: dict) -> str:
@@ -758,4 +764,4 @@ oneshot_spec.VIEWS.append(extra)
 
 def require_lock(spec):
     if oneshot_dev_lock.has_dev_ui(spec) and not oneshot_dev_lock.has_pin(spec["repo"]):
-        raise ValueError(oneshot_dev_lock.MISSING)
+        raise oneshot_build.OwnerAction(oneshot_dev_lock.MISSING)

@@ -112,3 +112,29 @@ def test_owner_pin_api_and_release_environment(tmp_path, monkeypatch):
     release.build(src, prepared, "0.1.1", {}, None, read=lambda path: None)
     assert lock.verify_pin(pin, seen[lock.ENV])
     assert pin not in json.dumps(seen) and "ONESHOT_DEV_UI" not in seen and "ONESHOT_FEEDBACK_TOKEN" not in seen
+
+
+def test_package_build_requires_pin_and_only_forwards_the_masked_hash(tmp_path, monkeypatch):
+    import threading
+    from main import release, release_package
+
+    src = tmp_path / "src"
+    (src / ".wiki").mkdir(parents=True)
+    (src / ".wiki/measure.json").write_text('{"dev_ui":{"mode":"embedded"}}', encoding="utf8")
+    vault, calls = {}, []
+    monkeypatch.setattr(lock.credential_store, "secret_read", vault.get)
+    monkeypatch.setattr(lock.credential_store, "secret_write", vault.__setitem__)
+    monkeypatch.setattr(release, "environment", lambda kit: {
+        lock.ENV: "untrusted", "oneshot_dev_ui": "1", "ONESHOT_FEEDBACK_TOKEN": "old", "ONESHOT_FEEDBACK_URL": "old"})
+    monkeypatch.setattr(release.specs, "gate", lambda *a, **kw: calls.append(kw) or (0, "", ""))
+    args = (src, tmp_path, {"build": "package"}, {}, "0.1.15", "both", threading.Event(), "")
+    with pytest.raises(ValueError, match="PIN"):
+        release_package._build(*args)
+    assert not calls
+    pin = "sample-local-pin"
+    lock.set_pin(tmp_path.name, pin)
+    release_package._build(*args)
+    call, = calls
+    env = {k.upper(): v for k, v in call["env"].items() if k.upper().startswith("ONESHOT_")}
+    assert set(env) == {lock.ENV} and lock.verify_pin(pin, env[lock.ENV])
+    assert env[lock.ENV] in call["hide"] and pin not in str(call)

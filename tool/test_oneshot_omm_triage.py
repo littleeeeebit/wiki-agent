@@ -1,10 +1,13 @@
 """Step 28. Evidence-backed attribution without writing the product tree."""
 
 import json
+import shutil
 
 import pytest
 
 from main import oneshot_omm_triage as triage, oneshot_measure as measure, oneshot_chapters as chapters
+from oneshot_fixtures import git, write
+from test_oneshot_spec import fenced
 from test_oneshot_chapters import api  # noqa: F401
 
 
@@ -131,3 +134,65 @@ def test_final_verification_checks_relevant_episodes_and_shared_nodes(api, monke
             triage.check(spec, "", proof, [])
         checks.append(dict(node="other", evidence="serve.log", verdict="ok"))
     assert triage.check(spec, "", proof, [])["last_diagnosis"] == proof
+
+
+def test_pin_cannot_hide_a_new_failure_with_the_same_number(api):  # noqa: F811
+    _, _, spec, _ = api
+    o = spec["oneshot"]
+    o["fix"] = "measure"
+    record = o["measures"][-1]
+    record.update(owner={"approve": False})
+    board = chapters.load_workbench("demo")
+    board["pinned_causes"]["2"] = dict(chapter_id="parse", head="abc")
+    chapters.save_workbench("demo", board)
+    assert not triage.pending(spec)
+    record["head"] = o["built_head"] = "new"
+    assert triage.pending(spec)
+
+
+@pytest.mark.parametrize("first", ["parse/file.py", "summarize/file.py", "empty"])
+def test_retry_checks_the_entire_repair(api, first, oneshot_base, tmp_path, monkeypatch):  # noqa: F811
+    _, folder, spec, plan = api
+    build = measure.oneshot_build
+    base, identity = oneshot_base
+    tree = shutil.copytree(base, tmp_path / "repair")
+    for name, value in identity.items():
+        monkeypatch.setenv(name, value)
+    monkeypatch.setattr(measure, "planned", lambda *a: plan)
+    (folder / "serve.log").write_text("sample", encoding="utf8")
+    spec["worktree"] = str(tree)
+    o = spec["oneshot"]
+    o.update(fix="measure", built_head=build.head(tree))
+    o["measures"][-1].update(head=o["built_head"], owner={"approve": False})
+    write(tree, "contract.py", "contract")
+    git(tree, "add", "-A")
+    git(tree, "commit", "-qm", "Retell contract")
+    o["tests_head"] = build.head(tree)
+    if first != "empty":
+        write(tree, first, "one")
+        git(tree, "add", "-A")
+    git(tree, "commit", "--allow-empty", "-qm", "First attempt")
+    o["turn_head"] = build.head(tree)
+    proof = dict(root_cause="parse", checked_upstream=[dict(node="parse", evidence="serve.log sample", verdict="fault")],
+                 why="분리 단계에서 누락", owns_touched=[], ambiguous=first == "empty")
+    if first == "empty":
+        proof["checked_upstream"][0]["verdict"] = "ok"
+        proof["checked_upstream"].append(dict(node="summarize", evidence="serve.log sample", verdict="fault"))
+        choices = dict(question="어디인가요?", options=[dict(label="parse"), dict(label="summarize")])
+        final = fenced("oneshot-diagnosis", proof) + fenced("choices", choices)
+        assert "코드를 바꾸지" in build.ambiguity("build", final, spec, tree, "")
+        return
+    second = "tests/test_parse.py" if first.startswith("parse/") else "parse/file.py"
+    write(tree, second, "two")
+    git(tree, "add", "-A")
+    git(tree, "commit", "-qm", "Second attempt")
+    proof["owns_touched"] = [first, second]
+    final = fenced("oneshot-diagnosis", proof)
+    if first.startswith("parse/"):
+        assert build.diagnosis_fields(spec, final, tree)["last_diagnosis"] == proof
+    else:
+        with pytest.raises(ValueError, match="owns 및"):
+            build.diagnosis_fields(spec, final, tree)
+        proof["owns_touched"] = [second]
+        with pytest.raises(ValueError, match="owns_touched"):
+            build.diagnosis_fields(spec, fenced("oneshot-diagnosis", proof), tree)

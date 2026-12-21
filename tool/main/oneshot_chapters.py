@@ -161,7 +161,7 @@ class LiveMedia(FileResponse):
 def artifact(repo: str, run_n: int, chapter_id: str, name: str):
     spec = oneshot_spec.spec_of(repo)
     record, live, plan, base, hide = context(spec, run_n)
-    chapter = next((c for c in derive_chapters(plan, spec, record, base) if c["id"] == chapter_id), None)
+    chapter = next((c for c in derive_chapters(plan, spec, live or record, base) if c["id"] == chapter_id), None)
     if chapter:
         for item in available(base, chapter, live, hide):
             if item["name"] != name or not (file := safe_file(item.get("captured", base), item["path"])):
@@ -264,14 +264,15 @@ def validate_target(repo, n, chapter_id, episode=None):
     if episode and (episode not in [e["id"] for e in plan["episodes"]] or row and row.get("episode", episode) != episode):
         raise HTTPException(422, "에피소드를 확인해 주세요.")
     n = record.get("n")
-    return n, pin_key(spec, n)
+    completed = record.get("head") if not live and n and record in spec["oneshot"].get("measures", []) else None
+    return n, pin_key(spec, n), completed
 
 
 @router.post("/focus")
 @in_lane
 def add(repo: str, body: Focus):
-    n, key = validate_target(repo, body.source_run_n, body.chapter_id, body.episode_id)
-    if body.pin_as_root_cause and not n:
+    n, key, head = validate_target(repo, body.source_run_n, body.chapter_id, body.episode_id)
+    if body.pin_as_root_cause and not head:
         raise HTTPException(422, "실측 후 원인을 고정할 수 있습니다.")
     with engine.workbench_lock:
         board = load_workbench(repo)
@@ -279,7 +280,7 @@ def add(repo: str, body: Focus):
         case.update(id="fc_" + secrets.token_hex(6), status="active", created_at=time.time(), source_run_n=n)
         board["focus_cases"].append(case)
         if body.pin_as_root_cause:
-            board["pinned_causes"][key] = {"chapter_id": body.chapter_id, "note": body.symptom}
+            board["pinned_causes"][key] = {"chapter_id": body.chapter_id, "note": body.symptom, "head": head}
         save_workbench(repo, board)
     return inspect_run(repo, n)
 
@@ -319,12 +320,14 @@ def delete(repo: str, case_id: str, run_n: int | None = None):
 @router.post("/pin-cause")
 @in_lane
 def pin(repo: str, body: Pin):
-    _, key = validate_target(repo, body.run_n, body.chapter_id)
+    _, key, head = validate_target(repo, body.run_n, body.chapter_id)
+    if not head:
+        raise HTTPException(422, "실측 후 원인을 고정할 수 있습니다.")
     with engine.workbench_lock:
         board = load_workbench(repo)
         if body.chapter_id is None:
             board["pinned_causes"].pop(key, None)
         else:
-            board["pinned_causes"][key] = body.model_dump()
+            board["pinned_causes"][key] = dict(body.model_dump(), head=head)
         save_workbench(repo, board)
     return inspect_run(repo, body.run_n)

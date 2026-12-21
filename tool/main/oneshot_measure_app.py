@@ -150,6 +150,7 @@ def served(command: str, path: Path, env: dict, health: str, seconds: int, halt,
         try:
             process.resumed(proc)
             answering(proc.poll, lambda: owned(proc, health), health, seconds, halt, read_tail)
+            halt.alive = lambda: proc.poll() is None
             yield
         finally:
             process.terminated(job) if job else proc.kill()
@@ -168,7 +169,7 @@ def answering(code, mine, health: str, seconds: int, halt, read_tail) -> None:
         if halt.is_set():
             raise ValueError("사람이 멈췄다")
         if (ended := code()) is not None:
-            raise ValueError(f"`serve.command` 가 떠 있지 않고 끝났다 (종료 코드 {ended}) — {read_tail()}")
+            raise ValueError(f"`serve.command` 가 떠 있지 않고 끝났다 (종료 코드 {ended}) — {read_tail(.5)}")
         if answers(health) == 200:
             if not mine():
                 raise ValueError(f"`{health}` 에 답한 것이 띄운 백엔드가 아니다 — 같은 포트를 쓰는 다른 프로그램을 끈다")
@@ -182,11 +183,11 @@ def answering(code, mine, health: str, seconds: int, halt, read_tail) -> None:
 def backend_log(log, hide, env):
     if not env.get("ONESHOT_FEEDBACK_TOKEN"):
         with log.open("wb") as writer:
-            yield writer, lambda: tail(log, hide)
+            yield writer, lambda wait=0: tail(log, hide)
         return
     output = Captured(hide)
     try:
-        yield output.writer, lambda: output.text()[-1500:] or "(출력 없음)"
+        yield output.writer, lambda wait=0: output.text(wait)[-1500:] or "(출력 없음)"
     finally:
         log.write_text(output.text(1), encoding="utf8")
 
@@ -220,6 +221,7 @@ def owned_backend(argv: list[str], path: Path, env: dict, health: str, seconds: 
             try:
                 answering(lambda: job.code(root), lambda: vouched({m["pid"] for m in job.members()}, health),
                           health, seconds, halt, read_tail)
+                halt.alive = lambda: job.code(root) is None
                 yield
             finally:   # judged here, as the PC program's: a failed launch never hides an unended backend
                 proof, proven = job.end(END_SECONDS), True

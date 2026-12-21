@@ -224,7 +224,7 @@ function Checklist({ repo, head, runN, live, locked, missingInputs, episode }: P
       {view.focus_cases.filter((c) => c.status !== 'archived').map((c) => {
         const passed = c.status === 'passed'
         return <article key={c.id} className="space-y-1 break-words border-t border-border py-3">
-          <div className="text-xs text-muted-foreground">집중 테스트 · {chapter(c.chapter_id)} · {passed ? '통과' : '활성'}</div>
+          <div className="text-xs text-muted-foreground">집중 테스트 · {chapter(c.chapter_id) || '단계 미지정'} · {passed ? '통과' : '활성'}</div>
           <strong>{c.title}</strong>
           <p>{c.symptom}</p>
           <p>{c.slice.start_s != null && `${c.slice.start_s}–${c.slice.end_s}초 `}{c.slice.query}</p>

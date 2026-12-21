@@ -94,10 +94,10 @@ def current_episode(raw, output, episode, plan):
         written(raw / "current-episode.json", json.dumps({"id": episode, "stage_out": str(output / "stages")}))
 
 
-def save_checkpoints(cache, output, episode, hide):
+def save_checkpoints(pending, cache, output, episode, hide):
     if cache and cache.get("dev_ui"):
         try:
-            stages.completed(cache, output, episode, hide)
+            stages.completed(pending or cache, output, episode, hide)
         except (OSError, ValueError, RecursionError):
             pass  # Capture still retains the masked evidence for the owner.
 
@@ -240,7 +240,7 @@ def episodes_run(repo: str, plan: dict, o: dict, tree: Path, raw: Path, env: dic
             finally:
                 chapters.collect(RUNNING[repo], output, plan, e["id"], hide)
                 save_stages(pending, output, e["id"], halt, found, cut, code)
-                save_checkpoints(cache, output, e["id"], hide)
+                save_checkpoints(pending, cache, output, e["id"], hide)
                 if episodic and output.exists():
                     kept = output.with_suffix("")
                     video = watch.watched(output, assets, hide)

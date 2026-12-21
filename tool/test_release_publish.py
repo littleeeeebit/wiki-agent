@@ -1050,3 +1050,12 @@ def test_an_attempt_that_stopped_before_its_manifest_ends_failed_on_restart(pres
                                   "sha": SHA, "state": "pending"})
     assert [d["state"] for d in rp.recover()] == ["failed"]
     assert "빌드가 끝나기 전에" in attempts()[0]["reason"]
+
+
+def test_publisher_looks_up_the_pin_by_local_directory(press, monkeypatch):
+    _, repo, _ = press
+    local = repo.with_name("local-project")
+    names = []
+    monkeypatch.setattr(rp.release_desktop, "package_table", lambda src, name, cfg: names.append(name) or cfg)
+    assert rp.publish(local, "0.1.0", None)["state"] == "published"
+    assert names == [local.name]

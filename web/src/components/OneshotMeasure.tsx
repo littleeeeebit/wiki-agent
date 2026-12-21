@@ -13,7 +13,7 @@ const VIDEO = /\.(mp4|webm)$/i
 /** The two backend stages the owner acts in (`owns`): ruling between the builder and the review, and the
  *  measurement, running or waiting. */
 export function DevLock({ view }: { view: SpecView }) {
-  const [configured, setConfigured] = useState(view.dev_lock?.configured)
+  const configured = view.dev_lock?.configured
   const [pending, wait] = useState(false)
   const [error, fail] = useState('')
   if (!view.dev_lock?.required) return null
@@ -21,7 +21,7 @@ export function DevLock({ view }: { view: SpecView }) {
     wait(true)
     fail('')
     try {
-      setConfigured((await api.devLock(view.repo, pin)).configured)
+      await api.devLock(view.repo, pin)
       window.dispatchEvent(new Event('spec-changed'))
     } catch (e) { fail(String(e)) } finally { wait(false) }
   }

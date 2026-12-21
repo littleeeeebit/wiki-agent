@@ -387,23 +387,29 @@ def reported(repo: str, text: str, *, case=None, save=None, background=None) -> 
     the build turn that runs; a measurement running stops and hands it on; a run resting at the measurement starts
     its repair now; anywhere else it waits for the next build turn. Every build turn after carries it (`told`)."""
 
+    receipt = {}
+
+    def details():
+        if case is None:
+            return {}
+        save()
+        return oneshot_build.feedback_fields(case)
+
     def change(spec: dict):
         from . import oneshot_measure
 
         o = spec["oneshot"]
         try:
-            if then := oneshot_build.owner_fix(repo, text):
+            if then := oneshot_build.owner_fix(repo, text, details):
                 from_here = oneshot_slice.current(oneshot_spec.raw(repo))
+                receipt["action"] = "upstream_fix_started" if from_here.get("resume_slice") else "upstream_fix_queued"
                 if from_here.get("working") == "measure":
                     halt_measurement(oneshot_measure.HALTS.get(repo))
                 return then
         except (ValueError, OSError) as exc:
             raise HTTPException(409, str(exc)) from exc
         said = with_slice(o, {"text": text, "ts": time.time(), "stage": o["stage"], "into_turn": False, "defect": True})
-        if case is not None:
-            save()
-            said.update(source="dev_ui", focus_case_id=case["id"], feedback=case,
-                        chapter_id=case["chapter_id"], episode_id=case["episode_id"], artifact_ref=case["artifact_ref"])
+        said.update(details())
         o = oneshot_spec.saved(repo, oneshot={"told": [*(o.get("told") or []), said],
                                               "defects_pending": [*(o.get("defects_pending") or []), said]})["oneshot"]
         if o.get("working") in BUILDS and steered(spec, text, defect=True):   # a build turn fixes it now
@@ -416,7 +422,8 @@ def reported(repo: str, text: str, *, case=None, save=None, background=None) -> 
             halt_measurement(oneshot_measure.HALTS.get(repo))
         else:
             return repaired(repo, spec)
-    return defects(repo, change, background)
+    result = defects(repo, change, background)
+    return result | receipt if background is not None else result
 
 
 def halt_measurement(halt):
