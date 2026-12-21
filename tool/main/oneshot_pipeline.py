@@ -65,7 +65,19 @@ def overview(relevant):
             flow = row.get("edge_flows", {}).get(dep)
             if flow and (row["id"] == target or source not in flows):
                 flows[source] = flow
+    if engine.FINAL in top:
+        connect_final(top)
     return top
+
+
+def connect_final(top):
+    # Keep the engine's leaf dependencies intact for failure propagation.
+    upstream = {dep for key, row in top.items() if key != engine.FINAL for dep in row["depends_on"]}
+    sinks = [key for key in top if key != engine.FINAL and key not in upstream]
+    if sinks:
+        final = top[engine.FINAL]
+        final["depends_on"] = sinks
+        final["edge_flows"] = {key: label for key, label in final["edge_flows"].items() if key in sinks}
 
 
 def pages(rows, plan):

@@ -182,6 +182,28 @@ def test_overview_prefers_parent_label_on_shared_edge(child_first, child_label):
     assert pipeline.overview(rows)["convert"]["edge_flows"] == child_label
 
 
+@pytest.mark.parametrize("dependencies, sinks", [
+    ({"a": [], "b": ["a"], "c": ["b"]}, ["c"]),
+    ({"a": [], "b": ["a"], "c": [], "d": ["c"]}, ["b", "d"]),
+])
+def test_final_overview_only_connects_terminal_stages(dependencies, sinks):
+    rows = [mapped_node(k, "video", deps=deps) for k, deps in dependencies.items()]
+    leaves = [k + "1" for k in dependencies]
+    rows.extend(mapped_node(leaf, "video", parent=leaf[0]) for leaf in leaves)
+    rows.append(mapped_node(engine.FINAL, "video", deps=leaves, edge_flows=dict.fromkeys(leaves, "처리 결과")))
+    final = pipeline.overview(rows)[engine.FINAL]
+    assert final["depends_on"] == sinks
+    assert final["edge_flows"] == dict.fromkeys(sinks, "처리 결과")
+    assert rows[-1]["depends_on"] == leaves
+
+
+def test_final_overview_retains_dependencies_when_groups_form_a_cycle():
+    rows = [mapped_node("a", "video"), mapped_node("b", "video", deps=["a"]),
+            mapped_node("detail", "video", parent="a", deps=["b"]),
+            mapped_node(engine.FINAL, "video", deps=["detail"])]
+    assert pipeline.overview(rows)[engine.FINAL]["depends_on"] == ["a"]
+
+
 def test_vtuber_terminal_metrics_and_conversion_drilldown():
     groups = [
         ("setup", "setup_ready setup_progress_shown"),

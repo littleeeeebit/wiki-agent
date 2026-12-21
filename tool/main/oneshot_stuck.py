@@ -188,6 +188,7 @@ class ReviewDecision(BaseModel):
 
 
 @router.post("/api/oneshot/spec/{repo}/design-review")
+@oneshot_spec.on_displayed_lane
 def design_review(repo: str, body: ReviewDecision) -> dict:
     oneshot_build.unstuck(repo)
     with oneshot._lock:
@@ -348,6 +349,7 @@ class Timing(BaseModel):
 
 
 @router.post("/api/oneshot/spec/{repo}/timing")
+@oneshot_spec.on_displayed_lane
 def timing(repo: str, body: Timing) -> dict:
     """Preview the pinned identity for an existing run. Applying requires echoing this revision's preview."""
     with oneshot._lock:
@@ -372,12 +374,14 @@ def timing(repo: str, body: Timing) -> dict:
 
 
 @router.post("/api/oneshot/spec/{repo}/proposal/shorten")
+@oneshot_spec.on_displayed_lane
 def shorten(repo: str, body: EditRequest) -> dict:
     oneshot_proposal_edit.schedule(repo, body.ts, retry=body.retry)
     return {"proposal": proposal(oneshot_spec.spec_of(repo))}
 
 
 @router.post("/api/oneshot/spec/{repo}/proposal/apply")
+@oneshot_spec.on_displayed_lane
 def apply(repo: str, body: Shown) -> dict:
     with oneshot._lock:   # the proposal checked is the proposal sent
         spec = oneshot_spec.spec_of(repo)
@@ -424,6 +428,7 @@ class Running(BaseModel):
 
 
 @router.post("/api/oneshot/spec/{repo}/stop")
+@oneshot_spec.on_displayed_lane
 def stop(repo: str, body: Running) -> dict:
     """The run's running work turn ended, as the task window's stop does; its stage stops where `[재개]` resumes it,
     and words waiting are taken in then. Only the turn the screen shows: a later one on the same tree is not it."""

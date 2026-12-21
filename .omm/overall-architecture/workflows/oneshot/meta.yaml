@@ -1,15 +1,32 @@
 created: 2026-12-20T21:36:08.908Z
-updated: 2026-12-20T21:36:09.138Z
-update_count: 2
+updated: 2026-12-21T04:44:18.106Z
+update_count: 4
 last_field: diagram
 kind: nested-class
 title: oneshot
 children:
   - authorization
   - build
+  - fixes
   - lanes
   - merge
   - plan
+  - rescue
   - screen
 parentPath:
   - workflows
+prev_diagram: |-
+  graph TD
+  plan["Validated slice plan\ntool/main/oneshot_sheet.py"]
+  authorization["R1 owner authorization\ntool/main/oneshot_spec.py"]
+  lanes["Isolated execution lanes\ntool/main/oneshot_slice.py"]
+  build["Build and backend review\ntool/main/oneshot_build.py"]
+  merge["Guarded slice landing\ntool/main/oneshot_merge.py"]
+  screen["Screen lane synchronization\ntool/main/oneshot_build.py"]
+  plan -->|"Supplies ordered slice records"| authorization
+  authorization -->|"Starts first slice tests"| lanes
+  lanes -->|"Scopes state and worktree"| build
+  build -->|"Supplies approval and evidence"| merge
+  merge -->|"Landing unlocks dependent slices"| lanes
+  merge -->|"Skeleton landing unlocks S5"| screen
+  screen -->|"Preserves merged contract pins"| build

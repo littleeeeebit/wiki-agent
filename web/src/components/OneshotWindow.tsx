@@ -21,7 +21,7 @@ const ALL = [
 ] as const satisfies readonly { id: string; label: string; kind: 'talk' | 'gate' | 'auto' }[]
 const PHASES: { name: string; ids: string[] }[] = [
   { name: '시작', ids: ['intake', 'environment', 'bootstrap'] }, { name: '요구', ids: ['spec'] },
-  { name: '백엔드', ids: ['design', 'r1', 'tests', 'build', 'measure', 'review', 'conflict'] },
+  { name: '백엔드', ids: ['design', 'r1', 'slices', 'tests', 'build', 'measure', 'review', 'conflict'] },
   { name: '화면', ids: ['split', 'board', 'frontend', 'r2', 'build-front', 'critique', 'phone', 'pc', 'r3'] },
   { name: '마무리', ids: ['pr', 'done'] },
 ]
@@ -34,7 +34,7 @@ const HINT: Record<string, string> = {
   r1: '설계를 항목마다 승인하거나 고친다.',
   tests: '설계로 계약 테스트를 쓴다. 혼자 돈다.',
   build: '계약 테스트를 통과하는 코드를 만든다. 리뷰가 거절하면 그 지적을 고친다. 혼자 돈다.',
-  measure: 'PR #1 초안이 올라간다. 화면의 안내를 따라 진짜 계정과 주소를 넣고 [실측 시작]을 누른 뒤, 결과와 클립을 듣고 승인하거나 거절한다.',
+  measure: 'PR 초안이 올라간다. 화면의 안내를 따라 진짜 계정과 주소를 넣고 [실측 시작]을 누른 뒤, 결과와 클립을 듣고 승인하거나 거절한다.',
   review: '독립 리뷰가 그 코드와 승인한 실측을 본다. 거절하면 빌드가 고치고 다시 실측한다. 리뷰 루프의 라운드 상한에 닿으면 멈춘다.',
   conflict: '빌더와 리뷰가 같은 곳에서 계속 맞설 때만 온다. 양쪽 근거를 보고 누구 쪽인지, 아니면 어떻게 할지 정한다.',
   split: '기능을 화면에 놓을 단위로 나눈다. 혼자 돈다.',
@@ -55,9 +55,10 @@ const label = (now: Now) => (steps(now).find((s) => s.id === now.stage) ?? ALL[0
 type Now = {
   stage: string; name: string; sentence: string; models?: Partial<Models>; answering?: Record<string, Role | null>; kinds?: string[]
   working: boolean; stopped: boolean; waits: boolean; line?: string
+  active_slice?: string; slice_stopped?: boolean
 }
 /** The run's own stages, and where it is among them. */
-const steps = (now: Now) => stagesOf(ALL, now.kinds)
+const steps = (now: Now) => stagesOf(ALL, now.kinds).filter(s => s.id !== 'slices' || now.active_slice !== undefined || now.stage === 'slices')
 /** The owner's kinds: a record from before several kinds has its one `kind`. */
 const kindsOf = (kinds?: string[], kind?: string) => kinds ?? (kind ? [kind] : undefined)
 const at = (now: Now, stage = now.stage) => steps(now).findIndex((s) => s.id === stage)
@@ -67,7 +68,8 @@ const fromRun = (r: OneshotRun): Now => ({
   working: !!r.working, stopped: !!r.stopped, waits: !r.working && !r.stopped && (r.state === 'environment' || (r.state === 'intake' && !!r.intent)),
 })
 const fromSpec = (s: SpecSummary): Now => ({
-  stage: s.stage, name: s.repo, sentence: '', kinds: kindsOf(s.kinds, s.kind), working: !!s.working, stopped: !!s.stopped, waits: s.waits,
+  stage: ['merging', 'merged'].includes(s.stage) ? 'slices' : s.stage, name: s.repo, sentence: '', kinds: kindsOf(s.kinds, s.kind),
+  working: !!s.working, stopped: !!s.stopped, waits: s.waits, active_slice: s.active_slice, slice_stopped: s.slice_stopped,
 })
 const fromView = (v: SpecView): Now => ({
   ...fromSpec(v), sentence: v.oneshot.sentence, models: v.oneshot.models, answering: v.oneshot.answering,
@@ -76,7 +78,7 @@ const fromView = (v: SpecView): Now => ({
 })
 const FRESH: Now = { stage: 'intake', name: '새 실행', sentence: '', working: false, stopped: false, waits: false }
 /** A run that needs the owner: one that waits for a decision, or one that stopped and waits for `[재개]`. */
-const needs = (n: { waits: boolean; stopped: unknown }) => n.waits || !!n.stopped
+const needs = (n: { waits: boolean; stopped: unknown; slice_stopped?: boolean }) => n.waits || !!n.stopped || n.slice_stopped
 
 /** The two windows, at the same place at the top of both rails. The count is the runs that need the owner. */
 export function ModeSwitch({ mode, className, count }: { mode: Route['mode']; className?: string; count?: number }) {
@@ -117,7 +119,7 @@ export function OneshotWindow({ theme, onTheme }: { theme: 'dark' | 'light'; onT
     return () => window.removeEventListener('focus', readRuns)
   }, [readRuns, key])
 
-  const open = specs.filter((s) => s.stage !== 'done')
+  const open = specs.filter((s) => s.stage !== 'done' || s.active_slice)
   const early = runs.filter((r) => r.state !== 'spec')
   // The server announces no S1 change on the feed: while one runs, the list reads again on its own.
   // A stop saved while its worker still ends is not switchable yet: read on until it ends (plan 21a).
@@ -190,7 +192,7 @@ export function OneshotWindow({ theme, onTheme }: { theme: 'dark' | 'light'; onT
   ]
   const need = active.filter((r) => needs(r.now))
   const going = active.filter((r) => !needs(r.now))
-  const done = specs.filter((s) => s.stage === 'done').map((s) => ({ key: `spec:${s.repo}`, now: fromSpec(s) }))
+  const done = specs.filter((s) => s.stage === 'done' && !s.active_slice).map((s) => ({ key: `spec:${s.repo}`, now: fromSpec(s) }))
   const row = (r: { key: string; now: Now }) => <Row key={r.key} now={r.now} on={picked === r.key} pick={() => pick(r.key)} />
 
   const lead = picked !== 'new' && (
@@ -290,7 +292,8 @@ function Row({ now, on, pick }: { now: Now; on: boolean; pick: () => void }) {
         on && 'bg-card shadow-[0_0_0_1px_var(--border)]')}>
       <span className="truncate font-mono text-[13px]">{now.name}</span>
       <span className="font-mono text-[11px] tabular-nums text-faint">{done ? '' : `${step + 1}/${all.length}`}</span>
-      <span className={cn('col-span-2 truncate text-[12.5px]', now.stopped ? 'text-wait' : 'text-muted-foreground')}>
+      <span className={cn('col-span-2 truncate text-[12.5px]', now.stopped || now.slice_stopped ? 'text-wait' : 'text-muted-foreground')}>
+        {now.active_slice && `${now.active_slice}${now.slice_stopped && !now.stopped ? ' 멈춤' : ''} · `}
         {now.stopped ? `멈춤 · ${all[step].label}` : all[step].label}
       </span>
     </button>

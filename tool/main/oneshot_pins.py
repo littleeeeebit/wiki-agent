@@ -30,7 +30,7 @@ def regression(spec: dict) -> list[list[str]]:
     """The pinned cases of every slice already merged to `main`, as `[classname, name, file]`: the ordinary
     regression checks a later slice's run reports and passes, never pins it may not touch."""
 
-    return [list(c) for s in oneshot_slice.merged(spec) for c in s.get("cases") or [] if isinstance(c, list)]
+    return oneshot_slice._union_cases(oneshot_slice.merged_parts(spec))
 
 
 def differences(path: Path, o: dict):

@@ -153,11 +153,16 @@ def test_shard_failures_keep_their_own_locations_and_diffs():
         log += lines("python (2)", "Windows tests", f"___ {name} ___", 'File "runner.py", line 27',
                      "E   assert (128, 'fatal: Permission denied') == (0, '')",
                      "E   + " + "a" * 580 + f"/hidden/path-{i}", rf"tool\test_run.py:{i+1}: AssertionError")
+    log += lines("python (3)", "Windows tests", "Windows suite cost: {'normalized': 4001, 'limit': 3900, 'over_budget': True}",
+                 "Windows test cost exceeds budget. Inspect pytest-costs.json.",
+                 "fastapi/testclient.py:1: StarletteDeprecationWarning: deprecated client")
     log += lines("identity", "Identity and static checks", "docs/research/review-example.md: 미등록 명령")
     log += lines("web", "Playwright", "AssertionError: wrong label", "Actual value: Bearer private-value")
     log += lines("build", "Compile", "fatal: " + "x" * 50000)
     tail = ci.failure_excerpt(log)
     assert len(tail) <= 26000 and "private-value" not in tail
+    assert "[python (3)] Windows tests" in tail and "'normalized': 4001" in tail
+    assert "Windows test cost exceeds budget" in tail
     assert r"tool\test_oneshot_owner_data.py:421: TypeError" in tail and "unexpected keyword" in tail
     assert "[identity] Identity and static checks" in tail and "review-example.md" in tail
     assert "[web] Playwright" in tail and "wrong label" in tail and "[build] Compile" in tail and "fatal:" in tail
@@ -631,7 +636,24 @@ def test_workflow_runs_only_requested_candidates_and_refuses_private_jobs():
     assert "npm --prefix web run build" in steps and "task_browser.py" in steps
 
 
-def test_windows_shards_cover_each_module_once_and_propagate_failure(tmp_path, monkeypatch):
+@pytest.fixture(params=[("bin", True), ("cmd", True), ("bin", False), ("custom", True)])
+def windows_git_path(tmp_path, monkeypatch, request):
+    folder, bundled = request.param
+    launcher = tmp_path / "Git" / folder
+    launcher.mkdir(parents=True)
+    (launcher / "git.exe").touch()
+    native = launcher.parent / "mingw64/bin"
+    if bundled:
+        native.mkdir(parents=True)
+        (native / "git.exe").touch()
+    path = [str(tmp_path), str(launcher)]
+    monkeypatch.setenv("PATH", os.pathsep.join(path))
+    if bundled and folder != "custom":
+        path.insert(1, str(native))
+    return os.pathsep.join(path)
+
+
+def test_windows_shards_cover_each_module_once_and_propagate_failure(tmp_path, monkeypatch, windows_git_path):
     import yaml
 
     root = Path(ci.__file__).resolve().parent.parent
@@ -648,7 +670,13 @@ def test_windows_shards_cover_each_module_once_and_propagate_failure(tmp_path, m
         path.touch()
     monkeypatch.chdir(tmp_path)
     calls = []
-    monkeypatch.setattr(subprocess, 'call', lambda args: calls.append(args) or 1)
+
+    def launch(args, *, env):
+        calls.append(args)
+        assert env["PATH"] == windows_git_path
+        return 1
+
+    monkeypatch.setattr(subprocess, 'call', launch)
     assert step['env']['PYTEST_SHARDS'] == '${{ strategy.job-total }}'
     monkeypatch.setenv('PYTEST_SHARDS', str(len(job['strategy']['matrix']['shard'])))
     monkeypatch.syspath_prepend(str(root))

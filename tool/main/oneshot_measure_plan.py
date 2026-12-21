@@ -567,6 +567,10 @@ def gate_adapter_env(path: Path) -> dict:
 def planned(path: Path, spec: dict, rev: str | None = None) -> dict:
     """The worktree's plan, checked; at commit `rev` when given: the built HEAD's, whatever the tree holds now."""
 
+    # Later slices can replace the plan on main. A targeted fix runs the original slice's checks on new code.
+    active = oneshot_slice.current(spec)
+    if active.get("resume_slice"):
+        rev = oneshot_slice.find(spec, active["slice"])["merge"]["commit"]
     try:
         if rev and (shown := committed(path, rev, PLAN)) is None:   # its bytes, decoded strictly: never repaired
             raise FileNotFoundError

@@ -177,6 +177,8 @@ def check_lines(spec: dict, head: str) -> list[str]:
     regression count, the smoke stages the slice declares, and the measurement of that head."""
 
     seen, s = oneshot_slice.reading(spec), oneshot_slice.current(spec)
+    if s and (spec["oneshot"].get("rescue") or {}).get("core") == s["id"] and not (s.get("gate") or {}).get("passed"):
+        head = ""
     merged = sum(len(m.get("contract") or []) for m in oneshot_slice.merged(spec))
     tail = f"조각 계약 {len(seen.get('contract') or [])}개" + (f", 머지된 조각의 계약 {merged}개 회귀" if merged else "")
     lines = [f"- 게이트 통과: {str(head)[:12]} ({tail})" if head else "- 게이트: 아직 통과 전"]
@@ -289,13 +291,11 @@ def saved_pr(repo: str, slice_id: str, pr: dict) -> None:
     fields: only the slice's own `pr` is written."""
 
     with oneshot._lock:
-        spec = oneshot_spec.spec_of(repo)
         if not slice_id:
             oneshot_spec.saved(repo, oneshot={"pr1": pr})
             return
-        slices = [{**x, "pr": pr} if isinstance(x, dict) and x.get("id") == slice_id else x
-                  for x in spec["oneshot"].get("slices") or []]
-        oneshot_spec.saved(repo, oneshot={"slices": slices})
+        with oneshot_slice.at(slice_id):
+            oneshot_spec.saved(repo, oneshot={"pr": pr})
 
 
 def published(repo: str) -> dict:
@@ -362,7 +362,10 @@ def publish(repo: str) -> None:
     try:
         pr = published(repo)
     except ValueError as exc:
-        oneshot_spec.store(repo).stop("measure", f"PR #1 을 올리지 못했다 — {exc} — [실측 시작]을 누르면 다시 올린다")
+        if oneshot_slice.current(oneshot_spec.spec_of(repo)).get("resume_slice"):
+            oneshot_spec.store(repo).stop("fix-publish", f"수정 PR 발행 실패 — {exc}")
+        else:
+            oneshot_spec.store(repo).stop("measure", f"PR #1 을 올리지 못했다 — {exc} — [실측 시작]을 누르면 다시 올린다")
         return
     spec = oneshot_spec.saved(repo, oneshot={"working": None})
     if not oneshot_slice.verifying(spec):   # a slice with an empty `verify.measure`: its gate and smoke are its checks

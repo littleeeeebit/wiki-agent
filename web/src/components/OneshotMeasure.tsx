@@ -75,7 +75,7 @@ function Measure({ repo, view, busy, act }: { repo: string; view: SpecView; busy
   return (
     <div className={PAD}>
       <header className="flex flex-col gap-1">
-        <h1 className="text-xl font-semibold">진짜 환경 실측</h1>
+        <h1 className="text-xl font-semibold">{view.active_slice && <>{view.active_slice} · </>}진짜 환경 실측</h1>
         <p className="text-muted-foreground">
           백엔드가 빌드 검사를 통과했다 (<span className="font-mono">{m.head.slice(0, 12)}</span>). 리뷰 전에 진짜 서비스에 붙여 돌려 본다.
           {m.pr && <> 코드는 <a className="underline" href={m.pr.url} target="_blank" rel="noreferrer">PR #{m.pr.number}</a> 초안에 올라가 있다.</>}
@@ -211,7 +211,7 @@ function Measuring({ repo, view, busy, act }: { repo: string; view: SpecView; bu
     ? '실측에서 나온 문제를 빌드 에이전트가 이 단계 안에서 고치는 중이다. 고친 커밋이 빌드 검사를 통과하면 서버가 바로 다시 잰다.'
     : view.working === 'research'
       ? '같은 이유로 수리가 계속 막혀, 서버가 딥서칭으로 원인을 찾는 중이다. 끝나면 그 답을 들고 빌드 에이전트가 바로 다시 고친다.'
-      : 'PR #1 초안을 올리는 중이다.'}</p></section>
+      : 'PR 초안을 올리는 중이다.'}</p></section>
   const episode = plan?.episodes.find((e) => e.id === run?.episode)
   const gone = run ? Math.max(0, Math.floor(now / 1000 - run.ts)) : 0
   const measured = (plan?.metrics ?? []).filter((x) => owner || !x.person)
@@ -219,6 +219,7 @@ function Measuring({ repo, view, busy, act }: { repo: string; view: SpecView; bu
     <section aria-label="실측 중" className={BOX}>
       <div className="flex flex-wrap items-center justify-between gap-3">
         <h2 className="text-[15px] font-semibold">
+          {view.active_slice && <>{view.active_slice} · </>}
           {run?.chapter_id ? `${run.n}회차 · ${run.chapter_id} 단독 테스트 중`
             : run ? `${run.n}회차 ${owner ? '주인' : '자동'} 실측 중` : '실측을 준비하는 중'}</h2>
         <Btn disabled={busy} onClick={() => void act(() => api.measureStop(repo))}>멈춤</Btn>
@@ -232,7 +233,7 @@ function Measuring({ repo, view, busy, act }: { repo: string; view: SpecView; bu
             : ' · 프로그램을 띄우는 중'}
           {episode && run.cut && !run.ended && !run.approval && <> · 끝날 때까지 기다린다. 출력이 {episode.minutes}분 동안 전혀 없을 때만 멈춘 것으로 보고 끊는다.</>}
         </p>
-      ) : <p>PR #1 초안과 넣은 값을 확인하는 중이다. 곧 시작한다.</p>}
+      ) : <p>PR 초안과 넣은 값을 확인하는 중이다. 곧 시작한다.</p>}
       {!run?.approval && <OneshotEvalBoard view={view} />}
       {run?.approval ? <ApproveScenario key={run.approval.key} pending={run.approval} repo={repo} act={act} busy={busy} /> :
       <p>{!owner ? (plan?.app

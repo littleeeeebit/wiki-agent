@@ -651,6 +651,9 @@ def decided(repo: str, store, spec: dict, found: dict):
         return _in_lane(s["id"], then) if callable(then) else then
     o = spec["oneshot"]
     reviews = [*(o.get("reviews") or []), {**found, "ts": time.time()}]
+    if then := oneshot_build.pending_fix(repo):
+        oneshot_spec.saved(repo, oneshot={"reviews": reviews})
+        return then
     if found["verdict"] == "approve" and oneshot_slice.current(spec):
         # A slice's allow: its review recorded, its pull request made ready, then the isolated auto-merge when the
         # owner authorized it at R1 (or the owner's own merge, recorded on the next server read).

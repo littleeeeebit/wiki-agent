@@ -10,6 +10,7 @@ import subprocess
 import sys
 import threading
 import time
+from types import SimpleNamespace
 from unittest.mock import Mock
 import wave
 
@@ -201,7 +202,25 @@ def test_watch_and_restore_after_capacity(tmp_path, monkeypatch):
     assert "actual_model" not in events[-1].meta and guard.status()["watcher_pid"] == 0
 
 
-def test_healthy_capacity_keeps_backoff_and_cliff_rechecks(tmp_path, monkeypatch):
+@pytest.fixture
+def recheck_workers(monkeypatch):
+    # A foreground ensure_ready can win the lock before the daemon even starts its check.
+    workers = []
+
+    def thread(**kwargs):
+        worker = threading.Thread(**kwargs)
+        workers.append(worker)
+        return worker
+
+    monkeypatch.setattr(ag, "threading", SimpleNamespace(Thread=thread, Event=threading.Event))
+    yield
+    for worker in workers:
+        worker.join(timeout=5)
+        assert not worker.is_alive()
+    assert len(workers) == 1
+
+
+def test_healthy_capacity_keeps_backoff_and_cliff_rechecks(tmp_path, monkeypatch, recheck_workers):
     monkeypatch.setattr(chat_busy, "WAITS", (0,))
     chat = ChatSession(tmp_path, model=ag.ASTRA, effort="xhigh")
     error = chat_busy.codex_error({"message": "Retry", "codexErrorInfo": "serverOverloaded"})
@@ -214,7 +233,7 @@ def test_healthy_capacity_keeps_backoff_and_cliff_rechecks(tmp_path, monkeypatch
     assert not ag.cliff("high", {"out": 500, "reasoning": 40})
 
 
-def test_cliff_delivers_done_and_releases_slot_during_probe(tmp_path):
+def test_cliff_delivers_done_and_releases_slot_during_probe(tmp_path, recheck_workers):
     chat = ChatSession(tmp_path, model=ag.ASTRA, effort="high")
     chat._say = Mock(return_value=[Event("done", "ok", {"tokens": {"out": 600, "reasoning": 10}})])
     guard.ensure_ready()

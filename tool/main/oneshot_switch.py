@@ -125,6 +125,8 @@ def state(o: dict, key: str, spec: dict | None = None) -> dict:
     """What a view carries, from one read of what runs: whether the switch is open, and `ending` — stopped with a
     turn still ending, so the screen reads again until the switch opens."""
 
+    if spec and o.get("active_slice"):
+        key = f"{key}:{o['active_slice']}"
     busy = ending(key, spec)
     return {"switchable": switchable(o, key, spec, busy), "ending": busy and stopped(o, spec), "lost": lost(o, spec)}
 
@@ -395,6 +397,7 @@ def switch_run(rid: str, body: oneshot.Models) -> dict:
 
 
 @router.post("/api/oneshot/spec/{repo}/models")
+@oneshot_spec.on_displayed_lane
 def switch_spec(repo: str, body: oneshot.Models) -> dict:
     switch(oneshot_spec.store(repo), body, repo)
     return oneshot_spec.view(oneshot_spec.spec_of(repo))

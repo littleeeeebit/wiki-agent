@@ -1,4 +1,4 @@
-import { createContext, useCallback, useContext, useEffect, useId, useMemo, useRef, useState, type ReactNode } from 'react'
+import { createContext, useCallback, useContext, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import Markdown, { type Components } from 'react-markdown'
 import remarkGfm from 'remark-gfm'
 import { Choices } from '@/components/Blocks'
@@ -8,9 +8,9 @@ import { DevLock, Owner } from '@/components/OneshotMeasure'
 import { SwitchModels } from '@/components/OneshotModels'
 import { Calls, Leaked, Needs } from '@/components/OneshotNeeds'
 import { PcApprove, PcResults } from '@/components/OneshotPc'
-import { Tell, TELLS, Track } from '@/components/OneshotTrack'
+import { sliceProgress, Tell, TELLS, Track } from '@/components/OneshotTrack'
 import { OneshotUiPanel } from '@/components/UiImprove'
-import type { Answered } from '@/lib/oneshot'
+import type { Answered, RescuePreview, SlicePlan } from '@/lib/oneshot'
 import { api, owns, STOP, type Brief, type Decision, type Gate, type Handset, type Palette,
   type PhoneRound, type RunSummary, type SpecView, type Talk, type Tool, kindLabel,
   ownedNotice, toolText,
@@ -79,24 +79,77 @@ export function Halt({ title, detail, children }: { title: string; detail: strin
 
 const error = (err: unknown) => String(err instanceof Error ? err.message : err)
 
+function canRescue(view: SpecView) {
+  const o = view.oneshot
+  return !o.slices?.length && !o.rescue && !view.working && !o.inflight
+    && ['tests', 'build', 'measure', 'review', 'conflict'].includes(view.stage)
+}
+
+function draftTarget(view: SpecView) {
+  const o = view.oneshot
+  return JSON.stringify([view.repo, o.run, view.stage === 'r1' && [o.r1?.round, view.brief?.source],
+    canRescue(view) && [view.stage, o.tests_head, o.built_head]])
+}
+
+function slicePlan(slices: SlicePlan[], open?: (name: string) => void) {
+  return (
+    <ol aria-label="조각 계획" className="flex flex-col gap-2 text-[13px] wrap-anywhere">
+      {slices.map(s => (
+        <li key={s.id}>
+          <details open={s.walking_skeleton} onToggle={e => {
+            if (e.currentTarget.open && !s.walking_skeleton) open?.(s.id)
+          }}>
+            <summary className="cursor-pointer font-semibold">
+              {s.id} · {s.title} <span className="font-normal text-muted-foreground">
+                {s.walking_skeleton ? '걷는 뼈대 · 머지하면 S5 시작' : '선행 조각 ' + s.depends_on.join(', ')}
+              </span>
+            </summary>
+            <p>모듈 {s.modules.join(', ')} · 요구 {s.requirements.join(', ')}</p>
+            {!!s.verify.smoke.length && <p>스모크 {s.verify.smoke.join(', ')}</p>}
+            {!!s.verify.measure.length && <p>실측 {s.verify.measure.join(', ')}</p>}
+            {!!s.tests?.length && <p>테스트 {s.tests.join(', ')}</p>}
+            {!!s.contract?.length && <p>계약 파일 {s.contract.join(', ')}</p>}
+          </details>
+        </li>
+      ))}
+    </ol>
+  )
+}
+
 export function OneshotSpec({ repo, onView }: { repo: string; onView?: (view: SpecView) => void }) {
   const [view, setView] = useState<SpecView | null>(null)
   const [fault, setFault] = useState('')
   const [busy, setBusy] = useState(false)
+  const [preview, setPreview] = useState<RescuePreview | 'loading' | null>(null)
+  const rescueGeneration = useRef(0)
+  const target = useRef('')
+  const cancelPreview = useCallback(() => {
+    rescueGeneration.current++
+    setPreview(null)
+  }, [])
 
   const acted = useRef(0)   // a read sent before the owner's last action finished never replaces what it returned
+  const writing = useRef(false)
   // Reads sent, and the latest whose answer is shown: an answer older than the one shown never replaces it, and a
   // slow server still shows each newer answer as it comes, even with the next poll already sent.
   const asked = useRef(0), shown = useRef(0)
   const read = useCallback((loud: boolean) => {
     const mine = ++asked.current, at = acted.current
+    // A save may announce an intermediate state before the action can return its result or refusal.
+    const current = () => !writing.current && acted.current === at && mine > shown.current
     api.view(repo).then((v) => {
-      if (mine > shown.current && acted.current === at) {
+      if (current()) {
         shown.current = mine
+        const next = draftTarget(v)
+        if (target.current && target.current !== next) cancelPreview()
+        target.current = next
         setView(v)
       }
-    }).catch((err) => { if (loud) setFault(error(err)) })
-  }, [repo])
+    }).catch((err) => {
+      if (loud && current()) setFault(error(err))
+    })
+  }, [repo, cancelPreview])
+  useLayoutEffect(() => () => { acted.current++; rescueGeneration.current++ }, [repo])
   useEffect(() => { read(true) }, [read])
   useEffect(() => { if (view) onView?.(view) }, [view, onView])
   // An answer to the agent's question can wait for its turn to let go before the rewrite starts (`answered`).
@@ -104,6 +157,7 @@ export function OneshotSpec({ repo, onView }: { repo: string; onView?: (view: Sp
   // shut until it ends: read on while it lasts (`ending`, the Review Loop's stop past the PR too), not on a stop
   // only the owner can move.
   const working = !!view?.working || view?.ui_run?.state === 'running'
+    || [...(view?.oneshot.slices ?? []), ...(view?.oneshot.fixes ?? [])].some(s => s.working || s.status === 'merging')
     || (!!view?.stopped && ['asked', 'design_input'].includes(view.stopped.reason) && !!view.oneshot.tell_pending?.some((w) => w.answers || w.review_key))
     || !!view?.ending || view?.proposal?.editing === 'running' || view?.proposal?.editing === 'needed'
   useEffect(() => {
@@ -134,18 +188,41 @@ export function OneshotSpec({ repo, onView }: { repo: string; onView?: (view: Sp
 
   /** Whether the server took it: a refused answer stays in its box to be sent again. */
   async function act(fn: () => Promise<SpecView>) {
+    if (writing.current) return false
+    writing.current = true
+    const mine = ++acted.current
+    cancelPreview()
     setFault('')
     setBusy(true)
     try {
       const next = await fn()
-      acted.current += 1
+      if (mine !== acted.current) return false
+      target.current = draftTarget(next)
       setView(next)
       return true
     } catch (err) {
-      setFault(error(err))
+      if (mine === acted.current) setFault(error(err))
       return false
     } finally {
-      setBusy(false)
+      if (mine === acted.current) {
+        acted.current++
+        writing.current = false
+        setBusy(false)
+      }
+    }
+  }
+
+  async function inspect() {
+    const mine = ++rescueGeneration.current
+    setFault('')
+    setPreview('loading')
+    try {
+      const plan = await api.rescuePreview(repo)
+      if (mine === rescueGeneration.current) setPreview(plan)
+    } catch (err) {
+      if (mine !== rescueGeneration.current) return
+      setPreview(null)
+      setFault(error(err))
     }
   }
 
@@ -153,6 +230,34 @@ export function OneshotSpec({ repo, onView }: { repo: string; onView?: (view: Sp
   const o = view.oneshot
   const android = ['android', 'desktop'].includes(o.intent?.kind ?? '')   // the six parts (`oneshot_profile.parts`)
   const idle = !view.working && !view.stopped
+  const backend = canRescue(view) ? (
+    <section aria-label="체크포인트로 조각 분리" className="shrink-0 px-10 pt-4 wrap-anywhere max-[1500px]:px-7 max-[560px]:px-4">
+      {!preview ? <Btn disabled={busy} onClick={() => void inspect()}>체크포인트로 조각 나누기 · 미리보기</Btn> :
+        <div className="flex flex-col gap-3 rounded-md border border-border bg-card px-4 py-3">
+          {preview === 'loading' ? <p role="status">체크포인트 확인 중…</p> : <>
+            <Fault text={preview.blockers.join('\n')} />
+            {preview.core && <>
+              <h3 className="font-semibold">첫 조각과 후속 조각 · {preview.checkpoint?.slice(0, 12)} ({
+                preview.reason === 'built_head' ? '빌드 통과' : preview.reason === 'measure' ? '실측 승인' : '계약 테스트'})</h3>
+              {slicePlan([preview.core, ...(preview.follow_ups ?? [])])}
+              <details>
+                <summary className="cursor-pointer">S1에 가져올 파일 {preview.files?.length}개</summary>
+                <pre className="max-h-48 overflow-auto font-mono text-[12px] whitespace-pre-wrap">{preview.files?.join('\n')}</pre>
+              </details>
+              <p>기존 브랜치와 초안 PR, 실측·리뷰 기록은 그대로 둡니다. 새 브랜치에서 S1 초안 PR을 열고 빌드를 이어갑니다.</p>
+            </>}
+          </>}
+          <div className="flex flex-wrap gap-3">
+            <Btn onClick={cancelPreview}>취소</Btn>
+            {preview !== 'loading' && !preview.blockers.length && preview.core && !!preview.files?.length && preview.digest &&
+              <Btn tone="wait" disabled={busy} onClick={() => void act(() => api.rescue(repo, preview.digest))}>확인하고 조각 나누기</Btn>}
+          </div>
+        </div>}
+    </section>
+  ) : sliceProgress(view, <Btn disabled={busy} onClick={() => void act(async () => {
+    await api.resume(repo)
+    return api.view(repo) // Resume returns the slice's view. Re-read the concurrent screen stage.
+  })}>{view.active_slice} 재개</Btn>)
   // A `kind` stop waits for this kind's next stage to ship: no resume reaches it.
   const switching = view.switchable && (
     <SwitchModels current={o.models} lost={view.lost} busy={busy} save={(m) => act(() => api.switchModels(repo, m))} />)
@@ -226,6 +331,7 @@ export function OneshotSpec({ repo, onView }: { repo: string; onView?: (view: Sp
     return (
       <>
         {faulted}
+        {backend}
         {needs}
         <div className="px-10 pt-4 max-[1500px]:px-7 max-[560px]:px-4">
           <Halt title={STOP[view.stopped.reason] ?? view.stopped.reason} detail={view.stopped.detail}>{switching}</Halt>
@@ -243,24 +349,27 @@ export function OneshotSpec({ repo, onView }: { repo: string; onView?: (view: Sp
   const tell = (!view.working || uiDesigning) && TELLS.includes(view.stage) ? (
     <div className="shrink-0 px-10 pt-4 pb-6 max-[1500px]:px-7 max-[560px]:px-4"><Tell view={view} {...told} /></div>
   ) : null
-  if (ownerScreen) return <>{faulted}{needs}<Owner repo={repo} view={view} busy={busy} act={act} />{tell}</>
+  if (ownerScreen) return <>{faulted}{backend}{needs}<Owner key={view.active_slice} repo={repo} view={view} busy={busy} act={act} />{tell}</>
   if (view.stopped) {
     return (
-      <Track view={view} {...told} act={act} busy={busy} halt={<>
+      <>{backend}<Track view={view} {...told} act={act} busy={busy} halt={<>
         {view.phone_owned?.length || unposted || leaked ? faulted : <Fault text={fault} />}
         <Halt title={STOP[view.stopped.reason] ?? view.stopped.reason} detail={view.stopped.detail}>{resume}</Halt>
         {view.stage === 'r3' && o.pc?.results ? <PcResults title="주인 화면 회차 — 통과" results={o.pc.results} /> : null}
         {needs}
         {view.stage === 'pr' && <DevLock key={repo} view={view} />}
-      </>} />
+      </>} /></>
     )
   }
   return (
     <>
       {faulted}
+      {backend}
       {needs}
       {idle && view.stage === 'r1' && view.sheet && o.r1 && (
-        <Sheet key={`r1-${o.r1.round}-${view.brief?.source}`} gate="r1" text={view.sheet} items={view.items ?? []}
+        <Sheet key={`r1-${o.run}-${o.r1.round}-${view.brief?.source}`} gate="r1" text={view.sheet} items={view.items ?? []}
+          slices={o.design?.slices} merge={o.auto_merge && o.auto_merge.run === o.run && o.auto_merge.r1_round === o.r1.round ? true :
+            o.slice_merge && o.slice_merge.run === o.run && o.slice_merge.r1_round === o.r1.round ? false : undefined}
           state={o.r1} busy={busy} brief={view.brief}
           submit={(body) => act(() => api.decide(repo, 'r1', { ...body, source: view.brief?.source }))} />
       )}
@@ -550,12 +659,18 @@ function Md({ text, zoom }: { text: string; zoom: (src: string) => void }) {
 const BEFORE_LINES = ['한 줄', '쓰는 장면', '물어보신 것', '돌아가는 순서', '화면', '기능이 놓인 자리']
 const FULL_SHEET = '전체 설계 시트'
 
-export function Sheet({ gate, text, items, state, busy, submit, palettes, reopen, brief }: {
+export function Sheet({ gate, text, items, state, busy, submit, palettes, reopen, brief, slices, merge }: {
   gate: 'r1' | 'r2' | 'r3'; text: string; items: string[]; state: Gate; busy: boolean
+  slices?: SlicePlan[]; merge?: boolean
   submit: (body: object) => Promise<unknown>; palettes?: Palette[]; reopen?: () => Promise<unknown>; brief?: Brief
 }) {
   const [decisions, setDecisions] = useState<Record<string, Decision>>(state.decisions)
-  const [lines, setLines] = useState<Record<string, Decision>>({})
+  const [answers, setLines] = useState<Record<string, Decision>>({})
+  const [sliceMerge, setSliceMerge] = useState(merge)
+  const needMerge = gate === 'r1' && sliceMerge === undefined
+  // The brief checks this line too, but it covers no sheet items. Only the separate boolean grants permission.
+  const lines = gate === 'r1' && brief?.lines?.slice_merge && !needMerge
+    ? { ...answers, slice_merge: sliceMerge ? { approve: true } : { edit: '직접 머지' } } : answers
   // An edit saved before a redesign turn that failed is still the owner's: sent again until they change it.
   const [touched, setTouched] = useState<string[]>(() => items.filter((i) => !!state.decisions[i]?.edit?.trim()))
   const [palette, setPalette] = useState(state.palette ?? '')
@@ -595,7 +710,21 @@ export function Sheet({ gate, text, items, state, busy, submit, palettes, reopen
         approveAll={() => approveAll(folded)} />
     )}
   </>
-  const picker = palettes && palettes.length > 0 && (
+  const picker = gate === 'r1' ? (
+    <fieldset disabled={busy} className="flex flex-wrap gap-x-5 gap-y-2">
+      <legend className="mb-2 font-semibold">백엔드 조각 머지 방식</legend>
+      <p className="basis-full text-[13px] text-muted-foreground">
+        자동 머지를 허용하면 이 실행의 백엔드 조각과 수정 PR만 리뷰와 검사를 통과한 뒤 main에 합칩니다.
+        일반 리뷰 루프와 마지막 화면 PR은 직접 머지합니다.
+      </p>
+      {[true, false].map(value => (
+        <label key={String(value)} className="flex cursor-pointer items-center gap-2 py-1">
+          <input type="radio" name="slice_merge" checked={sliceMerge === value} onChange={() => setSliceMerge(value)} />
+          {value ? '자동 머지 허용' : '직접 머지'}
+        </label>
+      ))}
+    </fieldset>
+  ) : palettes && palettes.length > 0 && (
     <fieldset className="flex flex-col gap-2">
       <legend className="mb-2 font-semibold">색 배합 하나</legend>
       {palettes.map((p) => (
@@ -615,7 +744,7 @@ export function Sheet({ gate, text, items, state, busy, submit, palettes, reopen
     // Every item no line covers is approved with the brief: none at R2, where each screen has its line.
     const covered = new Set(Object.values(brief.lines ?? {}).flat())
     const others = items.filter((i) => !covered.has(i)).length
-    const ready = undecided.length ? `정하지 않은 것 ${undecided.length}개` : needPalette ? '색 배합을 골라라'
+    const ready = needMerge ? '머지 방식을 선택하세요' : undecided.length ? `정하지 않은 것 ${undecided.length}개` : needPalette ? '색 배합을 골라라'
       : others ? `제출하면 나머지 항목 ${others}개는 요약대로 승인한다` : '모두 정했다'
     // The pictures the server gives a line or a section (R2's screens, R3's findings and its before and after).
     const shots = (key: string) => !!brief.pictures?.[key]?.length && (
@@ -640,7 +769,7 @@ export function Sheet({ gate, text, items, state, busy, submit, palettes, reopen
       <Split label={`${gate.toUpperCase()} 요약`} sideLabel="결정" side={<>
         {picker}
         <Title><span>확인해 주세요</span><span className="font-mono">{keys.length - keys.filter((k) => !decided(lines[k])).length}/{keys.length}</span></Title>
-        {brief.confirm?.map((c) => (
+        {brief.confirm?.filter(c => gate !== 'r1' || c.key !== 'slice_merge').map((c) => (
           <Item key={c.key} id={c.key} text={c.text} line d={lines[c.key]}
             set={(id, d) => setLines((all) => ({ ...all, [id]: d }))} />
         ))}
@@ -653,9 +782,9 @@ export function Sheet({ gate, text, items, state, busy, submit, palettes, reopen
           <span role="status" className="text-muted-foreground">{ready}</span>
           <div className="flex flex-wrap justify-end gap-2">
             {reopener}
-            <Btn tone="wait" className={GO} disabled={busy || undecided.length > 0 || needPalette}
+            <Btn tone="wait" className={GO} disabled={busy || undecided.length > 0 || needPalette || needMerge}
               onClick={() => void submit({ decisions: clean(decisions, touched), lines: clean(lines, keys), rest: true,
-                palette: palette || undefined, reading: reading() })}>
+                slice_merge: sliceMerge, palette: palette || undefined, reading: reading() })}>
               요약대로 제출
             </Btn>
           </div>
@@ -663,6 +792,7 @@ export function Sheet({ gate, text, items, state, busy, submit, palettes, reopen
       </>}>
         <div className="flex w-full max-w-[60rem] flex-col gap-5 px-10 py-6 max-[1500px]:px-7 max-[560px]:px-4">
           {said(BEFORE_LINES)}
+          {!!slices?.length && slicePlan(slices, open)}
           {keys.length > 0 && (
             <section aria-label="확인해 주세요 줄" className="flex flex-col gap-1.5 rounded-md bg-wait/10 px-4 py-3">
               <h3 className="font-heading text-[15px] font-semibold">확인해 주세요</h3>
@@ -695,13 +825,13 @@ export function Sheet({ gate, text, items, state, busy, submit, palettes, reopen
       {sheetItems}
       <Decide>
         <span role="status" className="text-muted-foreground">
-          {undecided.length ? `정하지 않은 항목 ${undecided.length}개` : needPalette ? '색 배합을 골라라' : '모두 정했다'}
+          {undecided.length ? `정하지 않은 항목 ${undecided.length}개` : needMerge ? '머지 방식을 선택하세요' : needPalette ? '색 배합을 골라라' : '모두 정했다'}
         </span>
         <div className="flex flex-wrap justify-end gap-2">
           {reopener}
-          <Btn tone="wait" className={GO} disabled={busy || undecided.length > 0 || needPalette}
+          <Btn tone="wait" className={GO} disabled={busy || undecided.length > 0 || needPalette || needMerge}
             onClick={() => void submit({ decisions: clean(decisions, items), palette: palette || undefined,
-              reading: reading() })}>
+              slice_merge: sliceMerge, reading: reading() })}>
             제출
           </Btn>
         </div>
