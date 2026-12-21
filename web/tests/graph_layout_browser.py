@@ -18,7 +18,7 @@ def test_layout_follows_edges(screen, width, height):
         "serial": ("receive --> pack; pack --> inspect; inspect --> ship; ship --> receive", [1, 1, 1, 1]),
     }
     nodes = [
-        {"path": name, "diagram": f"graph LR; {edges};", "description": name}
+        {"path": name, "diagram": f"graph LR; {edges};", "description": name, "note": "정비 메모"}
         for name, (edges, _) in graphs.items()
     ]
     nodes.insert(0, dict(path="pipeline", title="실측 파이프라인", description="단계별 결과를 확인합니다.",
@@ -56,6 +56,19 @@ def test_layout_follows_edges(screen, width, height):
         cards = panel.locator("g.node[data-kind]")
         expect(cards).to_have_count(4)
         expect(cards.first).to_be_in_viewport()
+        page.wait_for_function("""({name, ranks}) => {
+            const svg = document.querySelector('[aria-label="' + name + ' 구조 도표"] svg')
+            if (!svg?.viewBox.baseVal.width) return false
+            const nodes = [...svg.querySelectorAll("g.node[data-kind]")]
+            const rows = new Map()
+            for (const node of nodes) {
+                const rect = node.getBoundingClientRect()
+                if (!rect.width || !rect.height) return false
+                const y = Math.round(rect.top)
+                rows.set(y, (rows.get(y) ?? 0) + 1)
+            }
+            return [...rows].sort(([a], [b]) => a-b).map(([,n]) => n).join() === ranks.join()
+        }""", arg={"name": name, "ranks": ranks})
         boxes = cards.evaluate_all("nodes => nodes.map(n => n.getBoundingClientRect().toJSON())")
         rows = Counter(round(box["top"]) for box in boxes)
         assert [rows[y] for y in sorted(rows)] == ranks

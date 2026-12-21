@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from 'react'
 import { ArchitectureDiagram } from './ArchitectureDiagram'
+import { useTheme } from '@/lib/theme'
 import { useDrawing } from './useDrawing'
 import { Btn } from '@/components/Modal'
 import { get } from '@/lib/api'
@@ -82,7 +83,8 @@ function Checklist({ repo, head, runN, live, locked, missingInputs, episode }: P
   const root = view?.chapters.find(c => c.id === view.root_cause)
   const track = [episode, fallback, root?.episode].find(id => id && episodes.includes(id)) ?? episodes[0]
   const page = pages.find(p => p.episode === track && (p.parent ?? '') === parent)
-  const { svg, renderError } = useDrawing(page?.diagram ?? '', document.documentElement.classList.contains('light') ? 'light' : 'dark')
+  const [theme] = useTheme()
+  const { svg, renderError } = useDrawing(page?.diagram ?? '', theme)
   const [editing, setEditing] = useState('')
   const [busy, setBusy] = useState(false)
   const [fetchError, setFetchError] = useState('')
@@ -144,6 +146,7 @@ function Checklist({ repo, head, runN, live, locked, missingInputs, episode }: P
     const failures = c.failed_metrics.length ? ` · 지표 ${c.failed_metrics.length}개 실패` : ''
     return [nodeId(c.id), { state, badge: labels[state][0] + progress + failures }]
   }))
+  const selected = stages[nodeId(row.id)]
   const test = async () => {
     setBusy(true)
     setActionError('')
@@ -184,7 +187,7 @@ function Checklist({ repo, head, runN, live, locked, missingInputs, episode }: P
             {c.title} · {labels[c.state][0]}</Btn>)}</div>}
         <aside aria-label="단계 상세" className="min-w-0 space-y-3 overflow-auto rounded-lg bg-secondary/40 p-4 [overflow-wrap:anywhere]">
           <h4 className="text-base font-semibold">{row.title}</h4>
-          <p className={labels[row.state][1]}>{stages[nodeId(row.id)].badge}</p>
+          <p className={labels[selected.state][1]}>{selected.badge}</p>
           {children.some(p => p.parent === row.id) && <Btn onClick={() => enter(row.id)}>세부 보기</Btn>}
           {row.description && <p>{row.description}</p>}
           {row.error && <p className="whitespace-pre-wrap text-destructive">{row.error}</p>}

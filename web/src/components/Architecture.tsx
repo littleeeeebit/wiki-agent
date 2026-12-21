@@ -23,7 +23,7 @@ export function Architecture({ repo, theme, korean }: { repo: string; theme: 'da
   const title = (path: string) => data?.nodes.find(n => n.path === path)?.title ?? pathTitle(path)
   const titles = data?.nodes.map((item) => title(item.path)) ?? []
   const prose = fields.flatMap((field) => paragraphs(node?.[field] ?? ''))
-  const native = [...labels, ...prose, node?.title ?? ''].some(text => /[가-힣]/.test(text))
+  const native = [...labels, node?.description ?? '', node?.title ?? ''].some(text => /[가-힣]/.test(text))
   const original = native ? [] : [...labels, ...titles, ...prose].filter(text => !/[가-힣]/.test(text))
   const translated = useOverlay(original, korean)
   const shown = new Map(original.map((text, index) => [text, translated[index]]))

@@ -64,6 +64,17 @@ def check_command(command, name):
                          "앞의 명령은 준비만 한다")
 
 
+def check_stages(chapters, episodes, path, tools):
+    for row in chapters.get("chapters", []):
+        if stage := row.get("stage_command"):
+            check_command(stage, "stage_command")
+            if tools is not None and (bad := oneshot_build.undeclared(path, stage.replace("{out}", "x"), tools)):
+                raise ValueError("단계 명령에서 확인되지 않은 프로그램을 호출합니다 — " + ", ".join(bad))
+            episode = next(e for e in episodes if e["id"] == row["episode"])
+            if not set(row["metrics"]) <= set(episode["metrics"]):
+                raise ValueError("단계 명령의 지표는 같은 에피소드에 있어야 합니다.")
+
+
 def checked(value, spec: dict, path: Path) -> dict:
     """`.wiki/measure.json`, as the server runs it; `ValueError` says what is wrong, in the owner's words."""
 
@@ -193,14 +204,7 @@ def checked(value, spec: dict, path: Path) -> dict:
     from .oneshot_smoke import declared   # it imports this module's neighbours
     smoke = declared(value.get("smoke"))
     chapters = oneshot_chapter_engine.optional(value, episodes, metrics, smoke)
-    for row in chapters.get("chapters", []):
-        if stage := row.get("stage_command"):
-            check_command(stage, "stage_command")
-            if tools is not None and (bad := oneshot_build.undeclared(path, stage.replace("{out}", "x"), tools)):
-                raise ValueError("단계 명령에서 확인되지 않은 프로그램을 호출합니다 — " + ", ".join(bad))
-            episode = next(e for e in episodes if e["id"] == row["episode"])
-            if not set(row["metrics"]) <= set(episode["metrics"]):
-                raise ValueError("단계 명령의 지표는 같은 에피소드에 있어야 합니다.")
+    check_stages(chapters, episodes, path, tools)
     defaults = resources(value)
     smoke.update(resources(value["smoke"]) or defaults)
     for episode, source in zip(episodes, value["episodes"]):
@@ -463,6 +467,35 @@ def planned(path: Path, spec: dict, rev: str | None = None) -> dict:
         raise ValueError(f"`{PLAN}` 의 형식이 틀렸다 — {type(exc).__name__}: {exc}") from None
 
 
+def historical(spec, record, planned):
+    path = Path(spec["worktree"])
+    o, head = spec["oneshot"], record["head"]
+    try:
+        if head != o.get("built_head"):
+            design = {**(o.get("design") or {}), "tests": []}
+            spec = {**spec, "oneshot": {**o, "design": design}}
+        plan = planned(path, spec, head)
+    except (ValueError, OSError):
+        try:
+            raw = strict((committed(path, head, PLAN) or b"").decode("utf8"))
+            metrics = [dict(id=m["id"], person=m.get("person") is True) for m in raw["metrics"] if MID.fullmatch(m["id"])]
+            episodes = episodes_of(raw["episodes"], [m["id"] for m in metrics])
+            inputs = [dict(env=x["env"], kind="secret") for x in raw.get("inputs", [])
+                      if x.get("kind") == "secret" and oneshot_needs.ENV.fullmatch(x["env"])]
+            plan = dict(inputs=inputs, metrics=metrics, episodes=episodes, display_only=True,
+                        **oneshot_chapter_engine.optional(raw, episodes, metrics, raw.get("smoke")))
+        except (ValueError, OSError, KeyError, TypeError, AttributeError, RecursionError):
+            try:
+                plan = planned(path, spec, o["built_head"]) if head != o.get("built_head") else None
+            except (ValueError, OSError, KeyError):
+                plan = None
+            if not plan:
+                plan = dict(inputs=[], metrics=record.get("metrics") or [], display_only=True,
+                            episodes=[dict(id=e["id"], metrics=[]) for e in record.get("episodes") or []]
+                            or [dict(id=record.get("episode") or "main", metrics=[])])
+    return plan
+
+
 def report_of(out: Path, plan: dict, hide: dict[str, str], env: dict | None = None) -> dict:
     """`report.json` the script wrote, read against the plan: each metric's value and whether it passed, the input
     the script says was wrong, and its notes, none of them showing a secret."""
@@ -479,6 +512,8 @@ def report_of(out: Path, plan: dict, hide: dict[str, str], env: dict | None = No
         return {"error": "`report.json` 은 metrics 를 담은 객체다"}
     if "input_error" in value:   # in any shape: one that is not an input's is a failed report
         return input_report(value["input_error"], plan, hide, MAX_TEXT, env)
+    if value.get("error"):
+        return {"error": masked(str(value["error"]), hide)[:MAX_TEXT]}
     got = value.get("metrics")
     if not isinstance(got, dict):
         return {"error": "`report.json` 에 metrics 객체가 필요합니다"}

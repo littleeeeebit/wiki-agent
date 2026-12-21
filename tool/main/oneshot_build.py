@@ -234,6 +234,15 @@ def run_as(command: str, o: dict, path: Path) -> str:
     return "&&".join(parts)
 
 
+def turn_text(stage, text, o, spec):
+    # A gate retry may start a fresh chat with only the refusal.
+    if stage == "build-front" and SCREEN_SCOPE not in text:
+        text = SCREEN_SCOPE + (MOCK_SCOPE if (o.get("front") or {}).get("ui_improve") else "") + text
+    if stage == "pr" and not spec.get("writing") and oneshot_spec.PIPELINE:
+        text += oneshot_spec.PIPELINE.sync(spec)
+    return text
+
+
 def send(repo: str, stage: str, text: str, held=None) -> None:
     """One work turn for `stage` in the spec's worktree, answering only the refusal its `text` was `composed` with;
     a turn that cannot be sent stops the stage, and the instruction the person queued for the worktree goes then.
@@ -301,12 +310,7 @@ def send(repo: str, stage: str, text: str, held=None) -> None:
         text = oneshot_owner_data.begin(repo, path, store, turn.token, text, note, chat, turn)   # before the send
         if getattr(turn, "disk_floor", None):
             return oneshot_owner_data.unsent(repo, store, path, turn, release)
-        # A gate retry may start a fresh chat with only the refusal.
-        if stage == "build-front" and SCREEN_SCOPE not in text:
-            text = SCREEN_SCOPE + (MOCK_SCOPE if (o.get("front") or {}).get("ui_improve") else "") + text
-        if stage == "pr" and not spec.get("writing"):
-            from . import oneshot_pipeline
-            text += oneshot_pipeline.sync(spec)
+        text = turn_text(stage, text, o, spec)
         work.begin(path, chat, lead + text, release, turn)
         oneshot_switch.taken(store, "build")   # the session keeps it from here
     except BaseException as exc:
@@ -972,8 +976,8 @@ def built(path: Path, run, spec: dict, final: str) -> str:
     # `working` names PR #1's push before its worker starts: a server that dies in between leaves it for `recover`.
     oneshot_spec.saved(spec["repo"], oneshot={"stage": "measure", "built_head": verdict["head"], "attempts": 0,
                                               "working": "publish", "fix": None, **recorded})
-    from . import oneshot_pipeline
-    oneshot_pipeline.ensure(spec, verdict['head'], plan)
+    if oneshot_spec.PIPELINE:
+        oneshot_spec.PIPELINE.ensure(spec, verdict["head"], plan)
     specs.note(run, f"백엔드 빌드 통과 · {verdict['head'][:12]}" + (f" · 답한 발견 {len(answers)}개" if answers else ""))
     return ""
 

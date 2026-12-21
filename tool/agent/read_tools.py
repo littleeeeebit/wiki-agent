@@ -455,7 +455,8 @@ def dynamic(session, tool, args):
             kind = "Image" if reader == image else "Audio"
             item = {"type": "input" + kind, kind.lower() + "Url": f"data:{mime};base64," + base64.b64encode(data).decode()}
         else:
-            output = call(session.repo, tool, args, session.evidence, **opts)
+            output = call(session.repo, tool, args, session.evidence,
+                          workspace=not (session.repo / ".git").exists(), **opts)
             item = {"type": "inputText", "text": output}
         success = True
     except (OSError, ValueError, subprocess.SubprocessError) as exc:

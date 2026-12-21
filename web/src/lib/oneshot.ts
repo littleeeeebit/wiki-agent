@@ -177,6 +177,7 @@ export type EvalTrack = {
 /** The measurement stage (`oneshot_measure.shown`): the plan the build agent committed, or why it does not hold. */
 export type MeasureView = {
   tracks?: EvalTrack[]
+  stage_test?: { chapter_id: string; head: string; ts: number; stage_passed: boolean; error?: string; input_error?: MeasureRun['input_error'] } | null
   smoke_status?: { id: string; owns: number; minutes: number; cached: boolean; verified?: boolean; log_tail: string }[]
   cut_measures?: { n: number; head: string; ts: number; mode?: string; episode?: string | null; reason?: string; error?: string }[]
   owner_approval?: { n: number; head: string; ts: number; note: string; stale: boolean } | null

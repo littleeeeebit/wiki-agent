@@ -51,13 +51,46 @@ def folded(raw: Path, merged: dict, episode: str) -> bool:
         value = strict((raw / "report.json").read_text(encoding="utf-8"))
     except (OSError, ValueError, RecursionError):
         return False
-    if not isinstance(value, dict) or "input_error" in value or not isinstance(value.get("metrics"), dict):
+    if not isinstance(value, dict) or "input_error" in value or value.get("error") or not isinstance(value.get("metrics"), dict):
         return False
     merged["metrics"].update(value["metrics"])
     if notes := str(value.get("notes") or "").strip():
         merged["notes"].append(f"[{episode}] {notes}")
     (raw / "report.json").unlink()
     return True
+
+
+def episode_contracts(record, o):
+    return {} if record.get("chapter_id") else oneshot_contract.deferred(o)
+
+
+def stage_environment(cache, output, launch, plan):
+    declared = any(r.get("stage_command") for r in plan.get("chapters", []))
+    stages.environment(cache, output, launch, declared)
+
+
+def isolated_error(record, output, hide):
+    if key := record.get("chapter_id"):
+        verdict = chapters.results(output).get(key, {})
+        if verdict.get("ok") is not True or verdict.get("error"):
+            return masked(str(verdict.get("error") or "단독 테스트 통과 기록이 없습니다."), hide)
+    return None
+
+
+def save_stages(cache, output, episode, halt, report, cut, code):
+    if not cache:
+        return
+    tasks = chapters.tasks(chapters.document(output, oneshot_state.STATE))
+    if data := getattr(halt, "data", None):
+        state, error = oneshot_state.read(data)
+        if error:
+            return
+        tasks.extend(chapters.tasks(state))
+    stages.save(cache, output, episode, halt, report, cut=cut, code=code, tasks=tasks)
+
+
+def judged_metrics(report, how):
+    return [m for m in report.get("metrics") or [] if how == "owner" or not m["person"]]
 
 
 def episodes_run(repo: str, plan: dict, o: dict, tree: Path, raw: Path, env: dict, halt, hide: dict[str, str],
@@ -78,7 +111,7 @@ def episodes_run(repo: str, plan: dict, o: dict, tree: Path, raw: Path, env: dic
     # What the program does is watched in every round (`oneshot_state`); the whole-tree stop only in the server's
     # own, which waits for no person. ponytail: a backend run (no PC program) is watched by its script's output only.
     members = getattr(halt, "members", None)
-    bindings = {} if record.get('chapter_id') else oneshot_contract.deferred(o)
+    bindings = episode_contracts(record, o)
     if bindings:
         record["tests_head"] = o["tests_head"]
     for e in episodes:
@@ -95,19 +128,17 @@ def episodes_run(repo: str, plan: dict, o: dict, tree: Path, raw: Path, env: dic
         launch_env = {**env, product.EPISODE: e["id"]}
         chapters.focus_env(specs.SPECS, repo, e["id"], launch_env)
         cache = RUNNING[repo].get("stage_cache")
-        stages.environment(cache, output, launch_env)
-        if how == 'owner' and any(r.get('stage_command') for r in plan.get('chapters', [])):
-            launch_env['ONESHOT_STAGE_OUT'] = str(output / 'stages')
+        stage_environment(cache, output, launch_env, plan)
         if "listen" in e:
             launch_env.update(ONESHOT_LISTEN_RUN=output.name, ONESHOT_LISTEN_HEAD=o["built_head"])
         episode = {"id": e["id"], "ok": False}
         record["episodes"].append(episode)
         ok, said, cut, code = False, "", None, None
 
-        inspection = None
+        inspection, found = None, {}
 
         def run_product():
-            nonlocal code, said, cut, ok, inspection
+            nonlocal code, said, cut, ok, inspection, found
             def monitor():
                 return oneshot_state.Watch(members, halt.data, tree=how == "auto") if members else None
 
@@ -129,18 +160,14 @@ def episodes_run(repo: str, plan: dict, o: dict, tree: Path, raw: Path, env: dic
                                          stalled=(lambda pid: stalled(pid)) if members else None,
                                          **({"service": service} if inspection else {}))
             chapters.collect(RUNNING[repo], output, plan, e["id"], hide)
-            if key := record.get("chapter_id"):
-                verdict = chapters.results(output).get(key, {})
-                if verdict.get("ok") is not True or verdict.get("error"):
-                    cut = cut or masked(str(verdict.get("error") or "단독 테스트 통과 기록이 없습니다."), hide)
+            cut = cut or isolated_error(record, output, hide)
             found = report_of(output, {**plan, "metrics": [m for m in plan["metrics"] if m["id"] in e["metrics"]]}, hide, env)
             if inspection and not halt.is_set() and (inspection.error or not (cut or code or "input_error" in found)):
                 if why := inspection.finish(assets["watch"]):
                     cut = episode["error"] = why
-            judged = [m for m in found.get("metrics") or [] if how == "owner" or not m["person"]]
+            judged = judged_metrics(found, how)
             metrics.extend(judged)
             RUNNING[repo].setdefault('metrics', []).extend(judged)
-            stages.save(cache, output, e['id'], halt, {m['id'] for m in judged if not m['ok']})
             ok = not (cut or code or halt.is_set() or found.keys() - {"metrics", "notes"}) and all(m["ok"] for m in judged)
             episode["ok"] = ok
             if episodic and plain(output / "report.json"):
@@ -174,38 +201,40 @@ def episodes_run(repo: str, plan: dict, o: dict, tree: Path, raw: Path, env: dic
                     episode.update(ok=False, error=cut)
             return ok
 
-        try:
-            if "listen" in e:
-                from .oneshot_episode_listen import listen_episode
-                why = listen_episode(repo, output, plan, {**e, **assets}, episode, launch_env, halt, hide, record, tree,
-                                     run_product, run_checks)
-                if why:
-                    ok, cut = False, masked(why, hide)
-                    episode.update(ok=False, error=cut)
-            else:
-                run_product()
-                run_checks()
-        finally:
-            if episodic and output.exists():
-                kept = output.with_suffix("")
-                video = watch.watched(output, assets, hide)
-                audio = ear.listened(output, assets, hide)
-                missing = (video or {}).get("error") or (audio or {}).get("error")
-                if why := kept_from(output, kept, hide, listen=audio, watch=video):
-                    raise OSError(why)
-                episode["folder"] = kept.name
-                if ok and inspection and (why := inspection.retained(kept, assets["watch"])):
-                    ok, cut = False, why
-                    episode.update(ok=False, contracts_passed=False, error=why)
-        if ok and "evaluation" in e and not halt.is_set():
-            episode["ok"] = False
-            cut = missing or ("시나리오 출력이 없습니다" if "folder" not in episode else "")
-            if not cut:
-                cut = evaluation.evaluate(repo, e, episode, record, output.with_suffix(""), assets,
-                                          metrics, env, halt, hide)
-            ok = episode["ok"] = not cut and not halt.is_set()
-            if cut:
-                episode["error"] = cut
+        with stages.pending(cache, episode, halt, episodic) as pending:
+            try:
+                if "listen" in e:
+                    from .oneshot_episode_listen import listen_episode
+                    why = listen_episode(repo, output, plan, {**e, **assets}, episode, launch_env, halt, hide, record, tree,
+                                         run_product, run_checks)
+                    if why:
+                        ok, cut = False, masked(why, hide)
+                        episode.update(ok=False, error=cut)
+                else:
+                    run_product()
+                    run_checks()
+                save_stages(pending, output, e["id"], halt, found, cut, code)
+            finally:
+                if episodic and output.exists():
+                    kept = output.with_suffix("")
+                    video = watch.watched(output, assets, hide)
+                    audio = ear.listened(output, assets, hide)
+                    missing = (video or {}).get("error") or (audio or {}).get("error")
+                    if why := kept_from(output, kept, hide, listen=audio, watch=video):
+                        raise OSError(why)
+                    episode["folder"] = kept.name
+                    if ok and inspection and (why := inspection.retained(kept, assets["watch"])):
+                        ok, cut = False, why
+                        episode.update(ok=False, contracts_passed=False, error=why)
+            if ok and "evaluation" in e and not halt.is_set():
+                episode["ok"] = False
+                cut = missing or ("시나리오 출력이 없습니다" if "folder" not in episode else "")
+                if not cut:
+                    cut = evaluation.evaluate(repo, e, episode, record, output.with_suffix(""), assets,
+                                              metrics, env, halt, hide)
+                ok = episode["ok"] = not cut and not halt.is_set()
+                if cut:
+                    episode["error"] = cut
         texts.append(f"[{e['id']}]\n{(said or '').strip()}")
         ran.append(e["id"])
         RUNNING[repo]["episodes"] = list(record["episodes"])
@@ -227,6 +256,10 @@ def set_aside(store, record: dict, out: Path, why: str, text: str, found: dict) 
     `SCRIPT_LOG`), renamed so a later run of the same number never replaces it. It is never one of `measures`:
     it judged nothing, and the next measurement keeps its number."""
 
+    if record.get("manual"):
+        store.put(stage_tests=[*(store.get().get("stage_tests") or []),
+                               {**record, "status": "cut", "stage_passed": False, "error": why}])
+        return
     folder = out.name
     if os.path.isdir(out):
         try:
@@ -245,7 +278,7 @@ def last_cut(o: dict) -> dict | None:
 
     cut = (o.get("cut_measures") or [None])[-1]
     last = (o.get("measures") or [None])[-1]
-    if not cut or cut.get("head") != o.get("built_head") or last and last.get("ts", 0) > cut.get("ts", 0):
+    if not cut or cut.get("head") != o.get("built_head") or last and last.get("ts", 0) >= cut.get("ts", 0):
         return None
     return cut
 

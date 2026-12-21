@@ -715,7 +715,8 @@ rows.append(dict(id="check", ok=ok))
     measure.measure("budget")
     assert o()["measures"][-1]["status"] == "passed" and measure.next_mode(o()) == "owner"
     measure.measure("budget", "auto", "check")
-    assert o()["measures"][-1]["status"] == "stage" and o()["measures"][-1]["stage_passed"]
+    assert o()["stage_tests"][-1]["stage_passed"] and len(o()["measures"]) == 4
+    assert measure.next_mode(o()) == "owner"
 
 
 def test_approved_checkpoint_restart_keeps_failure_and_rechecks_fresh_evidence(at_measure):

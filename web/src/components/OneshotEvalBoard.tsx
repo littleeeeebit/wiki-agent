@@ -165,6 +165,9 @@ export function OneshotEvalBoard({ view, action }: { view: SpecView; action?: Re
   const repairing = (view.working === 'build' || view.working === 'research') && !!m.runs.length
   const pipeline = (view.stage === 'measure' || repairing) && !!m.head && !!(m.plan || m.runs.length || m.running)
   const last = m.runs.at(-1)
+  const cut = m.cut_measures?.at(-1)
+  const hasActiveCut = cut?.head === m.head && (!last || cut.ts > last.ts)
+  const waiting = last?.head === m.head && last.mode === 'owner' && last.status === 'owner' && !last.owner
   const active = tracks.find(t => t.status === 'failed' || t.status === 'running') ?? tracks.find(t => t.status !== 'queued' && t.status !== 'approved')
   const track = tracks.find(t => t.id === selected) ?? active ?? tracks[0]
   const due = active?.status === 'needs_owner' || !!m.running?.approval ||
@@ -194,10 +197,14 @@ export function OneshotEvalBoard({ view, action }: { view: SpecView; action?: Re
         {' '}· {t.metrics_passed}/{t.metrics_total}
       </button>)}
     </div>}
+    {m.stage_test?.head === m.head && !m.running && <p role="status" className="px-4 pb-2">
+      최근 단독 테스트 · {m.stage_test.chapter_id} · {m.stage_test.stage_passed ? '통과' : '실패'}
+      {' '}{m.stage_test.input_error?.why || m.stage_test.error}
+    </p>}
     {pipeline && <OneshotChapters repo={view.repo} head={m.head} episode={track?.id}
-      runN={m.running?.n ?? ((repairing || last?.head === m.head) && !m.cut_measures?.length ? last?.n ?? null : null)}
+      runN={m.running?.n ?? ((repairing || last?.head === m.head) && !hasActiveCut ? last?.n ?? null : null)}
       live={view.working === 'measure'} missingInputs={m.plan?.inputs.some(x => !x.given)}
-      locked={!!view.working || !m.plan || !!last && last.status === 'owner' && !last.owner} />}
+      locked={!!view.working || !m.plan || waiting} />}
     <details open={!pipeline}><summary className="cursor-pointer px-4 py-2">사전 테스트 · 평가 근거 · 주인 승인 기록</summary>
     <div className="grid gap-px border-t border-border bg-border *:bg-card @min-[40rem]:grid-cols-[1fr_1.45fr_1fr]">
       <Checks measure={m} />

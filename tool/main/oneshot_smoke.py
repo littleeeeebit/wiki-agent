@@ -8,8 +8,6 @@ first stage whose code, or whose input, changed. `docs/plans/oneshot/22-stage-sm
 
 from __future__ import annotations
 
-import hashlib
-import json
 import math
 import re
 import shutil
@@ -17,6 +15,7 @@ import time
 from pathlib import Path, PurePosixPath
 
 from common import masked
+from .oneshot_cache_keys import SKIPPED, digest
 
 from . import oneshot_build, oneshot_measure_app as product, oneshot_spec, specs
 
@@ -27,7 +26,6 @@ MAX_MINUTES = 60
 DONE = ".smoke-done"   # written last into a stage's output: a stage cut halfway is never reused
 # Let status polls check the same keys without launching Git or the product.
 LAST_KEYS: dict[str, tuple] = {}
-SKIPPED = ("docs/", ".wiki/")   # no stage reads them; `.wiki/measure.json`'s commands are hashed on their own
 
 
 def declared(value) -> dict:
@@ -63,10 +61,6 @@ def declared(value) -> dict:
     if len({s["id"] for s in out}) != len(out):
         raise ValueError("`smoke.stages` 의 id 가 겹친다")
     return {"input": {"command": given["command"].strip()}, "stages": out}
-
-
-def digest(*parts) -> str:
-    return hashlib.sha256(json.dumps(parts, ensure_ascii=False).encode("utf-8")).hexdigest()
 
 
 def keys(files: dict[str, str], smoke: dict, contract: list[str]) -> list[str]:

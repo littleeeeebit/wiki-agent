@@ -469,6 +469,12 @@ def screen_plan(spec, input_plan, has):
     return head, plan, error, extra
 
 
+def stage_summary(test):
+    if not test:
+        return None
+    return {k: test[k] for k in ("chapter_id", "head", "ts", "stage_passed", "error", "input_error") if k in test}
+
+
 def shown(spec: dict) -> dict:
     """The measurement's plan and its inputs, given or not (never a secret's value), the runs, PR #1, and the
     measurement running now: its number, whose it is and when it started, or None while it is still being set up."""
@@ -483,6 +489,7 @@ def shown(spec: dict) -> dict:
         return extra
     runs = [{k: v for k, v in m.items() if k != "folder"} for m in o.get("measures") or []]
     running = running_measurement(spec, len(runs) + 1, HALTS.get(spec["repo"]))
+    stage_test = (o.get("stage_tests") or [{}])[-1]
     repo = spec["repo"]
     root = oneshot_spec.existing_folder(repo) / "smoke"
     at, revision, keys = oneshot_smoke.LAST_KEYS.get(repo, (None, None, {}))
@@ -491,6 +498,7 @@ def shown(spec: dict) -> dict:
     smoke = [smoke_stage(root, s, keys.get(s["id"]), oneshot_smoke.DONE)
              for s in (plan or {}).get("smoke", {}).get("stages", [])]
     return {**extra, "measure": {"plan": plan, "error": error, "runs": runs,
+                        "stage_test": stage_summary(stage_test),
                         "pr": o.get("pr1"), "head": head,
                         "next": next_step(o), "running": running, "episode_from": o.get("episode_from"),
                         "smoke_status": smoke, **evaluation_view(o, plan or {}, running)}}

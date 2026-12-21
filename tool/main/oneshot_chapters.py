@@ -17,6 +17,7 @@ from .oneshot_chapter_engine import declared_chapters, repair_focus_text  # noqa
 from .oneshot_kept import RUNNING
 from .oneshot_measure import env_of, last_cut, planned, product
 
+oneshot_spec.PIPELINE = pipeline
 router = APIRouter(prefix="/api/oneshot/spec/{repo}/chapters")
 
 
@@ -33,6 +34,8 @@ def selected(spec, run_n):
     runs = o.get("measures") or []
     live = RUNNING.get(spec["repo"]) if o.get("working") == "measure" else None
     if live and live.get("head") == o.get("built_head") and run_n in (None, live["n"]):
+        if live.get("manual"):
+            return {**live, "n": None}, live
         return live, live
     if run_n is None:
         if cut := last_cut(o):
@@ -54,7 +57,7 @@ def context(spec, run_n):
     record, live = selected(spec, run_n)
     if not record.get("head") or not spec.get("worktree"):
         raise HTTPException(409, "실측 계획이 아직 없습니다.")
-    plan = engine.historical(spec, record, planned)
+    plan = oneshot_measure.chapter_plan(spec, record, planned)
     try:
         _, hide = env_of(spec, plan)
     except (ValueError, OSError) as exc:
@@ -131,7 +134,8 @@ def test_stage(repo: str, body: Stage):
             oneshot_measure.launch(repo, spec, plan, chapter_id=body.chapter_id)
             then = None
         else:
-            if oneshot_measure.waiting((o.get("measures") or [None])[-1]):
+            last = (o.get("measures") or [{}])[-1]
+            if last.get("head") == body.head and oneshot_measure.waiting(last):
                 raise HTTPException(409, "주인 판정이 필요합니다.")
             then = oneshot_measure.repair(repo, {"broken": "Upgrade the existing measurement script to support "
                                            "standalone stage tests and the stage cache contract below."}, "plan")
@@ -185,6 +189,8 @@ def validate_target(repo, n, chapter_id, episode=None):
     row = next((r for r in rows if r["id"] == chapter_id), None)
     if chapter_id is not None and not row:
         raise HTTPException(422, "챕터를 확인해 주세요.")
+    if n is not None and record.get("manual"):
+        raise HTTPException(422, "단독 테스트에는 원인을 고정할 수 없습니다.")
     if episode and (episode not in [e["id"] for e in plan["episodes"]] or row.get("episode", episode) != episode):
         raise HTTPException(422, "에피소드를 확인해 주세요.")
     return record.get("n")

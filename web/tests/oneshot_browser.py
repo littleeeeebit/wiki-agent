@@ -1129,7 +1129,7 @@ def measurement():
     checklist = dict(chapters=[chapter, *nodes], root_cause="first", resolved_count=1, total_count=4, derived=False,
                      pages=[flow(None, "first", "output"), flow("first", "read", "parse")],
                      head=head, run_n=1, focus_cases=[])
-    chapter_calls = []
+    chapter_calls, chapter_reads = [], []
     fail_poll = threading.Event()
     posted: list = []
     # The next read of the run: what it read when asked, held until released (`taken` once it has it), marked late.
@@ -1146,6 +1146,8 @@ def measurement():
             return Response("일부 결과 [hidden]", media_type="text/plain")
         if path.startswith("oneshot/spec/measure-demo/chapters"):
             chapter_calls.append(request.method)
+            if request.method == "GET":
+                chapter_reads.append(request.query_params.get("run_n"))
             if request.method == "GET" and fail_poll.is_set():
                 fail_poll.clear()
                 return JSONResponse({"detail": "일시적 조회 오류"}, status_code=503)
@@ -1240,9 +1242,9 @@ def measurement():
                                            "metrics_total": 0, "metrics_passed": 0}],
             eval_spend={"measured_usd": 2, "eval_usd": 0.25, "subscription_calls": 3},
             smoke_status=[{"id": "receive", "owns": 2, "minutes": 5, "cached": True}],
-            cut_measures=[{"n": 2, "head": head, "reason": "직접 중단"}],
+            cut_measures=[{"n": 2, "ts": 2, "head": head, "reason": "직접 중단"}],
             owner_approval={"n": 1, "head": "b" * 40, "stale": True},
-            runs=[{"n": n, "head": head, "status": "failed", "episode": "live",
+            runs=[{"n": n, "ts": n, "head": head, "status": "failed", "episode": "live",
                    "metrics": [{**PLAN["metrics"][0], "value": delay, "ok": False}],
                    "episodes": [{"id": "live", "ok": False, "ear": {"majors": 1, "major": [
                        {"start": 4, "end": 7, "kind": "timing", "original": "hello", "output": "안녕"}]}}]}
@@ -1261,6 +1263,15 @@ def measurement():
         first = panel.locator("g[data-node=first]")
         expect(first).to_have_attribute("data-state", "root_cause", timeout=15000)
         expect(first).to_contain_text("지표 1개 실패")
+        assert chapter_reads[-1] == "4", chapter_reads
+        svg = panel.locator(".architecture-diagram svg").first
+        previous_id = svg.get_attribute("id")
+        page.evaluate("""() => {
+          localStorage.setItem('theme', document.documentElement.classList.contains('light') ? 'dark' : 'light')
+          window.dispatchEvent(new Event('theme-changed'))
+        }""")
+        expect(svg).not_to_have_attribute("id", previous_id)
+        expect(first).to_be_visible()
         assert panel.locator(".architecture-diagram").bounding_box()["x"] < panel.get_by_role("complementary").bounding_box()["x"]
         panel.locator("g[data-node=output]").click()
         expect(panel.get_by_role("complementary")).to_contain_text("결과 내보내기")

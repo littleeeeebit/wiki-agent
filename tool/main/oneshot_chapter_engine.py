@@ -90,6 +90,39 @@ def declared_chapters(value, episodes, metrics, smoke):
     return list(ordered(rows))
 
 
+def binding_lists(row, result):
+    for key in ("task_patterns", "ai_stages", "cache_key_inputs"):
+        items = row.get(key, [])
+        if not isinstance(items, list) or not all(isinstance(i, str) and 0 < len(i) <= 256 for i in items):
+            raise ValueError(f"{key}에는 문자열 목록을 지정하세요.")
+        if items:
+            result[key] = items
+
+
+def stage_fields(row, result, ids, owns):
+    for key in ("parent", "description", "flow", "stage_command"):
+        if key in row:
+            if not isinstance(row[key], str) or not row[key].strip() or len(row[key]) > 2000:
+                raise ValueError(f"{key} 값을 확인하세요.")
+            result[key] = row[key]
+    if "parent" in row and (row["parent"] not in ids or row["parent"] == row["id"]):
+        raise ValueError("상위 단계를 확인하세요.")
+    if "stage_command" in row and (not owns or not row.get("episode") or not row.get("cache_key_inputs")
+                                   or reserved(row["id"])):
+        raise ValueError("단독 실행에는 episode, owns, cache_key_inputs가 필요합니다.")
+
+
+def artifact_fields(row, result):
+    if "artifacts" in row:
+        if not isinstance(row["artifacts"], list) or not all(artifact_valid(a) for a in row["artifacts"]):
+            raise ValueError("단계 산출물의 경로와 형식을 확인하세요.")
+        result["artifacts"] = row["artifacts"]
+    if "artifact" in row:
+        if not artifact_valid(row["artifact"]):
+            raise ValueError("artifact의 상대 경로와 파일 형식을 확인해 주세요.")
+        result["artifact"] = {k: v for k, v in row["artifact"].items() if k in ("path", "kind", "summary")}
+
+
 def descriptor(row, ids, episodes, metrics, smoke):
     title = row.get("title")
     if not isinstance(title, str) or not title.strip() or len(title) > 80:
@@ -104,30 +137,9 @@ def descriptor(row, ids, episodes, metrics, smoke):
             if row[key] not in [x["id"] for x in collection]:
                 raise ValueError(f"{row['id']}의 {key}를 찾을 수 없습니다.")
             result[key] = row[key]
-    for key in ("task_patterns", "ai_stages", "cache_key_inputs"):
-        items = row.get(key, [])
-        if not isinstance(items, list) or not all(isinstance(i, str) and 0 < len(i) <= 256 for i in items):
-            raise ValueError(f"{key}에는 문자열 목록을 지정하세요.")
-        if items:
-            result[key] = items
-    for key in ("parent", "description", "flow", "stage_command"):
-        if key in row:
-            if not isinstance(row[key], str) or not row[key].strip() or len(row[key]) > 2000:
-                raise ValueError(f"{key} 값을 확인하세요.")
-            result[key] = row[key]
-    if "parent" in row and (row["parent"] not in ids or row["parent"] == row["id"]):
-        raise ValueError("상위 단계를 확인하세요.")
-    if "stage_command" in row and (not owns or not row.get("episode") or not row.get("cache_key_inputs")
-                                   or reserved(row["id"])):
-        raise ValueError("단독 실행에는 episode, owns, cache_key_inputs가 필요합니다.")
-    if "artifacts" in row:
-        if not isinstance(row["artifacts"], list) or not all(artifact_valid(a) for a in row["artifacts"]):
-            raise ValueError("단계 산출물의 경로와 형식을 확인하세요.")
-        result["artifacts"] = row["artifacts"]
-    if "artifact" in row:
-        if not artifact_valid(row["artifact"]):
-            raise ValueError("artifact의 상대 경로와 파일 형식을 확인해 주세요.")
-        result["artifact"] = {k: v for k, v in row["artifact"].items() if k in ("path", "kind", "summary")}
+    binding_lists(row, result)
+    stage_fields(row, result, ids, owns)
+    artifact_fields(row, result)
     return result
 
 
@@ -158,6 +170,8 @@ def automatic(plan, observed):
                        depends_on=previous, task_patterns=[task["id"]])
             if prefix == "stage":
                 row["parent"] = parent
+                if previous == [parent]:
+                    row["depends_on"] = rows[-1]["depends_on"]
             else:
                 parent = key
             rows.append(row)
@@ -370,14 +384,7 @@ class Capture:
                 self.temp.cleanup()
 
 
-def bind(chapters, record, manifest, live, observed, plan):
-    rows = {r["id"]: dict(r, errors=[], failed_metrics=[]) for r in chapters}
-    ignored = {m["id"] for m in plan.get("metrics", []) if m.get("person") and record.get("mode") == "auto"}
-    metrics = {m["id"]: m.get("ok") for m in record.get("metrics") or []
-               if not (record.get("mode") == "auto" and m.get("person")) and m["id"] not in ignored}
-    final = dict(id=FINAL, title="최종 결과 검증", owns=[], metrics=[], errors=[], failed_metrics=[],
-                 depends_on=[k for k in rows if not any(k in r.get("depends_on", []) for r in chapters)])
-    events = {e["id"]: e for e in record.get("episodes") or []}
+def observations(rows, record, events, live, metrics, ignored):
     for key, row in rows.items():
         owned = set(row.get("metrics", [])) - ignored
         event = events.get(row.get("episode"), {})
@@ -387,12 +394,18 @@ def bind(chapters, record, manifest, live, observed, plan):
         if not live.get("ended") and (live.get("chapter_id") == key or
                 row.get("episode_summary") and live.get("episode") == row.get("episode") and not event.get("ok")):
             row["verdict"] = "running"
+
+
+def manifest_verdicts(rows, manifest, final):
     for key, result in manifest.items():
         row = rows.get(key, final)
         if result.get("ok") is False or result.get("error"):
             row["errors"].append(result.get("error") or result.get("summary") or f"{key} 단계 실패")
         elif result.get("ok") is True and key in rows:
             row["verdict"] = True
+
+
+def task_verdicts(rows, observed, final):
     for task in observed:
         hits = [r for r in rows.values() if matches(r, task["id"])]
         exact = [r for r in hits if task["id"] in r.get("task_patterns", [])]
@@ -401,7 +414,7 @@ def bind(chapters, record, manifest, live, observed, plan):
         row = hits[0] if len(hits) == 1 else final
         if task.get("state") == "failed":
             row["errors"].append(task.get("error") or f"{task['id']} 실패")
-        elif task.get("state") == "running":
+        elif row is not final and task.get("state") == "running":
             row["verdict"] = "running"
             percent = task.get("percent")
             if type(task.get("total")) is int and task["total"] > 0 and type(task.get("progress")) is int:
@@ -410,10 +423,16 @@ def bind(chapters, record, manifest, live, observed, plan):
                 row["percent"] = percent
         elif task.get("state") == "done" and row is not final:
             row.setdefault("verdict", True)
+
+
+def live_episode(rows, live):
     if live.get("episode") and not live.get("ended") and not any(r.get("verdict") == "running" for r in rows.values()):
         current = next((r for r in rows.values() if r.get("episode") == live["episode"] and not r.get("verdict")), None)
         if current:
             current["verdict"] = "running"
+
+
+def metric_failures(rows, plan, metrics, final):
     for key in dict.fromkeys([*(m["id"] for m in plan.get("metrics", [])), *metrics]):
         hits = [r for r in rows.values() if key in r.get("metrics", []) and not r.get("episode_summary")]
         if len(hits) != 1:
@@ -424,35 +443,42 @@ def bind(chapters, record, manifest, live, observed, plan):
             row = hits[0]
         if metrics.get(key) is False:
             row["failed_metrics"].append(key)
-    isolated = rows.get(record.get("chapter_id"), final)
-    for source in [record, *events.values()]:
-        for channel in ("ear", "eye"):
-            report = source.get(channel) or {}
-            episode = report.get("episode") or source.get("id")
-            findings = report.get("major") or []
-            for f in findings:
-                hits = [r for r in rows.values() if (not episode or r.get("episode", episode) == episode)
-                        and set(r.get("ai_stages", [])).intersection([f.get("stage"), f.get("kind")])]
-                row = hits[0] if len(hits) == 1 else final
-                row["errors"].append(channel + " · " + " · ".join(str(f[k]) for k in
-                                     ("stage", "kind", "heard", "watched", "seen", "expected", "why", "original", "output")
-                                     if f.get(k)))
-            if (report.get("majors") or 0) > len(findings):
-                final["errors"].append(f"{channel} · 큰 문제 {report['majors']}개")
-        for field in ("contract_error", "error", "watch", "disk_error", "runtime_error", "why"):
-            if source.get(field):
-                isolated["errors"].append(source[field])
-        failed_cases = [str(c.get("case")) for c in source.get("contract_results") or [] if c.get("outcome") != "passed"]
-        if failed_cases:
-            final["errors"].append("실측 후 계약 검사 실패 · " + ", ".join(failed_cases))
-        if source.get("contracts_passed") is False and not source.get("contract_error"):
-            final["errors"].append("실측 후 계약 검사 실패")
-        if source is not record and not live and source.get('ok') is False and not source.get('error'):
-            isolated['errors'].append(f"{source['id']} 에피소드 실패")
-        if reason := source.get("input_error"):
-            final["errors"].append(reason.get("why") or reason.get("asked") or "실측 입력 확인 필요")
-        if (source.get("owner") or {}).get("approve") is False:
-            final["errors"].append(source["owner"].get("note") or "주인 거절")
+
+
+def ai_findings(rows, source, final):
+    for channel in ("ear", "eye"):
+        report = source.get(channel) or {}
+        episode = report.get("episode") or source.get("id")
+        findings = report.get("major") or []
+        for f in findings:
+            hits = [r for r in rows.values() if (not episode or r.get("episode", episode) == episode)
+                    and set(r.get("ai_stages", [])).intersection([f.get("stage"), f.get("kind")])]
+            row = hits[0] if len(hits) == 1 else final
+            row["errors"].append(channel + " · " + " · ".join(str(f[k]) for k in
+                                 ("stage", "kind", "heard", "watched", "seen", "expected", "why", "original", "output")
+                                 if f.get(k)))
+        if (report.get("majors") or 0) > len(findings):
+            final["errors"].append(f"{channel} · 큰 문제 {report['majors']}개")
+
+
+def other_failures(source, record, isolated, final, live):
+    for field in ("contract_error", "error", "watch", "disk_error", "runtime_error", "why"):
+        if source.get(field):
+            isolated["errors"].append(source[field])
+    failed_cases = [str(c.get("case")) for c in source.get("contract_results") or [] if c.get("outcome") != "passed"]
+    if failed_cases:
+        final["errors"].append("실측 후 계약 검사 실패 · " + ", ".join(failed_cases))
+    if source.get("contracts_passed") is False and not source.get("contract_error"):
+        final["errors"].append("실측 후 계약 검사 실패")
+    if source is not record and not live and source.get('ok') is False and not source.get('error'):
+        isolated['errors'].append(f"{source['id']} 에피소드 실패")
+    if reason := source.get("input_error"):
+        final["errors"].append(reason.get("why") or reason.get("asked") or "실측 입력 확인 필요")
+    if (source.get("owner") or {}).get("approve") is False:
+        final["errors"].append(source["owner"].get("note") or "주인 거절")
+
+
+def final_verdict(rows, chapters, record, plan, metrics, ignored, final, isolated):
     if (record.get("status") in ("failed", "input") or record.get("stage_passed") is False or record.get("code")) and not any(
             r["errors"] or r["failed_metrics"] for r in [*rows.values(), final]):
         isolated["errors"].append("실측 실패 · " + str(record.get("episode") or "최종 검증"))
@@ -461,6 +487,26 @@ def bind(chapters, record, manifest, live, observed, plan):
                 metrics.get(m) for m in final["metrics"] if m not in ignored):
             final.setdefault("verdict", True)
         rows[FINAL] = final
+
+
+def bind(chapters, record, manifest, live, observed, plan):
+    rows = {r["id"]: dict(r, errors=[], failed_metrics=[]) for r in chapters}
+    ignored = {m["id"] for m in plan.get("metrics", []) if m.get("person") and record.get("mode") == "auto"}
+    metrics = {m["id"]: m.get("ok") for m in record.get("metrics") or []
+               if not (record.get("mode") == "auto" and m.get("person")) and m["id"] not in ignored}
+    final = dict(id=FINAL, title="최종 결과 검증", owns=[], metrics=[], errors=[], failed_metrics=[],
+                 depends_on=[k for k in rows if not any(k in r.get("depends_on", []) for r in chapters)])
+    events = {e["id"]: e for e in record.get("episodes") or []}
+    observations(rows, record, events, live, metrics, ignored)
+    manifest_verdicts(rows, manifest, final)
+    task_verdicts(rows, observed, final)
+    live_episode(rows, live)
+    metric_failures(rows, plan, metrics, final)
+    isolated = rows.get(record.get("chapter_id"), final)
+    for source in [record, *events.values()]:
+        ai_findings(rows, source, final)
+        other_failures(source, record, isolated, final, live)
+    final_verdict(rows, chapters, record, plan, metrics, ignored, final, isolated)
     for row in rows.values():
         if row["errors"] or row["failed_metrics"]:
             row["verdict"] = False
@@ -484,16 +530,22 @@ def classify(row, verdict, root, resolved, blocked):
     return "resolved" if verdict is True and resolved.issuperset(row.get("depends_on", [])) else "pending"
 
 
+def observed_tasks(live, chapters, record, run_dir):
+    return tasks(live) or (chapters and chapters[0].get("_tasks")) or tasks(record) or tasks(
+        document(run_dir, "program-logs/oneshot-state.json"))
+
+
 def analyze_chapters(chapters, plan, run_record=None, run_dir=None, live_state=None, workbench=None, *, hide=None):
     record, live = run_record or {}, live_state or {}
-    observed = tasks(live) or (chapters and chapters[0].get("_tasks")) or tasks(record) or tasks(
-        document(run_dir, "program-logs/oneshot-state.json"))
+    observed = observed_tasks(live, chapters, record, run_dir)
     manifest = live.get("chapter_results") or results(run_dir)
     chapters = bind(chapters, record, manifest, live, observed, plan)
     root = pin_for(workbench or {}, record)
     if root not in {c['id'] for c in chapters}:
         # Break ties between independent failures by ID while keeping the display in plan order.
-        candidates = ordered(sorted(chapters, key=lambda c: c["id"]))
+        # A failed subtask identifies the cause more precisely than its parent summary.
+        parents = {r.get("parent") for r in chapters if r.get("verdict") is False}
+        candidates = ordered(sorted(chapters, key=lambda c: (c["id"] in parents, c["id"])))
         root = next((c["id"] for c in candidates if c.get("verdict") is False), None)
     resolved, blocked, rows = set(), set(), []
     for row in ordered(chapters):
@@ -593,40 +645,8 @@ def focus_env(root, repo, episode, env):
             break
 
 
-def historical(spec, record, planned):
-    from . import oneshot_pipeline
-    path = Path(spec["worktree"])
-    o, head = spec["oneshot"], record["head"]
-    try:
-        if head != o.get("built_head"):
-            design = {**(o.get("design") or {}), "tests": []}
-            spec = {**spec, "oneshot": {**o, "design": design}}
-        plan = planned(path, spec, head)
-    except (ValueError, OSError):
-        from .oneshot_measure_plan import PLAN, MID, committed, episodes_of
-        from .oneshot_needs import ENV
-        try:
-            raw = strict((committed(path, head, PLAN) or b"").decode("utf8"))
-            metrics = [dict(id=m["id"], person=m.get("person") is True) for m in raw["metrics"] if MID.fullmatch(m["id"])]
-            episodes = episodes_of(raw["episodes"], [m["id"] for m in metrics])
-            inputs = [dict(env=x["env"], kind="secret") for x in raw.get("inputs", [])
-                      if x.get("kind") == "secret" and ENV.fullmatch(x["env"])]
-            plan = dict(inputs=inputs, metrics=metrics, episodes=episodes, display_only=True,
-                        **optional(raw, episodes, metrics, raw.get("smoke")))
-        except (ValueError, OSError, KeyError, TypeError, AttributeError, RecursionError):
-            try:
-                plan = planned(path, spec, o["built_head"]) if head != o.get("built_head") else None
-            except (ValueError, OSError, KeyError):
-                plan = None
-            if not plan:
-                plan = dict(inputs=[], metrics=record.get("metrics") or [], display_only=True,
-                            episodes=[dict(id=e["id"], metrics=[]) for e in record.get("episodes") or []]
-                            or [dict(id=record.get("episode") or "main", metrics=[])])
-    return oneshot_pipeline.bound(spec, head, plan)
-
-
 def diagnosis(spec, last, folder, board, planned):
-    plan = historical(spec, last, planned)
+    plan = planned(spec, last)
     rows = derive_chapters(plan, spec, last, folder)
     return analyze_chapters(rows, plan, last, folder, workbench=board)
 
