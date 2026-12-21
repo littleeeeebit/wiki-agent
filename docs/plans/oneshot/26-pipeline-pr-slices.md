@@ -56,8 +56,7 @@ added there is the read-only exclusion of slice and fix pull requests — the
 final/screen pull request's hand-off to the existing Review Loop, any Jev
 prompt or fitted policy, and the live `vtuber-ko-dub` repository and its raw
 spec state (the rescue endpoint is exercised offline on a synthetic fixture;
-the owner runs it on the live run when they choose to). No code lands in this
-step: this document and its overview row only.
+the owner runs it on the live run when they choose to).
 
 ## The slice plan in S3
 
@@ -705,8 +704,25 @@ and browser suite over the oneshot screen flows, the R1 slice table and the
 `slice_merge` control, the rescue preview and confirm, a paused slice showing
 its fix PR, and the walking-skeleton unlock line.
 
-None of these has run: the four code specs are not implemented. This document
-records criteria, not results.
+## Verification results
+
+On 2026-12-21 the following focused checks ran in the task worktree.
+
+- `python -m pytest -q -n 0 tool/test_oneshot_slice.py tool/test_oneshot_fix_rescue.py tool/test_oneshot_spec.py tool/test_oneshot_brief.py`
+  passed 210 tests. The Windows account could not create a symbolic link, so
+  the design-file symlink test skipped. The four focused HTTP cases passed
+  again after adding the manual merge choice on the R1 brief.
+- The FastAPI tests used temporary Git repositories, an isolated store and
+  simulated GitHub replies. They checked R1 approval, the merged PR URL,
+  S5 opening while the next slice runs, resume, a paused slice and its fix PR,
+  and rescue with a stale digest (409) and a preserved monolith.
+- `npm --prefix web run lint` and `npm --prefix web run build` passed with
+  warnings. `python -X utf8 web/tests/oneshot_browser.py` and
+  `python -X utf8 web/tests/oneshot_proposal_browser.py` passed against
+  `web/dist` with synthetic runs. Chromium checked the two R1 submission
+  paths, ordered PR links, the S5 unlock, targeted fixes, resume and rescue
+  preview, cancellation, blockers and retry. The progress rows stayed aligned
+  without horizontal overflow at 1600 and 400 pixels.
 
 ## Done when
 
@@ -724,13 +740,12 @@ records criteria, not results.
 
 ## Steps
 
-The plan (this document) lands first. The four code specs follow in this
-order: 26c needs 26a's slice records and 26d needs 26c's fix and rescue
-endpoints; each spec's own `escalate` names its predecessor.
+26c uses 26a's slice records. The screen in 26d uses 26c's fix and rescue
+endpoints.
 
 | Step | What | Status |
 | --- | --- | --- |
-| 26a | `oneshot-slice-dag-and-auto-merge`: the S3 slice plan and its checks, per-slice branch, worktree and PR lifecycle, the walking-skeleton S5 entry, and the isolated R1-authorized auto-merge; one pull request | In this pull request |
-| 26b | `oneshot-slice-pr-metadata-and-scoping`: slice-scoped PR title and body, `slice_base..HEAD` review diffs, slice-scoped contract pins and prompts; one pull request | In this pull request |
-| 26c | `oneshot-cross-slice-fix-and-rescue`: targeted fix pull requests off `main` with pause and resume, and the checkpoint-and-split rescue endpoint; one pull request | Not started |
-| 26d | `oneshot-slice-ui-and-e2e-verify`: slice progress, the R1 slice plan and authorization, the rescue action, and API and browser verification; one pull request | Not started |
+| 26a | `oneshot-slice-dag-and-auto-merge` covers DAG checks, the slice lifecycle, S5 entry and R1 authorization | Done — #624 |
+| 26b | `oneshot-slice-pr-metadata-and-scoping` scopes PR metadata, review diffs, pins and prompts to one slice | Done — #623 |
+| 26c | `oneshot-cross-slice-fix-and-rescue` adds targeted fix PRs, pause and resume, and checkpoint-and-split rescue | Done — #652 |
+| 26d | `oneshot-slice-ui-and-e2e-verify` shows the R1 plan, merge choice, progress, fixes and rescue controls | Done — [API, browser and offline checks](#verification-results) passed in this change |

@@ -788,6 +788,11 @@ def summary(spec: dict) -> dict:
     out = {"repo": spec["repo"], "stage": o["stage"], "working": o.get("working"), "stopped": o.get("stopped"),
            "kind": kind_of(o), "kinds": kinds_of(o),
            "waits": not o.get("working") and not o.get("stopped") and (o["stage"] in WAITS or asked)}
+    if o.get("slices"):
+        # The screen lane hides active_slice. Its backend can still be running or stopped beside it.
+        active = oneshot_slice.current(spec) or next((s for s in oneshot_slice.lanes(o)
+                                                     if s.get("status") not in ("queued", "merged", "paused")), {})
+        out.update(active_slice=active.get("id", ""), slice_stopped=bool(active.get("stopped")))
     for hook in SUMMARIES:
         out = hook(spec, out)
     return out

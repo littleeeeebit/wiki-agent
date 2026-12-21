@@ -209,6 +209,22 @@ def test_the_r1_brief_asks_the_walking_skeleton_and_the_authorization_apart(worl
     assert out["R1"] == {"approve": True} and out["S1"] == {"approve": True}   # rest approved the rest
     assert "slice_merge" not in out   # the authorization is a field beside `decisions`, never a sheet item
 
+    # Answering "manual" in the brief acknowledges the choice without editing a slice or granting auto-merge.
+    entry = {"source": brief.source(snap),
+             "sections": [{"name": name, "text": "지출을 기록합니다."} for name in brief.R1_SECTIONS],
+             "confirm": [{"key": key, "text": "확인합니다."} for key in lines]}
+    oneshot_spec.saved("budget", oneshot={"brief": {"r1": entry}})
+    app = FastAPI()
+    app.include_router(oneshot_spec.router)
+    with TestClient(app) as client:
+        response = client.post("/api/oneshot/spec/budget/r1", json={
+            "source": entry["source"], "rest": True, "decisions": {}, "slice_merge": False,
+            "lines": {**given, "slice_merge": {"edit": "직접 머지"}}})
+    assert response.status_code == 200, response.text
+    record = response.json()["oneshot"]
+    assert record["slice_merge"]["auto_merge"] is False and "auto_merge" not in record
+    assert record["slices"][0]["id"] == "S1" and not record["reading"]["r1"][-1]["edited"]
+
 
 # -- The sliced lifecycle over real Git and a fake GitHub ------------------------------------------------
 
@@ -1326,6 +1342,7 @@ def test_slice_http_api_routes_and_isolation(slice_checkout, world):  # noqa: F8
                                json={"source": source, "decisions": every_item(design), "slice_merge": True})
         assert approved.status_code == 200
         assert approved.json()["oneshot"]["auto_merge"]["run"] == o()["run"]
+        assert approved.json()["active_slice"] == "S1"
 
         ns = SimpleNamespace(repo=repo, prs={})
         ns.remote = Remote(ns)
@@ -1366,6 +1383,9 @@ def test_slice_http_api_routes_and_isolation(slice_checkout, world):  # noqa: F8
             assert git(origin, "rev-parse", "main") == head1
             body = view_resp.json()
             assert body["stage"] == "split" and body["oneshot"]["active_slice"] == "" and o()["active_slice"] == "S2"
+            assert body["active_slice"] == "S2" and not body["slice_stopped"]
+            assert [s["status"] for s in body["oneshot"]["slices"]] == ["merged", "active", "queued"]
+            assert body["oneshot"]["slices"][0]["pr"]["url"] == "https://github.com/o/budget/pull/201"
             assert oneshot_slice.find(spec(), "S1")["merge"]["how"] == "human"
 
             # POST /resume on a stopped slice resumes S2 without touching the screen lane.
@@ -1379,6 +1399,7 @@ def test_slice_http_api_routes_and_isolation(slice_checkout, world):  # noqa: F8
             m2 = mergeable(ns, "S2", 202)
             save_slice("budget", "S2", stage="review", working=None,
                        stopped={"reason": "merge", "state": "review", "detail": "paused"})
+            assert client.get("/api/oneshot/spec/budget").json()["slice_stopped"]
             gate_ev, release_ev = threading.Event(), threading.Event()
 
             def live_merge():

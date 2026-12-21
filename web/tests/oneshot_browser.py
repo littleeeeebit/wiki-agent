@@ -240,11 +240,14 @@ def main():
         expect(thumb).to_be_focused()
         sheet.get_by_text(FOLD, exact=True).click()
         folded.get_by_role("button", name="모두 승인 (2)").click()
+        expect(submit).to_be_disabled()
+        sheet.get_by_role("radio", name="직접 머지").check()
         expect(sheet.get_by_text("모두 정했다")).to_be_visible()
         submit.click()
         expect(sheet.get_by_text("정하지 않은 항목 1개")).to_be_visible()   # the answer, re-shown, has landed
         repo, act, body = posted[-1]
-        assert (repo, act) == ("demo", "r1"), posted
+        assert (repo, act, body["slice_merge"]) == ("demo", "r1", False), posted
+        expect(sheet.get_by_role("radio", name="직접 머지")).not_to_be_checked()
         assert body["decisions"] == {"R1": {"approve": True}, "R2": {"edit": "합계는 달마다 따로 보여라"}, "E1": {"approve": True},
                                      "E2": {"approve": True}, "T1": {"approve": True}}, body
         assert body["reading"]["opened"] == [FOLD] and body["reading"]["seconds"] > 0, body
@@ -275,11 +278,14 @@ def main():
         summary.get_by_text("전체 시트의 항목 5개").click()
         summary.locator("[data-item=R2]").get_by_role("button", name="승인").click()
         summary.get_by_text("전체 설계 시트", exact=True).click()
+        expect(send).to_be_disabled()
+        summary.get_by_role("radio", name="자동 머지 허용").check()
         expect(send).to_be_enabled()
         with posting(page):
             send.click()
         repo, act, body = posted[-1]
         assert (repo, act, body["source"], body["rest"]) == ("demo", "r1", "s" * 64, True), body
+        assert body["slice_merge"] is True
         assert body["lines"] == {"R2": {"edit": "지난 달도 바로 보여라"}}, body
         assert body["decisions"] == {"E1": {"edit": "월 합계를 함께 돌려라"}, "R2": {"approve": True}}, body
         assert body["reading"]["opened"] == ["전체 시트의 항목", "전체 설계 시트"], body
@@ -1606,6 +1612,183 @@ def board_and_ui_reuse():
           "[화면 개선] compare/refine/adopt pipeline without a before column")
 
 
+def slice_workflow():
+    """The brief, screen lane and rescue preview use the same fields as the isolated HTTP fixtures."""
+    plan = [{"id": f"S{n}", "title": title, "walking_skeleton": n == 1, "modules": [f"P{n}"],
+             "requirements": [f"R{n}"], "depends_on": [f"S{i}" for i in range(1, n)],
+             "verify": {"smoke": ["save"] if n == 1 else [], "measure": ["R2"] if n == 2 else []}}
+            for n, title in enumerate(("지출 등록", "월별 조회", "내보내기"), 1)]
+    review = run("budget", "r1", items=["S1", "S2", "S3"])
+    review["oneshot"].update(run="first", design={"slices": plan})
+    review["brief"] = {"source": "a" * 64, "lines": {"skeleton": ["S1"], "slice_merge": []},
+                       "confirm": [{"key": "skeleton", "text": "첫 조각에서 지출을 등록합니다."},
+                                   {"key": "slice_merge", "text": "백엔드 조각의 머지 방식을 정합니다."}]}
+    legacy = run("legacy", "build", stopped={"reason": "gate", "detail": "계약 검사 실패"})
+    views = {"budget": review, "legacy": legacy}
+    preview = {"digest": "old", "checkpoint": "b" * 40, "reason": "built_head", "blockers": [],
+               "core": plan[0], "follow_ups": [{**plan[1], "tests": ["T2"], "contract": ["test_month.rs"]}, plan[2]],
+               "files": ["api.yaml", "test_core.rs"]}
+    posted = []
+    hold = threading.Event()
+    hold.set()
+    fake = FastAPI()
+
+    def started(repo):
+        rows = [{**s, "status": "queued"} for s in plan]
+        rows[0].update(status="active", stage="build")
+        view = run(repo, "build", active_slice="S1")
+        view["oneshot"].update(slices=rows, active_slice="S1", run="first")
+        views[repo] = view
+        return view
+
+    @fake.api_route("/api/{path:path}", methods=["GET", "POST"])
+    async def api(path: str, request: Request):
+        if path == "mobile/status":
+            return {"local": True}
+        if path == "oneshot-specs":
+            fields = ("repo", "stage", "working", "stopped", "waits", "active_slice", "slice_stopped")
+            return {"specs": [{k: v[k] for k in fields if k in v} for v in views.values()]}
+        if path.startswith("oneshot/spec/"):
+            repo, _, action = path.removeprefix("oneshot/spec/").partition("/")
+            assert request.headers["x-project"] == repo
+            if request.method == "GET":
+                if action == "rescue":
+                    data = copy.deepcopy(preview)
+                    await asyncio.to_thread(hold.wait, 10)
+                    return data
+                return views[repo]
+            body = await request.json()
+            posted.append((repo, action, body))
+            if action == "r1":
+                view = started(repo)
+                view["oneshot"].update(auto_merge={"run": "first", "r1_round": 1})
+                return view
+            if action == "resume":
+                views[repo]["slice_stopped"] = False
+                views[repo]["oneshot"]["slices"][1].update(status="active", stopped=None)
+                return run(repo, "build")
+            if action == "rescue" and body == {"digest": "new"}:
+                return started(repo)
+            return JSONResponse({"detail": "체크포인트가 바뀌었습니다. 다시 확인하세요."}, status_code=409)
+        return fixture(path, request.method)
+
+    def pr(n):
+        return {"number": n, "url": f"https://github.com/o/budget/pull/{n}"}
+
+    with oneshot_window(fake) as page:
+        rail = page.get_by_role("navigation", name="원샷 실행")
+        budget = rail.get_by_role("button").filter(has_text="budget")
+        old = rail.get_by_role("button").filter(has_text="legacy")
+
+        def refresh():
+            page.evaluate("window.dispatchEvent(new Event('spec-changed'))")
+
+        sheet = page.get_by_role("region", name="R1 요약")
+        dag = sheet.get_by_role("list", name="조각 계획")
+        expect(dag.get_by_text("모듈 P1 · 요구 R1")).to_be_visible()
+        expect(dag.get_by_text("선행 조각 S1, S2")).to_be_visible()
+        dag.locator("summary").nth(1).click()
+        expect(dag.get_by_text("실측 R2")).to_be_visible()
+        automatic = sheet.get_by_role("radio", name="자동 머지 허용")
+        automatic.check()
+        old.click()
+        rescue = page.get_by_role("region", name="체크포인트로 조각 분리")
+        inspect = rescue.get_by_role("button", name=re.compile("미리보기"))
+        confirm = rescue.get_by_role("button", name="확인하고 조각 나누기")
+        inspect.click()
+        expect(confirm).to_be_visible()
+        budget.click()
+        expect(automatic).not_to_be_checked()
+        sheet.locator("[data-line=skeleton]").get_by_role("button", name="승인").click()
+        submit = sheet.get_by_role("button", name="요약대로 제출")
+        expect(submit).to_be_disabled()
+        automatic.check()
+        with posting(page):
+            submit.click()
+        repo, action, body = posted[-1]
+        assert (repo, action, body["slice_merge"], body["rest"]) == ("budget", "r1", True, True)
+        assert body["lines"] == {"skeleton": {"approve": True}, "slice_merge": {"approve": True}}
+        progress = page.get_by_role("region", name="백엔드 조각")
+        rows = progress.get_by_role("listitem")
+        expect(rows).to_have_text([re.compile(r"S1.*진행 중"), re.compile(r"S2.*대기"), re.compile(r"S3.*대기")])
+        expect(progress).to_contain_text("머지 후 S5")
+        expect(progress).to_contain_text("자동 머지")
+        view = views["budget"]
+        o = view["oneshot"]
+        first, second, third = o["slices"]
+        first.update(status="merged", pr=pr(201))
+        second.update(status="active")
+        o.update(stage="split", active_slice="", screen={"branch": "oneshot-initial"})
+        view.update(stage="split", active_slice="S2", working="split")
+        refresh()
+        expect(budget).to_contain_text("S2 · 기능 나누기")
+        expect(progress).to_contain_text("머지됨 · S5 화면 작업 열림")
+        expect(rows.nth(0).get_by_role("link", name="PR #201")).to_have_attribute("href", pr(201)["url"])
+        expect(rows.nth(1)).to_contain_text("진행 중")
+        second.update(status="paused", paused="F1")
+        o.update(fixes=[{"id": "F1", "slice": "S1", "title": "S1 수정 · 지출 등록", "resume_slice": "S2",
+                         "status": "review", "pr": pr(202)}])
+        view.update(active_slice="F1")
+        refresh()
+        expect(rows.nth(1)).to_contain_text("수정 대기")
+        expect(rows.nth(1).get_by_role("link", name="PR #202")).to_have_attribute("href", pr(202)["url"])
+        for width in (1600, 400):
+            page.set_viewport_size({"width": width, "height": 960})
+            assert progress.evaluate("el => el.scrollWidth <= el.clientWidth")
+            assert len(set(rows.evaluate_all("els => els.map(el => el.getBoundingClientRect().left)"))) == 1
+        page.set_viewport_size({"width": 1600, "height": 960})
+        o["fixes"][0].update(status="merged")
+        second.update(status="stopped", paused=None, stopped={"reason": "gate", "detail": "월별 검사 실패"})
+        view.update(active_slice="S2", slice_stopped=True)
+        refresh()
+        expect(budget).to_contain_text("S2 멈춤 · 기능 나누기")
+        expect(progress.get_by_text("월별 검사 실패")).to_be_visible()
+        expect(progress.get_by_role("link", name="PR #202")).to_have_count(0)
+        progress.get_by_role("button", name="S2 재개").click()
+        expect(rows.nth(1)).to_contain_text("진행 중")
+        expect(page.get_by_role("region", name="기능 나누기 진행")).to_be_visible()
+        second.update(status="merged", pr=pr(203))
+        third.update(status="active")
+        view.update(active_slice="S3")
+        refresh()
+        expect(rows.nth(1).get_by_role("link", name="PR #203")).to_have_attribute("href", pr(203)["url"])
+        expect(rows.nth(2)).to_contain_text("진행 중")
+
+        old.click()
+        expect(confirm).to_have_count(0)
+        hold.clear()
+        with page.expect_request("**/legacy/rescue"):
+            inspect.click()
+        legacy["oneshot"]["built_head"] = "b" * 40
+        refresh()
+        expect(inspect).to_be_visible()
+        with page.expect_response("**/legacy/rescue"):
+            hold.set()
+        preview["blockers"] = ["dirty.rs"]
+        inspect.click()
+        expect(rescue.get_by_role("alert")).to_have_text("dirty.rs")
+        expect(confirm).to_have_count(0)
+        rescue.get_by_role("button", name="취소").click()
+        preview["blockers"] = []
+        inspect.click()
+        rescue.get_by_text("S1에 가져올 파일", exact=False).click()
+        expect(rescue.get_by_text("test_core.rs", exact=False)).to_be_visible()
+        rescue.locator("summary").nth(1).click()
+        expect(rescue.get_by_text("계약 파일 test_month.rs")).to_be_visible()
+        assert not any(repo == "legacy" for repo, _, _ in posted)
+        confirm.click()
+        expect(page.get_by_text("체크포인트가 바뀌었습니다. 다시 확인하세요.")).to_be_visible()
+        expect(confirm).to_have_count(0)
+        assert posted[-1] == ("legacy", "rescue", {"digest": "old"})
+        preview["digest"] = "new"
+        inspect.click()
+        confirm.click()
+        expect(rescue).to_have_count(0)
+        expect(progress).to_contain_text("직접 머지")
+        assert posted[-1] == ("legacy", "rescue", {"digest": "new"})
+    print("PASS: R1 slice DAG and grant, ordered PRs, S5, targeted fix, resume, rescue cancellation, blockers, 409 and retry")
+
+
 def test_oneshot_browser():
     main()
     tracking()
@@ -1614,6 +1797,7 @@ def test_oneshot_browser():
     build_confirmation()
     measurement()
     board_and_ui_reuse()
+    slice_workflow()
 
 
 if __name__ == "__main__":

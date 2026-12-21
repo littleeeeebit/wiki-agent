@@ -442,6 +442,10 @@ def test_targeted_fix_merges_main_preserves_pins_and_rechecks(project, monkeypat
     write(path, "tests/test_s1_regression.py", "from app_s1 import VALUE\n\ndef test_fixed(): assert VALUE == 3\n")
     commit(path, "Fix the walking skeleton")
     fixed = checked_candidate(ns, monkeypatch, "F1")
+    view = ns.client.get(API).json()
+    assert view["active_slice"] == "F1" and view["oneshot"]["slices"][1]["status"] == "paused"
+    fix = view["oneshot"]["fixes"][0]
+    assert fix["pr"]["url"] == f"https://github.com/o/budget/pull/{fix['pr']['number']}"
     assert active()["run_cases"] == [["tests", "test_one", "test_s1.py"]]
     assert "run_cases" not in o()
     assert active()["smoke"]["stages"] == ["total"]
