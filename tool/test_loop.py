@@ -1247,7 +1247,7 @@ def test_review_diff_instructions_follow_astra_fallback_and_recovery(world, monk
     monkeypatch.setattr(chat, "fallback_available", lambda *_: True)
     guard = chat_session.guard
     monkeypatch.setattr(guard, "settings", lambda: dict(enabled=True, mode="fallback", fallback_model="sonnet",
-                                                        fallback_effort="high", max_codex_concurrent=1))
+                                                        fallback_effort="high"))
     states = iter(["healthy", "degraded_luna", "degraded_luna", "healthy"])
     monkeypatch.setattr(guard, "ensure_ready", lambda *a, **k: {"status": next(states)})
     finding = "[P1] a.txt:1 — wrong path"
