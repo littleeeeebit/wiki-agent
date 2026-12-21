@@ -13,6 +13,7 @@ import threading
 import time
 import uuid
 from pathlib import Path
+from unittest.mock import patch
 
 import pytest
 
@@ -134,18 +135,24 @@ def start(api, key: str = "survey-req-0001", mode: str = "simplify", roles: dict
 
 
 def settled(api, rid: str) -> dict:
-    for _ in range(600):
-        run = next((r for r in api.get("/api/refactors").json()["runs"] if r["id"] == rid), None)
-        if run is not None and run["state"] != "running":
-            return run
-        time.sleep(0.05)
-    raise AssertionError(f"the survey never settled: {run}")
+    # Listing runs resolves both Git roots. Wait outside the lock and read the API once.
+    with refactor._lock:
+        worker = refactor._workers.get(("proj", rid))
+    if worker is not None:
+        worker.thread.join(120)
+        assert not worker.thread.is_alive(), f"the survey worker never exited: {rid}"
+    run = next((r for r in api.get("/api/refactors").json()["runs"] if r["id"] == rid), None)
+    assert run is not None and run["state"] != "running", f"the survey never settled: {run}"
+    return run
 
 
 def test_a_survey_reads_only_its_base_and_ends_in_unstarted_cards(surveyed):
     api = client()
     head, tree = _git(surveyed, "rev-parse", "HEAD"), _git(surveyed, "status", "--porcelain")
-    run = settled(api, start(api).json()["id"])
+    rid = start(api).json()["id"]
+    with patch.object(api, "get", wraps=api.get) as read:
+        run = settled(api, rid)
+    read.assert_called_once_with("/api/refactors")
     assert run["state"] == "done" and run["phase"] == "done", run["stopped"]
     assert run["base"] == head and run["baseline"]["ok"] and run["baseline"]["failures"] == []
     assert set(run["pipelines"]) == {"orders", "billing"}
