@@ -276,7 +276,7 @@ def unless_stopped(run, repo: str, then):
         return None
 
     def next_turn():
-        if floor_stopped(repo, run):
+        if floor_stopped(repo, run) or getattr(run, "rescue_paused", False):
             return
         if run.halt.is_set() or runtime.stopping.is_set():
             oneshot_spec.store(repo).stop("restart" if runtime.stopping.is_set() else "block",

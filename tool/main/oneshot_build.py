@@ -109,7 +109,8 @@ class Turn(work.Run):
             with oneshot._lock:
                 current = store.get()
                 mine = (current.get("inflight") or {}).get("turn") == self.token
-                self.rescue_paused = mine and current.get("pause_for_rescue") and not current.get("slices")
+                self.rescue_paused = mine and self.checked and current.get("pause_for_rescue") and (
+                    current.get("working") not in ("research", "retell") and not current.get("slices"))
                 stop = self.end_fields(current, error) if mine else {}
                 store.put(**({"inflight": None} if mine else {}), **stop,
                           spend=charged(current.get("spend"), self.stage, self.codex,
@@ -834,10 +835,7 @@ def checked(path: Path, run, spec: dict, final: str):
     merged runs in the screen lane, so the check reads and writes the record the turn really belongs to."""
 
     with oneshot_slice.at(lane_of(spec, path)):
-        following = _checked(path, run, spec, final)
-        if callable(following):
-            return lambda: not getattr(run, "rescue_paused", False) and following()
-        return following
+        return _checked(path, run, spec, final)
 
 
 def _checked(path: Path, run, spec: dict, final: str):
@@ -1006,6 +1004,14 @@ def repinning(o):
     return bool(o.get("tests_head") or (rescue.get("adopt_drift") and o.get("active_slice") == rescue["core"]))
 
 
+def checkpoint_sheets(path, o):
+    # The approved sheet lists the planned names. Only the unchanged checkpoint copy is exempt.
+    rescue = o.get("rescue")
+    if not rescue or not rescue.get("adopt_drift") or o.get("active_slice") != rescue["core"]:
+        return set()
+    return {f for f in oneshot_spec.design_files(o) if f.endswith(".md")} - set(changed(path, rescue["from_head"]))
+
+
 def tested(path: Path, run, spec: dict, final: str = "") -> str:
     """The turn names its test command and files, and every planned test fails in that command's JUnit report
     because the application is not there yet: then the server writes the command into the adapter as the gate,
@@ -1035,7 +1041,8 @@ def tested(path: Path, run, spec: dict, final: str = "") -> str:
     tests = [t["test_name"].lower() for t in planned(spec)]
     mentions = lambda f: (path / f).is_file() and any(   # noqa: E731
         t in (path / f).read_bytes().decode("utf-8", "ignore").lower() for t in tests)
-    if loose := [f for f in moved if f not in runner["contract"] + runner["config"] and mentions(f)]:
+    declared_files = set(runner["contract"] + runner["config"]) | checkpoint_sheets(path, o)
+    if loose := [f for f in moved if f not in declared_files and mentions(f)]:
         return "계획 테스트 이름이 든 파일은 `contract` 에 적는다 — " + ", ".join(loose[:10])
     before = (snapshot(path, moved), head(path), moved)
     found = junit(path, run, spec, runner["command"])

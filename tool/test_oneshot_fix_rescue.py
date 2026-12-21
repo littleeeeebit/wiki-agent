@@ -86,7 +86,7 @@ def monolith(ns):
         paths.append(path)
         write(tree, path, f"#[test]\nfn {name}() {{ assert!(true); }}\n")
     design["tests"] = tests
-    write(tree, "docs/design/backend.md", "approved API")
+    write(tree, "docs/design/backend.md", oneshot_spec.sheet.sheet(original))
     write(tree, "docs/design/api.yaml", "approved")
     pins = commit(tree, "Pin all pipelines")
     for i in range(1, 4):
@@ -345,14 +345,16 @@ def test_rescue_rejects_missing_and_unmapped_without_consent(project):
     reject(ns, digest, "nextest::test_unknown")
 
 
-def running(ns, monkeypatch, drift=False):
+def running(ns, monkeypatch, drift=""):
     path = str(ns.tree)
     release = build.hold(work._busy, build.work_lock, path, "busy", kind="turn")
 
     def finish():
         with oneshot._lock:
-            if drift:
+            if drift == "plan":
                 oneshot_spec.saved(REPO, oneshot={"built_head": o()["tests_head"]})
+            elif drift == "files":
+                write(ns.tree, "notes.txt", "later")
             release()
         turn.finish()
 
@@ -364,18 +366,20 @@ def running(ns, monkeypatch, drift=False):
     return turn, worker
 
 
-@pytest.mark.parametrize("drift", [True, False])
+@pytest.mark.parametrize("drift", ["plan", "files", ""])
 def test_stop_and_apply_verifies_live_token_and_plan_after_release(project, monkeypatch, drift):
     ns = project
     monolith(ns)
     turn, worker = running(ns, monkeypatch, drift)
+    if drift == "files":
+        write(ns.tree, "notes.txt", "first")
     before = spec()
     plan = ns.client.get(RESCUE).json()
     assert spec() == before and not plan["blockers"] and plan["files"]
     assert plan["active_turn"] == {"running": True, "working": "build", "turn": turn.token,
                                   "can_stop": True, "pause_pending": False}
     assert plan["defaults"] == {"slice_merge": True, "close_pr1": True}
-    body = {"digest": plan["digest"]}
+    body = {"digest": plan["digest"], "commit_dirty": drift == "files"}
     assert ns.client.post(RESCUE, json=body).status_code == 409
     body.update(mode="stop_and_apply", turn="stale")
     assert ns.client.post(RESCUE, json=body).status_code == 409 and not turn.halt.is_set()
@@ -447,6 +451,81 @@ def test_rescue_timeout_cannot_cut_a_busy_checkout(project, monkeypatch):
     worker.join(5)
 
 
+@pytest.mark.parametrize("stage", ["measure", "conflict"])
+def test_rescue_resume_returns_to_owner_decision(project, stage):
+    ns = project
+    monolith(ns)
+    oneshot_spec.saved(REPO, oneshot={"stage": stage, "working": "review" if stage == "conflict" else stage,
+                                     "fix": None, "measures": [], "conflicts": [{"key": "sum", "area": "sum"}]})
+    assert ns.client.post(RESCUE + "/pause", json={"pause": True}).status_code == 200
+    store = oneshot_spec.store(REPO)
+    assert oneshot_spec.pause_worker(store) and o()["stopped"]["reason"] == "rescue"
+    result = ns.client.post(API + "/resume")
+    assert result.status_code == 200, result.text
+    oneshot_spec.idle(o(), stage)
+    assert not result.json().get("stopped") and not ns.sent and not ns.remote.calls
+    if stage == "measure":
+        with patch.object(oneshot_measure, "measuring", return_value=(spec(), measure_plan(8123), "")), \
+                patch.object(oneshot_measure, "launch", return_value=None) as launch:
+            response = ns.client.post(API + "/measure/start", json={"head": o()["built_head"]})
+            assert response.status_code == 200, response.text
+            launch.assert_called_once()
+    else:
+        ns.client.app.include_router(oneshot_review.router)
+        body = {"head": o()["reviews"][-1]["head"], "rulings": {"sum": {"keep": "build"}}}
+        with patch.object(oneshot_review, "begin") as begin:
+            response = ns.client.post(API + "/conflict", json=body)
+            assert response.status_code == 200 and not o()["conflicts"], response.text
+            begin.assert_called_once_with(REPO)
+
+
+@pytest.mark.parametrize("working", ["research", "retell"])
+def test_rescue_pause_at_worker_handoff_releases_without_sending(project, working, monkeypatch):
+    ns = project
+    monolith(ns)
+    turn, worker = running(ns, monkeypatch)
+    turn.checked = True
+    research = {"state": "done", "rounds": [{"word": "repair"}],
+                "auto": {"kind": "check", "stage": "tests", "why": "retry"}}
+    oneshot_spec.saved(REPO, oneshot={"working": working, "research": research})
+    assert ns.client.post(RESCUE + "/pause", json={"pause": True}).status_code == 200
+    worker.start()
+    worker.join(5)
+    assert o()["working"] == working and o()["pause_for_rescue"]
+    with patch.object(build, "send") as send, patch.object(oneshot_tell, "rewritten", return_value=("tests", "next")):
+        if working == "retell":
+            oneshot_tell.retell(REPO)
+        else:
+            build.oneshot_escalate.resumed(REPO)
+        send.assert_not_called()
+    assert o()["stopped"]["reason"] == "rescue" and not o()["working"] and not o()["pause_for_rescue"]
+    assert str(ns.tree) not in work._busy
+
+
+@pytest.mark.parametrize("live", [False, True])
+def test_rescue_commit_requires_previewed_paths_and_contents(project, monkeypatch, live):
+    ns = project
+    monolith(ns)
+    head = git(ns.tree, "rev-parse", "HEAD")
+    body = {"commit_dirty": True}
+    if live:
+        turn, worker = running(ns, monkeypatch)
+        body.update(mode="stop_and_apply", turn=turn.token)
+    try:
+        for name, content in [("notes.txt", "first"), ("notes.txt", "other"),
+                              ("src/p1/worker.rs", "changed"), ("src/p1/worker.rs", "updated")]:
+            plan = ns.client.get(RESCUE).json()
+            write(ns.tree, name, content)
+            result = ns.client.post(RESCUE, json={**body, "digest": plan["digest"]})
+            assert result.status_code == 409 and not o().get("slices") and not ns.remote.calls
+            assert git(ns.tree, "rev-parse", "HEAD") == head and not git(ns.tree, "diff", "--cached", "--name-only")
+            assert not live or not turn.halt.is_set()
+    finally:
+        if live and not worker.ident:
+            worker.start()
+            worker.join(5)
+
+
 @pytest.mark.parametrize("commit_dirty", [False, True])
 def test_rescue_dirty_tree_is_separate_from_checkpoint(project, commit_dirty):
     ns = project
@@ -454,6 +533,8 @@ def test_rescue_dirty_tree_is_separate_from_checkpoint(project, commit_dirty):
     write(ns.tree, "untracked/input.txt", "local")
     plan = ns.client.get(RESCUE).json()
     assert not plan["blockers"] and plan["warnings"]["dirty"] == ["?? untracked/input.txt"]
+    if not commit_dirty:
+        write(ns.tree, "untracked/input.txt", "later")
     ns.prs[1]["close_error"] = True
     result = ns.client.post(RESCUE, json={"digest": plan["digest"], "commit_dirty": commit_dirty,
                                           "slice_merge": False, "close_pr1": commit_dirty})
@@ -468,6 +549,7 @@ def test_rescue_dirty_tree_is_separate_from_checkpoint(project, commit_dirty):
         assert git(ns.tree, "show", "HEAD:untracked/input.txt") == "local"
         assert "close refused" in result.json()["oneshot"]["rescue"]["pr1_close_error"]
     else:
+        assert (ns.tree / "untracked/input.txt").read_text(encoding="utf-8") == "later"
         assert not any(c[2] in ("comment", "close") for c in ns.remote.calls)
 
 
@@ -517,9 +599,20 @@ def test_adopt_drift_repins_core_from_the_checkpoint(project, monkeypatch):
     monkeypatch.setattr(build, "junit", lambda *args: found)
     with oneshot_slice.at("S1"):
         current = oneshot_spec.spec_of(REPO)
+        check_sheet_exemption(tree, current, first["contract"])
         assert not build.tested(tree, Turn(), current, told(first["contract"]))
+        assert set(active()["contract"]) == set(first["contract"])
         assert active()["tests_head"] == git(tree, "rev-parse", "HEAD") and active()["stage"] == "build"
         assert len(active()["cases"]) == len(found)
+
+
+def check_sheet_exemption(tree, current, contract):
+    sheet = tree / "docs/design/backend.md"
+    original = sheet.read_bytes()
+    assert b"test_pipeline_0" in original
+    sheet.write_bytes(original + b"\nEdited during tests\n")
+    assert "docs/design/backend.md" in build.tested(tree, Turn(), current, told(contract))
+    sheet.write_bytes(original)
 
 
 def reject(ns, digest, item):

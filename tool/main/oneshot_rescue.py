@@ -3,6 +3,7 @@
 import hashlib
 import json
 import re
+import stat
 import subprocess
 import time
 from graphlib import TopologicalSorter
@@ -300,8 +301,30 @@ def ordered_slices(rows, design, requirements):
     return [{**rows[s["id"]], **s} for s in slices]
 
 
-def dirty_paths(tree):
-    return git(tree, "-c", "core.quotepath=false", "status", "--porcelain", "-uall").splitlines()
+def digest(value):
+    return hashlib.sha256(json.dumps(value, sort_keys=True).encode()).hexdigest()
+
+
+def file_state(path):
+    try:
+        mode = path.lstat().st_mode
+    except FileNotFoundError:
+        return None
+    if stat.S_ISLNK(mode):
+        return mode, str(path.readlink())
+    if not stat.S_ISREG(mode):
+        raise ValueError(str(path))
+    with path.open("rb") as stream:
+        return mode, hashlib.file_digest(stream, "sha256").hexdigest()
+
+
+def dirty_snapshot(tree):
+    entries = git(tree, "status", "--porcelain", "--no-renames", "-z", "-uall").split("\0")[:-1]
+    try:
+        # Staging changes the status columns, but must preserve the exact paths and contents.
+        return entries, digest({entry[3:]: file_state(tree / entry[3:]) for entry in entries})
+    except (ValueError, OSError):
+        return entries, ""   # Unreadable files still allow a split that leaves the checkout untouched.
 
 
 def preview(spec, root, options):
@@ -313,11 +336,12 @@ def preview(spec, root, options):
               "modules": [m["id"] for m in design.get("modules") or design.get("api") or []],
               "available_files": [], "placements": {}, "needs_repin": False,
               "defaults": {"slice_merge": True, "close_pr1": bool(o.get("pr1"))}}
+    dirty = ""
     try:
         validate(spec, root, tree, errors)
         if not tree.is_dir():
             raise ValueError(str(tree))
-        warnings["dirty"] = dirty_paths(tree)
+        warnings["dirty"], dirty = dirty_snapshot(tree)
         if base := spec.get("start_head"):
             if not re.fullmatch("[0-9a-f]{40,64}", base) or specs.sh(
                     ["git", "merge-base", "--is-ancestor", base, "refs/heads/main"], tree).returncode:
@@ -334,7 +358,7 @@ def preview(spec, root, options):
                                     "contract", "runner", "runner_root", "gate", "pr1")}
     structure = {k: v for k, v in result.items() if k not in ("active_turn", "warnings", "blockers")}
     payload = [spec["repo"], spec["worktree"], spec.get("start_head"), spec.get("requirements"), inputs, structure]
-    result["digest"] = hashlib.sha256(json.dumps(payload, sort_keys=True).encode()).hexdigest()
+    result["digest"] = digest(payload) + "." + dirty
     return result
 
 
@@ -445,8 +469,11 @@ def confirmed(spec, root, body):
     plan = preview(spec, root, body)
     if plan["blockers"]:
         raise HTTPException(409, plan["blockers"])
-    if body.digest != plan["digest"]:
+    if not re.fullmatch(r"[0-9a-f]{64}\.(?:[0-9a-f]{64})?", body.digest) or (
+            body.digest.partition(".")[0] != plan["digest"].partition(".")[0]):
         raise HTTPException(409, "실행 기록이나 체크포인트가 바뀌었습니다. 다시 확인하세요.")
+    if body.commit_dirty and (body.digest != plan["digest"] or body.digest.endswith(".")):
+        raise HTTPException(409, "커밋할 파일이 바뀌었거나 읽을 수 없습니다. 다시 확인하세요.")
     return plan
 
 
@@ -474,9 +501,23 @@ def stop_turn(repo, root, body):
         if active["turn"] and active["turn"] != body.turn:
             raise HTTPException(409, "작업 턴이 바뀌었습니다.")
         if not active["running"]:
-            return plan
+            return
         time.sleep(0.05)
     raise HTTPException(409, "작업 턴이 아직 끝나지 않았습니다. 잠시 뒤 다시 확인하세요.")
+
+
+def commit_changes(tree, plan):
+    entries, expected = dirty_snapshot(tree)
+    if not expected or expected != plan["digest"].partition(".")[2] or entries != plan["warnings"]["dirty"]:
+        raise HTTPException(409, "커밋할 파일이 바뀌었습니다.")
+    paths = [entry[3:] for entry in entries if entry[1] != " "]
+    for start in range(0, len(paths), 32):
+        git(tree, "--literal-pathspecs", "add", "-A", "--", *paths[start:start + 32])
+    staged, actual = dirty_snapshot(tree)
+    if actual != expected or any(entry[1] != " " for entry in staged):
+        raise HTTPException(409, "커밋할 파일이 바뀌었습니다.")
+    git(tree, "commit", "-m", "WIP: Preserve monolithic work before splitting backend slices")
+    return git(tree, "rev-parse", "HEAD")
 
 
 def cut(spec, root, plan, body):
@@ -488,11 +529,7 @@ def cut(spec, root, plan, body):
                 or git(root, "rev-parse", "refs/heads/main") != plan["base"]):
             raise HTTPException(409, "실행 기록이나 작업트리가 바뀌었습니다.")
         if body.commit_dirty and plan["warnings"]["dirty"]:
-            if dirty_paths(tree) != plan["warnings"]["dirty"]:
-                raise HTTPException(409, "커밋할 파일이 바뀌었습니다.")
-            git(tree, "add", "-A")
-            git(tree, "commit", "-m", "WIP: Preserve monolithic work before splitting backend slices")
-            plan["head"] = git(tree, "rev-parse", "HEAD")
+            plan["head"] = commit_changes(tree, plan)
         migrate(spec, root, plan, body)
     except (ValueError, OSError, RuntimeError, subprocess.SubprocessError) as exc:
         raise HTTPException(409, str(exc)) from exc
@@ -504,14 +541,13 @@ def cut(spec, root, plan, body):
 def apply(repo: str, body: Apply):
     spec = oneshot_spec.spec_of(repo)
     root = Path(specs.channels.repo_for(spec["repo"]))
-    prior = stop_turn(repo, root, body) if body.mode == "stop_and_apply" else None
+    if body.mode == "stop_and_apply":
+        stop_turn(repo, root, body)
     with oneshot._lock:
         spec = oneshot_spec.spec_of(repo)
         plan = confirmed(spec, root, body)
-        if active_turn(spec)["running"] or (not prior and body.turn):
+        if active_turn(spec)["running"] or (body.mode == "now" and body.turn):
             raise HTTPException(409, "작업 턴이 진행 중이거나 바뀌었습니다.")
-        if prior and body.commit_dirty and prior["warnings"]["dirty"] != plan["warnings"]["dirty"]:
-            raise HTTPException(409, "커밋할 파일이 바뀌었습니다.")
         cut(spec, root, plan, body)
     with oneshot_slice.at("S1"):
         try:

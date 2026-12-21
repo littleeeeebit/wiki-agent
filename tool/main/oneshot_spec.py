@@ -340,6 +340,8 @@ def rescue_stop(o):
 def pause_worker(store):
     with oneshot._lock:
         o = store.get()
+        if (o.get("stopped") or {}).get("reason") == "rescue":
+            return True
         if not o.get("pause_for_rescue") or o.get("slices"):
             return False
         store.put(**rescue_stop(o))

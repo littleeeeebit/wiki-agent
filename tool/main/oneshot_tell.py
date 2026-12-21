@@ -578,6 +578,8 @@ def retell(repo: str) -> None:
             return
         try:
             sent = rewritten(repo)
+            if oneshot_spec.pause_worker(store):
+                sent = None
         except BaseException:
             release()
             raise
