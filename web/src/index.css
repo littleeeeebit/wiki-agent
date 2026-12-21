@@ -689,7 +689,16 @@ html[data-native-shell="android"]:is([data-mobile-layout="portrait"], [data-mobi
 .architecture-diagram :is([data-kind=terminal],[data-kind=checklist]) {--tone:var(--progress)}
 .architecture-diagram [data-kind=event] {--tone:var(--wait)}
 .architecture-diagram g.node[data-kind] > rect.label-container {rx:12px}
-.architecture-diagram .edgeLabel rect.background {rx:5px}
+.architecture-diagram path.flowchart-link[data-from] {stroke:var(--ui-accent)!important;stroke-width:2.2px!important}
+.architecture-diagram path.flowchart-link[data-route] {stroke:var(--ui-progress)!important;stroke-width:2px!important}
+.architecture-diagram path.flowchart-link[data-route=feedback] {stroke:var(--ui-add)!important}
+.architecture-diagram [data-from] {transition:opacity .12s}
+.architecture-diagram [data-from].dimmed {opacity:.25}
+.architecture-diagram path.flowchart-link.connected {stroke-width:3.6px!important}
+.architecture-diagram .edgeLabel rect.background {rx:6px;fill:var(--ui-surface)!important;fill-opacity:1!important;stroke:var(--ui-border)!important;opacity:1!important}
+.architecture-diagram .edgeLabel text {fill:var(--ui-ink)!important}
+.architecture-diagram .edgeLabel.connected rect.background {stroke:var(--ui-accent)!important;stroke-width:2px}
+.architecture-diagram .detail-hint {font-size:14px!important;font-weight:650;fill:var(--ui-accent)!important}
 .architecture-diagram .edgeLabel {pointer-events:none}
 .pipeline-content {display:grid;gap:16px;grid-template-columns:minmax(0,2.25fr) minmax(260px,1fr)}
 .pipeline-content .architecture-diagram {height:clamp(360px,50dvh,620px)}

@@ -1271,6 +1271,17 @@ def measurement():
         first = panel.locator("g[data-node=first]")
         expect(first).to_have_attribute("data-state", "root_cause", timeout=15000)
         expect(first).to_contain_text("지표 1개 실패")
+        hint = first.locator(".detail-hint")
+        expect(hint).to_contain_text("세부")
+        expect(hint).to_be_visible()
+        assert first.evaluate("""node => {
+            const card = node.querySelector('rect.label-container').getBoundingClientRect()
+            const hint = node.querySelector('.detail-hint').getBoundingClientRect()
+            return hint.top >= card.top && hint.right <= card.right &&
+                hint.bottom < node.querySelector('g.label').getBoundingClientRect().top
+        }""")
+        expect(panel.locator("g[data-node=output] .detail-hint")).to_have_count(0)
+        expect(panel.locator("path[data-from=first][data-to=output]")).to_have_css("stroke-width", "3.6px")
         assert chapter_reads[-1] == "4", chapter_reads
         svg = panel.locator(".architecture-diagram svg").first
         previous_id = svg.get_attribute("id")
@@ -1592,7 +1603,7 @@ def board_and_ui_reuse():
           "[화면 개선] compare/refine/adopt pipeline without a before column")
 
 
-if __name__ == "__main__":
+def test_oneshot_browser():
     main()
     tracking()
     phone_round()
@@ -1600,3 +1611,7 @@ if __name__ == "__main__":
     build_confirmation()
     measurement()
     board_and_ui_reuse()
+
+
+if __name__ == "__main__":
+    test_oneshot_browser()
