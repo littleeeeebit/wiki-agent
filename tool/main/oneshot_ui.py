@@ -21,6 +21,7 @@ from . import (
     channels,
     oneshot,
     oneshot_build,
+    oneshot_critique,
     oneshot_front,
     oneshot_front_build,
     oneshot_review,
@@ -289,6 +290,11 @@ def summarize(spec: dict, out: dict) -> dict:
     return out
 
 
+def adopted_shot(repo: str, run_id: str, name: str) -> Path | None:
+    return oneshot_spec.within(ui_improve.RUNS, repo, run_id, "adopted", name)
+
+
+oneshot_critique.ADOPTED_SHOT = adopted_shot
 oneshot_front.WEBAPP_BOARD = start_webapp_board
 oneshot_spec.VIEWS.append(extra)
 oneshot_spec.SUMMARIES.append(summarize)

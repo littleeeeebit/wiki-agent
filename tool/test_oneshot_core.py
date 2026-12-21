@@ -120,7 +120,7 @@ def test_a_valid_core_passes_and_a_web_block_is_not_one():
     sheet.checked(sheet.parsed(DESIGN, "android"), REQS, GLOSSARY, {}, "android")
     with pytest.raises(ValueError, match="oneshot-modules"):
         sheet.parsed({"oneshot-api": []}, "android")
-    assert sheet.blocks("android") == "oneshot-modules,oneshot-outside,oneshot-assumptions,oneshot-tests"
+    assert sheet.blocks("android") == "oneshot-modules,oneshot-outside,oneshot-assumptions,oneshot-tests,oneshot-slices"
     # A case finds its planned test by name, so no two planned tests share one.
     twin = {**DESIGN["oneshot-tests"][0], "id": "T2", "then": "다른 결과"}
     with pytest.raises(ValueError, match="`test_name` 이 겹친다"):

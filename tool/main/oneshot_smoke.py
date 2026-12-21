@@ -19,14 +19,12 @@ from pathlib import Path, PurePosixPath
 from common import masked
 
 from . import oneshot_build, oneshot_measure_app as product, oneshot_spec, specs
+from .oneshot_eval_view import SMOKE_DONE as DONE, SMOKE_KEYS as LAST_KEYS
 
 import gpu_queue
 
 SID = re.compile(r"[a-z][a-z0-9_]{0,40}")
 MAX_MINUTES = 60
-DONE = ".smoke-done"   # written last into a stage's output: a stage cut halfway is never reused
-# Let status polls check the same keys without launching Git or the product.
-LAST_KEYS: dict[str, tuple] = {}
 SKIPPED = ("docs/", ".wiki/")   # no stage reads them; `.wiki/measure.json`'s commands are hashed on their own
 
 
@@ -125,7 +123,7 @@ def stages(path, run, spec, plan, env, hide, halt) -> str:
                                                   and x["env"] == revision["env"] for x in plan["inputs"]):
                 specs.note(run, f"서버 스모크 환경에 {revision['id']} ({revision['env']}) 적용 · 변경 시각 "
                                 + time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(revision["ts"])))
-        LAST_KEYS[spec["repo"]] = (head, revision, dict(zip((s["id"] for s in smoke["stages"]), stage_keys)))
+        LAST_KEYS[folder] = (head, revision, dict(zip((s["id"] for s in smoke["stages"]), stage_keys)))
         data = product.folder(spec) / "data"
         data.mkdir(parents=True, exist_ok=True)
         with gpu_queue.launched("smoke", halt, say=lambda line: specs.note(run, line), **smoke.get("resources", {})):

@@ -50,6 +50,25 @@ def word(spec: dict, value: dict) -> str:
         "하지 않을 것:\n" + "\n".join(f"- {x}" for x in out) if out else "") if part)
 
 
+def proposal_text(spec: dict, last: dict, text: str) -> tuple[str, dict]:
+    if last.get("source") == "pin-check" and text:
+        count = len(last["answer"]["value"]["changes"])
+        return (f"고정 계약 파일 {count}개의 변경을 계약 테스트 단계에서 검토합니다. "
+                "아래 전체 파일 목록과 내용 해시에 대한 검토를 승인합니다."), {"pin_details": text}
+    if len(text) <= MAX_PROPOSAL:
+        return text, {}
+    saved = last.get("proposal_edit") or {}
+    if saved.get("source") != text:
+        saved = {}
+    if saved.get("text"):
+        return saved["text"], {"editing": "ready", "original": text}
+    if (spec["repo"], last["ts"]) in oneshot_proposal_edit.ACTIVE:
+        return text, {"editing": "running"}
+    if saved.get("error"):
+        return text, {"editing": "failed", "edit_error": saved["error"]}
+    return text, {"editing": "needed"}
+
+
 def builder_changed(o: dict, since: float) -> bool:
     switched = o.get("switched") or {}
     return switched.get("ts", 0) > since and "build" in (switched.get("roles") or [])
@@ -81,24 +100,7 @@ def proposal(spec: dict) -> dict | None:
     else:
         escalation = last.get("escalation") or {}
         condition = str(escalation.get("condition") or escalation.get("conflict") or "")
-    edit = {}
-    if last.get("source") == "pin-check" and text:
-        edit = {"pin_details": text}
-        text = (f"고정 계약 파일 {len(answer['value']['changes'])}개의 변경을 계약 테스트 단계에서 검토합니다. "
-                "아래 전체 파일 목록과 내용 해시에 대한 검토를 승인합니다.")
-    elif len(text) > MAX_PROPOSAL:
-        saved = last.get("proposal_edit") or {}
-        if saved.get("source") != text:
-            saved = {}
-        if saved.get("text"):
-            edit = {"editing": "ready", "original": text}
-            text = saved["text"]
-        elif (spec["repo"], last["ts"]) in oneshot_proposal_edit.ACTIVE:
-            edit = {"editing": "running"}
-        elif saved.get("error"):
-            edit = {"editing": "failed", "edit_error": saved["error"]}
-        else:
-            edit = {"editing": "needed"}
+    text, edit = proposal_text(spec, last, text)
     new_input = False
     if answer["value"].get("scope") == "maintenance" and text:
         candidate = maintenance_request(spec, text)

@@ -30,7 +30,7 @@ from common.budget import Budget, Cancelled, Exhausted
 from common.paths import RAW
 from workspace import adopt, base_branch, checkout, folder_for, holder, merged, remove, worktrees
 
-from . import (channels, connect, decisions, handoff, knowledge, maintenance, oneshot_profile, pr_text, prerequisite_review, query,
+from . import (channels, connect, decisions, handoff, knowledge, maintenance, oneshot_profile, oneshot_slice, pr_text, prerequisite_review, query,
                refactor_run, release_setup, review_contract, runtime, specs, sweep, update, verification, work)
 from .query import ROOT, _lock, current_repo, hold, project, streaming
 from .chat_attachments import adoption_verifier
@@ -2426,8 +2426,7 @@ def pruned(repo: Path, branch: str, approved: str) -> str:
     """The remote branch goes only while it still stands on the merged
     commit. Deleted unconditionally, a push made after the merge was lost."""
 
-    done = specs.sh(["git", "push", f"--force-with-lease=refs/heads/{branch}:{approved}", "origin",
-                     "--delete", branch], repo, 120)
+    done = specs.delete_remote_branch(repo, branch, approved)
     if not done.returncode:
         return f"원격 브랜치 `{branch}` 를 지웠다"
     if "remote ref does not exist" in (done.stderr or ""):
@@ -3466,6 +3465,17 @@ def by_pr(name: str) -> dict[int, dict]:
     return {s["pr"]["number"]: s for s in specs.listing(name) if s.get("pr")}
 
 
+def slice_blocked(name: str, number: int, branch: str = "") -> str:
+    """Why Review Loop never lists or takes this pull request, or empty: a oneshot run's slice or
+    targeted-fix pull request (`oneshot_slice.loop_excluded`), by its number or its branch."""
+
+    try:
+        runs = specs.listing(name)
+    except Exception:   # noqa: BLE001 — an unreadable list refuses nothing; the take's own read decides
+        return ""
+    return oneshot_slice.loop_excluded(runs, number, branch or "")
+
+
 def unlinked(repo: Path, branch: str) -> dict | None:
     """A manually published task PR still belongs to its existing spec."""
     matches = [s for s in specs.listing(repo.name) if not s.get("pr")
@@ -3531,6 +3541,8 @@ def prs() -> dict:
         return {"project": name, "rows": [], "error": specs.said(done)}
     known, rows = by_pr(name), []
     for row in json.loads(done.stdout):
+        if slice_blocked(name, row["number"], row["headRefName"]):
+            continue   # a oneshot run's slice or fix PR is never listed, whatever the run's stage
         if oneshot_profile.in_run(spec := known.get(row["number"]) or (   # a fork's same-named branch is not ours
                 None if row.get("isCrossRepository") else unlinked(repo, row["headRefName"]))):
             continue   # an unfinished Oneshot's PR is not listed at all; dispatch checks it again
@@ -3570,6 +3582,16 @@ def named(repo: Path, spec: dict, cell: dict | None) -> dict:
     return spec
 
 
+def _environment(repo: Path, spec: dict, environment: str) -> dict:
+    """The implementation environment chosen for this review, refused once the review has started."""
+
+    if environment == "local" or environment == spec.get("implementation_environment", "local"):
+        return spec
+    if counted(spec):
+        raise HTTPException(409, "이미 시작한 리뷰의 구현 환경을 바꾸지 않는다")
+    return specs.update(repo.name, spec["id"], implementation_environment=environment)
+
+
 def take(repo: Path, n: int, environment: str = "local", cell: dict | None = None) -> str:
     """One pull request into a loop: a stopped spec goes on; one without a
     spec gets its worktree from the pull request's branch, and a spec."""
@@ -3584,10 +3606,7 @@ def take(repo: Path, n: int, environment: str = "local", cell: dict | None = Non
         view = gh_or_502(repo, ["pr", "view", str(n), "--json", "body"])
         if verification.cloud(spec) or "```cloud-handoff" in (view.get("body") or ""):
             environment = "claude-cloud"
-        if environment != "local" and environment != spec.get("implementation_environment", "local"):
-            if counted(spec):
-                raise HTTPException(409, "이미 시작한 리뷰의 구현 환경을 바꾸지 않는다")
-            spec = specs.update(repo.name, spec["id"], implementation_environment=environment)
+        spec = _environment(repo, spec, environment)
         if spec["state"].startswith("PR #"):
             kick(repo.name, spec["id"])
             return spec["id"]
@@ -3600,6 +3619,8 @@ def take(repo: Path, n: int, environment: str = "local", cell: dict | None = Non
         return proceed(repo, spec, "")["id"]
     view = gh_or_502(repo, ["pr", "view", str(n), "--json",
                             "number,title,body,headRefName,headRefOid,baseRefName,isCrossRepository,url"])
+    if why := slice_blocked(repo.name, n, view.get("headRefName") or ""):
+        raise HTTPException(409, why)
     if view.get("isCrossRepository"):
         raise HTTPException(409, "포크 — 푸시할 곳이 없다")
     if "```cloud-handoff" in (view.get("body") or ""):

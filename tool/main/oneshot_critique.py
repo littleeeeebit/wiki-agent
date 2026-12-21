@@ -32,6 +32,7 @@ SEVERITIES = ("high", "medium", "low")
 STATES = ("full", "empty", "error", "loading")   # the order the critic sees them in
 MAX_ROUNDS = 6
 MAX_IMAGES = 24
+ADOPTED_SHOT = None   # registered by oneshot_ui alongside the webapp board
 SHOT = re.compile(r"S[1-9]\d*-(desktop|phone|window)-(empty|full|loading|error)\.png")
 
 router = APIRouter()
@@ -68,12 +69,11 @@ def pictures(spec: dict, n: int) -> tuple[list[Path], list[str]]:
     names = [f"{s['id']}-{v}-{state}.png" for state in STATES for s in o["front"]["screens"] for v in views]
     refs = {}
     if ui := o["front"].get("ui_improve"):
-        from . import ui_improve
         full = len(views) * len(o["front"]["screens"])
         for s in o["front"]["screens"]:
             for v in views:
                 ref = f"{s['id'][1:]}-{1920 if v == 'desktop' else 375}.png"
-                refs[ref] = oneshot_spec.within(ui_improve.RUNS, ui.get("repo", spec["repo"]), ui["run_id"], "adopted", ref)
+                refs[ref] = ADOPTED_SHOT(ui.get("repo", spec["repo"]), ui["run_id"], ref) if ADOPTED_SHOT else None
         names[full:full] = refs
     found = {name: refs[name] if name in refs else oneshot_spec.within(base, "build", f"r{n}", name)
              for name in names[:MAX_IMAGES]}
@@ -241,7 +241,17 @@ def judged(repo: str, store, spec: dict, look: dict, found: list[dict], kind: st
                                              "working": front_build.STAGE,
                                              "fix": {"who": "An independent read-only critic judged the screenshots",
                                                      "findings": todo}})
-    return lambda: oneshot_build.send(repo, front_build.STAGE, front_turn(spec))   # `saved` retired the look's mask
+    # `saved` retired the look's mask; the new build turn starts on the screen branch synced with `main`.
+    return lambda: fix_turn(repo)
+
+
+def fix_turn(repo: str) -> bool:
+    """The screen branch merged with `main` when clean, then the build turn carrying the critic's fixes."""
+
+    if not oneshot_build.screen_sync(repo):
+        return False
+    oneshot_build.send(repo, front_build.STAGE, front_turn(oneshot_spec.spec_of(repo)))
+    return True
 
 
 def opening(o: dict) -> dict:
@@ -474,7 +484,8 @@ def decide(repo: str, body: Decisions) -> dict:
         if after["stage"] == oneshot_pr.STAGE and not after.get("stopped"):   # outside the lock: the turn takes the worktree's hold
             oneshot_pr.begin(repo)
         return oneshot_spec.view(oneshot_spec.spec_of(repo))
-    oneshot_build.send(repo, front_build.STAGE, front_turn(spec))
+    if oneshot_build.screen_sync(repo):
+        oneshot_build.send(repo, front_build.STAGE, front_turn(oneshot_spec.spec_of(repo)))
     return oneshot_spec.view(oneshot_spec.spec_of(repo))
 
 

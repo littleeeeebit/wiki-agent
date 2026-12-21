@@ -163,8 +163,19 @@ def run(data: dict, command: str, cwd: Path, timeout: int, *,
         shutil.rmtree(cmd_tmp, ignore_errors=True)
 
 
+def _pipe_chunks(stream, startup_warning):
+    if startup_warning:
+        expected = startup_warning.encode("utf-8")
+        while (line := stream.readline(len(expected) + 2)) in (expected + b"\n", expected + b"\r\n"):
+            continue
+        if line:
+            yield line
+    yield from iter(lambda: stream.read(4096), b"")
+
+
 def _spawn_confined(win: Windows, sid: str, argv: list[str], cwd: Path, env: dict[str, str], *,
-                    timeout: int, low_token: bool, permit, on_output=None, capabilities=None) -> tuple[int, str]:
+                    timeout: int, low_token: bool, permit, on_output=None, capabilities=None,
+                    startup_warning: str | None = None) -> tuple[int, str]:
     import msvcrt
 
     win.k.CreatePipe.argtypes = [c.c_void_p, c.c_void_p, c.c_void_p, w.DWORD]
@@ -253,7 +264,7 @@ def _spawn_confined(win: Windows, sid: str, argv: list[str], cwd: Path, env: dic
 
             def pump(stream):
                 try:
-                    while data := stream.read(4096):
+                    for data in _pipe_chunks(stream, startup_warning if stream is streams[1] else None):
                         text = data.decode("utf-8", errors="replace")
                         with output_lock:
                             if size_box[0] < MAX_OUTPUT:

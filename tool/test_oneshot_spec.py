@@ -96,8 +96,10 @@ def replies(*texts):
 
 
 def on_sheet(**fields) -> oneshot_spec.Decisions:
-    """An R1 submission made on the gate as it stands, carrying that gate's `source`."""
+    """An R1 submission made on the gate as it stands, carrying that gate's `source`. The slice-merge
+    authorization is part of every submission; a test that does not name it takes the human merge path."""
 
+    fields.setdefault("slice_merge", False)
     return oneshot_spec.Decisions(source=oneshot_spec.view(oneshot_spec.spec_of("budget"))["brief"]["source"], **fields)
 
 

@@ -44,10 +44,10 @@
       "cc": 34
     },
     "tool/agent/antigravity_coding.py::run": {
-      "cc": 47
+      "cc": 46
     },
     "tool/agent/antigravity_commands.py::_spawn_confined": {
-      "cc": 31
+      "cc": 30
     },
     "tool/agent/antigravity_edits.py::Change.__init__": {
       "cc": 33
@@ -56,7 +56,7 @@
       "cc": 21
     },
     "tool/agent/antigravity_git.py::_apply_step": {
-      "cc": 34
+      "cc": 30
     },
     "tool/agent/antigravity_windows.py::Leases.acquire": {
       "cc": 30,
@@ -67,7 +67,7 @@
       "nesting": 6
     },
     "tool/agent/antigravity_workspace.py::inventory": {
-      "cc": 41,
+      "cc": 37,
       "nesting": 6
     },
     "tool/agent/antigravity_workspace.py::publish": {
@@ -99,9 +99,6 @@
       "cc": 41
     },
     "tool/agent/deepseek_relay.py::Relay._serve": {
-      "cc": 21
-    },
-    "tool/agent/deepseek_relay.py::Relay._stream": {
       "cc": 21
     },
     "tool/agent/read_tools.py::_read": {
@@ -174,7 +171,7 @@
       "cc": 50
     },
     "tool/decision/contract.py::decide": {
-      "cc": 33
+      "cc": 31
     },
     "tool/decision/policy.py::policy": {
       "cc": 21
@@ -425,7 +422,7 @@
       "cc": 24
     },
     "tool/main/handoff.py::applied": {
-      "cc": 31
+      "cc": 30
     },
     "tool/main/handoff.py::ask": {
       "cc": 21
@@ -488,7 +485,7 @@
       "cc": 31
     },
     "tool/main/loop.py::allowed": {
-      "cc": 41
+      "cc": 37
     },
     "tool/main/loop.py::ask": {
       "cc": 27
@@ -501,9 +498,6 @@
     },
     "tool/main/loop.py::corrected": {
       "cc": 57
-    },
-    "tool/main/loop.py::finalized": {
-      "cc": 38
     },
     "tool/main/loop.py::forward": {
       "cc": 31,
@@ -533,7 +527,7 @@
       "cc": 22
     },
     "tool/main/loop.py::take": {
-      "cc": 24
+      "cc": 23
     },
     "tool/main/loop.py::turn": {
       "cc": 45
@@ -549,16 +543,13 @@
       "cc": 39
     },
     "tool/main/oneshot.py::turned": {
-      "cc": 49
+      "cc": 45
     },
     "tool/main/oneshot_answers.py::answered": {
       "cc": 31
     },
     "tool/main/oneshot_answers.py::ran": {
       "cc": 27
-    },
-    "tool/main/oneshot_brief.py::about": {
-      "cc": 24
     },
     "tool/main/oneshot_brief.py::checked": {
       "cc": 74
@@ -659,12 +650,6 @@
     "tool/main/oneshot_kept.py::listen_of": {
       "cc": 22
     },
-    "tool/main/oneshot_kept.py::measured_text": {
-      "cc": 21
-    },
-    "tool/main/oneshot_kept.py::shown": {
-      "cc": 24
-    },
     "tool/main/oneshot_kept.py::watch_of": {
       "cc": 22
     },
@@ -683,11 +668,8 @@
     "tool/main/oneshot_measure.py::decide": {
       "cc": 24
     },
-    "tool/main/oneshot_measure.py::env_of": {
-      "cc": 21
-    },
     "tool/main/oneshot_measure.py::fixing": {
-      "cc": 29
+      "cc": 25
     },
     "tool/main/oneshot_measure.py::measure.body": {
       "cc": 147
@@ -775,7 +757,7 @@
       "cc": 34
     },
     "tool/main/oneshot_review.py::verdict_of": {
-      "cc": 59
+      "cc": 57
     },
     "tool/main/oneshot_screens.py::_screens": {
       "cc": 24
@@ -797,9 +779,6 @@
     },
     "tool/main/oneshot_screens.py::preview": {
       "cc": 38
-    },
-    "tool/main/oneshot_screens.py::sheet": {
-      "cc": 25
     },
     "tool/main/oneshot_sheet.py::_kind": {
       "cc": 44
@@ -826,7 +805,7 @@
       "cc": 38
     },
     "tool/main/oneshot_spec.py::resume_run": {
-      "cc": 43
+      "cc": 38
     },
     "tool/main/oneshot_spec.py::spec_turn": {
       "cc": 21
@@ -841,7 +820,7 @@
       "cc": 25
     },
     "tool/main/oneshot_stuck.py::proposal": {
-      "cc": 36
+      "cc": 27
     },
     "tool/main/oneshot_stuck.py::word": {
       "cc": 34
@@ -862,7 +841,7 @@
       "cc": 23
     },
     "tool/main/oneshot_watch.py::see": {
-      "cc": 58
+      "cc": 57
     },
     "tool/main/planning.py::checked": {
       "cc": 23
@@ -995,9 +974,6 @@
     "tool/main/review_result.py::parse": {
       "cc": 21
     },
-    "tool/main/runtime.py::_captured": {
-      "cc": 34
-    },
     "tool/main/specs.py::_check": {
       "cc": 88
     },
@@ -1121,7 +1097,7 @@
       "cc": 24
     },
     "tool/owned_job.py::Job.end": {
-      "cc": 35
+      "cc": 26
     },
     "tool/owner_data.py::Watch._run": {
       "cc": 24
@@ -1389,7 +1365,6 @@
       "tool/main/specs.py",
       "tool/main/update.py",
       "tool/main/verification.py",
-      "tool/main/verify_main.py",
       "tool/main/work.py"
     ],
     "tool/main/maintenance.py": [
@@ -1624,7 +1599,6 @@
       "tool/main/oneshot_owner_data.py",
       "tool/main/oneshot_publish.py",
       "tool/main/oneshot_review.py",
-      "tool/main/oneshot_smoke.py",
       "tool/main/oneshot_spec.py",
       "tool/main/oneshot_tell.py",
       "tool/main/oneshot_watch.py",
@@ -2059,7 +2033,6 @@
       "tool/main/runtime.py",
       "tool/main/survey.py",
       "tool/main/verification.py",
-      "tool/main/verify_main.py",
       "tool/main/work.py",
       "tool/verify.py"
     ],
@@ -2238,7 +2211,6 @@
     "tool/main/verify_main.py": [
       "tool/main/channels.py",
       "tool/main/mobile.py",
-      "tool/main/specs.py",
       "tool/main/update.py"
     ],
     "tool/main/wiring.py": [
@@ -2591,7 +2563,6 @@
     "tool/main/oneshot_sheet.py::core_sheet -> tool/main/oneshot_needs.py": 1,
     "tool/main/oneshot_sheet.py::sheet -> tool/main/oneshot_needs.py": 1,
     "tool/main/oneshot_smoke.py::smoked -> tool/main/oneshot_measure.py": 1,
-    "tool/main/oneshot_smoke.py::smoked -> tool/main/oneshot_measure_app.py": 1,
     "tool/main/oneshot_spec.py::decide -> tool/main/oneshot_build.py": 1,
     "tool/main/oneshot_spec.py::decide -> tool/main/oneshot_calls.py": 1,
     "tool/main/oneshot_spec.py::decide -> tool/main/oneshot_needs.py": 1,
@@ -2708,7 +2679,6 @@
     "tool/main/specs.py::start -> tool/main/refactor_run.py": 1,
     "tool/main/specs.py::system -> tool/main/refactor_run.py": 1,
     "tool/main/specs.py::view -> tool/main/verification.py": 1,
-    "tool/main/specs.py::view -> tool/main/verify_main.py": 1,
     "tool/main/ui_candidates.py::built -> tool/main/ui_mockups.py": 1,
     "tool/main/ui_candidates.py::drawn -> tool/main/ui_browser.py": 1,
     "tool/main/ui_candidates.py::legacy_built -> tool/main/ui_live.py": 1,
@@ -2764,7 +2734,6 @@
     "tool/main/verification.py::proven -> tool/main/review_inspection.py": 1,
     "tool/main/verification.py::publish -> tool/main/review_contract.py": 1,
     "tool/main/verification.py::uninvestigated -> tool/main/review_inspection.py": 1,
-    "tool/main/verify_main.py::task_ask -> tool/main/specs.py": 1,
     "tool/main/work.py::_clear -> tool/main/specs.py": 1,
     "tool/main/work.py::all_provider_usage -> tool/main/loop.py": 1,
     "tool/main/work.py::all_provider_usage -> tool/main/onboarding.py": 1,

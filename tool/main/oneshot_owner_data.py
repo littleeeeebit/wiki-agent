@@ -19,7 +19,7 @@ import owner_data
 import disk_guard
 from common import errorlog, masked, overlaps
 
-from . import oneshot_spec, specs
+from . import oneshot_slice, oneshot_spec, specs
 from .query import ROOT
 
 LEFTOVER = "주인 데이터 폴더를 감시하지 못한 구간이 있다 — 확인 후 재개"
@@ -204,9 +204,12 @@ def settle(run, path: Path) -> None:
     except Exception as exc:  # noqa: BLE001 -- the watch below is settled whatever this did
         errorlog.record("gpu-boundary", exc, turn=getattr(run, "turn", None), path=str(path))
     try:
-        store = oneshot_spec.store(repo)
-        if why := close(repo, store, token, run):
-            store.put(owner_note=why)
+        spec = specs.owner(path) or {}
+        lane = (oneshot_slice.by_tree(spec, path) or {}).get("id", "") if spec.get("oneshot") else ""
+        with oneshot_slice.at(lane):   # the slice's own record, which holds the watch this turn started
+            store = oneshot_spec.store(repo)
+            if why := close(repo, store, token, run):
+                store.put(owner_note=why)
     except Exception as exc:  # noqa: BLE001 -- the turn's end goes on; the hold left stops the next send
         errorlog.record("owner-watch", exc, turn=getattr(run, "turn", None), path=str(path))
 

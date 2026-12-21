@@ -14,7 +14,7 @@ from . import oneshot_watch as watch
 
 
 def history(spec):
-    agent = (oneshot_spec.existing_folder(spec["repo"]) / "measure-app/agent").resolve()
+    agent = (oneshot_spec.existing_folder(spec) / "measure-app/agent").resolve()
     path = agent / "smoke/input/input.json"
     if not plain(path) or not plain(agent / "smoke/dub13.log") or path.stat().st_size > 65536:
         raise ValueError("dub13의 기존 입력 기록과 실행 로그가 필요합니다")

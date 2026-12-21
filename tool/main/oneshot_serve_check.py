@@ -8,7 +8,7 @@ from pathlib import Path
 import gpu_queue
 from common import masked
 
-from . import oneshot_measure_app as product, oneshot_state, specs
+from . import oneshot_state
 
 
 def private_desktop(root: Path, name: str):
@@ -17,7 +17,7 @@ def private_desktop(root: Path, name: str):
     return desktop_session.look(root, name, disposable=True, own=True)
 
 
-def serving(path, run, spec, plan, env, hide, halt) -> str:
+def serving(path, run, spec, plan, env, hide, halt, *, product, specs) -> str:
     """At the build's gate: the backend starts and answers its health address, or why not."""
 
     try:

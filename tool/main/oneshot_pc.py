@@ -613,11 +613,12 @@ def settled(repo: str, result: dict, store=None):
             oneshot_spec.saved(repo, oneshot={"pc": pc, "working": None})
             return None
         # As the phone round's: the build's fix goes through the look and the critique before the round again.
-        spec = oneshot_spec.saved(repo, oneshot={
+        oneshot_spec.saved(repo, oneshot={
             "pc": pc, "stage": front_build.STAGE, "attempts": 0, "working": front_build.STAGE,
             "critique_base": len(o.get("critiques") or []),
             "fix": {"who": "The run's round on the owner's desktop found these", "findings": result["findings"]}})
-    return lambda: oneshot_build.send(repo, front_build.STAGE, oneshot_critique.front_turn(spec))
+    return lambda: oneshot_build.screen_sync(repo) and oneshot_build.send(
+        repo, front_build.STAGE, oneshot_critique.front_turn(oneshot_spec.spec_of(repo)))
 
 
 oneshot_spec.WORKERS[STAGE] = owner_round

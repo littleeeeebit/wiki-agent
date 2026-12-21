@@ -1,9 +1,26 @@
 """Owner approval and the current build's required measurement evidence."""
 
+from . import oneshot_slice   # pure: the slice view of the design, no records
+
+
+def owned_tests(o: dict, tests: list[dict]) -> list[dict]:
+    """`tests` of the active slice (its own part of the design), or every test of an unsliced run."""
+
+    own = oneshot_slice.owns(o)
+    return tests if own is None else [t for t in tests if t.get("id") in own]
+
 
 def deferred(o: dict) -> dict[tuple[str, str, str], str]:
+    """The deferred contract checks of the active slice's planned tests, or the run's own for an unsliced one."""
+
     return {(b["classname"], t["test_name"], b["file"]): b["episode"]
-            for t in (o.get("design") or {}).get("tests", []) if (b := t.get("after_measure"))}
+            for t in owned_tests(o, (o.get("design") or {}).get("tests", [])) if (b := t.get("after_measure"))}
+
+
+def deferred_of(o: dict) -> dict[tuple[str, str, str], str]:
+    """The slice-scoped deferred checks (`deferred` already reads the active slice's part)."""
+
+    return deferred(o)
 
 
 def missing_evidence(o: dict, record: dict) -> str:

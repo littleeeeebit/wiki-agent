@@ -138,10 +138,25 @@ def front_text(spec: dict) -> str:
         .replace("{fixture}", "yes" if oneshot_device.reads_screen(spec) else "no").replace("{desktop_owed}", pc_owed)
 
 
+def sync(repo: str) -> bool:
+    """The screen branch merged with `main` when clean, before a screen stage's worker starts."""
+
+    return oneshot_build.screen_sync(repo)
+
+
 def begin(repo: str) -> None:
     """After R2's approval, which made the screens the spec's `done`: the build turn."""
 
+    if not oneshot_build.screen_sync(repo):
+        return
     oneshot_build.send(repo, STAGE, build_front_text(oneshot_spec.spec_of(repo)))
+
+
+def _pinned(path: Path, spec: dict, o: dict) -> str:
+    """The pins the front build checks: a sliced record's one comparison per merged slice at its squash commit on
+    `main` (`screen.pins`), else an unsliced run's single comparison against its own tests commit."""
+
+    return oneshot_build.screen_pinned(path, spec) if o.get("pins") else oneshot_build.pinned(path, o)
 
 
 def built_front(path: Path, run, spec: dict, final: str) -> str:
@@ -149,7 +164,7 @@ def built_front(path: Path, run, spec: dict, final: str) -> str:
     green on a clean HEAD, every planned test passing, and the app shot with no high finding."""
 
     o = spec["oneshot"]
-    if why := oneshot_build.reported(spec, final) or oneshot_build.pinned(path, o):
+    if why := oneshot_build.reported(spec, final) or _pinned(path, spec, o):
         return why
     slots = slots_for(None, path)
     gate, live, backend = slots.get("gate_cmd", "").strip(), slots.get("live_cmd", "").strip(), o["gate"]

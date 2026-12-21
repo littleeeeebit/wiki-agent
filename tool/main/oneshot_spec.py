@@ -9,6 +9,7 @@ import math
 import re
 import stat
 import time
+from contextlib import contextmanager
 from pathlib import Path
 
 import requirement_fidelity as fidelity
@@ -16,9 +17,9 @@ import requirement_fidelity as fidelity
 from fastapi import APIRouter, HTTPException
 from pydantic import BaseModel, StrictBool
 
-from common import is_junction
+from common import within as within
 
-from . import oneshot, oneshot_brief as brief, oneshot_owner_files, oneshot_sheet as sheet, specs, work
+from . import oneshot, oneshot_brief as brief, oneshot_owner_files, oneshot_sheet as sheet, oneshot_slice, specs, work
 from .oneshot_contract import design_prompt
 from .oneshot_profile import (STAGE_ORDER, current, environment, held, kind_of, kinds_of, supported, stacked, tooled,
                               turn_stage, unsettled)
@@ -29,28 +30,90 @@ TURNS = {"tests", "build"}   # a stage run as a work turn (`oneshot_build.STAGES
 VIEWS: list = []   # a later stage's fields for the screen, `fn(spec) -> dict`
 SUMMARIES: list = []   # a later stage's summary overlay, `fn(spec, out) -> dict`
 RECOVERS: list = []   # a later stage's start-up repair of a run an earlier version left, `fn(repo, o)`
+WATCHERS: list = []   # what a server read of a sliced run also settles, `fn(repo)`: `oneshot_build.reconcile`
 MAX_TALK = 4_000
 
 router = APIRouter()
 
 
-def existing_folder(repo: str) -> Path:
-    return oneshot.folder(f"spec-{repo}", read_only=True)
+def existing_folder(spec: dict) -> Path:
+    """Read the same folder as the active store without migrating it during a poll."""
+    name = f"spec-{spec['repo']}"
+    if active := oneshot_slice.current(spec):
+        name += f"-{active['id']}"
+    return oneshot.folder(name, read_only=True)
 
 
 def store(repo: str) -> oneshot.Store:
-    def get() -> dict:
-        return spec_of(repo)["oneshot"]
+    """The lane's store: the active slice's while a slice's lane runs (key `spec:<repo>:<sid>`), else the run's
+    (`spec:<repo>`), whose workers run in the screen lane so a screen turn reads the run's own record."""
 
-    def put(**fields) -> dict:
-        return saved(repo, oneshot=fields)["oneshot"]
+    sid = oneshot_slice.lane()
+    if sid and sid != oneshot_slice.SCREEN:
+        spec = specs.load(repo, oneshot.BRANCH)
+        if spec and oneshot_slice.find(spec, sid):
+            return slice_store(repo, sid)
+    def read() -> dict:
+        with oneshot_slice.at(oneshot_slice.SCREEN):
+            return spec_of(repo)["oneshot"]
 
-    return oneshot.Store(f"spec:{repo}", get, put, "stage", oneshot.folder(f"spec-{repo}"), lambda o: True)
+    def write(**fields) -> dict:
+        with oneshot_slice.at(oneshot_slice.SCREEN):
+            return saved(repo, oneshot=fields)["oneshot"]
+
+    st = oneshot.Store(f"spec:{repo}", read, write, "stage",
+                       oneshot.folder(f"spec-{repo}"), lambda o: True)
+    st.lane = oneshot_slice.SCREEN
+    return st
+
+
+def slice_store(repo: str, sid: str) -> oneshot.Store:
+    """The active slice's store (`docs/plans/oneshot/26-pipeline-pr-slices.md`, "The active slice and its
+    lifecycle"): its own key, folder and state, so one worker per lane holds."""
+
+    def read() -> dict:
+        with oneshot_slice.at(sid):
+            return oneshot_slice.view(specs.load(repo, oneshot.BRANCH), sid)
+
+    def write(**fields) -> dict:
+        with oneshot_slice.at(sid):
+            return saved(repo, oneshot=fields)["oneshot"]
+
+    st = oneshot.Store(f"spec:{repo}:{sid}", read, write, "stage",
+                       oneshot.folder(f"spec-{repo}-{sid}"), lambda o: True)
+    st.lane = sid
+    return st
 
 
 def spec_of(repo: str) -> dict:
+    """The run's spec as this lane sees it: the active slice's view while a slice lane runs, the screen lane's
+    view for a worked screen lane, the stored record otherwise."""
+
     if not re.fullmatch(r"[a-z0-9][a-z0-9-]{0,63}", repo):   # it came from the screen: a name, never a path
         raise HTTPException(404, "그런 저장소가 없다")
+    spec = specs.load(repo, oneshot.BRANCH)
+    if spec is None or "oneshot" not in spec:
+        raise HTTPException(404, "원샷 명세가 없다")
+    o = spec.get("oneshot") or {}
+    sid = oneshot_slice.lane()
+    if sid and sid != oneshot_slice.SCREEN and oneshot_slice.find(spec, sid):
+        return lane_view(spec, sid)
+    if (sid == oneshot_slice.SCREEN or not sid) and o.get("screen") and o.get("stage") in oneshot_slice.SCREEN_STAGES:
+        return {**spec, "oneshot": oneshot_slice.screen_view(spec)}
+    return spec
+
+
+def lane_view(spec: dict, sid: str) -> dict:
+    """The slice lane's spec: the stored record with the slice's `oneshot` view, and its own worktree at the top
+    where the build turns and the server's checks read it."""
+
+    view = oneshot_slice.view(spec, sid)
+    return {**spec, "worktree": view.get("worktree") or spec.get("worktree"), "oneshot": view}
+
+
+def raw(repo: str) -> dict:
+    """The stored record, never a lane's view: what a lane write saves back."""
+
     spec = specs.load(repo, oneshot.BRANCH)
     if spec is None or "oneshot" not in spec:
         raise HTTPException(404, "원샷 명세가 없다")
@@ -58,21 +121,51 @@ def spec_of(repo: str) -> dict:
 
 
 def saved(repo: str, **fields) -> dict:
-    """Top-level spec fields and `oneshot` fields (`oneshot={...}` merges) written in one save. Going back from the
-    critique or past it, or dropping the frozen PC build, retires the look: no critique reads its shots again, so
-    their secrets leave memory (`oneshot_front_build.MASKS`)."""
+    """Top-level spec fields and `oneshot` fields (`oneshot={...}` merges) written in one save. A slice lane's
+    write lands in its slice record (`oneshot_slice.SLICE_FIELDS`), the rest on the run; outside a slice lane it
+    merges on the run's own `oneshot`. Going back from the critique or past it, or dropping the frozen PC build,
+    retires the look: no critique reads its shots again, so their secrets leave memory (`oneshot_front_build.MASKS`)."""
 
     with oneshot._lock:
-        spec = spec_of(repo)
+        spec = raw(repo)
         before, changes = spec["oneshot"].get("stage"), fields.pop("oneshot", {})
-        merged = {**spec["oneshot"], **changes}
-        spec.update(fields, oneshot=merged)
+        sid = oneshot_slice.lane()
+        is_slice = bool(sid and sid != oneshot_slice.SCREEN and oneshot_slice.find(spec, sid))
+        rest = changes
+        if is_slice:
+            mine, rest = oneshot_slice.split(changes)
+            if "built_head" in mine:
+                mine["head"] = mine.pop("built_head")
+            spec["oneshot"] = oneshot_slice.apply(spec["oneshot"], sid, mine, rest)
+        else:
+            spec["oneshot"] = {**spec["oneshot"], **changes}
+        spec.update(fields)
         specs.save(spec)
+    merged = spec["oneshot"]
+    # Compare the run/screen stage before and after: a slice's own stage never retires the screen look mask.
     at = [STAGE_ORDER.index(s) if s in STAGE_ORDER else -1 for s in (before, merged.get("stage"))]
-    if 0 <= at[1] < STAGE_ORDER.index("critique") <= at[0] or changes.get("desktop_build", ()) is None:
+    if 0 <= at[1] < STAGE_ORDER.index("critique") <= at[0] or rest.get("desktop_build", ()) is None:
         from . import oneshot_front_build   # it imports this module
         oneshot_front_build.MASKS.pop(repo, None)
+    if is_slice:
+        return lane_view(spec, sid)
+    if sid == oneshot_slice.SCREEN and merged.get("screen"):
+        return {**spec, "oneshot": oneshot_slice.screen_view(spec)}
     return spec
+
+
+@contextmanager
+def lane_of(spec: dict):
+    """The lane an HTTP request about the backend lane acts in: the active slice's while it has one, else the
+    run's own. The screen lane's own endpoints never ask for it: they read the run's record."""
+
+    o = spec.get("oneshot") or {}
+    sid = o.get("active_slice") or ""
+    if sid and oneshot_slice.find(spec, sid):
+        with oneshot_slice.at(sid):
+            yield sid
+    else:
+        yield ""
 
 
 # -- S2 the spec conversation --------------------------------------------------------
@@ -378,7 +471,8 @@ def redesign(repo: str, comments: dict[str, str], reach: list[str]) -> None:
 
 
 def approved(repo: str) -> None:
-    """Every item approved: the design files written into the worktree and committed, and the build may begin."""
+    """Every item approved: the design files written into the worktree and committed, and the build may begin.
+    A run whose design carries a slice plan starts its first slice's tests turn instead of one branch's."""
 
     spec = spec_of(repo)
     o = spec["oneshot"]
@@ -388,10 +482,15 @@ def approved(repo: str) -> None:
         files = design_files(o)
         # What the build reads first (`handoff`): the design just committed governs, and the spec model that
         # wrote it answers the builder's escalations.
-        saved(repo, task={"kind": "feature", "what": spec["goal"]},
-              precedence=[{"ref": f, "role": "current", "why": "the approved design"} for f in files], escalate=[],
-              author=o.get("design_author") or oneshot.role_config("design", store(repo)),
-              oneshot={"stage": "tests", "design_head": head, "working": "tests"})   # the turn comes next
+        base = dict(task={"kind": "feature", "what": spec["goal"]},
+                    precedence=[{"ref": f, "role": "current", "why": "the approved design"} for f in files], escalate=[],
+                    author=o.get("design_author") or oneshot.role_config("design", store(repo)))
+        if o["design"].get("slices"):
+            slices = oneshot_slice.plan(o["design"]["slices"], spec)
+            saved(repo, **base, oneshot={"stage": "slices", "design_head": head, "working": None,
+                                         "slices": slices, "active_slice": slices[0]["id"]})
+        else:
+            saved(repo, **base, oneshot={"stage": "tests", "design_head": head, "working": "tests"})   # the turn comes next
 
 
 def design_files(o: dict) -> dict:
@@ -427,22 +526,16 @@ def design_committed(repo: str, message: str, spec: dict | None = None) -> str |
     return commit(repo, tree, files, message)
 
 
-def within(base: Path, *parts: str) -> Path | None:
-    """`base / parts`, or `None` when a link or a junction on the way, or where it resolves, leaves `base`."""
-
-    steps = [base.joinpath(*parts[:i]) for i in range(1, len(parts) + 1)]
-    if any(p.is_symlink() or is_junction(p) for p in steps):
-        return None
-    return steps[-1] if steps[-1].resolve().is_relative_to(base.resolve()) else None
-
-
 def own_tree(spec: dict) -> Path | None:
-    """The run's worktree, resolved, when it is the top of a checkout on the run's branch."""
+    """The run's worktree, resolved, when it is the top of a checkout on the run's branch — `oneshot-initial` or the
+    screen lane's own branch recorded in `oneshot.screen.branch`."""
 
     tree = Path(spec["worktree"]).resolve()
     top = specs.sh(["git", "rev-parse", "--show-toplevel"], tree, 30).stdout.strip()
     branch = specs.sh(["git", "branch", "--show-current"], tree, 30).stdout.strip()
-    return tree if top and Path(top).resolve() == tree and branch == oneshot.BRANCH else None
+    screen = (spec.get("oneshot") or {}).get("screen") or {}
+    allowed = {oneshot.BRANCH, str(screen.get("branch") or oneshot.BRANCH)}
+    return tree if top and Path(top).resolve() == tree and branch in allowed else None
 
 
 def commit(repo: str, tree: Path, files: list[str], message: str) -> str | None:
@@ -477,6 +570,7 @@ def decided(items: list[str], earlier: dict, given: dict) -> tuple[dict, dict[st
 
 
 WORKERS = {"talk": talk, "design": design, "redesign": redesign}   # a later stage's module adds its own
+ENTRIES: dict = {}   # a stage's own module registers how another stage starts its worker: `oneshot_review.begin`
 
 
 def start(repo: str, work: str, *args, **fields) -> None:
@@ -498,6 +592,7 @@ def recover() -> None:
     started, are both left stopped with `restart`, so `[재개]` takes them on. So is a stage an earlier
     version stopped at for its kind and this version runs."""
 
+    from . import oneshot_build   # it imports this module
     for folder in specs.SPECS.glob("*"):
         spec = specs.load(folder.name, oneshot.BRANCH) if folder.is_dir() else None
         o = (spec or {}).get("oneshot") or {}
@@ -525,10 +620,28 @@ def recover() -> None:
             # A held run cut mid-turn (an older version's `working` at its kind's stop): its stop is the kind's,
             # never a `restart` the owner's `[재개]` would only be refused on.
             waiting(folder.name, specs.load(folder.name, oneshot.BRANCH)["oneshot"])
+        _recovered_slices(oneshot_build, folder.name, o)   # a cut slice's worker, or a merge left `merging`
         o = specs.load(folder.name, oneshot.BRANCH)["oneshot"] if o else o
         if o and turn_stage(o) in TURNS and (o.get("stopped") or {}).get("reason") == "restart" and not held(o):
-            from . import oneshot_build   # it imports this module
             oneshot_build.resolve_tools(folder.name, turn_stage(o))   # a PC app's tool gone meanwhile: `toolchain`
+
+
+def _terminal_close(repo: str, spec: dict, terminal) -> dict | None:
+    """The kept result's own report, when it is the run's next step; `None` otherwise (409 for an unreadable one)."""
+
+    if not terminal.maintenance(spec):
+        return None
+    try:
+        return view(terminal.close(repo, terminal.report(Path(spec["worktree"]), spec)))
+    except (ValueError, OSError) as exc:
+        raise HTTPException(409, str(exc)) from exc
+
+
+def _recovered_slices(build, name: str, o: dict) -> None:
+    """A sliced run's own start-up repair: a slice whose worker was running, or a merge left `merging`."""
+
+    if o.get("slices"):
+        build.recover_slices(name, o)
 
 
 def waiting(repo: str, o: dict) -> dict:
@@ -619,6 +732,9 @@ class Decisions(BaseModel):
     source: str = ""   # the gate the owner saw (`oneshot_brief.shown`); any other is refused with 409
     lines: dict[str, dict] = {}   # the brief: one decision per confirmation line, by key
     rest: bool = False   # the brief: approve every item no line or sheet decision covers
+    # The owner's explicit authorization for this run's backend slice auto-merge (`26-pipeline-pr-slices.md`,
+    # "R1: the slice plan and the authorization"): its own field, never a sheet item and never filled by `rest`.
+    slice_merge: StrictBool | None = None
 
 
 def on_brief(spec: dict, gate: str, items: list[str], body) -> tuple[dict, bool]:
@@ -724,7 +840,15 @@ def idle(o: dict, stage: str) -> None:
 
 @router.get("/api/oneshot/spec/{repo}")
 def status(repo: str) -> dict:
-    return view(spec_of(repo))
+    """The run's view. For a sliced record this read is also where an owner's own merge of a slice PR is noticed
+    and recorded (`merge.how = "human"`) — `oneshot_merge.reconcile` reads GitHub only for a slice waiting on it."""
+
+    spec = spec_of(repo)
+    if (spec.get("oneshot") or {}).get("slices"):
+        for watch in WATCHERS:
+            watch(repo)
+        spec = spec_of(repo)
+    return view(spec)
 
 
 @router.post("/api/oneshot/spec/{repo}/say")
@@ -778,10 +902,13 @@ def decide(repo: str, body: Decisions) -> dict:
         spec = spec_of(repo)
         o = spec["oneshot"]
         idle(o, "r1")
+        if body.slice_merge is None:   # nothing else fills it in: `모두 승인 (N)` and `rest` never send it
+            raise HTTPException(400, "조각 계획과 백엔드 조각 자동 머지 허가(`slice_merge`)를 함께 보내라 — "
+                                     "이 실행의 백엔드 조각 PR 만 그것으로 자동 머지된다")
         items = sheet.decidable(o["design"], spec.get("requirements") or [])
         given, briefed = on_brief(spec, "r1", items, body)
         decisions, comments = decided(items, o["r1"]["decisions"], given)
-        if comments:
+        if comments:   # an edit round carries no authorization: the re-shown sheet asks for it again
             reach = sorted(sheet.dependents(o["design"], spec.get("requirements") or [], set(comments)))
             start(repo, "redesign", comments, reach, r1={**o["r1"], "decisions": decisions},
                   reading=read(o, "r1", body.reading, comments, briefed))
@@ -789,13 +916,19 @@ def decide(repo: str, body: Decisions) -> dict:
         from . import oneshot_calls, oneshot_needs   # they import this module
         if why := oneshot_needs.unready(spec) or oneshot_calls.held(o["design"]):   # plan 11: no stand-in, no shared name
             raise HTTPException(409, why)
+        round_ = o["r1"]["round"]
+        now = time.time()
+        grant = ({"auto_merge": {"run": o.get("run"), "r1_round": round_, "at": now}} if body.slice_merge else
+                 {"slice_merge": {"run": o.get("run"), "r1_round": round_, "auto_merge": False, "at": now}})
         saved(repo, oneshot={"r1": {**o["r1"], "decisions": decisions},
-                             "reading": read(o, "r1", body.reading, (), briefed)})
+                             "reading": read(o, "r1", body.reading, (), briefed), **grant})
         approved(repo)
     from . import oneshot_build   # it imports this module
     after = spec_of(repo)["oneshot"]
     if after["stage"] == "tests" and not after.get("stopped"):   # outside the lock: the turn takes the worktree's hold
         oneshot_build.begin(repo)
+    elif after["stage"] == "slices" and not after.get("stopped"):
+        oneshot_build.begin_slice(repo)
     return view(spec_of(repo))
 
 
@@ -813,6 +946,61 @@ def resume(repo: str, body: Resume | None = None) -> dict:
     return resume_run(repo, body, spec)
 
 
+def _resume_slice(repo: str, body: Resume | None, spec: dict, expected: dict | None):
+    """A stopped slice resumed in its own lane through its slice store; `None` when no slice is the stopped lane.
+    The stored record is read, never a screen lane's view: the screen lane leaves `active_slice` empty."""
+
+    if oneshot_slice.lane():
+        return None   # already in a lane: the recursive call resumes that lane's own record
+    raw_spec = raw(repo)
+    o = raw_spec.get("oneshot") or {}
+    sid = o.get("active_slice") or ""
+    if not sid or o.get("stopped") or not (oneshot_slice.find(raw_spec, sid) or {}).get("stopped"):
+        return None
+    with oneshot_slice.at(sid):
+        return resume_run(repo, body, spec_of(repo), expected=expected)
+
+
+def _merge_back(repo: str, o: dict) -> dict:
+    """A `merging` slice a lost reply left goes back to `review`, so the gate reads GitHub again."""
+
+    if o["stage"] == "merging" and o.get("stopped"):
+        return saved(repo, oneshot={"stage": "review"})["oneshot"]
+    return o
+
+
+def _resumed_stage(repo: str, o: dict, fields: dict) -> tuple[dict | None, str | None]:
+    """The stage a resumed turn is at: a sheet put back or its next worker started (`view` returned), or the stage
+    name to go on with (a work turn's checks resume, and `review` has its own)."""
+
+    stage = turn_stage(o)
+    if stage not in (*RUNNING, *TURNS, *SHEETS, "review", "board"):
+        raise HTTPException(409, f"`{o['stage']}` 단계는 다음 단계에서 이어진다")
+    if stage in SHEETS or stage == "board":
+        resumed = saved(repo, oneshot={**fields, "stopped": None})
+        # A parked sheet has no next worker to pick up a refused rewrite.
+        if (o.get("pending_answer") or {}).get("role") == "design" and oneshot.diverted(store(repo), stage):
+            return view(spec_of(repo)), stage
+        return view(resumed), stage
+    if o["stage"] in RUNNING:
+        start(repo, RUNNING[o["stage"]], **fields)
+        return view(spec_of(repo)), stage
+    return None, stage
+
+
+def _screen_head(repo: str, spec: dict, o: dict) -> tuple[dict, dict]:
+    """A screen stage stopped because its tree moved off `screen.head`: `[재개]` takes `screen.head` from the
+    worktree so the stage's check runs again on the tree as it stands."""
+
+    if not (o.get("screen") and o.get("stage") in oneshot_slice.SCREEN_STAGES and spec.get("worktree")):
+        return spec, o
+    head = specs.sh(["git", "rev-parse", "HEAD"], Path(spec["worktree"]), 30).stdout.strip()
+    if not head or head == (o["screen"].get("head") or ""):
+        return spec, o
+    fresh = saved(repo, oneshot={"screen": {**o["screen"], "head": head}})
+    return fresh, fresh["oneshot"]
+
+
 def _check_direct_resume(repo: str, o: dict) -> None:
     if o.get("inflight") or held(o) or (o.get("desktop_build") and not standing(repo, o["desktop_build"])):
         raise HTTPException(409, "진행 중인 턴이나 현재 빌드 상태를 확인한 뒤 다시 시도하세요.")
@@ -821,8 +1009,12 @@ def _check_direct_resume(repo: str, o: dict) -> None:
 
 
 def resume_run(repo: str, body: Resume | None, spec: dict, *, expected: dict | None = None) -> dict:
-    """For direct application, spec includes the proposed approval and expected is the unchanged record."""
+    """For direct application, spec includes the proposed approval and expected is the unchanged record.
+    A stopped slice is resumed in its own lane through its slice store; a stopped run, the screen lane as today."""
+
     from . import oneshot_build, oneshot_stuck
+    if (answer := _resume_slice(repo, body, spec, expected)) is not None:
+        return answer
     with oneshot._lock:
         o = spec["oneshot"]
         supported(o)
@@ -858,11 +1050,8 @@ def resume_run(repo: str, body: Resume | None, spec: dict, *, expected: dict | N
             current, plan, _ = oneshot_measure.measuring(repo)
             oneshot_measure.launch(repo, current, plan, restart=True)
             return view(spec_of(repo))
-        if terminal.maintenance(spec):
-            try:
-                return view(terminal.close(repo, terminal.report(Path(spec["worktree"]), spec)))
-            except (ValueError, OSError) as exc:
-                raise HTTPException(409, str(exc)) from exc
+        if closed := _terminal_close(repo, spec, terminal):
+            return closed
         if fixtures := oneshot_stuck.approved_fixture_transition(spec):
             from . import oneshot_tell
             return oneshot_tell.take(repo, fixtures, contract=True, fixtures_only=True)
@@ -871,16 +1060,15 @@ def resume_run(repo: str, body: Resume | None, spec: dict, *, expected: dict | N
         if confirm or state.get("can_check"):
             confirmation = {"target": state["target"], "handoff_id": state["handoff_id"], "ts": time.time()}
             fields["maintenance_confirmations"] = [*(o.get("maintenance_confirmations") or []), confirmation]
-        if (stage := turn_stage(o)) not in (*RUNNING, *TURNS, *SHEETS, "review", "board"):   # a repair resumes
-            raise HTTPException(409, f"`{o['stage']}` 단계는 다음 단계에서 이어진다")
-        if stage in SHEETS or stage == "board":
-            resumed = saved(repo, oneshot={**fields, "stopped": None})
-            # A parked sheet has no next worker to pick up a refused rewrite.
-            if (o.get("pending_answer") or {}).get("role") == "design" and oneshot.diverted(store(repo), stage):
-                return view(spec_of(repo))
-            return view(resumed)
-        if o["stage"] in RUNNING:
-            start(repo, RUNNING[o["stage"]], **fields)
+        spec, o = _screen_head(repo, spec, o)   # a screen stage's tree moved off `screen.head`: take it back
+        o = _merge_back(repo, o)   # a lost reply while merging: the gate reads GitHub again
+        started, stage = _resumed_stage(repo, o, fields)
+        if started is not None:
+            return started
+        if o["stage"] == "review" and (o.get("stopped") or {}).get("reason") == "merge":
+            # The isolated gate stopped: the gate runs again from its first read, nothing retried in between.
+            saved(repo, oneshot={"stopped": None, "working": None})
+            oneshot_build.merge_allowed(repo)
             return view(spec_of(repo))
         if o["stage"] == "review":   # a worker, started under the lock like the stages above
             from . import oneshot_review   # it imports this module

@@ -17,7 +17,7 @@ from main import oneshot, oneshot_build, oneshot_measure as measure, oneshot_own
     specs, work
 from test_main import no_machine_settings  # noqa: F401 — the fixture is autouse
 from test_oneshot_build import SEND, TESTS, Turn, built_world, check, o, to_build, write  # noqa: F401
-from test_oneshot_measure import at_measure, given  # noqa: F401
+from test_oneshot_measure import ENV, at_measure, given  # noqa: F401
 from test_oneshot_spec import fenced, world  # noqa: F401 — `world` is a fixture
 
 pytestmark = pytest.mark.skipif(os.name != "nt", reason="the watch is Windows'")
@@ -409,15 +409,21 @@ def test_a_measurements_watch_verdict_is_masked_and_kept_past_a_teardown_error_o
             (data / f"{secret}.db").write_text("x", encoding="utf-8")
             if then == "halt":   # the owner stops the measurement
                 a[4].set()
+            elif then == "stale":
+                measure.give("budget", "M2", measure.Value(value="replacement", head=o()["built_head"],
+                                                            env=ENV, kind="secret"))
             yield build
         if then == "teardown":   # the program's exit is not proven
             raise RuntimeError("exit unproven")
 
     with patch.object(measure.product, "started", writing), \
             patch.object(measure, "env_of", lambda *a: (env(*a)[0], {**env(*a)[1], secret: "<KEY>"})), \
-            patch.object(measure, "changes", (lambda r, e: object()) if then == "stale" else measure.changes), \
+            patch.object(measure, "launch") as launch, \
             patch.dict(measure.HALTS, {"budget": measure.Halted()}):   # as `start` makes it; never left set
         measure.measure("budget", "owner")
+    launch.assert_not_called()
+    if then == "stale":
+        assert o()["measures"][-1]["status"] == "stale"
     detail = o()["stopped"]["detail"]
     assert "주인의 실제 데이터 폴더가 바뀌었다" in detail and "<KEY>.db" in detail and secret not in detail
     assert secret not in json.dumps(o().get("measures") or [], ensure_ascii=False)
