@@ -24,6 +24,22 @@ def test_layout_follows_edges(screen, width, height):
         "wrapped": ('receive -->|"원본 영상"| split; split -->|"분리된 배경음 스템"| translate; '
                     'translate -->|"화자에 맞게 번역한 한국어 대사"| synth; synth -->|"합성 음성"| mix; '
                     'mix -->|"최종 영상"| ship', [3, 3]),
+        "crossing": ('aa -->|"공유 입력 자료"| cc; aa -->|"첫 번째 교차 자료"| dd; '
+                     'bb -->|"두 번째 교차 자료"| cc; bb -->|"공유 출력 자료"| dd', [2, 2]),
+        "returns": ('aa --> bb; bb --> cc; cc --> dd; dd --> ee; aa -->|"첫 번째 자료"| cc; '
+                    'aa -->|"두 번째 자료"| dd; aa -->|"세 번째 자료"| ee; bb -->|"검토 자료"| dd; '
+                    'ee --> ff; ff --> gg; gg -->|"재검사 자료"| ff; gg -->|"반환 자료"| aa', [1] * 7),
+        "video": ('setup -->|"준비된 시청 요청"| receive; receive -->|"영상 전체 오디오"| stems; '
+                  'stems -->|"선택된 대사 스템"| speakers; speakers -->|"화자별 분리 발화"| text; '
+                  'text -->|"번역 대사와 참조 음성"| voice; voice -->|"검사된 한국어 음성"| mix; '
+                  'mix -->|"렌더된 영상 구간"| delivery; delivery -->|"처리 결과"| final-verify; '
+                  'speakers -->|"화자 참조 음성"| voice; stems -->|"선택된 배경음 스템"| mix; '
+                  'text -->|"발화와 비언어 소리"| mix', [3, 3, 3]),
+        "packaged_food": ('reference -->|"보정된 기준 이미지"| plan; plan -->|"영문 광고 기획"| translation; '
+                          'plan -->|"기준 이미지와 컷 기획"| keyframes; keyframes -->|"컷별 기준 장면"| motion; '
+                          'motion -->|"컷 영상과 편집 기획"| compose; plan -->|"편집 기획"| compose; '
+                          'compose -->|"완성 영상"| inspection; translation -->|"한글 기획"| inspection; '
+                          'inspection -->|"처리 결과"| final-verify', [1, 1, 2, 1, 1, 1, 1]),
         "feedback": ('receive --> pack; pack --> inspect; inspect --> ship; '
                    'ship -->|"검사 후 다시 전달하는 원본 데이터"| receive', [1, 1, 1, 1]),
     }
@@ -85,12 +101,43 @@ def test_layout_follows_edges(screen, width, height):
         if name in ("serial", "parallel"):
             assert name in translated
         assert len(labels) == edges.count('-->|')
-        for label in labels:
+        for label in [*boxes, *labels]:
             assert bounds[0][0] <= label["left"] < label["right"] <= bounds[1][0]
             assert bounds[0][1] <= label["top"] < label["bottom"] <= bounds[1][1]
         for a, b in combinations([*boxes, *labels], 2):
             assert (a["right"] <= b["left"] or b["right"] <= a["left"]
                     or a["bottom"] <= b["top"] or b["bottom"] <= a["top"]), (name, a, b)
+        counts = {"video": 3, "packaged_food": 2, "feedback": 1, "returns": 6}
+        if name in counts:
+            detours = panel.locator("path[data-route]")
+            expect(detours).to_have_count(counts[name])
+            assert detours.evaluate_all("""paths => paths.every(path => {
+                const svg = path.ownerSVGElement, v = svg.viewBox.baseVal, m = path.getScreenCTM()
+                const cards = [...svg.querySelectorAll('g.node > rect')].map(e => e.getBoundingClientRect())
+                const length = path.getTotalLength()
+                for (let d = 1; d < length; d += 2) {
+                    const p = path.getPointAtLength(d), {x, y} = p.matrixTransform(m)
+                    if (p.x < v.x || p.x > v.x+v.width || p.y < v.y || p.y > v.y+v.height) return false
+                    if (cards.some(c => x > c.left && x < c.right && y > c.top && y < c.bottom)) return false
+                }
+                return path.hasAttribute('marker-end')
+            })"""), name
+        if name == "returns":
+            assert detours.evaluate_all("""paths => {
+                const starts = paths.filter(p => p.dataset.from === "aa")
+                    .map(p => p.getPointAtLength(0).x)
+                const left = paths.filter(p => p.getBBox().x < 0)
+                return new Set(starts).size === 3 && left.length === 3
+            }""")
+        if name == "video" and width == 1920:
+            panel.locator("g[data-node=mix]").hover()
+            expect(panel.locator("path.connected")).to_have_count(4)
+            expect(panel.locator("g.edgeLabel.connected")).to_have_count(4)
+            expect(panel.locator("path[data-from=setup]")).to_have_css("opacity", "0.25")
+            expect(panel.locator("path[data-from=stems][data-to=mix]")).to_have_css("stroke-width", "3.6px")
+            page.mouse.move(0, 0)
+            expect(panel.locator("path[data-from=setup]")).to_have_css("opacity", "1")
+            expect(panel.locator("path.connected")).to_have_count(0)
         if name in ("short", "wrapped"):
             positions = {box["id"]: box["left"] for box in boxes}
             xs = [positions[node] for node in (["receive", "pack", "ship"] if name == "short" else
