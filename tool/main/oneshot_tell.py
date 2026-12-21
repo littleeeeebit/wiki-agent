@@ -381,6 +381,8 @@ def handoff(store: oneshot.Store) -> bool:
     turn (`oneshot_review.holding`)."""
 
     with oneshot._lock:
+        if then := oneshot_build.pending_fix(store.key.split(":")[1]):
+            return then()
         if due(o := store.get()) or not o.get("defects_pending"):
             start(store)
             return store.get().get("working") == "retell"
@@ -395,7 +397,17 @@ def reported(repo: str, text: str) -> dict:
     its repair now; anywhere else it waits for the next build turn. Every build turn after carries it (`told`)."""
 
     def change(spec: dict):
+        from . import oneshot_measure
+
         o = spec["oneshot"]
+        try:
+            if then := oneshot_build.owner_fix(repo, text):
+                from_here = oneshot_slice.current(oneshot_spec.raw(repo))
+                if from_here.get("working") == "measure":
+                    halt_measurement(oneshot_measure.HALTS.get(repo))
+                return then
+        except (ValueError, OSError) as exc:
+            raise HTTPException(409, str(exc)) from exc
         said = with_slice(o, {"text": text, "ts": time.time(), "stage": o["stage"], "into_turn": False, "defect": True})
         o = oneshot_spec.saved(repo, oneshot={"told": [*(o.get("told") or []), said],
                                               "defects_pending": [*(o.get("defects_pending") or []), said]})["oneshot"]
@@ -406,13 +418,16 @@ def reported(repo: str, text: str) -> dict:
             except Exception as exc:   # heard either way: the next build turn only carries it once more
                 errorlog.record("tell-heard", exc, repo=repo)
         elif o.get("working") == "measure":   # the measurement stops and hands the run to the repair (`handoff`)
-            from . import oneshot_measure   # it imports this module's neighbours
-            if halt := oneshot_measure.HALTS.get(repo):
-                halt.told = True
-                halt.flag()
+            halt_measurement(oneshot_measure.HALTS.get(repo))
         else:
             return repaired(repo, spec)
     return defects(repo, change)
+
+
+def halt_measurement(halt):
+    if halt:
+        halt.told = True
+        halt.flag()
 
 
 @router.post("/api/oneshot/spec/{repo}/tell/defects")
@@ -508,6 +523,11 @@ def diverted(store: oneshot.Store, what: str) -> bool:
         return False
     with oneshot._lock:   # the check and the start as one step
         o = store.get()
+        if o.get("paused"):
+            return True
+        if o.get("active_slice") and o.get("defects_pending"):
+            if then := oneshot_build.pending_fix(store.key.split(":")[1]):
+                return then()
         if o.get("working") == "retell":   # a rewrite took the run: it sends the next step itself
             return True
         if not due(o):

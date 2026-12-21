@@ -108,7 +108,7 @@ def lane_view(spec: dict, sid: str) -> dict:
     where the build turns and the server's checks read it."""
 
     view = oneshot_slice.view(spec, sid)
-    return {**spec, "worktree": view.get("worktree") or spec.get("worktree"), "oneshot": view}
+    return {**spec, "worktree": view.get("worktree") or spec.get("worktree"), "base": "main", "oneshot": view}
 
 
 def raw(repo: str) -> dict:
@@ -946,7 +946,7 @@ def resume(repo: str, body: Resume | None = None) -> dict:
     return resume_run(repo, body, spec)
 
 
-def _resume_slice(repo: str, body: Resume | None, spec: dict, expected: dict | None):
+def _resume_slice(repo: str, body: Resume | None, spec: dict, expected: dict | None, build):
     """A stopped slice resumed in its own lane through its slice store; `None` when no slice is the stopped lane.
     The stored record is read, never a screen lane's view: the screen lane leaves `active_slice` empty."""
 
@@ -958,6 +958,8 @@ def _resume_slice(repo: str, body: Resume | None, spec: dict, expected: dict | N
     if not sid or o.get("stopped") or not (oneshot_slice.find(raw_spec, sid) or {}).get("stopped"):
         return None
     with oneshot_slice.at(sid):
+        if build.retry_fix(repo, oneshot_slice.find(raw_spec, sid)):
+            return view(raw(repo))
         return resume_run(repo, body, spec_of(repo), expected=expected)
 
 
@@ -1013,7 +1015,7 @@ def resume_run(repo: str, body: Resume | None, spec: dict, *, expected: dict | N
     A stopped slice is resumed in its own lane through its slice store; a stopped run, the screen lane as today."""
 
     from . import oneshot_build, oneshot_stuck
-    if (answer := _resume_slice(repo, body, spec, expected)) is not None:
+    if (answer := _resume_slice(repo, body, spec, expected, oneshot_build)) is not None:
         return answer
     with oneshot._lock:
         o = spec["oneshot"]
