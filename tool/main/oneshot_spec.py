@@ -337,15 +337,24 @@ def rescue_stop(o):
             "stopped": {"reason": "rescue", "state": stage, "detail": "조각 분리를 위해 작업을 멈췄습니다."}}
 
 
-def pause_worker(store):
+@contextmanager
+def worker_handoff(store, *, defer_to_turn=False):
+    """Keep the pause decision and the next worker's state change under the same run lock."""
     with oneshot._lock:
         o = store.get()
         if (o.get("stopped") or {}).get("reason") == "rescue":
-            return True
-        if not o.get("pause_for_rescue") or o.get("slices"):
-            return False
-        store.put(**rescue_stop(o))
-        return True
+            yield None
+        elif o.get("pause_for_rescue") and not o.get("slices"):
+            if not (defer_to_turn and o.get("inflight")):
+                store.put(**rescue_stop(o))
+            yield None
+        else:
+            yield o
+
+
+def pause_worker(store):
+    with worker_handoff(store) as current:
+        return current is None
 
 
 def handoff(repo: str, work: str, **fields) -> None:

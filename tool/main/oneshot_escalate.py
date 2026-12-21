@@ -19,7 +19,7 @@ import time
 
 from fastapi import HTTPException
 
-from . import oneshot, oneshot_lost, oneshot_spec
+from . import oneshot_lost, oneshot_spec
 
 DIGITS = re.compile(r"\d+")
 MAX_SEEN = 10
@@ -58,11 +58,8 @@ def stuck(repo: str, store, kind: str, stage: str, why: str, stop: str) -> None:
                                                            "kind": kind, "stage": stage, "why": why, "stop": stop}}})
 
     try:
-        with oneshot._lock:
-            o = store.get()
-            if o.get("pause_for_rescue") and o.get("inflight"):
-                return   # Turn.closing consumes the pause together with the charge.
-            if oneshot_spec.pause_worker(store):
+        with oneshot_spec.worker_handoff(store, defer_to_turn=True) as o:
+            if o is None:
                 return
             if k in (o.get("escalated") or []):
                 from . import oneshot_stuck
@@ -89,8 +86,8 @@ def resumed(repo: str) -> None:
     said = (f"The server's checks refused this run several times for the same reason:\n\n{auto['why']}\n\nA deep "
             f"search looked for the cause outside what was tried. Its answer:\n\n{r['rounds'][-1]['word']}\n\nUse it: "
             "find the cause, fix it, and finish the turn again.\n\n")
-    with oneshot._lock:
-        if oneshot_spec.pause_worker(store):
+    with oneshot_spec.worker_handoff(store) as current:
+        if current is None:
             return
         fields = {"fix": "measure", "measure_fails": 0} if auto["kind"] == "measure" else {}
         stage = "build" if auto["kind"] == "measure" else auto["stage"]

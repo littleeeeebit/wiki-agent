@@ -515,10 +515,12 @@ def test_rescue_pause_prevents_automatic_research(built_world, cap):
         "attempts": oneshot_build.MAX_ATTEMPTS - 1 if cap else 0, "attempts_seen": [retry[1]]})
     with patch.object(oneshot_research, "begin") as begin:
         following = oneshot_build.judged_turn(tree, turn, spec(), "", "build", {}, why)
+        pending = o()
         elsewhere(turn.finish)
         if following:
             following()
         begin.assert_not_called()
+    assert pending["pause_for_rescue"] and pending["working"] == "build" and not pending.get("stopped")
     assert not sent and not o()["working"] and o()["stopped"]["reason"] == "rescue"
 
 
