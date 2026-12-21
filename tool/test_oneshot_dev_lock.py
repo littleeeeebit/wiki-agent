@@ -1,13 +1,54 @@
 """Step 28. Release verifier and the mandatory workbench contract."""
 
 import json
+import shutil
 from types import SimpleNamespace
 
 import pytest
 
 from main import oneshot_dev_lock as lock, oneshot_measure as measure, oneshot_screens as screens
 from main.oneshot_serve_check import skeleton
+from oneshot_fixtures import git, write
 from test_oneshot_measure import plan_only  # noqa: F401
+
+
+def test_dev_ui_only_reads_legacy_git_commits_once(tmp_path, oneshot_base, monkeypatch):
+    base, identity = oneshot_base
+    for key, value in identity.items():
+        monkeypatch.setenv(key, value)
+    tree = shutil.copytree(base, tmp_path / "project")
+    before = git(tree, "rev-parse", "HEAD")
+    write(tree, ".wiki/measure.json", '{"dev_ui":{"mode":"embedded"}}')
+    git(tree, "add", ".wiki/measure.json")
+    git(tree, "commit", "-qm", "Enable developer screen")
+    head = git(tree, "rev-parse", "HEAD")
+    calls = []
+    committed = lock.committed
+
+    def read(path, rev, name):
+        calls.append(rev)
+        return committed(path, rev, name)
+
+    monkeypatch.setattr(lock, "committed", read)
+    o = dict(built_head=head, dev_ui=False)
+    spec = dict(worktree=str(tree), oneshot=o)
+    assert not lock.has_dev_ui(spec)
+    o["slices"] = [dict(built_head=head, dev_ui=False), {}]
+    assert not lock.has_dev_ui(spec)
+    o["slices"][0]["dev_ui"] = True
+    assert lock.has_dev_ui(spec)
+    assert not lock.has_dev_ui(dict(worktree=str(tmp_path), oneshot=dict(built_head=head)))
+    for invalid in ("HEAD", head[:12], "g" * 40, 42):
+        assert not lock.has_dev_ui(dict(worktree=str(tree), oneshot=dict(built_head=invalid)))
+    assert not calls
+    del o["slices"][0]["dev_ui"]
+    assert lock.has_dev_ui(spec)
+    del o["dev_ui"]
+    assert lock.has_dev_ui(spec)
+    o["built_head"] = before
+    assert not lock.has_dev_ui(spec)
+    assert not lock.has_dev_ui(spec)
+    assert calls == [head, before]
 
 
 def test_release_lock(monkeypatch):

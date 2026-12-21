@@ -1,5 +1,6 @@
 """Step 28. Product sessions, retained evidence and one-click defect routing."""
 
+import asyncio
 import hashlib
 import json
 import os
@@ -291,6 +292,43 @@ def test_live_media_can_move_between_stat_and_streaming(api, monkeypatch, tmp_pa
 
     monkeypatch.setattr(chapters.FileResponse, "__call__", finish)
     assert client.get(url).status_code == 404
+
+
+@pytest.mark.parametrize("phase", ["pending", "wrapped", "message", "unrelated", "streaming"])
+def test_live_media_only_replaces_missing_files_before_streaming(monkeypatch, phase):
+    messages = []
+
+    async def send(message):
+        messages.append(message)
+
+    async def fail(response, scope, receive, forward):
+        if phase == "wrapped":
+            try:
+                raise FileNotFoundError
+            except FileNotFoundError:
+                raise RuntimeError("Could not open media")
+        if phase == "message":
+            raise RuntimeError("File at path clip.png does not exist.")
+        if phase == "unrelated":
+            raise RuntimeError("Invalid response")
+        await forward({"type": "http.response.start", "status": 200, "headers": []})
+        if phase == "streaming":
+            await forward({"type": "http.response.body", "body": b"data", "more_body": True})
+        raise FileNotFoundError
+
+    monkeypatch.setattr(chapters.FileResponse, "__call__", fail)
+    response = chapters.LiveMedia("clip.png")({"type": "http"}, None, send)
+    if phase == "unrelated":
+        with pytest.raises(RuntimeError, match="Invalid response"):
+            asyncio.run(response)
+        assert not messages
+    elif phase == "streaming":
+        with pytest.raises(FileNotFoundError):
+            asyncio.run(response)
+        assert len(messages) == 2 and messages[0]["status"] == 200
+    else:
+        asyncio.run(response)
+        assert len(messages) == 2 and messages[0]["status"] == 404
 
 
 @pytest.mark.parametrize("live", [False, True])

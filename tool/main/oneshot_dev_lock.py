@@ -3,7 +3,9 @@
 import base64
 import hashlib
 import hmac
+import re
 import secrets
+from functools import lru_cache
 from pathlib import Path
 
 from . import credential_store
@@ -56,17 +58,28 @@ def verify_pin(pin, encoded_hash):
         return False
 
 
+@lru_cache(maxsize=512)
+def committed_dev_ui(tree, head):
+    raw = committed(Path(tree), head, ".wiki/measure.json")
+    return bool(raw and strict(raw.decode("utf8")).get("dev_ui"))
+
+
 def has_dev_ui(spec):
     o = spec["oneshot"]
-    if o.get("dev_ui") or any(s.get("dev_ui") for s in o.get("slices") or []):
+    slices = o.get("slices") or []
+    if o.get("dev_ui") is True or any(s.get("dev_ui") for s in slices):
         return True
-    if (head := o.get("built_head")) and spec.get("worktree"):
-        try:
-            raw = committed(Path(spec["worktree"]), head, ".wiki/measure.json")
-            return bool(raw and strict(raw.decode("utf8")).get("dev_ui"))
-        except (OSError, ValueError, AttributeError):
-            return False
-    return False
+    if o.get("dev_ui") is False and all("dev_ui" in s or not s.get("built_head") for s in slices):
+        return False
+    # Older records lack the flag. Only consult Git for an immutable build in an existing checkout.
+    head = o.get("built_head")
+    if not isinstance(head, str) or not re.fullmatch(r"[0-9a-f]{40}", head) or not spec.get("worktree"):
+        return False
+    try:
+        tree = Path(spec["worktree"])
+        return (tree / ".git").exists() and committed_dev_ui(str(tree.resolve()), head)
+    except (OSError, ValueError, AttributeError):
+        return False
 
 
 def release_env(spec, hide=None):

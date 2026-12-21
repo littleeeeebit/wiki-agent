@@ -136,22 +136,25 @@ class LiveMedia(FileResponse):
     """Defer headers until the file is open, since capture may move after stat."""
 
     async def __call__(self, scope, receive, send):
-        pending = None
+        pending, started = None, False
 
         async def forward(message):
-            nonlocal pending
+            nonlocal pending, started
             if message["type"] == "http.response.start":
                 pending = message
                 return
             if pending:
                 headers, pending = pending, None
                 await send(headers)
+                started = True
             await send(message)
 
         try:
             await super().__call__({**scope, "extensions": {}}, receive, forward)
-        except OSError:
-            if pending is None:
+        except (OSError, RuntimeError) as exc:
+            # Starlette can wrap the open failure before producing any headers.
+            if started or (isinstance(exc, RuntimeError) and not isinstance(exc.__context__, OSError)
+                           and not isinstance(exc.__cause__, OSError) and "does not exist" not in str(exc)):
                 raise
             await PlainTextResponse("해당 산출물이 없습니다.", status_code=404)(scope, receive, send)
 
