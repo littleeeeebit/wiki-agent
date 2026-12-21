@@ -20,7 +20,9 @@ import re
 import shutil
 import stat
 import time
+from functools import partial
 from pathlib import Path
+from typing import Literal
 
 from fastapi import APIRouter, HTTPException
 from fastapi.responses import FileResponse
@@ -37,13 +39,12 @@ from . import (oneshot, oneshot_build, oneshot_escalate, oneshot_measure_app as 
                oneshot_needs, oneshot_owner_data, oneshot_logs, oneshot_publish, oneshot_spec, release,
                runtime, specs, work)
 from . import oneshot_ear as ear_   # plan 23: the ear
-from . import oneshot_smoke as oneshot_smoke   # Re-export cache state for oneshot_kept.shown.
 from . import oneshot_watch as watch_
 from . import oneshot_chapter_engine as chapters, oneshot_pipeline_map as pipeline_map, oneshot_stage_cache as stages
 from . import oneshot_episode_evaluation as evaluation
 from .oneshot_kept import (CLIPS, LAUNCHER, MAX_CLIPS, clips_of, committed, fresh,  # noqa: F401
                            GIVEN, RUNNING, input_report, keep_given, kept_from, label_of, launched, plain, shown,
-                           spelled, strict, tail)
+                           screen_revision, spelled, strict, tail)
 from .oneshot_measure_plan import (HEALTH, IID, MAX_MINUTES, MAX_SERVE_SECONDS, MID, OPS, PLAN,  # noqa: F401
                                    MAX_TEXT, checked, historical, planned, report_of, step_problem)
 from .oneshot_measure_episodes import TOLD, cut_text, last_cut, oneshot_state, set_aside, failure, failed_metrics  # noqa: F401
@@ -143,7 +144,7 @@ def build_check(path: Path, run, spec: dict, check) -> str:
 
 
 def serve_check(path: Path, run, spec: dict) -> str:
-    return build_check(path, run, spec, serving)
+    return build_check(path, run, spec, partial(serving, product=product, specs=specs))
 
 
 def episode_desktop(root: Path, name: str):
@@ -161,6 +162,19 @@ def waiting(record: dict | None) -> bool:
 
 
 # -- One measurement ---------------------------------------------------------------------------------------
+
+def missing_verdict(asset, assess, verdict, record):
+    return asset is not None and ("output" not in asset or assess and verdict not in record)
+
+
+def legacy_review(o, record, listen, watched):
+    """Retain and validate legacy outputs even when the owner disables the two model calls."""
+    if o.get("ai_eval") == "off":
+        if "output" in (listen or {}) or "output" in (watched or {}):
+            record["ai_skipped"] = True
+        return False
+    return True
+
 
 def _unexpected_reason(failed: Exception, cut: str, found: dict, hide: dict) -> str:
     why = f"실측이 예상하지 못한 오류로 멈췄다 — {masked(f'{type(failed).__name__}: {failed}', hide)}"
@@ -192,7 +206,7 @@ def prepare_stages(spec, tree, store, env, plan, record, requested):
     cache = None
     if record["mode"] == "auto" and any(r.get("stage_command") for r in plan.get("chapters", [])):
         try:
-            keys = stages.keys(oneshot_smoke.tree(tree, head), plan, spec["oneshot"], env)
+            keys = stages.keys(specs.tracked_blobs(tree, head), plan, spec["oneshot"], env)
             cache = stages.prepare(plan, store.folder, keys, requested or repair_target(spec, store.folder))
         except (OSError, ValueError, KeyError, HTTPException):
             pass  # Missing optional cache evidence falls back to the normal measurement.
@@ -360,16 +374,16 @@ def measure(repo: str, mode: str | None = None, chapter_id: str | None = None) -
         if found.get("io") and not disk_failed(halt):   # a disk cancellation may leave an incomplete report
             return unjudged(found["io"])
         # The ear hears what the script ended on with its report: a metric that failed still gets its notes.
-        if listen and "output" in listen and not cut and not code and not halt.is_set() \
-                and not {"error", "input_error"} & found.keys():
+        assess = (not cut and not code and not {"error", "input_error"} & found.keys()
+                  and legacy_review(o, record, listen, watched))
+        if assess and listen and "output" in listen and not halt.is_set():
             try:   # wiki-agent fetches the original itself, never the product (owner, 2026-12-03)
                 record |= {"ear": e} if (e := ear_.hear(out / "listen", now, plan, env, store.folder / "listen-cache",
                                                          halt, hide, store=store)) else {}
             except ear_.Deaf as exc:
                 if not getattr(halt, "told", False):
                     return unjudged(str(exc))
-        if watched and "output" in watched and not cut and not code and not halt.is_set() \
-                and not {"error", "input_error"} & found.keys():
+        if assess and watched and "output" in watched and not halt.is_set():
             try:
                 record |= {"eye": eye} if (eye := watch_.see(out / "watch", now, plan, store, halt, hide)) else {}
             except watch_.Blind as exc:
@@ -399,8 +413,8 @@ def measure(repo: str, mode: str | None = None, chapter_id: str | None = None) -
         targets = {e.get("evaluation", {}).get("target") for e in plan["episodes"]} - {"metrics"}
         static = bool(targets) and targets <= {"image", "ui", "text"}
         unheard = plan["clips"] and not static and not record["clips"] and not partial
-        unpaired = ear_.hears(plan) and not plan["listen"].get("episodes") and "ear" not in record and not partial
-        unwatched = watch_.watches(plan) and not plan["watch"].get("episodes") and "eye" not in record and not partial
+        unpaired = not partial and missing_verdict(listen, assess, "ear", record)
+        unwatched = not partial and missing_verdict(watched, assess, "eye", record)
         missing_watch = missing_watch or watch_.undeclared(out, plan, partial)
         # The server's own measurement judges only what needs no person; the owner's judges every metric.
         judged = [m for m in found.get("metrics") or [] if how == "owner" or not m["person"]]
@@ -459,7 +473,8 @@ def decided(repo: str, store, record: dict, since: tuple, hide: dict[str, str] |
         if halted(repo, store, hide):
             return None
         if changes(repo, since[0]) != since[1] and not getattr(halt, "disk_trip", None):
-            if not record.get("manual") and all(oneshot_needs.has_secret(repo, name) for name in since[0]):
+            # Rotating a key cannot clear a watch verdict or authorize another run over the owner's data.
+            if not record.get("manual") and not record.get("watch") and all(oneshot_needs.has_secret(repo, name) for name in since[0]):
                 record = {**record, "status": "stale", "error": masked("비밀 값이 바뀌어 새 값으로 실측을 다시 시작합니다.", hide)}
                 store.put(measures=[*(store.get().get("measures") or []), record])
                 return lambda: restart_changed(repo, store)
@@ -704,7 +719,54 @@ def retire(spec: dict, why: str, top: dict | None = None, **fields) -> dict:
     return oneshot_spec.saved(spec["repo"], oneshot=fields, **(top or {})) if fields or top else spec
 
 
+def in_lane(fn):
+    """A measure request about a sliced run runs in the active slice's lane — the slice that is measuring — and an
+    unsliced run's is untouched (`26-pipeline-pr-slices.md`, "The active slice and its lifecycle")."""
+
+    import functools
+
+    @functools.wraps(fn)
+    def wrapped(repo, *a, **k):
+        try:
+            raw = oneshot_spec.raw(repo)
+        except HTTPException:
+            return fn(repo, *a, **k)
+        with oneshot_spec.lane_of(raw):
+            return fn(repo, *a, **k)
+
+    return wrapped
+
+
+class AiEvaluation(BaseModel):
+    head: str
+    policy: Literal["auto", "on", "off"]
+
+
+@router.post("/api/oneshot/spec/{repo}/measure/ai-eval")
+@in_lane
+def ai_evaluation(repo: str, body: AiEvaluation) -> dict:
+    with oneshot._lock:
+        spec = oneshot_spec.spec_of(repo)
+        o = spec["oneshot"]
+        oneshot_spec.supported(o)
+        if o.get("stage") not in ("tests", "build", "measure") or o.get("working") == "measure":
+            raise HTTPException(409, "실측 전이나 실측이 멈췄을 때 설정을 바꿀 수 있습니다.")
+        try:
+            head, _ = screen_revision(spec, input_plan)
+        except (OSError, ValueError):
+            raise HTTPException(409, "현재 실측 계획을 읽을 수 없습니다.") from None
+        if head != body.head:
+            raise HTTPException(409, "빌드가 바뀌었습니다. 새로 고쳐 주세요.")
+        if o.get("ai_eval", "auto") != body.policy:
+            last = (o.get("measures") or [{}])[-1]
+            restart = {"measure_restart_after": last["n"]} if last.get("status") == "failed" else {}
+            spec = retire(spec, "눈·귀 AI 평가 설정이 바뀌어 다시 실측합니다.",
+                          ai_eval=body.policy, episode_from=None, measure_fails=0, measure_fails_seen=[], **restart)
+    return oneshot_spec.view(spec)
+
+
 @router.post("/api/oneshot/spec/{repo}/measure/inputs/{iid}")
+@in_lane
 def give(repo: str, iid: str, body: Value) -> dict:
     """One input the owner got by following its steps: a secret to Credential Manager, other text to the spec."""
 
@@ -750,6 +812,7 @@ def remeasure(repo: str) -> None:
 
 
 @router.delete("/api/oneshot/spec/{repo}/measure/inputs/{iid}")
+@in_lane
 def take_back(repo: str, iid: str, head: str = "", env: str = "", kind: str = "") -> dict:
     with oneshot._lock:
         spec, plan, _ = measuring(repo)
@@ -767,6 +830,7 @@ class Start(BaseModel):
 
 
 @router.post("/api/oneshot/spec/{repo}/measure/start")
+@in_lane
 def start(repo: str, body: Start) -> dict:
     with oneshot._lock:   # the request checked, then the owner's waiting words, then the old plan (`oneshot_tell`)
         if body.head != (now := at_measure(repo)["oneshot"]).get("built_head"):
@@ -828,6 +892,7 @@ def launch(repo: str, spec: dict, plan: dict, *, restart: bool = False, chapter_
 
 
 @router.post("/api/oneshot/spec/{repo}/measure/stop")
+@in_lane
 def stop(repo: str) -> dict:
     with oneshot._lock:   # a stop accepted here is seen by `decided`, which saves the outcome under it
         if halt := HALTS.get(repo):
@@ -846,6 +911,7 @@ class Decision(BaseModel):
 
 
 @router.post("/api/oneshot/spec/{repo}/measure/decide")
+@in_lane
 def decide(repo: str, body: Decision) -> dict:
     """The owner's verdict on the measurement they listened to: approval goes to the review, which reads it; a
     refusal, with what they heard, goes to the build agent."""
@@ -913,6 +979,7 @@ def noted_comment(repo: str, why: str) -> None:
 
 
 @router.get("/api/oneshot/spec/{repo}/measure/{n}/clips/{name}")
+@in_lane
 def clip(repo: str, n: int, name: str) -> FileResponse:
     spec = oneshot_spec.spec_of(repo)
     record = next((m for m in spec["oneshot"].get("measures") or [] if m["n"] == n), None)

@@ -11,11 +11,11 @@ from fastapi.responses import FileResponse, PlainTextResponse
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, model_validator
 
 from . import oneshot, oneshot_measure, oneshot_chapter_engine as engine, oneshot_pipeline as pipeline, oneshot_spec, specs
-from .oneshot_chapter_engine import (MEDIA, TEXT, analyze_chapters, artifacts, derive_chapters, document,
-                                     pin_for, preview, results, safe_file, tasks)
+from .oneshot_chapter_engine import (MEDIA, TEXT, analyze_chapters, derive_chapters, document,
+                                     pin_key, preview, results, retained_artifacts, safe_file, tasks)
 from .oneshot_chapter_engine import declared_chapters, repair_focus_text  # noqa: F401
 from .oneshot_kept import RUNNING
-from .oneshot_measure import env_of, last_cut, planned, product
+from .oneshot_measure import env_of, in_lane, last_cut, planned, product
 
 oneshot_spec.PIPELINE = pipeline
 router = APIRouter(prefix="/api/oneshot/spec/{repo}/chapters")
@@ -69,10 +69,12 @@ def context(spec, run_n):
     return record, live, plan, directory(spec["repo"], record), hide
 
 
-def inspect_run(spec, run_n, board):
+def inspect_run(repo, run_n):
+    spec = oneshot_spec.spec_of(repo)
+    board = load_workbench(repo)
     record, live, plan, base, hide = context(spec, run_n)
     rows = derive_chapters(plan, spec, live or record, base)
-    analysis = analyze_chapters(rows, plan, record, base, live, board, hide=hide)
+    analysis = analyze_chapters(rows, plan, record, base, live, board, hide=hide, spec=spec)
     generation = "historical"
     if record["head"] == spec["oneshot"].get("built_head"):
         generation = pipeline.ensure(spec, record["head"], plan)
@@ -85,23 +87,23 @@ def inspect_run(spec, run_n, board):
         row["readings"] = [dict(id=k, value=measured[k].get("value"), ok=measured[k].get("ok"), previous=before.get(k))
                            for k in row["metrics"] if k in measured]
     return dict(**analysis, generation=generation, pages=list(pipeline.pages(analysis["chapters"], plan)),
-                head=record["head"], run_n=record.get("n"), focus_cases=board["focus_cases"],
-                pinned_cause=pin_for(board, record))
+                head=record["head"], run_n=record.get("n"), focus_cases=board["focus_cases"])
 
 
 @router.get("")
+@in_lane
 def view(repo: str, run_n: int | None = None):
-    spec = oneshot_spec.spec_of(repo)
-    return inspect_run(spec, run_n, load_workbench(repo))
+    return inspect_run(repo, run_n)
 
 
 @router.get("/{run_n}/{chapter_id}/artifact/{name}")
+@in_lane
 def artifact(repo: str, run_n: int, chapter_id: str, name: str):
     spec = oneshot_spec.spec_of(repo)
     record, _, plan, base, hide = context(spec, run_n)
     chapter = next((c for c in derive_chapters(plan, spec, record, base) if c["id"] == chapter_id), None)
     if chapter:
-        for item in artifacts(base, results(base).get(chapter_id, {}), hide):
+        for item in retained_artifacts(base, chapter, results(base).get(chapter_id, {}), hide):
             if item["name"] != name or not (file := safe_file(base, item["path"])):
                 continue
             headers = {"X-Content-Type-Options": "nosniff", "Cache-Control": "no-store"}
@@ -121,6 +123,7 @@ class Stage(Input):
 
 
 @router.post("/test")
+@in_lane
 def test_stage(repo: str, body: Stage):
     with oneshot._lock:
         spec, plan, _ = oneshot_measure.measuring(repo)
@@ -193,12 +196,14 @@ def validate_target(repo, n, chapter_id, episode=None):
         raise HTTPException(422, "단독 테스트에는 원인을 고정할 수 없습니다.")
     if episode and (episode not in [e["id"] for e in plan["episodes"]] or row.get("episode", episode) != episode):
         raise HTTPException(422, "에피소드를 확인해 주세요.")
-    return record.get("n")
+    n = record.get("n")
+    return n, pin_key(spec, n)
 
 
 @router.post("/focus")
+@in_lane
 def add(repo: str, body: Focus):
-    n = validate_target(repo, body.source_run_n, body.chapter_id, body.episode_id)
+    n, key = validate_target(repo, body.source_run_n, body.chapter_id, body.episode_id)
     if body.pin_as_root_cause and not n:
         raise HTTPException(422, "실측 후 원인을 고정할 수 있습니다.")
     with engine.workbench_lock:
@@ -207,9 +212,9 @@ def add(repo: str, body: Focus):
         case.update(id="fc_" + secrets.token_hex(6), status="active", created_at=time.time(), source_run_n=n)
         board["focus_cases"].append(case)
         if body.pin_as_root_cause:
-            board["pinned_causes"][str(n)] = {"chapter_id": body.chapter_id, "note": body.symptom}
+            board["pinned_causes"][key] = {"chapter_id": body.chapter_id, "note": body.symptom}
         save_workbench(repo, board)
-    return view(repo, n)
+    return inspect_run(repo, n)
 
 
 def change(repo, case_id, patch, run_n):
@@ -229,27 +234,30 @@ def change(repo, case_id, patch, run_n):
                 raise HTTPException(422, "집중 테스트 입력을 확인해 주세요.") from exc
             case.update(fields.model_dump())
         save_workbench(repo, board)
-    return view(repo, run_n)
+    return inspect_run(repo, run_n)
 
 
 @router.patch("/focus/{case_id}")
+@in_lane
 def update(repo: str, case_id: str, body: dict, run_n: int | None = None):
     return change(repo, case_id, body, run_n)
 
 
 @router.delete("/focus/{case_id}")
+@in_lane
 def delete(repo: str, case_id: str, run_n: int | None = None):
     return change(repo, case_id, None, run_n)
 
 
 @router.post("/pin-cause")
+@in_lane
 def pin(repo: str, body: Pin):
-    validate_target(repo, body.run_n, body.chapter_id)
+    _, key = validate_target(repo, body.run_n, body.chapter_id)
     with engine.workbench_lock:
         board = load_workbench(repo)
         if body.chapter_id is None:
-            board["pinned_causes"].pop(str(body.run_n), None)
+            board["pinned_causes"].pop(key, None)
         else:
-            board["pinned_causes"][str(body.run_n)] = body.model_dump()
+            board["pinned_causes"][key] = body.model_dump()
         save_workbench(repo, board)
-    return view(repo, body.run_n)
+    return inspect_run(repo, body.run_n)

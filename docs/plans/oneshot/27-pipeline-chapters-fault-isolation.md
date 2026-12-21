@@ -69,8 +69,11 @@ Skip unreadable or oversized files without losing verdicts. Keep masked text
 previews up to 256 KiB and serve only named evidence in the selected run.
 The inspector shows the selected chapter's previews and metric changes.
 
-The workbench at `raw/specs/<repo>/eval-workbench.json` stores version 1,
-`focus_cases` and `pinned_causes` keyed by run number. Saving a symptom,
+The version 1 workbench at `raw/specs/<repo>/eval-workbench.json` stores
+`focus_cases` and `pinned_causes`. Unsliced runs key pins by measurement
+number. Each slice starts numbering at 1, so its pins use
+`<oneshot run>:<slice id>:<measurement number>`. The chapter board and
+repair prompt ignore unscoped pins while a slice is active. Saving a symptom,
 time range, query or item list only updates this file. It leaves
 `docs/design/*`, the design and contract, `design_head`, `tests_head` and
 `retell_to` unchanged. It never requests a retell or calls

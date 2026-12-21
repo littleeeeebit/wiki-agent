@@ -1,9 +1,15 @@
 """Read-only evaluation history. The running measurement still owns every transition."""
 
+from pathlib import Path
+
 from common import errorlog
 
 from .oneshot_measurement_evidence import deferred, next_mode, owner_approval
 from .oneshot_profile import ledger
+
+# Status polls use the keys published by the smoke worker for this store without launching Git.
+SMOKE_KEYS: dict[Path, tuple] = {}
+SMOKE_DONE = ".smoke-done"   # written last so a stage cut halfway is never reused
 
 
 def direct_cost(report):

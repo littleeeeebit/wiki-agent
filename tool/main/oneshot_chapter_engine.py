@@ -275,6 +275,12 @@ def artifacts(base, result, hide, *, declarations=()):
         yield dict(name=name, kind=item["kind"], path=item["path"], summary=masked(item.get("summary", ""), hide)[:500])
 
 
+def retained_artifacts(base, chapter, result, hide):
+    # Older runs kept a declared output in place, before capture wrote an artifact list.
+    declared = () if "artifacts" in result else (chapter.get("artifact"),)
+    return artifacts(base, result, hide, declarations=declared)
+
+
 def evidence(result, hide):
     data = {k: masked(result[k], hide)[:2000] for k in ("summary", "error") if isinstance(result.get(k), str)}
     if type(result.get("ok")) is bool:
@@ -513,10 +519,22 @@ def bind(chapters, record, manifest, live, observed, plan):
     return list(rows.values())
 
 
-def pin_for(workbench, record):
-    pin = workbench.get("pinned_causes", {}).get(str(record.get("n"))) or workbench.get("pinned_root_cause")
+def pin_key(spec, n):
+    # Measurement numbers restart in each slice. Only unsliced runs own the legacy numeric keys.
+    o = (spec or {}).get("oneshot") or {}
+    if sid := o.get("active_slice"):
+        return f"{o.get('run', '')}:{sid}:{n}"
+    return str(n)
+
+
+def pin_for(workbench, record, spec=None):
+    n = record.get("n")
+    key = pin_key(spec, n)
+    pin = workbench.get("pinned_causes", {}).get(key)
+    if not pin and key == str(n):
+        pin = workbench.get("pinned_root_cause")
     if isinstance(pin, dict):
-        return pin.get("chapter_id") if pin.get("run_n", record.get("n")) == record.get("n") else None
+        return pin.get("chapter_id") if pin.get("run_n", n) == n else None
     return pin
 
 
@@ -535,12 +553,13 @@ def observed_tasks(live, chapters, record, run_dir):
         document(run_dir, "program-logs/oneshot-state.json"))
 
 
-def analyze_chapters(chapters, plan, run_record=None, run_dir=None, live_state=None, workbench=None, *, hide=None):
+def analyze_chapters(chapters, plan, run_record=None, run_dir=None, live_state=None, workbench=None, *,
+                     hide=None, spec=None):
     record, live = run_record or {}, live_state or {}
     observed = observed_tasks(live, chapters, record, run_dir)
     manifest = live.get("chapter_results") or results(run_dir)
     chapters = bind(chapters, record, manifest, live, observed, plan)
-    root = pin_for(workbench or {}, record)
+    root = pinned = pin_for(workbench or {}, record, spec)
     if root not in {c['id'] for c in chapters}:
         # Break ties between independent failures by ID while keeping the display in plan order.
         # A failed subtask identifies the cause more precisely than its parent summary.
@@ -555,7 +574,7 @@ def analyze_chapters(chapters, plan, run_record=None, run_dir=None, live_state=N
         error = "\n".join(dict.fromkeys(str(e) for e in row.pop("errors")))
         row.pop("_tasks", None)
         item = {**row, "state": state, "failed": bool(error or row["failed_metrics"] or result.get("ok") is False), "summary": evidence(result, hide).get("summary", ""),
-                "error": masked(error, hide), "artifacts": list(artifacts(run_dir, result, hide))}
+                "error": masked(error, hide), "artifacts": list(retained_artifacts(run_dir, row, result, hide))}
         if state == "root_cause":
             blocked.add(key)
         elif state == "resolved":
@@ -564,7 +583,7 @@ def analyze_chapters(chapters, plan, run_record=None, run_dir=None, live_state=N
             item["blocked_by"] = root
             blocked.add(key)
         rows.append(item)
-    return dict(chapters=rows, root_cause=root, resolved_count=len(resolved), total_count=len(rows),
+    return dict(chapters=rows, root_cause=root, pinned_cause=pinned, resolved_count=len(resolved), total_count=len(rows),
                 derived=any(r.get("derived") for r in rows))
 
 
@@ -648,14 +667,14 @@ def focus_env(root, repo, episode, env):
 def diagnosis(spec, last, folder, board, planned):
     plan = planned(spec, last)
     rows = derive_chapters(plan, spec, last, folder)
-    return analyze_chapters(rows, plan, last, folder, workbench=board)
+    return analyze_chapters(rows, plan, last, folder, workbench=board, spec=spec)
 
 
 def repair_note(spec, last, folder, root, planned):
     try:
         board = load_workbench(root, spec["repo"])
         analysis = diagnosis(spec, last, folder, board, planned)
-        pin = board["pinned_causes"].get(str(last.get("n")))
+        pin = board["pinned_causes"].get(pin_key(spec, last.get("n")))
         note = pin.get("note") if isinstance(pin, dict) else ""
         return repair_focus_text(dict(analysis, focus_cases=board["focus_cases"], pin_note=note))
     except (HTTPException, OSError, KeyError, ValueError):

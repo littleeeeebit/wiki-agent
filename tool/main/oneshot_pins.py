@@ -79,6 +79,44 @@ def pinned(path: Path, o: dict) -> str:
     return next((why for _, _, _, why in differences(path, o)), "")
 
 
+def screen_differences(path: Path, spec: dict):
+    """The screen lane's pins: each merged slice's contract files compared against the squash commit on `main`
+    that carries them (`screen.pins`), never its pre-squash `tests_head`. Empty for a run without pins."""
+
+    pins = ((spec.get("oneshot") or {}).get("screen") or {}).get("pins") or []
+    for pin in pins:
+        commit = str(pin.get("commit") or "")
+        for name in pin.get("contract") or []:
+            if not commit:
+                yield name, "", "", f"머지된 조각 {pin.get('slice')} 의 머지 커밋이 없어 `{name}` 을 비교할 수 없다"
+                continue
+            old = specs.sh(["git", "rev-parse", "--verify", f"{commit}:{name}"], path)
+            if old.returncode:
+                yield name, "", "", f"머지된 조각 {pin.get('slice')} 의 계약 파일 `{name}` 이 `main` 의 그 커밋에 없다"
+                continue
+            try:
+                new = (path / name).read_bytes()
+            except OSError:
+                yield name, "", "", f"계약 테스트 `{name}` 가 없다 — 새 테스트는 새 파일에 쓴다"
+                continue
+            now = specs.sh(["git", "hash-object", "--", name], path)
+            if now.returncode:
+                yield name, "", "", f"계약 테스트 `{name}` 의 내용을 확인할 수 없다"
+                continue
+            if old.stdout.strip() == now.stdout.strip():
+                continue
+            blob = subprocess.run(["git", "cat-file", "blob", old.stdout.strip()], cwd=path, capture_output=True)
+            if blob.returncode:
+                yield name, "", "", f"계약 테스트 `{name}` 의 고정 내용을 읽을 수 없다"
+            elif not refactor_run.equivalent(name, blob.stdout, new):
+                yield name, "", "", (f"계약 테스트 `{name}` 가 머지된 조각의 것과 바뀌었다 — 계약 테스트와 그 설정은 "
+                                      "고치지 않는다. 새 테스트는 새 파일에 쓴다")
+
+
+def screen_pinned(path: Path, spec: dict) -> str:
+    return next((why for _, _, _, why in screen_differences(path, spec)), "")
+
+
 def hold(path: Path, run, spec: dict) -> bool:
     """Route verified content differences independently of the builder's reply or escalation history."""
 

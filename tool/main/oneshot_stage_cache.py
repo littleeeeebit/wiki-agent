@@ -24,7 +24,7 @@ def keys(files, plan, o, env):
     shared = [(f, b) for f, b in shared if not f.startswith(SKIPPED)]
     # Only public input values may enter the digest. Credentials rotate via smoke_revision.
     public = {x["env"]: env.get(x["env"]) for x in plan["inputs"] if x.get("kind") == "text"}
-    base = digest("stage-v2", shared, o.get("smoke_revision"), public, plan.get("serve"),
+    base = digest("stage-v2", shared, o.get("smoke_revision"), public, o.get("ai_eval", "auto"), plan.get("serve"),
                   plan.get("app"), plan.get("measure"))
     definitions = {m["id"]: m for m in plan["metrics"]}
     evaluations = {e["id"]: e.get("evaluation") for e in plan["episodes"]}

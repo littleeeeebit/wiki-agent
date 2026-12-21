@@ -1,0 +1,14 @@
+graph TD
+plan["Validated slice plan\ntool/main/oneshot_sheet.py"]
+authorization["R1 owner authorization\ntool/main/oneshot_spec.py"]
+lanes["Isolated execution lanes\ntool/main/oneshot_slice.py"]
+build["Build and backend review\ntool/main/oneshot_build.py"]
+merge["Guarded slice landing\ntool/main/oneshot_merge.py"]
+screen["Screen lane synchronization\ntool/main/oneshot_build.py"]
+plan -->|"Supplies ordered slice records"| authorization
+authorization -->|"Starts first slice tests"| lanes
+lanes -->|"Scopes state and worktree"| build
+build -->|"Supplies approval and evidence"| merge
+merge -->|"Landing unlocks dependent slices"| lanes
+merge -->|"Skeleton landing unlocks S5"| screen
+screen -->|"Preserves merged contract pins"| build

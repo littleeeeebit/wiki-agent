@@ -30,6 +30,7 @@ def validate_node(row, declared, by_id, plan):
     if key != slug(key) or key == engine.FINAL or not row.get("episode") or not all(
             korean(row.get(k)) for k in ("title", "description", "flow")):
         raise ValueError("Expected Korean title, description and flow, episode and safe kebab-case ID")
+    row.pop("artifact", None)  # Only a committed declaration can name an in-place legacy file.
     row.pop("stage_command", None)
     row.pop("cache_key_inputs", None)
     if key in declared:

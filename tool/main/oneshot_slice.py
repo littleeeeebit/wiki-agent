@@ -1,13 +1,23 @@
-"""The active slice's record, and the slice-scoped view the backend's stages read.
+"""The slice plan, the per-slice record and the slice-scoped view the backend's stages read.
 
 `docs/plans/oneshot/26-pipeline-pr-slices.md` ("The active slice and its lifecycle", "Slice-scoped review, pins
 and prompts", "State schema") is the design: `oneshot.slices` holds one record per slice, in merge order, and
 `oneshot.active_slice` names the one a turn or worker is on. A run without `slices` is the unsliced run these
 stages have always read: every helper here answers for it with the run's own record, so a legacy run keeps its
-whole design, its `start_head` diff and its own pins. Pure functions: no records, no sessions.
+whole design, its `start_head` diff and its own pins.
+
+A slice's lane (`lane`/`at`/`set_lane`) is the context its worker, its work turns and its HTTP requests run in:
+while one holds a slice id, `oneshot_spec.spec_of` returns the slice's view and `oneshot_spec.saved` writes the
+stage machine's fields into the slice's record, so the run-level fields an unsliced record keeps are never
+written by a slice and the screen lane can read the run's own record meanwhile. The slice runner's worker key is
+`spec:<repo>:<sid>`, so one worker per lane holds as it does for a run.
 """
 
 from __future__ import annotations
+
+import contextlib
+import contextvars
+from pathlib import Path
 
 # The design's item kinds that rest on a slice's own items: a flow uses its endpoints, a planned test names the
 # endpoint or module it checks, an outside call is made by its endpoint, an assumption explains a requirement. A
@@ -15,6 +25,44 @@ from __future__ import annotations
 # reach them through `calls`, and their `depends_on` names only requirements, which any slice may share.
 RESTING = ("flows", "tests", "assumptions", "outside")
 CORE_RESTING = ("tests", "assumptions", "api")
+SCREEN = "screen"   # the lane's word for the screen lane, whose view shows the run's own record and its `screen`
+# The stages after the walking skeleton merged: the screen lane's own, where the run's record is what a turn reads.
+SCREEN_STAGES = ("split", "board", "frontend", "r2", "build-front", "critique", "phone", "pc", "r3", "pr", "done")
+# The stage machine's fields a slice owns: written into its record while a slice's lane runs, never the run's.
+SLICE_FIELDS = frozenset({
+    "stage", "working", "stopped", "inflight", "attempts", "owner_note", "owner_watch", "turn_head", "sent_refusal",
+    "last_build_retry", "defects_pending", "tests_head", "built_head", "contract", "cases", "runner", "runner_root",
+    "gate", "smoke", "regression", "verify", "reviews", "review", "answers", "rulings", "conflicts", "refused", "replacing",
+    "replaced", "later", "owed", "fix", "measures", "stage_tests", "cut_measures", "measure", "measure_fails", "measure_fails_seen",
+    "measure_restart_after", "episode_from", "evidence_return", "fixture_from", "retell_to", "defect", "review_key",
+    "tell_pending", "pr", "merge", "head", "slice_base", "base", "branch", "worktree", "paused",
+})
+# A slice's stage as its status names it (`queued` → `active` → `measure` → `review` → `merging` → `merged`).
+STATUS = {"tests": "active", "build": "active", "measure": "measure", "review": "review", "conflict": "review",
+          "merging": "merging", "merged": "merged"}
+
+LANE: contextvars.ContextVar[str] = contextvars.ContextVar("oneshot_slice_lane", default="")
+
+
+def lane() -> str:
+    """The lane the current thread runs in: a slice id, `screen`, or empty for the run's own record."""
+
+    return LANE.get()
+
+
+@contextlib.contextmanager
+def at(sid: str):
+    token = LANE.set(sid)
+    try:
+        yield sid
+    finally:
+        LANE.reset(token)
+
+
+def set_lane(sid: str) -> None:
+    """Set the lane of a thread that ends with this work (a work turn's own thread)."""
+
+    LANE.set(sid)
 
 
 def current(spec: dict) -> dict:
@@ -24,7 +72,34 @@ def current(spec: dict) -> dict:
     sid = o.get("active_slice") or ""
     if not sid:
         return {}
+    return find(spec, sid)
+
+
+def find(spec: dict, sid: str) -> dict:
+    """The slice named `sid` on the run's record, or `{}`."""
+
+    o = spec.get("oneshot") or {}
     return next((s for s in o.get("slices") or [] if isinstance(s, dict) and s.get("id") == sid), {})
+
+
+def by_tree(spec: dict, path) -> dict:
+    """The slice whose worktree is `path`, or `{}`: a turn's check reads its lane off the tree it ran in."""
+
+    if not path:
+        return {}
+    try:
+        tree = Path(path).resolve()
+    except OSError:
+        return {}
+    for s in (spec.get("oneshot") or {}).get("slices") or []:
+        if isinstance(s, dict) and s.get("status") != "merged" and s.get("worktree") \
+                and Path(s["worktree"]).resolve() == tree:
+            return s
+    for s in (spec.get("oneshot") or {}).get("fixes") or []:
+        if isinstance(s, dict) and s.get("status") != "merged" and s.get("worktree") \
+                and Path(s["worktree"]).resolve() == tree:
+            return s
+    return {}
 
 
 def merged(spec: dict) -> list[dict]:
@@ -33,6 +108,20 @@ def merged(spec: dict) -> list[dict]:
 
     return [s for s in (spec.get("oneshot") or {}).get("slices") or []
             if isinstance(s, dict) and s.get("status") == "merged"]
+
+
+def skeleton_merged(spec: dict) -> bool:
+    """The walking skeleton is on `main`: the only path into S5 (`split`)."""
+
+    return any(s.get("walking_skeleton") for s in merged(spec))
+
+
+def unblocked(spec: dict) -> list[dict]:
+    """The queued slices whose every `depends_on` slice is merged, in plan order."""
+
+    done = {s["id"] for s in merged(spec)}
+    return [s for s in (spec.get("oneshot") or {}).get("slices") or []
+            if isinstance(s, dict) and s.get("status") == "queued" and set(s.get("depends_on") or []) <= done]
 
 
 def field(spec: dict, name: str, default=None):
@@ -78,6 +167,15 @@ def verifying(spec: dict) -> bool:
     return not (isinstance(measure, list) and not measure)
 
 
+def latest(spec: dict, head: str) -> dict | None:
+    """The approved measurement of `head` on the active slice (or the run), or `None`."""
+
+    for m in reversed(measures(spec)):
+        if isinstance(m, dict) and m.get("head") == head and (m.get("owner") or {}).get("approve"):
+            return m
+    return None
+
+
 def reading(spec: dict) -> dict:
     """`oneshot` as a stage reading one slice sees it: the active slice's `tests_head`, its built `head` as
     `built_head`, `contract`, `cases`, `reviews`, `answers`, `rulings`, `measures` and `verify`. The run's own
@@ -91,6 +189,194 @@ def reading(spec: dict) -> dict:
             "reviews": list(s.get("reviews") or []), "answers": list(s.get("answers") or []),
             "rulings": dict(s.get("rulings") or {}), "measures": measures(spec), "verify": dict(s.get("verify") or {})}
 
+
+def view(spec: dict, sid: str) -> dict:
+    """`oneshot` as a lane on slice `sid` sees it: the run's record with the slice's fields over it, `active_slice`
+    naming it and its worktree its own. The slice lane's `spec_of` returns this, so the stage machine reads and
+    writes one slice while the run's record keeps the screen lane's."""
+
+    o, s = spec.get("oneshot") or {}, find(spec, sid)
+    out = {**o, **s, "active_slice": sid, "built_head": s.get("head") or "",
+           "tests_head": s.get("tests_head") or "", "contract": [str(f) for f in s.get("contract") or []],
+           "cases": list(s.get("cases") or []), "reviews": list(s.get("reviews") or []),
+           "answers": list(s.get("answers") or []), "rulings": dict(s.get("rulings") or {}),
+           "verify": dict(s.get("verify") or {})}
+    out["stage_tests"] = list(s.get("stage_tests") or [])
+    out["cut_measures"] = list(s.get("cut_measures") or [])
+    if isinstance(s.get("measures"), list):
+        out["measures"] = list(s["measures"])
+    elif isinstance(s.get("measure"), dict):
+        out["measures"] = [s["measure"]]
+    else:
+        out["measures"] = []
+    gate = s.get("gate")
+    out["gate"] = gate.get("command", "") if isinstance(gate, dict) else (gate or "")
+    if s.get("worktree"):
+        out["worktree"] = s["worktree"]
+    return out
+
+
+def screen_view(spec: dict) -> dict:
+    """`oneshot` as the screen lane sees it: the run's record with the screen lane's own state
+    (`oneshot.screen`) as the stage machine reads it, and no active slice."""
+
+    o = spec.get("oneshot") or {}
+    scr = o.get("screen") or {}
+    return {**o, "active_slice": "", "tests_head": scr.get("tests_head", ""), "built_head": scr.get("head", ""),
+            "screen_head": scr.get("head", ""), "contract": list(scr.get("contract") or []),
+            "cases": list(scr.get("cases") or []), "pins": list(scr.get("pins") or []),
+            "runner": scr.get("runner", ""), "gate": scr.get("gate", ""),
+            "measures": [m for s in merged(spec) for m in s.get("measures") or [] if isinstance(m, dict)],
+            "verify": {}}
+
+
+def screen_head(spec: dict) -> str:
+    """The HEAD the screen lane's current stage was opened on, or empty."""
+
+    return str(((spec.get("oneshot") or {}).get("screen") or {}).get("head") or "")
+
+
+def split(changes: dict) -> tuple[dict, dict]:
+    """A lane write's fields as `(the slice's, the run's)`."""
+
+    mine = {k: v for k, v in changes.items() if k in SLICE_FIELDS}
+    rest = {k: v for k, v in changes.items() if k not in SLICE_FIELDS}
+    return mine, rest
+
+
+def _status(s: dict, mine: dict) -> None:
+    """The slice's status from the write just made: `merged`, `stopped`, or its stage's name."""
+
+    if mine.get("merge"):
+        s["status"] = "merged"
+    elif "stopped" in mine and mine["stopped"]:
+        s["status"] = "stopped"
+    elif mine.get("paused"):
+        s["status"] = "paused"
+    elif "stopped" in mine or "stage" in mine or "working" in mine:
+        s["status"] = STATUS.get(s.get("stage") or "", s.get("status") if s.get("status") in ("queued", "paused")
+                                 else "queued")
+
+
+def apply(o: dict, sid: str, mine: dict, rest: dict) -> dict:
+    """The run's `oneshot` after writing `mine` into slice `sid`'s record and `rest` into the run's own, with the
+    slice's status kept in step. While no screen lane exists the run's `stage` mirrors the slice's, so the run
+    row is in the backend lane it is really in."""
+
+    slices, found = [], None
+    for s in o.get("slices") or []:
+        if isinstance(s, dict) and s.get("id") == sid:
+            s = {**s, **mine}
+            if "built_head" in mine:
+                s["head"] = mine["built_head"]
+            if "gate" in mine and isinstance(mine["gate"], str):
+                s["gate"] = {"command": mine["gate"], "head": "", "passed": False}
+            if isinstance(mine.get("measures"), list) and mine["measures"]:
+                s["measure"] = mine["measures"][-1]
+            _status(s, mine)
+            found = s
+        slices.append(s)
+    out = {**o, **rest, "slices": rest.get("slices", slices)}   # a whole rewritten list in `rest` wins
+    if found is not None and "stage" in mine and not o.get("screen"):
+        out["stage"] = mine["stage"]
+    return out
+
+
+# -- The slice plan's records and the branch and worktree of one slice ------------------------------------
+
+def plan(slices: list[dict], spec: dict) -> list[dict]:
+    """The slice records the S3 plan becomes at R1's approval: the plan's fields, `queued`, and Slice 1 on the
+    run's own bootstrap branch and worktree, cut off the repository base commit on `main`."""
+
+    out = []
+    for n, s in enumerate(slices):
+        made = {"id": s["id"], "title": s["title"], "walking_skeleton": bool(s.get("walking_skeleton")),
+                "modules": list(s.get("modules") or []), "requirements": list(s.get("requirements") or []),
+                "depends_on": list(s.get("depends_on") or []), "verify": dict(s.get("verify") or {}),
+                "branch": "", "worktree": "", "base": "", "slice_base": "", "status": "queued", "stage": "",
+                "head": "", "tests_head": "", "contract": [], "cases": [], "pr": None, "gate": None, "smoke": None,
+                "measure": None, "measures": [], "review": None, "merge": None, "working": None, "stopped": None}
+        if n == 0:   # the walking skeleton is the run's own bootstrap branch: the design is committed there
+            made.update(branch=spec.get("branch") or "oneshot-initial", worktree=spec.get("worktree") or "",
+                        base=spec.get("start_head") or "", slice_base=spec.get("start_head") or "")
+        out.append(made)
+    return out
+
+
+def branch_of(s: dict) -> str:
+    """The slice's branch name: `oneshot-initial-s<k>` for a slice that is not the run's own first one."""
+
+    return str(s.get("branch") or f"oneshot-initial-s{str(s['id']).lstrip('S')}")
+
+
+def loop_excluded(runs: list[dict], number: int = 0, branch: str = "") -> str:
+    """Why Review Loop never lists, takes or dispatches this pull request, or empty: it is one of `runs` (the
+    repository's spec records) with a slice or targeted-fix pull request — its number is a `slices[].pr.number` or
+    `fixes[].pr.number`, or its branch a `slices[].branch` or `fixes[].branch`, other than the run's own
+    `oneshot-initial` (Slice 1, then the screen lane, which the ordinary `unlinked`/`by_pr` and `in_run` rule keeps
+    out while the run is unfinished)."""
+
+    for spec in runs or []:
+        o = (spec or {}).get("oneshot") or {}
+        for s in [*(o.get("slices") or []), *(o.get("fixes") or [])]:
+            if not isinstance(s, dict):
+                continue
+            if number and (s.get("pr") or {}).get("number") == number:
+                return (f"원샷 실행 `{spec.get('id', '')}` 의 조각 PR 이다 — 조각은 자기 리뷰와 조건으로 머지되고, "
+                        "리뷰 루프가 보지 않는다")
+            if branch and s.get("branch") == branch and branch != "oneshot-initial":
+                return (f"원샷 실행 `{spec.get('id', '')}` 의 조각 브랜치 `{branch}` 다 — 조각은 자기 리뷰와 조건으로 "
+                        "머지되고, 리뷰 루프가 보지 않는다")
+    return ""
+
+
+def screen_record(spec: dict) -> dict:
+    """The screen lane's state built from every merged slice (and merged fix): the newest merged slice's
+    `tests_head`, the union of their contract files and pinned cases, and one pin per merged slice against the
+    squash commit on `main` its files live at."""
+
+    parts = merged_parts(spec)
+    newest = max(parts, key=lambda s: float((s.get("merge") or {}).get("at") or 0), default={})
+    gate = newest.get("gate")
+    return {"branch": "oneshot-initial", "base": "", "head": "", "synced": "",
+            "tests_head": newest.get("tests_head") or "", "contract": _union(parts, "contract"),
+            "cases": _union_cases(parts), "pins": _pins(parts), "runner": newest.get("runner") or "",
+            "gate": gate.get("command", "") if isinstance(gate, dict) else (gate or "")}
+
+
+def merged_parts(spec: dict) -> list[dict]:
+    """Every merged slice and merged fix of the run, in merge order."""
+
+    o = spec.get("oneshot") or {}
+    fixes = [f for f in o.get("fixes") or [] if isinstance(f, dict) and f.get("status") == "merged"]
+    return [*merged(spec), *fixes]
+
+
+def _union(parts: list[dict], key: str) -> list[str]:
+    out: list[str] = []
+    for s in parts:
+        for f in s.get(key) or []:
+            if str(f) not in out:
+                out.append(str(f))
+    return out
+
+
+def _union_cases(parts: list[dict]) -> list[list]:
+    out: list = []
+    for s in parts:
+        for c in s.get("cases") or []:
+            if isinstance(c, list) and c not in out:
+                out.append(list(c))
+    return out
+
+
+def _pins(parts: list[dict]) -> list[dict]:
+    return [{"slice": s.get("id") or s.get("slice") or "",
+             "commit": (s.get("merge") or {}).get("commit") or s.get("head") or "",
+             "contract": [str(f) for f in s.get("contract") or []]} for s in parts]
+
+
+# -- What the slice lane reads off the design ------------------------------------------------------------
 
 def part(spec: dict) -> tuple[dict, list[dict]]:
     """`(design, requirements)` for the active slice: its owned items and what their `depends_on` and a core

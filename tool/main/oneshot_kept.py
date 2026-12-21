@@ -21,7 +21,7 @@ from pathlib import Path
 
 from common import errorlog, masked, process
 
-from .oneshot_eval_view import evaluation_view
+from .oneshot_eval_view import SMOKE_DONE, SMOKE_KEYS, evaluation_view
 from .oneshot_evidence_files import MAX_CLIP, MAX_CLIPS, plain, staged, strict, written
 from .oneshot_measurement_evidence import measured, next_mode, owner_approval, ready_for_review
 
@@ -204,6 +204,14 @@ MAX_VIDEO, MAX_REFERENCE, MAX_CONTEXT = 512 * 1024 * 1024, 20 * 1024 * 1024, 102
 # The whole output the ear hears (plan 23): an hour of 48 kHz stereo 16-bit WAV is 660 MB.
 MAX_OUTPUT, MAX_SPEAKERS, MAX_READ, MAX_BESIDE = 2 * 1024 ** 3, 40, 40_000, 1024 * 1024
 SPEAKERS, READ = "speakers.json", "text.txt"   # beside the output in `{out}/listen/`, each optional
+
+
+def needs_ai(e, episode, policy="auto"):
+    rule = e.get("evaluation", {})
+    if rule.get("ai_skipped") or not rule and policy == "off":
+        episode["ai_skipped"] = True
+        return False
+    return rule.get("gate", "ai") in ("ai", "ai_owner")
 
 
 def listen_of(raw: Path, listen: dict, hide: dict[str, str]) -> dict:
@@ -479,7 +487,7 @@ def shown(spec: dict) -> dict:
     """The measurement's plan and its inputs, given or not (never a secret's value), the runs, PR #1, and the
     measurement running now: its number, whose it is and when it started, or None while it is still being set up."""
 
-    from .oneshot_measure import HALTS, has, input_plan, oneshot_spec, oneshot_smoke   # it imports this module
+    from .oneshot_measure import HALTS, has, input_plan, oneshot_spec   # it imports this module
 
     o = spec["oneshot"]
     head, plan, error, extra = screen_plan(spec, input_plan, has)
@@ -490,12 +498,11 @@ def shown(spec: dict) -> dict:
     runs = [{k: v for k, v in m.items() if k != "folder"} for m in o.get("measures") or []]
     running = running_measurement(spec, len(runs) + 1, HALTS.get(spec["repo"]))
     stage_test = (o.get("stage_tests") or [{}])[-1]
-    repo = spec["repo"]
-    root = oneshot_spec.existing_folder(repo) / "smoke"
-    at, revision, keys = oneshot_smoke.LAST_KEYS.get(repo, (None, None, {}))
+    root = oneshot_spec.existing_folder(spec) / "smoke"
+    at, revision, keys = SMOKE_KEYS.get(root, (None, None, {}))
     if at != head or revision != o.get("smoke_revision"):
         keys = {}
-    smoke = [smoke_stage(root, s, keys.get(s["id"]), oneshot_smoke.DONE)
+    smoke = [smoke_stage(root, s, keys.get(s["id"]), SMOKE_DONE)
              for s in (plan or {}).get("smoke", {}).get("stages", [])]
     return {**extra, "measure": {"plan": plan, "error": error, "runs": runs,
                         "stage_test": stage_summary(stage_test),

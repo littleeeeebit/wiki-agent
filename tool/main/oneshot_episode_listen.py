@@ -9,12 +9,12 @@ import stat
 import tempfile
 
 from . import oneshot_ear as ear, oneshot_listening, oneshot_live_source as live, oneshot_spec
-from .oneshot_kept import kept_from, plain, strict, written
+from .oneshot_kept import kept_from, needs_ai, plain, strict, written
 from . import oneshot_watch as watch
 
 
 def history(spec):
-    agent = (oneshot_spec.existing_folder(spec["repo"]) / "measure-app/agent").resolve()
+    agent = (oneshot_spec.existing_folder(spec) / "measure-app/agent").resolve()
     path = agent / "smoke/input/input.json"
     if not plain(path) or not plain(agent / "smoke/dub13.log") or path.stat().st_size > 65536:
         raise ValueError("dub13의 기존 입력 기록과 실행 로그가 필요합니다")
@@ -157,7 +157,7 @@ def listen_episode(repo, output, plan, declared, episode, env, halt, hide, recor
             if why := kept_from(output, kept, hide, given, video):
                 raise OSError(why)
             episode.update(folder=kept.name, input=source["input"], output=binding["output"])
-            if declared.get("evaluation", {}).get("gate") == "owner":
+            if not needs_ai(declared, episode, spec["oneshot"].get("ai_eval")):
                 return {"state": "ready"}
             selected = {**binding, "source": {**source, "start": args["start_s"]}}
             paired = {**plan, "listen": selected, "episode_listening": True,

@@ -80,6 +80,9 @@ def begin(repo: str) -> None:
         oneshot_spec.store(repo).stop("restart", "서버가 꺼지는 중이라 백엔드 리뷰를 시작하지 못했다")
 
 
+oneshot_spec.ENTRIES["review"] = begin
+
+
 class MovedError(ValueError):
     """The worktree is no longer the HEAD the build passed."""
 
@@ -90,6 +93,13 @@ def tree_of(spec: dict, passed: str = "built_head") -> Path:
 
     s = oneshot_slice.current(spec) if passed == "built_head" else {}
     return Path(s.get("worktree") or spec["worktree"])
+
+
+def passed_of(spec: dict, passed: str) -> str:
+    """The field a screen stage's holding reads: `screen_head` on a run whose screen lane stands (a sliced or
+    rescued record whose walking skeleton merged), else `built_head`, which is what an unsliced run always read."""
+
+    return passed if passed != "screen_head" or oneshot_slice.screen_head(spec) else "built_head"
 
 
 def head_of(spec: dict) -> str:
@@ -541,6 +551,7 @@ def holding(repo: str, what: str, body, passed: str = "built_head", build: str =
 
     store = oneshot_spec.store(repo)
     spec = oneshot_spec.spec_of(repo)
+    passed = passed_of(spec, passed)
     tree = tree_of(spec, passed)
     try:
         release = hold(work._busy, work_lock, str(tree), "작업트리를 다른 턴이 쓰고 있다", kind="turn")
@@ -568,13 +579,28 @@ def holding(repo: str, what: str, body, passed: str = "built_head", build: str =
             work.dispatch(tree, SimpleNamespace(halt=runtime.stopping, turn=""))
 
 
-def approval(repo: str, what: str, then, passed: str = "built_head", build: str = "build") -> None:
-    """An owner's approval holds the worktree as a turn does, on the HEAD the build passed (`passed`): a
-    tree another turn holds refuses it (409, the decisions kept), and a moved one goes back to the `build`
-    stage's checks before anything is written. `then(store, spec, tree)` returns true when what follows
-    sends the instruction queued for the worktree itself."""
+def screen_again(repo: str, store, why: str, build: str = "") -> None:
+    """A screen stage's tree moved off `screen.head`: the stage stops with that reason and nothing is bounced to
+    the backend `build`; `[재개]` takes `screen.head` from the worktree and runs the stage's check again."""
+
+    store.stop("gate", f"{why} — [재개] 로 화면 단계를 다시 연다")
+
+
+def again_for(spec: dict):
+    """The moved-tree route a screen stage uses: `screen_again` once the screen lane has its own head, else
+    `None`, so an unsliced run's split and R2 still go back to the backend build's checks as before."""
+
+    return screen_again if oneshot_slice.screen_head(spec) else None
+
+
+def approval(repo: str, what: str, then, passed: str = "built_head", build: str = "build", again=None) -> None:
+    """An owner's approval holds the worktree as a turn does, on the HEAD the build passed (`passed`).
+    A tree another turn holds refuses it (409, the decisions kept), and a moved one goes back to the `build`
+    stage's checks before anything is written (or, on the screen lane, stops the stage: `again`).
+    `then(store, spec, tree)` returns true when what follows sends the instruction queued for the worktree itself."""
 
     spec, store = oneshot_spec.spec_of(repo), oneshot_spec.store(repo)
+    passed = passed_of(spec, passed)
     tree = oneshot_spec.own_tree(spec)
     if not tree:
         store.stop("folder", f"작업트리가 `{oneshot.BRANCH}` 브랜치의 그 작업트리가 아니다: {spec['worktree']}")
@@ -584,7 +610,7 @@ def approval(repo: str, what: str, then, passed: str = "built_head", build: str 
     passed_on = False
     try:
         if why := moved(spec, tree, passed):
-            rebuild(repo, store, f"{what} 전에 작업트리가 바뀌었다 — {why}", build)
+            (again or rebuild)(repo, store, f"{what} 전에 작업트리가 바뀌었다 — {why}", build)
         else:
             passed_on = bool(then(store, spec, tree))
     finally:
@@ -595,20 +621,43 @@ def approval(repo: str, what: str, then, passed: str = "built_head", build: str 
 
 def moved(spec: dict, tree: Path, passed: str = "built_head") -> str:
     """Empty when the worktree is the HEAD the build passed (`passed` names it; the active slice's `head` for
-    `built_head`), with nothing uncommitted, or how it is not."""
+    `built_head`, the screen lane's `screen.head` for `screen_head`), with nothing uncommitted, or how it is not."""
 
-    built = oneshot_slice.reading(spec).get(passed)
+    built = oneshot_slice.screen_head(spec) if passed == "screen_head" else oneshot_slice.reading(spec).get(passed)
     head = specs.sh(["git", "rev-parse", "HEAD"], tree).stdout.strip()
     if head != built:
         return f"HEAD `{head[:12]}` 가 빌드를 통과한 `{str(built)[:12]}` 가 아니다"
     return "작업트리에 커밋하지 않은 변경이 있다" if specs.dirty(tree) else ""
 
 
-def decided(repo: str, store, spec: dict, found: dict):
-    """The verdict applied; what follows once the tree is free: the split's worker, or the refusal's build turn."""
+def _in_lane(sid: str, fn):
+    """`fn` once the worktree is free, still in the slice's lane."""
 
+    def run():
+        with oneshot_slice.at(sid):
+            return fn()
+
+    return run
+
+
+def decided(repo: str, store, spec: dict, found: dict):
+    """The verdict applied; what follows once the tree is free: the split's worker, or the refusal's build turn.
+    A sliced record's verdict lands on its active slice's record and follows up in that slice's lane."""
+
+    s = oneshot_slice.current(spec)
+    if s and not oneshot_slice.lane():   # a direct call (a test, an older caller): the slice's lane owns the write
+        with oneshot_slice.at(s["id"]):
+            then = decided(repo, store, oneshot_spec.spec_of(repo), found)
+        return _in_lane(s["id"], then) if callable(then) else then
     o = spec["oneshot"]
     reviews = [*(o.get("reviews") or []), {**found, "ts": time.time()}]
+    if found["verdict"] == "approve" and oneshot_slice.current(spec):
+        # A slice's allow: its review recorded, its pull request made ready, then the isolated auto-merge when the
+        # owner authorized it at R1 (or the owner's own merge, recorded on the next server read).
+        oneshot_spec.saved(repo, oneshot={"stage": "review", "reviews": reviews, "review": found,
+                                          "owed": owing(found), "later": later_of(o, found), "evidence_return": None,
+                                          "working": None})
+        return lambda: (oneshot_build.merge_allowed(repo), True)[1]   # ready transition, merge when authorized
     if found["verdict"] == "approve":
         if fields := evidence_return(o, found):
             oneshot_spec.saved(repo, oneshot={**fields, "reviews": reviews})
@@ -849,8 +898,14 @@ class Rulings(BaseModel):
 def rule(repo: str, body: Rulings) -> dict:
     """The owner settles each area the builder and the review could not both meet. A ruling for the builder
     leaves nothing to fix there and the review may no longer refuse it; one for the review, or the owner's own
-    words, goes to the build. When nothing is left to fix, the same HEAD is reviewed again under the rulings."""
+    words, goes to the build. When nothing is left to fix, the same HEAD is reviewed again under the rulings.
+    A sliced record's board is its active slice's, so the request runs in that slice's lane."""
 
+    with oneshot_spec.lane_of(oneshot_spec.raw(repo)):
+        return _rule(repo, body)
+
+
+def _rule(repo: str, body: Rulings) -> dict:
     with oneshot._lock:
         spec = oneshot_spec.spec_of(repo)
         o = spec["oneshot"]

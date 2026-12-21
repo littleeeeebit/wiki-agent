@@ -6,6 +6,7 @@ reached (`oneshot_ear.ask` is replaced), nor the network (`oneshot_ear.fetched` 
 except where a test needs the real one.
 """
 
+import http.client
 import json
 import shutil
 import subprocess
@@ -328,6 +329,16 @@ def test_speech_made_from_text_is_heard_alone_against_what_it_should_say(listeni
     assert "안녕하세요 여러분" in asked[0][1][0]["text"] and "there is no original sound" in asked[0][1][0]["text"]
 
 
+def test_disabled_legacy_ear_keeps_the_output_without_fetching_or_scoring(listening):
+    _, _, fetches = listening
+    measure.ai_evaluation("budget", measure.AiEvaluation(head=o()["built_head"], policy="off"))
+    with patch.object(oneshot_ear, "hear", side_effect=AssertionError("unexpected evaluation")):
+        measure.measure("budget")
+    run = o()["measures"][-1]
+    assert run["status"] == "passed" and run["ai_skipped"] and not fetches and "ear" not in run
+    assert (oneshot_spec.store("budget").folder / "measure" / run["folder"] / "listen/dub.mp3").is_file()
+
+
 def test_no_key_stops_for_the_owner_before_anything_is_fetched(listening):
     _, _, fetches = listening
     with patch.object(translate, "setting", lambda name: None), patch.object(oneshot_ear, "ask", answered()[0]):
@@ -403,6 +414,47 @@ def test_audio_masks_findings_before_storage_and_repair(tmp_path, monkeypatch):
     repair = measure.fixing({"repo": "example", "oneshot": {"built_head": "abc", "measures": [last]}})
     for text in (json.dumps(ear), (folder / "ear.json").read_text(encoding="utf-8"), repair):
         assert "[K]" in text and secret not in text
+
+
+@pytest.mark.parametrize("probability", [0.49, 0.5])
+def test_decision_ear_only_charges_confirmation_when_flagged(tmp_path, probability):
+    folder = windows_in(tmp_path, 1)
+    model = "gemini-decision-2"
+    ask, calls = answered(LOST)
+    store = Mock()
+    store.get.return_value = {"models": {"evaluator": {"model": "gemini:" + model}}}
+    with patch.object(translate, "setting", return_value="test"), patch.object(oneshot_ear, "prepared", return_value=True), \
+            patch.object(oneshot_ear.oneshot_decision, "classify", return_value=({"clean_0": probability}, 1000)) as screen, \
+            patch.object(oneshot_ear, "ask", ask):
+        result = oneshot_ear.hear(folder, {}, {"listen": {"what": "dub"}}, {}, tmp_path, threading.Event(), {}, store=store)
+    assert "clean_5" in screen.call_args.args[3]
+    assert [part.get("text") for part in screen.call_args.args[2]] == ["ORIGINAL:", None, "OUTPUT:", None]
+    assert result["model"] == model and result["screen_usd"] == .0001
+    assert result["majors"] == result["confirmed_windows"] == len(calls) == int(probability >= .5)
+    assert result["usd"] == (.0061 if calls else .0001)
+    assert bool(result["scores"]) == bool(calls)
+
+
+@pytest.mark.parametrize("failure", [http.client.IncompleteRead(b"private"), http.client.BadStatusLine("private")])
+def test_decision_ear_wraps_broken_http_responses(tmp_path, failure):
+    with patch.object(oneshot_ear.oneshot_decision, "classify", side_effect=failure), pytest.raises(oneshot_ear.Deaf) as exc:
+        oneshot_ear.window("test", tmp_path, {"start": 0, "duration": 1}, "prompt", screen={"criteria": {}})
+    assert "private" not in str(exc.value)
+
+
+def test_decision_ear_stops_before_paid_confirmation(tmp_path):
+    folder = windows_in(tmp_path, 1)
+    halt = threading.Event()
+
+    def stop(*args):
+        halt.set()
+        return {"clean_0": 1}, 100
+
+    with patch.object(oneshot_ear.oneshot_decision, "classify", stop), patch.object(oneshot_ear, "ask") as ask:
+        assert oneshot_ear.heard(folder, {}, {"listen": {"what": "dub"}}, "test", halt,
+                                 model="gemini-decision-2") is None
+    ask.assert_not_called()
+    assert halt.is_set() and not (folder / "ear.json").exists()
 
 
 def test_an_answer_that_is_not_a_verdict_is_deaf_never_a_pass(tmp_path):

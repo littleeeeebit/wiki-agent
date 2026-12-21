@@ -29,7 +29,7 @@ from common import masked, swap, worktree_home
 from common.paths import DATA, RAW, RESOURCES
 from workspace import TASK, create
 
-from . import channels, connect, oneshot_android, oneshot_lost, prerequisite_review, runtime, specs
+from . import channels, connect, oneshot_android, oneshot_lost, oneshot_slice, prerequisite_review, runtime, specs
 from .oneshot_files import as_planned, git, planned, tracked  # noqa: F401 — `tracked` is read by tests
 from .oneshot_kept import Journal, answer_kept, strict
 from .oneshot_profile import (DEVICES, SUPPORTED_KINDS, charged, cut, kinds_of, ledger, problems, proposal,
@@ -1093,12 +1093,22 @@ def start_worker(store: Store, work: str, fn, args: tuple, fields: dict) -> None
         store.put(**fields, working=work, stopped=None)
 
         def guarded() -> None:   # an unforeseen failure still stops with a reason, never leaves `working` set
-            try:
-                fn(*args)
-            except Exception as exc:
-                with _lock:
-                    if _workers.get(store.key) is threading.current_thread():
-                        store.stop("block", f"예상하지 못한 실패 — {type(exc).__name__}: {exc}")
+            # The worker runs in its store's lane: a slice's store carries its slice id, a run's the screen lane.
+            lane_id = getattr(store, "lane", "")
+
+            def once() -> None:   # inside the lane, so its stop lands on the same record its state lives on
+                try:
+                    fn(*args)
+                except Exception as exc:
+                    with _lock:
+                        if _workers.get(store.key) is threading.current_thread():
+                            store.stop("block", f"예상하지 못한 실패 — {type(exc).__name__}: {exc}")
+
+            if lane_id:
+                with oneshot_slice.at(lane_id):
+                    once()
+            else:
+                once()
 
         thread = threading.Thread(target=guarded, daemon=True, name=f"oneshot-{store.key}")
         _workers[store.key] = thread

@@ -21,7 +21,7 @@ import pytest
 from fastapi import HTTPException
 
 from main import oneshot_measure as measure, oneshot_needs, oneshot_spec, release, specs
-from main.oneshot_eval_view import evaluation_view
+from main.oneshot_eval_view import SMOKE_KEYS, evaluation_view
 from test_main import no_machine_settings  # noqa: F401 — the fixture is autouse
 from test_oneshot_build import APP, built_world, check, git, measure_plan, o, report, sheet, spec, to_build, write  # noqa: F401
 from test_oneshot_spec import DESIGN, PROFILE, REQS, world  # noqa: F401 — `world` is a fixture
@@ -158,10 +158,14 @@ assert "GOOGLE_API_KEY" not in os.environ
     measure.give("budget", "M3", measure.Value(value=value, head=git(tree, "rev-parse", "HEAD"), env=gemini, kind="secret"))
     shell = host.environment(oneshot_needs.agent(spec())[0])
     assert not {gemini, google}.intersection(shell)
+    gate = measure.oneshot_build.build_gate_env(spec(), plan)
+    assert gate is not None and not {gemini, google}.intersection(gate)
     assert oneshot_needs.server_only({gemini}, plan["inputs"]) == {google}
     assert not oneshot_needs.server_only({gemini, google}, plan["inputs"])
     turn = Turn()
     assert oneshot_smoke.smoked(tree, turn, spec()) == ""
+    stage, = measure.shown(spec())["measure"]["smoke_status"]
+    assert stage["verified"] and stage["cached"]
     assert "M3" in str(turn.events) and value not in str(turn.events)
     assert "server-only" in measure.oneshot_build.build_text(spec())
 
@@ -279,6 +283,8 @@ def test_replacing_the_maintenance_target_allows_retrying_the_stopped_build(at_m
         view = measure.give("budget", "M2", measure.Value(head=head, kind="secret", env=ENV, value=key))
         assert view["proposal"]["blocks_resume"] is blocked and view["stopped"]["reason"] == "block"
     assert "Measurement input M2" in measure.oneshot_build.build_text(spec())
+    with patch.object(oneshot_needs, "has_secret", return_value=False):
+        assert oneshot_stuck.proposal(spec())["blocks_resume"]
     entry["escalation"]["target"] = "other"
     assert oneshot_stuck.proposal({**spec(), "escalations": [entry]})["blocks_resume"]
     oneshot_spec.resume("budget")
@@ -379,7 +385,7 @@ def test_evaluation_view_during_build_and_repair(plan_only, monkeypatch):
     monkeypatch.setattr(measure, "has", lambda *_: False)
     smoke = tree / "old/spec-fixture/smoke/total/0123456789abcdef"
     smoke.mkdir(parents=True)
-    monkeypatch.setitem(measure.oneshot_smoke.LAST_KEYS, "fixture", ("new", None, {"total": smoke.name}))
+    monkeypatch.setitem(SMOKE_KEYS, smoke.parents[1], ("new", None, {"total": smoke.name}))
     (smoke / "smoke.log").write_text("unmasked launch secret", encoding="utf-8")
     assert measure.shown(s)["measure"]["smoke_status"][0]["log_tail"] == ""
     (smoke / "smoke.log").write_text("x" * 1_100_000 + " password=private 완료", encoding="utf-8")
@@ -406,6 +412,33 @@ def test_evaluation_view_during_build_and_repair(plan_only, monkeypatch):
     assert view["cut_measures"][0]["episode"] == "total" and "private" not in str(view["cut_measures"])
 
 
+def test_ai_policy_applies_to_existing_plan_and_retires_pending_pass(at_measure):
+    head = o()["built_head"]
+    oneshot_spec.saved("budget", oneshot={"measures": [{"n": 1, "mode": "auto", "status": "passed", "head": head}]})
+    with pytest.raises(HTTPException) as stale:
+        measure.ai_evaluation("budget", measure.AiEvaluation(head="old", policy="off"))
+    assert stale.value.status_code == 409
+    for policy in ("off", "on", "auto"):
+        view = measure.ai_evaluation("budget", measure.AiEvaluation(head=head, policy=policy))
+        assert view["oneshot"]["ai_eval"] == o()["ai_eval"] == policy
+        assert view["measure"]["runs"][-1]["status"] == "stale" and view["measure"]["next"] == "auto"
+    oneshot_spec.saved("budget", oneshot={"working": "measure"})
+    with pytest.raises(HTTPException) as busy:
+        measure.ai_evaluation("budget", measure.AiEvaluation(head=head, policy="off"))
+    assert busy.value.status_code == 409
+
+
+def test_ai_policy_resets_failed_measurement_budget_only_on_change(at_measure):
+    head = o()["built_head"]
+    oneshot_spec.saved("budget", oneshot={"measures": [{"n": 3, "mode": "auto", "status": "failed", "head": head}],
+                                         "measure_fails": 3, "measure_fails_seen": ["previous"], "episode_from": "total"})
+    measure.ai_evaluation("budget", measure.AiEvaluation(head=head, policy="auto"))
+    assert o()["measure_fails"] == 3 and o()["measure_fails_seen"] == ["previous"]
+    measure.ai_evaluation("budget", measure.AiEvaluation(head=head, policy="off"))
+    assert o()["measure_fails"] == 0 and o()["measure_fails_seen"] == []
+    assert o()["measure_restart_after"] == 3 and o()["episode_from"] is None
+
+
 def test_repair_board_uses_the_plan_revision_and_falls_back_to_the_last_build(at_measure):
     tree, _ = at_measure
     built = o()["built_head"]
@@ -422,6 +455,8 @@ def test_repair_board_uses_the_plan_revision_and_falls_back_to_the_last_build(at
     view = measure.shown(spec())
     assert "measure_secrets" not in view and view["measure"]["head"] == built
     assert view["measure"]["tracks"][0]["minutes"] == 1 and view["measure"]["smoke_status"][0]["id"] == "total"
+    updated = measure.ai_evaluation("budget", measure.AiEvaluation(head=view["measure"]["head"], policy="off"))
+    assert updated["oneshot"]["ai_eval"] == "off" and updated["measure"]["head"] == built
 
 
 @pytest.mark.parametrize("state, expected", [
@@ -1259,17 +1294,19 @@ def test_a_result_set_aside_when_its_inputs_change_or_the_tree_moves_never_stran
     measure.measure("budget", "owner")
     assert o()["measures"][-1]["status"] == "owner"
     head = o()["built_head"]
-    for change in (lambda: oneshot_needs.forget("budget", ENV),   # every route: the general one and the boxes
-                   lambda: measure.give("budget", "M2", measure.Value(value="sk-new", head=head, env=ENV, kind="secret")),
-                   lambda: measure.take_back("budget", "M2", head=head, env=ENV, kind="secret")):
+    routes = (lambda: oneshot_needs.forget("budget", ENV),   # every route: the general one and the boxes
+              lambda: measure.give("budget", "M2", measure.Value(value="sk-new", head=head, env=ENV, kind="secret")),
+              lambda: measure.take_back("budget", "M2", head=head, env=ENV, kind="secret"))
+    for n, change in enumerate(routes):
         with patch.object(measure, "retire", lambda *a, **k: (_ for _ in ()).throw(OSError("disk full"))), \
                 pytest.raises(HTTPException, match="바꾸지 않았다"):   # the result set aside first, or the store kept
             change()
         assert release.secret_read(oneshot_needs.name("budget", ENV)) == KEY and o()["measures"][-1]["status"] == "owner"
         load, reads = measure.specs.load, iter(range(99))
+        leading = 1 if n == 0 else 2   # the measure routes read once more to enter the active slice's lane
 
         def refused(*a, **k):   # the caller's read passes, the set-aside's reread is refused as `specs.load` does
-            return None if next(reads) else load(*a, **k)
+            return None if next(reads) >= leading else load(*a, **k)
         with patch.object(measure.specs, "load", refused), pytest.raises(HTTPException, match="바꾸지 않았다"):
             change()
         assert release.secret_read(oneshot_needs.name("budget", ENV)) == KEY and o()["measures"][-1]["status"] == "owner"

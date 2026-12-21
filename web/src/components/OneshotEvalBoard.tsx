@@ -1,6 +1,6 @@
 import { OneshotChapters } from './OneshotChapters'
 import { type ReactNode, useState } from 'react'
-import type { EvalTrack, MeasureRun, MeasureView, Metric, SpecView } from '@/lib/oneshot'
+import { api, type AiEvaluation, type EvalTrack, type MeasureRun, type MeasureView, type Metric, type SpecView } from '@/lib/oneshot'
 import { cn } from '@/lib/utils'
 
 const status = {
@@ -50,6 +50,7 @@ function Findings({ run, id }: { run: MeasureRun; id?: string }) {
   const ear = episode?.ear ?? (id && run.ear?.episode && run.ear.episode !== id ? undefined : run.ear)
   const eye = episode?.eye ?? (id && run.eye?.episode && run.eye.episode !== id ? undefined : run.eye)
   return <>
+    {(run.ai_skipped || episode?.ai_skipped) && <p className="text-muted-foreground">눈·귀 AI 평가 생략</p>}
     {(episode?.error || run.error && (!id || !run.episode || id === run.episode)) &&
       <p className="text-destructive">{episode?.error || run.error}</p>}
     {nested?.map(e => <Media key={e.id} ear={e.ear} eye={e.eye} />)}
@@ -59,6 +60,8 @@ function Findings({ run, id }: { run: MeasureRun; id?: string }) {
 
 function Media({ ear, eye }: Pick<MeasureRun, 'ear' | 'eye'>) {
   return <>
+    {ear?.confirmed_windows != null && <p>소리 {ear.windows}구간 중 {ear.confirmed_windows}구간을 Hydrogen이 확인하고 채점했습니다.</p>}
+    {eye?.confirmed_windows != null && <p>시각 자료 {eye.windows}건 중 {eye.confirmed_windows}건을 Hydrogen이 확인하고 채점했습니다.</p>}
     {!!ear?.major?.length && <div className="space-y-2">
       <h4 className="font-semibold text-destructive">소리 평가 큰 문제 {ear.majors}개</h4>
       {ear.major.map((f, i) => <div key={i}>
@@ -157,7 +160,9 @@ function OwnerGate({ measure, active, due }: { measure: MeasureView; active?: Ev
   </section>
 }
 
-export function OneshotEvalBoard({ view, action }: { view: SpecView; action?: ReactNode }) {
+export function OneshotEvalBoard({ view, act, busy, action }: {
+  view: SpecView; action?: ReactNode; act?: (fn: () => Promise<SpecView>) => Promise<boolean>; busy?: boolean
+}) {
   const [selected, select] = useState('')
   const m = view.measure
   if (!m || (!m.tracks && view.stage !== 'measure')) return null
@@ -172,6 +177,7 @@ export function OneshotEvalBoard({ view, action }: { view: SpecView; action?: Re
   const track = tracks.find(t => t.id === selected) ?? active ?? tracks[0]
   const due = active?.status === 'needs_owner' || !!m.running?.approval ||
     (view.stage === 'measure' && !view.working && (!!view.stopped || view.waits))
+  const policy = view.oneshot.ai_eval ?? 'auto'
   const spend = m.eval_spend
   return <section aria-label="평가 관제 보드" className="@container rounded-lg border border-border bg-card text-[13px] [overflow-wrap:anywhere]">
     <div className="flex flex-wrap items-baseline justify-between gap-2 px-4 pt-4">
@@ -186,6 +192,22 @@ export function OneshotEvalBoard({ view, action }: { view: SpecView; action?: Re
         {!!spend.legacy_usd && ' · 구분할 수 없는 이전 비용 제외'}
       </p>}
     </div>
+    {act && m.plan && ['tests', 'build', 'measure'].includes(view.stage) && <div className="flex flex-wrap items-center gap-3 px-4 pt-3 text-sm">
+        <label className="flex items-center gap-2 font-medium">눈·귀 AI 평가
+          <select className="h-9 rounded-md border border-input bg-background px-2" disabled={busy}
+            value={policy} onChange={event => {
+              const next = event.target.value as AiEvaluation
+              void act(() => api.aiEvaluation(view.repo, m.head, next))
+            }}>
+            <option value="auto">자동</option><option value="on">켜기</option><option value="off">끄기</option>
+          </select>
+        </label>
+        <p className="text-muted-foreground">
+          {policy === 'auto' ? '글은 건너뛰고 계획에 지정된 소리·영상·이미지·화면을 평가합니다.'
+            : policy === 'on' ? '계획에 지정된 글 평가도 실행합니다.' : '결과물의 AI 평가와 최소 점수 검사를 건너뜁니다.'}
+          {' '}수치 검사, 광고 제작 중 검수와 직접 승인은 유지합니다. 설정을 바꾸면 이 프로젝트를 다시 실측해야 합니다.
+        </p>
+      </div>}
     {tracks.length > 0 && <div role="group" aria-label="평가 부문" className="flex flex-wrap gap-2 px-4 py-3">
       {tracks.map(t => <button key={t.id} type="button" aria-pressed={track === t} onClick={() => select(t.id)}
         className={cn('min-h-10 cursor-pointer rounded-md border border-border px-3 py-1 hover:bg-secondary focus-visible:outline-primary',

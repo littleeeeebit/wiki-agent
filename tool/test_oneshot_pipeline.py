@@ -93,7 +93,7 @@ def test_snapshot_incremental_and_read_only(tmp_path, monkeypatch):
     rows = [dict(id=k, title=t, description="단계별 처리", flow="원본 데이터", episode="video", owns=[k+".py"],
                  task_patterns=[k+":*"], metrics=[f"score_{i}"], depends_on=["input"] if i else [])
             for i, (k, t) in enumerate([("input", "소리 받기"), ("split", "분리"), ("detail", "소음 제거")])]
-    rows[2].update(parent="split", depends_on=["split"])
+    rows[2].update(parent="split", depends_on=["split"], artifact=dict(kind="text", path="undeclared.txt"))
     def unpack(root, into, rev, *, include):
         assert root == tree and into != root and rev == spec["oneshot"]["built_head"]
         assert not include(root / ".env") and include(root / "split.py")
@@ -126,6 +126,7 @@ def test_snapshot_incremental_and_read_only(tmp_path, monkeypatch):
         spec["oneshot"]["measures"] = [dict(head=head)]
     target = pipeline.snapshot(spec, head)
     assert not list(tree.iterdir())
+    assert "artifact" not in pipeline.bound(spec, head, plan)["chapters"][2]
     assert len(calls) == 2 and calls[0][:2] == ("chosen", "high")
     assert calls[1][:2] == ("spec", None)
     assert [r["id"] for r in calls[1][2]["affected"]] == ["split", "detail"]
@@ -278,6 +279,7 @@ def test_stage_cache_uses_only_public_values_and_tracks_contracts():
         return cache.keys(files, plan, {"smoke_revision": revision}, {"TOKEN": token})
     first = keys()
     assert keys("changed") == first and keys(revision=2) != first
+    assert cache.keys(files, plan, {"smoke_revision": 1, "ai_eval": "off"}, {}) != first
     for change in (dict(serve={"command": "start"}), dict(app={"run": {"args": ["a"]}})):
         plan.update(change)
         assert first["parse"] != keys()["parse"]

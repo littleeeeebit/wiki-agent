@@ -25,7 +25,7 @@ import urllib.request
 from contextlib import contextmanager
 from pathlib import Path
 
-from common import masked, process, shell
+from common import masked, process, shell, within
 
 from .oneshot_screens import VIEWPORTS, api_paths
 
@@ -470,7 +470,6 @@ def _looked(tree: Path, cmd: str, front: dict, frequency: dict, ops: list[str], 
                     for s in front["screens"]:
                         mock = None
                         if front.get("ui_improve") and data_state == "full":
-                            from .oneshot_spec import within
                             mock = within(tree, "docs", "design", "mock", f"{s['id']}.html")
                             if not mock or not mock.is_file():
                                 raise LaunchFailed("mock", f"{s['id']} 채택 목업을 읽을 수 없다")

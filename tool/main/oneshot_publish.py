@@ -246,7 +246,8 @@ def unready(spec: dict, path: Path, halt=None) -> str:
 
     s = oneshot_slice.current(spec)
     n = ((s.get("pr") if s else spec["oneshot"].get("pr1")) or {}).get("number")
-    branch = (s.get("branch") if s else "") or specs.branch_of(spec)
+    screen = (spec["oneshot"].get("screen") or {}).get("branch") if not s else ""
+    branch = (s.get("branch") if s else "") or screen or specs.branch_of(spec)
     try:   # the draft's own base (`specs.own_base`), read off GitHub only for a record without one
         base = specs.base_of(spec, path)
         if base.returncode or not base.stdout.strip():
@@ -364,6 +365,11 @@ def publish(repo: str) -> None:
         oneshot_spec.store(repo).stop("measure", f"PR #1 을 올리지 못했다 — {exc} — [실측 시작]을 누르면 다시 올린다")
         return
     spec = oneshot_spec.saved(repo, oneshot={"working": None})
+    if not oneshot_slice.verifying(spec):   # a slice with an empty `verify.measure`: its gate and smoke are its checks
+        oneshot_spec.saved(repo, oneshot={"stage": "review", "working": None})
+        oneshot_spec.ENTRIES.get("review", lambda r: None)(repo)   # `oneshot_review.begin`, registered there
+        work.notice(f"PR #{pr['number']} 초안 · 리뷰를 시작한다", f"{repo} · 게이트와 스모크로 확인하는 조각이다")
+        return
     from . import oneshot_measure   # it imports this module
     try:   # the server measures by itself at once (plan 13): the owner is called once a machine has nothing to find
         oneshot_measure.start(repo, oneshot_measure.Start(head=oneshot_slice.reading(spec).get("built_head")))
