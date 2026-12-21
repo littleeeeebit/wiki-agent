@@ -83,6 +83,7 @@ LAUNCHER = frozenset({
     "FUNCNAME", "PIPESTATUS", "COLUMNS", "LINES", "POSIXLY_CORRECT", "BASHPID",
     "ONESHOT_LISTEN_RUN", "ONESHOT_LISTEN_HEAD", "ONESHOT_LISTEN_CONTEXT", "ONESHOT_LISTEN_CONTEXT_FILE", "ONESHOT_AGENT_DIR",
     "ONESHOT_LISTEN_PYTHON", "ONESHOT_LISTEN_CONSUMER_MODULE", "ONESHOT_INSPECTION", "ONESHOT_FOCUS_CASES",
+    "ONESHOT_CHAPTER_ID", "ONESHOT_STAGE_IN", "ONESHOT_STAGE_OUT", "ONESHOT_STAGE_CACHE_DIR",
     "ONESHOT_EVIDENCE_DIR", "ONESHOT_EVIDENCE_HEAD", "ONESHOT_EPISODE", "ONESHOT_MEASURE"})
 
 
@@ -203,6 +204,14 @@ MAX_VIDEO, MAX_REFERENCE, MAX_CONTEXT = 512 * 1024 * 1024, 20 * 1024 * 1024, 102
 # The whole output the ear hears (plan 23): an hour of 48 kHz stereo 16-bit WAV is 660 MB.
 MAX_OUTPUT, MAX_SPEAKERS, MAX_READ, MAX_BESIDE = 2 * 1024 ** 3, 40, 40_000, 1024 * 1024
 SPEAKERS, READ = "speakers.json", "text.txt"   # beside the output in `{out}/listen/`, each optional
+
+
+def needs_ai(e, episode, policy="auto"):
+    rule = e.get("evaluation", {})
+    if rule.get("ai_skipped") or not rule and policy == "off":
+        episode["ai_skipped"] = True
+        return False
+    return rule.get("gate", "ai") in ("ai", "ai_owner")
 
 
 def listen_of(raw: Path, listen: dict, hide: dict[str, str]) -> dict:
@@ -412,6 +421,7 @@ def running_measurement(spec, number, halt):
     return {**{k: r[k] for k in ("n", "mode", "ts", "cut", "ended")},
             **({"approval": r["approval"]} if r.get("approval") else {}),
             **({"gpu": r["gpu"]} if r.get("gpu") is not None else {}),
+            **({"chapter_id": r["chapter_id"]} if r.get("chapter_id") else {}),
             **({"episode": r["episode"]} if r.get("episode") else {})}
 
 
@@ -467,6 +477,12 @@ def screen_plan(spec, input_plan, has):
     return head, plan, error, extra
 
 
+def stage_summary(test):
+    if not test:
+        return None
+    return {k: test[k] for k in ("chapter_id", "head", "ts", "stage_passed", "error", "input_error") if k in test}
+
+
 def shown(spec: dict) -> dict:
     """The measurement's plan and its inputs, given or not (never a secret's value), the runs, PR #1, and the
     measurement running now: its number, whose it is and when it started, or None while it is still being set up."""
@@ -481,6 +497,7 @@ def shown(spec: dict) -> dict:
         return extra
     runs = [{k: v for k, v in m.items() if k != "folder"} for m in o.get("measures") or []]
     running = running_measurement(spec, len(runs) + 1, HALTS.get(spec["repo"]))
+    stage_test = (o.get("stage_tests") or [{}])[-1]
     root = oneshot_spec.existing_folder(spec) / "smoke"
     at, revision, keys = SMOKE_KEYS.get(root, (None, None, {}))
     if at != head or revision != o.get("smoke_revision"):
@@ -488,6 +505,7 @@ def shown(spec: dict) -> dict:
     smoke = [smoke_stage(root, s, keys.get(s["id"]), SMOKE_DONE)
              for s in (plan or {}).get("smoke", {}).get("stages", [])]
     return {**extra, "measure": {"plan": plan, "error": error, "runs": runs,
+                        "stage_test": stage_summary(stage_test),
                         "pr": o.get("pr1"), "head": head,
                         "next": next_step(o), "running": running, "episode_from": o.get("episode_from"),
                         "smoke_status": smoke, **evaluation_view(o, plan or {}, running)}}

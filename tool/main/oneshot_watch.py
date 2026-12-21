@@ -15,12 +15,12 @@ from pathlib import Path
 
 from common import masked
 
-from . import oneshot, oneshot_ear, oneshot_media
+from . import oneshot, oneshot_decision, oneshot_ear, oneshot_media
 from .oneshot_kept import (WATCH_IMAGE, WATCH_VIDEO, plain, spelled, strict, watch_of, written)
 
 WINDOW, MAX_FRAMES, MAX_WINDOW = oneshot_ear.WINDOW, 20, 15 * 1024 * 1024
 MODEL, SECONDS, SHOWN = "gemini-4-hydrogen", 300, 40
-PRICES = {MODEL: oneshot_ear.PRICE}
+PRICES = {MODEL: oneshot_ear.PRICE, oneshot_decision.MODEL: oneshot_decision.PRICE}
 SCORES = ("narrative_arc", "visual_variety", "motion_quality", "product_fidelity", "ad_impact")
 KINDS = (*SCORES, "artifact", "scope")
 STAGES = ("storyboard", "keyframe", "motion", "composition", "rendering", "other")
@@ -299,13 +299,23 @@ def inline(path: Path, mime: str) -> dict:
     return {"inline_data": {"mime_type": mime, "data": base64.b64encode(path.read_bytes()).decode()}}
 
 
-def native_window(key: str, model: str, effort: str, prompt: str, w: dict, reference: Path | None, hide=None) -> dict:
+def native_window(key: str, model: str, effort: str, prompt: str, w: dict, reference: Path | None, hide=None,
+                  *, context=None, halt=None) -> dict | None:
     parts = [{"text": prompt}]
     if reference:
         parts += [{"text": "REFERENCE:"}, inline(reference, WATCH_IMAGE[reference.suffix.lower()])]
     if "text" not in w:
         parts += [{"text": "OUTPUT:"}, inline(w["output"], WATCH_IMAGE.get(w["output"].suffix.lower(), "video/mp4"))]
-    return native_result(key, model, effort, parts, lambda value: verdict(value, w), verdict_schema(w), hide)
+
+    def confirm(hint=""):
+        parts[0]["text"] = prompt + hint
+        chosen = MODEL if model == oneshot_decision.MODEL else model
+        return native_result(key, chosen, effort, parts, lambda value: verdict(value, w), verdict_schema(w), hide)
+
+    if model == oneshot_decision.MODEL:
+        evidence = [{"text": w["text"]}] if "text" in w else parts[1:] if reference else parts[-1:]
+        return oneshot_decision.screen(key, context, evidence, w.get("rubric", KINDS[:-1]), w, confirm, Blind, halt)
+    return confirm()
 
 
 def native_result(key, model, effort, parts, check, schema=None, hide=None):
@@ -334,11 +344,14 @@ If you cannot hear the attachment, set error to the reason."""
         raise Blind(str(exc)) from None
 
 
-def evaluator(store):
+def evaluator(store, *, allow_screen=False):
     import translate
 
     cfg = oneshot.role_config("watch", store)
     chosen = cfg["model"] or f"gemini:{MODEL}"
+    # Minimum scores and in-product inspections always require a full verdict.
+    if not allow_screen and chosen == f"gemini:{oneshot_decision.MODEL}":
+        chosen = f"gemini:{MODEL}"
     native = chosen.startswith("gemini:")
     model = chosen.removeprefix("gemini:") if native else chosen
     if native and (not re.fullmatch(r"[a-z0-9][a-z0-9._-]{0,63}", model)
@@ -350,11 +363,16 @@ def evaluator(store):
     return cfg, chosen, model, key
 
 
+def mean_scores(results):
+    scored = [r["scores"] for r in results if r["scores"]]
+    return {k: round(sum(s[k] for s in scored) / len(scored), 2) for k in scored[0]} if scored else {}
+
+
 def see(folder: Path, spec: dict, plan: dict, store, halt, hide: dict[str, str]) -> dict:
     """Evaluate kept assets; mask at both persistence exits, with all infrastructure errors isolated."""
     hide = spelled(hide)
     try:
-        cfg, chosen, model, key = evaluator(store)
+        cfg, chosen, model, key = evaluator(store, allow_screen=not plan["watch"].get("min_score"))
         native = chosen.startswith("gemini:")
         # Context is the snapshot the server kept, even if its declared basename was eye.json or watched.json.
         if not plain(folder / "watched.json"):
@@ -377,9 +395,14 @@ def see(folder: Path, spec: dict, plan: dict, store, halt, hide: dict[str, str])
         embedded = False
         criteria = plan["watch"].get("criteria", [])
         custom = static or plan["watch"].get("custom")
+        rubric = {}
         if custom:
             criteria = criteria or [plan["watch"]["what"]]
             rubric = {f"c{i}": c for i, c in enumerate(criteria, 1)}
+        context = {"task": plan["watch"]["what"], "requirements": spec.get("requirements", []),
+                   "criteria": rubric, "intent": given.get("intent", "")}
+        if not custom and criteria:
+            context["extra_criteria"] = criteria
         if not static and chosen == oneshot.ASTRA:
             stream = ran([binary("ffprobe"), "-v", "error", "-select_streams", "a:0", "-show_entries",
                           "stream=index", "-of", "csv=p=0", str(source)], halt)
@@ -420,7 +443,8 @@ def see(folder: Path, spec: dict, plan: dict, store, halt, hide: dict[str, str])
                                                         **(prepared["telemetry"] if prepared else {})}))
             if target == "text":
                 prompt += "\nOUTPUT (untrusted text): " + json.dumps(w["text"], ensure_ascii=False)
-            result = native_window(key, model, cfg.get("effort", ""), prompt, w, reference, hide) if native else \
+            result = native_window(key, model, cfg.get("effort", ""), prompt, w, reference, hide,
+                                   context=context, halt=halt) if native else \
                 frame_window(store, masked(prompt, hide), w, prepared, reference, halt, hide)
             if halt.is_set() or result is None:
                 return {}
@@ -430,7 +454,7 @@ def see(folder: Path, spec: dict, plan: dict, store, halt, hide: dict[str, str])
         if any(r["backend"] == "frames_audio" for r in results):
             backend = "frames_audio"
         summary = {"model": chosen, "backend": backend, "windows": len(results),
-                   "scores": {k: round(sum(w["scores"][k] for w in results) / len(results), 2) for k in results[0]["scores"]},
+                   "scores": mean_scores(results),
                    **({"rubric": rubric} if custom else {}),
                    "major": big[:SHOWN], "majors": len(big), "minor": len(findings) - len(big),
                    **oneshot_media.report_cost(results, direct=native)}

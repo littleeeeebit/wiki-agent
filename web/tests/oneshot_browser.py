@@ -10,6 +10,7 @@ Serves web/dist with synthetic runs; the sheets are short Markdown like the serv
 import asyncio
 import copy
 import json
+import os
 import re
 import sys
 import threading
@@ -564,6 +565,12 @@ def main():
         expect(group["리뷰"].get_by_role("combobox", name="모델")).to_contain_text("GPT-6.1-Sol")
         expect(group["명세"].get_by_role("combobox", name="모델")).to_contain_text("모델 선택")
         expect(group["루프 평가"].get_by_role("combobox", name="모델")).to_contain_text("자동 · Astra 6.3 또는 Gemini")
+        evaluator = group["루프 평가"].get_by_role("combobox", name="모델")
+        evaluator.click()
+        page.get_by_role("option", name=re.compile("gemini-decision-2")).click()
+        expect(group["루프 평가"]).to_contain_text("더빙 누락")
+        evaluator.click()
+        page.get_by_role("option", name=re.compile("자동 · Astra")).click()
         # A person's press: the list opens on the press and lies over the trigger before the release,
         # so the click lands on what holds both — never read as a click on the backdrop.
         box = group["명세"].get_by_role("combobox", name="모델").bounding_box()
@@ -1111,15 +1118,24 @@ def measurement():
     head = "a" * 40
     view = run("measure-demo", "measure", waits=True)
     # The owner's one measurement (plan 13): the server's own pass is in, so the next one is the owner's.
-    view["measure"] = {"plan": copy.deepcopy(PLAN), "error": "", "runs": [], "head": head, "next": "owner",
+    view["measure"] = {"plan": copy.deepcopy(PLAN), "error": "", "runs": [], "head": head, "next": "owner", "tracks": [],
                        "pr": {"number": 1, "url": "https://github.com/o/r/pull/1"}}
     view["secrets_kept"] = ["OLD_KEY"]   # a secret an earlier design held, the plan does not list
     views = {"measure-demo": view}
     chapter = dict(id="first", title="입력 확인", state="root_cause", failed_metrics=["sample_ok"], owns=["first.py"],
                    artifacts=[dict(name="sample", kind="text", summary="일부 결과")])
-    checklist = dict(chapters=[chapter], root_cause="first", resolved_count=0, total_count=1, derived=True,
+    def flow(parent, *rows):
+        return dict(parent=parent, episode="live", title="실측 흐름", ids=list(rows), nodes={k: k for k in rows},
+                    diagram="graph TD\n" + "\n".join(f'  {k}["{titles[k]}\\n{k}.py"]' for k in rows)
+                    + (f'\n  {rows[0]} -->|"처리 결과"| {rows[1]}' if len(rows) > 1 else ""))
+    titles = {"first": "입력 확인", "output": "결과 내보내기", "read": "원본 읽기", "parse": "내용 분석"}
+    nodes = [dict(id=k, title=titles[k], artifacts=[], owns=[k + ".py"], state=s,
+                  parent="first" if k != "output" else None, failed_metrics=[], percent=45)
+             for k, s in (("output", "cascaded"), ("read", "resolved"), ("parse", "running"))]
+    checklist = dict(chapters=[chapter, *nodes], root_cause="first", resolved_count=1, total_count=4, derived=False,
+                     pages=[flow(None, "first", "output"), flow("first", "read", "parse")],
                      head=head, run_n=1, focus_cases=[])
-    chapter_calls = []
+    chapter_calls, chapter_reads = [], []
     fail_poll = threading.Event()
     posted: list = []
     # The next read of the run: what it read when asked, held until released (`taken` once it has it), marked late.
@@ -1136,6 +1152,8 @@ def measurement():
             return Response("일부 결과 [hidden]", media_type="text/plain")
         if path.startswith("oneshot/spec/measure-demo/chapters"):
             chapter_calls.append(request.method)
+            if request.method == "GET":
+                chapter_reads.append(request.query_params.get("run_n"))
             if request.method == "GET" and fail_poll.is_set():
                 fail_poll.clear()
                 return JSONResponse({"detail": "일시적 조회 오류"}, status_code=503)
@@ -1157,6 +1175,8 @@ def measurement():
                 posted.append((act, await request.json() if request.method == "POST" else None))
                 if act == "measure/inputs/M1":
                     v["measure"]["plan"]["inputs"][0]["given"] = True
+                if act == "measure/ai-eval":
+                    v["oneshot"]["ai_eval"] = posted[-1][1]["policy"]
                 if act == "measure/start":
                     v["working"] = "measure"
                     v["measure"]["running"] = {"n": 1, "mode": "owner", "ts": time.time() - 75, "cut": time.time() + 900,
@@ -1230,9 +1250,9 @@ def measurement():
                                            "metrics_total": 0, "metrics_passed": 0}],
             eval_spend={"measured_usd": 2, "eval_usd": 0.25, "subscription_calls": 3},
             smoke_status=[{"id": "receive", "owns": 2, "minutes": 5, "cached": True}],
-            cut_measures=[{"n": 2, "head": head, "reason": "직접 중단"}],
+            cut_measures=[{"n": 2, "ts": 2, "head": head, "reason": "직접 중단"}],
             owner_approval={"n": 1, "head": "b" * 40, "stale": True},
-            runs=[{"n": n, "head": head, "status": "failed", "episode": "live",
+            runs=[{"n": n, "ts": n, "head": head, "status": "failed", "episode": "live",
                    "metrics": [{**PLAN["metrics"][0], "value": delay, "ok": False}],
                    "episodes": [{"id": "live", "ok": False, "ear": {"majors": 1, "major": [
                        {"start": 4, "end": 7, "kind": "timing", "original": "hello", "output": "안녕"}]}}]}
@@ -1246,10 +1266,42 @@ def measurement():
         record = page.get_by_role("complementary", name="기록")
         expect(record).to_contain_text("에이전트 API (평가 턴 포함) $2.10")
         expect(record).to_contain_text("이전 비용 구분 불가")
+        page.set_viewport_size({"width": 1920, "height": 1280})
+        panel = board.get_by_role("region", name="파이프라인 챕터")
+        first = panel.locator("g[data-node=first]")
+        expect(first).to_have_attribute("data-state", "root_cause", timeout=15000)
+        expect(first).to_contain_text("지표 1개 실패")
+        assert chapter_reads[-1] == "4", chapter_reads
+        svg = panel.locator(".architecture-diagram svg").first
+        previous_id = svg.get_attribute("id")
+        page.evaluate("""() => {
+          localStorage.setItem('theme', document.documentElement.classList.contains('light') ? 'dark' : 'light')
+          window.dispatchEvent(new Event('theme-changed'))
+        }""")
+        expect(svg).not_to_have_attribute("id", previous_id)
+        expect(first).to_be_visible()
+        assert panel.locator(".architecture-diagram").bounding_box()["x"] < panel.get_by_role("complementary").bounding_box()["x"]
+        panel.locator("g[data-node=output]").click()
+        expect(panel.get_by_role("complementary")).to_contain_text("결과 내보내기")
+        first.click()
+        expect(panel.get_by_role("button", name="세부 보기")).to_be_visible()
+        if folder := os.getenv("PIPELINE_SCREENSHOTS"):
+            board.evaluate("e => e.scrollIntoView({block: 'center'})")
+            board.screenshot(path=f"{folder}/pipeline.png")
+        first.dblclick()
+        expect(panel.locator("g[data-node=parse]")).to_contain_text("진행 중 45%")
+        if folder:
+            panel.screenshot(path=f"{folder}/detail.png")
+        panel.get_by_role("button", name="전체 흐름").click()
+        expect(first).to_be_visible()
+        board.get_by_text("사전 테스트 · 평가 근거 · 주인 승인 기록").click()
         for phrase in ("캐시 재사용", "유료·외부", "구현 실측 API $2.00", "평가 실비용 $0.25", "이후 코드 변경됨", "m3 대비 -8초", "4–7초"):
             expect(board).to_contain_text(phrase)
         expect(board.get_by_text("원본 “hello”").first).to_be_visible()
         page.set_viewport_size({"width": 390, "height": 844})
+        expect(panel.locator("button[data-node=first]")).to_contain_text("원인 지점")
+        panel.locator("button[data-node=output]").click()
+        expect(panel.get_by_role("complementary")).to_contain_text("결과 내보내기")
         assert board.evaluate("e => e.scrollWidth <= e.clientWidth")
         page.set_viewport_size({"width": 1600, "height": 960})
         board.get_by_text("중단된 실측", exact=False).click()
@@ -1262,6 +1314,7 @@ def measurement():
         page.evaluate("window.dispatchEvent(new Event('spec-changed'))")
         expect(page.get_by_text("서버가 딥서칭으로", exact=False)).to_be_visible()
         board.get_by_role("button", name="1. live").click()
+        expect(first).to_be_visible()
         expect(board.get_by_text("출력 “안녕”").first).to_be_visible()
         last = repair["runs"][-1]
         ear = last["episodes"][0]["ear"]
@@ -1293,6 +1346,13 @@ def measurement():
         views["measure-demo"] = view
         page.evaluate("window.dispatchEvent(new Event('spec-changed'))")
         expect(page.get_by_role("link", name="PR #1")).to_have_attribute("href", "https://github.com/o/r/pull/1")
+        policy = page.get_by_role("combobox", name="눈·귀 AI 평가")
+        expect(policy).to_have_value("auto")
+        for choice in ("off", "on", "auto"):
+            with posting(page):
+                policy.select_option(choice)
+            assert posted[-1] == ("measure/ai-eval", {"head": head, "policy": choice})
+            expect(policy).to_have_value(choice)
         inputs = page.get_by_role("region", name="넣을 값")
         expect(inputs).to_contain_text("창: 브라우저 — Google Cloud 콘솔")
         expect(inputs).to_contain_text("그러면: 위쪽에 새 프로젝트 이름이 보인다")
@@ -1360,8 +1420,8 @@ def measurement():
         expect(running).to_contain_text("끝날 때까지 기다린다. 출력이 ")   # no clock, only silence, cuts an episode
         expect(running).to_contain_text("결과와 클립이 이 화면에 뜨고")
         fail_poll.set()
-        expect(running).to_contain_text("일시적 조회 오류", timeout=10000)
-        expect(running).not_to_contain_text("일시적 조회 오류", timeout=10000)
+        expect(panel).to_contain_text("일시적 조회 오류", timeout=10000)
+        expect(panel).not_to_contain_text("일시적 조회 오류", timeout=10000)
         expect(page.get_by_role("button", name="OLD_KEY 지우기")).to_be_visible()   # while it runs as well
         page.get_by_text("API 키 · 비밀 값 입력 및 교체").click()
         expect(box).to_be_editable()
@@ -1370,9 +1430,9 @@ def measurement():
         result = page.get_by_role("region", name="실측 결과")
         expect(result).to_contain_text("18분 동안 끊김 없이 받았다")
         panel = page.get_by_role("region", name="파이프라인 챕터")
-        expect(panel).to_contain_text("현재 원인 지점 · 1장 입력 확인")
+        expect(panel).to_contain_text("현재 원인 지점 · 입력 확인")
         expect(panel.locator("pre")).to_have_text("일부 결과 [hidden]")
-        panel.get_by_role("button", name="집중 테스트로 따기").click()
+        panel.get_by_role("button", name="집중 테스트 따기").click()
         chapter_calls.clear()
         save = panel.get_by_role("button", name="집중 테스트 저장")
         panel.get_by_label("제목").fill("   ")

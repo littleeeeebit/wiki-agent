@@ -126,7 +126,9 @@ function layoutFlow(drawing: SVGSVGElement) {
 }
 
 /** The fitted drawing is the minimum zoom; navigation only targets saved children. */
-export function ArchitectureDiagram({ svg, path, childPaths, navigate }: {
+export function ArchitectureDiagram({ svg, path, childPaths, navigate, stages, select, selected }: {
+  stages?: Record<string, { state: string; badge: string }>
+  select?: (id: string) => void; selected?: string
   svg: string; path: string; childPaths: string[]; navigate: (path: string) => void
 }) {
   const canvas = useRef<HTMLDivElement>(null)
@@ -210,9 +212,33 @@ export function ArchitectureDiagram({ svg, path, childPaths, navigate }: {
       element.style.cursor = 'pointer'
     })
     layoutFlow(drawing)
+    if (stages) for (const element of drawing.querySelectorAll<SVGGElement>('g.node')) {
+      const stage = stages[element.dataset.node ?? '']
+      const rect = element.querySelector<SVGRectElement>('rect.label-container')
+      if (!stage || !rect) continue
+      element.dataset.state = stage.state
+      element.setAttribute('tabindex', '0')
+      element.setAttribute('role', 'button')
+      element.setAttribute('aria-label', `${element.textContent?.trim()} · ${stage.badge}`)
+      element.style.cursor = 'pointer'
+      const badge = document.createElementNS('http://www.w3.org/2000/svg', 'text')
+      badge.textContent = stage.badge
+      badge.setAttribute('text-anchor', 'middle')
+      badge.setAttribute('y', String(rect.height.baseVal.value / 2 - 8))
+      badge.setAttribute('x', '33')
+      badge.classList.add('stage-badge')
+      element.append(badge)
+    }
     return { markup: drawing.outerHTML, cards }
-  }, [svg, path, childPaths])
-  const open = (target: EventTarget | null) => {
+  }, [svg, path, childPaths, stages])
+  useEffect(() => {
+    if (stages) canvas.current?.querySelectorAll<SVGGElement>('[data-node]').forEach(node => {
+      node.setAttribute('aria-pressed', String(selected === node.dataset.node))
+    })
+  }, [markup, selected, stages, full, portrait])
+  const open = (target: EventTarget | null, drill = false) => {
+    const id = target instanceof Element ? target.closest<SVGGElement>('[data-node]')?.dataset.node : ''
+    if (id && select && !drill) return select(id)
     const child = target instanceof Element ? target.closest<SVGGElement>('[data-target]')?.dataset.target : ''
     if (child) navigate(child)
   }
@@ -235,6 +261,7 @@ export function ArchitectureDiagram({ svg, path, childPaths, navigate }: {
       tabIndex={0} role="group" aria-label={`${path} 구조 도표`} data-scale={view.scale} data-x={view.x} data-y={view.y}
       onContextMenu={(event) => event.preventDefault()}
       onClick={(event) => open(event.target)}
+      onDoubleClick={select ? (event) => open(event.target, true) : undefined}
       onKeyDown={(event) => {
         if (compact) return
         if ((event.key === 'Enter' || event.key === ' ') && event.target !== event.currentTarget) {
@@ -264,9 +291,9 @@ export function ArchitectureDiagram({ svg, path, childPaths, navigate }: {
       onPointerUp={() => { drag.current = null }} onPointerCancel={() => { drag.current = null }}
       onLostPointerCapture={() => { drag.current = null }}>
       {compact ? cards.map(({ id, icon, label, file, target }) =>
-        <button type="button" key={id} data-kind={icon} data-target={target} disabled={!target}>
+        <button type="button" key={id} data-kind={icon} data-node={id} data-state={stages?.[id]?.state} data-target={target} disabled={!select && !target}>
           <svg aria-hidden="true" viewBox="0 0 64 64"><use href={`${artwork}#a-${icon}`} /></svg>
-          <span><strong>{label}</strong>{file && <code>{file}</code>}</span>
+          <span><strong>{label}</strong>{file && <code>{file}</code>}{stages?.[id]?.badge}</span>
           {target && <ChevronRight size={16} />}
         </button>) :
         <div className="absolute inset-0 p-3" style={{ transform: `translate(${view.x}px, ${view.y}px) scale(${view.scale})`, transformOrigin: '0 0' }}

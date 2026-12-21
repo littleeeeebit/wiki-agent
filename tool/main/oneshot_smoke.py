@@ -8,8 +8,6 @@ first stage whose code, or whose input, changed. `docs/plans/oneshot/22-stage-sm
 
 from __future__ import annotations
 
-import hashlib
-import json
 import math
 import re
 import shutil
@@ -17,6 +15,7 @@ import time
 from pathlib import Path, PurePosixPath
 
 from common import masked
+from .oneshot_cache_keys import SKIPPED, digest
 
 from . import oneshot_build, oneshot_measure_app as product, oneshot_spec, specs
 from .oneshot_eval_view import SMOKE_DONE as DONE, SMOKE_KEYS as LAST_KEYS
@@ -25,7 +24,6 @@ import gpu_queue
 
 SID = re.compile(r"[a-z][a-z0-9_]{0,40}")
 MAX_MINUTES = 60
-SKIPPED = ("docs/", ".wiki/")   # no stage reads them; `.wiki/measure.json`'s commands are hashed on their own
 
 
 def declared(value) -> dict:
@@ -63,10 +61,6 @@ def declared(value) -> dict:
     return {"input": {"command": given["command"].strip()}, "stages": out}
 
 
-def digest(*parts) -> str:
-    return hashlib.sha256(json.dumps(parts, ensure_ascii=False).encode("utf-8")).hexdigest()
-
-
 def keys(files: dict[str, str], smoke: dict, contract: list[str]) -> list[str]:
     """Each stage's key from `files` (path → blob id at the built HEAD). `ValueError` when a file is owned twice."""
 
@@ -84,15 +78,6 @@ def keys(files: dict[str, str], smoke: dict, contract: list[str]) -> list[str]:
         key = digest(key, s["id"], s["command"], sorted((f, b) for f, b in files.items() if owner.get(f) == s["id"]))
         out.append(key)
     return out
-
-
-def tree(path: Path, rev: str = "HEAD") -> dict[str, str]:
-    """Every tracked file at `rev`, by its blob id: nothing is read."""
-
-    done = specs.sh(["git", "ls-tree", "-r", "--full-tree", rev], path)
-    if done.returncode:
-        raise ValueError(f"작업트리의 파일 목록을 읽지 못했다 — {(done.stderr or done.stdout).strip()[-300:]}")
-    return {line.split("\t", 1)[1]: line.split()[2] for line in done.stdout.splitlines() if "\t" in line}
 
 
 def smoked(path: Path, run, spec: dict) -> str:
@@ -113,7 +98,7 @@ def stages(path, run, spec, plan, env, hide, halt) -> str:
     try:
         smoke, folder = plan["smoke"], oneshot_spec.store(spec["repo"]).folder / "smoke"
         head = oneshot_build.head(path)
-        stage_keys = keys(tree(path, head), smoke, o.get("contract") or [])
+        stage_keys = keys(specs.tracked_blobs(path, head), smoke, o.get("contract") or [])
         revision = o.get("smoke_revision")
         input_key = digest(smoke["input"]["command"])
         if revision:   # a persisted generation, never a secret or a digest of one

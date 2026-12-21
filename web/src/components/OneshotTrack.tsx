@@ -40,7 +40,7 @@ export function Track({ view, halt, post, apply, act, busy = false }: {
     <Split label={`${stageLabel(view.stage, kinds)} 진행`} sideLabel="기록" side={<Record view={view} />}>
       <div className="flex flex-col gap-5 px-10 pt-5 pb-8 max-[1500px]:px-7 max-[560px]:px-4">
         {halt}
-        {['tests', 'build', 'measure', 'review'].includes(view.stage) && <OneshotEvalBoard view={view} />}
+        {view.working !== 'measure' && ['tests', 'build', 'measure', 'review'].includes(view.stage) && <OneshotEvalBoard view={view} act={act} busy={busy} />}
         {view.stopped?.reason === 'design_input' && view.stopped.choices && <Choices
           key={view.stopped.review_key ?? view.stopped.detail} value={view.stopped.choices} korean={false}
           busy={sending || !!o.tell_pending?.length || !!view.working || !canTell} onSay={answer} />}

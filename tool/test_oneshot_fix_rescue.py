@@ -266,6 +266,19 @@ def start_owner_fix(ns):
     return Path(fix["worktree"])
 
 
+def test_fix_retry_keeps_its_scope_and_only_the_pr_turn_syncs_pipeline_docs():
+    fix = dict(slice="S1", resume_slice="S2", modules=["P1"], implicated_by={"text": "R1 fails"})
+    with patch.object(oneshot_spec, "PIPELINE") as pipeline:
+        pipeline.sync.return_value = " with pipeline docs"
+        retry = build.scoped_turn("build", fix, "retry", {"oneshot": fix})
+        assert "S1" in retry and "P1" in retry and "R1 fails" in retry and retry.endswith("retry")
+        assert build.scoped_turn("pr", {}, "summary", {"writing": True}) == "summary"
+        pipeline.sync.assert_not_called()
+        spec = {"oneshot": {}}
+        assert build.scoped_turn("pr", {}, "README", spec) == "README with pipeline docs"
+        pipeline.sync.assert_called_once_with(spec)
+
+
 def test_targeted_fix_merges_main_preserves_pins_and_rechecks(project, monkeypatch):
     ns = project
     tree, before, _ = prepare(ns)
@@ -284,6 +297,8 @@ def test_targeted_fix_merges_main_preserves_pins_and_rechecks(project, monkeypat
     write(path, "app_s1.py", "VALUE = 3\n")
     commit(path, "Fix the walking skeleton")
     fixed = checked_candidate(ns, monkeypatch, "F1")
+    assert active()["run_cases"] == [["tests", "test_one", "test_s1.py"]]
+    assert "run_cases" not in o()
     assert active()["smoke"]["stages"] == ["total"]
     with oneshot_slice.at("F1"):
         build.merge_worker(REPO)

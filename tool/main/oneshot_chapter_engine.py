@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from fnmatch import fnmatchcase
 import json
 import ntpath
 import re
@@ -78,11 +79,48 @@ def declared_chapters(value, episodes, metrics, smoke):
     ids = set()
     for row in value:
         key = row.get("id") if isinstance(row, dict) else None
-        if not isinstance(key, str) or not re.fullmatch(SLUG, key) or key in ids:
+        if not isinstance(key, str) or not re.fullmatch(SLUG, key) or key in ids or key == FINAL:
             raise ValueError("chapters의 id는 서로 다른 소문자로 시작하는 짧은 이름이어야 합니다.")
         ids.add(key)
     rows = [descriptor(r, ids, episodes, metrics, smoke) for r in value]
+    by_id = {r['id']: r for r in rows}
+    for row in rows:
+        if (parent := row.get('parent')) and by_id[parent].get('parent'):
+            raise ValueError('세부 단계의 상위 단계는 최상위 단계로 지정하세요.')
     return list(ordered(rows))
+
+
+def binding_lists(row, result):
+    for key in ("task_patterns", "ai_stages", "cache_key_inputs"):
+        items = row.get(key, [])
+        if not isinstance(items, list) or not all(isinstance(i, str) and 0 < len(i) <= 256 for i in items):
+            raise ValueError(f"{key}에는 문자열 목록을 지정하세요.")
+        if items:
+            result[key] = items
+
+
+def stage_fields(row, result, ids, owns):
+    for key in ("parent", "description", "flow", "stage_command"):
+        if key in row:
+            if not isinstance(row[key], str) or not row[key].strip() or len(row[key]) > 2000:
+                raise ValueError(f"{key} 값을 확인하세요.")
+            result[key] = row[key]
+    if "parent" in row and (row["parent"] not in ids or row["parent"] == row["id"]):
+        raise ValueError("상위 단계를 확인하세요.")
+    if "stage_command" in row and (not owns or not row.get("episode") or not row.get("cache_key_inputs")
+                                   or reserved(row["id"])):
+        raise ValueError("단독 실행에는 episode, owns, cache_key_inputs가 필요합니다.")
+
+
+def artifact_fields(row, result):
+    if "artifacts" in row:
+        if not isinstance(row["artifacts"], list) or not all(artifact_valid(a) for a in row["artifacts"]):
+            raise ValueError("단계 산출물의 경로와 형식을 확인하세요.")
+        result["artifacts"] = row["artifacts"]
+    if "artifact" in row:
+        if not artifact_valid(row["artifact"]):
+            raise ValueError("artifact의 상대 경로와 파일 형식을 확인해 주세요.")
+        result["artifact"] = {k: v for k, v in row["artifact"].items() if k in ("path", "kind", "summary")}
 
 
 def descriptor(row, ids, episodes, metrics, smoke):
@@ -99,34 +137,50 @@ def descriptor(row, ids, episodes, metrics, smoke):
             if row[key] not in [x["id"] for x in collection]:
                 raise ValueError(f"{row['id']}의 {key}를 찾을 수 없습니다.")
             result[key] = row[key]
-    if "artifact" in row:
-        if not artifact_valid(row["artifact"]):
-            raise ValueError("artifact의 상대 경로와 파일 형식을 확인해 주세요.")
-        result["artifact"] = {k: v for k, v in row["artifact"].items() if k in ("path", "kind", "summary")}
+    binding_lists(row, result)
+    stage_fields(row, result, ids, owns)
+    artifact_fields(row, result)
     return result
 
 
-def matches(key, text):
-    return re.search(r"(?<![a-z0-9])" + re.escape(key) + r"(?![a-z0-9])", text.lower()) is not None
+FINAL = "final-verify"
+TITLES = {"receiving": "입력 받기", "separating": "목소리 분리", "diarizing": "화자 구분", "converting": "음성 변환",
+          "separate-tiger": "TIGER 음원 분리", "separate-bsrnn": "BSRNN 음원 분리", "overlap": "겹친 음성 찾기",
+          "extract": "음성 추출", "synth-index-tts2": "목소리 합성", "seed-vc": "음색 변환"}
 
 
-def automatic(plan):
-    stages = (plan.get("smoke") or {}).get("stages", [])
-    episodes = plan.get("episodes", [])
-    if len(stages) < 2:
-        return [dict(id=e["id"], title=e.get("what") or e["id"], episode=e["id"], metrics=e["metrics"],
-                     owns=[], depends_on=[]) for e in episodes]
-    rows = [dict(id=s["id"], title=s["id"], smoke_stage=s["id"], owns=s.get("owns", []), metrics=[],
-                 depends_on=[stages[i-1]["id"]] if i else []) for i, s in enumerate(stages)]
-    for m in plan.get("metrics", []):
-        episode = next((e for e in episodes if m["id"] in e["metrics"]), {})
-        for text in (m["id"], m.get("what", ""), episode.get("id", ""), episode.get("what", "")):
-            hits = [r for r in rows if matches(r["id"], text)]
-            if len(hits) == 1:
-                hits[0]["metrics"].append(m["id"])
-                break
-            if hits:
-                break  # A later episode label cannot disambiguate a cross-stage metric.
+def automatic(plan, observed):
+    rows, used = [], {FINAL}
+    episode_ids = {e['id'] for e in plan.get('episodes', [])}
+    for e in plan.get("episodes", []):
+        episode, previous, parent = e["id"], [], None
+        for task in observed:
+            prefix, _, suffix = task["id"].partition(":")
+            if prefix != episode and prefix in episode_ids:
+                parent = None
+            if prefix != episode and not (prefix == "stage" and parent):
+                continue
+            if not re.fullmatch(SLUG, suffix) or len(rows) >= 100:
+                continue
+            key = suffix.replace("_", "-")
+            if key in used:
+                key = f"step-{len(rows)}-{key}"
+            used.add(key)
+            row = dict(id=key, title=TITLES.get(key, f"작업 · {suffix}"), episode=episode,
+                       depends_on=previous, task_patterns=[task["id"]])
+            if prefix == "stage":
+                row["parent"] = parent
+                if previous == [parent]:
+                    row["depends_on"] = rows[-1]["depends_on"]
+            else:
+                parent = key
+            rows.append(row)
+            previous = [key]
+        if not previous:
+            key = episode if episode not in used else f"episode-{len(rows)}"
+            used.add(key)
+            rows.append(dict(id=key, title=f"실측 · {episode}", episode=episode, metrics=e["metrics"],
+                             episode_summary=True))
     return rows
 
 
@@ -176,15 +230,9 @@ def tasks(state):
     return [t for t in items if isinstance(t, dict) and isinstance(t.get("id"), str)] if isinstance(items, list) else []
 
 
-def task_state(row, observed):
+def matches(row, task):
     key = row.get("smoke_stage", row["id"])
-    matching = [t for t in observed if matches(key, t["id"])]
-    for state in ("failed", "running", "done"):
-        for task in matching:
-            if task.get("state") == state:
-                error = task.get("error")
-                return state, error if state == "failed" and isinstance(error, str) else ""
-    return None, ""
+    return any(fnmatchcase(task, p) for p in row.get("task_patterns") or [key, "*/" + key, "*:" + key])
 
 
 def derive_chapters(plan, spec, run_record=None, run_dir=None):
@@ -192,16 +240,16 @@ def derive_chapters(plan, spec, run_record=None, run_dir=None):
     if not run_dir and spec.get("app_data"):
         observed += tasks(document(spec["app_data"], "oneshot-state.json"))
     derived = "chapters" not in plan
-    rows = automatic(plan) if derived else list(ordered(plan["chapters"]))
+    rows = automatic(plan, observed) if derived else list(ordered(plan["chapters"]))
     result = []
     for row in rows:
         item = {"depends_on": [], "owns": [], "metrics": [], **row, "derived": derived}
         episodes = [e["id"] for e in plan.get("episodes", []) if set(e["metrics"]).intersection(item["metrics"])]
         if len(episodes) == 1:
             item.setdefault("episode", episodes[0])
-        if observed:
-            item["task_state"], item["task_error"] = task_state(row, observed)
         result.append(item)
+    if observed and result:
+        result[0]["_tasks"] = observed
     return result
 
 
@@ -212,10 +260,10 @@ def results(base):
     return {r["id"]: r for r in rows if isinstance(r, dict) and isinstance(r.get("id"), str)}
 
 
-def artifacts(base, chapter, result, hide):
+def artifacts(base, result, hide, *, declarations=()):
     items = result.get("artifacts")
     seen = set()
-    for item in [*(items if isinstance(items, list) else []), chapter.get("artifact")]:
+    for item in [*(items if isinstance(items, list) else []), *declarations]:
         if not artifact_valid(item) or not safe_file(base, item["path"]):
             continue
         name = item.get("name", Path(item["path"]).name)
@@ -225,6 +273,12 @@ def artifacts(base, chapter, result, hide):
             continue
         seen.add(name)
         yield dict(name=name, kind=item["kind"], path=item["path"], summary=masked(item.get("summary", ""), hide)[:500])
+
+
+def retained_artifacts(base, chapter, result, hide):
+    # Older runs kept a declared output in place, before capture wrote an artifact list.
+    declared = () if "artifacts" in result else (chapter.get("artifact"),)
+    return artifacts(base, result, hide, declarations=declared)
 
 
 def evidence(result, hide):
@@ -270,7 +324,11 @@ class Capture:
         manifest = results(output)
         if not manifest and "chapters" not in plan:
             return
-        for row in derive_chapters(plan, {}):
+        rows = derive_chapters(plan, {})
+        for extra in manifest.keys() - {r["id"] for r in rows}:
+            if re.fullmatch(SLUG, extra):
+                rows.append({"id": extra})
+        for row in rows:
             if row.get("episode", episode) != episode:
                 continue
             key = row["id"]
@@ -279,12 +337,15 @@ class Capture:
             previous = self.rows.get(key, {})
             files = list(previous.get("artifacts", []))
             self.append_files(output, row, result, files, hide)
+            if previous.get("ok") is False:
+                data = previous
             if files or data:
                 self.rows[key] = {**previous, **data, "id": key, "artifacts": files}
 
     def append_files(self, output, row, result, files, hide):
         names = {f["name"] for f in files}
-        for item in artifacts(output, row, result, hide):
+        declared = [*row.get("artifacts", []), row.get("artifact")]
+        for item in artifacts(output, result, hide, declarations=declared):
             if len(self.sources) >= MAX_CLIPS:
                 break
             source = (row["id"], output / item["path"])
@@ -329,37 +390,133 @@ class Capture:
                 self.temp.cleanup()
 
 
-def checks(chapter, plan, record, result, live):
-    auto = record.get("mode") == "auto"
-    reported = record.get("metrics") or []
-    ignored = {m["id"] for m in [*plan.get("metrics", []), *reported] if auto and m.get("person")}
-    owned = set(chapter.get("metrics", [])) - ignored
-    metrics = [m for m in reported if m["id"] in owned]
-    failed = [m["id"] for m in metrics if m.get("ok") is False]
-    if "ok" in result:
-        return result["ok"], failed, result.get("error", "")
-    if failed or metrics and len(metrics) == len(owned) and all(m.get("ok") for m in metrics):
-        return not failed, failed, result.get("error", "")
-    if chapter.get("metrics") and not owned:
-        return None, [], ""
-    return fallback(chapter, record, live)
+def observations(rows, record, events, live, metrics, ignored):
+    for key, row in rows.items():
+        owned = set(row.get("metrics", [])) - ignored
+        event = events.get(row.get("episode"), {})
+        if (key in record.get("cached_chapters", []) or owned and all(metrics.get(m) for m in owned)
+                or not record.get("chapter_id") and event.get("ok") and not owned):
+            row["verdict"] = True
+        if not live.get("ended") and (live.get("chapter_id") == key or
+                row.get("episode_summary") and live.get("episode") == row.get("episode") and not event.get("ok")):
+            row["verdict"] = "running"
 
 
-def fallback(chapter, record, live):
-    state, error = task_state(chapter, tasks(live))
-    if not state:
-        state, error = chapter.get("task_state"), chapter.get("task_error", "")
-    episode = chapter.get("episode")
-    event = next((e for e in record.get("episodes") or [] if e["id"] == episode), {})
-    if state:
-        return {"failed": False, "done": True, "running": "running"}[state], [], error
-    if live and not event and not live.get("ended") and (live.get("chapter_id") == chapter["id"]
-                                          or episode and live.get("episode") == episode):
-        return "running", [], ""
-    why = event.get("error") or event.get("contract_error") or ""
-    if not why and episode and episode == record.get("episode"):
-        why = record.get("error") or ""
-    return (False if why else event.get("ok")), [], why
+def manifest_verdicts(rows, manifest, final):
+    for key, result in manifest.items():
+        row = rows.get(key, final)
+        if result.get("ok") is False or result.get("error"):
+            row["errors"].append(result.get("error") or result.get("summary") or f"{key} 단계 실패")
+        elif result.get("ok") is True and key in rows:
+            row["verdict"] = True
+
+
+def task_verdicts(rows, observed, final):
+    for task in observed:
+        hits = [r for r in rows.values() if matches(r, task["id"])]
+        exact = [r for r in hits if task["id"] in r.get("task_patterns", [])]
+        if exact:
+            hits = exact
+        row = hits[0] if len(hits) == 1 else final
+        if task.get("state") == "failed":
+            row["errors"].append(task.get("error") or f"{task['id']} 실패")
+        elif row is not final and task.get("state") == "running":
+            row["verdict"] = "running"
+            percent = task.get("percent")
+            if type(task.get("total")) is int and task["total"] > 0 and type(task.get("progress")) is int:
+                percent = round(100 * task["progress"] / task["total"])
+            if type(percent) in (int, float) and 0 <= percent <= 100:
+                row["percent"] = percent
+        elif task.get("state") == "done" and row is not final:
+            row.setdefault("verdict", True)
+
+
+def live_episode(rows, live):
+    if live.get("episode") and not live.get("ended") and not any(r.get("verdict") == "running" for r in rows.values()):
+        current = next((r for r in rows.values() if r.get("episode") == live["episode"] and not r.get("verdict")), None)
+        if current:
+            current["verdict"] = "running"
+
+
+def metric_failures(rows, plan, metrics, final):
+    for key in dict.fromkeys([*(m["id"] for m in plan.get("metrics", [])), *metrics]):
+        hits = [r for r in rows.values() if key in r.get("metrics", []) and not r.get("episode_summary")]
+        if len(hits) != 1:
+            if metrics.get(key) is False or not any(key in r.get("metrics", []) for r in rows.values()):
+                final["metrics"].append(key)
+            row = final
+        else:
+            row = hits[0]
+        if metrics.get(key) is False:
+            row["failed_metrics"].append(key)
+
+
+def ai_findings(rows, source, final):
+    for channel in ("ear", "eye"):
+        report = source.get(channel) or {}
+        episode = report.get("episode") or source.get("id")
+        findings = report.get("major") or []
+        for f in findings:
+            hits = [r for r in rows.values() if (not episode or r.get("episode", episode) == episode)
+                    and set(r.get("ai_stages", [])).intersection([f.get("stage"), f.get("kind")])]
+            row = hits[0] if len(hits) == 1 else final
+            row["errors"].append(channel + " · " + " · ".join(str(f[k]) for k in
+                                 ("stage", "kind", "heard", "watched", "seen", "expected", "why", "original", "output")
+                                 if f.get(k)))
+        if (report.get("majors") or 0) > len(findings):
+            final["errors"].append(f"{channel} · 큰 문제 {report['majors']}개")
+
+
+def other_failures(source, record, isolated, final, live):
+    for field in ("contract_error", "error", "watch", "disk_error", "runtime_error", "why"):
+        if source.get(field):
+            isolated["errors"].append(source[field])
+    failed_cases = [str(c.get("case")) for c in source.get("contract_results") or [] if c.get("outcome") != "passed"]
+    if failed_cases:
+        final["errors"].append("실측 후 계약 검사 실패 · " + ", ".join(failed_cases))
+    if source.get("contracts_passed") is False and not source.get("contract_error"):
+        final["errors"].append("실측 후 계약 검사 실패")
+    if source is not record and not live and source.get('ok') is False and not source.get('error'):
+        isolated['errors'].append(f"{source['id']} 에피소드 실패")
+    if reason := source.get("input_error"):
+        final["errors"].append(reason.get("why") or reason.get("asked") or "실측 입력 확인 필요")
+    if (source.get("owner") or {}).get("approve") is False:
+        final["errors"].append(source["owner"].get("note") or "주인 거절")
+
+
+def final_verdict(rows, chapters, record, plan, metrics, ignored, final, isolated):
+    if (record.get("status") in ("failed", "input") or record.get("stage_passed") is False or record.get("code")) and not any(
+            r["errors"] or r["failed_metrics"] for r in [*rows.values(), final]):
+        isolated["errors"].append("실측 실패 · " + str(record.get("episode") or "최종 검증"))
+    if final["metrics"] or final["errors"] or final.get("verdict") or not rows or plan.get('mapped') or any(r.get("derived") for r in chapters):
+        if record.get("status") in ("passed", "owner") or set(final["metrics"]) - ignored and all(
+                metrics.get(m) for m in final["metrics"] if m not in ignored):
+            final.setdefault("verdict", True)
+        rows[FINAL] = final
+
+
+def bind(chapters, record, manifest, live, observed, plan):
+    rows = {r["id"]: dict(r, errors=[], failed_metrics=[]) for r in chapters}
+    ignored = {m["id"] for m in plan.get("metrics", []) if m.get("person") and record.get("mode") == "auto"}
+    metrics = {m["id"]: m.get("ok") for m in record.get("metrics") or []
+               if not (record.get("mode") == "auto" and m.get("person")) and m["id"] not in ignored}
+    final = dict(id=FINAL, title="최종 결과 검증", owns=[], metrics=[], errors=[], failed_metrics=[],
+                 depends_on=[k for k in rows if not any(k in r.get("depends_on", []) for r in chapters)])
+    events = {e["id"]: e for e in record.get("episodes") or []}
+    observations(rows, record, events, live, metrics, ignored)
+    manifest_verdicts(rows, manifest, final)
+    task_verdicts(rows, observed, final)
+    live_episode(rows, live)
+    metric_failures(rows, plan, metrics, final)
+    isolated = rows.get(record.get("chapter_id"), final)
+    for source in [record, *events.values()]:
+        ai_findings(rows, source, final)
+        other_failures(source, record, isolated, final, live)
+    final_verdict(rows, chapters, record, plan, metrics, ignored, final, isolated)
+    for row in rows.values():
+        if row["errors"] or row["failed_metrics"]:
+            row["verdict"] = False
+    return list(rows.values())
 
 
 def pin_key(spec, n):
@@ -391,33 +548,33 @@ def classify(row, verdict, root, resolved, blocked):
     return "resolved" if verdict is True and resolved.issuperset(row.get("depends_on", [])) else "pending"
 
 
-def observations(chapters, run_dir, live):
-    if live or any("task_state" in row for row in chapters):
-        return live
-    return {"tasks": tasks(document(run_dir, "program-logs/oneshot-state.json"))}
+def observed_tasks(live, chapters, record, run_dir):
+    return tasks(live) or (chapters and chapters[0].get("_tasks")) or tasks(record) or tasks(
+        document(run_dir, "program-logs/oneshot-state.json"))
 
 
 def analyze_chapters(chapters, plan, run_record=None, run_dir=None, live_state=None, workbench=None, *,
                      hide=None, spec=None):
-    record = run_record or {}
-    live_state = observations(chapters, run_dir, live_state)
-    manifest = (live_state or {}).get("chapter_results") or results(run_dir)
-    details = {c["id"]: evidence(manifest.get(c["id"], {}), hide) for c in chapters}
-    outcomes = {c["id"]: checks(c, plan, record, details[c["id"]], live_state) for c in chapters}
+    record, live = run_record or {}, live_state or {}
+    observed = observed_tasks(live, chapters, record, run_dir)
+    manifest = live.get("chapter_results") or results(run_dir)
+    chapters = bind(chapters, record, manifest, live, observed, plan)
     root = pinned = pin_for(workbench or {}, record, spec)
-    if root not in outcomes:
+    if root not in {c['id'] for c in chapters}:
         # Break ties between independent failures by ID while keeping the display in plan order.
-        candidates = ordered(sorted(chapters, key=lambda c: c["id"]))
-        root = next((c["id"] for c in candidates if outcomes[c["id"]][0] is False), None)
+        # A failed subtask identifies the cause more precisely than its parent summary.
+        parents = {r.get("parent") for r in chapters if r.get("verdict") is False}
+        candidates = ordered(sorted(chapters, key=lambda c: (c["id"] in parents, c["id"])))
+        root = next((c["id"] for c in candidates if c.get("verdict") is False), None)
     resolved, blocked, rows = set(), set(), []
     for row in ordered(chapters):
         key = row["id"]
         result = manifest.get(key, {})
-        verdict, failed, error = outcomes[key]
-        state = classify(row, verdict, root, resolved, blocked)
-        item = {**row, "state": state, "failed_metrics": failed, "summary": details[key].get("summary", ""),
-                "error": masked(error, hide), "artifacts": list(artifacts(run_dir, row, result, hide))}
-        item.pop("task_error", None)
+        state = classify(row, row.pop("verdict", None), root, resolved, blocked)
+        error = "\n".join(dict.fromkeys(str(e) for e in row.pop("errors")))
+        row.pop("_tasks", None)
+        item = {**row, "state": state, "failed": bool(error or row["failed_metrics"] or result.get("ok") is False), "summary": evidence(result, hide).get("summary", ""),
+                "error": masked(error, hide), "artifacts": list(retained_artifacts(run_dir, row, result, hide))}
         if state == "root_cause":
             blocked.add(key)
         elif state == "resolved":
@@ -442,6 +599,15 @@ def repair_focus_text(analysis):
             lines.append(f"{label}: {', '.join(root[key])}")
     if why := root.get("error") or root.get("summary"):
         lines.append(f"Observed evidence: {why}")
+    for other in rows:
+        if other is not root and (other.get("error") or other.get("failed_metrics")):
+            detail = ", ".join(other["failed_metrics"])
+            lines.append(f"Related evidence ({other['id']}): {detail} {other['error']}".strip())
+    if analysis.get("pin_note"):
+        lines.append("Owner's pin: " + analysis["pin_note"])
+    for case in analysis.get("focus_cases", []):
+        if case.get("chapter_id") == root["id"] and case.get("status") == "active":
+            lines.append("Focused example: " + json.dumps(case, ensure_ascii=False))
     if later:
         lines.append(f"Ignore cascaded chapters until this cause is fixed, then recheck: {', '.join(later)}.")
     return "\n".join(lines) + "\n\n"
@@ -498,14 +664,21 @@ def focus_env(root, repo, episode, env):
             break
 
 
+def diagnosis(spec, last, folder, board, planned):
+    plan = planned(spec, last)
+    rows = derive_chapters(plan, spec, last, folder)
+    return analyze_chapters(rows, plan, last, folder, workbench=board, spec=spec)
+
+
 def repair_note(spec, last, folder, root, planned):
     try:
-        plan = planned(Path(spec["worktree"]), spec, last["head"])
         board = load_workbench(root, spec["repo"])
-        rows = derive_chapters(plan, spec, last, folder)
-        return repair_focus_text(analyze_chapters(rows, plan, last, folder, workbench=board, spec=spec))
+        analysis = diagnosis(spec, last, folder, board, planned)
+        pin = board["pinned_causes"].get(pin_key(spec, last.get("n")))
+        note = pin.get("note") if isinstance(pin, dict) else ""
+        return repair_focus_text(dict(analysis, focus_cases=board["focus_cases"], pin_note=note))
     except (HTTPException, OSError, KeyError, ValueError):
-        return ""  # A historical plan can be unavailable during repair.
+        return "Check the failed measurement and its final verification evidence first.\n\n"
 
 
 def collect(live, output, plan, episode, hide):

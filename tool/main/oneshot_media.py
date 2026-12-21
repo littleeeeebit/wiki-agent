@@ -73,7 +73,11 @@ def check_verdict(value, schema, duration):
 
 
 def report_cost(windows, *, direct):
-    return {"usd_source": "direct" if direct else "watch", "usd": round(sum(w["usd"] for w in windows), 6)}
+    report = {"usd_source": "direct" if direct else "watch", "usd": round(sum(w["usd"] for w in windows), 6)}
+    if any("screen_usd" in w for w in windows):
+        report.update(screen_usd=round(sum(w["screen_usd"] for w in windows), 6),
+                      confirmed_windows=sum(w["confirmed"] for w in windows))
+    return report
 
 
 def gemini(request, parts, check, price, hide, failure, message):
@@ -83,7 +87,8 @@ def gemini(request, parts, check, price, hide, failure, message):
         try:
             response = request(parts)
             usage = response.get("usageMetadata") or {}
-            cost = ((usage.get("promptTokenCount") or 0) * price[0]
+            cached = (usage.get("cachedContentTokenCount") or 0) if len(price) > 2 else 0
+            cost = (((usage.get("promptTokenCount") or 0) - cached) * price[0] + (cached * price[2] if cached else 0)
                     + ((usage.get("candidatesTokenCount") or 0) + (usage.get("thoughtsTokenCount") or 0)) * price[1]) / 1e6
             if not math.isfinite(cost) or cost < 0:
                 raise ValueError("Invalid usageMetadata")

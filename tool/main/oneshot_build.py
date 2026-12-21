@@ -239,13 +239,15 @@ def run_as(command: str, o: dict, path: Path) -> str:
     return "&&".join(parts)
 
 
-def scoped_turn(stage: str, o: dict, text: str) -> str:
+def scoped_turn(stage: str, o: dict, text: str, spec: dict | None = None) -> str:
     if o.get("resume_slice"):
-        return (f"Targeted fix for {o['slice']}. Change only its modules {o['modules']} and regression tests. "
+        text = (f"Targeted fix for {o['slice']}. Change only its modules {o['modules']} and regression tests. "
                 f"Leave pinned contracts intact. Defect: {o['implicated_by']}\n\n" + text)
     # A gate retry may start a fresh chat with only the refusal.
     if stage == "build-front" and SCREEN_SCOPE not in text:
-        return SCREEN_SCOPE + (MOCK_SCOPE if (o.get("front") or {}).get("ui_improve") else "") + text
+        text = SCREEN_SCOPE + (MOCK_SCOPE if (o.get("front") or {}).get("ui_improve") else "") + text
+    if stage == "pr" and spec and not spec.get("writing") and oneshot_spec.PIPELINE:
+        text += oneshot_spec.PIPELINE.sync(spec)
     return text
 
 
@@ -316,7 +318,7 @@ def send(repo: str, stage: str, text: str, held=None) -> None:
         text = oneshot_owner_data.begin(repo, path, store, turn.token, text, note, chat, turn)   # before the send
         if getattr(turn, "disk_floor", None):
             return oneshot_owner_data.unsent(repo, store, path, turn, release)
-        work.begin(path, chat, lead + scoped_turn(stage, o, text), release, turn)
+        work.begin(path, chat, lead + scoped_turn(stage, o, text, spec), release, turn)
         oneshot_switch.taken(store, "build")   # the session keeps it from here
     except BaseException as exc:
         oneshot_owner_data.unsent(repo, store, path, turn, release, exc)
@@ -1087,6 +1089,8 @@ def built(path: Path, run, spec: dict, final: str) -> str:
     # `working` names PR #1's push before its worker starts: a server that dies in between leaves it for `recover`.
     oneshot_spec.saved(spec["repo"], oneshot={"stage": "measure", "built_head": verdict["head"], "attempts": 0,
                                               "working": "publish", "fix": None, **recorded, **extra})
+    if oneshot_spec.PIPELINE:
+        oneshot_spec.PIPELINE.ensure(spec, verdict["head"], plan)
     specs.note(run, f"백엔드 빌드 통과 · {verdict['head'][:12]}" + (f" · 답한 발견 {len(answers)}개" if answers else ""))
     return ""
 

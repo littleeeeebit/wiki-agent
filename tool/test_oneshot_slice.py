@@ -736,6 +736,47 @@ def test_the_measurement_plan_is_judged_for_the_active_slice(sliced):
         plans.checked(other, raw, ns.repo)
 
 
+def test_manual_stage_results_and_interrupted_runs_stay_in_the_active_slice(sliced, monkeypatch):
+    run = dict(n=1, head=sliced.base, status="passed", mode="auto")
+    save_slice("budget", "S1", stage="measure", built_head=sliced.base, measures=[run])
+    plan = dict(chapters=[dict(id="parse", stage_command="parse {out}")])
+    monkeypatch.setattr(oneshot_measure, "planned", lambda *args: plan)
+    monkeypatch.setattr(oneshot_spec, "view", lambda spec: spec)
+
+    def finish(repo, spec, plan, chapter_id):
+        assert oneshot_slice.lane() == "S1"
+        test = dict(n=2, head=sliced.base, chapter_id=chapter_id, manual=True, status="episodes")
+        store = oneshot_spec.store(repo)
+        oneshot_measure.result(repo, store, test)
+        store.put(cut_measures=[dict(n=2, head=sliced.base, ts=1)])
+
+    monkeypatch.setattr(oneshot_measure, "launch", finish)
+    oneshot_chapters.test_stage("budget", oneshot_chapters.Stage(head=sliced.base, chapter_id="parse"))
+    raw = oneshot_spec.raw("budget")
+    first, second = (oneshot_slice.view(raw, sid) for sid in ("S1", "S2"))
+    assert first["measures"] == [run] and first["stage_tests"][0]["stage_passed"] and first["cut_measures"]
+    for key in ("stage_tests", "cut_measures"):
+        assert not second[key] and key not in raw["oneshot"]
+
+
+def test_ai_policy_is_shared_but_only_the_active_slice_retires_its_result(sliced, monkeypatch):
+    from test_oneshot_build import free_port, measure_plan
+
+    run = {"n": 1, "head": sliced.base, "status": "passed", "mode": "auto"}
+    save_slice("budget", "S1", stage="measure", built_head=sliced.base, measures=[run], measure_fails=2)
+    plan = measure_plan(free_port())
+    plan["episodes"][0]["evaluation"] = {"target": "text"}
+    monkeypatch.setattr(oneshot_measure, "planned", lambda tree, spec, head: oneshot_measure_plan.checked(plan, spec, tree))
+    body = oneshot_measure.AiEvaluation(head=sliced.base, policy="on")
+    view = oneshot_measure.ai_evaluation("budget", body)
+    assert view["measure"]["plan"]["episodes"][0]["evaluation"]["gate"] == "ai"
+    raw = oneshot_spec.raw("budget")
+    active = oneshot_slice.find(raw, "S1")
+    assert active["measures"][-1]["status"] == "stale" and active["measure_fails"] == 0
+    assert not raw["oneshot"].get("measures") and "ai_eval" not in active
+    assert oneshot_slice.view(raw, "S2")["ai_eval"] == "on"
+
+
 def test_evaluation_reads_only_the_active_slices_smoke_and_listening_history(sliced, monkeypatch):
     from main import oneshot_episode_listen, oneshot_smoke
     from test_oneshot_build import free_port, measure_plan
@@ -1378,6 +1419,7 @@ def test_slice_http_api_routes_and_isolation(slice_checkout, world):  # noqa: F8
             chapters = "/api/oneshot/spec/budget/chapters"
             board = client.get(chapters, params={"run_n": 1})
             assert board.status_code == 200 and board.json()["head"] == m2.head
+            assert board.json()["chapters"][0]["artifacts"][0]["name"] == "result.txt"
             artifact = client.get(chapters + "/1/sum/artifact/result.txt")
             assert artifact.status_code == 200 and artifact.text == "S2 result"
             focus = client.post(chapters + "/focus", json={"chapter_id": "sum", "source_run_n": 1,

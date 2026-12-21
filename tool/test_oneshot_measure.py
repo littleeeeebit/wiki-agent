@@ -412,6 +412,33 @@ def test_evaluation_view_during_build_and_repair(plan_only, monkeypatch):
     assert view["cut_measures"][0]["episode"] == "total" and "private" not in str(view["cut_measures"])
 
 
+def test_ai_policy_applies_to_existing_plan_and_retires_pending_pass(at_measure):
+    head = o()["built_head"]
+    oneshot_spec.saved("budget", oneshot={"measures": [{"n": 1, "mode": "auto", "status": "passed", "head": head}]})
+    with pytest.raises(HTTPException) as stale:
+        measure.ai_evaluation("budget", measure.AiEvaluation(head="old", policy="off"))
+    assert stale.value.status_code == 409
+    for policy in ("off", "on", "auto"):
+        view = measure.ai_evaluation("budget", measure.AiEvaluation(head=head, policy=policy))
+        assert view["oneshot"]["ai_eval"] == o()["ai_eval"] == policy
+        assert view["measure"]["runs"][-1]["status"] == "stale" and view["measure"]["next"] == "auto"
+    oneshot_spec.saved("budget", oneshot={"working": "measure"})
+    with pytest.raises(HTTPException) as busy:
+        measure.ai_evaluation("budget", measure.AiEvaluation(head=head, policy="off"))
+    assert busy.value.status_code == 409
+
+
+def test_ai_policy_resets_failed_measurement_budget_only_on_change(at_measure):
+    head = o()["built_head"]
+    oneshot_spec.saved("budget", oneshot={"measures": [{"n": 3, "mode": "auto", "status": "failed", "head": head}],
+                                         "measure_fails": 3, "measure_fails_seen": ["previous"], "episode_from": "total"})
+    measure.ai_evaluation("budget", measure.AiEvaluation(head=head, policy="auto"))
+    assert o()["measure_fails"] == 3 and o()["measure_fails_seen"] == ["previous"]
+    measure.ai_evaluation("budget", measure.AiEvaluation(head=head, policy="off"))
+    assert o()["measure_fails"] == 0 and o()["measure_fails_seen"] == []
+    assert o()["measure_restart_after"] == 3 and o()["episode_from"] is None
+
+
 def test_repair_board_uses_the_plan_revision_and_falls_back_to_the_last_build(at_measure):
     tree, _ = at_measure
     built = o()["built_head"]
@@ -428,6 +455,8 @@ def test_repair_board_uses_the_plan_revision_and_falls_back_to_the_last_build(at
     view = measure.shown(spec())
     assert "measure_secrets" not in view and view["measure"]["head"] == built
     assert view["measure"]["tracks"][0]["minutes"] == 1 and view["measure"]["smoke_status"][0]["id"] == "total"
+    updated = measure.ai_evaluation("budget", measure.AiEvaluation(head=view["measure"]["head"], policy="off"))
+    assert updated["oneshot"]["ai_eval"] == "off" and updated["measure"]["head"] == built
 
 
 @pytest.mark.parametrize("state, expected", [
@@ -674,6 +703,55 @@ def test_a_failed_episode_stops_there_the_next_measurement_starts_from_it_and_a_
     run = o()["measures"][-1]
     assert run["status"] == "passed" and run["from"] == "first" and [e["ok"] for e in run["episodes"]] == [True, True]
     assert sorted(run["clips"]) == ["first.wav", "second.wav"] and measure.next_mode(o()) == "owner"
+
+
+def test_isolated_stage_runs_real_script_before_whole_regression(at_measure):
+    tree, sent = at_measure
+    plan = json.loads((tree / ".wiki/measure.json").read_text(encoding="utf8"))
+    plan["chapters"] = [dict(id=k, title="결과 확인", owns=[k+".txt"], episode="total",
+                             stage_command=plan["measure"]["command"], cache_key_inputs=["BUDGET_URL"],
+                             metrics=["total_ok"] if i else [], depends_on=["read"] if i else [])
+                        for i, k in enumerate(("read", "check"))]
+    write(tree, ".wiki/measure.json", json.dumps(plan, ensure_ascii=False))
+    write(tree, "read.txt", "immutable")
+    write(tree, "measure.py", SCRIPT + """
+isolated = os.getenv("ONESHOT_CHAPTER_ID")
+if isolated:
+    assert isolated == 'check'
+    source = pathlib.Path(os.environ["ONESHOT_STAGE_CACHE_DIR"]) / json.loads(os.environ["ONESHOT_STAGE_IN"])["read"]
+    assert (source / 'intermediate/data').read_text() == "cached"
+else:
+    path = pathlib.Path(os.environ["ONESHOT_STAGE_OUT"]) / "read/intermediate"
+    path.mkdir(parents=True)
+    (path / "data").write_text("cached")
+ok = pathlib.Path("check.txt").read_text().strip() == "fixed"
+rows = [] if isolated else [dict(id="read", ok=True)]
+rows.append(dict(id="check", ok=ok))
+(out / "chapters.json").write_text(json.dumps(dict(chapters=rows)))
+(out / "report.json").write_text(json.dumps(dict(metrics=dict(total_ok=ok))))
+""")
+    whole = []
+    for i, content in enumerate(("bad", "still bad", "fixed")):
+        write(tree, "check.txt", content)
+        git(tree, "add", "-A")
+        git(tree, "commit", "-m", content)
+        head = git(tree, "rev-parse", "HEAD").strip()
+        oneshot_spec.saved("budget", oneshot={"working": None, "fix": None, "built_head": head})
+        if not i:
+            given()
+        with patch.object(measure, "whole", whole.append):
+            measure.measure("budget")
+        last = o()["measures"][-1]
+        assert last.get("chapter_id") == ("check" if i else None), last
+        if i < 2:
+            assert last["status"] == "failed" and not whole and "Repair this upstream chapter first: check" in sent[-1][2]
+        else:
+            assert last["status"] == "episodes" and whole == ["budget"]
+    measure.measure("budget")
+    assert o()["measures"][-1]["status"] == "passed" and measure.next_mode(o()) == "owner"
+    measure.measure("budget", "auto", "check")
+    assert o()["stage_tests"][-1]["stage_passed"] and len(o()["measures"]) == 4
+    assert measure.next_mode(o()) == "owner"
 
 
 def test_approved_checkpoint_restart_keeps_failure_and_rechecks_fresh_evidence(at_measure):

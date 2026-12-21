@@ -22,6 +22,7 @@ import stat
 import time
 from functools import partial
 from pathlib import Path
+from typing import Literal
 
 from fastapi import APIRouter, HTTPException
 from fastapi.responses import FileResponse
@@ -39,13 +40,13 @@ from . import (oneshot, oneshot_build, oneshot_escalate, oneshot_measure_app as 
                runtime, specs, work)
 from . import oneshot_ear as ear_   # plan 23: the ear
 from . import oneshot_watch as watch_
-from . import oneshot_chapter_engine as chapters
+from . import oneshot_chapter_engine as chapters, oneshot_pipeline_map as pipeline_map, oneshot_stage_cache as stages
 from . import oneshot_episode_evaluation as evaluation
 from .oneshot_kept import (CLIPS, LAUNCHER, MAX_CLIPS, clips_of, committed, fresh,  # noqa: F401
                            GIVEN, RUNNING, input_report, keep_given, kept_from, label_of, launched, plain, shown,
-                           spelled, strict, tail)
+                           screen_revision, spelled, strict, tail)
 from .oneshot_measure_plan import (HEALTH, IID, MAX_MINUTES, MAX_SERVE_SECONDS, MID, OPS, PLAN,  # noqa: F401
-                                   MAX_TEXT, checked, planned, report_of, step_problem)
+                                   MAX_TEXT, checked, historical, planned, report_of, step_problem)
 from .oneshot_measure_episodes import TOLD, cut_text, last_cut, oneshot_state, set_aside, failure, failed_metrics  # noqa: F401
 from .oneshot_measurement_evidence import measured, next_mode, owner_approval, ready_for_review
 from .oneshot_publish import commented
@@ -162,6 +163,19 @@ def waiting(record: dict | None) -> bool:
 
 # -- One measurement ---------------------------------------------------------------------------------------
 
+def missing_verdict(asset, assess, verdict, record):
+    return asset is not None and ("output" not in asset or assess and verdict not in record)
+
+
+def legacy_review(o, record, listen, watched):
+    """Retain and validate legacy outputs even when the owner disables the two model calls."""
+    if o.get("ai_eval") == "off":
+        if "output" in (listen or {}) or "output" in (watched or {}):
+            record["ai_skipped"] = True
+        return False
+    return True
+
+
 def _unexpected_reason(failed: Exception, cut: str, found: dict, hide: dict) -> str:
     why = f"실측이 예상하지 못한 오류로 멈췄다 — {masked(f'{type(failed).__name__}: {failed}', hide)}"
     if cut:
@@ -170,9 +184,60 @@ def _unexpected_reason(failed: Exception, cut: str, found: dict, hide: dict) -> 
     return why
 
 
-def measure(repo: str, mode: str | None = None) -> None:
+def chapter_plan(spec, record, reader=None):
+    plan = historical(spec, record, reader or planned)
+    return pipeline_map.bound(specs.SPECS, spec, record["head"], plan)
+
+
+def repair_target(spec, folder):
+    o = spec["oneshot"]
+    last = (o.get("measures") or [{}])[-1]
+    if last.get("status") == "failed" and last.get("head") != o["built_head"]:
+        base = chapters.run_folder(folder / "measure", last)
+        board = chapters.load_workbench(specs.SPECS, spec["repo"])
+        return chapters.diagnosis(spec, last, base, board, chapter_plan)["root_cause"]
+    return None
+
+
+def prepare_stages(spec, tree, store, env, plan, record, requested):
+    head = record["head"]
+    for name in stages.VARIABLES:
+        env.pop(name, None)
+    cache = None
+    if record["mode"] == "auto" and any(r.get("stage_command") for r in plan.get("chapters", [])):
+        try:
+            keys = stages.keys(specs.tracked_blobs(tree, head), plan, spec["oneshot"], env)
+            cache = stages.prepare(plan, store.folder, keys, requested or repair_target(spec, store.folder))
+        except (OSError, ValueError, KeyError, HTTPException):
+            pass  # Missing optional cache evidence falls back to the normal measurement.
+    plan = pipeline_map.bound(specs.SPECS, spec, head, plan)
+    if cache and cache.get("target"):
+        plan = stages.narrow(plan, record, cache, bool(requested))
+    elif requested:
+        record.update(manual=True, chapter_id=requested, status="failed",
+                      error="앞단 캐시가 없거나 입력이 바뀌었습니다. 전체 실측을 먼저 실행하세요.")
+        save_stage(spec["repo"], store, record)
+        return None
+    return plan, cache
+
+
+def measurement_folder(o, n, manual):
+    prefix = f"stage{len(o.get('stage_tests') or []) + 1}" if manual else f"m{n}"
+    return f"{prefix}-{o['built_head'][:12]}"
+
+
+def copy_episode_clips(record, out, hide):
+    for episode in record.get("episodes", []):
+        if folder := episode.get("folder"):
+            kept = out.parent / folder
+            for name in clips_of(kept, hide):
+                (out / "clips").mkdir(exist_ok=True)
+                shutil.copyfile(kept / "clips" / name, out / "clips" / f"{episode['id']}-{name}")
+
+
+def measure(repo: str, mode: str | None = None, chapter_id: str | None = None) -> None:
     """One measurement of the built HEAD: `auto` by the server, `owner` on the owner's screen, the one the record
-    calls for when the worker reads it (`next_mode`). `mode` forces one, for a test; the server never passes it."""
+    calls for when the worker reads it (`next_mode`). Manual isolated tests always use automatic mode."""
 
     from . import oneshot_review   # it imports this module
 
@@ -210,12 +275,16 @@ def measure(repo: str, mode: str | None = None) -> None:
             since = (secrets := reads(now, plan)), changes(repo, secrets)
             o = now["oneshot"]
             env[product.MODE] = how   # the script and the program both know whose measurement it is
-        out = store.folder / "measure" / f"m{n}-{o['built_head'][:12]}"
-        raw = out.with_name(out.name + ".raw")   # what the script writes; only `kept_from` copies leave it
-        if why := fresh(out, raw, hide):   # made only once the run goes ahead: an early stop leaves no folder
+        folder = measurement_folder(o, n, chapter_id)
+        record, failed = {"n": n, "head": o["built_head"], "ts": time.time(), "folder": folder, "mode": how}, None
+        if not (prepared := prepare_stages(now, tree, store, env, plan, record, chapter_id)):
+            return None
+        plan, cache = prepared
+        out = store.folder / "measure" / folder
+        raw = out.with_name(out.name + ".raw")
+        if why := fresh(out, raw, hide):
             store.stop("measure", why)
             return None
-        record, failed = {"n": n, "head": o["built_head"], "ts": time.time(), "folder": out.name, "mode": how}, None
         ran: list[str] = []   # the episodes run: only their metrics are read and judged
         code, text, cut, found = None, "", "", {}   # what an end that raised before the run said
         watch = oneshot_owner_data.measured(tree)   # the owner's real folders, over the whole measurement
@@ -233,7 +302,9 @@ def measure(repo: str, mode: str | None = None) -> None:
             raise
         # The card's while it runs, this worker's alone (`halt`, fresh per start): its cut-off once the script starts.
         RUNNING[repo] = {"n": n, "head": o["built_head"], "mode": how, "ts": record["ts"], "cut": None, "ended": False,
-                         "halt": halt, "capture": chapters.Capture()}
+                         "halt": halt, "capture": chapters.Capture(), "stage_cache": cache,
+                         "chapter_id": record.get("chapter_id"), "manual": record.get("manual", False),
+                         "cached_chapters": record.get("cached_chapters", [])}
         data = product.folder(now) / "data" if "app" in plan and how == "auto" else None   # the build's next note
         logs = oneshot_logs.at_start(data) if data else {}
         # One product launch holds the lease for the entire retry sequence.
@@ -303,16 +374,16 @@ def measure(repo: str, mode: str | None = None) -> None:
         if found.get("io") and not disk_failed(halt):   # a disk cancellation may leave an incomplete report
             return unjudged(found["io"])
         # The ear hears what the script ended on with its report: a metric that failed still gets its notes.
-        if listen and "output" in listen and not cut and not code and not halt.is_set() \
-                and not {"error", "input_error"} & found.keys():
+        assess = (not cut and not code and not {"error", "input_error"} & found.keys()
+                  and legacy_review(o, record, listen, watched))
+        if assess and listen and "output" in listen and not halt.is_set():
             try:   # wiki-agent fetches the original itself, never the product (owner, 2026-12-03)
                 record |= {"ear": e} if (e := ear_.hear(out / "listen", now, plan, env, store.folder / "listen-cache",
                                                          halt, hide, store=store)) else {}
             except ear_.Deaf as exc:
                 if not getattr(halt, "told", False):
                     return unjudged(str(exc))
-        if watched and "output" in watched and not cut and not code and not halt.is_set() \
-                and not {"error", "input_error"} & found.keys():
+        if assess and watched and "output" in watched and not halt.is_set():
             try:
                 record |= {"eye": eye} if (eye := watch_.see(out / "watch", now, plan, store, halt, hide)) else {}
             except watch_.Blind as exc:
@@ -330,12 +401,7 @@ def measure(repo: str, mode: str | None = None) -> None:
         if seen:   # a change fails the measurement even over an input error, which is then never the owner's stop
             found = {k: v for k, v in found.items() if k != "input_error"} \
                 | {"error": "; ".join(filter(None, [found.get("error"), seen])), "watch": seen}
-        for episode in record.get("episodes", []):
-            if folder := episode.get("folder"):
-                kept = out.parent / folder
-                for name in clips_of(kept, hide):
-                    (out / "clips").mkdir(exist_ok=True)
-                    shutil.copyfile(kept / "clips" / name, out / "clips" / f"{episode['id']}-{name}")
+        copy_episode_clips(record, out, hide)
         record |= found | {"clips": clips_of(out, hide), "code": code}
         if bad := [e["id"] for e in record.get("episodes") or [] if not e["ok"]]:
             record["episode"] = bad[0]
@@ -347,8 +413,8 @@ def measure(repo: str, mode: str | None = None) -> None:
         targets = {e.get("evaluation", {}).get("target") for e in plan["episodes"]} - {"metrics"}
         static = bool(targets) and targets <= {"image", "ui", "text"}
         unheard = plan["clips"] and not static and not record["clips"] and not partial
-        unpaired = ear_.hears(plan) and not plan["listen"].get("episodes") and "ear" not in record and not partial
-        unwatched = watch_.watches(plan) and not plan["watch"].get("episodes") and "eye" not in record and not partial
+        unpaired = not partial and missing_verdict(listen, assess, "ear", record)
+        unwatched = not partial and missing_verdict(watched, assess, "eye", record)
         missing_watch = missing_watch or watch_.undeclared(out, plan, partial)
         # The server's own measurement judges only what needs no person; the owner's judges every metric.
         judged = [m for m in found.get("metrics") or [] if how == "owner" or not m["person"]]
@@ -408,7 +474,7 @@ def decided(repo: str, store, record: dict, since: tuple, hide: dict[str, str] |
             return None
         if changes(repo, since[0]) != since[1] and not getattr(halt, "disk_trip", None):
             # Rotating a key cannot clear a watch verdict or authorize another run over the owner's data.
-            if not record.get("watch") and all(oneshot_needs.has_secret(repo, name) for name in since[0]):
+            if not record.get("manual") and not record.get("watch") and all(oneshot_needs.has_secret(repo, name) for name in since[0]):
                 record = {**record, "status": "stale", "error": masked("비밀 값이 바뀌어 새 값으로 실측을 다시 시작합니다.", hide)}
                 store.put(measures=[*(store.get().get("measures") or []), record])
                 return lambda: restart_changed(repo, store)
@@ -436,6 +502,15 @@ def to_review(repo: str, runs: list[dict]) -> dict:
                                              "stopped": None, "working": "review"})
 
 
+def save_stage(repo, store, record):
+    """A diagnostic does not consume the owner's previous stop or a regular measurement number."""
+    o = store.get()
+    record["stage_passed"] = record["status"] == "episodes"
+    tests = [*(o.get("stage_tests") or []), record]
+    stopped = getattr(HALTS.get(repo), "previous_stop", o.get("stopped"))
+    oneshot_spec.saved(repo, oneshot={"stage_tests": tests, "working": None, "stopped": stopped})
+
+
 def result(repo: str, store, record: dict, hide: dict[str, str] | None = None):   # `hide`: the report's mask
     """A measurement saved. One the owner must judge waits; a failure goes to the build agent up to the round cap,
     the run kept at the measurement; a wrong input stops for the owner, whose input it is (`give`, `start`)."""
@@ -443,6 +518,8 @@ def result(repo: str, store, record: dict, hide: dict[str, str] | None = None): 
     from . import oneshot_review   # it imports this module
 
     o = store.get()
+    if record.get("manual"):
+        return save_stage(repo, store, record)
     runs = [*(o.get("measures") or []), record]
     if o.get("active_slice") and o.get("defects_pending"):
         oneshot_spec.saved(repo, oneshot={"measures": runs})
@@ -577,7 +654,7 @@ def fixing(spec: dict) -> str:
                f"{json.dumps(last.get('metrics') or [], ensure_ascii=False, indent=2)}\n```\n")
     else:
         return ""
-    return (chapters.repair_note(spec, last, folder, specs.SPECS, planned) + why
+    return (chapters.repair_note(spec, last, folder, specs.SPECS, chapter_plan) + why
             + "\nFind the cause against the real services, fix it and commit. The server reruns the real "
             "measurement before review.\n\n" + oneshot_build.build_text(spec))
 
@@ -673,6 +750,34 @@ def in_lane(fn):
             return fn(repo, *a, **k)
 
     return wrapped
+
+
+class AiEvaluation(BaseModel):
+    head: str
+    policy: Literal["auto", "on", "off"]
+
+
+@router.post("/api/oneshot/spec/{repo}/measure/ai-eval")
+@in_lane
+def ai_evaluation(repo: str, body: AiEvaluation) -> dict:
+    with oneshot._lock:
+        spec = oneshot_spec.spec_of(repo)
+        o = spec["oneshot"]
+        oneshot_spec.supported(o)
+        if o.get("stage") not in ("tests", "build", "measure") or o.get("working") == "measure":
+            raise HTTPException(409, "실측 전이나 실측이 멈췄을 때 설정을 바꿀 수 있습니다.")
+        try:
+            head, _ = screen_revision(spec, input_plan)
+        except (OSError, ValueError):
+            raise HTTPException(409, "현재 실측 계획을 읽을 수 없습니다.") from None
+        if head != body.head:
+            raise HTTPException(409, "빌드가 바뀌었습니다. 새로 고쳐 주세요.")
+        if o.get("ai_eval", "auto") != body.policy:
+            last = (o.get("measures") or [{}])[-1]
+            restart = {"measure_restart_after": last["n"]} if last.get("status") == "failed" else {}
+            spec = retire(spec, "눈·귀 AI 평가 설정이 바뀌어 다시 실측합니다.",
+                          ai_eval=body.policy, episode_from=None, measure_fails=0, measure_fails_seen=[], **restart)
+    return oneshot_spec.view(spec)
 
 
 @router.post("/api/oneshot/spec/{repo}/measure/inputs/{iid}")
@@ -784,7 +889,7 @@ def kept_input(o: dict, last: dict) -> bool:   # `last` called an input wrong, a
         and not (bad.get("kind") == "text" and "given" not in bad)
 
 
-def launch(repo: str, spec: dict, plan: dict, *, restart: bool = False) -> None:
+def launch(repo: str, spec: dict, plan: dict, *, restart: bool = False, chapter_id: str | None = None) -> None:
     """The next measurement's worker, under `oneshot._lock`: refused while an input is missing or a result waits."""
 
     o = spec["oneshot"]
@@ -796,7 +901,9 @@ def launch(repo: str, spec: dict, plan: dict, *, restart: bool = False) -> None:
     # A stop before the new verdict must not send the previous failure back to the builder.
     fields = {"episode_from": None, "fix": None, "measure_fails": 0, "measure_fails_seen": [],
               "measure_restart_after": last["n"]} if restart else {}
-    oneshot.start_worker(oneshot_spec.store(repo), "measure", measure, (repo,), fields)
+    HALTS[repo].previous_stop = o.get("stopped")
+    args = (repo, "auto", chapter_id) if chapter_id else (repo,)
+    oneshot.start_worker(oneshot_spec.store(repo), "measure", measure, args, fields)
 
 
 @router.post("/api/oneshot/spec/{repo}/measure/stop")

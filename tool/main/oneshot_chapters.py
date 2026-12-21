@@ -4,20 +4,20 @@ from __future__ import annotations
 
 import secrets
 import time
-from pathlib import Path
 from typing import Literal
 
 from fastapi import APIRouter, HTTPException
 from fastapi.responses import FileResponse, PlainTextResponse
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, model_validator
 
-from . import oneshot_chapter_engine as engine, oneshot_spec, specs
-from .oneshot_chapter_engine import (MEDIA, TEXT, analyze_chapters, artifacts, derive_chapters, document,
-                                     pin_key, preview, results, safe_file, tasks)
+from . import oneshot, oneshot_measure, oneshot_chapter_engine as engine, oneshot_pipeline as pipeline, oneshot_spec, specs
+from .oneshot_chapter_engine import (MEDIA, TEXT, analyze_chapters, derive_chapters, document,
+                                     pin_key, preview, results, retained_artifacts, safe_file, tasks)
 from .oneshot_chapter_engine import declared_chapters, repair_focus_text  # noqa: F401
 from .oneshot_kept import RUNNING
-from .oneshot_measure import env_of, in_lane, planned, product
+from .oneshot_measure import env_of, in_lane, last_cut, planned, product
 
+oneshot_spec.PIPELINE = pipeline
 router = APIRouter(prefix="/api/oneshot/spec/{repo}/chapters")
 
 
@@ -34,9 +34,15 @@ def selected(spec, run_n):
     runs = o.get("measures") or []
     live = RUNNING.get(spec["repo"]) if o.get("working") == "measure" else None
     if live and live.get("head") == o.get("built_head") and run_n in (None, live["n"]):
+        if live.get("manual"):
+            return {**live, "n": None}, live
         return live, live
     if run_n is None:
-        return (runs[-1] if runs else {"head": o.get("built_head")}), None
+        if cut := last_cut(o):
+            return {**cut, "n": None}, None
+        if runs and runs[-1]["head"] == o.get("built_head"):
+            return runs[-1], None
+        return {"head": o.get("built_head")}, None
     for record in runs:
         if record["n"] == run_n:
             return record, None
@@ -51,11 +57,13 @@ def context(spec, run_n):
     record, live = selected(spec, run_n)
     if not record.get("head") or not spec.get("worktree"):
         raise HTTPException(409, "실측 계획이 아직 없습니다.")
+    plan = oneshot_measure.chapter_plan(spec, record, planned)
     try:
-        plan = planned(Path(spec["worktree"]), spec, record["head"])
         _, hide = env_of(spec, plan)
     except (ValueError, OSError) as exc:
-        raise HTTPException(409, "실측 계획과 입력값을 확인해 주세요.") from exc
+        if live:
+            raise HTTPException(409, "실측 입력값을 확인해 주세요.") from exc
+        return record, None, plan, None, {}  # No file reads when the masking values are unavailable.
     if live and "app" in plan:
         live = {**live, "tasks": tasks(document(product.folder(spec), "data/oneshot-state.json"))}
     return record, live, plan, directory(spec["repo"], record), hide
@@ -65,9 +73,21 @@ def inspect_run(repo, run_n):
     spec = oneshot_spec.spec_of(repo)
     board = load_workbench(repo)
     record, live, plan, base, hide = context(spec, run_n)
-    rows = derive_chapters(plan, spec, record, base)
+    rows = derive_chapters(plan, spec, live or record, base)
     analysis = analyze_chapters(rows, plan, record, base, live, board, hide=hide, spec=spec)
-    return dict(**analysis, head=record["head"], run_n=record.get("n"), focus_cases=board["focus_cases"])
+    generation = "historical"
+    if record["head"] == spec["oneshot"].get("built_head"):
+        generation = pipeline.ensure(spec, record["head"], plan)
+    runs = spec["oneshot"].get("measures") or []
+    previous = next((r for r in reversed(runs) if r.get("n", 0) < (record.get("n") or len(runs)+1)), {})
+    before = {m["id"]: m.get("value") for m in previous.get("metrics") or []}
+    measured = {m["id"]: m for m in record.get("metrics") or []}
+    for row in analysis["chapters"]:
+        row["standalone"] = bool(row.pop("stage_command", "")) and not plan.get('display_only')
+        row["readings"] = [dict(id=k, value=measured[k].get("value"), ok=measured[k].get("ok"), previous=before.get(k))
+                           for k in row["metrics"] if k in measured]
+    return dict(**analysis, generation=generation, pages=list(pipeline.pages(analysis["chapters"], plan)),
+                head=record["head"], run_n=record.get("n"), focus_cases=board["focus_cases"])
 
 
 @router.get("")
@@ -83,7 +103,7 @@ def artifact(repo: str, run_n: int, chapter_id: str, name: str):
     record, _, plan, base, hide = context(spec, run_n)
     chapter = next((c for c in derive_chapters(plan, spec, record, base) if c["id"] == chapter_id), None)
     if chapter:
-        for item in artifacts(base, chapter, results(base).get(chapter_id, {}), hide):
+        for item in retained_artifacts(base, chapter, results(base).get(chapter_id, {}), hide):
             if item["name"] != name or not (file := safe_file(base, item["path"])):
                 continue
             headers = {"X-Content-Type-Options": "nosniff", "Cache-Control": "no-store"}
@@ -95,6 +115,36 @@ def artifact(repo: str, run_n: int, chapter_id: str, name: str):
 
 class Input(BaseModel):
     model_config = ConfigDict(extra="forbid", strict=True, str_strip_whitespace=True, allow_inf_nan=False)
+
+
+class Stage(Input):
+    head: str
+    chapter_id: str | None = None
+
+
+@router.post("/test")
+@in_lane
+def test_stage(repo: str, body: Stage):
+    with oneshot._lock:
+        spec, plan, _ = oneshot_measure.measuring(repo)
+        o = spec["oneshot"]
+        if (body.head != o.get("built_head") or o.get("fix") or o.get("defects_pending") or o.get("tell_pending")
+                or (o.get('stopped') or {}).get('reason') not in (None, 'measure', 'measure-input', 'restart')):
+            raise HTTPException(409, "빌드 상태가 바뀌었습니다. 새 화면에서 다시 시도하세요.")
+        if body.chapter_id:
+            if not any(r["id"] == body.chapter_id and r.get("stage_command") for r in plan.get("chapters", [])):
+                raise HTTPException(422, "단독 테스트를 지원하지 않는 단계입니다.")
+            oneshot_measure.launch(repo, spec, plan, chapter_id=body.chapter_id)
+            then = None
+        else:
+            last = (o.get("measures") or [{}])[-1]
+            if last.get("head") == body.head and oneshot_measure.waiting(last):
+                raise HTTPException(409, "주인 판정이 필요합니다.")
+            then = oneshot_measure.repair(repo, {"broken": "Upgrade the existing measurement script to support "
+                                           "standalone stage tests and the stage cache contract below."}, "plan")
+    if then:
+        then()
+    return oneshot_spec.view(oneshot_spec.spec_of(repo))
 
 
 class Slice(Input):
@@ -135,11 +185,15 @@ class Pin(Input):
 
 def validate_target(repo, n, chapter_id, episode=None):
     spec = oneshot_spec.spec_of(repo)
-    record, _, plan, base, _ = context(spec, n)
-    rows = derive_chapters(plan, spec, record, base)
+    record, live, plan, base, _ = context(spec, n)
+    rows = derive_chapters(plan, spec, live or record, base)
+    if chapter_id == engine.FINAL:
+        rows = analyze_chapters(rows, plan, record, base, live)['chapters']
     row = next((r for r in rows if r["id"] == chapter_id), None)
     if chapter_id is not None and not row:
         raise HTTPException(422, "챕터를 확인해 주세요.")
+    if n is not None and record.get("manual"):
+        raise HTTPException(422, "단독 테스트에는 원인을 고정할 수 없습니다.")
     if episode and (episode not in [e["id"] for e in plan["episodes"]] or row.get("episode", episode) != episode):
         raise HTTPException(422, "에피소드를 확인해 주세요.")
     n = record.get("n")

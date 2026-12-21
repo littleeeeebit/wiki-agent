@@ -150,19 +150,21 @@ export type ScenarioApproval = {
   key: string; target: string; files: ('watch' | 'listen' | 'reference')[]; criteria: string[]
   metrics: (Metric & { value: number | boolean | null; ok: boolean })[]; scores: Record<string, number>
 }
+export type AiEvaluation = 'auto' | 'on' | 'off'
 export type MeasureRun = {
-  n: number; head: string; ts: number; status: 'owner' | 'passed' | 'episodes' | 'failed' | 'input' | 'stale'; code?: number | null
+  ai_skipped?: boolean
+  n: number; head: string; ts: number; chapter_id?: string; stage_passed?: boolean; status: 'stage' | 'owner' | 'passed' | 'episodes' | 'failed' | 'input' | 'stale'; code?: number | null
   mode?: 'auto' | 'owner'
   /** Plan 18: the episode it started from, each episode it ran in order, and the one it stopped at. */
-  from?: string; episodes?: { id: string; ok: boolean; owner?: { approve: boolean; note: string }
+  from?: string; episodes?: { id: string; ok: boolean; ai_skipped?: boolean; owner?: { approve: boolean; note: string }
     eye?: MeasureRun['eye']; ear?: MeasureRun['ear']; error?: string }[]; episode?: string | null
   metrics?: (Metric & { value: number | boolean | null; ok: boolean })[]; notes?: string; error?: string
   input_error?: { input: string; why: string }; clips?: string[]; tail?: string
   owner?: { approve: boolean; note: string; ts: number }; comment_error?: string
-  ear?: { model: string; windows: number; majors: number; minor: number; usd?: number; episode?: string
+  ear?: { model: string; windows: number; confirmed_windows?: number; majors: number; minor: number; usd?: number; episode?: string
     major?: { start: number; end: number; kind: string; original: string; output: string; heard?: string; why?: string }[]
     scores?: Record<string, number> }
-  eye?: { model: string; backend: 'native_video' | 'frame_sequence' | 'frames_audio' | 'image' | 'ui' | 'text'; windows: number; scores?: Record<string, number>
+  eye?: { model: string; backend: 'native_video' | 'frame_sequence' | 'frames_audio' | 'image' | 'ui' | 'text'; windows: number; confirmed_windows?: number; scores?: Record<string, number>
     episode?: string; rubric?: Record<string, string>
     major: { start: number; end: number; kind: string; stage?: string; seen: string; expected: string; watched: string }[]
     majors: number; minor: number; usd?: number }
@@ -177,6 +179,7 @@ export type EvalTrack = {
 /** The measurement stage (`oneshot_measure.shown`): the plan the build agent committed, or why it does not hold. */
 export type MeasureView = {
   tracks?: EvalTrack[]
+  stage_test?: { chapter_id: string; head: string; ts: number; stage_passed: boolean; error?: string; input_error?: MeasureRun['input_error'] } | null
   smoke_status?: { id: string; owns: number; minutes: number; cached: boolean; verified?: boolean; log_tail: string }[]
   cut_measures?: { n: number; head: string; ts: number; mode?: string; episode?: string | null; reason?: string; error?: string }[]
   owner_approval?: { n: number; head: string; ts: number; note: string; stale: boolean } | null
@@ -188,7 +191,7 @@ export type MeasureView = {
           listen?: { what: string } | { silent: string }
           watch?: { what: string } | { no_video: string }
           episodes: { id: string; what: string; metrics: string[]; minutes: number
-            evaluation?: { target: string; gate: string; criteria: string[]; min_score?: number; retry?: string | string[] } }[] } | null
+            evaluation?: { target: string; gate: string; criteria: string[]; min_score?: number; retry?: string | string[]; ai_skipped?: boolean } }[] } | null
   error: string; runs: MeasureRun[]; pr: { number: number; url: string } | null; head: string
   /** The measurement [실측 시작] runs next: the server's own until it passes, then the owner's once. */
   next: 'auto' | 'owner' | 'review'
@@ -200,7 +203,7 @@ export type MeasureView = {
   // `gpu`, while the measurement waits in the machine's GPU queue: the places ahead, or once at the head what it
   // waits for (the lease, the last job's processes, free memory); absent once the launch may go
   running?: { n: number; mode: 'auto' | 'owner'; ts: number; cut: number | null; ended: boolean; gpu?: number | string | null
-    episode?: string; approval?: ScenarioApproval } | null
+    episode?: string; chapter_id?: string; approval?: ScenarioApproval } | null
 }
 /** An area the builder and the review could not both meet (`oneshot_review.conflicted`). */
 export type Conflict = {
@@ -236,6 +239,7 @@ export type SpecView = SpecSummary & {
   ending?: boolean
   lost?: Lost | null
   oneshot: {
+    ai_eval?: AiEvaluation
     sentence: string; models?: Partial<Models>; talk?: Talk[]; attempts?: number; critiques?: Critique[]
     /** The model each role's last accepted turn ran on. */
     answering?: Record<string, Role | null>
@@ -309,6 +313,8 @@ const answer = (r: Response) => json<SpecView>(r, '원샷 명세')
 export const oneshotSpecs = () => get('/api/oneshot-specs').then((r) => json<{ specs: SpecSummary[] }>(r, '원샷 명세 목록'))
 export type ChapterArtifact = { name: string; path: string; kind: 'audio' | 'video' | 'image' | 'text' | 'json'; summary: string }
 export type ChapterItem = {
+  description?: string; parent?: string; standalone?: boolean; percent?: number
+  readings?: {id: string; ok: boolean; value: number | boolean | null; previous?: number | boolean | null}[]
   id: string; title: string; episode?: string; smoke_stage?: string; depends_on: string[]; derived: boolean
   state: 'resolved' | 'root_cause' | 'cascaded' | 'running' | 'pending'; blocked_by?: string
   owns: string[]; metrics: string[]; failed_metrics: string[]; summary: string; error: string; artifacts: ChapterArtifact[]
@@ -319,6 +325,8 @@ export type FocusCase = {
   source_run_n: number | null; status: 'active' | 'passed' | 'archived'; created_at: number
 }
 export type ChaptersView = {
+  generation?: 'ready' | 'generating' | 'failed' | 'historical' | 'fallback'
+  pages?: { episode: string; parent: string | null; title: string; diagram: string; ids: string[]; nodes: Record<string, string> }[]
   run_n: number | null; head: string; derived: boolean; root_cause: string | null; resolved_count: number; total_count: number
   chapters: ChapterItem[]; focus_cases: FocusCase[]; pinned_cause: string | null
 }
@@ -327,6 +335,8 @@ const chapterRun = (n?: number | null) => n ? `?run_n=${n}` : ''
 
 export const api = {
   chapters: (repo: string, n?: number | null) => get(`${base(repo)}/chapters${chapterRun(n)}`).then(chapterResponse),
+  chapterTest: (repo: string, head: string, chapter_id?: string) =>
+    post(`${base(repo)}/chapters/test`, {head, chapter_id}).then(answer),
   chapterArtifactUrl: (repo: string, n: number, chapter: string, name: string) =>
     `${base(repo)}/chapters/${n}/${chapter}/artifact/${encodeURIComponent(name)}`,
   addFocusCase: (repo: string, body: Omit<FocusCase, 'id' | 'created_at' | 'status'> & { pin_as_root_cause?: boolean }) =>
@@ -398,6 +408,8 @@ export const api = {
   measureTakeBack: (repo: string, head: string, x: MeasureInput) => post(
     `${base(repo)}/measure/inputs/${x.id}?${new URLSearchParams({ head, env: x.env, kind: x.kind })}`, undefined, 'DELETE')
     .then(answer),
+  aiEvaluation: (repo: string, head: string, policy: AiEvaluation) =>
+    post(`${base(repo)}/measure/ai-eval`, { head, policy }).then(answer),
   // `n`: the measurement whose result the screen shows, so a repair it sends is of that result and no later one.
   measureStart: (repo: string, head: string, n = 0) => post(`${base(repo)}/measure/start`, { head, n }).then(answer),
   measureStop: (repo: string) => post(`${base(repo)}/measure/stop`, {}).then(answer),
