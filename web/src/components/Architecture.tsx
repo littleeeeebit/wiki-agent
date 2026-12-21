@@ -1,6 +1,7 @@
-import { useEffect, useId, useRef, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import * as api from '@/lib/api'
 import { paragraphs, useOverlay } from '@/lib/overlay'
+import { useDrawing } from './useDrawing'
 import { ArchitectureDiagram } from './ArchitectureDiagram'
 
 // Translate human labels before layout; identifiers and source-path lines stay literal.
@@ -15,16 +16,15 @@ export function Architecture({ repo, theme, korean }: { repo: string; theme: 'da
   const [error, setError] = useState('')
   const [retry, setRetry] = useState(0)
   const [adding, setAdding] = useState(false)
-  const [picture, setPicture] = useState({ key: '', svg: '', error: '' })
   const generation = useRef(0)
-  const renderGeneration = useRef(0)
-  const id = useId().replace(/[^a-zA-Z0-9]/g, '')
   const node = data?.nodes.find((item) => item.path === selected) ?? data?.nodes.find((item) => item.diagram) ?? data?.nodes[0]
   const fields = ['description', 'context', 'constraint', 'concern', 'todo', 'note'] as const
   const labels = Array.from((node?.diagram ?? '').matchAll(labelPattern), (match) => labelText(match[1] ?? match[2]))
-  const titles = data?.nodes.map((item) => pathTitle(item.path)) ?? []
+  const title = (path: string) => data?.nodes.find(n => n.path === path)?.title ?? pathTitle(path)
+  const titles = data?.nodes.map((item) => title(item.path)) ?? []
   const prose = fields.flatMap((field) => paragraphs(node?.[field] ?? ''))
-  const original = [...labels, ...titles, ...prose]
+  const native = [...labels, node?.description ?? '', node?.title ?? ''].some(text => /[가-힣]/.test(text))
+  const original = native ? [] : [...labels, ...titles, ...prose].filter(text => !/[가-힣]/.test(text))
   const translated = useOverlay(original, korean)
   const shown = new Map(original.map((text, index) => [text, translated[index]]))
   const diagram = (node?.diagram ?? '').replace(labelPattern, (whole, quoted: string | undefined, edge: string | undefined) => {
@@ -36,9 +36,7 @@ export function Architecture({ repo, theme, korean }: { repo: string; theme: 'da
     return quoted !== undefined ? `"${safe}${label.slice(first.length)}"` : `|"${safe}"|`
   })
   const showProse = (text: string) => paragraphs(text).map((part) => shown.get(part) ?? part).join('\n\n')
-  const pictureKey = `${theme}:${diagram}`
-  const svg = picture.key === pictureKey ? picture.svg : ''
-  const renderError = picture.key === pictureKey ? picture.error : ''
+  const { svg, renderError, pictureKey } = useDrawing(diagram, theme)
   useEffect(() => {
     const ticket = ++generation.current
     let timer: ReturnType<typeof setTimeout>
@@ -72,36 +70,13 @@ export function Architecture({ repo, theme, korean }: { repo: string; theme: 'da
       if (ticket === generation.current) setAdding(false)
     }
   }
-  useEffect(() => {
-    const ticket = ++renderGeneration.current
-    if (!node?.diagram) return
-    const draw = async () => {
-      try {
-        const { default: mermaid } = await import('mermaid')
-        if (ticket !== renderGeneration.current) return
-        const dark = theme === 'dark'
-        mermaid.initialize({ startOnLoad: false, securityLevel: 'strict', theme: 'base', htmlLabels: false,
-          flowchart: { htmlLabels: false, useMaxWidth: false, padding: 28, wrappingWidth: 260 },
-          themeVariables: { fontFamily: getComputedStyle(document.documentElement).getPropertyValue('--ui-font-sans'), fontSize: '16px',
-            primaryColor: dark ? '#232830' : '#ecebe6', primaryTextColor: dark ? '#eceae5' : '#16181d',
-            primaryBorderColor: dark ? '#a8aeb6' : '#4a5058', lineColor: dark ? '#a8aeb6' : '#4a5058',
-            edgeLabelBackground: dark ? '#1c1f25' : '#ffffff' } })
-        const result = await mermaid.render(`architecture${id}g${ticket}`, diagram)
-        if (ticket === renderGeneration.current) setPicture({ key: pictureKey, svg: result.svg, error: '' })
-      } catch (err) {
-        if (ticket === renderGeneration.current) setPicture({ key: pictureKey, svg: '', error: err instanceof Error ? err.message : String(err) })
-      }
-    }
-    void draw()
-    return () => { renderGeneration.current = ticket + 1 }
-  }, [node?.diagram, diagram, theme, id, pictureKey])
   return <section aria-label="앱 구조" className="flex h-full min-h-0 flex-col">
     <div className="structure-heading">
       <label className="min-w-0 flex-1"><span className="sr-only">{repo} · 구조 보기</span>
         <select aria-label="구조 보기" value={node?.path ?? selected} onChange={(event) => setSelected(event.target.value)}
           disabled={!data?.nodes.length}
           className="block w-full rounded-md bg-card py-1 font-semibold">
-          {data?.nodes.map((item) => <option key={item.path} value={item.path}>{shown.get(pathTitle(item.path)) ?? pathTitle(item.path)}</option>)}
+          {data?.nodes.map((item) => <option key={item.path} value={item.path}>{shown.get(title(item.path)) ?? title(item.path)}</option>)}
         </select>
       </label>
       {data?.installed && <span className="font-mono text-[10.5px] text-muted-foreground">.omm · PR 머지 후 갱신</span>}
@@ -112,9 +87,9 @@ export function Architecture({ repo, theme, korean }: { repo: string; theme: 'da
         {node.path.split('/').slice(0, -1).map((_, index, parts) => {
           const parent = parts.slice(0, index + 1).join('/')
           return parent !== 'overall-architecture' && data?.nodes.some((item) => item.path === parent) && <button key={parent} type="button"
-            className="min-h-9 rounded-md border border-border px-2" onClick={() => setSelected(parent)}>{shown.get(pathTitle(parent)) ?? pathTitle(parent)}</button>
+            className="min-h-9 rounded-md border border-border px-2" onClick={() => setSelected(parent)}>{shown.get(title(parent)) ?? title(parent)}</button>
         })}
-        <span className="self-center text-muted-foreground">{shown.get(pathTitle(node.path)) ?? pathTitle(node.path)}</span>
+        <span className="self-center text-muted-foreground">{shown.get(title(node.path)) ?? title(node.path)}</span>
       </nav>}
       {error && <div role="status" className="flex flex-wrap items-center gap-3">
         <span className="text-destructive">{error}{data && ' · 마지막으로 읽은 구조를 표시한다'}</span>

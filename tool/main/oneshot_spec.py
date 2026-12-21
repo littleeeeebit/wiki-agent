@@ -27,6 +27,7 @@ from .oneshot_profile import (STAGE_ORDER, current, environment, held, kind_of, 
 RUNNING = {"spec": "talk", "design": "design", "r1": "redesign"}   # a later stage's module adds its own
 SHEETS = {"r1"}   # a stage whose sheet stands when its edit turn stopped
 TURNS = {"tests", "build"}   # a stage run as a work turn (`oneshot_build.STAGES`), resumed by sending it again
+PIPELINE = None   # The chapter router registers the background service at startup.
 VIEWS: list = []   # a later stage's fields for the screen, `fn(spec) -> dict`
 SUMMARIES: list = []   # a later stage's summary overlay, `fn(spec, out) -> dict`
 RECOVERS: list = []   # a later stage's start-up repair of a run an earlier version left, `fn(repo, o)`
@@ -848,7 +849,11 @@ def status(repo: str) -> dict:
         for watch in WATCHERS:
             watch(repo)
         spec = spec_of(repo)
-    return view(spec)
+    result = view(spec)
+    measure = result.get("measure") or {}
+    if PIPELINE and (head := spec["oneshot"].get("built_head")):
+        PIPELINE.ensure(spec, head, measure.get("plan") if measure.get("head") == head else None)
+    return result
 
 
 @router.post("/api/oneshot/spec/{repo}/say")

@@ -324,14 +324,26 @@ script drives, so the window shows what the script does.
       array of earlier episode IDs to rerun in plan order before the failed
       episode. A partial pass still requires a complete run on the fixed build.
 
-### Optional pipeline chapters
+### Pipeline chapters and isolated tests
 
-For a multi-stage product, declare top-level `chapters` in `.wiki/measure.json`.
-Give each stage a unique `id` matching `[a-z][a-z0-9_-]{0,40}` and a readable
-`title` (1–80 characters). Include relevant `episode` and `smoke_stage` IDs,
-acyclic `depends_on` chapter IDs, `owns` repository path patterns, `metrics`
-IDs and an optional `artifact` with a relative output path, kind and summary.
-Use audio, video, image, text or json. Keep paths under `{out}` and omit secrets.
+On new builds and repairs, upgrade existing scripts without changing the full measurement, tests or gates.
+Declare top-level `chapters` in `.wiki/measure.json` for the actual execution stages in each episode.
+Give each a unique lowercase kebab-case `id` (up to 41 characters, no Mermaid keywords or final-verify),
+natural Korean title, description and incoming data flow (`flow`), episode ID, acyclic depends_on,
+owns (repository path patterns including shared dependencies), exact metrics from the episode,
+task_patterns (exact IDs or globs), ai_stages (ear/eye stage or kind keys), and artifacts
+(relative path, kind audio/video/image/text/json, summary). Optional parent links to a top-level stage.
+For each isolatable stage set stage_command to a checked command with one {out} (reuse measure.command
+when possible) and cache_key_inputs to
+the input environment names and a version string. Bump the version when input data or models change.
+
+On full measurements write reusable stage output under ONESHOT_STAGE_OUT/<id>/intermediate/
+and report each completed stage in {out}/chapters.json even on downstream failure. Never include secrets.
+With ONESHOT_CHAPTER_ID run only that stage. ONESHOT_STAGE_IN is a JSON object mapping each
+dependency ID to a cache key. Read ONESHOT_STAGE_CACHE_DIR/<key>/intermediate/ read-only.
+Exercise active matching focus cases, and write the stage's required metrics in {out}/report.json
+and an explicit ok verdict in {out}/chapters.json. Exit nonzero on failure. Never manufacture evidence.
+The server follows a successful automatic isolated test with a separate, complete regression run.
 
 The script may also write `{out}/chapters.json`, for example
 `{"chapters":[{"id":"first","ok":false,"summary":"No rows","error":"Empty output","artifacts":[{"name":"sample","kind":"json","path":"first/sample.json","summary":"First result"}]}]}`.

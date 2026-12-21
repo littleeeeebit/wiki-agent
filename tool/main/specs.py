@@ -698,6 +698,15 @@ def sh(args: list[str], cwd: Path, timeout: float = 60, run=None) -> subprocess.
                errors="replace", timeout=timeout, stdin=subprocess.DEVNULL)
 
 
+def tracked_blobs(path: Path, rev: str = "HEAD") -> dict[str, str]:
+    """Every tracked file at `rev`, by its blob id: nothing is read."""
+
+    done = sh(["git", "ls-tree", "-r", "--full-tree", rev], path)
+    if done.returncode:
+        raise ValueError(f"작업트리의 파일 목록을 읽지 못했다 — {(done.stderr or done.stdout).strip()[-300:]}")
+    return {line.split("\t", 1)[1]: line.split()[2] for line in done.stdout.splitlines() if "\t" in line}
+
+
 def delete_remote_branch(repo: Path, branch: str, approved: str) -> subprocess.CompletedProcess:
     """Delete only the remote ref that still points to the approved head."""
 

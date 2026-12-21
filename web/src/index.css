@@ -689,6 +689,22 @@ html[data-native-shell="android"]:is([data-mobile-layout="portrait"], [data-mobi
 .architecture-diagram :is([data-kind=terminal],[data-kind=checklist]) {--tone:var(--progress)}
 .architecture-diagram [data-kind=event] {--tone:var(--wait)}
 .architecture-diagram g.node[data-kind] > rect.label-container {rx:12px}
+.pipeline-content {display:grid;gap:16px;grid-template-columns:minmax(0,2.25fr) minmax(260px,1fr)}
+.pipeline-content .architecture-diagram {height:clamp(360px,50dvh,620px)}
+.pipeline-content aside {max-height:calc(50dvh + 56px)}
+.pipeline .architecture-diagram [data-state=root_cause] {--tone:var(--destructive)}
+.pipeline .architecture-diagram [data-state=resolved] {--tone:var(--st-ready)}
+.pipeline .architecture-diagram [data-state=running] {--tone:var(--st-work)}
+.pipeline .architecture-diagram :is([data-state=pending],[data-state=cascaded]) {--tone:var(--muted-foreground)}
+.pipeline .architecture-diagram [data-state=cascaded] {opacity:.68;stroke-dasharray:6 4}
+.pipeline .architecture-diagram [data-state] > rect {stroke-width:2px!important}
+.pipeline .architecture-diagram [aria-pressed=true] > rect {stroke-width:4px!important;filter:drop-shadow(0 0 5px var(--tone))}
+.pipeline .architecture-diagram button[aria-pressed=true] {outline:2px solid var(--tone);outline-offset:-2px}
+.pipeline .architecture-diagram .stage-badge {font-size:14px!important;font-weight:650;fill:var(--tone)!important}
+@container (max-width:620px) {
+  .pipeline-content {grid-template-columns:minmax(0,1fr)}
+  .pipeline-content aside {max-height:none}
+}
 .diagram-toggle {display:flex;align-items:center;justify-content:center;gap:8px;color:var(--ui-accent);font-weight:600}
 .architecture-diagram[data-compact=true] {
   height:auto;display:grid;gap:7px;border:0;background:transparent;

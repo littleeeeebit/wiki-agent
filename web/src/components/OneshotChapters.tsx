@@ -1,15 +1,18 @@
 import { useEffect, useRef, useState } from 'react'
+import { ArchitectureDiagram } from './ArchitectureDiagram'
+import { useTheme } from '@/lib/theme'
+import { useDrawing } from './useDrawing'
 import { Btn } from '@/components/Modal'
 import { get } from '@/lib/api'
 import { api, type ChapterArtifact, type ChapterItem, type ChaptersView } from '@/lib/oneshot'
 
 const labels = {
   resolved: ['해결됨', 'text-st-ready'], root_cause: ['원인 지점', 'text-destructive'],
-  cascaded: ['앞단 영향 (보류)', 'text-muted-foreground'], running: ['진행 중', 'text-st-work'],
+  cascaded: ['앞단 영향·보류', 'text-muted-foreground'], running: ['진행 중', 'text-st-work'],
   pending: ['대기', 'text-muted-foreground'],
 }
 const field = 'w-full min-w-0 rounded-md border border-border bg-background px-2 py-1 text-sm'
-type Props = { repo: string; head: string; runN: number | null; live?: boolean }
+type Props = { repo: string; head: string; runN: number | null; episode?: string; live?: boolean; locked?: boolean; missingInputs?: boolean }
 type Save = (request: Promise<ChaptersView>) => Promise<boolean>
 
 function Preview({ item, url }: { item: ChapterArtifact; url: string }) {
@@ -70,9 +73,18 @@ function FocusForm({ repo, row, n, save, close }: {
   </form>
 }
 
-function Checklist({ repo, head, runN, live }: Props) {
+function Checklist({ repo, head, runN, live, locked, missingInputs, episode }: Props) {
   const [view, setView] = useState<ChaptersView>()
-  const [open, setOpen] = useState<Record<string, boolean>>({})
+  const [parent, drill] = useState('')
+  const [chosen, choose] = useState('')
+  const pages = view?.pages ?? []
+  const [fallback, switchEpisode] = useState('')
+  const episodes = pages.filter(p => !p.parent).map(p => p.episode)
+  const root = view?.chapters.find(c => c.id === view.root_cause)
+  const track = [episode, fallback, root?.episode].find(id => id && episodes.includes(id)) ?? episodes[0]
+  const page = pages.find(p => p.episode === track && (p.parent ?? '') === parent)
+  const [theme] = useTheme()
+  const { svg, renderError } = useDrawing(page?.diagram ?? '', theme)
   const [editing, setEditing] = useState('')
   const [busy, setBusy] = useState(false)
   const [fetchError, setFetchError] = useState('')
@@ -82,17 +94,20 @@ function Checklist({ repo, head, runN, live }: Props) {
     let active = true
     let timer: number | undefined
     async function refresh() {
+      let poll = live
       const before = revision.current
       try {
         const data = await api.chapters(repo, runN)
+        if (!Array.isArray(data?.chapters)) throw new Error('단계 기록을 읽을 수 없습니다.')
         if (active && before === revision.current) {
           setView(data)
           setFetchError('')
         }
+        poll ||= data.generation === 'generating'
       } catch (e) {
         if (active && before === revision.current) setFetchError(String(e))
       }
-      if (live && active) timer = window.setTimeout(refresh, 4000)
+      if (poll && active) timer = window.setTimeout(refresh, 4000)
     }
     void refresh()
     return () => { active = false; clearTimeout(timer) }
@@ -114,51 +129,89 @@ function Checklist({ repo, head, runN, live }: Props) {
     }
   }
   if (!view) return fetchError ? <p role="alert" className="text-destructive">{fetchError}</p> : null
-  const chapter = (id?: string | null) => {
-    const i = view.chapters.findIndex((c) => c.id === id)
-    return i < 0 ? id : `${i + 1}장 ${view.chapters[i].title}`
-  }
+  const chapter = (id?: string | null) => view.chapters.find(c => c.id === id)?.title ?? id
+  const visible = view.chapters.filter(c => !page || page.ids.includes(c.id))
+  const row = visible.find(c => c.id === chosen) ?? visible.find(c => c.id === root?.id || c.id === root?.parent)
+    ?? visible.find(c => c.state === 'running') ?? visible[0]
+  if (!row) return <p>단계 기록을 기다리고 있습니다.</p>
   const n = view.run_n
-  return <section aria-label="파이프라인 챕터" className="min-w-0 space-y-3 rounded-lg border border-border bg-card p-4 text-sm">
-    <header className="flex flex-wrap items-baseline justify-between gap-1">
-      <h3 className="font-semibold tabular-nums">파이프라인 챕터 · 해결 {view.resolved_count} / {view.total_count}</h3>
+  const pinned = view.pinned_cause === row.id
+  const path = `pipeline/${track}`
+  const children = pages.filter(p => p.episode === track && p.parent)
+  const nodes = page?.nodes ?? {}
+  const nodeId = (id: string) => Object.keys(nodes).find(k => nodes[k] === id) ?? id
+  const stages = Object.fromEntries(visible.map(c => {
+    const state = c.id === root?.parent ? 'root_cause' : c.state
+    const progress = state === 'running' && c.percent != null ? ` ${c.percent}%` : ''
+    const failures = c.failed_metrics.length ? ` · 지표 ${c.failed_metrics.length}개 실패` : ''
+    return [nodeId(c.id), { state, badge: labels[state][0] + progress + failures }]
+  }))
+  const selected = stages[nodeId(row.id)]
+  const test = async () => {
+    setBusy(true)
+    setActionError('')
+    try {
+      await api.chapterTest(repo, head, row.standalone ? row.id : undefined)
+      window.dispatchEvent(new Event('spec-changed'))
+    } catch (err) {
+      setActionError(String(err))
+    } finally {
+      setBusy(false)
+    }
+  }
+  const enter = (id: string) => { drill(id); choose(''); setEditing('') }
+  return <section aria-label="파이프라인 챕터" className="pipeline min-w-0 space-y-3 border-t border-border p-4 text-sm">
+    <header className="flex flex-wrap items-center justify-between gap-2">
+      <h3 className="font-semibold tabular-nums">파이프라인 · 해결 {view.resolved_count} / {view.total_count}</h3>
       <span className="text-xs text-muted-foreground">{n && `${n}회차 · `}{view.head !== head && '이전 빌드 · '}
-        {view.derived ? '설계/스모크에서 자동 분리됨' : '실측 계획에 명시됨'}</span>
+        {view.generation === 'generating' ? '한국어 지도 생성 중 · 실측 기록 표시' : view.generation === 'failed'
+          ? '지도 생성 실패 · 실측 기록 표시' : view.derived ? '실측 기록 기반' : '단계별 증거 연결됨'}</span>
     </header>
-    {view.root_cause && <strong className="block text-destructive">현재 원인 지점 · {chapter(view.root_cause)} {view.pinned_cause && '(고정)'}</strong>}
+    {(!episode || !episodes.includes(episode)) && episodes.length > 1 &&
+      <div role="group" aria-label="실측 에피소드" className="flex flex-wrap gap-2">
+        {episodes.map(id => <Btn key={id} aria-pressed={id === track} onClick={() => { switchEpisode(id); enter('') }}>
+          {id}</Btn>)}
+      </div>}
+    {root && <strong className="block text-destructive">현재 원인 지점 · {root.title} {view.pinned_cause && '(고정)'}</strong>}
     {fetchError && <p role="alert" className="text-destructive">{fetchError}</p>}
     {actionError && <p role="alert" className="text-destructive">{actionError}</p>}
+    {parent && <nav><button className="underline" type="button" onClick={() => enter('')}>전체 흐름</button> / {chapter(parent)}</nav>}
     <fieldset disabled={busy} className="min-w-0">
-      <ol className="divide-y divide-border">
-        {view.chapters.map((row) => {
-          const [label, color] = labels[row.state]
-          const expanded = open[row.id] ?? row.state === 'root_cause'
-          const pinned = view.pinned_cause === row.id
-          return <li key={row.id}>
-            <button type="button" className="flex w-full flex-wrap items-center gap-2 py-2 text-left hover:bg-muted"
-              aria-expanded={expanded} onClick={() => setOpen({ ...open, [row.id]: !expanded })}>
-              <span aria-hidden>{expanded ? '▾' : '▸'}</span>
-              <span className="flex-1 break-words font-medium">{chapter(row.id)}</span>
-              {row.blocked_by && <span className="text-xs text-muted-foreground">{chapter(row.blocked_by)} 해결 후 재검사</span>}
-              <span className={`rounded bg-muted px-2 py-0.5 text-xs font-medium ${color}`}>{label}</span>
-            </button>
-            {expanded && <div className="space-y-2 break-words pb-4 pl-4">
-              {row.error && <p className="text-destructive">{row.error}</p>}
-              {row.summary && <p>{row.summary}</p>}
-              {!!row.failed_metrics.length && <p>실패한 지표 · {row.failed_metrics.join(', ')}</p>}
-              {!!row.owns.length && <p className="break-all text-xs text-muted-foreground">담당 경로 · {row.owns.join(', ')}</p>}
-              {n && row.artifacts.map((a) => <Preview key={a.name} item={a} url={api.chapterArtifactUrl(repo, n, row.id, a.name)} />)}
-              <div className="flex flex-wrap gap-2">
-                {n && <Btn onClick={() => void save(api.pinChapterCause(repo, n, pinned ? null : row.id))}>
-                  {pinned ? '원인 고정 해제' : '이 챕터를 원인으로 고정'}</Btn>}
-                <Btn aria-expanded={editing === row.id} onClick={() => setEditing(editing === row.id ? '' : row.id)}>
-                  {editing === row.id ? '취소' : '집중 테스트로 따기'}</Btn>
-              </div>
-              {editing === row.id && <FocusForm repo={repo} row={row} n={n} save={save} close={() => setEditing('')} />}
-            </div>}
-          </li>
-        })}
-      </ol>
+      <div className="pipeline-content">
+        {page && !renderError ? svg ? <ArchitectureDiagram key={parent} svg={svg} path={path}
+          childPaths={children.map(p => path + '/' + nodeId(p.parent!))}
+          stages={stages} selected={nodeId(row.id)} select={id => choose(nodes[id] ?? id)}
+          navigate={target => enter(nodes[target.slice(path.length+1)] ?? target.slice(path.length+1))} />
+          : <p role="status">처리 흐름을 그리는 중…</p>
+          : <div className="flex flex-col gap-2">{visible.map(c => <Btn key={c.id} onClick={() => choose(c.id)}>
+            {c.title} · {labels[c.state][0]}</Btn>)}</div>}
+        <aside aria-label="단계 상세" className="min-w-0 space-y-3 overflow-auto rounded-lg bg-secondary/40 p-4 [overflow-wrap:anywhere]">
+          <h4 className="text-base font-semibold">{row.title}</h4>
+          <p className={labels[selected.state][1]}>{selected.badge}</p>
+          {children.some(p => p.parent === row.id) && <Btn onClick={() => enter(row.id)}>세부 보기</Btn>}
+          {row.description && <p>{row.description}</p>}
+          {row.error && <p className="whitespace-pre-wrap text-destructive">{row.error}</p>}
+          {row.summary && <p>{row.summary}</p>}
+          {!!row.failed_metrics.length && <p>실패한 지표 · {row.failed_metrics.join(', ')}</p>}
+          {!!row.owns.length && <p className="text-xs text-muted-foreground">담당 경로 · {row.owns.join(', ')}</p>}
+          {row.readings?.map(m => {
+            const delta = typeof m.value === 'number' && typeof m.previous === 'number' ? +(m.value - m.previous).toFixed(4) : null
+            return <p key={m.id} className={m.ok ? 'text-st-ready' : 'text-destructive'}>{m.id} · {m.ok ? '통과' : '실패'}
+              {' '}{String(m.value ?? '값 없음')}{delta != null && ` (이전 대비 ${delta > 0 ? '+' : ''}${delta})`}</p>
+          })}
+          {n && row.artifacts.map(a => <Preview key={a.name} item={a} url={api.chapterArtifactUrl(repo, n, row.id, a.name)} />)}
+          <div className="flex flex-wrap gap-2">
+            {n && <Btn onClick={() => void save(api.pinChapterCause(repo, n, pinned ? null : row.id))}>
+              {pinned ? '원인 고정 해제' : '이 단계를 원인으로 고정'}</Btn>}
+            {(row.standalone || !view.chapters.some(c => c.standalone)) &&
+              <Btn disabled={locked || head !== view.head || (row.standalone && missingInputs)} onClick={() => void test()}>
+                {row.standalone ? '이 단계만 테스트' : '이 앱에 단계별 단독 테스트 붙이기'}</Btn>}
+            <Btn aria-expanded={editing === row.id} onClick={() => setEditing(editing === row.id ? '' : row.id)}>
+              {editing === row.id ? '취소' : '집중 테스트 따기'}</Btn>
+          </div>
+          {editing === row.id && <FocusForm repo={repo} row={row} n={n} save={save} close={() => setEditing('')} />}
+        </aside>
+      </div>
       {view.focus_cases.filter((c) => c.status !== 'archived').map((c) => {
         const passed = c.status === 'passed'
         return <article key={c.id} className="space-y-1 break-words border-t border-border py-3">
@@ -178,5 +231,5 @@ function Checklist({ repo, head, runN, live }: Props) {
 }
 
 export function OneshotChapters(props: Props) {
-  return <Checklist key={`${props.repo}-${props.head}-${props.runN}`} {...props} />
+  return <Checklist key={`${props.repo}-${props.head}-${props.runN}-${props.episode}`} {...props} />
 }

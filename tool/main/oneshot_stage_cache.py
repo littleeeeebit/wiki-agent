@@ -1,0 +1,207 @@
+"""Content-addressed stage handoffs. Only a committed measurement can opt into execution."""
+
+import hashlib
+import json
+import re
+import shutil
+import stat
+import tempfile
+from contextlib import contextmanager
+from pathlib import Path, PurePosixPath
+
+from . import oneshot_chapter_engine as engine
+from .oneshot_cache_keys import SKIPPED, digest
+from .oneshot_evidence_files import plain, written
+
+VARIABLES = ("ONESHOT_CHAPTER_ID", "ONESHOT_STAGE_IN", "ONESHOT_STAGE_OUT", "ONESHOT_STAGE_CACHE_DIR")
+
+
+def keys(files, plan, o, env):
+    rows = plan.get("chapters", [])
+    owned = {r["id"]: sorted((f, blob) for f, blob in files.items()
+                            if any(PurePosixPath(f).full_match(p) for p in r["owns"])) for r in rows}
+    shared = sorted(set(files.items()).difference(*owned.values()))
+    shared = [(f, b) for f, b in shared if not f.startswith(SKIPPED)]
+    # Only public input values may enter the digest. Credentials rotate via smoke_revision.
+    public = {x["env"]: env.get(x["env"]) for x in plan["inputs"] if x.get("kind") == "text"}
+    base = digest("stage-v2", shared, o.get("smoke_revision"), public, o.get("ai_eval", "auto"), plan.get("serve"),
+                  plan.get("app"), plan.get("measure"))
+    definitions = {m["id"]: m for m in plan["metrics"]}
+    evaluations = {e["id"]: e.get("evaluation") for e in plan["episodes"]}
+    result = {}
+    for r in engine.ordered(rows):
+        key = r["id"]
+        deps = r["depends_on"]
+        if r.get("stage_command") and owned[key] and all(d in result for d in deps):
+            result[key] = digest(base, key, r["episode"], [result[d] for d in deps], owned[key], r["stage_command"],
+                                 r["cache_key_inputs"], [definitions[m] for m in r["metrics"]], evaluations[r["episode"]])
+    return result
+
+
+def checksum(path):
+    with path.open("rb") as stream:
+        return hashlib.file_digest(stream, "sha256").hexdigest()
+
+
+def files_under(folder):
+    if not plain(folder, stat.S_IFDIR):
+        raise ValueError("Invalid cache directory")
+    for child in folder.iterdir():
+        if plain(child, stat.S_IFDIR):
+            yield from files_under(child)
+        elif plain(child):
+            yield child
+        else:
+            raise ValueError("Invalid cache file")
+
+
+def cached(folder, key):
+    try:
+        if not plain(folder.parent, stat.S_IFDIR):
+            return False
+        done = engine.document(folder, ".stage-done")
+        files = done.get("files")
+        if done.get("key") != key or not isinstance(files, dict) or "chapters.json" not in files or len(files) < 2:
+            return False
+        return files == {file.relative_to(folder).as_posix(): checksum(file) for file in files_under(folder)
+                         if file != folder / ".stage-done"}
+    except (OSError, ValueError, RecursionError):
+        return False
+
+
+def prune(root, keep):
+    """Only retire cache entries created by this server under its private cache root."""
+    if not plain(root, stat.S_IFDIR):
+        return
+    for folder in root.iterdir():
+        if folder.name in keep or not re.fullmatch("[a-f0-9]{64}", folder.name):
+            continue
+        if engine.document(folder, ".stage-done").get("key") == folder.name:
+            shutil.rmtree(folder, ignore_errors=True)
+
+
+def publish(root, name, output, key, halt):
+    base = output / "stages" / key / "intermediate"
+    root.mkdir(exist_ok=True)
+    if not all(plain(p, stat.S_IFDIR) for p in (root, output, base.parent.parent, base.parent)):
+        return
+    with tempfile.TemporaryDirectory(dir=root) as temp:
+        stage = Path(temp) / "output"
+        stage.mkdir()
+        files = {}
+        for file in files_under(base):
+            if halt.is_set():
+                return
+            path = file.relative_to(base.parent).as_posix()
+            if not engine.relative(path):
+                raise ValueError("Invalid cache file")
+            target = stage / path
+            target.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copyfile(file, target)
+            files[path] = checksum(target)
+        if files and not halt.is_set():
+            written(stage / "chapters.json", json.dumps({"chapters": [{"id": key, "ok": True}]}))
+            files["chapters.json"] = checksum(stage / "chapters.json")
+            written(stage / ".stage-done", json.dumps(dict(key=name, files=files)))
+            stage.replace(root / name)
+
+
+def verified_rows(cache, output, episode, metrics):
+    manifest = engine.results(output)
+    passed = {m["id"] for m in metrics if m.get("ok") is True}
+    for row in cache["rows"]:
+        key = row["id"]
+        result = manifest.get(key, {})
+        required = set(row["metrics"]) - cache["person"]
+        if (row.get("episode") == episode and key in cache["keys"] and result.get("ok") is True
+                and not result.get("error") and required <= passed):
+            yield row
+
+
+def save(cache, output, episode, halt, report, *, cut, code, tasks):
+    if not cache or cache.get("target") or halt.is_set() or cut or code != 0:
+        return
+    if report.keys() - {"metrics", "notes"} or not isinstance(report.get("metrics"), list):
+        return
+    if any(t.get("state") == "failed" for t in tasks):
+        return
+    root = cache["root"]
+    for row in verified_rows(cache, output, episode, report["metrics"]):
+        name = cache["keys"][row["id"]]
+        try:
+            if (root / name).exists() or not valid_inputs(cache, row):
+                continue
+            publish(root, name, output, row["id"], halt)
+        except (OSError, ValueError, RecursionError):
+            continue  # Optional acceleration must not discard the measurement.
+
+
+@contextmanager
+def pending(cache, episode, halt, episodic):
+    """Retain intermediate files before raw media is discarded, publish only after its verdict."""
+    if not episodic or not cache or cache.get("target"):
+        yield cache
+        return
+    root = cache["root"]
+    try:
+        temp = tempfile.TemporaryDirectory(dir=root.parent, ignore_cleanup_errors=True)
+    except OSError:
+        yield None
+        return
+    with temp as folder:
+        staged = Path(folder)
+        yield {**cache, "root": staged, "previous": root}
+        if not episode["ok"] or halt.is_set():
+            return
+        try:
+            root.mkdir(exist_ok=True)
+            if plain(root, stat.S_IFDIR):
+                for name in cache["keys"].values():
+                    if (staged / name).exists() and not (root / name).exists():
+                        (staged / name).replace(root / name)
+        except OSError:
+            pass  # A missing handoff falls back to a full measurement.
+
+
+def valid_inputs(cache, row):
+    roots = [cache["root"]]
+    if "previous" in cache:
+        roots.append(cache["previous"])
+    return all(any(cached(root / key, key) for root in roots)
+               for key in (cache["keys"][d] for d in row["depends_on"]))
+
+
+def prepare(plan, folder, stage_keys, requested):
+    cache = dict(root=folder / "stage-cache", rows=plan["chapters"], keys=stage_keys,
+                 person={m["id"] for m in plan["metrics"] if m.get("person")})
+    prune(cache["root"], set(stage_keys.values()))
+    row = next((r for r in cache["rows"] if r["id"] == requested), None)
+    if row and requested in stage_keys and valid_inputs(cache, row):
+        cache.update(target=row, inputs={d: stage_keys[d] for d in row["depends_on"]})
+    return cache
+
+
+def narrow(plan, record, cache, manual):
+    stage = cache["target"]
+    upstream = set(stage["depends_on"])
+    for row in reversed(list(engine.ordered(plan["chapters"]))):
+        if row["id"] in upstream:
+            upstream.update(row["depends_on"])
+    record.update(chapter_id=stage["id"], cached_chapters=sorted(upstream), partial=True, manual=manual)
+    episode = next(e for e in plan["episodes"] if e["id"] == stage["episode"])
+    single = {k: v for k, v in episode.items() if k not in ("evaluation", "listen")}
+    single["metrics"] = stage["metrics"]
+    return {**{k: v for k, v in plan.items() if k not in ("listen", "watch")}, "episodes": [single],
+            "measure": {"command": stage["stage_command"]}, "clips": False}
+
+
+def environment(cache, output, launch, declared=False):
+    for name in VARIABLES:
+        launch.pop(name, None)
+    if not cache:
+        if declared:
+            launch["ONESHOT_STAGE_OUT"] = str(output / "stages")
+        return
+    launch.update(ONESHOT_STAGE_OUT=str(output / "stages"), ONESHOT_STAGE_CACHE_DIR=str(cache["root"]))
+    if stage := cache.get("target"):
+        launch.update(ONESHOT_CHAPTER_ID=stage["id"], ONESHOT_STAGE_IN=json.dumps(cache["inputs"]))

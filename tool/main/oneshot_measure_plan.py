@@ -105,6 +105,25 @@ def cost_tier(metric: dict) -> str:
     return tier
 
 
+def check_command(command, name):
+    if not isinstance(command, str) or command.count("{out}") != 1 or not oneshot_build.chained(command.replace("{out}", "x")):
+        raise ValueError(f"`{name}` 는 결과 폴더 자리 `{{out}}` 를 한 번 담은 실측 명령이고, {oneshot_build.CHAIN}")
+    if "{out}" not in oneshot_build.links(command)[-1]:
+        raise ValueError(f"`{name}` 의 결과 폴더 자리 `{{out}}` 는 사슬의 마지막 명령에 둔다 — 그 명령이 실측이고, "
+                         "앞의 명령은 준비만 한다")
+
+
+def check_stages(chapters, episodes, path, tools):
+    for row in chapters.get("chapters", []):
+        if stage := row.get("stage_command"):
+            check_command(stage, "stage_command")
+            if tools is not None and (bad := oneshot_build.undeclared(path, stage.replace("{out}", "x"), tools)):
+                raise ValueError("단계 명령에서 확인되지 않은 프로그램을 호출합니다 — " + ", ".join(bad))
+            episode = next(e for e in episodes if e["id"] == row["episode"])
+            if not set(row["metrics"]) <= set(episode["metrics"]):
+                raise ValueError("단계 명령의 지표는 같은 에피소드에 있어야 합니다.")
+
+
 def checked(value, spec: dict, path: Path) -> dict:
     """`.wiki/measure.json`, as the server runs it; `ValueError` says what is wrong, in the owner's words."""
 
@@ -128,12 +147,8 @@ def checked(value, spec: dict, path: Path) -> dict:
     seconds = serve.get("seconds", 120)
     if not isinstance(seconds, int) or isinstance(seconds, bool) or not 5 <= seconds <= MAX_SERVE_SECONDS:
         raise ValueError(f"`{part}.seconds` 는 {'프로그램' if desktop else '백엔드'}가 뜨기를 기다릴 초, 5–{MAX_SERVE_SECONDS} 다")
-    if not isinstance(measure, dict) or not isinstance(measure.get("command"), str) \
-            or measure["command"].count("{out}") != 1 or not oneshot_build.chained(measure["command"].replace("{out}", "x")):
-        raise ValueError(f"`measure.command` 는 결과 폴더 자리 `{{out}}` 를 한 번 담은 실측 명령이고, {oneshot_build.CHAIN}")
-    if "{out}" not in oneshot_build.links(measure["command"])[-1]:   # the one command given `{out}` measures
-        raise ValueError("`measure.command` 의 결과 폴더 자리 `{out}` 는 사슬의 마지막 명령에 둔다 — 그 명령이 실측이고, "
-                         "앞의 명령은 준비만 한다")
+    command = measure.get("command") if isinstance(measure, dict) else None
+    check_command(command, "measure.command")
     started = measure["command"].replace("{out}", "x") if desktop else f"{serve['command']} && {measure['command'].replace('{out}', 'x')}"
     if (tools := oneshot_build.tools(o)) is not None and (bad := oneshot_build.undeclared(path, started, tools)):
         raise ValueError(f"확정한 도구도 작업트리 안의 파일도 아닌 프로그램을 부른다: {', '.join(bad)}")
@@ -231,7 +246,9 @@ def checked(value, spec: dict, path: Path) -> dict:
         raise ValueError("실측 후 계약 검사에 필요한 에피소드가 없다: " + ", ".join(sorted(missing)))
     if reserved := sorted({n["env"] for _, n in oneshot_needs.secret_needs(spec)
                            if n["env"].upper() in (product.MODE, product.EPISODE, "ONESHOT_EVIDENCE_DIR",
-                                                   "ONESHOT_EVIDENCE_HEAD", "ONESHOT_INSPECTION", "ONESHOT_FOCUS_CASES")}):
+                                                   "ONESHOT_EVIDENCE_HEAD", "ONESHOT_INSPECTION", "ONESHOT_FOCUS_CASES",
+                                                   "ONESHOT_CHAPTER_ID", "ONESHOT_STAGE_IN", "ONESHOT_STAGE_OUT",
+                                                   "ONESHOT_STAGE_CACHE_DIR")}):
         raise ValueError(f"디자인의 비밀 값 이름 `{reserved[0]}` 는 실측이 스크립트와 프로그램에 넘기는 이름이다 — 디자인에서 "
                          "그 비밀 값의 이름을 바꾼다")
     if desktop and (clash := sorted(({x["env"].upper() for x in inputs} | {n["env"].upper() for _, n in
@@ -245,6 +262,7 @@ def checked(value, spec: dict, path: Path) -> dict:
     if why := verify_problems(slice_, metrics, smoke):
         raise ValueError(why)
     chapters = oneshot_chapter_engine.optional(value, episodes, metrics, smoke)
+    check_stages(chapters, episodes, path, tools)
     defaults = resources(value)
     smoke.update(resources(value["smoke"]) or defaults)
     for episode, source in zip(episodes, declared_episodes):
@@ -517,6 +535,35 @@ def planned(path: Path, spec: dict, rev: str | None = None) -> dict:
         raise ValueError(f"`{PLAN}` 의 형식이 틀렸다 — {type(exc).__name__}: {exc}") from None
 
 
+def historical(spec, record, planned):
+    path = Path(spec["worktree"])
+    o, head = spec["oneshot"], record["head"]
+    try:
+        if head != o.get("built_head"):
+            design = {**(o.get("design") or {}), "tests": []}
+            spec = {**spec, "oneshot": {**o, "design": design}}
+        plan = planned(path, spec, head)
+    except (ValueError, OSError):
+        try:
+            raw = strict((committed(path, head, PLAN) or b"").decode("utf8"))
+            metrics = [dict(id=m["id"], person=m.get("person") is True) for m in raw["metrics"] if MID.fullmatch(m["id"])]
+            episodes = episodes_of(raw["episodes"], [m["id"] for m in metrics])
+            inputs = [dict(env=x["env"], kind="secret") for x in raw.get("inputs", [])
+                      if x.get("kind") == "secret" and oneshot_needs.ENV.fullmatch(x["env"])]
+            plan = dict(inputs=inputs, metrics=metrics, episodes=episodes, display_only=True,
+                        **oneshot_chapter_engine.optional(raw, episodes, metrics, raw.get("smoke")))
+        except (ValueError, OSError, KeyError, TypeError, AttributeError, RecursionError):
+            try:
+                plan = planned(path, spec, o["built_head"]) if head != o.get("built_head") else None
+            except (ValueError, OSError, KeyError):
+                plan = None
+            if not plan:
+                plan = dict(inputs=[], metrics=record.get("metrics") or [], display_only=True,
+                            episodes=[dict(id=e["id"], metrics=[]) for e in record.get("episodes") or []]
+                            or [dict(id=record.get("episode") or "main", metrics=[])])
+    return plan
+
+
 def report_of(out: Path, plan: dict, hide: dict[str, str], env: dict | None = None) -> dict:
     """`report.json` the script wrote, read against the plan: each metric's value and whether it passed, the input
     the script says was wrong, and its notes, none of them showing a secret."""
@@ -533,6 +580,8 @@ def report_of(out: Path, plan: dict, hide: dict[str, str], env: dict | None = No
         return {"error": "`report.json` 은 metrics 를 담은 객체다"}
     if "input_error" in value:   # in any shape: one that is not an input's is a failed report
         return input_report(value["input_error"], plan, hide, MAX_TEXT, env)
+    if value.get("error"):
+        return {"error": masked(str(value["error"]), hide)[:MAX_TEXT]}
     got = value.get("metrics")
     if not isinstance(got, dict):
         return {"error": "`report.json` 에 metrics 객체가 필요합니다"}

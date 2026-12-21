@@ -33,7 +33,7 @@ SLICE_FIELDS = frozenset({
     "stage", "working", "stopped", "inflight", "attempts", "owner_note", "owner_watch", "turn_head", "sent_refusal",
     "last_build_retry", "defects_pending", "tests_head", "built_head", "contract", "cases", "runner", "runner_root",
     "gate", "smoke", "regression", "verify", "reviews", "review", "answers", "rulings", "conflicts", "refused", "replacing",
-    "replaced", "later", "owed", "fix", "measures", "measure", "measure_fails", "measure_fails_seen",
+    "replaced", "later", "owed", "fix", "measures", "stage_tests", "cut_measures", "measure", "measure_fails", "measure_fails_seen",
     "measure_restart_after", "episode_from", "evidence_return", "fixture_from", "retell_to", "defect", "review_key",
     "tell_pending", "pr", "merge", "head", "slice_base", "base", "branch", "worktree", "paused",
 })
@@ -201,6 +201,8 @@ def view(spec: dict, sid: str) -> dict:
            "cases": list(s.get("cases") or []), "reviews": list(s.get("reviews") or []),
            "answers": list(s.get("answers") or []), "rulings": dict(s.get("rulings") or {}),
            "verify": dict(s.get("verify") or {})}
+    out["stage_tests"] = list(s.get("stage_tests") or [])
+    out["cut_measures"] = list(s.get("cut_measures") or [])
     if isinstance(s.get("measures"), list):
         out["measures"] = list(s["measures"])
     elif isinstance(s.get("measure"), dict):

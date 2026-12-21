@@ -705,6 +705,55 @@ def test_a_failed_episode_stops_there_the_next_measurement_starts_from_it_and_a_
     assert sorted(run["clips"]) == ["first.wav", "second.wav"] and measure.next_mode(o()) == "owner"
 
 
+def test_isolated_stage_runs_real_script_before_whole_regression(at_measure):
+    tree, sent = at_measure
+    plan = json.loads((tree / ".wiki/measure.json").read_text(encoding="utf8"))
+    plan["chapters"] = [dict(id=k, title="결과 확인", owns=[k+".txt"], episode="total",
+                             stage_command=plan["measure"]["command"], cache_key_inputs=["BUDGET_URL"],
+                             metrics=["total_ok"] if i else [], depends_on=["read"] if i else [])
+                        for i, k in enumerate(("read", "check"))]
+    write(tree, ".wiki/measure.json", json.dumps(plan, ensure_ascii=False))
+    write(tree, "read.txt", "immutable")
+    write(tree, "measure.py", SCRIPT + """
+isolated = os.getenv("ONESHOT_CHAPTER_ID")
+if isolated:
+    assert isolated == 'check'
+    source = pathlib.Path(os.environ["ONESHOT_STAGE_CACHE_DIR"]) / json.loads(os.environ["ONESHOT_STAGE_IN"])["read"]
+    assert (source / 'intermediate/data').read_text() == "cached"
+else:
+    path = pathlib.Path(os.environ["ONESHOT_STAGE_OUT"]) / "read/intermediate"
+    path.mkdir(parents=True)
+    (path / "data").write_text("cached")
+ok = pathlib.Path("check.txt").read_text().strip() == "fixed"
+rows = [] if isolated else [dict(id="read", ok=True)]
+rows.append(dict(id="check", ok=ok))
+(out / "chapters.json").write_text(json.dumps(dict(chapters=rows)))
+(out / "report.json").write_text(json.dumps(dict(metrics=dict(total_ok=ok))))
+""")
+    whole = []
+    for i, content in enumerate(("bad", "still bad", "fixed")):
+        write(tree, "check.txt", content)
+        git(tree, "add", "-A")
+        git(tree, "commit", "-m", content)
+        head = git(tree, "rev-parse", "HEAD").strip()
+        oneshot_spec.saved("budget", oneshot={"working": None, "fix": None, "built_head": head})
+        if not i:
+            given()
+        with patch.object(measure, "whole", whole.append):
+            measure.measure("budget")
+        last = o()["measures"][-1]
+        assert last.get("chapter_id") == ("check" if i else None), last
+        if i < 2:
+            assert last["status"] == "failed" and not whole and "Repair this upstream chapter first: check" in sent[-1][2]
+        else:
+            assert last["status"] == "episodes" and whole == ["budget"]
+    measure.measure("budget")
+    assert o()["measures"][-1]["status"] == "passed" and measure.next_mode(o()) == "owner"
+    measure.measure("budget", "auto", "check")
+    assert o()["stage_tests"][-1]["stage_passed"] and len(o()["measures"]) == 4
+    assert measure.next_mode(o()) == "owner"
+
+
 def test_approved_checkpoint_restart_keeps_failure_and_rechecks_fresh_evidence(at_measure):
     from main import oneshot_stuck, update
     tree, sent = at_measure
