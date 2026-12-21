@@ -2,6 +2,9 @@
 
 import hashlib
 import json
+import os
+import threading
+from contextlib import contextmanager
 from pathlib import Path
 
 import pytest
@@ -13,6 +16,7 @@ import lint
 import setup_agents
 from main import oneshot_dev_ui as ui, oneshot_measure as measure, oneshot_tell as tell, oneshot_spec
 from main import oneshot_dev_session as sessions, oneshot_chapters as chapters, oneshot_stage_cache as cache
+from test_oneshot_build import free_port
 from test_oneshot_chapters import api  # noqa: F401
 from test_oneshot_measure import at_measure, built_world, world  # noqa: F401
 
@@ -142,8 +146,140 @@ def test_owned_web_inspection(at_measure):  # noqa: F811
 def test_backend_log_never_contains_a_session_token(tmp_path):
     token = "unique-test-session-token"
     path = tmp_path / "serve.log"
-    with measure.product.backend_log(path, {token: "[hidden]"}, {sessions.TOKEN: token}) as output:
+    with measure.product.backend_log(path, {token: "[hidden]"}, {sessions.TOKEN: token}) as (output, _):
         output.write(("before " + token[:4]).encode())
         output.write((token[4:] + " after").encode())
         assert not path.exists()
     assert path.read_text(encoding="utf8") == "before [hidden] after"
+
+
+def test_crashing_backend_reports_masked_output_before_teardown(tmp_path):
+    token = "unique-test-session-token"
+    path = tmp_path / "serve.log"
+    (tmp_path / "crash.py").write_text(
+        'import os, sys\nprint("startup failed")\nprint(os.environ["ONESHOT_FEEDBACK_TOKEN"], file=sys.stderr)\n'
+        'raise SystemExit(9)\n', encoding="utf8")
+    with pytest.raises(ValueError) as error, measure.product.served(
+            "python crash.py", tmp_path, {**os.environ, sessions.TOKEN: token},
+            f"http://127.0.0.1:{free_port()}/health", 15, measure.Halted(), path, {token: "[hidden]"}):
+        pytest.fail("the backend never starts")
+    for text in (str(error.value), path.read_text(encoding="utf8")):
+        assert "startup failed" in text and "[hidden]" in text and token not in text
+
+
+def test_desktop_inspection_reuses_only_data_and_survives_session_removal(api, monkeypatch):  # noqa: F811
+    _, folder, spec, _ = api
+    persistent = measure.product.folder(spec)
+    original = persistent / "app" / "passed"
+    original.parent.mkdir(parents=True)
+    original.touch()
+    roots = []
+
+    @contextmanager
+    def running(*args, data_dir):
+        root = args[-1]
+        assert root != persistent and data_dir == persistent / "data"
+        launch = dict(program="app.exe", args=["{data}"], env={"MODEL_HOME": "{data}"}, cwd=".")
+        build = dict(folder=str(root / "app"), launch=launch)
+        data, argv, cwd, env = measure.product.desktop_command(spec, {"inputs": []}, build, root, data_dir, {}, "dev")
+        assert data.is_dir() and data == data_dir and cwd == root / "app"
+        assert argv[1] == env["MODEL_HOME"] == str(data_dir)
+        roots.append(root)
+        sessions.sessions.pop("demo")
+        yield
+
+    monkeypatch.setattr(measure.product, "running", running)
+    window = dict(ready=threading.Event(), halt=measure.Halted(), base=folder.parent.parent)
+    monkeypatch.setitem(ui.windows, "demo", window)
+    ui.inspect_product(spec, {"app": {}}, {}, {}, window)
+    assert "error" not in window and "demo" not in ui.windows
+    assert original.exists() and len(roots) == 1 and not roots[0].exists()
+
+
+def test_close_releases_the_registry_lock_before_join(monkeypatch):
+    halt, acquired = measure.Halted(), threading.Event()
+
+    def finish():
+        if halt.wait(5):
+            with ui.oneshot._lock, sessions.registry:
+                acquired.set()
+
+    thread = threading.Thread(target=finish)
+    thread.start()
+    monkeypatch.setitem(ui.windows, "demo", dict(thread=thread, halt=halt))
+    closer = threading.Thread(target=ui.dismiss, args=("demo",), daemon=True)
+    closer.start()
+    closer.join(10)
+    assert acquired.is_set() and not closer.is_alive() and "demo" not in ui.windows
+
+
+def test_failed_live_artifacts_are_unique_and_disappearing_files_return_404(api, monkeypatch, tmp_path):  # noqa: F811
+    client, _, spec, plan = api
+    spec["oneshot"]["working"] = "measure"
+    raw = tmp_path / "raw"
+    checkpoint = raw / "stages/parse/intermediate/value.txt"
+    checkpoint.parent.mkdir(parents=True)
+    checkpoint.write_text("private-key result", encoding="utf8")
+    plan["chapters"][0]["artifacts"] = [dict(kind="text", path=checkpoint.relative_to(raw).as_posix())]
+    (raw / "chapters.json").write_text(json.dumps(dict(chapters=[dict(id="parse", ok=False)])), encoding="utf8")
+    capture = chapters.engine.Capture()
+    capture.collect(raw, plan, "main", {"private-key": "[hidden]"})
+    monkeypatch.setitem(chapters.RUNNING, "demo", dict(n=3, head="abc", raw_dir=raw, capture=capture))
+    url = BASE + "/chapters/0/parse/artifact/value.txt"
+    for _ in range(2):
+        items = client.get(BASE + "/chapters").json()["chapters"][0]["artifacts"]
+        assert len(items) == 1 and items[0]["name"] == "value.txt" and "captured" not in items[0]
+        assert client.get(url).text == "[hidden] result"
+        checkpoint.unlink(missing_ok=True)
+    safe = chapters.safe_file
+
+    def finalize(base, path):
+        file = safe(base, path)
+        capture.temp.cleanup()
+        return file
+
+    monkeypatch.setattr(chapters, "safe_file", finalize)
+    assert client.get(url).status_code == 404
+
+
+def test_workbench_redirect_accepts_only_the_same_route():
+    from urllib.error import HTTPError
+    from unittest.mock import Mock
+
+    from main.oneshot_serve_check import route, static_page
+
+    url = "http://127.0.0.1:8000/dev"
+    expected = route(url)
+    opener = Mock()
+    opener.open.side_effect = HTTPError(url, 307, "", {"Location": "/dev/"}, None)
+    assert not static_page(url, {}, opener)
+    opener.open.side_effect = HTTPError(url, 307, "", {"Location": "/login"}, None)
+    with pytest.raises(ValueError):
+        static_page(url, {}, opener)
+    assert route("http://127.0.0.1:8000/dev/") == expected
+    for url in ("http://127.0.0.1:8000/login", "http://127.0.0.1:8001/dev/", "https://127.0.0.1:8000/dev"):
+        assert route(url) != expected
+
+
+def test_live_media_can_move_between_stat_and_streaming(api, monkeypatch, tmp_path):  # noqa: F811
+    client, _, spec, plan = api
+    spec["oneshot"]["working"] = "measure"
+    raw = tmp_path / "raw"
+    raw.mkdir()
+    (raw / "a.png").write_bytes(b"PNG")
+    result = dict(id="parse", ok=False, artifacts=[dict(kind="image", path="a.png")])
+    (raw / "chapters.json").write_text(json.dumps(dict(chapters=[result])), encoding="utf8")
+    capture = chapters.engine.Capture()
+    capture.collect(raw, plan, "main", {})
+    monkeypatch.setitem(chapters.RUNNING, "demo", dict(n=3, head="abc", raw_dir=raw, capture=capture))
+    url = BASE + "/chapters/0/parse/artifact/a.png"
+    response = client.get(url, headers={"Range": "bytes=0-1"})
+    assert response.status_code == 206 and response.content == b"PN"
+    original = chapters.FileResponse.__call__
+
+    async def finish(response, scope, receive, send):
+        capture.temp.cleanup()
+        await original(response, scope, receive, send)
+
+    monkeypatch.setattr(chapters.FileResponse, "__call__", finish)
+    assert client.get(url).status_code == 404

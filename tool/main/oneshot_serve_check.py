@@ -5,6 +5,8 @@ import tempfile
 import time
 from html.parser import HTMLParser
 from pathlib import Path
+from urllib.error import HTTPError
+from urllib.parse import urljoin, urlsplit
 
 import gpu_queue
 from common import masked
@@ -19,8 +21,6 @@ def private_desktop(root: Path, name: str):
 
 
 def dev_url(plan):
-    from urllib.parse import urlsplit
-
     if "serve" in plan:
         return "http://" + urlsplit(plan["serve"]["health"]).netloc + plan.get("dev_ui", {}).get("route", "/")
     return None
@@ -43,14 +43,26 @@ class StaticMarkers(HTMLParser):
             self.markers.update((fields.get("id"), fields.get("data-dev-ui")))
 
 
+def route(url):
+    parts = urlsplit(url)
+    return parts.scheme, parts.netloc, parts.path.rstrip("/")
+
+
 def static_page(url, required, opener):
     try:
         with opener.open(url, timeout=5) as response:
-            if response.status != 200:
+            if response.status != 200 or route(response.geturl()) != route(url):
                 raise ValueError("개발자 화면 경로가 200으로 응답하지 않았습니다.")
             if response.headers.get_content_type() != "text/html":
                 return False
             data = response.read(1024 * 1024 + 1)
+    except HTTPError as exc:
+        # The static probe never follows redirects. Let the browser check a slash redirect.
+        with exc:
+            target = exc.headers.get("Location")
+            if exc.code in (301, 302, 303, 307, 308) and target and route(urljoin(url, target)) == route(url):
+                return False
+        raise ValueError("개발자 화면 경로가 200으로 응답하지 않았습니다.") from exc
     except OSError as exc:
         raise ValueError("개발자 화면 경로를 열 수 없습니다.") from exc
     if len(data) > 1024 * 1024:
@@ -82,7 +94,7 @@ def skeleton(plan, halt, opener=None):
                 page = browser.new_page()
                 url = dev_url(plan)
                 response = page.goto(url, timeout=15000)
-                if not response or response.status != 200 or page.url != url:
+                if not response or response.status != 200 or route(page.url) != route(url):
                     raise ValueError("개발자 화면 경로가 200으로 응답하지 않았습니다.")
                 visible = """ids => ids.filter(id => !Array.from(document.querySelectorAll('[data-dev-ui],[id]'))
                     .some(el => (el.id === id || el.dataset.devUi === id) && el.getClientRects().length

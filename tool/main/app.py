@@ -125,7 +125,7 @@ def going_down() -> None:
 
     with oneshot._lock:
         runtime.stopping.set()
-        oneshot_dev_ui.shutdown()
+    oneshot_dev_ui.shutdown()
     # Idle workspace subscriptions can otherwise outwait the desktop host's shutdown deadline.
     with work.feed.wake:
         work.feed.done = True

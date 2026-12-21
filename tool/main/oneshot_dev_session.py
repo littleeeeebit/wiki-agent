@@ -1,6 +1,7 @@
 """Inspection credentials and owned windows shared by launches and teardown."""
 
 import secrets
+import threading
 import time
 from contextlib import contextmanager
 from urllib.parse import quote
@@ -9,6 +10,7 @@ from .oneshot_chapter_engine import run_folder
 from .oneshot_omm_triage import latest
 from .oneshot_serve_check import dev_url
 
+registry = threading.Lock()
 port = 8787
 windows = {}
 sessions = {}
@@ -37,22 +39,30 @@ def session(spec, plan, env, hide, raw, attached, base):
     public = dict(open=True, url=dev_url(plan), head=spec["oneshot"]["built_head"],
                   latest_measure_dir=latest_dir, attached_to_measurement=attached)
     entry = dict(public=public, hide=hide, token=token, expires=time.monotonic() + 4 * 3600)
-    sessions[repo] = entry
+    with registry:
+        sessions[repo] = entry
     try:
-        yield
+        yield entry
     finally:
-        if sessions.get(repo) is entry:
-            sessions.pop(repo)
+        with registry:
+            if sessions.get(repo) is entry:
+                sessions.pop(repo)
         env.pop(TOKEN, None)
 
 
-def close(repo):
-    if window := windows.get(repo):
+def close(repo, entry=None):
+    with registry:
+        if entry is not None and sessions.get(repo) is not entry:
+            return
+        window = windows.pop(repo, None)
+        if not window:
+            return
         window["halt"].flag()
-        window["thread"].join()
-        windows.pop(repo, None)
+    window["thread"].join()
 
 
 def shutdown():
-    for repo in list(windows):
+    with registry:
+        repos = list(windows)
+    for repo in repos:
         close(repo)

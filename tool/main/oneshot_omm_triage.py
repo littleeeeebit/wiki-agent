@@ -14,12 +14,12 @@ context_for = None
 
 INSTRUCTIONS = """
 Inspect retained evidence upstream first. Compare the input and output at each boundary.
-Fix only the first faulty node's owns. For an unattributed symptom return one fenced
+Fix only the first faulty node's owns and its regression tests. List every changed path. For an unattributed symptom return one fenced
 oneshot-diagnosis JSON block before done-report:
 {"root_cause":"node-id","checked_upstream":[{"node":"node-id","evidence":"relative path and observation",
 "verdict":"ok or fault"}],"why":"Korean explanation of the boundary","owns_touched":["relative file"],"ambiguous":false}
 Cite an actual retained intermediate file or log by relative path for every check. Check dependencies first.
-Use final-verify only after every upstream node passes. If evidence cannot separate candidates,
+Use final-verify only after every upstream node in the affected episodes passes. If evidence cannot separate candidates,
 set ambiguous true, list both checked nodes and their evidence, leave the tree unchanged and
 ask the owner using a choices block with their IDs instead of committing a guess.
 """
@@ -35,7 +35,8 @@ def pending(spec):
     last = latest(o)
     if not o.get("built_head"):
         return False
-    rejected = o.get("fix") == "measure" and (last.get("owner") or {}).get("approve") is False
+    rejected = (o.get("fix") == "measure" and (last.get("owner") or {}).get("approve") is False
+                and (not last.get("diagnosis") or last["diagnosis"].get("ambiguous")))
     if not rejected and not any(not w.get("chapter_id") for w in defects(o)):
         return False
     board = engine.load_workbench(context_for(spec)[0], spec["repo"])
@@ -126,7 +127,17 @@ def checked_rows(value, rows, files):
     return seen
 
 
-def validate(value, rows, files, final, changed):
+def target_episodes(o):
+    reported = {w["episode_id"] for w in defects(o) if not w.get("chapter_id") and w.get("episode_id")}
+    last = latest(o)
+    if reported:
+        return reported
+    if last.get("episode"):
+        return {last["episode"]}
+    return {e["id"] for e in last.get("episodes") or [] if e.get("id")}
+
+
+def validate(value, rows, files, final, changed, episodes=None):
     if not isinstance(value, dict) or not isinstance(value.get("ambiguous"), bool):
         raise ValueError("oneshot-diagnosis 블록과 ambiguous 판정이 필요합니다.")
     root = value.get("root_cause")
@@ -138,7 +149,8 @@ def validate(value, rows, files, final, changed):
     touched = value.get("owns_touched")
     if not isinstance(touched, list) or not all(map(engine.relative, touched)):
         raise ValueError("owns_touched에 변경한 파일의 상대 경로를 적어 주세요.")
-    if root == engine.FINAL and not all(seen.get(k) == "ok" for k in rows):
+    if root == engine.FINAL and any(seen.get(k) != "ok" for k, row in rows.items()
+                                    if not episodes or not row.get("episode") or row["episode"] in episodes):
         raise ValueError("final-verify 전에 모든 상류 단계를 확인하세요.")
     verify_scope(value, root, rows, seen, touched, changed, final)
     return value
@@ -150,7 +162,7 @@ def check(spec, final, value, touched):
         raise ValueError("단계 미지정 증상에 oneshot-diagnosis 블록이 필요합니다.")
     rows = {r["id"]: r for r in nodes(spec, o["built_head"])}
     _, files = evidence(spec)
-    validate(value, rows, files, final, touched)
+    validate(value, rows, files, final, touched, target_episodes(o))
     fields = {"last_diagnosis": value}
     last = latest(o)
     for key in ("measures", "cut_measures", "told"):
@@ -158,6 +170,11 @@ def check(spec, final, value, touched):
             fields[key] = [{**r, "diagnosis": value} if r is last or key == "told" and r in defects(o) else r
                            for r in o[key]]
     return fields
+
+
+def regression_test(path):
+    return bool({"test", "tests", "__tests__"}.intersection(path.parts[:-1]) or
+                re.fullmatch(r"test_.*[.]py|.*_test[.](py|rs|go)|.*[.](test|spec)[.].+", path.name))
 
 
 def verify_scope(value, root, rows, seen, touched, changed, final):
@@ -171,6 +188,15 @@ def verify_scope(value, root, rows, seen, touched, changed, final):
     elif root != engine.FINAL:
         if seen.get(root) != "fault":
             raise ValueError("원인 단계의 결함 근거가 필요합니다.")
-        owns = rows[root]["owns"]
-        if owns and any(not any(PurePosixPath(p).full_match(pattern) for pattern in owns) for p in touched):
-            raise ValueError("원인 단계의 owns 안에서만 수정하고 실제 변경 파일을 기록하세요.")
+        verify_ownership(root, rows, touched)
+
+
+def verify_ownership(root, rows, touched):
+    owns = rows[root]["owns"]
+    paths = {PurePosixPath(p) for p in touched}
+    owned = {p for p in paths if any(p.full_match(pattern) for pattern in owns)}
+    others = {pattern for k, row in rows.items() if k != root for pattern in row["owns"]}
+    outside = paths - owned
+    if (owns and (not owned or not all(map(regression_test, outside)))
+            or any(p.full_match(pattern) for p in outside for pattern in others)):
+        raise ValueError("원인 단계의 owns 및 관련 회귀 테스트만 수정하고 실제 변경 파일을 기록하세요.")

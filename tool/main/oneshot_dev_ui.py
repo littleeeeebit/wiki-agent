@@ -5,6 +5,7 @@ import secrets
 import tempfile
 import threading
 import time
+from contextvars import copy_context
 from pathlib import Path
 
 from common import masked
@@ -13,7 +14,7 @@ from pydantic import Field
 
 from . import oneshot_dev_lock, oneshot_tell
 from . import release, mobile, oneshot, oneshot_chapters as chapters, oneshot_measure as measure, oneshot_spec, runtime
-from .oneshot_dev_session import close, windows, sessions, session, shutdown  # noqa: F401
+from .oneshot_dev_session import close, registry, windows, sessions, session, shutdown  # noqa: F401
 from .oneshot_omm_triage import latest
 
 router = APIRouter(prefix="/api/oneshot/spec/{repo}")
@@ -26,17 +27,21 @@ def inspect_product(spec, plan, env, hide, window):
         with tempfile.TemporaryDirectory(prefix="oneshot-dev-") as temp:
             root = Path(temp)
             env[measure.product.MODE] = "dev"
-            with session(spec, plan, env, hide, root, False, window["base"]), measure.product.started(
+            with session(spec, plan, env, hide, root, False, window["base"]) as entry, measure.product.started(
                     spec, plan, Path(spec["worktree"]), env, halt, root / "serve.log", hide, "dev",
-                    root=root, desktop=measure.episode_desktop):
+                    root=root, desktop=measure.episode_desktop,
+                    data_dir=measure.product.folder(spec) / "data" if "app" in plan else None):
                 window["ready"].set()
-                while not halt.is_set() and time.monotonic() < sessions[repo]["expires"]:
+                while not halt.is_set() and sessions.get(repo) is entry and time.monotonic() < entry["expires"]:
                     if getattr(halt, "members", None) and not halt.members():
                         break
                     time.sleep(.2)
     except Exception as exc:
         window["error"] = masked(str(exc), hide) or "점검 창을 실행하지 못했습니다."
     finally:
+        with registry:
+            if windows.get(repo) is window:
+                windows.pop(repo)
         window["ready"].set()
 
 
@@ -56,19 +61,23 @@ def status(repo: str):
 @router.post("/dev-ui/close")
 @measure.in_lane
 def dismiss(repo: str):
-    with oneshot._lock:
-        close(repo)
-        return status(repo)
+    close(repo)
+    return status(repo)
 
 
 def start(spec, plan):
     repo = spec["repo"]
     env, hide = measure.env_of(spec, plan)
     window = dict(halt=measure.Halted(), ready=threading.Event(), base=oneshot_spec.existing_folder(spec))
-    thread = threading.Thread(target=inspect_product, args=(spec, plan, env, hide, window), daemon=True)
+    thread = threading.Thread(target=copy_context().run, args=(inspect_product, spec, plan, env, hide, window), daemon=True)
     window["thread"] = thread
-    thread.start()
-    windows[repo] = window
+    with registry:
+        windows[repo] = window
+        try:
+            thread.start()
+        except BaseException:
+            windows.pop(repo)
+            raise
     return window
 
 
@@ -81,12 +90,11 @@ def launch(repo: str, body: Open | None = None):
         head = o.get("built_head")
         if not head or body and body.head and body.head != head:
             raise HTTPException(409, "현재 빌드를 다시 확인해 주세요.")
-        if o.get("working") == "measure" or repo in sessions:
+        if o.get("working") == "measure" or repo in sessions or repo in windows:
             return {**status(repo), "head": head, "already_running": True,
                     "attached_to_measurement": o.get("working") == "measure"}
         if runtime.stopping.is_set() or o.get("working") in ("build", "tests", "build-front", "pr"):
             raise HTTPException(409, "빌드가 끝난 뒤 점검 창을 열어 주세요.")
-        close(repo)
         tree = Path(spec["worktree"])
         try:
             plan = measure.planned(tree, spec, head)
@@ -167,16 +175,10 @@ def feedback(repo: str, request: Request, background: BackgroundTasks, body: Fee
             record_case(spec, case, n)
             # Send the response before closing the product that relayed this request.
             if not entry["public"]["attached_to_measurement"]:
-                background.add_task(retire, repo, entry)
+                background.add_task(close, repo, entry)
 
         oneshot_tell.reported_structured(repo, case, save, background)
         return dict(ok=True, focus_case_id=case["id"], chapter_id=body.chapter_id, action=action)
-
-
-def retire(repo, entry):
-    with oneshot._lock:
-        if sessions.get(repo) is entry:
-            close(repo)
 
 
 def loopback(request):

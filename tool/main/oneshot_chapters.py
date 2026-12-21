@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import secrets
 import time
+from pathlib import Path
 from typing import Literal
 
 from fastapi import APIRouter, HTTPException
@@ -80,14 +81,21 @@ def available(base, row, live, hide):
         yield from retained_artifacts(base, row, results(base).get(row["id"], {}), hide)
         return
     result = live["chapter_results"].get(row["id"], {})
-    if result.get("ok") is not True:
+    if not isinstance(result.get("ok"), bool):
         return
-    yield from engine.stage_artifacts(base, row, result, hide)
+    seen = set()
+    try:
+        for item in engine.stage_artifacts(base, row, result, hide):
+            seen.add(item["name"])
+            yield item
+    except OSError:
+        pass  # The episode may have moved its output into capture.
     capture = live.get("capture")
-    if capture and capture.temp:
-        from pathlib import Path
+    if capture and (temp := capture.temp):
         for item in capture.rows.get(row["id"], {}).get("artifacts", []):
-            yield {**item, "path": Path(item["path"]).name, "captured": True}
+            if item["name"] not in seen:
+                seen.add(item["name"])
+                yield {**item, "path": Path(item["path"]).name, "captured": temp.name}
 
 
 def inspect_run(repo, run_n):
@@ -107,6 +115,8 @@ def inspect_run(repo, run_n):
     for row in analysis["chapters"]:
         if live:
             row["artifacts"] = list(available(base, declared.get(row["id"], row), live, hide))
+            for item in row["artifacts"]:
+                item.pop("captured", None)
         row["standalone"] = bool(row.pop("stage_command", "")) and not plan.get('display_only')
         row["readings"] = [dict(id=k, value=measured[k].get("value"), ok=measured[k].get("ok"), previous=before.get(k))
                            for k in row["metrics"] if k in measured]
@@ -122,6 +132,30 @@ def view(repo: str, run_n: int | None = None):
     return inspect_run(repo, run_n)
 
 
+class LiveMedia(FileResponse):
+    """Defer headers until the file is open, since capture may move after stat."""
+
+    async def __call__(self, scope, receive, send):
+        pending = None
+
+        async def forward(message):
+            nonlocal pending
+            if message["type"] == "http.response.start":
+                pending = message
+                return
+            if pending:
+                headers, pending = pending, None
+                await send(headers)
+            await send(message)
+
+        try:
+            await super().__call__({**scope, "extensions": {}}, receive, forward)
+        except OSError:
+            if pending is None:
+                raise
+            await PlainTextResponse("해당 산출물이 없습니다.", status_code=404)(scope, receive, send)
+
+
 @router.get("/{run_n}/{chapter_id}/artifact/{name}")
 @in_lane
 def artifact(repo: str, run_n: int, chapter_id: str, name: str):
@@ -130,13 +164,19 @@ def artifact(repo: str, run_n: int, chapter_id: str, name: str):
     chapter = next((c for c in derive_chapters(plan, spec, record, base) if c["id"] == chapter_id), None)
     if chapter:
         for item in available(base, chapter, live, hide):
-            folder = live["capture"].temp.name if item.get("captured") else base
-            if item["name"] != name or not (file := safe_file(folder, item["path"])) or not 0 < file.stat().st_size <= engine.MAX_CLIP:
+            if item["name"] != name or not (file := safe_file(item.get("captured", base), item["path"])):
                 continue
             headers = {"X-Content-Type-Options": "nosniff", "Cache-Control": "no-store"}
-            if file.suffix.lower() in TEXT:
-                return PlainTextResponse(preview(file, hide), headers=headers)
-            return FileResponse(file, media_type=MEDIA[file.suffix.lower()], headers=headers)
+            try:
+                info = file.stat()
+                if not 0 < info.st_size <= engine.MAX_CLIP:
+                    continue
+                if file.suffix.lower() in TEXT:
+                    return PlainTextResponse(preview(file, hide), headers=headers)
+                response = LiveMedia if live else FileResponse
+                return response(file, media_type=MEDIA[file.suffix.lower()], headers=headers, stat_result=info)
+            except OSError:
+                break  # Finalization moved the capture between lookup and read.
     raise HTTPException(404, "해당 산출물이 없습니다.")
 
 

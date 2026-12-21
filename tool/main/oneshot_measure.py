@@ -256,6 +256,7 @@ def measure(repo: str, mode: str | None = None, chapter_id: str | None = None) -
 
     from . import oneshot_review   # it imports this module
 
+    oneshot_dev_session.close(repo)   # Join the inspection thread outside the launch lock.
     halt = HALTS.setdefault(repo, Halted())   # `start` made a fresh one: a stop pressed since still holds
 
     def body(store, spec, tree):
@@ -902,7 +903,6 @@ def launch(repo: str, spec: dict, plan: dict, *, restart: bool = False, chapter_
         raise HTTPException(400, f"아직 넣지 않은 입력이 있다: {', '.join(missing)}")
     if (last := (o.get("measures") or [None])[-1]) and last["head"] == o["built_head"] and waiting(last):
         raise HTTPException(409, "이 빌드의 실측이 판정을 기다린다 — 듣고 승인하거나 거절한다")
-    oneshot_dev_session.close(repo)
     HALTS[repo] = Halted()   # before the worker: a stop pressed as it starts is kept
     # A stop before the new verdict must not send the previous failure back to the builder.
     fields = {"episode_from": None, "fix": None, "measure_fails": 0, "measure_fails_seen": [],

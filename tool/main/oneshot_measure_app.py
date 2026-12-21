@@ -99,14 +99,14 @@ def folder(spec: dict) -> Path:
 
 
 def started(spec: dict, plan: dict, tree: Path, env: dict, halt, log: Path, hide: dict, mode: str,
-            passed: dict | None = None, holder=None, root: Path | None = None, *, desktop):
+            passed: dict | None = None, holder=None, root: Path | None = None, *, desktop, data_dir: Path | None = None):
     """What the measurement runs, started for the block, which gets the frozen build or `None`: the PC program in
     a run that builds one (`owner` starting the build the server's own measurement `passed`), else the backend.
     Only real PC episodes and owner rounds appear on the interactive desktop.
     The GPU lease holder (`gpu_queue.launched`) receives the root and the end proof."""
 
     if "app" in plan:
-        return running(desktop, spec, plan, tree, env, halt, log, hide, mode, passed, holder, root)
+        return running(desktop, spec, plan, tree, env, halt, log, hide, mode, passed, holder, root, data_dir=data_dir)
     looks = (root or folder(spec)) / "looks" if os.name == "nt" and mode == "auto" else None
     return served(oneshot_build.run_as(plan["serve"]["command"], spec["oneshot"], tree), tree, env,
                   plan["serve"]["health"], plan["serve"]["seconds"], halt, log, hide, holder, looks)
@@ -139,16 +139,17 @@ def served(command: str, path: Path, env: dict, health: str, seconds: int, halt,
         else:
             yield from owned_backend(argv, path, env, health, seconds, halt, log, hide, holder)
         return
-    with backend_log(log, hide, env) as output:
-        proc = subprocess.Popen(argv, shell=use_shell, cwd=path, env={**env, "PYTHONUNBUFFERED": "1"},
-                                stdin=subprocess.DEVNULL, stdout=output, stderr=subprocess.STDOUT,
-                                start_new_session=os.name != "nt",
-                                **{**process.background_options(), "creationflags":
-                                   process.background_options().get("creationflags", 0) | process.SUSPENDED})
+    with backend_log(log, hide, env) as (output, read_tail):
+        with output:
+            proc = subprocess.Popen(argv, shell=use_shell, cwd=path, env={**env, "PYTHONUNBUFFERED": "1"},
+                                    stdin=subprocess.DEVNULL, stdout=output, stderr=subprocess.STDOUT,
+                                    start_new_session=os.name != "nt",
+                                    **{**process.background_options(), "creationflags":
+                                       process.background_options().get("creationflags", 0) | process.SUSPENDED})
         job = process.contained(proc)
         try:
             process.resumed(proc)
-            answering(proc.poll, lambda: owned(proc, health), health, seconds, halt, log, hide)
+            answering(proc.poll, lambda: owned(proc, health), health, seconds, halt, read_tail)
             yield
         finally:
             process.terminated(job) if job else proc.kill()
@@ -158,7 +159,7 @@ def served(command: str, path: Path, env: dict, health: str, seconds: int, halt,
                 proc.kill()
 
 
-def answering(code, mine, health: str, seconds: int, halt, log: Path, hide: dict) -> None:
+def answering(code, mine, health: str, seconds: int, halt, read_tail) -> None:
     """Until the started backend answers `health` with 200 from a process `mine` vouches for; `ValueError` when
     `code()` reads its exit, a stop, another program answering, or `seconds` passing."""
 
@@ -167,13 +168,13 @@ def answering(code, mine, health: str, seconds: int, halt, log: Path, hide: dict
         if halt.is_set():
             raise ValueError("사람이 멈췄다")
         if (ended := code()) is not None:
-            raise ValueError(f"`serve.command` 가 떠 있지 않고 끝났다 (종료 코드 {ended}) — {tail(log, hide)}")
+            raise ValueError(f"`serve.command` 가 떠 있지 않고 끝났다 (종료 코드 {ended}) — {read_tail()}")
         if answers(health) == 200:
             if not mine():
                 raise ValueError(f"`{health}` 에 답한 것이 띄운 백엔드가 아니다 — 같은 포트를 쓰는 다른 프로그램을 끈다")
             return
         if time.monotonic() > deadline:
-            raise ValueError(f"백엔드가 {seconds}초 안에 `{health}` 에 200 으로 답하지 않았다 — {tail(log, hide)}")
+            raise ValueError(f"백엔드가 {seconds}초 안에 `{health}` 에 200 으로 답하지 않았다 — {read_tail()}")
         time.sleep(1)
 
 
@@ -181,11 +182,11 @@ def answering(code, mine, health: str, seconds: int, halt, log: Path, hide: dict
 def backend_log(log, hide, env):
     if not env.get("ONESHOT_FEEDBACK_TOKEN"):
         with log.open("wb") as writer:
-            yield writer
+            yield writer, lambda: tail(log, hide)
         return
     output = Captured(hide)
     try:
-        yield output.writer
+        yield output.writer, lambda: output.text()[-1500:] or "(출력 없음)"
     finally:
         log.write_text(output.text(1), encoding="utf8")
 
@@ -207,16 +208,18 @@ def owned_backend(argv: list[str], path: Path, env: dict, health: str, seconds: 
         if halt.is_set():
             raise ValueError("사람이 멈췄다")
     try:
-        with backend_log(log, hide, env) as output:
+        with backend_log(log, hide, env) as (output, read_tail):
             try:
                 root = job.start(argv, path, {**env, "PYTHONUNBUFFERED": "1"}, getattr(halt, "measure_desktop", None), output,
                                  before_resume=holder.root if holder is not None else None, last=last,
                                  gate=getattr(halt, "gate", None))
             except owned_job.Refused as exc:
                 raise ValueError(f"백엔드 프로세스를 묶어 둘 수 없었다 — {exc}") from None
+            finally:
+                output.close()
             try:
                 answering(lambda: job.code(root), lambda: vouched({m["pid"] for m in job.members()}, health),
-                          health, seconds, halt, log, hide)
+                          health, seconds, halt, read_tail)
                 yield
             finally:   # judged here, as the PC program's: a failed launch never hides an unended backend
                 proof, proven = job.end(END_SECONDS), True
@@ -400,9 +403,19 @@ def changed(build) -> str:
         return f"자동 실측을 통과한 PC 앱 빌드를 읽지 못했다 ({type(exc).__name__})"
 
 
+def desktop_command(spec, plan, build, root, data_dir, env, mode):
+    data = data_dir or root / "data"
+    data.mkdir(parents=True, exist_ok=True)
+    launch, copy = build["launch"], Path(build["folder"])
+    argv = [str(copy / launch["program"]), *(a.replace(oneshot_desktop.DATA, str(data)) for a in launch["args"])]
+    extra = environment(spec, plan, {k: v.replace(oneshot_desktop.DATA, str(data)) for k, v in launch["env"].items()},
+                        env, mode)
+    return data, argv, copy / launch["cwd"], extra
+
+
 @contextmanager
 def running(desktop, spec: dict, plan: dict, tree: Path, env: dict, halt, log: Path, hide: dict, mode: str,
-            passed: dict | None = None, holder=None, root: Path | None = None):
+            passed: dict | None = None, holder=None, root: Path | None = None, *, data_dir: Path | None = None):
     """The frozen program started with the measurement's environment and answering `health` with 200 from a
     socket its job holds, for the block, which gets the frozen build; `ValueError` with the end of its log when it
     exits or does not answer in time. `auto` freezes the built HEAD's copy anew; `owner` starts the copy the
@@ -434,12 +447,7 @@ def running(desktop, spec: dict, plan: dict, tree: Path, env: dict, halt, log: P
         shutil.rmtree(into, ignore_errors=True)
         into.mkdir(parents=True)
         build = oneshot_desktop.frozen(tree, target, into)
-    data = root / "data"
-    data.mkdir(parents=True, exist_ok=True)
-    launch, copy = build["launch"], Path(build["folder"])
-    argv = [str(copy / launch["program"]), *(a.replace(oneshot_desktop.DATA, str(data)) for a in launch["args"])]
-    extra = environment(spec, plan, {k: v.replace(oneshot_desktop.DATA, str(data)) for k, v in launch["env"].items()},
-                        env, mode)
+    data, argv, cwd, extra = desktop_command(spec, plan, build, root, data_dir, env, mode)
     (root / "looks").mkdir(exist_ok=True)
     output, look = Captured(hide), None   # the program's output stays in memory until it is masked
 
@@ -462,7 +470,7 @@ def running(desktop, spec: dict, plan: dict, tree: Path, env: dict, halt, log: P
             halt.started = time.time()   # whatever this start writes into `data` is newer (`oneshot_state.redone`)
             try:
                 try:
-                    look.start("app", argv, copy / launch["cwd"], extra, halt=halt, output=output.writer,
+                    look.start("app", argv, cwd, extra, halt=halt, output=output.writer,
                                gate=getattr(halt, "gate", None), ready=ready)
                 except owned_job.Unrunnable as exc:   # Windows would not run this program: the build's to fix
                     raise ValueError(f"PC 프로그램을 띄우지 못했다 — {masked(str(exc), hide)}") from None

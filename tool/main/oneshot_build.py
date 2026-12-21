@@ -257,8 +257,7 @@ def send(repo: str, stage: str, text: str, held=None) -> None:
 
     let_go = held or (lambda: None)
     try:
-        with oneshot._lock:
-            oneshot_dev_session.close(repo)
+        oneshot_dev_session.close(repo)
         store = oneshot_spec.store(repo)
         if stopped_for_kind(repo) or (not held and oneshot.diverted(store, stage)) or not resolve_tools(repo, stage):
             return let_go()

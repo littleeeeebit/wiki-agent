@@ -26,7 +26,10 @@ def test_upstream_evidence_and_ambiguity(api, monkeypatch):  # noqa: F811
             triage.check(spec, "", bad, ["parse/file.py"])
     fields = triage.check(spec, "", proof, ["parse/file.py"])
     assert fields["last_diagnosis"] == fields["measures"][-1]["diagnosis"] == proof
+    spec["oneshot"].update(fields)
+    assert not triage.pending(spec)
     proof.update(ambiguous=True, owns_touched=[])
+    assert triage.pending(spec)
     proof["checked_upstream"][0]["verdict"] = "ok"
     proof["checked_upstream"].append(dict(node="summarize", evidence="serve.log sample", verdict="fault"))
     choices = dict(question="어디인가요?", options=[dict(label="parse"), dict(label="summarize")])
@@ -82,3 +85,49 @@ def test_all_repair_prompts_use_the_current_pipeline(api, monkeypatch):  # noqa:
         assert text.count(".omm/pipeline/bindings.json") == 1
         assert "parse" in text and "summarize" in text
     assert not (Path(spec["worktree"]) / ".omm").exists()
+
+
+def test_repair_includes_regressions_without_crossing_ownership(api):  # noqa: F811
+    _, _, _, plan = api
+    rows = {r["id"]: r for r in plan["chapters"]}
+    rows["summarize"]["owns"].extend(["tests/summary.py", "parse/shared.py"])
+
+    def verify(*paths):
+        triage.verify_scope({"ambiguous": False}, "parse", rows, {"parse": "fault"}, paths, paths, "")
+
+    for name in ("tests/case.py", "pkg/test/a.ts", "__tests__/b.ts", "test_parse.py", "parse_test.py",
+                 "x.test.jsx", "x.spec.ts", "parser_test.rs", "parser_test.go"):
+        verify("parse/code.py", name)
+    verify("parse/shared.py")
+    for paths in (["test_parse.py"], ["parse/code.py", "unowned.py"], ["parse/code.py", "summarize/code.py"],
+                  ["parse/code.py", "tests/summary.py"], ["parse/code.py", "summarize/test_x.py"]):
+        with pytest.raises(ValueError, match="owns"):
+            verify(*paths)
+
+
+@pytest.mark.parametrize("source", ["report", "failure", "ran", "unknown"])
+def test_final_verification_checks_relevant_episodes_and_shared_nodes(api, monkeypatch, source):  # noqa: F811
+    _, folder, spec, plan = api
+    o = spec["oneshot"]
+    last = triage.latest(o)
+    plan["chapters"].extend([dict(id="other", episode="later"), dict(id="shared")])
+    monkeypatch.setattr(measure, "planned", lambda *a: plan)
+    (folder / "serve.log").write_text("ok", encoding="utf8")
+    if source != "unknown":
+        last["episodes"] = [dict(id="main")]
+    if source in ("report", "failure"):
+        last["episodes"].append(dict(id="later"))
+        last["episode"] = "main"
+    if source == "report":
+        last["episode"] = "later"
+        o["told"] = [dict(text="noise", defect=True, episode_id="main")]
+    checks = [dict(node=k, evidence="serve.log", verdict="ok") for k in ("parse", "summarize", "shared")]
+    proof = dict(root_cause="final-verify", checked_upstream=checks, why="상류 통과", owns_touched=[], ambiguous=False)
+    for omitted in ("summarize", "shared"):
+        with pytest.raises(ValueError, match="final-verify"):
+            triage.check(spec, "", dict(proof, checked_upstream=[c for c in checks if c["node"] != omitted]), [])
+    if source == "unknown":
+        with pytest.raises(ValueError, match="final-verify"):
+            triage.check(spec, "", proof, [])
+        checks.append(dict(node="other", evidence="serve.log", verdict="ok"))
+    assert triage.check(spec, "", proof, [])["last_diagnosis"] == proof
