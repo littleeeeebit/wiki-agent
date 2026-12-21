@@ -129,27 +129,24 @@ export function OneshotSpec({ repo, onView }: { repo: string; onView?: (view: Sp
   }, [])
 
   const acted = useRef(0)   // a read sent before the owner's last action finished never replaces what it returned
+  const writing = useRef(false)
   // Reads sent, and the latest whose answer is shown: an answer older than the one shown never replaces it, and a
   // slow server still shows each newer answer as it comes, even with the next poll already sent.
   const asked = useRef(0), shown = useRef(0)
   const read = useCallback((loud: boolean) => {
     const mine = ++asked.current, at = acted.current
+    // A save may announce an intermediate state before the action can return its result or refusal.
+    const current = () => !writing.current && acted.current === at && mine > shown.current
     api.view(repo).then((v) => {
-      if (mine > shown.current && acted.current === at) {
+      if (current()) {
         shown.current = mine
         const next = draftTarget(v)
-        if (target.current && target.current !== next) {
-          // A feed refresh can retire a sheet or checkpoint before its request returns.
-          acted.current++
-          cancelPreview()
-          setBusy(false)
-          setFault('')
-        }
+        if (target.current && target.current !== next) cancelPreview()
         target.current = next
         setView(v)
       }
     }).catch((err) => {
-      if (loud && mine > shown.current && acted.current === at) setFault(error(err))
+      if (loud && current()) setFault(error(err))
     })
   }, [repo, cancelPreview])
   useLayoutEffect(() => () => { acted.current++; rescueGeneration.current++ }, [repo])
@@ -191,6 +188,8 @@ export function OneshotSpec({ repo, onView }: { repo: string; onView?: (view: Sp
 
   /** Whether the server took it: a refused answer stays in its box to be sent again. */
   async function act(fn: () => Promise<SpecView>) {
+    if (writing.current) return false
+    writing.current = true
     const mine = ++acted.current
     cancelPreview()
     setFault('')
@@ -207,6 +206,7 @@ export function OneshotSpec({ repo, onView }: { repo: string; onView?: (view: Sp
     } finally {
       if (mine === acted.current) {
         acted.current++
+        writing.current = false
         setBusy(false)
       }
     }
@@ -349,7 +349,7 @@ export function OneshotSpec({ repo, onView }: { repo: string; onView?: (view: Sp
   const tell = (!view.working || uiDesigning) && TELLS.includes(view.stage) ? (
     <div className="shrink-0 px-10 pt-4 pb-6 max-[1500px]:px-7 max-[560px]:px-4"><Tell view={view} {...told} /></div>
   ) : null
-  if (ownerScreen) return <>{faulted}{backend}{needs}<Owner repo={repo} view={view} busy={busy} act={act} />{tell}</>
+  if (ownerScreen) return <>{faulted}{backend}{needs}<Owner key={view.active_slice} repo={repo} view={view} busy={busy} act={act} />{tell}</>
   if (view.stopped) {
     return (
       <>{backend}<Track view={view} {...told} act={act} busy={busy} halt={<>

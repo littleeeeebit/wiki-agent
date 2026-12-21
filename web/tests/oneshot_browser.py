@@ -1631,6 +1631,8 @@ def slice_workflow():
     posted = []
     hold = threading.Event()
     hold.set()
+    saving = threading.Event()
+    finish = threading.Event()
     fake = FastAPI()
 
     def started(repo):
@@ -1667,8 +1669,18 @@ def slice_workflow():
                 views[repo]["slice_stopped"] = False
                 views[repo]["oneshot"]["slices"][1].update(status="active", stopped=None)
                 return run(repo, "build")
-            if action == "rescue" and body == {"digest": "new"}:
-                return started(repo)
+            if action == "rescue":
+                accepted = body == {"digest": "new"}
+                if accepted:
+                    started(repo)
+                else:
+                    legacy["oneshot"]["built_head"] = "c" * 40
+                saving.set()
+                assert await asyncio.to_thread(finish.wait, 15)
+                if accepted:
+                    view = views[repo]
+                    view["oneshot"]["slices"][0]["pr"] = pr(204)
+                    return view
             return JSONResponse({"detail": "체크포인트가 바뀌었습니다. 다시 확인하세요."}, status_code=409)
         return fixture(path, request.method)
 
@@ -1776,16 +1788,34 @@ def slice_workflow():
         rescue.locator("summary").nth(1).click()
         expect(rescue.get_by_text("계약 파일 test_month.rs")).to_be_visible()
         assert not any(repo == "legacy" for repo, _, _ in posted)
-        confirm.click()
-        expect(page.get_by_text("체크포인트가 바뀌었습니다. 다시 확인하세요.")).to_be_visible()
-        expect(confirm).to_have_count(0)
-        assert posted[-1] == ("legacy", "rescue", {"digest": "old"})
-        preview["digest"] = "new"
-        inspect.click()
-        confirm.click()
+        # A refresh that sees a changed target cannot unlock a pending write or replace its answer.
+        for digest, event in (("old", "spec-changed"), ("new", "focus")):
+            saving.clear()
+            finish.clear()
+            with posting(page):
+                confirm.click()
+                try:
+                    assert saving.wait(5)
+                    with page.expect_event("requestfinished", predicate=lambda req: req.url.endswith("/spec/legacy")):
+                        page.evaluate("name => window.dispatchEvent(new Event(name))", event)
+                    page.evaluate("() => new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)))")
+                    assert inspect.count() == 1 and inspect.is_disabled()
+                finally:
+                    finish.set()
+            assert posted[-1] == ("legacy", "rescue", {"digest": digest})
+            if digest == "old":
+                fault = page.get_by_text("체크포인트가 바뀌었습니다. 다시 확인하세요.")
+                expect(fault).to_be_visible()
+                with page.expect_event("requestfinished", predicate=lambda req: req.url.endswith("/spec/legacy")):
+                    refresh()
+                expect(fault).to_be_visible()
+                expect(confirm).to_have_count(0)
+                preview["digest"] = "new"
+                inspect.click()
         expect(rescue).to_have_count(0)
         expect(progress).to_contain_text("직접 머지")
-        assert posted[-1] == ("legacy", "rescue", {"digest": "new"})
+        expect(progress.get_by_role("link", name="PR #204")).to_be_visible()
+        assert sum(repo == "legacy" for repo, _, _ in posted) == 2
     print("PASS: R1 slice DAG and grant, ordered PRs, S5, targeted fix, resume, rescue cancellation, blockers, 409 and retry")
 
 

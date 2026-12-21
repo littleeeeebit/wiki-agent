@@ -724,6 +724,14 @@ On 2026-12-21 the following focused checks ran in the task worktree.
   paths, ordered PR links, the S5 unlock, targeted fixes, resume and rescue
   preview, cancellation, blockers and retry. The progress rows stayed aligned
   without horizontal overflow at 1600 and 400 pixels.
+- During review, `web/tests/oneshot_slice_browser.py` served the built window
+  with the real spec, rescue, measurement and conflict routes. Chromium
+  entered a missing input, started measurement and submitted a ruling on
+  a fresh first slice, a rescued first slice and a targeted fix after S5
+  opened. Worker dispatch was stubbed. The rescued run kept measurement 47
+  in its original history. Separate delayed rescue responses in
+  `web/tests/oneshot_browser.py` checked that a refresh could neither enable
+  another submission early nor hide a refusal or the final PR link.
 
 ## Done when
 

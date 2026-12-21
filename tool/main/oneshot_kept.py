@@ -506,7 +506,7 @@ def shown(spec: dict) -> dict:
              for s in (plan or {}).get("smoke", {}).get("stages", [])]
     return {**extra, "measure": {"plan": plan, "error": error, "runs": runs,
                         "stage_test": stage_summary(stage_test),
-                        "pr": o.get("pr1"), "head": head,
+                        "pr": o.get("pr" if o.get("active_slice") else "pr1"), "head": head,
                         "next": next_step(o), "running": running, "episode_from": o.get("episode_from"),
                         "smoke_status": smoke, **evaluation_view(o, plan or {}, running)}}
 

@@ -293,7 +293,7 @@ function Row({ now, on, pick }: { now: Now; on: boolean; pick: () => void }) {
       <span className="truncate font-mono text-[13px]">{now.name}</span>
       <span className="font-mono text-[11px] tabular-nums text-faint">{done ? '' : `${step + 1}/${all.length}`}</span>
       <span className={cn('col-span-2 truncate text-[12.5px]', now.stopped || now.slice_stopped ? 'text-wait' : 'text-muted-foreground')}>
-        {now.active_slice && `${now.active_slice}${now.slice_stopped ? ' 멈춤' : ''} · `}
+        {now.active_slice && `${now.active_slice}${now.slice_stopped && !now.stopped ? ' 멈춤' : ''} · `}
         {now.stopped ? `멈춤 · ${all[step].label}` : all[step].label}
       </span>
     </button>

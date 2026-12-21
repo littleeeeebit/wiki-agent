@@ -108,24 +108,29 @@ def test_approval_without_evidence_for_each_original_line_is_refused(coverage):
         edit.edited("Run locally.\nKeep clips private.", 30, ask)
 
 
-def test_a_failed_edit_keeps_the_original_and_waits_for_an_explicit_retry(world):  # noqa: F811
-    at("build", stopped={"reason": "block"})
+@pytest.mark.parametrize("sliced", [False, True])
+def test_a_failed_edit_keeps_the_original_and_waits_for_an_explicit_retry(world, sliced):  # noqa: F811
+    stop = {"reason": "block"}
+    if sliced:
+        at("build", active_slice="S1", slices=[{"id": "S1", "stage": "build", "stopped": stop}])
+    else:
+        at("build", stopped=stop)
     held(1000, done=["가" * (stuck.MAX_PROPOSAL + 1)])
     threads = []
     with patch.object(edit.threading.Thread, "start", lambda t: threads.append(t)), \
             patch.object(oneshot, "ask", side_effect=RuntimeError("quota")):
-        edit.schedule("budget", 1000)
+        stuck.shorten("budget", stuck.EditRequest(ts=1000))
         threads[0].run()
-        view = stuck.proposal(oneshot_spec.spec_of("budget"))
+        view = oneshot_spec.view(oneshot_spec.spec_of("budget"))["proposal"]
         assert view["editing"] == "failed" and "quota" in view["edit_error"] and len(view["text"]) > view["limit"]
-        edit.schedule("budget", 1000)
+        stuck.shorten("budget", stuck.EditRequest(ts=1000))
         assert len(threads) == 1
-        edit.schedule("budget", 1000, retry=True)
+        stuck.shorten("budget", stuck.EditRequest(ts=1000, retry=True))
         assert len(threads) == 2
         held(2000, done=["new proposal"])
         threads[1].run()
         fresh = oneshot_spec.spec_of("budget")
-        assert stuck.proposal(fresh)["ts"] == 2000 and "proposal_edit" not in fresh["escalations"][-1]
+        assert oneshot_spec.view(fresh)["proposal"]["ts"] == 2000 and "proposal_edit" not in fresh["escalations"][-1]
 
 
 @pytest.mark.parametrize("length", [12375, 15345, 29999, 30000, 30001])
