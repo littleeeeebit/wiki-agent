@@ -1328,6 +1328,29 @@ def measurement():
         expect(board.get_by_text("관찰한 내용 · 잘림")).to_have_count(1)
         expect(board.get_by_text("원본 “hello”")).to_have_count(1)
         expect(board.locator("p:empty")).to_have_count(0)
+        # A stopped repair can already show a new plan while the failure belongs to the preceding build.
+        for stage in ("build", "review"):
+            stopped = {**repair, "head": "c" * 40, "runs": [{**last, "n": 22}], "tracks": []}
+            views["measure-demo"] = {**view, "stage": stage, "working": None, "measure": stopped,
+                                     "stopped": {"reason": "gate", "detail": "멈춤"}}
+            page.evaluate("window.dispatchEvent(new Event('spec-changed'))")
+            expect(panel).to_contain_text("이전 빌드")
+            expect(first).to_have_attribute("data-state", "root_cause")
+            expect(first).to_be_visible()
+            assert chapter_reads[-1] == "22"
+            views["measure-demo"]["measure"] = {**stopped, "runs": [], "plan": None}
+            page.evaluate("window.dispatchEvent(new Event('spec-changed'))")
+            expect(panel).to_have_count(0)
+        # A committed plan can precede the first successful build. There is no built HEAD to query yet.
+        reads = len(chapter_reads)
+        for stage in ("tests", "build"):
+            initial = {**view["measure"], "plan": PLAN, "runs": [], "running": None,
+                       "smoke_status": [{"id": f"pre-{stage}", "owns": 1, "minutes": 5}]}
+            views["measure-demo"] = {**view, "stage": stage, "working": stage, "measure": initial}
+            page.evaluate("window.dispatchEvent(new Event('spec-changed'))")
+            expect(board.get_by_text(f"pre-{stage}", exact=True)).to_be_visible()
+            expect(panel).to_have_count(0)
+            assert len(chapter_reads) == reads
         for stage, status, label, reason in [
             ("measure", "ready", "실측 대기", None), ("measure", "stopped", "멈춤", "measure"),
             ("measure", "stale", "재실측 필요", "measure"), ("build", "stopped", "멈춤", "gate"),

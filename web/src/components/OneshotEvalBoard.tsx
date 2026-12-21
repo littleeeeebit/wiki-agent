@@ -165,10 +165,11 @@ export function OneshotEvalBoard({ view, act, busy, action }: {
 }) {
   const [selected, select] = useState('')
   const m = view.measure
-  if (!m || (!m.tracks && view.stage !== 'measure')) return null
+  if (!m || (!m.plan && !m.runs.length && !m.running)) return null
   const tracks = m.tracks ?? []
-  const repairing = (view.working === 'build' || view.working === 'research') && !!m.runs.length
-  const pipeline = (view.stage === 'measure' || repairing) && !!m.head && !!(m.plan || m.runs.length || m.running)
+  const pipeline = ['tests', 'build', 'measure', 'review'].includes(view.stage) && !!m.head
+    && (view.stage === 'measure' || !!m.runs.length || !!m.running)
+  const showLast = view.stage === 'build' || view.stage === 'review' || view.working === 'build' || view.working === 'research'
   const last = m.runs.at(-1)
   const cut = m.cut_measures?.at(-1)
   const hasActiveCut = cut?.head === m.head && (!last || cut.ts > last.ts)
@@ -224,9 +225,9 @@ export function OneshotEvalBoard({ view, act, busy, action }: {
       {' '}{m.stage_test.input_error?.why || m.stage_test.error}
     </p>}
     {pipeline && <OneshotChapters repo={view.repo} head={m.head} episode={track?.id}
-      runN={m.running?.n ?? ((repairing || last?.head === m.head) && !hasActiveCut ? last?.n ?? null : null)}
+      runN={m.running?.n ?? ((showLast || last?.head === m.head) && !hasActiveCut ? last?.n ?? null : null)}
       live={view.working === 'measure'} missingInputs={m.plan?.inputs.some(x => !x.given)}
-      locked={!!view.working || !m.plan || waiting} />}
+      locked={view.stage !== 'measure' || !!view.working || !m.plan || waiting} />}
     <details open={!pipeline}><summary className="cursor-pointer px-4 py-2">사전 테스트 · 평가 근거 · 주인 승인 기록</summary>
     <div className="grid gap-px border-t border-border bg-border *:bg-card @min-[40rem]:grid-cols-[1fr_1.45fr_1fr]">
       <Checks measure={m} />

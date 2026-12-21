@@ -14,7 +14,7 @@ from common import errorlog
 
 from . import architecture, oneshot_chapter_engine as engine, oneshot_front, oneshot_measure_plan, oneshot_spec, runtime, specs
 from . import oneshot_pipeline_map as pipeline_map
-from .oneshot_pipeline_map import korean, slug, validate
+from .oneshot_pipeline_map import korean, saved, slug, validate
 
 lock = threading.Lock()
 states = {}
@@ -38,7 +38,8 @@ def diagram(rows):
     for row in rows:
         for parent in row.get("depends_on", []):
             if parent in ids:
-                lines.append(f'  {slug(parent)} -->|"{label(row.get("flow", "처리 결과"))}"| {slug(row["id"])}')
+                flow = row.get("edge_flows", {}).get(parent, row.get("flow", "처리 결과"))
+                lines.append(f'  {slug(parent)} -->|"{label(flow)}"| {slug(row["id"])}')
     return "\n".join(lines) + "\n"
 
 
@@ -48,15 +49,22 @@ def episode_title(episode):
 
 def overview(relevant):
     parents = {r["id"]: r.get("parent") or r["id"] for r in relevant}
-    top = {r["id"]: {**r, "depends_on": []} for r in relevant if not r.get("parent")}
+    top = {r["id"]: {**r, "depends_on": [], "edge_flows": {}} for r in relevant if not r.get("parent")}
     for row in relevant:
         target = parents[row["id"]]
         if target not in top:
             continue
         deps = top[target]["depends_on"]
+        flows = top[target]["edge_flows"]
         for dep in row.get("depends_on", []):
-            if dep in parents and parents[dep] != target and parents[dep] not in deps:
-                deps.append(parents[dep])
+            source = parents.get(dep)
+            if not source or source == target:
+                continue
+            if source not in deps:
+                deps.append(source)
+            flow = row.get("edge_flows", {}).get(dep)
+            if flow and (row["id"] == target or source not in flows):
+                flows[source] = flow
     return top
 
 
@@ -71,6 +79,21 @@ def pages(rows, plan):
                 yield dict(episode=key, parent=parent, title=top[parent]["title"] if parent else episode_title(e),
                            diagram=diagram(group), ids=[r["id"] for r in group],
                            nodes={slug(r['id']): r['id'] for r in group})
+
+
+def install(base, target):
+    # Windows cannot replace a populated directory. Keep the old snapshot recoverable until the swap succeeds.
+    if not target.exists():
+        base.replace(target)
+        return
+    backup = target.with_name(f".pipeline-{base.parent.name}")
+    target.rename(backup)
+    try:
+        base.replace(target)
+    except OSError:
+        backup.rename(target)
+        raise
+    shutil.rmtree(backup, ignore_errors=True)
 
 
 def publish(target, rows, plan):
@@ -95,8 +118,8 @@ def publish(target, rows, plan):
                 folder /= page["parent"]
             description = "\n\n".join(f"## {by_id[k]['title']}\n\n{by_id[k]['description']}" for k in page["ids"])
             write(folder, page["title"], description, page["diagram"])
-        (base / "bindings.json").write_text(json.dumps({"nodes": rows}, ensure_ascii=False, indent=2), encoding="utf8")
-        base.replace(target)
+        (base / "bindings.json").write_text(pipeline_map.bindings(rows), encoding="utf8")
+        install(base, target)
 
 
 def bound(spec, head, plan):
@@ -104,22 +127,23 @@ def bound(spec, head, plan):
 
 
 def previous_head(spec, head, target):
-    previous = next((m["head"] for m in reversed(spec["oneshot"].get("measures") or [])
-                     if m.get("head") != head and (prior := snapshot(spec, m.get("head"))) and
-                     (prior / "bindings.json").exists()), None)
-    if not previous and target.parent.parent.exists():
-        snapshots = [p for p in target.parent.parent.glob("*/pipeline/bindings.json")
-                     if snapshot(spec, p.parents[1].name) and p.parents[1].name != head]
-        if snapshots:
-            previous = max(snapshots, key=lambda p: p.stat().st_mtime).parents[1].name
-    return previous
+    for run in reversed(spec["oneshot"].get("measures") or []):
+        prior = run.get("head")
+        if prior != head and saved(snapshot(spec, prior)):
+            return prior
+    files = target.parent.parent.glob("*/pipeline/bindings.json")
+    for path in sorted(files, key=lambda p: p.stat().st_mtime, reverse=True):
+        prior = path.parents[1].name
+        if prior != head and saved(snapshot(spec, prior)):
+            return prior
+    return None
 
 
 def changes(root, spec, head, target):
     previous = previous_head(spec, head, target)
     if not previous:
         return [], [], set()
-    old = engine.document(snapshot(spec, previous), "bindings.json").get("nodes", [])
+    old = saved(snapshot(spec, previous)).get("nodes", [])
     diff = specs.sh(["git", "diff", "--name-only", "--no-renames", "-z", previous, head], root)
     if diff.returncode:
         return [], [], set()
@@ -144,6 +168,15 @@ def update_nodes(old, reply, allowed):
     return list(merged.values())
 
 
+def proposed(root, model, effort, ask, old, allowed, plan):
+    reply = architecture.answered(root, model, effort, runtime.stopping,
+                                  json.dumps(ask, ensure_ascii=False), "oneshot-pipeline")
+    try:
+        return validate(update_nodes(old, reply, allowed), plan)
+    except (KeyError, TypeError, ValueError) as exc:
+        raise architecture.Invalid(str(exc)) from exc
+
+
 def generate(spec, head, plan, model, effort):
     root, target = Path(spec["worktree"]), snapshot(spec, head)
     if not plan:
@@ -151,24 +184,26 @@ def generate(spec, head, plan, model, effort):
     if plan.get("display_only"):
         return
     old, files, touched = changes(root, spec, head, target)
-    nodes = old
-    if not old or touched:
-        allowed = touched | {r["id"] for r in old if touched.intersection(r["depends_on"])}
-        ask = dict(changed=files, existing=[r["id"] for r in old], affected=[r for r in old if r["id"] in allowed])
-        # Repair and publication can already be on a different commit when the owner opens the run.
-        with tempfile.TemporaryDirectory() as temp:
-            oneshot_front.unpacked(root, Path(temp), head, include=lambda p: not architecture.read_tools.private(p))
-            reply = architecture.answered(Path(temp), model, effort, runtime.stopping,
-                                          json.dumps(ask, ensure_ascii=False), "oneshot-pipeline")
-        nodes = update_nodes(old, reply, allowed)
-    publish(target, validate(nodes, plan), plan)
+    if old and not touched:
+        return publish(target, validate(old, plan), plan)
+    allowed = touched | {r["id"] for r in old if touched.intersection(r["depends_on"])}
+    ask = dict(changed=files, existing=[r["id"] for r in old], affected=[r for r in old if r["id"] in allowed])
+    # Use the same committed sources for the initial answer and its single correction.
+    with tempfile.TemporaryDirectory() as temp:
+        oneshot_front.unpacked(root, Path(temp), head, include=lambda p: not architecture.read_tools.private(p))
+        try:
+            rows = proposed(Path(temp), model, effort, ask, old, allowed, plan)
+        except architecture.Invalid as exc:
+            ask["rejected"] = str(exc)
+            rows = proposed(Path(temp), model, effort, ask, old, allowed, plan)
+    publish(target, rows, plan)
 
 
 def ensure(spec, head, plan):
     target = snapshot(spec, head)
     if not target or not spec.get("worktree") or (plan or {}).get("display_only"):
         return "fallback"
-    if (target / "bindings.json").is_file():
+    if saved(target):
         return "ready"
     try:
         settings = architecture.settings()
@@ -183,7 +218,7 @@ def ensure(spec, head, plan):
         state, choice, retry = states.get(target, (None, None, 0))
         if state == "generating" or (choice == (model, effort) and time.monotonic() < retry):
             return state
-        if (target / "bindings.json").is_file():
+        if saved(target):
             return "ready"
         states[target] = ("generating", (model, effort), 0)
         try:
@@ -210,7 +245,7 @@ def run(target, spec, head, plan, model, effort):
 def sync(spec):
     """Only while the README turn holds the worktree. Never replace existing documentation."""
     source = snapshot(spec, spec["oneshot"].get("built_head"))
-    if not source or not engine.safe_file(source, "bindings.json"):
+    if not saved(source):
         return ""
     root = Path(spec["worktree"])
     target = oneshot_spec.within(root.resolve(), ".omm", "pipeline")

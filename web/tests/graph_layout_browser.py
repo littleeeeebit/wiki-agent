@@ -16,6 +16,16 @@ def test_layout_follows_edges(screen, width, height):
     graphs = {
         "parallel": ("receive --> pack; receive --> inspect; pack --> ship; inspect --> ship", [1, 2, 1]),
         "serial": ("receive --> pack; pack --> inspect; inspect --> ship; ship --> receive", [1, 1, 1, 1]),
+        "join": ('receive -->|"원본 데이터"| pack; receive -->|"검사 대상"| inspect; '
+                     'pack -->|"포장 결과"| ship; inspect -->|"검사 결과"| ship', [1, 2, 1]),
+        "pair": ('receive -->|"입력 데이터"| ship', [2]),
+        "four": ("receive --> pack; pack --> inspect; inspect --> ship", [2, 2]),
+        "short": ('receive -->|"원본 데이터"| pack; pack -->|"검사 결과"| ship', [3]),
+        "wrapped": ('receive -->|"원본 영상"| split; split -->|"분리된 배경음 스템"| translate; '
+                    'translate -->|"화자에 맞게 번역한 한국어 대사"| synth; synth -->|"합성 음성"| mix; '
+                    'mix -->|"최종 영상"| ship', [3, 3]),
+        "feedback": ('receive --> pack; pack --> inspect; inspect --> ship; '
+                   'ship -->|"검사 후 다시 전달하는 원본 데이터"| receive', [1, 1, 1, 1]),
     }
     nodes = [
         {"path": name, "diagram": f"graph LR; {edges};", "description": name, "note": "정비 메모"}
@@ -46,33 +56,45 @@ def test_layout_follows_edges(screen, width, height):
     expect(native).to_contain_text("입력 확인", timeout=15000)
     expect(page.get_by_text("단계별 결과를 확인합니다.")).to_be_visible()
     assert not any("입력 확인" in s or "원본 데이터" in s or "실측 파이프라인" in s or "단계별 결과" in s for s in translated)
-    for name, (_, ranks) in graphs.items():
+    for name, (edges, ranks) in graphs.items():
         page.get_by_label("구조 보기", exact=True).select_option(name)
         panel = page.get_by_role("group", name=f"{name} 구조 도표", exact=True)
         if width == 375:
-            expect(panel.locator("button[data-kind]")).to_have_count(4)
+            expect(panel.locator("button[data-kind]")).to_have_count(sum(ranks))
             page.get_by_text("전체 그림 보기", exact=True).click()
-        expect(panel.locator("path.flowchart-link")).to_have_count(4)
+        expect(panel.locator("path.flowchart-link")).to_have_count(edges.count("-->"))
         cards = panel.locator("g.node[data-kind]")
-        expect(cards).to_have_count(4)
+        expect(cards).to_have_count(sum(ranks))
         expect(cards.first).to_be_in_viewport()
-        page.wait_for_function("""({name, ranks}) => {
+        # A translation refresh can remount the SVG. Read all geometry in the same frame.
+        boxes, labels, bounds = page.wait_for_function("""({name, count}) => {
             const svg = document.querySelector('[aria-label="' + name + ' 구조 도표"] svg')
             if (!svg?.viewBox.baseVal.width) return false
-            const nodes = [...svg.querySelectorAll("g.node[data-kind]")]
-            const rows = new Map()
-            for (const node of nodes) {
-                const rect = node.getBoundingClientRect()
-                if (!rect.width || !rect.height) return false
-                const y = Math.round(rect.top)
-                rows.set(y, (rows.get(y) ?? 0) + 1)
-            }
-            return [...rows].sort(([a], [b]) => a-b).map(([,n]) => n).join() === ranks.join()
-        }""", arg={"name": name, "ranks": ranks})
-        boxes = cards.evaluate_all("nodes => nodes.map(n => n.getBoundingClientRect().toJSON())")
+            const rects = selector => Array.from(svg.querySelectorAll(selector), e => ({
+                ...e.getBoundingClientRect().toJSON(), id: e.dataset.node
+            })).filter(r => r.width && r.height)
+            const boxes = rects("g.node[data-kind]")
+            if (boxes.length !== count) return false
+            const v = svg.viewBox.baseVal, m = svg.getScreenCTM()
+            const bounds = [new DOMPoint(v.x,v.y), new DOMPoint(v.x+v.width,v.y+v.height)]
+                .map(p => p.matrixTransform(m)).map(p => [p.x,p.y])
+            return [boxes, rects("g.edgeLabel rect.background"), bounds]
+        }""", arg={"name": name, "count": sum(ranks)}).json_value()
         rows = Counter(round(box["top"]) for box in boxes)
-        assert [rows[y] for y in sorted(rows)] == ranks
-        assert name in translated
-        for a, b in combinations(boxes, 2):
+        assert [rows[y] for y in sorted(rows)] == ranks, (name, boxes)
+        if name in ("serial", "parallel"):
+            assert name in translated
+        assert len(labels) == edges.count('-->|')
+        for label in labels:
+            assert bounds[0][0] <= label["left"] < label["right"] <= bounds[1][0]
+            assert bounds[0][1] <= label["top"] < label["bottom"] <= bounds[1][1]
+        for a, b in combinations([*boxes, *labels], 2):
             assert (a["right"] <= b["left"] or b["right"] <= a["left"]
-                    or a["bottom"] <= b["top"] or b["bottom"] <= a["top"])
+                    or a["bottom"] <= b["top"] or b["bottom"] <= a["top"]), (name, a, b)
+        if name in ("short", "wrapped"):
+            positions = {box["id"]: box["left"] for box in boxes}
+            xs = [positions[node] for node in (["receive", "pack", "ship"] if name == "short" else
+                                               ["receive", "split", "translate", "synth", "mix", "ship"])]
+            assert xs[0] < xs[1] < xs[2]
+            if name == "wrapped":
+                assert xs[2] == pytest.approx(xs[3]) and xs[3] > xs[4] > xs[5]

@@ -84,6 +84,160 @@ def test_ad_history_does_not_check_new_contract(api, monkeypatch):  # noqa: F811
     assert client.get(BASE + "?run_n=11").status_code == 200
 
 
+def mapped_node(key, episode, metrics=(), deps=(), **extra):
+    return dict(id=key, episode=episode, title="처리 단계", description="단계별 처리", flow="입력 자료",
+                metrics=list(metrics), depends_on=list(deps), **extra)
+
+
+def mapped_plan(episode, rows):
+    keys = [key for r in rows for key in r["metrics"]]
+    return dict(episodes=[dict(id=episode, metrics=keys)], metrics=[dict(id=k) for k in keys])
+
+
+def test_library_v1_regenerates_once_with_correction(tmp_path, monkeypatch):
+    monkeypatch.setattr(specs, "SPECS", tmp_path / "raw")
+    head = "a" * 40
+    spec = dict(repo="library-book-agent", worktree=str(tmp_path), oneshot=dict(measures=[dict(head=head)]))
+    rows = [mapped_node("reading-record", "core", ["book_metadata_filled"]),
+            mapped_node("catalog-search", "core", ["catalog_exact_match_first"]),
+            mapped_node("recommendation-cards", "core", ["recommendation_cards_ready"], ["reading-record"]),
+            mapped_node("nonfiction-record-cards", "core", ["nonfiction_record_and_card"], ["recommendation-cards"]),
+            mapped_node("embedding-search", "core", ["embedding_local_index", "embedding_api_probe"], ["reading-record"])]
+    plan = mapped_plan("core", rows)
+    wrapped = [mapped_node("core", "core")] + [dict(r, parent="core", depends_on=r["depends_on"] or ["core"])
+                                               for r in rows]
+    with pytest.raises(ValueError, match="single wrapper") as failure:
+        pipeline.validate(wrapped, plan)
+    target = pipeline.snapshot(spec, head)
+    target.mkdir(parents=True)
+    bindings = target / "bindings.json"
+    # Even a structurally valid unversioned map must be regenerated, including its on-disk diagrams.
+    bindings.write_text(json.dumps(dict(nodes=rows)), encoding="utf8")
+    (target / "old.mmd").touch()
+    assert pipeline.bound(spec, head, plan) is plan
+    assert pipeline.previous_head(spec, "b" * 40, target) is None
+    asks = []
+    def answer(root, model, effort, halt, ask, prompt):
+        asks.append(json.loads(ask))
+        return dict(nodes=wrapped if len(asks) == 1 else rows)
+    monkeypatch.setattr(oneshot_front, "unpacked", lambda *a, **kw: None)
+    monkeypatch.setattr(pipeline.architecture, "settings", lambda: dict(omm_model="model", omm_effort="high"))
+    monkeypatch.setattr(pipeline.architecture, "answered", answer)
+    done = threading.Event()
+    run = pipeline.run
+    def finished(*args):
+        run(*args)
+        done.set()
+    monkeypatch.setattr(pipeline, "run", finished)
+    assert pipeline.ensure(spec, head, plan) == "generating"
+    assert done.wait(10)
+    assert pipeline.ensure(spec, head, plan) == "ready"
+    assert len(asks) == 2 and asks[1] == {**asks[0], "rejected": str(failure.value)}
+    assert json.loads(bindings.read_text(encoding="utf8"))["schema_version"] == 2
+    assert not (target / "old.mmd").exists() and not list(target.parent.glob(".pipeline-*"))
+    assert pipeline.previous_head(spec, "b" * 40, target) == head
+    bound = pipeline.bound(spec, head, plan)
+    assert bound["mapped"] and len(next(pipeline.pages(bound["chapters"], plan))["ids"]) == 5
+    assert "reading-record -->" in (target / "core/diagram.mmd").read_text(encoding="utf8")
+
+
+def test_snapshot_swap_failure_restores_original(tmp_path, monkeypatch):
+    target = tmp_path / "pipeline"
+    target.mkdir()
+    (target / "bindings.json").write_text("{}", encoding="utf8")
+    def fail(base, dest):
+        assert dest == target and not target.exists()
+        raise PermissionError
+    monkeypatch.setattr(type(target), "replace", fail)
+    with pytest.raises(PermissionError):
+        pipeline.publish(target, [mapped_node("single", "video")], video())
+    assert (target / "bindings.json").read_text(encoding="utf8") == "{}"
+
+
+@pytest.mark.parametrize("bad", ["가" * 29, "입력 → 출력", "입력 -> 출력", "English", 42])
+def test_flow_checks_and_join_labels(bad):
+    rows = [mapped_node("voice", "video"), mapped_node("background", "video"),
+            mapped_node("mix", "video", deps=["voice", "background"], edge_flows={"voice": "합성 음성"})]
+    rows[-1]["flow"] = "가" * 28
+    drawing = pipeline.diagram(pipeline.validate(rows, video()))
+    assert 'voice -->|"합성 음성"| mix' in drawing
+    assert f'background -->|"{"가" * 28}"| mix' in drawing
+    for override in [dict(flow=bad), dict(edge_flows={"voice": bad}), dict(edge_flows=[]),
+                     dict(edge_flows={"unknown": "원본 영상"})]:
+        with pytest.raises(ValueError):
+            pipeline.validate([*rows[:2], {**rows[-1], **override}], video())
+
+
+@pytest.mark.parametrize("child_first", [True, False])
+@pytest.mark.parametrize("child_label", [{}, {"receive": "세부 음성"}])
+def test_overview_prefers_parent_label_on_shared_edge(child_first, child_label):
+    source = mapped_node("receive", "video")
+    parent = mapped_node("convert", "video", deps=["receive"], edge_flows={"receive": "원본 음성"})
+    child = mapped_node("extract", "video", deps=["receive"], parent="convert", edge_flows=child_label)
+    rows = [source, child, parent] if child_first else [source, parent, child]
+    drawing = next(pipeline.pages(rows, video()))["diagram"]
+    assert drawing.count("receive -->") == 1
+    assert 'receive -->|"원본 음성"| convert' in drawing
+    parent.pop("edge_flows")
+    assert pipeline.overview(rows)["convert"]["edge_flows"] == child_label
+
+
+def test_vtuber_terminal_metrics_and_conversion_drilldown():
+    groups = [
+        ("setup", "setup_ready setup_progress_shown"),
+        ("account-settings", "gemini_key_saved base_account_signed_in web_linked model_switched model_switched_linked"),
+        ("receiving", ""),
+        ("speaker-analysis", "video_speakers_at_start video_speakers video_speakers_added_later"),
+        ("conversion", ""),
+        ("playback-output", "video_playing video_compare_available video_output_covered_ratio video_played_to_end "
+         "video_clip video_korean_ratio video_japanese_segments video_voice_length_match video_original_voice_left "
+         "video_left_utterances_ratio video_unvoiced_utterances_ratio video_name_calls_ratio video_overlap_two_voices_ratio "
+         "video_broken_ratio video_laugh_kept_ratio video_excited_voice_ratio video_silent_segments video_seam_faults "
+         "video_download_whole"),
+    ]
+    rows = []
+    for key, metrics in groups:
+        rows.append(mapped_node("video-" + key, "video", metrics.split(), [rows[-1]["id"]] if rows else []))
+    plan = mapped_plan("video", rows)
+    with pytest.raises(ValueError, match="video-playback-output.*60%"):
+        pipeline.validate(rows, plan)
+    output = rows[-1]["metrics"]
+    runners = [("separate_tiger", [], ["original_voice_left"]), ("separate_bsrnn", [], ["left_utterances_ratio"]),
+               ("overlap", ["separate-tiger"], ["overlap_two_voices_ratio"]),
+               ("extract", ["separate-bsrnn", "overlap"], ["unvoiced_utterances_ratio"]),
+               ("synth_index_tts2", ["extract"], ["voice_length_match", "laugh_kept_ratio"]),
+               ("seed_vc", ["synth-index-tts2"], ["excited_voice_ratio", "broken_ratio"])]
+    for runner, deps, scores in runners:
+        metrics = ["video_" + score for score in scores]
+        for key in metrics:
+            output.remove(key)
+        rows.append(mapped_node(runner.replace("_", "-"), "video", metrics, deps,
+                                parent="video-conversion", task_patterns=["stage:" + runner]))
+    top, detail = pipeline.pages(pipeline.validate(rows, plan), plan)
+    assert len(top["ids"]) == len(detail["ids"]) == 6 and detail["parent"] == "video-conversion"
+    assert detail["diagram"].count("| extract\n") == 2
+
+
+def test_terminal_threshold_excludes_setup_and_account():
+    rows = [mapped_node("setup", "video"), mapped_node("account", "video", deps=["setup"]),
+            mapped_node("convert", "video", deps=["account"]),
+            mapped_node("output", "video", [f"score_{i}" for i in range(10)], ["convert"])]
+    plan = mapped_plan("video", rows)
+    rows[2]["metrics"] = rows[3]["metrics"][:3]
+    del rows[3]["metrics"][:3]
+    pipeline.validate(rows, plan)
+    rows[0]["metrics"] = rows[2].pop("metrics")
+    with pytest.raises(ValueError, match="60%"):
+        pipeline.validate(rows, plan)
+    readings = rows[3]["metrics"]
+    pipeline.validate([*rows[:3], dict(rows[3], metrics=[]),
+                       mapped_node("play", "video", readings[:3], parent="output"),
+                       mapped_node("download", "video", readings[3:], parent="output")], plan)
+    rows[0]["metrics"].append(rows[3]["metrics"].pop())
+    pipeline.validate(rows, plan)
+    pipeline.validate([mapped_node("atomic", "video")], plan)
+
+
 def test_snapshot_incremental_and_read_only(tmp_path, monkeypatch):
     monkeypatch.setattr(specs, "SPECS", tmp_path / "raw")
     tree = tmp_path / "product"
