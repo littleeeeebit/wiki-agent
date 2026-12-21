@@ -114,6 +114,7 @@ def oneshot_base(tmp_path_factory):
     tree = tmp_path_factory.mktemp("oneshot-base")
     identity = {f"GIT_{who}_{what}": value for who in ("AUTHOR", "COMMITTER")
                 for what, value in (("NAME", "Oneshot test"), ("EMAIL", "oneshot@example.test"))}
-    for args in (["init", "-b", oneshot.BRANCH], ["commit", "--allow-empty", "-m", "base"]):
+    for args in (["init", "-b", oneshot.BRANCH], ["config", "--local", "maintenance.auto", "false"],
+                 ["commit", "--allow-empty", "-m", "base"]):
         subprocess.run(["git", *args], cwd=tree, env={**os.environ, **identity}, check=True, capture_output=True)
     return tree, identity

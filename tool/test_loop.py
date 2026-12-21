@@ -247,6 +247,9 @@ def template(tmp_path_factory):
     origin = top / "origin.git"
     subprocess.run(["git", "init", "-q", "--bare", "-b", "main", str(origin)], check=True)
     repo = _repo(top)
+    # These disposable repositories never grow enough to need Git's per-fetch, commit or push upkeep.
+    git(repo, "config", "--local", "maintenance.auto", "false")
+    git(origin, "config", "--local", "receive.autoGC", "false")
     (repo / "gate.py").write_text("import os, sys\nsys.exit(1 if os.path.exists('broken') else 0)\n", encoding="utf-8")
     (repo / ".wiki").mkdir()
     (repo / ".wiki/adapter.toml").write_text(f'[slots]\ngate_cmd = "{GATE}"\n', encoding="utf-8")
@@ -281,6 +284,19 @@ def world(tmp_path, template):
             running.stop()
             running.thread.join(10)
         work.close_all()
+
+
+def test_disposable_git_round_trip_starts_no_housekeeping(world, monkeypatch):
+    trace = world.tmp / "git-events.jsonl"
+    monkeypatch.setenv("GIT_TRACE2_EVENT", trace.as_posix())
+    head = commit(world.repo, "sample.txt")
+    git(world.repo, "push", "-q", "origin", "main")
+    git(world.repo, "fetch", "-q", "origin")
+    assert git(world.origin, "rev-parse", "main") == head
+    events = map(json.loads, trace.read_text(encoding="utf-8").splitlines())
+    commands = {event["name"] for event in events if event["event"] == "cmd_name"}
+    assert {"commit", "push", "fetch"} <= commands
+    assert not commands.intersection({"gc", "maintenance"})
 
 
 def pr_spec(w, name: str, n: int, file: str = "", **extra) -> dict:
