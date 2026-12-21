@@ -412,6 +412,33 @@ def test_evaluation_view_during_build_and_repair(plan_only, monkeypatch):
     assert view["cut_measures"][0]["episode"] == "total" and "private" not in str(view["cut_measures"])
 
 
+def test_ai_policy_applies_to_existing_plan_and_retires_pending_pass(at_measure):
+    head = o()["built_head"]
+    oneshot_spec.saved("budget", oneshot={"measures": [{"n": 1, "mode": "auto", "status": "passed", "head": head}]})
+    with pytest.raises(HTTPException) as stale:
+        measure.ai_evaluation("budget", measure.AiEvaluation(head="old", policy="off"))
+    assert stale.value.status_code == 409
+    for policy in ("off", "on", "auto"):
+        view = measure.ai_evaluation("budget", measure.AiEvaluation(head=head, policy=policy))
+        assert view["oneshot"]["ai_eval"] == o()["ai_eval"] == policy
+        assert view["measure"]["runs"][-1]["status"] == "stale" and view["measure"]["next"] == "auto"
+    oneshot_spec.saved("budget", oneshot={"working": "measure"})
+    with pytest.raises(HTTPException) as busy:
+        measure.ai_evaluation("budget", measure.AiEvaluation(head=head, policy="off"))
+    assert busy.value.status_code == 409
+
+
+def test_ai_policy_resets_failed_measurement_budget_only_on_change(at_measure):
+    head = o()["built_head"]
+    oneshot_spec.saved("budget", oneshot={"measures": [{"n": 3, "mode": "auto", "status": "failed", "head": head}],
+                                         "measure_fails": 3, "measure_fails_seen": ["previous"], "episode_from": "total"})
+    measure.ai_evaluation("budget", measure.AiEvaluation(head=head, policy="auto"))
+    assert o()["measure_fails"] == 3 and o()["measure_fails_seen"] == ["previous"]
+    measure.ai_evaluation("budget", measure.AiEvaluation(head=head, policy="off"))
+    assert o()["measure_fails"] == 0 and o()["measure_fails_seen"] == []
+    assert o()["measure_restart_after"] == 3 and o()["episode_from"] is None
+
+
 def test_repair_board_uses_the_plan_revision_and_falls_back_to_the_last_build(at_measure):
     tree, _ = at_measure
     built = o()["built_head"]
@@ -428,6 +455,8 @@ def test_repair_board_uses_the_plan_revision_and_falls_back_to_the_last_build(at
     view = measure.shown(spec())
     assert "measure_secrets" not in view and view["measure"]["head"] == built
     assert view["measure"]["tracks"][0]["minutes"] == 1 and view["measure"]["smoke_status"][0]["id"] == "total"
+    updated = measure.ai_evaluation("budget", measure.AiEvaluation(head=view["measure"]["head"], policy="off"))
+    assert updated["oneshot"]["ai_eval"] == "off" and updated["measure"]["head"] == built
 
 
 @pytest.mark.parametrize("state, expected", [

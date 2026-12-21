@@ -735,6 +735,24 @@ def test_the_measurement_plan_is_judged_for_the_active_slice(sliced):
         plans.checked(other, raw, ns.repo)
 
 
+def test_ai_policy_is_shared_but_only_the_active_slice_retires_its_result(sliced, monkeypatch):
+    from test_oneshot_build import free_port, measure_plan
+
+    run = {"n": 1, "head": sliced.base, "status": "passed", "mode": "auto"}
+    save_slice("budget", "S1", stage="measure", built_head=sliced.base, measures=[run], measure_fails=2)
+    plan = measure_plan(free_port())
+    plan["episodes"][0]["evaluation"] = {"target": "text"}
+    monkeypatch.setattr(oneshot_measure, "planned", lambda tree, spec, head: oneshot_measure_plan.checked(plan, spec, tree))
+    body = oneshot_measure.AiEvaluation(head=sliced.base, policy="on")
+    view = oneshot_measure.ai_evaluation("budget", body)
+    assert view["measure"]["plan"]["episodes"][0]["evaluation"]["gate"] == "ai"
+    raw = oneshot_spec.raw("budget")
+    active = oneshot_slice.find(raw, "S1")
+    assert active["measures"][-1]["status"] == "stale" and active["measure_fails"] == 0
+    assert not raw["oneshot"].get("measures") and "ai_eval" not in active
+    assert oneshot_slice.view(raw, "S2")["ai_eval"] == "on"
+
+
 def test_evaluation_reads_only_the_active_slices_smoke_and_listening_history(sliced, monkeypatch):
     from main import oneshot_episode_listen, oneshot_smoke
     from test_oneshot_build import free_port, measure_plan

@@ -308,6 +308,12 @@ script drives, so the window shows what the script does.
     - `gate` defaults to `metrics` for numbers and `ai` for media. Use `owner`
       to wait for the owner's decision or `ai_owner` on media to ask only
       after the evaluator passes it. A rejection includes the owner's reason.
+    - Use metrics for data and API checks. Use text when the owner needs a
+      retained text result. Automatic mode skips AI scoring for text, including
+      its minimum score, and keeps AI gates for audio, video, images and UI.
+      The owner can enable all declared AI gates or disable final eye and ear
+      checks for the project. Always produce the declared evidence. Numeric
+      checks, in-product ad inspections and owner approvals still run.
     - `criteria` holds up to 12 project-specific checks of up to 300 characters
       each. Set these for custom video scoring. The default video rubric covers
       the five dimensions above. Use `min_score` (integer 1–5) to require each

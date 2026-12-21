@@ -15,7 +15,8 @@ const VIDEO = /\.(mp4|webm)$/i
  *  measurement, running or waiting. */
 export function Owner({ repo, view, busy, act }: { repo: string; view: SpecView; busy: boolean; act: Act }) {
   if (view.stage === 'conflict') return <Conflicts repo={repo} view={view} busy={busy} act={act} />
-  if (view.working) return <Track view={view} halt={<Measuring repo={repo} view={view} busy={busy} act={act} />} />
+  if (view.working) return <Track view={view} act={view.working === 'measure' ? undefined : act} busy={busy}
+    halt={<Measuring repo={repo} view={view} busy={busy} act={act} />} />
   return <Measure repo={repo} view={view} busy={busy} act={act} />
 }
 
@@ -40,6 +41,7 @@ function Measure({ repo, view, busy, act }: { repo: string; view: SpecView; busy
   const review = m.next === 'review'
   const missing = failed || review ? [] : m.plan?.inputs.filter((x) => !x.given) ?? []
   const owner = m.next === 'owner'
+  const policy = view.oneshot.ai_eval ?? 'auto'
   return (
     <div className={PAD}>
       <header className="flex flex-col gap-1">
@@ -49,7 +51,7 @@ function Measure({ repo, view, busy, act }: { repo: string; view: SpecView; busy
           {m.pr && <> 코드는 <a className="underline" href={m.pr.url} target="_blank" rel="noreferrer">PR #{m.pr.number}</a> 초안에 올라가 있다.</>}
         </p>
       </header>
-      <OneshotEvalBoard view={view} />
+      <OneshotEvalBoard view={view} act={act} busy={busy} />
       {view.stopped && (
         <p role="alert" className="rounded-md bg-wait/10 px-3 py-2">{view.stopped.detail}</p>
       )}
@@ -84,10 +86,10 @@ function Measure({ repo, view, busy, act }: { repo: string; view: SpecView; busy
             <p>{m.plan.app ? '자동 실측과 직접 실측 모두 내 화면에 실제 PC 프로그램 창이 뜬다. 빌드 검사 창은 보이지 않는다.'
               : '서버가 이 PC 에서 백엔드를 띄워 사람이 필요 없는 항목을 혼자 잰다.'}
               {' '}통과하지 못한 항목은 빌드 에이전트가 고치고 서버가 다시 잰다. 이미 주인 승인을 받았다면 통과 후 바로 리뷰로 넘어간다.
-              {m.plan.listen && !m.plan.episodes.some(e => e.evaluation) && ('silent' in m.plan.listen
+              {policy !== 'off' && m.plan.listen && !m.plan.episodes.some(e => e.evaluation) && ('silent' in m.plan.listen
                 ? ` 결과물에 소리가 없어 귀가 듣지 않는다 — ${m.plan.listen.silent}`
                 : ' 결과물의 소리는 서버의 귀가 처음부터 끝까지 듣고, 귀가 들은 큰 문제도 실패로 센다.')}
-              {m.plan.watch && !m.plan.episodes.some(e => e.evaluation) && ('no_video' in m.plan.watch
+              {policy !== 'off' && m.plan.watch && !m.plan.episodes.some(e => e.evaluation) && ('no_video' in m.plan.watch
                 ? ` 결과물에 영상이 없어 눈이 보지 않는다 — ${m.plan.watch.no_video}`
                 : ` 서버의 눈이 ${m.plan.watch.what} 영상을 보고, 시각적 근거가 있는 큰 문제도 실패로 센다.`)}</p>
           )}
@@ -101,7 +103,7 @@ function Measure({ repo, view, busy, act }: { repo: string; view: SpecView; busy
               const retry = rule.retry
               return <li key={id}><strong>{id}</strong> · {what}
                 <p>{({ metrics: '수치', text: '글', image: '이미지', ui: '화면', video: '영상', audio: '음성', video_audio: '영상과 음성' } as Record<string, string>)[rule.target]} · {rule.gate === 'owner' ? '직접 승인' : rule.gate === 'ai_owner' ? 'AI 평가 후 직접 승인' : rule.gate === 'ai' ? 'AI 평가' : '자동 검사'}
-                  {rule.min_score && ` · 항목별 ${rule.min_score}점 이상`} · 재실측 {retry === 'all' ? '전체' : Array.isArray(retry) ? `${retry.join(', ')} 및 실패 지점부터` : '실패 지점부터'}</p>
+                  {rule.ai_skipped && ' · AI 평가 생략'}{rule.min_score && ` · 항목별 ${rule.min_score}점 이상`} · 재실측 {retry === 'all' ? '전체' : Array.isArray(retry) ? `${retry.join(', ')} 및 실패 지점부터` : '실패 지점부터'}</p>
                 {rule.criteria.length > 0 && <p className="text-muted-foreground">{rule.criteria.join(' · ')}</p>}
               </li>
             })}</ul>
