@@ -18,7 +18,7 @@ import time
 from urllib.request import Request, urlopen
 from urllib.error import HTTPError, URLError
 
-from common.host import unproxied
+from common.host import environment, unproxied
 from common.process import background_options
 from common.paths import DATA
 
@@ -71,15 +71,23 @@ class CodexServer:
 
     # 180, the owner's figure: an `app-server` refreshes its model list online before it answers `initialize`, and
     # on their PC that took 3 to 28 seconds (an Orca account home); 25 cut the model list and read hook trust as missing.
-    def __init__(self, env=None, cwd=None, timeout=180):
+    def __init__(self, env=None, cwd=None, timeout=180, *, stopped=None, audio_probe=False):
+        self.stopped = stopped
+        self.audio_probe = audio_probe
         command = [*cli_command("codex"), "app-server"]
+        if audio_probe:
+            # An inherited Orca hook can mistake probe completion for the parent turn ending.
+            command += ["-c", "features.hooks=false"]
+            child_env = environment({**(env or {}), "WIKI_ASTRA_PROBE": "1"})
+        else:
+            child_env = unproxied({**os.environ, **(env or {})})
         with _servers_lock:   # registered as it starts: `end_servers` either lists it or was first and refuses it
             if _servers_closed or servers_retired():
                 raise RuntimeError("서버가 꺼지는 중이라 Codex 를 띄우지 않는다")
             self.proc = subprocess.Popen(
                 command, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                 stderr=subprocess.DEVNULL, text=True, encoding="utf-8", errors="replace",
-                env=unproxied({**os.environ, **(env or {})}), cwd=cwd, **background_options(),  # plan 17
+                env=child_env, cwd=cwd, **background_options(),  # plan 17
             )
             _servers.add(self)
         self.replies = queue.Queue()
@@ -99,7 +107,10 @@ class CodexServer:
 
     def __enter__(self):
         try:
-            self.request("initialize", {"clientInfo": {"name": "wiki", "version": "0.1.0"}})
+            params = {"clientInfo": {"name": "wiki", "version": "0.1.0"}}
+            if self.audio_probe:
+                params["capabilities"] = {"experimentalApi": True}
+            self.request("initialize", params)
             self._send('{"method":"initialized"}\n', "initialized")
         except BaseException:
             self.__exit__()
@@ -110,16 +121,27 @@ class CodexServer:
         self.ids += 1
         self._send(json.dumps({"id": self.ids, "method": method, "params": params}) + "\n", method)
         while True:
-            try:
-                message = self.replies.get(timeout=max(0, self.deadline - time.monotonic()))
-            except queue.Empty as exc:
-                raise RuntimeError(f"Codex 응답 시간 초과: {method}") from exc
-            if message is None:
-                raise RuntimeError(f"Codex 연결 종료: {method}")
+            message = self.receive(method)
+            if method == "turn/start" and message.get("method") == "error":
+                raise RuntimeError(str(message.get("params")))
             if message.get("id") == self.ids:
                 if "error" in message:
                     raise RuntimeError(str(message["error"]))
                 return message["result"]
+
+    def receive(self, method):
+        while not self.stopped or not self.stopped():
+            left = self.deadline - time.monotonic()
+            if left <= 0:
+                raise RuntimeError(f"Codex 응답 시간 초과: {method}")
+            try:
+                message = self.replies.get(timeout=min(left, 0.2) if self.stopped else left)
+            except queue.Empty:
+                continue
+            if message is None:
+                raise RuntimeError(f"Codex 연결 종료: {method}")
+            return message
+        raise InterruptedError
 
     def _send(self, line, method):
         try:

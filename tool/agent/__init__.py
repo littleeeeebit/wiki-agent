@@ -9,6 +9,7 @@ own `session_id` and `parent_id`; `ChatSession.answer` answers an approval.
 from .chat_local import (ROOT, SETTINGS, CodexServer, claude_usage, cli_command, codex_usage, pin_servers,
                          server_epoch, servers_retired, settings)
 from .chat_events import OUTPUT_LIMIT, output_of
+from .astra_guard import AstraGuard, guard
 from .chat_session import ChatSession, Event, end_all, explain, oneshot, reopen
 from . import antigravity, antigravity_cli, deepseek, read_tools
 from .antigravity_worker import build_guard as build_antigravity_guard
@@ -16,7 +17,7 @@ from .antigravity_windows import recover as recover_antigravity_acls
 
 __all__ = (
     # a session and its events
-    "ChatSession", "Event", "explain", "oneshot",
+    "ChatSession", "Event", "explain", "oneshot", "AstraGuard", "guard",
     # a command's streamed output, as the record folds it
     "OUTPUT_LIMIT", "output_of",
     "read_tools",

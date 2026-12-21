@@ -39,6 +39,9 @@ export function Settings({ sw, theme, options, loop, onSwitch, onTheme, onLoop, 
   const [savedNet, setSavedNet] = useState<api.NetSettings | null>(null)
   const [sound, setSound] = useState<api.MeasureSettings | null>(null)
   const [savedSound, setSavedSound] = useState<api.MeasureSettings | null>(null)
+  const [astra, setAstra] = useState<api.AstraSettings | null>(null)
+  const [savedAstra, setSavedAstra] = useState<api.AstraSettings | null>(null)
+  const [status, setStatus] = useState<(api.AstraStatus & { expired?: boolean }) | null>(null)
   const [hub, setHub] = useState<Hub | null>(null)
   const [rounds, setRounds] = useState(0)
   const [seats, setSeats] = useState(0)
@@ -68,8 +71,21 @@ export function Settings({ sw, theme, options, loop, onSwitch, onTheme, onLoop, 
     api.getMeasureSettings()
       .then((s) => { if (mine === generation.current) { setSound(s); setSavedSound(s) } })
       .catch((err) => { if (mine === generation.current) setFault(String(err)) })
+    api.getAstraSettings()
+      .then((s) => { if (mine === generation.current) { setAstra(s); setSavedAstra(s) } })
+      .catch((err) => { if (mine === generation.current) setFault(String(err)) })
     return () => { generation.current = mine + 1 }
   }, [])
+  useEffect(() => {
+    if (section !== 'general' || working === 'astra') return
+    let live = true, timer = 0
+    const read = () => void api.getAstraStatus()
+      .then((s) => { if (live) setStatus({ ...s, expired: s.expires_at <= Date.now() / 1000 }) })
+      .catch((err) => { if (live) setFault(String(err)) })
+      .finally(() => { if (live) timer = window.setTimeout(read, 5000) })
+    read()
+    return () => { live = false; window.clearTimeout(timer) }
+  }, [section, working])
   // The server checks the wiring in the background (`wiring.hub_seen`): while it does, the hub line reads again
   // 3 s after the last read settled, a failed one included, until a read says the check is over. One read at a
   // time: the listing also walks a waiting adapter handover, and an older answer never replaces a newer one.
@@ -113,7 +129,8 @@ export function Settings({ sw, theme, options, loop, onSwitch, onTheme, onLoop, 
   const [deepSave, setDeepSave] = useState<(() => Promise<void>) | null>(null)
   const netEdited = JSON.stringify(net) !== JSON.stringify(savedNet)
   const soundEdited = JSON.stringify(sound) !== JSON.stringify(savedSound)
-  const edited = loopEdited || surveyEdited || structureEdited || researchEdited || netEdited || soundEdited || !!jevSave || !!deepSave
+  const astraEdited = JSON.stringify(astra) !== JSON.stringify(savedAstra)
+  const edited = loopEdited || surveyEdited || structureEdited || researchEdited || netEdited || soundEdited || astraEdited || !!jevSave || !!deepSave
   const save = () => act('save', async () => {
     const mine = generation.current
     if (survey && surveyEdited) {
@@ -144,11 +161,23 @@ export function Settings({ sw, theme, options, loop, onSwitch, onTheme, onLoop, 
       if (mine !== generation.current) return
       setSound(saved); setSavedSound(saved)
     }
+    if (astra && astraEdited) {
+      const n = astra.max_codex_concurrent
+      if (!Number.isInteger(n) || n < 1 || n > 10) throw new Error('Codex 동시 실행 수는 1~10 사이의 정수로 입력하세요.')
+      const saved = await api.setAstraSettings(astra)
+      if (mine !== generation.current) return
+      setAstra(saved); setSavedAstra(saved)
+    }
     await jevSave?.()
     await deepSave?.()
     settingsChanged()
   })
   const usage = sw?.usage
+  const probeTimes = [
+    status?.checked_at ? `마지막 검사 ${new Date(status.checked_at * 1000).toLocaleString()}` : '',
+    status && status.next_probe_at > 0 && status.status.startsWith('degraded_')
+      ? `다음 재검사 ${new Date(status.next_probe_at * 1000).toLocaleString()}` : '',
+  ].filter(Boolean).join(' · ')
   const models = options?.models.filter((m) => m.id) ?? []
   const efforts = (id: string) => options?.models.find((m) => m.id === id)?.efforts ?? options?.efforts ?? []
   const effortPicker =(id: string, value: string, set: (v: string) => void) => (
@@ -202,6 +231,43 @@ export function Settings({ sw, theme, options, loop, onSwitch, onTheme, onLoop, 
             <input type="number" min={0} max={100000} step={1} aria-label="내려받기 속도 상한" className={`${field} w-20`}
               value={Number.isNaN(net.download_mbps) ? '' : net.download_mbps}
               onChange={(e) => setNet({ download_mbps: e.target.value === '' ? NaN : Number(e.target.value) })} />
+          </Row>
+        </Part>}
+        {astra && <Part title="GPT-6.3 Astra 보호">
+          <Row label="보호 활성화" note="무음 오디오 입력이 가능한지 확인합니다. 검사 요청에도 구독 사용량이 들 수 있습니다.">
+            <input type="checkbox" role="switch" aria-label="Astra 보호 활성화" className="size-4 accent-primary"
+              checked={astra.enabled} onChange={(e) => setAstra({ ...astra, enabled: e.target.checked })} />
+          </Row>
+          <Row label="검사 실패 시">
+            <select aria-label="Astra 대응 모드" className={`${field} font-sans`} value={astra.mode}
+              onChange={(e) => setAstra({ ...astra, mode: e.target.value as api.AstraSettings['mode'] })}>
+              <option value="wait">3분 간격 오디오 검사 후 자동 재개</option>
+              <option value="fallback">설정된 대체 모델로 자동 전환</option>
+            </select>
+          </Row>
+          {astra.mode === 'fallback' && <Row label="대체 모델" note="선택한 모델을 사용할 수 없으면 복구까지 대기합니다.">
+            <span className="flex gap-1.5">
+              <select aria-label="Astra 대체 모델" className={`${field} w-36 font-sans`} value={astra.fallback_model}
+                onChange={(e) => setAstra({ ...astra, fallback_model: e.target.value, fallback_effort: '' })}>
+                <option value="">선택 안 함</option>
+                {astra.fallback_model && !models.some((m) => m.id === astra.fallback_model) &&
+                  <option value={astra.fallback_model}>{astra.fallback_model}</option>}
+                {models.filter((m) => m.id !== 'codex:gpt-6.3-astra').map((m) => <option key={m.id} value={m.id}>{m.label}</option>)}
+              </select>
+              {astra.fallback_model && effortPicker(astra.fallback_model, astra.fallback_effort,
+                (v) => setAstra({ ...astra, fallback_effort: v }))}
+            </span>
+          </Row>}
+          <Row label="Codex 최대 동시 실행 수">
+            <input type="number" min={1} max={10} step={1} aria-label="Codex 최대 동시 실행 수" className={`${field} w-20`}
+              value={Number.isNaN(astra.max_codex_concurrent) ? '' : astra.max_codex_concurrent}
+              onChange={(e) => setAstra({ ...astra, max_codex_concurrent: e.target.value === '' ? NaN : Number(e.target.value) })} />
+          </Row>
+          <Row label={working === 'astra' || status?.probe_in_flight ? '검사 중…' : !status ? '상태 확인 중' :
+            { unchecked: '검사 전', healthy: status.expired ? '검사 만료' : '정상',
+              degraded_luna: '5.6 Luna 우회 의심 · 오디오 미지원', degraded_unverified: '검증 실패' }[status.status]}
+            note={probeTimes}>
+            <Btn disabled={!!working} onClick={() => act('astra', async () => setStatus(await api.probeAstra()))}>지금 다시 검사</Btn>
           </Row>
         </Part>}
         {sound && <Part title="실측">

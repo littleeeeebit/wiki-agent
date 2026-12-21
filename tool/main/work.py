@@ -605,7 +605,7 @@ def session(path: Path, model: str, effort: str, fast: bool = False, role: str |
     prompt += query.channels.local_read_note(path)
     with _lock:
         chat = _sessions.get(key)
-        if chat is not None and deepseek.of(chat) != deepseek.provider(model):
+        if chat is not None and deepseek.requested_provider(chat) != deepseek.provider(model):
             _sessions.pop(key)
             chat.close()
             remember(path, "context", "CLI 변경")

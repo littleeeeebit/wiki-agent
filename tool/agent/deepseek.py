@@ -53,6 +53,11 @@ def provider(model: str | None) -> str:
     return "codex" if model.startswith("codex:") else "deepseek" if model == MODEL else "claude"
 
 
+def requested_provider(chat) -> str:
+    model = getattr(chat, "intended_model", None)
+    return provider(model) if model else of(chat)
+
+
 def of(chat) -> str:
     """The provider a live session's turns go to; a cell that names no model is Claude's, as before DeepSeek."""
 

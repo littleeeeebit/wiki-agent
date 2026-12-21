@@ -927,6 +927,27 @@ export const getNetSettings = () => get('/api/net/settings').then((r) => json<Ne
 export const setNetSettings = (body: NetSettings) =>
   post('/api/net/settings', body).then((r) => json<NetSettings>(r, '내려받기 속도 상한'))
 /** Whether the server's own measurement launches the product muted (plan 18); heard by default. */
+export type AstraSettings = {
+  enabled: boolean
+  mode: 'wait' | 'fallback'
+  fallback_model: string
+  fallback_effort: string
+  max_codex_concurrent: number
+}
+export type AstraStatus = {
+  status: 'unchecked' | 'healthy' | 'degraded_luna' | 'degraded_unverified'
+  reason: string
+  checked_at: number
+  expires_at: number
+  next_probe_at: number
+  probe_in_flight: boolean
+}
+export const getAstraSettings = () => get('/api/astra-guard/settings').then((r) => json<AstraSettings>(r, 'Astra 보호'))
+export const setAstraSettings = (body: AstraSettings) =>
+  post('/api/astra-guard/settings', body).then((r) => json<AstraSettings>(r, 'Astra 보호'))
+export const getAstraStatus = () => get('/api/astra-guard/status').then((r) => json<AstraStatus>(r, 'Astra 상태'))
+export const probeAstra = () => post('/api/astra-guard/probe').then((r) => json<AstraStatus>(r, 'Astra 검사'))
+
 export type MeasureSettings = { muted: boolean }
 export const getMeasureSettings = () => get('/api/measure/settings').then((r) => json<MeasureSettings>(r, '실측 소리'))
 export const setMeasureSettings = (body: MeasureSettings) =>

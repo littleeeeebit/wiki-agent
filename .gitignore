@@ -5,6 +5,8 @@ __pycache__/
 .ruff_cache/
 .idea/
 .chat-local.json
+/astra-guard*.json
+/astra-guard*.lock
 /maintenance.json
 .env
 .env.*

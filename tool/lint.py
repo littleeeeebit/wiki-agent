@@ -470,7 +470,7 @@ def tracked_run_outputs(wiki: Path = WIKI) -> list[str]:
 def missing_hook_guards(wiki: Path, loaded: dict) -> list[tuple[str, str]]:
     """Check the entry-point guard on shared event hooks and page-declared ones."""
     names = {"inject.py", "session_state.py", "sync.py", "declared_continuation.py", "requirement_fidelity.py", "codex_pretool.py",
-             "host_boundary.py", "guard.py"}
+             "host_boundary.py", "guard.py", "astra_guard_hook.py"}
     found = []
     tool = (wiki / "tool").resolve()
     for page, (meta, _body, _path) in loaded.items():

@@ -42,7 +42,7 @@ FIDELITY_MARK = "requirement_fidelity.py"
 CONTINUATION_MARK = "declared_continuation.py"
 # Every script this wiki wires by name, besides the pages' `enforce.pretooluse`.
 OWNED = (HOOK_MARK, SESSION_MARK, SYNC_MARK, CONTINUATION_MARK, FIDELITY_MARK, "keepalive.py",
-         "codex_pretool.py", "claude_pretool.py", "host_boundary.py", "deny.py", "guard.py")
+         "codex_pretool.py", "claude_pretool.py", "host_boundary.py", "deny.py", "guard.py", "astra_guard_hook.py")
 
 # Recognize the retired bridge by its executable/script, never by an
 # account-home path: CODEX_HOME still holds the selected CLI login.
@@ -440,6 +440,14 @@ def dispatched(entry: dict, agent: str) -> dict:
     return entry
 
 
+def global_codex_hooks(python, project):
+    if project is not None:
+        return []
+    check = script_entry(python, "astra_guard_hook.py", "GPT-6.3 Astra 오디오 검사")
+    check["hooks"][0]["timeout"] = 45
+    return [("UserPromptSubmit", "astra_guard_hook.py", check)]
+
+
 def configure(settings: dict, project: Path | None, adapter: str | None, python: str, agent: str) -> list[str]:
     """One wiring definition, shared by the install and the drift check.
 
@@ -467,7 +475,7 @@ def configure(settings: dict, project: Path | None, adapter: str | None, python:
             ("Stop", SYNC_MARK, sync_entry(python, where)),
             ("Stop", CONTINUATION_MARK, continuation_entry(python)),
             ("Stop", FIDELITY_MARK, fidelity),
-        ]
+        ] + global_codex_hooks(python, project)
         changes = []
         for event, mark, entry in entries:
             wrap(entry)
@@ -476,7 +484,7 @@ def configure(settings: dict, project: Path | None, adapter: str | None, python:
                 entry["hooks"][0]["command"] = shell.resolve("hook", command=entry["hooks"][0]["command"])
             if mark in (CONTINUATION_MARK, FIDELITY_MARK):
                 entry["hooks"][0]["command"] += " --codex"
-            if event in ("SessionStart", "UserPromptSubmit"):
+            if mark in (SESSION_MARK, HOOK_MARK):
                 # A measured injection reaches about 20,000 characters. At the
                 # default of 2,500 tokens a rule turns into a file preview, so
                 # this is given room without being let off the leash.

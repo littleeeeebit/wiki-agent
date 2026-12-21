@@ -54,6 +54,7 @@ mimetypes.add_type("text/css", ".css")
 mimetypes.add_type("application/json", ".json")
 
 ROOT = channels.WIKI
+agent.guard.catalog = channels.fallback_seen
 DIST = ROOT / "web" / "dist"
 SCREEN_BUILDING = ("<!doctype html><meta charset=utf-8><meta http-equiv=refresh content=3>"
                    "<title>wiki-agent</title><body style='font:14px system-ui;padding:24px;background:#14161a;"
@@ -234,6 +235,38 @@ def set_net_settings(body: NetSettings) -> dict:
         raise HTTPException(400, str(exc)) from exc
 
 
+class AstraSettings(BaseModel, extra="forbid"):
+    enabled: StrictBool
+    mode: Literal["wait", "fallback"]
+    fallback_model: str
+    fallback_effort: str
+    max_codex_concurrent: StrictInt = Field(ge=1, le=10)
+
+
+@app.get("/api/astra-guard/settings")
+def get_astra_settings() -> dict:
+    return agent.guard.settings()
+
+
+@app.post("/api/astra-guard/settings")
+def set_astra_settings(body: AstraSettings) -> dict:
+    model = body.fallback_model
+    active = body.enabled and body.mode == "fallback" and model
+    if model == agent.guard.model or (active and not channels.fallback_available(model, body.fallback_effort)):
+        raise HTTPException(400, "사용 가능한 대체 모델과 추론 강도를 선택하세요.")
+    return agent.guard.save(body.model_dump())
+
+
+@app.get("/api/astra-guard/status")
+def astra_status() -> dict:
+    return agent.guard.status()
+
+
+@app.post("/api/astra-guard/probe")
+def astra_probe() -> dict:
+    return agent.guard.ensure_ready(force=True)
+
+
 class MeasureSettings(BaseModel):
     muted: StrictBool   # the server's own measurement launches muted; the owner's round is always heard
 
@@ -322,6 +355,7 @@ async def only_this_screen(request: Request, call_next):
     if onboarding.importing() and request.url.path.startswith("/api/") and not setup:
         return refused(409, "가져오기가 끝나지 않았다. 준비 화면에서 다시 시도하거나 앱을 다시 시작하세요")
     machine_settings = not remote and request.url.path in {
+        "/api/astra-guard/settings", "/api/astra-guard/probe",
         "/api/switch", "/api/loop/settings", "/api/connect/settings", "/api/architecture/settings",
         "/api/recovery/settings", "/api/jev/settings", "/api/jev/probe", "/api/net/settings", "/api/measure/settings",
         "/api/mobile/start", "/api/mobile/link", "/api/mobile/stop",

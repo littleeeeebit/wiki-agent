@@ -1204,6 +1204,60 @@ def test_guarded_setup_rechecks_settings_and_binds_one_round(world, monkeypatch)
     assert loop.cell({**queued, "review_again": False}, Path(queued["worktree"])).model == "opus"
 
 
+def test_review_records_the_fallback_in_the_round_and_progress(world):
+    pr_spec(world, "fallback", 7)
+
+    def switched(first, text):
+        chat = Reviewer.made[-1]
+        chat.intended_model, chat.model = "codex:gpt-6.3-astra", "codex:other"
+        return allow(first, text)
+
+    Reviewer.replies = [switched, keep()]
+    record = looped("fallback")["rounds"][0]["reviewer"]
+    progress = (loop.folder("proj", 7) / "progress.jsonl").read_text(encoding="utf-8")
+    for row in (record, json.loads(progress.splitlines()[0])):
+        assert row["model"] == row["actual_model"] == "codex:other"
+        assert row["fallback_from"] == "codex:gpt-6.3-astra"
+
+
+def test_review_diff_instructions_follow_astra_fallback_and_recovery(world, monkeypatch):
+    spec = pr_spec(world, "routed", 7)
+    path = Path(spec["worktree"])
+    astra = chat_session.ASTRA
+    chat = chat_session.ChatSession(path, model=astra, effort="high", tools=loop.REVIEW_TOOLS)
+    monkeypatch.setattr(loop, "review_model", lambda: astra)
+    monkeypatch.setattr(loop, "ChatSession", lambda *args, **kwargs: chat)
+    monkeypatch.setattr(loop, "DIFF_FILE_LIMIT", 1)
+    monkeypatch.setattr(chat, "fallback_available", lambda *_: True)
+    guard = chat_session.guard
+    monkeypatch.setattr(guard, "settings", lambda: dict(enabled=True, mode="fallback", fallback_model="sonnet",
+                                                        fallback_effort="high", max_codex_concurrent=1))
+    states = iter(["healthy", "degraded_luna", "degraded_luna", "healthy"])
+    monkeypatch.setattr(guard, "ensure_ready", lambda *a, **k: {"status": next(states)})
+    finding = "[P1] a.txt:1 — wrong path"
+    sent = []
+
+    def attempt(text, *_):
+        n = 1 if len(sent) < 2 else 2
+        recorded = order(world, 7, n)
+        sent.append((chat.model, text.split("Current request:\n")[-1], recorded))
+        if len(sent) == 1:
+            yield Event("error", "at capacity")
+        else:
+            first = recorded.splitlines()[0]
+            yield Event("done", deny(finding)(first, text) if n == 1 else allow(first))
+
+    monkeypatch.setattr(chat, "_say", attempt)
+    Worker.replies = [fixed((finding, "fixed"))]
+    result = looped(spec["id"])
+    assert result["state"] == "머지 가능", result.get("stopped")
+    assert [model for model, _, _ in sent] == [astra, "sonnet", astra]
+    for model, text, recorded in sent:
+        assert recorded in text
+        assert ("read them with `pr_diff`" in text) == (model == astra)
+        assert (str(read_tools.diff_file(path).resolve()) in text) == (model == "sonnet")
+
+
 def test_the_reviewer_is_its_own_read_only_session_and_a_setting_applies_next_round(world):
     pr_spec(world, "fix-w", 7)
     finding, current = "[P1] a.txt:1 — 틀렸다", ["codex:first"]

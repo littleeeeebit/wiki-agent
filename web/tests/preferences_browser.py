@@ -57,6 +57,12 @@ def main():
             return {"omm_model": "", "omm_effort": ""}
         if path == "net/settings":
             return {"download_mbps": 50}
+        if path == "astra-guard/settings":
+            return body if request.method == "POST" else {
+                "enabled": True, "mode": "wait", "fallback_model": "", "fallback_effort": "high", "max_codex_concurrent": 1}
+        if path == "astra-guard/status":
+            return {"status": "degraded_unverified", "checked_at": 1800000000, "next_probe_at": 1800000180,
+                    "expires_at": 0, "reason": "timeout", "probe_in_flight": False}
         if path == "measure/settings":   # heard by default (plan 18)
             return body if request.method == "POST" else {"muted": False}
         if path == "recovery/settings":
@@ -147,11 +153,14 @@ def main():
         assert page.get_by_label("라운드 상한").input_value() == "15"
         page.get_by_role("button", name="일반 및 알림", exact=True).click()
         sound = page.get_by_label("실측 프로그램 소리 끄기")
+        times = page.locator(".settings-row").filter(has_text="검증 실패")
+        last, upcoming = page.evaluate("[1800000000, 1800000180].map(t => new Date(t * 1000).toLocaleString())")
+        expect(times).to_contain_text(f"마지막 검사 {last} · 다음 재검사 {upcoming}")
         assert page.locator(".general-settings").evaluate("""panel => {
             const parts = [...panel.querySelectorAll('.settings-part')].map(el => el.getBoundingClientRect())
             const controls = [...panel.querySelectorAll('select,button,input[type=number]')]
             const left = controls.map(el => el.getBoundingClientRect().left)
-            return parts.length === 4 && parts.every((r,i) => !i || r.top - parts[i-1].bottom >= 16)
+            return parts.length === 5 && parts.every((r,i) => !i || r.top - parts[i-1].bottom >= 16)
                 && Math.max(...left) - Math.min(...left) <= 1
                 && controls.every(el => el.offsetHeight >= 40)
         }""")
@@ -160,6 +169,18 @@ def main():
         page.get_by_role("button", name="변경 사항 저장").click()
         page.wait_for_function("[...document.querySelectorAll('button')].some(b => b.textContent === '변경 사항 저장' && b.disabled)")
         assert loop["rounds"] == 15 and ("measure/settings", {"muted": True}) in writes, writes
+        limit = page.get_by_label("Codex 최대 동시 실행 수")
+        limit.fill("0")
+        expect(limit).to_have_value("0")
+        limit.fill("")
+        save = page.get_by_role("button", name="변경 사항 저장")
+        save.click()
+        expect(page.get_by_role("alert").filter(has_text="Codex 동시 실행 수")).to_be_visible()
+        assert not any(path == "astra-guard/settings" for path, _ in writes)
+        limit.fill("2")
+        save.click()
+        expect(save).to_be_disabled()
+        assert any(p == "astra-guard/settings" and b["max_codex_concurrent"] == 2 for p, b in writes)
         for category in ("계정 및 PC 준비", "일반 및 알림", "프로젝트 연결", "질문 · 분류 모델", "리뷰", "휴대폰 연결"):
             page.get_by_role("button", name=category, exact=True).click()
             assert not page.get_by_role("dialog", name="설정", exact=True).count()
