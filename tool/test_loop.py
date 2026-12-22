@@ -9,7 +9,6 @@ import asyncio
 import json
 import os
 import re
-import shutil
 import subprocess
 import sys
 import threading
@@ -25,13 +24,14 @@ import pytest
 import debt
 from agent import chat_session, deepseek, read_tools
 from agent.chat_session import Event
+from common.indexes import git_dir
 from main import channels as chat_channels
 from main import app as main_app
 from main import loop, specs, work
 from main.specs import sh as git_command
 from main import maintenance
 from main import query as chat
-from test_main import _repo, client, no_machine_settings  # noqa: F401 — the fixture is autouse
+from test_main import _repo, client, copy_project, fixture_run, no_machine_settings  # noqa: F401 — the fixture is autouse
 from test_specs import Worker
 from workspace import adopt, create
 
@@ -63,12 +63,13 @@ def waited(test, seconds: float = INTEGRATION_WAIT) -> None:
 
 
 class Hub:
-    """GitHub as `specs.sh` sees it. Every `git` runs for real; a pull
-    request's head is its branch in the bare origin, and a merge is a real
-    squash onto the base there."""
+    """GitHub as `specs.sh` sees it. PRs follow their bare origin branches.
+    Reuse successful Git results only for repeated polls of unchanged fixture refs."""
 
     def __init__(self, origin: Path, scratch: Path):
         self.origin, self.scratch, self.real = origin, scratch, specs.sh
+        self.common = origin.parent / "proj/.git"
+        self.polls = {}
         self.prs: dict[int, dict] = {}
         self.calls: list[list[str]] = []
         self.comments: list[tuple[int, str]] = []
@@ -122,10 +123,49 @@ class Hub:
                 "isCrossRepository": pr["cross"], "isDraft": pr["draft"], "headRepositoryOwner": {"login": "o"},
                 "url": f"https://github.com/o/proj/pull/{n}", "mergedAt": None}
 
+    def poll_key(self, args, cwd):
+        """No tags, shallow history or replace refs in this fixture. Packed refs go through Git."""
+        directory = git_dir(cwd) if cwd and args[0] == "git" else None
+        if not directory or (directory != self.common and directory.parent != self.common / "worktrees"):
+            return None
+        key = directory, tuple(args)
+        try:
+            tracking = self.common / "refs/remotes/origin/main"
+            match args:
+                case ["git", "rev-parse", "HEAD"]:
+                    ref = (directory / "HEAD").read_text(encoding="utf-8").strip()
+                    if ref.startswith("ref: refs/heads/"):
+                        tip = (self.common / ref.removeprefix("ref: ")).read_bytes()
+                        if re.fullmatch(rb"[0-9a-f]{40}", tip.strip()):
+                            return key, ref, tip
+                case ["git", "merge-base", "origin/main", oid] if re.fullmatch("[0-9a-f]{40}", oid):
+                    return key, tracking.read_bytes()
+                case ["git", "-c", "core.quotepath=off", "diff", "--name-only", "--no-renames", a, b] if (
+                        re.fullmatch("[0-9a-f]{40}", a) and re.fullmatch("[0-9a-f]{40}", b)):
+                    return key
+                case ["git", "fetch", "origin", "+refs/heads/main:refs/remotes/origin/main"]:
+                    tip = (self.origin / "refs/heads/main").read_bytes()
+                    fetched = (directory / "FETCH_HEAD").read_bytes()
+                    if tip == tracking.read_bytes() and fetched.startswith(tip.strip() + b"\t"):
+                        return key, fetched, (self.common / "config").read_bytes()
+        except OSError:
+            return None
+
+    def local_git(self, args, cwd, timeout):
+        key = self.poll_key(args, cwd)
+        if key and (previous := self.polls.get(key)):
+            return subprocess.CompletedProcess(args, 0, previous.stdout, previous.stderr)
+        result = self.real(args, cwd, timeout, run=fixture_run)
+        if not result.returncode and (key or args[:2] == ["git", "fetch"]):
+            after = self.poll_key(args, cwd)
+            if after and (after == key or args[1] == "fetch"):
+                self.polls[after] = result
+        return result
+
     def __call__(self, args, cwd, timeout=60):
         self.calls.append(args)
         if args[0] != "gh":
-            return self.real(args, cwd, timeout)
+            return self.local_git(args, cwd, timeout)
         ok = lambda out="": subprocess.CompletedProcess(args, 0, out, "")  # noqa: E731
         no = lambda err: subprocess.CompletedProcess(args, 1, "", err + "\n")  # noqa: E731
         if self.broken:
@@ -262,13 +302,7 @@ def template(tmp_path_factory):
 
 @pytest.fixture
 def world(tmp_path, template):
-    origin, repo = tmp_path / "origin.git", tmp_path / "proj"
-    shutil.copytree(template / "origin.git", origin)
-    shutil.copytree(template / "proj", repo)
-    config = repo / ".git/config"
-    text = config.read_text(encoding="utf-8").replace((template / "origin.git").as_posix(), origin.as_posix())
-    assert origin.as_posix() in text, "a push must never reach the template's origin"
-    config.write_text(text, encoding="utf-8")
+    repo, origin = copy_project(template, tmp_path, "proj")
     hub = Hub(origin, tmp_path / "elsewhere")
     Reviewer.replies, Reviewer.made, Worker.replies, Worker.made = [], [], [], []
     with patch.object(chat_channels, "repo_for", side_effect=lambda name: repo if name == "proj" else None), \
@@ -291,12 +325,44 @@ def test_disposable_git_round_trip_starts_no_housekeeping(world, monkeypatch):
     monkeypatch.setenv("GIT_TRACE2_EVENT", trace.as_posix())
     head = commit(world.repo, "sample.txt")
     git(world.repo, "push", "-q", "origin", "main")
-    git(world.repo, "fetch", "-q", "origin")
-    assert git(world.origin, "rev-parse", "main") == head
+    with patch.object(subprocess, "run", wraps=subprocess.run) as run:
+        specs.sh(["git", "fetch", "-q", "origin"], world.repo).check_returncode()
+        tip = specs.sh(["git", "rev-parse", "main"], world.origin)
+        tip.check_returncode()
+        assert tip.stdout.strip() == head
+    if os.name == "nt":
+        assert [call.kwargs["creationflags"] for call in run.call_args_list] == [
+            subprocess.CREATE_NO_WINDOW, subprocess.DETACHED_PROCESS]
     events = map(json.loads, trace.read_text(encoding="utf-8").splitlines())
     commands = {event["name"] for event in events if event["event"] == "cmd_name"}
     assert {"commit", "push", "fetch"} <= commands
     assert not commands.intersection({"gc", "maintenance"})
+
+
+def test_git_polls_reuse_only_unchanged_fixture_refs(world):
+    path = create(world.repo, "polls", linked=True)
+    head = ["git", "rev-parse", "HEAD"]
+    fetch = ["git", "fetch", "origin", "+refs/heads/main:refs/remotes/origin/main"]
+    initial = git(path, "rev-parse", "HEAD")
+    with patch.object(world.hub, "real", wraps=world.hub.real) as run:
+        for _ in range(2):
+            specs.sh(fetch, path).check_returncode()
+            assert specs.sh(head, path).stdout.strip() == initial
+        assert run.call_count == 2
+        local = commit(path, "local.txt")
+        assert specs.sh(head, path).stdout.strip() == local
+        base = ["git", "merge-base", "origin/main", local]
+        assert specs.sh(base, path).stdout.strip() == initial
+        git(path, "push", "-q", "origin", "HEAD:main")
+        git(path, "update-ref", "refs/remotes/origin/main", initial)
+        specs.sh(fetch, path).check_returncode()
+        assert specs.sh(base, path).stdout.strip() == local
+        diff = ["git", "-c", "core.quotepath=off", "diff", "--name-only", "--no-renames", initial]
+        for _ in range(2):
+            assert specs.sh([*diff, local], path).stdout.strip() == "local.txt"
+        assert run.call_count == 7
+        (path / "a.txt").write_text("changed", encoding="utf-8")
+        assert set(specs.sh(diff, path).stdout.splitlines()) == {"a.txt", "local.txt"}
 
 
 def pr_spec(w, name: str, n: int, file: str = "", **extra) -> dict:

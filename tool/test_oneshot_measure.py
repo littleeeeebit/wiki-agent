@@ -23,8 +23,9 @@ from fastapi import HTTPException
 from main import oneshot_measure as measure, oneshot_needs, oneshot_spec, release, specs
 from main.oneshot_eval_view import SMOKE_KEYS, evaluation_view
 from test_main import no_machine_settings  # noqa: F401 — the fixture is autouse
-from test_oneshot_build import APP, built_world, check, git, measure_plan, o, report, sheet, spec, to_build, write  # noqa: F401
-from test_oneshot_spec import DESIGN, PROFILE, REQS, world  # noqa: F401 — `world` is a fixture
+from test_oneshot_build import (APP, build_turns, built_world, check, free_port, git, measure_plan, o,  # noqa: F401
+                                prepare_design, report, sheet, spec, to_build, write)
+from test_oneshot_spec import DESIGN, PROFILE, REQS, budget_world, world  # noqa: F401 — `world` is a fixture
 from http_fixture import serving
 
 APP_ROOT = Path(__file__).resolve().parent.parent
@@ -81,25 +82,45 @@ def plan_only(tmp_path):
     return tmp_path, prepare_plan(measure_plan(8123)), {"oneshot": run, "requirements": REQS}
 
 
+PINNED = pytest.StashKey[tuple[Path, dict, tuple]]()
+
+
 @pytest.fixture
-def at_measure(built_world):  # noqa: F811 — the imported fixture, by its name
-    tree, sent = built_world
-    to_build(tree, sent)
+def at_measure(tmp_path, tmp_path_factory, oneshot_base, request):
+    """Run the identical red contract once per worker. Each copy still builds and serves on a fresh port."""
+    seed = request.session.stash.get(PINNED, None)
+    base = (seed[0], oneshot_base[1]) if seed else oneshot_base
+    with budget_world(tmp_path, base) as tree, build_turns() as sent:
+        if seed is None:
+            prepare_design(tree, 8123)  # The contract tests never start the backend.
+            to_build(tree, sent)
+            pinned = shutil.copytree(tree, tmp_path_factory.mktemp("pinned") / "tree",
+                                     ignore=shutil.ignore_patterns("__pycache__"))
+            request.session.stash[PINNED] = pinned, spec(), tuple(sent)
+        else:
+            _, record, turns = seed
+            specs.save({**record, "worktree": str(tree)})
+            sent.extend(turns)
+        assert git(tree, "rev-parse", "HEAD") == o()["tests_head"] and not specs.dirty(tree)
+        build_for_measurement(tree)
+        pr = {"number": 1, "url": "https://github.test/pull/1", "branch": "b", "base": "main"}
+        # Direct measure() calls bypass launch(), which normally replaces the previous run's stop.
+        with patch.dict(measure.HALTS, {"budget": measure.Halted()}), \
+                patch.object(measure.oneshot_publish, "published", lambda repo: oneshot_spec.saved(repo, oneshot={
+                    "pr1": {**pr, "head": o()["built_head"]}})):
+            yield tree, sent
+        oneshot_needs.stored("budget", ENV, None)
+
+
+def build_for_measurement(tree):
     write(tree, "app.py", APP)
     write(tree, "measure.py", SCRIPT)
-    plan = prepare_plan(json.loads((tree / ".wiki/measure.json").read_text(encoding="utf-8")))
+    plan = prepare_plan(measure_plan(free_port()))
     write(tree, ".wiki/measure.json", json.dumps(plan, ensure_ascii=False))
     git(tree, "add", "-A")
     git(tree, "commit", "-m", "build")
     assert check(tree, "만들었다.\n" + report()) is not None and o()["stage"] == "measure"
     oneshot_spec.saved("budget", oneshot={"working": None})
-    pr = {"number": 1, "url": "https://github.test/pull/1", "branch": "b", "base": "main"}
-    # Direct measure() calls bypass launch(), which normally replaces the previous run's stop.
-    with patch.dict(measure.HALTS, {"budget": measure.Halted()}), \
-            patch.object(measure.oneshot_publish, "published", lambda repo: oneshot_spec.saved(repo, oneshot={
-                "pr1": {**pr, "head": o()["built_head"]}})):
-        yield tree, sent
-    oneshot_needs.stored("budget", ENV, None)
 
 
 @pytest.mark.parametrize("matches", [True, False])

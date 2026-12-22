@@ -61,9 +61,17 @@ export type Slice = SlicePlan & {
   stage: string; working?: string | null; stopped?: SpecSummary['stopped']
   pr?: { number: number; url: string } | null; review?: { verdict: string } | null
 }
+export type RescueOptions = {
+  checkpoint?: string; core?: string[]; place?: string[]; add?: string[]; drop?: string[]
+  commit_dirty?: boolean; adopt_drift?: boolean; slice_merge?: boolean; close_pr1?: boolean
+}
 export type RescuePreview = {
   digest: string; blockers: string[]; checkpoint?: string; reason?: string
   core?: SlicePlan; follow_ups?: SlicePlan[]; files?: string[]
+  active_turn: { running: boolean; working: string | null; turn: string; can_stop: boolean; pause_pending: boolean }
+  checkpoints: string[]; modules: string[]; available_files: string[]; placements: Record<string, string>
+  warnings: { dirty: string[]; blob_diffs: string[]; unmapped_cases: string[]; unassigned_tests: string[] }
+  needs_repin: boolean; defaults: { slice_merge: boolean; close_pr1: boolean }
 }
 export type SpecSummary = {
   active_slice?: string; slice_stopped?: boolean
@@ -258,8 +266,10 @@ export type SpecView = SpecSummary & {
   oneshot: {
     run?: string; slices?: Slice[]; screen?: { branch: string }
     fixes?: (Slice & { slice: string; resume_slice: string })[]
-    auto_merge?: { run: string; r1_round: number }; slice_merge?: { run: string; r1_round: number; auto_merge: false }
-    rescue?: { from_head: string }; built_head?: string; tests_head?: string
+    auto_merge?: { run: string; r1_round?: number; rescue?: true }
+    slice_merge?: { run: string; r1_round?: number; rescue?: true; auto_merge: false }
+    rescue?: { from_head: string; pr1_close_error?: string }; built_head?: string; tests_head?: string
+    pause_for_rescue?: boolean
     ai_eval?: AiEvaluation
     sentence: string; models?: Partial<Models>; talk?: Talk[]; attempts?: number; critiques?: Critique[]
     /** The model each role's last accepted turn ran on. */
@@ -379,9 +389,18 @@ export const api = {
   pinChapterCause: (repo: string, run_n: number, chapter_id: string | null, note?: string) =>
     post(`${base(repo)}/chapters/pin-cause`, { run_n, chapter_id, note }).then(chapterResponse),
   view: (repo: string) => get(base(repo), repo).then(answer),
-  rescuePreview: (repo: string) => get(`${base(repo)}/rescue`, repo).then(r => json<RescuePreview>(r, '조각 분리 미리보기')),
-  rescue: async (repo: string, digest: string) => {
-    const r = await post(`${base(repo)}/rescue`, { digest }, 'POST', repo)
+  rescuePreview: (repo: string, options: RescueOptions) => {
+    const query = new URLSearchParams()
+    if (options.checkpoint) query.set('checkpoint', options.checkpoint)
+    if (options.adopt_drift) query.set('adopt_drift', 'true')
+    for (const key of ['core', 'place', 'add', 'drop'] as const)
+      options[key]?.forEach(value => query.append(key, value))
+    return get(`${base(repo)}/rescue${query.size ? '?' + query : ''}`, repo).then(r => json<RescuePreview>(r, '조각 분리 미리보기'))
+  },
+  pauseRescue: (repo: string, pause: boolean, turn: string) =>
+    post(`${base(repo)}/rescue/pause`, { pause, turn }, 'POST', repo).then(answer),
+  rescue: async (repo: string, body: RescueOptions & { digest: string; mode: 'now' | 'stop_and_apply'; turn: string }) => {
+    const r = await post(`${base(repo)}/rescue`, body, 'POST', repo)
     if (r.status === 409) {
       const { detail } = await r.json()
       throw new Error(Array.isArray(detail) ? detail.join('\n') : detail)
@@ -492,6 +511,7 @@ export const stagesOf = <T extends { id: string; label: string }>(stages: readon
   stages.filter((s) => (s.id !== 'phone' || kinds.includes('android')) && (s.id !== 'pc' || kinds.includes('desktop')))
     .map((s) => ({ ...s, label: (cored(kinds) && CORE_LABELS[s.id]) || s.label }))
 export const STOP: Record<string, string> = {
+  rescue: '조각 분리 대기',
   maintenance: '유지보수 또는 환경 확인이 필요합니다',
   disk: '디스크 여유 공간이 부족하거나 비정상적인 대용량 쓰기가 감지되어 멈췄다',
   block: '모델 답을 쓸 수 없었다', restart: '서버가 다시 켜져 멈췄다', tests: '계약 테스트를 쓰지 못했다',

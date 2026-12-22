@@ -24,9 +24,9 @@ from main import oneshot, oneshot_ear, oneshot_live_source, oneshot_spec
 from main import oneshot_measure as measure
 from main.oneshot_kept import listen_of
 from test_main import no_machine_settings  # noqa: F401 — the fixture is autouse
-from test_oneshot_build import built_world, check, git, o, report, spec, write  # noqa: F401
+from test_oneshot_build import check, git, o, report, spec, write
 from test_oneshot_measure import SCRIPT, at_measure, given  # noqa: F401 — `at_measure` is a fixture
-from test_oneshot_spec import fenced, world  # noqa: F401 — `world` is a fixture
+from test_oneshot_spec import fenced
 
 LISTEN = SCRIPT + '''
 (out / "listen").mkdir()

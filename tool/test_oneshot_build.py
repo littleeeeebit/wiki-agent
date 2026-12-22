@@ -5,6 +5,7 @@ each test writes what a session would have written, then hands the turn to the
 check. Git and the project's test tool, pytest writing a JUnit report here, run for real in a temporary worktree.
 """
 
+from contextlib import contextmanager
 import json
 import sys
 import threading
@@ -112,21 +113,31 @@ def measure_plan(port: int) -> dict:
 
 @pytest.fixture
 def built_world(world):  # noqa: F811 — the imported fixture, requested by name
-    (world / ".gitignore").write_text("__pycache__/\nartifacts/\n", encoding="utf-8")
-    write(world, "serve.py", SERVE)
-    write(world, "smoke.py", SMOKE)
-    write(world, ".wiki/measure.json", json.dumps(measure_plan(free_port())))
-    git(world, "add", ".gitignore", "serve.py", "smoke.py", ".wiki/measure.json")
-    git(world, "commit", "-m", "design")
+    prepare_design(world, free_port())
+    with build_turns() as sent:
+        yield world, sent
+
+
+def prepare_design(tree, port):
+    write(tree, ".gitignore", "__pycache__/\nartifacts/\n")
+    write(tree, "serve.py", SERVE)
+    write(tree, "smoke.py", SMOKE)
+    write(tree, ".wiki/measure.json", json.dumps(measure_plan(port)))
+    git(tree, "add", ".gitignore", "serve.py", "smoke.py", ".wiki/measure.json")
+    git(tree, "commit", "-m", "design")
     oneshot_spec.saved("budget", requirements=REQS, oneshot={
-        "glossary": GLOSSARY, "stage": "tests", "design": sheet.parsed(DESIGN), "design_head": git(world, "rev-parse", "HEAD"),
+        "glossary": GLOSSARY, "stage": "tests", "design": sheet.parsed(DESIGN), "design_head": git(tree, "rev-parse", "HEAD"),
         "working": "tests"})
+
+
+@contextmanager
+def build_turns():
     sent = []
     def send(*args):
         oneshot_spec.saved("budget", oneshot={"last_build_retry": getattr(args[2], "retry", None)})
         sent.append(args)
     with patch.object(oneshot_build, "send", send):
-        yield world, sent
+        yield sent
 
 
 def told(contract=("test_budget.py",), config=(), command=RUNNER, **more) -> str:
@@ -352,6 +363,25 @@ def test_a_root_outside_the_worktree_or_not_a_folder_is_refused(built_world, roo
     assert "`root` 는" in sent[-1][2] and o()["stage"] == "tests"
 
 
+@pytest.mark.parametrize("name, fields", [("backend.md", {}), ("core.md", {"modules": []})])
+def test_only_the_generated_sheet_is_exempt_in_the_rescued_core(built_world, name, fields):
+    tree, _ = built_world
+    current = spec()
+    record = current["oneshot"]
+    record["design"].update(fields)
+    text = sheet.sheet(current)
+    assert "test_spending_adds_to_the_total" in text
+    for file in ("backend.md", "core.md", "notes.md"):
+        write(tree, "docs/design/" + file, text)
+    git(tree, "add", "docs/design")
+    git(tree, "commit", "-m", "Record design sheets")
+    head = git(tree, "rev-parse", "HEAD")
+    record.update(active_slice="S1", rescue={"core": "S1", "from_head": head, "adopt_drift": True})
+    assert oneshot_build.checkpoint_sheets(tree, record) == {"docs/design/" + name}
+    assert not oneshot_build.checkpoint_sheets(tree, {**record, "active_slice": "S2"})
+    assert not oneshot_build.checkpoint_sheets(tree, {**record, "rescue": None})
+
+
 def test_a_planned_case_from_a_file_left_out_of_the_contract_is_refused(built_world):
     tree, sent = built_world
     write(tree, "test_budget.py", TESTS)
@@ -482,6 +512,27 @@ def test_a_build_repeating_the_same_refusal_on_the_same_head_goes_to_research(bu
         refused()()
         assert len(sent) == 1 and not research.called
         assert refused() is None and len(sent) == 1 and research.call_count == 1
+
+
+@pytest.mark.parametrize("cap", [True, False])
+def test_rescue_pause_prevents_automatic_research(built_world, cap):
+    from main import oneshot_research
+    tree, sent = built_world
+    why = "Missing output"
+    retry = [git(tree, "rev-parse", "HEAD"), oneshot_build.oneshot_escalate.key(why), None, None]
+    turn = oneshot_build.Turn(SimpleNamespace(id="c", parent_id=None), "budget", "build", False)
+    oneshot_spec.saved("budget", oneshot={"stage": "build", "working": "build", "pause_for_rescue": True,
+        "inflight": {"role": "build", "turn": turn.token}, "last_build_retry": None if cap else retry,
+        "attempts": oneshot_build.MAX_ATTEMPTS - 1 if cap else 0, "attempts_seen": [retry[1]]})
+    with patch.object(oneshot_research, "begin") as begin:
+        following = oneshot_build.judged_turn(tree, turn, spec(), "", "build", {}, why)
+        pending = o()
+        elsewhere(turn.finish)
+        if following:
+            following()
+        begin.assert_not_called()
+    assert pending["pause_for_rescue"] and pending["working"] == "build" and not pending.get("stopped")
+    assert not sent and not o()["working"] and o()["stopped"]["reason"] == "rescue"
 
 
 def test_frontend_changes_cannot_reuse_evidence_for_the_previous_candidate(built_world):
@@ -810,6 +861,26 @@ def test_a_turn_that_ends_without_its_check_stops_the_stage_and_is_charged(built
     assert o()["spend"]["calls"] == 1 and o()["spend"]["unknown"] == 1
     # its charge, its cleared mark and its stop in one save: a failure leaves all three or none
     assert [set(s["oneshot"]) >= {"spend", "inflight", "stopped", "working"} for s in saves if "spend" in s.get("oneshot", {})] == [True]
+
+
+@pytest.mark.parametrize("reason", ["provider", "disk", "restart", "block"])
+def test_rescue_pause_preserves_unchecked_failure(built_world, reason):
+    tree, sent = built_world
+    turn = oneshot_build.Turn(SimpleNamespace(id="c", parent_id=None, repo=str(tree)), "budget", "tests", False)
+    oneshot_spec.saved("budget", oneshot={"pause_for_rescue": True, "inflight": {"role": "tests", "turn": turn.token}})
+    stopping = threading.Event()
+    with patch.object(oneshot_build.runtime, "stopping", stopping), patch.object(work, "notice"):
+        if reason == "provider":
+            turn.put({"kind": "error", "text": "Not logged in · Please run /login", "meta": {}})
+        elif reason == "disk":
+            turn.disk_floor = "Disk limit"
+        elif reason == "restart":
+            stopping.set()
+        else:
+            turn.stop_detail = "Check unavailable"
+        elsewhere(turn.finish)
+    assert o()["stopped"]["reason"] == reason and not o()["pause_for_rescue"]
+    assert not sent and not o()["inflight"] and o()["spend"]["calls"] == 1
 
 
 def test_the_log_copies_a_note_named_stay_until_a_build_turn_ends_checked(built_world, tmp_path, monkeypatch):

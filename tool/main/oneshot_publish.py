@@ -346,7 +346,32 @@ def published(repo: str) -> dict:
     pr = {"number": found[0], "url": found[1], "branch": branch, "base": base, "head": head,
           "title": wanted, "body_sha": sha(text)}
     saved_pr(repo, s.get("id") or "", pr)
+    handoff_pr(spec, s, path, pr)
     return pr
+
+
+def handoff_pr(spec, s, path, pr):
+    rescue = spec["oneshot"].get("rescue") or {}
+    if not s or s["id"] != rescue.get("core") or not rescue.get("close_pr1"):
+        return
+    legacy = rescue["monolith"].get("pr1")
+    if not legacy or rescue.get("pr1_closed") or rescue.get("pr1_close_error"):
+        return
+    number = legacy.get("number") if isinstance(legacy, dict) else legacy
+    message = (f"백엔드 작업을 조각으로 나누어 [S1 초안 PR]({pr['url']})에서 이어갑니다. "
+               "기존 oneshot-initial 브랜치와 작업 기록은 그대로 보존합니다.")
+    try:
+        if not isinstance(number, int) or number <= 0 or number == pr["number"]:
+            raise ValueError("기존 PR 번호를 확인하세요.")
+        specs.existing_pr(path, oneshot.BRANCH, "main", number)
+        for command in (["comment", str(number), "--body", message], ["close", str(number)]):
+            done = specs.sh(["gh", "pr", *command], path, 60)
+            if done.returncode:
+                raise ValueError(specs.said(done))
+        result = {"pr1_closed": True}
+    except (ValueError, RuntimeError, OSError, subprocess.SubprocessError) as exc:
+        result = {"pr1_close_error": f"기존 PR #{number} 인계를 마치지 못했습니다 — {exc}"}
+    oneshot_spec.saved(spec["repo"], oneshot={"rescue": {**rescue, **result}})
 
 
 def begin(repo: str) -> None:
@@ -438,7 +463,10 @@ def publish(repo: str) -> None:
         else:
             oneshot_spec.store(repo).stop("measure", f"PR #1 을 올리지 못했다 — {exc} — [실측 시작]을 누르면 다시 올린다")
         return
-    spec = oneshot_spec.saved(repo, oneshot={"working": None})
+    with oneshot._lock:
+        if oneshot_spec.pause_worker(oneshot_spec.store(repo)):
+            return
+        spec = oneshot_spec.saved(repo, oneshot={"working": None})
     if not oneshot_slice.verifying(spec):   # a slice with an empty `verify.measure`: its gate and smoke are its checks
         oneshot_spec.saved(repo, oneshot={"stage": "review", "working": None})
         oneshot_spec.ENTRIES.get("review", lambda r: None)(repo)   # `oneshot_review.begin`, registered there

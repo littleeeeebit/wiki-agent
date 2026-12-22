@@ -6,7 +6,6 @@ walking-skeleton S5 unlock and the isolated backend-slice auto-merge.
 """
 
 import json
-import shutil
 import subprocess
 import threading
 from pathlib import Path
@@ -17,11 +16,12 @@ import pytest
 from fastapi import FastAPI, HTTPException
 from fastapi.testclient import TestClient
 
+from common import worktree_home
 from main import loop, oneshot, oneshot_brief as brief, oneshot_build, oneshot_chapters, oneshot_critique, oneshot_front_build, \
     oneshot_measure, oneshot_measure_plan, oneshot_merge, oneshot_pc, oneshot_phone, oneshot_pins, oneshot_pr, \
     oneshot_review, oneshot_sheet as sheet, oneshot_slice, oneshot_spec, specs, work
 from oneshot_fixtures import git, o, spec, write
-from test_main import no_machine_settings  # noqa: F401 — the fixture is autouse
+from test_main import copy_project, fixture_run, no_machine_settings  # noqa: F401 — the fixture is autouse
 from test_oneshot_spec import (DESIGN, GLOSSARY, PROFILE, REQS, STACK, answer, everything, fenced, on_sheet,  # noqa: F401
                                owner_profile)
 from test_oneshot_spec import world  # noqa: F401 — the shared fixture
@@ -239,7 +239,7 @@ class Remote:
         if args and args[0] == "gh":
             self.calls.append(list(args))
             return self.gh(list(args), Path(cwd or self.ns.repo))
-        return self.real(args, cwd, timeout, run)
+        return self.real(args, cwd, timeout, run or fixture_run)
 
     def failed(self, args, text):
         return subprocess.CompletedProcess(args, 1, "", text)
@@ -284,21 +284,15 @@ class Remote:
 
 
 @pytest.fixture
-def slice_checkout(tmp_path, oneshot_base, monkeypatch):
+def slice_checkout(tmp_path, slice_base, monkeypatch):
     """A repository on `main` with a bare origin and the run's linked `oneshot-initial` worktree."""
 
-    base, identity = oneshot_base
-    repo = tmp_path / "budget"
-    shutil.copytree(base, repo)
+    base, identity = slice_base
+    repo, origin = copy_project(base, tmp_path, "budget")
     for key, value in identity.items():
         monkeypatch.setenv(key, value)
-    git(repo, "branch", "-m", "main")
-    origin = tmp_path / "origin.git"
-    git(repo, "init", "--bare", "-b", "main", str(origin))
-    git(repo, "remote", "add", "origin", str(origin))
-    git(repo, "push", "-q", "-u", "origin", "main")
-    from workspace import create
-    tree = create(repo, oneshot.BRANCH, linked=True, base="main")
+    tree = worktree_home(repo) / oneshot.BRANCH
+    git(repo, "worktree", "add", "-b", oneshot.BRANCH, str(tree), "main")
     return repo, origin, tree
 
 

@@ -74,6 +74,12 @@ def owner_profile(tmp_path):
 
 @pytest.fixture
 def world(tmp_path, oneshot_base):
+    with budget_world(tmp_path, oneshot_base) as tree:
+        yield tree
+
+
+@contextmanager
+def budget_world(tmp_path, oneshot_base):
     base, identity = oneshot_base
     tree = shutil.copytree(base, tmp_path / "tree")
     with patch.dict(os.environ, identity):

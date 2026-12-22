@@ -564,7 +564,7 @@
       "cc": 27
     },
     "tool/main/oneshot_build.py::Turn.closing": {
-      "cc": 27
+      "cc": 25
     },
     "tool/main/oneshot_build.py::declared": {
       "cc": 29
@@ -669,13 +669,13 @@
       "cc": 24
     },
     "tool/main/oneshot_measure.py::fixing": {
-      "cc": 25
+      "cc": 24
     },
     "tool/main/oneshot_measure.py::measure.body": {
       "cc": 140
     },
     "tool/main/oneshot_measure_app.py::running": {
-      "cc": 35,
+      "cc": 31,
       "nesting": 6
     },
     "tool/main/oneshot_measure_episodes.py::episodes_run": {
@@ -1300,9 +1300,6 @@
       "tool/main/wiring.py",
       "tool/main/work.py"
     ],
-    "tool/main/credential_store.py": [
-      "tool/verify.py"
-    ],
     "tool/main/decisions.py": [
       "tool/main/channels.py",
       "tool/main/file_filter.py",
@@ -1646,7 +1643,6 @@
       "tool/main/oneshot_kept.py"
     ],
     "tool/main/oneshot_needs.py": [
-      "tool/main/credential_store.py",
       "tool/main/oneshot.py",
       "tool/main/oneshot_brief.py",
       "tool/main/oneshot_desktop.py",
@@ -1952,7 +1948,6 @@
       "tool/main/runtime.py"
     ],
     "tool/main/release.py": [
-      "tool/main/credential_store.py",
       "tool/main/oneshot_android.py",
       "tool/main/release_rehearsal.py",
       "tool/main/specs.py",
@@ -2495,12 +2490,10 @@
     "tool/main/oneshot_kept.py::shown -> tool/main/oneshot_measure.py": 1,
     "tool/main/oneshot_look.py::secrets_shown -> tool/main/oneshot_needs.py": 1,
     "tool/main/oneshot_measure.py::decide -> tool/main/oneshot_review.py": 1,
-    "tool/main/oneshot_measure.py::decided -> tool/main/oneshot_tell.py": 1,
     "tool/main/oneshot_measure.py::env_of -> tool/main/oneshot_episode_listen.py": 1,
     "tool/main/oneshot_measure.py::has -> tool/main/oneshot_episode_listen.py": 1,
     "tool/main/oneshot_measure.py::measure -> tool/main/oneshot_review.py": 1,
     "tool/main/oneshot_measure.py::result -> tool/main/oneshot_review.py": 1,
-    "tool/main/oneshot_measure.py::start -> tool/main/oneshot_tell.py": 1,
     "tool/main/oneshot_measure_episodes.py::episodes_run -> tool/main/oneshot_ear.py": 1,
     "tool/main/oneshot_measure_episodes.py::episodes_run -> tool/main/oneshot_episode_evaluation.py": 1,
     "tool/main/oneshot_measure_episodes.py::episodes_run -> tool/main/oneshot_episode_listen.py": 1,

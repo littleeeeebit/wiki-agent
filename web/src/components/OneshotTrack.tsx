@@ -49,6 +49,7 @@ export function sliceProgress(view: SpecView, resume: ReactNode) {
         {skeleton && <span>{skeleton.id} 걷는 뼈대 {skeleton.status !== 'merged' ? '머지 후 S5 시작' :
           o.screen ? '머지됨 · S5 화면 작업 열림' : '머지됨 · S5 시작 대기'}</span>}
       </div>
+      {o.rescue?.pr1_close_error && <p role="status" className="mt-2 text-destructive">{o.rescue.pr1_close_error}</p>}
       <ol className="mt-2 flex max-h-56 flex-col gap-1 overflow-y-auto rounded-md border border-border bg-card px-4 py-3">
         {o.slices.map(s => <li key={s.id}>
           {row(s)}

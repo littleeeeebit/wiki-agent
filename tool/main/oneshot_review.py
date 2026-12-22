@@ -572,7 +572,7 @@ def holding(repo: str, what: str, body, passed: str = "built_head", build: str =
                 following = save()
         finally:
             release()
-        if callable(following):   # a save that only saves returns the spec
+        if not oneshot_spec.pause_worker(store) and callable(following):
             passed_on = bool(following())
     finally:   # an exception included: the worker records the stop, and the instruction still goes
         if not passed_on:   # a server going down drops it, as `dispatch` drops one after a stopped turn

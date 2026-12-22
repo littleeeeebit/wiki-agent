@@ -75,6 +75,8 @@
   "overall-architecture/workflows/oneshot/merge",
   "overall-architecture/workflows/oneshot/plan",
   "overall-architecture/workflows/oneshot/rescue",
+  "overall-architecture/workflows/oneshot/rescue/options",
+  "overall-architecture/workflows/oneshot/rescue/pause",
   "overall-architecture/workflows/oneshot/screen",
   "overall-architecture/workflows/planning",
   "overall-architecture/workflows/planning/collect",

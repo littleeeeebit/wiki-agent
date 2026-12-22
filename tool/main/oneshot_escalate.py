@@ -43,11 +43,7 @@ def stuck(repo: str, store, kind: str, stage: str, why: str, stop: str) -> None:
     """Research a new recurring failure, then route a researched failure to design review."""
 
     from . import oneshot_research   # it imports this module's neighbours
-    o = oneshot_spec.spec_of(repo)["oneshot"]
-    if (k := key(why)) in (o.get("escalated") or []):
-        from . import oneshot_stuck
-        oneshot_stuck.reconsider(repo, store, stop, f"딥서칭 뒤에도 같은 이유로 막혔습니다. {why}", k)
-        return
+    k = key(why)
     direction = ("Not the owner's words: the server asks. The server's checks refused the build's repair "
                  f"several times for the same reason:\n\n{why}\n\nFind why it keeps failing, outside the approaches "
                  "the build already tried (the dossier lists them), and say the fix the build should make.")
@@ -62,7 +58,14 @@ def stuck(repo: str, store, kind: str, stage: str, why: str, stop: str) -> None:
                                                            "kind": kind, "stage": stage, "why": why, "stop": stop}}})
 
     try:
-        oneshot_research.begin(repo, fresh)
+        with oneshot_spec.worker_handoff(store, defer_to_turn=True) as o:
+            if o is None:
+                return
+            if k in (o.get("escalated") or []):
+                from . import oneshot_stuck
+                oneshot_stuck.reconsider(repo, store, stop, f"딥서칭 뒤에도 같은 이유로 막혔습니다. {why}", k)
+                return
+            oneshot_research.begin(repo, fresh)
     except HTTPException as exc:   # one the owner asked for is running: their answer comes first, then they decide
         store.stop(stop, f"{why} — 자동 딥서칭을 시작하지 못했다: {exc.detail}")
 
@@ -83,11 +86,14 @@ def resumed(repo: str) -> None:
     said = (f"The server's checks refused this run several times for the same reason:\n\n{auto['why']}\n\nA deep "
             f"search looked for the cause outside what was tried. Its answer:\n\n{r['rounds'][-1]['word']}\n\nUse it: "
             "find the cause, fix it, and finish the turn again.\n\n")
+    with oneshot_spec.worker_handoff(store) as current:
+        if current is None:
+            return
+        fields = {"fix": "measure", "measure_fails": 0} if auto["kind"] == "measure" else {}
+        stage = "build" if auto["kind"] == "measure" else auto["stage"]
+        spec = oneshot_spec.saved(repo, oneshot={**fields, "attempts": 0, "working": stage, "stopped": None})
     if auto["kind"] == "measure":
-        spec = oneshot_spec.saved(repo, oneshot={"fix": "measure", "attempts": 0, "measure_fails": 0, "working": "build",
-                                                 "stopped": None})
         oneshot_build.send(repo, "build", said + (oneshot_measure.fixing(spec) or oneshot_build.build_text(spec)))
         return
-    spec = oneshot_spec.saved(repo, oneshot={"attempts": 0, "working": auto["stage"], "stopped": None})
     oneshot_build.send(repo, auto["stage"], said + (oneshot_build.build_text(spec) if auto["stage"] == "build" else "")
                        + oneshot_owner_data.resources_text(spec))

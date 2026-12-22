@@ -1,7 +1,9 @@
 """Step 26c. Real Git with an isolated bare remote, HTTP routes and a local GitHub stand-in."""
 
 import json
+import threading
 from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import patch
 
 import pytest
@@ -10,15 +12,16 @@ from fastapi.testclient import TestClient
 
 from main import (oneshot, oneshot_build as build, oneshot_contract, oneshot_fix, oneshot_measure, oneshot_pins,
                   oneshot_publish, oneshot_rescue, oneshot_review, oneshot_slice, oneshot_spec, oneshot_stuck,
-                  oneshot_switch, oneshot_tell, specs)
+                  oneshot_switch, oneshot_tell, specs, work)
 from oneshot_fixtures import git, o, spec, write
 from test_main import no_machine_settings  # noqa: F401
-from test_oneshot_build import Turn, measure_plan, report
+from test_oneshot_build import Turn, measure_plan, report, told
 from test_oneshot_slice import _squash_merge_slice1, save_slice, slice_checkout, sliced  # noqa: F401
 from test_oneshot_switch import AFTER, BEFORE, logins  # noqa: F401
 
 REPO = "budget"
 API = "/api/oneshot/spec/budget"
+RESCUE = API + "/rescue"
 
 
 def commit(path, message):
@@ -38,6 +41,11 @@ def project(sliced, monkeypatch):  # noqa: F811
     gh = remote.gh
 
     def github(args, tree):
+        if args[2] in ("comment", "close"):
+            assert args[3] == "1" and "--delete-branch" not in args
+            if args[2] == "close" and ns.prs[1].get("close_error"):
+                return remote.failed(args, "close refused")
+            return remote.ok(args)
         if args[2] == "create":
             assert "--draft" in args and args[args.index("--base") + 1] == "main"
             branch = args[args.index("--head") + 1]
@@ -78,7 +86,7 @@ def monolith(ns):
         paths.append(path)
         write(tree, path, f"#[test]\nfn {name}() {{ assert!(true); }}\n")
     design["tests"] = tests
-    write(tree, "docs/design/backend.md", "approved API")
+    write(tree, "docs/design/backend.md", oneshot_spec.sheet.sheet(original))
     write(tree, "docs/design/api.yaml", "approved")
     pins = commit(tree, "Pin all pipelines")
     for i in range(1, 4):
@@ -89,9 +97,11 @@ def monolith(ns):
     write(tree, "src/p1/worker.rs", "// later change\n")
     last = commit(tree, "Unverified change")
     git(tree, "push", "-qu", "origin", oneshot.BRANCH)
+    ns.prs[1] = {"branch": oneshot.BRANCH, "head": last, "draft": True}
     record.update(stage="build", design_head=pins, tests_head=pins, built_head=built, cases=cases, contract=paths,
                   runner="cargo nextest run", gate="cargo nextest run", pr1={"number": 1, "head": last},
-                  reviews=[{"round": 47}], measures=[{"n": 47, "head": built, "owner": {"approve": True}}],
+                  reviews=[{"round": 47, "head": built, "verdict": "refuse", "findings": []}],
+                  measures=[{"n": 47, "head": built, "status": "passed", "owner": {"approve": True}}],
                   told=[{"text": "history"}], answers=[{"area": "earlier"}], rulings={"old": "keep"})
     original["escalations"] = [{"target": "T167"}]
     specs.save(original)
@@ -189,21 +199,37 @@ def test_rescue_preview_apply_preserves_history_and_isolates_pins(project):
     assert ns.client.post(url, json={"digest": first["digest"]}).status_code == 409
     check_history(ns, before)
     check_partitions(ns, legacy)
+    check_handoff(ns, core, legacy)
     assert ns.sent == [("S1", "build")]
     release_core(ns, legacy)
+
+
+def check_handoff(ns, core, legacy):
+    assert o()["rescue"]["pr1_closed"] and o()["auto_merge"] == {
+        "run": legacy["run"], "rescue": True, "at": o()["rescue"]["at"]}
+    comment, close = ns.remote.calls[-2:]
+    assert comment[2:4] == ["comment", "1"] and close[2:] == ["close", "1"]
+    assert core["pr"]["url"] in comment[-1] and "oneshot-initial" in comment[-1] and "보존" in comment[-1]
 
 
 def release_core(ns, legacy):
     core = active()
     sha, n = core["head"], core["pr"]["number"]
-    assert not o().get("auto_merge")
+    write(ns.tree, "scratch.txt", "keep me")
+    write(oneshot.RUNS, "run.json", json.dumps({"spec": {"repo": REPO}}))
     save_slice(REPO, "S1", stage="review", working=None, review={"head": sha, "verdict": "approve"})
     git(ns.repo, "merge", "--squash", sha)
     main = commit(ns.repo, "Accept core")
     git(ns.repo, "push", "-q", "origin", "main")
     ns.prs[n].update(state="MERGED", merge=main)
     status = ns.client.get(API).json()["oneshot"]
-    assert status["screen"]["branch"] == git(ns.tree, "branch", "--show-current") == "oneshot-initial-screen"
+    screen = ns.tree.parent / "oneshot-initial-screen"
+    assert status["screen"]["branch"] == git(screen, "branch", "--show-current") == screen.name
+    assert git(screen, "rev-parse", "HEAD") == main
+    assert oneshot_spec.own_tree(spec()) == screen.resolve() and oneshot_spec.recorded(str(screen))
+    assert specs.owner(screen)["id"] == oneshot.BRANCH
+    assert git(ns.tree, "branch", "--show-current") == oneshot.BRANCH
+    assert (ns.tree / "scratch.txt").read_text(encoding="utf-8") == "keep me"
     assert git(ns.tree, "rev-parse", "oneshot-initial") == legacy["pr1"]["head"]
     assert active()["id"] == "S2" and active()["stage"] == "tests" and active()["base"] == main
     assert active()["tests_head"] == "" and status["slices"][0]["merge"]["how"] == "human"
@@ -304,22 +330,289 @@ def fail_checkpoint(ns, monkeypatch, fault, digest):
         reject(ns, digest, oneshot_rescue.BRANCH if fault == "inventory" else fault)
 
 
-def test_rescue_rejects_dirty_missing_and_unmapped_without_writes(project):
+def test_rescue_rejects_missing_and_unmapped_without_consent(project):
     ns = project
     before = monolith(ns)
     url = API + "/rescue"
     digest = ns.client.get(url).json()["digest"]
-    write(ns.tree, "untracked/input.txt", "not saved")
-    reject(ns, digest, "untracked/input.txt")
-    (ns.tree / "untracked/input.txt").unlink()
     oneshot_spec.saved(REPO, oneshot={"tests_head": "a" * 40})
     reject(ns, digest, "a" * 40)
     old = before["oneshot"]
     oneshot_spec.saved(REPO, oneshot={"tests_head": old["tests_head"], "cases": old["cases"][:-1]})
-    reject(ns, digest, old["contract"][-1])
+    reject(ns, digest, "T54")
     cases = [*old["cases"][:-1], ["nextest", "test_unknown", ""]]
     oneshot_spec.saved(REPO, oneshot={"cases": cases})
     reject(ns, digest, "nextest::test_unknown")
+
+
+def running(ns, monkeypatch, drift=""):
+    path = str(ns.tree)
+    release = build.hold(work._busy, build.work_lock, path, "busy", kind="turn")
+
+    def finish():
+        with oneshot._lock:
+            if drift == "plan":
+                oneshot_spec.saved(REPO, oneshot={"built_head": o()["tests_head"]})
+            elif drift == "files":
+                write(ns.tree, "notes.txt", "later")
+            release()
+        turn.finish()
+
+    worker = threading.Thread(target=finish)
+    turn = build.Turn(SimpleNamespace(id="chat", parent_id=None, stop=lambda halt: worker.start()), REPO, "build", False)
+    monkeypatch.setitem(work._runs, path, turn)
+    monkeypatch.setitem(oneshot._workers, f"spec:{REPO}", worker)
+    oneshot_spec.saved(REPO, oneshot={"working": "build", "inflight": {"role": "build", "turn": turn.token, "sent": 1}})
+    return turn, worker
+
+
+@pytest.mark.parametrize("drift", ["plan", "files", ""])
+def test_stop_and_apply_verifies_live_token_and_plan_after_release(project, monkeypatch, drift):
+    ns = project
+    monolith(ns)
+    turn, worker = running(ns, monkeypatch, drift)
+    if drift == "files":
+        write(ns.tree, "notes.txt", "first")
+    before = spec()
+    plan = ns.client.get(RESCUE).json()
+    assert spec() == before and not plan["blockers"] and plan["files"]
+    assert plan["active_turn"] == {"running": True, "working": "build", "turn": turn.token,
+                                  "can_stop": True, "pause_pending": False}
+    assert plan["defaults"] == {"slice_merge": True, "close_pr1": True}
+    body = {"digest": plan["digest"], "commit_dirty": drift == "files"}
+    assert ns.client.post(RESCUE, json=body).status_code == 409
+    body.update(mode="stop_and_apply", turn="stale")
+    assert ns.client.post(RESCUE, json=body).status_code == 409 and not turn.halt.is_set()
+    result = ns.client.post(RESCUE, json={**body, "turn": turn.token})
+    assert turn.halt.is_set() and turn.over and not worker.is_alive()
+    if drift:
+        assert result.status_code == 409 and not o().get("slices") and not ns.remote.calls
+    else:
+        assert result.status_code == 200 and ns.sent == [("S1", "build")], result.text
+
+
+def test_pause_after_turn_suppresses_followup_without_splitting(project, monkeypatch):
+    ns = project
+    monolith(ns)
+    turn, worker = running(ns, monkeypatch)
+    following = build.checked(ns.tree, turn, spec(), "Incomplete build")
+    assert turn.checked and callable(following)
+    for pending in (True, False, True):
+        response = ns.client.post(RESCUE + "/pause", json={"pause": pending, "turn": turn.token})
+        assert response.status_code == 200 and o()["pause_for_rescue"] is pending
+    worker.start()
+    worker.join(5)
+    following()
+    assert not ns.sent and not ns.remote.calls and not turn.halt.is_set()
+    assert not o()["working"] and not o()["inflight"] and not o()["pause_for_rescue"]
+    assert o()["stopped"]["reason"] == "rescue" and o()["spend"]["calls"] == 1
+
+
+@pytest.mark.parametrize("failed", [False, True])
+def test_rescue_while_review_worker_holds_tree_stays_in_backend(project, monkeypatch, failed):
+    ns = project
+    monolith(ns)
+    head = git(ns.tree, "rev-parse", "HEAD")
+    oneshot_spec.saved(REPO, oneshot={"stage": "review", "working": "review", "built_head": head})
+    monkeypatch.setitem(oneshot._workers, f"spec:{REPO}", threading.current_thread())
+
+    def reviewing(store, current, tree):
+        plan = ns.client.get(RESCUE).json()
+        assert plan["active_turn"]["running"] and not plan["active_turn"]["can_stop"]
+        assert not plan["blockers"] and plan["files"]
+        assert ns.client.post(RESCUE + "/pause", json={"pause": True}).status_code == 200
+        if failed:
+            store.stop("block", "Review unavailable")
+            return None
+        verdict = {"head": head, "verdict": "approve", "findings": []}
+        return lambda: oneshot_review.decided(REPO, store, current, verdict)
+
+    with patch.object(oneshot_spec, "handoff") as handoff:
+        oneshot_review.holding(REPO, "review", reviewing)
+        handoff.assert_not_called()
+    assert o()["stage"] == "review" and not o()["working"] and not o()["pause_for_rescue"]
+    if failed:
+        assert o()["stopped"]["detail"] == "Review unavailable"
+    else:
+        assert o()["reviews"][-1]["head"] == head and o()["stopped"]["reason"] == "rescue"
+
+
+def test_rescue_timeout_cannot_cut_a_busy_checkout(project, monkeypatch):
+    ns = project
+    monolith(ns)
+    turn, worker = running(ns, monkeypatch)
+    plan = ns.client.get(RESCUE).json()
+    monkeypatch.setattr(oneshot_rescue, "STOP_TIMEOUT", 0)
+    with patch.object(turn.chat, "stop"):
+        response = ns.client.post(RESCUE, json={"digest": plan["digest"], "turn": turn.token, "mode": "stop_and_apply"})
+    assert response.status_code == 409 and str(ns.tree) in work._busy
+    assert not o().get("slices") and not ns.remote.calls
+    worker.start()
+    worker.join(5)
+
+
+@pytest.mark.parametrize("stage", ["measure", "conflict"])
+def test_rescue_resume_returns_to_owner_decision(project, stage):
+    ns = project
+    monolith(ns)
+    oneshot_spec.saved(REPO, oneshot={"stage": stage, "working": "review" if stage == "conflict" else stage,
+                                     "fix": None, "measures": [], "conflicts": [{"key": "sum", "area": "sum"}]})
+    assert ns.client.post(RESCUE + "/pause", json={"pause": True}).status_code == 200
+    store = oneshot_spec.store(REPO)
+    assert oneshot_spec.pause_worker(store) and o()["stopped"]["reason"] == "rescue"
+    result = ns.client.post(API + "/resume")
+    assert result.status_code == 200, result.text
+    oneshot_spec.idle(o(), stage)
+    assert not result.json().get("stopped") and not ns.sent and not ns.remote.calls
+    if stage == "measure":
+        with patch.object(oneshot_measure, "measuring", return_value=(spec(), measure_plan(8123), "")), \
+                patch.object(oneshot_measure, "launch", return_value=None) as launch:
+            response = ns.client.post(API + "/measure/start", json={"head": o()["built_head"]})
+            assert response.status_code == 200, response.text
+            launch.assert_called_once()
+    else:
+        ns.client.app.include_router(oneshot_review.router)
+        body = {"head": o()["reviews"][-1]["head"], "rulings": {"sum": {"keep": "build"}}}
+        with patch.object(oneshot_review, "begin") as begin:
+            response = ns.client.post(API + "/conflict", json=body)
+            assert response.status_code == 200 and not o()["conflicts"], response.text
+            begin.assert_called_once_with(REPO)
+
+
+@pytest.mark.parametrize("working", ["research", "retell"])
+def test_rescue_pause_at_worker_handoff_releases_without_sending(project, working, monkeypatch):
+    ns = project
+    monolith(ns)
+    turn, worker = running(ns, monkeypatch)
+    turn.checked = True
+    research = {"state": "done", "rounds": [{"word": "repair"}],
+                "auto": {"kind": "check", "stage": "tests", "why": "retry"}}
+    oneshot_spec.saved(REPO, oneshot={"working": working, "research": research})
+    assert ns.client.post(RESCUE + "/pause", json={"pause": True}).status_code == 200
+    worker.start()
+    worker.join(5)
+    assert o()["working"] == working and o()["pause_for_rescue"]
+    with patch.object(build, "send") as send, patch.object(oneshot_tell, "rewritten", return_value=("tests", "next")):
+        if working == "retell":
+            oneshot_tell.retell(REPO)
+        else:
+            build.oneshot_escalate.resumed(REPO)
+        send.assert_not_called()
+    assert o()["stopped"]["reason"] == "rescue" and not o()["working"] and not o()["pause_for_rescue"]
+    assert str(ns.tree) not in work._busy
+
+
+@pytest.mark.parametrize("live", [False, True])
+def test_rescue_commit_requires_previewed_paths_and_contents(project, monkeypatch, live):
+    ns = project
+    monolith(ns)
+    head = git(ns.tree, "rev-parse", "HEAD")
+    body = {"commit_dirty": True}
+    if live:
+        turn, worker = running(ns, monkeypatch)
+        body.update(mode="stop_and_apply", turn=turn.token)
+    try:
+        for name, content in [("notes.txt", "first"), ("notes.txt", "other"),
+                              ("src/p1/worker.rs", "changed"), ("src/p1/worker.rs", "updated")]:
+            plan = ns.client.get(RESCUE).json()
+            write(ns.tree, name, content)
+            result = ns.client.post(RESCUE, json={**body, "digest": plan["digest"]})
+            assert result.status_code == 409 and not o().get("slices") and not ns.remote.calls
+            assert git(ns.tree, "rev-parse", "HEAD") == head and not git(ns.tree, "diff", "--cached", "--name-only")
+            assert not live or not turn.halt.is_set()
+    finally:
+        if live and not worker.ident:
+            worker.start()
+            worker.join(5)
+
+
+@pytest.mark.parametrize("commit_dirty", [False, True])
+def test_rescue_dirty_tree_is_separate_from_checkpoint(project, commit_dirty):
+    ns = project
+    before = monolith(ns)
+    write(ns.tree, "untracked/input.txt", "local")
+    plan = ns.client.get(RESCUE).json()
+    assert not plan["blockers"] and plan["warnings"]["dirty"] == ["?? untracked/input.txt"]
+    if not commit_dirty:
+        write(ns.tree, "untracked/input.txt", "later")
+    ns.prs[1]["close_error"] = True
+    result = ns.client.post(RESCUE, json={"digest": plan["digest"], "commit_dirty": commit_dirty,
+                                          "slice_merge": False, "close_pr1": commit_dirty})
+    assert result.status_code == 200 and ns.sent == [("S1", "build")], result.text
+    assert not o().get("auto_merge") and o()["slice_merge"]["auto_merge"] is False
+    head = git(ns.tree, "rev-parse", "HEAD")
+    assert head == o()["rescue"]["monolith"]["head"]
+    assert (head != before["oneshot"]["pr1"]["head"]) == commit_dirty
+    assert specs.dirty(ns.tree) != commit_dirty
+    assert not (Path(active()["worktree"]) / "untracked/input.txt").exists()
+    if commit_dirty:
+        assert git(ns.tree, "show", "HEAD:untracked/input.txt") == "local"
+        assert "close refused" in result.json()["oneshot"]["rescue"]["pr1_close_error"]
+    else:
+        assert (ns.tree / "untracked/input.txt").read_text(encoding="utf-8") == "later"
+        assert not any(c[2] in ("comment", "close") for c in ns.remote.calls)
+
+
+def test_rescue_config_shared_placement_and_smoke_paths(project):
+    ns = project
+    record = monolith(ns)
+    legacy = record["oneshot"]
+    config, shared = ".config/nextest.toml", "tests/contract_1.rs"
+    write(ns.tree, config, "# runner")
+    legacy["contract"].append(config)
+    legacy["cases"][2][2] = shared
+    legacy["tests_head"] = commit(ns.tree, "Pin the runner")
+    write(ns.tree, ".wiki/measure.json", json.dumps({"smoke": {"stages": [
+        {"id": "receive", "owns": ["src/p1/**"]}, {"id": "run_p2", "owns": ["src/p2/**"]}]}}))
+    legacy["built_head"] = commit(ns.tree, "Name the smoke stages")
+    specs.save(record)
+    plan = ns.client.get(RESCUE).json()
+    assert not plan["blockers"] and plan["modules"] == ["P1", "P2", "P3"]
+    assert plan["placements"][config] == "S1" and plan["placements"][shared] == "S2"
+    assert plan["core"]["verify"]["smoke"] == ["receive"] and "src/p1/worker.rs" in plan["files"]
+    assert plan["follow_ups"][0]["verify"]["smoke"] == ["run_p2"]
+    changed = ns.client.get(RESCUE, params={"place": ["S2:" + config, "S1:" + shared]}).json()
+    assert not changed["blockers"] and config not in changed["files"] and shared in changed["files"]
+
+
+def test_adopt_drift_repins_core_from_the_checkpoint(project, monkeypatch):
+    ns = project
+    legacy = monolith(ns)["oneshot"]
+    path = legacy["contract"][0]
+    write(ns.tree, path, "fn test_pipeline_0() { /* checkpoint */ }")
+    head = commit(ns.tree, "Update fixture")
+    oneshot_spec.saved(REPO, oneshot={"built_head": head, "cases": [*legacy["cases"][1:], ["old", "unknown", ""]]})
+    plan = ns.client.get(RESCUE).json()
+    assert plan["needs_repin"] and plan["blockers"]
+    assert plan["warnings"]["blob_diffs"] == [path] and plan["warnings"]["unassigned_tests"] == ["T1"]
+    assert plan["warnings"]["unmapped_cases"] and plan["core"]["tests"].count("T1") == 1
+    reject(ns, plan["digest"], path)
+    adopted = ns.client.get(RESCUE, params={"adopt_drift": True}).json()
+    assert not adopted["blockers"]
+    result = ns.client.post(RESCUE, json={"digest": adopted["digest"], "adopt_drift": True})
+    assert result.status_code == 200 and ns.sent == [("S1", "tests")], result.text
+    first = active()
+    assert first["stage"] == "tests" and first["tests_head"] == "" and first["cases"] == []
+    tree = Path(first["worktree"])
+    assert git(tree, "show", f"HEAD:{path}") == git(ns.tree, "show", f"{head}:{path}")
+    found = [(*case, "passed") for case in legacy["cases"][::3]]
+    monkeypatch.setattr(build, "junit", lambda *args: found)
+    with oneshot_slice.at("S1"):
+        current = oneshot_spec.spec_of(REPO)
+        check_sheet_exemption(tree, current, first["contract"])
+        assert not build.tested(tree, Turn(), current, told(first["contract"]))
+        assert set(active()["contract"]) == set(first["contract"])
+        assert active()["tests_head"] == git(tree, "rev-parse", "HEAD") and active()["stage"] == "build"
+        assert len(active()["cases"]) == len(found)
+
+
+def check_sheet_exemption(tree, current, contract):
+    sheet = tree / "docs/design/backend.md"
+    original = sheet.read_bytes()
+    assert b"test_pipeline_0" in original
+    sheet.write_bytes(original + b"\nEdited during tests\n")
+    assert "docs/design/backend.md" in build.tested(tree, Turn(), current, told(contract))
+    sheet.write_bytes(original)
 
 
 def reject(ns, digest, item):
