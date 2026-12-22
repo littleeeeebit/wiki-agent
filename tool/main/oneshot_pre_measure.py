@@ -138,8 +138,10 @@ def execute(tree, o, raw, entry, halt, env, hide, guards):
             if why := disk_guard.reason(disk.close()):
                 guards["disk"] = why
     if guards:
-        return ""  # The command's cancellation is a consequence of the protection failure.
-    return cut or ("" if code == 0 else f"명령 종료 코드 {code}")
+        return "", 0  # The command's cancellation is a consequence of the protection failure.
+    if cut or code is None:
+        return cut or "명령 종료 코드를 확인할 수 없습니다.", 0
+    return "", code
 
 
 def read(raw, name, errors="strict"):
@@ -207,6 +209,7 @@ def keep_report(raw, out, hide, record):
 
 def preserve(raw, out, entry, record, hide):
     errors = []
+    unverified = []
     try:
         for name in (LOG, LOG + ".times"):
             try:
@@ -226,10 +229,10 @@ def preserve(raw, out, entry, record, hide):
                 record["artifacts"].append(keep_artifact(raw, out, item, hide))
             except (OSError, ValueError, RecursionError):
                 if item["required"]:
-                    errors.append(f"필수 파일을 확인할 수 없습니다 — {item['id']}")
+                    unverified.append(masked(item["id"], hide))
     finally:
         errors.append(removed(raw))
-    return " · ".join(filter(None, errors))
+    return " · ".join(filter(None, errors)), unverified
 
 
 def evaluate(repo, store, halt, entry, record, env, hide, previous):
@@ -237,9 +240,12 @@ def evaluate(repo, store, halt, entry, record, env, hide, previous):
     raw = out / ".raw"
     errors = []
     guards = {}
+    exit_code = 0
 
     def run(_, spec, tree):
-        errors.append(execute(tree, spec["oneshot"], raw, entry, halt, env, hide, guards))
+        nonlocal exit_code
+        cut, exit_code = execute(tree, spec["oneshot"], raw, entry, halt, env, hide, guards)
+        errors.append(cut)
         return lambda: None
 
     def moved(*_):
@@ -256,15 +262,22 @@ def evaluate(repo, store, halt, entry, record, env, hide, previous):
         except Exception as exc:
             errors.append(f"평가 실행 오류 ({type(exc).__name__})")
         finally:
-            errors.append(preserve(raw, out, entry, record, hide))
+            evidence_error, unverified = preserve(raw, out, entry, record, hide)
+            errors.append(evidence_error)
         with oneshot._lock:
             o = store.get()
             if halt.superseded():
                 record.update(status="stale", error="비밀 값이 바뀌었습니다.")
             elif halt.is_set() and not guards:
                 record.update(status="stopped", error="평가를 중단했습니다.")
-            elif guards or any(errors):
+            elif guards or any(errors) or exit_code or unverified:
                 why = " · ".join(filter(None, [*guards.values(), *errors]))
+                if exit_code:
+                    record["exit_code"] = exit_code
+                    why = why or f"명령 종료 코드 {exit_code}"
+                if unverified:
+                    record["unverified_artifacts"] = unverified
+                    why = why or "필수 파일을 확인할 수 없습니다."
                 record.update(status="failed", error=shared(masked(why, hide)))
             else:
                 record.update(status="passed")

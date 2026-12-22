@@ -308,6 +308,21 @@ def test_real_script_isolation_preservation_and_review(candidate, monkeypatch):
     assert o()["stage"] == "measure"
 
 
+def test_report_failure_keeps_exit_and_unverified_files_separate(candidate, monkeypatch):
+    def gate(cmd, tree, halt, *, log, env, **kw):
+        error = "X10 GENERATE 실패 (SocketTimeoutException) " + env["GEMINI_API_KEY"]
+        write(log.parent, "report.json", json.dumps(dict(ok=False, error=error)))
+        return 1, "", ""
+
+    monkeypatch.setattr(specs, "gate", gate)
+    assert start().is_success
+    run, _ = finish()
+    assert run["status"] == "failed" and run["exit_code"] == 1
+    assert run["error"].startswith("X10 GENERATE 실패 (SocketTimeoutException)")
+    assert "필수 파일" not in run["error"]
+    assert run["unverified_artifacts"] == ["golden-dataset", "eval-report"]
+
+
 @pytest.mark.parametrize("failure", ["false", "missing", "link", "json", "jsonl", "utf8", "exit", "timeout", "exception",
                                      "input_error"])
 def test_failed_runs_keep_partial_masked_evidence(candidate, monkeypatch, failure):
@@ -340,6 +355,10 @@ def test_failed_runs_keep_partial_masked_evidence(candidate, monkeypatch, failur
     assert (folder / "files/data/golden.jsonl").exists() == (failure != "jsonl")
     if failure in ("link", "json", "missing", "utf8"):
         assert not (folder / "files/eval.json").exists()
+        assert run["error"] == "필수 파일을 확인할 수 없습니다."
+        assert run["unverified_artifacts"] == ["eval-report"]
+    if failure == "exit":
+        assert run["error"] == "명령 종료 코드 1"
 
 
 @pytest.mark.parametrize("trip, halted, reason", [
