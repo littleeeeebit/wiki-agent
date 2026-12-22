@@ -99,15 +99,17 @@ def folder(spec: dict) -> Path:
 
 
 def started(spec: dict, plan: dict, tree: Path, env: dict, halt, log: Path, hide: dict, mode: str,
-            passed: dict | None = None, holder=None, root: Path | None = None, *, desktop, data_dir: Path | None = None):
+            passed: dict | None = None, holder=None, root: Path | None = None, *, desktop, data_dir: Path | None = None,
+            quiet: bool | None = None):
     """What the measurement runs, started for the block, which gets the frozen build or `None`: the PC program in
     a run that builds one (`owner` starting the build the server's own measurement `passed`), else the backend.
     Only real PC episodes and owner rounds appear on the interactive desktop.
     The GPU lease holder (`gpu_queue.launched`) receives the root and the end proof."""
 
     if "app" in plan:
-        return running(desktop, spec, plan, tree, env, halt, log, hide, mode, passed, holder, root, data_dir=data_dir)
-    looks = (root or folder(spec)) / "looks" if os.name == "nt" and mode == "auto" else None
+        return running(desktop, spec, plan, tree, env, halt, log, hide, mode, passed, holder, root, data_dir=data_dir,
+                       **({"quiet": quiet} if quiet is not None else {}))
+    looks = (root or folder(spec)) / "looks" if os.name == "nt" and (mode == "auto" or quiet) else None
     return served(oneshot_build.run_as(plan["serve"]["command"], spec["oneshot"], tree), tree, env,
                   plan["serve"]["health"], plan["serve"]["seconds"], halt, log, hide, holder, looks)
 
@@ -334,7 +336,10 @@ def environment(spec: dict, plan: dict, launch_env: dict, env: dict, mode: str) 
     Windows. Every other name the server holds is dropped (`None`), so
     no credential the measurement does not name reaches the program, nor its log."""
 
-    named = DEV_ENV | {x["env"].upper() for x in plan["inputs"]} | {n["env"].upper() for _, n in oneshot_needs.secret_needs(spec)}
+    named = {x["env"].upper() for x in plan["inputs"]} | {n["env"].upper() for _, n in oneshot_needs.secret_needs(spec)}
+    named -= DEV_ENV | {"ONESHOT_DEV_LOCK_HASH"}
+    if mode == "dev":
+        named |= DEV_ENV
     # defaults: a launch setting wins, `{data}` too; the download ceiling's proxy (plan 17) is no credential
     if any(k.upper() in DEV_ENV | {"ONESHOT_DEV_LOCK_HASH"} for k in launch_env):
         raise ValueError("개발자 점검 환경 변수는 서버에서 지정합니다.")
@@ -417,7 +422,8 @@ def desktop_command(spec, plan, build, root, data_dir, env, mode):
 
 @contextmanager
 def running(desktop, spec: dict, plan: dict, tree: Path, env: dict, halt, log: Path, hide: dict, mode: str,
-            passed: dict | None = None, holder=None, root: Path | None = None, *, data_dir: Path | None = None):
+            passed: dict | None = None, holder=None, root: Path | None = None, *, data_dir: Path | None = None,
+            quiet: bool | None = None):
     """The frozen program started with the measurement's environment and answering `health` with 200 from a
     socket its job holds, for the block, which gets the frozen build; `ValueError` with the end of its log when it
     exits or does not answer in time. `auto` freezes the built HEAD's copy anew; `owner` starts the copy the
@@ -453,7 +459,8 @@ def running(desktop, spec: dict, plan: dict, tree: Path, env: dict, halt, log: P
     (root / "looks").mkdir(exist_ok=True)
     output, look = Captured(hide), None   # the program's output stays in memory until it is masked
 
-    quiet, watch = mode == "auto" and muted(), None
+    quiet = (mode == "auto" if quiet is None else quiet) and muted()
+    watch = None
 
     def ready() -> None:   # the root still suspended: the holder told, then the muting in place before it runs
         if holder is not None:

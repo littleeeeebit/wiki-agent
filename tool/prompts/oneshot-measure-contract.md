@@ -34,22 +34,26 @@ You never run the measurement yourself. A shell call that sets
 what you want measured, diagnostic logging included, and finish the build:
 the server measures the HEAD the build check passed.
 
-Before S5–S7 the product's first screen is a domain-specific developer debugging workbench.
+Build a domain-specific developer workbench before S5–S7. In ONESHOT_MEASURE=auto
+and ONESHOT_MEASURE=owner the host never sets ONESHOT_DEV_UI=1 or feedback credentials.
+Never mount the workbench or report dev_ui in oneshot-state.json in either mode.
 Run the actual installed PC program for desktop, with the same local API the script drives.
 For a measured app with multiple smoke stages, multiple metrics in an episode, media
 (clips, listen or watch), or chapters, declare chapters and this dev_ui in .wiki/measure.json:
 ```json
 {"dev_ui":{"mode":"route","route":"/dev","skeleton":{"stages":"dev-ui:stages","artifacts":"dev-ui:artifacts","feedback":"dev-ui:feedback"},"lock":{"feature_id":"dev-debug","release_hash_env":"ONESHOT_DEV_LOCK_HASH"}}}
 ```
-Serve that route on the health origin, marking visible working controls with matching id or data-dev-ui.
-For desktop use mode embedded and report dev_ui.ready true and dev_ui.skeleton with stages, artifacts
-and feedback all true in oneshot-state.json only when the controls are wired and visible.
-With ONESHOT_DEV_UI=1 show completed stages, compare intermediate artifacts and rerun isolated
-stages against read-only ONESHOT_STAGE_CACHE_DIR and ONESHOT_LATEST_MEASURE_DIR. In auto mode
-never wait for a human. Keep inspection separate and read-only alongside the scripted flow.
-Read ONESHOT_STAGE_OUT as stages finish. For isolated media episodes the long-lived product
-reads current-episode.json in its parent for the active id and stage_out path. Treat this as
-read-only and accept only sibling episode .raw directories and their stages subdirectory. Show the actual data, such as synchronized audio tracks,
+Only ONESHOT_MEASURE=dev with ONESHOT_DEV_UI=1 opens the development workbench.
+The host runs serve_check in dev after automatic startup checks. POST /dev-ui/open
+(개발자 점검 창 열기) stops any running measurement first, waits for teardown and
+launches a standalone dev session without attaching to the measurement.
+Without an embedded ONESHOT_DEV_LOCK_HASH, open directly without a PIN.
+Serve the route on the health origin. Mount real, visible DOM controls with id or
+data-dev-ui matching dev-ui:stages, dev-ui:artifacts and dev-ui:feedback. On desktop
+(mode embedded), report dev_ui.ready=true and dev_ui.skeleton with stages, artifacts
+and feedback all true in oneshot-state.json only after mounting and wiring the controls.
+Compare completed outputs in ONESHOT_LATEST_MEASURE_DIR and ONESHOT_STAGE_CACHE_DIR
+read-only. Show the actual data, such as synchronized audio tracks,
 a timeline, retrieval ranks or a JSON diff. Use interface-design and dashboard-design for dense
 hierarchy, quiet normal states and salient failures, web-design-guidelines and shadcn for accessible
 controls, happy-path-audit and unhappy-paths for one-click reporting, loading, errors and interruptions.
@@ -57,7 +61,10 @@ A single 수정 요청 sends chapter_id (nullable), episode_id, slice (start_s/e
 artifact_ref (relative), symptom and optional title via the product backend to ONESHOT_FEEDBACK_URL
 using Bearer ONESHOT_FEEDBACK_TOKEN. Never expose it to the browser, files, logs or reports.
 S5–S7 retain this as dev-debug, rarely, under 설정 / 고급 > 개발자 디버그, never on S1.
-Release packaging embeds ONESHOT_DEV_LOCK_HASH and requires owner verification before mounting it.
+Only release packaging embeds ONESHOT_DEV_LOCK_HASH. Verify the owner's PIN before mounting the release workbench.
+For upstream diagnosis, check dependencies in order against retained evidence. Ask about ambiguous
+candidates before editing. Fix the first fault, including shared or dependent files as needed,
+and list every changed path in owns_touched.
 
 1. `serve`, or `app` in a `desktop` run (never both).
    - `serve`: `{"command": "…", "health": "http://127.0.0.1:<port>/<path>",
@@ -354,16 +361,19 @@ For each isolatable stage set stage_command to a checked command with one {out} 
 when possible) and cache_key_inputs to
 the input environment names and a version string. Bump the version when input data or models change.
 
-On full measurements write reusable stage output under ONESHOT_STAGE_OUT/<id>/intermediate/
-and report each completed stage in {out}/chapters.json even on downstream failure. Never include secrets.
-With ONESHOT_CHAPTER_ID run only that stage. ONESHOT_STAGE_IN is a JSON object mapping each
-dependency ID to a cache key. Read ONESHOT_STAGE_CACHE_DIR/<key>/intermediate/ read-only.
+During full measurement (measure.command), {out}/chapters.json and stages/<id>/intermediate/
+are optional. Emit them when possible, even on downstream failure. Never include secrets.
+With ONESHOT_CHAPTER_ID run only that stage. Both {out}/chapters.json and real outputs in
+ONESHOT_STAGE_OUT/<id>/intermediate/ are required. ONESHOT_STAGE_IN is a JSON object mapping
+each dependency ID to a relative entry under ONESHOT_STAGE_CACHE_DIR, either <sha256> or
+checkpoints/<sha256>. Reject absolute paths and .. components. Read
+ONESHOT_STAGE_CACHE_DIR/<entry>/intermediate/ read-only.
 Exercise active matching focus cases, and write the stage's required metrics in {out}/report.json
 and an explicit ok verdict in {out}/chapters.json. Exit nonzero on failure. Never manufacture evidence.
 The server follows a successful automatic isolated test with a separate, complete regression run.
 
 For every episode declare owns and nonempty artifacts on each stage, at least two chapters
-for a multi-stage flow. Publish each completed file atomically, then replace the cumulative
+for a multi-stage flow. When emitting evidence, publish each file atomically, then replace the cumulative
 `{out}/chapters.json` immediately. Reference the actual path relative to {out}, for example
 `{"chapters":[{"id":"first","ok":false,"summary":"No rows","error":"Empty output","artifacts":[{"name":"sample","kind":"json","path":"stages/first/intermediate/sample.json","summary":"First result"}]}]}`.
 When `ONESHOT_FOCUS_CASES` is set, read that JSON file's active `focus_cases`

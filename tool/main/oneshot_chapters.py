@@ -31,6 +31,10 @@ def save_workbench(repo, data):
     engine.save_workbench(specs.SPECS, repo, data)
 
 
+def latest_stage_test(o):
+    return engine.newest(o, "stage_tests")
+
+
 def selected(spec, run_n):
     o = spec["oneshot"]
     runs = o.get("measures") or []
@@ -40,10 +44,11 @@ def selected(spec, run_n):
             return {**live, "n": None}, live
         return live, live
     if run_n in (0, None):
-        if cut := last_cut(o):
-            return {**cut, "n": None}, None
-        if runs and runs[-1]["head"] == o.get("built_head"):
-            return runs[-1], None
+        last = runs[-1] if runs and runs[-1]["head"] == o.get("built_head") else None
+        winner = max(filter(None, (last, last_cut(o), latest_stage_test(o))),
+                     key=lambda r: r.get("ts", 0), default=None)
+        if winner:
+            return (winner if winner is last else {**winner, "n": None}), None
         return {"head": o.get("built_head")}, None
     for record in runs:
         if record["n"] == run_n:
@@ -65,7 +70,7 @@ def context(spec, run_n):
     except (ValueError, OSError) as exc:
         if live:
             raise HTTPException(409, "실측 입력값을 확인해 주세요.") from exc
-        return record, None, plan, None, {}  # No file reads when the masking values are unavailable.
+        return record, None, plan, None, None  # No file reads when the masking values are unavailable.
     if live:
         hide.update(oneshot_dev_session.masks(spec["repo"]))
         base = live.get("raw_dir")
@@ -76,9 +81,18 @@ def context(spec, run_n):
     return record, live, plan, directory(spec["repo"], record), hide
 
 
-def available(base, row, live, hide):
+def available(spec, record, base, row, live, hide):
     if not live:
-        yield from retained_artifacts(base, row, results(base).get(row["id"], {}), hide)
+        key = row["id"]
+        kept = list(retained_artifacts(base, row, results(base).get(key, {}), hide))
+        if kept or hide is None or not record.get("manual") or record.get("chapter_id") == key:
+            yield from kept
+            return
+        o = spec["oneshot"]
+        root = oneshot_spec.store(spec["repo"]).folder / "measure"
+        if folder := engine.stage_folders(root, o).get(key):
+            for item in retained_artifacts(folder, row, results(folder).get(key, {}), hide):
+                yield {**item, "captured": folder}
         return
     result = live["chapter_results"].get(row["id"], {})
     if not isinstance(result.get("ok"), bool):
@@ -98,23 +112,27 @@ def available(base, row, live, hide):
                 yield {**item, "path": Path(item["path"]).name, "captured": temp.name}
 
 
+def generation_for(spec, record, plan):
+    if record["head"] == spec["oneshot"].get("built_head"):
+        return pipeline.ensure(spec, record["head"], plan)
+    return "historical"
+
+
 def inspect_run(repo, run_n):
     spec = oneshot_spec.spec_of(repo)
     board = load_workbench(repo)
     record, live, plan, base, hide = context(spec, run_n)
     rows = derive_chapters(plan, spec, live or record, base)
     analysis = analyze_chapters(rows, plan, record, base, live, board, hide=hide, spec=spec)
-    generation = "historical"
-    if record["head"] == spec["oneshot"].get("built_head"):
-        generation = pipeline.ensure(spec, record["head"], plan)
+    generation = generation_for(spec, record, plan)
     runs = spec["oneshot"].get("measures") or []
     previous = next((r for r in reversed(runs) if r.get("n", 0) < (record.get("n") or len(runs)+1)), {})
     before = {m["id"]: m.get("value") for m in previous.get("metrics") or []}
     measured = {m["id"]: m for m in record.get("metrics") or []}
     declared = {r["id"]: r for r in rows}
     for row in analysis["chapters"]:
-        if live:
-            row["artifacts"] = list(available(base, declared.get(row["id"], row), live, hide))
+        if live or record.get("manual"):
+            row["artifacts"] = list(available(spec, record, base, declared.get(row["id"], row), live, hide))
             for item in row["artifacts"]:
                 item.pop("captured", None)
         row["standalone"] = bool(row.pop("stage_command", "")) and not plan.get('display_only')
@@ -166,7 +184,7 @@ def artifact(repo: str, run_n: int, chapter_id: str, name: str):
     record, live, plan, base, hide = context(spec, run_n)
     chapter = next((c for c in derive_chapters(plan, spec, live or record, base) if c["id"] == chapter_id), None)
     if chapter:
-        for item in available(base, chapter, live, hide):
+        for item in available(spec, record, base, chapter, live, hide):
             if item["name"] != name or not (file := safe_file(item.get("captured", base), item["path"])):
                 continue
             headers = {"X-Content-Type-Options": "nosniff", "Cache-Control": "no-store"}
@@ -204,6 +222,7 @@ def test_stage(repo: str, body: Stage):
         if body.chapter_id:
             if not any(r["id"] == body.chapter_id and r.get("stage_command") for r in plan.get("chapters", [])):
                 raise HTTPException(422, "단독 테스트를 지원하지 않는 단계입니다.")
+            oneshot_measure.require_inputs(spec, plan)
             oneshot_measure.launch(repo, spec, plan, chapter_id=body.chapter_id)
             then = None
         else:

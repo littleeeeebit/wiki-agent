@@ -70,11 +70,25 @@ def started_once() -> None:
     oneshot._workers["spec:budget"].join(120)
 
 
-def test_the_server_measures_first_and_calls_the_owner_once_every_machine_metric_passed(with_person):
+def test_the_server_measures_first_and_calls_the_owner_once_every_machine_metric_passed(with_person, monkeypatch):
+    real = product.started
+    modes = []
+    for key in ("ONESHOT_DEV_UI", "ONESHOT_FEEDBACK_TOKEN", "ONESHOT_FEEDBACK_URL", "ONESHOT_DEV_LOCK_HASH"):
+        monkeypatch.setenv(key, "inherited")
+
+    def isolated(now, plan, tree, env, *args, **kwargs):
+        assert not (product.DEV_ENV | {"ONESHOT_DEV_LOCK_HASH"}) & env.keys()
+        assert now["repo"] not in measure.oneshot_dev_session.sessions
+        modes.append(env[product.MODE])
+        return real(now, plan, tree, env, *args, **kwargs)
+
+    monkeypatch.setattr(product, "started", isolated)
+    oneshot_spec.saved("budget", oneshot={"dev_ui_repair": {"source": "dev_ui"}})
     given()
     assert measure.shown(spec())["measure"]["next"] == "auto"
     started_once()
     run = o()["measures"][-1]
+    assert modes == ["auto"] and o()["dev_ui_repair"] is None
     by = {m["id"]: m for m in run["metrics"]}
     assert run["mode"] == "auto" and run["status"] == "passed" and not o().get("measure_fails")
     assert by["total_ok"]["ok"] and not by["signed_in"]["ok"]   # the person metric is not judged without a person
@@ -93,6 +107,7 @@ def test_the_server_measures_first_and_calls_the_owner_once_every_machine_metric
     assert measure.shown(spec())["measure"]["running"] is None
     oneshot_spec.saved("budget", oneshot={"working": None})
     started_once()   # the owner's one measurement, on their screen
+    assert modes == ["auto", "owner"]
     run = o()["measures"][-1]
     assert run["mode"] == "owner" and run["status"] == "owner" and all(m["ok"] for m in run["metrics"])
     with pytest.raises(HTTPException) as e:   # waits for the owner's verdict
@@ -298,7 +313,7 @@ def test_the_servers_own_launch_is_muted_only_by_the_owners_setting_and_a_failed
     monkeypatch.setenv("WIKI_AGENT_MEASURE_HOME", str(tmp_path / "settings"))
     assert product.muted() is False   # heard until the owner turns the sound off (owner, 2026-12-01)
 
-    def launch(mode, failing=None, passed=None, *, desktop=measure.episode_desktop):
+    def launch(mode, failing=None, passed=None, *, desktop=measure.episode_desktop, quiet=None):
         Watch.made, Watch.failing, Watch.closed, seen, job = [], failing, False, {"ready": True}, Job()
         answers = iter([None, 200])
         stand_in = session(tmp_path, job, seen)
@@ -314,7 +329,7 @@ def test_the_servers_own_launch_is_muted_only_by_the_owners_setting_and_a_failed
                 patch.object(product, "answers", lambda url: next(answers)), \
                 patch.object(product, "vouched", lambda pids, url, status=False: True):
             with product.started(s, plan, tree, {}, measure.Halted(), tmp_path / f"{mode}.log", {}, mode,
-                                 passed, desktop=desktop) as build:
+                                 passed, desktop=desktop, quiet=quiet) as build:
                 pass
         return seen, job, build
 
@@ -326,6 +341,10 @@ def test_the_servers_own_launch_is_muted_only_by_the_owners_setting_and_a_failed
     assert Watch.made[0].stopped == (True, False)   # after the program ended, before the look closes
     seen, _, _ = launch("owner", passed=build)   # the owner's round: always heard, whatever the setting
     assert not seen["own"] and Watch.made == []
+    launch("dev")
+    assert not Watch.made
+    seen, job, _ = launch("dev", desktop=private_desktop, quiet=True)
+    assert seen["own"] and Watch.made[0].job is job
     with pytest.raises(ValueError, match="소리를 막지 못해 띄우지 않았다"):
         launch("auto", "start")   # before the program ran: it never runs
     with pytest.raises(ValueError, match="소리를 막지 못해 멈췄다 — .*이미 소리를 내고"):
@@ -554,6 +573,75 @@ def test_the_owners_measurement_is_chosen_with_the_values_it_measures(with_perso
     assert o()["measures"][-1]["mode"] == "auto"   # the server's own again, never the owner's on new values
 
 
+def test_desktop_environment_keeps_the_release_lock_out_of_every_launch(plan_only):  # noqa: F811
+    _, _, s = plan_only
+    env = dict(ONESHOT_DEV_LOCK_HASH="release", ONESHOT_DEV_UI="1", ONESHOT_FEEDBACK_URL="loopback",
+               ONESHOT_FEEDBACK_TOKEN="local")
+    for mode in ("auto", "owner", "dev"):
+        result = product.environment(s, {"inputs": []}, {}, env, mode)
+        assert result.get("ONESHOT_DEV_LOCK_HASH") is None
+        for name in product.DEV_ENV & env.keys():
+            assert result.get(name) == (env[name] if mode == "dev" else None)
+        with pytest.raises(ValueError):
+            product.environment(s, {"inputs": []}, {"oneshot_dev_lock_hash": "wrong"}, {}, mode)
+
+
+def test_web_check_visits_the_workbench_only_in_dev(plan_only, monkeypatch):  # noqa: F811
+    from main import oneshot_serve_check as check
+
+    tree, plan, s = plan_only
+    starts, probes = [], []
+    halt = measure.Halted()
+
+    @contextlib.contextmanager
+    def started(now, plan, tree, env, stop, log, hide, mode, **options):
+        assert stop is halt and options["desktop"] is private_desktop
+        assert "ONESHOT_DEV_LOCK_HASH" not in env and env[product.MODE] == mode
+        assert not (product.DEV_ENV - {"ONESHOT_DEV_UI"}) & env.keys()
+        starts.append((mode, env.get("ONESHOT_DEV_UI"), options.get("quiet")))
+        yield
+
+    monkeypatch.setattr(product, "started", started)
+    monkeypatch.setattr(check, "static_page", lambda url, *a: probes.append((url, starts[-1][0])) or True)
+    specs = types.SimpleNamespace(dirty=lambda _: False, note=lambda *a: None)
+    env = dict.fromkeys(product.DEV_ENV | {"ONESHOT_DEV_LOCK_HASH"}, "inherited")
+    assert not check.serving(tree, None, s, plan, env, {}, halt, product=product, specs=specs)
+    assert starts == [("auto", None, None), ("dev", "1", True)]
+    assert probes == [("http://127.0.0.1:8123/dev", "dev")]
+
+
+@pytest.mark.parametrize("bind", [True, False])
+def test_dev_check_requires_a_fresh_desktop_state(plan_only, monkeypatch, bind):  # noqa: F811
+    from main import oneshot_serve_check as check
+
+    tree, plan, spec = plan_only
+    plan["app"] = {}
+    plan.pop("serve")
+    path = tree / check.oneshot_state.STATE
+    stale = dict(ready=True, tasks=[], dev_ui=dict(ready=True, skeleton=dict(stages=True, artifacts=True, feedback=True)))
+    path.write_text(json.dumps(stale), encoding="utf8")
+    starts = []
+
+    @contextlib.contextmanager
+    def started(now, plan, tree, env, halt, log, hide, mode, **options):
+        starts.append(mode)
+        if mode == "auto":
+            halt.started, halt.members, halt.finished, halt.data = time.time(), lambda: [], lambda: False, tree
+        else:
+            assert halt.data is None and not path.exists()
+            if bind:
+                halt.data = tree
+                path.write_text('{"ready":true,"tasks":[]}', encoding="utf8")
+        yield
+
+    monkeypatch.setattr(product, "started", started)
+    monkeypatch.setattr(check, "SKELETON_WAIT", 0)
+    specs = types.SimpleNamespace(dirty=lambda _: False, note=lambda *a: None)
+    why = check.serving(tree, None, spec, plan, {}, {}, measure.Halted(), product=product, specs=specs)
+    assert starts == ["auto", "auto", "dev"]
+    assert ("dev_ui.ready" if bind else "상태 폴더") in why
+
+
 def test_a_gate_log_that_cannot_be_removed_stops_for_the_owner(at_measure):  # noqa: F811 — the imported fixture
     tree, _ = at_measure
     run = types.SimpleNamespace(halt=measure.Halted(), put=lambda *a, **k: None,   # a gate run's note goes nowhere
@@ -589,6 +677,9 @@ def test_the_builds_check_starts_a_set_up_program_again_and_refuses_setup_done_t
             plan["app"] = {}
             halt.started, halt.members, halt.finished, halt.data = time.time(), lambda: [], lambda: False, data
             starts.append(mode)
+            assert env[product.MODE] == mode and "ONESHOT_DEV_LOCK_HASH" not in env
+            assert env.get("ONESHOT_DEV_UI") == ("1" if mode == "dev" else None)
+            assert k.get("quiet") is (True if mode == "dev" else None)
             (data / "app.log").write_text(f"start {len(starts)}\n", encoding="utf-8")
             if len(starts) == 1 or reinstalls:   # first-run setup: an environment of many files
                 venv = data / "runtime" / "venv" / "Lib"
@@ -596,13 +687,15 @@ def test_the_builds_check_starts_a_set_up_program_again_and_refuses_setup_done_t
                 venv.mkdir(parents=True)
                 for i in range(1200):
                     (venv / f"m{i}.py").write_text("x", encoding="utf-8")
-            (data / "oneshot-state.json").write_text(json.dumps(dict(ready=True, tasks=[], dev_ui=dict(
-                ready=True, skeleton=dict(stages=True, artifacts=True, feedback=True)))), encoding="utf-8")
+            state = dict(ready=True, tasks=[])
+            if mode == "dev":
+                state["dev_ui"] = dict(ready=True, skeleton=dict(stages=True, artifacts=True, feedback=True))
+            (data / "oneshot-state.json").write_text(json.dumps(state), encoding="utf-8")
             yield None
         return started
 
     with patch.object(product, "started", program_that(reinstalls=False)):
-        assert measure.serve_check(tree, run, spec()) == "" and starts == ["auto", "auto"]
+        assert measure.serve_check(tree, run, spec()) == "" and starts == ["auto", "auto", "dev"]
     starts.clear()
     time.sleep(0.05)   # what the first check wrote is older than any start that follows
     with patch.object(product, "started", program_that(reinstalls=True)):
@@ -624,9 +717,11 @@ def test_only_the_real_episode_requests_a_visible_launch_and_keeps_the_logs(
     def started(now, plan, tree, env, halt, log, hide, mode, *a, **k):
         modes.append((mode, k["desktop"]))
         halt.data = tmp_path
-        (tmp_path / "oneshot-state.json").write_text(json.dumps(dict(ready=True, tasks=[], dev_ui=dict(
-            ready=True, skeleton=dict(stages=True, artifacts=True, feedback=True)))), encoding="utf8")
-        if len(modes) > 1:   # the measurement's launch (the check's would move the test's tree)
+        state = dict(ready=True, tasks=[])
+        if mode == "dev":
+            state["dev_ui"] = dict(ready=True, skeleton=dict(stages=True, artifacts=True, feedback=True))
+        (tmp_path / "oneshot-state.json").write_text(json.dumps(state), encoding="utf8")
+        if k["desktop"] == measure.episode_desktop:   # the measurement's launch (the check's would move the test's tree)
             data = product.folder(now) / "data"
             data.mkdir(parents=True, exist_ok=True)
             (data / "app.log").write_text(f"measured, key={KEY}\n", encoding="utf-8")   # the program's own log
@@ -638,7 +733,7 @@ def test_only_the_real_episode_requests_a_visible_launch_and_keeps_the_logs(
         assert measure.serve_check(tree, run, spec()) == ""
         given(url="https://example.test/other")   # the measurement fails: the repair goes to the build
         started_once()
-    assert modes == [("auto", private_desktop), ("auto", measure.episode_desktop)]
+    assert modes == [("auto", private_desktop), ("dev", private_desktop), ("auto", measure.episode_desktop)]
     last = o()["measures"][-1]
     copy = oneshot_logs.root("budget") / f"measurement-{last['n']}-{int(last['ts'])}" / "app.log"
     assert KEY not in copy.read_text(encoding="utf-8") and str(copy) in sent[-1][2]

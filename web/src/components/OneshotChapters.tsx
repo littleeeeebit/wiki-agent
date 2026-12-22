@@ -12,7 +12,7 @@ const labels = {
   pending: ['대기', 'text-muted-foreground'],
 }
 const field = 'w-full min-w-0 rounded-md border border-border bg-background px-2 py-1 text-sm'
-type Props = { repo: string; head: string; runN: number | null; episode?: string; live?: boolean; locked?: boolean; missingInputs?: boolean }
+type Props = { repo: string; head: string; runN: number | null; stageTestTs?: number; episode?: string; live?: boolean; locked?: boolean; missingInputs?: boolean }
 type Save = (request: Promise<ChaptersView>) => Promise<boolean>
 
 function Preview({ item, url }: { item: ChapterArtifact; url: string }) {
@@ -240,5 +240,5 @@ function Checklist({ repo, head, runN, live, locked, missingInputs, episode }: P
 }
 
 export function OneshotChapters(props: Props) {
-  return <Checklist key={`${props.repo}-${props.head}-${props.runN}-${props.episode}`} {...props} />
+  return <Checklist key={`${props.repo}-${props.head}-${props.runN}-${props.episode}-${props.stageTestTs}`} {...props} />
 }

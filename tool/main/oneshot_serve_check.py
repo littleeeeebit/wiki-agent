@@ -1,6 +1,8 @@
 """The build's two startup checks stay off the user's desktop, including the first-run setup."""
 
+import os
 import shutil
+import stat
 import tempfile
 import time
 from html.parser import HTMLParser
@@ -12,6 +14,9 @@ import gpu_queue
 from common import masked
 
 from . import oneshot_state
+from .oneshot_evidence_files import plain
+
+SKELETON_WAIT = 30.0
 
 
 def private_desktop(root: Path, name: str):
@@ -73,17 +78,29 @@ def static_page(url, required, opener):
     return not page.dynamic and set(required.values()) <= page.markers
 
 
+def desktop_skeleton(halt, required):
+    deadline = time.monotonic() + SKELETON_WAIT
+    while True:
+        if callable(getattr(halt, "is_set", None)) and halt.is_set():
+            raise ValueError("사람이 멈췄다")
+        if callable(getattr(halt, "finished", None)) and halt.finished():
+            raise ValueError("개발자 화면을 확인하기 전에 PC 프로그램이 끝났다")
+        state, error = oneshot_state.read(halt.data)
+        dev = (state or {}).get("dev_ui")
+        if not error and state.get("ready") is True and isinstance(dev, dict) and dev.get("ready") is True:
+            shown = dev.get("skeleton")
+            return [k for k in required if not isinstance(shown, dict) or shown.get(k) is not True]
+        if time.monotonic() >= deadline:
+            raise ValueError("oneshot-state.json의 dev_ui.ready가 필요합니다.")
+        time.sleep(min(0.2, max(0.0, deadline - time.monotonic())))
+
+
 def skeleton(plan, halt, opener=None):
     if not (ui := plan.get("dev_ui")):
         return
     required = ui["skeleton"]
     if "app" in plan:
-        state, error = oneshot_state.read(halt.data)
-        dev = (state or {}).get("dev_ui")
-        if error or not isinstance(dev, dict) or dev.get("ready") is not True:
-            raise ValueError("oneshot-state.json의 dev_ui.ready가 필요합니다.")
-        shown = dev.get("skeleton")
-        missing = [k for k in required if not isinstance(shown, dict) or shown.get(k) is not True]
+        missing = desktop_skeleton(halt, required)
     elif opener and static_page(dev_url(plan), required, opener):
         return
     else:
@@ -109,23 +126,49 @@ def skeleton(plan, halt, opener=None):
         raise ValueError("개발자 화면에 필요한 요소가 없습니다 — " + ", ".join(missing))
 
 
+def reset_desktop_state(halt):
+    data = getattr(halt, "data", None)
+    halt.data = None
+    if not isinstance(data, Path):
+        return
+    state = data / oneshot_state.STATE
+    try:
+        if not plain(data, stat.S_IFDIR) or os.path.lexists(state) and not plain(state):
+            raise ValueError("PC 프로그램의 상태 파일 경로를 확인하세요.")
+        state.unlink(missing_ok=True)
+    except OSError as exc:
+        raise ValueError("PC 프로그램의 이전 상태 파일을 지우지 못했습니다.") from exc
+
+
 def serving(path, run, spec, plan, env, hide, halt, *, product, specs) -> str:
     """At the build's gate: the backend starts and answers its health address, or why not."""
 
     try:
-        if plan.get("dev_ui"):
-            env = {**env, "ONESHOT_DEV_UI": "1"}
+        blocked = product.DEV_ENV | {"ONESHOT_DEV_LOCK_HASH"}
+        auto_env = {k: v for k, v in env.items() if k.upper() not in blocked}
         log = Path(tempfile.mkdtemp(prefix="oneshot-serve-")) / "serve.log"
         try:   # a server launch: its GPU place and lease first, the floor too, before its deadline starts
             for again in (False, True):   # a PC program's first-run setup run to its end, then a start setting up nothing
                 with gpu_queue.launched("serve_check", halt, say=lambda line: specs.note(run, line),
                                         **plan.get("resources", {})) as holder, \
-                        product.started(spec, plan, path, {**env, product.MODE: "auto"}, halt, log, hide, "auto",
+                        product.started(spec, plan, path, {**auto_env, product.MODE: "auto"}, halt, log, hide, "auto",
                                         holder=holder, desktop=private_desktop):
                     oneshot_state.settled(halt, again)
-                    skeleton(plan, halt, getattr(product, "NO_REDIRECT", None))
                 if not getattr(halt, "members", None):
                     break   # a backend keeps no setup to do again
+            # WebView caches written by the workbench must never count as repeated setup.
+            if plan.get("dev_ui"):
+                if "app" in plan:
+                    reset_desktop_state(halt)
+                dev_env = {**auto_env, product.MODE: "dev", "ONESHOT_DEV_UI": "1"}
+                with gpu_queue.launched("serve_check", halt, say=lambda line: specs.note(run, line),
+                                        **plan.get("resources", {})) as holder, \
+                        product.started(spec, plan, path, dev_env, halt, log, hide, "dev", holder=holder,
+                                        desktop=private_desktop, quiet=True):
+                    if "app" in plan and not isinstance(getattr(halt, "data", None), Path):
+                        raise ValueError("개발자 화면의 상태 폴더가 없습니다.")
+                    oneshot_state.settled(halt, False)
+                    skeleton(plan, halt, getattr(product, "NO_REDIRECT", None))
         finally:
             error = None
             for _ in range(40):   # a file the ended backend held a moment ago: Windows lets it go shortly

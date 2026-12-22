@@ -2,12 +2,15 @@
 
 import hashlib
 import json
+import os
 import re
 import shutil
 import stat
 import tempfile
 from contextlib import contextmanager
 from pathlib import Path, PurePosixPath
+
+from common import is_junction
 
 from . import oneshot_chapter_engine as engine
 from .oneshot_cache_keys import SKIPPED, digest
@@ -55,11 +58,13 @@ def files_under(folder):
             raise ValueError("Invalid cache file")
 
 
-def cached(folder, key):
+def cached(folder, key, *, reusable_only: bool = False) -> bool:
     try:
         if not plain(folder.parent, stat.S_IFDIR):
             return False
         done = engine.document(folder, ".stage-done")
+        if reusable_only and done.get("reusable") is not True:
+            return False
         files = done.get("files")
         if done.get("key") != key or not isinstance(files, dict) or "chapters.json" not in files or len(files) < 2:
             return False
@@ -78,7 +83,9 @@ def prune(root, keep=None):
             prune_entries(root, keep)
         checkpoints = root / "checkpoints"
         if plain(checkpoints, stat.S_IFDIR):
-            prune_entries(checkpoints, {name for name in keep or () if not (root / name).exists()})
+            if keep is None:
+                keep = {p.name for p in checkpoints.iterdir() if engine.document(p, ".stage-done").get("reusable") is True}
+            prune_entries(checkpoints, {name for name in keep if not (root / name).exists()})
     except OSError:
         pass  # A busy cache must not interrupt a measurement.
 
@@ -94,7 +101,22 @@ def discard(folder):
         shutil.rmtree(folder, ignore_errors=True)
 
 
-def publish(root, name, output, key, halt, hide=None):
+def install(stage, dest, name, reusable):
+    target = dest / name
+    if os.path.lexists(target):
+        # Only full-run caches had a verdict before the reusable marker existed.
+        if not reusable or cached(target, name, reusable_only=dest.name == "checkpoints"):
+            return
+        if plain(target, stat.S_IFDIR):
+            shutil.rmtree(target)
+        elif is_junction(target):
+            target.rmdir()
+        else:
+            target.unlink()
+    stage.replace(target)
+
+
+def publish(root, name, output, key, halt, hide=None, *, reusable: bool = True):
     base = output / "stages" / key / "intermediate"
     root.mkdir(exist_ok=True)
     if not all(plain(p, stat.S_IFDIR) for p in (root, output, base.parent.parent, base.parent)):
@@ -127,8 +149,8 @@ def publish(root, name, output, key, halt, hide=None):
         if files and (halt is None or not halt.is_set()):
             written(stage / "chapters.json", json.dumps({"chapters": [{"id": key, "ok": True}]}))
             files["chapters.json"] = checksum(stage / "chapters.json")
-            written(stage / ".stage-done", json.dumps(dict(key=name, files=files)))
-            stage.replace(root / name)
+            written(stage / ".stage-done", json.dumps(dict(key=name, files=files, reusable=reusable)))
+            install(stage, root, name, reusable)
 
 
 def verified_rows(cache, output, episode, metrics):
@@ -151,6 +173,8 @@ def with_checkpoints(cache, plan, folder, hide):
 
 
 def completed(cache, output, episode, hide):
+    if cache.get("target"):
+        return
     # A cut has no metric verdict. Preserve its completed checkpoints separately from reusable inputs.
     root = cache.get("previous", cache["root"]) / "checkpoints"
     if not engine.plain(root.parent, stat.S_IFDIR):
@@ -167,25 +191,34 @@ def completed(cache, output, episode, hide):
         if any((base / name).exists() for base in (root, root.parent, cache["root"])):
             continue
         try:
-            publish(root, name, output, key, None, hide)
+            publish(root, name, output, key, None, hide, reusable=False)
         except (OSError, ValueError, RecursionError):
             continue
 
 
 def save(cache, output, episode, halt, report, *, cut, code, tasks):
-    if not cache or cache.get("target") or halt.is_set() or cut or code != 0:
+    if not cache or halt.is_set() or cut or code != 0:
         return
     if report.keys() - {"metrics", "notes"} or not isinstance(report.get("metrics"), list):
         return
     if any(t.get("state") == "failed" for t in tasks):
         return
-    root = cache["root"]
+    target = cache.get("target")
+    if target and not cache.get("manual"):
+        return
     for row in verified_rows(cache, output, episode, report["metrics"]):
+        if target and row != target:
+            continue
         name = cache["keys"][row["id"]]
+        root = cache["root"]
         try:
-            if (root / name).exists() or not valid_inputs(cache, row):
-                continue
-            publish(root, name, output, row["id"], halt, cache.get("hide"))
+            if target:
+                root.mkdir(exist_ok=True)
+                if not plain(root, stat.S_IFDIR) or resolve_input(cache, name, allow_checkpoints=True):
+                    return
+                root = root / "checkpoints"
+            if valid_inputs(cache, row, allow_checkpoints=bool(target)):
+                publish(root, name, output, row["id"], halt, cache.get("hide"), reusable=True)
         except (OSError, ValueError, RecursionError):
             continue  # Optional acceleration must not discard the measurement.
 
@@ -193,7 +226,7 @@ def save(cache, output, episode, halt, report, *, cut, code, tasks):
 @contextmanager
 def pending(cache, episode, halt, episodic):
     """Retain intermediate files before raw media is discarded, publish only after its verdict."""
-    if not episodic or not cache or cache.get("target"):
+    if not cache or cache.get("target") or not (episodic or cache.get("keys")):
         yield cache
         return
     root = cache["root"]
@@ -222,29 +255,40 @@ def promote(staged, root, names, verified):
         dest.mkdir(exist_ok=True)
         if plain(dest, stat.S_IFDIR):
             for name in names:
-                if (staged / name).exists() and not (root / name).exists() and not (dest / name).exists():
-                    (staged / name).replace(dest / name)
+                if (staged / name).exists() and (verified or not (root / name).exists()):
+                    install(staged / name, dest, name, True)
                     if verified and plain(root / "checkpoints", stat.S_IFDIR):
                         discard(root / "checkpoints" / name)
     except OSError:
         pass  # A missing handoff falls back to a full measurement.
 
 
-def valid_inputs(cache, row):
+def resolve_input(cache, key, *, allow_checkpoints: bool = False) -> str | None:
     roots = [cache["root"]]
     if "previous" in cache:
         roots.append(cache["previous"])
-    return all(any(cached(root / key, key) for root in roots)
-               for key in (cache["keys"][d] for d in row["depends_on"]))
+    if any(cached(root / key, key) for root in roots):
+        return key
+    if allow_checkpoints and any(plain(root, stat.S_IFDIR) and
+                                 cached(root / "checkpoints" / key, key, reusable_only=True) for root in roots):
+        return f"checkpoints/{key}"
+    return None
 
 
-def prepare(plan, folder, stage_keys, requested):
+def valid_inputs(cache, row, *, allow_checkpoints: bool = False):
+    return all(resolve_input(cache, cache["keys"][d], allow_checkpoints=allow_checkpoints) for d in row["depends_on"])
+
+
+def prepare(plan, folder, stage_keys, requested, *, manual: bool = False, prune_cache: bool = True):
     cache = dict(root=folder / "stage-cache", rows=plan["chapters"], keys=stage_keys,
                  person={m["id"] for m in plan["metrics"] if m.get("person")})
-    prune(cache["root"], set(stage_keys.values()))
+    if prune_cache:
+        prune(cache["root"], set(stage_keys.values()))
     row = next((r for r in cache["rows"] if r["id"] == requested), None)
-    if row and requested in stage_keys and valid_inputs(cache, row):
-        cache.update(target=row, inputs={d: stage_keys[d] for d in row["depends_on"]})
+    if row and requested in stage_keys:
+        resolved = {d: resolve_input(cache, stage_keys[d], allow_checkpoints=manual) for d in row["depends_on"]}
+        if all(resolved.values()):
+            cache.update(target=row, manual=manual, inputs=resolved)
     return cache
 
 

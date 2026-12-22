@@ -111,7 +111,8 @@ def test_contract_rewrite_adds_shared_provider_keys_to_the_running_sheet(monkeyp
     monkeypatch.setattr(needs.release, "secret_read", values.get)
     monkeypatch.setattr(needs.release, "secret_write", values.__setitem__)
     monkeypatch.setattr(needs, "kept", lambda repo: [])
-    at("measure", working="retell", tell_pending=[{"text": "Add both providers", "stage": "measure", "contract": True}])
+    at("measure", working="retell", dev_ui_repair=dict(source="dev_ui", chapter_id="parse"),
+       tell_pending=[{"text": "Add both providers", "stage": "measure", "contract": True}])
     first = {"id": "N8", "kind": "secret", "env": "OPENAI_API_KEY", "what": "OpenAI"}
     second = {"id": "N9", "kind": "secret", "env": "GEMINI_API_KEY", "what": "Gemini"}
     call = {"id": "X4", "target": "Embeddings", "does": "embed", "failure": "stop", "depends_on": ["R1", "P1"],
@@ -120,6 +121,7 @@ def test_contract_rewrite_adds_shared_provider_keys_to_the_running_sheet(monkeyp
     monkeypatch.setattr(oneshot, "turned", lambda store, role, system, text, names, check, *a, **kw: check(delta, 1))
     monkeypatch.setattr(oneshot_spec, "design_committed", lambda *a: "d" * 40)
     assert oneshot_tell.rewritten("budget")[0] == "tests"
+    assert o()["dev_ui_repair"] is None
     view = oneshot_spec.status("budget")
     assert [(n["id"], n["calls"], n["given"]) for n in view["needs"]] == [
         ("N8", ["X4", "X10"], False), ("N9", ["X10"], False)]
@@ -1034,8 +1036,9 @@ def test_a_reported_defect_never_reaches_the_design_model_and_the_build_turn_car
     sent, report = [], lambda text: oneshot_tell.tell("budget", oneshot_tell.Tell(text=text, defect=True))
     with patch.object(oneshot_build, "send", lambda repo, stage, text, held=None: sent.append((stage, text))), \
          patch.object(oneshot_build, "build_text", lambda spec: oneshot_tell.told(spec["oneshot"], "BUILD")):
-        at("build")   # between turns: it waits for the next build turn, and no rewrite starts
+        at("build", dev_ui_repair=dict(source="dev_ui", chapter_id="parse"))
         report("배경음에 원래 목소리가 남는다")
+        assert o()["dev_ui_repair"] is None
         assert o()["working"] is None and not o().get("tell_pending") and not sent and o()["told"][-1]["defect"]
         assert [d["text"] for d in o()["defects_pending"]] == ["배경음에 원래 목소리가 남는다"]
         at("measure", built_head="c" * 40)   # resting at the measurement: its repair turn starts at once

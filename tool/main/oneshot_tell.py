@@ -410,8 +410,10 @@ def reported(repo: str, text: str, *, case=None, save=None, background=None) -> 
             raise HTTPException(409, str(exc)) from exc
         said = with_slice(o, {"text": text, "ts": time.time(), "stage": o["stage"], "into_turn": False, "defect": True})
         said.update(details())
-        o = oneshot_spec.saved(repo, oneshot={"told": [*(o.get("told") or []), said],
-                                              "defects_pending": [*(o.get("defects_pending") or []), said]})["oneshot"]
+        fields = {"told": [*(o.get("told") or []), said],
+                  "defects_pending": [*(o.get("defects_pending") or []), said]}
+        fields["dev_ui_repair"] = {"source": "dev_ui", "chapter_id": case.get("chapter_id")} if case is not None else None
+        o = oneshot_spec.saved(repo, oneshot=fields)["oneshot"]
         if o.get("working") in BUILDS and steered(spec, text, defect=True):   # a build turn fixes it now
             try:
                 oneshot_spec.saved(repo, oneshot={"told": [*o["told"][:-1], {**said, "into_turn": True}],
@@ -747,7 +749,7 @@ def rewritten(repo: str) -> tuple[str, str] | None:
                       tell_pending=[w for w in current["tell_pending"] if w not in pending],
                       retold=[*(current.get("retold") or []), entry])
         return None
-    again, changes = {"attempts": 0, "fix": None, "measure_fails": 0, "working": None}, {}
+    again, changes = {"attempts": 0, "fix": None, "dev_ui_repair": None, "measure_fails": 0, "working": None}, {}
     if moved:   # committed before the run's record holds it: a failed commit leaves the record as the files are
         again["evidence_return"] = None   # a new design needs the usual split and owner approvals
         candidate = {**spec, "requirements": new_reqs, "oneshot": {**o, "design": made, "glossary": glossary}}
