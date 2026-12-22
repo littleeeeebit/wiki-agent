@@ -81,6 +81,7 @@ def test_feedback_session(api, monkeypatch, running, cut):  # noqa: F811
         data = dict(symptom="stem leaks", chapter_id="parse", episode_id="main", slice=dict(start_s=1, end_s=2))
         with sessions.session(spec, plan, env, hide, folder, running, folder.parent.parent):
             token = env[sessions.TOKEN]
+            assert client.get(BASE + "/dev-ui").json()["attached_to_measurement"] is False
             assert token not in masked(token, hide) and token not in client.get(BASE + "/dev-ui").text
             assert client.post(url, json=data).status_code == 401
             client.headers["Authorization"] = "Bearer " + token
@@ -100,6 +101,7 @@ def test_feedback_session(api, monkeypatch, running, cut):  # noqa: F811
             else:
                 assert board["pinned_causes"]["2"] == dict(chapter_id="parse", head="abc", note="stem leaks")
             assert spec["oneshot"]["defects_pending"][0]["source"] == "dev_ui"
+            assert spec["oneshot"]["dev_ui_repair"] == dict(source="dev_ui", chapter_id="parse")
             assert bool(getattr(halt, "told", False)) == halt.is_set() == running
             assert sent == ([] if running else ["demo"])
         assert client.post(url, json=data).status_code == 401
@@ -133,6 +135,45 @@ def test_live_and_cut(api, monkeypatch, tmp_path):  # noqa: F811
     cache.completed(archive, raw, "main", {"private-key": "[hidden]"})
     assert any(p.read_text(encoding="utf8") == "[hidden] first"
                for p in (root / "checkpoints").glob("*/intermediate/value.txt"))
+
+
+def test_standalone_artifacts_follow_the_current_chain(api, tmp_path, monkeypatch):  # noqa: F811
+    client, folder, spec, plan = api
+    o = spec["oneshot"]
+    o["stage_tests"] = []
+    for ts, key in enumerate(("parse", "summarize"), 2):
+        base = folder.parent / key
+        (base / "intermediate").mkdir(parents=True)
+        (base / "intermediate/value.txt").write_text("private-key " + key, encoding="utf8")
+        item = dict(name="sample", kind="text", path="intermediate/value.txt")
+        row = dict(id=key, ok=True, artifacts=[item, dict(item, name="escape", path="../value.txt")])
+        (base / "chapters.json").write_text(json.dumps(dict(chapters=[row])), encoding="utf8")
+        o["stage_tests"].append(dict(ts=ts, head="abc", manual=True, chapter_id=key, folder=key, n=3,
+                                     cached_chapters=["parse"] if ts == 3 else []))
+    o["stage_tests"].append(dict(ts=4, head="other", folder="run"))
+    board = client.get(BASE + "/chapters").json()
+    assert board["run_n"] is None
+    assert [r["state"] for r in board["chapters"][:2]] == ["resolved", "resolved"]
+    for row in board["chapters"][:2]:
+        assert [a["name"] for a in row["artifacts"]] == ["sample"]
+        url = BASE + "/chapters/0/" + row["id"] + "/artifact/"
+        assert client.get(url + "sample").text == "[hidden] " + row["id"]
+        assert client.get(url + "escape").status_code == 404
+    assert client.get(BASE + "/chapters/2/parse/artifact/sample").status_code == 404
+    assert chapters.validate_target("demo", None, "parse")[2] is None
+    o["stage_tests"].append(dict(ts=4, head="abc", chapter_id="parse", manual=True, status="failed"))
+    env = {}
+    with sessions.session(spec, plan | {"app": {}}, env, {}, folder, False, tmp_path):
+        assert env["ONESHOT_LATEST_MEASURE_DIR"] == str(base)
+    with monkeypatch.context() as blocked:
+        def missing_mask(*args):
+            raise ValueError("no secrets")
+        blocked.setattr(chapters, "env_of", missing_mask)
+        assert client.get(BASE + "/chapters/0/parse/artifact/sample").status_code == 404
+    o["cut_measures"] = [dict(head="abc", ts=2.5, folder="run", n=3)]
+    assert client.get(BASE + "/chapters/0/parse/artifact/sample").status_code == 404
+    o["measures"][-1]["ts"] = 5
+    assert client.get(BASE + "/chapters").json()["run_n"] == 2
 
 
 def test_owned_web_inspection(at_measure):  # noqa: F811
@@ -353,6 +394,7 @@ def test_feedback_hands_a_merged_owner_its_case(dependent, monkeypatch, tmp_path
     case = chapters.load_workbench(REPO)["focus_cases"][0]
     assert response.json()["focus_case_id"] == case["id"]
     assert response.json()["action"] == ("upstream_fix_queued" if live else "upstream_fix_started")
+    assert not active().get("dev_ui_repair")
     metadata = dict(source="dev_ui", focus_case_id=case["id"], feedback=case,
                     chapter_id="parse", episode_id="main", artifact_ref="clip.wav")
     if live:
@@ -366,9 +408,61 @@ def test_feedback_hands_a_merged_owner_its_case(dependent, monkeypatch, tmp_path
         assert word | metadata == word
 
 
-def test_inspection_rejects_other_workers(api):  # noqa: F811
+@pytest.mark.parametrize("after", ["idle", "moved", "busy", "timeout"])
+def test_inspection_waits_for_measurement_outside_lock(api, monkeypatch, after):  # noqa: F811
+    from types import SimpleNamespace
+
+    _, _, spec, plan = api
+    o = spec["oneshot"]
+    o.update(stage="measure", working="measure")
+    halt = measure.Halted()
+    done = threading.Event()
+    events = []
+
+    def joined(timeout):
+        assert timeout == 60 and halt.owner_stop and halt.is_set()
+        assert not ui.oneshot._lock._is_owned()
+        events.append("join")
+        if after != "timeout":
+            done.set()
+            o.update(working="build" if after == "busy" else None)
+            if after == "moved":
+                o["built_head"] = "new"
+
+    def start(current, checked):
+        assert not o["working"] and done.is_set() and checked == plan
+        events.append("open")
+        monkeypatch.setitem(ui.sessions, "demo", dict(public=dict(open=True, attached_to_measurement=False)))
+        return dict(ready=done)
+
+    def settled():
+        assert not ui.oneshot._lock._is_owned()
+        events.append("settled")
+
+    monkeypatch.setattr(halt, "settled", settled)
+    monkeypatch.setitem(measure.HALTS, "demo", halt)
+    monkeypatch.setattr(oneshot_spec, "store", lambda _: SimpleNamespace(key="demo"))
+    monkeypatch.setitem(ui.oneshot._workers, "demo", SimpleNamespace(join=joined, is_alive=lambda: not done.is_set()))
+    plan["app"] = {}
+    monkeypatch.setattr(measure, "planned", lambda *a: plan)
+    monkeypatch.setattr(measure.specs, "dirty", lambda tree: False)
+    monkeypatch.setattr(ui.release, "git", lambda *a: "abc")
+    monkeypatch.setattr(ui, "start", start)
+    app = FastAPI()
+    app.include_router(ui.router)
+    with TestClient(app) as client:
+        result = client.post(BASE + "/dev-ui/open", json={"head": "abc"})
+    if after == "idle":
+        assert result.json() == dict(open=True, attached_to_measurement=False)
+        assert events == ["settled", "join", "open"]
+    else:
+        assert result.status_code == 409 and events == ["settled", "join"]
+
+
+@pytest.mark.parametrize("working", ["retell", "build"])
+def test_inspection_rejects_other_workers(api, working):  # noqa: F811
     _, _, spec, _ = api
-    spec["oneshot"]["working"] = "retell"
+    spec["oneshot"]["working"] = working
     app = FastAPI()
     app.include_router(ui.router)
     with TestClient(app) as client:
@@ -393,6 +487,13 @@ def test_staged_checkpoint_is_kept_once_and_pruned(tmp_path, success):
     assert (root / name).exists() == success
     assert (root / "checkpoints" / name).exists() != success
     if not success:
+        checkpoint = root / "checkpoints" / name
+        cache.discard(checkpoint)
+        cache.completed(state, raw, "one", {})
+        assert not cache.cached(checkpoint, name, reusable_only=True)
+        with cache.pending(state, {"ok": False}, halt, False) as pending:
+            cache.publish(pending["root"], name, raw, "parse", halt)
+        assert cache.cached(checkpoint, name, reusable_only=True) and not (root / name).exists()
         with cache.pending(state, {"ok": True}, halt, True) as pending:
             cache.publish(pending["root"], name, raw, "parse", halt)
         assert not (root / "checkpoints" / name).exists()
@@ -401,6 +502,216 @@ def test_staged_checkpoint_is_kept_once_and_pruned(tmp_path, success):
     cache.publish(root / "checkpoints", "b" * 64, raw, "parse", None)
     cache.prune(root, set())
     assert not list(root.rglob(".stage-done"))
+
+
+def test_legacy_only_trusts_verified_full_runs(tmp_path):
+    root, raw, name = tmp_path / "stage-cache", tmp_path / "raw", "a" * 64
+    dest = root / "checkpoints"
+    output = raw / "stages/parse/intermediate/value.txt"
+    output.parent.mkdir(parents=True)
+    output.write_text("old", encoding="utf8")
+    (raw / "chapters.json").write_text('{"chapters":[{"id":"parse","ok":true}]}', encoding="utf8")
+    row = dict(id="parse", metrics=[], depends_on=[])
+    state = dict(root=root, rows=[row], target=row, manual=True, person=set(), keys={"parse": name})
+    cache.publish(root, name, raw, "parse", None)
+    marker = root / name / ".stage-done"
+    old = json.loads(marker.read_text(encoding="utf8"))
+    del old["reusable"]
+    marker.write_text(json.dumps(old), encoding="utf8")
+    assert cache.resolve_input(state, name) == name
+    output.write_text("new", encoding="utf8")
+    cache.publish(root, name, raw, "parse", None)
+    assert "reusable" not in json.loads(marker.read_text(encoding="utf8"))
+    dest.mkdir()
+    (root / name).replace(dest / name)
+    assert not cache.resolve_input(state, name, allow_checkpoints=True)
+    cache.save(state, raw, None, threading.Event(), {"metrics": []}, cut=False, code=0, tasks=[])
+    assert cache.resolve_input(state, name, allow_checkpoints=True) == f"checkpoints/{name}"
+    assert (dest / name / "intermediate/value.txt").read_text(encoding="utf8") == "new"
+
+
+@pytest.mark.parametrize("entry", ["file", "link", "broken"])
+def test_cache_install_replaces_files_and_links_without_following(tmp_path, entry):
+    target, stage, other = tmp_path / "key", tmp_path / "stage", tmp_path / "other"
+    stage.mkdir()
+    if entry == "file":
+        target.write_text("old", encoding="utf8")
+    else:
+        if entry == "link":
+            other.write_text("untouched", encoding="utf8")
+        try:
+            target.symlink_to(other)
+        except OSError as exc:
+            if getattr(exc, "winerror", None) != 1314:
+                raise
+            # Windows without file symlink privilege still supports directory junctions.
+            import _winapi
+            other = tmp_path / "folder"
+            other.mkdir()
+            _winapi.CreateJunction(str(other), str(target))
+            if entry == "broken":
+                other.rmdir()
+            else:
+                (other / "value").write_text("untouched", encoding="utf8")
+    cache.install(stage, tmp_path, target.name, True)
+    assert target.is_dir() and not stage.exists() and not list(target.iterdir())
+    if entry == "link":
+        assert (other / "value" if other.is_dir() else other).read_text(encoding="utf8") == "untouched"
+    elif entry == "broken":
+        assert not other.exists()
+
+
+def test_manual_cache_only_reuses_verified_checkpoints(api, tmp_path, monkeypatch):  # noqa: F811
+    from test_oneshot_chapters import pipeline
+
+    _, _, spec, _ = api
+    plan = pipeline("parse", "render", "export")
+    plan.update(inputs=[], dev_ui=True)
+    files = {}
+    raw = tmp_path / "raw"
+    for row in plan["chapters"]:
+        key = row["id"]
+        files[key + "/step.py"] = "a"
+        path = f"stages/{key}/intermediate/result.txt"
+        row.update(stage_command="run {out}", cache_key_inputs=["v1"], artifacts=[dict(path=path, kind="text")])
+        (raw / path).parent.mkdir(parents=True)
+        (raw / path).write_text("data", encoding="utf8")
+    assert not chapters.engine.checkpoints(raw, plan, "main", None, {})
+    assert chapters.engine.checkpoints(raw, plan, "main", "parse", {})
+    manifest = dict(chapters=[dict(id=k, ok=True) for k in ("parse", "render", "export")])
+    (raw / "chapters.json").write_text(json.dumps(manifest), encoding="utf8")
+    assert not chapters.engine.checkpoints(raw, plan, "main", "parse", {})
+    keys = cache.keys(files, plan, {}, {})
+    root = tmp_path / "stage-cache"
+    dest = root / "checkpoints"
+    halt = threading.Event()
+    full = cache.prepare(plan, tmp_path, keys, None)
+    cache.completed(full, raw, "main", {})
+    first = dest / keys["parse"]
+    assert cache.cached(first, first.name) and not cache.cached(first, first.name, reusable_only=True)
+    assert not cache.prepare(plan, tmp_path, keys, "render", manual=True).get("target")
+    passed = dict(metrics=[dict(id=m["id"], ok=True) for m in plan["metrics"]])
+    for key in keys:
+        state = cache.prepare(plan, tmp_path, keys, key, manual=True)
+        assert state["target"]["id"] == key
+        cache.save(state, raw, "main", halt, passed, cut=False, code=0, tasks=[])
+        assert cache.cached(dest / keys[key], keys[key], reusable_only=True)
+        assert not (root / keys[key]).exists()
+    assert not cache.prepare(plan, tmp_path, keys, "render").get("target")
+    assert cache.prepare(plan, tmp_path, keys, "render", manual=True)["inputs"] == {"parse": f"checkpoints/{first.name}"}
+    files["render/step.py"] = "b"
+    changed = cache.keys(files, plan, {}, {})
+    state = cache.prepare(plan, tmp_path, changed, "render", manual=True)
+    assert list(dest.iterdir()) == [first] and state["target"]["id"] == "render"
+    cache.prune(root)
+    assert first.is_dir()
+    cache.completed(state, raw, "main", {})
+    for report, cut, code, tasks in [(passed, True, 0, []), (passed, False, 1, []), ({}, False, 0, []),
+                                     (passed, False, 0, [dict(state="failed")]),
+                                     (dict(metrics=[dict(id="render_ok", ok=False)]), False, 0, [])]:
+        cache.save(state, raw, "main", halt, report, cut=cut, code=code, tasks=tasks)
+    assert list(dest.iterdir()) == [first]
+    (raw / "stages/parse/intermediate/result.txt").unlink()
+    assert chapters.engine.checkpoints(raw, plan, "main", "parse", {})
+    assert not chapters.engine.checkpoints(raw, plan, "main", None, {})
+    verify_feedback_continuation(monkeypatch, spec, plan, files)
+
+
+def feedback_store(monkeypatch, spec):
+    store = oneshot_spec.store(spec["repo"])
+    store.key, store.get = "spec:demo", lambda: spec["oneshot"]
+    monkeypatch.setattr(oneshot_spec, "store", lambda repo: store)
+    monkeypatch.setattr(oneshot_spec, "saved", lambda repo, oneshot: spec["oneshot"].update(oneshot) or spec)
+    monkeypatch.setattr(measure.oneshot_publish, "published", lambda repo: {"number": 7})
+
+
+def verify_feedback_continuation(monkeypatch, spec, plan, files):
+    publish = measure.oneshot_publish
+    o = spec["oneshot"]
+    o.update(stage="measure", measures=[])
+    launched, notes = [], []
+    feedback_store(monkeypatch, spec)
+
+    def unlocked(value):
+        assert not publish.oneshot._lock._is_owned()
+        return value
+
+    monkeypatch.setattr(cache, "prune", lambda *a: pytest.fail("readiness must not prune"))
+    monkeypatch.setattr(measure, "planned", lambda *args: unlocked(plan))
+    monkeypatch.setattr(measure, "env_of", lambda *args: unlocked(({}, {})))
+    monkeypatch.setattr(measure.specs, "tracked_blobs", lambda *args: unlocked(files))
+    plan["inputs"] = [dict(id="key", kind="secret", env="TOKEN")]
+    monkeypatch.setattr(measure.oneshot_needs, "has_secret", lambda *a: unlocked(True))
+    monkeypatch.setattr(measure, "HALTS", {})
+    monkeypatch.setattr(publish.oneshot, "start_worker", lambda store, work, fn, args, fields: launched.append(args[-1]))
+    monkeypatch.setattr(measure, "start", lambda *args: launched.append("full"))
+    monkeypatch.setattr(publish.work, "notice", lambda title, detail: notes.append(unlocked(title)))
+    for key in ("render", "export", None, "missing"):
+        o.update(working="publish", dev_ui_repair=dict(source="dev_ui", chapter_id=key))
+        publish.publish("demo")
+        assert o["dev_ui_repair"] is None and o["working"] is None
+        assert launched == ["render"]
+        assert ("단독 재검증" if key == "render" else "점검 대기") in notes[-1]
+    plan["inputs"] = [dict(id="source", kind="text", env="SOURCE", what="input")]
+    o["dev_ui_repair"] = dict(source="dev_ui", chapter_id="parse")
+    publish.publish("demo")
+    assert "점검 대기" in notes[-1] and not o["dev_ui_repair"]
+    publish.publish("demo")
+    assert launched == ["render", "full"]
+    assert "dev_ui_repair" in oneshot_slice.SLICE_FIELDS
+    repair = dict(source="dev_ui", chapter_id="parse")
+    o.update(slices=[dict(id="S1", dev_ui_repair=repair), dict(id="S2")], active_slice="S1")
+    assert oneshot_slice.reading(spec)["dev_ui_repair"] == repair
+    assert not oneshot_slice.view(spec, "S2").get("dev_ui_repair")
+
+
+@pytest.mark.parametrize("when,change", [(when, change) for when in ("publish", "checking")
+                                         for change in ("tell", "dev_ui", "defect", "pause", "stop")]
+                         + [("checking", "head"), ("checking", "busy")])
+def test_retest_yields_to_queued_work(api, monkeypatch, when, change):  # noqa: F811
+    _, _, spec, _ = api
+    feedback_store(monkeypatch, spec)
+    publish = measure.oneshot_publish
+    o = spec["oneshot"]
+    o.update(stage="measure", working="publish", dev_ui_repair=dict(source="dev_ui", chapter_id="parse"))
+    events = []
+
+    def queue():
+        if change == "tell":
+            o.update(tell_pending=[dict(stage="measure", text="new design")])
+        elif change in ("dev_ui", "defect"):
+            o.update(defects_pending=[dict(source=change, chapter_id=k) for k in ("first", "latest")])
+        elif change == "pause":
+            o.update(paused=True)
+        elif change == "head":
+            o.update(built_head="changed")
+        elif change == "stop":
+            o.update(stopped={"reason": "owner"})
+        else:
+            o.update(working="build")
+
+    def checking(*args):
+        assert not publish.oneshot._lock._is_owned() and o["dev_ui_repair"] is None
+        queue()
+        return {"inputs": []}
+
+    def mend(repo):
+        assert publish.oneshot._lock._is_owned()
+        return lambda: events.append(("mend", publish.oneshot._lock._is_owned()))
+
+    monkeypatch.setattr(tell, "start", lambda store: events.append("retell"))
+    monkeypatch.setattr(tell, "mend", mend)
+    monkeypatch.setattr(publish, "retest_plan", checking)
+    monkeypatch.setattr(measure, "launch", lambda *a, **kw: pytest.fail("unexpected retest"))
+    monkeypatch.setattr(publish.work, "notice", lambda *a: pytest.fail("misleading notice"))
+    if when == "publish":
+        queue()
+    publish.publish("demo")
+    if change in ("defect", "dev_ui"):
+        assert events == [("mend", False)]
+        assert o["dev_ui_repair"] == (dict(source="dev_ui", chapter_id="latest") if change == "dev_ui" else None)
+    else:
+        assert events == (["retell"] if change == "tell" else [])
 
 
 def test_web_inspection_retires_when_the_server_exits(api, monkeypatch, tmp_path):  # noqa: F811

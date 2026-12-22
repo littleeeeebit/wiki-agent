@@ -186,6 +186,12 @@ def automatic(plan, observed):
     return rows
 
 
+def newest(o, *groups, chapter_id=None):
+    return max((r for group in groups for r in o.get(group) or [] if r.get("head") == o.get("built_head")
+                and (chapter_id is None or r.get("chapter_id") == chapter_id)),
+               key=lambda r: r.get("ts", 0), default=None)
+
+
 def run_folder(base, record):
     folder = record.get("folder")
     try:
@@ -194,6 +200,24 @@ def run_folder(base, record):
     except OSError:
         pass
     return None
+
+
+def current_folders(base, o, *groups):
+    records = (r for group in groups for r in o.get(group) or [] if r.get("head") == o.get("built_head"))
+    for record in sorted(records, key=lambda r: r.get("ts", 0), reverse=True):
+        if folder := run_folder(base, record):
+            yield record, folder
+
+
+def stage_folders(base, o):
+    """The latest retained test per chapter since the last full run or cut on this build."""
+    boundary = newest(o, "measures", "cut_measures")
+    folders = {}
+    for record, folder in current_folders(base, o, "stage_tests"):
+        if boundary and record.get("ts", 0) <= boundary.get("ts", 0):
+            break
+        folders.setdefault(record.get("chapter_id"), folder)
+    return folders
 
 
 def safe_file(base, path):
@@ -295,12 +319,12 @@ def stage_artifacts(base, chapter, result, hide):
 
 
 def checkpoints(output, plan, episode, target, hide):
-    if not plan.get("dev_ui"):
+    if not (plan.get("dev_ui") and target):
         return ""
     manifest = results(output)
     for row in plan["chapters"]:
         key = row["id"]
-        if row.get("episode") != episode or target and key != target or not row.get("artifacts"):
+        if row.get("episode") != episode or key != target or not row.get("artifacts"):
             continue
         item = manifest.get(key, {})
         if not any(stage_artifacts(output, row, item, hide)) or not isinstance(item.get("ok"), bool):

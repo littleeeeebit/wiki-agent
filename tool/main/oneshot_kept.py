@@ -19,6 +19,7 @@ from pathlib import Path
 
 from common import errorlog, masked
 
+from .oneshot_chapter_engine import newest
 from .oneshot_eval_view import SMOKE_DONE, SMOKE_KEYS, evaluation_view
 from .oneshot_evidence_files import committed as committed
 from .oneshot_evidence_files import MAX_CLIP, MAX_CLIPS, plain, staged, strict, written
@@ -487,7 +488,7 @@ def shown(spec: dict) -> dict:
         return extra
     runs = [{k: v for k, v in m.items() if k != "folder"} for m in o.get("measures") or []]
     running = running_measurement(spec, len(runs) + 1, HALTS.get(spec["repo"]))
-    stage_test = (o.get("stage_tests") or [{}])[-1]
+    stage_test = newest(o, "stage_tests")
     root = oneshot_spec.existing_folder(spec) / "smoke"
     at, revision, keys = SMOKE_KEYS.get(root, (None, None, {}))
     if at != head or revision != o.get("smoke_revision"):

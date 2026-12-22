@@ -37,12 +37,73 @@ def test_upstream_evidence_and_ambiguity(api, monkeypatch):  # noqa: F811
     proof["checked_upstream"].append(dict(node="summarize", evidence="serve.log sample", verdict="fault"))
     choices = dict(question="어디인가요?", options=[dict(label="parse"), dict(label="summarize")])
     assert triage.check(spec, "```choices\n" + json.dumps(choices) + "\n```", proof, [])["last_diagnosis"]["ambiguous"]
+    with pytest.raises(ValueError, match="choices"):
+        triage.check(spec, "done-report\n```choices\n" + json.dumps(choices) + "\n```", proof, [])
     assert not (folder.parent.parent / ".omm").exists()
     assert not triage.pipeline_context(spec, max_bytes=2)
     compact = triage.pipeline_context(spec, max_bytes=240)
     assert len(compact.encode()) <= 240 and isinstance(json.loads(compact.splitlines()[-1]), dict)
     with pytest.raises(ValueError, match="choices"):
         triage.check(spec, "```choices\n" + json.dumps(choices).replace("parse", "unrelated") + "\n```", proof, [])
+
+
+def test_newer_stage_evidence_and_ordered_checks(api):  # noqa: F811
+    _, folder, spec, plan = api
+    o = spec["oneshot"]
+    o["measures"][-1]["ts"] = 1
+    (folder / "serve.log").write_text("old", encoding="utf8")
+    test = folder.parent / "stage"
+    (test / "intermediate").mkdir(parents=True)
+    path = "intermediate/sample.txt"
+    (test / path).write_text("stage", encoding="utf8")
+    (test / "stage.log").write_text("log", encoding="utf8")
+    row = dict(id="parse", artifacts=[dict(kind="text", path=path)])
+    (test / "chapters.json").write_text(json.dumps(dict(chapters=[row])), encoding="utf8")
+    o["stage_tests"] = [dict(head="abc", folder="stage", ts=2), dict(head="old", folder="run", ts=3)]
+    base, files = triage.evidence(spec)
+    assert base == test.parent and files["stage/" + path] == "parse"
+    assert "stage/stage.log" in files and "run/serve.log" in files
+    rows = {r["id"]: r for r in plan["chapters"]}
+    check = dict(node="summarize", evidence="stage/stage.log", verdict="fault")
+    with pytest.raises(ValueError, match="상류"):
+        triage.checked_rows(dict(checked_upstream=[check]), rows, files)
+    with pytest.raises(ValueError, match="경로"):
+        triage.checked_rows(dict(checked_upstream=[dict(check, evidence="stage/" + path)]), rows, files)
+    o["measures"][-1]["ts"] = 4
+    assert triage.evidence(spec)[0] == folder
+    (folder / "serve.log").unlink()
+    assert triage.evidence(spec)[1] == {}  # A later full run closes the chain even without retained files.
+
+
+def test_stage_chain_proves_both_sides_of_a_fault_after_a_failed_prepare(api, monkeypatch):  # noqa: F811
+    _, folder, spec, plan = api
+    monkeypatch.setattr(measure, "planned", lambda *a: plan)
+    o = spec["oneshot"]
+    o["stage_tests"] = []
+    proof = []
+    for ts, key in enumerate(("parse", "parse", "summarize"), 1):
+        stage = folder.parent / f"stage{ts}"
+        (stage / "intermediate").mkdir(parents=True)
+        path = "intermediate/value.txt"
+        (stage / path).write_text(key, encoding="utf8")
+        row = dict(id=key, artifacts=[dict(kind="text", path=path)])
+        (stage / "chapters.json").write_text(json.dumps(dict(chapters=[row])), encoding="utf8")
+        o["stage_tests"].append(dict(ts=ts, chapter_id=key, head="abc", folder=stage.name))
+        if ts > 1:
+            proof.append(dict(node=key, evidence=f"{stage.name}/{path}", verdict="ok" if key == "parse" else "fault"))
+    o["stage_tests"].extend([dict(ts=4, chapter_id="parse", head="abc", folder="missing"),
+                             dict(ts=5, chapter_id="summarize", head="abc", status="failed")])
+    base, files = triage.evidence(spec)
+    assert base == folder.parent and files == {item["evidence"]: item["node"] for item in proof}
+    assert json.loads(triage.pipeline_context(spec).splitlines()[-1])["evidence_head"] == "abc"
+    diagnosis = dict(root_cause="summarize", checked_upstream=proof, why="요약 누락", owns_touched=[], ambiguous=False)
+    assert triage.check(spec, "", diagnosis, [])["last_diagnosis"] == diagnosis
+    o["cut_measures"] = [dict(ts=2, head="abc", folder="run")]
+    assert triage.evidence(spec)[0] == stage
+    o["measures"][-1].update(head="older", ts=6)
+    (folder / "serve.log").write_text("old", encoding="utf8")
+    o["stage_tests"] = []
+    assert json.loads(triage.pipeline_context(spec).splitlines()[-1])["evidence_head"] == "older"
 
 
 def test_cut_and_different_head(api, monkeypatch):  # noqa: F811
@@ -90,7 +151,7 @@ def test_all_repair_prompts_use_the_current_pipeline(api, monkeypatch):  # noqa:
     assert not (Path(spec["worktree"]) / ".omm").exists()
 
 
-def test_repair_includes_regressions_without_crossing_ownership(api):  # noqa: F811
+def test_repair_allows_shared_edits_with_complete_disclosure(api):  # noqa: F811
     _, _, _, plan = api
     rows = {r["id"]: r for r in plan["chapters"]}
     rows["summarize"]["owns"].extend(["tests/summary.py", "parse/shared.py"])
@@ -104,8 +165,9 @@ def test_repair_includes_regressions_without_crossing_ownership(api):  # noqa: F
     verify("parse/shared.py")
     for paths in (["test_parse.py"], ["parse/code.py", "unowned.py"], ["parse/code.py", "summarize/code.py"],
                   ["parse/code.py", "tests/summary.py"], ["parse/code.py", "summarize/test_x.py"]):
-        with pytest.raises(ValueError, match="owns"):
-            verify(*paths)
+        verify(*paths)
+        with pytest.raises(ValueError, match="owns_touched"):
+            triage.verify_scope({"ambiguous": False}, "parse", rows, {"parse": "fault"}, paths[:-1], paths, "")
 
 
 @pytest.mark.parametrize("source", ["report", "failure", "ran", "unknown"])
@@ -188,11 +250,7 @@ def test_retry_checks_the_entire_repair(api, first, oneshot_base, tmp_path, monk
     git(tree, "commit", "-qm", "Second attempt")
     proof["owns_touched"] = [first, second]
     final = fenced("oneshot-diagnosis", proof)
-    if first.startswith("parse/"):
-        assert build.diagnosis_fields(spec, final, tree)["last_diagnosis"] == proof
-    else:
-        with pytest.raises(ValueError, match="owns 및"):
-            build.diagnosis_fields(spec, final, tree)
-        proof["owns_touched"] = [second]
-        with pytest.raises(ValueError, match="owns_touched"):
-            build.diagnosis_fields(spec, fenced("oneshot-diagnosis", proof), tree)
+    assert build.diagnosis_fields(spec, final, tree)["last_diagnosis"] == proof
+    proof["owns_touched"] = [second]
+    with pytest.raises(ValueError, match="owns_touched"):
+        build.diagnosis_fields(spec, fenced("oneshot-diagnosis", proof), tree)

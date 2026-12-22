@@ -2,7 +2,6 @@
 
 import json
 import re
-from pathlib import PurePosixPath
 
 from common.answer_blocks import question_block
 
@@ -14,7 +13,8 @@ context_for = None
 
 INSTRUCTIONS = """
 Inspect retained evidence upstream first. Compare the input and output at each boundary.
-Fix only the first faulty node's owns and its regression tests. List every changed path. For an unattributed symptom return one fenced
+Focus on the first faulty node and any shared or dependent code needed to fix the cause cleanly.
+List every changed path in owns_touched. For an unattributed symptom return one fenced
 oneshot-diagnosis JSON block before done-report:
 {"root_cause":"node-id","checked_upstream":[{"node":"node-id","evidence":"relative path and observation",
 "verdict":"ok or fault"}],"why":"Korean explanation of the boundary","owns_touched":["relative file"],"ambiguous":false}
@@ -43,10 +43,7 @@ def pending(spec):
     return not engine.pin_for(board, last, spec)
 
 
-def evidence(spec):
-    record = latest(spec["oneshot"])
-    folder = context_for(spec)[1]
-    base = engine.run_folder(folder / "measure", record) if record else None
+def retained(base):
     files = {}
     if base:
         for key, item in engine.results(base).items():
@@ -57,6 +54,26 @@ def evidence(spec):
             name = path.relative_to(base).as_posix()
             if engine.safe_file(base, name):
                 files[name] = None
+    return files
+
+
+def evidence(spec):
+    o = spec["oneshot"]
+    record = latest(o)
+    folder = context_for(spec)[1]
+    root = folder / "measure"
+    base = engine.run_folder(root, record)
+    files = retained(base)
+    sources = {}
+    if files and record.get("head") == o.get("built_head"):
+        sources[base] = files
+    for test in engine.stage_folders(root, o).values():
+        if artifacts := retained(test):
+            sources[test] = artifacts
+    if len(sources) > 1:
+        return root, {f"{path.name}/{name}": node for path, items in sources.items() for name, node in items.items()}
+    if sources:
+        return next(iter(sources.items()))
     if not files:
         base = folder / "smoke"
         for log in sorted(base.glob("*/*/smoke.log")):
@@ -79,7 +96,9 @@ def pipeline_context(spec, head=None, max_bytes=24000):
     rows = nodes(spec, head)
     base, files = evidence(spec)
     fields = ("episode", "id", "parent", "title", "depends_on", "flow", "owns", "metrics", "task_patterns", "artifacts")
-    data = dict(head=head, evidence_head=latest(o).get("head"), directory=str(base or ""),
+    record = latest(o)
+    source = record.get("head") if base and base.parent.name == "measure" and base.name == record.get("folder") else o.get("built_head")
+    data = dict(head=head, evidence_head=source, directory=str(base or ""),
                 files=files, nodes=[{k: r[k] for k in fields if k in r} for r in rows])
     prefix = "\n.omm/pipeline/bindings.json (host snapshot or plan fallback)\n"
     budget = max_bytes - len(prefix.encode()) - 1
@@ -172,11 +191,6 @@ def check(spec, final, value, touched):
     return fields
 
 
-def regression_test(path):
-    return bool({"test", "tests", "__tests__"}.intersection(path.parts[:-1]) or
-                re.fullmatch(r"test_.*[.]py|.*_test[.](py|rs|go)|.*[.](test|spec)[.].+", path.name))
-
-
 def verify_scope(value, root, rows, seen, touched, changed, final):
     if value["ambiguous"]:
         question = question_block(final)
@@ -188,15 +202,3 @@ def verify_scope(value, root, rows, seen, touched, changed, final):
     elif root != engine.FINAL:
         if seen.get(root) != "fault":
             raise ValueError("원인 단계의 결함 근거가 필요합니다.")
-        verify_ownership(root, rows, touched)
-
-
-def verify_ownership(root, rows, touched):
-    owns = rows[root]["owns"]
-    paths = {PurePosixPath(p) for p in touched}
-    owned = {p for p in paths if any(p.full_match(pattern) for pattern in owns)}
-    others = {pattern for k, row in rows.items() if k != root for pattern in row["owns"]}
-    outside = paths - owned
-    if (owns and (not owned or not all(map(regression_test, outside)))
-            or any(p.full_match(pattern) for p in outside for pattern in others)):
-        raise ValueError("원인 단계의 owns 및 관련 회귀 테스트만 수정하고 실제 변경 파일을 기록하세요.")

@@ -162,7 +162,7 @@ function OwnerGate({ measure, active, due }: { measure: MeasureView; active?: Ev
   </section>
 }
 
-function InspectionControls({ repo, head, live }: { repo: string; head: string; live: boolean }) {
+function InspectionControls({ repo, head, live, disabled }: { repo: string; head: string; live: boolean; disabled: boolean }) {
   const [state, show] = useState<Inspection>()
   const [error, fail] = useState('')
   const [pending, wait] = useState(false)
@@ -173,20 +173,22 @@ function InspectionControls({ repo, head, live }: { repo: string; head: string; 
     const timer = setInterval(load, 4000)
     return () => { active = false; clearInterval(timer) }
   }, [repo, head, live])
-  const close = state?.open && !state.attached_to_measurement
+  const close = state?.open
   async function toggle() {
     wait(true)
     fail('')
     try {
       const result = await api.inspection(repo, close ? 'close' : 'open', head)
       show(result)
+      window.dispatchEvent(new Event('spec-changed'))
       if (result.url && result.open) window.open(result.url, '_blank', 'noopener,noreferrer')
     } catch (e) { fail(String(e)) } finally { wait(false) }
   }
   return <div className="flex min-w-0 flex-wrap items-center gap-2">
-    <Btn disabled={pending} onClick={() => void toggle()}>{close ? '개발자 점검 창 닫기' : '개발자 점검 창 열기'}</Btn>
+    <Btn disabled={pending || disabled} onClick={() => void toggle()}>
+      {close ? '개발자 점검 창 닫기' : live ? '실측 멈추고 개발자 점검 창 열기' : '개발자 점검 창 열기'}
+    </Btn>
     {pending && <span role="status">처리 중…</span>}
-    {state?.attached_to_measurement && <span className="text-progress">실측 창에서 점검 중</span>}
     {state?.url && <a href={state.url} target="_blank" rel="noreferrer" className="text-ok underline">점검 화면 보기</a>}
     {error && <p role="alert" className="text-warn">{error}</p>}
   </div>
@@ -204,6 +206,8 @@ export function OneshotEvalBoard({ view, act, busy, action }: {
   const showLast = view.stage === 'build' || view.stage === 'review' || view.working === 'build' || view.working === 'research'
   const last = m.runs.at(-1)
   const cut = m.cut_measures?.at(-1)
+  const hasNewerStageTest = m.stage_test?.head === m.head && (!last || m.stage_test.ts > last.ts)
+    && (!cut || m.stage_test.ts > cut.ts)
   const hasActiveCut = cut?.head === m.head && (!last || cut.ts > last.ts)
   const waiting = last?.head === m.head && last.mode === 'owner' && last.status === 'owner' && !last.owner
   const active = tracks.find(t => t.status === 'failed' || t.status === 'running') ?? tracks.find(t => t.status !== 'queued' && t.status !== 'approved')
@@ -216,7 +220,10 @@ export function OneshotEvalBoard({ view, act, busy, action }: {
     <div className="flex flex-wrap items-baseline justify-between gap-2 px-4 pt-4">
       <h2 className="text-[15px] font-semibold">평가 관제 보드</h2>
       {action}
-      {m.head && m.plan && <InspectionControls repo={view.repo} head={m.head} live={!!m.running} />}
+      {view.stage === 'measure' && m.head && m.plan && !!(m.plan.dev_ui || m.plan.app || m.plan.serve)
+        && (!view.oneshot.built_head || m.head === view.oneshot.built_head)
+        && <InspectionControls repo={view.repo} head={m.head} live={view.working === 'measure'}
+          disabled={!!view.working && view.working !== 'measure'} />}
       {pipeline && <p className={due ? 'font-semibold text-wait' : 'text-muted-foreground'}>
         {due ? '지금 주인 확인 필요' : active?.owner_gate_summary || '전체 통과 후 주인 확인'}</p>}
       {spend && <p className="tabular-nums text-muted-foreground">
@@ -258,7 +265,8 @@ export function OneshotEvalBoard({ view, act, busy, action }: {
       {' '}{m.stage_test.input_error?.why || m.stage_test.error}
     </p>}
     {pipeline && <OneshotChapters repo={view.repo} head={m.head} episode={track?.id}
-      runN={m.running?.n ?? ((showLast || last?.head === m.head) && !hasActiveCut ? last?.n ?? null : null)}
+      runN={m.running?.n ?? ((showLast || last?.head === m.head) && !hasActiveCut && !hasNewerStageTest ? last?.n ?? null : null)}
+      stageTestTs={m.stage_test?.ts}
       live={view.working === 'measure'} missingInputs={m.plan?.inputs.some(x => !x.given)}
       locked={view.stage !== 'measure' || !!view.working || !m.plan || waiting} />}
     <details open={!pipeline}><summary className="cursor-pointer px-4 py-2">사전 테스트 · 평가 근거 · 주인 승인 기록</summary>
