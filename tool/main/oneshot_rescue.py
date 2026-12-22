@@ -14,8 +14,8 @@ from common import worktree_home
 from fastapi import APIRouter, HTTPException, Query
 from pydantic import BaseModel, ConfigDict
 
-from . import (oneshot, oneshot_build, oneshot_contract, oneshot_publish, oneshot_sheet, oneshot_slice,
-               oneshot_spec, oneshot_switch, specs, work)
+from . import (adapter_file, oneshot, oneshot_build, oneshot_contract, oneshot_publish, oneshot_sheet, oneshot_slice,
+               oneshot_spec, oneshot_switch, oneshot_worktree_env as provision, specs, work)
 from .query import _lock as work_lock, hold
 
 router = APIRouter()
@@ -252,6 +252,7 @@ def core_files(rows, files, stages, options, errors):
         else:
             continue
         group.update(f for f in files if f not in contracts and any(PurePosixPath(f).full_match(p) for p in stage["owns"]))
+    required.update((provision.CORE & files.keys()) - follow)
     chosen = required | (selected - set(options.drop))
     errors.extend(sorted((set(options.drop) - files.keys()) | (set(options.add) & set(options.drop))))
     errors.extend(sorted((chosen & follow) | (chosen - files.keys()) | (set(options.drop) & required)))
@@ -362,10 +363,12 @@ def preview(spec, root, options):
     return result
 
 
-def checkpoint_core(tree, plan):
+def checkpoint_core(tree, plan, gate):
     files = plan["files"]
     for start in range(0, len(files), 32):
         git(tree, "--literal-pathspecs", "checkout", plan["checkpoint"], "--", *files[start:start + 32])
+    source = plan["checkpoint"] if provision.ADAPTER in files else plan["base"]
+    plan["adapter_blob"] = provision.reconcile(tree, gate, adapter_file.adapter_text, commit=False, source=source)
     git(tree, "commit", "-m", "Checkpoint the verified core on Slice 1")
     return git(tree, "rev-parse", "HEAD")
 
@@ -375,7 +378,9 @@ def verify_checkpoint(tree, plan, head):
     expected = inventory(tree, plan["base"])
     source = inventory(tree, plan["checkpoint"])
     expected.update({p: source[p] for p in plan["files"]})
-    if actual != expected or specs.dirty(tree):
+    if blob := plan.get("adapter_blob"):
+        expected[provision.ADAPTER] = blob
+    if actual != expected or git(tree, "rev-parse", f"{head}^") != plan["base"] or specs.dirty(tree):
         raise ValueError(f"체크포인트 파일을 확인하세요 — {tree}")
 
 
@@ -389,6 +394,8 @@ def discard_checkpoint(root, tree, plan, head, branched):
     diff = ["diff", "--cached", "--no-renames", "--name-only", "-z"]
     staged = set(git(tree, *diff, "HEAD").split("\0")) - {""}
     if staged:
+        if plan.get("adapter_blob") and git(tree, "rev-parse", ":" + provision.ADAPTER) == plan["adapter_blob"]:
+            staged.discard(provision.ADAPTER)
         if (head != plan["base"] or staged - set(plan["files"])
                 or staged.intersection(git(tree, *diff, plan["checkpoint"]).split("\0"))):
             raise ValueError(f"복구용 파일과 다른 변경이 있습니다 — {tree}")
@@ -403,7 +410,7 @@ def migrate(spec, root, plan, body):
     head, branched = plan["base"], False
     git(root, "worktree", "add", "--detach", str(tree), head)
     try:
-        head = checkpoint_core(tree, plan)
+        head = checkpoint_core(tree, plan, spec["oneshot"]["gate"])
         verify_checkpoint(tree, plan, head)
         git(tree, "switch", "-c", BRANCH)
         branched = True

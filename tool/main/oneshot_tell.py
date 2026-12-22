@@ -362,14 +362,27 @@ def freed(path: Path) -> bool:
         return False
 
 
+def queued_fix(store: oneshot.Store) -> bool:
+    """A locked handoff reserves the fix here. Its worker can then provision without the caller's lock."""
+    repo = store.key.split(":")[1]
+    if not (then := oneshot_build.pending_fix(repo)):
+        return False
+    fix = oneshot_slice.current(oneshot_spec.raw(repo))
+    if fix.get("working") != "cut":
+        return then()   # an ambiguous legacy report has already stopped the slice
+    with oneshot_slice.at(fix["id"]):
+        oneshot.start_worker(oneshot_spec.store(repo), "cut", then, (), {})
+    return True
+
+
 def handoff(store: oneshot.Store) -> bool:
     """A stage that held the worktree passes the run to the rewrite once it let the tree go, or, with only defects
     waiting, to their repair: true when either took it, so the instruction queued for the worktree waits for that
     turn (`oneshot_review.holding`)."""
 
     with oneshot._lock:
-        if then := oneshot_build.pending_fix(store.key.split(":")[1]):
-            return then()
+        if queued_fix(store):
+            return True
         if due(o := store.get()) or not o.get("defects_pending"):
             start(store)
             return store.get().get("working") == "retell"
@@ -537,9 +550,8 @@ def diverted(store: oneshot.Store, what: str) -> bool:
         o = store.get()
         if o.get("paused"):
             return True
-        if o.get("active_slice") and o.get("defects_pending"):
-            if then := oneshot_build.pending_fix(store.key.split(":")[1]):
-                return then()
+        if o.get("active_slice") and o.get("defects_pending") and queued_fix(store):
+            return True
         if o.get("working") == "retell":   # a rewrite took the run: it sends the next step itself
             return True
         if not due(o):
