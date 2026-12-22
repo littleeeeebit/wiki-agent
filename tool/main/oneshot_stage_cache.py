@@ -2,12 +2,15 @@
 
 import hashlib
 import json
+import os
 import re
 import shutil
 import stat
 import tempfile
 from contextlib import contextmanager
 from pathlib import Path, PurePosixPath
+
+from common import is_junction
 
 from . import oneshot_chapter_engine as engine
 from .oneshot_cache_keys import SKIPPED, digest
@@ -60,7 +63,7 @@ def cached(folder, key, *, reusable_only: bool = False) -> bool:
         if not plain(folder.parent, stat.S_IFDIR):
             return False
         done = engine.document(folder, ".stage-done")
-        if reusable_only and done.get("reusable", True) is not True:
+        if reusable_only and done.get("reusable") is not True:
             return False
         files = done.get("files")
         if done.get("key") != key or not isinstance(files, dict) or "chapters.json" not in files or len(files) < 2:
@@ -100,10 +103,16 @@ def discard(folder):
 
 def install(stage, dest, name, reusable):
     target = dest / name
-    if target.exists():
-        if not reusable or cached(target, name, reusable_only=True):
+    if os.path.lexists(target):
+        # Only full-run caches had a verdict before the reusable marker existed.
+        if not reusable or cached(target, name, reusable_only=dest.name == "checkpoints"):
             return
-        shutil.rmtree(target, ignore_errors=True)
+        if plain(target, stat.S_IFDIR):
+            shutil.rmtree(target)
+        elif is_junction(target):
+            target.rmdir()
+        else:
+            target.unlink()
     stage.replace(target)
 
 
@@ -258,7 +267,7 @@ def resolve_input(cache, key, *, allow_checkpoints: bool = False) -> str | None:
     roots = [cache["root"]]
     if "previous" in cache:
         roots.append(cache["previous"])
-    if any(cached(root / key, key, reusable_only=True) for root in roots):
+    if any(cached(root / key, key) for root in roots):
         return key
     if allow_checkpoints and any(plain(root, stat.S_IFDIR) and
                                  cached(root / "checkpoints" / key, key, reusable_only=True) for root in roots):
@@ -270,10 +279,11 @@ def valid_inputs(cache, row, *, allow_checkpoints: bool = False):
     return all(resolve_input(cache, cache["keys"][d], allow_checkpoints=allow_checkpoints) for d in row["depends_on"])
 
 
-def prepare(plan, folder, stage_keys, requested, *, manual: bool = False):
+def prepare(plan, folder, stage_keys, requested, *, manual: bool = False, prune_cache: bool = True):
     cache = dict(root=folder / "stage-cache", rows=plan["chapters"], keys=stage_keys,
                  person={m["id"] for m in plan["metrics"] if m.get("person")})
-    prune(cache["root"], set(stage_keys.values()))
+    if prune_cache:
+        prune(cache["root"], set(stage_keys.values()))
     row = next((r for r in cache["rows"] if r["id"] == requested), None)
     if row and requested in stage_keys:
         resolved = {d: resolve_input(cache, stage_keys[d], allow_checkpoints=manual) for d in row["depends_on"]}

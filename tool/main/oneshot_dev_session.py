@@ -6,7 +6,7 @@ import time
 from contextlib import contextmanager
 from urllib.parse import quote
 
-from .oneshot_chapter_engine import newest, run_folder
+from .oneshot_chapter_engine import current_folders, run_folder
 from .oneshot_omm_triage import latest
 from .oneshot_serve_check import dev_url
 
@@ -31,8 +31,9 @@ def session(spec, plan, env, hide, raw, attached, base):
     token = secrets.token_urlsafe(32)
     hide[token] = TOKEN
     o = spec["oneshot"]
-    record = newest(o, "measures", "cut_measures", "stage_tests") or latest(o)
-    latest_dir = str(run_folder(base / "measure", record) or "")
+    root = base / "measure"
+    folders = current_folders(root, o, "measures", "cut_measures", "stage_tests")
+    latest_dir = str(next((path for _, path in folders), None) or run_folder(root, latest(o)) or "")
     env.pop("ONESHOT_DEV_LOCK_HASH", None)
     env.update(ONESHOT_DEV_UI="1", ONESHOT_STAGE_OUT=str(raw / "stages"),
                ONESHOT_STAGE_CACHE_DIR=str(base / "stage-cache"), ONESHOT_LATEST_MEASURE_DIR=latest_dir,

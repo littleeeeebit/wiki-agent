@@ -597,16 +597,49 @@ def test_web_check_visits_the_workbench_only_in_dev(plan_only, monkeypatch):  # 
     def started(now, plan, tree, env, stop, log, hide, mode, **options):
         assert stop is halt and options["desktop"] is private_desktop
         assert "ONESHOT_DEV_LOCK_HASH" not in env and env[product.MODE] == mode
+        assert not (product.DEV_ENV - {"ONESHOT_DEV_UI"}) & env.keys()
         starts.append((mode, env.get("ONESHOT_DEV_UI"), options.get("quiet")))
         yield
 
     monkeypatch.setattr(product, "started", started)
     monkeypatch.setattr(check, "static_page", lambda url, *a: probes.append((url, starts[-1][0])) or True)
     specs = types.SimpleNamespace(dirty=lambda _: False, note=lambda *a: None)
-    env = dict(ONESHOT_DEV_LOCK_HASH="release", ONESHOT_DEV_UI="1")
+    env = dict.fromkeys(product.DEV_ENV | {"ONESHOT_DEV_LOCK_HASH"}, "inherited")
     assert not check.serving(tree, None, s, plan, env, {}, halt, product=product, specs=specs)
     assert starts == [("auto", None, None), ("dev", "1", True)]
     assert probes == [("http://127.0.0.1:8123/dev", "dev")]
+
+
+@pytest.mark.parametrize("bind", [True, False])
+def test_dev_check_requires_a_fresh_desktop_state(plan_only, monkeypatch, bind):  # noqa: F811
+    from main import oneshot_serve_check as check
+
+    tree, plan, spec = plan_only
+    plan["app"] = {}
+    plan.pop("serve")
+    path = tree / check.oneshot_state.STATE
+    stale = dict(ready=True, tasks=[], dev_ui=dict(ready=True, skeleton=dict(stages=True, artifacts=True, feedback=True)))
+    path.write_text(json.dumps(stale), encoding="utf8")
+    starts = []
+
+    @contextlib.contextmanager
+    def started(now, plan, tree, env, halt, log, hide, mode, **options):
+        starts.append(mode)
+        if mode == "auto":
+            halt.started, halt.members, halt.finished, halt.data = time.time(), lambda: [], lambda: False, tree
+        else:
+            assert halt.data is None and not path.exists()
+            if bind:
+                halt.data = tree
+                path.write_text('{"ready":true,"tasks":[]}', encoding="utf8")
+        yield
+
+    monkeypatch.setattr(product, "started", started)
+    monkeypatch.setattr(check, "SKELETON_WAIT", 0)
+    specs = types.SimpleNamespace(dirty=lambda _: False, note=lambda *a: None)
+    why = check.serving(tree, None, spec, plan, {}, {}, measure.Halted(), product=product, specs=specs)
+    assert starts == ["auto", "auto", "dev"]
+    assert ("dev_ui.ready" if bind else "상태 폴더") in why
 
 
 def test_a_gate_log_that_cannot_be_removed_stops_for_the_owner(at_measure):  # noqa: F811 — the imported fixture
@@ -684,8 +717,10 @@ def test_only_the_real_episode_requests_a_visible_launch_and_keeps_the_logs(
     def started(now, plan, tree, env, halt, log, hide, mode, *a, **k):
         modes.append((mode, k["desktop"]))
         halt.data = tmp_path
-        (tmp_path / "oneshot-state.json").write_text(json.dumps(dict(ready=True, tasks=[], dev_ui=dict(
-            ready=True, skeleton=dict(stages=True, artifacts=True, feedback=True)))), encoding="utf8")
+        state = dict(ready=True, tasks=[])
+        if mode == "dev":
+            state["dev_ui"] = dict(ready=True, skeleton=dict(stages=True, artifacts=True, feedback=True))
+        (tmp_path / "oneshot-state.json").write_text(json.dumps(state), encoding="utf8")
         if k["desktop"] == measure.episode_desktop:   # the measurement's launch (the check's would move the test's tree)
             data = product.folder(now) / "data"
             data.mkdir(parents=True, exist_ok=True)

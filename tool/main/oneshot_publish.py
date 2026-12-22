@@ -365,34 +365,66 @@ def retest_plan(spec, chapter_id, measure):
     plan = measure.planned(tree, spec, head)
     if not any(r["id"] == chapter_id and r.get("stage_command") for r in plan.get("chapters", [])):
         return None
-    if not all(measure.has(spec, x) for x in plan["inputs"]):
-        return None
+    measure.require_inputs(spec, plan)
     env, _ = measure.env_of(spec, plan)
     keys = stages.keys(specs.tracked_blobs(tree, head), plan, o, env)
     folder = oneshot_spec.store(spec["repo"]).folder
-    if stages.prepare(plan, folder, keys, chapter_id, manual=True).get("target"):
+    if stages.prepare(plan, folder, keys, chapter_id, manual=True, prune_cache=False).get("target"):
         return plan
     return None
 
 
+def feedback_state(repo, mend):
+    """Under the run lock, give queued work priority over a stage retest."""
+    if oneshot.diverted(oneshot_spec.store(repo), "measure"):
+        return None, None
+    spec = oneshot_spec.spec_of(repo)
+    o = oneshot_slice.reading(spec)
+    if o.get("stage") != "measure" or o.get("working") or o.get("stopped"):
+        return None, None
+    if pending := o.get("defects_pending"):
+        case = next((d for d in reversed(pending) if d.get("source") == "dev_ui"), None)
+        repair = {"source": "dev_ui", "chapter_id": case.get("chapter_id")} if case else None
+        oneshot_spec.saved(repo, oneshot={"dev_ui_repair": repair})
+        return None, mend(repo)
+    return spec, None
+
+
 def after_feedback(repo, pr, measure):
     with oneshot._lock:
-        spec = oneshot_spec.spec_of(repo)
-        o = oneshot_slice.reading(spec)
-        repair = o.get("dev_ui_repair")
-        if not repair:
-            return
-        oneshot_spec.saved(repo, oneshot={"dev_ui_repair": None})
-        if o.get("stage") != "measure" or o.get("working") or o.get("stopped"):
-            return
-        chapter_id = repair.get("chapter_id")
-        try:
-            if chapter_id and (plan := retest_plan(spec, chapter_id, measure)):
-                measure.launch(repo, spec, plan, chapter_id=chapter_id)
-                work.notice(f"PR #{pr['number']} 초안 · {chapter_id} 단독 재검증 시작", f"{repo} · 수정한 단계만 단독 테스트합니다")
+        spec, then = feedback_state(repo, measure.oneshot_tell.mend)
+        if spec:
+            o = oneshot_slice.reading(spec)
+            if not (repair := o.get("dev_ui_repair")):
                 return
-        except (OSError, ValueError, KeyError, HTTPException):
-            pass  # Unavailable inputs or a changed plan leave inspection to the owner.
+            head, chapter_id = o["built_head"], repair.get("chapter_id")
+            inputs = o.get("measure_given"), o.get("smoke_revision")
+            oneshot_spec.saved(repo, oneshot={"dev_ui_repair": None})
+    if not spec:
+        return then and then()
+
+    plan = None
+    with contextlib.suppress(OSError, ValueError, KeyError, HTTPException):
+        if chapter_id:
+            plan = retest_plan(spec, chapter_id, measure)
+    with oneshot._lock:
+        spec, then = feedback_state(repo, measure.oneshot_tell.mend)
+        if spec:
+            o = oneshot_slice.reading(spec)
+            if o.get("built_head") != head or o.get("dev_ui_repair"):
+                return
+            if inputs != (o.get("measure_given"), o.get("smoke_revision")):
+                plan = None
+            if plan:
+                try:
+                    measure.launch(repo, spec, plan, chapter_id=chapter_id)
+                except HTTPException:
+                    plan = None
+    if not spec:
+        return then and then()
+    if plan:
+        work.notice(f"PR #{pr['number']} 초안 · {chapter_id} 단독 재검증 시작", f"{repo} · 수정한 단계만 단독 테스트합니다")
+    else:
         work.notice(f"PR #{pr['number']} 초안 · 수정 완료 (개발자 점검 대기)",
                     f"{repo} · 개발자 점검 창에서 확인하거나 원하는 단계를 테스트하세요")
 

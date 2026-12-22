@@ -89,10 +89,8 @@ def available(spec, record, base, row, live, hide):
             yield from kept
             return
         o = spec["oneshot"]
-        prior = engine.newest(o, "stage_tests", chapter_id=key)
-        boundary = engine.newest(o, "measures", "cut_measures")
-        if prior and (not boundary or prior.get("ts", 0) > boundary.get("ts", 0)):
-            folder = directory(spec["repo"], prior)
+        root = oneshot_spec.store(spec["repo"]).folder / "measure"
+        if folder := engine.stage_folders(root, o).get(key):
             for item in retained_artifacts(folder, row, results(folder).get(key, {}), hide):
                 yield {**item, "captured": folder}
         return
@@ -224,6 +222,7 @@ def test_stage(repo: str, body: Stage):
         if body.chapter_id:
             if not any(r["id"] == body.chapter_id and r.get("stage_command") for r in plan.get("chapters", [])):
                 raise HTTPException(422, "단독 테스트를 지원하지 않는 단계입니다.")
+            oneshot_measure.require_inputs(spec, plan)
             oneshot_measure.launch(repo, spec, plan, chapter_id=body.chapter_id)
             then = None
         else:

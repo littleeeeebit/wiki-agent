@@ -61,17 +61,19 @@ def evidence(spec):
     o = spec["oneshot"]
     record = latest(o)
     folder = context_for(spec)[1]
-    base = engine.run_folder(folder / "measure", record)
+    root = folder / "measure"
+    base = engine.run_folder(root, record)
     files = retained(base)
-    stage = engine.newest(o, "stage_tests")
-    if stage and (not files or stage.get("ts", 0) > record.get("ts", 0)):
-        test = engine.run_folder(folder / "measure", stage)
+    sources = {}
+    if files and record.get("head") == o.get("built_head"):
+        sources[base] = files
+    for test in engine.stage_folders(root, o).values():
         if artifacts := retained(test):
-            if files and record.get("head") == stage["head"]:
-                # Keep both sets of paths relative to the directory the repair prompt exposes.
-                return test.parent, {f"{root.name}/{path}": node for root, entries in ((base, files), (test, artifacts))
-                                     for path, node in entries.items()}
-            return test, artifacts
+            sources[test] = artifacts
+    if len(sources) > 1:
+        return root, {f"{path.name}/{name}": node for path, items in sources.items() for name, node in items.items()}
+    if sources:
+        return next(iter(sources.items()))
     if not files:
         base = folder / "smoke"
         for log in sorted(base.glob("*/*/smoke.log")):
@@ -95,7 +97,7 @@ def pipeline_context(spec, head=None, max_bytes=24000):
     base, files = evidence(spec)
     fields = ("episode", "id", "parent", "title", "depends_on", "flow", "owns", "metrics", "task_patterns", "artifacts")
     record = latest(o)
-    source = record.get("head") if base and base.name == record.get("folder") else o.get("built_head")
+    source = record.get("head") if base and base.parent.name == "measure" and base.name == record.get("folder") else o.get("built_head")
     data = dict(head=head, evidence_head=source, directory=str(base or ""),
                 files=files, nodes=[{k: r[k] for k in fields if k in r} for r in rows])
     prefix = "\n.omm/pipeline/bindings.json (host snapshot or plan fallback)\n"

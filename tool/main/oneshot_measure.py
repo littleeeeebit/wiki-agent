@@ -40,7 +40,7 @@ from . import oneshot_omm_triage as triage
 from . import oneshot_dev_session
 from . import (oneshot, oneshot_build, oneshot_escalate, oneshot_measure_app as product, oneshot_measure_episodes,
                oneshot_needs, oneshot_owner_data, oneshot_logs, oneshot_publish, oneshot_spec, release,
-               runtime, specs, work)
+               oneshot_tell, runtime, specs, work)
 from . import oneshot_ear as ear_   # plan 23: the ear
 from . import oneshot_watch as watch_
 from . import oneshot_chapter_engine as chapters, oneshot_pipeline_map as pipeline_map, oneshot_stage_cache as stages
@@ -492,7 +492,6 @@ def decided(repo: str, store, record: dict, since: tuple, hide: dict[str, str] |
     with oneshot._lock:
         if (halt := HALTS.get(repo)) is not None and halt.is_set() and getattr(halt, "told", False) \
                 and not runtime.stopping.is_set():   # the owner spoke: their words are taken in, then built
-            from . import oneshot_tell   # it imports this module's neighbours
             return lambda: oneshot_tell.handoff(store)   # run once `holding` lets the tree go
         if halted(repo, store, hide):
             return None
@@ -886,7 +885,6 @@ def start(repo: str, body: Start) -> dict:
         if broken:   # the committed plan no longer holds: only the build agent can fix it
             then = repair(repo, {"broken": broken}, "plan")
         elif o.get("defects_pending"):   # defects the owner saw in this build are repaired before it is measured again
-            from . import oneshot_tell   # it imports this module's neighbours
             then = oneshot_tell.mend(repo)
         elif ready_for_review(o) and body.n == last["n"]:
             # Older servers parked a repaired build here even after the owner had approved.
@@ -919,12 +917,16 @@ def kept_input(o: dict, last: dict) -> bool:   # `last` called an input wrong, a
         and not (bad.get("kind") == "text" and "given" not in bad)
 
 
-def launch(repo: str, spec: dict, plan: dict, *, restart: bool = False, chapter_id: str | None = None) -> None:
-    """The next measurement's worker, under `oneshot._lock`: refused while an input is missing or a result waits."""
-
-    o = spec["oneshot"]
+def require_inputs(spec, plan):
     if missing := [x["id"] for x in plan["inputs"] if not has(spec, x)]:
         raise HTTPException(400, f"아직 넣지 않은 입력이 있다: {', '.join(missing)}")
+
+
+def launch(repo: str, spec: dict, plan: dict, *, restart: bool = False, chapter_id: str | None = None) -> None:
+    """Start under the run lock. Stage callers check inputs before launch and the worker checks again."""
+    o = spec["oneshot"]
+    if not chapter_id:
+        require_inputs(spec, plan)
     if (last := (o.get("measures") or [None])[-1]) and last["head"] == o["built_head"] and waiting(last):
         raise HTTPException(409, "이 빌드의 실측이 판정을 기다린다 — 듣고 승인하거나 거절한다")
     HALTS[repo] = Halted()   # before the worker: a stop pressed as it starts is kept

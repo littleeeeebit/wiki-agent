@@ -72,7 +72,38 @@ def test_newer_stage_evidence_and_ordered_checks(api):  # noqa: F811
     o["measures"][-1]["ts"] = 4
     assert triage.evidence(spec)[0] == folder
     (folder / "serve.log").unlink()
-    assert triage.evidence(spec)[0] == test
+    assert triage.evidence(spec)[1] == {}  # A later full run closes the chain even without retained files.
+
+
+def test_stage_chain_proves_both_sides_of_a_fault_after_a_failed_prepare(api, monkeypatch):  # noqa: F811
+    _, folder, spec, plan = api
+    monkeypatch.setattr(measure, "planned", lambda *a: plan)
+    o = spec["oneshot"]
+    o["stage_tests"] = []
+    proof = []
+    for ts, key in enumerate(("parse", "parse", "summarize"), 1):
+        stage = folder.parent / f"stage{ts}"
+        (stage / "intermediate").mkdir(parents=True)
+        path = "intermediate/value.txt"
+        (stage / path).write_text(key, encoding="utf8")
+        row = dict(id=key, artifacts=[dict(kind="text", path=path)])
+        (stage / "chapters.json").write_text(json.dumps(dict(chapters=[row])), encoding="utf8")
+        o["stage_tests"].append(dict(ts=ts, chapter_id=key, head="abc", folder=stage.name))
+        if ts > 1:
+            proof.append(dict(node=key, evidence=f"{stage.name}/{path}", verdict="ok" if key == "parse" else "fault"))
+    o["stage_tests"].extend([dict(ts=4, chapter_id="parse", head="abc", folder="missing"),
+                             dict(ts=5, chapter_id="summarize", head="abc", status="failed")])
+    base, files = triage.evidence(spec)
+    assert base == folder.parent and files == {item["evidence"]: item["node"] for item in proof}
+    assert json.loads(triage.pipeline_context(spec).splitlines()[-1])["evidence_head"] == "abc"
+    diagnosis = dict(root_cause="summarize", checked_upstream=proof, why="요약 누락", owns_touched=[], ambiguous=False)
+    assert triage.check(spec, "", diagnosis, [])["last_diagnosis"] == diagnosis
+    o["cut_measures"] = [dict(ts=2, head="abc", folder="run")]
+    assert triage.evidence(spec)[0] == stage
+    o["measures"][-1].update(head="older", ts=6)
+    (folder / "serve.log").write_text("old", encoding="utf8")
+    o["stage_tests"] = []
+    assert json.loads(triage.pipeline_context(spec).splitlines()[-1])["evidence_head"] == "older"
 
 
 def test_cut_and_different_head(api, monkeypatch):  # noqa: F811

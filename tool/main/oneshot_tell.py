@@ -412,8 +412,7 @@ def reported(repo: str, text: str, *, case=None, save=None, background=None) -> 
         said.update(details())
         fields = {"told": [*(o.get("told") or []), said],
                   "defects_pending": [*(o.get("defects_pending") or []), said]}
-        if case is not None:
-            fields["dev_ui_repair"] = {"source": "dev_ui", "chapter_id": case.get("chapter_id")}
+        fields["dev_ui_repair"] = {"source": "dev_ui", "chapter_id": case.get("chapter_id")} if case is not None else None
         o = oneshot_spec.saved(repo, oneshot=fields)["oneshot"]
         if o.get("working") in BUILDS and steered(spec, text, defect=True):   # a build turn fixes it now
             try:

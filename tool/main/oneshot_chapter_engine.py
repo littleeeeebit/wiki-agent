@@ -202,6 +202,24 @@ def run_folder(base, record):
     return None
 
 
+def current_folders(base, o, *groups):
+    records = (r for group in groups for r in o.get(group) or [] if r.get("head") == o.get("built_head"))
+    for record in sorted(records, key=lambda r: r.get("ts", 0), reverse=True):
+        if folder := run_folder(base, record):
+            yield record, folder
+
+
+def stage_folders(base, o):
+    """The latest retained test per chapter since the last full run or cut on this build."""
+    boundary = newest(o, "measures", "cut_measures")
+    folders = {}
+    for record, folder in current_folders(base, o, "stage_tests"):
+        if boundary and record.get("ts", 0) <= boundary.get("ts", 0):
+            break
+        folders.setdefault(record.get("chapter_id"), folder)
+    return folders
+
+
 def safe_file(base, path):
     if not base or not relative(path):
         return None

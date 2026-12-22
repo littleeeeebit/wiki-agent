@@ -1036,8 +1036,9 @@ def test_a_reported_defect_never_reaches_the_design_model_and_the_build_turn_car
     sent, report = [], lambda text: oneshot_tell.tell("budget", oneshot_tell.Tell(text=text, defect=True))
     with patch.object(oneshot_build, "send", lambda repo, stage, text, held=None: sent.append((stage, text))), \
          patch.object(oneshot_build, "build_text", lambda spec: oneshot_tell.told(spec["oneshot"], "BUILD")):
-        at("build")   # between turns: it waits for the next build turn, and no rewrite starts
+        at("build", dev_ui_repair=dict(source="dev_ui", chapter_id="parse"))
         report("배경음에 원래 목소리가 남는다")
+        assert o()["dev_ui_repair"] is None
         assert o()["working"] is None and not o().get("tell_pending") and not sent and o()["told"][-1]["defect"]
         assert [d["text"] for d in o()["defects_pending"]] == ["배경음에 원래 목소리가 남는다"]
         at("measure", built_head="c" * 40)   # resting at the measurement: its repair turn starts at once
