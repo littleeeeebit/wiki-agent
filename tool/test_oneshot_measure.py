@@ -9,11 +9,13 @@ import json
 import math
 import os
 import shutil
+import socket
 import stat
 import subprocess
 import sys
 import threading
 import time
+from copy import deepcopy
 from pathlib import Path
 from unittest.mock import patch
 
@@ -82,27 +84,45 @@ def plan_only(tmp_path):
     return tmp_path, prepare_plan(measure_plan(8123)), {"oneshot": run, "requirements": REQS}
 
 
-PINNED = pytest.StashKey[tuple[Path, dict, tuple]]()
+BUILT = pytest.StashKey[tuple[Path, dict, tuple, int]]()
+
+
+def copy_stages(source, target):
+    shutil.copytree(source, target)
+    SMOKE_KEYS[target / "smoke"] = deepcopy(SMOKE_KEYS[source / "smoke"])
 
 
 @pytest.fixture
 def at_measure(tmp_path, tmp_path_factory, oneshot_base, request):
-    """Run the identical red contract once per worker. Each copy still builds and serves on a fresh port."""
-    seed = request.session.stash.get(PINNED, None)
-    base = (seed[0], oneshot_base[1]) if seed else oneshot_base
+    """Build once per worker, then isolate the checked commit and its stage outputs for each test."""
+    seed = request.session.stash.get(BUILT, None)
+    if seed:
+        # A different process can claim the committed port between cases. Rebuild on a fresh one if so.
+        with socket.socket() as probe:
+            try:
+                probe.bind(("127.0.0.1", seed[3]))
+            except OSError:
+                seed = None
+    base = (seed[0] / "tree", oneshot_base[1]) if seed else oneshot_base
     with budget_world(tmp_path, base) as tree, build_turns() as sent:
+        folder = oneshot_spec.store("budget").folder
         if seed is None:
             prepare_design(tree, 8123)  # The contract tests never start the backend.
             to_build(tree, sent)
-            pinned = shutil.copytree(tree, tmp_path_factory.mktemp("pinned") / "tree",
-                                     ignore=shutil.ignore_patterns("__pycache__"))
-            request.session.stash[PINNED] = pinned, spec(), tuple(sent)
+            assert git(tree, "rev-parse", "HEAD") == o()["tests_head"] and not specs.dirty(tree)
+            port = free_port()
+            build_for_measurement(tree, port)
+            root = tmp_path_factory.mktemp("built")
+            shutil.copytree(tree, root / "tree", ignore=shutil.ignore_patterns("__pycache__"))
+            copy_stages(folder, root / "stages")
+            request.session.stash[BUILT] = root, spec(), tuple(sent), port
         else:
-            _, record, turns = seed
+            root, record, turns, _ = seed
+            copy_stages(root / "stages", folder)
             specs.save({**record, "worktree": str(tree)})
             sent.extend(turns)
-        assert git(tree, "rev-parse", "HEAD") == o()["tests_head"] and not specs.dirty(tree)
-        build_for_measurement(tree)
+        assert git(tree, "rev-parse", "HEAD", "HEAD^").splitlines() == [o()["built_head"], o()["tests_head"]]
+        assert not specs.dirty(tree)
         pr = {"number": 1, "url": "https://github.test/pull/1", "branch": "b", "base": "main"}
         # Direct measure() calls bypass launch(), which normally replaces the previous run's stop.
         with patch.dict(measure.HALTS, {"budget": measure.Halted()}), \
@@ -112,10 +132,10 @@ def at_measure(tmp_path, tmp_path_factory, oneshot_base, request):
         oneshot_needs.stored("budget", ENV, None)
 
 
-def build_for_measurement(tree):
+def build_for_measurement(tree, port):
     write(tree, "app.py", APP)
     write(tree, "measure.py", SCRIPT)
-    plan = prepare_plan(measure_plan(free_port()))
+    plan = prepare_plan(measure_plan(port))
     write(tree, ".wiki/measure.json", json.dumps(plan, ensure_ascii=False))
     git(tree, "add", "-A")
     git(tree, "commit", "-m", "build")

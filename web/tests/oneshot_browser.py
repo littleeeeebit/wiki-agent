@@ -1227,7 +1227,8 @@ def measurement():
         page.get_by_role("button").filter(has_text="measure-demo").first.click()
         expect(page.get_by_role("list", name="원샷 단계 9/20").locator("[aria-current=step]")).to_contain_text("진짜 환경 실측")
         page.get_by_role("button", name="개발자 점검 창 열기").click()
-        page.get_by_role("button", name="개발자 점검 창 닫기").click()
+        with page.expect_response("**/api/oneshot/spec/measure-demo/dev-ui/close"):
+            page.get_by_role("button", name="개발자 점검 창 닫기").click()
         expect(page.get_by_label("출시용 개발자 PIN")).to_have_attribute("type", "password")
         panel = page.get_by_role("region", name="사전 측정 평가")
         start = panel.get_by_role("button", name="평가 시작")
@@ -1235,10 +1236,10 @@ def measurement():
         expect(panel).to_contain_text("입력 필요")
         evaluation["missing"].clear()
         page.evaluate("window.dispatchEvent(new Event('spec-changed'))")
-        with posting(page):
+        with page.expect_response("**/api/oneshot/spec/measure-demo/pre-measure/start"):
             start.click()
         assert posted[-1] == ("pre-measure/start", {"id": "M8", "head": head})
-        with posting(page):
+        with page.expect_response("**/api/oneshot/spec/measure-demo/pre-measure/stop"):
             panel.get_by_role("button", name="평가 중단").click()
         assert posted[-1] == ("pre-measure/stop", {"n": 2, "head": head})
         expect(panel.get_by_role("link")).to_have_attribute("href", "/api/oneshot/spec/measure-demo/pre-measure/2/artifacts/data")
