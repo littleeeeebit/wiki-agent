@@ -204,6 +204,7 @@ export type MeasureView = {
   pre_measure?: { id: string; missing: string[]; run: {
     n: number; head: string; status: 'running' | 'stopped' | 'passed' | 'failed' | 'stale'
     summary?: unknown; dataset_version?: unknown; metrics?: unknown; error?: string
+    exit_code?: number; unverified_artifacts?: string[]
     artifacts: { id: string; path: string; bytes: number; sha256: string }[]
   } | null }[]
   tracks?: EvalTrack[]

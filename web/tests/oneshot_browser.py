@@ -1245,9 +1245,23 @@ def measurement():
         expect(panel.get_by_role("link")).to_have_attribute("href", "/api/oneshot/spec/measure-demo/pre-measure/2/artifacts/data")
         for value in ("부분 결과", "v29", "0.8"):
             expect(panel).to_contain_text(value)
+        cause = "X10 GENERATE 실패 (X10 gpt-6-luna failed (SocketTimeoutException))"
+        files = ["golden-dataset", "retrieval-report", "generation-report"]
+        legacy = " · ".join(["명령 종료 코드 1", cause, *(f"필수 파일을 확인할 수 없습니다 — {f}" for f in files)])
+        evaluation["run"] = dict(n=3, head=head, status="failed", error=legacy, metrics={}, artifacts=[])
+        page.evaluate("window.dispatchEvent(new Event('spec-changed'))")
+        expect(panel.get_by_role("alert")).to_have_text(cause)
+        expect(panel).not_to_contain_text("평가 지표")
+        expect(panel.get_by_text("명령 종료 코드 1", exact=True)).to_be_visible()
+        expect(panel.get_by_text("확인하지 못한 필수 파일")).to_contain_text(", ".join(files))
         for width in (400, 1600):
             page.set_viewport_size({"width": width, "height": 960})
             assert panel.evaluate("e => e.scrollWidth <= e.clientWidth")
+        evaluation["run"].update(error="입력 오류", exit_code=2, unverified_artifacts=["eval-report"])
+        page.evaluate("window.dispatchEvent(new Event('spec-changed'))")
+        expect(panel.get_by_role("alert")).to_have_text("입력 오류")
+        expect(panel.get_by_text("명령 종료 코드 2", exact=True)).to_be_visible()
+        expect(panel.get_by_text("확인하지 못한 필수 파일")).to_contain_text("eval-report")
         del view["measure"]["plan"]["pre_measure"], view["measure"]["pre_measure"]
         secret = {"id": "M3", "env": "GEMINI_API_KEY", "what": "번역 키", "kind": "secret", "given": True, "guide": []}
         views["measure-demo"] = {**view, "stage": "build", "working": "build", "measure": None,

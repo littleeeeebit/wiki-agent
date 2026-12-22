@@ -197,6 +197,31 @@ function InspectionControls({ repo, head, live, disabled }: { repo: string; head
 const preStatus = { ...status, passed: '통과', stale: '재평가 필요' }
 const display = (v: unknown) => typeof v === 'string' ? v : JSON.stringify(v)
 
+function PreFailure({ error, exit_code, unverified_artifacts }: {
+  error?: string; exit_code?: number; unverified_artifacts?: string[]
+}) {
+  if (!error) return null
+  let cause = error
+  let exit = exit_code == null ? '' : `명령 종료 코드 ${exit_code}`
+  const files = unverified_artifacts ?? []
+  // Older runs stored the command, report and file checks in one message.
+  if (!exit && !unverified_artifacts) {
+    const details = []
+    for (const part of error.split(' · ')) {
+      const file = /^필수 파일을 확인할 수 없습니다 — ([\w-]{1,64})$/.exec(part)
+      if (file) files.push(file[1])
+      else if (!exit && !details.length && /^명령 종료 코드 -?\d+$/.test(part)) exit = part
+      else details.push(part)
+    }
+    cause = details.join(' · ') || exit || '필수 파일을 확인할 수 없습니다.'
+  }
+  return <div className="space-y-1 [overflow-wrap:anywhere]">
+    <p role="alert" className="font-medium text-destructive">{cause}</p>
+    {exit && exit !== cause && <p className="text-muted-foreground">{exit}</p>}
+    {!!files.length && <p className="text-muted-foreground">확인하지 못한 필수 파일 · <code>{files.join(', ')}</code></p>}
+  </div>
+}
+
 function PreMeasure({ view, act, busy }: {
   view: SpecView; act?: (fn: () => Promise<SpecView>) => Promise<boolean>; busy?: boolean
 }) {
@@ -229,8 +254,10 @@ function PreMeasure({ view, act, busy }: {
         </div>
         {!!run?.summary && <p>{display(run.summary)}</p>}
         {!!run?.dataset_version && <p>데이터셋 버전 · {display(run.dataset_version)}</p>}
-        {!!run?.metrics && <p>평가 지표 · <code>{display(run.metrics)}</code></p>}
-        {run?.error && <p role="alert" className="text-destructive">{run.error}</p>}
+        {!!run?.metrics && (typeof run.metrics !== 'object' || Object.keys(run.metrics).length > 0)
+          && <p>평가 지표 · <code>{display(run.metrics)}</code></p>}
+        {run?.status === 'failed' ? <PreFailure {...run} />
+          : run?.error && <p role="alert" className="text-destructive">{run.error}</p>}
         {run?.artifacts.map(file => <a key={file.id} className="block text-ok underline" download
           href={api.preArtifact(view.repo, run.n, file.id)}>{file.path} · {file.bytes.toLocaleString()}바이트</a>)}
       </article>
