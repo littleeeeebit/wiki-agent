@@ -180,6 +180,17 @@ def test_a_web_server_s_outside_call_names_its_requirement_and_endpoint_and_its_
     assert "밖으로 나가는 호출" not in sheet.sheet(specs.load("budget", oneshot.BRANCH))
 
 
+def test_pre_measure_design_secret_stays_server_only(monkeypatch):
+    design = {"outside": [{"needs": [dict(id="N1", env="JUDGE_KEY", kind="secret"),
+                                      dict(id="N2", env="SERVICE_KEY", kind="secret")]}]}
+    plan = dict(inputs=[], pre_measure=[dict(env=["JUDGE_KEY"])])
+    monkeypatch.setattr(needs, "INPUT_PLAN", lambda spec: ("head", plan))
+    monkeypatch.setattr(needs.release, "secret_read", lambda key: "test-" + key.split("/")[-1])
+    env, hide = needs.agent(dict(repo="budget", worktree="tree", oneshot=dict(stage="build", design=design)))
+    assert env == {"JUDGE_KEY": None, "SERVICE_KEY": "test-SERVICE_KEY"}
+    assert "test-JUDGE_KEY" in hide
+
+
 def test_a_design_from_before_needs_needs_nothing():
     design = sheet.parsed(DESIGN, "android")
     assert design["outside"][0]["needs"] == [] and needs.section(design) == []

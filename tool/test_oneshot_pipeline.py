@@ -408,12 +408,16 @@ def test_stage_route_rechecks_idle_and_build(api, monkeypatch):  # noqa: F811
     spec["oneshot"].update(stage="measure")
     spec["oneshot"]["measures"][0].update(status="failed")
     plan["chapters"][0].update(stage_command="run {out}")
+    plan["inputs"] = [dict(id="M1", kind="text", env="SOURCE", what="입력 자료")]
     monkeypatch.setattr(measure.oneshot_spec, "supported", lambda *a: None)
     monkeypatch.setattr(measure.oneshot_spec, "view", lambda *a: {})
     monkeypatch.setattr(measure, "planned", lambda *a: plan)
     sent = []
     monkeypatch.setattr(measure, "launch", lambda *a, chapter_id: sent.append(chapter_id))
     body = dict(head="abc", chapter_id="parse")
+    missing = client.post(BASE + "/test", json=body)
+    assert missing.status_code == 400 and "M1" in missing.json()["detail"] and not sent
+    spec["oneshot"]["measure_given"] = {"SOURCE": dict(what="입력 자료", value="sample")}
     assert client.post(BASE + "/test", json=body).is_success and sent == ["parse"]
     assert client.post(BASE + "/test", json=dict(head="old")).status_code == 409
     monkeypatch.setattr(measure, "repair", lambda repo, fields, fix: lambda: sent.append(fix))

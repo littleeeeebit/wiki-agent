@@ -1128,6 +1128,9 @@ def measurement():
                        "pr": {"number": 1, "url": "https://github.com/o/r/pull/1"}}
     view["secrets_kept"] = ["OLD_KEY"]   # a secret an earlier design held, the plan does not list
     view["measure"]["plan"]["dev_ui"] = {"mode": "route"}
+    view["measure"]["plan"]["pre_measure"] = [dict(id="M8", what="검색 평가", env=["OPENAI_API_KEY"])]
+    evaluation = dict(id="M8", missing=["OPENAI_API_KEY"], run=None)
+    view["measure"]["pre_measure"] = [evaluation]
     view["dev_lock"] = {"required": True, "configured": False}
     inspection = {"open": False, "url": None, "attached_to_measurement": False, "head": head}
     views = {"measure-demo": view}
@@ -1192,6 +1195,13 @@ def measurement():
                     v["measure"]["plan"]["inputs"][0]["given"] = True
                 if act == "measure/ai-eval":
                     v["oneshot"]["ai_eval"] = posted[-1][1]["policy"]
+                if act == "pre-measure/start":
+                    v["working"] = "pre_measure"
+                    evaluation["run"] = dict(n=2, head=head, status="running", artifacts=[])
+                if act == "pre-measure/stop":
+                    v["working"] = None
+                    evaluation["run"].update(status="stopped", summary="부분 결과", dataset_version="v29",
+                                             metrics={"score": 0.8}, artifacts=[dict(id="data", path="data.json", bytes=21)])
                 if act == "measure/start":
                     v["working"] = "measure"
                     v["measure"]["running"] = {"n": 1, "mode": "owner", "ts": time.time() - 75, "cut": time.time() + 900,
@@ -1217,8 +1227,28 @@ def measurement():
         page.get_by_role("button").filter(has_text="measure-demo").first.click()
         expect(page.get_by_role("list", name="원샷 단계 9/20").locator("[aria-current=step]")).to_contain_text("진짜 환경 실측")
         page.get_by_role("button", name="개발자 점검 창 열기").click()
-        page.get_by_role("button", name="개발자 점검 창 닫기").click()
+        with page.expect_response("**/api/oneshot/spec/measure-demo/dev-ui/close"):
+            page.get_by_role("button", name="개발자 점검 창 닫기").click()
         expect(page.get_by_label("출시용 개발자 PIN")).to_have_attribute("type", "password")
+        panel = page.get_by_role("region", name="사전 측정 평가")
+        start = panel.get_by_role("button", name="평가 시작")
+        expect(start).to_be_disabled()
+        expect(panel).to_contain_text("입력 필요")
+        evaluation["missing"].clear()
+        page.evaluate("window.dispatchEvent(new Event('spec-changed'))")
+        with page.expect_response("**/api/oneshot/spec/measure-demo/pre-measure/start"):
+            start.click()
+        assert posted[-1] == ("pre-measure/start", {"id": "M8", "head": head})
+        with page.expect_response("**/api/oneshot/spec/measure-demo/pre-measure/stop"):
+            panel.get_by_role("button", name="평가 중단").click()
+        assert posted[-1] == ("pre-measure/stop", {"n": 2, "head": head})
+        expect(panel.get_by_role("link")).to_have_attribute("href", "/api/oneshot/spec/measure-demo/pre-measure/2/artifacts/data")
+        for value in ("부분 결과", "v29", "0.8"):
+            expect(panel).to_contain_text(value)
+        for width in (400, 1600):
+            page.set_viewport_size({"width": width, "height": 960})
+            assert panel.evaluate("e => e.scrollWidth <= e.clientWidth")
+        del view["measure"]["plan"]["pre_measure"], view["measure"]["pre_measure"]
         secret = {"id": "M3", "env": "GEMINI_API_KEY", "what": "번역 키", "kind": "secret", "given": True, "guide": []}
         views["measure-demo"] = {**view, "stage": "build", "working": "build", "measure": None,
                                  "measure_secrets": {"head": head, "inputs": [secret]},

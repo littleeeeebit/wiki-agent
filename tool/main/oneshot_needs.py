@@ -31,7 +31,7 @@ from pydantic import BaseModel
 from common import errorlog, folded, masked, overlaps, unescaped
 
 from . import credential_store, oneshot, oneshot_brief as brief, oneshot_sheet as sheet, oneshot_slice, release, specs
-from .oneshot_spec import VIEWS, idle, saved, spec_of, supported, view
+from .oneshot_spec import VIEWS, idle, lane_of, raw, saved, spec_of, supported, view
 
 router = APIRouter()
 NID = re.compile(r"N[1-9]\d*")
@@ -279,6 +279,8 @@ def agent(spec: dict | None) -> tuple[dict, dict]:
         try:
             _, plan = INPUT_PLAN(spec)
             inputs = plan["inputs"]
+            for entry in plan.get("pre_measure", []):
+                env.update(dict.fromkeys(entry["env"]))
         except (OSError, ValueError, KeyError):
             if last := (spec["oneshot"].get("smoke_revision") or {}).get("env"):
                 inputs = [{"kind": "secret", "env": last}]
@@ -673,6 +675,18 @@ CHANGES: dict[str, dict[str, int]] = {}   # per repository and name: a measureme
 
 
 def stored(repo: str, env: str, value: str | None) -> None:
+    # Project-level key edits and their rollback belong to the same lane as the evaluation.
+    try:
+        spec = raw(repo)
+    except (OSError, HTTPException):
+        raise HTTPException(409, "실행 기록을 확인하지 못해 비밀 값을 바꾸지 않았다") from None
+    if oneshot_slice.current(spec).get("pre_measures"):
+        with lane_of(spec):
+            return _stored(repo, env, value)
+    return _stored(repo, env, value)
+
+
+def _stored(repo: str, env: str, value: str | None) -> None:
     """A secret written, or removed with `None`; a failure names the store, never the value. Every route that
     changes a secret writes through here, so `CHANGED` hears each change, before the store changes: a waiting
     result is set aside first, and when that fails the store is left as it was. A request that would change

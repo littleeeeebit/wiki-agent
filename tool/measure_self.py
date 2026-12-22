@@ -223,14 +223,20 @@ def verdict(payload: dict, host: str = "claude") -> dict | None:
     if found is None:
         return None
     top, gitdir, _common, main = found
+    evaluations = []
     try:
         plan = json.loads((top / ".wiki/measure.json").read_text(encoding="utf-8"))
+        entries = plan.get("pre_measure")
+        if isinstance(entries, list):
+            evaluations = [x["command"] for x in entries if isinstance(x, dict) and isinstance(x.get("command"), str)]
         contract = plan["measure"]["command"] if isinstance(plan.get("measure", {}).get("command"), str) else None
     except (OSError, ValueError, KeyError, AttributeError):
         contract = None
     o = task_spec(top, gitdir, main).get("oneshot") or {}
     recorded = ((o.get("toolpaths") or {}).get("paths") or {}) if isinstance(o, dict) else {}
     why = judged(payload, host, contract, str(top), recorded)
+    if not why and any(judged(payload, host, cmd, str(top), recorded) for cmd in evaluations):
+        why = "사전 측정 평가(pre_measure)는 주인이 서버에서만 시작한다"
     if not why:
         return None
     return {"hookSpecificOutput": {"hookEventName": "PreToolUse", "permissionDecision": "deny",

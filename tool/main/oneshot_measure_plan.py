@@ -14,6 +14,7 @@ from common import masked
 
 from . import (oneshot_build, oneshot_chapter_engine, oneshot_listening, oneshot_measure_app as product,
                oneshot_needs, oneshot_profile, oneshot_slice)
+from .oneshot_measurement_evidence import plan_revision
 from .oneshot_contract import AD_SCENARIOS, ad_inspections
 from .oneshot_kept import DEV_ENV, LISTEN, committed, input_report, label_of, launched, plain, strict
 
@@ -168,6 +169,81 @@ def check_checkpoints(value, rows):
     for e in value.get("episodes", []):
         if not any(r["episode"] == e["id"] for r in rows):
             raise ValueError(f"{e['id']} 에피소드에 chapters를 지정하세요.")
+
+
+PRE_ID = re.compile(r"[a-zA-Z][a-zA-Z0-9_-]{0,63}")
+RUNTIME_ENV = {"PATH", "PATHEXT", "SYSTEMROOT", "WINDIR", "COMSPEC", "TEMP", "TMP", "TMPDIR", "HOME",
+               "USERPROFILE", "APPDATA", "LOCALAPPDATA", "PROGRAMDATA", "PROGRAMFILES", "PROGRAMFILES(X86)",
+               "JAVA_HOME", "GRADLE_USER_HOME", "LANG", "LC_ALL"}
+
+
+def pre_artifacts(items):
+    if not isinstance(items, list) or not items:
+        raise ValueError("pre_measure.artifacts에 보관할 파일을 지정하세요.")
+    result, ids, paths = [], set(), set()
+    for item in items:
+        if not isinstance(item, dict) or set(item) - {"id", "path", "kind", "required"}:
+            raise ValueError("pre_measure.artifacts에 id, path, kind, required를 지정하세요.")
+        name, path = item.get("id"), item.get("path")
+        if not isinstance(name, str) or not PRE_ID.fullmatch(name) or name in ids:
+            raise ValueError("pre_measure.artifacts의 id는 서로 다른 짧은 식별자입니다.")
+        if not isinstance(path, str) or path.casefold() in paths or not safe_artifact(path):
+            raise ValueError("pre_measure.artifacts의 path는 서로 다른 안전한 상대 경로입니다.")
+        if item.get("kind") not in ("json", "jsonl", "md", "txt", "csv") or type(item.get("required", True)) is not bool:
+            raise ValueError("pre_measure.artifacts의 kind와 required를 확인하세요.")
+        ids.add(name)
+        paths.add(path.casefold())
+        result.append({"required": True, **item})
+    return result
+
+
+def safe_artifact(path):
+    return not re.search(r'[\\:*?"<>|\x00-\x1f]', path) and all(
+        part and not part.endswith((".", " ")) and not re.fullmatch(
+            r"CON|PRN|AUX|NUL|CONIN\$|CONOUT\$|(?:COM|LPT)[1-9¹²³]", part.split(".")[0].strip(), re.I)
+        for part in path.split("/"))
+
+
+def references(entry, field, allowed):
+    names = entry.get(field, [])
+    if not isinstance(names, list) or not all(isinstance(n, str) and n in allowed for n in names) or len(set(names)) != len(names):
+        raise ValueError(f"pre_measure.{field}에는 선언한 이름을 중복 없이 적으세요.")
+    return names
+
+
+def pre_secrets(design, inputs):
+    secrets = {n["env"] for x in design.get("outside") or [] for n in x.get("needs") or [] if n["kind"] == "secret"}
+    secrets.update(x["env"] for x in inputs if x["kind"] == "secret")
+    return {k for k in secrets - RUNTIME_ENV if oneshot_needs.ENV.fullmatch(k)
+            and not launched(k) and not oneshot_needs.LAUNCH.fullmatch(k) and not oneshot_needs.STARTED.fullmatch(k)}
+
+
+def pre_measure(value, design, inputs, calls, reqs, path, tools):
+    entries = value.get("pre_measure", [])
+    if not isinstance(entries, list):
+        raise ValueError("pre_measure는 사전 측정 평가 목록입니다.")
+    if not entries:
+        return {}
+    allowed = pre_secrets(design, inputs)
+    result = {}
+    for entry in entries:
+        if not isinstance(entry, dict) or not isinstance(entry.get("id"), str) or not PRE_ID.fullmatch(entry["id"]):
+            raise ValueError("pre_measure.id에 짧은 식별자를 적으세요.")
+        key = entry["id"]
+        if key in result or not isinstance(entry.get("what"), str) or not entry["what"].strip():
+            raise ValueError("pre_measure에 서로 다른 id와 평가 내용(what)을 적으세요.")
+        command = entry.get("command")
+        check_command(command, "pre_measure.command")
+        if tools is not None and (bad := oneshot_build.undeclared(path, command.replace("{out}", "x"), tools)):
+            raise ValueError("pre_measure에서 확인되지 않은 프로그램을 호출합니다 — " + ", ".join(bad))
+        minutes = entry.get("minutes")
+        if type(minutes) is not int or not 1 <= minutes <= MAX_MINUTES or "env" not in entry:
+            raise ValueError("pre_measure에 minutes(1–240)와 env 목록을 적으세요.")
+        result[key] = dict(id=key, what=entry["what"].strip(), command=command.strip(), minutes=minutes,
+                           env=references(entry, "env", allowed), calls=references(entry, "calls", calls),
+                           requirements=references(entry, "requirements", reqs), artifacts=pre_artifacts(entry.get("artifacts")),
+                           **(resources(entry) or resources(value)))
+    return {"pre_measure": list(result.values())}
 
 
 def checked(value, spec: dict, path: Path) -> dict:
@@ -340,6 +416,7 @@ def checked(value, spec: dict, path: Path) -> dict:
                 raise ValueError(f"{e['id']}: 실측 후 검사 전에 M10에 검수 결과를 반환하려면 evaluation.inspection=ad가 필요합니다")
     return {**launch, **defaults, **chapters, **workbench(value, spec, chapters, desktop), "measure": {"command": measure["command"].strip()}, "episodes": episodes, "smoke": smoke,
             "inputs": inputs, "during": during, "metrics": metrics, "clips": bool(value.get("clips")),
+            **pre_measure(value, design, inputs, calls, reqs, path, tools),
             **({"excluded_calls": excluded_calls} if excluded_calls else {}),
             **({"listen": listen} if listen else {}),
             **({"watch": watch} if watch else {})}
@@ -568,9 +645,7 @@ def planned(path: Path, spec: dict, rev: str | None = None) -> dict:
     """The worktree's plan, checked; at commit `rev` when given: the built HEAD's, whatever the tree holds now."""
 
     # Later slices can replace the plan on main. A targeted fix runs the original slice's checks on new code.
-    active = oneshot_slice.current(spec)
-    if active.get("resume_slice"):
-        rev = oneshot_slice.find(spec, active["slice"])["merge"]["commit"]
+    rev = plan_revision(spec, rev)
     try:
         if rev and (shown := committed(path, rev, PLAN)) is None:   # its bytes, decoded strictly: never repaired
             raise FileNotFoundError

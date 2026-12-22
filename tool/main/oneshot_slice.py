@@ -33,7 +33,7 @@ SLICE_FIELDS = frozenset({
     "stage", "working", "stopped", "inflight", "attempts", "owner_note", "owner_watch", "turn_head", "sent_refusal",
     "last_diagnosis", "dev_ui", "last_build_retry", "defects_pending", "tests_head", "built_head", "contract", "cases", "runner", "runner_root",
     "gate", "smoke", "regression", "verify", "reviews", "review", "answers", "rulings", "conflicts", "refused", "replacing",
-    "replaced", "later", "owed", "fix", "run_cases", "measures", "stage_tests", "cut_measures", "dev_ui_repair",
+    "replaced", "later", "owed", "fix", "run_cases", "pre_measures", "measures", "stage_tests", "cut_measures", "dev_ui_repair",
     "measure", "measure_fails", "measure_fails_seen",
     "measure_restart_after", "episode_from", "evidence_return", "fixture_from", "retell_to", "defect", "review_key",
     "tell_pending", "pr", "merge", "head", "slice_base", "base", "branch", "worktree", "paused",
@@ -188,6 +188,7 @@ def reading(spec: dict) -> dict:
     return {**o, "dev_ui_repair": s.get("dev_ui_repair"), "tests_head": s.get("tests_head") or "", "built_head": s.get("head") or "",
             "contract": [str(f) for f in s.get("contract") or []], "cases": list(s.get("cases") or []),
             "reviews": list(s.get("reviews") or []), "answers": list(s.get("answers") or []),
+            "pre_measures": list(s.get("pre_measures") or []),
             "rulings": dict(s.get("rulings") or {}), "measures": measures(spec), "verify": dict(s.get("verify") or {})}
 
 
@@ -204,8 +205,8 @@ def view(spec: dict, sid: str) -> dict:
            "cases": list(s.get("cases") or []), "reviews": list(s.get("reviews") or []),
            "answers": list(s.get("answers") or []), "rulings": dict(s.get("rulings") or {}),
            "verify": dict(s.get("verify") or {})}
-    out["stage_tests"] = list(s.get("stage_tests") or [])
-    out["cut_measures"] = list(s.get("cut_measures") or [])
+    for key in ("pre_measures", "stage_tests", "cut_measures"):
+        out[key] = list(s.get(key) or [])
     if isinstance(s.get("measures"), list):
         out["measures"] = list(s["measures"])
     elif isinstance(s.get("measure"), dict):

@@ -23,7 +23,7 @@ from pathlib import Path
 from fastapi import HTTPException
 
 from . import oneshot, oneshot_slice, oneshot_spec, prerequisite_review, specs, work
-from .oneshot_measurement_evidence import measured, owner_approval
+from .oneshot_measurement_evidence import measured, owner_approval, pre_passes
 
 TITLE_LIMIT = 80       # the draft pull request's title, Korean, never the raw goal cut wherever it lands
 MAX_IDS = 240          # characters of requirement ids on one line: the body stays bounded however many there are
@@ -497,6 +497,8 @@ def commented(spec: dict, record: dict) -> str:
                       "| 측정 | 값 | 기준 | 결과 |", "| --- | --- | --- | --- |", *rows, "",
                       f"주인 메모: {record['owner']['note'] or '(없음)'}", "",
                       f"스크립트 메모: {record.get('notes') or '(없음)'}"])
+    if evidence := pre_passes(oneshot_slice.reading(spec), record["head"]):
+        text += "\n\n## 사전 측정 평가\n\n```json\n" + json.dumps(evidence, ensure_ascii=False) + "\n```"
     body = None
     try:   # GitHub's own head, read just before: a push from elsewhere since PR #1 was published is not approved
         with tempfile.NamedTemporaryFile("w", encoding="utf-8", suffix=".md", delete=False) as fh:

@@ -748,8 +748,9 @@ def test_the_measurement_plan_is_judged_for_the_active_slice(sliced):
 
 def test_manual_stage_results_and_interrupted_runs_stay_in_the_active_slice(sliced, monkeypatch):
     run = dict(n=1, head=sliced.base, status="passed", mode="auto")
-    save_slice("budget", "S1", stage="measure", built_head=sliced.base, measures=[run])
-    plan = dict(chapters=[dict(id="parse", stage_command="parse {out}")])
+    evaluation = dict(id="score", head=sliced.base, n=1, status="passed")
+    save_slice("budget", "S1", stage="measure", built_head=sliced.base, measures=[run], pre_measures=[evaluation])
+    plan = dict(inputs=[], chapters=[dict(id="parse", stage_command="parse {out}")])
     monkeypatch.setattr(oneshot_measure, "planned", lambda *args: plan)
     monkeypatch.setattr(oneshot_spec, "view", lambda spec: spec)
 
@@ -765,7 +766,8 @@ def test_manual_stage_results_and_interrupted_runs_stay_in_the_active_slice(slic
     raw = oneshot_spec.raw("budget")
     first, second = (oneshot_slice.view(raw, sid) for sid in ("S1", "S2"))
     assert first["measures"] == [run] and first["stage_tests"][0]["stage_passed"] and first["cut_measures"]
-    for key in ("stage_tests", "cut_measures"):
+    assert first["pre_measures"] == [evaluation]
+    for key in ("stage_tests", "cut_measures", "pre_measures"):
         assert not second[key] and key not in raw["oneshot"]
 
 

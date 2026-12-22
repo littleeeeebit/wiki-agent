@@ -35,6 +35,7 @@ from . import oneshot, oneshot_answers, oneshot_build, oneshot_desktop, oneshot_
 from .oneshot_profile import environment, kinds_of, shape
 from .query import ROOT, _lock as work_lock, hold
 from .oneshot_kept import measured_text
+from .oneshot_measurement_evidence import pre_problem
 from .oneshot_contract import evidence_return, owing as owing
 
 SEVERITIES = ("P0", "P1", "P2")
@@ -527,11 +528,13 @@ def held(f: dict, rules: dict) -> None:
 def review(repo: str) -> None:
     def body(store, spec, tree):
         seen = oneshot_slice.reading(spec)
-        if oneshot_slice.verifying(spec) and not measured_text(seen, seen.get("built_head")):
+        why = pre_problem(spec, store.folder)
+        if why or (oneshot_slice.verifying(spec) and not measured_text(seen, seen.get("built_head"))):
             # Owner approval survives repairs, but every repaired HEAD needs fresh evidence.
-            # A slice whose `verify.measure` is empty is checked by its gate and smoke alone.
+            # An empty verify.measure waives episodes only. Explicit evaluations still apply.
             oneshot_spec.saved(repo, oneshot={"stage": "measure", "attempts": 0})
-            store.stop("measure", "리뷰하려면 이 빌드의 실측 통과 기록과 원샷 실행의 주인 승인이 필요하다")
+            store.stop("measure", why or "리뷰하려면 이 빌드의 실측 통과 기록과 원샷 실행의 주인 승인이 필요하다",
+                       pre_measure=bool(why))
             return None
         found = verdict(store, spec, tree)
         return None if found is None else lambda: decided(repo, store, spec, found)
