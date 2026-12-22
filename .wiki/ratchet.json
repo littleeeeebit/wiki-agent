@@ -675,7 +675,7 @@
       "cc": 140
     },
     "tool/main/oneshot_measure_app.py::running": {
-      "cc": 33,
+      "cc": 31,
       "nesting": 6
     },
     "tool/main/oneshot_measure_episodes.py::episodes_run": {
@@ -2490,12 +2490,10 @@
     "tool/main/oneshot_kept.py::shown -> tool/main/oneshot_measure.py": 1,
     "tool/main/oneshot_look.py::secrets_shown -> tool/main/oneshot_needs.py": 1,
     "tool/main/oneshot_measure.py::decide -> tool/main/oneshot_review.py": 1,
-    "tool/main/oneshot_measure.py::decided -> tool/main/oneshot_tell.py": 1,
     "tool/main/oneshot_measure.py::env_of -> tool/main/oneshot_episode_listen.py": 1,
     "tool/main/oneshot_measure.py::has -> tool/main/oneshot_episode_listen.py": 1,
     "tool/main/oneshot_measure.py::measure -> tool/main/oneshot_review.py": 1,
     "tool/main/oneshot_measure.py::result -> tool/main/oneshot_review.py": 1,
-    "tool/main/oneshot_measure.py::start -> tool/main/oneshot_tell.py": 1,
     "tool/main/oneshot_measure_episodes.py::episodes_run -> tool/main/oneshot_ear.py": 1,
     "tool/main/oneshot_measure_episodes.py::episodes_run -> tool/main/oneshot_episode_evaluation.py": 1,
     "tool/main/oneshot_measure_episodes.py::episodes_run -> tool/main/oneshot_episode_listen.py": 1,
