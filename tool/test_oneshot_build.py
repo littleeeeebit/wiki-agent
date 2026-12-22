@@ -5,6 +5,7 @@ each test writes what a session would have written, then hands the turn to the
 check. Git and the project's test tool, pytest writing a JUnit report here, run for real in a temporary worktree.
 """
 
+from contextlib import contextmanager
 import json
 import sys
 import threading
@@ -112,21 +113,31 @@ def measure_plan(port: int) -> dict:
 
 @pytest.fixture
 def built_world(world):  # noqa: F811 — the imported fixture, requested by name
-    (world / ".gitignore").write_text("__pycache__/\nartifacts/\n", encoding="utf-8")
-    write(world, "serve.py", SERVE)
-    write(world, "smoke.py", SMOKE)
-    write(world, ".wiki/measure.json", json.dumps(measure_plan(free_port())))
-    git(world, "add", ".gitignore", "serve.py", "smoke.py", ".wiki/measure.json")
-    git(world, "commit", "-m", "design")
+    prepare_design(world, free_port())
+    with build_turns() as sent:
+        yield world, sent
+
+
+def prepare_design(tree, port):
+    write(tree, ".gitignore", "__pycache__/\nartifacts/\n")
+    write(tree, "serve.py", SERVE)
+    write(tree, "smoke.py", SMOKE)
+    write(tree, ".wiki/measure.json", json.dumps(measure_plan(port)))
+    git(tree, "add", ".gitignore", "serve.py", "smoke.py", ".wiki/measure.json")
+    git(tree, "commit", "-m", "design")
     oneshot_spec.saved("budget", requirements=REQS, oneshot={
-        "glossary": GLOSSARY, "stage": "tests", "design": sheet.parsed(DESIGN), "design_head": git(world, "rev-parse", "HEAD"),
+        "glossary": GLOSSARY, "stage": "tests", "design": sheet.parsed(DESIGN), "design_head": git(tree, "rev-parse", "HEAD"),
         "working": "tests"})
+
+
+@contextmanager
+def build_turns():
     sent = []
     def send(*args):
         oneshot_spec.saved("budget", oneshot={"last_build_retry": getattr(args[2], "retry", None)})
         sent.append(args)
     with patch.object(oneshot_build, "send", send):
-        yield world, sent
+        yield sent
 
 
 def told(contract=("test_budget.py",), config=(), command=RUNNER, **more) -> str:

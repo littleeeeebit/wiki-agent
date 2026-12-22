@@ -22,7 +22,7 @@ from test_oneshot_build import SERVE, free_port, measure_plan
 from test_oneshot_chapters import api  # noqa: F401
 from test_oneshot_fix_rescue import (REPO, active, dependent, oneshot_slice, project, save_slice,  # noqa: F401
                                      slice_checkout, sliced)
-from test_oneshot_measure import at_measure, built_world, world  # noqa: F401
+from test_oneshot_measure import at_measure  # noqa: F401
 
 BASE = "/api/oneshot/spec/demo"
 

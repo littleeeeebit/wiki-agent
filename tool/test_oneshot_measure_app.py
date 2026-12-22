@@ -24,9 +24,8 @@ from fastapi import HTTPException
 from main import oneshot_logs, oneshot_measure as measure, oneshot_measure_app as product, oneshot_publish, oneshot_spec
 from main.oneshot_serve_check import private_desktop
 from test_main import no_machine_settings  # noqa: F401 — the fixture is autouse
-from test_oneshot_build import built_world, check, git, o, report, spec, write  # noqa: F401
+from test_oneshot_build import check, git, o, report, spec, write
 from test_oneshot_measure import ENV, KEY, SCRIPT, at_measure, given, plan_only  # noqa: F401 — fixtures
-from test_oneshot_spec import world  # noqa: F401 — `world` is a fixture
 from http_fixture import serving
 
 # The stand-in script, also reporting a metric only a person reaches: the sign-in the owner's measurement makes.
