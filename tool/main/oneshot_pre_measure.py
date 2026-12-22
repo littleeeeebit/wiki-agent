@@ -116,10 +116,14 @@ def artifact(repo: str, n: int, artifact_id: str) -> FileResponse:
     return FileResponse(file, filename=file.name, media_type="application/octet-stream")
 
 
-def execute(tree, o, raw, entry, halt, env, hide):
+def execute(tree, o, raw, entry, halt, env, hide, guards):
+    def tripped(kind, why):
+        guards["disk"] = why
+        halt.flag()
+
     command = oneshot_build.run_as(entry["command"].replace("{out}", oneshot_build.literal(raw.as_posix())), o, tree)
     caches = disk_guard.shared_cache_roots()
-    disk = disk_guard.DiskWatch([tree, raw, *caches], tree, caches, on_trip=lambda *_: halt.flag())
+    disk = disk_guard.DiskWatch([tree, raw, *caches], tree, caches, on_trip=tripped)
     watch = oneshot_owner_data.measured(tree)
     try:
         disk.start()
@@ -128,11 +132,13 @@ def execute(tree, o, raw, entry, halt, env, hide):
                                       idle=entry["minutes"] * 60, hide=hide, log=raw / LOG)
     finally:
         try:
-            watched = owner_data.reason(watch.close())
+            if why := owner_data.reason(watch.close()):
+                guards["owner"] = why
         finally:
-            disk_error = disk_guard.reason(disk.close())
-    if watched or disk_error:
-        return "주인 데이터 폴더 변경 또는 디스크 보호 중단"
+            if why := disk_guard.reason(disk.close()):
+                guards["disk"] = why
+    if guards:
+        return ""  # The command's cancellation is a consequence of the protection failure.
     return cut or ("" if code == 0 else f"명령 종료 코드 {code}")
 
 
@@ -230,9 +236,10 @@ def evaluate(repo, store, halt, entry, record, env, hide, previous):
     out = store.folder / "pre-measure" / str(record["n"])
     raw = out / ".raw"
     errors = []
+    guards = {}
 
     def run(_, spec, tree):
-        errors.append(execute(tree, spec["oneshot"], raw, entry, halt, env, hide))
+        errors.append(execute(tree, spec["oneshot"], raw, entry, halt, env, hide, guards))
         return lambda: None
 
     def moved(*_):
@@ -254,10 +261,11 @@ def evaluate(repo, store, halt, entry, record, env, hide, previous):
             o = store.get()
             if halt.superseded():
                 record.update(status="stale", error="비밀 값이 바뀌었습니다.")
-            elif halt.is_set():
+            elif halt.is_set() and not guards:
                 record.update(status="stopped", error="평가를 중단했습니다.")
-            elif any(errors):
-                record.update(status="failed", error=shared(masked(" · ".join(filter(None, errors)), hide)))
+            elif guards or any(errors):
+                why = " · ".join(filter(None, [*guards.values(), *errors]))
+                record.update(status="failed", error=shared(masked(why, hide)))
             else:
                 record.update(status="passed")
             try:

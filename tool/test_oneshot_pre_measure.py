@@ -218,7 +218,7 @@ def test_real_script_isolation_preservation_and_review(candidate, monkeypatch):
 
 
 @pytest.mark.parametrize("failure", ["false", "missing", "link", "json", "jsonl", "utf8", "exit", "timeout", "exception",
-                                     "input_error", "watch", "disk"])
+                                     "input_error"])
 def test_failed_runs_keep_partial_masked_evidence(candidate, monkeypatch, failure):
     def gate(cmd, tree, halt, *, log, env, idle, **kw):
         assert idle == 120 and env.keys() - pre.RUNTIME_ENV == KEYS.keys()
@@ -243,16 +243,59 @@ def test_failed_runs_keep_partial_masked_evidence(candidate, monkeypatch, failur
         return int(failure == "exit"), "", "timeout" if failure == "timeout" else ""
 
     monkeypatch.setattr(specs, "gate", gate)
-    if failure == "watch":
-        monkeypatch.setattr(pre.owner_data, "reason", lambda result: "watch tripped")
-    if failure == "disk":
-        monkeypatch.setattr(pre.disk_guard, "reason", lambda result: "disk tripped")
     assert start().is_success
     run, folder = finish()
     assert run["status"] == "failed" and run["error"]
     assert (folder / "files/data/golden.jsonl").exists() == (failure != "jsonl")
     if failure in ("link", "json", "missing", "utf8"):
         assert not (folder / "files/eval.json").exists()
+
+
+@pytest.mark.parametrize("trip, halted, reason", [
+    ("disk_floor", True, "디스크 여유 공간이 부족하다"),
+    ("amplification", True, "로컬 디스크 쓰기가 과도하다"),
+    ("owner_data", True, "주인의 실제 데이터 폴더가 바뀌었다"),
+    ("owner_data", False, "주인의 실제 데이터 폴더가 바뀌었다"),
+    ("audit", False, "남겨진 임시 파일"),
+])
+def test_protection_failure_outweighs_halt_and_keeps_masked_reason(candidate, monkeypatch, trip, halted, reason):
+    usage = SimpleNamespace(free=100 * 1024**3)
+    disk_watch = pre.disk_guard.DiskWatch
+    disk = stopped = None
+
+    def watch(*args, **kwargs):
+        nonlocal disk
+        disk = disk_watch(*args, **kwargs, disk_usage_fn=lambda path: usage, net_bytes_fn=lambda: 0,
+                          orphan_tmp_bytes=10)
+        return disk
+
+    def gate(cmd, tree, halt, *, log, **kw):
+        nonlocal stopped
+        write(log.parent, "report.json", '{"ok":true}')
+        write(log.parent, "data/golden.jsonl", "{}")
+        write(log.parent, "eval.json", "{}")
+        if trip == "audit":
+            write(log.parent, "partial.tmp", "incomplete")
+        elif trip == "owner_data" and halted:
+            halt.flag()
+        elif halted:
+            usage.free = 0 if trip == "disk_floor" else 50 * 1024**3
+            disk.poll()
+        stopped = halt.is_set()
+        return (None, "", "stopped") if stopped else (0, "", "")
+
+    monkeypatch.setattr(pre.disk_guard, "DiskWatch", watch)
+    if trip == "owner_data":
+        changed = dict(state="changed", roots=[], paths=[KEYS["GEMINI_API_KEY"]])
+        monkeypatch.setattr(pre.oneshot_owner_data, "measured", lambda tree: SimpleNamespace(close=lambda: changed))
+    monkeypatch.setattr(specs, "gate", gate)
+    assert start().is_success
+    run, folder = finish()
+    assert stopped is halted and run["status"] == "failed" and reason in run["error"]
+    assert (folder / "files/data/golden.jsonl").is_file()
+    if trip == "owner_data":
+        assert "GEMINI_API_KEY" in run["error"]
+    assert oneshot_kept.shown(spec())["measure"]["pre_measure"][0]["run"] == run
 
 
 @pytest.mark.parametrize("rotate", [False, True])
