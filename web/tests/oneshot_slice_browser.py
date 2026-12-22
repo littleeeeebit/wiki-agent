@@ -8,7 +8,7 @@ import pytest
 from fastapi import Request
 from playwright.sync_api import expect
 
-from tool.conftest import oneshot_base  # noqa: F401 — isolate the home before importing the app
+from tool.conftest import oneshot_base, slice_base  # noqa: F401 — isolate the home before importing the app
 from main import oneshot, oneshot_measure, oneshot_review, oneshot_spec
 from oneshot_browser import fixture, oneshot_window, posting
 from oneshot_fixtures import o, write

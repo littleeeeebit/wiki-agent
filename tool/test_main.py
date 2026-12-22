@@ -921,6 +921,31 @@ def test_translation_modes_persist_and_preserve_loop_settings(mode):
 _TEMPLATE: list[Path] = []
 
 
+def fixture_run(args, **options):
+    """Real Git reads in the disposable PR fixtures need no per-command Windows console host."""
+    if sys.platform == "win32" and options.get("creationflags") == subprocess.CREATE_NO_WINDOW:
+        match args:
+            case (["git", "--no-optional-locks", *command]
+                  | ["git", "-c", "core.quotepath=off", *command] | ["git", *command]):
+                reads = {"rev-parse", "merge-base", "ls-tree", "ls-files", "status", "diff",
+                         "show", "show-ref", "log", "merge-tree"}
+                branch = command[:2] in (["branch", "--show-current"], ["branch", "--list"])
+                if branch or (command and command[0] in reads):
+                    options["creationflags"] = subprocess.DETACHED_PROCESS
+    return subprocess.run(args, **options)
+
+
+def copy_project(template, tmp_path, name):
+    origin, repo = tmp_path / "origin.git", tmp_path / name
+    shutil.copytree(template / "origin.git", origin)
+    shutil.copytree(template / name, repo)
+    config = repo / ".git/config"
+    text = config.read_text(encoding="utf-8").replace((template / "origin.git").as_posix(), origin.as_posix())
+    assert origin.as_posix() in text, "a push must never reach the template's origin"
+    config.write_text(text, encoding="utf-8")
+    return repo, origin
+
+
 def _repo(tmp_path: Path) -> Path:
     """`tmp_path/proj`: a repository with one commit on `main`. Built once
     per process and copied, since the build is six git processes."""

@@ -5,6 +5,7 @@ the tests start as subprocesses see the same empty home.
 """
 
 import os
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -118,3 +119,17 @@ def oneshot_base(tmp_path_factory):
                  ["commit", "--allow-empty", "-m", "base"]):
         subprocess.run(["git", *args], cwd=tree, env={**os.environ, **identity}, check=True, capture_output=True)
     return tree, identity
+
+
+@pytest.fixture(scope="session")
+def slice_base(tmp_path_factory, oneshot_base):
+    """Seed main and its bare origin once per worker. Each test copies both before adding worktrees."""
+    base, identity = oneshot_base
+    root = tmp_path_factory.mktemp("slice-base")
+    repo, origin = root / "budget", root / "origin.git"
+    shutil.copytree(base, repo)
+    for args in (["branch", "-m", "main"], ["init", "--bare", "-b", "main", str(origin)],
+                 ["-C", str(origin), "config", "receive.autoGC", "false"],
+                 ["remote", "add", "origin", origin.as_posix()], ["push", "-q", "-u", "origin", "main"]):
+        subprocess.run(["git", *args], cwd=repo, env={**os.environ, **identity}, check=True, capture_output=True)
+    return root, identity

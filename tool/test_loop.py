@@ -9,7 +9,6 @@ import asyncio
 import json
 import os
 import re
-import shutil
 import subprocess
 import sys
 import threading
@@ -31,7 +30,7 @@ from main import loop, specs, work
 from main.specs import sh as git_command
 from main import maintenance
 from main import query as chat
-from test_main import _repo, client, no_machine_settings  # noqa: F401 — the fixture is autouse
+from test_main import _repo, client, copy_project, fixture_run, no_machine_settings  # noqa: F401 — the fixture is autouse
 from test_specs import Worker
 from workspace import adopt, create
 
@@ -125,7 +124,7 @@ class Hub:
     def __call__(self, args, cwd, timeout=60):
         self.calls.append(args)
         if args[0] != "gh":
-            return self.real(args, cwd, timeout)
+            return self.real(args, cwd, timeout, run=fixture_run)
         ok = lambda out="": subprocess.CompletedProcess(args, 0, out, "")  # noqa: E731
         no = lambda err: subprocess.CompletedProcess(args, 1, "", err + "\n")  # noqa: E731
         if self.broken:
@@ -262,13 +261,7 @@ def template(tmp_path_factory):
 
 @pytest.fixture
 def world(tmp_path, template):
-    origin, repo = tmp_path / "origin.git", tmp_path / "proj"
-    shutil.copytree(template / "origin.git", origin)
-    shutil.copytree(template / "proj", repo)
-    config = repo / ".git/config"
-    text = config.read_text(encoding="utf-8").replace((template / "origin.git").as_posix(), origin.as_posix())
-    assert origin.as_posix() in text, "a push must never reach the template's origin"
-    config.write_text(text, encoding="utf-8")
+    repo, origin = copy_project(template, tmp_path, "proj")
     hub = Hub(origin, tmp_path / "elsewhere")
     Reviewer.replies, Reviewer.made, Worker.replies, Worker.made = [], [], [], []
     with patch.object(chat_channels, "repo_for", side_effect=lambda name: repo if name == "proj" else None), \
@@ -291,8 +284,14 @@ def test_disposable_git_round_trip_starts_no_housekeeping(world, monkeypatch):
     monkeypatch.setenv("GIT_TRACE2_EVENT", trace.as_posix())
     head = commit(world.repo, "sample.txt")
     git(world.repo, "push", "-q", "origin", "main")
-    git(world.repo, "fetch", "-q", "origin")
-    assert git(world.origin, "rev-parse", "main") == head
+    with patch.object(subprocess, "run", wraps=subprocess.run) as run:
+        specs.sh(["git", "fetch", "-q", "origin"], world.repo).check_returncode()
+        tip = specs.sh(["git", "rev-parse", "main"], world.origin)
+        tip.check_returncode()
+        assert tip.stdout.strip() == head
+    if os.name == "nt":
+        assert [call.kwargs["creationflags"] for call in run.call_args_list] == [
+            subprocess.CREATE_NO_WINDOW, subprocess.DETACHED_PROCESS]
     events = map(json.loads, trace.read_text(encoding="utf-8").splitlines())
     commands = {event["name"] for event in events if event["event"] == "cmd_name"}
     assert {"commit", "push", "fetch"} <= commands
