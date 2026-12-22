@@ -84,7 +84,7 @@ def finish():
     worker = oneshot._workers[store.key]
     worker.join(30)
     assert not worker.is_alive()
-    run = o()["pre_measures"][-1]
+    run = store.get()["pre_measures"][-1]
     folder = store.folder / "pre-measure" / str(run["n"])
     assert not (folder / ".raw").exists()
     assert {"pre-measure.log", "pre-measure.log.times", "report.json", "manifest.json"} <= {p.name for p in folder.iterdir()}
@@ -117,6 +117,99 @@ def test_r29_separate_from_episodes_and_validated(candidate):
                 measure.checked(source, spec(), tree)
 
 
+@pytest.fixture
+def book_plan():
+    plan = declared()
+    plan["metrics"][0].update(id="book_metadata_filled", calls=["X1", "X3"])
+    plan["episodes"][0]["metrics"] = ["book_metadata_filled"]
+    plan["metrics"][1].update(requirements=["R2"], calls=["X2", "X4", "X5"])
+    plan["metrics"][2].update(requirements=["R2"], calls=["X6", "X7", "X8"])
+    plan["excluded_calls"][0].update(basis=["R29", "A1"], checked_by="rag-evaluation")
+    plan["pre_measure"][0]["id"] = "rag-evaluation"
+    calls = [dict(id=x, depends_on=[m["requirements"][0], "A1"]) for m in plan["metrics"] for x in m["calls"]]
+    calls.append(dict(id="X10", depends_on=["R29", "A1"],
+                      needs=[dict(id=f"N{i}", kind="secret", env=k) for i, k in enumerate(KEYS, 8)]))
+    design = dict(modules=[dict(id="M1", calls=[], depends_on=["R1"]),
+                           dict(id="M8", calls=["X10"], depends_on=["R2", "R29"])],
+                  outside=calls, assumptions=[dict(id="A1", depends_on=["R29"])],
+                  tests=[dict(id="T8", depends_on=["M8"], test_name="test_rag",
+                              after_measure=dict(episode="later", classname="rag", file="test_rag.py"))])
+    first = dict(id="S1", branch="oneshot-initial-s1", status="measure", stage="measure", modules=["M1"],
+                 requirements=["R1"], verify=dict(measure=["R1"], smoke=["total"]))
+    later = dict(id="S10", status="queued", modules=["M8"], requirements=["R2", "R29"], tests=["T8"])
+    run = dict(design=design, active_slice="S1", slices=[first, later], rescue=dict(from_head="checkpoint"))
+    return plan, dict(requirements=[dict(id=r) for r in ["R1", "R2", "R29"]], oneshot=run)
+
+
+def test_rescued_book_plan_keeps_full_membership_and_requires_only_s1(book_plan, tmp_path):
+    plan, raw = book_plan
+    checked = measure.checked(plan, raw, tmp_path)
+    assert [m["calls"] for m in checked["metrics"]] == [m["calls"] for m in plan["metrics"]]
+    assert checked["excluded_calls"] == plan["excluded_calls"]
+    assert checked["pre_measure"][0]["env"] == list(KEYS)
+    # Queued calls need no coverage yet, even when the plan includes their evaluation.
+    local = dict(plan, metrics=plan["metrics"][:1], episodes=plan["episodes"][:1], excluded_calls=[])
+    assert measure.checked(local, raw, tmp_path)["pre_measure"][0]["calls"] == ["X10"]
+    with pytest.raises(ValueError, match="verify.measure"):
+        measure.checked(dict(local, metrics=[dict(local["metrics"][0], requirements=["R2"])]), raw, tmp_path)
+    oneshot_slice.current(raw)["verify"]["smoke"] = ["missing"]
+    with pytest.raises(ValueError, match="verify.smoke"):
+        measure.checked(plan, raw, tmp_path)
+
+
+@pytest.mark.parametrize("rescued", [False, True])
+def test_book_slice_refuses_unknown_ids_and_missing_required_calls(book_plan, tmp_path, rescued):
+    plan, raw = book_plan
+    if not rescued:
+        del raw["oneshot"]["rescue"]
+    metric = plan["metrics"][0]
+    local = dict(plan, metrics=[metric], episodes=plan["episodes"][:1], excluded_calls=[], pre_measure=[])
+    omitted = dict(local, metrics=[dict(metric, calls=["X1"])])
+    exclusion = dict(call="X3", basis=["R1"], why="Separate check", checked_by="Contract test")
+    assert measure.checked(dict(omitted, excluded_calls=[exclusion]), raw, tmp_path)["excluded_calls"] == [exclusion]
+    with pytest.raises(ValueError, match="X3"):
+        measure.checked(omitted, raw, tmp_path)
+    for change, reason in [(dict(calls=["X1", "X3", "X99"]), "calls"),
+                           (dict(requirements=["R99"]), "requirements")]:
+        with pytest.raises(ValueError, match=reason):
+            measure.checked(dict(local, metrics=[dict(metric, **change)]), raw, tmp_path)
+    if not rescued:
+        with pytest.raises(ValueError, match="requirements"):
+            measure.checked(plan, raw, tmp_path)
+        with pytest.raises(ValueError, match="calls"):
+            measure.checked(dict(local, metrics=[dict(metric, calls=["X1", "X3", "X10"])]), raw, tmp_path)
+        with pytest.raises(ValueError, match="excluded_calls"):
+            measure.checked(dict(local, excluded_calls=plan["excluded_calls"]), raw, tmp_path)
+        with pytest.raises(ValueError, match="pre_measure.env"):
+            measure.checked(dict(local, pre_measure=plan["pre_measure"]), raw, tmp_path)
+
+
+def test_rescued_s1_review_requires_its_own_evaluation_of_the_checkpoint(candidate, book_plan, monkeypatch):
+    plan, raw = book_plan
+    tree = Path(spec()["worktree"])
+    write(tree, ".wiki/measure.json", json.dumps(plan))
+    git(tree, "commit", "-am", "Book evaluation")
+    head = git(tree, "rev-parse", "HEAD")
+    first = oneshot_slice.current(raw)
+    first.update(head=head, worktree=str(tree), measures=[dict(o()["measures"][0], head=head)])
+    oneshot_spec.saved("budget", **raw)
+    monkeypatch.setattr(oneshot_spec, "view", lambda spec: {})  # The fixture omits the design sheet's display fields.
+    decision = measure.Decision(head=head, approve=True, n=1)
+    with pytest.raises(HTTPException, match="rag-evaluation"):
+        measure.decide("budget", decision)
+    response = client().post(URL + "/start", json=dict(id="rag-evaluation", head=head))
+    assert response.is_success, response.text
+    with oneshot_slice.at("S1"):
+        run, _ = finish()
+        assert run["status"] == "passed" and run["head"] == head
+    reviewed = []
+    monkeypatch.setattr(measure, "commented", lambda *_: "")
+    monkeypatch.setattr(oneshot_review, "begin", oneshot_review.review)
+    monkeypatch.setattr(oneshot_review, "verdict", lambda store, spec, tree: reviewed.append(store.get()["stage"]))
+    measure.decide("budget", decision)
+    assert reviewed == ["review"] and o()["slices"][1]["status"] == "queued"
+
+
 def test_active_slice_owns_the_run_and_key_rotation(candidate):
     head = o()["built_head"]
     lane = dict(id="S1", title="첫 조각", head=head, worktree=spec()["worktree"], stage="measure", modules=["P1"],
@@ -126,11 +219,9 @@ def test_active_slice_owns_the_run_and_key_rotation(candidate):
     response = start()
     assert response.is_success, response.text
     with oneshot_slice.at("S1"):
-        store = oneshot_spec.store("budget")
-        worker = oneshot._workers[store.key]
-        worker.join(30)
-        assert not worker.is_alive() and store.get()["pre_measures"][0]["status"] == "passed"
-        assert store.folder == oneshot_spec.existing_folder(spec())
+        run, _ = finish()
+        assert run["status"] == "passed"
+        assert oneshot_spec.store("budget").folder == oneshot_spec.existing_folder(spec())
     assert client().get(URL + "/1/artifacts/golden-dataset").is_success
     needs.stored("budget", "OPENAI_API_KEY", "rotated")
     assert o()["slices"][0]["pre_measures"][0]["status"] == "stale" and "pre_measures" not in o()

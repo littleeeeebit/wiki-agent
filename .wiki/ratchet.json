@@ -685,7 +685,7 @@
       "cc": 21
     },
     "tool/main/oneshot_measure_plan.py::checked": {
-      "cc": 143
+      "cc": 141
     },
     "tool/main/oneshot_measure_plan.py::episodes_of": {
       "cc": 24

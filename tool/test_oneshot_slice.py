@@ -746,6 +746,23 @@ def test_the_measurement_plan_is_judged_for_the_active_slice(sliced):
         plans.checked(other, raw, ns.repo)
 
 
+def test_core_slice_projects_only_explicit_and_uncovered_measure_calls():
+    module = dict(id="M1", depends_on=["R1", "R2"], calls=[])
+    design = dict(modules=[module], assumptions=[dict(id="A1", depends_on=["R1"])],
+                  outside=[dict(id=x, depends_on=[r, "A1"]) for x, r in
+                           [("X1", "R1"), ("X2", "R2"), ("X3", "R1"), ("X4", "R2"), ("X5", "R3")]],
+                  tests=[dict(id="T1", depends_on=["M1", "X2"]), dict(id="T2", depends_on=["M1", "X5"])])
+    lane = dict(id="S1", modules=["M1"], tests=["T1"], requirements=["R1", "R2"], verify={"measure": ["R1", "R2"]})
+    run = dict(design=design, active_slice="S1", slices=[lane])
+    raw = dict(oneshot=run, requirements=[dict(id=r) for r in ["R1", "R2", "R3"]])
+    part, _ = oneshot_slice.part(raw)
+    assert [x["id"] for x in part["outside"]] == ["X1", "X2", "X3"]
+    # A module call already covers R1. The explicit test still reaches X2 even without measuring R2.
+    module["calls"] = ["X1"]
+    lane["verify"]["measure"] = ["R1"]
+    assert oneshot_slice.owns(run) == {"M1", "R1", "R2", "A1", "T1", "X1", "X2"}
+
+
 def test_manual_stage_results_and_interrupted_runs_stay_in_the_active_slice(sliced, monkeypatch):
     run = dict(n=1, head=sliced.base, status="passed", mode="auto")
     evaluation = dict(id="score", head=sliced.base, n=1, status="passed")
