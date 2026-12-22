@@ -1,0 +1,176 @@
+"""Server-owned gate and per-worktree dependencies for oneshot turns."""
+
+import hashlib
+import os
+import shutil
+import subprocess
+import tomllib
+from pathlib import Path
+
+from common import errorlog, process
+from common.build_cache import linked
+
+ADAPTER = ".wiki/adapter.toml"
+CORE = {ADAPTER, ".wiki/verification.toml", ".wiki/measure.json", ".gitignore"}
+SKIP = {".git", ".venv", "venv", "node_modules", "target", "dist", "build", "artifacts", "__pycache__",
+        ".gradle", ".next", ".nuxt", ".svelte-kit", ".pytest_cache"}
+INPUTS = {"pyproject.toml", "uv.lock", "setup-manifest.json", "package.json", "package-lock.json"}
+MARKER = ".wiki-env-lock.sha256"
+CACHE_MISS = ("offline", "cache miss", "not cached", "enotcached", "not found in the cache",
+              "wasn't found in the cache", "network connectivity is disabled")
+
+
+def git(tree, *args):
+    result = subprocess.run(["git", *args], cwd=tree, capture_output=True, timeout=60,
+                            stdin=subprocess.DEVNULL, **process.background_options())
+    if result.returncode:
+        raise ValueError(f"git {args[0]} — {result.stderr.decode('utf-8', 'replace')[-300:]}")
+    return result.stdout
+
+
+def reconcile(tree, gate, adapter_text, *, commit, source="HEAD"):
+    """Rescue has already staged the checkpoint's copy. Only that exact copy may differ from HEAD."""
+    path = tree / ADAPTER
+    if linked(path.parent) or linked(path):
+        raise ValueError(f"{ADAPTER} 링크는 변경할 수 없습니다")
+    if commit:
+        dirty = git(tree, "status", "--porcelain", "--ignored", "--", ADAPTER)
+    else:
+        dirty = (git(tree, "diff", "--cached", "--name-only", source, "--", ADAPTER)
+                 or git(tree, "diff", "--name-only", "--", ADAPTER)
+                 or git(tree, "ls-files", "--others", "--", ADAPTER))
+    if dirty:
+        raise ValueError(f"{ADAPTER} 에 커밋하지 않은 변경이 있습니다")
+    try:
+        old = path.read_bytes().decode("utf-8") if path.exists() else ""
+        slots = tomllib.loads(old).get("slots", {})
+        if not isinstance(slots, dict):
+            raise ValueError("[slots]")
+        if slots.get("gate_cmd") == gate:
+            return ""
+        text = adapter_text({**slots, "gate_cmd": gate}, old)
+    except (ValueError, TypeError, OSError) as exc:
+        raise ValueError(f"{ADAPTER} 를 읽지 못했습니다 — {exc}") from exc
+    path.parent.mkdir(exist_ok=True)
+    path.write_bytes(text.encode("utf-8"))
+    blob = git(tree, "hash-object", "--", ADAPTER).decode().strip()
+    git(tree, "add", "--", ADAPTER)
+    if commit:
+        git(tree, "commit", "-m", "Restore the approved oneshot gate", "--", ADAPTER)
+        if (git(tree, "rev-parse", f"HEAD:{ADAPTER}").decode().strip() != blob
+                or git(tree, "status", "--porcelain", "--", ADAPTER)):
+            raise ValueError(f"{ADAPTER} 커밋을 확인하세요")
+    return blob
+
+
+def snapshot(tree):
+    def unreadable(error):
+        raise error
+
+    inputs = {}
+    for root, dirs, files in os.walk(tree, onerror=unreadable):
+        folder = Path(root)
+        dirs[:] = sorted(d for d in dirs if d.lower() not in SKIP and not linked(folder / d))
+        for name in INPUTS.intersection(files):
+            path = folder / name
+            if linked(path):
+                raise ValueError(f"링크된 의존성 파일 — {path}")
+            inputs[path] = hashlib.sha256(path.read_bytes()).hexdigest()
+    return inputs
+
+
+def environments(inputs):
+    for lock in sorted(inputs):
+        folder = lock.parent
+        if lock.name == "uv.lock" and folder / "pyproject.toml" in inputs:
+            yield folder / ".venv", inputs[lock]
+        if lock.name == "package-lock.json" and folder / "package.json" in inputs:
+            yield folder / "node_modules", inputs[lock]
+
+
+def populated(env):
+    if not env.is_dir():
+        return False
+    if env.name == "node_modules":
+        return (env / ".package-lock.json").is_file() or any(not p.name.startswith(".") for p in env.iterdir())
+    return ((env / "Scripts/python.exe").is_file() and (env / "Lib/site-packages").is_dir()
+            or (env / "bin/python").is_file() and any(p.is_dir() for p in env.glob("lib/python*/site-packages")))
+
+
+def local_marker(env):
+    marker = env / MARKER
+    if linked(env) or linked(marker):
+        raise ValueError(f"연결된 작업 환경은 사용할 수 없습니다 — {env}")
+    return marker
+
+
+def ready(env, digest):
+    marker = local_marker(env)
+    return populated(env) and marker.is_file() and marker.read_bytes().strip() == digest.encode()
+
+
+def sync(env, offline):
+    flags = ["--offline"] if offline else []
+    settings = os.environ.copy()
+    if env.name == ".venv":
+        settings["UV_PROJECT_ENVIRONMENT"] = str(env)
+        args = ["uv", "sync", "--frozen", *flags, "--no-progress"]
+    else:
+        args = ["npm", "ci", *flags, "--no-audit", "--no-fund"]
+    args[0] = shutil.which(args[0]) or args[0]
+    return subprocess.run(args, cwd=env.parent, env=settings, stdin=subprocess.DEVNULL, capture_output=True,
+                          text=True, encoding="utf-8", errors="replace", timeout=900, **process.background_options())
+
+
+def status(tree):
+    return git(tree, "status", "--porcelain=v2", "--branch", "-z", "-uall")
+
+
+def install(tree, env, digest, unchanged):
+    relative = env.relative_to(tree).as_posix() + "/"
+    if git(tree, "--literal-pathspecs", "ls-files", "--", relative):
+        raise ValueError(f"Git에서 추적하는 작업 환경입니다 — {relative}")
+    try:
+        git(tree, "check-ignore", "--", relative)
+    except ValueError as exc:
+        raise ValueError(f"작업 환경이 Git에서 제외되지 않았습니다 — {relative}") from exc
+    # A failed repair must not leave an old matching marker on a partially restored environment.
+    local_marker(env).unlink(missing_ok=True)
+    for offline in (True, False):
+        result = sync(env, offline)
+        unchanged()
+        marker = local_marker(env)
+        if not result.returncode:
+            break
+        detail = errorlog.redact(result.stderr or result.stdout or "")
+        if not offline or not any(s in detail.lower() for s in CACHE_MISS):
+            raise ValueError(f"{relative} 설치 실패 — {detail[-500:]}")
+    if not populated(env):
+        raise ValueError(f"환경 설치가 끝나지 않았습니다 — {relative}")
+    marker.write_bytes(digest.encode())
+
+
+def hydrate(tree):
+    inputs = snapshot(tree)
+    locked = list(environments(inputs))
+    pending = [(env, digest) for env, digest in locked if not ready(env, digest)]
+    if not pending:
+        return
+    before = status(tree)
+
+    def unchanged():
+        if inputs != snapshot(tree) or before != status(tree):
+            raise ValueError(f"환경 설치 중 의존성 파일이나 Git 상태가 바뀌었습니다 — {tree}")
+
+    for env, digest in pending:
+        install(tree, env, digest, unchanged)
+    unchanged()
+    for env, digest in locked:
+        if not ready(env, digest):
+            raise ValueError(f"작업 환경을 확인하세요 — {env}")
+
+
+def prepare_worktree(tree, stage, o, adapter_text):
+    if stage == "build" and o.get("gate"):
+        reconcile(tree, o["gate"], adapter_text, commit=True)
+    hydrate(tree)

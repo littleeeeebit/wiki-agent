@@ -2,6 +2,7 @@
 
 import json
 import threading
+import tomllib
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
@@ -68,7 +69,7 @@ def project(sliced, monkeypatch):  # noqa: F811
         yield ns
 
 
-def monolith(ns):
+def monolith(ns, adapter='gate_cmd = "cargo nextest run"'):
     tree = ns.tree
     original = spec()
     record = original["oneshot"]
@@ -92,6 +93,9 @@ def monolith(ns):
     for i in range(1, 4):
         write(tree, f"src/p{i}/worker.rs", f"// pipeline {i}\n")
     stages = [{"id": f"p{i}", "owns": [f"src/p{i}/**"]} for i in range(1, 4)]
+    write(tree, ".gitignore", ".venv/\nnode_modules/\n")
+    write(tree, ".wiki/adapter.toml", f'[slots]\n{adapter}\n\n[release]\nname = "kept"\n')
+    write(tree, ".wiki/verification.toml", '[verification]\nmode = "auto"\n')
     write(tree, ".wiki/measure.json", json.dumps({"smoke": {"stages": stages}}))
     built = commit(tree, "Verified candidate")
     write(tree, "src/p1/worker.rs", "// later change\n")
@@ -257,6 +261,8 @@ def check_partitions(ns, legacy):
     assert first["pr"]["branch"] == "oneshot-initial-s1" and ns.prs[first["pr"]["number"]]["draft"]
     assert git(tree, "rev-parse", "HEAD^") == ns.base
     assert first["head"] == first["tests_head"] == git(tree, "rev-parse", "HEAD")
+    for name in (".gitignore", ".wiki/adapter.toml", ".wiki/verification.toml", ".wiki/measure.json"):
+        assert git(tree, "rev-parse", f"HEAD:{name}") == git(ns.tree, "rev-parse", f"{legacy['built_head']}:{name}")
     assert git(tree, "show", "HEAD:src/p1/worker.rs") == "// pipeline 1"
     assert not (tree / "src/p2").exists()
     assert second["status"] == third["status"] == "queued"
@@ -268,6 +274,22 @@ def check_partitions(ns, legacy):
         assert oneshot_pins.pinning(lane["oneshot"]) == (row["tests_head"], row["contract"])
     assert oneshot_spec.lane_view(spec(), "S1")["oneshot"]["measures"] == []
     assert first["cases"] == legacy["cases"][::3]
+
+
+def test_rescue_reconciles_missing_slot_in_the_single_checkpoint(project):
+    ns = project
+    legacy = monolith(ns, 'live_cmd = "keep"')["oneshot"]
+    plan = ns.client.get(RESCUE).json()
+    response = ns.client.post(RESCUE, json={"digest": plan["digest"]})
+    assert response.status_code == 200, response.text
+    first = active()
+    tree = Path(first["worktree"])
+    assert first["head"] == first["tests_head"] == git(tree, "rev-parse", "HEAD")
+    assert git(tree, "rev-parse", "HEAD^") == ns.base
+    assert tomllib.loads(git(tree, "show", "HEAD:.wiki/adapter.toml")) == {
+        "slots": {"live_cmd": "keep", "gate_cmd": legacy["gate"]}, "release": {"name": "kept"}}
+    assert "gate_cmd" not in git(ns.tree, "show", "HEAD:.wiki/adapter.toml")
+    assert not git(tree, "status", "--porcelain")
 
 
 def test_rescue_orders_core_and_follow_ups_by_calls(project):
@@ -295,12 +317,12 @@ def test_rescue_orders_core_and_follow_ups_by_calls(project):
 
 def test_failed_checkpoint_rolls_back_and_allows_retry(project, monkeypatch):
     ns = project
-    before = monolith(ns)
+    before = monolith(ns, 'gate_cmd = ""')
     url = API + "/rescue"
     digest = ns.client.get(url).json()["digest"]
     worktrees = git(ns.repo, "worktree", "list", "--porcelain")
     # Each retry must work on the very same checkout and preview as the failed attempt.
-    for fault in ("checkout", "commit", "inventory", "save", "notification"):
+    for fault in ("checkout", "commit", "adapter", "inventory", "save", "notification"):
         fail_checkpoint(ns, monkeypatch, fault, digest)
         assert git(ns.repo, "worktree", "list", "--porcelain") == worktrees, fault
         assert spec() == before and all(p.read_bytes() == content for p, content in ns.history.items()), fault
@@ -314,6 +336,9 @@ def fail_checkpoint(ns, monkeypatch, fault, digest):
     def fail_git(tree, *args):
         if fault in args:
             raise ValueError(fault)
+        if fault == "adapter" and args[0] == "commit":
+            write(tree, ".wiki/adapter.toml", '[slots]\ngate_cmd = "unexpected"')
+            original(tree, "add", ".wiki/adapter.toml")
         return original(tree, *args)
 
     def fail_save(*args, **kwargs):
@@ -327,7 +352,7 @@ def fail_checkpoint(ns, monkeypatch, fault, digest):
             m.setattr(oneshot_spec, "saved", fail_save)
         if fault == "notification":
             m.setattr(specs, "publish", fail_save)
-        reject(ns, digest, oneshot_rescue.BRANCH if fault == "inventory" else fault)
+        reject(ns, digest, oneshot_rescue.BRANCH if fault in ("adapter", "inventory") else fault)
 
 
 def test_rescue_rejects_missing_and_unmapped_without_consent(project):
@@ -563,7 +588,7 @@ def test_rescue_config_shared_placement_and_smoke_paths(project):
     legacy["cases"][2][2] = shared
     legacy["tests_head"] = commit(ns.tree, "Pin the runner")
     write(ns.tree, ".wiki/measure.json", json.dumps({"smoke": {"stages": [
-        {"id": "receive", "owns": ["src/p1/**"]}, {"id": "run_p2", "owns": ["src/p2/**"]}]}}))
+        {"id": "receive", "owns": ["src/p1/**"]}, {"id": "run_p2", "owns": ["src/p2/**", ".wiki/verification.toml"]}]}}))
     legacy["built_head"] = commit(ns.tree, "Name the smoke stages")
     specs.save(record)
     plan = ns.client.get(RESCUE).json()
@@ -571,6 +596,8 @@ def test_rescue_config_shared_placement_and_smoke_paths(project):
     assert plan["placements"][config] == "S1" and plan["placements"][shared] == "S2"
     assert plan["core"]["verify"]["smoke"] == ["receive"] and "src/p1/worker.rs" in plan["files"]
     assert plan["follow_ups"][0]["verify"]["smoke"] == ["run_p2"]
+    assert ".wiki/verification.toml" not in plan["files"]
+    assert ".gitignore" in ns.client.get(RESCUE, params={"drop": ".gitignore"}).json()["blockers"]
     changed = ns.client.get(RESCUE, params={"place": ["S2:" + config, "S1:" + shared]}).json()
     assert not changed["blockers"] and config not in changed["files"] and shared in changed["files"]
 
@@ -716,6 +743,20 @@ def test_stale_ambiguous_queue_stops_once_with_owner_evidence(dependent):
             assert word["text"] in active()["stopped"]["detail"]
             assert not active()["working"] and not active()["defects_pending"]
             assert build.pending_fix(REPO) is None
+
+
+def test_queued_fix_provisions_outside_the_locked_handoff(project, monkeypatch):
+    prepare(project)
+    sent = []
+    monkeypatch.setattr(oneshot, "_workers", {})
+    monkeypatch.setattr(build, "send", lambda *args: sent.append((oneshot_slice.lane(), oneshot._lock._is_owned())))
+    with oneshot_slice.at("S2"), oneshot._lock:
+        store = oneshot_spec.store(REPO)
+        store.put(defects_pending=[{"upstream": True, "text": "R1 fails"}])
+        assert oneshot_tell.diverted(store, "build")
+        worker = oneshot._workers["spec:budget:F1"]
+    worker.join(timeout=15)
+    assert sent == [("F1", False)]
 
 
 def test_measurement_decline_rejects_ambiguity_then_returns_fix_lane(dependent, monkeypatch):
