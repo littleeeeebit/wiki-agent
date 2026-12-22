@@ -19,6 +19,7 @@ from test_main import no_machine_settings  # noqa: F401
 from test_oneshot_build import Turn, measure_plan, report, told
 from test_oneshot_slice import _squash_merge_slice1, save_slice, slice_checkout, sliced  # noqa: F401
 from test_oneshot_switch import AFTER, BEFORE, logins  # noqa: F401
+from test_oneshot_worktree_env import sent_build
 
 REPO = "budget"
 API = "/api/oneshot/spec/budget"
@@ -322,7 +323,7 @@ def test_failed_checkpoint_rolls_back_and_allows_retry(project, monkeypatch):
     digest = ns.client.get(url).json()["digest"]
     worktrees = git(ns.repo, "worktree", "list", "--porcelain")
     # Each retry must work on the very same checkout and preview as the failed attempt.
-    for fault in ("checkout", "commit", "adapter", "inventory", "save", "notification"):
+    for fault in ("checkout", "hash-object", "add", "commit", "adapter", "inventory", "save", "notification"):
         fail_checkpoint(ns, monkeypatch, fault, digest)
         assert git(ns.repo, "worktree", "list", "--porcelain") == worktrees, fault
         assert spec() == before and all(p.read_bytes() == content for p, content in ns.history.items()), fault
@@ -332,6 +333,13 @@ def test_failed_checkpoint_rolls_back_and_allows_retry(project, monkeypatch):
 
 def fail_checkpoint(ns, monkeypatch, fault, digest):
     original = oneshot_rescue.git
+    provision_git = oneshot_rescue.provision.git
+
+    def fail_adapter(tree, *args):
+        result = provision_git(tree, *args)
+        if args[0] == fault:
+            raise ValueError(fault)
+        return result
 
     def fail_git(tree, *args):
         if fault in args:
@@ -345,7 +353,10 @@ def fail_checkpoint(ns, monkeypatch, fault, digest):
         raise OSError(fault)
 
     with monkeypatch.context() as m:
-        m.setattr(oneshot_rescue, "git", fail_git)
+        if fault in ("hash-object", "add"):
+            m.setattr(oneshot_rescue.provision, "git", fail_adapter)
+        else:
+            m.setattr(oneshot_rescue, "git", fail_git)
         if fault == "inventory":
             m.setattr(specs, "dirty", lambda tree: tree.name == oneshot_rescue.BRANCH)
         if fault == "save":
@@ -830,6 +841,19 @@ def test_fix_retry_keeps_its_scope_and_only_the_pr_turn_syncs_pipeline_docs():
         pipeline.sync.assert_called_once_with(spec)
 
 
+def check_fix_start(path, main):
+    assert git(path, "rev-parse", "HEAD") == active()["tests_head"] == main
+    assert oneshot_slice.by_tree(spec(), path)["id"] == "F1"
+    assert active()["contract"] == ["test_s1.py"]
+    with oneshot_slice.at("F1"):
+        current = sent_build()
+        build.check_scope(path, oneshot_spec.spec_of(REPO), build.changed(path, main))
+        assert current["turn_head"] == git(path, "rev-parse", "HEAD") == main
+        assert not git(path, "status", "--porcelain")
+    with pytest.raises(ValueError, match="other.py"):
+        build.check_scope(path, oneshot_spec.lane_view(spec(), "F1"), ["other.py"])
+
+
 def test_targeted_fix_merges_main_preserves_pins_and_rechecks(project, monkeypatch):
     ns = project
     tree, before, _ = prepare(ns)
@@ -837,14 +861,11 @@ def test_targeted_fix_merges_main_preserves_pins_and_rechecks(project, monkeypat
     other["metrics"][0].update(requirements=["R2"], cost_tier="free_local")
     other["smoke"]["stages"][0]["id"] = "second"
     write(ns.repo, ".wiki/measure.json", json.dumps(other))
+    write(ns.repo, ".wiki/adapter.toml", '[slots]\ngate_cmd = "combined checks"')
     main = commit(ns.repo, "Another slice replaces the measurement plan")
     git(ns.repo, "push", "-q", "origin", "main")
     path = start_owner_fix(ns)
-    assert git(path, "rev-parse", "HEAD") == active()["tests_head"] == main
-    assert oneshot_slice.by_tree(spec(), path)["id"] == "F1"
-    assert active()["contract"] == ["test_s1.py"]
-    with pytest.raises(ValueError, match="other.py"):
-        build.check_scope(path, oneshot_spec.lane_view(spec(), "F1"), ["other.py"])
+    check_fix_start(path, main)
     write(path, "app_s1.py", "VALUE = 3\n")
     write(path, "tests/test_s1_regression.py", "from app_s1 import VALUE\n\ndef test_fixed(): assert VALUE == 3\n")
     commit(path, "Fix the walking skeleton")

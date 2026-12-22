@@ -28,6 +28,18 @@ def git(tree, *args):
     return result.stdout
 
 
+def rollback_adapter(tree, source, original, written, blob):
+    # Rescue staged the checkpoint, not HEAD. Leave any intervening edits alone.
+    path = tree / ADAPTER
+    if not linked(path.parent) and not linked(path) and path.is_file() and path.read_bytes() == written:
+        if original is None:
+            path.unlink()
+        else:
+            path.write_bytes(original)
+    if blob and git(tree, "ls-files", "--format=%(objectname)", "--", ADAPTER).decode().strip() == blob:
+        git(tree, "restore", "--staged", f"--source={source}", "--", ADAPTER)
+
+
 def reconcile(tree, gate, adapter_text, *, commit, source="HEAD"):
     """Rescue has already staged the checkpoint's copy. Only that exact copy may differ from HEAD."""
     path = tree / ADAPTER
@@ -42,21 +54,35 @@ def reconcile(tree, gate, adapter_text, *, commit, source="HEAD"):
     if dirty:
         raise ValueError(f"{ADAPTER} 에 커밋하지 않은 변경이 있습니다")
     try:
-        old = path.read_bytes().decode("utf-8") if path.exists() else ""
+        original = path.read_bytes() if path.exists() else None
+        old = (original or b"").decode("utf-8")
         slots = tomllib.loads(old).get("slots", {})
         if not isinstance(slots, dict):
             raise ValueError("[slots]")
         if slots.get("gate_cmd") == gate:
             return ""
-        text = adapter_text({**slots, "gate_cmd": gate}, old)
+        written = adapter_text({**slots, "gate_cmd": gate}, old).encode("utf-8")
     except (ValueError, TypeError, OSError) as exc:
         raise ValueError(f"{ADAPTER} 를 읽지 못했습니다 — {exc}") from exc
+    return write_adapter(tree, original, written, source, commit)
+
+
+def write_adapter(tree, original, written, source, commit):
+    path = tree / ADAPTER
     path.parent.mkdir(exist_ok=True)
-    path.write_bytes(text.encode("utf-8"))
-    blob = git(tree, "hash-object", "--", ADAPTER).decode().strip()
-    git(tree, "add", "--", ADAPTER)
+    head = git(tree, "rev-parse", "HEAD") if commit else None
+    blob = ""
+    try:
+        path.write_bytes(written)
+        blob = git(tree, "hash-object", "--", ADAPTER).decode().strip()
+        git(tree, "add", "--", ADAPTER)
+        if commit:
+            git(tree, "commit", "-m", "Restore the approved oneshot gate", "--", ADAPTER)
+    except Exception:
+        if not commit or git(tree, "rev-parse", "HEAD") == head:
+            rollback_adapter(tree, source, original, written, blob)
+        raise
     if commit:
-        git(tree, "commit", "-m", "Restore the approved oneshot gate", "--", ADAPTER)
         if (git(tree, "rev-parse", f"HEAD:{ADAPTER}").decode().strip() != blob
                 or git(tree, "status", "--porcelain", "--", ADAPTER)):
             raise ValueError(f"{ADAPTER} 커밋을 확인하세요")
@@ -171,6 +197,7 @@ def hydrate(tree):
 
 
 def prepare_worktree(tree, stage, o, adapter_text):
-    if stage == "build" and o.get("gate"):
+    # Targeted fixes inherit main's gate and remeasurement must preserve the frontend's gate and HEAD.
+    if stage == "build" and o.get("gate") and not o.get("resume_slice") and not o.get("evidence_return"):
         reconcile(tree, o["gate"], adapter_text, commit=True)
     hydrate(tree)

@@ -8,10 +8,11 @@ from unittest.mock import patch
 
 import pytest
 from common import process
-from main import (oneshot, oneshot_build as build, oneshot_pins, oneshot_slice, oneshot_spec,
+from main import (oneshot, oneshot_build as build, oneshot_contract, oneshot_pins, oneshot_slice, oneshot_spec,
                   oneshot_worktree_env as provision, work)
 from oneshot_fixtures import git, o, spec, write
 from test_main import no_machine_settings  # noqa: F401
+from test_oneshot_build import SEND
 from test_oneshot_slice import slice_checkout, sliced, unlock_screen_lane  # noqa: F401
 from test_oneshot_spec import world  # noqa: F401
 
@@ -136,7 +137,90 @@ def test_install_requires_an_ignored_target_and_a_usable_runtime(world):  # noqa
     assert not (world / ".venv" / MARKER).exists()
 
 
-def test_build_repairs_only_the_adapter_before_capturing_the_turn_head(sliced, monkeypatch):  # noqa: F811
+def sent_build():
+    with patch.object(work, "session"), patch.object(work, "begin") as begin, \
+            patch.object(build.oneshot_owner_data, "begin", return_value="build"):
+        SEND(REPO, "build", "build")
+        begin.assert_called_once()
+        release, turn = begin.call_args.args[-2:]
+        try:
+            return oneshot_spec.store(REPO).get()
+        finally:
+            turn.unsent()
+            release()
+
+
+@pytest.mark.parametrize("stage", ["build-front", "pr"])
+def test_remeasure_keeps_the_frontend_gate_and_return_head(world, packages, stage):  # noqa: F811
+    write(world, ADAPTER, '[slots]\ngate_cmd = "combined checks"')
+    project(world)
+    head = git(world, "rev-parse", "HEAD")
+    oneshot_spec.saved(REPO, oneshot={"stage": "build", "gate": "backend checks",
+                                     "evidence_return": {"stage": stage, "head": head}})
+    current = sent_build()
+    assert current["turn_head"] == git(world, "rev-parse", "HEAD") == head
+    assert not git(world, "status", "--porcelain") and len(packages) == 4
+    assert oneshot_contract.evidence_return(current, {"head": current["turn_head"], "findings": []})["stage"] == stage
+
+
+@pytest.mark.parametrize("present", [True, False])
+@pytest.mark.parametrize("fault", ["hash-object", "add", "commit"])
+def test_failed_adapter_repair_restores_only_its_changes_and_retries(world, present, fault):  # noqa: F811
+    path = world / ADAPTER
+    original = b'[slots]\r\ngate_cmd = ""\r\n'
+    if present:
+        write(world, ADAPTER, "")
+        path.write_bytes(original)
+        commit(world)
+    write(world, "notes.txt", "staged")
+    git(world, "add", "notes.txt")
+    write(world, "notes.txt", "unstaged")
+    head = git(world, "rev-parse", "HEAD")
+    index = git(world, "write-tree")
+    real_git = provision.git
+
+    def fail(tree, *args):
+        if args[0] == fault:
+            raise ValueError(fault)
+        return real_git(tree, *args)
+
+    oneshot_spec.saved(REPO, oneshot={"stage": "build", "gate": "pytest"})
+    with patch.object(provision, "git", fail), patch.object(work, "session") as session:
+        build.send(REPO, "build", "build")
+        session.assert_not_called()
+    assert fault in o()["stopped"]["detail"] and str(world) not in work._busy
+    assert (path.read_bytes() == original if present else not path.exists())
+    assert git(world, "write-tree") == index and git(world, "rev-parse", "HEAD") == head
+    assert (world / "notes.txt").read_bytes() == b"unstaged"
+    assert sent_build()["turn_head"] == git(world, "rev-parse", "HEAD") != head
+    assert git(world, "diff", "--name-only", head, "HEAD") == ADAPTER
+
+
+@pytest.mark.parametrize("interruption", ["edited", "committed"])
+def test_failed_commit_does_not_revert_later_changes(world, interruption):  # noqa: F811
+    write(world, ADAPTER, '[slots]\ngate_cmd = ""')
+    head = commit(world)
+    real_git = provision.git
+
+    def interrupt(tree, *args):
+        if args[0] != "commit":
+            return real_git(tree, *args)
+        if interruption == "edited":
+            write(tree, ADAPTER, "local")
+            real_git(tree, "add", "--", ADAPTER)
+        else:
+            real_git(tree, *args)
+        raise ValueError(interruption)
+
+    with patch.object(provision, "git", interrupt), pytest.raises(ValueError, match=interruption):
+        provision.reconcile(world, "pytest", build.connect.adapter_text, commit=True)
+    if interruption == "edited":
+        assert git(world, "show", ":" + ADAPTER) == "local" and (world / ADAPTER).read_bytes() == b"local"
+    else:
+        assert git(world, "rev-parse", "HEAD") != head and not git(world, "status", "--porcelain")
+
+
+def test_build_repairs_only_the_adapter_before_capturing_the_turn_head(sliced):  # noqa: F811
     tree = sliced.tree
     write(tree, "test_core.py", "def test_core(): pass")
     write(tree, ADAPTER, "")
@@ -149,25 +233,17 @@ def test_build_repairs_only_the_adapter_before_capturing_the_turn_head(sliced, m
     write(tree, "staged.py", "unstaged")
     write(tree, "notes.txt", "mine")
     before = git(tree, "status", "--porcelain")
-    monkeypatch.setattr(build.oneshot_owner_data, "begin", lambda *a: "build")
-    with oneshot_slice.at("S1"), patch.object(work, "session"), patch.object(work, "begin") as begin:
+    with oneshot_slice.at("S1"):
         oneshot_spec.saved(REPO, oneshot={"stage": "build", "gate": "pytest", "contract": ["test_core.py"],
                                          "tests_head": pins, "built_head": pins})
-        build.send(REPO, "build", "build")
-        begin.assert_called_once()
-        release, turn = begin.call_args.args[-2:]
-        try:
-            current = oneshot_spec.store(REPO).get()
-            assert current["turn_head"] == git(tree, "rev-parse", "HEAD") != pins
-            assert git(tree, "show", "--format=", "--name-only", "HEAD") == ADAPTER
-            assert (tree / ADAPTER).read_bytes() == old.replace(b'""', b'"pytest"')
-            assert git(tree, "status", "--porcelain") == before
-            assert git(tree, "show", ":staged.py") == "staged"
-            assert (tree / "staged.py").read_bytes() == b"unstaged" and (tree / "notes.txt").read_bytes() == b"mine"
-            assert current["tests_head"] == pins and not list(oneshot_pins.differences(tree, current))
-        finally:
-            turn.unsent()
-            release()
+        current = sent_build()
+    assert current["turn_head"] == git(tree, "rev-parse", "HEAD") != pins
+    assert git(tree, "show", "--format=", "--name-only", "HEAD") == ADAPTER
+    assert (tree / ADAPTER).read_bytes() == old.replace(b'""', b'"pytest"')
+    assert git(tree, "status", "--porcelain") == before
+    assert git(tree, "show", ":staged.py") == "staged"
+    assert (tree / "staged.py").read_bytes() == b"unstaged" and (tree / "notes.txt").read_bytes() == b"mine"
+    assert current["tests_head"] == pins and not list(oneshot_pins.differences(tree, current))
 
 
 @pytest.mark.parametrize("edit", ["broken", "staged", "unstaged"])
