@@ -410,6 +410,21 @@ def changed(build) -> str:
         return f"자동 실측을 통과한 PC 앱 빌드를 읽지 못했다 ({type(exc).__name__})"
 
 
+def desktop_build(tree: Path, app: dict, root: Path, mode: str, passed: dict | None) -> dict:
+    """Only the owner must reuse the exact frozen build that passed automatic measurement."""
+    if mode == "owner":
+        if why := changed(passed):
+            raise RuntimeError(f"{why} — [자동 실측 시작]으로 다시 잰다")
+        return passed
+    target = {"run": app["run"], "installer": ""}
+    if why := oneshot_desktop.built(tree, target):
+        raise ValueError(why)
+    into = root / "app"
+    shutil.rmtree(into, ignore_errors=True)
+    into.mkdir(parents=True)
+    return oneshot_desktop.frozen(tree, target, into)
+
+
 def desktop_command(spec, plan, build, root, data_dir, env, mode):
     data = data_dir or root / "data"
     data.mkdir(parents=True, exist_ok=True)
@@ -443,18 +458,7 @@ def running(desktop, spec: dict, plan: dict, tree: Path, env: dict, halt, log: P
     if answers(app["health"]):   # whatever answers now is not the program about to start
         raise ValueError(f"`{app['health']}` 에 이미 다른 프로그램이 답한다 — 그 프로그램을 끄거나 `app.health` 의 포트를 바꾼다")
     root = root or folder(spec)
-    if mode == "owner":
-        if why := changed(passed):
-            raise RuntimeError(f"{why} — [자동 실측 시작]으로 다시 잰다")
-        build = passed
-    else:
-        target = {"run": app["run"], "installer": ""}
-        if why := oneshot_desktop.built(tree, target):
-            raise ValueError(why)
-        into = root / "app"
-        shutil.rmtree(into, ignore_errors=True)
-        into.mkdir(parents=True)
-        build = oneshot_desktop.frozen(tree, target, into)
+    build = desktop_build(tree, app, root, mode, passed)
     data, argv, cwd, extra = desktop_command(spec, plan, build, root, data_dir, env, mode)
     (root / "looks").mkdir(exist_ok=True)
     output, look = Captured(hide), None   # the program's output stays in memory until it is masked
