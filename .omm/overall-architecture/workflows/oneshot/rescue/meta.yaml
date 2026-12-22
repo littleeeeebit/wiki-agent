@@ -1,10 +1,12 @@
 created: 2026-12-21T04:44:20.016Z
-updated: 2026-12-21T04:44:20.016Z
-update_count: 1
+updated: 2026-12-22T04:02:28.634Z
+update_count: 2
 last_field: description
 kind: nested-class
 title: rescue
-children: []
+children:
+  - options
+  - pause
 parentPath:
   - workflows
   - oneshot

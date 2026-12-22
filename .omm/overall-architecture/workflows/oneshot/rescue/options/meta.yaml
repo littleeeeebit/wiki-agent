@@ -1,0 +1,11 @@
+created: 2026-12-22T04:02:29.098Z
+updated: 2026-12-22T04:02:29.099Z
+update_count: 1
+last_field: description
+kind: nested-class
+title: options
+children: []
+parentPath:
+  - workflows
+  - oneshot
+  - rescue

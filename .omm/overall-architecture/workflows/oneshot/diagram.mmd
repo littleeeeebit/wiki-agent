@@ -1,6 +1,6 @@
 graph TD
 plan["Validated slice plan\ntool/main/oneshot_sheet.py"]
-authorization["R1 owner authorization\ntool/main/oneshot_spec.py"]
+authorization["Owner merge authorization\ntool/main/oneshot_spec.py"]
 lanes["Isolated execution lanes\ntool/main/oneshot_slice.py"]
 build["Build and backend review\ntool/main/oneshot_build.py"]
 merge["Guarded slice landing\ntool/main/oneshot_merge.py"]
@@ -9,7 +9,7 @@ fixes["Targeted upstream fixes\ntool/main/oneshot_fix.py"]
 rescue["Checkpoint and split\ntool/main/oneshot_rescue.py"]
 plan -->|"Supplies ordered slice records"| authorization
 authorization -->|"Starts first slice tests"| lanes
-rescue -->|"Creates checkpointed slice records"| lanes
+rescue -->|"Records merge choice and slices"| lanes
 lanes -->|"Scopes state and worktree"| build
 build -->|"Supplies approval and evidence"| merge
 build -->|"Routes upstream defect evidence"| fixes

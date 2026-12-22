@@ -1,6 +1,6 @@
 created: 2026-12-20T21:36:08.908Z
-updated: 2026-12-21T04:44:18.106Z
-update_count: 4
+updated: 2026-12-22T04:02:28.184Z
+update_count: 6
 last_field: diagram
 kind: nested-class
 title: oneshot
@@ -23,10 +23,15 @@ prev_diagram: |-
   build["Build and backend review\ntool/main/oneshot_build.py"]
   merge["Guarded slice landing\ntool/main/oneshot_merge.py"]
   screen["Screen lane synchronization\ntool/main/oneshot_build.py"]
+  fixes["Targeted upstream fixes\ntool/main/oneshot_fix.py"]
+  rescue["Checkpoint and split\ntool/main/oneshot_rescue.py"]
   plan -->|"Supplies ordered slice records"| authorization
   authorization -->|"Starts first slice tests"| lanes
+  rescue -->|"Creates checkpointed slice records"| lanes
   lanes -->|"Scopes state and worktree"| build
   build -->|"Supplies approval and evidence"| merge
+  build -->|"Routes upstream defect evidence"| fixes
+  fixes -->|"Reserves isolated repair lane"| lanes
   merge -->|"Landing unlocks dependent slices"| lanes
   merge -->|"Skeleton landing unlocks S5"| screen
   screen -->|"Preserves merged contract pins"| build
