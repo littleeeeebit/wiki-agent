@@ -175,6 +175,40 @@ def test_active_lane_owns_detail_and_rail(project):
                 assert detail["oneshot"]["conflicts"] == [{"key": "sum"}]
 
 
+def test_rescued_rewrite_uses_only_its_slice_and_repins_from_the_new_design(project, monkeypatch, tmp_path):
+    ns = project
+    legacy = monolith(ns)
+    digest = ns.client.get(RESCUE).json()["digest"]
+    assert ns.client.post(RESCUE, json={"digest": digest}).status_code == 200
+    tree = Path(active()["worktree"])
+    with oneshot_slice.at("S1"):
+        current = oneshot_spec.spec_of(REPO)
+        assert current["branch"] == active()["branch"] == "oneshot-initial-s1"
+        assert oneshot_spec.own_tree(current) == tree.resolve()
+        assert oneshot_spec.own_tree({**current, "worktree": str(ns.tree)}) is None
+        with monkeypatch.context() as m:
+            git(tmp_path, "init", "-q", "other")
+            m.setattr(specs.channels, "repo_for", lambda _: tmp_path / "other")
+            assert oneshot_spec.own_tree(current) is None
+        git(tree, "switch", "--detach")
+        assert oneshot_spec.own_tree(current) is None
+        assert "`oneshot-initial-s1`" in oneshot_spec.wrong_tree(current)
+        git(tree, "switch", active()["branch"])
+        assert build._tested_anchor(tree, current, current["oneshot"]) == (ns.base, "")
+        current["requirements"][0]["text"] += " changed"
+        head = oneshot_spec.design_committed(REPO, "Revise the slice design", current)
+        assert head and head == git(tree, "rev-parse", "HEAD")
+        revised = oneshot_spec.saved(REPO, oneshot={"design_head": head})
+        assert build._tested_anchor(tree, revised, revised["oneshot"]) == (head, "")
+    assert git(ns.tree, "rev-parse", "HEAD") == legacy["oneshot"]["pr1"]["head"]
+    with patch.object(oneshot_spec, "PIPELINE") as pipeline:
+        assert ns.client.get(API).status_code == 200
+        pipeline.ensure.assert_not_called()
+        save_slice(REPO, "S1", stage="measure", built_head=head, gate={"head": head, "passed": True})
+        assert ns.client.get(API).status_code == 200
+        assert pipeline.ensure.call_args.args[1] == head
+
+
 def test_rescue_preview_apply_preserves_history_and_isolates_pins(project):
     ns = project
     before = monolith(ns)
@@ -846,6 +880,7 @@ def check_fix_start(path, main):
     assert oneshot_slice.by_tree(spec(), path)["id"] == "F1"
     assert active()["contract"] == ["test_s1.py"]
     with oneshot_slice.at("F1"):
+        assert oneshot_spec.own_tree(oneshot_spec.spec_of(REPO)) == path.resolve()
         current = sent_build()
         build.check_scope(path, oneshot_spec.spec_of(REPO), build.changed(path, main))
         assert current["turn_head"] == git(path, "rev-parse", "HEAD") == main

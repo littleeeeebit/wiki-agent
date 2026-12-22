@@ -107,11 +107,11 @@ def spec_of(repo: str) -> dict:
 
 
 def lane_view(spec: dict, sid: str) -> dict:
-    """The slice lane's spec: the stored record with the slice's `oneshot` view, and its own worktree at the top
-    where the build turns and the server's checks read it."""
+    """Project the slice's branch and worktree together for build turns and server checks."""
 
     view = oneshot_slice.view(spec, sid)
-    return {**spec, "worktree": view.get("worktree") or spec.get("worktree"), "base": "main", "oneshot": view}
+    return {**spec, "worktree": view.get("worktree") or spec.get("worktree"),
+            "branch": view.get("branch") or spec.get("branch"), "base": "main", "oneshot": view}
 
 
 def raw(repo: str) -> dict:
@@ -546,7 +546,7 @@ def design_committed(repo: str, message: str, spec: dict | None = None) -> str |
     tree, o = own_tree(spec), spec["oneshot"]
     docs = tree and (tree / "docs" / "design").resolve()
     if not tree or not docs.is_relative_to(tree):
-        store(repo).stop("folder", f"작업트리가 `{oneshot.BRANCH}` 브랜치의 그 작업트리가 아니다: {spec['worktree']}")
+        store(repo).stop("folder", wrong_tree(spec))
         return None
     written = design_files(o)
     files = list(written)
@@ -559,16 +559,37 @@ def design_committed(repo: str, message: str, spec: dict | None = None) -> str |
     return commit(repo, tree, files, message)
 
 
+def tree_owner(spec: dict) -> dict:
+    """R1 and the screen read the run even when active_slice is set. Only a projected slice carries its id."""
+    o = spec.get("oneshot") or {}
+    part = oneshot_slice.current(spec)
+    if part and o.get("id") == part["id"]:
+        return part
+    return o.get("screen") or {"branch": oneshot.BRANCH}
+
+
+def wrong_tree(spec: dict) -> str:
+    return f"작업트리가 `{tree_owner(spec).get('branch') or '?'}` 브랜치의 그 작업트리가 아니다: {spec['worktree']}"
+
+
 def own_tree(spec: dict) -> Path | None:
-    """The run's worktree, resolved, when it is the top of a checkout on the run's branch — `oneshot-initial` or the
-    screen lane's own branch recorded in `oneshot.screen.branch`."""
+    """Match the recorded checkout and its exact branch before writing or approving a design."""
 
     tree = Path(spec["worktree"]).resolve()
+    owner = tree_owner(spec)
+    if not tree.is_dir() or not owner.get("branch"):
+        return None
+    if "id" in owner:
+        root = specs.channels.repo_for(spec["repo"])
+        if not root or not owner.get("worktree") or Path(owner["worktree"]).resolve() != tree:
+            return None
+        common = ["git", "rev-parse", "--path-format=absolute", "--git-common-dir"]
+        expected = specs.sh(common, Path(root), 30).stdout.strip()
+        if not expected or specs.sh(common, tree, 30).stdout.strip() != expected:
+            return None
     top = specs.sh(["git", "rev-parse", "--show-toplevel"], tree, 30).stdout.strip()
     branch = specs.sh(["git", "branch", "--show-current"], tree, 30).stdout.strip()
-    screen = (spec.get("oneshot") or {}).get("screen") or {}
-    allowed = {oneshot.BRANCH, str(screen.get("branch") or oneshot.BRANCH)}
-    return tree if top and Path(top).resolve() == tree and branch in allowed else None
+    return tree if top and Path(top).resolve() == tree and branch == owner["branch"] else None
 
 
 def commit(repo: str, tree: Path, files: list[str], message: str) -> str | None:
@@ -928,7 +949,11 @@ def status(repo: str) -> dict:
         spec = displayed(raw(repo))
     result = _view(spec)
     measure = result.get("measure") or {}
-    if PIPELINE and (head := spec["oneshot"].get("built_head")):
+    # A slice's initial head can be a tests-only checkpoint without a measurement plan.
+    part = oneshot_slice.current(spec)
+    gate = part.get("gate") if isinstance(part.get("gate"), dict) else {}
+    head = spec["oneshot"].get("built_head")
+    if PIPELINE and head and (not part or gate.get("passed") and gate.get("head") == head):
         PIPELINE.ensure(spec, head, measure.get("plan") if measure.get("head") == head else None)
     return result
 

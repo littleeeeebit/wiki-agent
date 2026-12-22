@@ -606,7 +606,7 @@ def approval(repo: str, what: str, then, passed: str = "built_head", build: str 
     passed = passed_of(spec, passed)
     tree = oneshot_spec.own_tree(spec)
     if not tree:
-        store.stop("folder", f"작업트리가 `{oneshot.BRANCH}` 브랜치의 그 작업트리가 아니다: {spec['worktree']}")
+        store.stop("folder", oneshot_spec.wrong_tree(spec))
         return
     release = hold(work._busy, work_lock, str(tree), "작업트리를 다른 턴이 쓰고 있다 — 끝난 뒤 다시 승인하라",
                    kind="turn")
