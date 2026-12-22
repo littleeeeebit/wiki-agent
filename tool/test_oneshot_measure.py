@@ -94,8 +94,10 @@ def at_measure(built_world):  # noqa: F811 — the imported fixture, by its name
     assert check(tree, "만들었다.\n" + report()) is not None and o()["stage"] == "measure"
     oneshot_spec.saved("budget", oneshot={"working": None})
     pr = {"number": 1, "url": "https://github.test/pull/1", "branch": "b", "base": "main"}
-    with patch.object(measure.oneshot_publish, "published", lambda repo: oneshot_spec.saved(repo, oneshot={
-            "pr1": {**pr, "head": o()["built_head"]}})):
+    # Direct measure() calls bypass launch(), which normally replaces the previous run's stop.
+    with patch.dict(measure.HALTS, {"budget": measure.Halted()}), \
+            patch.object(measure.oneshot_publish, "published", lambda repo: oneshot_spec.saved(repo, oneshot={
+                "pr1": {**pr, "head": o()["built_head"]}})):
         yield tree, sent
     oneshot_needs.stored("budget", ENV, None)
 
@@ -255,8 +257,9 @@ except urllib.error.HTTPError:
         oneshot._workers["spec:budget"].join(30)
         assert [m["status"] for m in o()["measures"]] == ["stale", "passed"], o().get("stopped")
         assert not o().get("measure_fails") and not o().get("working")
-        assert [status for _, status, _ in calls] == [402, 200, 402, 200, 402, 200, 200]
-        assert all(calls[a][2] != calls[b][2] for a, b in [(0, 1), (2, 3), (4, 6)])
+        # The successful startup probe now runs once in auto and once in dev.
+        assert [status for _, status, _ in calls] == [402, 200, 200, 402, 200, 402, 200, 200]
+        assert all(calls[a][2] != calls[b][2] for a, b in [(0, 1), (1, 2), (3, 4), (5, 7)])
 
 
 def test_rotation_in_the_queue_honours_a_manual_stop_before_relaunch(at_measure):
@@ -724,6 +727,48 @@ def test_a_failed_episode_stops_there_the_next_measurement_starts_from_it_and_a_
     assert sorted(run["clips"]) == ["first.wav", "second.wav"] and measure.next_mode(o()) == "owner"
 
 
+def test_manual_stages_chain_before_any_full_measurement(at_measure):
+    tree, _ = at_measure
+    plan = json.loads((tree / ".wiki/measure.json").read_text(encoding="utf8"))
+    stages = ["read", "parse", "check"]
+    plan["chapters"] = [dict(id=k, title="단계 확인", owns=[k+".txt"], episode="total",
+                             artifacts=[dict(kind="text", path=f"stages/{k}/intermediate/value.txt")],
+                             stage_command=plan["measure"]["command"], cache_key_inputs=["BUDGET_URL"],
+                             metrics=["total_ok"] if i == 2 else [], depends_on=stages[max(i-1, 0):i])
+                        for i, k in enumerate(stages)]
+    write(tree, ".wiki/measure.json", json.dumps(plan, ensure_ascii=False))
+    for k in stages:
+        write(tree, k + ".txt", k)
+    write(tree, "measure.py", SCRIPT.split('eid =')[0] + """
+key = os.environ["ONESHOT_CHAPTER_ID"]
+inputs = json.loads(os.environ["ONESHOT_STAGE_IN"])
+upstream = {"parse": "read", "check": "parse"}.get(key)
+if upstream:
+    entry = inputs[upstream]
+    assert entry.startswith("checkpoints/")
+    folder = pathlib.Path(os.environ["ONESHOT_STAGE_CACHE_DIR"]) / entry
+    assert (folder / "intermediate/value.txt").read_text() == upstream
+stage = pathlib.Path(os.environ["ONESHOT_STAGE_OUT"]) / key / "intermediate"
+stage.mkdir(parents=True)
+(stage / "value.txt").write_text(key)
+(out / "chapters.json").write_text(json.dumps(dict(chapters=[dict(id=key, ok=True)])))
+(out / "report.json").write_text(json.dumps(dict(metrics={"total_ok": True} if key == "check" else {})))
+""")
+    git(tree, "add", "-A")
+    git(tree, "commit", "-m", "Isolate stages")
+    head = git(tree, "rev-parse", "HEAD").strip()
+    oneshot_spec.saved("budget", oneshot={"built_head": head})
+    given()
+    for key in stages:
+        measure.measure("budget", "auto", key)
+        test = o()["stage_tests"][-1]
+        assert test["chapter_id"] == key and test["stage_passed"], test
+    assert not o().get("measures") and not measure.measured(o(), head) and not measure.ready_for_review(o())
+    root = oneshot_spec.store("budget").folder / "stage-cache"
+    assert len(list((root / "checkpoints").glob("*/.stage-done"))) == 3
+    assert not list(root.glob("*/.stage-done"))
+
+
 def test_isolated_stage_runs_real_script_before_whole_regression(at_measure):
     tree, sent = at_measure
     plan = json.loads((tree / ".wiki/measure.json").read_text(encoding="utf8"))
@@ -755,7 +800,8 @@ rows.append(dict(id="check", ok=ok))
 (out / "report.json").write_text(json.dumps(dict(metrics=dict(total_ok=ok))))
 """)
     whole = []
-    for i, content in enumerate(("bad", "still bad", "fixed")):
+    # Seed the automatic handoff with a passing episode before breaking the dependent stage.
+    for i, content in enumerate(("fixed", "bad", "still bad", "fixed")):
         write(tree, "check.txt", content)
         git(tree, "add", "-A")
         git(tree, "commit", "-m", content)
@@ -764,17 +810,19 @@ rows.append(dict(id="check", ok=ok))
         if not i:
             given()
         with patch.object(measure, "whole", whole.append):
-            measure.measure("budget")
+            measure.measure("budget", "auto")
         last = o()["measures"][-1]
-        assert last.get("chapter_id") == ("check" if i else None), last
-        if i < 2:
+        assert last.get("chapter_id") == ("check" if i >= 2 else None), last
+        if not i:
+            assert last["status"] == "passed"
+        elif i < 3:
             assert last["status"] == "failed" and not whole and "Repair this upstream chapter first: check" in sent[-1][2]
         else:
             assert last["status"] == "episodes" and whole == ["budget"]
     measure.measure("budget")
     assert o()["measures"][-1]["status"] == "passed" and measure.next_mode(o()) == "owner"
     measure.measure("budget", "auto", "check")
-    assert o()["stage_tests"][-1]["stage_passed"] and len(o()["measures"]) == 4
+    assert o()["stage_tests"][-1]["stage_passed"] and len(o()["measures"]) == 5
     assert measure.next_mode(o()) == "owner"
 
 

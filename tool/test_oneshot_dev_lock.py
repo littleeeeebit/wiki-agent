@@ -98,6 +98,36 @@ def test_desktop_skeleton(plan_only):  # noqa: F811
     skeleton(plan, halt)
 
 
+def test_desktop_skeleton_waits_only_while_starting(plan_only, monkeypatch):  # noqa: F811
+    from main import oneshot_serve_check as check
+
+    path, plan, _ = plan_only
+    plan["app"] = {}
+    halt = SimpleNamespace(data=path)
+    state = dict(ready=True, tasks=[], dev_ui=dict(ready=False))
+    file = path / "oneshot-state.json"
+    file.write_text(json.dumps(state), encoding="utf8")
+
+    def mounted(delay):
+        assert 0 < delay <= .2 and not state["dev_ui"]["ready"]
+        state["dev_ui"].update(ready=True, skeleton=dict(stages=True, artifacts=True, feedback=True))
+        file.write_text(json.dumps(state), encoding="utf8")
+
+    monkeypatch.setattr(check.time, "sleep", mounted)
+    skeleton(plan, halt)
+    assert state["dev_ui"]["ready"]
+    halt.finished = lambda: True
+    with pytest.raises(ValueError, match="프로그램이 끝났다"):
+        skeleton(plan, halt)
+    halt.is_set = lambda: True
+    with pytest.raises(ValueError, match="사람이 멈췄다"):
+        skeleton(plan, halt)
+    monkeypatch.setattr(check, "SKELETON_WAIT", 0)
+    file.unlink()
+    with pytest.raises(ValueError, match="dev_ui.ready"):
+        skeleton(plan, SimpleNamespace(data=path))
+
+
 def test_debug_placement():
     feature = {"id": "dev-debug", "class": "rarely", "name": "debug", "why": "advanced", "parts": ["dev-debug"]}
     for bad in ("every", "sometimes", "never"):

@@ -82,30 +82,53 @@ def start(spec, plan):
     return window
 
 
+def checked_start(spec, head):
+    tree = Path(spec["worktree"])
+    try:
+        plan = measure.planned(tree, spec, head)
+        if "app" not in plan and "serve" not in plan:
+            raise ValueError("이 빌드에는 개발자 점검 화면이 없습니다.")
+        if measure.specs.dirty(tree) or release.git(tree, "rev-parse", "HEAD").strip() != head:
+            raise ValueError("빌드한 커밋과 작업 폴더가 다릅니다.")
+        return start(spec, plan)
+    except (OSError, ValueError) as exc:
+        raise HTTPException(409, str(exc)) from None
+
+
 @router.post("/dev-ui/open")
 @measure.in_lane
 def launch(repo: str, body: Open | None = None):
-    with oneshot._lock:
-        spec = oneshot_spec.spec_of(repo)
-        o = spec["oneshot"]
-        head = o.get("built_head")
-        if not head or body and body.head and body.head != head:
-            raise HTTPException(409, "현재 빌드를 다시 확인해 주세요.")
-        if runtime.stopping.is_set() or o.get("working") and o["working"] != "measure":
-            raise HTTPException(409, "빌드가 끝난 뒤 점검 창을 열어 주세요.")
-        if o.get("working") == "measure" or repo in sessions or repo in windows:
-            return {**status(repo), "head": head, "already_running": True,
-                    "attached_to_measurement": o.get("working") == "measure"}
-        tree = Path(spec["worktree"])
-        try:
-            plan = measure.planned(tree, spec, head)
-            if "app" not in plan and "serve" not in plan:
-                raise ValueError("이 빌드에는 개발자 점검 화면이 없습니다.")
-            if measure.specs.dirty(tree) or release.git(tree, "rev-parse", "HEAD").strip() != head:
-                raise ValueError("빌드한 커밋과 작업 폴더가 다릅니다.")
-            window = start(spec, plan)
-        except (OSError, ValueError) as exc:
-            raise HTTPException(409, str(exc)) from None
+    expected = body and body.head
+    for waited in (False, True):
+        with oneshot._lock:
+            spec = oneshot_spec.spec_of(repo)
+            o = spec["oneshot"]
+            head = o.get("built_head")
+            if not head or expected and expected != head:
+                raise HTTPException(409, "현재 빌드를 다시 확인해 주세요.")
+            working = o.get("working")
+            if runtime.stopping.is_set() or (not waited and working and working != "measure"):
+                raise HTTPException(409, "빌드가 끝난 뒤 점검 창을 열어 주세요.")
+            if repo in sessions or repo in windows:
+                return {**status(repo), "head": head, "already_running": True}
+            if not working:
+                window = checked_start(spec, head)
+                break
+            if waited:
+                raise HTTPException(409, "실측이 아직 끝나지 않았거나 다른 작업이 시작되었습니다. 잠시 뒤 다시 시도해 주세요.")
+            expected = head
+            halt = measure.HALTS.get(repo)
+            worker = oneshot._workers.get(oneshot_spec.store(repo).key)
+            if halt:
+                halt.owner_stop = True
+                halt.flag()
+        # The worker takes the same lock to save the interrupted measurement.
+        if halt:
+            halt.settled()
+        if worker and worker.is_alive():
+            worker.join(60)
+            if worker.is_alive():
+                raise HTTPException(409, "실측 종료를 기다리는 시간이 초과되었습니다. 잠시 뒤 다시 시도해 주세요.")
     window["ready"].wait()
     if window.get("error"):
         raise HTTPException(409, window["error"])
@@ -169,16 +192,14 @@ def feedback(repo: str, request: Request, background: BackgroundTasks, body: Fee
         n, _, completed = chapters.validate_target(repo, None, body.chapter_id, body.episode_id)
         case = body.model_dump()
         n = n or latest(o).get("n")
-        attached = entry["public"]["attached_to_measurement"]
         action = "interrupting_measure" if o.get("working") == "measure" else "queued"
         if o.get("stage") == "measure" and not oneshot_tell.parked(spec):
             action = "repair_started"
 
         def save():
-            record_case(spec, case, n, not attached and completed == o["built_head"])
+            record_case(spec, case, n, o.get("working") != "measure" and completed == o["built_head"])
             # Send the response before closing the product that relayed this request.
-            if not attached:
-                background.add_task(close, repo, entry)
+            background.add_task(close, repo, entry)
 
         receipt = oneshot_tell.reported_structured(repo, case, save, background)
         return dict(ok=True, focus_case_id=case["id"], chapter_id=body.chapter_id, action=receipt.get("action", action))

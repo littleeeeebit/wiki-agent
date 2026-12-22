@@ -33,7 +33,7 @@ SLICE_FIELDS = frozenset({
     "stage", "working", "stopped", "inflight", "attempts", "owner_note", "owner_watch", "turn_head", "sent_refusal",
     "last_diagnosis", "dev_ui", "last_build_retry", "defects_pending", "tests_head", "built_head", "contract", "cases", "runner", "runner_root",
     "gate", "smoke", "regression", "verify", "reviews", "review", "answers", "rulings", "conflicts", "refused", "replacing",
-    "replaced", "later", "owed", "fix", "run_cases", "measures", "stage_tests", "cut_measures",
+    "replaced", "later", "owed", "fix", "run_cases", "measures", "stage_tests", "cut_measures", "dev_ui_repair",
     "measure", "measure_fails", "measure_fails_seen",
     "measure_restart_after", "episode_from", "evidence_return", "fixture_from", "retell_to", "defect", "review_key",
     "tell_pending", "pr", "merge", "head", "slice_base", "base", "branch", "worktree", "paused",
@@ -185,7 +185,7 @@ def reading(spec: dict) -> dict:
     o, s = spec.get("oneshot") or {}, current(spec)
     if not s:
         return o
-    return {**o, "tests_head": s.get("tests_head") or "", "built_head": s.get("head") or "",
+    return {**o, "dev_ui_repair": s.get("dev_ui_repair"), "tests_head": s.get("tests_head") or "", "built_head": s.get("head") or "",
             "contract": [str(f) for f in s.get("contract") or []], "cases": list(s.get("cases") or []),
             "reviews": list(s.get("reviews") or []), "answers": list(s.get("answers") or []),
             "rulings": dict(s.get("rulings") or {}), "measures": measures(spec), "verify": dict(s.get("verify") or {})}

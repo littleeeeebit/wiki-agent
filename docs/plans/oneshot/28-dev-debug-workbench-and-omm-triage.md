@@ -6,22 +6,40 @@ handoff between measurement and repair.
 
 ## Inspect the measured product
 
-Active multi-stage plans declare chapters with owned sources and intermediate
-artifacts. The product exposes a developer workbench through an embedded PC
-screen or a local web route. The build checks the declared stage list,
-artifact viewer and feedback control. A completed episode must also provide
-the chapter manifest and real evidence. A missing contract sends the next
-measurement through plan repair. Completed historical runs remain readable.
+Active multi-stage plans declare chapters, owned sources and intermediate
+artifacts. Neither `ONESHOT_MEASURE=auto` nor `ONESHOT_MEASURE=owner` sets
+`ONESHOT_DEV_UI=1` or feedback credentials. In both modes the product must
+never mount the workbench or include `dev_ui` in `oneshot-state.json`.
 
-The host owns the process tree. Opening inspection during measurement
-attaches to the running product. A standalone session starts the product
-without its measuring script. Closing it, starting a new measurement or build,
-and shutting down the server retire the session. The workbench reads live
-stage outputs and the most recent retained measurement, including a cut.
-Run zero selects live evidence during measurement. The host checks file
-paths, types and sizes and masks private text before serving or keeping it.
-A cut preserves completed checkpoints separately from reusable stage inputs.
-Only the normal measurement checks can authorize reuse.
+The host runs `serve_check` in `auto` first, including a second desktop
+start to detect repeated setup. Only then does it check the workbench in
+`ONESHOT_MEASURE=dev` with `ONESHOT_DEV_UI=1`. The same flags apply to
+`POST /dev-ui/open`. Choosing [개발자 점검 창 열기] stops an active measurement
+and waits for teardown before opening a standalone window. Inspection never
+attaches to a measurement. Closing the window, starting a measurement or
+build, or shutting down the server retires the session.
+
+Without an embedded `ONESHOT_DEV_LOCK_HASH`, development opens directly
+without a PIN. Mount and wire visible DOM controls for `dev-ui:stages`,
+`dev-ui:artifacts` and `dev-ui:feedback` on the local web route or embedded
+desktop screen. Only after those controls work may the desktop product
+report `dev_ui.ready=true` and `dev_ui.skeleton` with all three keys true
+in `oneshot-state.json`.
+
+Full measurements (`measure.command`) may emit `chapters.json` and real
+`stages/<id>/intermediate/` files as each stage finishes. Both are required
+for standalone tests (`ONESHOT_CHAPTER_ID`). The host checks paths, types
+and sizes and masks private text. Run zero shows live results or the latest
+record on the built revision, including other standalone artifacts since
+the last full or interrupted measurement.
+
+`ONESHOT_STAGE_IN` maps each dependency ID to a relative path under
+`ONESHOT_STAGE_CACHE_DIR`. Reject absolute paths and `..` components.
+Read `<ONESHOT_STAGE_CACHE_DIR>/<entry>/intermediate/` read-only.
+Automatic repairs use only verified `<sha256>` entries. Standalone tests
+can also use passing `checkpoints/<sha256>` entries. A cut preserves
+evidence without authorizing reuse. Standalone tests never count toward
+measurement approval or review.
 
 ## Report a defect
 
@@ -31,7 +49,9 @@ feedback. A report carries the symptom and optionally an episode, time
 range, query, items, artifact path and chapter. The host saves a focused
 case, pins an explicit chapter within the active slice and records the
 report in the defect queue. Automatic measurement never waits for approval.
-A report interrupts the measurement and follows the existing repair handoff.
+After an ordinary workbench repair the host reruns just the reported
+stage if its command, inputs and upstream cache are ready. Otherwise it
+waits for developer inspection. The owner can start a full measurement.
 
 ## Locate the first bad boundary
 
@@ -42,7 +62,9 @@ revision even if a different revision is now being repaired.
 
 For an unassigned symptom or owner rejection the agent inspects dependencies
 first. The server checks the diagnosis against the graph, retained files
-and changed paths. Final verification requires all preceding stages to
+and changed paths. Fix the first faulty node and any shared or dependent
+code needed to resolve the cause. List every edit in `owns_touched`,
+including changes across node boundaries. Final verification requires all preceding stages to
 pass. If two causes remain plausible the agent must ask the owner with
 evidence before changing code. The latest diagnosis appears alongside
 the chapter inspector.
@@ -50,8 +72,7 @@ the chapter inspector.
 ## Keep the workbench in the shipped product
 
 The split reserves `dev-debug` as a rarely used feature under advanced
-settings. The first screen cannot contain it. Development and measurement
-open directly. Release packaging requires an owner PIN in Windows
+settings. The first screen cannot contain it. Release packaging requires an owner PIN in Windows
 Credential Manager. A fresh salt and 600,000 PBKDF2-HMAC-SHA256 rounds
 produce the verifier supplied through `ONESHOT_DEV_LOCK_HASH`. The product
 must verify the PIN before mounting the release workbench. Changing the

@@ -111,7 +111,8 @@ def test_contract_rewrite_adds_shared_provider_keys_to_the_running_sheet(monkeyp
     monkeypatch.setattr(needs.release, "secret_read", values.get)
     monkeypatch.setattr(needs.release, "secret_write", values.__setitem__)
     monkeypatch.setattr(needs, "kept", lambda repo: [])
-    at("measure", working="retell", tell_pending=[{"text": "Add both providers", "stage": "measure", "contract": True}])
+    at("measure", working="retell", dev_ui_repair=dict(source="dev_ui", chapter_id="parse"),
+       tell_pending=[{"text": "Add both providers", "stage": "measure", "contract": True}])
     first = {"id": "N8", "kind": "secret", "env": "OPENAI_API_KEY", "what": "OpenAI"}
     second = {"id": "N9", "kind": "secret", "env": "GEMINI_API_KEY", "what": "Gemini"}
     call = {"id": "X4", "target": "Embeddings", "does": "embed", "failure": "stop", "depends_on": ["R1", "P1"],
@@ -120,6 +121,7 @@ def test_contract_rewrite_adds_shared_provider_keys_to_the_running_sheet(monkeyp
     monkeypatch.setattr(oneshot, "turned", lambda store, role, system, text, names, check, *a, **kw: check(delta, 1))
     monkeypatch.setattr(oneshot_spec, "design_committed", lambda *a: "d" * 40)
     assert oneshot_tell.rewritten("budget")[0] == "tests"
+    assert o()["dev_ui_repair"] is None
     view = oneshot_spec.status("budget")
     assert [(n["id"], n["calls"], n["given"]) for n in view["needs"]] == [
         ("N8", ["X4", "X10"], False), ("N9", ["X10"], False)]

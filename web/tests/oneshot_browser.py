@@ -1304,6 +1304,7 @@ def measurement():
         expect(panel.locator("g[data-node=output] .detail-hint")).to_have_count(0)
         expect(panel.locator("path[data-from=first][data-to=output]")).to_have_css("stroke-width", "3.6px")
         assert chapter_reads[-1] == "4", chapter_reads
+        expect(board.get_by_role("button", name="개발자 점검 창 열기", exact=True)).to_be_disabled()
         expect(panel).to_contain_text("음성 누락")
         panel.get_by_text("최근 진단", exact=False).click()
         expect(panel.get_by_text("원본에 음성이 없습니다.")).to_be_visible()
@@ -1377,6 +1378,7 @@ def measurement():
             expect(first).to_have_attribute("data-state", "root_cause")
             expect(first).to_be_visible()
             assert chapter_reads[-1] == "22"
+            expect(board.get_by_role("button", name="개발자 점검 창 열기")).to_have_count(0)
             views["measure-demo"]["measure"] = {**stopped, "runs": [], "plan": None}
             page.evaluate("window.dispatchEvent(new Event('spec-changed'))")
             expect(panel).to_have_count(0)
@@ -1432,6 +1434,12 @@ def measurement():
         assert posted[-1] == ("measure/inputs/M1", {"value": "123.apps.googleusercontent.com", "head": head,
                                                     "env": "GOOGLE_CLIENT_ID", "kind": "secret"}), posted
         expect(box).to_have_value("")
+        for ts in (1, 2):
+            views["measure-demo"]["measure"]["stage_test"] = dict(head=head, ts=ts, chapter_id="first", stage_passed=True)
+            with page.expect_response(lambda response: response.url.endswith("/chapters")):
+                page.evaluate("window.dispatchEvent(new Event('spec-changed'))")
+            expect(board).to_contain_text("최근 단독 테스트")
+        views["measure-demo"]["measure"].pop("stage_test")
         # The server starts a measurement of its own while this screen polls nothing (it last read an idle run):
         # the feed's announcement alone takes the start button away, and gives it back when that run ends. A read
         # of the idle run sent just before, answering late, never brings the button back over the newer one.
@@ -1444,6 +1452,7 @@ def measurement():
                                                        "cut": time.time() + 900, "ended": False}
         page.evaluate("window.dispatchEvent(new Event('spec-changed'))")
         expect(page.get_by_role("region", name="실측 중")).to_be_visible()
+        expect(board.get_by_role("button", name="실측 멈추고 개발자 점검 창 열기")).to_be_enabled()
         expect(start).to_have_count(0)
         # The screen has had the idle answer once its body is read and the app's handler after it has run: marked
         # a task after the parse (the handler is a microtask on it), then two frames for React to commit.

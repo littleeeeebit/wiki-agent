@@ -186,6 +186,12 @@ def automatic(plan, observed):
     return rows
 
 
+def newest(o, *groups, chapter_id=None):
+    return max((r for group in groups for r in o.get(group) or [] if r.get("head") == o.get("built_head")
+                and (chapter_id is None or r.get("chapter_id") == chapter_id)),
+               key=lambda r: r.get("ts", 0), default=None)
+
+
 def run_folder(base, record):
     folder = record.get("folder")
     try:
@@ -295,12 +301,12 @@ def stage_artifacts(base, chapter, result, hide):
 
 
 def checkpoints(output, plan, episode, target, hide):
-    if not plan.get("dev_ui"):
+    if not (plan.get("dev_ui") and target):
         return ""
     manifest = results(output)
     for row in plan["chapters"]:
         key = row["id"]
-        if row.get("episode") != episode or target and key != target or not row.get("artifacts"):
+        if row.get("episode") != episode or key != target or not row.get("artifacts"):
             continue
         item = manifest.get(key, {})
         if not any(stage_artifacts(output, row, item, hide)) or not isinstance(item.get("ok"), bool):

@@ -227,7 +227,8 @@ def prepare_stages(spec, tree, store, env, plan, record, requested):
     if record["mode"] == "auto" and any(r.get("stage_command") for r in plan.get("chapters", [])):
         try:
             keys = stages.keys(specs.tracked_blobs(tree, head), plan, spec["oneshot"], env)
-            cache = stages.prepare(plan, store.folder, keys, requested or repair_target(spec, store.folder))
+            cache = stages.prepare(plan, store.folder, keys, requested or repair_target(spec, store.folder),
+                                   manual=bool(requested))
         except (OSError, ValueError, KeyError, HTTPException):
             pass  # Missing optional cache evidence falls back to the normal measurement.
     plan = pipeline_map.bound(specs.SPECS, spec, head, plan)
@@ -235,7 +236,7 @@ def prepare_stages(spec, tree, store, env, plan, record, requested):
         plan = stages.narrow(plan, record, cache, bool(requested))
     elif requested:
         record.update(manual=True, chapter_id=requested, status="failed",
-                      error="앞단 캐시가 없거나 입력이 바뀌었습니다. 전체 실측을 먼저 실행하세요.")
+                      error="앞단 단계의 캐시가 없거나 코드·입력이 바뀌었습니다. 앞단 단계를 먼저 단독 테스트하거나 전체 실측을 실행하세요.")
         save_stage(spec["repo"], store, record)
         return None
     return plan, cache
@@ -337,7 +338,6 @@ def measure(repo: str, mode: str | None = None, chapter_id: str | None = None) -
         try:
             with gpu_queue.launched(f"measure {n}", halt, floor=how != "owner", ram_gb=None if how == "owner" else ram or None,
                                     ahead=lambda wait: RUNNING[repo].update(gpu=wait)) as holder, \
-                    oneshot_dev_session.session(now, plan, env, hide, raw, True, store.folder), \
                     product.started(now, plan, tree, env, halt, raw / "serve.log", hide, how,
                                     (passed or {}).get("build"), holder=holder, desktop=episode_desktop) as build:
                 if build:   # the frozen copy measured: the owner's measurement starts this one, never a new one
@@ -881,6 +881,8 @@ def start(repo: str, body: Start) -> dict:
         spec, plan, broken = measuring(repo, plan_needed=False)
         o = spec["oneshot"]   # a measurement stopped (a wrong input, a restart) starts again from here
         last = (o.get("measures") or [None])[-1]
+        if o.get("dev_ui_repair"):
+            spec = oneshot_spec.saved(repo, oneshot={"dev_ui_repair": None})
         if broken:   # the committed plan no longer holds: only the build agent can fix it
             then = repair(repo, {"broken": broken}, "plan")
         elif o.get("defects_pending"):   # defects the owner saw in this build are repaired before it is measured again
@@ -890,8 +892,7 @@ def start(repo: str, body: Start) -> dict:
             # Older servers parked a repaired build here even after the owner had approved.
             to_review(repo, o["measures"])
             then = lambda: oneshot_build.review_module().begin(repo)  # noqa: E731
-        elif last and last["head"] == o["built_head"] and last["n"] != o.get("measure_restart_after") and (
-                last["status"] == "failed" and not last.get("input_error") or kept_input(o, last)):
+        elif needs_repair(o, last):
             # The capped failure, or an input the owner kept as it was, goes to the build agent, never measured again;
             # an input an earlier version disputed at its cap is measured again, so the owner is asked about it.
             if body.n != last["n"]:   # a screen that never showed this result: the owner answers it first
@@ -904,6 +905,11 @@ def start(repo: str, body: Start) -> dict:
     if then:   # the build agent's turn goes after the lock is let go
         then()
     return oneshot_spec.view(oneshot_spec.spec_of(repo))
+
+
+def needs_repair(o, last):
+    return last and last["head"] == o["built_head"] and last["n"] != o.get("measure_restart_after") and (
+        last["status"] == "failed" and not last.get("input_error") or kept_input(o, last))
 
 
 def kept_input(o: dict, last: dict) -> bool:   # `last` called an input wrong, and none changed since it

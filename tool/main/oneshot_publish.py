@@ -358,6 +358,45 @@ def begin(repo: str) -> None:
         oneshot_spec.store(repo).stop("restart", "서버가 꺼지는 중이라 PR #1 을 올리지 못했다")
 
 
+def retest_plan(spec, chapter_id, measure):
+    stages = measure.stages
+    o = spec["oneshot"]
+    tree, head = Path(spec["worktree"]), o["built_head"]
+    plan = measure.planned(tree, spec, head)
+    if not any(r["id"] == chapter_id and r.get("stage_command") for r in plan.get("chapters", [])):
+        return None
+    if not all(measure.has(spec, x) for x in plan["inputs"]):
+        return None
+    env, _ = measure.env_of(spec, plan)
+    keys = stages.keys(specs.tracked_blobs(tree, head), plan, o, env)
+    folder = oneshot_spec.store(spec["repo"]).folder
+    if stages.prepare(plan, folder, keys, chapter_id, manual=True).get("target"):
+        return plan
+    return None
+
+
+def after_feedback(repo, pr, measure):
+    with oneshot._lock:
+        spec = oneshot_spec.spec_of(repo)
+        o = oneshot_slice.reading(spec)
+        repair = o.get("dev_ui_repair")
+        if not repair:
+            return
+        oneshot_spec.saved(repo, oneshot={"dev_ui_repair": None})
+        if o.get("stage") != "measure" or o.get("working") or o.get("stopped"):
+            return
+        chapter_id = repair.get("chapter_id")
+        try:
+            if chapter_id and (plan := retest_plan(spec, chapter_id, measure)):
+                measure.launch(repo, spec, plan, chapter_id=chapter_id)
+                work.notice(f"PR #{pr['number']} 초안 · {chapter_id} 단독 재검증 시작", f"{repo} · 수정한 단계만 단독 테스트합니다")
+                return
+        except (OSError, ValueError, KeyError, HTTPException):
+            pass  # Unavailable inputs or a changed plan leave inspection to the owner.
+        work.notice(f"PR #{pr['number']} 초안 · 수정 완료 (개발자 점검 대기)",
+                    f"{repo} · 개발자 점검 창에서 확인하거나 원하는 단계를 테스트하세요")
+
+
 def publish(repo: str) -> None:
     try:
         pr = published(repo)
@@ -374,6 +413,8 @@ def publish(repo: str) -> None:
         work.notice(f"PR #{pr['number']} 초안 · 리뷰를 시작한다", f"{repo} · 게이트와 스모크로 확인하는 조각이다")
         return
     from . import oneshot_measure   # it imports this module
+    if not oneshot_slice.current(spec).get("resume_slice") and oneshot_slice.reading(spec).get("dev_ui_repair"):
+        return after_feedback(repo, pr, oneshot_measure)
     try:   # the server measures by itself at once (plan 13): the owner is called once a machine has nothing to find
         oneshot_measure.start(repo, oneshot_measure.Start(head=oneshot_slice.reading(spec).get("built_head")))
     except HTTPException as exc:   # an input not given yet, or the run moved on: the owner's `[실측 시작]` starts it
