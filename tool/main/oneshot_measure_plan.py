@@ -49,15 +49,21 @@ def resources(source: dict) -> dict:
     return {"resources": limits}
 
 
-def slice_scope(spec: dict, o: dict) -> tuple[set, dict, dict]:
-    """The requirements, design and slice record a plan is judged for: the active slice's own part, or the whole
-    design of an unsliced run (`26-pipeline-pr-slices.md`, "The slice plan in S3")."""
+def slice_scope(spec: dict, o: dict) -> tuple[set[str], dict, dict, dict]:
+    """A rescued slice may retain the checkpoint's full plan, but owes only its own checks."""
 
     slice_ = oneshot_slice.current(spec)
-    if not slice_:
-        return {str(r["id"]) for r in spec.get("requirements") or []}, o.get("design") or {}, {}
-    design, part_reqs = oneshot_slice.part(spec)
-    return {str(r["id"]) for r in part_reqs}, design, slice_
+    allowed_design = slice_design = o.get("design") or {}
+    reqs = spec.get("requirements") or []
+    if slice_:
+        slice_design, part_reqs = oneshot_slice.part(spec)
+        if not o.get("rescue"):
+            allowed_design, reqs = slice_design, part_reqs
+    return {str(r["id"]) for r in reqs}, allowed_design, slice_design, slice_
+
+
+def outside_ids(design: dict) -> set[str]:
+    return {str(x["id"]) for x in design.get("outside") or []}
 
 
 def no_measure(slice_: dict) -> bool:
@@ -316,11 +322,10 @@ def checked(value, spec: dict, path: Path) -> dict:
     serving = [s.get("metrics") for s in during]
     if not all(isinstance(ids, list) and ids and all(isinstance(i, str) for i in ids) for ids in serving):
         raise ValueError("during 의 단계마다 `metrics` 에 그 단계가 있어야 잴 수 있는 측정값 id 를 적는다")
-    # The plan is judged for the active slice (`26-pipeline-pr-slices.md`, "The slice plan in S3"): its own
-    # requirements, outside calls, planned tests and deferred checks; the whole design for an unsliced run.
-    reqs, design, slice_ = slice_scope(spec, o)
-    calls = {str(x["id"]) for x in design.get("outside") or []}
-    basis_ids = reqs | {str(a["id"]) for a in design.get("assumptions") or []}
+    allowed_reqs, allowed_design, slice_design, slice_ = slice_scope(spec, o)
+    allowed_calls = outside_ids(allowed_design)
+    allowed_basis = allowed_reqs | {str(a["id"]) for a in allowed_design.get("assumptions") or []}
+    required_calls = outside_ids(slice_design)
     metrics, covered = [], set()
     for n, m in enumerate(value.get("metrics") or []):
         where = f"metrics[{n}]"
@@ -329,9 +334,9 @@ def checked(value, spec: dict, path: Path) -> dict:
         if not isinstance(m.get("what"), str) or not m["what"].strip():
             raise ValueError(f"{where} {m['id']}: `what` 이 비었다")
         rq, cl = m.get("requirements"), m.get("calls", [])
-        if not isinstance(rq, list) or not rq or not set(map(str, rq)) <= reqs:
+        if not isinstance(rq, list) or not rq or not set(map(str, rq)) <= allowed_reqs:
             raise ValueError(f"{where} {m['id']}: `requirements` 는 이 값이 재는 요구 번호의 목록이다")
-        if not isinstance(cl, list) or not set(map(str, cl)) <= calls:
+        if not isinstance(cl, list) or not set(map(str, cl)) <= allowed_calls:
             raise ValueError(f"{where} {m['id']}: `calls` 는 설계의 바깥 호출 번호(X1 …)의 목록이다")
         bound = m.get("pass")
         if not isinstance(bound, dict) or not isinstance(bound.get("op"), str) or bound["op"] not in OPS \
@@ -352,9 +357,9 @@ def checked(value, spec: dict, path: Path) -> dict:
         raise ValueError(f"during 단계가 적은 측정값 {', '.join(stray)} 은 person: true 인 측정값이 아니다")
     if unserved := sorted(person - {i for ids in serving for i in ids}):
         raise ValueError(f"person: true 인 측정값 {', '.join(unserved)} 을 재게 하는 during 단계가 없다")
-    excluded_calls = excluded_calls_of(value.get("excluded_calls"), calls, covered, basis_ids)
+    excluded_calls = excluded_calls_of(value.get("excluded_calls"), allowed_calls, covered, allowed_basis)
     excluded = {e["call"] for e in excluded_calls}
-    if missing := sorted(calls - covered - excluded):
+    if missing := sorted(required_calls - covered - excluded):
         raise ValueError(f"실측이 닿지 않는 바깥 호출이 있다: {', '.join(missing)} — 측정값의 `calls` 에 넣어 진짜로 부르거나, "
                          "승인 설계 근거가 있으면 `excluded_calls` 에 적는다")
     declared_episodes = value.get("episodes") or []
@@ -364,7 +369,7 @@ def checked(value, spec: dict, path: Path) -> dict:
         raise ValueError("측정값이 없는 조각의 `episodes` 는 비운다 — `metrics` 가 비면 재는 에피소드도 없다")
     else:
         episodes = []
-    if missing := set(due_cases(o, design, slice_).values()) - {e["id"] for e in episodes}:
+    if missing := set(due_cases(o, slice_design, slice_).values()) - {e["id"] for e in episodes}:
         raise ValueError("실측 후 계약 검사에 필요한 에피소드가 없다: " + ", ".join(sorted(missing)))
     if reserved := sorted({n["env"] for _, n in oneshot_needs.secret_needs(spec)
                            if n["env"].upper() in (*DEV_ENV, "ONESHOT_DEV_LOCK_HASH", product.MODE, product.EPISODE, "ONESHOT_EVIDENCE_DIR",
@@ -408,7 +413,7 @@ def checked(value, spec: dict, path: Path) -> dict:
         listen = listened(common, bool(value.get("clips")), inputs)
     watch = watched_plan(value.get("watch"), bool(value.get("clips")), {e["id"] for e in episodes})
     evaluations(episodes, declared_episodes, watch, listen, o.get("ai_eval", "auto"))
-    if inspected(o, design, slice_):
+    if inspected(o, slice_design, slice_):
         if [e["id"] for e in episodes if e["id"] in AD_SCENARIOS] != AD_SCENARIOS:
             raise ValueError("M10 검수 순서를 확인하세요 — " + ", ".join(AD_SCENARIOS))
         for e in episodes:
@@ -416,7 +421,7 @@ def checked(value, spec: dict, path: Path) -> dict:
                 raise ValueError(f"{e['id']}: 실측 후 검사 전에 M10에 검수 결과를 반환하려면 evaluation.inspection=ad가 필요합니다")
     return {**launch, **defaults, **chapters, **workbench(value, spec, chapters, desktop), "measure": {"command": measure["command"].strip()}, "episodes": episodes, "smoke": smoke,
             "inputs": inputs, "during": during, "metrics": metrics, "clips": bool(value.get("clips")),
-            **pre_measure(value, design, inputs, calls, reqs, path, tools),
+            **pre_measure(value, allowed_design, inputs, allowed_calls, allowed_reqs, path, tools),
             **({"excluded_calls": excluded_calls} if excluded_calls else {}),
             **({"listen": listen} if listen else {}),
             **({"watch": watch} if watch else {})}

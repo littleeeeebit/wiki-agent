@@ -21,8 +21,8 @@ from pathlib import Path
 
 # The design's item kinds that rest on a slice's own items: a flow uses its endpoints, a planned test names the
 # endpoint or module it checks, an outside call is made by its endpoint, an assumption explains a requirement. A
-# core design also has endpoints (`api`) that rest on its modules. A core's outside calls are not here: its modules
-# reach them through `calls`, and their `depends_on` names only requirements, which any slice may share.
+# core design also has endpoints (`api`) that rest on its modules. Core outside calls are selected separately
+# because a shared assumption can link otherwise unrelated calls.
 RESTING = ("flows", "tests", "assumptions", "outside")
 CORE_RESTING = ("tests", "assumptions", "api")
 SCREEN = "screen"   # the lane's word for the screen lane, whose view shows the run's own record and its `screen`
@@ -464,7 +464,20 @@ def _closure(design: dict, by_id: dict, under: dict, s: dict) -> tuple[set[str],
     if "tests" in s:
         resting -= {t["id"] for t in design.get("tests", [])}
         resting.update(s["tests"])
+    if "modules" in design:
+        resting.update(_core_calls(design, by_id, s, items | resting))
     return items, needs, resting
+
+
+def _core_calls(design: dict, by_id: dict, s: dict, known: set[str]) -> set[str]:
+    """Explicit tests select calls first. Only measured requirements still uncovered select all matching calls."""
+    outside = {x["id"]: set(x.get("depends_on") or []) for x in design.get("outside", [])
+               if isinstance(x, dict) and x.get("id")}
+    explicit = {d for t in s.get("tests", []) for d in by_id.get(t, {}).get("depends_on") or [] if d in outside}
+    missing = {r for r in (s.get("verify") or {}).get("measure") or [] if r.startswith("R")}
+    for call in outside.keys() & (known | explicit):
+        missing -= outside[call]
+    return explicit | {call for call, deps in outside.items() if deps & missing}
 
 
 def _anchored(design: dict, kinds: tuple[str, ...], by_id: dict, known: set[str], needs: set[str]) -> set[str]:
