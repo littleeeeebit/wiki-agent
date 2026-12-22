@@ -51,7 +51,7 @@ from .oneshot_kept import (CLIPS, LAUNCHER, MAX_CLIPS, clips_of, committed, fres
 from .oneshot_measure_plan import (HEALTH, IID, MAX_MINUTES, MAX_SERVE_SECONDS, MID, OPS, PLAN,  # noqa: F401
                                    MAX_TEXT, checked, historical, planned, report_of, step_problem)
 from .oneshot_measure_episodes import TOLD, cut_text, last_cut, oneshot_state, set_aside, failure, failed_metrics  # noqa: F401
-from .oneshot_measurement_evidence import measured, next_mode, owner_approval, ready_for_review
+from .oneshot_measurement_evidence import measured, next_mode, owner_approval, pre_problem, ready_for_review
 from .oneshot_publish import commented
 from .oneshot_serve_check import serving
 from .oneshot_measure_stop import HALTS, Halted, disk_failed, halted
@@ -534,6 +534,18 @@ def save_stage(repo, store, record):
     oneshot_spec.saved(repo, oneshot={"stage_tests": tests, "working": None, "stopped": stopped})
 
 
+def resume_review(repo, store, o, runs):
+    if not measured({**o, "measures": runs}, o["built_head"]):
+        oneshot_spec.saved(repo, oneshot={"measures": runs})
+        store.stop("measure", "현재 빌드의 전체 실측 통과 기록이 필요하다")
+    elif why := pre_problem(oneshot_spec.spec_of(repo), store.folder):
+        oneshot_spec.saved(repo, oneshot={"measures": runs})
+        store.stop("measure", why, pre_measure=True)
+    else:
+        to_review(repo, runs)
+        return lambda: oneshot_build.review_module().begin(repo)
+
+
 def result(repo: str, store, record: dict, hide: dict[str, str] | None = None):   # `hide`: the report's mask
     """A measurement saved. One the owner must judge waits; a failure goes to the build agent up to the round cap,
     the run kept at the measurement; a wrong input stops for the owner, whose input it is (`give`, `start`)."""
@@ -556,12 +568,7 @@ def result(repo: str, store, record: dict, hide: dict[str, str] | None = None): 
         return lambda: whole(repo)
     if record["status"] == "passed":
         if owner_approval(o):
-            if not measured({**o, "measures": runs}, o["built_head"]):
-                oneshot_spec.saved(repo, oneshot={"measures": runs})
-                store.stop("measure", "현재 빌드의 전체 실측 통과 기록이 필요하다")
-                return None
-            to_review(repo, runs)
-            return lambda: oneshot_review.begin(repo)
+            return resume_review(repo, store, o, runs)
         oneshot_spec.saved(repo, oneshot={"measures": runs, "working": None, "measure_fails": 0, "episode_from": None})
         work.notice("자동 실측 통과 · 주인 실측을 기다린다", f"{repo} · [주인 실측 시작]을 누르면 " + (
             "통과한 PC 프로그램이 이 화면에 뜨고 소리가 난다" if record.get("build") else "사람이 필요한 항목까지 잰다"))
@@ -886,9 +893,11 @@ def start(repo: str, body: Start) -> dict:
             then = repair(repo, {"broken": broken}, "plan")
         elif o.get("defects_pending"):   # defects the owner saw in this build are repaired before it is measured again
             then = oneshot_tell.mend(repo)
-        elif ready_for_review(o) and body.n == last["n"]:
+        elif (ready_for_review(o) and body.n == last["n"]) or (plan.get("pre_measure") and not plan["episodes"]):
             # Older servers parked a repaired build here even after the owner had approved.
-            to_review(repo, o["measures"])
+            if why := pre_problem(spec, oneshot_spec.existing_folder(spec), plan):
+                raise HTTPException(409, why)
+            to_review(repo, o.get("measures") or [])
             then = lambda: oneshot_build.review_module().begin(repo)  # noqa: E731
         elif needs_repair(o, last):
             # The capped failure, or an input the owner kept as it was, goes to the build agent, never measured again;
@@ -950,6 +959,10 @@ def stop(repo: str) -> dict:
     return oneshot_spec.view(oneshot_spec.spec_of(repo))
 
 
+def approval_problem(spec, plan, last):
+    return oneshot_build.missing_evidence(spec["oneshot"], last) or pre_problem(spec, oneshot_spec.existing_folder(spec), plan)
+
+
 class Decision(BaseModel):
     head: str = ""
     n: int = 0   # the measurement the owner listened to: a later one, even of the same HEAD, is refused
@@ -974,7 +987,7 @@ def decide(repo: str, body: Decision) -> dict:
         if not last or last["head"] != o.get("built_head") or body.head != last["head"] or body.n != last["n"] \
                 or not waiting(last):
             raise HTTPException(409, "판정할 실측이 없다 — 다시 불러온다")
-        if body.approve and (why := oneshot_build.missing_evidence(o, last)):
+        if body.approve and (why := approval_problem(spec, plan, last)):
             raise HTTPException(409, why)
         if not body.approve and not note:
             raise HTTPException(400, "거절하려면 들은 것과 무엇이 틀렸는지 적는다")
@@ -1072,19 +1085,27 @@ def secret_changed(repo: str, env: str):   # the fields to put back if the store
     """A secret about to change by any route (these boxes, the R1 sheet, `forget`): a waiting result no longer ran
     with it. A running one is set aside when it ends, by `changes`, counted once the store changed."""
     o = (spec := oneshot_spec.spec_of(repo))["oneshot"]   # a changed value is measured again, never sent to the build
+    runs = o.get("pre_measures") or []
+    updated = [dict(r, status="stale", error="비밀 값이 바뀌었습니다.")
+               if r["status"] == "passed" and env in r["env_names"] else r for r in runs]
+    fields = {"pre_measures": updated} if updated != runs else {}
+    undo = {"pre_measures": runs} if fields else {}
     revision = {"ts": time.time()}
     try:   # one no measurement reads (`reads`) leaves the results and a dispute as they are
         _, plan = input_plan(spec)
         if env.upper() not in reads(spec, plan):
-            return {}
+            if fields:
+                oneshot_spec.saved(repo, oneshot=fields)
+            return undo
         for x in plan["inputs"]:
             if x["kind"] == "secret" and x["env"] == env:
                 revision.update(id=x["id"], env=env)
     except (KeyError, OSError, ValueError):   # no plan to read: taken as one it reads
         pass
     retire(spec, "비밀 값이 바뀌었다 — 이 결과는 판정하지 않고 다시 잰다", input_since=len(o.get("measures") or []),
-           smoke_revision=revision)
-    return {"measures": o.get("measures") or [], "input_since": o.get("input_since"), "smoke_revision": o.get("smoke_revision")}
+           smoke_revision=revision, **fields)
+    return {**undo, "measures": o.get("measures") or [], "input_since": o.get("input_since"),
+            "smoke_revision": o.get("smoke_revision")}
 
 
 oneshot_needs.INPUT_PLAN = input_plan

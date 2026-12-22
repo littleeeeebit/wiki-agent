@@ -348,6 +348,50 @@ and list every changed path in owns_touched.
       array of earlier episode IDs to rerun in plan order before the failed
       episode. A partial pass still requires a complete run on the fixed build.
 
+### Optional server-run evaluations before review
+
+Use top-level `pre_measure` for a separate evaluation the owner explicitly
+starts on the built HEAD, for example a paid evaluation against a golden
+dataset. Omit it when none is required.
+
+```json
+{"pre_measure":[{"id":"score","what":"검색 품질 평가","command":"python score.py {out}",
+ "env":["OPENAI_API_KEY","GEMINI_API_KEY"],"calls":["X10"],"requirements":["R29"],"minutes":15,
+ "artifacts":[{"id":"golden-dataset","path":"data/golden.jsonl","kind":"jsonl","required":true},
+              {"id":"eval-report","path":"scores.json","kind":"json"}]}]}
+```
+
+Give each evaluation and each of its files a unique id starting with an ASCII
+letter, then letters, digits, underscores or hyphens (64 characters total at
+most). Supply a Korean `what`, a checked command with one `{out}` in its final
+step, and an idle limit of 1–240 `minutes`. The same tool and optional
+`resources.ram_gb` rules apply as for episodes. The optional `calls` and
+`requirements` identify approved design calls and requirements. Evaluation
+calls provide no episode coverage. Keep a separately evaluated call such as
+X10 in `excluded_calls` with its approved basis when excluded from episodes.
+Every other call still needs a metric.
+
+List exactly the required project secret names in `env` (use [] for none).
+Each must be a design need or plan input of kind `secret`. The server reads
+these names from project Credential Manager alongside a minimal toolchain
+environment. Missing values block launch. Never load .env or use another
+Google key as fallback. No product, episode or developer session starts.
+Never run a `pre_measure` command in the build shell or add it to the
+contract gate, smoke or measurement command.
+
+Write UTF-8 `{out}/report.json` with `{"ok":true,"dataset_version":"v1",
+"summary":"평가 완료","metrics":{"accuracy":0.9}}`. Report failures with
+`ok: false` and `error` or `input_error`. Declare at least one artifact.
+Use safe slash-separated paths relative to `{out}`, plain UTF-8 files only,
+kind `json`, `jsonl` (one JSON value per line), `md`, `txt` or `csv`.
+Files default to required. Use `required: false` for optional evidence.
+Never print or write credentials. On every exit the server masks and keeps
+the report, log and timing file, valid artifacts and a manifest with byte
+counts and SHA-256 of the preserved files in the persistent stage store.
+Only exit 0 with literal true, no errors or watch failures and all required
+files valid passes. Review requires a pass for every entry on this build.
+Changing a listed secret requires a fresh evaluation.
+
 ### Pipeline chapters and isolated tests
 
 On new builds and repairs, upgrade existing scripts without changing the full measurement, tests or gates.

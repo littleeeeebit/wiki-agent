@@ -1,5 +1,10 @@
 """Owner approval and the current build's required measurement evidence."""
 
+import hashlib
+import stat
+from pathlib import Path
+
+from .oneshot_evidence_files import committed, plain, strict
 from . import oneshot_slice   # pure: the slice view of the design, no records
 
 
@@ -67,3 +72,76 @@ def next_mode(o: dict) -> str:
         return "auto"
     return "owner" if last and last.get("mode") == "auto" and last["status"] == "passed" \
         and last["head"] == o.get("built_head") and not missing_evidence(o, last) else "auto"
+
+
+def plan_revision(spec, head):
+    active = oneshot_slice.current(spec)
+    if active.get("resume_slice"):
+        return oneshot_slice.find(spec, active["slice"])["merge"]["commit"]
+    return head
+
+
+def pre_latest(o, head):
+    return {r["id"]: r for r in o.get("pre_measures") or [] if r["head"] == head}
+
+
+def pre_passes(o, head):
+    return [r for r in pre_latest(o, head).values() if r["status"] == "passed"]
+
+
+def preserved_file(root, n, item):
+    base = root / str(n) / "files"
+    file = base / item["path"]
+    try:
+        if not file.is_relative_to(base) or ".." in file.parts or not plain(file):
+            return None
+        for parent in file.parents:
+            if not plain(parent, stat.S_IFDIR):
+                return None
+            if parent == root:
+                break
+        with file.open("rb") as stream:
+            if file.stat().st_size == item["bytes"] and hashlib.file_digest(stream, "sha256").hexdigest() == item["sha256"]:
+                return file
+    except OSError:
+        return None
+
+
+def preserved(root, entry, run):
+    if not run or run["status"] != "passed":
+        return False
+    folder = root / str(run["n"])
+    if not plain(root, stat.S_IFDIR) or not plain(folder, stat.S_IFDIR):
+        return False
+    if not all(plain(folder / name) for name in ("report.json", "pre-measure.log", "pre-measure.log.times", "manifest.json")):
+        return False
+    if strict((folder / "manifest.json").read_text(encoding="utf-8")) != run:
+        return False
+    if hashlib.sha256((folder / "report.json").read_bytes()).hexdigest() != run["report_sha256"]:
+        return False
+    files = {item["id"]: item for item in run["artifacts"]}
+    for item in entry["artifacts"]:
+        if item.get("required", True):
+            kept = files.get(item["id"])
+            if not kept or kept["path"] != item["path"] or not preserved_file(root, run["n"], kept):
+                return False
+    return True
+
+
+def pre_problem(spec, folder, plan=None):
+    """Recheck on review entry too, including after a repair or a server restart."""
+    o = oneshot_slice.reading(spec)
+    head = o.get("built_head")
+    try:
+        if plan is None:
+            tree = Path(oneshot_slice.current(spec).get("worktree") or spec["worktree"])
+            data = committed(tree, plan_revision(spec, head), ".wiki/measure.json")
+            if data is None and not (tree / ".wiki/measure.json").exists() and not o.get("pre_measures"):
+                return ""  # Legacy approvals may predate a committed plan.
+            plan = strict((data or b"").decode("utf-8"))
+        latest = pre_latest(o, head)
+        missing = [e["id"] for e in plan.get("pre_measure", [])
+                   if not preserved(folder / "pre-measure", e, latest.get(e["id"]))]
+    except (AttributeError, KeyError, OSError, ValueError, TypeError, RecursionError):
+        return "사전 측정 평가 기록을 확인할 수 없습니다."
+    return "이 빌드의 사전 측정 평가 통과 기록이 필요합니다 — " + ", ".join(missing) if missing else ""

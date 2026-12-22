@@ -69,6 +69,7 @@ function Measure({ repo, view, busy, act }: { repo: string; view: SpecView; busy
   // A new value measures again at once; with none changed since, this button keeps the value (`kept_input`).
   const disputed = current?.status === 'input' && (view.oneshot.input_since ?? 0) < current.n
   const review = m.next === 'review'
+  const prePending = m.pre_measure?.some(e => e.run?.status !== 'passed') ?? false
   const missing = failed || review ? [] : m.plan?.inputs.filter((x) => !x.given) ?? []
   const owner = m.next === 'owner'
   const policy = view.oneshot.ai_eval ?? 'auto'
@@ -83,7 +84,7 @@ function Measure({ repo, view, busy, act }: { repo: string; view: SpecView; busy
       </header>
       <DevLock key={repo} view={view} />
       <OneshotEvalBoard view={view} act={act} busy={busy} action={m.plan && <div className="flex flex-wrap items-center gap-3">
-        <Btn tone="wait" disabled={busy || !!view.working || missing.length > 0 || waiting}
+        <Btn tone="wait" disabled={busy || !!view.working || missing.length > 0 || waiting || (review && prePending)}
           onClick={() => void act(() => api.measureStart(repo, m.head, current?.n ?? 0))}>
           {failed ? '빌드 에이전트에게 고치게 하기' : disputed ? '이 값이 맞다 — 빌드 에이전트에게 고치게 하기'
             : review ? '리뷰 계속하기' : owner ? '주인 실측 시작' : '자동 실측 시작'}</Btn>
@@ -114,7 +115,7 @@ function Measure({ repo, view, busy, act }: { repo: string; view: SpecView; busy
         <section aria-label="실측" className={BOX}>
           <h2 className="text-[15px] font-semibold">
             {review ? '2. 실측 완료' : waiting ? '2. 주인 실측 — 판정을 기다린다' : owner ? '2. 주인 실측 — 한 번만 한다' : '2. 자동 실측 — 서버가 먼저 잰다'}</h2>
-          {review ? <p>이전에 주인 실측을 승인했고 수정된 빌드도 자동 실측을 통과했다. 바로 리뷰를 이어갈 수 있다.</p>
+          {review ? <p>{m.plan.episodes.length ? '이전에 주인 실측을 승인했고 수정된 빌드도 자동 실측을 통과했다.' : '이 조각은 별도 실측이 없다.'} {prePending ? '사전 측정 평가를 마치면 리뷰를 이어갈 수 있다.' : '바로 리뷰를 이어갈 수 있다.'}</p>
             : waiting ? <p>주인 실측이 끝났다. 아래 결과를 보고 듣고, 승인하거나 거절한다.</p> : owner ? <>
             <p>사람이 필요 없는 항목은 서버가 모두 통과시켰다. {m.plan.app
               ? '이제 통과한 그 PC 프로그램이 이 화면에 뜨고 소리가 난다. 직접 보고 듣는다.'
@@ -151,7 +152,7 @@ function Measure({ repo, view, busy, act }: { repo: string; view: SpecView; busy
       </>}
       {current && current.status !== 'input' && <details open={waiting}>
         <summary className="cursor-pointer">{current.n}회차 결과 · {said(current)}</summary>
-        <Result repo={repo} run={current} busy={busy} act={act} /></details>}
+        <Result repo={repo} run={current} busy={busy} act={act} prePending={prePending} /></details>}
       {history.length > 0 && (
         <details className="text-muted-foreground">
           <summary>지난 실측 {history.length}회</summary>
@@ -207,6 +208,7 @@ function Measuring({ repo, view, busy, act }: { repo: string; view: SpecView; bu
   const run = m?.running
   const owner = (run?.mode ?? m?.next) === 'owner'
   const now = useNow(run ? 1000 : 0)
+  if (view.working === 'pre_measure') return null
   if (view.working !== 'measure') return <section aria-label="실측 중" className={BOX}><p>{view.working === 'build'
     ? '실측에서 나온 문제를 빌드 에이전트가 이 단계 안에서 고치는 중이다. 고친 커밋이 빌드 검사를 통과하면 서버가 바로 다시 잰다.'
     : view.working === 'research'
@@ -363,7 +365,7 @@ const said = (r: MeasureRun) => (r.status === 'stage' ? `${r.chapter_id} 단독 
     : r.status === 'input' ? '넣은 값이 틀렸다고 함 — 주인에게 묻는다' : r.status === 'stale' ? '판정하지 않음'
       : r.mode === 'auto' ? '자동 실측 실패 — 빌드가 고친다' : '실패 — 빌드가 고친다') + (r.comment_error ? ` · ${r.comment_error}` : '')
 
-function Result({ repo, run, busy, act }: { repo: string; run: MeasureRun; busy: boolean; act: Act }) {
+function Result({ repo, run, busy, act, prePending }: { repo: string; run: MeasureRun; busy: boolean; act: Act; prePending: boolean }) {
   const [note, setNote] = useState('')
   const waiting = verdictDue(run)
   return (
@@ -422,7 +424,8 @@ function Result({ repo, run, busy, act }: { repo: string; run: MeasureRun; busy:
               className="rounded-md border border-input bg-background px-2 py-1 text-foreground max-[560px]:text-base" />
           </label>
           <div className="flex flex-wrap gap-2">
-            <Btn tone="wait" disabled={busy} onClick={() => void act(() => api.measureDecide(repo, run, true, note))}>승인 — 리뷰로</Btn>
+            {prePending && <span className="text-wait">사전 측정 평가를 통과하면 승인할 수 있습니다.</span>}
+            <Btn tone="wait" disabled={busy || prePending} onClick={() => void act(() => api.measureDecide(repo, run, true, note))}>승인 — 리뷰로</Btn>
             <Btn tone="danger" disabled={busy || !note.trim()}
               onClick={() => void act(() => api.measureDecide(repo, run, false, note))}>거절 — 빌드가 고친다</Btn>
           </div>

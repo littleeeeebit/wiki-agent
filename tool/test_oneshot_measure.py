@@ -602,6 +602,13 @@ def test_excluded_calls_allows_design_backed_exclusions_and_rejects_unbacked_or_
     parsed = measure.planned(tree, s)
     assert [e["call"] for e in parsed["excluded_calls"]] == ["X2", "X3"]
 
+    # Even a separately executed evaluation cannot authorize an episode exclusion.
+    evaluation = dict(id="score", what="평가", env=[], command="python score.py {out}", calls=["X3"],
+                      minutes=5, artifacts=[dict(id="score", path="score.json", kind="json")])
+    assert measure.checked(dict(valid, pre_measure=[evaluation]), s, tree)["excluded_calls"] == parsed["excluded_calls"]
+    with pytest.raises(ValueError, match="X3"):
+        measure.checked(dict(valid, pre_measure=[evaluation], excluded_calls=exclusions[:1]), s, tree)
+
     # Missing required live call (X4) or undeclared exclusion (X3) is still rejected.
     with pytest.raises(ValueError, match="X4"):
         measure.checked({**valid, "metrics": [{**plan["metrics"][0], "calls": ["X1"]}]}, s, tree)

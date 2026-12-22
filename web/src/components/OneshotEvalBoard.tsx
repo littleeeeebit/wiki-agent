@@ -194,6 +194,50 @@ function InspectionControls({ repo, head, live, disabled }: { repo: string; head
   </div>
 }
 
+const preStatus = { ...status, passed: '통과', stale: '재평가 필요' }
+const display = (v: unknown) => typeof v === 'string' ? v : JSON.stringify(v)
+
+function PreMeasure({ view, act, busy }: {
+  view: SpecView; act?: (fn: () => Promise<SpecView>) => Promise<boolean>; busy?: boolean
+}) {
+  const m = view.measure
+  if (!m?.plan?.pre_measure?.length) return null
+  return <section aria-label="사전 측정 평가" className="mt-3 space-y-3 border-y border-border p-4">
+    <h3 className="text-[15px] font-semibold">사전 측정 평가</h3>
+    <p className="text-muted-foreground">평가를 시작하면 외부 서비스 요금이 발생할 수 있습니다. 리뷰 전에 이 빌드의 모든 평가를 통과해야 합니다.</p>
+    {m.plan.pre_measure.map(entry => {
+      const state = m.pre_measure?.find(s => s.id === entry.id)
+      const run = state?.run
+      const running = run?.status === 'running' && view.working === 'pre_measure'
+      return <article key={entry.id} className="space-y-2 border-t border-border pt-3">
+        <div className="flex flex-wrap items-center gap-2">
+          <h4 className="font-semibold">{entry.what} · {entry.id}</h4>
+          <span role="status" className={cn(badge, run?.status === 'passed' && 'text-st-ready')}>
+            {run ? preStatus[run.status] : '실행 전'}
+          </span>
+          {act && view.stage === 'measure' && (running
+            ? <Btn disabled={busy} onClick={() => void act(() => api.preMeasureStop(view.repo, m.head, run.n))}>평가 중단</Btn>
+            : <Btn disabled={busy || !!view.working || !state || !!state.missing.length || !!view.oneshot.fix}
+                onClick={() => void act(() => api.preMeasureStart(view.repo, m.head, entry.id))}>
+                {run ? '다시 평가' : '평가 시작'}
+              </Btn>)}
+        </div>
+        <div className="flex flex-wrap gap-x-4 gap-y-1">
+          {entry.env.map(k => <span key={k} className={state?.missing.includes(k) ? 'text-wait' : 'text-muted-foreground'}>
+            <code>{k}</code> · {!state ? '확인 중' : state.missing.includes(k) ? '입력 필요' : '준비됨'}
+          </span>)}
+        </div>
+        {!!run?.summary && <p>{display(run.summary)}</p>}
+        {!!run?.dataset_version && <p>데이터셋 버전 · {display(run.dataset_version)}</p>}
+        {!!run?.metrics && <p>평가 지표 · <code>{display(run.metrics)}</code></p>}
+        {run?.error && <p role="alert" className="text-destructive">{run.error}</p>}
+        {run?.artifacts.map(file => <a key={file.id} className="block text-ok underline" download
+          href={api.preArtifact(view.repo, run.n, file.id)}>{file.path} · {file.bytes.toLocaleString()}바이트</a>)}
+      </article>
+    })}
+  </section>
+}
+
 export function OneshotEvalBoard({ view, act, busy, action }: {
   view: SpecView; action?: ReactNode; act?: (fn: () => Promise<SpecView>) => Promise<boolean>; busy?: boolean
 }) {
@@ -249,6 +293,7 @@ export function OneshotEvalBoard({ view, act, busy, action }: {
           {' '}수치 검사, 광고 제작 중 검수와 직접 승인은 유지합니다. 설정을 바꾸면 이 프로젝트를 다시 실측해야 합니다.
         </p>
       </div>}
+    <PreMeasure view={view} act={act} busy={busy} />
     {tracks.length > 0 && <div role="group" aria-label="평가 부문" className="flex flex-wrap gap-2 px-4 py-3">
       {tracks.map(t => <button key={t.id} type="button" aria-pressed={track === t} onClick={() => select(t.id)}
         className={cn('min-h-10 cursor-pointer rounded-md border border-border px-3 py-1 hover:bg-secondary focus-visible:outline-primary',

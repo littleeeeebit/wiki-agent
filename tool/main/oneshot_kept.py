@@ -23,7 +23,7 @@ from .oneshot_chapter_engine import newest
 from .oneshot_eval_view import SMOKE_DONE, SMOKE_KEYS, evaluation_view
 from .oneshot_evidence_files import committed as committed
 from .oneshot_evidence_files import MAX_CLIP, MAX_CLIPS, plain, staged, strict, written
-from .oneshot_measurement_evidence import measured, next_mode, owner_approval, ready_for_review
+from .oneshot_measurement_evidence import measured, next_mode, owner_approval, pre_latest, pre_passes, ready_for_review
 
 CLIPS = {".wav": "audio/wav", ".mp3": "audio/mpeg", ".m4a": "audio/mp4", ".ogg": "audio/ogg", ".opus": "audio/ogg",
          ".flac": "audio/flac", ".mp4": "video/mp4", ".webm": "video/webm"}
@@ -399,7 +399,9 @@ SCRIPT_LOG = "oneshot-script-{}.log"   # an episode's measuring-script output in
 RUNNING: dict[str, dict] = {}   # by repository, the record of the measurement its worker launched last
 
 
-def next_step(o: dict) -> str:
+def next_step(o: dict, plan=None) -> str:
+    if plan and plan.get("pre_measure") and not plan["episodes"]:
+        return "review"
     return "review" if ready_for_review(o) else next_mode(o)
 
 
@@ -468,6 +470,13 @@ def screen_plan(spec, input_plan, has):
     return head, plan, error, extra
 
 
+def pre_view(spec, plan, head, has):
+    latest = pre_latest(spec["oneshot"], head)
+    return [{"id": entry["id"], "run": latest.get(entry["id"]),
+             "missing": [k for k in entry["env"] if not has(spec, {"env": k, "kind": "secret"})]}
+            for entry in (plan or {}).get("pre_measure", [])]
+
+
 def stage_summary(test):
     if not test:
         return None
@@ -497,8 +506,9 @@ def shown(spec: dict) -> dict:
              for s in (plan or {}).get("smoke", {}).get("stages", [])]
     return {**extra, "measure": {"plan": plan, "error": error, "runs": runs,
                         "stage_test": stage_summary(stage_test),
+                        "pre_measure": pre_view(spec, plan, head, has),
                         "pr": o.get("pr" if o.get("active_slice") else "pr1"), "head": head,
-                        "next": next_step(o), "running": running, "episode_from": o.get("episode_from"),
+                        "next": next_step(o, plan), "running": running, "episode_from": o.get("episode_from"),
                         "smoke_status": smoke, **evaluation_view(o, plan or {}, running)}}
 
 
@@ -563,12 +573,17 @@ def answer_kept(folder: Path, name: str, final: str, streamed: str,
 def measured_text(o: dict, head: str) -> str:
     """The current build's measurement and the original owner decision."""
 
+    evidence = pre_passes(o, head)
     m = measured(o, head)
     if not m:
+        if evidence and o.get("verify", {}).get("measure") == []:
+            return "\nPre-measurement evaluations:\n" + json.dumps(evidence, ensure_ascii=False) + "\n"
         return ""
     approval = owner_approval(o)
     shown = {"metrics": m.get("metrics"), "notes": m.get("notes", ""), "owner": approval["owner"].get("note", ""),
              **({"ear": m["ear"]} if m.get("ear") else {}), **({"eye": m["eye"]} if m.get("eye") else {})}
+    if evidence:
+        shown["pre_measure"] = evidence
     scenarios = []
     for e in m.get("episodes") or []:
         if e.keys() & {"eye", "ear", "owner"}:

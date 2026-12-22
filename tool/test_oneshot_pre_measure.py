@@ -1,0 +1,283 @@
+"""Offline pre-measurement admission, execution, keeping and review on a temporary Git HEAD."""
+
+import hashlib
+import json
+import os
+import threading
+from pathlib import Path
+from types import SimpleNamespace
+
+import pytest
+from fastapi import HTTPException
+
+from main import (oneshot, oneshot_kept, oneshot_measure as measure, oneshot_needs as needs,
+                  oneshot_pre_measure as pre, oneshot_review, oneshot_sheet, oneshot_slice, oneshot_spec, specs)
+from oneshot_fixtures import git, o, spec, write
+from test_main import client, no_machine_settings  # noqa: F401
+from test_oneshot_build import measure_plan
+from test_oneshot_spec import DESIGN, REQS, world  # noqa: F401
+
+URL = "/api/oneshot/spec/budget/pre-measure"
+KEYS = {"OPENAI_API_KEY": "test-openai-secret", "GEMINI_API_KEY": "test-gemini-secret"}
+ENTRY = dict(id="M8", what="검색 평가", command="python score.py {out}", env=list(KEYS), minutes=2,
+             calls=["X10"], requirements=["R29"], artifacts=[
+                 dict(id="golden-dataset", kind="jsonl", path="data/golden.jsonl"),
+                 dict(id="eval-report", kind="json", path="eval.json", required=True)])
+SCRIPT = '''import json, os, sys
+from pathlib import Path
+out = Path(sys.argv[1])
+a, b = os.environ["OPENAI_API_KEY"], os.environ["GEMINI_API_KEY"]
+assert a == "test-openai-secret" and b == "test-gemini-secret"
+assert not set(os.environ) & set("GOOGLE_API_KEY OTHER_KEY FROM_DOTENV ONESHOT_MEASURE ONESHOT_EPISODE ONESHOT_DEV_UI ONESHOT_FEEDBACK_TOKEN".split())
+assert out.name == ".raw"
+print(a, b)
+(out / "data").mkdir()
+(out / "data/golden.jsonl").write_text(json.dumps({"q":a}) + "\\n" + json.dumps({"answer":b}), encoding="utf-8")
+(out / "eval.json").write_text(json.dumps({a:b}), encoding="utf-8")
+(out / "report.json").write_text(json.dumps(dict(ok=True, dataset_version="r29-v1",
+    summary="evaluated " + a + " " + str(out), metrics={"score":0.9, "detail":b, "file":"C:/private/eval"})), encoding="utf-8")
+'''
+
+
+def declared():
+    plan = measure_plan(8123)
+    ids = ["core", "portal_sync", "langfuse"]
+    plan["episodes"] = [dict(id=k, what=k, metrics=[k], minutes=1) for k in ids]
+    plan["metrics"] = [dict(plan["metrics"][0], id=k) for k in ids]
+    plan["excluded_calls"] = [dict(call="X10", basis=["R29"], why="별도 평가", checked_by="M8")]
+    plan["pre_measure"] = [ENTRY.copy()]
+    return plan
+
+
+@pytest.fixture
+def candidate(world, monkeypatch):  # noqa: F811
+    keys = {needs.name("budget", k): v for k, v in dict(KEYS, OTHER_KEY="unused-project-secret").items()}
+    monkeypatch.setattr(pre.release, "secret_read", keys.get)
+    monkeypatch.setattr(pre.release, "secret_write", keys.__setitem__)
+    monkeypatch.setattr(needs, "kept", lambda repo: [])
+    monkeypatch.setattr(needs, "CHANGES", {})
+    monkeypatch.setattr(pre.disk_guard, "shared_cache_roots", lambda: [])
+    for k in [*KEYS, "GOOGLE_API_KEY", "OTHER_KEY", "FROM_DOTENV", "ONESHOT_MEASURE", "ONESHOT_EPISODE", *oneshot_kept.DEV_ENV]:
+        monkeypatch.setenv(k, "host-only")
+    design = oneshot_sheet.parsed(DESIGN)
+    design["outside"] = [dict(id="X10", target="judge", does="평가", failure="중단", depends_on=["R29"],
+                              needs=[dict(id=f"N{i}", kind="secret", what=k, env=k)
+                                     for i, k in enumerate([*KEYS, "OTHER_KEY"], 8)])]
+    write(world, ".wiki/measure.json", json.dumps(declared()))
+    write(world, "score.py", SCRIPT)
+    write(world, ".env", "FROM_DOTENV=host-only")
+    git(world, "add", "-A")
+    git(world, "commit", "-m", "candidate")
+    head = git(world, "rev-parse", "HEAD")
+    oneshot_spec.saved("budget", requirements=[*REQS, dict(REQS[0], id="R29")],
+                       oneshot=dict(stage="measure", built_head=head, design=design, pr1=dict(head=head, number=1),
+                                    measures=[dict(n=1, head=head, status="owner", mode="owner", metrics=[])]))
+    return keys
+
+
+def start():
+    return client().post(URL + "/start", json=dict(id="M8", head=o()["built_head"]))
+
+
+def finish():
+    store = oneshot_spec.store("budget")
+    worker = oneshot._workers[store.key]
+    worker.join(30)
+    assert not worker.is_alive()
+    run = o()["pre_measures"][-1]
+    folder = store.folder / "pre-measure" / str(run["n"])
+    assert not (folder / ".raw").exists()
+    assert {"pre-measure.log", "pre-measure.log.times", "report.json", "manifest.json"} <= {p.name for p in folder.iterdir()}
+    assert json.loads((folder / "manifest.json").read_text(encoding="utf-8")) == run
+    for path in folder.rglob("*"):
+        if path.is_file():
+            assert not any(v in path.read_text(encoding="utf-8") for v in KEYS.values())
+    return run, folder
+
+
+def test_r29_separate_from_episodes_and_validated(candidate):
+    plan = declared()
+    tree = Path(spec()["worktree"])
+    checked = measure.checked(plan, spec(), tree)
+    assert checked["excluded_calls"] == plan["excluded_calls"]
+    assert [e["id"] for e in checked["episodes"]] == ["core", "portal_sync", "langfuse"]
+    assert checked["measure"] == plan["measure"] and checked["smoke"]["input"] == plan["smoke"]["input"]
+    for change in [dict(command="python score.py"), dict(command="python score.py {out} && echo x"),
+                   dict(env=["FROM_DOTENV"]), dict(env=["BUDGET_URL"]), dict(requirements=["R100"]),
+                   dict(calls=["X11"]), dict(artifacts=[]), dict(minutes=True), dict(resources={"ram_gb": -1}),
+                   *[dict(artifacts=[dict(id="file", kind="txt", path=p)]) for p in ("../x", "/x", "C:/x", "a\\x", "x:stream")]]:
+        with pytest.raises(ValueError):
+            measure.checked(dict(plan, pre_measure=[dict(ENTRY, **change)]), spec(), tree)
+    for key in ("WIKI_AGENT_ROLE", "PATH", "ONESHOT_DEV_UI", "PLAN_KEY"):
+        source = dict(plan, inputs=[dict(plan["inputs"][0], kind="secret", env=key)], pre_measure=[dict(ENTRY, env=[key])])
+        if key == "PLAN_KEY":
+            assert measure.checked(source, spec(), tree)["pre_measure"][0]["env"] == [key]
+        else:
+            with pytest.raises(ValueError):
+                measure.checked(source, spec(), tree)
+
+
+def test_active_slice_owns_the_run_and_key_rotation(candidate):
+    head = o()["built_head"]
+    lane = dict(id="S1", title="첫 조각", head=head, worktree=spec()["worktree"], stage="measure", modules=["P1"],
+                requirements=["R1", "R29"], verify={"measure": ["R1"]}, status="measure")
+    oneshot_spec.saved("budget", oneshot={"active_slice": "S1", "slices": [lane]})
+    assert client().post(URL + "/start", json=dict(id="M8", head="old")).status_code == 409
+    response = start()
+    assert response.is_success, response.text
+    with oneshot_slice.at("S1"):
+        store = oneshot_spec.store("budget")
+        worker = oneshot._workers[store.key]
+        worker.join(30)
+        assert not worker.is_alive() and store.get()["pre_measures"][0]["status"] == "passed"
+        assert store.folder == oneshot_spec.existing_folder(spec())
+    assert client().get(URL + "/1/artifacts/golden-dataset").is_success
+    needs.stored("budget", "OPENAI_API_KEY", "rotated")
+    assert o()["slices"][0]["pre_measures"][0]["status"] == "stale" and "pre_measures" not in o()
+
+
+def test_missing_credentials_cannot_use_host_or_launch(candidate):
+    candidate.clear()
+    answer = start()
+    assert answer.status_code == 409 and all(k in answer.text for k in KEYS)
+    assert not o().get("pre_measures") and not o().get("measure_fails") and not o().get("working")
+    assert oneshot_kept.shown(spec())["measure"]["pre_measure"][0]["missing"] == list(KEYS)
+
+
+def test_repaired_build_needs_new_evidence_even_after_owner_approval(candidate):
+    old = dict(head="prior", status="owner", owner={"approve": True}, n=1)
+    oneshot_spec.saved("budget", oneshot={"measures": [old], "pre_measures": [
+        dict(id="M8", status="passed", head="prior", n=1)]})
+    record = dict(n=2, head=o()["built_head"], mode="auto", status="passed")
+    assert measure.result("budget", oneshot_spec.store("budget"), record) is None
+    assert o()["stage"] == "measure" and "M8" in o()["stopped"]["detail"]
+    with pytest.raises(HTTPException, match="M8"):
+        measure.start("budget", measure.Start(head=record["head"], n=2))
+
+
+def test_real_script_isolation_preservation_and_review(candidate, monkeypatch):
+    head = o()["built_head"]
+    decision = measure.Decision(head=head, approve=True, n=1)
+    with pytest.raises(HTTPException, match="M8"):
+        measure.decide("budget", decision)
+    oneshot_review.review("budget")
+    assert o()["stage"] == "measure" and "M8" in o()["stopped"]["detail"]
+    response = start()
+    assert response.is_success, response.text
+    run, folder = finish()
+    assert run["status"] == "passed", (run, (folder / "pre-measure.log").read_text(encoding="utf-8"))
+    assert run["env_names"] == list(KEYS) and run["calls"] == ["X10"] and run["requirements"] == ["R29"]
+    assert len(run["artifacts"]) == 2 and (folder / "pre-measure.log.times").stat().st_size
+    assert "OPENAI_API_KEY" in (folder / "pre-measure.log").read_text(encoding="utf-8")
+    shown = json.dumps(oneshot_kept.shown(spec())["measure"]["pre_measure"])
+    assert not o()["stopped"]
+    assert "r29-v1" in shown and ".raw" not in shown and "private" not in shown and not any(v in shown for v in KEYS.values())
+    for item in run["artifacts"]:
+        response = client().get(f"{URL}/1/artifacts/{item['id']}")
+        assert response.is_success and len(response.content) == item["bytes"]
+        assert hashlib.sha256(response.content).hexdigest() == item["sha256"]
+        assert all(json.loads(line) for line in response.text.splitlines())
+    assert client().get(URL + "/1/artifacts/unknown").status_code == 404
+    for file in (folder / "files/eval.json", folder / "report.json"):
+        data = file.read_bytes()
+        file.write_bytes(b"{}")
+        with pytest.raises(HTTPException, match="M8"):
+            measure.decide("budget", decision)
+        file.write_bytes(data)
+    with monkeypatch.context() as refused:
+        def deny(*args):
+            raise OSError("locked")
+
+        refused.setattr(pre.release, "secret_write", deny)
+        with pytest.raises(HTTPException):
+            needs.stored("budget", "OPENAI_API_KEY", "replacement")
+        assert o()["pre_measures"] == [run] and o()["measures"][-1]["status"] == "owner"
+    posts = []
+    original = specs.sh
+
+    def github(cmd, *a, **kw):
+        if cmd[0] != "gh":
+            return original(cmd, *a, **kw)
+        if cmd[2] == "comment":
+            posts.append(Path(cmd[-1]).read_text(encoding="utf-8"))
+        return SimpleNamespace(returncode=0, stdout=head)
+
+    monkeypatch.setattr(specs, "sh", github)
+    monkeypatch.setattr(oneshot_review, "begin", lambda repo: None)
+    measure.decide("budget", decision)
+    assert o()["stage"] == "review"
+    for text in (posts[0], oneshot_kept.measured_text(o(), head)):
+        assert all(x in text for x in ("evaluated", "r29-v1", "0.9", item["sha256"]))
+        assert not any(v in text for v in KEYS.values())
+    needs.stored("budget", "OTHER_KEY", "unrelated")
+    assert o()["pre_measures"][0]["status"] == "passed"
+    needs.stored("budget", "GEMINI_API_KEY", "rotated")
+    assert o()["pre_measures"][0]["status"] == "stale"
+    oneshot_review.review("budget")
+    assert o()["stage"] == "measure"
+
+
+@pytest.mark.parametrize("failure", ["false", "missing", "link", "json", "jsonl", "utf8", "exit", "timeout", "exception",
+                                     "input_error", "watch", "disk"])
+def test_failed_runs_keep_partial_masked_evidence(candidate, monkeypatch, failure):
+    def gate(cmd, tree, halt, *, log, env, idle, **kw):
+        assert idle == 120 and env.keys() - pre.RUNTIME_ENV == KEYS.keys()
+        secret = env["GEMINI_API_KEY"]
+        log.write_text(secret, encoding="utf-8")
+        raw = log.parent
+        report = dict(ok=failure != "false", summary=secret)
+        if failure == "input_error":
+            report["input_error"] = secret
+        write(raw, "report.json", json.dumps(report))
+        write(raw, "data/golden.jsonl", json.dumps([secret]) + ("\n{" if failure == "jsonl" else ""))
+        if failure == "link":
+            try:
+                (raw / "eval.json").symlink_to(raw / "report.json")
+            except OSError:
+                write(raw, "source.json", "{}")
+                os.link(raw / "source.json", raw / "eval.json")
+        elif failure != "missing":
+            (raw / "eval.json").write_bytes({"json": b"{", "utf8": b"\xff"}.get(failure, b"{}"))
+        if failure == "exception":
+            raise RuntimeError(secret)
+        return int(failure == "exit"), "", "timeout" if failure == "timeout" else ""
+
+    monkeypatch.setattr(specs, "gate", gate)
+    if failure == "watch":
+        monkeypatch.setattr(pre.owner_data, "reason", lambda result: "watch tripped")
+    if failure == "disk":
+        monkeypatch.setattr(pre.disk_guard, "reason", lambda result: "disk tripped")
+    assert start().is_success
+    run, folder = finish()
+    assert run["status"] == "failed" and run["error"]
+    assert (folder / "files/data/golden.jsonl").exists() == (failure != "jsonl")
+    if failure in ("link", "json", "missing", "utf8"):
+        assert not (folder / "files/eval.json").exists()
+
+
+@pytest.mark.parametrize("rotate", [False, True])
+def test_stop_or_key_change_supersedes_only_the_active_worker(candidate, monkeypatch, rotate):
+    entered, release = threading.Event(), threading.Event()
+
+    def gate(cmd, tree, halt, *, log, **kw):
+        entered.set()
+        assert release.wait(15)
+        if halt.is_set():
+            superseded.set()
+        return None, "", "stopped"
+
+    superseded = threading.Event()
+    monkeypatch.setattr(specs, "gate", gate)
+    assert start().is_success and entered.wait(15)
+    try:
+        assert start().status_code == 409
+        if rotate:
+            needs.stored("budget", "OPENAI_API_KEY", "replacement")
+        else:
+            assert client().post(URL + "/stop", json=dict(head="old", n=1)).status_code == 409
+            assert client().post(URL + "/stop", json=dict(head=o()["built_head"], n=1)).is_success
+    finally:
+        release.set()
+    run, _ = finish()
+    assert superseded.is_set()
+    assert run["status"] == ("stale" if rotate else "stopped")

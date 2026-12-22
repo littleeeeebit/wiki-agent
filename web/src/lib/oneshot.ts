@@ -201,6 +201,11 @@ export type EvalTrack = {
 }
 /** The measurement stage (`oneshot_measure.shown`): the plan the build agent committed, or why it does not hold. */
 export type MeasureView = {
+  pre_measure?: { id: string; missing: string[]; run: {
+    n: number; head: string; status: 'running' | 'stopped' | 'passed' | 'failed' | 'stale'
+    summary?: unknown; dataset_version?: unknown; metrics?: unknown; error?: string
+    artifacts: { id: string; path: string; bytes: number; sha256: string }[]
+  } | null }[]
   tracks?: EvalTrack[]
   stage_test?: { chapter_id: string; head: string; ts: number; stage_passed: boolean; error?: string; input_error?: MeasureRun['input_error'] } | null
   smoke_status?: { id: string; owns: number; minutes: number; cached: boolean; verified?: boolean; log_tail: string }[]
@@ -209,6 +214,7 @@ export type MeasureView = {
   contract_summary?: { cases: number; files: number; after_measure: Record<string, string[]> }
   eval_spend?: { eval_usd: number; measured_usd: number; estimated_usd: number; subscription_calls: number; unknown_calls: number; legacy_usd?: number }
   plan: { dev_ui?: { mode: string }; serve?: { command: string; health: string }; app?: { health: string }; measure: { command: string }
+          pre_measure?: { id: string; what: string; env: string[]; calls: string[] }[]
           inputs: MeasureInput[]; during: Step[]; metrics: Metric[]; clips: boolean
           /** Plan 23: what the server's ear hears, or why the output makes no sound. */
           listen?: { what: string } | { silent: string }
@@ -472,6 +478,12 @@ export const api = {
   // `n`: the measurement whose result the screen shows, so a repair it sends is of that result and no later one.
   measureStart: (repo: string, head: string, n = 0) => post(`${base(repo)}/measure/start`, { head, n }).then(answer),
   measureStop: (repo: string) => post(`${base(repo)}/measure/stop`, {}).then(answer),
+  preMeasureStart: (repo: string, head: string, id: string) =>
+    post(`${base(repo)}/pre-measure/start`, { head, id }).then(answer),
+  preMeasureStop: (repo: string, head: string, n: number) =>
+    post(`${base(repo)}/pre-measure/stop`, { head, n }).then(answer),
+  preArtifact: (repo: string, n: number, id: string) =>
+    `${base(repo)}/pre-measure/${n}/artifacts/${encodeURIComponent(id)}`,
   scenarioFile: (repo: string, key: string, kind: string) => `${base(repo)}/measure/episode/${key}/${kind}`,
   scenarioDecide: (repo: string, key: string, approve: boolean, note: string) =>
     post(`${base(repo)}/measure/episode/decide`, { key, approve, note }).then(answer),
