@@ -990,7 +990,8 @@ def _tested_anchor(path: Path, spec: dict, o: dict) -> tuple[str, str]:
     first = next((x.get("id") for x in o.get("slices") or [] if isinstance(x, dict)), "")
     if s and (s.get("id") != first or o.get("rescue")) and s.get("slice_base"):
         anchor = s["slice_base"]
-        if o.get("design_head") and not o.get("rescue") and not specs.sh(
+        # A rescued monolith's design is on another branch. A later rewrite belongs to this slice.
+        if o.get("design_head") and o["design_head"] != (o.get("rescue") or {}).get("design_head") and not specs.sh(
             ["git", "merge-base", "--is-ancestor", s["slice_base"], o["design_head"]], path
         ).returncode:
             anchor = o["design_head"]
