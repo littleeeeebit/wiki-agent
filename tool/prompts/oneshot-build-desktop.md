@@ -33,7 +33,7 @@ Use bare names for declared host tools. The server resolves their paths.
 
 - Add no fake, mock, stub or stand-in of an outside call, and no stand-in
   beyond the device platform a thin platform module wraps. The outside calls go to
-  the real services with what the owner gave for them:
+  the real services with these dependencies:
 
 {needs}
 

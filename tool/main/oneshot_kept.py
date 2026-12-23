@@ -77,7 +77,7 @@ def cleaned(value, hide: dict[str, str]):
 # a POSIX shell's start (`sh -c` is dash or bash), which sets or resets these as it reads its environment.
 DEV_ENV = {"ONESHOT_DEV_UI", "ONESHOT_FEEDBACK_TOKEN", "ONESHOT_FEEDBACK_URL", "ONESHOT_LATEST_MEASURE_DIR",
            "ONESHOT_STAGE_OUT", "ONESHOT_STAGE_CACHE_DIR"}
-LAUNCHER = frozenset({*DEV_ENV, "ONESHOT_DEV_LOCK_HASH",
+LAUNCHER = frozenset({*DEV_ENV, "ONESHOT_DEV_LOCK_HASH", "ONESHOT_RUNTIME_TOOLS",
     "PATH", "TMP", "TEMP", "TMPDIR", "PYTHONUNBUFFERED", "PSMODULEPATH",
     "PWD", "OLDPWD", "IFS", "OPTIND", "OPTARG", "PPID", "SHLVL", "PS1", "PS2", "PS3", "PS4", "LINENO", "RANDOM",
     "SECONDS", "SRANDOM", "EPOCHSECONDS", "EPOCHREALTIME", "HOSTNAME", "HOSTTYPE", "MACHTYPE", "OSTYPE", "UID",

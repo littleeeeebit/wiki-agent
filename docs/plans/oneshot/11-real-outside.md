@@ -5,9 +5,8 @@ oneshot's tests reach the services its product calls, with what the owner
 gives at design approval, and removes every fake from the tests.
 
 Goal. Every test the gate runs exercises real code against real services.
-What only the owner can give, such as an API key, an OAuth client, an account
-or an installed tool, is asked for once, on the design sheet, before any test
-is written. A run never proceeds on a stand-in for it.
+The design sheet asks once for owner inputs such as an API key or private
+sample. The agent sets up runtime dependencies and verifies the real calls.
 
 ## Why this step exists
 
@@ -55,31 +54,30 @@ outside call gains `needs`:
  "needs": [{"id": "N1", "what": "Gemini API 키", "kind": "secret", "env": "GEMINI_API_KEY"}]}
 ```
 
-| `kind` | The owner gives | Kept |
+| `kind` | Responsibility | Kept |
 | --- | --- | --- |
 | `secret` | A value typed on the sheet | Credential Manager, `wiki-agent/oneshot/<repo>/<env>`; never in the spec, the record or Git |
 | `account` | Confirms an account or project exists (a Google Cloud OAuth client, a Twitch login) | The confirmation in the spec |
-| `tool` | Confirms a program is installed, which the server then finds on `PATH` | The resolved path in the spec |
-| `file` | A path to a file the product reads (a model, a sample) | The path in the spec, checked to exist |
+| `tool` | The agent locates or provisions programs, services, environments and weights | The design records the dependency. Each launch discovers paths afresh |
+| `file` | The owner supplies private source material | The path in the spec, checked to exist |
 
-A call that needs nothing from the owner (a public page, a local program the
-server installs) has `needs: []`. Two calls that need the same thing list it
+A call without dependencies has `needs: []`. Two calls that need the same thing list it
 under the same id with the same fields. The server refuses a `secret` without
 an `env` name, one id for two different needs, and one `env` under two ids.
 
 ### The sheet waits for them
 
-R1 shows a section "주인이 줄 것" under the outside calls: each need with its
+R1 shows a section "주인이 줄 것" under the outside calls with each owner input, its
 call and the requirement it serves. A `secret` is a password field that is
 written to Credential Manager when typed and never shown again; the sheet
-shows only whether it is set. Approval is refused while a need is missing,
+shows only whether it is set. Approval is refused while an owner input is missing,
 with the list of what is missing. The run stays at the sheet, and nothing
 stops: the owner gives the rest and approves.
 
 ### What 11a1 builds: the record, the store and the gate
 
 11a is split in two. 11a1 is the server side: a design may carry `needs`, the
-owner can give each one, and approval waits for all of them. 11a2 adds the
+owner can give their inputs, and approval waits for those. 11a2 adds the
 screen's inputs and the prompts, and gives the single-kind web design its
 `oneshot-outside`.
 
@@ -98,14 +96,14 @@ the server cannot read comes back without its input, on every route.
 | --- | --- | --- |
 | `secret` | `value`, trimmed, at most 2560 bytes as UTF-16, what one credential holds | Credential Manager, `wiki-agent/oneshot/<repo>/<env>`; the spec and the answer never hold it |
 | `account` | `confirmed: true` | `given[id]`, with the need's `what` |
-| `tool` | `value`, a program name or path | `given[id]`, with the path `shutil.which` resolves; refused when there is none |
+| `tool` | POST refused with 409 | A matching path from an older run is a candidate while the file exists |
 | `file` | `value`, an absolute path | `given[id]`, with the resolved path; refused unless a file is there |
 
 A need counts as given in three cases:
 
 - A `secret` counts while Credential Manager holds its `env`.
 - An `account` counts while `given[id]` was given for the same `what`.
-- A `tool` or `file` counts while it was given for the same `what` and its
+- A `file` counts while it was given for the same `what` and its
   path is still a file.
 
 A redesign that changes what a need is therefore asks for it again. A secret
@@ -117,12 +115,13 @@ any stage, including one a redesign renamed or dropped. A host without
 Credential Manager shows the sheet with every secret missing and refuses
 to store one.
 
-`POST …/r1` refuses an approval while any need is missing, with 409 naming
+`POST …/r1` refuses an approval while any owner input is missing, with 409 naming
 each missing id and `what`. An edit with comments still goes to the
-redesign. The sheet gains "주인이 줄 것": each need with its kind, the calls
+redesign. The sheet groups owner inputs under "주인이 줄 것" and tools under
+"에이전트가 준비하고 검증할 것". Each row lists its kind, the calls
 that need it and the requirements those calls depend on. The sheet is also
 the committed design document, so it never says whether a need is given.
-The spec's view carries `needs`, each with `given`, for the screen.
+The spec's view carries only owner inputs in `needs`, each with `given`.
 
 ### What 11a2 builds: the prompts and the screen
 
@@ -142,7 +141,6 @@ its `env`, the calls that use it and whether it is given:
 
 - a `secret` is typed into a hidden field and is never shown again;
 - an `account` is confirmed with one button;
-- a `tool` takes a program name or path;
 - a `file` takes an absolute path.
 
 Each give or take-back sends the `source` of the sheet on screen, and the
@@ -164,9 +162,14 @@ screen stage checks the real one. A web app's tests have no stand-in at all. The
 (`oneshot_build.built_env`). The gate already fails a run with a skipped
 contract case, so a test that skipped for want of a key fails locally.
 
-The tests and the build are told every need: a secret by its variable, a
-program or a file by the path it was given at, an account by what it is,
-never a value (`oneshot_needs.told`). Every gate the server runs for the run
+The tests and build receive the secret's variable name, the file path,
+the account description and the tool assignments (`oneshot_needs.told`).
+The agent session, gates and measurement receive `ONESHOT_RUNTIME_TOOLS`,
+a JSON map from tool IDs to executable candidates from legacy paths, the
+project's virtual environment, npm binaries and PATH. The agent implements
+reproducible setup within the download budget and verifies each real call.
+An empty list leaves setup with the agent. The measurement plan may not
+ask the owner for tool paths. Every gate the server runs for the run
 has each given secret, read from Credential Manager for that gate
 (`oneshot_needs.gate_env`, through `toolchain` and `built_env`). That covers
 the tests stage, the build's gate, the front build's gate and the pull

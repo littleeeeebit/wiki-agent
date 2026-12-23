@@ -42,15 +42,15 @@ model. Its `failure` says what the program does when the call fails or is
 slow. A program that never leaves the computer returns `oneshot-outside` as
 `[]`.
 
-`needs` lists what only the owner can give that call for it to run for real
-against the service: `secret` for a value such as an
-API key (`env` names the environment variable the tests and the product read
-it from, in capitals), `account` for an account or project that must exist,
-`tool` for a program that must be installed, `file` for a file the product
-reads. Write `what` in Korean, as the owner would name it. Two calls that use
-the same thing list it under the same id with the same fields. A call that
-needs nothing, such as a public page, has `needs: []`. The owner gives every
-need on the sheet before approving it, and the run waits until they do.
+`needs` lists dependencies for each real call. The owner supplies only
+credentials (`secret`, with an uppercase `env`), personal access (`account`)
+and private source material only they have (`file`). Use `tool` for every
+agent-managed runtime, executable, environment, service, model or weight.
+Name executable basenames in `what` when known. Design automatic discovery,
+project-local setup and a real call that verifies each dependency. Never
+require the owner to install software or enter paths. Write `what` in Korean.
+Share identical needs by id and fields. Use `needs: []` for a public call
+without dependencies.
 
 Design the modules so their contracts can be tested on this PC without a
 Windows session of their own: logic that reads the screen, decides or

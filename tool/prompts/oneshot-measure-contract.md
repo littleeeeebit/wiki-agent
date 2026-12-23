@@ -145,6 +145,9 @@ and list every changed path in owns_touched.
    is an ordinary value, such as a live broadcast's address. An input whose
    `env` is one of the design's needs shares that need's stored value.
    An input is something only the owner has: an account, a key, an address.
+   Runtime dependencies belong to the agent. Discover and provision executables,
+   model weights, environments and services in project code before the first
+   real call. Never put their paths or setup steps in `inputs` or `during`.
    What the product must find by itself, such as how many people speak,
    where two speak at once, or what was said, is never an input, not even as
    an answer key that grades the product: the owner who has to listen and

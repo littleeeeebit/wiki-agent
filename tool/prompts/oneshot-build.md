@@ -26,7 +26,7 @@ episode and all other cases to pass.
 ## In this turn
 
 - Add no fake, mock, stub or stand-in of anything. The outside calls go to
-  the real services with what the owner gave for them:
+  the real services with these dependencies:
 
 {needs}
 
