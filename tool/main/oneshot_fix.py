@@ -1,13 +1,26 @@
 """Step 26 targeted fixes. Ownership comes from merged commits, never the builder's edited plan."""
 
 import json
+import os
 import re
 import time
 from pathlib import Path, PurePosixPath
 
-from common import worktree_home
+from common import indexes, worktree_home
 
 from . import oneshot_slice
+
+
+class MergeConflictError(ValueError):
+    """`main` conflicted with the paused slice during fix integration."""
+
+    def __init__(self, branch: str, paths: list[str], main: str, landed: str, fallback: str = "") -> None:
+        self.branch = branch
+        self.paths = [p for p in paths if p]
+        self.main = main
+        self.landed = landed
+        detail = ", ".join(self.paths) or fallback.strip()
+        super().__init__(f"{branch} 에 main 을 병합한 뒤 재개하세요 — 충돌: {detail}")
 
 
 def git(sh, path, *args):
@@ -26,6 +39,21 @@ def patterns(sh, tree, row):
     return [pattern for stage in plan["smoke"]["stages"] if stage["id"] in stages for pattern in stage["owns"]]
 
 
+def _add_fix_owners(sh, tree, spec, owners):
+    for fix in (spec.get("oneshot") or {}).get("fixes") or []:
+        commit = isinstance(fix, dict) and fix.get("status") == "merged" and (fix.get("merge") or {}).get("commit")
+        target = commit and fix.get("slice")
+        if not target:
+            continue
+        diff = sh(["git", "diff", "--name-only", "--diff-filter=AM", "--no-renames", "-z", commit + "^", commit],
+                  tree, 120)
+        if diff.returncode:
+            continue
+        for name in diff.stdout.split("\0"):
+            if name and not name.startswith(("docs/", ".wiki/", ".github/")):
+                owners.setdefault(name, set()).add(target)
+
+
 def ownership(sh, tree, spec):
     """Index exact contract files and committed module sources, excluding shared project metadata."""
     owners = {}
@@ -41,6 +69,19 @@ def ownership(sh, tree, spec):
                 owners.setdefault(name, set()).add(s["id"])
         for name in s.get("contract") or []:
             owners.setdefault(name, set()).add(s["id"])
+    _add_fix_owners(sh, tree, spec, owners)
+    return owners
+
+
+def contract_owners(spec):
+    """Merged slices' exclusive contract files, excluding shared runner/config files also pinned by the active slice."""
+    active = oneshot_slice.current(spec)
+    active_contracts = set(active.get("contract") or [])
+    owners = {}
+    for s in oneshot_slice.merged(spec):
+        for name in s.get("contract") or []:
+            if name and name not in active_contracts:
+                owners.setdefault(name, set()).add(s["id"])
     return owners
 
 
@@ -54,20 +95,40 @@ def failures(text):
                      if signal.search(part) and not green.search(part))
 
 
-def implicated(spec, owners, text, changed):
-    """Exact references only. A requirement also served by this slice is not an upstream diagnosis."""
+def _drop_locally_touched(hits, owners, local, changed_slices):
+    locally_touched = {sid for name in local for sid in owners.get(name, ())}
+    for sid in list(hits):
+        if sid in locally_touched and sid not in changed_slices:
+            del hits[sid]
+
+
+def _text_mentions(text, name):
+    return name in text and bool(re.search(r"(?<![\w./-])" + re.escape(name) + r"(?![\w/-])", text))
+
+
+def implicated(spec, owners, text, changed, *, local_edits=()):
+    """Exact references only. A requirement also served by this slice is not an upstream diagnosis.
+    Files modified by the active slice itself (`local_edits`) cannot implicate an already-merged slice."""
     active = oneshot_slice.current(spec)
+    active_contracts = set(active.get("contract") or [])
+    local = set(local_edits or ()) - active_contracts
     ids = set(re.findall(r"(?<![a-zA-Z0-9_])[RMP][1-9]\d*(?![a-zA-Z0-9_])", text))
-    ids -= set(active.get("requirements") or [])
-    hits = {}
-    for s in oneshot_slice.merged(spec):
-        if matched := ids.intersection(s["requirements"] + s["modules"]):
-            hits[s["id"]] = sorted(matched)
+    ids -= set(active.get("requirements") or []) | set(active.get("modules") or [])
+    hits = {s["id"]: sorted(matched) for s in oneshot_slice.merged(spec)
+            if (matched := ids.intersection(s["requirements"] + s["modules"]))}
     text = text.replace("\\", "/")
+    changed_slices = set()
     for name, slices in owners.items():
-        if name in changed or (name in text and re.search(r"(?<![\w./-])" + re.escape(name) + r"(?![\w/-])", text)):
+        if name in active_contracts:
+            continue
+        if name in changed:
             for sid in slices:
                 hits.setdefault(sid, []).append(name)
+                changed_slices.add(sid)
+        elif name not in local and _text_mentions(text, name):
+            for sid in slices:
+                hits.setdefault(sid, []).append(name)
+    _drop_locally_touched(hits, owners, local, changed_slices)
     if len(hits) > 1:
         raise ValueError(f"수정할 조각 하나와 해당 경로를 지정하세요 — {hits}")
     return hits
@@ -123,7 +184,26 @@ def scope(sh, path, spec, changed):
                        or not related_addition(name, target, owned, globs)))
 
 
-def checkout(sh, repo_path, s):
+def merge_head(sh, path):
+    found = sh(["git", "rev-parse", "--verify", "-q", "MERGE_HEAD"], path, 30)
+    return found.stdout.strip() if not found.returncode else ""
+
+
+def _dirty_lines(sh, path):
+    raw = git(sh, path, "status", "--porcelain", "--untracked-files=all")
+    return [line for line in raw.splitlines()
+            if line and not (indexes.hook_row(path, line)
+                             or (line.startswith("?? ")
+                                 and line[3:].strip('"').startswith((".wiki/decisions/", ".wiki/memory/"))))]
+
+
+def _restore_hook_indexes(sh, path):
+    for name in indexes.INDEXES:
+        if indexes.rebuilt(path, name):
+            sh(["git", "checkout", "--", name], path, 60)
+
+
+def checkout(sh, repo_path, s, *, allow_merge_head=None):
     path = Path(s["worktree"])
     if Path(git(sh, path, "rev-parse", "--show-toplevel")).resolve() != path.resolve() or (
             Path(git(sh, path, "rev-parse", "--path-format=absolute", "--git-common-dir")).resolve()
@@ -131,9 +211,43 @@ def checkout(sh, repo_path, s):
         raise ValueError(f"조각 작업트리를 확인하세요 — {path}")
     if git(sh, path, "branch", "--show-current") != s["branch"]:
         raise ValueError(f"조각 브랜치가 다릅니다 — {s['branch']} · {path}")
-    if dirty := git(sh, path, "status", "--porcelain", "--untracked-files=all"):
-        raise ValueError(f"커밋하지 않은 변경을 확인하세요 — {path}\n{dirty}")
+    mh = merge_head(sh, path)
+    if allow_merge_head is None:
+        if mh:
+            raise ValueError(f"진행 중인 병합을 먼저 마무리하세요 — {path} (MERGE_HEAD {mh[:12]})")
+        if dirty := _dirty_lines(sh, path):
+            raise ValueError(f"커밋하지 않은 변경을 확인하세요 — {path}\n" + "\n".join(dirty))
+    elif mh and mh != allow_merge_head:
+        raise ValueError(f"진행 중인 병합 대상이 현재 main 과 다릅니다 — {mh[:12]} ≠ {allow_merge_head[:12]}")
     return git(sh, path, "rev-parse", "HEAD")
+
+
+def prepare_conflict_merge(sh, repo_path, paused, fix):
+    """Start the exact `--no-commit --no-ff` merge on the host so any agent (including Gemini) can resolve conflicts."""
+    path = Path(paused["worktree"])
+    before = paused["head"]
+    main = git(sh, repo_path, "rev-parse", "refs/heads/main")
+    landed = fix["merge"]["commit"]
+    if sh(["git", "merge-base", "--is-ancestor", landed, main], path).returncode:
+        raise ValueError(f"수정 커밋 {landed} 이 main {main} 에 없습니다. main 동기화 후 재개하세요.")
+    mh = merge_head(sh, path)
+    if mh:
+        now = checkout(sh, repo_path, paused, allow_merge_head=main)
+        if now != before:
+            raise ValueError(f"병합 중인 HEAD 가 일시정지 커밋과 다릅니다 — {now[:12]} ≠ {before[:12]}")
+    else:
+        now = checkout(sh, repo_path, paused)
+        if now != before:
+            raise ValueError(f"조각 HEAD 가 일시정지 커밋과 다릅니다 — {now[:12]} ≠ {before[:12]}")
+        _restore_hook_indexes(sh, path)
+        result = sh(["git", "-c", f"core.hooksPath={os.devnull}", "-c", "rerere.enabled=false", "merge",
+                     "--no-commit", "--no-ff", "--no-autostash", "--no-overwrite-ignore", main], path, 120)
+        if result.returncode not in (0, 1) or merge_head(sh, path) != main:
+            raise ValueError(f"{paused['branch']} 에 main 병합을 시작하지 못했습니다 — "
+                             + (result.stderr or result.stdout or "git merge").strip())
+    unmerged = sh(["git", "-c", "core.quotepath=off", "diff", "--name-only", "--diff-filter=U"], path, 30)
+    paths = [line.strip() for line in unmerged.stdout.splitlines() if line.strip()]
+    return main, landed, paths
 
 
 def integrate(sh, repo_path, paused, fix):
@@ -148,18 +262,18 @@ def integrate(sh, repo_path, paused, fix):
     if now == before:
         preview = sh(["git", "merge-tree", "--write-tree", "--name-only", "-z", now, main], path, 120)
         if preview.returncode:
-            paths = preview.stdout.split("\0\0")[0].split("\0")[1:]
-            raise ValueError(f"{paused['branch']} 에 main 을 병합한 뒤 재개하세요 — 충돌: "
-                             + (", ".join(paths) or preview.stderr))
+            paths = [p for p in preview.stdout.split("\0\0")[0].split("\0")[1:] if p]
+            raise MergeConflictError(paused["branch"], paths, main, landed, preview.stderr)
+        _restore_hook_indexes(sh, path)
         git(sh, path, "merge", "--no-ff", "--no-edit", main)
         now = checkout(sh, repo_path, paused)
-    parents = git(sh, path, "show", "-s", "--format=%P", now).split()
-    if parents != [before, main]:
+    if (sh(["git", "merge-base", "--is-ancestor", before, now], path).returncode
+            or sh(["git", "merge-base", "--is-ancestor", main, now], path).returncode):
         raise ValueError(f"병합 부모를 확인하세요 — {before} + {main} · HEAD {now}")
     git(sh, path, "merge-base", "--is-ancestor", landed, now)
     if paused.get("tests_head"):
         git(sh, path, "merge-base", "--is-ancestor", paused["tests_head"], now)
     stage = "build" if paused.get("tests_head") else "tests"
-    return {"stage": stage, "head": now, "base": main, "slice_base": main, "paused": None,
+    return {"stage": stage, "head": now, "base": main, "slice_base": main, "paused": None, "fix_merge": None,
             "working": stage, "stopped": None, "review": None, "smoke": None, "regression": None,
             "fix": None, "episode_from": None, "gate": (paused.get("gate") or {}).get("command", "")}

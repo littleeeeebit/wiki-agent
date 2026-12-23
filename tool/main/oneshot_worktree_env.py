@@ -246,6 +246,7 @@ def requested(tree, o):
 
 def prepare_worktree(tree, stage, o, adapter_text):
     # Targeted fixes inherit main's gate and remeasurement must preserve the frontend's gate and HEAD.
-    if stage == "build" and o.get("gate") and not o.get("resume_slice") and not o.get("evidence_return"):
+    if (stage == "build" and o.get("gate") and not o.get("resume_slice")
+            and not o.get("evidence_return") and not o.get("fix_merge")):
         reconcile(tree, o["gate"], adapter_text, commit=True)
     hydrate(tree)

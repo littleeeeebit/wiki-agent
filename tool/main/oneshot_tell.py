@@ -284,7 +284,7 @@ def taken(o: dict) -> list[dict]:
 
 
 def due(o: dict) -> bool:
-    return o.get("stage") != "done" and bool(taken(o))
+    return o.get("stage") != "done" and not o.get("fix_merge") and bool(taken(o))
 
 
 _claimed: dict[str, dict] = {}   # repo -> the rewrite's tree and the hold `start` took for it, from its start to its end
@@ -548,6 +548,8 @@ def diverted(store: oneshot.Store, what: str) -> bool:
         return False
     with oneshot._lock:   # the check and the start as one step
         o = store.get()
+        if o.get("fix_merge"):
+            return False
         if o.get("paused"):
             return True
         if o.get("active_slice") and o.get("defects_pending") and queued_fix(store):

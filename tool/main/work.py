@@ -13,6 +13,7 @@ reloaded window reattaches and a closed tab stops nothing.
 from __future__ import annotations
 
 import json
+import os
 import re
 import subprocess
 import tempfile
@@ -498,16 +499,41 @@ def waiting(path: str) -> bool:
     return bool(asked - answered)
 
 
+def _same_tree_key(key: str, targets: set[str]) -> bool:
+    if os.path.normcase(os.path.abspath(key)) in targets:
+        return True
+    try:
+        return os.path.normcase(str(Path(key).resolve())) in targets
+    except OSError:
+        return False
+
+
 def forget(path: Path) -> None:
     """Close the worktree's session and drop its last turn, before the
     worktree goes. The record stays."""
 
+    targets = {os.path.normcase(os.path.abspath(str(path)))}
+    try:
+        targets.add(os.path.normcase(str(path.resolve())))
+    except OSError:
+        pass
+    chats = []
     with _lock:
-        chat = _sessions.pop(str(path), None)
-        _runs.pop(str(path), None)
-        _queued.pop(str(path), None)
-    if chat:
-        chat.close()
+        for mapping in (_sessions, _runs, _queued):
+            for key in [k for k in mapping if _same_tree_key(k, targets)]:
+                value = mapping.pop(key, None)
+                if mapping is _sessions and value is not None:
+                    chats.append(value)
+    first_error = None
+    for chat in chats:
+        try:
+            chat.close()
+        except Exception as exc:
+            errorlog.record("work-forget", exc, path=str(path))
+            if first_error is None:
+                first_error = exc
+    if first_error is not None:
+        raise first_error
 
 
 # -- The agent --------------------------------------------------------------

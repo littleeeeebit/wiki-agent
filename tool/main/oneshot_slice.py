@@ -36,7 +36,7 @@ SLICE_FIELDS = frozenset({
     "replaced", "later", "owed", "fix", "run_cases", "pre_measures", "measures", "stage_tests", "cut_measures", "dev_ui_repair",
     "measure", "measure_fails", "measure_fails_seen",
     "measure_restart_after", "episode_from", "evidence_return", "fixture_from", "fixture_work", "retell_to", "defect", "review_key",
-    "tell_pending", "pr", "merge", "head", "slice_base", "base", "branch", "worktree", "paused",
+    "tell_pending", "pr", "merge", "head", "slice_base", "base", "branch", "worktree", "paused", "fix_merge",
 })
 # A slice's stage as its status names it (`queued` → `active` → `measure` → `review` → `merging` → `merged`).
 STATUS = {"tests": "active", "build": "active", "measure": "measure", "review": "review", "conflict": "review",
@@ -256,7 +256,7 @@ def _status(s: dict, mine: dict) -> None:
         s["status"] = "merged"
     elif "stopped" in mine and mine["stopped"]:
         s["status"] = "stopped"
-    elif s.get("paused"):
+    elif s.get("paused") and not s.get("fix_merge"):
         s["status"] = "paused"
     elif "stopped" in mine or "stage" in mine or "working" in mine:
         s["status"] = STATUS.get(s.get("stage") or "", s.get("status") if s.get("status") in ("queued", "paused")

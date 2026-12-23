@@ -986,6 +986,107 @@ def test_baseline_acceptance_preserves_external_metadata_edits_when_recovery_fai
         manager.read()
 
 
+def test_acl_release_recovers_vanished_exclusive_objects_and_restores_ancestors(acl_fixture):
+    from agent.antigravity_windows import ALL
+    manager, base = acl_fixture
+    parent = base / "worktrees"
+    worktree = parent / "oneshot-fix-s1-1"
+    runtime_sub = base / "session" / "nested"
+    runtime_file = runtime_sub / "hooks.json"
+    worktree.mkdir(parents=True)
+    runtime_sub.mkdir(parents=True)
+    runtime_file.write_text("{}", encoding="utf-8")
+    original_base = acl_snapshot(manager, base)
+    original_parent = acl_snapshot(manager, parent)
+    sid = launch_sid()
+    with manager.win.restricted_token(sid) as token, manager.win.lifetime() as (name, _):
+        lease = manager.acquire(sid, name, [
+            (worktree, ALL, True),
+            (base / "session", 0x1200a9, False),
+            (runtime_sub, 0x1200a9, False),
+            (runtime_file, 0x1200a9, False),
+        ], token=token)
+        # Simulate an unforgotten worktree removal and runtime cleanup leaving retired entries missing on disk.
+        shutil.rmtree(worktree)
+        shutil.rmtree(base / "session")
+        with manager.locked():
+            data = manager.read()
+            data["leases"][lease]["retired"] = True
+            manager.save(data)
+        manager.recover()
+    assert manager.read() == {"version": 1, "leases": {}, "objects": {}}
+    assert acl_snapshot(manager, parent) == original_parent
+    assert acl_snapshot(manager, base) == original_base
+
+
+def test_acl_vanished_object_fails_closed_for_live_pending_and_shared_leases(acl_fixture):
+    from contextlib import ExitStack
+    from agent.antigravity_windows import ALL, RecoveryError
+    manager, base = acl_fixture
+    # 1. Live (non-retired) lease with a vanished target must still fail closed on recover().
+    live_dir = base / "live-tree"
+    live_dir.mkdir()
+    sid_live = launch_sid()
+    with manager.win.restricted_token(sid_live) as token, manager.win.lifetime() as (name, _):
+        lease_live = manager.acquire(sid_live, name, [(live_dir, ALL, True)], token=token)
+        live_dir.rmdir()
+        with pytest.raises(FileNotFoundError):
+            manager.recover()
+        manager.release(lease_live, retired=True)
+    assert manager.read() == {"version": 1, "leases": {}, "objects": {}}
+
+    # 2. Entry with pending ACL write must fail closed even on retired release.
+    pending_dir = base / "pending-tree"
+    pending_dir.mkdir()
+    sid_pending = launch_sid()
+    with manager.win.restricted_token(sid_pending) as token, manager.win.lifetime() as (name, _):
+        lease_pending = manager.acquire(sid_pending, name, [(pending_dir, ALL, True)], token=token)
+        with manager.locked():
+            data = manager.read()
+            key = data["leases"][lease_pending]["objects"][-1]
+            data["objects"][key]["pending"] = {"before": [], "after": [], "lease": lease_pending, "release": True}
+            manager.save(data)
+        pending_dir.rmdir()
+        with pytest.raises(FileNotFoundError):
+            manager.release(lease_pending, retired=True)
+        with manager.locked():
+            data = manager.read()
+            data["objects"][key]["pending"] = None
+            manager.save(data)
+        manager.release(lease_pending, retired=True)
+    assert manager.read() == {"version": 1, "leases": {}, "objects": {}}
+
+    # 3. Shared object held by two leases must fail closed if vanished while still shared.
+    shared_dir = base / "shared-tree"
+    shared_dir.mkdir()
+    with ExitStack() as stack:
+        leases = []
+        for _ in range(2):
+            sid = launch_sid()
+            token = stack.enter_context(manager.win.restricted_token(sid))
+            name, _ = stack.enter_context(manager.win.lifetime())
+            leases.append(manager.acquire(sid, name, [(shared_dir, ALL, True)], token=token))
+        shared_dir.rmdir()
+        with pytest.raises(FileNotFoundError):
+            manager.release(leases[0], retired=True)
+        # Re-creating at the same path changes its NTFS identity and must fail closed as replaced.
+        shared_dir.mkdir()
+        with pytest.raises(RecoveryError, match="replaced"):
+            manager.release(leases[0], retired=True)
+        # Clean up fixture journal state for teardown after verifying both fail-closed paths.
+        shared_dir.rmdir()
+        with manager.locked():
+            data = manager.read()
+            for lid in leases:
+                for oid in list(data["leases"][lid]["objects"]):
+                    if Path(data["objects"][oid]["path"]) == shared_dir:
+                        manager._forget(data, oid, lid)
+            manager.save(data)
+        for lid in leases:
+            manager.release(lid, retired=True)
+    assert manager.read() == {"version": 1, "leases": {}, "objects": {}}
+
+
 @pytest.mark.skipif(os.environ.get("WIKI_AGY_WORKER_PREFLIGHT") != "1", reason="Two installed agy prompts")
 def test_installed_worker_resumes_managed_read_in_new_runtime(tmp_path, monkeypatch):
     from agent.antigravity_worker import save_conversation

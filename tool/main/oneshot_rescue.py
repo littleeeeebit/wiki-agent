@@ -400,6 +400,7 @@ def discard_checkpoint(root, tree, plan, head, branched):
                 or staged.intersection(git(tree, *diff, plan["checkpoint"]).split("\0"))):
             raise ValueError(f"복구용 파일과 다른 변경이 있습니다 — {tree}")
         args.append("--force")
+    work.forget(tree)
     git(root, *args, str(tree))
     if branched:
         git(root, "update-ref", "-d", f"refs/heads/{BRANCH}", head)
