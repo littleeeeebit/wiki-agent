@@ -1,21 +1,8 @@
-"""One GPU job at a time on this machine, in the order the jobs asked (plan 15a, "The queue's order and the lease").
+"""Host resource admission for the runner and server (plan 15).
 
-Every participant follows the same protocol: the hook's runner (`gpu_run`) for an agent's GPU job, and the
-server's own launches on the thread that runs them.
-
-- Whose. The queue belongs to the account owning the hub checkout's folder. A process of any other account, the
-  Codex sandbox's among them, runs nothing and creates nothing (`joinable`).
-- Where. `wiki-agent-data\\gpu` under the owner's `FOLDERID_LocalAppData`, never `TEMP` or `LOCALAPPDATA`, so a
-  shell and the server's gate, which points `TEMP` elsewhere, see one queue.
-- The lease, mutex `Local\\wiki-agent-gpu`, is the only permission to run, owned by the thread that runs the job.
-- The holder note, `gpu\\holder`, survives a holder that ends without cleaning up: written right after the lease
-  is taken, it names the holder and the job's root; an end proven clean clears it, an unproven one leaves the
-  processes not proven gone, or `inconclusive`. Every acquisition reads it first and waits for what it names.
-- A place gives the order: under mutex `Local\\wiki-agent-gpu-queue` a taker raises the counter in `gpu\\next` and
-  creates `gpu\\queue\\<counter>` with no sharing, held open while it waits and runs (and deleted on close). The
-  head is the lowest place a live process holds; a place that opens belongs to no one and is removed; any other
-  error stops the queue until it can be decided. Nothing is timed out anywhere.
-- The head, holding the lease, waits for the free-memory floor (`machine.floor`) unless it is the owner's round.
+The original no-share place and stop event live through teardown. The queue mutex guards publication,
+never sampling or execution. A legacy launcher sees both the place and a fail-closed holder marker until
+the last durable grant is settled. Existing callers retain serial FIFO admission.
 """
 
 from __future__ import annotations
@@ -23,12 +10,14 @@ from __future__ import annotations
 import ctypes
 import hashlib
 import json
+import math
 import os
 import re
 import threading
 import time
 from contextlib import contextmanager
 from ctypes import wintypes as w
+from dataclasses import asdict, dataclass
 from pathlib import Path
 
 import machine
@@ -36,7 +25,9 @@ import native_process
 
 HUB = Path(__file__).resolve().parent.parent
 POLL = 0.5   # seconds between looks at the queue and at a note's processes: a pace, never a limit
-FLOOR_EVERY = 2.0
+BYPASSES, AGING = 3, 120
+PHASES = {"agent", "measure", "smoke", "serve_check", "pre-measure", "T156"}
+MARKER = {"inconclusive": True, "proof": {"reasons": ["scheduler grants pending in gpu/grants"]}}
 INCONCLUSIVE = "GPU 작업의 끝을 증명하지 못했다 — 확인 후 지우기"
 # The proof a holder is given when reading its job's end raised: it covers nothing, so the note stays inconclusive.
 UNREAD = {"clean": False, "total": None, "joined": 0, "members": [], "reasons": ["the job's end could not be read"]}
@@ -254,30 +245,299 @@ def unproven(proof: dict | None, members: list[dict]) -> tuple[list[dict], bool,
     return left, blind, gap
 
 
+# -- Scheduling --------------------------------------------------------------------------------------------------------
+
+def conflicts(*, roots=(), ports=(), desktop=False, capture=False, caches=()):
+    """Hash canonical paths and cache identifiers. A parent write also conflicts with a child write."""
+
+    keys = set()
+    for port in ports:
+        if type(port) is not int or not 1 <= port <= 65535:
+            raise Refused("invalid loopback port")
+        keys.add(f"port:{port}")
+    if desktop or capture:
+        keys.add("desktop")
+    for cache in caches:
+        keys.add("cache:" + hashlib.sha256(cache.casefold().encode()).hexdigest())
+    for root in roots:
+        path = Path(root).resolve()
+        for part in (path, *path.parents):
+            prefix = "root:" if part == path else "parent:"
+            keys.add(prefix + hashlib.sha256(os.path.normcase(str(part)).encode()).hexdigest())
+    return tuple(sorted(keys))
+
+
+@dataclass(frozen=True)
+class Request:
+    compute: str = "unknown"
+    ram_gb: float = 0
+    vram_gb: float = 0
+    ram_peak_gb: float = 0
+    vram_peak_gb: float = 0
+    cpu: int = 1
+    keys: tuple[str, ...] = ()
+
+    def __post_init__(self):
+        if self.compute not in ("none", "exclusive", "unknown") or type(self.cpu) is not int or self.cpu < 0:
+            raise Refused("invalid compute or CPU demand")
+        for value in (self.ram_gb, self.vram_gb, self.ram_peak_gb, self.vram_peak_gb):
+            if type(value) not in (float, int) or not math.isfinite(value) or value < 0:
+                raise Refused("invalid memory demand")
+        for key in self.keys:
+            if not re.fullmatch(r"desktop|port:\d{1,5}|(?:root|parent|cache):[a-f0-9]{64}", key):
+                raise Refused("invalid resource key")
+
+
+def _limits(ticket):
+    demand = ticket["request"]
+    return dict(ram_gb=demand["ram_gb"], vram_gb=demand["vram_gb"], default_floor=ticket["floor"],
+                check_vram=demand["compute"] != "none" or "VRAM" in _demand(demand),
+                ram_peak_gb=demand["ram_peak_gb"], vram_peak_gb=demand["vram_peak_gb"])
+
+
+def _possible(ticket, found, cores):
+    if ticket["request"]["cpu"] > cores:
+        raise Refused(f"CPU request exceeds {cores} slots")
+    for name, free, total, minimum, peak, safety in machine.pools(found, **_limits(ticket)):
+        if free is not None and (minimum >= total or peak + safety > total):
+            raise Refused(f"{name} request {max(minimum, peak + safety):g} GB must fit physical capacity {total:g} GB")
+
+
+def _conflict(a, b):
+    if a["compute"] != "none" and b["compute"] != "none":
+        return "exclusive compute"
+    for key in (*a["keys"], *b["keys"]):
+        if key.startswith("parent:"):
+            continue
+        other = b["keys"] if key in a["keys"] else a["keys"]
+        if key in other or key.replace("root:", "parent:") in other:
+            return key.split(":")[0]
+    return ""
+
+
+def _live(root):
+    return root and native_process.same(root, native_process.identity(root["pid"], tree={}))
+
+
+def _sample(grants):
+    """Credit only suspended-root identities still live on both sides of the sample. Never credit the server."""
+
+    roots = {}
+    if not os.environ.get("WIKI_AGENT_LOAD_FILE"):
+        roots = {n: g["root"] for n, g in grants.items()
+                 if (g["request"]["ram_peak_gb"] or g["request"]["vram_peak_gb"])
+                 and not g["inconclusive"] and _live(g.get("root"))}
+    ram = {n: machine.resident_ram(root["pid"]) for n, root in roots.items()}
+    dedicated = machine.dedicated_usage() if roots else None
+    found = machine.sample(fresh=True)
+    return found, _remaining(grants, roots, ram, dedicated, found)
+
+
+def _remaining(grants, roots, ram, dedicated, found):
+    gpus = found.get("gpus") or []
+    gpu = gpus[0].get("uuid") if len(gpus) == 1 else None
+    listed = {h["pid"] for h in found.get("holders") or [] if gpu and h["gpu"] == gpu}
+    credited, used = 0, set()
+    reserved = [0., 0.]
+    for n, grant in grants.items():
+        root, demand = roots.get(n), grant["request"]
+        pid = root["pid"] if _live(root) else None
+        credit = pid and pid not in used
+        used.add(pid)
+        vram = (dedicated or {}).get(pid, 0) if credit and pid in listed else 0
+        if vram and credited + vram > gpus[0]["used"] * 2**20:
+            vram = 0
+        credited += vram
+        reserved[0] += max(0, demand["ram_peak_gb"] - (ram[n] / 2**30 if credit else 0))
+        reserved[1] += max(0, demand["vram_peak_gb"] - vram / 2**30)
+    return reserved
+
+
+def _demand(request):
+    return {k for k, v in (("RAM", request["ram_gb"] or request["ram_peak_gb"]),
+                           ("VRAM", request["vram_gb"] or request["vram_peak_gb"]),
+                           ("CPU", request["cpu"])) if v}
+
+
+def _protected(ticket):
+    return ticket["bypasses"] >= BYPASSES or time.monotonic() - ticket["since"] >= AGING
+
+
+def _after_drain(grants, reserved, available):
+    # Only grants that can clear automatically can give back their reservations and resident usage.
+    draining = [g["request"] for g in grants.values() if not g["inconclusive"]]
+    memory = [remaining - sum(r[key] for r in draining)
+              for key, remaining in zip(("ram_peak_gb", "vram_peak_gb"), reserved)]
+    return memory, available + sum(r["cpu"] for r in draining)
+
+
+def _scan(waiters, grants, found, reserved, cores):
+    """First runnable ticket wins. A blocked ticket fences its device and, after aging, contested pools."""
+
+    active = [g["request"] for g in grants.values()]
+    available = cores - sum(r["cpu"] for r in active)
+    drained, eventual_cpu = _after_drain(grants, reserved, available)
+    missing, reasons, protected = {}, {}, set()
+    exclusive = False
+    for n, ticket in waiters.items():
+        request = ticket["request"]
+        short = machine.shortages(found, reserved, **_limits(ticket))
+        conflict = next((why for other in active if (why := _conflict(request, other))), "")
+        if request["compute"] != "none":
+            if exclusive:
+                conflict = "exclusive FIFO"
+            exclusive = True
+        if request["cpu"] > available:
+            short["CPU"] = "CPU slots"
+        if protected & _demand(request):
+            conflict = "reserved for older ticket"
+        if not short and not conflict:
+            return n, reasons, missing
+        reasons[n] = conflict or "; ".join(short.values())
+        if not conflict and request["cpu"] <= eventual_cpu and not machine.shortages(found, drained, **_limits(ticket)):
+            missing[n] = set(short)
+            if _protected(ticket):
+                protected.update(short)
+    return None, reasons, missing
+
+
+def _save(path, record):
+    part = path.with_suffix(path.suffix + ".part")
+    part.write_text(json.dumps(record), encoding="utf-8")
+    os.replace(part, path)
+
+
+def _identity(process):
+    return {k: process[k] for k in ("pid", "created", "exe", "parent") if k in process}
+
+
+def _valid(process):
+    return (isinstance(process, dict) and type(process.get("pid")) is int and 0 < process["pid"] < 2**32
+            and type(process.get("created")) is int and process["created"] > 0
+            and isinstance(process.get("exe"), str) and bool(process["exe"]))
+
+
+def _identifier(value):
+    return value if type(value) is int or isinstance(value, str) and re.fullmatch(r"[\w./-]{1,128}", value) else None
+
+
+def _ticket(record, n):
+    request = record["request"]
+    if set(request) != Request.__dataclass_fields__.keys() or not isinstance(request["keys"], list):
+        raise ValueError
+    Request(**request)
+    if (record["ticket"] != n or type(record["serial"]) is not bool or type(record["floor"]) is not bool
+            or type(record["bypasses"]) is not int or record["bypasses"] < 0 or not math.isfinite(record["since"])
+            or not _valid(record["holder"])):
+        raise ValueError
+    return record
+
+
+def _read(path):
+    data = json.loads(path.read_text(encoding="utf-8"))
+    if not isinstance(data, dict):
+        raise ValueError
+    return data
+
+
+def _places(folder):
+    tickets = {}
+    queue = folder / "queue"
+    for path in sorted(queue.iterdir(), key=lambda p: int(p.name) if p.name.isdigit() else 0):
+        if path.suffix == ".who" and not path.with_suffix("").exists():
+            path.unlink(missing_ok=True)
+        if not path.name.isdigit():
+            continue
+        state = probe(path)
+        who = path.with_suffix(".who")
+        if state in ("free", "gone"):
+            path.unlink(missing_ok=True)
+            who.unlink(missing_ok=True)
+        elif state == "live":
+            n, record = int(path.name), _read(who)
+            tickets[n] = _ticket(record, n) if "ticket" in record else None  # pre-scheduler launcher
+        else:
+            raise ValueError(f"{path} ({state})")
+    return tickets
+
+
+def _note(path, legacy=False):
+    try:
+        note = _read(path)
+    except FileNotFoundError:
+        if legacy:
+            return None
+        raise
+    if legacy and note == MARKER:
+        return note
+    if not legacy:
+        _ticket(note, int(path.stem))
+        if note["root"] is not None and not _valid(note["root"]):
+            raise ValueError
+    members = note["processes"]
+    if type(note["inconclusive"]) is not bool or not isinstance(members, list) or not all(map(_valid, members)):
+        raise ValueError
+    if not members and not note["inconclusive"]:
+        raise ValueError
+    return note
+
+
+def _pending(path, note):
+    if note["inconclusive"]:
+        proof = note.get("proof") or {}
+        why = proof.get("reasons") if isinstance(proof, dict) else None
+        if not isinstance(why, list):
+            why = None
+        return f"{INCONCLUSIVE} ({'; '.join(map(str, why or ['이유 기록 없음']))}): {path}"
+    alive = [p for p in note["processes"] if not gone(p)]
+    if alive:
+        return "GPU lease waits for the last holder's processes to exit: " + ", ".join(
+            f"{Path(p['exe']).name} {p['pid']}" for p in alive)
+    return ""
+
+
 # -- One participant --------------------------------------------------------------------------------------------------
 
 class Holder:
-    """One job's place, lease and note. Every method but `stop_line` runs on one thread: the lease is that
-    thread's. `watch` is [(name, handle)] that end the wait when signalled (the stop event, the shell, the session);
+    """One worker owns the place, grant and Windows handles through the final exit proof.
+    `watch` is [(name, handle)] that end the wait when signalled (the stop event, the shell, the session);
     `halt` an Event checked between waits. `say` gets each line for whoever watches; `ahead` what the wait is for
     the card: the count of places in front, a short reason once at the head (the lease, a note, the floor), and
     `None` only when the launch may go."""
 
     def __init__(self, label: str, watch=(), halt=None, floor: bool = True, say=print, ahead=None, who: dict | None = None,
-                 ram_gb: float | None = None, vram_gb: float | None = None):
-        self.ram_gb, self.vram_gb = ram_gb, vram_gb
+                 ram_gb: float | None = None, vram_gb: float | None = None, request: Request | None = None):
         if why := joinable():
             raise Refused(why)
+        if request is not None and (ram_gb is not None or vram_gb is not None):
+            raise Refused("specify memory requirements once")
+        self.serial = request is None
+        self.request = request or Request(ram_gb=ram_gb or 0, vram_gb=vram_gb or 0)
         self.label, self.watch, self.halt, self.use_floor = label, list(watch), halt, floor
         self.say, self.ahead_to, self.who = say, ahead, who or {}
         self.folder = home()
         self.lease_name, self.queue_name, self.stop_prefix = names(self.folder)
         (self.folder / "queue").mkdir(parents=True, exist_ok=True)
+        self.grants = self.folder / "grants"
+        self.grants.mkdir(exist_ok=True)
+        self.marker = self.folder / "holder"
+        self.last_decision = None
         self.counter = self.place = self.lease = self.stop_handle = None
-        self.noted = False   # this holder wrote the note: until then the note is an earlier holder's, left alone
+        self.noted = False
         self.root_identity, self.proof, self.members = None, None, []
-        self.unwritten = False   # an unproven end whose note is not yet written: the lease is not released
+        self.unwritten = False
         self.me = native_process.identity(os.getpid())
+        if not _valid(self.me):
+            raise Refused("cannot identify the queue participant")
+
+    def _metadata(self, counter):
+        owner = {k: _identifier(self.who.get(k)) for k in ("repo", "slice", "build", "mode", "phase", "attempt")}
+        phase = self.label.split(" ", 1)[0]
+        owner["phase"] = owner["phase"] or (phase if phase in PHASES else "unknown")
+        session = _identity(self.who["session"]) if _valid(self.who.get("session")) else None
+        return {"ticket": counter, "holder": self.me, "owner": owner, "session": session,
+                "serial": self.serial, "request": asdict(self.request), "floor": self.use_floor,
+                "since": time.monotonic(), "bypasses": 0}
 
     # The waits. `_wait` returns the index of the first of `handles` signalled, abandoned counted as signalled,
     # or `None` once `seconds` pass; a watched handle or the halt raises `Stopped` first.
@@ -307,9 +567,14 @@ class Holder:
     def _pause(self, seconds: float = POLL) -> None:
         self._wait([], seconds)
 
+    def _check_worker(self):
+        if self.place is not None and self.worker != threading.get_ident():
+            raise Refused("the ticket belongs to another worker")
+
     def _locked(self, step, *, cleanup=False):
         """`step()` under the queue mutex, taken by this thread and released after."""
 
+        self._check_worker()
         mutex = K.CreateMutexW(None, False, self.queue_name)
         if not mutex:
             raise Refused(f"cannot open the queue mutex: Windows error {ctypes.get_last_error()}")
@@ -332,6 +597,8 @@ class Holder:
         """A place: the counter raised, then its stop event and `.who`, then the place file created with no
         sharing, held open. All under the queue mutex, so a place anyone can see can be stopped and checked."""
 
+        self.worker = threading.get_ident()
+
         def taken():
             counter_file = self.folder / "next"
             try:
@@ -341,6 +608,7 @@ class Holder:
             except ValueError as error:
                 raise Refused(f"`{counter_file}` is unreadable ({error}) — 확인 후 지우기") from None
             # Above every place and `.who` there is too: a lost counter never hands out a live place's number.
+            last = max([last, *(int(p.stem) for p in self.grants.glob("*.json") if p.stem.isdigit())])
             counter = max([last, *(int(p.name.split(".")[0]) for p in (self.folder / "queue").iterdir()
                                    if p.name.split(".")[0].isdigit())]) + 1
             part = counter_file.with_suffix(f".{os.getpid()}.part")
@@ -352,7 +620,9 @@ class Holder:
                 raise Refused(f"cannot create the stop event of place {counter}: Windows error {ctypes.get_last_error()}")
             self.stop_handle = event
             who = path.with_name(f"{counter}.who")
-            who.write_text(json.dumps({**self.who, "label": self.label, "holder": self.me}), encoding="utf-8")
+            self.ticket = self._metadata(counter)
+            self.note = self.grants / f"{counter}.json"
+            _save(who, self.ticket)
             # GENERIC_READ | DELETE, no sharing, CREATE_NEW, deleted on close: held only while this process is.
             handle = K.CreateFileW(str(path), 0x80000000 | 0x00010000, 0, None, 1, 0x80 | 0x04000000, None)
             if handle == BAD or not handle:
@@ -364,130 +634,173 @@ class Holder:
         self.watch.insert(0, ("stop", self.stop_handle))
         return self.counter
 
-    def _scan(self) -> tuple[int, list[str]]:
-        """(live places ahead of this one, the places that could not be decided), removing places no one holds."""
-
-        ahead, stuck = 0, []
-
-        def scan():
-            nonlocal ahead
-            for who in (self.folder / "queue").glob("*.who"):   # a runner killed outright leaves its `.who`
-                if not who.with_suffix("").exists():
-                    who.unlink(missing_ok=True)
-            for path in sorted((p for p in (self.folder / "queue").iterdir() if p.name.isdigit()),
-                               key=lambda p: int(p.name)):
-                if int(path.name) >= self.counter:
-                    break
-                state = probe(path)
-                if state == "live":
-                    ahead += 1
-                elif state == "free":
-                    path.unlink(missing_ok=True)
-                    path.with_name(path.name + ".who").unlink(missing_ok=True)
-                elif state == "gone":
-                    path.with_name(path.name + ".who").unlink(missing_ok=True)
-                else:
-                    stuck.append(f"{path} ({state})")
-
-        self._locked(scan)
-        return ahead, stuck
-
     def lead(self) -> None:
-        """Wait until this place is the head: no live or undecided place below it."""
+        """Open the legacy interlock on the worker that will commit and acknowledge the grant."""
+
+        self._check_worker()
+        self.lease = K.CreateMutexW(None, False, self.lease_name)
+        if not self.lease:
+            raise Refused(f"cannot open the GPU lease: Windows error {ctypes.get_last_error()}")
+
+    def _snapshot(self):
+        # The records themselves form the generation. Tickets are monotonic, including arrivals that
+        # both start and finish during a sample. No second journal can get out of sync after a crash.
+        path = self.marker
+        try:
+            legacy = _note(path, legacy=True)
+            path = self.folder / "queue"
+            tickets = _places(self.folder)
+            grants = {}
+            for path in self.grants.iterdir():
+                if path.suffix == ".json":
+                    grant = _note(path)
+                    n = grant["ticket"]
+                    if path.name != f"{n}.json" or n in tickets and (
+                            not tickets[n] or tickets[n] != {k: grant[k] for k in tickets[n]}):
+                        raise ValueError
+                    grants[n] = grant
+            return tickets, grants, legacy, (self.folder / "next").read_bytes()
+        except (OSError, ValueError, KeyError, TypeError, Refused, OverflowError) as error:
+            raise ValueError(f"GPU queue stopped: {INCONCLUSIVE}: {path} ({error})") from None
+
+    def _recover(self, grants, legacy, exits):
+        """A lost place alone proves no exit. Keep each unproven reservation until its members are gone."""
+
+        pending = {}
+        for n, line in exits.items():
+            if line:
+                pending[n] = line
+            else:
+                (self.grants / f"{n}.json").unlink(missing_ok=True)
+                del grants[n]
+        if legacy == MARKER and not grants:
+            self.marker.unlink(missing_ok=True)
+        return pending
+
+    def _select(self, tickets, grants, pending, found, reserved, cores):
+        ahead = sum(n < self.counter for n in tickets)
+        waiters = {n: t for n, t in tickets.items() if n not in grants and t is not None}
+        winner, reasons, bypass = _scan(waiters, grants, found, reserved, cores)
+        proposed = reasons.get(self.counter, "grant" if winner == self.counter else "earlier ready")
+        if self._serial_wait(tickets, grants, ahead):
+            reason = next(iter(pending.values()), "legacy exclusive")
+        elif self.serial:
+            reason = machine.floor(found, ram_gb=self.request.ram_gb, vram_gb=self.request.vram_gb,
+                                   default_floor=self.use_floor)
+        else:
+            reason = "" if winner == self.counter else proposed
+            if reason and pending:
+                reason += " — " + "; ".join(pending.values())
+        if not reason:
+            self._grant(tickets, bypass)
+        return reason or "grant", proposed, ahead
+
+    def _serial_wait(self, tickets, grants, ahead):
+        if self.serial:
+            return ahead or grants
+        return (any(g["serial"] for g in grants.values()) or
+                any(t is None or t["serial"] for n, t in tickets.items() if n < self.counter))
+
+    def _grant(self, tickets, bypass):
+        for n, pools in bypass.items():
+            if n < self.counter and pools & _demand(self.ticket["request"]):
+                older = tickets[n]
+                _save(self.folder / "queue" / f"{n}.who", {**older, "bypasses": older["bypasses"] + 1})
+        if not self.marker.exists():
+            _save(self.marker, MARKER)
+        self.ticket = tickets[self.counter]
+        self._write_note([self.me])
+
+    def _commit(self, snapshot, found, reserved, cores, exits, legacy_wait):
+        if self._snapshot() != snapshot or not 0 <= time.time() - found["at"] < machine.KEEP:
+            return None
+        tickets, grants, legacy, _ = snapshot
+        if not tickets.get(self.counter):
+            raise Refused("lost queue ticket")
+        count = len(grants)
+        pending = self._recover(grants, legacy, exits)
+        if len(grants) != count:
+            return None
+        if self._wait([self.lease], 0) is None:
+            return "legacy exclusive", "legacy interlock", sum(n < self.counter for n in tickets)
+        try:
+            if legacy and legacy != MARKER:
+                if legacy_wait:
+                    return legacy_wait, "legacy holder", 0
+                self.marker.unlink(missing_ok=True)
+            self._wait([], 0)
+            return self._select(tickets, grants, pending, found, reserved, cores)
+        finally:
+            K.ReleaseMutex(self.lease)
+
+    def _shadow(self, decision, found):
+        reason, proposed, ahead = decision
+        if self.last_decision == decision:
+            return
+        ram = found.get("ram")
+        row = {"at": time.time(), "ticket": self.counter, "phase": self.ticket["owner"]["phase"],
+               "ahead": ahead, "reason": reason, "proposed": proposed,
+               "free_ram_gb": ram[1] - ram[0] if ram else None,
+               "free_vram_mib": [g["total"] - g["used"] for g in found.get("gpus") or []]}
+        with (self.folder / "shadow.jsonl").open("a", encoding="utf-8") as log:
+            log.write(json.dumps(row) + "\n")
+        self.last_decision = decision
+
+    def _attempt(self, cores):
+        snapshot = self._locked(self._snapshot)
+        tickets, grants, legacy, _ = snapshot
+        exits = {n: _pending(self.grants / f"{n}.json", grant) for n, grant in grants.items() if n not in tickets}
+        legacy_wait = _pending(self.marker, legacy) if legacy and legacy != MARKER else ""
+        found, reserved = _sample(grants)
+        _possible(self.ticket, found, cores)
+
+        def commit():
+            decision = self._commit(snapshot, found, reserved, cores, exits, legacy_wait)
+            if decision:
+                self._shadow(decision, found)
+            return decision
+        return self._locked(commit)
+
+    def take_lease(self) -> None:
+        """Callbacks and sampling run outside both mutexes. A stop through acknowledgement rolls back in finish."""
 
         shown = None
+        cores = machine.cpu_slots()
         while True:
-            ahead, stuck = self._scan()
-            if not ahead and not stuck:
+            try:
+                decision = self._attempt(cores)
+            except ValueError as error:
+                decision = str(error), "", 0
+            if decision is None:
+                continue
+            reason, _, ahead = decision
+            if self.noted:
+                self._wait([], 0)
+                self._waiting(None)
+                self._wait([], 0)
                 return
-            line = (f"GPU queue stopped: place {', '.join(stuck)} cannot be decided — 확인 후 지우기 once its "
-                    "process is gone" if stuck else f"GPU 대기 중 — 앞에 {ahead}개 (place {self.counter})")
-            if line != shown:
+            line = card = reason
+            if reason == "legacy exclusive":
+                line = f"GPU 대기 중 — 앞에 {ahead}개 (place {self.counter})"
+                card = ahead or "GPU를 지금 쓰는 작업이 끝나기를 기다린다"
+            elif "RAM free" in reason or "RAM unavailable" in reason:
+                line = f"GPU job waits for free memory: {reason}"
+                card = f"남는 메모리를 기다린다 — {reason}"
+            elif reason.startswith("GPU lease waits"):
+                card = "앞 작업의 프로세스가 끝나기를 기다린다 — " + reason.partition(": ")[2]
+            if (key := re.sub(r"[\d.]+", "#", line)) != shown:
                 self.say(line)
-                shown = line
-            self._waiting("판단할 수 없는 자리가 있다 — 확인 후 지우기" if stuck else ahead)
+                shown = key
+            self._waiting(card)
             self._pause()
 
     def _waiting(self, what) -> None:
         if self.ahead_to:
             self.ahead_to(what)
 
-    def take_lease(self) -> None:
-        """The lease, then the note any earlier holder left, then the floor; the note names this holder."""
-
-        mutex = K.CreateMutexW(None, False, self.lease_name)
-        if not mutex:
-            raise Refused(f"cannot open the GPU lease: Windows error {ctypes.get_last_error()}")
-        try:
-            if self._wait([mutex], 0) is None:
-                self._waiting("GPU를 지금 쓰는 작업이 끝나기를 기다린다")
-                while self._wait([mutex], None) is None:
-                    pass
-        except BaseException:
-            K.CloseHandle(mutex)
-            raise
-        self.lease = mutex
-        self._settle_note()
-        if self.use_floor or self.ram_gb is not None or self.vram_gb is not None:
-            self._floor()
-        self._write_note([self.me])
-        self._waiting(None)
-
-    def _settle_note(self) -> None:
-        note, shown = self.folder / "holder", None
-        while True:
-            try:
-                left = json.loads(note.read_text(encoding="utf-8"))
-            except FileNotFoundError:
-                return
-            except (OSError, ValueError):
-                left = {"inconclusive": True, "processes": []}
-            if left.get("inconclusive"):
-                why = (left.get("proof") or {}).get("reasons") or ["이유 기록 없음"]
-                line = f"{INCONCLUSIVE} ({'; '.join(why)}): `{note}`"
-                self._waiting(line)
-            else:
-                alive = [p for p in left.get("processes") or [] if not gone(p)]
-                if not alive:
-                    note.unlink(missing_ok=True)
-                    return
-                line = "GPU lease waits for the last holder's processes to exit: " + ", ".join(
-                    f"{Path(p.get('exe') or '?').name} {p['pid']}" for p in alive)
-                self._waiting("앞 작업의 프로세스가 끝나기를 기다린다 — " + ", ".join(
-                    f"{Path(p.get('exe') or '?').name} {p['pid']}" for p in alive))
-            if line != shown:
-                self.say(line)
-                shown = line
-            self._pause()
-
-    def _floor(self) -> None:
-        shown = None
-        while True:
-            found = machine.sample(fresh=True)
-            if self.ram_gb and (ram := found.get("ram")) and self.ram_gb >= ram[1]:
-                raise Refused(f"RAM request {self.ram_gb:g} GB must be below physical RAM {ram[1]:g} GB")
-            if self.vram_gb and (gpus := found.get("gpus")):
-                capacity = max(g["total"] for g in gpus) / 1024
-                if self.vram_gb >= capacity:
-                    raise Refused(f"VRAM request {self.vram_gb:g} GB must be below GPU capacity {capacity:g} GB")
-            short = machine.floor(found, ram_gb=self.ram_gb, vram_gb=self.vram_gb, default_floor=self.use_floor)
-            if not short:
-                return
-            line = f"GPU job waits for free memory: {short}"
-            self._waiting(f"남는 메모리를 기다린다 — {short}")
-            if (key := re.sub(r"[\d.]+", "#", line)) != shown:   # said again when what is short changes
-                self.say(line)
-                shown = key
-            self._pause(FLOOR_EVERY)
-
     def _write_note(self, processes: list[dict], inconclusive: bool = False) -> None:
-        note = self.folder / "holder"
-        part = note.with_suffix(f".{os.getpid()}.{threading.get_ident()}.part")
-        part.write_text(json.dumps({"label": self.label, "holder": self.me, "root": self.root_identity,
-                                    "processes": [p for p in processes if p], "inconclusive": inconclusive,
-                                    "proof": proven(self.proof)}),
-                        encoding="utf-8")
-        os.replace(part, note)
+        _save(self.note, {**self.ticket, "root": self.root_identity, "processes": [_identity(p) for p in processes],
+                          "inconclusive": inconclusive, "proof": proven(self.proof)})
         self.noted = True
 
     def _record_gap(self, gap: list[str]) -> None:
@@ -508,52 +821,54 @@ class Holder:
     def root(self, identity: dict) -> None:
         """The job's root, still suspended: the note names it before it runs."""
 
-        self.root_identity = identity
-        self._write_note([self.me, identity])
+        if not _valid(identity):
+            raise Refused("cannot identify the suspended root")
+        self.root_identity = _identity(identity)
+        self._locked(lambda: self._write_note([self.me, self.root_identity]), cleanup=True)
 
     def ended(self, proof: dict, members: list[dict] | None = None) -> None:
-        """The job's end proof (`owned_job.Job.end`), with every member it learned when `proof` lacks them."""
+        """The final Job Object snapshot, including held members and roots with no join message."""
 
+        self._check_worker()
         self.proof, self.members = proof, members if members is not None else list(proof.get("members") or [])
 
-    def finish(self) -> None:
-        """Clear the note after a clean end, or leave the processes not proven gone; release the lease; drop the
-        place. Every step is tried whatever an earlier one did."""
-
+    def _settle(self):
+        if self.proof is None:
+            if self.root_identity is None:
+                return
+            self.proof = UNREAD
+        if self.proof.get("clean"):
+            return
+        # A missing final member list does not erase the identity recorded before resume.
+        members = self.members or ([self.root_identity] if self.root_identity else [])
         try:
-            if self.lease is not None and self.noted:   # stopped before its own note: an earlier one stays
-                # Nothing started (no root, no proof), or a clean end: cleared. A proof that is not clean stays,
-                # a root rolled back before its identity was read included.
-                if (self.root_identity is None and self.proof is None) or (self.proof or {}).get("clean"):
-                    (self.folder / "holder").unlink(missing_ok=True)
-                else:
-                    members = self.members or [m for m in [self.root_identity] if m]
-                    left, blind, gap = unproven(self.proof, members)
-                    if gap and not blind:   # kept before the lease goes; the start's note stays until it is
-                        self._holding(lambda: self._record_gap(gap), "gap record")
-                        self.say(f"GPU job ended with a gap in what it followed, not holding the lease: {'; '.join(gap)}")
-                    self._end_note(left, blind)
-                    if left or blind:
-                        self.say("GPU job's end not proven" + (" (inconclusive)" if blind else "") + ": "
-                                 + ", ".join(f"{Path(p.get('exe') or '?').name} {p['pid']}" for p in left)
-                                 + f" — {'; '.join((self.proof or {}).get('reasons') or ['no reason recorded'])}")
-                    else:
-                        (self.folder / "holder").unlink(missing_ok=True)
+            left, blind, gap = unproven(self.proof, members)
+        except Exception:  # noqa: BLE001 -- an unreadable end is never a clean exit
+            self.proof = UNREAD
+            left, blind, gap = [m for m in members if _valid(m)], True, []
+        if gap and not blind:
+            self._holding(lambda: self._locked(lambda: self._record_gap(gap), cleanup=True), "gap record")
+        if left or blind:
+            self._holding(lambda: self._locked(lambda: self._write_note(left, blind), cleanup=True), "end note")
+            self.noted = False  # the next worker must settle this grant
+            self.say("GPU job's end not proven" + (" (inconclusive)" if blind else "") + ": "
+                     + ", ".join(f"{Path(p.get('exe') or '?').name} {p['pid']}" for p in left)
+                     + f" — {'; '.join(self.proof.get('reasons') or ['no reason recorded'])}")
+        if gap and not blind:
+            self.say(f"GPU job ended with a gap in what it followed, not holding the lease: {'; '.join(gap)}")
+
+    def finish(self) -> None:
+        """Only this worker can return the reservation, after teardown or a pre-launch cancellation."""
+
+        self._check_worker()
+        try:
+            if self.noted:
+                self._settle()
         finally:
-            try:
-                if self.lease is not None and not self.unwritten:
-                    K.ReleaseMutex(self.lease)
-                    K.CloseHandle(self.lease)
-                    self.lease = None
-            finally:
-                self.drop()
-
-    def _end_note(self, processes: list[dict], inconclusive: bool) -> None:
-        """The note an unproven end leaves, written before the lease goes: until it is, the lease stays held
-        (`unwritten`), retried every `POLL`, so the next holder never reads the start's note in its place. An
-        exit before it is written leaves the lease to Windows, as a crash does."""
-
-        self._holding(lambda: self._write_note(processes, inconclusive), "end note")
+            if self.lease:
+                K.CloseHandle(self.lease)
+                self.lease = None
+            self.drop()
 
     def _holding(self, write, what: str) -> None:
         """`write` retried every `POLL` until it goes through, the lease held (`unwritten`) meanwhile."""
@@ -565,7 +880,7 @@ class Holder:
                 write()
                 self.unwritten = False
                 return
-            except OSError as error:
+            except (OSError, Refused) as error:
                 if not said:
                     said = True
                     try:   # a closed output (a session gone) never ends the retry
@@ -575,7 +890,14 @@ class Holder:
                 time.sleep(POLL)
 
     def drop(self) -> None:
+        self._check_worker()
+
         def dropped():
+            if self.noted and not self.unwritten:
+                self.note.unlink(missing_ok=True)
+                self.noted = False
+                if not any(self.grants.glob("*.json")) and _note(self.marker, legacy=True) == MARKER:
+                    self.marker.unlink(missing_ok=True)
             K.CloseHandle(self.place)   # deleted on close
             self.place = None
             try:
@@ -608,11 +930,12 @@ def probe(path: Path) -> str:
 
 @contextmanager
 def held(label: str, halt=None, floor: bool = True, say=print, ahead=None, who: dict | None = None,
-         ram_gb: float | None = None, vram_gb: float | None = None):
+         ram_gb: float | None = None, vram_gb: float | None = None, *, request: Request | None = None):
     """A place, its turn and the lease for the block, on this thread; the holder for the block to report its root
     and its end proof to. Leaves the note and the place settled however the block ends."""
 
-    holder = Holder(label, halt=halt, floor=floor, say=say, ahead=ahead, who=who, ram_gb=ram_gb, vram_gb=vram_gb)
+    holder = Holder(label, halt=halt, floor=floor, say=say, ahead=ahead, who=who, ram_gb=ram_gb, vram_gb=vram_gb,
+                    request=request)
     try:
         holder.take()
         holder.lead()
