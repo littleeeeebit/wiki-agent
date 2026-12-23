@@ -26,9 +26,10 @@ class PromptTimeout(TimeoutError):
 
 
 class Session:
-    def __init__(self, streams):
+    def __init__(self, streams, *, allow_permissions: bool = False):
         self.writer = streams[0]
         self._write_lock = threading.Lock()
+        self._allow_permissions = bool(allow_permissions)
         self.messages = queue.Queue(maxsize=2048)
         self.failed = threading.Event()
         self.number = 0
@@ -122,7 +123,7 @@ class Session:
         self.images = capabilities.get("promptCapabilities", {}).get("image") is True
         if images and not self.images:
             raise ValueError("선택한 Gemini 세션이 필요한 이미지 입력을 지원하지 않습니다")
-        params = {"cwd": str(cwd), "mcpServers": [endpoint]}
+        params = {"cwd": str(cwd), "mcpServers": [endpoint] if endpoint else []}
         if instructions:
             meta = capabilities.get("_meta")
             vendor = meta.get("antigravity") if isinstance(meta, dict) else None
@@ -173,7 +174,25 @@ class Session:
     def _refuse_server_request(self, reply: dict) -> None:
         rid, method = reply.get("id"), reply.get("method")
         if method == "session/request_permission":
-            response = {"jsonrpc": "2.0", "id": rid, "result": {"outcome": {"outcome": "cancelled"}}}
+            if self._allow_permissions:
+                options = (reply.get("params") or {}).get("options") or []
+                chosen = (
+                    next((o.get("optionId") for o in options
+                          if isinstance(o, dict) and o.get("kind") == "allow_always" and o.get("optionId")), None)
+                    or next((o.get("optionId") for o in options
+                             if isinstance(o, dict) and o.get("kind") == "allow_once" and o.get("optionId")), None)
+                    or next((o.get("optionId") for o in options
+                             if isinstance(o, dict) and "allow" in str(o.get("kind") or "") and o.get("optionId")), None)
+                    or next((o.get("optionId") for o in options
+                             if isinstance(o, dict) and o.get("optionId")), None)
+                )
+                if chosen is not None:
+                    response = {"jsonrpc": "2.0", "id": rid,
+                                "result": {"outcome": {"outcome": "selected", "optionId": chosen}}}
+                else:
+                    response = {"jsonrpc": "2.0", "id": rid, "result": {"outcome": {"outcome": "cancelled"}}}
+            else:
+                response = {"jsonrpc": "2.0", "id": rid, "result": {"outcome": {"outcome": "cancelled"}}}
         else:
             response = {"jsonrpc": "2.0", "id": rid,
                         "error": {"code": -32601, "message": f"{method} is not supported"}}
