@@ -43,6 +43,9 @@ change a smoke command but cannot move the host's smoke before its gate. When th
 server diagnostic request for a check, use it before the ordinary gate. A missing host capability
 belongs to maintenance. If two pinned fixtures can
 already be corrected against the approved design, propose those together for the tests stage.
+For oneshot outside calls, the tests stage must use the real service. Never propose replacing it with a
+stub or loopback double. Route missing host provisioning to maintenance. If the approved check needs
+real episode output, use timing only after the episode exists and the test can consume its evidence.
 
 - Give guidance for a correction the current stage can make.
 - For a project measurement plan or output producer correction that needs the build stage,

@@ -306,8 +306,16 @@ def test_fixture_repin_uses_its_starting_commit_and_preserves_the_pinned_invento
     git(tree, "add", "docs/handoff.json")
     git(tree, "commit", "-m", "document the earlier build")
     base = git(tree, "rev-parse", "HEAD")
-    oneshot_spec.saved("budget", oneshot={"stage": "tests", "working": "tests", "retell_to": "build", "fixture_from": base})
+    write(tree, "unfinished.py", "changed = True\n")
+    work = oneshot_build.fixture_work(tree, oneshot_build.changed(tree, base), pinned["contract"])
+    oneshot_spec.saved("budget", oneshot={"stage": "tests", "working": "tests", "retell_to": "build",
+                                         "fixture_from": base, "fixture_work": work})
     write(tree, "test_budget.py", TESTS + "\n# corrected fixture\n")
+    write(tree, "unfinished.py", "changed = False\n")
+    assert "unfinished.py" in oneshot_build.tested(tree, None, spec())
+    (tree / "unfinished.py").unlink()
+    assert "unfinished.py" in oneshot_build.tested(tree, None, spec())
+    write(tree, "unfinished.py", "changed = True\n")
     write(tree, "extra.py", "changed = True\n")
     assert "extra.py" in oneshot_build.tested(tree, None, spec())
     (tree / "extra.py").unlink()
@@ -315,6 +323,7 @@ def test_fixture_repin_uses_its_starting_commit_and_preserves_the_pinned_invento
     result = o()
     assert result["stage"] == "build" and result["tests_head"] != base and not result.get("fixture_from")
     assert all(result[k] == pinned[k] for k in ("runner", "gate", "contract", "cases"))
+    assert not result.get("fixture_work") and git(tree, "status", "--short", "--", "unfinished.py") == "?? unfinished.py"
 
 
 def test_each_parameter_case_is_pinned_and_only_the_turns_files_are_committed(built_world):

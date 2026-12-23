@@ -783,6 +783,12 @@ def rewritten(repo: str) -> tuple[str, str] | None:
         stage = back
     if stage == "tests" and back == "build-front" and oneshot_build.deferred({"design": made}):
         back = "build"   # repinned evidence assertions need a new backend measurement before returning to the UI
+    base, work_before = None, None
+    if stage == "tests" and o.get("tests_head") and all(w.get("fixtures_only") for w in pending):
+        tree = Path(spec["worktree"])
+        base = oneshot_build.head(tree)
+        if base:
+            work_before = oneshot_build.fixture_work(tree, oneshot_build.changed(tree, base), o.get("contract") or [])
     # One save: the design, its requirements and head, the queue and the stage stand or fall together. Only the words
     # taken in leave the queue; one said during the turn, or kept for the frontend build, waits. A result that
     # waited for the owner's verdict no longer stands for what is built next.
@@ -792,8 +798,7 @@ def rewritten(repo: str) -> tuple[str, str] | None:
         spec = oneshot_measure.retire(now, "주인의 변경을 반영한다 — 다시 빌드한 뒤 다시 잰다", changes, **again,
             tell_pending=[w for w in now["oneshot"].get("tell_pending") or [] if w not in pending], stage=stage,
             retell_to=back if stage == "tests" else None,
-            fixture_from=oneshot_build.head(Path(spec["worktree"])) if stage == "tests" and o.get("tests_head")
-            and all(w.get("fixtures_only") for w in pending) else None,
+            fixture_from=base, fixture_work=work_before,
             retold=[*(o.get("retold") or []), entry])
     return stage, oneshot_build.tests_text(spec) if stage == "tests" else next_build(spec)
 
