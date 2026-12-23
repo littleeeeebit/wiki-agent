@@ -1,0 +1,168 @@
+"""Resolve versioned runtime inputs for the tests owned by this slice."""
+
+import hashlib
+import json
+import os
+import re
+import shutil
+import time
+from contextlib import contextmanager, ExitStack
+from functools import lru_cache
+from http.client import HTTPException
+from pathlib import Path
+from urllib.request import ProxyHandler, Request, build_opener
+
+import disk_guard
+import netcap
+from common.build_cache import linked
+from common.file_lock import locked, Pending
+
+from . import oneshot_slice
+
+
+@contextmanager
+def installing(key):
+    """After another worker finishes, check its result before doing any work."""
+    folder = netcap.home().parent / "runtime-locks"
+    folder.mkdir(parents=True, exist_ok=True)
+    path = folder / hashlib.sha256(str(key).encode()).hexdigest()
+    with ExitStack() as stack:
+        deadline = time.monotonic() + 900
+        while True:
+            try:
+                stack.enter_context(locked(path))
+                break
+            except Pending:
+                if time.monotonic() >= deadline:
+                    raise ValueError("다른 작업의 설치가 끝나지 않아 중복 설치를 보류합니다.") from None
+                time.sleep(.25)
+        yield
+
+
+def selected(tree, o):
+    """Only the active slice may request an installation."""
+    path = tree / "setup-manifest.json"
+    if not path.is_file():
+        return [], False
+    if linked(path):
+        raise ValueError("setup-manifest.json은 일반 파일이어야 합니다.")
+    data = json.loads(path.read_bytes())
+    rows = data.get("oneshot", []) if isinstance(data, dict) else []
+    if not isinstance(rows, list):
+        raise ValueError("setup-manifest.json의 oneshot은 배열이어야 합니다.")
+    if not rows:
+        return [], False
+    from . import oneshot_needs
+    if o.get("slices"):
+        if not oneshot_slice.current({"oneshot": o}):
+            return [], True
+        # Old pins must not pull a later slice's expensive runtimes into this one.
+        o = {**o, "slices": [{**s, "cases": []} for s in o["slices"]]}
+    design = oneshot_slice.part({"oneshot": o})[0]
+    active = {t["id"] for t in design.get("tests", [])}
+    tools = {nid for nid, (n, _) in oneshot_needs.owed(design).items() if n["kind"] == "tool"}
+    chosen = []
+    for row in rows:
+        if not isinstance(row, dict) or not isinstance(row.get("tests"), list) or not row["tests"] or not all(
+                isinstance(t, str) for t in row["tests"]) or not isinstance(row.get("need"), str):
+            raise ValueError("setup-manifest.json의 oneshot 항목마다 need와 tests가 필요합니다.")
+        if isinstance(row.get("environment"), str) and "model" not in row:
+            rel = Path(row["environment"])
+            if rel.anchor or ".." in rel.parts or rel.name not in (".venv", "node_modules"):
+                raise ValueError("설치 환경은 작업트리 안의 .venv 또는 node_modules 경로여야 합니다.")
+        elif "environment" in row or not isinstance(row.get("model"), dict):
+            raise ValueError("각 의존성에 environment 또는 model을 지정하세요.")
+        if row["need"] in tools and active.intersection(row["tests"]):
+            chosen.append(row)
+    return chosen, True
+
+
+def paths(tree, o):
+    found = {}
+    try:
+        for row in selected(tree, o)[0]:
+            target = tree / row["environment"] if "environment" in row else model_file(row["model"], fetch=False)
+            if "environment" in row and not target.resolve().is_relative_to(tree.resolve()):
+                continue
+            if target and target.exists() and not linked(target):
+                found.setdefault(row["need"], []).append(str(target))
+    except (ValueError, OSError):
+        # requested() reports the repair to the builder. Keep the repair session launchable.
+        return {}
+    return found
+
+
+@lru_cache(maxsize=128)
+def checksum(path, fingerprint):
+    with path.open("rb") as f:
+        return hashlib.file_digest(f, "sha256").hexdigest()
+
+
+def verified(path, size, digest):
+    if not path.is_file() or linked(path):
+        return False
+    st = path.stat()
+    return st.st_size == size and checksum(path, (st.st_ino, st.st_mtime_ns, st.st_ctime_ns, size)) == digest
+
+
+def download(url, dest, size, digest):
+    part = dest.with_suffix(".part")
+    if linked(part) or part.exists() and part.stat().st_nlink != 1:
+        raise ValueError("모델 임시 파일이 연결되어 있습니다.")
+    offset = part.stat().st_size if part.exists() else 0
+    if offset >= size:
+        if verified(part, size, digest):
+            part.replace(dest)
+            return
+        part.unlink()
+        offset = 0
+    if shutil.disk_usage(dest.parent).free < disk_guard.MIN_FREE_BYTES + size - offset:
+        raise ValueError("모델을 저장한 뒤 남는 디스크 공간이 부족합니다.")
+    proxy = netcap.ensure()
+    opener = build_opener(ProxyHandler({"https": proxy} if proxy else {}))
+    req = Request(url, headers={"Range": f"bytes={offset}-"} if offset else {})
+    try:
+        with opener.open(req, timeout=90) as response:
+            resume = response.status == 206
+            if resume and response.headers.get("Content-Range") != f"bytes {offset}-{size-1}/{size}":
+                raise ValueError("모델의 이어받기 범위가 일치하지 않습니다.")
+            with part.open("ab" if resume else "wb") as out:
+                while chunk := response.read(1024 * 1024):
+                    if out.tell() + len(chunk) > size:
+                        raise ValueError("받은 모델이 지정한 크기를 초과했습니다.")
+                    out.write(chunk)
+    except HTTPException as exc:
+        raise ValueError("모델 전송이 끊겼습니다. 다음 시도에서 이어받습니다.") from exc
+    if part.stat().st_size < size:
+        raise ValueError("모델 전송이 끊겼습니다. 다음 시도에서 이어받습니다.")
+    if not verified(part, size, digest):
+        part.unlink()
+        raise ValueError("받은 모델의 SHA-256이 일치하지 않습니다.")
+    part.replace(dest)
+
+
+def model_file(item, fetch):
+    repo, rev, file, size, digest = (item.get(k) for k in ("repo", "revision", "file", "bytes", "sha256"))
+    if not (all(isinstance(x, str) for x in (repo, rev, file, digest)) and type(size) is int and size > 0
+            and re.fullmatch(r"[\w-]+/[\w.-]+", repo) and re.fullmatch("[a-f0-9]{40}", rev)
+            and re.fullmatch("[a-f0-9]{64}", digest) and re.fullmatch(r"[\w.-]+(?:/[\w.-]+)*", file)
+            and Path(file).suffix.lower() in disk_guard.WEIGHT_SUFFIXES
+            and not {".", ".."}.intersection((repo + "/" + file).split("/"))):
+        raise ValueError("모델에는 저장소, 고정 커밋, 파일, 바이트 수와 SHA-256이 필요합니다.")
+    cache = disk_guard.shared_cache_roots()[0]
+    dest = cache.parent / "wiki-agent-models" / digest
+    with installing(digest):
+        if verified(dest, size, digest):
+            return dest
+        for root in (cache / "hub", Path.home() / "models",
+                     *(Path(p) for p in os.environ.get("ONESHOT_MODEL_ROOTS", "").split(os.pathsep) if p)):
+            for path in root.rglob("*"):
+                if (path.name == digest or path.suffix.lower() in disk_guard.WEIGHT_SUFFIXES) and verified(path, size, digest):
+                    return path
+        if fetch:
+            dest.parent.mkdir(parents=True, exist_ok=True)
+            if linked(dest.parent) or linked(dest):
+                raise ValueError("연결된 모델 저장 위치는 사용할 수 없습니다.")
+            download(f"https://huggingface.co/{repo}/resolve/{rev}/{file}", dest, size, digest)
+            return dest
+    return None

@@ -747,6 +747,8 @@ def test_the_measurement_plan_is_judged_for_the_active_slice(sliced):
 
 
 def test_shared_modules_do_not_pull_future_contracts_into_the_skeleton_or_parallel_slices():
+    from main import oneshot_preflight as preflight
+
     slices = [dict(id="S1", modules=["M1"]), dict(id="S2", modules=["M2"], depends_on=["S1"]),
               dict(id="S3", modules=["M3"], depends_on=["S1"]),
               dict(id="S4", modules=["M4"], depends_on=["S2", "S3"])]
@@ -768,6 +770,17 @@ def test_shared_modules_do_not_pull_future_contracts_into_the_skeleton_or_parall
     assert list(map(assigned, slices)) == [{"T1"}, {"T2"}, set(), {"T3"}]
     slices[0]["cases"] = [["contract", "audio[0]", "test.rs"]]
     assert list(map(assigned, slices)) == [{"T1", "T2"}, set(), set(), {"T3"}]
+    raw = dict(oneshot=dict(design=design, slices=slices))
+    preflight.check_design(raw, design)
+    check = dict(slice="S1", allocation=preflight.allocation(design, slices), failed=["T2"])
+    design["modules"][1]["name"] = "audio_worker"
+    check["future_modules"] = preflight.future_modules(dict(**raw["oneshot"], active_slice="S1"))
+    assert "S2" in preflight.redirect(check, {"target": "audio_worker.render"})
+    assert not preflight.redirect(check, {"target": "M1"})
+    assert preflight.redirect(check, {"target": "T2", "scope": "plan"})
+    assert preflight.problem(raw, dict(changes=[dict(id="T2", after="change input")]), check)
+    with pytest.raises(ValueError, match="T3"):
+        preflight.check_design(dict(oneshot=dict(slices=slices[:3])), design)
 
 
 def test_core_slice_projects_only_explicit_and_uncovered_measure_calls():

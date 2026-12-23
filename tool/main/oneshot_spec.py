@@ -428,6 +428,8 @@ def design_turn(final: str, attempt: int, spec: dict, partial: set[str] | None =
         if moved := sorted(i for i in old if i not in partial and old[i] != new.get(i)):
             raise ValueError(f"고치라고 한 범위 밖 항목을 바꾸거나 지웠다: {', '.join(moved)} — 그대로 두어라")
     sheet.checked(design, reqs, glossary, spec["oneshot"]["profile"], kind)
+    from . import oneshot_preflight
+    oneshot_preflight.check_design(spec, design)
     warnings = sheet.soft(design, reqs, glossary)
     if warnings and attempt == 0:
         raise ValueError("다음을 고쳐 다시 내라 — " + " / ".join(warnings[:12]))

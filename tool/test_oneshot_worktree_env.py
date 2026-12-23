@@ -1,7 +1,10 @@
 """Oneshot preflight against real local Git trees and offline package-manager doubles."""
 
 import hashlib
+import io
+import json
 import subprocess
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
@@ -10,6 +13,7 @@ import pytest
 from common import process
 from main import (oneshot, oneshot_build as build, oneshot_contract, oneshot_pins, oneshot_slice, oneshot_spec,
                   oneshot_worktree_env as provision, work)
+from main import oneshot_runtime as runtime
 from oneshot_fixtures import git, o, spec, write
 from test_main import no_machine_settings  # noqa: F401
 from test_oneshot_build import SEND
@@ -66,6 +70,87 @@ def packages(monkeypatch):
     return calls
 
 
+def test_concurrent_requests_install_only_the_active_environment(world, packages):  # noqa: F811
+    project(world)
+    design = dict(modules=[dict(id="M1", calls=["X1"]), dict(id="M2", calls=["X2"])],
+                  tests=[dict(id="T1", depends_on=["M1"]), dict(id="T2", depends_on=["M2"])],
+                  outside=[dict(id="X"+i, needs=[dict(id="N"+i, kind="tool")]) for i in ("1", "2")])
+    current = dict(design=design, active_slice="S1", slices=[
+        dict(id="S1", modules=["M1"]), dict(id="S2", modules=["M2"], depends_on=["S1"])])
+    rows = [dict(need="N1", tests=["T1"], environment=PYTHON), dict(need="N2", tests=["T2"], environment=NODE),
+            dict(need="N1", tests=["T2"], model={})]
+    write(world, "setup-manifest.json", json.dumps(dict(oneshot=rows)))
+    provision.hydrate(world)
+    assert not packages
+    with ThreadPoolExecutor(2) as pool:
+        list(pool.map(lambda _: provision.requested(world, current), range(2)))
+    provision.requested(world, current)
+    assert [cwd for cwd, args in packages] == [world / "worker"] * 2  # one offline miss, one sync
+    assert runtime.paths(world, current) == {"N1": [str(world / PYTHON)]}
+    assert not (world / NODE).exists()
+    current["active_slice"] = "S2"
+    rows.pop()
+    write(world, "setup-manifest.json", json.dumps(dict(oneshot=rows)))
+    provision.requested(world, current)
+    assert (world / NODE / MARKER).exists()
+
+
+def test_existing_npm_install_without_our_marker_is_preserved(world, packages):  # noqa: F811
+    project(world)
+    entry = {"node_modules/example": {"version": "1.0.0"}}
+    write(world, "package-lock.json", json.dumps({"packages": {"": {}, **entry}}))
+    write(world, "node_modules/.package-lock.json", json.dumps({"packages": entry}))
+    assert not provision.matching_npm(world / NODE)
+    write(world, "node_modules/example/package.json", '{"version":"1.0.0"}')
+    provision.hydrate(world)
+    assert (world / NODE / MARKER).exists() and all(cwd != world for cwd, _ in packages)
+
+
+def test_invalid_request_can_be_repaired_without_global_install(world, packages):  # noqa: F811
+    project(world)
+    write(world, "setup-manifest.json", '{"oneshot":[{"need":"N1","tests":["T1"],"environment":"../.venv"}]}')
+    provision.hydrate(world)
+    assert not packages and not runtime.paths(world, {})
+    with pytest.raises(ValueError, match="작업트리"):
+        provision.requested(world, {})
+
+
+def test_digest_reuse_resume_and_corrupt_download(tmp_path, monkeypatch):
+    monkeypatch.setenv("HF_HOME", str(tmp_path / "hf"))
+    monkeypatch.setenv("ONESHOT_MODEL_ROOTS", str(tmp_path / "existing"))
+    monkeypatch.setattr(runtime.disk_guard, "MIN_FREE_BYTES", 0)
+    digest = hashlib.sha256(b"model").hexdigest()
+    item = dict(repo="org/name", revision="a"*40, file="weights.safetensors", bytes=5, sha256=digest)
+    existing = tmp_path / "existing" / "renamed.bin"
+    existing.parent.mkdir()
+    existing.write_bytes(b"model")
+    assert runtime.model_file(item, True) == existing
+    existing.write_bytes(b"wrong")
+    dest = tmp_path / "wiki-agent-models" / digest
+    dest.parent.mkdir()
+    partial = dest.with_suffix(".part")
+    partial.write_bytes(b"mo")
+
+    def reply(data):
+        response = io.BytesIO(data)
+        response.status = 206
+        response.headers = {"Content-Range": "bytes 2-4/5"}
+        return response
+
+    with patch.object(runtime, "build_opener") as opener:
+        request = opener.return_value.open
+        request.side_effect = [reply(b"del"), reply(b"bad")]
+        with ThreadPoolExecutor(2) as pool:
+            assert list(pool.map(lambda _: runtime.model_file(item, True), range(2))) == [dest, dest]
+        assert request.call_count == 1 and request.call_args.args[0].get_header("Range") == "bytes=2-"
+        assert dest.read_bytes() == b"model" and not partial.exists()
+        dest.unlink()
+        partial.write_bytes(b"mo")
+        with pytest.raises(ValueError, match="SHA-256"):
+            runtime.model_file(item, True)
+        assert not dest.exists() and not partial.exists()
+
+
 def test_missing_stale_and_skeleton_environments_use_frozen_fallback(world, packages):  # noqa: F811
     tree = world
     original = project(tree)
@@ -108,7 +193,7 @@ def test_discovery_prunes_generated_directories_and_requires_pairs(tmp_path):
 def test_sync_drift_stops_before_fallback_even_for_an_already_dirty_file(world, changed):  # noqa: F811
     project(world)
     if changed != "unrelated.txt":
-        write(world, changed, "local")
+        write(world, changed, '{"local": true}' if changed == "setup-manifest.json" else "local")
 
     def mutate(*args):
         write(world, changed, "changed")

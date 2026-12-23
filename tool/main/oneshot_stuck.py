@@ -39,6 +39,10 @@ def word(spec: dict, value: dict) -> str:
         lines = [f"{c['id']}: {c['before'] or '(추가)'} → {c['after'] or '(삭제)'}" for c in changes if c["before"] != c["after"]]
         if not lines:
             raise ValueError("변경 전후가 같다 — 적용할 변경만 적어 주세요")
+        if isinstance(impact := value.get("impact"), dict):
+            for key, label in (("verification", "예상 검사 결과"), ("next_stage", "다음 단계"), ("remaining_risks", "남은 위험")):
+                if impact.get(key):
+                    lines.append(f"{label} · {impact[key]}")
         return "\n\n".join([str(value.get("reason") or "").strip(), *lines]).strip()
 
     done = [x for x in value.get("done") or [] if isinstance(x, str) and x not in (spec.get("done") or [])]
@@ -85,6 +89,12 @@ def proposal(spec: dict) -> dict | None:
             or not isinstance(answer.get("value"), dict):
         return None
     if any(w.get("ts", 0) >= last["ts"] for w in o.get("told") or []):   # the owner answered it with a word
+        return None
+    from . import oneshot_preflight
+    if last.get("source") != "pin-check" and oneshot_preflight.problem(spec, answer["value"], last.get("preflight") or {}):
+        return None
+    if (check := last.get("preflight")) and (check.get("slice") != o.get("active_slice") or
+                                             check["pin"] != o.get("tests_head")):
         return None
     binding = None
     try:

@@ -167,6 +167,31 @@ def to_build(tree, sent):
 # -- Tests first --------------------------------------------------------------------
 
 
+def test_preflight_runs_the_pinned_suite_before_contacting_the_author(built_world):
+    from main import handoff, oneshot_preflight
+    from test_handoff import ESCALATION
+
+    tree, sent = built_world
+    to_build(tree, sent)
+    write(tree, "app.py", APP)
+    current = spec()
+    tid = current["oneshot"]["design"]["tests"][0]["id"]
+    raw = fenced("escalation", {**ESCALATION, "target": tid, "scope": "fixtures"})
+    with patch.object(handoff, "ask", side_effect=AssertionError("already passing")), \
+            patch.object(handoff, "applied", return_value="redirect") as applied:
+        assert handoff.escalated(tree, tree, Turn(), current, raw) == "redirect"
+    evidence = applied.call_args.args[-2]["preflight"]
+    assert evidence["cases"] == 2 and evidence["failed"] == [] and evidence["measurement_ready"]
+    write(tree, "app.py", APP.replace("return amount", "return 0"))
+    failed = oneshot_preflight.probe(tree, Turn(), current)
+    assert len(failed["failed"]) == 1
+    value = dict(scope="fixtures", changes=[dict(id=failed["failed"][0], before="wrong input", after="valid input")])
+    assert oneshot_preflight.problem(current, value, failed)
+    value["impact"] = dict(verification="check input", next_stage="rerun gate", remaining_risks="verify startup")
+    assert not oneshot_preflight.problem(current, value, failed)
+    assert oneshot_preflight.problem(current, value, evidence)
+
+
 @pytest.mark.parametrize("stage,stop,second", [
     ("tests", False, "done"), ("build", False, "error"), ("build-front", True, None), ("pr", False, None),
 ])

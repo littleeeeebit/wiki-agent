@@ -341,6 +341,10 @@ def send(repo: str, stage: str, text: str, held=None) -> None:
     try:
         provision.prepare_worktree(path, stage, o, connect.adapter_text)
         due = getattr(text, "refusal", None)   # bound to this turn alone
+        try:
+            provision.requested(path, o)
+        except (ValueError, OSError, subprocess.SubprocessError) as exc:
+            text += "\nRepair the scoped runtime request before rerunning checks: " + errorlog.redact(str(exc))[:480]
         cfg = oneshot.role_config("build", store)
         chat = work.session(path, cfg["model"], cfg["effort"], False, "build")   # a build session, marked (plan 15a)
         turn = Turn(chat, repo, stage, codex)
@@ -663,7 +667,7 @@ def declared(path: Path, final: str, kind: str = "webapp", declared_tools: list[
 
 
 def junit(path: Path, run, spec: dict, command: str, evidence: dict | None = None,
-          *, gate_evidence: dict | None = None) -> list[tuple[str, str, str, str]]:
+          *, gate_evidence: dict | None = None, unavailable=None) -> list[tuple[str, str, str, str]]:
     """One run of `command`: every testcase of its JUnit report as `(classname, name, file, outcome)`, where
     `file` is empty when the report carries none and the outcome is `passed`, `failure`, `error` or `skipped`.
     The report goes to the run's folder, outside the tree."""
@@ -694,6 +698,13 @@ def junit(path: Path, run, spec: dict, command: str, evidence: dict | None = Non
     finally:
         report.unlink(missing_ok=True)
     found = oneshot_calls.listed(root)
+    if unavailable is not None:
+        for case in root.iter("testcase"):
+            for error in case:
+                if error.tag in ("failure", "error") and re.search(
+                        r"ERR_ADAPTER_UNAVAILABLE|ModuleNotFoundError|FileNotFoundError|ECONNREFUSED|MODULE_NOT_FOUND",
+                        (error.get("message") or "") + (error.text or "")):
+                    unavailable.add(case.get("name", ""))
     if leaked := sorted({label for c in found for v, label in hide.items() if any(v in f for f in c[:3])}):
         raise ValueError(f"테스트 사례 이름에 비밀 값이 들어 있다 — {', '.join(leaked)}: 값을 사례 이름에 넣지 말라")
     oneshot_calls.reached(spec, found)
@@ -963,6 +974,8 @@ def judged_turn(path: Path, run, spec: dict, final: str, stage: str, hide, why: 
     try:
         if not why:
             fidelity.check(spec, final)
+            if stage in ("tests", "build"):
+                provision.requested(path, spec["oneshot"])
             why = check(path, run, spec, final)
             if following := failed_check_fix(spec, stage, why, hide):
                 return following
@@ -971,7 +984,7 @@ def judged_turn(path: Path, run, spec: dict, final: str, stage: str, hide, why: 
         if not floor_stopped(repo, run):
             oneshot_spec.store(repo).stop("block", masked(detail, hide))
         return None
-    except (ValueError, OSError) as exc:
+    except (ValueError, OSError, subprocess.SubprocessError) as exc:
         why = str(exc)
     except Exception as exc:   # an unforeseen failure still stops with a reason, never leaves the stage running
         why = masked(oneshot_owner_data.joined(repo, run, f"{type(exc).__name__}: {exc}"), hide)   # the watch's too
