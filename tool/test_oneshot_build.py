@@ -181,7 +181,7 @@ def test_preflight_runs_the_pinned_suite_before_contacting_the_author(built_worl
             patch.object(handoff, "applied", return_value="redirect") as applied:
         assert handoff.escalated(tree, tree, Turn(), current, raw) == "redirect"
     evidence = applied.call_args.args[-2]["preflight"]
-    assert evidence["cases"] == 2 and evidence["failed"] == [] and evidence["measurement_ready"]
+    assert evidence["cases"] == 2 and evidence["failed"] == [] and evidence["measurement_ready"] and evidence["dirty"]
     write(tree, "app.py", APP.replace("return amount", "return 0"))
     failed = oneshot_preflight.probe(tree, Turn(), current)
     assert len(failed["failed"]) == 1

@@ -67,6 +67,11 @@ class AntigravitySession:
             )
             if "pr_diff" in mcp_names:
                 tool_note += "\nUse `pr_diff` only during a PR review round with a saved PR diff."
+            if self.write and "Bash" in tools and self.verification is None:
+                tool_note += (
+                    "\nUse `repo_command` for shell commands as well as git staging and commits "
+                    "(`git add`, `git commit`, etc.) on the assigned task branch."
+                )
             if self.verification is not None:
                 tool_note += (
                     f"\nVerification mode: write verification artifacts only under `{self.verification}`. "

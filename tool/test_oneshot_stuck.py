@@ -231,12 +231,15 @@ def test_measurement_proposals_go_to_the_responsible_stage(world, scope):  # noq
         assert o()["stopped"]["reason"] == "maintenance" and not o().get("tell_pending")
         with pytest.raises(HTTPException, match="유지보수"):
             oneshot_spec.resume("budget")
-        from main import update
+        from main import query, update, work
         detail = o()["stopped"]["detail"]
+        work.remember(world, "assistant", "blocked on old server", session_id="stale-sess", model="agy:gemini-4-neon-high")
+        assert query.resumable(work.recall(world), "agy") == "stale-sess"
         with patch.object(update, "STARTED", "updated"), patch.object(oneshot_build, "send") as send:
             oneshot_spec.resume("budget")
         assert detail in send.call_args.args[2]
         assert not o()["stopped"] and "maintenance_handoff" not in oneshot_spec.spec_of("budget")
+        assert query.resumable(work.recall(world), "agy") is None
 
 
 @pytest.mark.parametrize("direct", [False, True])

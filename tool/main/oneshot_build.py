@@ -619,6 +619,10 @@ def resume(repo: str, *, maintenance: str = "") -> None:
     if maintenance:
         # Keep this handoff local to the turn and preserve any review refusal attached to its text.
         spec = {**spec, "maintenance_handoff": maintenance}
+        # Drop any stale conversation that previously concluded the server/sandbox was blocked.
+        tree = Path(spec["worktree"])
+        work.forget(tree)
+        work.remember(tree, "context", "유지보수 재개 — 새 대화로 시작한다")
     send(repo, stage, STAGES[stage][2](spec))
 
 
