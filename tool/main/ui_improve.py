@@ -21,7 +21,7 @@ import improvement
 from common import process, worktree_home
 from common.paths import RAW
 
-from . import ui_capture, oneshot_look, refactor, refactor_api, refactor_survey, specs, ui_scan
+from . import ui_capture, oneshot_look, refactor, refactor_api, refactor_survey, specs, ui_scan, ui_sessions
 from . import runtime as runtime
 from .query import ROOT, _lock, current_repo
 from .ui_capture import (ATTRS as ATTRS, DRAWN as DRAWN, KEPT as KEPT, KINDS as KINDS, captured, counts,
@@ -341,6 +341,10 @@ def removed(repo: Path, rid: str) -> None:
     for path in [place(repo, rid), *worktree_home(repo).glob(f"ui-cand-{rid}-*"),
                  *worktree_home(repo).glob(f"ui-mock-{rid}-*")]:
         dropped(repo, path)
+
+
+def invalidate_sessions(repo_name: str) -> None:
+    ui_sessions.invalidate(repo_name)
 
 
 def asked(w: Worker, run: dict, phase: str, text: str, tag: str, shape, images: tuple = (), where: Path | None = None,

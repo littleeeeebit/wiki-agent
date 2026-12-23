@@ -186,11 +186,15 @@ class AntigravitySession:
                 except Exception:
                     pass
 
+    def _retire_stale_agy(self) -> None:
+        pass
+
     def _spawn_agy(self, *, images: bool = False) -> None:
         from .antigravity_acp import PreviousSessionUnavailable
         from .antigravity_windows import require_recovered
         from .antigravity_worker import save_conversation
 
+        self._retire_stale_agy()
         require_recovered()
         if not self._register_live():
             raise OSError("서버가 꺼지는 중이라 새 세션을 시작하지 않는다")

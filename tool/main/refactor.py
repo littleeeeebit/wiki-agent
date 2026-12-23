@@ -293,13 +293,13 @@ def remove_worktree(repo: Path, path: Path) -> None:
         if path.exists() and (not path.is_dir() or not _remnants(path, files=owned)):
             return
         if owned:
-            work.forget(path)
+            work.drop_sessions(path)
             done = specs.sh(["git", "worktree", "remove", "--force", str(path)], repo, 120)
             if not path.exists() and not done.returncode:
                 return
         specs.sh(["git", "worktree", "prune"], repo, 60)
         if _worktree_location(repo, path) and path.is_dir() and _remnants(path, files=owned):
-            work.forget(path)
+            work.drop_sessions(path)
             _remove_tree(path)
             specs.sh(["git", "worktree", "prune"], repo, 60)
     except (OSError, UnicodeError, RuntimeError):

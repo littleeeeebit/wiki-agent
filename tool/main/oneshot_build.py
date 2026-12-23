@@ -74,6 +74,7 @@ class Turn(work.Run):
         self.sender = threading.get_ident()   # `work.begin` ends a turn it could not start on this thread
         self.ended = threading.Event()
         self.over = False   # its end has run, whatever it managed to write (`ending`)
+        self._settled = False
         # The session is the worktree's, the person's turns included: this turn's closing block is its own.
         block = CLOSES.get(stage)
         self.closes = chat.settled = (re.compile(rf"^```(?:done-report|disposition|{block})[ \t]*\r?$", re.M).search
@@ -106,8 +107,14 @@ class Turn(work.Run):
     def settle(self) -> None:
         """The session's ordinary closing answers again, unless a later turn has set its own meanwhile."""
 
+        if self._settled:
+            return
+        self._settled = True
         if getattr(self.chat, "settled", None) is self.closes:
             self.chat.settled = work.SETTLING.search
+        # Release Antigravity's live worker and ACL leases once the build turn finishes; its saved session_id resumes on demand.
+        if getattr(self.chat, "is_agy", False) and hasattr(self.chat, "close"):
+            self.chat.close()
 
     def finish(self) -> None:
         try:
@@ -2182,7 +2189,7 @@ def _drop_worktree(repo_path: Path, s: dict) -> list[str]:
             return [f"조각 작업트리를 지우지 못했다 — {exc.detail}"]
         try:
             try:
-                work.forget(Path(worktree))
+                work.drop_sessions(Path(worktree))
             except (OSError, RuntimeError) as exc:
                 return [f"조각 작업트리 세션을 정리하지 못해 작업트리를 남긴다 — {exc}"]
             gone = specs.sh(["git", "worktree", "remove", worktree], repo_path, 120)
@@ -2192,7 +2199,7 @@ def _drop_worktree(repo_path: Path, s: dict) -> list[str]:
             release()
     elif worktree:
         try:
-            work.forget(Path(worktree))
+            work.drop_sessions(Path(worktree))
         except (OSError, RuntimeError) as exc:
             notes.append(f"사라진 조각 작업트리 세션을 정리하지 못했다 — {exc}")
     specs.sh(["git", "worktree", "prune"], repo_path, 60)
