@@ -1,14 +1,17 @@
 """Server-owned gate and per-worktree dependencies for oneshot turns."""
 
 import hashlib
+import json
 import os
 import shutil
 import subprocess
 import tomllib
 from pathlib import Path
 
+import netcap
 from common import errorlog, process
 from common.build_cache import linked
+from . import oneshot_runtime as runtime
 
 ADAPTER = ".wiki/adapter.toml"
 CORE = {ADAPTER, ".wiki/verification.toml", ".wiki/measure.json", ".gitignore"}
@@ -135,9 +138,29 @@ def ready(env, digest):
     return populated(env) and marker.is_file() and marker.read_bytes().strip() == digest.encode()
 
 
+def matching_npm(env):
+    """Adopt a pre-existing exact install. npm ci would delete it before checking the cache."""
+    installed = env / ".package-lock.json"
+    if not installed.is_file() or linked(installed):
+        return False
+    try:
+        expected = json.loads((env.parent / "package-lock.json").read_bytes())["packages"]
+        actual = json.loads(installed.read_bytes())["packages"]
+        if not isinstance(expected, dict) or not isinstance(actual, dict):
+            return False
+        expected.pop("", None)
+        return actual == expected and all(
+            name.startswith("node_modules/") and ".." not in Path(name).parts
+            and (env.parent / name / "package.json").is_file() for name in expected)
+    except (OSError, KeyError, TypeError, ValueError):
+        return False
+
+
 def sync(env, offline):
     flags = ["--offline"] if offline else []
     settings = os.environ.copy()
+    if not offline and (proxy := netcap.ensure()):
+        settings.update(netcap.variables(proxy))
     if env.name == ".venv":
         settings["UV_PROJECT_ENVIRONMENT"] = str(env)
         args = ["uv", "sync", "--frozen", *flags, "--no-progress"]
@@ -162,6 +185,9 @@ def install(tree, env, digest, unchanged):
         raise ValueError(f"작업 환경이 Git에서 제외되지 않았습니다 — {relative}") from exc
     # A failed repair must not leave an old matching marker on a partially restored environment.
     local_marker(env).unlink(missing_ok=True)
+    if env.name == "node_modules" and matching_npm(env):
+        local_marker(env).write_bytes(digest.encode())
+        return
     for offline in (True, False):
         result = sync(env, offline)
         unchanged()
@@ -176,9 +202,23 @@ def install(tree, env, digest, unchanged):
     marker.write_bytes(digest.encode())
 
 
-def hydrate(tree):
+def hydrate(tree, o=None, *, requested_only=False):
     inputs = snapshot(tree)
-    locked = list(environments(inputs))
+    try:
+        chosen, managed = runtime.selected(tree, o or {})
+    except ValueError:
+        if requested_only:
+            raise
+        return  # A malformed request is repaired in the build session, never by installing everything.
+    if requested_only != managed:
+        return
+    requested = {tree / r["environment"] for r in chosen if "environment" in r}
+    locked = [(p, d) for p, d in environments(inputs) if not managed or p in requested]
+    if requested - {p for p, _ in locked}:
+        raise ValueError("현재 단계의 설치 환경에 고정된 패키지 목록이 필요합니다.")
+    for row in chosen:
+        if "model" in row:
+            runtime.model_file(row["model"], fetch=True)
     pending = [(env, digest) for env, digest in locked if not ready(env, digest)]
     if not pending:
         return
@@ -189,11 +229,19 @@ def hydrate(tree):
             raise ValueError(f"환경 설치 중 의존성 파일이나 Git 상태가 바뀌었습니다 — {tree}")
 
     for env, digest in pending:
-        install(tree, env, digest, unchanged)
+        with runtime.installing(os.path.normcase(env.resolve())):
+            if not ready(env, digest):
+                unchanged()
+                install(tree, env, digest, unchanged)
     unchanged()
     for env, digest in locked:
         if not ready(env, digest):
             raise ValueError(f"작업 환경을 확인하세요 — {env}")
+
+
+def requested(tree, o):
+    if (tree / "setup-manifest.json").is_file():
+        hydrate(tree, o, requested_only=True)
 
 
 def prepare_worktree(tree, stage, o, adapter_text):

@@ -47,6 +47,14 @@ For oneshot outside calls, the tests stage must use the real service. Never prop
 stub or loopback double. Route missing host provisioning to maintenance. If the approved check needs
 real episode output, use timing only after the episode exists and the test can consume its evidence.
 
+When given Server contract preflight, first compare the reported conflict with the server's actual test
+results and slice allocation. If the target passed, belongs to a later slice or needs provisioning,
+give concrete implementation guidance. Before proposing any change, trace what will run immediately
+after acceptance and at the next dependent stage. Include an impact object with three nonempty Korean
+strings: verification (test ID and predicted result), next_stage (its prerequisite and how it is checked),
+remaining_risks (what is still missing and who resolves it). Never claim that a prediction was measured.
+For fixture changes use the failing design test ID in each change.
+
 - Give guidance for a correction the current stage can make.
 - For a project measurement plan or output producer correction that needs the build stage,
   use `scope: "plan"`. For a missing wiki-agent server capability, use `scope: "maintenance"`

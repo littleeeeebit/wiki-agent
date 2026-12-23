@@ -37,7 +37,7 @@ NID = re.compile(r"N[1-9]\d*")
 ENV = re.compile(r"[A-Z][A-Z0-9_]*")
 # Reserved launch settings cannot be declared as product secrets.
 LAUNCH = re.compile(r"WIKI_AGENT_.*|ORCA_.*|RELEASE_KEY_PASSWORD|ANTHROPIC_.*|CLAUDE_.*|DEEPSEEK_API_KEY|"
-                    r"CODEX_.*|ONESHOT_LISTEN_.*|ONESHOT_AGENT_DIR|ONESHOT_RUNTIME_TOOLS")
+                    r"CODEX_.*|ONESHOT_LISTEN_.*|ONESHOT_AGENT_DIR|ONESHOT_RUNTIME_(?:TOOLS|PATHS)")
 # Product SDKs and agent CLIs share these names. Only server-run checks get the project's values.
 GOOGLE_KEYS = {"GEMINI_API_KEY", "GOOGLE_API_KEY"}
 GATE_ONLY = {"OPENAI_API_KEY", *GOOGLE_KEYS}
@@ -244,6 +244,10 @@ def launchable(spec: dict) -> str:
     return ""
 
 
+def runtime_design(spec):
+    return oneshot_slice.part(spec)[0] if oneshot_slice.current(spec) else spec["oneshot"].get("design") or {}
+
+
 def runtime_env(spec: dict) -> dict[str, str]:
     """Resolve executable candidates each launch. Models, services and login still need real checks."""
     o = spec["oneshot"]
@@ -253,7 +257,7 @@ def runtime_env(spec: dict) -> dict[str, str]:
         tree = Path(spec["worktree"])
         local = [tree / ".venv" / ("Scripts" if os.name == "nt" else "bin"), tree / "node_modules/.bin"]
         search = os.pathsep.join([*(str(p) for p in local if p.is_dir()), search])
-    for nid, (n, _) in owed(o.get("design") or {}).items():
+    for nid, (n, _) in owed(runtime_design(spec)).items():
         if n["kind"] != "tool":
             continue
         previous = (o.get("given") or {}).get(nid) or {}
@@ -266,7 +270,12 @@ def runtime_env(spec: dict) -> dict[str, str]:
             if (match := shutil.which(command, path=search)) and os.path.isabs(match):
                 paths.append(match)  # Keep venv symlinks intact.
         found[nid] = list(dict.fromkeys(paths))
-    return {"ONESHOT_RUNTIME_TOOLS": json.dumps(found, ensure_ascii=False)} if found else {}
+    result = {"ONESHOT_RUNTIME_TOOLS": json.dumps(found, ensure_ascii=False)} if found else {}
+    if spec.get("worktree") and found:
+        from . import oneshot_runtime
+        if paths := oneshot_runtime.paths(tree, o):
+            result["ONESHOT_RUNTIME_PATHS"] = json.dumps(paths, ensure_ascii=False)
+    return result
 
 
 def gate_env(spec: dict, env: dict | None, strict: bool = False) -> dict | None:
@@ -646,7 +655,7 @@ def told(spec: dict) -> str:
 
     given = spec["oneshot"].get("given") or {}
     lines, tools = [], []
-    for nid, (n, calls) in owed(spec["oneshot"].get("design") or {}).items():
+    for nid, (n, calls) in owed(runtime_design(spec)).items():
         uses = ", ".join(x["id"] for x in calls)
         if n["kind"] == "secret" and gate_only(n["env"]):
             lines.append(f"- `{n['env']}`: {nid} {n['what']}, a secret the server's gate alone has: it is not in "
@@ -668,7 +677,11 @@ def told(spec: dict) -> str:
                       "paths in your session, gates and measurement. Resolve them again on the target machine. An empty list "
                       "means you must discover or provision the dependency. Never ask the owner for tool paths, "
                       "installations, model files or virtual environments, including in measurement inputs. "
-                      "Implement reproducible setup in the project. Reuse existing installations and shared weights "
+                      "For missing inputs write setup-manifest.json with an oneshot array. Bind each item to need "
+                      "(N id) and tests (T ids) and provide either environment (a dedicated locked .venv or node_modules "
+                      "relative path) or model (public Hugging Face repo, revision commit, file, bytes and sha256). "
+                      "The server prepares matching entries before checks and supplies ONESHOT_RUNTIME_PATHS keyed "
+                      "by need. Use these paths instead of reinstalling or copying. Reuse shared weights "
                       "read-only. Pin and verify missing dependencies in managed storage within download limits. "
                       "Respect authentication, license consent and host tool restrictions. Exercise the real call "
                       "and fix setup on failure. A path or a skipped test is not evidence of a successful call."])

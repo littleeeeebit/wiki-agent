@@ -111,6 +111,20 @@ def test_the_tests_turn_after_a_rewrite_names_what_changed_and_forbids_tests_the
     assert "The design items that changed: A1, T29." in text and "assert a flow the design replaced" in text
 
 
+def test_real_service_substitution_cannot_be_shown_or_applied_from_an_old_screen(world):  # noqa: F811
+    at("build", stopped={"reason": "block", "detail": "spec-update"})
+    held(1000.0)
+    spec = oneshot_spec.spec_of("budget")
+    spec["oneshot"]["design"]["outside"] = [{"id": "X1"}]
+    spec["escalations"][-1]["answer"]["value"] = dict(scope="fixtures", reason="gateway",
+        changes=[dict(id="T4", before="real service", after="루프백 테스트 더블을 추가한다")])
+    specs.save(spec)
+    assert oneshot_stuck.proposal(spec) is None
+    with pytest.raises(HTTPException) as rejected:
+        oneshot_stuck.apply("budget", oneshot_stuck.Shown(ts=1000.0))
+    assert rejected.value.status_code == 409
+
+
 def test_a_held_proposal_is_shown_on_the_stopped_run_with_only_what_it_changes(world):  # noqa: F811
     at("build", stopped={"reason": "block", "detail": "상위 모델이 원샷 설계를 바꾸자고 답했다"})
     held(1000.0)

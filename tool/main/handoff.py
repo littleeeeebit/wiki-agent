@@ -21,6 +21,7 @@ from __future__ import annotations
 
 import json
 import re
+import subprocess
 import threading
 import time
 from pathlib import Path
@@ -270,7 +271,7 @@ def question(spec: dict, escalation: dict) -> str:
             f"{', '.join(f'`{a}`' for a in ANSWERS)} as your instructions describe.{instructions}")
 
 
-def ask(path: Path, author: dict, system: str, text_: str, run, read_roots=()) -> str:
+def ask(path: Path, author: dict, system: str, text_: str, run, read_roots=(), *, hold_answer=False) -> str:
     """One read-only turn of `author` in `path`; its final answer. Patched in tests.
 
     Whatever stops the work turn — its Stop, the review loop's, a worktree removal, the server — sets the
@@ -312,7 +313,7 @@ def ask(path: Path, author: dict, system: str, text_: str, run, read_roots=()) -
             elif ev.kind == "done":
                 final = ev.text
                 failed = (final or "완료된 답이 없다") if (ev.meta or {}).get("error") else ""
-                if not failed:
+                if not failed and not hold_answer:
                     show("said", f"{who}의 답\n\n{final}")
             elif ev.kind == "error":
                 failed = ev.text
@@ -348,6 +349,26 @@ def escalated(repo: Path, path: Path, run, spec: dict, final: str):
         return ended(spec, run, "`escalation` 블록은 conflict·where·question 을 담은 JSON 객체 하나여야 한다")
     author, past = author_of(spec) or configured(spec), spec.get("escalations") or []
     entry = {"ts": time.time(), "rev": spec["rev"], "escalation": value}
+    from . import oneshot_preflight as preflight
+    try:
+        check = preflight.probe(path, run, spec)
+    except (OSError, ValueError, subprocess.SubprocessError):
+        if run.halt.is_set():
+            return stopped(spec, run, [*past, {**entry, "answer": {"kind": "stopped"}}])
+        specs.note(run, "명세 변경 전 고정 검사를 실행하지 못해 빌드에서 다시 확인합니다.")
+        return oneshot_build.checked(path, run, spec, final)
+    if check:
+        from . import oneshot_owner_data
+        if refused := oneshot_owner_data.after_author(path, run, spec, final):
+            return refused[0]
+        entry["preflight"] = check
+        specs.note(run, f"명세 변경 전 고정 검사 {check['cases']}개 실행 · 실패한 항목 {check['failed']}")
+        if run.halt.is_set():
+            return stopped(spec, run, [*past, {**entry, "answer": {"kind": "stopped"}}])
+        if why := preflight.redirect(check, value):
+            if past and past[-1].get("preflight") == check and past[-1].get("escalation") == value:
+                return oneshot_build.checked(path, run, spec, final)
+            return applied(repo, path, run, spec, past, entry, preflight.guidance(why, check))
     if (o := spec.get("oneshot") or {}).get("stage") not in (None, "done") and isinstance(value.get("target"), str) \
             and value["target"].strip() and value.get("scope") in ("plan", "fixtures", "timing", "design", "maintenance"):
         head = specs.sh(["git", "rev-parse", "HEAD"], path)
@@ -367,8 +388,10 @@ def escalated(repo: Path, path: Path, run, spec: dict, final: str):
             else:
                 prior = next((e for e in reversed(past) if e.get("conflict_key") == key
                               and e.get("answer", {}).get("kind") in ("guidance", "person")), None)
-            if prior and prior.get("answer", {}).get("value"):
+            if prior and prior.get("answer", {}).get("value") and (not check or prior.get("preflight") == check):
                 previous = prior["answer"]
+                if check and previous["kind"] == "guidance":
+                    return oneshot_build.checked(path, run, spec, final)
                 reason = previous["value"].get("text") or previous["value"].get("reason", "")
                 return person(spec, run, [*past, {**entry, "answer": previous, "reused": prior["ts"]}],
                               f"같은 {value['target']} 충돌이 같은 개정에서 반복됐습니다. 이전 결정: {reason}")
@@ -391,7 +414,9 @@ def escalated(repo: Path, path: Path, run, spec: dict, final: str):
     try:
         from . import chat_attachments
         roots, note = chat_attachments.shared(spec, path)
-        answer = ask(path, author, PROMPT + note, lead + question(spec, value), run,
+        evidence = "\nServer contract preflight:\n" + json.dumps(check) if check else ""
+        answer = ask(path, author, PROMPT + note, lead + question(spec, value) + evidence, run,
+                     **({"hold_answer": True} if check else {}),
                      **({"read_roots": roots} if roots else {}))
     except Exception as exc:   # an unanswered round trip is the person's to settle, never a silent retry
         if refused := oneshot_owner_data.after_author(path, run, spec, final):
@@ -502,6 +527,12 @@ def applied(repo: Path, path: Path, run, spec: dict, past: list[dict], entry: di
         return person(spec, run, [*past, {**entry, "answer": {"kind": "refused", "text": answer[-2000:]}}],
                       f"상위 모델이 {', '.join(ANSWERS)} 중 하나로 답하지 않았다")
     name, value = got[0]["name"], got[0]["value"]
+    if name == "spec-update" and (spec.get("oneshot") or {}).get("stage") not in (None, "done"):
+        from . import oneshot_preflight as preflight
+        check = entry.get("preflight") or {}
+        if why := preflight.problem(spec, value, check):
+            specs.note(run, "검사 결과와 맞지 않는 변경 제안을 폐기하고 구현 단계에서 원인을 고칩니다.")
+            return applied(repo, path, run, spec, past, entry, preflight.guidance(why, check))
     history = [*past, {**entry, "answer": {"kind": name, "value": value}}]
     held = [*past, {**entry, "answer": {"kind": "person", "proposed": name, "value": value}}]   # the person decides it
     oneshot = bool((spec.get("oneshot") or {}).get("stage") not in (None, "done"))

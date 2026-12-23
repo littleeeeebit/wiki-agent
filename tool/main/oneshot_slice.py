@@ -439,15 +439,20 @@ def _links(item: dict) -> list[str]:
     return [str(d) for d in item.get("depends_on") or []] + [str(c) for c in item.get("calls") or []]
 
 
-def _core_tests(design, slices, s, resting):
-    """A shared module alone cannot own every downstream test. Keep existing pins as regressions."""
-    from .oneshot_contract import named
-
+def available_modules(slices):
     available = {}
     for row in slices:  # dependency order, including parallel branches
         available[row["id"]] = set(row.get("modules") or [])
         for dep in row.get("depends_on") or []:
             available[row["id"]].update(available.get(dep, ()))
+    return available
+
+
+def _core_tests(design, slices, s, resting):
+    """A shared module alone cannot own every downstream test. Keep existing pins as regressions."""
+    from .oneshot_contract import named
+
+    available = available_modules(slices)
     modules = {m["id"] for m in design["modules"]}
     for test in design.get("tests") or []:
         required = modules.intersection(test.get("depends_on") or [])
