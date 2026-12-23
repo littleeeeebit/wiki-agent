@@ -95,7 +95,7 @@ def test_unavailable_pdh(monkeypatch):
 
 
 @pytest.mark.skipif(os.name != "nt" or not shutil.which("nvidia-smi"), reason="requires a Windows NVIDIA host")
-def test_live_wddm_attribution_through_scheduler(tmp_path, monkeypatch):
+def test_live_wddm_attribution_through_scheduler(tmp_path, monkeypatch, record_property):
     """Read an existing graphics user's identity without launching, reserving or stopping any desktop job."""
 
     monkeypatch.delenv("WIKI_AGENT_LOAD_FILE", raising=False)
@@ -120,8 +120,14 @@ def test_live_wddm_attribution_through_scheduler(tmp_path, monkeypatch):
             gpu, = found["gpus"]
             assert any(h["pid"] == pid and h["gpu"] == gpu["uuid"] for h in found["holders"])
             ram, vram = [round((8 - value) * 2**30) for value in remaining]
-            print(f'{gpu["name"]} used/total MiB={gpu["used"]}/{gpu["total"]} PDH={len(usage)} '
-                  f'matched={len(candidates)} pid={pid} credited RAM/VRAM bytes={ram}/{vram}')
+            record_property("adapter", gpu["name"])
+            record_property("used_mib", gpu["used"])
+            record_property("total_mib", gpu["total"])
+            record_property("pdh_processes", len(usage))
+            record_property("matched_processes", len(candidates))
+            record_property("pid", pid)
+            record_property("credited_ram_bytes", ram)
+            record_property("credited_vram_bytes", vram)
             return
     pytest.fail("no live graphics process received both RAM and VRAM credit")
 
