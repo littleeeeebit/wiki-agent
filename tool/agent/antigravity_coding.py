@@ -200,8 +200,40 @@ def _copy_history(repo, metadata, invoke):
     shutil.copytree(bare.name, metadata, dirs_exist_ok=True, copy_function=shutil.copyfile)
 
 
+_SAFE_EOL_CONFIG = {
+    "core.autocrlf": frozenset({"true", "false", "input"}),
+    "core.eol": frozenset({"lf", "crlf", "native"}),
+    "core.safecrlf": frozenset({"true", "false", "warn"}),
+}
+
+
+def _copy_safe_config(git, repo, where, invoke, remaining):
+    """Mirror benign host line-ending and author settings so sandbox `git status` and `git commit` match host."""
+    host_env = {k: v for k, v in os.environ.items() if k.upper() in {
+        "SYSTEMROOT", "WINDIR", "COMSPEC", "PATH", "PATHEXT", "USERPROFILE", "HOME", "HOMEDRIVE", "HOMEPATH"}}
+    host_env.update(GIT_TERMINAL_PROMPT="0", GIT_NO_LAZY_FETCH="1", GIT_ALLOW_PROTOCOL="file")
+
+    def host_config(key):
+        done = subprocess.run([git, "--no-optional-locks", "-c", "core.fsmonitor=false", "-c", "core.hooksPath=NUL",
+                               "-C", str(repo), "config", "--get", key],
+                              stdout=subprocess.PIPE, stderr=subprocess.PIPE, env=host_env, check=False,
+                              timeout=remaining(), **background_options())
+        return done.stdout.decode("utf-8", "replace").strip() if done.returncode == 0 else ""
+
+    for key, allowed in _SAFE_EOL_CONFIG.items():
+        value = host_config(key).lower()
+        if value in allowed:
+            invoke([*where, "config", key, value])
+    for key, env_keys in (("user.name", ("GIT_AUTHOR_NAME", "GIT_COMMITTER_NAME")),
+                          ("user.email", ("GIT_AUTHOR_EMAIL", "GIT_COMMITTER_EMAIL"))):
+        value = host_config(key) or next((os.environ.get(k, "").strip() for k in env_keys if os.environ.get(k, "").strip()), "")
+        if value and not any(ch in value for ch in ("\0", "\r", "\n")):
+            invoke([*where, "config", key, value])
+    invoke([*where, "config", "commit.gpgsign", "false"])
+
+
 def git_view(repo, tree, metadata, env, remaining):
-    """Expose repository history and the real staging state without a writable link to the owner's Git directory."""
+    """Expose repository history and staging state in a private writable Git directory isolated from the owner's .git."""
     if not (repo / ".git").exists():
         return None
     gitdir = validate_git_marker(repo)
@@ -218,6 +250,7 @@ def git_view(repo, tree, metadata, env, remaining):
     where = ["--git-dir", str(metadata), "--work-tree", str(tree)]
     invoke([*where, "config", "--unset-all", "remote.origin.url"])
     invoke([*where, "config", "core.bare", "false"])
+    _copy_safe_config(git, repo, where, invoke, remaining)
     # A bare clone omits remote-tracking tips and the linked worktree's pending merge.
     if parent := antigravity_git.merge_head(gitdir):
         invoke([*where, "fetch", "--no-tags", "--no-write-fetch-head", "--", str(repo), parent.decode()])
@@ -380,12 +413,31 @@ def rust_build_env(env):
                                                              for folder in ("ucrt", "um", "shared"))])
 
 
-def git_baseline(repo):
-    """A repository's before-state for a Git operation: its HEAD, index path, signature and merge head."""
+def git_baseline(repo, operations: bool):
+    """A repository's before-state for a Git operation: its HEAD, index path, signature and merge head.
+    None without a Git directory, or when its history cannot be read and no operation depends on it."""
 
+    if not (repo / ".git").exists():
+        return None
     real_index = antigravity_git.invoke(repo, ["rev-parse", "--path-format=absolute", "--git-path", "index"])
     index = Path(real_index.stdout.decode().strip())
-    return (*antigravity_git.head(repo), index, antigravity_git.signature(index), antigravity_git.merge_head(index.parent))
+    try:
+        ref, old = antigravity_git.head(repo)
+    except ValueError:
+        if operations:
+            raise
+        return None
+    return (ref, old, index, antigravity_git.signature(index), antigravity_git.merge_head(index.parent))
+
+
+def box_git(repo, metadata, tree, box_before, baseline, git_pointer, exclude_roots, window):
+    """The sandbox's Git changes validated for publication, or None when the command ran without a checkout."""
+
+    if git_pointer is None or metadata is None or box_before is None:
+        return None
+    box_after = antigravity_git.snapshot_box(metadata, tree)
+    return antigravity_git.prepare_box(repo, metadata, tree, box_before, box_after, baseline,
+                                       exclude_roots=exclude_roots, time_window=window)
 
 
 def private_workdir(relative: Path, protected_rel: tuple) -> bool:
@@ -431,7 +483,7 @@ def run(win, repo, cwd, command, timeout, *, extra_env, permit, on_output, spawn
                 permit()
                 next_check = time.monotonic() + 0.25
         validate_git_marker(repo)
-        baseline = git_baseline(repo) if operations else None
+        baseline = git_baseline(repo, operations)
         before = workspace.inventory(win, repo, destination=tree, permit=heartbeat, exclude_roots=protected_rel,
                                      tracked_paths=grep[1] if grep else None)
         relative = cwd.relative_to(repo)
@@ -456,14 +508,17 @@ def run(win, repo, cwd, command, timeout, *, extra_env, permit, on_output, spawn
             # Only the matching tracked files are present. Search inside the same container, then discard it.
             return _grep(win, sid, caps, tree, temp, env, grep[0], remaining, permit, spawn, on_output)
         git_pointer = None
+        metadata = None
+        box_before = None
         if (repo / ".git").exists():
             metadata = box / "git"
-            with win.security(launch_sid=sid, access=0x1200a9, descendants=True) as attributes:
+            with win.security(launch_sid=sid, access=0x1301bf, low=True, descendants=True) as attributes:
                 win.check(win.k.CreateDirectoryW(str(metadata), c.byref(attributes)))
             git_pointer = git_view(repo, tree, metadata, env, remaining)
             if operations:
                 permit()
                 return antigravity_git.apply(operations, repo, cwd, tree, metadata, before, baseline, permit)
+            box_before = antigravity_git.snapshot_box(metadata, tree)
         _, held_tools, tools, python = toolchain(win, reader, tree, repo, command, pins)
         # Explicit per-role inputs go only to the confined child, after all host-side Git preparation.
         reserved = set(k.upper() for k in env) | {"PSMODULEPATH", "PYTHONHOME", "PYTHONPATH", "WIKI_COMMAND_ROOT",
@@ -497,8 +552,10 @@ def run(win, repo, cwd, command, timeout, *, extra_env, permit, on_output, spawn
                   "$OutputEncoding = [Console]::OutputEncoding; $global:LASTEXITCODE = 0; & { " + command
                   + "\n}; $ok = $?; if ($LASTEXITCODE) { exit $LASTEXITCODE }; if (!$ok) { exit 1 }")
         argv = [str(tools / "pwsh.exe"), "-NoLogo", "-NoProfile", "-NonInteractive", "-Command", script]
+        cmd_start = time.time()
         code, output = spawn(win, sid, argv, tree / cwd.relative_to(repo), env, timeout=remaining(), low_token=build,
                              capabilities=caps, permit=permit, on_output=on_output)
+        cmd_end = time.time()
         permit()
         if code == 124:
             return code, output + "\n(시간 제한으로 코딩 파일 변경을 반영하지 않았습니다)"
@@ -506,5 +563,9 @@ def run(win, repo, cwd, command, timeout, *, extra_env, permit, on_output, spawn
             _remove_git_pointer(tree, git_pointer)
         after = workspace.inventory(win, tree, permit=heartbeat, output=True, git_repo=repo, previous=before,
                                     exclude_roots=protected_rel)
+        prepared_git = box_git(repo, metadata, tree, box_before, baseline, git_pointer, protected_rel,
+                               (cmd_start, cmd_end))
         workspace.publish(win, repo, tree, before, after, permit, exclude_roots=protected_rel)
+        if prepared_git is not None:
+            antigravity_git.publish_box(repo, metadata, tree, prepared_git, baseline, permit)
         return code, output

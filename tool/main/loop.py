@@ -571,6 +571,21 @@ def close_cell(repo: str, pr: int) -> None:
         chat.close()
 
 
+def close_cells_for(path: Path) -> None:
+    """Close any review cell whose checkout or verification folder is `path` or inside it."""
+    chats = []
+    with _lock:
+        for key, chat in list(_cells.items()):
+            if work._same_or_under(chat.repo, path) or (
+                    chat.verification is not None and work._same_or_under(chat.verification, path)):
+                chats.append(_cells.pop(key))
+    for chat in chats:
+        chat.close()
+
+
+work.DROPPING.append(close_cells_for)
+
+
 def close_all(wait: bool = True) -> list[threading.Thread]:
     with _lock:
         alive = list(_cells.values())
@@ -2436,13 +2451,13 @@ def cleared(repo: Path, path: Path) -> str:
     except HTTPException:
         return "작업트리가 쓰이고 있어 남겼다"
     try:
+        work.drop_sessions(path)
         if not path.exists():
             trees = specs.sh(["git", "worktree", "list", "--porcelain", "-z"], repo)
             paths = [Path(line[9:]).resolve() for line in trees.stdout.split("\0") if line.startswith("worktree ")]
             if not trees.returncode and paths and path.resolve() not in paths and not path.exists():
                 return "작업트리는 이미 없다"
             return "작업트리 등록 확인·정리 대기"
-        work.forget(path)
         return remove(repo, path, keep_branch=True)
     except (ValueError, RuntimeError) as exc:
         return f"작업트리를 지우지 못했다 — {exc}"

@@ -31,7 +31,7 @@ from common import errorlog, folded, masked, overlaps, unescaped
 
 from . import credential_store, oneshot, oneshot_brief as brief, oneshot_runtime, oneshot_sheet as sheet, oneshot_slice, release, specs
 from .oneshot_design_needs import owed   # re-exported: every caller still asks `oneshot_needs.owed`
-from .oneshot_spec import VIEWS, idle, lane_of, raw, saved, spec_of, supported, view
+from .oneshot_spec import VIEWS, idle, lane_of, lane_view, raw, saved, spec_of, supported, view
 
 router = APIRouter()
 NID = re.compile(r"N[1-9]\d*")
@@ -233,8 +233,17 @@ def runtime_design(spec):
     return oneshot_slice.part(spec)[0] if oneshot_slice.current(spec) else spec["oneshot"].get("design") or {}
 
 
-def runtime_env(spec: dict) -> dict[str, str]:
+def _scoped_spec(spec: dict, path: Path | None = None) -> dict:
+    """Project a sliced run spec onto the lane owning `path` (or its active slice) so deleted S1 trees are never read."""
+    if not (spec or {}).get("oneshot"):
+        return spec
+    s = oneshot_slice.by_tree(spec, path) if path else oneshot_slice.current(spec)
+    return lane_view(spec, s["id"]) if s else spec
+
+
+def runtime_env(spec: dict, path: Path | None = None) -> dict[str, str]:
     """Resolve executable candidates each launch. Models, services and login still need real checks."""
+    spec = _scoped_spec(spec, path)
     o = spec["oneshot"]
     found = {}
     search = os.environ.get("PATH", os.defpath)
@@ -285,11 +294,12 @@ def server_only(design: set[str], inputs: list[dict]) -> set[str]:
     return names - design
 
 
-def agent(spec: dict | None) -> tuple[dict, dict]:
+def agent(spec: dict | None, path: Path | None = None) -> tuple[dict, dict]:
     """A build session's environment and masks. Drop absent and server-only project keys from the shell."""
 
     if not (spec or {}).get("oneshot"):
         return {}, {}
+    spec = _scoped_spec(spec, path)
     given = secrets(spec)
     declared = {n["env"] for _, n in secret_needs(spec)}
     env = {key: None if key in GATE_ONLY else given.get(key) for key in declared if not LAUNCH.fullmatch(key)}

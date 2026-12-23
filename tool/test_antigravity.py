@@ -1220,8 +1220,10 @@ def test_coding_container_preserves_repo_name_mocks_shell_git_isolation_and_chai
         code, out = run(f'git add {name} {sep} git commit -m "{msg}"')
         assert code == 0 and msg in out, out
     assert git("log", "-2", "--format=%s").splitlines() == [b"Commit B", b"Commit A"]
-    with pytest.raises(ValueError, match="git add / git commit"):
-        run("git add a.txt; git status")
+    (repo / "a.txt").write_text("two-staged\n", encoding="utf-8")
+    code, out = run("git add a.txt; git status --short")
+    assert code == 0 and "M  a.txt" in out, out
+    assert git("diff", "--cached", "--name-only") == b"a.txt"
     with pytest.raises(ValueError, match="protected|보호"):
         run("Set-Content .git 'tampered'")
 
@@ -1233,7 +1235,14 @@ def test_coding_git_broker_parses_newlines_quotes_and_blocks_toctou_or_partial_c
     assert antigravity_git.operation('git add a.txt\ngit commit -m "multiline"') == [["add", "a.txt"], ["commit", "-m", "multiline"]]
     assert antigravity_git.operation('git commit -m ";"') == [["commit", "-m", ";"]]
     assert antigravity_git.operation('git commit -m "a && b"') == [["commit", "-m", "a && b"]]
-    for bad in ('git add a.txt\npython -c "print(1)"', "git add a.txt > out.txt"):
+    assert antigravity_git.operation('git -c core.autocrlf=true add a.txt && git commit -m "crlf"') == [
+        ["-c", "core.autocrlf=true", "add", "a.txt"], ["commit", "-m", "crlf"]]
+    # Mixed shell commands and rich git flags bypass the fast broker and run against writable box/git instead.
+    assert antigravity_git.operation('git add a.txt\npython -c "print(1)"') is None
+    assert antigravity_git.operation("git add a.txt > out.txt") is None
+    assert antigravity_git.operation('git commit -am "quick"') is None
+    for bad in ("git -c core.hooksPath=evil add a.txt", "git --git-dir=.git add a.txt",
+                "git -c core.hooksPath=evil add a.txt && git status"):
         with pytest.raises(ValueError, match="git add / git commit"):
             antigravity_git.operation(bad)
     def git(*a):
@@ -1249,11 +1258,16 @@ def test_coding_git_broker_parses_newlines_quotes_and_blocks_toctou_or_partial_c
         (tmp_path / name).write_text(body, encoding="utf-8")
     def run(cmd, permit=lambda a=None: a() if a else None):
         return commands.run({"write": True, "repo": str(tmp_path)}, cmd, tmp_path, 30, extra_env=None, permit=permit)
-    with pytest.raises(ValueError):
-        run("git add b.txt && git commit --amend")
+    with pytest.raises(ValueError, match="덮어쓰|amend|이력"):
+        run("git add b.txt && git commit --amend --no-edit")
     assert git("diff", "--cached", "--name-only") == b""
     assert run('git add a.txt\ngit commit -m "multiline"')[0] == 0
     assert git("log", "-1", "--format=%s") == b"multiline"
+    (tmp_path / "a.txt").write_text("2b\r\n", encoding="utf-8")
+    assert run('git -c core.autocrlf=true add a.txt && git commit -m "with autocrlf"')[0] == 0
+    assert git("log", "-1", "--format=%s") == b"with autocrlf"
+    with pytest.raises(ValueError, match="작업 체크아웃"):
+        run("git -C .. add a.txt")
     real_view = coding.git_view
     monkeypatch.setattr(coding, "git_view", lambda *a: (real_view(*a), git("switch", "-q", "other"))[0])
     (tmp_path / "b.txt").write_text("4\n", encoding="utf-8")
@@ -1270,6 +1284,82 @@ def test_coding_git_broker_parses_newlines_quotes_and_blocks_toctou_or_partial_c
     with pytest.raises(ValueError, match="브랜치"):
         run('git add b.txt && git commit -m "wrong"', permit=switch_mid_chain)
     assert git("log", "-1", "--format=%s") == b"init"
+
+
+@pytest.mark.skipif(os.name != "nt", reason="Windows writable sandbox box/git")
+def test_build_role_writable_box_git_publishes_mixed_commits_and_rejects_unsafe_git_mutations(tmp_path):
+    from agent import antigravity_commands as commands
+
+    main_repo = tmp_path / "main-repo"
+    main_repo.mkdir()
+    def git(where, *args):
+        return subprocess.run(["git", "-C", str(where), *args], check=True, capture_output=True).stdout.strip()
+
+    git(main_repo, "init", "-q", "-b", "main")
+    git(main_repo, "config", "user.name", "Fixture")
+    git(main_repo, "config", "user.email", "fixture@localhost")
+    (main_repo / "a.txt").write_text("one\n", encoding="utf-8")
+    (main_repo / "old.txt").write_text("remove me\n", encoding="utf-8")
+    git(main_repo, "add", "-A")
+    git(main_repo, "commit", "-qm", "init")
+    linked = tmp_path / "linked-s3"
+    git(main_repo, "worktree", "add", "-q", "-b", "oneshot-initial-s3", str(linked))
+    git(linked, "branch", "other")
+
+    env = {"WIKI_AGENT_ROLE": "build"}
+    with antigravity.Policy(linked, "Bash", True, None, bypass=True, command_env=env) as policy:
+        def run(cmd):
+            prepared = commands.prepare(policy.data, {"command": cmd})
+            return commands.run(policy.data, *prepared, extra_env=env,
+                                permit=lambda action=None: action() if action else None)
+
+        # Mixed shell + git add + git commit + git status works in a linked worktree under Low-integrity build_sid.
+        (linked / "a.txt").write_text("two\n", encoding="utf-8")
+        (linked / "new.txt").write_text("fresh\n", encoding="utf-8")
+        code, out = run('git -c core.autocrlf=true add a.txt new.txt && git commit -m "S3 build" && git status --short')
+        assert code == 0 and "S3 build" in out, out
+        assert git(linked, "log", "-1", "--format=%s") == b"S3 build"
+        assert git(linked, "status", "--porcelain") == b""
+
+        # Rich git commands: commit -am, git mv, git rm, git reset HEAD all publish cleanly.
+        (linked / "a.txt").write_text("three\n", encoding="utf-8")
+        code, out = run('git commit -am "Commit am" && git rev-parse HEAD')
+        assert code == 0, out
+        assert git(linked, "log", "-1", "--format=%s") == b"Commit am"
+        assert git(linked, "rev-parse", "HEAD").decode() in out
+
+        code, out = run('git mv new.txt moved.txt && git rm old.txt && git commit -m "Move and remove"')
+        assert code == 0, out
+        assert (linked / "moved.txt").is_file() and not (linked / "new.txt").exists() and not (linked / "old.txt").exists()
+        assert git(linked, "log", "-1", "--format=%s") == b"Move and remove"
+        assert git(linked, "status", "--porcelain") == b""
+
+        (linked / "a.txt").write_text("four\n", encoding="utf-8")
+        code, out = run("git add a.txt && git reset HEAD a.txt")
+        assert code == 0, out
+        assert git(linked, "diff", "--cached", "--name-only") == b""
+        code, out = run("git checkout -- a.txt")
+        assert code == 0 and (linked / "a.txt").read_text(encoding="utf-8") == "three\n", out
+
+        # Security invariants: branch switch, history rewrite, and private file staging are rejected before mutating host.
+        head_before = git(linked, "rev-parse", "HEAD")
+        with pytest.raises(ValueError, match="브랜치"):
+            run("git switch other")
+        assert git(linked, "branch", "--show-current") == b"oneshot-initial-s3"
+        assert git(linked, "rev-parse", "HEAD") == head_before
+
+        with pytest.raises(ValueError, match="덮어쓰|이력"):
+            run("git reset --hard HEAD~1")
+        assert git(linked, "rev-parse", "HEAD") == head_before
+
+        with pytest.raises(ValueError, match="덮어쓰|이력"):
+            run("$flag = '--amend'; git commit $flag --no-edit")
+        assert git(linked, "rev-parse", "HEAD") == head_before
+
+        (linked / ".env").write_text("SECRET=1\n", encoding="utf-8")
+        with pytest.raises(ValueError, match="보호된 경로"):
+            run("Set-Content .env 'SECRET=2'; git add -f .env")
+        assert git(linked, "ls-files", ".env") == b""
 
 
 def test_coding_accepts_embedded_python(tmp_path, monkeypatch):

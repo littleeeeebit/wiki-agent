@@ -181,7 +181,7 @@ def test_preflight_runs_the_pinned_suite_before_contacting_the_author(built_worl
             patch.object(handoff, "applied", return_value="redirect") as applied:
         assert handoff.escalated(tree, tree, Turn(), current, raw) == "redirect"
     evidence = applied.call_args.args[-2]["preflight"]
-    assert evidence["cases"] == 2 and evidence["failed"] == [] and evidence["measurement_ready"]
+    assert evidence["cases"] == 2 and evidence["failed"] == [] and evidence["measurement_ready"] and evidence["dirty"]
     write(tree, "app.py", APP.replace("return amount", "return 0"))
     failed = oneshot_build.probe(tree, Turn(), current)
     assert len(failed["failed"]) == 1
@@ -737,6 +737,20 @@ def test_a_build_without_a_measurement_plan_or_whose_backend_never_answers_is_re
     git(tree, "commit", "-am", "no plan")
     check(tree, "만들었다.\n" + report())()
     assert o()["attempts"] == 1 and "measure.json` 가 없다" in sent[-1][2]   # a new reason is progress: counted afresh
+
+
+def test_built_reports_uncommitted_changes_before_validating_stale_head_measure_plan(built_world):
+    tree, sent = built_world
+    to_build(tree, sent)
+    write(tree, "app.py", APP)
+    # HEAD has an invalid/previous-slice measure.json, while working tree has uncommitted edits.
+    write(tree, ".wiki/measure.json", '{"metrics": [{"id": "stale_prev_slice", "calls": ["X99"]}]}')
+    git(tree, "add", "-A")
+    git(tree, "commit", "-m", "stale head plan")
+    write(tree, ".wiki/measure.json", json.dumps({"updated": True}))
+    check(tree, "만들었다.\n" + report())()
+    assert o()["stage"] == "build"
+    assert "커밋 안 된 변경" in sent[-1][2] and ".wiki/measure.json" in sent[-1][2]
 
 
 @pytest.mark.parametrize("weaken, said", [

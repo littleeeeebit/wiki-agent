@@ -13,7 +13,6 @@ reloaded window reattaches and a closed tab stops nothing.
 from __future__ import annotations
 
 import json
-import os
 import re
 import subprocess
 import tempfile
@@ -68,6 +67,7 @@ ADMITS: list = []   # `f(path, run)` before any turn starts (`begin`); raises to
 # `f(path)`, read under the queue's lock with no I/O: a turn still ending there, whose end dispatches the queue
 WAITS: list = []   # (`oneshot_build.ending`). Checked as the order is taken, so admission never refuses it after
 READABLE: list = []   # `fn(path) -> bool`: worktrees a later module recorded (a oneshot run's), in any project
+DROPPING: list = []   # `fn(path)`: close other registries' sessions before removing a worktree/repo directory
 _provider_usage: dict = {}
 _provider_usage_lock = threading.Lock()
 
@@ -456,7 +456,7 @@ def _clear(body: Removal, repo: Path) -> dict:
             time.sleep(0.2)
     try:
         path = ours(body.path, repo)
-        forget(path)
+        drop_sessions(path)
         try:
             text = remove(repo, path, force=body.force)
         except (ValueError, RuntimeError) as exc:
@@ -499,31 +499,26 @@ def waiting(path: str) -> bool:
     return bool(asked - answered)
 
 
-def _same_tree_key(key: str, targets: set[str]) -> bool:
-    if os.path.normcase(os.path.abspath(key)) in targets:
-        return True
-    try:
-        return os.path.normcase(str(Path(key).resolve())) in targets
-    except OSError:
-        return False
+_same_or_under = query._same_or_under
+
+
+def repo_busy(name: str) -> bool:
+    with _lock:
+        return any(k[0] == name for k in query._busy)
 
 
 def forget(path: Path) -> None:
     """Close the worktree's session and drop its last turn, before the
     worktree goes. The record stays."""
 
-    targets = {os.path.normcase(os.path.abspath(str(path)))}
-    try:
-        targets.add(os.path.normcase(str(path.resolve())))
-    except OSError:
-        pass
     chats = []
     with _lock:
-        for mapping in (_sessions, _runs, _queued):
-            for key in [k for k in mapping if _same_tree_key(k, targets)]:
-                value = mapping.pop(key, None)
-                if mapping is _sessions and value is not None:
-                    chats.append(value)
+        for key in [k for k in _sessions if _same_or_under(k, path)]:
+            chats.append(_sessions.pop(key))
+        for key in [k for k in _runs if _same_or_under(k, path)]:
+            _runs.pop(key, None)
+        for key in [k for k in _queued if _same_or_under(k, path)]:
+            _queued.pop(key, None)
     first_error = None
     for chat in chats:
         try:
@@ -534,6 +529,16 @@ def forget(path: Path) -> None:
                 first_error = exc
     if first_error is not None:
         raise first_error
+
+
+def drop_sessions(path: Path, *, include_query: bool = False) -> None:
+    """Close all live sessions anchored on or under `path` before deleting it."""
+
+    forget(path)
+    if include_query:
+        query.forget_repo(path)
+    for closer in list(DROPPING):
+        closer(path)
 
 
 # -- The agent --------------------------------------------------------------
@@ -629,9 +634,9 @@ def session(path: Path, model: str, effort: str, fast: bool = False, role: str |
     gemini = deepseek.provider(model) == "agy"
     read_roots = _session_roots(path, repo, spec, gemini, ui_adopt.adopted_dir(spec), specs.attachment_dir(spec))
     # A oneshot's session carries the owner's secrets, and starts again when they change (`oneshot_needs.agent`).
-    secrets, hide = oneshot_needs.agent(spec)
+    secrets, hide = oneshot_needs.agent(spec, path)
     oneshot = (spec or {}).get("oneshot")
-    programs = oneshot_needs.runtime_env(spec) if oneshot else {}
+    programs = oneshot_needs.runtime_env(spec, path) if oneshot else {}
     env = {**release_repair.unshared(spec).get("env", {}), **programs, **secrets}
     if hide:
         env[SECRETS_HELD] = "1"

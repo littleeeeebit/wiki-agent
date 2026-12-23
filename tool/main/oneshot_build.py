@@ -76,6 +76,7 @@ class Turn(work.Run):
         self.sender = threading.get_ident()   # `work.begin` ends a turn it could not start on this thread
         self.ended = threading.Event()
         self.over = False   # its end has run, whatever it managed to write (`ending`)
+        self._settled = False
         # The session is the worktree's, the person's turns included: this turn's closing block is its own.
         block = CLOSES.get(stage)
         self.closes = chat.settled = (re.compile(rf"^```(?:done-report|disposition|{block})[ \t]*\r?$", re.M).search
@@ -108,8 +109,14 @@ class Turn(work.Run):
     def settle(self) -> None:
         """The session's ordinary closing answers again, unless a later turn has set its own meanwhile."""
 
+        if self._settled:
+            return
+        self._settled = True
         if getattr(self.chat, "settled", None) is self.closes:
             self.chat.settled = work.SETTLING.search
+        # Release Antigravity's live worker and ACL leases once the build turn finishes; its saved session_id resumes on demand.
+        if getattr(self.chat, "is_agy", False) and hasattr(self.chat, "close"):
+            self.chat.close()
 
     def finish(self) -> None:
         try:
@@ -488,7 +495,7 @@ def unstuck(repo: str) -> None:
     lane = oneshot_slice.lane()
     if not lane:
         sid = o.get("active_slice") or ""
-        if sid and not o.get("stopped") and (oneshot_slice.find(raw_spec, sid) or {}).get("stopped"):
+        if sid and (not o.get("stopped") or not o.get("screen")) and (oneshot_slice.find(raw_spec, sid) or {}).get("stopped"):
             lane = sid   # a stopped slice's own lane: its tree and its turn are the slice's
     with oneshot_slice.at(lane):
         spec = oneshot_spec.spec_of(repo)
@@ -621,6 +628,10 @@ def resume(repo: str, *, maintenance: str = "") -> None:
     if maintenance:
         # Keep this handoff local to the turn and preserve any review refusal attached to its text.
         spec = {**spec, "maintenance_handoff": maintenance}
+        # Drop any stale conversation that previously concluded the server/sandbox was blocked.
+        tree = Path(spec["worktree"])
+        work.forget(tree)
+        work.remember(tree, "context", "유지보수 재개 — 새 대화로 시작한다")
     send(repo, stage, STAGES[stage][2](spec))
 
 
@@ -1261,6 +1272,16 @@ def build_gate_env(spec: dict, plan: dict) -> dict | None:
     return env
 
 
+def uncommitted(path: Path) -> str:
+    """Why the worktree holds changes the gate would not judge, or empty: the gate runs on a clean HEAD."""
+
+    before = specs.status(path)
+    if not before.stdout.strip():
+        return ""
+    reason = "커밋 안 된 변경" if not before.returncode else before.stdout.strip()[3:]
+    return f"게이트 실패 — {reason}\n{before.stdout.strip()}"
+
+
 def built(path: Path, run, spec: dict, final: str) -> str:
     """A done-report meeting every item, the contract tests unchanged, the gate green on a clean HEAD, and
     every node id pinned at the tests commit passing: then the run moves to the backend review."""
@@ -1275,6 +1296,8 @@ def built(path: Path, run, spec: dict, final: str) -> str:
         diagnosis = diagnosis_fields(spec, final, path)
         answers = sent.answered(path, spec, final, getattr(run, "token", None))
         gate = run_as(o["gate"], o, path)   # the worktree as it is now: a file the build moved out is refused
+        if why := uncommitted(path):
+            return why
         plan = oneshot_measure.planned(path, spec, "HEAD")   # committed, as the screen reads it: never an ignored file
     except ValueError as e:
         return str(e)
@@ -2213,7 +2236,7 @@ def _drop_worktree(repo_path: Path, s: dict) -> list[str]:
             return [f"조각 작업트리를 지우지 못했다 — {exc.detail}"]
         try:
             try:
-                work.forget(Path(worktree))
+                work.drop_sessions(Path(worktree))
             except (OSError, RuntimeError) as exc:
                 return [f"조각 작업트리 세션을 정리하지 못해 작업트리를 남긴다 — {exc}"]
             gone = specs.sh(["git", "worktree", "remove", worktree], repo_path, 120)
@@ -2223,7 +2246,7 @@ def _drop_worktree(repo_path: Path, s: dict) -> list[str]:
             release()
     elif worktree:
         try:
-            work.forget(Path(worktree))
+            work.drop_sessions(Path(worktree))
         except (OSError, RuntimeError) as exc:
             notes.append(f"사라진 조각 작업트리 세션을 정리하지 못했다 — {exc}")
     specs.sh(["git", "worktree", "prune"], repo_path, 60)
@@ -2439,7 +2462,9 @@ def probe(path: Path, run, spec: dict) -> dict:
         plan = True
     except ValueError:
         plan = False
+    dirty = bool(specs.dirty(path))
     return {"head": head(path), "pin": o["tests_head"], "slice": o.get("active_slice"),
             "cases": len(o["cases"]), "failed": failed, "unavailable": missing, "measurement_ready": plan,
+            "dirty": dirty,
             "allocation": allocation(o["design"], o.get("slices") or []),
             "future_modules": oneshot_preflight.future_modules(o)}

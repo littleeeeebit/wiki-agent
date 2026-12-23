@@ -33,7 +33,7 @@ from collections.abc import Callable
 from contextlib import ExitStack
 from pathlib import Path
 
-from common import question_list, worktree_home
+from common import errorlog, question_list, worktree_home
 from common.answer_blocks import BLOCK, question_block
 from common.host import INSTRUCTIONS, environment, skill_config
 from common.process import SUSPENDED, contained, killed, resumed, terminated
@@ -161,6 +161,22 @@ def reopen() -> None:
     with _live_lock:
         _ending = False
     reopen_servers()
+
+
+def retire_stale_agy(exclude=None) -> None:
+    """Close idle Antigravity sessions whose repo or verification directory no longer exists."""
+    with _live_lock:
+        candidates = [chat for chat in _live if chat is not exclude and chat._agy_stack is not None]
+    for chat in candidates:
+        if not chat._turn.acquire(blocking=False):
+            continue
+        try:
+            if chat._agy_stack is None:
+                continue
+            if not chat.repo.exists() or (chat.verification is not None and not chat.verification.exists()):
+                chat.close()
+        finally:
+            chat._turn.release()
 
 
 def _normalized_model(model: str | None) -> str | None:
@@ -982,6 +998,9 @@ class ChatSession(AntigravitySession, DeepSeekSession):
             if self._halt is halt:
                 self._kill()
 
+    def _retire_stale_agy(self) -> None:
+        retire_stale_agy(exclude=self)
+
     def end(self) -> None:
         """Whatever turn, or wait for a full provider, is running ends, from another thread (`end_all`)."""
 
@@ -1047,7 +1066,9 @@ class ChatSession(AntigravitySession, DeepSeekSession):
                 if proc.stdin:
                     proc.stdin.close()
                 proc.wait(timeout=5)
-        except Exception:
+        except Exception as exc:
+            if agy_stack is not None:
+                errorlog.record("antigravity-close", exc, repo=str(self.repo))
             if proc is not None:
                 proc.kill()
                 try:

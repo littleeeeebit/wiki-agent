@@ -67,6 +67,11 @@ class AntigravitySession:
             )
             if "pr_diff" in mcp_names:
                 tool_note += "\nUse `pr_diff` only during a PR review round with a saved PR diff."
+            if self.write and "Bash" in tools and self.verification is None:
+                tool_note += (
+                    "\nUse `repo_command` for shell commands as well as git staging and commits "
+                    "(`git add`, `git commit`, etc.) on the assigned task branch."
+                )
             if self.verification is not None:
                 tool_note += (
                     f"\nVerification mode: write verification artifacts only under `{self.verification}`. "
@@ -186,11 +191,15 @@ class AntigravitySession:
                 except Exception:
                     pass
 
+    def _retire_stale_agy(self) -> None:
+        pass
+
     def _spawn_agy(self, *, images: bool = False) -> None:
         from .antigravity_acp import PreviousSessionUnavailable
         from .antigravity_windows import require_recovered
         from .antigravity_worker import save_conversation
 
+        self._retire_stale_agy()
         require_recovered()
         if not self._register_live():
             raise OSError("서버가 꺼지는 중이라 새 세션을 시작하지 않는다")

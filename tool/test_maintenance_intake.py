@@ -57,3 +57,31 @@ def test_the_context_holds_only_the_task_and_the_window(main_raw):
     assert [t["id"] for t in intake.listing()["repos"][0]["tasks"]] == ["fix-total"], "a zeroed spec is skipped"
     with pytest.raises(HTTPException, match="작업이 없다"):
         intake.context("budget", "../fix-total", 60)
+
+
+def test_sliced_oneshot_intake_reads_repo_work_log_and_prioritizes_repo_errors(main_raw):
+    now = time.time()
+    iso = lambda at: datetime.fromtimestamp(at, timezone.utc).isoformat()  # noqa: E731
+    (main_raw / "specs" / "fw").mkdir(parents=True)
+    spec = {
+        "id": "oneshot-initial", "repo": "fw", "state": "작업 중", "goal": "프레임위브",
+        "worktree": str(main_raw / "fw-worktrees" / "oneshot-initial"),
+        "oneshot": {
+            "active_slice": "S3",
+            "slices": [{"id": "S3", "status": "active", "working": "research", "stopped": None}],
+            "research": {"state": "failed", "error": "[WinError 267] 디렉터리 이름이 올바르지 않습니다", "lane": "S3"},
+        },
+    }
+    (main_raw / "specs" / "fw" / "oneshot-initial.json").write_text(json.dumps(spec), encoding="utf-8")
+    (main_raw / "work" / "fw").mkdir(parents=True)
+    (main_raw / "work" / "fw" / "oneshot-initial.jsonl").write_text(
+        json.dumps({"ts": now - 10, "role": "assistant", "text": "S3 실제 작업 로그"}) + "\n", encoding="utf-8")
+    # 20 global provider-usage errors should not drown out the repo's own oneshot-research error.
+    rows = [{"ts": iso(now - 30), "source": "oneshot-research", "repo": "fw", "type": "NotADirectoryError",
+             "error": "[WinError 267] 디렉터리 이름이 올바르지 않습니다"}]
+    rows += [{"ts": iso(now - 5), "source": "provider-usage", "type": "RuntimeError", "error": "quota"} for _ in range(20)]
+    (main_raw / "errors.jsonl").write_text("\n".join(json.dumps(r) for r in rows), encoding="utf-8")
+    text = intake.context("fw", "oneshot-initial", 60)
+    assert "S3 실제 작업 로그" in text
+    assert "WinError 267" in text
+    assert '"active_slice": "S3"' in text

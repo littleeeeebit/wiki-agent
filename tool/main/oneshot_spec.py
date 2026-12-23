@@ -1092,8 +1092,11 @@ def _resume_slice(repo: str, body: Resume | None, spec: dict, expected: dict | N
     raw_spec = raw(repo)
     o = raw_spec.get("oneshot") or {}
     sid = o.get("active_slice") or ""
-    if not sid or o.get("stopped") or not (oneshot_slice.find(raw_spec, sid) or {}).get("stopped"):
+    if not sid or (o.get("stopped") and o.get("screen")) or not (oneshot_slice.find(raw_spec, sid) or {}).get("stopped"):
         return None
+    if o.get("stopped") and not o.get("screen"):
+        with oneshot_slice.at(""):
+            saved(repo, oneshot={"stopped": None})
     with oneshot_slice.at(sid):
         if build.retry_fix(repo, oneshot_slice.find(raw_spec, sid)):
             return view(raw(repo))

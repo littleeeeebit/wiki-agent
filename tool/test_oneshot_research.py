@@ -214,3 +214,87 @@ def test_the_round_file_keeps_every_message_of_the_research_turn(building):
         oneshot_research.run("budget")
     assert "someone/repo" in calls[2]   # the critic read the findings, not only the last message
     assert "someone/repo" in oneshot_research.round_text("budget", 1, o()["research"]["ts"])["research"]
+
+
+def _sliced_with_deleted_s1(tmp_path):
+    """Set up a sliced run whose S1 worktree was deleted after merge and whose active slice S2 has its own worktree."""
+    import shutil
+    from main import oneshot_slice, specs
+    s2 = tmp_path / "budget-worktrees" / "oneshot-initial-s2"
+    s2.mkdir(parents=True)
+    for args in (["init", "-b", "oneshot-initial-s2"], ["config", "user.email", "t@e"], ["config", "user.name", "t"]):
+        specs.sh(["git", *args], s2)
+    (s2 / "app.py").write_text("x = 1\n", encoding="utf-8")
+    specs.sh(["git", "add", "-A"], s2)
+    specs.sh(["git", "commit", "-m", "s2 base"], s2)
+    base_head = specs.sh(["git", "rev-parse", "HEAD"], s2).stdout.strip()
+    (s2 / "app.py").write_text("x = 2\n", encoding="utf-8")
+    specs.sh(["git", "commit", "-am", "s2 work"], s2)
+    s1_tree = oneshot_spec.raw("budget")["worktree"]
+
+    def _rm_ro(fn, p, _exc):
+        import os
+        import stat
+        os.chmod(p, stat.S_IWRITE)
+        fn(p)
+
+    shutil.rmtree(s1_tree, onexc=_rm_ro)
+    slices = [
+        {"id": "S1", "title": "S1", "status": "merged", "stage": "merged", "worktree": s1_tree, "branch": "oneshot-initial"},
+        {"id": "S2", "title": "S2", "status": "active", "stage": "build", "worktree": str(s2), "branch": "oneshot-initial-s2",
+         "base": base_head, "slice_base": base_head, "working": None, "stopped": None,
+         "measures": [{"n": 1, "ts": 2.0, "head": base_head, "status": "failed", "error": "s2 error"}]},
+    ]
+    oneshot_spec.saved("budget", oneshot={"slices": slices, "active_slice": "S2", "stage": "build"})
+    return s2, oneshot_slice
+
+
+def test_sliced_auto_research_uses_active_slice_worktree_and_resumes_slice_lane(building, tmp_path):
+    from main import oneshot_build, oneshot_escalate
+    s2, oneshot_slice = _sliced_with_deleted_s1(tmp_path)
+    seen_where, sent = [], []
+
+    def ask(store, role, system, text, where=None, images=(), tools=oneshot.TOOLS, hide=None, halt=None):
+        seen_where.append((role, where, text))
+        final = {"design": "# dossier", "research": word("fix S2")}.get(role)
+        if role == "design" and len(seen_where) > 1:
+            final = verdict(True)
+        return final, {"streamed": final, "asked": {"model": role, "effort": ""}}, False
+
+    with patch.object(oneshot, "ask", ask), \
+         patch.object(oneshot_build, "send", lambda repo, stage, text: sent.append((oneshot_slice.lane(), repo, stage, text))):
+        with oneshot_slice.at("S2"):
+            oneshot_escalate.stuck("budget", oneshot_spec.store("budget"), "check", "build", "bad plan", "gate")
+        oneshot._workers["research:budget"].join(timeout=10)
+    assert seen_where[0][0] == "design" and "s2 work" in seen_where[0][2] and "s2 error" in seen_where[0][2]
+    assert seen_where[1][1] == s2 and seen_where[2][1] == s2
+    assert sent and sent[0][:3] == ("S2", "budget", "build") and "fix S2" in sent[0][3]
+    raw = oneshot_spec.raw("budget")["oneshot"]
+    assert raw.get("stopped") is None and raw["slices"][1]["working"] == "build"
+    assert "bad plan" in (raw["slices"][1].get("escalated") or []) and not raw.get("escalated")
+
+
+def test_sliced_auto_research_failure_stops_slice_and_recovered_heals_split_brain(building, tmp_path):
+    from main import oneshot_build, oneshot_escalate
+    s2, oneshot_slice = _sliced_with_deleted_s1(tmp_path)
+    with patch.object(oneshot, "ask", side_effect=RuntimeError("boom")):
+        with oneshot_slice.at("S2"):
+            oneshot_escalate.stuck("budget", oneshot_spec.store("budget"), "check", "build", "bad plan", "gate")
+        oneshot._workers["research:budget"].join(timeout=10)
+    raw = oneshot_spec.raw("budget")["oneshot"]
+    assert raw.get("stopped") is None
+    assert raw["slices"][1]["working"] is None and raw["slices"][1]["stopped"]["reason"] == "gate"
+    assert "boom" in raw["slices"][1]["stopped"]["detail"]
+    # Simulate legacy split-brain corruption: root has `stopped`, slice S2 still has `working="research"` and no stop.
+    raw["slices"][1]["working"] = "research"
+    raw["slices"][1]["stopped"] = None
+    oneshot_spec.saved("budget", oneshot={"slices": raw["slices"], "stopped": {"reason": "gate", "detail": "stale", "state": "build"}})
+    oneshot_research.recovered("budget", oneshot_spec.raw("budget")["oneshot"])
+    healed = oneshot_spec.raw("budget")["oneshot"]
+    assert healed.get("stopped") is None
+    assert healed["slices"][1]["working"] is None and healed["slices"][1]["stopped"]["reason"] == "gate"
+    # Resuming the healed slice resumes S2 in S2's lane, not root.
+    resumed = []
+    with patch.object(oneshot_build, "resume", lambda repo, **kw: resumed.append((oneshot_slice.lane(), repo))):
+        oneshot_spec.resume("budget")
+    assert resumed == [("S2", "budget")] and s2.is_dir()

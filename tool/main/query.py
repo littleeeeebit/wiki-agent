@@ -13,6 +13,7 @@ import datetime as dt
 from contextvars import ContextVar
 from urllib.parse import quote
 import json
+import os
 import re
 import threading
 import time
@@ -61,6 +62,27 @@ def close_all() -> None:
         alive = list(_sessions.values())
         _sessions.clear()
     for chat in alive:
+        chat.close()
+
+
+def _same_or_under(candidate: str | Path, target: Path) -> bool:
+    try:
+        cand = Path(os.path.normcase(str(Path(candidate).resolve())))
+        base = Path(os.path.normcase(str(Path(target).resolve())))
+        return cand == base or cand.is_relative_to(base)
+    except (OSError, ValueError):
+        return False
+
+
+def forget_repo(path: Path) -> None:
+    """Close any chat sessions anchored on or under `path` before deleting it."""
+    chats = []
+    with _lock:
+        for key, chat in list(_sessions.items()):
+            if _same_or_under(chat.repo, path):
+                chats.append(_sessions.pop(key))
+                _used.pop(key, None)
+    for chat in chats:
         chat.close()
 
 

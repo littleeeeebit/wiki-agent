@@ -124,11 +124,11 @@ def release(key, slot, screens, ok):
         slot["chat"].close()
 
 
-def invalidate(repo_name, rid, cid=None):
+def invalidate(repo_name, rid=None, cid=None):
     with _lock:
-        keys = [k for k in _slots if k[:2] == (repo_name, rid) and (cid is None or k[2] == cid)]
+        keys = [k for k in _slots if k[0] == repo_name and (rid is None or k[1] == rid) and (cid is None or k[2] == cid)]
         slots = [_slots.pop(k) for k in keys]
-        slots += [slot for key, slot in _temporary if key[:2] == (repo_name, rid) and (cid is None or key[2] == cid)]
+        slots += [slot for key, slot in _temporary if key[0] == repo_name and (rid is None or key[1] == rid) and (cid is None or key[2] == cid)]
         _temporary[:] = [(key, slot) for key, slot in _temporary if all(slot is not removed for removed in slots)]
     for slot in slots:
         slot["chat"].close()
