@@ -20,7 +20,7 @@ import threading
 import time
 from pathlib import Path
 
-from fastapi import APIRouter, HTTPException
+from fastapi import APIRouter, HTTPException, Request
 from pydantic import BaseModel
 
 from agent import deepseek
@@ -30,6 +30,7 @@ from common.paths import DATA, RAW, RESOURCES
 from workspace import TASK, create
 
 from . import channels, connect, oneshot_android, oneshot_lost, oneshot_slice, prerequisite_review, runtime, specs
+from . import oneshot_owner_files as owner_files
 from .oneshot_files import as_planned, git, planned, tracked  # noqa: F401 — `tracked` is read by tests
 from .oneshot_kept import Journal, answer_kept, strict
 from .oneshot_profile import (DEVICES, SUPPORTED_KINDS, charged, cut, kinds_of, ledger, problems, proposal,
@@ -91,6 +92,10 @@ def load(rid: str) -> dict:
 def save(run: dict) -> None:
     if run.get("committed"):
         raise RuntimeError("인계가 끝난 실행 기록은 다시 쓰지 않는다")
+    write_record(run)
+
+
+def write_record(run: dict) -> None:
     file = file_of(run["id"])
     file.parent.mkdir(parents=True, exist_ok=True)
     temporary = file.with_suffix(".tmp")
@@ -695,8 +700,17 @@ def intent_of(value, kinds: list[str]) -> dict:
             | {"name": name, "kind": kinds[0], "kinds": list(kinds)})
 
 
+def references(record):
+    if not record.get("files"):
+        return "", ()
+    rid = record.get("run") or record["id"]
+    file_of(rid)
+    return owner_files.section([record], folder(rid))
+
+
 def intake(rid: str, edit: str = "") -> None:
     run = load(rid)
+    edit = edit or run.get("correction", "")
     kinds = run.get("kinds") or ([run["intent"]["kind"]] if run.get("intent") else [])
     # An intake an earlier version started, before the owner picked kinds, or whose model picked one this version lacks.
     if not kinds or not set(kinds) <= set(SUPPORTED_KINDS):
@@ -705,9 +719,25 @@ def intake(rid: str, edit: str = "") -> None:
     text = (f"The owner's sentence, verbatim:\n\n{run['sentence']}\n\nThe kinds the owner picked: {', '.join(kinds)}\n" +
             (f"\nYour previous restatement:\n\n{json.dumps(run['intent'], ensure_ascii=False)}\n"
              f"\nThe owner's correction:\n\n{edit}\n" if edit else ""))
-    found = turned(rid, "intake", INTENT_PROMPT, text, "oneshot-intent", lambda v: intent_of(v, kinds))
+    if "files" not in run or run.get("read_files"):
+        previous = {f["path"]: f for f in run.get("files", [])}
+        for f in owner_files.named(run.get("read_files") or run["sentence"], folder(rid)):
+            if "error" in f:
+                stop(rid, "folder", f"{f['path']} — {f['error']}")
+                return
+            if f.get("chars", 0) > owner_files.MAX_CHARS:
+                stop(rid, "folder", f"{f['path']} — 문서 한 개가 {owner_files.MAX_CHARS:,}자를 넘습니다. 나눠 주세요.")
+                return
+            previous[f["path"]] = f
+        if sum(f.get("chars", 0) for f in previous.values()) > 180_000 or sum(
+                f["kind"] == "image" for f in previous.values()) > owner_files.MAX_IMAGES:
+            stop(rid, "folder", "전체 문서를 18만 자, 이미지를 8개 이내로 줄여 주세요.")
+            return
+        run = changed(rid, files=list(previous.values()), read_files="")
+    files, images = references(run)
+    found = turned(rid, "intake", INTENT_PROMPT, text + files, "oneshot-intent", lambda v: intent_of(v, kinds), images=images)
     if found is not None:
-        changed(rid, intent=found, working=None)
+        changed(rid, intent=found, working=None, correction="")
 
 
 # -- Names ---------------------------------------------------------------------------------
@@ -728,7 +758,7 @@ def remote_id(owner: str, name: str) -> str | None:
     if not done.returncode:
         return done.stdout.strip()
     err = (done.stderr or "").lower()
-    return "" if "could not resolve" in err or "not found" in err else None
+    return "" if "could not resolve to a repository" in err or "http 404" in err else None
 
 
 def conflicts(rid: str, path: Path, name: str, owner: str, remote: bool = True) -> list[str]:
@@ -745,7 +775,7 @@ def conflicts(rid: str, path: Path, name: str, owner: str, remote: bool = True) 
     if same.exists() and same.resolve() != path.resolve():
         found.append(f"작업 공간에 같은 이름의 폴더가 있다: {same}")
     for other in runs():
-        if other["id"] != rid and not other.get("committed") and (other.get("identity") or {}).get("name") == name:
+        if other["id"] != rid and (not other.get("committed") or other.get("deleting")) and (other.get("identity") or {}).get("name") == name:
             found.append("다른 원샷 실행이 이 이름을 잡고 있다")
     if remote and owner:
         known = remote_id(owner, name)
@@ -773,7 +803,8 @@ def environment(rid: str) -> None:
             f"{json.dumps(run['intent'], ensure_ascii=False)}\n\nThe schema:\n\n{json.dumps(shown)}\n\n"
             + (f"The `device` options:\n\n{json.dumps(DEVICES, ensure_ascii=False)}\n\n" if "device" in shown else "")
             + f"The prefilled profile:\n\n{json.dumps(base, ensure_ascii=False)}\n")
-    found = turned(rid, "profile", PROFILE_PROMPT, text, "oneshot-profile", lambda v: proposal(v, kind))
+    files, images = references(run)
+    found = turned(rid, "profile", PROFILE_PROMPT, text + files, "oneshot-profile", lambda v: proposal(v, kind), images=images)
     if found is not None:
         found = {k: v for k, v in found.items() if k not in contested}   # the kinds' saved answers disagree there
         values = {**base, **{k: v["value"] for k, v in found.items()}}
@@ -816,10 +847,12 @@ def s_folder(run: dict) -> None:
     path, files = Path(run["identity"]["path"]), planned(run)
     if not path.exists():
         path.mkdir(parents=True)
-        return
-    mine = {p.split("/")[0] for p in files} | {".git"}
-    if extra := [c.name for c in path.iterdir() if c.name not in mine]:
-        raise Stop("folder", f"폴더에 이 실행이 쓰지 않은 것이 있다: {', '.join(sorted(extra)[:5])}")
+    else:
+        mine = {p.split("/")[0] for p in files} | {".git"}
+        if extra := [c.name for c in path.iterdir() if c.name not in mine]:
+            raise Stop("folder", f"폴더에 이 실행이 쓰지 않은 것이 있다: {', '.join(sorted(extra)[:5])}")
+    stat = path.stat()
+    changed(run["id"], folder_id=[stat.st_dev, stat.st_ino])
 
 
 def s_files(run: dict) -> None:
@@ -845,6 +878,8 @@ def s_commit(run: dict) -> None:
     if not (path / ".git").exists():
         if git(path, "init", "-b", "main").returncode:
             raise Stop("folder", "git init 이 실패했다")
+        stat = (path / ".git").stat()
+        changed(run["id"], git_id=[stat.st_dev, stat.st_ino])
     head = git(path, "rev-parse", "--verify", "main")
     if head.returncode:
         # The files step may have finished long ago: what is on disk now is what gets committed, so check it now.
@@ -939,7 +974,7 @@ def s_remote(run: dict) -> None:
         raise Stop("github", "GitHub 저장소를 만들지 못했다")
     if not (made := remote_id(ident["owner"], ident["name"])):
         raise Stop("github", "만든 GitHub 저장소를 확인하지 못했다")
-    changed(run["id"], github={"node_id": made})
+    changed(run["id"], github={"node_id": made}, adopt=False)
 
 
 def url_of(run: dict) -> str:
@@ -1018,7 +1053,7 @@ def s_spec(run: dict) -> None:
                                 "sentence": run["sentence"], "intent": run["intent"], "profile": run["profile"],
                                 **({"models": run["models"]} if run.get("models") else {}),
                                 # a handoff still owed and who did the steps so far go on with the run (plan 21a)
-                                **{k: run[k] for k in ("switched", "answering") if run.get(k)}}})
+                                **{k: run[k] for k in ("switched", "answering", "files") if run.get(k)}}})
     elif run.get("models"):   # made before a stop that left the step unrecorded: a switch saved since goes in too
         specs.save({**spec, "cell": {**run["models"]["build"], "fast": False}, "reviewer": run["models"]["review"],
                     "oneshot": {**spec["oneshot"], **{k: run[k] for k in ("models", "switched", "answering") if run.get(k)}}})
@@ -1047,10 +1082,7 @@ def bootstrap(rid: str) -> None:
                                                    encoding="utf-8", newline="\n")
         # The commit point, one write: from here the spec owns the run and this record is never written again.
         run.update(state="spec", working=None, committed=True, spec={"repo": run["identity"]["name"], "id": BRANCH})
-        file = file_of(rid)
-        temporary = file.with_suffix(".tmp")
-        temporary.write_text(json.dumps(run, ensure_ascii=False, indent=2) + "\n", encoding="utf-8", newline="\n")
-        swap(temporary, file)
+        write_record(run)
     from . import oneshot_spec   # the spec conversation's first turn: S2 starts by itself
 
     oneshot_spec.begin(run["identity"]["name"])
@@ -1181,7 +1213,9 @@ def view(run: dict) -> dict:
         from . import wiring   # it imports `connect` and `channels`, which import this module's neighbours
         hub = {"hub": wiring.hub_seen()}
     from . import oneshot_switch   # it imports this module
-    return {**{k: v for k, v in run.items() if k != "license_text"}, "profile": current(run.get("profile")),
+    return {**{k: v for k, v in run.items() if k not in {"license_text", "folder_id", "git_id", "deleting"}},
+            "deleting": bool(run.get("deleting")), "profile": current(run.get("profile")),
+            "unread": "files" not in run and bool(owner_files.paths(run.get("sentence", ""))),
             **oneshot_switch.state(run, run["id"]),
             "errors": errors, "warnings": warnings, "schema": schema(kinds), "steps_order": list(STEPS), **hub,
             **({"devices": DEVICES, "toolchain": oneshot_android.status()} if "android" in kinds else {})}
@@ -1227,8 +1261,9 @@ class Resume(BaseModel):
 
 
 @router.post("/api/oneshot")
-def start(body: Start) -> dict:
+def start(body: Start, request: Request = None) -> dict:
     sentence = body.sentence.strip()
+    owner_files.local_only(request, sentence)
     if not sentence or len(sentence) > MAX_SENTENCE:
         raise HTTPException(400, f"만들고 싶은 것을 1–{MAX_SENTENCE}자로 적어라")
     if not body.kinds:
@@ -1260,7 +1295,23 @@ def start(body: Start) -> dict:
 
 @router.get("/api/oneshot")
 def listing() -> dict:   # with the kinds this host cannot build, which the start screen shows disabled
-    return {"runs": [view(r) for r in runs() if not r.get("committed")], "unavailable": unavailable()}
+    return {"runs": [view(r) for r in runs() if not r.get("committed") or r.get("deleting")], "unavailable": unavailable()}
+
+
+class Discard(BaseModel):
+    confirm: str = ""
+    github: str = ""
+
+
+@router.post("/api/oneshot/{rid}/discard")
+def discard(rid: str, body: Discard, request: Request) -> dict:
+    from . import mobile, oneshot_discard
+    if not mobile.local(request):
+        raise HTTPException(403, "원샷은 이 PC에서만 삭제할 수 있습니다.")
+    try:
+        return oneshot_discard.discard(rid, body)
+    except OSError as exc:
+        raise HTTPException(409, f"삭제를 마치지 못했습니다. 다시 시도하세요. {exc}") from exc
 
 
 @router.get("/api/oneshot/{rid}")
@@ -1269,6 +1320,8 @@ def status(rid: str) -> dict:
 
 
 def idle(run: dict, state: str) -> None:
+    if run.get("deleting"):
+        raise HTTPException(409, "삭제 중인 원샷입니다.")
     if run.get("committed"):
         raise HTTPException(409, "이미 명세로 넘어간 실행이다")
     if run["state"] != state or run.get("working"):
@@ -1276,7 +1329,7 @@ def idle(run: dict, state: str) -> None:
 
 
 @router.post("/api/oneshot/{rid}/intent")
-def intent(rid: str, body: Intent) -> dict:
+def intent(rid: str, body: Intent, request: Request = None) -> dict:
     with _lock:
         run = load(rid)
         idle(run, "intake")
@@ -1285,8 +1338,13 @@ def intent(rid: str, body: Intent) -> dict:
         if not body.confirm:
             if not body.edit.strip():
                 raise HTTPException(400, "고칠 내용을 적어라")
-            launch(rid, "intake", body.edit.strip())
+            edit = body.edit.strip()
+            read = edit if "files" in run else run["sentence"] + "\n" + edit
+            owner_files.local_only(request, read)
+            launch(rid, "intake", correction=edit, read_files=read)
             return view(load(rid))
+        if "files" not in run and owner_files.paths(run["sentence"]):
+            raise HTTPException(409, "문서를 읽지 않은 실행입니다. 먼저 문서를 읽고 다시 확인하세요.")
         # A restatement an earlier version's intake picked the kind of: its actual kinds, not a marker, decide.
         if not set(run["intent"].get("kinds") or [run["intent"]["kind"]]) <= set(SUPPORTED_KINDS):
             raise HTTPException(409, f"`{run['intent']['kind']}` 는 이 버전에서 만들 수 없다 — 지금은 {', '.join(SUPPORTED_KINDS)} 만")
@@ -1344,13 +1402,15 @@ def profile(rid: str, body: Profile) -> dict:
 
 
 @router.post("/api/oneshot/{rid}/resume")
-def resume(rid: str, body: Resume) -> dict:
+def resume(rid: str, body: Resume, request: Request = None) -> dict:
     """`[재개]`: the stage that stopped runs again; bootstrap skips every sub-step already recorded."""
 
     with _lock:
         run = load(rid)
-        if run.get("committed") or not run.get("stopped") or run.get("working"):
+        if run.get("deleting") or run.get("committed") or not run.get("stopped") or run.get("working"):
             raise HTTPException(409, "멈춘 실행이 아니다")
+        if run["state"] == "intake":
+            owner_files.local_only(request, run.get("read_files") or ("" if "files" in run else run["sentence"]))
         if run["stopped"]["reason"] == "kinds":   # the owner's kinds cannot go on in this run: no `[재개]` takes it on
             raise HTTPException(409, run["stopped"]["detail"])
         if run["stopped"]["reason"] == "kind":   # a card an earlier version kept: the kind goes on now, so the

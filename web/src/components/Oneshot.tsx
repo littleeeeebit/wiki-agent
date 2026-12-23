@@ -14,6 +14,9 @@ type OneshotField = {
 }
 export type OneshotRun = {
   id: string
+  deleting?: boolean
+  unread?: boolean
+  files?: { path: string }[]
   state: 'intake' | 'environment' | 'bootstrap' | 'spec'
   working: string | null
   stopped: { reason: 'block' | 'folder' | 'github' | 'connect' | 'restart' | 'kind' | 'kinds' | 'provider'; detail: string; state: string } | null
@@ -151,6 +154,7 @@ export function Intake({ busy, act }: { busy: boolean; act: Act }) {
           <textarea value={sentence} onChange={(e) => setSentence(e.target.value)} rows={4} maxLength={2000}
             placeholder="예) 독서 모임에서 읽을 책을 투표로 고르고 일정을 공유하고 싶어요."
             className={`${field} py-2 text-[15px]`} />
+          {!remote && <span className="text-muted-foreground">PC 문서나 폴더의 전체 경로를 큰따옴표로 감싸면 내용을 모델에 보냅니다. 폴더는 하위 폴더의 MD·TXT·PDF까지 포함합니다.</span>}
         </label>
         <fieldset className="flex flex-col gap-1.5">
           <legend className="mb-2 font-semibold">앱 종류 <span className="text-sm font-normal text-muted-foreground">여러 개 선택 가능</span></legend>
@@ -205,6 +209,7 @@ export function Intake({ busy, act }: { busy: boolean; act: Act }) {
 /** A run before S2: its stop, what runs, or what it asks, each in its own layout. Past the bootstrap the
  *  window opens its spec instead. */
 export function Body({ run, busy, act, fault }: { run: OneshotRun; busy: boolean; act: Act; fault: string }) {
+  if (run.deleting) return <Top>삭제가 끝나지 않았습니다. [원샷 삭제]를 다시 눌러 마무리하세요.</Top>
   if (run.stopped || run.working) {
     return (
       <Top>
@@ -283,6 +288,13 @@ function Restated({ run, busy, act, fault }: { run: OneshotRun; busy: boolean; a
         <section aria-label="내가 쓴 말" className="flex flex-col gap-3">
           <Title><span>내가 쓴 말</span></Title>
           <p className="whitespace-pre-wrap break-keep font-heading text-[22px] leading-snug text-balance max-[560px]:text-[18px]">{run.sentence}</p>
+          {!!run.files?.length && <details>
+            <summary className="cursor-pointer">모델에 전달한 문서와 이미지 {run.files.length}개</summary>
+            <ul className="break-all text-muted-foreground">{run.files.map((f) => <li key={f.path}>{f.path}</li>)}</ul>
+          </details>}
+          {run.unread && <p>이전 실행에서 PC 문서를 읽지 못했습니다. PC에서 문서를 읽고 다시 확인하세요.</p>}
+          {run.unread && !remote && <Btn disabled={busy} onClick={() => void act(() =>
+            api.answerIntent(run.id, { confirm: false, edit: '첨부한 문서의 내용과 조건을 반영해 다시 정리해 주세요.' }))}>문서 읽고 다시 정리</Btn>}
         </section>
         <section aria-label="에이전트가 이해한 것" className="flex flex-col gap-4 rounded-xl border border-border bg-card p-6 max-[560px]:p-4">
           <Title><span>에이전트가 이해한 것</span></Title>
@@ -309,7 +321,7 @@ function Restated({ run, busy, act, fault }: { run: OneshotRun; busy: boolean; a
             placeholder="틀린 곳이 있으면 여기에 적고 [고쳐 달라]" className={`${field} py-2`} />
           <div className="flex justify-end gap-2">
             <Btn className={GO} disabled={busy || !edit.trim()} onClick={() => void act(() => api.answerIntent(run.id, { confirm: false, edit }))}>고쳐 달라</Btn>
-            <Btn tone="wait" className={GO} disabled={busy || !!intent.unsupported}
+            <Btn tone="wait" className={GO} disabled={busy || !!intent.unsupported || !!run.unread}
               onClick={() => void act(() => api.answerIntent(run.id, { confirm: true, name }))}>맞다</Btn>
           </div>
         </section>

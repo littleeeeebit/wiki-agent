@@ -89,16 +89,20 @@ def secret_delete(name: str) -> bool:
         return bool(done)
 
 
-def names(prefix: str) -> list[str]:
+def names(prefix: str, *, strict=False) -> list[str]:
     try:
         with credentials() as (ctypes, a):
             count = ctypes.c_uint32()
             found = ctypes.POINTER(ctypes.POINTER(_Credential))()
             if not a.CredEnumerateW(prefix + "*", 0, ctypes.byref(count), ctypes.byref(found)):
+                if strict and ctypes.get_last_error() != NOT_FOUND:
+                    raise OSError("자격 증명 목록을 읽지 못했습니다.")
                 return []
             try:
                 return sorted(found[i].contents.TargetName[len(prefix):] for i in range(count.value))
             finally:
                 a.CredFree(found)
     except (ValueError, OSError):   # unavailable or busy: listing never bypasses the vault lock
+        if strict:
+            raise
         return []

@@ -74,6 +74,7 @@ export type RescuePreview = {
   needs_repin: boolean; defaults: { slice_merge: boolean; close_pr1: boolean }
 }
 export type SpecSummary = {
+  run?: string
   active_slice?: string; slice_stopped?: boolean
   repo: string; stage: string; working: string | null; waits: boolean; kind?: string; kinds?: string[]
   /** `counted`: the critiques a cap stop reached (`oneshot_critique`); `turn`: the work-log turn that asked. */
