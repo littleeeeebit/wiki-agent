@@ -235,7 +235,7 @@ def test_missing_credentials_cannot_use_host_or_launch(candidate):
     assert oneshot_kept.shown(spec())["measure"]["pre_measure"][0]["missing"] == list(KEYS)
 
 
-def test_repaired_build_needs_new_evidence_even_after_owner_approval(candidate):
+def test_repaired_build_needs_new_evidence_even_after_owner_approval(candidate, monkeypatch):
     old = dict(head="prior", status="owner", owner={"approve": True}, n=1)
     oneshot_spec.saved("budget", oneshot={"measures": [old], "pre_measures": [
         dict(id="M8", status="passed", head="prior", n=1)]})
@@ -244,6 +244,13 @@ def test_repaired_build_needs_new_evidence_even_after_owner_approval(candidate):
     assert o()["stage"] == "measure" and "M8" in o()["stopped"]["detail"]
     with pytest.raises(HTTPException, match="M8"):
         measure.start("budget", measure.Start(head=record["head"], n=2))
+    reviewed = []
+    monkeypatch.setattr(oneshot_review, "begin", lambda repo: reviewed.append(repo))
+    assert start().is_success
+    assert finish()[0]["status"] == "passed"
+    assert reviewed == ["budget"] and o()["stage"] == "review"
+    measure.continue_review("budget")
+    assert reviewed == ["budget"]
 
 
 def test_real_script_isolation_preservation_and_review(candidate, monkeypatch):

@@ -680,6 +680,9 @@ def recover() -> None:
             waiting(folder.name, specs.load(folder.name, oneshot.BRANCH)["oneshot"])
         _recovered_slices(oneshot_build, folder.name, o)   # a cut slice's worker, or a merge left `merging`
         o = specs.load(folder.name, oneshot.BRANCH)["oneshot"] if o else o
+        if o and (oneshot_slice.current({"oneshot": o}) or o).get("stage") == "measure":
+            from . import oneshot_measure
+            oneshot_measure.continue_review(folder.name, idle_only=True)
         if o and turn_stage(o) in TURNS and (o.get("stopped") or {}).get("reason") == "restart" and not held(o):
             oneshot_build.resolve_tools(folder.name, turn_stage(o))   # a PC app's tool gone meanwhile: `toolchain`
 
@@ -953,6 +956,10 @@ def status(repo: str) -> dict:
         spec = displayed(raw(repo))
     result = _view(spec)
     measure = result.get("measure") or {}
+    if result["stage"] == "measure" and measure.get("next") == "review" and not result.get("working"):
+        from . import oneshot_measure
+        if oneshot_measure.continue_review(repo, idle_only=True):
+            return view(raw(repo))
     # A slice's initial head can be a tests-only checkpoint without a measurement plan.
     part = oneshot_slice.current(spec)
     gate = part.get("gate") if isinstance(part.get("gate"), dict) else {}

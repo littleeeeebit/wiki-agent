@@ -101,7 +101,7 @@ function slicePlan(slices: SlicePlan[], open?: (name: string) => void) {
           }}>
             <summary className="cursor-pointer font-semibold">
               {s.id} · {s.title} <span className="font-normal text-muted-foreground">
-                {s.walking_skeleton ? '걷는 뼈대 · 머지하면 S5 시작' : '선행 조각 ' + s.depends_on.join(', ')}
+                {s.walking_skeleton ? '첫 백엔드 조각 · 전체 머지 후 화면 작업 시작' : '선행 조각 ' + s.depends_on.join(', ')}
               </span>
             </summary>
             <p>모듈 {s.modules.join(', ')} · 요구 {s.requirements.join(', ')}</p>

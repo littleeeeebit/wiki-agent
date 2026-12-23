@@ -1803,18 +1803,25 @@ def slice_workflow():
         progress = page.get_by_role("region", name="백엔드 조각")
         rows = progress.get_by_role("listitem")
         expect(rows).to_have_text([re.compile(r"S1.*진행 중"), re.compile(r"S2.*대기"), re.compile(r"S3.*대기")])
-        expect(progress).to_contain_text("머지 후 S5")
+        expect(progress).to_contain_text("백엔드 전체 머지 후 화면 작업 시작")
         expect(progress).to_contain_text("자동 머지")
         view = views["budget"]
         o = view["oneshot"]
         first, second, third = o["slices"]
         first.update(status="merged", pr=pr(201))
         second.update(status="active")
+        o.update(stage="tests", active_slice="S2")
+        view.update(stage="tests", active_slice="S2", working="tests")
+        refresh()
+        expect(rows.nth(1)).to_contain_text("진행 중")
+        expect(progress).to_contain_text("백엔드 전체 머지 후 화면 작업 시작")
+        expect(progress).not_to_contain_text("화면 작업 열림")
+        # Older runs can still have an open screen while a backend slice runs.
         o.update(stage="split", active_slice="", screen={"branch": "oneshot-initial"})
         view.update(stage="split", active_slice="S2", working="split")
         refresh()
         expect(budget).to_contain_text("S2 · 기능 나누기")
-        expect(progress).to_contain_text("머지됨 · S5 화면 작업 열림")
+        expect(progress).to_contain_text("화면 작업 열림")
         expect(rows.nth(0).get_by_role("link", name="PR #201")).to_have_attribute("href", pr(201)["url"])
         expect(rows.nth(1)).to_contain_text("진행 중")
         second.update(status="paused", paused="F1")

@@ -10,9 +10,9 @@ measurement before the review are
 
 Goal. A oneshot run finishes its backend as a short series of merge-as-you-go
 pull requests instead of one branch that carries everything. Slice 1 is a
-walking skeleton carrying the approved design and the API contract; when it
-merges, S5–S7 start while the specialized backend pipeline slices go on in
-their own pull requests. Every pull request, review diff, contract-test pin
+walking skeleton carrying the approved design and the API contract. Each
+merge starts the next eligible backend slice in plan order. Screen work
+starts after the final backend merge. Every pull request, review diff, contract-test pin
 and build prompt speaks about one slice, and a defect in an already-merged
 slice goes to its own small fix pull request off `main`.
 
@@ -42,7 +42,7 @@ escalations were answered.
 | Question | Decision |
 | --- | --- |
 | PR strategy | Merge-as-you-go slices: one slice per pipeline area, merged to `main` as it passes; a repair updates that slice's branch before it merges |
-| Screen gate | Walking skeleton first: Slice 1 carries the design and the API contract, and S5–S7 unlock when Slice 1 merges |
+| Screen gate | Walking skeleton first: Slice 1 carries the design and the API contract, and S5–S7 unlock after all backend slices merge |
 | PR metadata | Slice-scoped PR and diff: the title, body, review diff and contract pins describe the active slice only |
 | Next step | Write this plan document first, then the four implementation specs (26a–26d) in the order below |
 | Slice merge | Auto-merge reviewed backend slices, authorized at R1 for that run only |
@@ -174,7 +174,7 @@ For a new run Slice 1's is the run's bootstrap branch `oneshot-initial` in
 later slice gets `oneshot-initial-s<k>` in
 `<repo>-worktrees/oneshot-initial-s<k>`, cut off the current `main`; its
 `base` and `slice_base` are that commit. A targeted fix gets
-`oneshot-fix-s<k>-<n>` (below). After Slice 1 merges, `oneshot-initial` is
+`oneshot-fix-s<k>-<n>` (below). After all backend slices merge, `oneshot-initial` is
 created again at the merged `main` for the screen work (S5–S8); the final pull
 request from `oneshot-initial` therefore carries only the screen work. A
 rescued run (below) keeps its monolith branch and pull request untouched: its
@@ -223,19 +223,19 @@ with `paused` (a targeted fix is ahead of it) and `stopped` (its own reason).
 A slice's `stopped` stops only that slice. The run's own `stopped` belongs to
 the lane the owner is looking at: the active slice's stage or the screen lane.
 
-## Walking-skeleton screen entry
+## Screen entry after the backend
 
-`slice.skeleton_merged`, derived from the `walking_skeleton` slice's status
-being `merged`, is the only path into `split`. Until it holds, the run's stage
+`slice.backend_merged` requires a nonempty plan with every slice marked
+`merged` before the server can enter `split`. Until it holds, the run's stage
 stays in the backend lane (`slices`, `tests`, `build`, `measure`, `review`,
-`conflict`) and `split` is unreachable. When Slice 1 merges the server sets
+`conflict`) and `split` is unreachable. When the last slice merges the server sets
 the run's stage to `split`, creates the screen branch at the merged `main`
 (`oneshot-initial`, or `oneshot-initial-screen` for a rescued run), and starts
 S5's worker there. S5 reads the API from the server's own design copy
 (`oneshot_front.served`), whose walking skeleton is now built on `main`; S7's
 build and end-to-end tests run against that API.
 
-The remaining slices do not wait for S5–S7, and S5–S7 do not wait for them.
+Older runs that already opened their screen branch retain both lanes.
 Each slice's worker runs under its own store key (`spec:<repo>:<sid>`) with its
 own `working` and `stopped`; the screen lane keeps `spec:<repo>`. An owner
 gate submission (`board`, `r2`, `r3`) is refused only while that gate's own
@@ -247,7 +247,7 @@ screen stage with the conflicting paths when it is not.
 ## The screen lane's state
 
 S5–S8 run in the run's own worktree. A new run's screen branch is
-`oneshot-initial`, recreated at the merged `main` after Slice 1 merges. A
+`oneshot-initial`, recreated at the merged `main` after all backend slices merge. A
 rescued run's is `oneshot-initial-screen`, cut from the merged `main` and
 checked out in the run's worktree, because its `oneshot-initial` still holds
 the monolith branch and its pull request. Both names are recorded in
@@ -533,7 +533,7 @@ Old reviews keep their round numbers; a slice's own reviews start at round 1
 in its record. After the rescue the run is an ordinary sliced run: Slice 1
 goes through its slice checks on its own head (its build turns repair anything
 the core's own cases still fail there, as any slice's do), its review, its
-merge, then S5 unlocks, and the follow-ups start as they become unblocked. The
+merge and the remaining slices. S5 starts after the last backend merge. The
 monolithic record's approved measurement stays as history; a sliced run's
 measurement is one of the slice's own head.
 
@@ -580,7 +580,7 @@ on.
 | `tool/main/oneshot_rescue.py` (new) | the checkpoint-and-split preview and apply; the core file set on a fresh `oneshot-initial-s1` branch; the monolith branch and `pr1` kept in `rescue.monolith`; the screen branch name `oneshot-initial-screen` |
 | `tool/main/oneshot_profile.py` | `STAGE_ORDER` with `slices`; `in_run` keeps its meaning for the run's own `pr` |
 | `tool/main/loop.py` | one exclusion rule beside `by_pr` and `unlinked`: slice and fix pull requests are never listed by `prs()` and refused by `take()`, by PR number and by slice/fix branch other than `oneshot-initial`; its merge policy untouched |
-| `tool/main/oneshot_front.py`, `oneshot_front_build.py` | the S5 entry after Slice 1 merges; the screen branch (`oneshot-initial` or `oneshot-initial-screen`) cut from `main` and its sync; `screen.head` for S5, S6 and R2; `built_front` and `build_front_text` reading `screen`'s pins (at each merged slice's squash commit), cases and gate |
+| `tool/main/oneshot_front.py`, `oneshot_front_build.py` | the S5 entry after all backend slices merge; the screen branch (`oneshot-initial` or `oneshot-initial-screen`) cut from `main` and its sync; `screen.head` for S5, S6 and R2; `built_front` and `build_front_text` reading `screen`'s pins (at each merged slice's squash commit), cases and gate |
 | `tool/main/oneshot_pr.py` | S8 from the screen branch: the final pull request with no `only` record, recorded as `spec["pr"]`, independent of the remaining slices |
 | `tool/prompts/oneshot-design*.md`, `oneshot-tests*.md`, `oneshot-build*.md`, `oneshot-review.md` | the slice rules each turn is given |
 | `web/src/lib/oneshot.ts` | slice types, `STAGES` gains `slices`, the `slice_merge` field on the R1 submission, labels |
@@ -702,7 +702,7 @@ with `slice_merge`, `[재개]`, the rescue preview and its 409 on a stale digest
 and the merge outcome read back. Browser evidence (26d): the web lint, build
 and browser suite over the oneshot screen flows, the R1 slice table and the
 `slice_merge` control, the rescue preview and confirm, a paused slice showing
-its fix PR, and the walking-skeleton unlock line.
+its fix PR, and the screen entry condition.
 
 ## Verification results
 
@@ -740,7 +740,7 @@ On 2026-12-21 the following focused checks ran in the task worktree.
   [overview](0-overview.md) and the step table here are marked done with their
   pull request numbers.
 - A oneshot run's backend lands as ordered slice pull requests merged to
-  `main` as they pass, with Slice 1's merge unlocking S5–S7, and each pull
+  `main` as they pass, with the final backend merge unlocking S5–S7, and each pull
   request, review diff, pin set and prompt speaking about one slice.
 - The explicit human merge of `loop.py`, the final/screen pull request and the
   maintenance boundary stay exactly as they are.

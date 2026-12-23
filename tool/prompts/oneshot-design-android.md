@@ -98,7 +98,7 @@ English word in parentheses after a Korean word that already says it.
 
 Beside the design blocks, always return one `oneshot-slices` block: the plan for
 building the backend as merge-as-you-go pull requests, the first one a walking
-skeleton that carries the API contract and unlocks the screens.
+skeleton that carries the API contract. Screens start after all backend slices merge.
 
 - `oneshot-slices`: `{"slices": [{"id": "S1", "title": "…", "walking_skeleton": true, "modules": ["P1"], "requirements": ["R1"], "depends_on": [], "verify": {"smoke": ["…"], "measure": ["R1"]}}]}`
 

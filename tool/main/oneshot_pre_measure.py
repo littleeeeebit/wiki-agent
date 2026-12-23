@@ -20,7 +20,7 @@ from common import masked
 
 from . import oneshot, oneshot_build, oneshot_needs, oneshot_owner_data, oneshot_review, oneshot_spec, release, specs
 from .oneshot_kept import cleaned, plain, removed, spelled, strict, written
-from .oneshot_measure import Halted, changes, in_lane, measuring, reads
+from .oneshot_measure import Halted, changes, continue_review, in_lane, measuring, reads
 from .oneshot_measure_plan import RUNTIME_ENV
 from .oneshot_measurement_evidence import preserved_file
 
@@ -291,3 +291,5 @@ def evaluate(repo, store, halt, entry, record, env, hide, previous):
         with oneshot._lock:
             if HALTS.get(store.key) is halt:
                 del HALTS[store.key]
+    if record["status"] == "passed":
+        continue_review(repo)

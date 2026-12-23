@@ -1,5 +1,5 @@
 """oneshot step 26a: the slice plan, the R1 authorization, per-slice branch/worktree/PR lifecycle, the
-walking-skeleton S5 unlock and the isolated backend-slice auto-merge.
+screen entry after the last backend merge and the isolated backend-slice auto-merge.
 
 `docs/plans/oneshot/26-pipeline-pr-slices.md` is the design. Model turns are stand-ins; Git and a fake GitHub
 (the `gh` calls `specs.sh` runs) run for real in temporary repositories.
@@ -55,6 +55,26 @@ SLICE_PLAN = {**SLICE_DESIGN, "oneshot-slices": SLICES}
 
 def plan(slices, design=SLICE_DESIGN):
     return sheet.parsed({**design, "oneshot-slices": {"slices": slices}})
+
+
+@pytest.mark.parametrize("ids", [["S37"], ["S8", "S192", "S4"], [f"S{7*i+1}" for i in range(101)]])
+def test_screen_waits_for_the_entire_plan_regardless_of_slice_numbers(ids):
+    rows = [dict(SLICES["slices"][0], id=sid, walking_skeleton=i == 0, depends_on=ids[max(0, i-1):i])
+            for i, sid in enumerate(ids)]
+    ordered = sheet.order(rows[::-1])
+    raw = dict(oneshot=dict(slices=[dict(row, status="queued") for row in ordered]))
+    for sid in ids:
+        assert not oneshot_slice.backend_merged(raw)
+        assert [s["id"] for s in oneshot_slice.unblocked(raw)] == [sid]
+        oneshot_slice.find(raw, sid)["status"] = "merged"
+    assert oneshot_slice.backend_merged(raw)
+    assert not oneshot_slice.backend_merged(dict(oneshot=dict(slices=[])))
+
+
+def test_deep_slice_order_does_not_depend_on_the_python_recursion_limit():
+    rows = [dict(id=f"S{i}", walking_skeleton=i == 1, depends_on=[f"S{i-1}"] if i > 1 else [])
+            for i in range(1, 1501)]
+    assert sheet.order(rows[::-1]) == rows
 
 
 def test_the_merge_gate_is_pure_over_the_facts_it_is_given():
@@ -372,7 +392,7 @@ def mergeable(ns, sid="S2", number=21, **over):
         specs.load("budget", oneshot.BRANCH), sid))
 
 
-def test_slices_merge_in_order_and_the_walking_skeleton_unlocks_the_screen_lane(sliced):
+def test_only_the_last_backend_merge_unlocks_the_screen_lane(sliced):
     ns = sliced
     design = specs.load("budget", oneshot.BRANCH)["oneshot"]["design"]
     assert [s["id"] for s in design["slices"]] == ["S1", "S2", "S3"]
@@ -397,16 +417,9 @@ def test_slices_merge_in_order_and_the_walking_skeleton_unlocks_the_screen_lane(
     assert s1["status"] == "merged", s1.get("stopped")
     assert s1["merge"]["commit"] == head1 and s1["merge"]["how"] == "auto"
     assert any(c[:3] == ["gh", "pr", "merge"] for c in ns.remote.calls)
-    # Local main fast-forwarded to the merged head, the slice worktree removed, and S5 starts on the screen branch
-    # recreated at the merged main.
     assert git(ns.repo, "rev-parse", "main") == head1
-    rec = o()
-    screen = rec["screen"]
-    assert rec["stage"] == "split" and rec["active_slice"] == "S2"   # the next unblocked slice also starts
-    assert screen["branch"] == oneshot.BRANCH and screen["base"] == head1 and screen["head"] == head1
-    assert screen["pins"] == [{"slice": "S1", "commit": head1, "contract": ["test_walking.py"]}]
-    assert screen["cases"] == [["tests", "test_spending_adds_to_the_total", "test_walking.py"]]
-    assert Path(spec()["worktree"]).is_dir() and git(ns.repo, "rev-parse", oneshot.BRANCH) == head1
+    assert o()["active_slice"] == "S2" and not o().get("screen")
+    assert not Path(spec()["worktree"]).exists()
     # S2 is the only next slice active, cut off the merged main; S3 waits until S2 merges.
     s2, s3 = oneshot_slice.find(spec(), "S2"), oneshot_slice.find(spec(), "S3")
     assert s2["status"] == "active" and s2["stage"] == "tests"
@@ -427,10 +440,18 @@ def test_slices_merge_in_order_and_the_walking_skeleton_unlocks_the_screen_lane(
     assert s2["status"] == "merged" and s2["merge"]["commit"] == m2.head
     assert not Path(s2["worktree"]).is_dir()
     assert not git(ns.origin, "branch", "--list", s2["branch"])
-    # S3 starts once S2 merged, cut off the new main; the screen lane's stage is untouched by the slice lane.
     s3 = oneshot_slice.find(spec(), "S3")
-    assert s3["status"] == "active" and s3["base"] == m2.head and o()["stage"] == "split"
-    assert o()["screen"]["head"] == head1
+    assert s3["status"] == "active" and s3["base"] == m2.head and not o().get("screen")
+    m3 = mergeable(ns, "S3", 23)
+    git(m3.tree, "push", "-q", "origin", m3.slice["branch"])
+    with patch.object(oneshot_spec, "start"), oneshot_slice.at("S3"):
+        oneshot_build.merge_worker("budget")
+    screen = o()["screen"]
+    assert o()["stage"] == "split" and not o()["active_slice"]
+    assert screen["branch"] == oneshot.BRANCH and screen["base"] == screen["head"] == m3.head
+    assert [pin["commit"] for pin in screen["pins"]] == [head1, m2.head, m3.head]
+    assert screen["cases"] == [["tests", "test_spending_adds_to_the_total", "test_walking.py"]]
+    assert git(Path(spec()["worktree"]), "rev-parse", "HEAD") == m3.head
     # The per-slice state lives in the spec record under raw/specs/<repo>/, never the run-level S4 fields.
     record = json.loads((specs.SPECS / "budget" / f"{oneshot.BRANCH}.json").read_text(encoding="utf-8"))
     assert record["oneshot"]["slices"][1]["merge"]["commit"] == m2.head
@@ -662,15 +683,7 @@ def test_restart_charges_and_stops_a_running_slice_and_settles_a_slice_left_merg
 
 def test_a_screen_stage_stops_on_a_moved_tree_and_resume_takes_the_screen_head(sliced):
     ns = sliced
-    # Unlock the screen lane by merging S1 (the walking skeleton).
-    head = mergeable(ns, "S1", 71).head
-    ns.prs[71].update(state="MERGED", merge=head)
-    git(ns.repo, "merge", "--ff-only", head)
-    git(ns.repo, "push", "-q", "origin", "main")
-    with patch.object(oneshot_spec, "start", lambda *a, **k: None):
-        with oneshot_slice.at("S1"):
-            oneshot_build.merge_worker("budget")
-    assert o()["stage"] == "split" and o()["screen"]["head"] == head
+    head = unlock_screen_lane(ns, 71).head
     # A screen stage's tree moved off `screen.head` stops the stage instead of bouncing to `build`.
     tree = Path(spec()["worktree"])
     write(tree, "ui.txt", "screen work\n")
@@ -706,7 +719,7 @@ def oneshot_review_holding(repo, body):
 
 
 def unlock_screen_lane(ns, number):
-    """Merge Slice 1 through the gate and leave the screen lane at `split`, its worker start stubbed."""
+    """Recreate a legacy run that opened its screen while later slices were still queued."""
 
     m1 = mergeable(ns, "S1", number)
     ns.prs[number].update(state="MERGED", merge=m1.head)
@@ -715,6 +728,9 @@ def unlock_screen_lane(ns, number):
     with patch.object(oneshot_spec, "start", lambda *a, **k: None):
         with oneshot_slice.at("S1"):
             oneshot_build.merge_worker("budget")
+        with oneshot_slice.at(""):
+            oneshot_build.unlock_screen("budget", spec(), m1.head)
+            oneshot_spec.saved("budget", oneshot={"active_slice": "S2"})
     assert o()["stage"] == "split" and o()["screen"]["synced"] == m1.head
     return m1
 
@@ -895,13 +911,7 @@ def test_a_slices_deferred_contract_checks_are_its_own(sliced):
 
 def test_a_slice_lane_sees_its_own_worktree_and_a_merged_slice_never_claims_the_screen_tree(sliced):
     ns = sliced
-    m1 = mergeable(ns, "S1", 90)
-    ns.prs[90].update(state="MERGED", merge=m1.head)
-    git(ns.repo, "merge", "--ff-only", m1.head)
-    git(ns.repo, "push", "-q", "origin", "main")
-    with patch.object(oneshot_spec, "start", lambda *a, **k: None):
-        with oneshot_slice.at("S1"):
-            oneshot_build.merge_worker("budget")
+    unlock_screen_lane(ns, 90)
     assert o()["stage"] == "split" and o()["active_slice"] == "S2"
     raw = specs.load("budget", oneshot.BRANCH)
     screen_tree = Path(spec()["worktree"])
@@ -916,13 +926,7 @@ def test_a_slice_lane_sees_its_own_worktree_and_a_merged_slice_never_claims_the_
 
 def test_a_stopped_slice_resumes_its_gate_while_the_screen_lane_runs(sliced):
     ns = sliced
-    m1 = mergeable(ns, "S1", 92)
-    ns.prs[92].update(state="MERGED", merge=m1.head)
-    git(ns.repo, "merge", "--ff-only", m1.head)
-    git(ns.repo, "push", "-q", "origin", "main")
-    with patch.object(oneshot_spec, "start", lambda *a, **k: None):
-        with oneshot_slice.at("S1"):
-            oneshot_build.merge_worker("budget")
+    unlock_screen_lane(ns, 92)
     assert o()["stage"] == "split" and o()["active_slice"] == "S2"
     m = mergeable(ns, "S2", 93)
     approved = {"n": 1, "head": m.head, "owner": {"approve": True, "note": "", "ts": 2.0}, "status": "passed"}
@@ -1256,6 +1260,7 @@ def test_slice_store_and_turn_preserve_lane_across_threads(sliced):
 
 def test_oneshot_pr_readied_uses_screen_pins_after_squash_merge(sliced):
     ns = sliced
+    oneshot_spec.saved("budget", oneshot={"slices": o()["slices"][:1]})
     sq = _squash_merge_slice1(ns, "test_s1.py", "def test_one(): assert True\n")
     screen_tree = Path(spec()["worktree"])
     assert subprocess.run(["git", "merge-base", "--is-ancestor", sq.tests_head,
@@ -1407,7 +1412,7 @@ def test_slice_http_api_routes_and_isolation(slice_checkout, world):  # noqa: F8
                 patch.object(loop, "project", lambda: "budget"), \
                 patch.object(loop, "current_repo", lambda: repo), \
                 patch.object(loop, "unlinked", lambda repo, branch: None):
-            # GET reconciliation: human merge on S1 unlocks S5 and starts S2.
+            # GET reconciliation: the human merge on S1 starts only S2.
             s1_tree = Path(oneshot_slice.find(spec(), "S1")["worktree"])
             write(s1_tree, "api_s1.py", "ok = True\n")
             git(s1_tree, "add", "api_s1.py")
@@ -1431,7 +1436,8 @@ def test_slice_http_api_routes_and_isolation(slice_checkout, world):  # noqa: F8
             assert not git(origin, "branch", "--list", oneshot.BRANCH)
             assert git(origin, "rev-parse", "main") == head1
             body = view_resp.json()
-            assert body["stage"] == "split" and body["oneshot"]["active_slice"] == ""
+            assert body["stage"] == "tests" and body["oneshot"]["active_slice"] == "S2"
+            assert not body["oneshot"].get("screen")
             assert body["active_slice"] == o()["active_slice"] == "S2" and not body["slice_stopped"]
             assert [s["status"] for s in body["oneshot"]["slices"]] == ["merged", "active", "queued"]
             assert body["oneshot"]["slices"][0]["pr"]["url"] == "https://github.com/o/budget/pull/201"
