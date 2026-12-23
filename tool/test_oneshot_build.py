@@ -166,6 +166,33 @@ def to_build(tree, sent):
 
 # -- Tests first --------------------------------------------------------------------
 
+
+@pytest.mark.parametrize("stage,stop,second", [
+    ("tests", False, "done"), ("build", False, "error"), ("build-front", True, None), ("pr", False, None),
+])
+def test_only_interrupted_build_prompts_reconnect_once(stage, stop, second):
+    from agent.chat_events import Event
+
+    prompts, closed = [], []
+
+    def say(text, halt):
+        assert len(closed) == len(prompts)
+        prompts.append(text)
+        if stop:
+            halt.set()
+        if len(prompts) == 2 and second == "done":
+            yield Event("done", "finished")
+        else:
+            yield Event("error", "timeout", {"acp_prompt_timeout": True})
+        closed.append(True)
+
+    run = object.__new__(oneshot_build.Turn)
+    run.chat, run.halt, run.stage = SimpleNamespace(say=say), threading.Event(), stage
+    events = list(run.reply("original stage and contract"))
+    assert [e.kind for e in events] == (["progress", second] if second else ["error"])
+    assert len(prompts) == (2 if second else 1)
+    assert prompts[-1].endswith(prompts[0])
+
 def test_missing_outcome_cannot_pass_in_done_report(built_world):
     tree, _ = built_world
     run = Turn()

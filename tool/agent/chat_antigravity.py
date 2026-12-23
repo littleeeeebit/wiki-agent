@@ -14,6 +14,7 @@ import time
 from common.host import installed_agents
 from common.process import background_options
 from . import antigravity, antigravity_worker, chat_busy, deepseek, read_tools
+from .antigravity_acp import PromptTimeout
 from .chat_events import Event, _claude_hook, _hook, merged
 
 
@@ -359,7 +360,8 @@ class AntigravitySession:
                         result["usage"] = usage
                     events.put({"type": "__agy_done__", "result": result})
                 except Exception as exc:
-                    events.put({"type": "__agy_error__", "message": str(exc) or type(exc).__name__})
+                    events.put({"type": "__agy_error__", "message": str(exc) or type(exc).__name__,
+                                "prompt_timeout": isinstance(exc, PromptTimeout)})
 
             runner = threading.Thread(target=worker, name="agy-prompt", daemon=True)
             runner.start()
@@ -397,7 +399,8 @@ class AntigravitySession:
                         if self._turn_stopped(halt):
                             yield Event("error", "멈췄다.")
                         else:
-                            yield Event("error", str(ev.get("message") or "Gemini 요청 실패"))
+                            yield Event("error", str(ev.get("message") or "Gemini 요청 실패"),
+                                        {"acp_prompt_timeout": True} if ev.get("prompt_timeout") else {})
                         return
                     if kind == "__agy_done__":
                         result = ev.get("result") or {}

@@ -843,6 +843,25 @@ def test_coding_command_approval_denial_scope_and_bypass(tmp_path, http_client):
 
 
 @pytest.mark.skipif(os.name != "nt", reason="Windows restricted build token")
+def test_private_build_uses_installed_rust_and_linker_without_host_home(tmp_path):
+    from agent import antigravity_commands as commands
+
+    if not shutil.which("cargo") or not shutil.which("rustc"):
+        pytest.skip("Rust toolchain not installed")
+    repo = tmp_path / "repo"
+    (repo / "src").mkdir(parents=True)
+    (repo / "Cargo.toml").write_text('[package]\nname="probe"\nversion="0.1.0"\nedition="2021"\n', encoding="utf-8")
+    (repo / "src/main.rs").write_text('fn main() { println!("rust-build-ok"); }', encoding="utf-8")
+    env = {"WIKI_AGENT_ROLE": "build"}
+    with antigravity.Policy(repo, "Bash", True, None, bypass=True, command_env=env) as policy:
+        prepared = commands.prepare(policy.data, {"command": "cargo run --offline"})
+        code, output = commands.run(policy.data, *prepared, extra_env=env, permit=lambda action=None: action and action())
+        assert code == 0 and "rust-build-ok" in output, output
+        assert (Path(policy.data["build_home"]) / "target/debug/probe.exe").is_file()
+        assert not (repo / "target").exists()
+
+
+@pytest.mark.skipif(os.name != "nt", reason="Windows restricted build token")
 def test_build_commands_have_a_private_home_and_sockets_but_cannot_write_outside(tmp_path):
     from agent import antigravity_commands as commands
 
@@ -1516,7 +1535,7 @@ def test_mcp_command_activity_tracks_start_output_and_completion(tmp_path, monke
 
 @pytest.mark.parametrize("early_close,local_reads", [(False, True), (True, False)])
 def test_chat_session_agy_streaming_resume_fallback_and_provider_switch(tmp_path, monkeypatch, early_close, local_reads):
-    from agent.antigravity_acp import PreviousSessionUnavailable
+    from agent.antigravity_acp import PreviousSessionUnavailable, PromptTimeout
 
     wired(tmp_path)
     reply = "Final answer"
@@ -1535,6 +1554,8 @@ def test_chat_session_agy_streaming_resume_fallback_and_provider_switch(tmp_path
         def prompt(self, text, images=(), *, image_blocks=(), on_update=None, cancel_event=None, is_waiting=None,
                    last_activity=None, timeout=600.0):
             assert last_activity() == 123.0
+            if text == "stalled prompt":
+                raise PromptTimeout("session/prompt")
             if text.endswith("inspect pixels"):
                 chat._agy_policy.pending_images.append(("test.png", {"type": "image", "data": "YWJj", "mimeType": "image/png"}))
                 on_update({"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": "IMAGE_PENDING"}})
@@ -1599,6 +1620,10 @@ def test_chat_session_agy_streaming_resume_fallback_and_provider_switch(tmp_path
         assert all("IMAGE_PENDING" not in event.text for event in events)
         assert events[-1].text == reply and events[-1].meta["tokens"]["in"] == 53
         assert chat._agy_policy.pending_images is None
+        stalled = list(chat.say("stalled prompt"))[-1]
+        assert stalled.kind == "error" and stalled.meta["acp_prompt_timeout"]
+        assert chat._agy_session is None
+        assert list(chat.say("finish remaining work"))[-1].text == reply
         reply = "\n⚠ Individual quota reached. Please upgrade your subscription to increase your limits. Resets in 18h.\n"
         done = list(chat.say("continue"))[-1]
         assert done.kind == "done" and done.meta["error"] and done.meta["quota_exhausted"] and done.text == reply
