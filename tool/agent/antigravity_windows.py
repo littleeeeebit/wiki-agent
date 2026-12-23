@@ -22,7 +22,7 @@ import uuid
 
 
 from .antigravity_winapi import (
-    ALL, DELETE, DELETE_CHILD, OWNER_RIGHTS, RC, WD, WO, RecoveryError, Windows,
+    ALL, DELETE, DELETE_CHILD, OWNER_RIGHTS, RC, WD, WO, ObjectDeletedError, RecoveryError, Windows,
     RESTRICTED as RESTRICTED, SidAttributes as SidAttributes,
 )
 
@@ -326,9 +326,11 @@ class Leases:
                 self._release(data, lease)
                 raise
 
-    def _verify(self, path, original, aces):
+    def _verify(self, path, original, aces, *, by_id=False):
         # A fresh open proves restoration does not depend on our retained handle.
-        with self.win.handle(path, RC | WD | 0x80) as reopened:
+        opener = (self.win.handle_by_id(path, original["id"], RC | WD | 0x80)
+                  if by_id else self.win.handle(path, RC | WD | 0x80))
+        with opener as reopened:
             actual = self.win.snapshot(reopened)
         if not _same_object(actual, original) or actual["aces"] != aces:
             raise RecoveryError(f"ACL readback or restoration access failed: {path}")
@@ -344,7 +346,7 @@ class Leases:
             self.save(data)
             self._release(data, lease)
 
-    def _settle(self, data, key, handle, *, retiring=False):
+    def _settle(self, data, key, handle, *, retiring=False, by_id=False):
         entry = data["objects"][key]
         current = self.win.snapshot(handle)
         if not _same_object(current, entry["original"]):
@@ -359,7 +361,7 @@ class Leases:
                     self.save(data)
                     return current
                 self.win.set_aces(handle, pending["after"])
-                self._verify(entry["path"], current, pending["after"])
+                self._verify(entry["path"], current, pending["after"], by_id=by_id)
             elif current["aces"] != pending["after"]:
                 raise RecoveryError(f"Unacknowledged ACL write conflicts with current ACL: {entry['path']}")
             entry["pending"] = None
@@ -371,23 +373,38 @@ class Leases:
     @staticmethod
     def _forget(data, key, lease):
         entry = data["objects"][key]
-        entry["pending"] = None
+        if entry["pending"] and entry["pending"].get("lease") == lease:
+            entry["pending"] = None
         del entry["leases"][lease]
         data["leases"][lease]["objects"].remove(key)
         if not entry["leases"]:
             del data["objects"][key]
 
-    def _vanished_exclusive(self, entry, exc: OSError) -> bool:
-        """An exclusive lease target that was deleted from disk has no descriptor left to restore.
-        Replaced objects still open cleanly and fail `_same_object`; shared or pending entries fail closed."""
-        if getattr(exc, "winerror", None) not in (2, 3) or entry.get("pending") or len(entry.get("leases") or {}) != 1:
-            return False
-        raw = entry["path"]
-        if os.path.lexists(raw):
+    def _exclusive_recoverable(self, entry) -> bool:
+        """Only an exclusive, non-pending target outside the journal ancestry may use File-ID / deletion recovery."""
+        if entry.get("pending") or len(entry.get("leases") or {}) != 1:
             return False
         journal = self.directory.resolve(strict=False)
-        target = Path(raw).resolve(strict=False)
+        target = Path(entry["path"]).resolve(strict=False)
         return target != journal and target not in journal.parents
+
+    @contextmanager
+    def _release_handle(self, entry):
+        """Open a retiring lease's object by path, or by NTFS file ID if an exclusive target moved/vanished."""
+        path, original_id = entry["path"], entry["original"]["id"]
+        try:
+            with self.win.handle(path) as handle:
+                if self.win.file_identity(handle) == original_id or not self._exclusive_recoverable(entry):
+                    yield handle, False
+                    return
+        except FileNotFoundError:
+            if not self._exclusive_recoverable(entry):
+                raise
+        try:
+            with self.win.handle_by_id(path, original_id) as handle:
+                yield handle, True
+        except ObjectDeletedError:
+            yield None, True
 
     def _release(self, data, lease):
         held = data["leases"][lease]
@@ -398,17 +415,12 @@ class Leases:
             time.sleep(0.01)
         for key in list(reversed(held["objects"])):
             entry = data["objects"][key]
-            try:
-                cm = self.win.handle(entry["path"])
-                handle = cm.__enter__()
-            except OSError as exc:
-                if self._vanished_exclusive(entry, exc):
+            with self._release_handle(entry) as (handle, by_id):
+                if handle is None:
                     self._forget(data, key, lease)
                     self.save(data)
                     continue
-                raise
-            try:
-                current = self._settle(data, key, handle, retiring=True)
+                current = self._settle(data, key, handle, retiring=True, by_id=by_id)
                 if key not in held["objects"]:
                     continue
                 removed = entry["leases"][lease] + (entry["shared"] if len(entry["leases"]) == 1 else [])
@@ -419,9 +431,7 @@ class Leases:
                 after = _without(current["aces"], removed, entry["path"])
                 entry["pending"] = {"before": current["aces"], "after": after, "lease": lease, "release": True}
                 self.save(data)
-                self._settle(data, key, handle)
-            finally:
-                cm.__exit__(None, None, None)
+                self._settle(data, key, handle, by_id=by_id)
         del data["leases"][lease]
         self.save(data)
 

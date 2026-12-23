@@ -26,6 +26,14 @@ class RecoveryError(RuntimeError):
     """The recorded object cannot be safely reconciled; retain the journal."""
 
 
+class ObjectDeletedError(FileNotFoundError):
+    """NTFS confirmed the recorded file ID no longer exists on the same volume."""
+
+
+class FileIdDescriptor(c.Structure):
+    _fields_ = [("size", w.DWORD), ("kind", c.c_int), ("extended_id", c.c_byte * 16)]
+
+
 class SidAttributes(c.Structure):
     _fields_ = [("sid", c.c_void_p), ("attributes", w.DWORD)]
 
@@ -59,6 +67,7 @@ class Windows:
         self.nt.RtlNtStatusToDosError.restype = w.DWORD
         signatures = {
             "CreateFileW": (w.HANDLE, [w.LPCWSTR, w.DWORD, w.DWORD, c.c_void_p, w.DWORD, w.DWORD, w.HANDLE]),
+            "OpenFileById": (w.HANDLE, [w.HANDLE, c.c_void_p, w.DWORD, w.DWORD, c.c_void_p, w.DWORD]),
             "CloseHandle": (w.BOOL, [w.HANDLE]),
             "GetFileInformationByHandleEx": (w.BOOL, [w.HANDLE, c.c_int, c.c_void_p, w.DWORD]),
             "LocalFree": (c.c_void_p, [c.c_void_p]),
@@ -163,6 +172,50 @@ class Windows:
             if struct.unpack_from("<I", attributes)[0] & 0x400:
                 raise RecoveryError(f"Reparse point is not a lease object: {path}")
             self.paths[handle] = str(path)
+            yield handle
+        finally:
+            self.paths.pop(handle, None)
+            self.k.CloseHandle(handle)
+
+    @contextmanager
+    def handle_by_id(self, path, file_id_hex: str, access=RC | WD | 0x80, *, share=3):
+        """Open a journaled object by its NTFS volume serial and 128-bit file ID."""
+        try:
+            raw = bytes.fromhex(file_id_hex)
+        except ValueError as exc:
+            raise RecoveryError(f"Invalid ACL object identity: {path}") from exc
+        if len(raw) != 24:
+            raise RecoveryError(f"Invalid ACL object identity: {path}")
+        anchor = Path(path).absolute().anchor
+        if not anchor:
+            raise RecoveryError(f"Cannot resolve volume for ACL object: {path}")
+        volume = self.k.CreateFileW(str(anchor), 0x80, 7, None, 3, 0x02200000, None)
+        if volume == w.HANDLE(-1).value:
+            failure = c.WinError(c.get_last_error())
+            failure.filename = str(anchor)
+            raise failure
+        try:
+            if bytes.fromhex(self.file_identity(volume))[:8] != raw[:8]:
+                raise RecoveryError(f"ACL object volume changed: {path}")
+            descriptor = FileIdDescriptor(c.sizeof(FileIdDescriptor), 2, (c.c_byte * 16)(*raw[8:]))
+            handle = self.k.OpenFileById(volume, c.byref(descriptor), access, share, None, 0x02200000)
+            if handle == w.HANDLE(-1).value:
+                error = c.get_last_error()
+                if error in (2, 3, 87):
+                    raise ObjectDeletedError(error, "ACL object no longer exists on volume", str(path))
+                failure = c.WinError(error)
+                failure.filename = str(path)
+                raise failure
+        finally:
+            self.k.CloseHandle(volume)
+        try:
+            attributes = c.create_string_buffer(8)
+            self.check(self.k.GetFileInformationByHandleEx(handle, 9, attributes, 8))
+            if struct.unpack_from("<I", attributes)[0] & 0x400:
+                raise RecoveryError(f"Reparse point is not a lease object: {path}")
+            if self.file_identity(handle) != file_id_hex:
+                raise RecoveryError(f"ACL object identity mismatch on open by ID: {path}")
+            self.paths[handle] = str(Path(path).absolute())
             yield handle
         finally:
             self.paths.pop(handle, None)

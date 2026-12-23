@@ -132,6 +132,7 @@ def discard(rid, body):
             stack.enter_context(loop.deleting(name, spec, interrupt=False))
         if root:
             with work._lock:
+                require(not work.repo_busy(name), "작업 중인 프로젝트입니다.")
                 for path in [root, *trees]:
                     stack.callback(work.hold(work._busy, work._lock, str(path), "작업 중인 프로젝트입니다."))
             if not run.get("deleting"):
@@ -144,11 +145,13 @@ def discard(rid, body):
                 oneshot.write_record(run)
             if spec:
                 remove(specs.file_of(name, oneshot.BRANCH))
+            ui_improve.invalidate_sessions(name)
+            loop.close_cells_for(loop.REVIEW / name)
             for path in [*trees, root]:
                 if path.exists():
                     saved = run.get("folder_id") if path == root else run["deleting"]["trees"].get(path.name)
                     require(saved == identity(path) and path.resolve() == path, f"폴더가 바뀌었습니다. {path}")
-                work.forget(path)
+                work.drop_sessions(path, include_query=True)
                 remove(path)
             home = worktree_home(root)
             if home.exists():
