@@ -47,7 +47,7 @@ from . import oneshot_chapter_engine as chapters, oneshot_pipeline_map as pipeli
 from . import oneshot_episode_evaluation as evaluation
 from .oneshot_kept import (CLIPS, LAUNCHER, MAX_CLIPS, clips_of, committed, fresh,  # noqa: F401
                            GIVEN, RUNNING, input_report, keep_given, kept_from, label_of, launched, plain, shown,
-                           screen_revision, spelled, strict, tail)
+                           next_step, screen_revision, spelled, strict, tail)
 from .oneshot_measure_plan import (HEALTH, IID, MAX_MINUTES, MAX_SERVE_SECONDS, MID, OPS, PLAN,  # noqa: F401
                                    MAX_TEXT, checked, historical, planned, report_of, step_problem)
 from .oneshot_measure_episodes import TOLD, cut_text, last_cut, oneshot_state, set_aside, failure, failed_metrics  # noqa: F401
@@ -544,6 +544,28 @@ def resume_review(repo, store, o, runs):
     else:
         to_review(repo, runs)
         return lambda: oneshot_build.review_module().begin(repo)
+
+
+def continue_review(repo, *, idle_only=False):
+    """Claim a ready handoff once. A status poll must never take another worker's turn."""
+    with oneshot._lock, oneshot_spec.lane_of(oneshot_spec.raw(repo)):
+        spec = oneshot_spec.spec_of(repo)
+        o = spec["oneshot"]
+        if o.get("stage") != "measure" or o.get("working") or o.get("stopped") or o.get("fix"):
+            return
+        if o.get("dev_ui_repair") or o.get("defects_pending") or o.get("tell_pending") or o.get("pause_for_rescue"):
+            return
+        if idle_only and (worker := oneshot._workers.get(oneshot_spec.store(repo).key)) and worker.is_alive():
+            return
+        try:
+            spec, plan, _ = measuring(repo)
+        except HTTPException:
+            return
+        if next_step(o, plan) != "review" or pre_problem(spec, oneshot_spec.existing_folder(spec), plan):
+            return
+        to_review(repo, o.get("measures") or [])
+        oneshot_build.review_module().begin(repo)
+        return True
 
 
 def result(repo: str, store, record: dict, hide: dict[str, str] | None = None):   # `hide`: the report's mask

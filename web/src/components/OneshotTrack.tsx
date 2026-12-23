@@ -20,11 +20,11 @@ const sliceStatus = {
   merged: '머지됨', paused: '수정 대기', stopped: '멈춤',
 }
 
-/** The screen and backend can advance independently. Keep the backend record visible through S8. */
+/** Keep the backend record visible through the screen stages. */
 export function sliceProgress(view: SpecView, resume: ReactNode) {
   const o = view.oneshot
   if (!o.slices?.length) return null
-  const skeleton = o.slices.find(s => s.walking_skeleton)
+  const merged = o.slices.filter(s => s.status === 'merged').length
   const auto = !!o.auto_merge && o.auto_merge.run === o.run
   const fixes = o.fixes?.filter(f => f.status !== 'merged')
   const row = (s: Slice) => (
@@ -44,10 +44,9 @@ export function sliceProgress(view: SpecView, resume: ReactNode) {
   return (
     <section aria-label="백엔드 조각" className="shrink-0 px-10 pt-4 text-[13px] wrap-anywhere max-[1500px]:px-7 max-[560px]:px-4">
       <div className="flex flex-wrap items-baseline gap-x-4 gap-y-1">
-        <h3 className="font-semibold tabular-nums">백엔드 조각 {o.slices.filter(s => s.status === 'merged').length}/{o.slices.length}</h3>
+        <h3 className="font-semibold tabular-nums">백엔드 조각 {merged}/{o.slices.length}</h3>
         <span>{auto ? '리뷰 통과 후 자동 머지' : '직접 머지'}</span>
-        {skeleton && <span>{skeleton.id} 걷는 뼈대 {skeleton.status !== 'merged' ? '머지 후 S5 시작' :
-          o.screen ? '머지됨 · S5 화면 작업 열림' : '머지됨 · S5 시작 대기'}</span>}
+        <span>{o.screen ? '화면 작업 열림' : merged === o.slices.length ? '화면 작업 준비 중' : '백엔드 전체 머지 후 화면 작업 시작'}</span>
       </div>
       {o.rescue?.pr1_close_error && <p role="status" className="mt-2 text-destructive">{o.rescue.pr1_close_error}</p>}
       <ol className="mt-2 flex max-h-56 flex-col gap-1 overflow-y-auto rounded-md border border-border bg-card px-4 py-3">

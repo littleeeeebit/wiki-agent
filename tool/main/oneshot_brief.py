@@ -212,7 +212,7 @@ def plan_about(snap: dict, key: str) -> str:
     if key == "skeleton":
         s = next(s for s in snap["slices"] if s.get("walking_skeleton"))
         return (f"skeleton: the walking skeleton slice {s['id']} `{s['title']}` — modules {', '.join(s['modules'])}, "
-                f"requirements {', '.join(s['requirements'])}; merging it to main is what unlocks the screens")
+                f"requirements {', '.join(s['requirements'])}; screens start after every backend slice merges into main")
     if key == "slice_merge":
         return ("slice_merge: the owner's own authorization for this run's backend slice auto-merge — a reviewed backend "
                 "slice PR of this run merges to main by itself only when every condition holds; ordinary Review Loop "

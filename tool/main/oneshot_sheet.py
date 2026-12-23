@@ -10,6 +10,8 @@ from __future__ import annotations
 import json
 import re
 import unicodedata
+from collections import Counter
+from graphlib import CycleError, TopologicalSorter
 
 from .oneshot_contract import binding_label, checked_binding
 
@@ -339,10 +341,11 @@ def _slice_refs(slices: list[dict], owned: list[str], known: set[str]) -> None:
 def _ownership(slices: list[dict], owned: list[str]) -> None:
     """Every module belongs to exactly one slice."""
 
-    twice = sorted({m for s in slices for m in s["modules"] if sum(m in t["modules"] for t in slices) > 1})
+    counts = Counter(m for s in slices for m in set(s["modules"]))
+    twice = sorted(m for m, count in counts.items() if count > 1)
     if twice:
         raise ValueError(f"모듈이 둘 이상의 조각에 속한다 — 한 조각만 맡는다: {', '.join(twice)}")
-    if loose := [m for m in owned if not any(m in s["modules"] for s in slices)]:
+    if loose := [m for m in owned if m not in counts]:
         raise ValueError(f"어떤 조각도 맡지 않는 모듈이 있다: {', '.join(loose)}")
 
 
@@ -542,24 +545,10 @@ def avoided(words: list[tuple[str, str]], glossary: list[dict]) -> None:
 def cycle(known: dict[str, dict]) -> list[str]:
     """A cycle through the requirements and the design items together, or empty."""
 
-    edges = {i: item.get("depends_on", []) for i, item in known.items()}
-    state: dict[str, int] = {}
-
-    def visit(node: str, path: list[str]) -> list[str]:
-        if state.get(node) == 1:
-            return path[path.index(node):] + [node]
-        if state.get(node) == 2 or node not in edges:
-            return []
-        state[node] = 1
-        for nxt in edges[node]:
-            if found := visit(nxt, [*path, node]):
-                return found
-        state[node] = 2
-        return []
-
-    for node in edges:
-        if found := visit(node, []):
-            return found
+    try:
+        TopologicalSorter({i: item.get("depends_on", []) for i, item in known.items()}).prepare()
+    except CycleError as exc:
+        return exc.args[1][::-1]  # Report the path in depends_on order.
     return []
 
 
@@ -586,7 +575,7 @@ def soft(design: dict, reqs: list[dict], glossary: list[dict]) -> list[str]:
     found = []
     if len(design["assumptions"]) > MAX_ASSUMPTIONS:
         found.append(f"가정이 {len(design['assumptions'])}개다 — {MAX_ASSUMPTIONS}개 이하로 합치거나 미뤄라")
-    if len(rows := design.get("modules", [])) > MAX_ROWS:
+    if not design.get("slices") and len(rows := design.get("modules", [])) > MAX_ROWS:
         found.append(f"모듈이 {len(rows)}개다 — {MAX_ROWS}개 이하로 합치거나 미뤄라")
     for where, text in strings(design, reqs, glossary):
         hits = translationese(text)

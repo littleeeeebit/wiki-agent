@@ -865,7 +865,7 @@ def owns(spec: dict) -> bool:
 
 def lane_of(spec: dict, path: Path) -> str:
     """The lane a turn in `path` belongs to: its slice's id (`oneshot_slice.by_tree`), `screen` for the run's own
-    worktree once the walking skeleton merged and the screen lane stands, or empty for an unsliced run."""
+    worktree once the backend merged and the screen lane stands, or empty for an unsliced run."""
 
     s = oneshot_slice.by_tree(spec, path)
     if s:
@@ -1584,7 +1584,7 @@ def advance_slice(repo: str) -> str:
     if not nxt:
         return ""
     sid = nxt[0]["id"]
-    # The run's own stage is the backend lane's only until the walking skeleton merged: after that it is the screen
+    # The run's own stage is the backend lane's only until the backend merged: after that it is the screen
     # lane's, and the slice lane keeps its own stage on the slice's record.
     fields = {"active_slice": sid, "working": None}
     if not o.get("screen"):
@@ -1601,7 +1601,7 @@ def _screen_stop(repo: str, o: dict, detail: str, reason: str = "folder") -> boo
 
 
 def unlock_screen(repo: str, spec: dict, main: str) -> bool:
-    """The walking skeleton merged: the screen branch is created again at the merged `main` (the run's own
+    """The backend merged: the screen branch is created again at the merged `main` (the run's own
     `oneshot-initial`, its worktree recreated after Slice 1's was removed), the screen lane's state is saved, the
     run's stage moves to `split`, and S5's worker starts. A failed sync leaves S5 resumable on its own tree."""
 
@@ -1941,7 +1941,7 @@ def landing_commit(s, state):
 
 def _landed(repo: str, s: dict, commit: str, how: str | None, pr: dict) -> bool:
     """Record the merge on the slice, fast-forward local `main`, remove the worktree and branches, then — outside
-    the slice lane — unlock S5 when the walking skeleton merged, and start the next unblocked slice."""
+    the slice lane, start the next backend slice or open the screen after the last merge."""
 
     if s.get("resume_slice"):
         with oneshot._lock:
@@ -1968,13 +1968,13 @@ def _landed(repo: str, s: dict, commit: str, how: str | None, pr: dict) -> bool:
     with oneshot_slice.at(""):
         raw = oneshot_spec.raw(repo)
         o = raw["oneshot"]
-        if oneshot_slice.skeleton_merged(raw) and not o.get("screen") and (main := _repo_main(repo)):
-            unlock_screen(repo, raw, main)
-        elif oneshot_slice.skeleton_merged(raw) and not o.get("screen"):
-            oneshot_spec.saved(repo, oneshot={"stopped": {
-                "reason": "folder", "state": o.get("stage"),
-                "detail": "머지한 `main` 커밋을 읽지 못해 화면 브랜치를 열지 못했다"}})
-        advance_slice(repo)
+        if not oneshot_slice.backend_merged(raw):
+            advance_slice(repo)
+        elif not o.get("screen"):
+            if main := _repo_main(repo):
+                unlock_screen(repo, raw, main)
+            else:
+                _screen_stop(repo, o, "머지한 `main` 커밋을 읽지 못해 화면 브랜치를 열지 못했다")
     return True
 
 

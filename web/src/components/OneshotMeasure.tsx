@@ -70,6 +70,7 @@ function Measure({ repo, view, busy, act }: { repo: string; view: SpecView; busy
   const disputed = current?.status === 'input' && (view.oneshot.input_since ?? 0) < current.n
   const review = m.next === 'review'
   const prePending = m.pre_measure?.some(e => e.run?.status !== 'passed') ?? false
+  const continuing = review && (prePending || !!view.working) && !failed && !disputed
   const missing = failed || review ? [] : m.plan?.inputs.filter((x) => !x.given) ?? []
   const owner = m.next === 'owner'
   const policy = view.oneshot.ai_eval ?? 'auto'
@@ -84,10 +85,11 @@ function Measure({ repo, view, busy, act }: { repo: string; view: SpecView; busy
       </header>
       <DevLock key={repo} view={view} />
       <OneshotEvalBoard view={view} act={act} busy={busy} action={m.plan && <div className="flex flex-wrap items-center gap-3">
-        <Btn tone="wait" disabled={busy || !!view.working || missing.length > 0 || waiting || (review && prePending)}
+        {continuing ? <span role="status">{prePending ? '사전 평가 통과 후 자동으로 리뷰를 시작합니다.' : '리뷰를 시작합니다.'}</span>
+        : <Btn tone="wait" disabled={busy || !!view.working || missing.length > 0 || waiting || (review && prePending)}
           onClick={() => void act(() => api.measureStart(repo, m.head, current?.n ?? 0))}>
           {failed ? '빌드 에이전트에게 고치게 하기' : disputed ? '이 값이 맞다 — 빌드 에이전트에게 고치게 하기'
-            : review ? '리뷰 계속하기' : owner ? '주인 실측 시작' : '자동 실측 시작'}</Btn>
+            : review ? '리뷰 재개' : owner ? '주인 실측 시작' : '자동 실측 시작'}</Btn>}
         {missing.length > 0 && <span className="text-wait">아직 넣지 않은 값: {missing.map((x) => x.id).join(', ')}</span>}
       </div>} />
       {view.stopped && (
@@ -115,7 +117,7 @@ function Measure({ repo, view, busy, act }: { repo: string; view: SpecView; busy
         <section aria-label="실측" className={BOX}>
           <h2 className="text-[15px] font-semibold">
             {review ? '2. 실측 완료' : waiting ? '2. 주인 실측 — 판정을 기다린다' : owner ? '2. 주인 실측 — 한 번만 한다' : '2. 자동 실측 — 서버가 먼저 잰다'}</h2>
-          {review ? <p>{m.plan.episodes.length ? '이전에 주인 실측을 승인했고 수정된 빌드도 자동 실측을 통과했다.' : '이 조각은 별도 실측이 없다.'} {prePending ? '사전 측정 평가를 마치면 리뷰를 이어갈 수 있다.' : '바로 리뷰를 이어갈 수 있다.'}</p>
+          {review ? <p>{m.plan.episodes.length ? '이전에 주인 실측을 승인했고 수정된 빌드도 자동 실측을 통과했다.' : '이 조각은 별도 실측이 없다.'}</p>
             : waiting ? <p>주인 실측이 끝났다. 아래 결과를 보고 듣고, 승인하거나 거절한다.</p> : owner ? <>
             <p>사람이 필요 없는 항목은 서버가 모두 통과시켰다. {m.plan.app
               ? '이제 통과한 그 PC 프로그램이 이 화면에 뜨고 소리가 난다. 직접 보고 듣는다.'

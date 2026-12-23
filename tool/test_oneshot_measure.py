@@ -384,6 +384,19 @@ def test_review_repair_requires_a_fresh_auto_pass_but_no_second_owner_round(at_m
         measure.start("budget", measure.Start(head=head, n=last["n"]))
         begin.assert_called_once_with("budget")
     assert o()["stage"] == "review" and len(o()["measures"]) == 3
+    oneshot_spec.saved("budget", oneshot={"stage": "measure", "working": None})
+    with patch.object(oneshot_review, "begin") as begin:
+        for _ in range(2):
+            assert oneshot_spec.status("budget")["stage"] == "review"
+        begin.assert_called_once_with("budget")
+    oneshot_spec.saved("budget", oneshot={"stage": "measure", "working": None, "stopped": {"reason": "owner"}})
+    with patch.object(oneshot_review, "begin") as begin:
+        measure.continue_review("budget")
+        begin.assert_not_called()
+        oneshot_spec.saved("budget", oneshot={"stopped": None})
+        oneshot_spec.recover()
+        begin.assert_called_once_with("budget")
+    assert o()["stage"] == "review" and len(o()["measures"]) == 3
 
 
 def test_ram_defaults_and_overrides(at_measure):

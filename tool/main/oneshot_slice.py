@@ -26,7 +26,7 @@ from pathlib import Path
 RESTING = ("flows", "tests", "assumptions", "outside")
 CORE_RESTING = ("tests", "assumptions", "api")
 SCREEN = "screen"   # the lane's word for the screen lane, whose view shows the run's own record and its `screen`
-# The stages after the walking skeleton merged: the screen lane's own, where the run's record is what a turn reads.
+# The stages after the backend merged: the screen lane's own, where the run's record is what a turn reads.
 SCREEN_STAGES = ("split", "board", "frontend", "r2", "build-front", "critique", "phone", "pc", "r3", "pr", "done")
 # The stage machine's fields a slice owns: written into its record while a slice's lane runs, never the run's.
 SLICE_FIELDS = frozenset({
@@ -111,10 +111,11 @@ def merged(spec: dict) -> list[dict]:
             if isinstance(s, dict) and s.get("status") == "merged"]
 
 
-def skeleton_merged(spec: dict) -> bool:
-    """The walking skeleton is on `main`: the only path into S5 (`split`)."""
+def backend_merged(spec: dict) -> bool:
+    """Every planned backend slice must land before the screen branch starts."""
 
-    return any(s.get("walking_skeleton") for s in merged(spec))
+    rows = (spec.get("oneshot") or {}).get("slices") or []
+    return bool(rows) and len(merged(spec)) == len(rows)
 
 
 def unblocked(spec: dict) -> list[dict]:
