@@ -291,6 +291,7 @@ class Request:
 def _limits(ticket):
     demand = ticket["request"]
     return dict(ram_gb=demand["ram_gb"], vram_gb=demand["vram_gb"], default_floor=ticket["floor"],
+                check_vram=demand["compute"] != "none" or "VRAM" in _demand(demand),
                 ram_peak_gb=demand["ram_peak_gb"], vram_peak_gb=demand["vram_peak_gb"])
 
 
@@ -353,7 +354,8 @@ def _remaining(grants, roots, ram, dedicated, found):
 
 
 def _demand(request):
-    return {k for k, v in (("RAM", request["ram_peak_gb"]), ("VRAM", request["vram_peak_gb"]),
+    return {k for k, v in (("RAM", request["ram_gb"] or request["ram_peak_gb"]),
+                           ("VRAM", request["vram_gb"] or request["vram_peak_gb"]),
                            ("CPU", request["cpu"])) if v}
 
 
@@ -361,14 +363,20 @@ def _protected(ticket):
     return ticket["bypasses"] >= BYPASSES or time.monotonic() - ticket["since"] >= AGING
 
 
+def _after_drain(grants, reserved, available):
+    # Only grants that can clear automatically can give back their reservations and resident usage.
+    draining = [g["request"] for g in grants.values() if not g["inconclusive"]]
+    memory = [remaining - sum(r[key] for r in draining)
+              for key, remaining in zip(("ram_peak_gb", "vram_peak_gb"), reserved)]
+    return memory, available + sum(r["cpu"] for r in draining)
+
+
 def _scan(waiters, grants, found, reserved, cores):
     """First runnable ticket wins. A blocked ticket fences its device and, after aging, contested pools."""
 
     active = [g["request"] for g in grants.values()]
     available = cores - sum(r["cpu"] for r in active)
-    # Restore only verified resident usage to see whether draining our own grants could help.
-    drained = [remaining - sum(r[key] for r in active)
-               for key, remaining in zip(("ram_peak_gb", "vram_peak_gb"), reserved)]
+    drained, eventual_cpu = _after_drain(grants, reserved, available)
     missing, reasons, protected = {}, {}, set()
     exclusive = False
     for n, ticket in waiters.items():
@@ -386,7 +394,7 @@ def _scan(waiters, grants, found, reserved, cores):
         if not short and not conflict:
             return n, reasons, missing
         reasons[n] = conflict or "; ".join(short.values())
-        if short and not conflict and not machine.shortages(found, drained, **_limits(ticket)):
+        if not conflict and request["cpu"] <= eventual_cpu and not machine.shortages(found, drained, **_limits(ticket)):
             missing[n] = set(short)
             if _protected(ticket):
                 protected.update(short)
@@ -831,11 +839,13 @@ class Holder:
             self.proof = UNREAD
         if self.proof.get("clean"):
             return
+        # A missing final member list does not erase the identity recorded before resume.
+        members = self.members or ([self.root_identity] if self.root_identity else [])
         try:
-            left, blind, gap = unproven(self.proof, self.members)
+            left, blind, gap = unproven(self.proof, members)
         except Exception:  # noqa: BLE001 -- an unreadable end is never a clean exit
             self.proof = UNREAD
-            left, blind, gap = [], True, []
+            left, blind, gap = [m for m in members if _valid(m)], True, []
         if gap and not blind:
             self._holding(lambda: self._locked(lambda: self._record_gap(gap), cleanup=True), "gap record")
         if left or blind:

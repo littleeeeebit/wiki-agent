@@ -1,9 +1,15 @@
 """The machine's size line and its load line (plan 15a, "The machine and its load")."""
 
 import json
+import os
+import shutil
 import time
 
+import pytest
+
+import gpu_queue
 import machine
+import native_process
 
 
 def test_size_line_leaves_out_what_was_not_read():
@@ -75,20 +81,49 @@ def test_wddm_per_pid_bytes_and_ambiguous_or_failed_attribution():
     assert machine._dedicated([item(7, 123), item(7, 123)]) is None
 
 
-def test_native_counters_and_unavailable_pdh(monkeypatch):
-    if machine.os.name != "nt":
+def test_unavailable_pdh(monkeypatch):
+    if os.name != "nt":
         assert machine.dedicated_usage() is None
         return
-    assert machine.resident_ram(machine.os.getpid()) > 0
-    usage = machine.dedicated_usage()
-    if usage is not None:
-        assert all(pid > 0 and size > 0 for pid, size in usage.items())
+    assert machine.resident_ram(os.getpid()) > 0
 
     def absent(name):
         raise OSError(126, name)
 
     monkeypatch.setattr(machine.ctypes, "WinDLL", absent)
     assert machine.dedicated_usage() is None
+
+
+@pytest.mark.skipif(os.name != "nt" or not shutil.which("nvidia-smi"), reason="requires a Windows NVIDIA host")
+def test_live_wddm_attribution_through_scheduler(tmp_path, monkeypatch):
+    """Read an existing graphics user's identity without launching, reserving or stopping any desktop job."""
+
+    monkeypatch.delenv("WIKI_AGENT_LOAD_FILE", raising=False)
+    monkeypatch.setattr(machine, "STATE", tmp_path)
+    adapters = machine._gpus()
+    assert adapters, "NVIDIA adapter totals unavailable"
+    if len(adapters) > 1:
+        pytest.skip("per-process attribution requires one adapter")
+    usage = machine.dedicated_usage()
+    assert usage and all(pid > 0 and size > 0 for pid, size in usage.items())
+    holders = machine._holders()
+    assert holders, "NVIDIA process list unavailable or empty"
+    listed = {h["pid"] for h in holders if h["gpu"] == adapters[0]["uuid"]}
+    candidates = listed.intersection(usage)
+    for pid in sorted(candidates, key=usage.get, reverse=True):
+        root = native_process.identity(pid, tree={})
+        if not root:
+            continue
+        demand = {"ram_peak_gb": 8, "vram_peak_gb": 8}
+        found, remaining = gpu_queue._sample({1: {"root": root, "inconclusive": False, "request": demand}})
+        if all(0 < value < 8 for value in remaining):
+            gpu, = found["gpus"]
+            assert any(h["pid"] == pid and h["gpu"] == gpu["uuid"] for h in found["holders"])
+            ram, vram = [round((8 - value) * 2**30) for value in remaining]
+            print(f'{gpu["name"]} used/total MiB={gpu["used"]}/{gpu["total"]} PDH={len(usage)} '
+                  f'matched={len(candidates)} pid={pid} credited RAM/VRAM bytes={ram}/{vram}')
+            return
+    pytest.fail("no live graphics process received both RAM and VRAM credit")
 
 
 def test_missing_smi_blocks_explicit_peaks_and_reservations_only(monkeypatch):

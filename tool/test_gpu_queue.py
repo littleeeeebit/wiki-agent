@@ -200,26 +200,33 @@ def test_concurrent_reservations_revalidate_after_slow_sample(queue, monkeypatch
     assert sorted(order) == ["0", "1"]
 
 
-@pytest.mark.parametrize("resource", ["cpu", "ram_peak_gb"])
-@pytest.mark.parametrize("aging", [False, True])
-def test_bounded_bypass_stops_small_arrivals_but_allows_disjoint(queue, monkeypatch, resource, aging):
+@pytest.mark.parametrize(("running", "older", "younger"), [
+    ({"cpu": 2}, {"cpu": 4}, {"cpu": 1}),
+    ({"ram_peak_gb": 10}, {"ram_peak_gb": 20}, {"ram_peak_gb": 1}),
+    ({"ram_peak_gb": 10}, {"ram_peak_gb": 20}, {"ram_gb": 10}),
+    ({"vram_peak_gb": 4}, {"vram_peak_gb": 5}, {"vram_gb": 2}),
+], ids=["cpu", "ram-peak", "ram-minimum", "vram-minimum"])
+@pytest.mark.parametrize("aging", [False, True], ids=["bypasses", "age"])
+def test_bounded_bypass_stops_small_arrivals_but_allows_disjoint(queue, monkeypatch, running, older, younger, aging):
     monkeypatch.setattr(gpu_queue.os, "cpu_count", lambda: 4)
     if aging:
         monkeypatch.setattr(gpu_queue, "AGING", 0)
 
-    def demand(cpu, ram):
-        return gpu_queue.Request(compute="none", cpu=cpu if resource == "cpu" else 0,
-                                 ram_peak_gb=ram if resource == "ram_peak_gb" else 0)
+    def demand(values):
+        return gpu_queue.Request(compute="none", **{"cpu": 0, **values})
 
     order, waits, lines = [], [], Lines()
-    with gpu_queue.held("running", request=demand(2, 10)):
-        large, errors = background("large", request=demand(4, 20), order=order, ahead=waits.append)
+    with gpu_queue.held("running", request=demand(running)):
+        large, errors = background("large", request=demand(older), order=order, ahead=waits.append)
         until(lambda: waits)
-        for _ in range(0 if aging else 3):
-            with gpu_queue.held("small", request=demand(1, 1)):
+        for count in range(0 if aging else 3):
+            with gpu_queue.held("small", request=demand(younger)):
                 assert not order
-        small, small_errors = background("small", request=demand(1, 1), order=order, lines=lines)
-        until(lambda: any("reserved for older" in line for line in lines))
+                ticket = json.loads((queue / "queue" / "2.who").read_text(encoding="utf-8"))
+                assert ticket["bypasses"] == count + 1
+        small, small_errors = background("small", request=demand(younger), order=order, lines=lines)
+        until(lambda: lines or order)
+        assert any("reserved for older" in line for line in lines)
         with gpu_queue.held("other", request=gpu_queue.Request(compute="exclusive", cpu=0)):
             assert order == []
     large.join(20)
@@ -258,16 +265,88 @@ def test_inconclusive_quarantine_is_per_grant(queue):
     assert order == ["gpu"] and not errors
 
 
+def assert_waits(**options):
+    with patch.object(gpu_queue.Holder, "_pause", side_effect=gpu_queue.Stopped), pytest.raises(gpu_queue.Stopped):
+        with gpu_queue.held("next", **options):
+            pytest.fail("unexpected grant")
+
+
+@pytest.mark.parametrize(("used", "floor"), [(2560, True), (9800, True), (9800, False), (None, True), (None, False)])
+def test_cpu_only_work_ignores_gpu_pressure_but_keeps_ram_checks(queue, tmp_path, used, floor):
+    gpu = gpu_queue.Request(compute="exclusive", cpu=0, vram_peak_gb=6)
+    with gpu_queue.held("active", request=gpu):
+        if used is None:
+            (tmp_path / "load.json").write_text('{"ram":[4,32],"gpus":null}', encoding="utf-8")
+        else:
+            free(tmp_path, used=used)
+        with patch.object(gpu_queue.Holder, "_pause", side_effect=AssertionError("unexpected wait")):
+            with gpu_queue.held("cpu", floor=floor, request=gpu_queue.Request(compute="none", ram_peak_gb=2)):
+                assert len(list((queue / "grants").glob("*.json"))) == 2
+        for demand in ({"ram_gb": 30}, {"vram_gb": 2}, {"vram_peak_gb": 2}):
+            assert_waits(floor=floor, request=gpu_queue.Request(compute="none", **demand))
+
+
+@pytest.mark.parametrize("resource", ["cpu", "ram_peak_gb", "vram_peak_gb"])
+def test_quarantined_capacity_cannot_make_a_waiter_feasible(queue, monkeypatch, resource):
+    monkeypatch.setattr(gpu_queue.machine, "cpu_slots", lambda: 8)
+    monkeypatch.setattr(gpu_queue, "AGING", 0)
+    blocked = gpu_queue.Request(compute="exclusive", cpu=4, ram_peak_gb=15, vram_peak_gb=5)
+    with gpu_queue.held("unproven", request=blocked, say=Lines()) as holder:
+        holder.ended(gpu_queue.UNREAD)
+    amount = {"cpu": 6, "ram_peak_gb": 20, "vram_peak_gb": 4}[resource]
+    halt, waits, order = threading.Event(), [], []
+    older = gpu_queue.Request(compute="none", **{resource: amount})
+    thread, errors = background("older", request=older, halt=halt, ahead=waits.append, order=order)
+    try:
+        until(lambda: waits)
+        small = gpu_queue.Request(compute="none", ram_peak_gb=1, vram_peak_gb=1)
+        with gpu_queue.held("small", request=small, ahead=lambda reason: pytest.fail(reason) if reason else None):
+            assert holder.note.exists() and not order
+            assert json.loads((queue / "queue" / "2.who").read_text(encoding="utf-8"))["bypasses"] == 0
+    finally:
+        halt.set()
+        thread.join(15)
+    assert isinstance(errors[0], gpu_queue.Stopped)
+
+
+@pytest.mark.parametrize(("proof", "blind"), [
+    (None, True),
+    (gpu_queue.UNREAD, True),
+    ({"clean": False, "joined": "unreadable"}, True),
+    ({"clean": False, "terminated": True, "total": 2, "joined": 1, "unnamed": 0, "members": []}, False),
+], ids=["absent", "unread", "malformed", "gap"])
+def test_empty_final_members_preserve_live_root(queue, proof, blind):
+    child = sleeper()
+    try:
+        root = native_process.identity(child.pid)
+        with gpu_queue.held("running", say=Lines()) as holder:
+            holder.root(root)
+            if proof is not None:
+                holder.ended(proof)
+        note = json.loads(holder.note.read_text(encoding="utf-8"))
+        assert note["processes"] == [root]
+        assert note["inconclusive"] is blind
+        assert_waits()
+    finally:
+        child.kill()
+        child.wait(15)
+    if blind:
+        assert_waits()
+    else:
+        with gpu_queue.held("next"):
+            assert not holder.note.exists()
+
+
 def test_no_reservation_behind_unrelated_external_blocker(queue, tmp_path, monkeypatch):
     monkeypatch.setattr(gpu_queue, "AGING", 0)
     free(tmp_path, used=9800)
     halt, lines, order = threading.Event(), Lines(), []
-    with gpu_queue.held("active", floor=False, request=gpu_queue.Request(compute="none", cpu=0, ram_peak_gb=10)):
+    with gpu_queue.held("active", request=gpu_queue.Request(compute="none", cpu=0, ram_peak_gb=10)):
         large = gpu_queue.Request(compute="exclusive", ram_peak_gb=20, cpu=0)
         t, errors = background("large", request=large, halt=halt, lines=lines, order=order)
         try:
             until(lambda: any("VRAM free" in line for line in lines))
-            with gpu_queue.held("owner", floor=False, request=gpu_queue.Request(compute="none", ram_peak_gb=1)):
+            with gpu_queue.held("other", request=gpu_queue.Request(compute="none", ram_peak_gb=1)):
                 assert not order
         finally:
             halt.set()

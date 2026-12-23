@@ -341,12 +341,14 @@ def sample(fresh: bool = False) -> dict:
     return found
 
 
-def pools(found: dict, ram_gb=0, vram_gb=0, default_floor=True, ram_peak_gb=0, vram_peak_gb=0):
+def pools(found: dict, ram_gb=0, vram_gb=0, default_floor=True, ram_peak_gb=0, vram_peak_gb=0, check_vram=True):
     """(name, free, capacity, minimum, peak, safety) in GiB. Every adapter must fit."""
 
     ram = found.get("ram")
     total = ram[1] if ram else 0
     yield "RAM", total - ram[0] if ram else None, total, ram_gb or 0, ram_peak_gb, total * RAM_FLOOR if default_floor else 0
+    if not check_vram:
+        return
     if not found.get("gpus"):
         yield "VRAM", None, 0, vram_gb or 0, vram_peak_gb, 0
     for i, gpu in enumerate(found.get("gpus") or []):
