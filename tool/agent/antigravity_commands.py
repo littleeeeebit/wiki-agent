@@ -34,9 +34,10 @@ POLL_SPEC = {
 SPEC = {
     "name": "repo_command",
     "description": ("Run PowerShell in the assigned working directory. Use relative checkout paths in coding commands. "
-                    "Use standalone or ;/&&-chained git add and git commit -m commands to stage and commit on the actual "
-                    "task branch without mixing other commands. "
-                    "Other shell commands see read-only Git metadata and publish ordinary working-tree changes together. "
+                    "Git staging and forward commits on the assigned task branch (git add, git rm, git mv, git reset, "
+                    "git restore, git commit, standalone or chained with other commands) are supported and published "
+                    "together with working-tree changes; history rewrites (--amend, rewinding HEAD) and branch switches "
+                    "are rejected. "
                     "If running, use repo_command_poll with the returned command_id until complete."),
     "inputSchema": {
         "type": "object",

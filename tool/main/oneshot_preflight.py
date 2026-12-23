@@ -65,8 +65,10 @@ def probe(path: Path, run, spec: dict) -> dict:
         plan = True
     except ValueError:
         plan = False
+    dirty = bool(build.specs.dirty(path))
     return {"head": build.head(path), "pin": o["tests_head"], "slice": o.get("active_slice"),
             "cases": len(o["cases"]), "failed": failed, "unavailable": missing, "measurement_ready": plan,
+            "dirty": dirty,
             "allocation": allocation(o["design"], o.get("slices") or []), "future_modules": future_modules(o)}
 
 
