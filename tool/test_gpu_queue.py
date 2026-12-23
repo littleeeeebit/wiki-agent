@@ -62,22 +62,289 @@ def background(label: str, halt=None, lines=None, floor=True, hold: threading.Ev
 
     def run():
         try:
-            with gpu_queue.held(label, halt=halt, say=lines if lines is not None else Lines(), floor=floor, **more) as holder:
+            with gpu_queue.held(label, halt=halt, say=lines if lines is not None else Lines(), floor=floor, **more):
                 if order is not None:
                     order.append(label)
                 if hold is not None:
                     hold.wait(60)
-                more.get("inside", lambda h: None)(holder)
         except BaseException as error:  # noqa: BLE001 -- the test reads it
             raised.append(error)
 
-    more.pop("inside", None)
     thread = threading.Thread(target=run, daemon=True)
     thread.start()
     return thread, raised
 
 
 # -- The lease and the order ------------------------------------------------------------------------------------
+
+@pytest.mark.parametrize(("repo", "waiting"), [("dub", "serve_check"), ("remote-api", "measure")])
+def test_legacy_exclusive_blocks_both_directions_despite_headroom(queue, tmp_path, repo, waiting):
+    (tmp_path / "load.json").write_text(json.dumps({"ram": [42.8, 64], "holders": [],
+        "gpus": [{"uuid": "a", "used": 2655, "total": 10240}]}), encoding="utf-8")
+    order, waits = [], []
+    with gpu_queue.held("smoke", who={"repo": repo}):
+        thread, raised = background(waiting, order=order, ahead=waits.append)
+        until(lambda: 1 in waits)
+        assert not order
+        rows = [json.loads(line) for line in (queue / "shadow.jsonl").read_text(encoding="utf-8").splitlines()]
+        wait = next(row for row in rows if row["ticket"] == 2)
+        assert wait["reason"] == "legacy exclusive" and wait["phase"] == waiting
+        assert wait["free_ram_gb"] == pytest.approx(21.2) and wait["free_vram_mib"] == [7585]
+    thread.join(30)
+    assert order == [waiting] and not raised
+
+
+def test_safe_metadata_and_grant_before_ack_cancellation(queue):
+    halt, pending, acknowledge = threading.Event(), threading.Event(), threading.Event()
+    ran = []
+    request = gpu_queue.Request(compute="exclusive", ram_peak_gb=10, vram_peak_gb=3,
+                                keys=gpu_queue.conflicts(ports=[8123], roots=[queue / "secret"], caches=["secret"]))
+    owner = dict(repo="project", slice="s1", build=1, mode="auto", phase="smoke", attempt=2)
+
+    def ahead(value):
+        if value is None:
+            pending.set()
+            assert acknowledge.wait(15)
+
+    thread, errors = background("job --secret", halt, request=request, ahead=ahead, order=ran,
+                                who={**owner, "argv": ["secret"]})
+    try:
+        assert pending.wait(15)
+        for path in (queue / "queue" / "1.who", queue / "grants" / "1.json"):
+            raw = path.read_text(encoding="utf-8")
+            assert "secret" not in raw and json.loads(raw)["owner"] == owner
+        halt.set()
+    finally:
+        acknowledge.set()
+        thread.join(15)
+    assert not ran and len(errors) == 1 and isinstance(errors[0], gpu_queue.Stopped)
+    assert not list((queue / "grants").iterdir()) and not list((queue / "queue").iterdir())
+    with gpu_queue.held("next", request=request) as holder:
+        assert holder.counter == 2
+
+
+def test_interprocess_disjoint_overlap_and_exclusive_fifo(queue):
+    command = """
+import sys
+sys.path.insert(0, sys.argv[1])
+import gpu_queue
+with gpu_queue.held("child", request=gpu_queue.Request(compute="exclusive", cpu=0)) as holder:
+    (holder.folder / "ready").touch()
+    sys.stdin.readline()
+"""
+    child = subprocess.Popen([sys.executable, "-c", command, str(TOOL)], stdin=subprocess.PIPE,
+                             stdout=subprocess.PIPE, text=True)
+    order, lines = [], Lines()
+    try:
+        until(lambda: (queue / "ready").exists() or child.poll() is not None)
+        assert child.poll() is None
+        first, e1 = background("older", request=gpu_queue.Request(compute="exclusive", cpu=0), order=order, lines=lines)
+        until(lambda: any("exclusive compute" in line for line in lines))
+        second, e2 = background("later", request=gpu_queue.Request(cpu=0), order=order, lines=lines)
+        until(lambda: any("exclusive FIFO" in line for line in lines))
+        with gpu_queue.held("disjoint", request=gpu_queue.Request(compute="none")):
+            assert not order and sorted(p.name for p in (queue / "grants").iterdir()) == ["1.json", "4.json"]
+            assert json.loads((queue / "holder").read_text(encoding="utf-8"))["inconclusive"]
+    finally:
+        child.communicate(input="done\n", timeout=20)
+    first.join(20)
+    second.join(20)
+    assert child.returncode == 0 and not e1 and not e2 and order == ["older", "later"]
+
+
+@pytest.mark.parametrize(("one", "two"), [
+    ({"ports": [8080]}, {"ports": [8080]}),
+    ({"roots": [r"C:\Data"]}, {"roots": ["c:/data/sub"]}),
+    ({"desktop": True}, {"capture": True}),
+    ({"caches": ["models"]}, {"caches": ["MODELS"]}),
+])
+def test_shared_keys_remain_reserved_through_stop_and_teardown(queue, one, two):
+    order, waits, halt = [], [], threading.Event()
+    a = gpu_queue.Request(compute="none", cpu=0, keys=gpu_queue.conflicts(**one))
+    b = gpu_queue.Request(compute="none", cpu=0, keys=gpu_queue.conflicts(**two))
+    with gpu_queue.held("first", request=a, halt=halt) as holder:
+        halt.set()
+        thread, errors = background("other", request=b, order=order, ahead=waits.append)
+        until(lambda: waits)
+        assert order == [] and holder.note.exists()
+        holder.ended({"clean": True})
+    thread.join(15)
+    assert order == ["other"] and not errors
+
+
+@pytest.mark.parametrize(("pool", "demand"), [("RAM", {"ram_peak_gb": 15}), ("VRAM", {"vram_peak_gb": 5})])
+def test_concurrent_reservations_revalidate_after_slow_sample(queue, monkeypatch, pool, demand):
+    barrier = threading.Barrier(2)
+    original = gpu_queue._sample
+    seen, release, lines, order = set(), threading.Event(), Lines(), []
+
+    def sample(grants):
+        reading = original(grants)
+        if threading.get_ident() not in seen:
+            seen.add(threading.get_ident())
+            assert not grants
+            barrier.wait(10)   # both workers sampled an empty pool, neither holds the mutex
+        return reading
+
+    monkeypatch.setattr(gpu_queue, "_sample", sample)
+    request = gpu_queue.Request(compute="none", cpu=0, **demand)
+    workers = [background(str(i), request=request, order=order, lines=lines, hold=release) for i in range(2)]
+    try:
+        until(lambda: any(f"{pool} free" in line for line in lines))
+        assert len(order) == 1 and len(list((queue / "grants").iterdir())) == 1
+    finally:
+        release.set()
+        for thread, errors in workers:
+            thread.join(15)
+            assert not errors
+    assert sorted(order) == ["0", "1"]
+
+
+@pytest.mark.parametrize("resource", ["cpu", "ram_peak_gb"])
+@pytest.mark.parametrize("aging", [False, True])
+def test_bounded_bypass_stops_small_arrivals_but_allows_disjoint(queue, monkeypatch, resource, aging):
+    monkeypatch.setattr(gpu_queue.os, "cpu_count", lambda: 4)
+    if aging:
+        monkeypatch.setattr(gpu_queue, "AGING", 0)
+
+    def demand(cpu, ram):
+        return gpu_queue.Request(compute="none", cpu=cpu if resource == "cpu" else 0,
+                                 ram_peak_gb=ram if resource == "ram_peak_gb" else 0)
+
+    order, waits, lines = [], [], Lines()
+    with gpu_queue.held("running", request=demand(2, 10)):
+        large, errors = background("large", request=demand(4, 20), order=order, ahead=waits.append)
+        until(lambda: waits)
+        for _ in range(0 if aging else 3):
+            with gpu_queue.held("small", request=demand(1, 1)):
+                assert not order
+        small, small_errors = background("small", request=demand(1, 1), order=order, lines=lines)
+        until(lambda: any("reserved for older" in line for line in lines))
+        with gpu_queue.held("other", request=gpu_queue.Request(compute="exclusive", cpu=0)):
+            assert order == []
+    large.join(20)
+    small.join(20)
+    assert order == ["large", "small"] and not errors and not small_errors
+
+
+def test_unreadable_legacy_holder_blocks_even_owner_and_is_never_aged_out(queue):
+    queue.mkdir()
+    note = queue / "holder"
+    note.write_text("{", encoding="utf-8")
+    os.utime(note, (1000000000, 1000000000))
+    order, lines = [], Lines()
+    t, errors = background("owner", floor=False, request=gpu_queue.Request(compute="none"), order=order, lines=lines)
+    until(lambda: any(gpu_queue.INCONCLUSIVE in line and "holder" in line for line in lines))
+    assert not order and note.read_text(encoding="utf-8") == "{"
+    note.write_text(json.dumps({"inconclusive": False, "processes": [native_process.identity(os.getpid())]}),
+                    encoding="utf-8")
+    until(lambda: any(str(os.getpid()) in line for line in lines))
+    note.unlink()
+    t.join(15)
+    assert order == ["owner"] and not errors
+
+
+def test_inconclusive_quarantine_is_per_grant(queue):
+    request = gpu_queue.Request(compute="exclusive", cpu=0)
+    with gpu_queue.held("unproven", request=request, say=Lines()) as holder:
+        holder.ended(gpu_queue.UNREAD)
+    lines, order = Lines(), []
+    t, errors = background("gpu", request=request, lines=lines, order=order)
+    until(lambda: any(gpu_queue.INCONCLUSIVE in line for line in lines))
+    with gpu_queue.held("other", request=gpu_queue.Request(compute="none")):
+        assert holder.note.exists() and not order
+    holder.note.unlink()
+    t.join(15)
+    assert order == ["gpu"] and not errors
+
+
+def test_no_reservation_behind_unrelated_external_blocker(queue, tmp_path, monkeypatch):
+    monkeypatch.setattr(gpu_queue, "AGING", 0)
+    free(tmp_path, used=9800)
+    halt, lines, order = threading.Event(), Lines(), []
+    with gpu_queue.held("active", floor=False, request=gpu_queue.Request(compute="none", cpu=0, ram_peak_gb=10)):
+        large = gpu_queue.Request(compute="exclusive", ram_peak_gb=20, cpu=0)
+        t, errors = background("large", request=large, halt=halt, lines=lines, order=order)
+        try:
+            until(lambda: any("VRAM free" in line for line in lines))
+            with gpu_queue.held("owner", floor=False, request=gpu_queue.Request(compute="none", ram_peak_gb=1)):
+                assert not order
+        finally:
+            halt.set()
+            t.join(15)
+    assert isinstance(errors[0], gpu_queue.Stopped)
+
+
+def test_owner_skips_default_floors_but_cannot_spend_an_active_peak(queue):
+    order, lines = [], Lines()
+    with gpu_queue.held("active", request=gpu_queue.Request(compute="none", cpu=0, ram_peak_gb=15)):
+        owner = gpu_queue.Request(compute="none", cpu=0, ram_gb=14)
+        t, errors = background("owner", floor=False, request=owner, lines=lines, order=order)
+        until(lambda: any("needs 14 GB" in line for line in lines))
+        assert not order
+    t.join(15)
+    assert order == ["owner"] and not errors
+
+
+def test_impossible_peaks_and_cpu_are_refused_even_behind_a_live_job(queue):
+    with gpu_queue.held("running") as holder, patch.object(gpu_queue.Holder, "_pause", side_effect=AssertionError):
+        for demand in ({"cpu": (os.cpu_count() or 1) + 1}, {"ram_peak_gb": 28}, {"vram_peak_gb": 9}):
+            with pytest.raises(gpu_queue.Refused):
+                with gpu_queue.held("invalid", request=gpu_queue.Request(**demand)):
+                    pytest.fail("impossible request granted")
+            assert list((queue / "grants").iterdir()) == [holder.note]
+            assert len(list((queue / "queue").glob("*.who"))) == 1
+
+
+def test_only_verified_root_residency_reduces_remaining_peak(queue, monkeypatch):
+    root = native_process.identity(os.getpid())
+    pid = root["pid"]
+    grants = {1: {"root": root, "inconclusive": False, "request": {"ram_peak_gb": 6, "vram_peak_gb": 4}}}
+    found = {"gpus": [{"uuid": "a", "used": 4096}], "holders": [{"gpu": "a", "pid": pid}]}
+    monkeypatch.delenv("WIKI_AGENT_LOAD_FILE")
+    monkeypatch.setattr(gpu_queue.machine, "sample", lambda fresh: found)
+    monkeypatch.setattr(gpu_queue.machine, "resident_ram", lambda pid: 3 * 2**30)
+    monkeypatch.setattr(gpu_queue.machine, "dedicated_usage", lambda: None)
+    assert gpu_queue._sample(grants)[1] == [3, 4]
+    monkeypatch.setattr(gpu_queue.machine, "dedicated_usage", lambda: {pid: 2**31})
+    assert gpu_queue._sample(grants)[1] == [3, 2]
+    found["holders"] = None
+    assert gpu_queue._sample(grants)[1] == [3, 4]
+    found["holders"] = [{"gpu": "a", "pid": pid}]
+    grants[1]["root"] = {**root, "created": root["created"] - 1}
+    assert gpu_queue._sample(grants)[1] == [6, 4]
+    grants[1]["root"] = {**root, "exe": "other.exe"}
+    assert gpu_queue._sample(grants)[1] == [6, 4]
+
+
+def test_corrupt_grant_quarantines_the_queue_and_counter_survives_reset(queue):
+    grants = queue / "grants"
+    grants.mkdir(parents=True)
+    bad = grants / "19.json"
+    bad.write_text("{}", encoding="utf-8")
+    lines, order = Lines(), []
+    thread, errors = background("owner", floor=False, lines=lines, order=order)
+    until(lambda: any(str(bad) in line for line in lines))
+    assert order == [] and (queue / "queue" / "20").exists()
+    bad.unlink()
+    thread.join(15)
+    assert order == ["owner"] and not errors
+
+
+def test_legacy_mutex_prevents_commit_until_released(queue):
+    mutex = gpu_queue.K.CreateMutexW(None, True, gpu_queue.names(queue)[0])
+    assert mutex
+    order, waits = [], []
+    try:
+        t, errors = background("other", request=gpu_queue.Request(compute="none"), order=order, ahead=waits.append)
+        until(lambda: waits)
+        assert not order and not list((queue / "grants").iterdir())
+    finally:
+        gpu_queue.K.ReleaseMutex(mutex)
+        gpu_queue.K.CloseHandle(mutex)
+    t.join(15)
+    assert order == ["other"] and not errors
+
 
 def test_the_lease_is_exclusive_under_racing_takers(queue):
     inside, most, lock = [0], [0], threading.Lock()
@@ -273,7 +540,7 @@ def test_a_note_left_by_an_unproven_end_holds_the_next_holder(queue, held):
             holder.root(member)
             holder.ended({"clean": False, "terminated": True, "total": 1, "joined": 1, "members": [member],
                           **({"held_members": [member], "held_left": 1} if held else {})})
-        note = json.loads((queue / "holder").read_text(encoding="utf-8"))
+        note = json.loads(holder.note.read_text(encoding="utf-8"))
         assert note["processes"] == [member] and note["inconclusive"] is False
         lines, order, waits = Lines(), [], []
         t, _ = background("next", lines=lines, order=order, ahead=waits.append)
@@ -316,14 +583,14 @@ def test_a_holder_stopped_while_it_waits_on_an_earlier_note_leaves_that_note(que
         with gpu_queue.held("server", say=Lines()) as holder:
             holder.root(member)
             holder.ended({"clean": False, "terminated": True, "total": 1, "joined": 1, "members": [member]})
-        note = (queue / "holder").read_text(encoding="utf-8")
+        note = holder.note.read_text(encoding="utf-8")
         lines, halt = Lines(), threading.Event()
         t, raised = background("next", halt=halt, lines=lines)
         until(lambda: any(f"{proc.pid}" in line for line in lines))
         halt.set()
         t.join(30)
         assert isinstance(raised[0], gpu_queue.Stopped)
-        assert (queue / "holder").read_text(encoding="utf-8") == note   # still the earlier holder's, unresolved
+        assert holder.note.read_text(encoding="utf-8") == note   # still the earlier holder's, unresolved
     finally:
         proc.kill()
 
@@ -451,10 +718,16 @@ def test_a_gap_alone_after_a_terminated_job_releases_the_lease_and_is_recorded(q
     lines = Lines()
     try:
         with gpu_queue.held("agent job", say=lines) as holder:
+            assert json.loads(holder.note.read_text(encoding="utf-8"))["root"] is None
+
+            def suspended(identity):
+                holder.root(identity)
+                assert json.loads(holder.note.read_text(encoding="utf-8"))["root"] == identity
+
             with open(os.devnull, "wb") as log:
                 job.start([sys.executable, "-B", "-S", "-c",
                            "import subprocess, sys; subprocess.run([sys.executable, '-B', '-S', '-c', 'pass'])"],
-                          os.getcwd(), dict(os.environ), None, log, before_resume=holder.root)
+                          os.getcwd(), dict(os.environ), None, log, before_resume=suspended)
             assert job.k.WaitForSingleObject(job.roots[0]["handle"], 30000) == 0
             proof = job.end(1)
             assert proof["terminated"] and proof["total"] > proof["joined"] and not proof["clean"]
@@ -529,12 +802,12 @@ def test_a_failed_termination_keeps_the_note_with_its_reason(queue, monkeypatch)
             holder.ended(proof)
     finally:
         job.close()
-    note = json.loads((queue / "holder").read_text(encoding="utf-8"))
+    note = json.loads(holder.note.read_text(encoding="utf-8"))
     assert note["inconclusive"] is True and note["proof"]["terminate_error"] == 5
     lines = Lines()
     t, _ = background("next", lines=lines)
     until(lambda: any("cannot terminate the job: Windows error 5" in line for line in lines))
-    (queue / "holder").unlink()
+    holder.note.unlink()
     t.join(30)
 
 
@@ -543,34 +816,31 @@ def test_an_inconclusive_end_stops_the_queue_until_the_owner_deletes_the_note(qu
         holder.root({"pid": 999999, "created": 1, "exe": "x.exe"})
         holder.ended({"clean": False, "terminated": False, "terminate_error": 5, "total": 3, "joined": 1,
                       "members": []})
-    assert json.loads((queue / "holder").read_text(encoding="utf-8"))["inconclusive"] is True
+    assert json.loads(holder.note.read_text(encoding="utf-8"))["inconclusive"] is True
     lines, order = Lines(), []
     t, _ = background("next", lines=lines, order=order)
     until(lambda: any(gpu_queue.INCONCLUSIVE in line for line in lines))
     time.sleep(1)
     assert order == []
-    (queue / "holder").unlink()
+    holder.note.unlink()
     t.join(30)
     assert order == ["next"]
     with gpu_queue.held("rolled back", say=Lines()) as holder:   # a proof that never says it terminated: too
         holder.root({"pid": 999998, "created": 1, "exe": "x.exe"})
         holder.ended({"clean": False, "total": 1, "joined": 1, "members": []}, [])
-    assert json.loads((queue / "holder").read_text(encoding="utf-8"))["inconclusive"] is True
-    (queue / "holder").unlink()
+    assert json.loads(holder.note.read_text(encoding="utf-8"))["inconclusive"] is True
+    holder.note.unlink()
     for proof in ({"clean": False, "total": 1, "joined": 0, "members": [],   # rolled back before `root`, unconfirmed
                    "reasons": ["1 root(s) refused at start not proven ended"]}, gpu_queue.UNREAD):   # or end unread
-        (queue / "holder").unlink(missing_ok=True)
         with gpu_queue.held("identity unread", say=Lines()) as holder:
             holder.ended(proof)
-        assert json.loads((queue / "holder").read_text(encoding="utf-8"))["inconclusive"] is True
-    (queue / "holder").unlink()
+        assert json.loads(holder.note.read_text(encoding="utf-8"))["inconclusive"] is True
+        holder.note.unlink()
     write, failed, lines = gpu_queue.Holder._write_note, [], Lines()
 
     def flaky(self, processes, inconclusive=False):   # the end note's first write fails, the next goes through
-        if inconclusive:   # another thread cannot take the lease at the failure, nor while it is retried
-            other = threading.Thread(target=lambda: failed.append(gpu_queue.K.WaitForSingleObject(self.lease, 0)))
-            other.start()
-            other.join()
+        if inconclusive:
+            failed.append((self.note.exists(), gpu_queue.probe(queue / "queue" / str(self.counter))))
             if len(failed) == 1:
                 raise OSError("disk busy")
         write(self, processes, inconclusive)
@@ -578,9 +848,9 @@ def test_an_inconclusive_end_stops_the_queue_until_the_owner_deletes_the_note(qu
         with gpu_queue.held("unwritten", say=lines) as holder:
             holder.root({"pid": 999997, "created": 1, "exe": "x.exe"})
             holder.ended(gpu_queue.UNREAD)
-    assert failed == [258, 258] and any("lease stays held" in line for line in lines)   # WAIT_TIMEOUT: still held
-    assert json.loads((queue / "holder").read_text(encoding="utf-8"))["inconclusive"] is True
-    (queue / "holder").unlink()
+    assert failed == [(True, "live")] * 2 and any("lease stays held" in line for line in lines)
+    assert json.loads(holder.note.read_text(encoding="utf-8"))["inconclusive"] is True
+    holder.note.unlink()
     failed.clear()
 
     def closed(line):   # the session's output is gone: telling the failure raises
@@ -590,7 +860,7 @@ def test_an_inconclusive_end_stops_the_queue_until_the_owner_deletes_the_note(qu
         with gpu_queue.held("unwritten, unheard", say=closed) as holder:
             holder.root({"pid": 999996, "created": 1, "exe": "x.exe"})
             holder.ended(gpu_queue.UNREAD)
-    assert failed == [258, 258] and json.loads((queue / "holder").read_text(encoding="utf-8"))["inconclusive"] is True
+    assert failed == [(True, "live")] * 2 and json.loads(holder.note.read_text(encoding="utf-8"))["inconclusive"] is True
 
 
 CRASH = """
@@ -604,11 +874,11 @@ holder.take(); holder.lead(); holder.take_lease()
 holder.root(native_process.identity(child.pid))
 print(child.pid, flush=True)
 time.sleep(float(sys.argv[2]))
-os._exit(1)   # no finish: the lease abandoned, the note left
+os._exit(1)   # no finish, the durable grant remains
 """
 
 
-@pytest.mark.parametrize("waiter", [True, False], ids=["abandoned", "destroyed"])
+@pytest.mark.parametrize("waiter", [True, False], ids=["already-waiting", "restart"])
 def test_a_crashed_holders_note_is_acted_on(queue, waiter):
     crash = subprocess.Popen([sys.executable, "-c", CRASH, str(TOOL), "1.5" if waiter else "0"], stdout=subprocess.PIPE,
                              text=True, env=os.environ.copy())

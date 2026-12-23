@@ -7,16 +7,20 @@ is left out, never guessed. The load is CPU percent (two `GetSystemTimes` reads 
 `KEEP` seconds across the hook's processes; a part that fails or runs out of time is `None`, shown as `읽지 못함`.
 
 On WDDM `--query-compute-apps` lists graphics users too (`explorer.exe`, `ShellHost.exe`), each with memory
-`[N/A]` and some named `[Insufficient Permissions]`: every listed pid is a holder, and no process's share is read.
+`[N/A]` and some named `[Insufficient Permissions]`. Every listed pid is a holder. Only the scheduler reads
+per-process dedicated usage from PDH, separately from the cached load line.
 """
 
 from __future__ import annotations
 
 import ctypes
 import json
+import math
 import os
+import re
 import subprocess
 import tempfile
+import threading
 import time
 from pathlib import Path
 
@@ -71,8 +75,14 @@ def _gpus(timeout: float = SMI_SECONDS) -> list[dict] | None:
     if rows is None:
         return None
     try:
-        return [{"uuid": r[0].strip(), "name": r[1].strip(), "used": float(r[2]), "total": float(r[3])}
-                for r in (line.split(",", 3) for line in rows) if len(r) == 4]
+        adapters = []
+        for line in rows:
+            uuid, name, used, total = line.split(",", 3)
+            used, total = float(used), float(total)
+            if not (0 <= used <= total and math.isfinite(total) and total > 0):
+                return None
+            adapters.append({"uuid": uuid.strip(), "name": name.strip(), "used": used, "total": total})
+        return adapters or None
     except ValueError:
         return None
 
@@ -113,12 +123,21 @@ def size() -> dict:
                       for d in wmi.get("disks") or [] if isinstance(d, dict) and d.get("FriendlyName")]
     if wmi:   # a failed read is tried again by the next session, never kept for the boot
         try:
-            part = kept.with_suffix(f".{os.getpid()}.part")
+            part = kept.with_suffix(f".{os.getpid()}.{threading.get_ident()}.part")
             part.write_text(json.dumps({"boot": boot, "size": found}), encoding="utf-8")
             os.replace(part, kept)
         except OSError:
             pass
     return found
+
+
+def cpu_slots() -> int:
+    """Physical cores from the boot inventory. Never infer spare slots from instantaneous utilization."""
+
+    if os.environ.get("WIKI_AGENT_LOAD_FILE"):
+        return os.cpu_count() or 1
+    cores = size().get("cpu", {}).get("cores")
+    return cores if type(cores) is int and cores > 0 else 1
 
 
 def size_line(found: dict | None = None) -> str:
@@ -186,6 +205,83 @@ def _ram() -> tuple[float, float] | None:
     return (status.total - status.free) / 2 ** 30, status.total / 2 ** 30
 
 
+class _CounterItem(ctypes.Structure):
+    # PDH_FMT_COUNTERVALUE_ITEM_W with the PDH_FMT_LARGE union selected.
+    _fields_ = [("name", ctypes.c_wchar_p), ("status", ctypes.c_uint32), ("value", ctypes.c_int64)]
+
+
+def _dedicated(items) -> dict[int, int] | None:
+    """Bytes by PID. A second adapter cannot be matched to an SMI UUID by instance order."""
+
+    usage, adapters = {}, set()
+    for item in items:
+        match = re.fullmatch(r"pid_(\d+)_(luid_\w+_phys_\d+)", item.name or "", re.I)
+        if not match:
+            continue
+        if item.status not in (0, 1) or item.value < 0:
+            return None
+        if not item.value:
+            continue
+        adapters.add(match[2].lower())
+        pid = int(match[1])
+        if pid in usage:
+            return None
+        usage[pid] = item.value
+    return usage if len(adapters) <= 1 else None
+
+
+def dedicated_usage() -> dict[int, int] | None:
+    """One uncached WDDM sample for admission only. Never put process usage in hook output."""
+
+    if os.name != "nt":
+        return None
+    query, counter = ctypes.c_void_p(), ctypes.c_void_p()
+    try:
+        pdh = ctypes.WinDLL("pdh")
+        if pdh.PdhOpenQueryW(None, 0, ctypes.byref(query)):
+            return None
+        try:
+            path = r"\GPU Process Memory(pid_*)\Dedicated Usage"
+            if pdh.PdhAddEnglishCounterW(query, path, 0, ctypes.byref(counter)) or pdh.PdhCollectQueryData(query):
+                return None
+            size, count = ctypes.c_uint32(), ctypes.c_uint32()
+            args = (counter, 0x400, ctypes.byref(size), ctypes.byref(count))
+            read = pdh.PdhGetFormattedCounterArrayW
+            if read(*args, None) & 0xffffffff != 0x800007D2:   # PDH_MORE_DATA
+                return None
+            buffer = ctypes.create_string_buffer(size.value)
+            if read(*args, buffer) or count.value * ctypes.sizeof(_CounterItem) > len(buffer):
+                return None
+            return _dedicated((_CounterItem * count.value).from_buffer(buffer))
+        finally:
+            pdh.PdhCloseQuery(query)
+    except (AttributeError, OSError):
+        return None
+
+
+def resident_ram(pid: int) -> int:
+    """Working set in bytes. An unreadable process receives no credit."""
+
+    class Counters(ctypes.Structure):   # PROCESS_MEMORY_COUNTERS
+        _fields_ = [("size", ctypes.c_uint32), ("faults", ctypes.c_uint32), ("peak", ctypes.c_size_t),
+                    ("working", ctypes.c_size_t), ("rest", ctypes.c_size_t * 6)]
+
+    kernel = ctypes.WinDLL("kernel32")
+    kernel.OpenProcess.restype = ctypes.c_void_p
+    handle = ctypes.c_void_p(kernel.OpenProcess(0x1000, False, pid))
+    if not handle:
+        return 0
+    try:
+        counters = Counters()
+        if kernel.K32GetProcessMemoryInfo(handle, ctypes.byref(counters), ctypes.sizeof(counters)):
+            return counters.working
+        return 0
+    except (OSError, AttributeError):
+        return 0
+    finally:
+        kernel.CloseHandle(handle)
+
+
 def _holders(timeout: float = SMI_SECONDS) -> list[dict] | None:
     """Every process an NVIDIA adapter lists: its adapter, pid and name ("" when Windows withholds it)."""
 
@@ -237,7 +333,7 @@ def sample(fresh: bool = False) -> dict:
             pass
     found = measured()
     try:
-        part = kept.with_suffix(f".{os.getpid()}.part")
+        part = kept.with_suffix(f".{os.getpid()}.{threading.get_ident()}.part")
         part.write_text(json.dumps(found), encoding="utf-8")
         os.replace(part, kept)
     except OSError:
@@ -245,31 +341,43 @@ def sample(fresh: bool = False) -> dict:
     return found
 
 
+def pools(found: dict, ram_gb=0, vram_gb=0, default_floor=True, ram_peak_gb=0, vram_peak_gb=0):
+    """(name, free, capacity, minimum, peak, safety) in GiB. Every adapter must fit."""
+
+    ram = found.get("ram")
+    total = ram[1] if ram else 0
+    yield "RAM", total - ram[0] if ram else None, total, ram_gb or 0, ram_peak_gb, total * RAM_FLOOR if default_floor else 0
+    if not found.get("gpus"):
+        yield "VRAM", None, 0, vram_gb or 0, vram_peak_gb, 0
+    for i, gpu in enumerate(found.get("gpus") or []):
+        total = gpu["total"] / 1024
+        yield (f"GPU {i} VRAM", total - gpu["used"] / 1024, total, vram_gb or 0, vram_peak_gb,
+               total * VRAM_FLOOR if default_floor else 0)
+
+
+def shortages(found, reserved=(0, 0), **limits):
+    """Keep the default floor on readable pools. Explicit demand and outstanding peaks require readings."""
+
+    short = {}
+    for name, free, total, minimum, peak, safety in pools(found, **limits):
+        pool = "RAM" if name == "RAM" else "VRAM"
+        remaining = reserved[0] if pool == "RAM" else reserved[1]
+        need = max(minimum, safety + peak)
+        if free is None:
+            if need or remaining:
+                short[pool] = f"{name} unavailable (needs {need + remaining:g} GB)"
+        elif free - remaining < need:
+            target = f"{need:g} GB" if minimum or peak else f"{safety / total:.0%}"
+            short[pool] = f"{name} free {free - remaining:.1f}/{total:.1f} GB (needs {target})"
+    return short
+
+
 def floor(found: dict, *, ram_gb: float | None = None, vram_gb: float | None = None,
           default_floor: bool = True) -> str:
-    """Unread counters cannot satisfy an explicit reservation."""
-
-    short = []
-    if vram_gb and not found.get("gpus"):
-        short.append(f"VRAM unavailable (needs {vram_gb:g} GB)")
-    for i, gpu in enumerate(found.get("gpus") or []):
-        free = (gpu["total"] - gpu["used"]) / 1024
-        if vram_gb and free < vram_gb:
-            short.append(f"GPU {i} VRAM free {free:.1f} GB (needs {vram_gb:g} GB)")
-        elif default_floor and gpu["total"] and (gpu["total"] - gpu["used"]) / gpu["total"] < VRAM_FLOOR:
-            short.append(f"GPU {i} VRAM free {(gpu['total'] - gpu['used']) / 1024:.1f}/{gpu['total'] / 1024:.1f} GB "
-                         f"(needs {VRAM_FLOOR:.0%})")
-    if ram := found.get("ram"):
-        used, total = ram
-        if ram_gb and total - used < ram_gb:
-            short.append(f"RAM free {total - used:.1f} GB (needs {ram_gb:g} GB)")
-        elif default_floor and total and (total - used) / total < RAM_FLOOR:
-            short.append(f"RAM free {total - used:.1f}/{total:.1f} GB (needs {RAM_FLOOR:.0%})")
-    elif ram_gb:
-        short.append(f"RAM unavailable (needs {ram_gb:g} GB)")
+    short = shortages(found, ram_gb=ram_gb, vram_gb=vram_gb, default_floor=default_floor)
     if short:
         names = ", ".join(f"{h['name'] or '?'} {h['pid']}" for h in found.get("holders") or [])
-        return "; ".join(short) + (f" — on the GPU: {names}" if names else "")
+        return "; ".join(short.values()) + (f" — on the GPU: {names}" if names else "")
     return ""
 
 
