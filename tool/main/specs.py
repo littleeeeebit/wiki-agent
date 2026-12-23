@@ -152,14 +152,26 @@ def save(spec: dict) -> None:
         publish(spec)
 
 
+def _live_worktree(spec: dict) -> str | None:
+    """Expose the active slice's live worktree while Slice 1's bootstrap worktree is removed."""
+
+    o = spec.get("oneshot") or {}
+    if o.get("slices") and not o.get("screen"):
+        active = oneshot_slice.current(spec)
+        if active.get("worktree"):
+            return active["worktree"]
+    return spec.get("worktree")
+
+
 def summary(spec: dict) -> dict:
     """One spec's place in the loop, as the rail and the notifications read it."""
 
     counted = [r for r in spec.get("rounds") or [] if not r.get("stale")]
+    tree = _live_worktree(spec)
     return {"repo": spec["repo"], "id": spec["id"], "state": spec["state"], "stopped": spec.get("stopped"),
-            "pr": (spec.get("pr") or {}).get("number"), "round": len(counted), "worktree": spec.get("worktree"),
+            "pr": (spec.get("pr") or {}).get("number"), "round": len(counted), "worktree": tree,
             "queued": spec.get("queued"),
-            "waiting": bool(spec.get("worktree")) and work.waiting(spec["worktree"])}
+            "waiting": bool(tree) and work.waiting(tree)}
 
 
 def publish(spec: dict) -> None:
@@ -594,10 +606,11 @@ def view(repo: Path, spec: dict) -> dict:
                                                        merge_base(path, allowed["base"], allowed["head"]))
         except (OSError, subprocess.SubprocessError) as exc:
             unproven = f"작업트리를 읽지 못했다 — {exc}"
-    return {**spec, "born": born(spec), **profile_of(spec), **review_contract.view(repo, spec, allowed),
+    tree = _live_worktree(spec)
+    return {**spec, **({"worktree": tree} if tree else {}), "born": born(spec), **profile_of(spec), **review_contract.view(repo, spec, allowed),
             "gating": _gating.get((spec["repo"], spec["id"])),
             "missing": missing(repo, spec), "approved": allowed["head"] if allowed else None,
-            "unproven": unproven, "waiting": bool(spec.get("worktree")) and work.waiting(spec["worktree"])}
+            "unproven": unproven, "waiting": bool(tree) and work.waiting(tree)}
 
 
 # -- Blocks -----------------------------------------------------------------

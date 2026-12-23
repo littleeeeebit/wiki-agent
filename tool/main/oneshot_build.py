@@ -486,7 +486,7 @@ def unstuck(repo: str) -> None:
     lane = oneshot_slice.lane()
     if not lane:
         sid = o.get("active_slice") or ""
-        if sid and not o.get("stopped") and (oneshot_slice.find(raw_spec, sid) or {}).get("stopped"):
+        if sid and (not o.get("stopped") or not o.get("screen")) and (oneshot_slice.find(raw_spec, sid) or {}).get("stopped"):
             lane = sid   # a stopped slice's own lane: its tree and its turn are the slice's
     with oneshot_slice.at(lane):
         spec = oneshot_spec.spec_of(repo)
@@ -1251,6 +1251,10 @@ def built(path: Path, run, spec: dict, final: str) -> str:
         diagnosis = diagnosis_fields(spec, final, path)
         answers = sent.answered(path, spec, final, getattr(run, "token", None))
         gate = run_as(o["gate"], o, path)   # the worktree as it is now: a file the build moved out is refused
+        before = specs.status(path)
+        if before.stdout.strip():
+            reason = "커밋 안 된 변경" if not before.returncode else before.stdout.strip()[3:]
+            return f"게이트 실패 — {reason}\n{before.stdout.strip()}"
         plan = oneshot_measure.planned(path, spec, "HEAD")   # committed, as the screen reads it: never an ignored file
     except ValueError as e:
         return str(e)

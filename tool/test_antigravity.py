@@ -1233,7 +1233,10 @@ def test_coding_git_broker_parses_newlines_quotes_and_blocks_toctou_or_partial_c
     assert antigravity_git.operation('git add a.txt\ngit commit -m "multiline"') == [["add", "a.txt"], ["commit", "-m", "multiline"]]
     assert antigravity_git.operation('git commit -m ";"') == [["commit", "-m", ";"]]
     assert antigravity_git.operation('git commit -m "a && b"') == [["commit", "-m", "a && b"]]
-    for bad in ('git add a.txt\npython -c "print(1)"', "git add a.txt > out.txt"):
+    assert antigravity_git.operation('git -c core.autocrlf=true add a.txt && git commit -m "crlf"') == [
+        ["-c", "core.autocrlf=true", "add", "a.txt"], ["commit", "-m", "crlf"]]
+    for bad in ('git add a.txt\npython -c "print(1)"', "git add a.txt > out.txt",
+                "git -c core.hooksPath=evil add a.txt", "git --git-dir=.git add a.txt"):
         with pytest.raises(ValueError, match="git add / git commit"):
             antigravity_git.operation(bad)
     def git(*a):
@@ -1254,6 +1257,11 @@ def test_coding_git_broker_parses_newlines_quotes_and_blocks_toctou_or_partial_c
     assert git("diff", "--cached", "--name-only") == b""
     assert run('git add a.txt\ngit commit -m "multiline"')[0] == 0
     assert git("log", "-1", "--format=%s") == b"multiline"
+    (tmp_path / "a.txt").write_text("2b\r\n", encoding="utf-8")
+    assert run('git -c core.autocrlf=true add a.txt && git commit -m "with autocrlf"')[0] == 0
+    assert git("log", "-1", "--format=%s") == b"with autocrlf"
+    with pytest.raises(ValueError, match="작업 체크아웃"):
+        run("git -C .. add a.txt")
     real_view = coding.git_view
     monkeypatch.setattr(coding, "git_view", lambda *a: (real_view(*a), git("switch", "-q", "other"))[0])
     (tmp_path / "b.txt").write_text("4\n", encoding="utf-8")
