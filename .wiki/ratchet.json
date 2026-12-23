@@ -285,9 +285,6 @@
     "tool/gpu_job.py::verdict": {
       "cc": 28
     },
-    "tool/gpu_queue.py::Holder.finish": {
-      "cc": 21
-    },
     "tool/gpu_run.py::hold": {
       "cc": 38
     },
@@ -390,9 +387,6 @@
     "tool/lint.py::pipeline_surface": {
       "cc": 39,
       "nesting": 7
-    },
-    "tool/machine.py::floor": {
-      "cc": 22
     },
     "tool/machine.py::size": {
       "cc": 21
