@@ -19,6 +19,7 @@ from pydantic import BaseModel
 from common import errorlog
 
 from . import channels, loop, oneshot, oneshot_escalate, oneshot_spec, oneshot_tell, runtime, specs
+from .oneshot_spec import oneshot_slice
 
 router = APIRouter()
 
@@ -83,25 +84,58 @@ def newest(text: str, budget: int) -> str:
     return text if len(text) <= budget else "(older entries left out)\n" + text[-budget:]
 
 
+def _lane(repo: str, research: dict | None = None) -> str:
+    """The slice or screen lane this research belongs to: explicit context, recorded lane, or displayed slice."""
+
+    if lane := oneshot_slice.lane():
+        return lane
+    r = research if research is not None else (oneshot_spec.raw(repo)["oneshot"].get("research") or {})
+    if lane := (r.get("auto") or {}).get("lane") or r.get("lane"):
+        return str(lane)
+    raw = oneshot_spec.raw(repo)
+    return oneshot_spec.displayed_slice(raw) if (raw.get("oneshot") or {}).get("slices") else ""
+
+
+def _worktree(repo: str, spec: dict) -> Path | None:
+    """An existing checkout for git history and read-only research tools: the lane's worktree, then the active
+    slice's, then the repository root (Slice 1's worktree is removed before later slices finish)."""
+
+    candidates = [spec.get("worktree")]
+    active = oneshot_slice.current(oneshot_spec.raw(repo))
+    if active.get("worktree"):
+        candidates.append(active["worktree"])
+    for raw_path in candidates:
+        if raw_path and Path(raw_path).is_dir():
+            return Path(raw_path)
+    root = channels.repo_for(repo)
+    return root if root and root.is_dir() else None
+
+
 def materials(repo: str) -> str:
     """The raw record the dossier is built from: the owner's words, the measurements, and every commit of the build
     since its worktree started (`start_head`), each within its own `BUDGET`."""
 
-    spec = oneshot_spec.spec_of(repo)
-    o = spec["oneshot"]
-    when = lambda ts: time.strftime("%Y-%m-%d %H:%M", time.localtime(float(ts)))   # noqa: E731
-    words = "\n".join(f"### {when(w['ts'])} {'D' if w.get('defect') else 'W'} (stage {w.get('stage')})\n\n"
-                      f"{str(w.get('text', '')).strip()}\n" for w in o.get("told") or [])
-    measures = "\n".join(f"- #{m.get('n')} {when(m.get('ts', 0))} build `{str(m.get('head', ''))[:8]}` "
-                         f"{m.get('status')}: {str(m.get('error') or '')[:300]} {str(m.get('notes') or '')[:600]}"
-                         for m in o.get("measures") or [])
-    since = [f"{spec['start_head']}..HEAD"] if spec.get("start_head") else []   # fixed across design rewrites
-    log = specs.sh(["git", "log", "--reverse", "--format=%h %ad %s", "--date=format:%m-%d %H:%M", *since],
-                   Path(spec["worktree"])).stdout or ""
-    return "\n".join([
-        "## The owner's words, oldest first (D = a defect seen in the running program, W = a design word)", "",
-        newest(words, BUDGET["words"]), "", "## Every measurement", "", newest(measures, BUDGET["measures"]), "",
-        "## Every build commit, oldest first", "", newest(log.strip(), BUDGET["commits"])])
+    with oneshot_slice.at(_lane(repo)):
+        spec = oneshot_spec.spec_of(repo)
+        o = spec["oneshot"]
+        when = lambda ts: time.strftime("%Y-%m-%d %H:%M", time.localtime(float(ts)))   # noqa: E731
+        words = "\n".join(f"### {when(w['ts'])} {'D' if w.get('defect') else 'W'} (stage {w.get('stage')})\n\n"
+                          f"{str(w.get('text', '')).strip()}\n" for w in o.get("told") or [])
+        measures = "\n".join(f"- #{m.get('n')} {when(m.get('ts', 0))} build `{str(m.get('head', ''))[:8]}` "
+                             f"{m.get('status')}: {str(m.get('error') or '')[:300]} {str(m.get('notes') or '')[:600]}"
+                             for m in o.get("measures") or [])
+        base = oneshot_slice.base(spec)
+        since = [f"{base}..HEAD"] if base else []   # fixed across design rewrites
+        tree = _worktree(repo, spec) or (Path(spec["worktree"]) if spec.get("worktree") else None)
+        try:
+            log = specs.sh(["git", "log", "--reverse", "--format=%h %ad %s", "--date=format:%m-%d %H:%M", *since],
+                           tree).stdout or "" if tree is not None else ""
+        except OSError:
+            log = ""
+        return "\n".join([
+            "## The owner's words, oldest first (D = a defect seen in the running program, W = a design word)", "",
+            newest(words, BUDGET["words"]), "", "## Every measurement", "", newest(measures, BUDGET["measures"]), "",
+            "## Every build commit, oldest first", "", newest(log.strip(), BUDGET["commits"])])
 
 
 def verdict(final: str, streamed: str) -> dict:
@@ -137,51 +171,55 @@ def run(repo: str) -> None:
     s = store(repo)
     folder = s.folder
     folder.mkdir(parents=True, exist_ok=True)
-    try:
-        r = s.get()
-        spec = oneshot_spec.spec_of(repo)
-        where = Path(spec["worktree"])
-        dossier = folder / "dossier.md"
-        if not dossier.is_file():
-            s.put(state="dossier")
-            final, _, _ = oneshot.ask(s, "design", oneshot.prompt("dossier"), materials(repo), tools="")
-            dossier.write_text(final.strip() + "\n", encoding="utf-8", newline="\n")
-        rounds = [x for x in r.get("rounds") or [] if x.get("verdict")]
-        while True:
-            n = len(rounds) + 1
-            last = rounds[-1] if rounds else None
-            s.put(state="research", rounds=rounds)
-            text = "\n\n".join([
-                "# The owner's direction", r["direction"],
-                "# The dossier: what was said, what was tried, what the owner said back", dossier.read_text(encoding="utf-8"),
-                *(["# Your previous round", (folder / f"round-{last['n']}.md").read_text(encoding="utf-8"),
-                   "# What the critic sent back", "\n".join(f"- {i}" for i in last["verdict"]["items"])] if last else [])])
-            final, meta, _ = oneshot.ask(s, "research", oneshot.prompt("research"), text, where, tools=RESEARCH_TOOLS)
-            said = word(final, meta.get("streamed", ""))
-            # every message of the turn, not only its last: the findings and sources the critic and owner read
-            (folder / f"round-{n}.md").write_text((meta.get("streamed") or final).strip() + "\n", encoding="utf-8",
-                                                  newline="\n")
-            entry = {"n": n, "word": said, "research": meta.get("asked"), "ts": time.time()}
-            s.put(state="rebut", rounds=[*rounds, entry])
-            final, meta, _ = oneshot.ask(
-                s, rebut_role(), oneshot.prompt("rebut"),
-                "\n\n".join(["# The dossier", dossier.read_text(encoding="utf-8"), f"# Research round {n}",
-                             (folder / f"round-{n}.md").read_text(encoding="utf-8")]), where, tools=REBUT_TOOLS)
-            judged = verdict(final, meta.get("streamed", ""))
-            (folder / f"rebut-{n}.md").write_text((meta.get("streamed") or final).strip() + "\n", encoding="utf-8",
-                                                  newline="\n")
-            rounds = [*rounds, {**entry, "verdict": judged, "rebut": meta.get("asked")}]
-            if judged["converged"] or n >= MAX_ROUNDS:
-                s.put(state="done", rounds=rounds, converged=judged["converged"], error=None)
-                oneshot_escalate.resumed(repo)   # one the server asked for sends the build on with its answer
-                return
-    except Exception as exc:   # a stop by the server is resumable; anything else is shown with its reason
-        if runtime.stopping.is_set():
-            s.put(state="stopped", error="서버가 꺼져 멈췄다 — [재개] 로 마지막에 끝난 회차부터 잇는다")
-        else:
-            errorlog.record("oneshot-research", exc, repo=repo)
-            s.put(state="failed", error=str(exc)[:500])
-            oneshot_escalate.resumed(repo)   # one the server asked for stops the run with why, never silently
+    lane = _lane(repo)
+    with oneshot_slice.at(lane):
+        try:
+            r = s.get()
+            spec = oneshot_spec.spec_of(repo)
+            where = _worktree(repo, spec)
+            if where is None:
+                raise ValueError("딥서칭을 실행할 작업트리 폴더를 찾을 수 없다")
+            dossier = folder / "dossier.md"
+            if not dossier.is_file():
+                s.put(state="dossier")
+                final, _, _ = oneshot.ask(s, "design", oneshot.prompt("dossier"), materials(repo), tools="")
+                dossier.write_text(final.strip() + "\n", encoding="utf-8", newline="\n")
+            rounds = [x for x in r.get("rounds") or [] if x.get("verdict")]
+            while True:
+                n = len(rounds) + 1
+                last = rounds[-1] if rounds else None
+                s.put(state="research", rounds=rounds)
+                text = "\n\n".join([
+                    "# The owner's direction", r["direction"],
+                    "# The dossier: what was said, what was tried, what the owner said back", dossier.read_text(encoding="utf-8"),
+                    *(["# Your previous round", (folder / f"round-{last['n']}.md").read_text(encoding="utf-8"),
+                       "# What the critic sent back", "\n".join(f"- {i}" for i in last["verdict"]["items"])] if last else [])])
+                final, meta, _ = oneshot.ask(s, "research", oneshot.prompt("research"), text, where, tools=RESEARCH_TOOLS)
+                said = word(final, meta.get("streamed", ""))
+                # every message of the turn, not only its last: the findings and sources the critic and owner read
+                (folder / f"round-{n}.md").write_text((meta.get("streamed") or final).strip() + "\n", encoding="utf-8",
+                                                      newline="\n")
+                entry = {"n": n, "word": said, "research": meta.get("asked"), "ts": time.time()}
+                s.put(state="rebut", rounds=[*rounds, entry])
+                final, meta, _ = oneshot.ask(
+                    s, rebut_role(), oneshot.prompt("rebut"),
+                    "\n\n".join(["# The dossier", dossier.read_text(encoding="utf-8"), f"# Research round {n}",
+                                 (folder / f"round-{n}.md").read_text(encoding="utf-8")]), where, tools=REBUT_TOOLS)
+                judged = verdict(final, meta.get("streamed", ""))
+                (folder / f"rebut-{n}.md").write_text((meta.get("streamed") or final).strip() + "\n", encoding="utf-8",
+                                                      newline="\n")
+                rounds = [*rounds, {**entry, "verdict": judged, "rebut": meta.get("asked")}]
+                if judged["converged"] or n >= MAX_ROUNDS:
+                    s.put(state="done", rounds=rounds, converged=judged["converged"], error=None)
+                    oneshot_escalate.resumed(repo)   # one the server asked for sends the build on with its answer
+                    return
+        except Exception as exc:   # a stop by the server is resumable; anything else is shown with its reason
+            if runtime.stopping.is_set():
+                s.put(state="stopped", error="서버가 꺼져 멈췄다 — [재개] 로 마지막에 끝난 회차부터 잇는다")
+            else:
+                errorlog.record("oneshot-research", exc, repo=repo)
+                s.put(state="failed", error=str(exc)[:500])
+                oneshot_escalate.resumed(repo)   # one the server asked for stops the run with why, never silently
 
 
 def begin(repo: str, check=lambda r: None) -> None:
@@ -197,7 +235,13 @@ def begin(repo: str, check=lambda r: None) -> None:
         if alive is not None and alive.is_alive():
             raise HTTPException(409, "딥서칭이 이미 돌고 있다")
         check(oneshot_spec.spec_of(repo)["oneshot"])
-        thread = threading.Thread(target=run, args=(repo,), daemon=True, name=f"oneshot-{key}")
+        lane = _lane(repo)
+
+        def in_lane() -> None:
+            with oneshot_slice.at(lane):
+                run(repo)
+
+        thread = threading.Thread(target=in_lane, daemon=True, name=f"oneshot-{key}")
         oneshot._workers[key] = thread
         thread.start()
 
@@ -207,6 +251,7 @@ class Ask(BaseModel):
 
 
 @router.post("/api/oneshot/spec/{repo}/research")
+@oneshot_spec.on_displayed_lane
 def ask(repo: str, body: Ask) -> dict:
     text = body.text.strip()
     if not 1 <= len(text) <= MAX_TEXT:
@@ -219,17 +264,30 @@ def ask(repo: str, body: Ask) -> dict:
         for old in folder.glob("*.md") if folder.is_dir() else ():
             old.unlink()
         oneshot_spec.saved(repo, oneshot={"research": {"direction": text, "ts": time.time(), "state": "dossier",
-                                                        "rounds": [], "error": None}})
+                                                        "lane": oneshot_slice.lane(), "rounds": [], "error": None}})
 
     begin(repo, fresh)
     return oneshot_spec.view(oneshot_spec.spec_of(repo))
 
 
 @router.post("/api/oneshot/spec/{repo}/research/resume")
+@oneshot_spec.on_displayed_lane
 def resume(repo: str) -> dict:
     def stopped(o: dict) -> None:
-        if (o.get("research") or {}).get("state") not in ("stopped", "failed"):
+        r = o.get("research") or {}
+        if r.get("state") not in ("stopped", "failed"):
             raise HTTPException(409, "멈춘 딥서칭이 없다")
+        lane = _lane(repo, r)
+        next_state = "research" if (store(repo).folder / "dossier.md").is_file() else "dossier"
+        updates = {"research": {**r, "lane": lane, "state": next_state, "error": None}}
+        if r.get("auto"):
+            updates.update(working="research", stopped=None)
+            raw_o = oneshot_spec.raw(repo)["oneshot"]
+            if lane and lane != oneshot_slice.SCREEN and not raw_o.get("screen") and raw_o.get("stopped"):
+                with oneshot_slice.at(""):
+                    oneshot_spec.saved(repo, oneshot={"stopped": None})
+        with oneshot_slice.at(lane):
+            oneshot_spec.saved(repo, oneshot=updates)
 
     begin(repo, stopped)
     return oneshot_spec.view(oneshot_spec.spec_of(repo))
@@ -247,6 +305,7 @@ def shown(repo: str, ts: float) -> dict:
 
 
 @router.post("/api/oneshot/spec/{repo}/research/apply")
+@oneshot_spec.on_displayed_lane
 def apply(repo: str, body: Shown) -> dict:
     with oneshot._lock:   # the answer checked is the answer sent
         r = shown(repo, body.ts)
@@ -258,6 +317,7 @@ def apply(repo: str, body: Shown) -> dict:
 
 
 @router.get("/api/oneshot/spec/{repo}/research/round/{n}")
+@oneshot_spec.on_displayed_lane
 def round_text(repo: str, n: int, ts: float) -> dict:
     read = lambda p: p.read_text(encoding="utf-8") if p.is_file() else ""   # noqa: E731
     with oneshot._lock:   # a new request replaces these files under the same lock: never another research's text
@@ -292,10 +352,20 @@ def set_settings(body: Settings) -> dict:
 
 
 def recovered(repo: str, o: dict) -> None:
-    """A research a restart cut is left stopped, resumable from its last finished round."""
+    """A research a restart cut is left stopped, resumable from its last finished round. Also reconciles a
+    split-brain slice where an earlier failed auto-research wrote `stopped` to root and left the slice `working`."""
 
-    if (o.get("research") or {}).get("state") in RUNNING:
+    r = o.get("research") or {}
+    if r.get("state") in RUNNING:
         store(repo).put(state="stopped", error="서버가 다시 켜져 멈췄다 — [재개] 로 마지막에 끝난 회차부터 잇는다")
+    if r.get("auto") and r.get("state") in ("failed", "stopped") and not o.get("screen"):
+        active = oneshot_slice.current({"oneshot": o})
+        if active.get("working") == "research" and not active.get("stopped"):
+            with oneshot_slice.at(active["id"]):
+                oneshot_escalate.resumed(repo)
+            if o.get("stopped"):
+                with oneshot_slice.at(""):
+                    oneshot_spec.saved(repo, oneshot={"stopped": None})
 
 
 oneshot_spec.RECOVERS.append(recovered)

@@ -200,6 +200,28 @@ def _copy_history(repo, metadata, invoke):
     shutil.copytree(bare.name, metadata, dirs_exist_ok=True, copy_function=shutil.copyfile)
 
 
+_SAFE_EOL_CONFIG = {
+    "core.autocrlf": frozenset({"true", "false", "input"}),
+    "core.eol": frozenset({"lf", "crlf", "native"}),
+    "core.safecrlf": frozenset({"true", "false", "warn"}),
+}
+
+
+def _copy_eol_config(git, repo, where, invoke, remaining):
+    """Mirror benign host line-ending settings so sandbox `git status` matches host without CRLF noise."""
+    host_env = {k: v for k, v in os.environ.items() if k.upper() in {
+        "SYSTEMROOT", "WINDIR", "COMSPEC", "PATH", "PATHEXT", "USERPROFILE", "HOME", "HOMEDRIVE", "HOMEPATH"}}
+    host_env.update(GIT_TERMINAL_PROMPT="0", GIT_NO_LAZY_FETCH="1", GIT_ALLOW_PROTOCOL="file")
+    for key, allowed in _SAFE_EOL_CONFIG.items():
+        done = subprocess.run([git, "--no-optional-locks", "-c", "core.fsmonitor=false", "-c", "core.hooksPath=NUL",
+                               "-C", str(repo), "config", "--get", key],
+                              stdout=subprocess.PIPE, stderr=subprocess.PIPE, env=host_env, check=False,
+                              timeout=remaining(), **background_options())
+        value = done.stdout.decode("utf-8", "replace").strip().lower()
+        if done.returncode == 0 and value in allowed:
+            invoke([*where, "config", key, value])
+
+
 def git_view(repo, tree, metadata, env, remaining):
     """Expose repository history and the real staging state without a writable link to the owner's Git directory."""
     if not (repo / ".git").exists():
@@ -218,6 +240,7 @@ def git_view(repo, tree, metadata, env, remaining):
     where = ["--git-dir", str(metadata), "--work-tree", str(tree)]
     invoke([*where, "config", "--unset-all", "remote.origin.url"])
     invoke([*where, "config", "core.bare", "false"])
+    _copy_eol_config(git, repo, where, invoke, remaining)
     # A bare clone omits remote-tracking tips and the linked worktree's pending merge.
     if parent := antigravity_git.merge_head(gitdir):
         invoke([*where, "fetch", "--no-tags", "--no-write-fetch-head", "--", str(repo), parent.decode()])

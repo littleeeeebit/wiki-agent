@@ -354,7 +354,11 @@ def freed(path: Path) -> bool:
     try:
         with oneshot._lock:   # `tell` registers under it, so a release between its check and its entry is never missed
             if (key := next((k for k in list(_waiting) if Path(k) == Path(path)), None)) is not None:
-                if not answered(oneshot_spec.store(_waiting[key])):
+                repo = _waiting[key]
+                lane = oneshot_build.lane_of(oneshot_spec.raw(repo), path)
+                with oneshot_slice.at(lane):
+                    still = answered(oneshot_spec.store(repo))
+                if not still:
                     del _waiting[key]
             return any(c["tree"] and Path(c["tree"]) == Path(path) for c in _claimed.values())
     except Exception as exc:   # the worktree's own queue still goes on

@@ -13,8 +13,54 @@ from common.process import background_options
 from .read_tools import private
 
 
+_SAFE_CONFIG = {
+    "core.autocrlf": frozenset({"true", "false", "input"}),
+    "core.eol": frozenset({"lf", "crlf", "native"}),
+    "core.safecrlf": frozenset({"true", "false", "warn"}),
+}
+_SAFE_GLOBAL_FLAGS = frozenset({"--no-optional-locks", "--no-pager", "--literal-pathspecs"})
+_GLOBAL_ARG_FLAGS = frozenset({"-c", "-C", "--git-dir", "--work-tree", "--config-env", "--namespace", "--super-prefix"})
+
+
+def _parse_git_write(segment):
+    """Return normalized broker args for a `git ... add|commit` segment, None if not a write, or raise ValueError."""
+    if len(segment) < 2 or segment[0].lower() not in ("git", "git.exe"):
+        return None
+    i, n = 1, len(segment)
+    kept, rejected = [], False
+    while i < n and segment[i].startswith("-"):
+        tok = segment[i]
+        if tok in _SAFE_GLOBAL_FLAGS:
+            i += 1
+        elif tok == "-c" and i + 1 < n:
+            kv = segment[i + 1]
+            key, sep, val = kv.partition("=")
+            if sep and key.lower() in _SAFE_CONFIG and val.lower() in _SAFE_CONFIG[key.lower()]:
+                kept.extend(["-c", f"{key.lower()}={val.lower()}"])
+            else:
+                rejected = True
+            i += 2
+        elif tok == "-C" and i + 1 < n:
+            kept.extend(["-C", segment[i + 1]])
+            i += 2
+        elif tok in _GLOBAL_ARG_FLAGS and i + 1 < n:
+            rejected = True
+            i += 2
+        else:
+            rejected = True
+            i += 1
+    if i >= n or segment[i] not in ("add", "commit"):
+        return None
+    if rejected:
+        raise ValueError("git add / git commit 에는 허용되지 않은 전역 옵션을 붙일 수 없습니다 — 옵션 없이 실행하세요")
+    return [*kept, *segment[i:]]
+
+
 def _is_git_write(segment):
-    return len(segment) >= 2 and segment[0].lower() in ("git", "git.exe") and segment[1] in ("add", "commit")
+    try:
+        return _parse_git_write(segment) is not None
+    except ValueError:
+        return True
 
 
 def _tokenize(command):
@@ -105,7 +151,7 @@ def operation(command):
         raise ValueError(
             "git add / git commit 명령은 단독으로 실행하거나 git add / git commit 끼리만 ; 또는 && 로 연결해 실행하세요"
         )
-    return [segment[1:] for segment in segments]
+    return [_parse_git_write(segment) for segment in segments]
 
 
 def invoke(repo, args, *, data=None, env=None, stdin=None, stdout=None, check=True):
@@ -167,7 +213,23 @@ def _parse_commit(args):
     return args[2]
 
 
-def _parse_add(args, repo, cwd):
+def _extract_globals(step, repo, cwd):
+    """Separate validated `-c` overrides and `-C` working directory from a brokered add/commit step."""
+    overrides, effective_cwd, i = [], cwd, 0
+    while i < len(step) and step[i] in ("-c", "-C"):
+        flag, val = step[i], step[i + 1]
+        if flag == "-c":
+            overrides.extend(["-c", val])
+        else:
+            target = (effective_cwd / val).resolve()
+            if not target.is_relative_to(repo) or (target != repo and private(target.relative_to(repo))):
+                raise ValueError("작업 체크아웃 안의 폴더만 -C 로 지정할 수 있습니다")
+            effective_cwd = target
+        i += 2
+    return overrides, effective_cwd, step[i:]
+
+
+def _parse_add(args, repo, cwd, overrides=()):
     flags, paths = set(), []
     literal = False
     for arg in args[1:]:
@@ -184,7 +246,7 @@ def _parse_add(args, repo, cwd):
             paths.append(target.relative_to(repo))
     if not paths and not flags:
         raise ValueError("스테이징할 파일이나 -A를 지정하세요")
-    return flags, paths
+    return flags, paths, tuple(overrides)
 
 
 def _apply_step(kind, parsed, repo, tree, metadata, before, baseline, permit):
@@ -221,7 +283,7 @@ def _apply_step(kind, parsed, repo, tree, metadata, before, baseline, permit):
             summary = f"[{ref.removeprefix('refs/heads/')} {commit[:12]}] {message.splitlines()[0]}"
             return 0, summary, (ref, commit.encode(), index, original, None)
 
-    flags, paths = parsed
+    flags, paths, overrides = parsed
     env = {"GIT_DIR": str(metadata), "GIT_WORK_TREE": str(tree), "GIT_CONFIG_GLOBAL": os.devnull, "GIT_CONFIG_NOSYSTEM": "1"}
     def rows():
         listed = invoke(tree, ["ls-files", "--stage", "-z"], env=env).stdout
@@ -235,7 +297,7 @@ def _apply_step(kind, parsed, repo, tree, metadata, before, baseline, permit):
     if not files:
         return 1, "no eligible paths to stage", baseline
     selected = b"\0".join(p.encode() for p in files) + b"\0"
-    invoke(tree, ["add", "--pathspec-from-file=-", "--pathspec-file-nul"], data=selected, env=env)
+    invoke(tree, [*overrides, "add", "--pathspec-from-file=-", "--pathspec-file-nul"], data=selected, env=env)
     updated = rows()
     files = [p for p in files if previous.get(p) != updated.get(p)]
     if not files:
@@ -262,10 +324,13 @@ def _apply_step(kind, parsed, repo, tree, metadata, before, baseline, permit):
 
 def apply(operations, repo, cwd, tree, metadata, before, baseline, permit):
     steps = [operations] if operations and isinstance(operations[0], str) else operations
-    parsed = [
-        ("commit", _parse_commit(step)) if step[0] == "commit" else ("add", _parse_add(step, repo, cwd))
-        for step in steps
-    ]
+    parsed = []
+    for step in steps:
+        overrides, step_cwd, sub = _extract_globals(step, repo, cwd)
+        if sub[0] == "commit":
+            parsed.append(("commit", _parse_commit(sub)))
+        else:
+            parsed.append(("add", _parse_add(sub, repo, step_cwd, overrides)))
     outputs = []
     for kind, step_spec in parsed:
         code, out, baseline = _apply_step(kind, step_spec, repo, tree, metadata, before, baseline, permit)

@@ -739,6 +739,20 @@ def test_a_build_without_a_measurement_plan_or_whose_backend_never_answers_is_re
     assert o()["attempts"] == 1 and "measure.json` 가 없다" in sent[-1][2]   # a new reason is progress: counted afresh
 
 
+def test_built_reports_uncommitted_changes_before_validating_stale_head_measure_plan(built_world):
+    tree, sent = built_world
+    to_build(tree, sent)
+    write(tree, "app.py", APP)
+    # HEAD has an invalid/previous-slice measure.json, while working tree has uncommitted edits.
+    write(tree, ".wiki/measure.json", '{"metrics": [{"id": "stale_prev_slice", "calls": ["X99"]}]}')
+    git(tree, "add", "-A")
+    git(tree, "commit", "-m", "stale head plan")
+    write(tree, ".wiki/measure.json", json.dumps({"updated": True}))
+    check(tree, "만들었다.\n" + report())()
+    assert o()["stage"] == "build"
+    assert "커밋 안 된 변경" in sent[-1][2] and ".wiki/measure.json" in sent[-1][2]
+
+
 @pytest.mark.parametrize("weaken, said", [
     (lambda tree: write(tree, "test_budget.py", TESTS.replace("== 3000", "== 0")), "바뀌었다"),
     (lambda tree: write(tree, "test_budget.py", TESTS + "\nimport pytest\npytest.skip('x', allow_module_level=True)\n"),
