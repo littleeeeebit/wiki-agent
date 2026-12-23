@@ -80,6 +80,28 @@ class Turn(work.Run):
         threading.Thread(target=oneshot.heartbeat, args=(oneshot_spec.store(repo), self.ended), daemon=True,
                          name=f"oneshot-beat-{repo}").start()
 
+    def reply(self, text):
+        # Exhaust the first stream so the stalled worker releases its job and the session lock.
+        timeout = None
+        for event in super().reply(text):
+            if (self.stage in ("tests", "build", "build-front") and event.kind == "error"
+                    and event.meta.get("acp_prompt_timeout")):
+                timeout = event
+            else:
+                yield event
+        if timeout is None:
+            return
+        if self.halt.is_set() or runtime.stopping.is_set() or getattr(self, "disk_floor", None):
+            yield timeout
+            return
+        timeout.kind = "progress"
+        timeout.text += ". 기존 변경을 유지하고 새 연결로 한 번 이어갑니다."
+        yield timeout
+        yield from super().reply(
+            "The previous Gemini connection timed out. Inspect current git status, commits and partial files "
+            "before continuing this same task. Preserve completed work. Do not repeat external effects. "
+            "Finish the remaining checks and return the required closing block.\n\n" + text)
+
     def settle(self) -> None:
         """The session's ordinary closing answers again, unless a later turn has set its own meanwhile."""
 
@@ -513,7 +535,10 @@ def tools_text(o: dict) -> str:
             "Every command you give the server (`command`, and any after it) names its program first: one of "
             "these, or a file inside this worktree that the project holds or builds, such as `gradlew.bat` or "
             "`scripts/test.ps1`. A command starting any other program is refused and nothing runs. "
-            f"Do not install or change host build tools. Project runtime setup stays local.\n\n{names}\n")
+            "Do not install or change host build tools. Project runtime setup stays local. "
+            "If the isolated shell cannot reach the registry or linker, finish the project runner and let the "
+            "server gate run it. Use the gate output to repair actual failures. Never copy another project's "
+            f"lockfile, pin withdrawn packages or use unrelated repositories as dependency sources.\n\n{names}\n")
 
 
 def owner() -> object:

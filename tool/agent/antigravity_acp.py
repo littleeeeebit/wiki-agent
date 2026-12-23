@@ -21,6 +21,10 @@ class PreviousSessionUnavailable(RuntimeError):
     """The CLI rejected the requested conversation in this launch."""
 
 
+class PromptTimeout(TimeoutError):
+    """The prompt stalled after the worker successfully opened its session."""
+
+
 class Session:
     def __init__(self, streams):
         self.writer = streams[0]
@@ -93,7 +97,10 @@ class Session:
         rid = self.number
         self._write({"jsonrpc": "2.0", "id": rid, "method": method, "params": params})
         while time.monotonic() < deadline:
-            reply = self._next(deadline)
+            try:
+                reply = self._next(deadline)
+            except TimeoutError:
+                raise TimeoutError(f"Gemini ACP {method} 응답 시간이 초과됐습니다") from None
             if "id" not in reply:
                 continue
             if "method" in reply or type(reply["id"]) is not int or reply["id"] != rid:
@@ -214,7 +221,10 @@ class Session:
                 deadline = max(deadline, time.monotonic() + timeout)
             if last_activity is not None and not cancelled_sent:
                 deadline = max(deadline, last_activity() + timeout)
-            reply = self._next(deadline, poll=0.2)
+            try:
+                reply = self._next(deadline, poll=0.2)
+            except TimeoutError:
+                raise PromptTimeout(f"Gemini ACP session/prompt에서 {timeout:g}초 동안 응답이 없었습니다") from None
             if reply is False:
                 continue
             if "method" in reply and "id" in reply:

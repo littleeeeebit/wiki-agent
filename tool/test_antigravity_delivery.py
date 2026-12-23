@@ -4,8 +4,23 @@ import json
 
 import pytest
 
-from agent.antigravity_acp import Session
+from agent.antigravity_acp import PromptTimeout, Session
 from agent.chat_session import ChatSession
+
+
+def test_prompt_timeout_is_distinct_from_session_setup():
+    import queue
+    import time
+    session = Session([io.BytesIO(), io.BytesIO(), io.BytesIO()])
+    session.id = "open"
+    with pytest.raises(PromptTimeout, match="session/prompt"):
+        session.prompt("continue", timeout=0)
+    for reader in session.readers:
+        reader.join()
+    session.messages = queue.Queue()
+    with pytest.raises(TimeoutError, match="session/new") as exc:
+        session._call("session/new", {}, time.monotonic() + 0.02)
+    assert not isinstance(exc.value, PromptTimeout)
 
 
 def test_managed_boundary_stays_compact_and_precedes_large_instructions(tmp_path):

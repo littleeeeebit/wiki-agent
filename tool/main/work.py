@@ -743,6 +743,9 @@ class Run:
         self.diff_base: str | None = None
         self.report_at: dict | None = None
 
+    def reply(self, text):
+        return self.chat.say(text, self.halt)
+
     def put(self, payload: dict) -> None:
         if hide := getattr(self.chat, "hide", None):   # every event the screen and the record get, the server's too
             if payload.get("kind") == "approval" and Veil.question(payload.get("meta") or {}):
@@ -911,7 +914,7 @@ def run_turn(path: Path, run: Run, text: str, release, decide: bool = False, rep
             else:
                 text = sent
                 remember(path, "user", text, provider=deepseek.of(chat))
-        for ev in chat.say(text, run.halt) if events is None else events:
+        for ev in run.reply(text) if events is None else events:
             if ev.kind == "compaction" and ev.meta.get("phase") == "completed":
                 restate(path, run)
             if ev.kind == "context":   # the CLI's conversation could not be resumed

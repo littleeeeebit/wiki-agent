@@ -352,6 +352,34 @@ def _grep(win, sid, caps, tree, temp, env, args, remaining, permit, spawn, on_ou
     return code, output
 
 
+def rust_build_env(env):
+    # Keep Cargo hard links and incremental outputs out of the published source tree.
+    env["CARGO_TARGET_DIR"] = str(Path(env["HOME"]) / "target")
+    # The private HOME hides rustup's default. Keep Cargo credentials and configuration private.
+    rustup = Path(os.environ.get("RUSTUP_HOME") or Path.home() / ".rustup")
+    if (rustup / "settings.toml").is_file():
+        env["RUSTUP_HOME"] = str(rustup)
+    if os.environ.get("RUSTUP_TOOLCHAIN"):
+        env["RUSTUP_TOOLCHAIN"] = os.environ["RUSTUP_TOOLCHAIN"]
+    # The restricted token cannot query the Visual Studio installer for link.exe.
+    compilers = [p for key in ("ProgramFiles", "ProgramFiles(x86)") if os.environ.get(key)
+                 for p in (Path(os.environ[key]) / "Microsoft Visual Studio").glob(
+                     "*/*/VC/Tools/MSVC/*/bin/Hostx64/x64/link.exe")]
+    if not compilers or not os.environ.get("ProgramFiles(x86)"):
+        return
+    kits = Path(os.environ["ProgramFiles(x86)"]) / "Windows Kits/10"
+    sdks = [p.name for p in (kits / "Lib").glob("10.*") if (p / "um/x64/kernel32.lib").is_file()]
+    if not sdks:
+        return
+    vc = max(compilers, key=lambda p: p.parents[3].name).parents[3]
+    sdk = max(sdks)
+    env["PATH"] = os.pathsep.join([str(vc / "bin/Hostx64/x64"), str(kits / "bin" / sdk / "x64"), env["PATH"]])
+    env["LIB"] = os.pathsep.join([str(vc / "lib/x64"), *(str(kits / "Lib" / sdk / folder)
+                                                         for folder in ("ucrt/x64", "um/x64"))])
+    env["INCLUDE"] = os.pathsep.join([str(vc / "include"), *(str(kits / "Include" / sdk / folder)
+                                                             for folder in ("ucrt", "um", "shared"))])
+
+
 def run(win, repo, cwd, command, timeout, *, extra_env, permit, on_output, spawn, read_roots=(),
         build_sid=None, build_home=None):
     if not win.unelevated():
@@ -413,6 +441,8 @@ def run(win, repo, cwd, command, timeout, *, extra_env, permit, on_output, spawn
             # Windows JVMs derive user.home from the logon profile even when USERPROFILE is redirected.
             env.update(HOME=build_home, USERPROFILE=build_home, PSModuleAnalysisCachePath=str(temp / "ModuleAnalysisCache"),
                        JAVA_TOOL_OPTIONS=f'-Duser.home="{build_home}" -Djava.io.tmpdir="{temp}"')
+            if (tree / "Cargo.toml").is_file() or re.search(r"\b(?:cargo|rustc|rustup)\b", command, re.I):
+                rust_build_env(env)
         if grep:
             # Only the matching tracked files are present. Search inside the same container, then discard it.
             return _grep(win, sid, caps, tree, temp, env, grep[0], remaining, permit, spawn, on_output)
