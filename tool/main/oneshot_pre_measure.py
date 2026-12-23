@@ -240,6 +240,22 @@ def preserve(raw, out, entry, record, hide):
     return " · ".join(filter(None, errors)), unverified
 
 
+def settle(record: dict, guards: dict, errors: list, exit_code, unverified: list, hide) -> None:
+    """The evaluation's status from its guards, errors, exit code and unverified artifacts."""
+
+    if guards or any(errors) or exit_code or unverified:
+        why = " · ".join(filter(None, [*guards.values(), *errors]))
+        if exit_code:
+            record["exit_code"] = exit_code
+            why = why or f"명령 종료 코드 {exit_code}"
+        if unverified:
+            record["unverified_artifacts"] = unverified
+            why = why or "필수 파일을 확인할 수 없습니다."
+        record.update(status="failed", error=shared(masked(why, hide)))
+    else:
+        record.update(status="passed")
+
+
 def evaluate(repo, store, halt, entry, record, env, hide, previous):
     out = store.folder / "pre-measure" / str(record["n"])
     raw = out / ".raw"
@@ -275,17 +291,8 @@ def evaluate(repo, store, halt, entry, record, env, hide, previous):
                 record.update(status="stale", error="비밀 값이 바뀌었습니다.")
             elif halt.is_set() and not guards:
                 record.update(status="stopped", error="평가를 중단했습니다.")
-            elif guards or any(errors) or exit_code or unverified:
-                why = " · ".join(filter(None, [*guards.values(), *errors]))
-                if exit_code:
-                    record["exit_code"] = exit_code
-                    why = why or f"명령 종료 코드 {exit_code}"
-                if unverified:
-                    record["unverified_artifacts"] = unverified
-                    why = why or "필수 파일을 확인할 수 없습니다."
-                record.update(status="failed", error=shared(masked(why, hide)))
             else:
-                record.update(status="passed")
+                settle(record, guards, errors, exit_code, unverified, hide)
             try:
                 written(out / "manifest.json", encoded(record))
             except OSError:

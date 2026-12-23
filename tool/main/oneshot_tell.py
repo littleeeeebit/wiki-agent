@@ -26,6 +26,7 @@ from common import errorlog
 from . import oneshot_omm_triage as triage
 from .oneshot_slice import current_defects, design_cutoff  # noqa: F401
 from . import oneshot, oneshot_build, oneshot_sheet as sheet, oneshot_slice, oneshot_spec, runtime, work
+from .oneshot_contract import proposed_binding
 from .oneshot_profile import STAGE_ORDER
 from .oneshot_ui_text import SCREEN_SCOPE
 from .oneshot_tell_prompt import (
@@ -684,6 +685,22 @@ def rewrite_system(kind, o: dict) -> str:
     return system
 
 
+def bind(spec: dict, pending: list, made: dict, store):
+    """The approved measurement bindings pinned on the design's tests: the design, or None after a stop."""
+
+    for w in pending:
+        if approved := w.get("binding"):
+            try:
+                test, bound = proposed_binding(spec, {"test": approved["test"], "episode": approved["episode"]})
+                if approved != {"test": test, **bound} or not any(t["id"] == test for t in made["tests"]):
+                    raise ValueError("승인된 실측 검사와 현재 고정 검사가 달라졌습니다")
+            except ValueError as exc:
+                store.stop("block", str(exc))
+                return None
+            made = {**made, "tests": [{**t, "after_measure": bound} if t["id"] == test else t for t in made["tests"]]}
+    return made
+
+
 def rewritten(repo: str) -> tuple[str, str] | None:
     """`retell`'s rewrite: the stage and text of the turn that follows, or `None` when it stopped or had nothing.
     A word said while its design turn runs ends that turn, and the turn starts again with every word said by then:
@@ -737,17 +754,9 @@ def rewritten(repo: str) -> tuple[str, str] | None:
         return None
     disposition = found if isinstance(found, dict) else {}
     made, new_reqs, glossary, _ = (o["design"], reqs, o.get("glossary") or [], []) if disposition else found
-    for w in pending:
-        if approved := w.get("binding"):
-            from .oneshot_contract import proposed_binding
-            try:
-                test, bound = proposed_binding(spec, {"test": approved["test"], "episode": approved["episode"]})
-                if approved != {"test": test, **bound} or not any(t["id"] == test for t in made["tests"]):
-                    raise ValueError("승인된 실측 검사와 현재 고정 검사가 달라졌습니다")
-            except ValueError as exc:
-                store.stop("block", str(exc))
-                return None
-            made = {**made, "tests": [{**t, "after_measure": bound} if t["id"] == test else t for t in made["tests"]]}
+    made = bind(spec, pending, made, store)
+    if made is None:
+        return None
     old, new = sheet.every(o["design"], reqs), sheet.every(made, new_reqs)
     moved = sorted(i for i in {*old, *new} if old.get(i) != new.get(i))
     review = next((w["review_key"] for w in pending if w.get("review_key")), None)

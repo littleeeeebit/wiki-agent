@@ -18,6 +18,7 @@ from common.build_cache import linked
 from common.file_lock import locked, Pending
 
 from . import oneshot_slice
+from .oneshot_design_needs import owed
 
 
 @contextmanager
@@ -52,7 +53,6 @@ def selected(tree, o):
         raise ValueError("setup-manifest.json의 oneshot은 배열이어야 합니다.")
     if not rows:
         return [], False
-    from . import oneshot_needs
     if o.get("slices"):
         if not oneshot_slice.current({"oneshot": o}):
             return [], True
@@ -60,21 +60,23 @@ def selected(tree, o):
         o = {**o, "slices": [{**s, "cases": []} for s in o["slices"]]}
     design = oneshot_slice.part({"oneshot": o})[0]
     active = {t["id"] for t in design.get("tests", [])}
-    tools = {nid for nid, (n, _) in oneshot_needs.owed(design).items() if n["kind"] == "tool"}
-    chosen = []
-    for row in rows:
-        if not isinstance(row, dict) or not isinstance(row.get("tests"), list) or not row["tests"] or not all(
-                isinstance(t, str) for t in row["tests"]) or not isinstance(row.get("need"), str):
-            raise ValueError("setup-manifest.json의 oneshot 항목마다 need와 tests가 필요합니다.")
-        if isinstance(row.get("environment"), str) and "model" not in row:
-            rel = Path(row["environment"])
-            if rel.anchor or ".." in rel.parts or rel.name not in (".venv", "node_modules"):
-                raise ValueError("설치 환경은 작업트리 안의 .venv 또는 node_modules 경로여야 합니다.")
-        elif "environment" in row or not isinstance(row.get("model"), dict):
-            raise ValueError("각 의존성에 environment 또는 model을 지정하세요.")
-        if row["need"] in tools and active.intersection(row["tests"]):
-            chosen.append(row)
-    return chosen, True
+    tools = {nid for nid, (n, _) in owed(design).items() if n["kind"] == "tool"}
+    return [row for row in rows if dependency(row, tools, active)], True
+
+
+def dependency(row, tools: set, active: set) -> bool:
+    """One `setup-manifest.json` dependency checked: whether this slice's design needs it now."""
+
+    if not isinstance(row, dict) or not isinstance(row.get("tests"), list) or not row["tests"] or not all(
+            isinstance(t, str) for t in row["tests"]) or not isinstance(row.get("need"), str):
+        raise ValueError("setup-manifest.json의 oneshot 항목마다 need와 tests가 필요합니다.")
+    if isinstance(row.get("environment"), str) and "model" not in row:
+        rel = Path(row["environment"])
+        if rel.anchor or ".." in rel.parts or rel.name not in (".venv", "node_modules"):
+            raise ValueError("설치 환경은 작업트리 안의 .venv 또는 node_modules 경로여야 합니다.")
+    elif "environment" in row or not isinstance(row.get("model"), dict):
+        raise ValueError("각 의존성에 environment 또는 model을 지정하세요.")
+    return row["need"] in tools and bool(active.intersection(row["tests"]))
 
 
 def paths(tree, o):
@@ -103,6 +105,19 @@ def verified(path, size, digest):
         return False
     st = path.stat()
     return st.st_size == size and checksum(path, (st.st_ino, st.st_mtime_ns, st.st_ctime_ns, size)) == digest
+
+
+def model_parts(item: dict) -> tuple[str, str, str, int, str]:
+    """A model file's identity checked: its repository, revision, file, byte count and SHA-256."""
+
+    repo, rev, file, size, digest = (item.get(k) for k in ("repo", "revision", "file", "bytes", "sha256"))
+    if not (all(isinstance(x, str) for x in (repo, rev, file, digest)) and type(size) is int and size > 0
+            and re.fullmatch(r"[\w-]+/[\w.-]+", repo) and re.fullmatch("[a-f0-9]{40}", rev)
+            and re.fullmatch("[a-f0-9]{64}", digest) and re.fullmatch(r"[\w.-]+(?:/[\w.-]+)*", file)
+            and Path(file).suffix.lower() in disk_guard.WEIGHT_SUFFIXES
+            and not {".", ".."}.intersection((repo + "/" + file).split("/"))):
+        raise ValueError("모델에는 저장소, 고정 커밋, 파일, 바이트 수와 SHA-256이 필요합니다.")
+    return repo, rev, file, size, digest
 
 
 def download(url, dest, size, digest):
@@ -142,13 +157,7 @@ def download(url, dest, size, digest):
 
 
 def model_file(item, fetch):
-    repo, rev, file, size, digest = (item.get(k) for k in ("repo", "revision", "file", "bytes", "sha256"))
-    if not (all(isinstance(x, str) for x in (repo, rev, file, digest)) and type(size) is int and size > 0
-            and re.fullmatch(r"[\w-]+/[\w.-]+", repo) and re.fullmatch("[a-f0-9]{40}", rev)
-            and re.fullmatch("[a-f0-9]{64}", digest) and re.fullmatch(r"[\w.-]+(?:/[\w.-]+)*", file)
-            and Path(file).suffix.lower() in disk_guard.WEIGHT_SUFFIXES
-            and not {".", ".."}.intersection((repo + "/" + file).split("/"))):
-        raise ValueError("모델에는 저장소, 고정 커밋, 파일, 바이트 수와 SHA-256이 필요합니다.")
+    repo, rev, file, size, digest = model_parts(item)
     cache = disk_guard.shared_cache_roots()[0]
     dest = cache.parent / "wiki-agent-models" / digest
     with installing(digest):

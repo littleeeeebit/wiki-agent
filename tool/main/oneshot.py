@@ -1298,22 +1298,6 @@ def listing() -> dict:   # with the kinds this host cannot build, which the star
     return {"runs": [view(r) for r in runs() if not r.get("committed") or r.get("deleting")], "unavailable": unavailable()}
 
 
-class Discard(BaseModel):
-    confirm: str = ""
-    github: str = ""
-
-
-@router.post("/api/oneshot/{rid}/discard")
-def discard(rid: str, body: Discard, request: Request) -> dict:
-    from . import mobile, oneshot_discard
-    if not mobile.local(request):
-        raise HTTPException(403, "원샷은 이 PC에서만 삭제할 수 있습니다.")
-    try:
-        return oneshot_discard.discard(rid, body)
-    except OSError as exc:
-        raise HTTPException(409, f"삭제를 마치지 못했습니다. 다시 시도하세요. {exc}") from exc
-
-
 @router.get("/api/oneshot/{rid}")
 def status(rid: str) -> dict:
     return view(load(rid))
@@ -1326,6 +1310,23 @@ def idle(run: dict, state: str) -> None:
         raise HTTPException(409, "이미 명세로 넘어간 실행이다")
     if run["state"] != state or run.get("working"):
         raise HTTPException(409, f"지금 할 수 없다 — {run['state']}{' 진행 중' if run.get('working') else ''}")
+
+
+def target(run: dict, name: str) -> tuple[Path, str]:
+    """The folder this run creates in, or the one the owner picked: its name and emptiness checked."""
+
+    if not run["picked"]:
+        path = channels.WORKSPACE / name
+        if path.exists() and not empty(path):
+            raise HTTPException(409, f"작업 공간에 같은 이름의 폴더가 있다: {path}")
+        return path, name
+    path = Path(run["picked"])
+    name = path.name
+    if specs.slugged(name) != name:
+        raise HTTPException(400, f"고른 폴더 이름을 저장소 이름으로 쓸 수 없다: {name}")
+    if not empty(path):
+        raise HTTPException(409, "고른 폴더가 이제 비어 있지 않다")
+    return path, name
 
 
 @router.post("/api/oneshot/{rid}/intent")
@@ -1350,18 +1351,7 @@ def intent(rid: str, body: Intent, request: Request = None) -> dict:
             raise HTTPException(409, f"`{run['intent']['kind']}` 는 이 버전에서 만들 수 없다 — 지금은 {', '.join(SUPPORTED_KINDS)} 만")
         if why := off_host(run):   # a saved PC app run, now off Windows
             raise HTTPException(409, why)
-        name = specs.slugged(body.name or run["intent"]["name"])
-        if run["picked"]:
-            path = Path(run["picked"])
-            name = path.name
-            if specs.slugged(name) != name:
-                raise HTTPException(400, f"고른 폴더 이름을 저장소 이름으로 쓸 수 없다: {name}")
-            if not empty(path):
-                raise HTTPException(409, "고른 폴더가 이제 비어 있지 않다")
-        else:
-            path = channels.WORKSPACE / name
-            if path.exists() and not empty(path):
-                raise HTTPException(409, f"작업 공간에 같은 이름의 폴더가 있다: {path}")
+        path, name = target(run, specs.slugged(body.name or run["intent"]["name"]))
         if not name or not TASK.fullmatch(name):
             raise HTTPException(400, "저장소 이름은 소문자·숫자·- 만")
         owner = gh_user()

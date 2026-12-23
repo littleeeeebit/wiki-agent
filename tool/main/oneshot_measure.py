@@ -568,6 +568,9 @@ def continue_review(repo, *, idle_only=False):
         return True
 
 
+oneshot_spec.CONTINUE.append(continue_review)   # a read or a start-up of a ready measurement starts the review
+
+
 def result(repo: str, store, record: dict, hide: dict[str, str] | None = None):   # `hide`: the report's mask
     """A measurement saved. One the owner must judge waits; a failure goes to the build agent up to the round cap,
     the run kept at the measurement; a wrong input stops for the owner, whose input it is (`give`, `start`)."""

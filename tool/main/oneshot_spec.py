@@ -33,6 +33,12 @@ PIPELINE = None   # The chapter router registers the background service at start
 VIEWS: list = []   # a later stage's fields for the screen, `fn(spec) -> dict`
 SUMMARIES: list = []   # a later stage's summary overlay, `fn(spec, out) -> dict`
 RECOVERS: list = []   # a later stage's start-up repair of a run an earlier version left, `fn(repo, o)`
+# A later stage's continuation of a ready review, `fn(repo, *, idle_only=True) -> bool`: the measurement stage's
+# `continue_review` registers itself, so a read of a finished measurement reaches the review without an import
+# from here back to the measurement stage.
+CONTINUE: list = []
+# A later stage's check of a parsed design sheet before it is accepted, `fn(spec, design)`; raises `ValueError`.
+DESIGN_CHECKS: list = []
 WATCHERS: list = []   # what a server read of a sliced run also settles, `fn(repo)`: `oneshot_build.reconcile`
 MAX_TALK = 4_000
 
@@ -428,8 +434,8 @@ def design_turn(final: str, attempt: int, spec: dict, partial: set[str] | None =
         if moved := sorted(i for i in old if i not in partial and old[i] != new.get(i)):
             raise ValueError(f"고치라고 한 범위 밖 항목을 바꾸거나 지웠다: {', '.join(moved)} — 그대로 두어라")
     sheet.checked(design, reqs, glossary, spec["oneshot"]["profile"], kind)
-    from . import oneshot_preflight
-    oneshot_preflight.check_design(spec, design)
+    for check in DESIGN_CHECKS:
+        check(spec, design)
     warnings = sheet.soft(design, reqs, glossary)
     if warnings and attempt == 0:
         raise ValueError("다음을 고쳐 다시 내라 — " + " / ".join(warnings[:12]))
@@ -645,6 +651,27 @@ def start(repo: str, work: str, *args, **fields) -> None:
     oneshot.start_worker(store(repo), work, WORKERS[work], (repo, *args), fields)
 
 
+def kind_released(name: str, o: dict) -> None:
+    """A stop this version does not keep for its kind is released: the board is the owner's, the rest restarts."""
+
+    stop = o.get("stopped") or {}
+    if stop.get("reason") == "kind" and not held(o):
+        # The owner's board needs no worker: released, it is theirs to submit again (a PC app's, from 9e2c).
+        saved(name, oneshot={"stopped": None if o.get("stage") == "board" else {
+            **stop, "reason": "restart", "detail": "이 버전은 이 단계를 이어 간다 — [재개]를 누르면 시작한다"}})
+
+
+def restarted_run(name: str, o: dict) -> None:
+    """A run left `working`, or a spec handed over with no turn: its cut turn is charged and its stop kept."""
+
+    if o.get("working") or (o and o.get("stage") == "spec" and not o.get("talk") and not o.get("stopped")
+                            and handed(o)):
+        oneshot.restarted(store(name))
+        # A held run cut mid-turn (an older version's `working` at its kind's stop): its stop is the kind's,
+        # never a `restart` the owner's `[재개]` would only be refused on.
+        waiting(name, specs.load(name, oneshot.BRANCH)["oneshot"])
+
+
 def recover() -> None:
     """A stage running when the server stopped, and a first S2 turn the bootstrap's hand-over never
     started, are both left stopped with `restart`, so `[재개]` takes them on. So is a stage an earlier
@@ -667,22 +694,13 @@ def recover() -> None:
         if o and o.get("stage") == "pr" and "desktop" in kinds_of(o) and o.get("attached") == o.get("final_head") \
                 and o.get("attached") and not o.get("working"):   # 9e6b held this run: its stop, kept or lost
             o = saved(folder.name, oneshot={"attached": None, "stopped": o.get("stopped") or kind_stop("pr")})["oneshot"]
-        stop = o.get("stopped") or {}
-        if stop.get("reason") == "kind" and not held(o):
-            # The owner's board needs no worker: released, it is theirs to submit again (a PC app's, from 9e2c).
-            saved(folder.name, oneshot={"stopped": None if o.get("stage") == "board" else {
-                **stop, "reason": "restart", "detail": "이 버전은 이 단계를 이어 간다 — [재개]를 누르면 시작한다"}})
-        if o.get("working") or (o and o.get("stage") == "spec" and not o.get("talk") and not o.get("stopped")
-                                and handed(o)):
-            oneshot.restarted(store(folder.name))
-            # A held run cut mid-turn (an older version's `working` at its kind's stop): its stop is the kind's,
-            # never a `restart` the owner's `[재개]` would only be refused on.
-            waiting(folder.name, specs.load(folder.name, oneshot.BRANCH)["oneshot"])
+        kind_released(folder.name, o)
+        restarted_run(folder.name, o)
         _recovered_slices(oneshot_build, folder.name, o)   # a cut slice's worker, or a merge left `merging`
         o = specs.load(folder.name, oneshot.BRANCH)["oneshot"] if o else o
         if o and (oneshot_slice.current({"oneshot": o}) or o).get("stage") == "measure":
-            from . import oneshot_measure
-            oneshot_measure.continue_review(folder.name, idle_only=True)
+            for resume in CONTINUE:
+                resume(folder.name, idle_only=True)
         if o and turn_stage(o) in TURNS and (o.get("stopped") or {}).get("reason") == "restart" and not held(o):
             oneshot_build.resolve_tools(folder.name, turn_stage(o))   # a PC app's tool gone meanwhile: `toolchain`
 
@@ -957,9 +975,9 @@ def status(repo: str) -> dict:
     result = _view(spec)
     measure = result.get("measure") or {}
     if result["stage"] == "measure" and measure.get("next") == "review" and not result.get("working"):
-        from . import oneshot_measure
-        if oneshot_measure.continue_review(repo, idle_only=True):
-            return view(raw(repo))
+        for resume in CONTINUE:
+            if resume(repo, idle_only=True):
+                return view(raw(repo))
     # A slice's initial head can be a tests-only checkpoint without a measurement plan.
     part = oneshot_slice.current(spec)
     gate = part.get("gate") if isinstance(part.get("gate"), dict) else {}

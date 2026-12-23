@@ -608,6 +608,15 @@ def _session_roots(path, repo, spec, gemini, adopted, attachments):
     return read_roots
 
 
+def pinned(model: str, effort: str, fast: bool, spec) -> tuple[str, str, bool]:
+    """The model, effort and fast setting: the spec's pinned cell while it has one."""
+
+    cell = pinned_cell(spec)
+    if cell:
+        return cell["model"].strip(), cell.get("effort", ""), cell.get("fast", False)
+    return model, effort, fast
+
+
 def session(path: Path, model: str, effort: str, fast: bool = False, role: str | None = None,
             repo: Path | None = None) -> ChatSession:
     """Resume on the same CLI. Changed roles, prompts or reference roots require a new process."""
@@ -616,15 +625,20 @@ def session(path: Path, model: str, effort: str, fast: bool = False, role: str |
     spec = specs.owner(path)
     if not (model := (model or "").strip()):
         raise ValueError(NO_MODEL)
-    if cell := pinned_cell(spec):
-        model, effort, fast = cell["model"].strip(), cell.get("effort", ""), cell.get("fast", False)
+    model, effort, fast = pinned(model, effort, fast, spec)
     gemini = deepseek.provider(model) == "agy"
     read_roots = _session_roots(path, repo, spec, gemini, ui_adopt.adopted_dir(spec), specs.attachment_dir(spec))
     # A oneshot's session carries the owner's secrets, and starts again when they change (`oneshot_needs.agent`).
     secrets, hide = oneshot_needs.agent(spec)
-    programs = oneshot_needs.runtime_env(spec) if (spec or {}).get("oneshot") else {}
-    env = {**release_repair.unshared(spec).get("env", {}), **programs, **secrets, **({SECRETS_HELD: "1"} if hide else {}),
-           **(oneshot_listening.adapter_env() if (spec or {}).get("oneshot") else {}), **({"WIKI_AGENT_ROLE": role} if role else {})}
+    oneshot = (spec or {}).get("oneshot")
+    programs = oneshot_needs.runtime_env(spec) if oneshot else {}
+    env = {**release_repair.unshared(spec).get("env", {}), **programs, **secrets}
+    if hide:
+        env[SECRETS_HELD] = "1"
+    if oneshot:
+        env.update(oneshot_listening.adapter_env())
+    if role:
+        env["WIKI_AGENT_ROLE"] = role
     key = str(path)
     bypass = settings()["bypass"]
     # Every row, not the screen's last 200: a long conversation keeps its handoff.
@@ -643,10 +657,11 @@ def session(path: Path, model: str, effort: str, fast: bool = False, role: str |
             _sessions.pop(key)
             chat = None
         if chat is None:
+            options = {"local_reads": True} if gemini else {}
+            if env:
+                options["env"] = env
             chat = ChatSession(path, model=model, effort=effort, write=True, system=prompt,
-                               bypass=bypass, read_roots=read_roots,
-                               **({"local_reads": True} if gemini else {}),
-                               **({"env": env} if env else {}))
+                               bypass=bypass, read_roots=read_roots, **options)
             chat._spec_system, chat._spec_env = prompt, env
             chat.settled = SETTLING.search
             if (digest := oneshot_needs.rotated(spec, secrets, recall(path, 0))) is not None:   # ends the old one

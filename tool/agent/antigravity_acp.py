@@ -182,10 +182,9 @@ class Session:
         except (OSError, ValueError):
             pass
 
-    def prompt(self, text: str, images=(), *, audio=(), image_blocks=(), on_update=None, cancel_event=None,
-               is_waiting=None, last_activity=None, timeout: float = 600.0) -> dict:
-        if not self.id:
-            raise RuntimeError("열려 있는 Gemini ACP 세션이 없습니다")
+    def _blocks(self, images, audio, image_blocks) -> list[dict]:
+        """The prompt's content blocks: the given blocks, audio files and image files this session supports."""
+
         blocks = list(image_blocks)
         for path in audio:
             if not self.audio:
@@ -202,6 +201,13 @@ class Session:
                     raise ValueError(f"지원하지 않는 이미지 형식입니다: {path.suffix}")
                 blocks.append({"type": "image", "mimeType": mime,
                                "data": base64.b64encode(path.read_bytes()).decode("ascii")})
+        return blocks
+
+    def prompt(self, text: str, images=(), *, audio=(), image_blocks=(), on_update=None, cancel_event=None,
+               is_waiting=None, last_activity=None, timeout: float = 600.0) -> dict:
+        if not self.id:
+            raise RuntimeError("열려 있는 Gemini ACP 세션이 없습니다")
+        blocks = self._blocks(images, audio, image_blocks)
         if self._pending_instructions:
             text = self._pending_instructions + "\n\n" + text
         blocks.append({"type": "text", "text": text})

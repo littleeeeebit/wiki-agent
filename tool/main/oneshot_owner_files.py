@@ -15,7 +15,7 @@ from fastapi import HTTPException
 from pypdf import PdfReader
 from pypdf.errors import PyPdfError
 from common import is_junction
-from . import mobile
+from .request_origin import local
 
 IMAGES = {".png", ".jpg", ".jpeg", ".webp"}   # `agent.chat_events.IMAGE_TYPES`: what every provider's serialiser takes
 KINDS = {".pdf", ".txt", ".md", ".csv", ".json", ".yaml", ".yml", *IMAGES}
@@ -44,7 +44,7 @@ def paths(text):
 
 
 def local_only(request, text):
-    if request is not None and paths(text) and not mobile.local(request):
+    if request is not None and paths(text) and not local(request):
         raise HTTPException(403, "PC 문서 경로는 해당 PC에서만 입력할 수 있습니다.")
 
 

@@ -1,31 +1,14 @@
-"""Server evidence before a build can ask the owner to change a contract."""
+"""Server evidence before a build can ask the owner to change a contract.
+
+The evidence the server can hand the author: the slice allocation of the plan, the modules a later slice owns, and
+the checks that stop a proposal contradicting that evidence. The probe and the design check that need the build
+and the contract live in `oneshot_build`; this module only reads the slice plan.
+"""
 
 import json
 import re
-from pathlib import Path
 
-from . import oneshot_contract as contract, oneshot_slice
-
-
-def allocation(design, rows):
-    """Replay the plan without legacy pins, which would otherwise conceal a misplaced test."""
-    run = {"design": design, "slices": [{**s, "cases": []} for s in rows]}
-    return {row["id"]: [t["id"] for t in contract.planned(
-        {"oneshot": {**run, "active_slice": row["id"]}})] for row in rows}
-
-
-def check_design(spec, design):
-    rows = spec["oneshot"].get("slices") or design.get("slices")
-    if not rows or not design.get("modules"):
-        return
-    plan = allocation(design, rows)
-    ready = oneshot_slice.available_modules(rows)
-    modules = {m["id"] for m in design["modules"]}
-    for test in design.get("tests", []):
-        required = modules.intersection(test.get("depends_on") or [])
-        assigned = [sid for sid, ids in plan.items() if test["id"] in ids]
-        if required and (len(assigned) != 1 or not required <= ready[assigned[0]]):
-            raise ValueError(f"{test['id']} 검사는 {sorted(required)} 모듈이 모두 준비된 뒤 한 번 배정해야 합니다.")
+from . import oneshot_slice
 
 
 def future_modules(o):
@@ -36,38 +19,6 @@ def future_modules(o):
     owners = {mid: row["id"] for row in rows for mid in row.get("modules", []) if mid not in ready}
     return {key: owners[m["id"]] for m in o["design"].get("modules", []) if m["id"] in owners
             for key in (m["id"], m.get("name")) if key}
-
-
-def probe(path: Path, run, spec: dict) -> dict:
-    """Only the previously pinned runner can execute. Never run a command supplied in a proposal."""
-    from . import oneshot_build as build, oneshot_measure_plan as measure
-
-    o = spec.get("oneshot") or {}
-    if o.get("stage") != "build" or not o.get("tests_head") or not o.get("runner") or not o.get("cases"):
-        return {}
-    if run.halt.is_set():
-        raise ValueError("명세 변경 전 검사를 중지했습니다.")
-    if why := build.pinned(path, o):
-        raise ValueError(why)
-    build.provision.requested(path, o)
-    unavailable = set()
-    found = build.junit(path, run, spec, o["runner"], unavailable=unavailable)
-    due = contract.deferred(o)
-    failed, missing = [], []
-    for test in contract.planned(spec):
-        pins = [case for case in o["cases"] if contract.named(test["test_name"], case[1])]
-        if not pins or contract.green(pins, found, due):
-            failed.append(test["id"])
-            if any(case[1] in unavailable for case in pins):
-                missing.append(test["id"])
-    try:
-        measure.planned(path, spec, "HEAD")
-        plan = True
-    except ValueError:
-        plan = False
-    return {"head": build.head(path), "pin": o["tests_head"], "slice": o.get("active_slice"),
-            "cases": len(o["cases"]), "failed": failed, "unavailable": missing, "measurement_ready": plan,
-            "allocation": allocation(o["design"], o.get("slices") or []), "future_modules": future_modules(o)}
 
 
 def misplaced(check, ids):
@@ -100,6 +51,18 @@ def redirect(check, escalation):
     return ""
 
 
+def fixture_problem(value: dict, check: dict, ids: list, changes: list) -> str:
+    """Why a `fixtures` proposal does not match the preflight evidence, or empty."""
+
+    if value.get("scope") != "fixtures":
+        return ""
+    if not ids or len(ids) != len(changes) or not set(ids) <= set(check["failed"]):
+        return "A fixture correction needs a reproduced failure for each targeted test in the current slice."
+    if set(ids).intersection(check.get("unavailable", [])):
+        return "Restore the missing runtime or connection and rerun the affected checks with the real service."
+    return ""
+
+
 def problem(spec, value, check):
     if not isinstance(value, dict):
         return ""
@@ -112,10 +75,8 @@ def problem(spec, value, check):
     ids = [c["id"] for c in changes if re.fullmatch(r"T\d+", str(c.get("id", "")))]
     if later := misplaced(check, ids):
         return f"Do not rewrite checks from another slice: {later}."
-    if value.get("scope") == "fixtures" and (not ids or len(ids) != len(changes) or not set(ids) <= set(check["failed"])):
-        return "A fixture correction needs a reproduced failure for each targeted test in the current slice."
-    if value.get("scope") == "fixtures" and set(ids).intersection(check.get("unavailable", [])):
-        return "Restore the missing runtime or connection and rerun the affected checks with the real service."
+    if why := fixture_problem(value, check, ids, changes):
+        return why
     impact = value.get("impact")
     if not isinstance(impact, dict) or any(not isinstance(impact.get(k), str) or not impact[k].strip()
                                            for k in ("verification", "next_stage", "remaining_risks")):

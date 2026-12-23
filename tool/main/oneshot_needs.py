@@ -29,7 +29,8 @@ from pydantic import BaseModel
 
 from common import errorlog, folded, masked, overlaps, unescaped
 
-from . import credential_store, oneshot, oneshot_brief as brief, oneshot_sheet as sheet, oneshot_slice, release, specs
+from . import credential_store, oneshot, oneshot_brief as brief, oneshot_runtime, oneshot_sheet as sheet, oneshot_slice, release, specs
+from .oneshot_design_needs import owed   # re-exported: every caller still asks `oneshot_needs.owed`
 from .oneshot_spec import VIEWS, idle, lane_of, raw, saved, spec_of, supported, view
 
 router = APIRouter()
@@ -74,22 +75,6 @@ def parsed(value, where: str) -> list[dict]:
         if n["kind"] != "secret" and env is not None:
             raise ValueError(f"{where} {n['id']}: `env` 는 비밀 값에만 붙는다")
         out.append({"id": n["id"], "what": " ".join(n["what"].split()), "kind": n["kind"], **({"env": env} if env else {})})
-    return out
-
-
-def owed(design: dict) -> dict[str, tuple[dict, list[dict]]]:
-    """Each need once, `{id: (need, the calls that need it)}`. Two calls may share a need by giving it the same
-    id and the same fields; one id for two different needs, or one `env` under two ids, is refused."""
-
-    out: dict[str, tuple[dict, list[dict]]] = {}
-    envs: dict[str, str] = {}
-    for x in design.get("outside") or []:
-        for n in x.get("needs") or []:
-            if n["id"] in out and out[n["id"]][0] != n:
-                raise ValueError(f"{n['id']}: 같은 id 가 서로 다른 것을 가리킨다 — 다른 것이면 다른 id 를 쓴다")
-            if n.get("env") and envs.setdefault(n["env"], n["id"]) != n["id"]:
-                raise ValueError(f"{envs[n['env']]}, {n['id']}: 같은 `{n['env']}` 다 — 같은 값이면 한 id 로 합친다")
-            out.setdefault(n["id"], (n, []))[1].append(x)
     return out
 
 
@@ -272,7 +257,6 @@ def runtime_env(spec: dict) -> dict[str, str]:
         found[nid] = list(dict.fromkeys(paths))
     result = {"ONESHOT_RUNTIME_TOOLS": json.dumps(found, ensure_ascii=False)} if found else {}
     if spec.get("worktree") and found:
-        from . import oneshot_runtime
         if paths := oneshot_runtime.paths(tree, o):
             result["ONESHOT_RUNTIME_PATHS"] = json.dumps(paths, ensure_ascii=False)
     return result
@@ -326,6 +310,18 @@ def agent(spec: dict | None) -> tuple[dict, dict]:
     return env, hidden(spec, given)   # every given value masked, a launch name's too: the gate's output carries it
 
 
+def leaked_in(places: dict, hide: dict) -> dict[str, set[str]]:
+    """Where each carried value was found, `{where: labels}`, matched in any casing (`folded`)."""
+
+    found: dict[str, set[str]] = {}
+    for where, text in places.items():
+        flat = folded(text)
+        for value, label in hide.items():
+            if value in text or folded(value) in flat:
+                found.setdefault(where, set()).add(label)
+    return found
+
+
 def leaked(path: Path, spec: dict, hide: dict | None, final: str, last: bool = False) -> str:
     """Why a build turn is refused when what it leaves holds a secret its session carried (`hide`, from `agent`):
     its answer, every commit since the design commit with its message and names (the history the pull request
@@ -363,12 +359,7 @@ def leaked(path: Path, spec: dict, hide: dict | None, final: str, last: bool = F
                   "커밋하지 않은 파일": decoded("\n".join(map(read, untracked)))}
     except (OSError, subprocess.SubprocessError) as exc:
         return unscanned(path, spec, hide, f"{step} 이(가) 실패했다 ({type(exc).__name__})")
-    found: dict[str, set[str]] = {}
-    for where, text in places.items():
-        flat = folded(text)
-        for value, label in hide.items():
-            if value in text or folded(value) in flat:
-                found.setdefault(where, set()).add(label)
+    found = leaked_in(places, hide)
     marked = sorted(set().union(*map(need_ids, found.values())))
     if marked != (spec_of(spec["repo"])["oneshot"].get("leaked") or []):   # the sheet marks each need found now
         saved(spec["repo"], oneshot={"leaked": marked})

@@ -233,6 +233,14 @@ class AntigravitySession:
                 self._kill()
             return
 
+    def _agy_error_event(self, ev: dict, halt) -> Event:
+        """The error event of a failed ACP request: a stopped turn, the request's message, its timeout flag."""
+
+        if self._turn_stopped(halt):
+            return Event("error", "멈췄다.")
+        return Event("error", str(ev.get("message") or "Gemini 요청 실패"),
+                     {"acp_prompt_timeout": True} if ev.get("prompt_timeout") else {})
+
     def _agy_hook(self, event_name: str, script: str, args: list[str],
                   payload: dict | None = None, timeout: float = 20.0) -> tuple[Event | None, str]:
         script_path = Path(__file__).resolve().parents[1] / script
@@ -396,11 +404,7 @@ class AntigravitySession:
                         yield Event("error", f"Gemini 관리 도구가 자체 검사기에 차단됐다 — {policy.wiring_fault}")
                         return
                     if kind == "__agy_error__":
-                        if self._turn_stopped(halt):
-                            yield Event("error", "멈췄다.")
-                        else:
-                            yield Event("error", str(ev.get("message") or "Gemini 요청 실패"),
-                                        {"acp_prompt_timeout": True} if ev.get("prompt_timeout") else {})
+                        yield self._agy_error_event(ev, halt)
                         return
                     if kind == "__agy_done__":
                         result = ev.get("result") or {}

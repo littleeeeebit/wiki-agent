@@ -380,6 +380,20 @@ def rust_build_env(env):
                                                              for folder in ("ucrt", "um", "shared"))])
 
 
+def git_baseline(repo):
+    """A repository's before-state for a Git operation: its HEAD, index path, signature and merge head."""
+
+    real_index = antigravity_git.invoke(repo, ["rev-parse", "--path-format=absolute", "--git-path", "index"])
+    index = Path(real_index.stdout.decode().strip())
+    return (*antigravity_git.head(repo), index, antigravity_git.signature(index), antigravity_git.merge_head(index.parent))
+
+
+def private_workdir(relative: Path, protected_rel: tuple) -> bool:
+    """Whether the working directory is private to the tool or one of the read-only reference folders."""
+
+    return workspace.private(relative) or any(relative == ex or ex in relative.parents for ex in protected_rel)
+
+
 def run(win, repo, cwd, command, timeout, *, extra_env, permit, on_output, spawn, read_roots=(),
         build_sid=None, build_home=None):
     if not win.unelevated():
@@ -417,16 +431,11 @@ def run(win, repo, cwd, command, timeout, *, extra_env, permit, on_output, spawn
                 permit()
                 next_check = time.monotonic() + 0.25
         validate_git_marker(repo)
-        baseline = None
-        if operations:
-            real_index = antigravity_git.invoke(repo, ["rev-parse", "--path-format=absolute", "--git-path", "index"])
-            index = Path(real_index.stdout.decode().strip())
-            baseline = (*antigravity_git.head(repo), index, antigravity_git.signature(index),
-                        antigravity_git.merge_head(index.parent))
+        baseline = git_baseline(repo) if operations else None
         before = workspace.inventory(win, repo, destination=tree, permit=heartbeat, exclude_roots=protected_rel,
                                      tracked_paths=grep[1] if grep else None)
         relative = cwd.relative_to(repo)
-        if workspace.private(relative) or any(relative == ex or ex in relative.parents for ex in protected_rel):
+        if private_workdir(relative, protected_rel):
             raise ValueError("보호된 폴더를 작업 디렉터리로 사용할 수 없습니다")
         for folder in [*reversed(relative.parents), relative]:
             if folder.parts and folder not in before:
