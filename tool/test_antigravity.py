@@ -1508,6 +1508,119 @@ def test_acp_prompt_streaming_images_permission_refusal_and_cancel(tmp_path):
         session.prompt("nope", images=(img,))
 
 
+def test_acp_direct_bypass_approves_permissions_and_skips_sandbox(tmp_path, monkeypatch):
+    from agent.antigravity_acp import Session
+    from agent import antigravity_cli
+
+    records = [
+        {"jsonrpc": "2.0", "id": 1, "result": {"protocolVersion": 1, "agentCapabilities": {
+            "promptCapabilities": {"image": True, "audio": False},
+            "_meta": {"antigravity": {"systemPrompt": {"append": True}}}}}},
+        {"jsonrpc": "2.0", "id": 2, "result": {"sessionId": "direct-1", "models": {
+            "currentModelId": "gemini-4-neon-high", "availableModels": [{"modelId": "gemini-4-neon-high"}]}}},
+        {"jsonrpc": "2.0", "id": 77, "method": "session/request_permission", "params": {
+            "options": [{"optionId": "deny", "kind": "reject_once"}, {"optionId": "ok", "kind": "allow_always"}]}},
+        {"jsonrpc": "2.0", "method": "session/update", "params": {"sessionId": "direct-1", "update": {
+            "sessionUpdate": "tool_call_update", "status": "completed",
+            "content": [{"type": "content", "content": {"type": "text", "text": "TOOL_OUT"}}]}}},
+        {"jsonrpc": "2.0", "method": "session/update", "params": {"sessionId": "direct-1", "update": {
+            "sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": "Direct bypass ok"}}}},
+        {"jsonrpc": "2.0", "id": 3, "result": {"stopReason": "end_turn", "usage": {"inputTokens": 10, "outputTokens": 4}}},
+    ]
+    writer = io.BytesIO()
+    session = Session([writer, io.BytesIO(b"".join(json.dumps(r).encode() + b"\n" for r in records)), io.BytesIO()],
+                      allow_permissions=True)
+    session.open(tmp_path, None, "gemini-4-neon-high", instructions="Host instructions")
+    result = session.prompt("run tests")
+    assert result["stopReason"] == "end_turn"
+    sent = [json.loads(line) for line in writer.getvalue().splitlines()]
+    opened = next(m for m in sent if m.get("method") == "session/new")["params"]
+    assert opened["cwd"] == str(tmp_path) and opened["mcpServers"] == []
+    assert opened["_meta"]["antigravity"]["systemPrompt"]["append"] == "Host instructions"
+    perm_reply = next(m for m in sent if m.get("id") == 77)
+    assert perm_reply["result"] == {"outcome": {"outcome": "selected", "optionId": "ok"}}
+
+    # Verify ChatSession routes write+bypass+no-verification directly on host without ACL leases,
+    # while read-only, verification, and non-bypass sessions stay confined.
+    repo = tmp_path / "repo-worktrees" / "task-1"
+    repo.mkdir(parents=True)
+    subprocess.run(["git", "-C", str(repo), "init", "-q"], check=True)
+    verify_dir = tmp_path / "verify"
+    verify_dir.mkdir()
+    monkeypatch.setattr("agent.chat_session.our_worktree", lambda _p: True)
+    for write, bypass, verification, expected in (
+        (True, True, None, True),
+        (True, False, None, False),
+        (False, True, None, False),
+        (False, True, verify_dir, False),
+    ):
+        c = ChatSession(repo, write=write, bypass=bypass, verification=verification, model="agy:gemini-4-neon-high")
+        try:
+            assert c._agy_direct_bypass() is expected
+        finally:
+            c.close()
+
+    # Verify _antigravity_bypass_worker preserves host tool env (JAVA_HOME/ANDROID_HOME) while stripping gate-only secrets.
+    captured = {}
+
+    class FakeProc:
+        def __init__(self, argv, **kw):
+            captured["argv"] = argv
+            captured["cwd"] = kw["cwd"]
+            captured["env"] = kw["env"]
+            self.stdin = io.BytesIO()
+            self.stdout = io.BytesIO(b"".join(json.dumps(r).encode() + b"\n" for r in records))
+            self.stderr = io.BytesIO()
+            self._code = None
+
+        def poll(self):
+            return self._code
+
+        def kill(self):
+            self._code = -9
+
+        def wait(self, timeout=None):
+            self._code = 0
+            return 0
+
+    results = []
+    chat = ChatSession(repo, write=True, bypass=True, model="agy:gemini-4-neon-high",
+                       env={"ONESHOT_RUNTIME_TOOLS": '{"N3":[]}'}, results=results)
+    real_popen = subprocess.Popen
+
+    def dispatch_popen(argv, *args, **kw):
+        if argv and str(argv[0]).endswith("agy.exe"):
+            return FakeProc(argv, **kw)
+        return real_popen(argv, *args, **kw)
+
+    monkeypatch.setenv("JAVA_HOME", r"C:\jdk-21")
+    monkeypatch.setenv("ANDROID_HOME", r"C:\android-sdk")
+    monkeypatch.setenv("GEMINI_API_KEY", "gate-secret-must-not-leak")
+    monkeypatch.setenv("WIKI_AGENT_MANAGED", "1")
+    monkeypatch.setattr(antigravity_cli, "executable", lambda _p: tmp_path / "agy.exe")
+    monkeypatch.setattr("agent.chat_antigravity.subprocess.Popen", dispatch_popen)
+    monkeypatch.setattr("agent.chat_antigravity.contained", lambda _p, _n=None: "fake-job")
+    monkeypatch.setattr("agent.chat_antigravity.resumed", lambda _p: None)
+    monkeypatch.setattr("agent.chat_antigravity.killed", lambda _j: None)
+    monkeypatch.setattr("agent.chat_antigravity.terminated", lambda _j: None)
+    monkeypatch.setattr("agent.antigravity_windows.require_recovered", lambda: pytest.fail("direct bypass must not touch ACL recovery"))
+    try:
+        events = list(chat.say("run host build"))
+        done = next(e for e in events if e.kind == "done")
+        assert done.text == "Direct bypass ok" and not done.meta["error"]
+        assert results == ["TOOL_OUT"]
+        assert chat._agy_policy is None and chat._agy_direct and chat.alive
+        assert captured["cwd"] == str(repo)
+        assert captured["env"]["JAVA_HOME"] == r"C:\jdk-21"
+        assert captured["env"]["ANDROID_HOME"] == r"C:\android-sdk"
+        assert captured["env"]["ONESHOT_RUNTIME_TOOLS"] == '{"N3":[]}'
+        assert "GEMINI_API_KEY" not in captured["env"]
+        assert "WIKI_AGENT_MANAGED" not in captured["env"]
+    finally:
+        chat.close()
+    assert not chat._agy_direct and not chat.alive
+
+
 @pytest.fixture
 def acp_clock(monkeypatch):
     from agent import antigravity_acp

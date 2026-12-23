@@ -299,6 +299,7 @@ class ChatSession(AntigravitySession, DeepSeekSession):
         self._agy_stack: ExitStack | None = None
         self._agy_session = None
         self._agy_runtime: Path | None = None
+        self._agy_direct: bool = False
         self._agy_started = False
         self._dsh_client = None
         self._dsh_private = None
@@ -650,6 +651,8 @@ class ChatSession(AntigravitySession, DeepSeekSession):
     @property
     def alive(self) -> bool:
         if self._agy_session is not None:
+            if self._agy_direct:
+                return self._proc is not None and self._proc.poll() is None and not self._agy_session.failed.is_set()
             return bool(self._agy_policy and self._agy_policy.bound and not self._agy_session.failed.is_set())
         if self._dsh_client is not None:
             return self._proc is not None and self._proc.poll() is None and not self._dsh_client.failed.is_set()
@@ -1043,7 +1046,8 @@ class ChatSession(AntigravitySession, DeepSeekSession):
             self._dsh_approvals.clear()
             if self._agy_stop is not None:
                 self._agy_stop.set()
-                self._agy_policy.retire()
+                if self._agy_policy is not None:
+                    self._agy_policy.retire()
                 policy = None  # The launcher closes its endpoint after retiring the job and lease.
             else:
                 policy, self._agy_policy = self._agy_policy, None
