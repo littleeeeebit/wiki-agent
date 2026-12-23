@@ -8,6 +8,7 @@ Nothing here pushes or opens a pull request.
 
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import posixpath
@@ -276,6 +277,10 @@ def scoped_turn(stage: str, o: dict, text: str, spec: dict | None = None) -> str
         text = (f"Targeted fix for {o['slice']}. Change only its modules {o['modules']} and regression tests. "
                 f"Include the slice ID in new test filenames (e.g. test_{o['slice'].lower()}_regression). "
                 f"Leave pinned contracts intact. Defect: {o['implicated_by']}\n\n" + text)
+    elif stage in ("tests", "build") and spec and (s := oneshot_slice.current(spec)):
+        text = (f"Current slice {s['id']}. Modules {s.get('modules')}, requirements {s.get('requirements')}, "
+                f"verification {s.get('verify')}. Keep earlier contracts as regression tests. "
+                "Do not implement later slices from the full design.\n\n" + text)
     # A gate retry may start a fresh chat with only the refusal.
     if stage == "build-front" and SCREEN_SCOPE not in text:
         text = SCREEN_SCOPE + (MOCK_SCOPE if (o.get("front") or {}).get("ui_improve") else "") + text
@@ -822,6 +827,21 @@ def snapshot(path: Path, names: list[str]) -> dict[str, bytes | None]:
     return {n: (path / n).read_bytes() if (path / n).is_file() else None for n in names}
 
 
+def fixture_work(path: Path, names: list[str], contract: list[str]) -> dict:
+    """Uncommitted build files a fixtures-only turn must leave exactly as it found them."""
+    work = {}
+    for name in set(names) - set(contract):
+        file = path / name
+        if file.is_symlink():
+            work[name] = "link:" + os.readlink(file)
+        elif file.is_file():
+            with file.open("rb") as stream:
+                work[name] = hashlib.file_digest(stream, "sha256").hexdigest()
+        else:
+            work[name] = None
+    return work
+
+
 # -- The two checks --------------------------------------------------------------------
 def owns(spec: dict) -> bool:
     """Every turn in a oneshot spec's worktree until the oneshot publishes: none of them may reach the
@@ -1056,8 +1076,12 @@ def tested(path: Path, run, spec: dict, final: str = "") -> str:
     if fixture_from:
         if specs.sh(["git", "merge-base", "--is-ancestor", base, "HEAD"], path).returncode:
             return "픽스처 교정을 시작한 커밋과 현재 후보가 이어지지 않습니다"
-        if not moved or (extras := sorted(set(moved) - set(o["contract"]))):
-            return "승인된 기존 고정 파일에서 픽스처만 교정해야 합니다 — " + (", ".join(extras) if moved else "변경 없음")
+        prior = o.get("fixture_work") or {}
+        now = fixture_work(path, moved, o["contract"])
+        extras = sorted({n for n, _ in prior.items() ^ now.items()})
+        names = [n for n in moved if n in o["contract"]]
+        if extras or not names:
+            return "승인된 기존 고정 파일에서 픽스처만 교정해야 합니다 — " + (", ".join(extras) or "변경 없음")
         runner = {"command": o["runner"], "root": o.get("runner_root", ""), "contract": o["contract"], "config": []}
     else:
         runner = declared(path, final, shape(o), tools(o))
@@ -1111,7 +1135,8 @@ def tested(path: Path, run, spec: dict, final: str = "") -> str:
     oneshot_spec.saved(spec["repo"], done=spec.get("done") if o.get("retell_to") == "build-front" else [gate, *scenarios],   # R2's screens stay
                        # the record is version 2's now, whatever version the run started at
                        oneshot={"version": max(o.get("version", 1), 2), "stage": o.get("retell_to") or "build",
-                                "retell_to": None, "fixture_from": None, "tests_head": tests_head, "contract": runner["contract"] + runner["config"],
+                                "retell_to": None, "fixture_from": None, "fixture_work": None, "tests_head": tests_head,
+                                "contract": runner["contract"] + runner["config"],
                                 "runner": runner["command"], "runner_root": runner["root"], "gate": gate, "cases": pins, "attempts": 0, "working": None})
     specs.note(run, f"계약 테스트 커밋 {tests_head[:12]} · 파일 {len(runner['contract'])}개 · 테스트 {len(pins)}개 고정")
     return ""

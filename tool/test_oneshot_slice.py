@@ -746,6 +746,30 @@ def test_the_measurement_plan_is_judged_for_the_active_slice(sliced):
         plans.checked(other, raw, ns.repo)
 
 
+def test_shared_modules_do_not_pull_future_contracts_into_the_skeleton_or_parallel_slices():
+    slices = [dict(id="S1", modules=["M1"]), dict(id="S2", modules=["M2"], depends_on=["S1"]),
+              dict(id="S3", modules=["M3"], depends_on=["S1"]),
+              dict(id="S4", modules=["M4"], depends_on=["S2", "S3"])]
+    design = dict(modules=[dict(id=f"M{i}") for i in range(1, 5)],
+                  tests=[dict(id="T1", test_name="base", depends_on=["M1"]),
+                         dict(id="T2", test_name="audio", depends_on=["M1", "M2"]),
+                         dict(id="T3", test_name="mix", depends_on=["M2", "M3"])])
+
+    def assigned(s):
+        o = dict(design=design, slices=slices, active_slice=s["id"])
+        for stage in ("tests", "build"):
+            prompt = oneshot_build.scoped_turn(stage, o, "retry", dict(oneshot=o))
+            assert f"Current slice {s['id']}" in prompt and str(s["modules"]) in prompt
+        part, _ = oneshot_slice.part(dict(oneshot=o))
+        tests = {t["id"] for t in part.get("tests", [])}
+        assert tests == oneshot_slice.owns(o) & {"T1", "T2", "T3"}
+        return tests
+
+    assert list(map(assigned, slices)) == [{"T1"}, {"T2"}, set(), {"T3"}]
+    slices[0]["cases"] = [["contract", "audio[0]", "test.rs"]]
+    assert list(map(assigned, slices)) == [{"T1", "T2"}, set(), set(), {"T3"}]
+
+
 def test_core_slice_projects_only_explicit_and_uncovered_measure_calls():
     module = dict(id="M1", depends_on=["R1", "R2"], calls=[])
     design = dict(modules=[module], assumptions=[dict(id="A1", depends_on=["R1"])],

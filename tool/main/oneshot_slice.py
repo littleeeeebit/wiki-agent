@@ -35,7 +35,7 @@ SLICE_FIELDS = frozenset({
     "gate", "smoke", "regression", "verify", "reviews", "review", "answers", "rulings", "conflicts", "refused", "replacing",
     "replaced", "later", "owed", "fix", "run_cases", "pre_measures", "measures", "stage_tests", "cut_measures", "dev_ui_repair",
     "measure", "measure_fails", "measure_fails_seen",
-    "measure_restart_after", "episode_from", "evidence_return", "fixture_from", "retell_to", "defect", "review_key",
+    "measure_restart_after", "episode_from", "evidence_return", "fixture_from", "fixture_work", "retell_to", "defect", "review_key",
     "tell_pending", "pr", "merge", "head", "slice_base", "base", "branch", "worktree", "paused",
 })
 # A slice's stage as its status names it (`queued` → `active` → `measure` → `review` → `merging` → `merged`).
@@ -403,7 +403,7 @@ def part(spec: dict) -> tuple[dict, list[dict]]:
     if not s:
         return design, reqs
     under = {r["id"]: [str(d) for d in r.get("depends_on") or []] for r in reqs}
-    items, needs, resting = _closure(design, _items(o), under, s)
+    items, needs, resting = _closure(design, _items(o), under, s, o.get("slices") or [])
     return _only(design, items | resting), [r for r in reqs if r["id"] in needs]
 
 
@@ -416,7 +416,7 @@ def owns(o: dict) -> set[str] | None:
     if not s:
         return None
     design = {k: v for k, v in (o.get("design") or {}).items() if isinstance(v, list)}
-    items, needs, resting = _closure(design, _items(o), {}, s)
+    items, needs, resting = _closure(design, _items(o), {}, s, o.get("slices") or [])
     return items | needs | resting
 
 
@@ -439,7 +439,34 @@ def _links(item: dict) -> list[str]:
     return [str(d) for d in item.get("depends_on") or []] + [str(c) for c in item.get("calls") or []]
 
 
-def _closure(design: dict, by_id: dict, under: dict, s: dict) -> tuple[set[str], set[str], set[str]]:
+def _core_tests(design, slices, s, resting):
+    """A shared module alone cannot own every downstream test. Keep existing pins as regressions."""
+    from .oneshot_contract import named
+
+    available = {}
+    for row in slices:  # dependency order, including parallel branches
+        available[row["id"]] = set(row.get("modules") or [])
+        for dep in row.get("depends_on") or []:
+            available[row["id"]].update(available.get(dep, ()))
+    modules = {m["id"] for m in design["modules"]}
+    for test in design.get("tests") or []:
+        required = modules.intersection(test.get("depends_on") or [])
+        if not required:
+            continue
+        owners = {row["id"] for row in slices if test.get("test_name") and any(
+            named(test["test_name"], case[1]) for case in row.get("cases") or [])}
+        if not owners:
+            owner = next((sid for sid, ready in available.items() if required <= ready), None)
+            if not owner:
+                continue  # Legacy plans without dependency edges keep their existing coverage.
+            owners.add(owner)
+        if s["id"] in owners:
+            resting.add(test["id"])
+        else:
+            resting.discard(test["id"])
+
+
+def _closure(design: dict, by_id: dict, under: dict, s: dict, slices: list[dict]) -> tuple[set[str], set[str], set[str]]:
     """`(items, needs, resting)` for the slice: its own items and requirements, what each reaches through
     `depends_on` and a module's `calls`, and the items of the resting kinds that belong to those. Only the slice's
     own items seed the reach, so a requirement another slice shares brings no other slice's modules in; a resting
@@ -464,6 +491,8 @@ def _closure(design: dict, by_id: dict, under: dict, s: dict) -> tuple[set[str],
     if "tests" in s:
         resting -= {t["id"] for t in design.get("tests", [])}
         resting.update(s["tests"])
+    elif "modules" in design and len(slices) > 1 and not s.get("resume_slice"):
+        _core_tests(design, slices, s, resting)
     if "modules" in design:
         resting.update(_core_calls(design, by_id, s, items | resting))
     return items, needs, resting
