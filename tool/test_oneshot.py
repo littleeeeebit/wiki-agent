@@ -74,6 +74,7 @@ def world(tmp_path):
     examined, wiring = [], {"needed": False, "refused": ""}   # never this machine's CLIs, hooks or Codex trust
     from main import wiring as routine   # the card's read, faked whole: no hub check of the shared cache outlives a test
     with patch.dict(os.environ, identity), patch.object(oneshot, "RUNS", tmp_path / "oneshot"), \
+         patch.object(oneshot, "WORK", tmp_path / "stages"), \
          patch.object(oneshot, "PROFILES", tmp_path / "oneshot" / "profiles"), \
          patch.object(connect, "RECORDS", tmp_path / "connect"), \
          patch.object(connect, "examine", lambda path, then=None, wait=False: examined.append((path, wait)) or True), \
@@ -670,6 +671,108 @@ def test_a_card_saved_before_a_field_was_dropped_shows_and_saves_without_it(worl
 def finished(world, rid: str) -> dict:
     oneshot.bootstrap(rid)
     return json.loads(oneshot.file_of(rid).read_text(encoding="utf-8"))
+
+
+def test_legacy_intake_reads_local_documents_only_on_owner_correction(world):
+    source = world["tmp"] / "plan with spaces.md"
+    rid = made(world, sentence=f'"{source}"', state="intake", working=None)
+    assert oneshot.status(rid)["unread"]
+    with pytest.raises(HTTPException):
+        oneshot.intent(rid, oneshot.Intent(confirm=True))
+    correction = oneshot.Intent(confirm=False, edit="Use my plan")
+    with pytest.raises(HTTPException) as denied:
+        oneshot.intent(rid, correction, SimpleNamespace(headers={"host": "mobile.wiki-agent.invalid"}))
+    assert denied.value.status_code == 403
+    oneshot.intent(rid, correction)
+    with patch.object(oneshot, "ask", return_value=(fenced("oneshot-intent", INTENT), {}, False)) as ask:
+        oneshot.intake(rid)
+        assert not ask.called and oneshot.load(rid)["stopped"]["reason"] == "folder"
+        source.write_text("plan contents", encoding="utf-8")
+        oneshot.resume(rid, oneshot.Resume())
+        oneshot.intake(rid)
+        assert "plan contents" in ask.call_args.args[3] and "Use my plan" in ask.call_args.args[3]
+        assert not oneshot.status(rid)["unread"]
+
+
+def test_initial_documents_survive_handoff_and_discard(world, monkeypatch):
+    from main import oneshot_discard as removal
+    tmp = world["tmp"]
+    for module, attr in [(oneshot, "RAW"), (loop, "REVIEW"), (removal.ui_improve, "RUNS"), (removal.ui_improve, "CARGO")]:
+        monkeypatch.setattr(module, attr, tmp / attr)
+    monkeypatch.setattr(removal.oneshot_logs, "root", lambda name: tmp / "logs" / name)
+    monkeypatch.setattr(removal.credential_store, "names", lambda *a, **k: [])
+    source = tmp / "FrameWeave Studio"
+    docs = source / "docs"
+    (docs / "more").mkdir(parents=True)
+    readme = source / "README.md"
+    readme.write_text("overall plan", encoding="utf-8")
+    (docs / "more/01.md").write_text("nested requirement", encoding="utf-8")
+    (docs / ".hidden.md").write_text("private note", encoding="utf-8")
+    rid = made(world, sentence=f'"{readme}" and "{docs}"', kinds=["webapp"])
+    with patch.object(oneshot, "turned", return_value=None) as turn:
+        oneshot.intake(rid)
+        readme.write_text("edited", encoding="utf-8")
+        oneshot.environment(rid)
+        run = finished(world, rid)
+        oneshot_spec.talk("budget-tracker")
+        assert [call.args[1] for call in turn.call_args_list] == ["intake", "profile", "spec"]
+        for call in turn.call_args_list:
+            text = call.args[3]
+            assert "overall plan" in text and "nested requirement" in text and "private note" not in text
+    repo = Path(run["identity"]["path"])
+    spec = specs.load(repo.name, oneshot.BRANCH)
+    spec["oneshot"]["slices"] = [{"id": "S1", "worktree": spec["worktree"]}]
+    specs.save(spec)
+    other = Path(spec["worktree"]).parent / "other"
+    other.mkdir()
+    with pytest.raises(HTTPException):
+        removal.discard(rid, oneshot.Discard())
+    other.rmdir()
+    for key in [rid, "spec-budget-tracker", "spec-budget-tracker-S1", "spec-budget-tracker-other"]:
+        oneshot.folder(key).mkdir(exist_ok=True)
+    preview = removal.discard(rid, oneshot.Discard())
+    request = oneshot.Discard(confirm=preview["confirm"], github=preview["github"])
+    assert preview["github"] == "someone/budget-tracker"
+    with pytest.raises(HTTPException):
+        removal.discard(rid, oneshot.Discard(confirm=request.confirm))
+    with patch.object(oneshot, "remote_id", return_value="replacement"), patch.object(oneshot, "gh") as gh:
+        with pytest.raises(HTTPException):
+            removal.discard(rid, request)
+        gh.assert_not_called()
+    with pytest.raises(HTTPException):
+        removal.discard(rid, request)
+    assert repo.exists() and oneshot.file_of(rid).exists()
+    with patch.object(oneshot, "gh", return_value=SimpleNamespace(returncode=0)) as gh:
+        real = removal.oneshot_kept.removed
+        with patch.object(removal.oneshot_kept, "removed", lambda p: "locked" if p == repo else real(p)):
+            with pytest.raises(HTTPException):
+                removal.discard(rid, request)
+        assert oneshot.listing()["runs"][0]["deleting"] and repo.exists()
+        retry = removal.discard(rid, oneshot.Discard())
+        assert not retry["github"] and removal.discard(rid, oneshot.Discard(confirm=retry["confirm"]))["ok"]
+        assert gh.call_count == 1
+        assert gh.call_args.args[0] == ["api", "--method", "DELETE", "repos/someone/budget-tracker"]
+    assert not repo.exists() and not Path(spec["worktree"]).exists()
+    assert not oneshot.file_of(rid).exists() and not specs.load(repo.name, oneshot.BRANCH)
+    assert not (connect.RECORDS / "budget-tracker.json").exists()
+    assert [p.name for p in oneshot.WORK.iterdir()] == ["spec-budget-tracker-other"]
+    assert readme.read_text(encoding="utf-8") == "edited"
+
+
+def test_discard_before_bootstrap_leaves_picked_folder_and_rejects_stale_confirmation(world):
+    from main.oneshot_discard import discard
+    picked = world["tmp"] / "picked"
+    picked.mkdir()
+    rid = oneshot.start(oneshot.Start(models=MODELS, kinds=["webapp"], sentence="app", path=str(picked)))["id"]
+    with pytest.raises(HTTPException):
+        discard(rid, oneshot.Discard())
+    oneshot.changed(rid, working=None)
+    ticket = discard(rid, oneshot.Discard())["confirm"]
+    oneshot.changed(rid, sentence="updated")
+    with pytest.raises(HTTPException):
+        discard(rid, oneshot.Discard(confirm=ticket))
+    assert discard(rid, oneshot.Discard(confirm=discard(rid, oneshot.Discard())["confirm"]))["ok"]
+    assert picked.exists() and not oneshot.file_of(rid).exists()
 
 
 def test_bootstrap_makes_the_repository_the_spec_and_the_linked_worktree(world):

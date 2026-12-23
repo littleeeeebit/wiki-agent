@@ -15,7 +15,7 @@ from pathlib import Path
 
 import requirement_fidelity as fidelity
 
-from fastapi import APIRouter, HTTPException
+from fastapi import APIRouter, HTTPException, Request
 from pydantic import BaseModel, StrictBool
 
 from common import within as within
@@ -295,10 +295,12 @@ def talk(repo: str) -> None:
             f"{json.dumps(spec.get('requirements') or [], ensure_ascii=False)}\n\nThe glossary so far:\n\n"
             f"{json.dumps(o.get('glossary') or [], ensure_ascii=False)}\n\nThe conversation so far:\n\n"
             + ("\n\n".join(f"[{t['role']}] {t['text']}" for t in o.get("talk") or []) or "(none yet: this is the first turn)"))
+    initial, attached = oneshot.references(o)
     files, images = oneshot_owner_files.section(o.get("talk") or [], store(repo).folder)
     kinds = kinds_of(o)
     system = oneshot.prompt("spec-kinds") if len(kinds) > 1 else oneshot.prompt("spec", kinds[0])
-    found = oneshot.turned(store(repo), "spec", system, text + files, "oneshot-spec,choices", lambda final, _: spec_turn(final, spec), images=images)
+    found = oneshot.turned(store(repo), "spec", system, text + initial + files, "oneshot-spec,choices",
+                           lambda final, _: spec_turn(final, spec), images=(attached + images)[-oneshot_owner_files.MAX_IMAGES:])
     if found is None:
         return
     reqs, glossary, stack, choices, said, mismatch = found
@@ -874,7 +876,7 @@ def summary(spec: dict) -> dict:
 def _summary(spec: dict) -> dict:
     o = spec["oneshot"]
     asked = o["stage"] == "spec" and (o.get("talk") or [{}])[-1].get("role") == "agent"
-    out = {"repo": spec["repo"], "stage": o["stage"], "working": o.get("working"), "stopped": o.get("stopped"),
+    out = {"repo": spec["repo"], "run": o.get("run"), "stage": o["stage"], "working": o.get("working"), "stopped": o.get("stopped"),
            "kind": kind_of(o), "kinds": kinds_of(o),
            "waits": not o.get("working") and not o.get("stopped") and (o["stage"] in WAITS or asked)}
     if o.get("slices"):
@@ -891,7 +893,7 @@ def listing() -> dict:
 
     found = []
     for run in oneshot.runs():
-        if run.get("spec") and (spec := specs.load(run["spec"]["repo"], oneshot.BRANCH)) and "oneshot" in spec:
+        if not run.get("deleting") and run.get("spec") and (spec := specs.load(run["spec"]["repo"], oneshot.BRANCH)) and "oneshot" in spec:
             found.append(summary(spec))
     return {"specs": found}
 
@@ -959,8 +961,9 @@ def status(repo: str) -> dict:
 
 
 @router.post("/api/oneshot/spec/{repo}/say")
-def say(repo: str, body: Say) -> dict:
+def say(repo: str, body: Say, request: Request = None) -> dict:
     text = body.text.strip()
+    oneshot_owner_files.local_only(request, text)
     if not text or len(text) > MAX_TALK:
         raise HTTPException(400, f"답을 1–{MAX_TALK}자로 적어라")
     with oneshot._lock:

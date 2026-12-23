@@ -1,6 +1,8 @@
 import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react'
 import { Moon, Plus, Sun } from 'lucide-react'
-import { Btn } from '@/components/Modal'
+import { Btn, Modal } from '@/components/Modal'
+import { json, post } from '@/lib/api'
+import { remote } from '@/lib/mobile'
 import { Body, Intake, api, useAct, type OneshotRun } from '@/components/Oneshot'
 import { ModelsList } from '@/components/OneshotModels'
 import { Fault, Lead, OneshotSpec, Top } from '@/components/OneshotSpec'
@@ -109,18 +111,28 @@ export function OneshotWindow({ theme, onTheme }: { theme: 'dark' | 'light'; onT
   const [told, setTold] = useState<{ key: string; now: Now } | null>(null)   // what the open pane last read
   const [held, setHeld] = useState('')   // the run shown when the window was last on screen
   const [drawer, setDrawer] = useState(false)   // the list under 1100px, where it slides over the run
+  const reads = useRef(0)
   const readRuns = useCallback(() => {
+    const mine = ++reads.current
     // A failed read keeps the list it had, so the rows stay and the 3s re-read below keeps going.
-    api.oneshotRuns().then((d) => setRuns(rows<OneshotRun>(d?.runs, ['id', 'state']))).catch(() => {})
+    api.oneshotRuns().then((d) => {
+      if (mine === reads.current && Array.isArray(d?.runs)) setRuns(rows<OneshotRun>(d.runs, ['id', 'state']))
+    }).catch(() => {})
   }, [])
   useEffect(() => {
+    const generation = reads
     readRuns()
     window.addEventListener('focus', readRuns)
-    return () => window.removeEventListener('focus', readRuns)
+    window.addEventListener('server-resync', readRuns)
+    return () => {
+      ++generation.current
+      window.removeEventListener('focus', readRuns)
+      window.removeEventListener('server-resync', readRuns)
+    }
   }, [readRuns, key])
 
   const open = specs.filter((s) => s.stage !== 'done' || s.active_slice)
-  const early = runs.filter((r) => r.state !== 'spec')
+  const early = runs.filter((r) => r.state !== 'spec' || r.deleting)
   // The server announces no S1 change on the feed: while one runs, the list reads again on its own.
   // A stop saved while its worker still ends is not switchable yet: read on until it ends (plan 21a).
   const running = early.some((r) => r.working || r.ending)
@@ -143,6 +155,7 @@ export function OneshotWindow({ theme, onTheme }: { theme: 'dark' | 'light'; onT
   // Until the pane has read its run, the list's row stands for it.
   const listed = specs.find((s) => `spec:${s.repo}` === picked)
   const starting = early.find((r) => `run:${r.id}` === picked)
+  const rid = starting?.id ?? listed?.run
   const current = picked === 'new' ? FRESH : told?.key === picked ? told.now
     : listed ? fromSpec(listed) : starting ? fromRun(starting) : FRESH
   // A run picked from the drawer takes the focus with it, to the run's title, as the drawer closes over the row.
@@ -252,7 +265,18 @@ export function OneshotWindow({ theme, onTheme }: { theme: 'dark' | 'light'; onT
         {picked !== 'new' && (
           <header className="grid shrink-0 grid-cols-[minmax(0,1fr)_auto] items-baseline gap-x-6 gap-y-0.5 border-b border-border bg-card px-8 pt-4 pb-3.5
             max-[1500px]:px-7 max-[560px]:px-4">
-            <h1 tabIndex={-1} className="truncate font-mono text-[17px] font-semibold outline-none">{current.name}</h1>
+            <div className="flex min-w-0 items-center gap-3">
+              <h1 tabIndex={-1} className="truncate font-mono text-[17px] font-semibold outline-none">{current.name}</h1>
+              {!remote && rid && <Discard key={rid} id={rid} name={current.name} onDeleted={() => {
+                ++reads.current
+                setRuns((all) => all.filter((r) => r.id !== rid))
+                setTold(null)
+                setHeld('new')
+                forget(picked)
+                follow('new')
+                window.dispatchEvent(new Event('server-resync'))
+              }} />}
+            </div>
             <ModelsList models={current.models} answering={current.answering} className="row-span-2 self-start max-[1100px]:hidden" />
             <p title={current.sentence} className="truncate text-muted-foreground max-[1100px]:col-span-2">{current.sentence}</p>
             <Spine now={current} />
@@ -268,6 +292,52 @@ export function OneshotWindow({ theme, onTheme }: { theme: 'dark' | 'light'; onT
       </main>
     </div>
   )
+}
+
+type Removal = { confirm: string; path: string; github: string }
+
+function Discard({ id, name, onDeleted }: { id: string; name: string; onDeleted: () => void }) {
+  const [plan, setPlan] = useState<Removal>()
+  const [approved, setApproved] = useState(false)
+  const [busy, setBusy] = useState(false)
+  const [fault, setFault] = useState('')
+  const mounted = useRef(false)
+  useEffect(() => { mounted.current = true; return () => { mounted.current = false } }, [])
+  const submit = async (preview?: Removal) => {
+    setBusy(true)
+    setFault('')
+    try {
+      const response = await post(`/api/oneshot/${id}/discard`, preview ?? {})
+      if (preview) {
+        const result = await json<{ ok: boolean }>(response, '원샷 삭제')
+        if (!result.ok) throw new Error('삭제 결과를 확인하지 못했습니다.')
+        if (mounted.current) onDeleted()
+      } else {
+        const data = await json<Removal>(response, '삭제 대상 확인')
+        if (mounted.current) setPlan(data)
+      }
+    } catch (err) {
+      if (mounted.current) setFault(err instanceof Error ? err.message : String(err))
+    } finally {
+      if (mounted.current) setBusy(false)
+    }
+  }
+  const close = () => { setPlan(undefined); setApproved(false); setFault('') }
+  return <>
+    <Btn tone="danger" disabled={busy} onClick={() => void submit()}>원샷 삭제</Btn>
+    {(plan || fault) && <Modal title={`${name} 원샷 삭제`} locked={busy} onClose={close} foot={<>
+      <Btn disabled={busy} onClick={close}>취소</Btn>
+      {plan && !fault && <Btn tone="danger" disabled={busy || (!!plan.github && !approved)}
+        onClick={() => void submit(plan)}>{busy ? '삭제 중…' : '영구 삭제'}</Btn>}
+    </>}>
+      <Fault text={fault} />
+      {plan && !fault && <div className="flex flex-col gap-3 break-words">
+        <p>실행 기록과 첨부 사본을 영구 삭제합니다. 이 작업은 되돌릴 수 없습니다.</p>
+        {plan.path && <p>다음 폴더의 모든 파일과 작업트리, 명세, 저장된 원샷 비밀값도 삭제합니다.<br />{plan.path}</p>}
+        {plan.github && <label><input type="checkbox" checked={approved} onChange={(e) => setApproved(e.target.checked)} /> GitHub 저장소 {plan.github} 전체 삭제에 동의합니다.</label>}
+      </div>}
+    </Modal>}
+  </>
 }
 
 function Group({ label, count, tone, children }: { label: string; count: number; tone?: 'wait'; children: ReactNode }) {
@@ -388,7 +458,7 @@ function RunPane({ id, onRun }: { id: string; onRun: (run: OneshotRun) => void }
   }, [read, working])
   useEffect(() => {
     if (!run) return
-    if (run.state === 'spec' && run.spec) follow(`spec:${run.spec.repo}`)
+    if (run.state === 'spec' && run.spec && !run.deleting) follow(`spec:${run.spec.repo}`)
     else onRun(run)
   }, [run, onRun])
   return run ? <Body run={run} busy={busy} act={act} fault={fault} />
