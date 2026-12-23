@@ -252,6 +252,16 @@ def pre_measure(value, design, inputs, calls, reqs, path, tools):
     return {"pre_measure": list(result.values())}
 
 
+def runtime_input(env: str, what: str, tools: set[str]) -> bool:
+    if what.strip().casefold() in tools or env.endswith(("_EXE", "_BINARY", "_VENV")) or env in {"VENV", "VIRTUAL_ENV"}:
+        return True
+    name, _, suffix = env.rpartition("_")
+    if not name or suffix not in {"PATH", "DIR", "ROOT", "BIN"}:
+        return False
+    return name.split("_")[-1] in {"MODEL", "MODELS", "WEIGHTS", "VENV"} or any(
+        re.search(rf"(?<![a-z0-9]){re.escape(name.lower())}(?![a-z0-9])", label) for label in tools)
+
+
 def checked(value, spec: dict, path: Path) -> dict:
     """`.wiki/measure.json`, as the server runs it; `ValueError` says what is wrong, in the owner's words."""
 
@@ -285,6 +295,7 @@ def checked(value, spec: dict, path: Path) -> dict:
             raise ValueError(f"`{part}` 는 목록이다")
     inputs, envs = [], set()
     secret = {n["env"].upper() for _, n in oneshot_needs.secret_needs(spec)}   # the design's secrets stay secret
+    runtime = {n["what"].casefold() for n, _ in oneshot_needs.owed(o.get("design") or {}).values() if n["kind"] == "tool"}
     for n, x in enumerate(value.get("inputs") or []):
         where = f"inputs[{n}]"
         if not isinstance(x, dict) or not isinstance(x.get("id"), str) or not IID.fullmatch(x["id"]):
@@ -299,6 +310,8 @@ def checked(value, spec: dict, path: Path) -> dict:
             raise ValueError(f"{where} {x['id']}: `{x['env']}` 는 설계의 비밀 값이다 — kind 를 secret 으로 적는다")
         if not isinstance(x.get("what"), str) or not x["what"].strip():
             raise ValueError(f"{where} {x['id']}: `what` 이 비었다")
+        if x["kind"] == "text" and runtime_input(x["env"], x["what"], runtime):
+            raise ValueError(f"{where} {x['id']}: 실행 도구와 모델은 에이전트가 자동으로 준비하고 실측한다 — inputs 에서 뺀다")
         guide = x.get("guide", [] if "resolve" in x else None)
         if not isinstance(guide, list) or len(guide) < 3 and "resolve" not in x:
             raise ValueError(f"{where} {x['id']}: `guide` 는 그 값을 얻는 단계를 처음부터 셋 이상 적은 목록이다")

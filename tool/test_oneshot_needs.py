@@ -103,7 +103,8 @@ def test_every_design_prompt_asks_for_needs_in_the_shape_the_server_takes(prompt
     text = (Path(__file__).parent / "prompts" / f"{prompt}.md").read_text(encoding="utf-8")
     example = json.loads(re.search(r"- `oneshot-outside`: `(\[.*?\])`\n", text)[1])
     assert needs.parsed(example[0]["needs"], "X1") == [{"id": "N1", "what": "…", "kind": "secret", "env": "SERVICE_API_KEY"}]
-    for launch in ("WIKI_AGENT_MANAGED", "ORCA_TOKEN", "RELEASE_KEY_PASSWORD", "ANTHROPIC_API_KEY", "DEEPSEEK_API_KEY"):   # the agent's launch sets these
+    for launch in ("WIKI_AGENT_MANAGED", "ORCA_TOKEN", "RELEASE_KEY_PASSWORD", "ANTHROPIC_API_KEY", "DEEPSEEK_API_KEY",
+                   "ONESHOT_RUNTIME_TOOLS"):
         with pytest.raises(ValueError, match="에이전트를 띄울 때"):
             needs.parsed([{"id": "N1", "what": "x", "kind": "secret", "env": launch}], "X1")
     assert needs.ENV.fullmatch("WIKI_AGENT_MANAGED")   # a saved need of that name can still be removed by it
@@ -116,8 +117,8 @@ def test_every_design_prompt_asks_for_needs_in_the_shape_the_server_takes(prompt
         assert "ANTHROPIC_API_KEY" in needs.unready({"oneshot": {}})
         env, hide = needs.agent({"oneshot": {"run": 1}, "repo": "budget"})
         assert env == {} and hide == {"v" * 20: "[N1]"}
-        assert needs.gate_env({}, {}) == {"ANTHROPIC_API_KEY": "v" * 20}
-    assert all(f"`{k}`" in text for k in needs.KINDS) and "for it to run for real" in text
+        assert needs.gate_env({"oneshot": {}}, {}) == {"ANTHROPIC_API_KEY": "v" * 20}
+    assert all(f"`{k}`" in text for k in needs.KINDS) and "agent-managed runtime" in text
 
 
 def test_a_name_a_look_sets_when_it_starts_the_app_is_never_a_secrets():
@@ -198,13 +199,35 @@ def test_a_design_from_before_needs_needs_nothing():
     assert needs.owed(design) == {}
 
 
+def test_tools_use_existing_paths_and_find_new_project_installs_without_owner_input(tmp_path, monkeypatch):
+    tool = {**PYTHON, "what": "rendercli 실행 파일"}
+    design = sheet.parsed(with_needs(tool), "android")
+    spec = {"repo": "budget", "worktree": str(tmp_path), "oneshot": {"design": design}}
+    monkeypatch.setenv("PATH", str(tmp_path))
+    assert needs.shown(spec) == [] and not needs.unready(spec)
+    assert "## 주인이 줄 것" not in needs.section(design)
+    assert json.loads(needs.gate_env(spec, {})["ONESHOT_RUNTIME_TOOLS"]) == {"N3": []}
+    path = tmp_path / "node_modules/.bin" / ("rendercli.exe" if os.name == "nt" else "rendercli")
+    path.parent.mkdir(parents=True)
+    path.touch(mode=0o755)
+    spec["oneshot"]["given"] = {"N3": {**tool, "path": sys.executable}}
+    paths = json.loads(needs.runtime_env(spec)["ONESHOT_RUNTIME_TOOLS"])["N3"]
+    assert list(map(Path, paths)) == [Path(sys.executable), path]
+    path.unlink()
+    tool_record = spec["oneshot"]["given"]["N3"]
+    tool_record["what"] = "다른 도구"
+    assert json.loads(needs.runtime_env(spec)["ONESHOT_RUNTIME_TOOLS"]) == {"N3": []}
+
+
 def test_the_sheet_lists_what_the_owner_gives_but_never_whether_it_is_given(at_r1):
     text = sheet.sheet(specs.load("budget", oneshot.BRANCH))
     assert "## 주인이 줄 것" in text
     assert f"| N1 | 번역 API 키 | 비밀 값 `{ENV}` | X1 | R1 |" in text
     assert "| N4 | 시험용 만화 한 쪽 | 파일 | X1 | R1 |" in text
     shown = oneshot_spec.status("budget")["needs"]
-    assert [(n["id"], n["given"], n["calls"]) for n in shown] == [(i, False, ["X1"]) for i in ("N1", "N2", "N3", "N4")]
+    assert [(n["id"], n["given"], n["calls"]) for n in shown] == [(i, False, ["X1"]) for i in ("N1", "N2", "N4")]
+    owner, agent = text.split("## 에이전트가 준비하고 검증할 것")
+    assert "| N3 |" not in owner and "| N3 |" in agent
 
 
 def test_approval_waits_for_every_need_and_a_secret_reaches_only_credential_manager(at_r1, tmp_path):
@@ -216,7 +239,6 @@ def test_approval_waits_for_every_need_and_a_secret_reaches_only_credential_mana
     value = f"key-{uuid.uuid4().hex}"
     give("N1", value=f" {value}\n")
     give("N2", confirmed=True)
-    give("N3", value=sys.executable)
     shown = give("N4", value=str(sample))
     assert all(n["given"] for n in shown["needs"])
     assert release.secret_read(needs.name("budget", ENV)) == value
@@ -231,7 +253,7 @@ def test_approval_waits_for_every_need_and_a_secret_reaches_only_credential_mana
     ("N1", {"value": "  "}, "2560바이트"),
     ("N1", {"value": "k" * 1281}, "2560바이트"),   # 2,562 bytes as UTF-16
     ("N2", {}, "확인해야"),
-    ("N3", {"value": "no-such-program-anywhere"}, "PATH"),
+    ("N3", {"value": sys.executable}, "에이전트"),
     ("N4", {"value": "relative/page.png"}, "절대 경로"),
     ("N9", {"value": "x"}, "설계에 없는"),
 ])
@@ -369,13 +391,13 @@ def test_what_was_given_can_be_taken_back(at_r1, tmp_path):
 def test_every_gate_the_run_runs_has_each_given_secret_and_the_prompts_name_only_its_variable(at_r1, tmp_path, monkeypatch):
     spec = lambda: specs.load("budget", oneshot.BRANCH)  # noqa: E731
     base = {k: "set" for k in build.TOOLCHAIN}   # the Android toolchain, as this host would have it
-    monkeypatch.setattr(oneshot_android, "build_env", lambda: dict(base))
-    assert ENV not in needs.gate_env(spec(), None) and build.toolchain(spec()) == base   # not given: none
+    monkeypatch.setattr(oneshot_android, "build_env", base.copy)
+    base = {**base, "ONESHOT_RUNTIME_TOOLS": '{"N3": []}'}
+    assert ENV not in needs.gate_env(spec(), None) and build.toolchain(spec()) == base
     sample = tmp_path / "page.png"
     sample.write_bytes(b"x")
     value = f"key-{uuid.uuid4().hex}"
     give("N1", value=value)
-    give("N3", value=sys.executable)
     give("N4", value=str(sample))
     assert build.toolchain(spec()) == {**base, ENV: value} == build.built_env(spec())
     server = needs.gate_env(spec(), None)   # the server's own environment, with the secret on top
@@ -385,8 +407,9 @@ def test_every_gate_the_run_runs_has_each_given_secret_and_the_prompts_name_only
         assert "{needs}" not in text and value not in text and "fake, mock, stub or stand-in" in text
         assert f"- `{ENV}`: N1 번역 API 키, a secret (X1)" in text and f"a file at `{sample.resolve()}`" in text
         assert "N2 번역 서비스 계정, an account the owner has (X1)" in text
+        assert "ONESHOT_RUNTIME_TOOLS" in text and "N3 파이썬 실행 파일 (X1)" in text
     take = needs.take_back("budget", "N1", src())
-    assert take and needs.gate_env(spec(), {"BASE": "server"}) == {"BASE": "server"}   # removed: no gate gets it
+    assert take and needs.gate_env(spec(), {"BASE": "server"}) == {"BASE": "server", "ONESHOT_RUNTIME_TOOLS": '{"N3": []}'}
 
 
 def test_a_run_whose_calls_need_nothing_is_told_so():
@@ -576,7 +599,7 @@ def test_a_build_session_carries_each_given_secret_and_starts_again_when_it_chan
     turned = lambda sid: work.remember(at_r1, "assistant", "끝냈다", session_id=sid, model="claude-opus-5-5")  # noqa: E731
     turned("the conversation before")
     adapter = {"ONESHOT_LISTEN_CONSUMER_MODULE": str(Path(build.__file__).with_name("oneshot_listening.mjs")),
-               "ONESHOT_LISTEN_PYTHON": sys.executable}
+               "ONESHOT_LISTEN_PYTHON": sys.executable, "ONESHOT_RUNTIME_TOOLS": '{"N3": []}'}
     assert Path(adapter["ONESHOT_LISTEN_CONSUMER_MODULE"]).is_file()
     with patch.object(work, "ChatSession", Chat), patch.dict(work._sessions, clear=True):
         first = work.session(at_r1, "opus", "low")

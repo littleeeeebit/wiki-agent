@@ -30,7 +30,7 @@ on.
 
 No outside call in the tests is a fake, mock, stub or stand-in. A call
 that leaves the app is made for real, against the service itself, with what
-the owner gave for it:
+the following dependencies provide:
 
 {needs}
 

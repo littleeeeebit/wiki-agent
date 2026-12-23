@@ -18,7 +18,7 @@ application inside each test body, so tests can run before implementation.
 
 Nothing in the tests is a fake, mock, stub or stand-in of anything. A call
 that leaves the server is made for real, against the service itself, with what
-the owner gave for it:
+the following dependencies provide:
 
 {needs}
 

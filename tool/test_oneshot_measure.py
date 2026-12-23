@@ -48,13 +48,16 @@ else:
 (out / "clips").mkdir()
 (out / "clips" / "sample.wav").write_bytes(b"RIFF")
 (out / "report.json").write_text(json.dumps(report, ensure_ascii=False), encoding="utf-8")
+print("used", key)
+'''
+CHAPTER_REPORT = '''
 eid = os.environ["ONESHOT_EPISODE"]
 stage = out / "stages" / eid / "intermediate"
 stage.mkdir(parents=True, exist_ok=True)
 (stage / "sample.json").write_text(json.dumps(eid))
 (out / "chapters.json").write_text(json.dumps(dict(chapters=[dict(id=eid, ok=True)])))
-print("used", key)
 '''
+SCRIPT += CHAPTER_REPORT
 KEY = "sk-measure-" + "7" * 20
 WRONG = "wrong-" + "8" * 16   # a key the stand-in's service refuses
 
@@ -583,6 +586,15 @@ def test_ordered_tracks_follow_the_running_approval_and_preserve_prior_approval(
     assert evaluation_view(o, plan, live)["tracks"][1]["status"] == "needs_owner"
 
 
+def test_measurement_cannot_delegate_runtime_setup_to_the_owner(plan_only):
+    tree, plan, s = plan_only
+    tool = {"kind": "tool", "id": "N1", "what": "FFmpeg 및 FFprobe 실행 파일"}
+    s["oneshot"]["design"]["outside"] = [{"id": "X1", "needs": [tool]}]
+    for name in ("FFMPEG_PATH", "AUDIO_VENV", "MODEL_DIR", "RENDERER_EXE"):
+        with pytest.raises(ValueError, match="에이전트"):
+            measure.checked({**plan, "inputs": [{**plan["inputs"][0], "env": name}]}, s, tree)
+
+
 def test_the_plan_names_each_step_its_copied_value_and_every_outside_call(plan_only):
     tree, plan, s = plan_only
     assert measure.checked(plan, s, tree)["inputs"][1]["env"] == ENV
@@ -597,7 +609,7 @@ def test_the_plan_names_each_step_its_copied_value_and_every_outside_call(plan_o
         measure.checked(blind, s, tree)
     with pytest.raises(ValueError, match="health"):
         measure.checked({**plan, "serve": {**plan["serve"], "health": "http://example.com/health"}}, s, tree)
-    for name in ("PATH", "TMP", "TEMP", "TMPDIR", "PYTHONUNBUFFERED", "PSMODULEPATH",   # the launcher sets these
+    for name in ("PATH", "TMP", "TEMP", "TMPDIR", "PYTHONUNBUFFERED", "PSMODULEPATH", "ONESHOT_RUNTIME_TOOLS",
                  "PWD", "IFS", "OPTIND", "PPID", "SHLVL", "POSIXLY_CORRECT", "BASH_ENV", "BASH_VERSION"):   # and sh's
         with pytest.raises(ValueError, match="띄우는 쪽이 정하는"):
             measure.checked({**plan, "inputs": [{**plan["inputs"][1], "env": name}]}, s, tree)
@@ -648,6 +660,33 @@ def test_excluded_calls_allows_design_backed_exclusions_and_rejects_unbacked_or_
     for bad, pat in bad_cases:
         with pytest.raises(ValueError, match=pat):
             measure.checked({**valid, "excluded_calls": bad}, s, tree)
+
+
+@pytest.mark.skipif(not all(shutil.which(n) for n in ("ffmpeg", "ffprobe")), reason="requires FFmpeg and FFprobe")
+def test_measurement_uses_discovered_binaries_without_owner_paths(at_measure):
+    tree, _ = at_measure
+    design = o()["design"]
+    design["outside"] = [{"id": "X1", "needs": [{"id": "N1", "kind": "tool", "what": "FFmpeg 및 FFprobe 실행 파일"}]}]
+    plan = json.loads((tree / ".wiki/measure.json").read_text(encoding="utf-8"))
+    plan["inputs"] = []
+    plan["metrics"][0]["calls"] = ["X1"]
+    write(tree, ".wiki/measure.json", json.dumps(plan, ensure_ascii=False))
+    write(tree, "measure.py", '''
+import json, os, pathlib, subprocess, sys
+out = pathlib.Path(sys.argv[1])
+tools = {pathlib.Path(p).stem.lower(): p for p in json.loads(os.environ["ONESHOT_RUNTIME_TOOLS"])["N1"]}
+wav = out / "clips" / "sample.wav"
+wav.parent.mkdir()
+subprocess.run([tools["ffmpeg"], "-v", "error", "-y", "-f", "lavfi", "-i", "sine=duration=1", str(wav)], check=True)
+probe = subprocess.check_output([tools["ffprobe"], "-v", "error", "-show_entries", "stream=duration", "-of", "json", str(wav)])
+duration = float(json.loads(probe)["streams"][0]["duration"])
+(out / "report.json").write_text(json.dumps({"metrics": {"total_ok": duration == 1}}))
+''' + CHAPTER_REPORT)
+    git(tree, "commit", "-am", "exercise runtime tools")
+    oneshot_spec.saved("budget", oneshot={"built_head": git(tree, "rev-parse", "HEAD"), "design": design})
+    measure.measure("budget", "owner")
+    run = o()["measures"][-1]
+    assert run["status"] == "owner" and run["metrics"][0]["ok"]
 
 
 def test_a_measurement_runs_the_backend_and_its_script_with_the_inputs_and_the_owner_approves(at_measure):

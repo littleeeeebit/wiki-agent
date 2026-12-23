@@ -596,7 +596,8 @@ def session(path: Path, model: str, effort: str, fast: bool = False, role: str |
     read_roots = _session_roots(path, repo, spec, gemini, ui_adopt.adopted_dir(spec), specs.attachment_dir(spec))
     # A oneshot's session carries the owner's secrets, and starts again when they change (`oneshot_needs.agent`).
     secrets, hide = oneshot_needs.agent(spec)
-    env = {**release_repair.unshared(spec).get("env", {}), **secrets, **({SECRETS_HELD: "1"} if hide else {}),
+    programs = oneshot_needs.runtime_env(spec) if (spec or {}).get("oneshot") else {}
+    env = {**release_repair.unshared(spec).get("env", {}), **programs, **secrets, **({SECRETS_HELD: "1"} if hide else {}),
            **(oneshot_listening.adapter_env() if (spec or {}).get("oneshot") else {}), **({"WIKI_AGENT_ROLE": role} if role else {})}
     key = str(path)
     bypass = settings()["bypass"]

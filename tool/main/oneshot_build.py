@@ -512,8 +512,8 @@ def tools_text(o: dict) -> str:
     return ("The PC app's build declared these host programs, and they are the only ones its commands may start. "
             "Every command you give the server (`command`, and any after it) names its program first: one of "
             "these, or a file inside this worktree that the project holds or builds, such as `gradlew.bat` or "
-            "`scripts/test.ps1`. A command starting any other program is refused and nothing runs. Install "
-            f"nothing; if a tool is missing, say so in your answer.\n\n{names}\n")
+            "`scripts/test.ps1`. A command starting any other program is refused and nothing runs. "
+            f"Do not install or change host build tools. Project runtime setup stays local.\n\n{names}\n")
 
 
 def owner() -> object:

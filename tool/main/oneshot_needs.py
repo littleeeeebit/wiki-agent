@@ -1,10 +1,9 @@
-"""What the owner gives an outside call: checked on the design, kept where each kind belongs, and every one given
-before R1 may be approved.
+"""Outside call dependencies. Only owner inputs block R1. The build provisions runtime tools.
 
 `docs/plans/oneshot/11-real-outside.md` ("11a1", "11b1") is the design. A `secret` lives in Windows Credential Manager under
 `wiki-agent/oneshot/<repo>/<env>`, never in the spec, the record, an answer or an error; it stays there for the
 repository's next run until the owner removes it, which they can at any stage, since the store itself lists what
-it holds (`kept`). The other kinds are kept in the spec's `oneshot.given` with the `what` they were given for, so a
+it holds (`kept`). Accounts and files are kept in the spec's `oneshot.given` with the `what` they were given for, so a
 redesign that changes what a need is asks for it again. Giving or removing a need names the sheet it was made on.
 
 The tests and the build are told every need (`told`), and every gate the server runs for the run has each given
@@ -38,7 +37,7 @@ NID = re.compile(r"N[1-9]\d*")
 ENV = re.compile(r"[A-Z][A-Z0-9_]*")
 # Reserved launch settings cannot be declared as product secrets.
 LAUNCH = re.compile(r"WIKI_AGENT_.*|ORCA_.*|RELEASE_KEY_PASSWORD|ANTHROPIC_.*|CLAUDE_.*|DEEPSEEK_API_KEY|"
-                    r"CODEX_.*|ONESHOT_LISTEN_.*|ONESHOT_AGENT_DIR")
+                    r"CODEX_.*|ONESHOT_LISTEN_.*|ONESHOT_AGENT_DIR|ONESHOT_RUNTIME_TOOLS")
 # Product SDKs and agent CLIs share these names. Only server-run checks get the project's values.
 GOOGLE_KEYS = {"GEMINI_API_KEY", "GOOGLE_API_KEY"}
 GATE_ONLY = {"OPENAI_API_KEY", *GOOGLE_KEYS}
@@ -110,13 +109,16 @@ def section(design: dict) -> list[str]:
 
     if not (needs := owed(design)):
         return []
-    lines = ["", "## 주인이 줄 것", "", "| id | 줄 것 | 종류 | 쓰는 호출 | 그 호출의 요구 |", "| --- | --- | --- | --- | --- |"]
+    owner, agent = [], []
     for nid, (n, calls) in needs.items():
         reqs = sorted({d for x in calls for d in x["depends_on"] if sheet.RID.fullmatch(d)}, key=lambda r: int(r[1:]))
         kind = KINDS[n["kind"]] + (f" `{n['env']}`" if n.get("env") else "")
+        lines = agent if n["kind"] == "tool" else owner
         lines.append(f"| {nid} | {sheet._cell(n['what'])} | {kind} | {', '.join(x['id'] for x in calls)} | "
                      f"{', '.join(reqs) or '없음'} |")
-    return lines
+    header = ["", "| id | 항목 | 종류 | 쓰는 호출 | 그 호출의 요구 |", "| --- | --- | --- | --- | --- |"]
+    return (["", "## 주인이 줄 것", *header, *owner] if owner else []) + (
+        ["", "## 에이전트가 준비하고 검증할 것", *header, *agent] if agent else [])
 
 
 def name(repo: str, env: str) -> str:
@@ -143,7 +145,7 @@ def gate_only(env: str) -> bool:
 
 
 def shown(spec: dict) -> list[dict]:
-    """Every need with the calls that need it and whether it is given, for the screen; never a secret's value."""
+    """Owner inputs and the calls that need them. Never a secret's value."""
 
     o = spec["oneshot"]
     kept = o.get("given") or {}
@@ -151,7 +153,7 @@ def shown(spec: dict) -> list[dict]:
              "leaked": nid in marked(o), "unsure": nid in unsure(o) - marked(o),
              "launch": gate_only(n.get("env") or ""),
              "started": [sheet.KIND_NAMES[k] for k in kept_from(spec, n.get("env") or "")]}
-            for nid, (n, calls) in owed(o.get("design") or {}).items()]
+            for nid, (n, calls) in owed(o.get("design") or {}).items() if n["kind"] != "tool"]
 
 
 def missing(spec: dict) -> list[dict]:
@@ -242,11 +244,38 @@ def launchable(spec: dict) -> str:
     return ""
 
 
+def runtime_env(spec: dict) -> dict[str, str]:
+    """Resolve executable candidates each launch. Models, services and login still need real checks."""
+    o = spec["oneshot"]
+    found = {}
+    search = os.environ.get("PATH", os.defpath)
+    if spec.get("worktree"):
+        tree = Path(spec["worktree"])
+        local = [tree / ".venv" / ("Scripts" if os.name == "nt" else "bin"), tree / "node_modules/.bin"]
+        search = os.pathsep.join([*(str(p) for p in local if p.is_dir()), search])
+    for nid, (n, _) in owed(o.get("design") or {}).items():
+        if n["kind"] != "tool":
+            continue
+        previous = (o.get("given") or {}).get(nid) or {}
+        paths = []
+        if previous.get("path") and held(spec["repo"], n, previous):
+            paths.append(previous["path"])
+        # Legacy labels may name several programs. Look up bare names only, never execute design text.
+        names = re.findall(r"(?<![\w.-])[a-z][\w.-]{0,47}\w(?![\w.-])", n["what"], re.I | re.ASCII)
+        for command in dict.fromkeys(names[:16]):
+            if (match := shutil.which(command, path=search)) and os.path.isabs(match):
+                paths.append(match)  # Keep venv symlinks intact.
+        found[nid] = list(dict.fromkeys(paths))
+    return {"ONESHOT_RUNTIME_TOOLS": json.dumps(found, ensure_ascii=False)} if found else {}
+
+
 def gate_env(spec: dict, env: dict | None, strict: bool = False) -> dict | None:
     """`env`, the server's own when `None`, with every given secret set. A secret the design names but the store
     does not hold is removed, so a variable of that name the server happens to have never stands in for it.
     `strict`: a store that cannot be read raises `ValueError` (`_given`)."""
 
+    if programs := runtime_env(spec):
+        env = {**(os.environ if env is None else env), **programs}
     if not (declared := {n["env"].upper() for _, n in secret_needs(spec)}):
         return env
     drop = declared | server_only(declared, [])
@@ -350,7 +379,8 @@ def leaked(path: Path, spec: dict, hide: dict | None, final: str, last: bool = F
     refused = still_tainted(path, spec_of(spec["repo"]), covered=d)
     if not found:
         return refused
-    every, rows = list(hide), list(owed(spec["oneshot"].get("design") or {}).items())
+    every, rows = list(hide), [(i, row) for i, row in owed(spec["oneshot"].get("design") or {}).items()
+                               if row[0]["kind"] != "tool"]
 
     def ref(label: str) -> str:
         """The need as the sheet names it, each one unique there: the first of `[id]`, its variable and its row
@@ -612,11 +642,10 @@ def rotated(spec: dict | None, env: dict, rows: list[dict]) -> str | None:
 
 
 def told(spec: dict) -> str:
-    """The needs as the tests and the build read them: a secret by its variable, a program or a file by the path
-    it was given at, an account by what it is. Never a secret's value."""
+    """Owner inputs without secret values, followed by the runtime setup assigned to the agent."""
 
     given = spec["oneshot"].get("given") or {}
-    lines = []
+    lines, tools = [], []
     for nid, (n, calls) in owed(spec["oneshot"].get("design") or {}).items():
         uses = ", ".join(x["id"] for x in calls)
         if n["kind"] == "secret" and gate_only(n["env"]):
@@ -627,10 +656,22 @@ def told(spec: dict) -> str:
                          f"screen check sets `{n['env']}` itself, so the app runs there without it ({uses})")
         elif n["kind"] == "secret":
             lines.append(f"- `{n['env']}`: {nid} {n['what']}, a secret ({uses})")
-        elif n["kind"] in ("tool", "file") and (path := (given.get(nid) or {}).get("path")):
-            lines.append(f"- {nid} {n['what']}, a {'program' if n['kind'] == 'tool' else 'file'} at `{path}` ({uses})")
+        elif n["kind"] == "tool":
+            tools.append(f"- {nid} {n['what']} ({uses})")
+        elif n["kind"] == "file":
+            lines.append(f"- {nid} {n['what']}, a file at `{(given.get(nid) or {}).get('path', '')}` ({uses})")
         else:
             lines.append(f"- {nid} {n['what']}, an account the owner has ({uses})")
+    if tools:
+        lines.extend(["", "Runtime dependencies you must provision and verify for the calls in scope:", *tools,
+                      "The server supplies ONESHOT_RUNTIME_TOOLS as JSON mapping need IDs to candidate executable "
+                      "paths in your session, gates and measurement. Resolve them again on the target machine. An empty list "
+                      "means you must discover or provision the dependency. Never ask the owner for tool paths, "
+                      "installations, model files or virtual environments, including in measurement inputs. "
+                      "Implement reproducible setup in the project. Reuse existing installations and shared weights "
+                      "read-only. Pin and verify missing dependencies in managed storage within download limits. "
+                      "Respect authentication, license consent and host tool restrictions. Exercise the real call "
+                      "and fix setup on failure. A path or a skipped test is not evidence of a successful call."])
     return "\n".join(lines) or "- No design needs. Check the committed measurement plan for separate inputs."
 
 
@@ -805,9 +846,7 @@ def give(repo: str, nid: str, body: Given) -> dict:
                 raise HTTPException(400, "계정이 있다고 확인해야 한다")
             kept = {}
         elif n["kind"] == "tool":
-            if not (found := shutil.which(value) if value else None):
-                raise HTTPException(400, "그 프로그램을 PATH 에서 찾지 못했다 — 설치한 뒤 다시 넣어라")
-            kept = {"path": str(Path(found).resolve())}
+            raise HTTPException(409, "실행 도구는 에이전트가 준비합니다.")
         else:
             if not value or not Path(value).is_absolute() or not Path(value).is_file():
                 raise HTTPException(400, "그 경로에 파일이 없다 — 파일의 절대 경로를 넣어라")
