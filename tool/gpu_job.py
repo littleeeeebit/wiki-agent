@@ -417,7 +417,8 @@ def wrapped(command: str, dialect: str, session: dict, host: str, given: dict, p
     python, runner = Path(sys.executable).as_posix(), (HERE / "gpu_run.py").as_posix()
     if " " in runner:   # the marker `background_left` reads then needs the result's background start instead
         runner = quoted(runner, dialect)
-    flags = [f"--session {session['pid']}:{session['created']}", f"--dialect {dialect}"]
+    flags = [f"--session {session['pid']}:{session['created']}", f"--dialect {dialect}",
+             f"--protocol {gpu_queue.PROTOCOL}"]
     if host == "codex":
         flags.append("--codex")
         if given.get("sandbox_permissions") == "require_escalated":

@@ -94,6 +94,56 @@ def test_legacy_exclusive_blocks_both_directions_despite_headroom(queue, tmp_pat
     assert order == [waiting] and not raised
 
 
+def test_a_legacy_launcher_without_version_metadata_drains_new_grants(queue):
+    release, order, lines = threading.Event(), [], Lines()
+    legacy, errors = background("legacy", hold=release, order=order, version=None)
+    until(lambda: (queue / "queue" / "1.who").exists())
+    assert "version" not in json.loads((queue / "queue" / "1.who").read_text(encoding="utf-8"))
+    newer, newer_errors = background("new", order=order, lines=lines,
+                                     request=gpu_queue.Request(compute="none", cpu=0))
+    until(lambda: any("protocol" in line for line in lines))
+    assert order == ["legacy"]   # conservative serial compatibility until the older holder drains
+    assert json.loads((queue / "queue" / "2.who").read_text(encoding="utf-8"))["version"] == gpu_queue.PROTOCOL
+    release.set()
+    legacy.join(30)
+    newer.join(30)
+    assert order == ["legacy", "new"] and not errors and not newer_errors
+
+
+def test_a_version_switch_or_rollback_drains_holders_in_the_same_namespace(queue):
+    names = gpu_queue.names(queue)
+    release, order, lines = threading.Event(), [], Lines()
+    old, first = background("v1", hold=release, order=order, version=1)
+    until(lambda: (queue / "queue" / "1.who").exists())
+    assert json.loads((queue / "queue" / "1.who").read_text(encoding="utf-8"))["version"] == 1
+    new, second = background("v2", order=order, lines=lines, request=gpu_queue.Request(compute="none", cpu=0))
+    until(lambda: any("protocol" in line for line in lines))
+    assert order == ["v1"] and gpu_queue.names(queue) == names
+    assert {p.name for p in queue.iterdir() if p.is_dir()} == {"grants", "queue"}   # one namespace, never two
+    release.set()
+    old.join(30)
+    new.join(30)
+    assert order == ["v1", "v2"] and not first and not second
+
+
+def test_a_downgraded_grant_admits_no_new_conflicting_grant(queue):
+    with gpu_queue.held("verified", request=gpu_queue.Request(compute="none", cpu=0), say=Lines()) as holder:
+        order = []
+        beside, beside_errors = background("beside", request=gpu_queue.Request(compute="exclusive", cpu=0), order=order)
+        beside.join(30)
+        assert order == ["beside"] and not beside_errors   # a `compute: none` grant holds no compute device
+        holder.require_exclusive()
+        for path in (queue / "grants" / "1.json", queue / "queue" / "1.who"):
+            assert json.loads(path.read_text(encoding="utf-8"))["request"]["compute"] == "unknown"
+        lines, blocked = Lines(), []
+        thread, raised = background("gpu", request=gpu_queue.Request(compute="exclusive", cpu=0), order=blocked,
+                                    lines=lines)
+        until(lambda: any("exclusive compute" in line for line in lines))
+        assert blocked == []   # the downgraded grant now holds the compute device: no conflicting grant
+    thread.join(30)
+    assert blocked == ["gpu"] and not raised
+
+
 def test_safe_metadata_and_grant_before_ack_cancellation(queue):
     halt, pending, acknowledge = threading.Event(), threading.Event(), threading.Event()
     ran = []

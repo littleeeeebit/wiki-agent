@@ -11,6 +11,7 @@ import tempfile
 import threading
 import time
 
+import gpu_profile
 from common import masked, process, shell
 from common.budget import Budget
 
@@ -199,6 +200,7 @@ def _captured(cmd, cwd, halt, env, deadline, owned_jobs, kill, output, reader=No
         job = owned_job.Job()
         try:
             root = job.start(argv, cwd, env, desktop, output)
+            gpu_profile.root(root["pid"])
 
             def wait(timeout):
                 code = job.code(root, wait_ms=int(timeout * 1000))
@@ -225,6 +227,7 @@ def _captured(cmd, cwd, halt, env, deadline, owned_jobs, kill, output, reader=No
                 proc.wait(timeout=1)
                 raise OSError("Cannot own the verification process tree")
             process.resumed(proc)
+            gpu_profile.root(proc.pid)
             code, cut = monitor(proc.pid, proc.wait)
             if cut and proc.returncode is None:
                 process.killed(job) if job else kill(proc)

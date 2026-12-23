@@ -21,6 +21,7 @@ from . import oneshot_build, oneshot_measure_app as product, oneshot_spec, specs
 from .oneshot_eval_view import SMOKE_DONE as DONE, SMOKE_KEYS as LAST_KEYS
 
 import gpu_queue
+import gpu_profile
 
 SID = re.compile(r"[a-z][a-z0-9_]{0,40}")
 MAX_MINUTES = 60
@@ -111,9 +112,11 @@ def stages(path, run, spec, plan, env, hide, halt) -> str:
         LAST_KEYS[folder] = (head, revision, dict(zip((s["id"] for s in smoke["stages"]), stage_keys)))
         data = product.folder(spec) / "data"
         data.mkdir(parents=True, exist_ok=True)
-        with gpu_queue.launched("smoke", halt, say=lambda line: specs.note(run, line), **smoke.get("resources", {})):
+        with gpu_queue.launched("smoke", halt, say=lambda line: specs.note(run, line),
+                                ram_gb=smoke.get("resources", {}).get("ram_gb")):
             given = folder / "input" / input_key[:16]
-            if why := step(path, run, o, env, hide, halt, "input", smoke["input"]["command"], given, {}, 30):
+            if why := step(path, run, o, env, hide, halt, "input", smoke["input"]["command"], given, {}, 30,
+                           (spec["repo"], "smoke.input", head, smoke["input"].get("resources", {}))):
                 return why
             before = given
             for s, key in zip(smoke["stages"], stage_keys):
@@ -121,7 +124,8 @@ def stages(path, run, spec, plan, env, hide, halt) -> str:
                 if (out / DONE).is_file():
                     specs.note(run, f"스모크 {s['id']}: 바뀐 것이 없어 앞선 결과를 다시 쓴다")
                 elif why := step(path, run, o, env, hide, halt, s["id"], s["command"], out,
-                                 {"{in}": before, "{data}": data}, s["minutes"]):
+                                 {"{in}": before, "{data}": data}, s["minutes"],
+                                 (spec["repo"], f"smoke.{s['id']}", head, s.get("resources", {}))):
                     return why
                 for old in (out.parent.iterdir() if out.parent.is_dir() else ()):
                     if old != out:
@@ -136,18 +140,23 @@ def stages(path, run, spec, plan, env, hide, halt) -> str:
 
 
 def step(path: Path, run, o: dict, env: dict, hide: dict, halt, name: str, command: str, out: Path,
-         places: dict[str, Path], minutes: int) -> str:
-    """One run of `command` into `out`, kept only when it passes; the input is made once and kept likewise."""
+         places: dict[str, Path], minutes: int, scope=("", "smoke", "", None)) -> str:
+    """One run of `command` into `out`, kept only when it passes; the input is made once and kept likewise. The
+    run is profiled under `scope`: (repo, phase, head, effective resources)."""
 
     if (out / DONE).is_file():
         return ""
     shutil.rmtree(out, ignore_errors=True)
     out.mkdir(parents=True)
+    repo, phase, head, resources = scope
+    fingerprint = gpu_profile.fingerprint(command=command, head=head, cwd=str(path))
     for place, where in {"{out}": out, **places}.items():
         command = command.replace(place, oneshot_build.literal(where.as_posix()))
     specs.note(run, f"스모크 {name}: 실행한다")
-    code, said, cut = specs.gate(oneshot_build.run_as(command, o, path), path, halt, env=env, timeout=math.inf,
-                                 idle=minutes * 60, hide=hide)
+    with gpu_profile.watch(repo, phase, fingerprint, resources=resources) as prof:
+        code, said, cut = specs.gate(oneshot_build.run_as(command, o, path), path, halt, env=env, timeout=math.inf,
+                                     idle=minutes * 60, hide=hide)
+        prof.bounded = not (cut or code or halt.is_set())
     (out / "smoke.log").write_text(said or "", encoding="utf-8")
     if cut or code or halt.is_set():
         return (f"스모크 실패 — {name}: " + (cut or f"명령이 {code} 로 끝났다") +

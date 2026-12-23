@@ -15,6 +15,7 @@ from pydantic import BaseModel
 
 import disk_guard
 import gpu_queue
+import gpu_profile
 import owner_data
 from common import masked
 
@@ -116,7 +117,7 @@ def artifact(repo: str, n: int, artifact_id: str) -> FileResponse:
     return FileResponse(file, filename=file.name, media_type="application/octet-stream")
 
 
-def execute(tree, o, raw, entry, halt, env, hide, guards):
+def execute(tree, o, raw, entry, halt, env, hide, guards, repo=""):
     def tripped(kind, why):
         guards["disk"] = why
         halt.flag()
@@ -125,11 +126,15 @@ def execute(tree, o, raw, entry, halt, env, hide, guards):
     caches = disk_guard.shared_cache_roots()
     disk = disk_guard.DiskWatch([tree, raw, *caches], tree, caches, on_trip=tripped)
     watch = oneshot_owner_data.measured(tree)
+    resources = entry.get("resources", {})
+    fingerprint = gpu_profile.fingerprint(command=entry["command"], head=o.get("built_head") or "", cwd=str(tree))
     try:
         disk.start()
-        with gpu_queue.launched("pre-measure", halt, ram_gb=entry.get("resources", {}).get("ram_gb")):
+        with gpu_queue.launched("pre-measure", halt, ram_gb=resources.get("ram_gb")), \
+                gpu_profile.watch(repo, f"pre_measure.{entry['id']}", fingerprint, resources=resources) as prof:
             code, _, cut = specs.gate(command, tree, halt, env=env, timeout=math.inf,
                                       idle=entry["minutes"] * 60, hide=hide, log=raw / LOG)
+            prof.bounded = not cut and not code and not halt.is_set()
     finally:
         try:
             if why := owner_data.reason(watch.close()):
@@ -244,7 +249,7 @@ def evaluate(repo, store, halt, entry, record, env, hide, previous):
 
     def run(_, spec, tree):
         nonlocal exit_code
-        cut, exit_code = execute(tree, spec["oneshot"], raw, entry, halt, env, hide, guards)
+        cut, exit_code = execute(tree, spec["oneshot"], raw, entry, halt, env, hide, guards, repo)
         errors.append(cut)
         return lambda: None
 

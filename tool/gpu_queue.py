@@ -3,6 +3,10 @@
 The original no-share place and stop event live through teardown. The queue mutex guards publication,
 never sampling or execution. A legacy launcher sees both the place and a fail-closed holder marker until
 the last durable grant is settled. Existing callers retain serial FIFO admission.
+
+Every ticket and grant names the protocol it was written under (`PROTOCOL`). A launcher without version
+metadata — an older launcher — or one of another protocol keeps the queue conservative: no new grant is issued
+until those active holders drain, all in the one `Local\\wiki-agent-gpu` namespace and the one queue folder.
 """
 
 from __future__ import annotations
@@ -25,6 +29,7 @@ import native_process
 
 HUB = Path(__file__).resolve().parent.parent
 POLL = 0.5   # seconds between looks at the queue and at a note's processes: a pace, never a limit
+PROTOCOL = 2   # the queue's ticket protocol; a launcher without version metadata is an older one that drains
 BYPASSES, AGING = 3, 120
 PHASES = {"agent", "measure", "smoke", "serve_check", "pre-measure", "T156"}
 MARKER = {"inconclusive": True, "proof": {"reasons": ["scheduler grants pending in gpu/grants"]}}
@@ -428,7 +433,7 @@ def _ticket(record, n):
     Request(**request)
     if (record["ticket"] != n or type(record["serial"]) is not bool or type(record["floor"]) is not bool
             or type(record["bypasses"]) is not int or record["bypasses"] < 0 or not math.isfinite(record["since"])
-            or not _valid(record["holder"])):
+            or not _valid(record["holder"]) or "version" in record and type(record["version"]) is not int):
         raise ValueError
     return record
 
@@ -440,7 +445,14 @@ def _read(path):
     return data
 
 
-def _places(folder):
+def _version(record) -> int | None:
+    """The protocol a record was written under; None for a launcher that carries no version metadata."""
+
+    value = record.get("version") if isinstance(record, dict) else None
+    return value if type(value) is int else None
+
+
+def _places(folder, own=PROTOCOL):
     tickets = {}
     queue = folder / "queue"
     for path in sorted(queue.iterdir(), key=lambda p: int(p.name) if p.name.isdigit() else 0):
@@ -455,7 +467,11 @@ def _places(folder):
             who.unlink(missing_ok=True)
         elif state == "live":
             n, record = int(path.name), _read(who)
-            tickets[n] = _ticket(record, n) if "ticket" in record else None  # pre-scheduler launcher
+            version = _version(record)
+            if "ticket" not in record or version is not None and version != own:
+                tickets[n] = None   # a pre-scheduler launcher, or another protocol's: never parsed as ours
+            else:
+                tickets[n] = _ticket(record, n)
         else:
             raise ValueError(f"{path} ({state})")
     return tickets
@@ -506,13 +522,15 @@ class Holder:
     `None` only when the launch may go."""
 
     def __init__(self, label: str, watch=(), halt=None, floor: bool = True, say=print, ahead=None, who: dict | None = None,
-                 ram_gb: float | None = None, vram_gb: float | None = None, request: Request | None = None):
+                 ram_gb: float | None = None, vram_gb: float | None = None, request: Request | None = None,
+                 version: int | None = PROTOCOL):
         if why := joinable():
             raise Refused(why)
         if request is not None and (ram_gb is not None or vram_gb is not None):
             raise Refused("specify memory requirements once")
         self.serial = request is None
         self.request = request or Request(ram_gb=ram_gb or 0, vram_gb=vram_gb or 0)
+        self.version = version
         self.label, self.watch, self.halt, self.use_floor = label, list(watch), halt, floor
         self.say, self.ahead_to, self.who = say, ahead, who or {}
         self.folder = home()
@@ -526,6 +544,7 @@ class Holder:
         self.noted = False
         self.root_identity, self.proof, self.members = None, None, []
         self.unwritten = False
+        self._record_lock = threading.Lock()   # one writer of this holder's record, from any of its threads
         self.me = native_process.identity(os.getpid())
         if not _valid(self.me):
             raise Refused("cannot identify the queue participant")
@@ -537,7 +556,8 @@ class Holder:
         session = _identity(self.who["session"]) if _valid(self.who.get("session")) else None
         return {"ticket": counter, "holder": self.me, "owner": owner, "session": session,
                 "serial": self.serial, "request": asdict(self.request), "floor": self.use_floor,
-                "since": time.monotonic(), "bypasses": 0}
+                "since": time.monotonic(), "bypasses": 0,
+                **({"version": self.version} if self.version is not None else {})}
 
     # The waits. `_wait` returns the index of the first of `handles` signalled, abandoned counted as signalled,
     # or `None` once `seconds` pass; a watched handle or the halt raises `Stopped` first.
@@ -649,17 +669,23 @@ class Holder:
         try:
             legacy = _note(path, legacy=True)
             path = self.folder / "queue"
-            tickets = _places(self.folder)
-            grants = {}
+            tickets = _places(self.folder, self.version)
+            grants, holders = {}, {}
             for path in self.grants.iterdir():
                 if path.suffix == ".json":
+                    raw = _read(path)
+                    version = _version(raw)
+                    if version is not None and version != self.version:   # another protocol's: drains, never parsed
+                        holders[int(path.stem) if path.stem.isdigit() else -1] = version
+                        continue
                     grant = _note(path)
                     n = grant["ticket"]
                     if path.name != f"{n}.json" or n in tickets and (
                             not tickets[n] or tickets[n] != {k: grant[k] for k in tickets[n]}):
                         raise ValueError
                     grants[n] = grant
-            return tickets, grants, legacy, (self.folder / "next").read_bytes()
+                    holders[n] = version
+            return tickets, grants, legacy, (self.folder / "next").read_bytes(), holders
         except (OSError, ValueError, KeyError, TypeError, Refused, OverflowError) as error:
             raise ValueError(f"GPU queue stopped: {INCONCLUSIVE}: {path} ({error})") from None
 
@@ -677,9 +703,16 @@ class Holder:
             self.marker.unlink(missing_ok=True)
         return pending
 
-    def _select(self, tickets, grants, pending, found, reserved, cores):
+    def _select(self, tickets, grants, pending, found, reserved, cores, holders):
         ahead = sum(n < self.counter for n in tickets)
         waiters = {n: t for n, t in tickets.items() if n not in grants and t is not None}
+        # An active holder of another protocol — an older launcher carries no version metadata — keeps the queue
+        # conservative until it drains. A waiting ticket of another version is not a holder: it takes its turn
+        # behind those ahead of it, as FIFO orders places.
+        drain = sorted(n for n, version in holders.items() if n != self.counter and version != self.version)
+        if drain:
+            reason = f"protocol {self.version} drains {len(drain)} incompatible holder(s)"
+            return reason, reason, ahead
         winner, reasons, bypass = _scan(waiters, grants, found, reserved, cores)
         proposed = reasons.get(self.counter, "grant" if winner == self.counter else "earlier ready")
         if self._serial_wait(tickets, grants, ahead):
@@ -714,7 +747,7 @@ class Holder:
     def _commit(self, snapshot, found, reserved, cores, exits, legacy_wait):
         if self._snapshot() != snapshot or not 0 <= time.time() - found["at"] < machine.KEEP:
             return None
-        tickets, grants, legacy, _ = snapshot
+        tickets, grants, legacy, _, holders = snapshot
         if not tickets.get(self.counter):
             raise Refused("lost queue ticket")
         count = len(grants)
@@ -729,7 +762,7 @@ class Holder:
                     return legacy_wait, "legacy holder", 0
                 self.marker.unlink(missing_ok=True)
             self._wait([], 0)
-            return self._select(tickets, grants, pending, found, reserved, cores)
+            return self._select(tickets, grants, pending, found, reserved, cores, holders)
         finally:
             K.ReleaseMutex(self.lease)
 
@@ -748,7 +781,7 @@ class Holder:
 
     def _attempt(self, cores):
         snapshot = self._locked(self._snapshot)
-        tickets, grants, legacy, _ = snapshot
+        tickets, grants, legacy, _, _holders = snapshot
         exits = {n: _pending(self.grants / f"{n}.json", grant) for n, grant in grants.items() if n not in tickets}
         legacy_wait = _pending(self.marker, legacy) if legacy and legacy != MARKER else ""
         found, reserved = _sample(grants)
@@ -783,6 +816,9 @@ class Holder:
             if reason == "legacy exclusive":
                 line = f"GPU 대기 중 — 앞에 {ahead}개 (place {self.counter})"
                 card = ahead or "GPU를 지금 쓰는 작업이 끝나기를 기다린다"
+            elif reason.startswith("protocol "):
+                line = f"GPU 대기 중 — {reason}"
+                card = "다른 프로토콜 버전의 작업이 끝나기를 기다린다 — " + reason
             elif "RAM free" in reason or "RAM unavailable" in reason:
                 line = f"GPU job waits for free memory: {reason}"
                 card = f"남는 메모리를 기다린다 — {reason}"
@@ -799,9 +835,52 @@ class Holder:
             self.ahead_to(what)
 
     def _write_note(self, processes: list[dict], inconclusive: bool = False) -> None:
-        _save(self.note, {**self.ticket, "root": self.root_identity, "processes": [_identity(p) for p in processes],
-                          "inconclusive": inconclusive, "proof": proven(self.proof)})
+        with self._record_lock:
+            _save(self.note, {**self.ticket, "root": self.root_identity, "processes": [_identity(p) for p in processes],
+                              "inconclusive": inconclusive, "proof": proven(self.proof)})
         self.noted = True
+
+    def require_exclusive(self) -> None:
+        """A verified non-exclusive grant contradicted its profile: this grant becomes exclusive so `_conflict`
+        admits no new grant beside it, and the live record says so. Called from a sampler's thread: it touches no
+        Windows wait handle, only the record, under the queue mutex."""
+
+        with self._record_lock:
+            if not self.ticket or self.ticket["request"].get("compute") == "unknown":
+                return
+            self.ticket = {**self.ticket, "request": {**self.ticket["request"], "compute": "unknown"}}
+            self.request = Request(**self.ticket["request"])
+            if not self.noted:
+                return
+        self._locked_any(self._promote_ticket)
+
+    def _promote_ticket(self) -> None:
+        """Rewrite both records the queue compares: the ticket anyone may read and the grant the next holder reads."""
+
+        for path in (self.folder / "queue" / f"{self.counter}.who", self.note):
+            with self._record_lock:
+                try:
+                    record = _read(path)
+                except (OSError, ValueError):
+                    continue
+                record["request"] = {**record.get("request", {}), "compute": "unknown"}
+                _save(path, record)
+
+    def _locked_any(self, step) -> None:
+        """`step` under the queue mutex on any thread of this holder: the clock and records are shared, but no
+        Windows handle of the owning worker is taken or released here."""
+
+        mutex = K.CreateMutexW(None, False, self.queue_name)
+        if not mutex:
+            return
+        try:
+            K.WaitForMultipleObjects(1, (w.HANDLE * 1)(mutex), False, INFINITE)
+            try:
+                step()
+            finally:
+                K.ReleaseMutex(mutex)
+        finally:
+            K.CloseHandle(mutex)
 
     def _record_gap(self, gap: list[str]) -> None:
         """One line in `gpu\\gaps.jsonl` for an end released with a gap: what it was and the proof's numbers. A tail
@@ -930,12 +1009,14 @@ def probe(path: Path) -> str:
 
 @contextmanager
 def held(label: str, halt=None, floor: bool = True, say=print, ahead=None, who: dict | None = None,
-         ram_gb: float | None = None, vram_gb: float | None = None, *, request: Request | None = None):
+         ram_gb: float | None = None, vram_gb: float | None = None, *, request: Request | None = None,
+         version: int | None = PROTOCOL):
     """A place, its turn and the lease for the block, on this thread; the holder for the block to report its root
-    and its end proof to. Leaves the note and the place settled however the block ends."""
+    and its end proof to. Leaves the note and the place settled however the block ends. `version` is this
+    launcher's protocol; None writes no version metadata, as an older launcher does."""
 
     holder = Holder(label, halt=halt, floor=floor, say=say, ahead=ahead, who=who, ram_gb=ram_gb, vram_gb=vram_gb,
-                    request=request)
+                    request=request, version=version)
     try:
         holder.take()
         holder.lead()
@@ -947,7 +1028,8 @@ def held(label: str, halt=None, floor: bool = True, say=print, ahead=None, who: 
 
 @contextmanager
 def launched(label: str, halt, floor: bool = True, ahead=None, say=lambda line: None,
-             ram_gb: float | None = None, vram_gb: float | None = None):
+             ram_gb: float | None = None, vram_gb: float | None = None, *, request: Request | None = None,
+             version: int | None = PROTOCOL):
     """`held` for the server's own launches, on the worker thread that runs them: the place and the lease before
     the launch and its deadlines start, kept until the program has ended. A halt while waiting is the owner's
     stop (`ValueError`); a queue the server cannot join is the owner's to see to (`RuntimeError`). Off Windows
@@ -957,7 +1039,8 @@ def launched(label: str, halt, floor: bool = True, ahead=None, say=lambda line: 
         yield None
         return
     try:
-        with held(label, halt=halt, floor=floor, say=say, ahead=ahead, ram_gb=ram_gb, vram_gb=vram_gb) as holder:
+        with held(label, halt=halt, floor=floor, say=say, ahead=ahead, ram_gb=ram_gb, vram_gb=vram_gb,
+                  request=request, version=version) as holder:
             yield holder
     except Stopped:
         raise ValueError("사람이 멈췄다") from None

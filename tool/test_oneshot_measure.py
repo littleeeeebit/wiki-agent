@@ -22,7 +22,10 @@ from unittest.mock import patch
 import pytest
 from fastapi import HTTPException
 
-from main import oneshot_measure as measure, oneshot_needs, oneshot_spec, release, specs
+import gpu_profile
+import native_process
+
+from main import oneshot_measure as measure, oneshot_measure_plan, oneshot_needs, oneshot_spec, release, specs
 from main.oneshot_eval_view import SMOKE_KEYS, evaluation_view
 from test_main import no_machine_settings  # noqa: F401 — the fixture is autouse
 from test_oneshot_build import (APP, build_turns, built_world, check, free_port, git, measure_plan, o,  # noqa: F401
@@ -399,19 +402,30 @@ def test_review_repair_requires_a_fresh_auto_pass_but_no_second_owner_round(at_m
     assert o()["stage"] == "review" and len(o()["measures"]) == 3
 
 
-def test_ram_defaults_and_overrides(at_measure):
+def test_resources_merge_field_by_field_and_keep_older_files_valid(at_measure):
     from main import oneshot_smoke
     from test_oneshot_build import Turn
     tree, _ = at_measure
     plan = json.loads((tree / ".wiki/measure.json").read_text(encoding="utf-8"))
     s = spec()
-    assert "resources" not in measure.checked(plan, s, tree)
-    plan["resources"] = {"ram_gb": 20}
-    assert measure.checked(plan, s, tree)["episodes"][0]["resources"] == plan["resources"]
-    plan["episodes"][0]["resources"] = {"ram_gb": 24.5}
-    plan["smoke"]["resources"] = {"ram_gb": 8}
+    legacy = measure.checked(plan, s, tree)
+    assert "resources" not in legacy and "resources" not in legacy["episodes"][0]   # older files stay valid
+    assert gpu_profile.request({}, "budget", "serve", "x").compute == "unknown"
+    plan["resources"] = {"ram_gb": 20, "compute": "none"}
     checked = measure.checked(plan, s, tree)
-    assert checked["episodes"][0]["resources"]["ram_gb"] == 24.5 and checked["smoke"]["resources"]["ram_gb"] == 8
+    assert checked["resources"] == {"ram_gb": 20, "compute": "none"}
+    assert checked["episodes"][0]["resources"] == {"ram_gb": 20, "compute": "none"}
+    plan["episodes"][0]["resources"] = {"ram_gb": 24.5, "vram_peak_gb": 3}
+    plan["smoke"]["resources"] = {"ram_gb": 8}
+    plan["smoke"]["input"]["resources"] = {"cpu_slots": 2}
+    plan["smoke"]["stages"][0]["resources"] = {"compute": "exclusive"}
+    checked = measure.checked(plan, s, tree)
+    # A nearer scope replaces only the fields it names; an omitted `compute` is the conservative `unknown`.
+    assert checked["episodes"][0]["resources"] == {"ram_gb": 24.5, "vram_peak_gb": 3, "compute": "none"}
+    assert checked["smoke"]["resources"] == {"ram_gb": 8, "compute": "none"}
+    assert checked["smoke"]["input"]["resources"] == {"ram_gb": 8, "cpu_slots": 2, "compute": "none"}
+    assert checked["smoke"]["stages"][0]["resources"] == {"ram_gb": 8, "compute": "exclusive"}
+    assert checked["serve"]["resources"] == {"ram_gb": 20, "compute": "none"}
     given()
     with patch.object(measure, "planned", return_value=checked), \
             patch.object(measure.gpu_queue, "launched", side_effect=ValueError("cut before launch")) as launch:
@@ -419,12 +433,117 @@ def test_ram_defaults_and_overrides(at_measure):
         assert oneshot_smoke.smoked(tree, Turn(), s) == "cut before launch"
         measure.measure("budget", "auto")
         assert [c.kwargs["ram_gb"] for c in launch.call_args_list] == [20, 8, 24.5]
-    for source in (plan, plan["smoke"], plan["episodes"][0]):
-        for bad in (None, [], {}, *({"ram_gb": v} for v in (0, -1, True, "1", float("inf"), float("nan")))):
-            source["resources"] = bad
-            with pytest.raises(ValueError, match="ram_gb"):
-                measure.checked(plan, s, tree)
-        del source["resources"]
+
+
+def test_resources_refuse_bad_and_impossible_values(plan_only, monkeypatch):
+    tree, plan, s = plan_only
+    base = json.loads(json.dumps(plan))
+    scopes = {
+        "top": lambda p, v: p.update(resources=v),
+        "smoke": lambda p, v: p["smoke"].update(resources=v),
+        "input": lambda p, v: p["smoke"]["input"].update(resources=v),
+        "stage": lambda p, v: p["smoke"]["stages"][0].update(resources=v),
+        "episode": lambda p, v: p["episodes"][0].update(resources=v),
+    }
+    bad_values = [None, [], {}, {"unknown": 1}, {"compute": "maybe"},
+                  *({"ram_gb": v} for v in (0, -1, True, "1", float("inf"), float("nan"))),
+                  *({"ram_peak_gb": v} for v in (0, -0.5, "2", float("inf"), float("nan"))),
+                  *({"vram_peak_gb": v} for v in (0, -1, False, float("nan"))),
+                  *({"cpu_slots": v} for v in (0, -1, 1.5, True, "2"))]
+    for apply in scopes.values():
+        for bad in bad_values:
+            trial = json.loads(json.dumps(base))
+            apply(trial, bad)
+            with pytest.raises(ValueError, match="resources"):
+                measure.checked(trial, s, tree)
+    # Impossible on this PC: above its own RAM, GPU memory or CPU cores; the limits are the host's, not a guess.
+    monkeypatch.setattr(oneshot_measure_plan, "CAPACITY", {"ram_gb": 16.0, "vram_gb": 8.0, "cpu_slots": 4})
+    for apply in scopes.values():
+        for bad in ({"ram_gb": 16}, {"ram_gb": 20}, {"ram_peak_gb": 16}, {"vram_peak_gb": 8}, {"cpu_slots": 5}):
+            trial = json.loads(json.dumps(base))
+            apply(trial, bad)
+            with pytest.raises(ValueError, match="resources"):
+                measure.checked(trial, s, tree)
+    for good in ({"ram_gb": 15.5}, {"ram_peak_gb": 7.5}, {"vram_peak_gb": 7.9}, {"cpu_slots": 4}):
+        trial = json.loads(json.dumps(base))
+        trial.update(resources=good)
+        assert measure.checked(trial, s, tree)["resources"] == {"compute": "unknown", **good}
+
+
+def test_a_workload_profile_is_promoted_invalidated_and_downgraded(tmp_path, monkeypatch):
+    monkeypatch.setattr(gpu_profile, "ROOT", tmp_path / "raw" / "profiles")
+    monkeypatch.setattr(gpu_profile, "INTERVAL", 0.01)
+    monkeypatch.setattr(gpu_profile, "owned", lambda roots: list(roots))
+    monkeypatch.setattr(gpu_profile.machine, "resident_ram", lambda pid: 2 * 2 ** 30)
+    monkeypatch.setattr(gpu_profile.machine, "dedicated_usage", lambda: {4242: 512 * 2 ** 20})
+    monkeypatch.setattr(gpu_profile, "modules", lambda pid: ["kernel32.dll", "d3d11.dll"])
+    process = {"pid": 4242, "created": 100, "exe": "c:/windows/system32/notepad.exe"}
+
+    def run(fingerprint, *, bounded=True, modules=None):
+        with monkeypatch.context() as m:
+            if modules is not None:
+                m.setattr(gpu_profile, "modules", modules)
+            with gpu_profile.watch("budget", "serve", fingerprint, resources={"compute": "none"}) as prof:
+                prof.root(dict(process))
+                time.sleep(0.05)
+                prof.bounded = bounded
+        return prof
+
+    # Unprofiled: a declaration cannot admit non-exclusive work, and the bounded clean run is promoted.
+    assert gpu_profile.request({"compute": "none"}, "budget", "serve", "fp1").compute == "unknown"
+    run("fp1")
+    profile = gpu_profile.load("budget", "serve", "fp1")
+    assert profile["compute"] == "none" and profile["measured"]["ram_gb"] == 2.0
+    assert profile["ram_peak_gb"] == gpu_profile.budget(2.0) and profile["vram_peak_gb"] == gpu_profile.budget(0.5)
+    kept = gpu_profile.path("budget", "serve", "fp1")
+    assert kept.is_relative_to(tmp_path / "raw") and "artifacts" not in kept.parts
+    request = gpu_profile.request({"compute": "none", "ram_gb": 4, "cpu_slots": 2}, "budget", "serve", "fp1")
+    assert (request.compute, request.ram_gb, request.ram_peak_gb, request.vram_peak_gb, request.cpu) == (
+        "none", 4, profile["ram_peak_gb"], profile["vram_peak_gb"], 2)
+    # An unbounded run is never promoted, and a changed fingerprint invalidates the older profile.
+    run("fp2", bounded=False)
+    assert gpu_profile.load("budget", "serve", "fp2") is None
+    run("fp3")
+    assert gpu_profile.load("budget", "serve", "fp3") is not None and not kept.exists()
+    # A run over its recorded peak budget records the mismatch and downgrades the profile to `unknown`.
+    gpu_profile.save({"repo": "budget", "phase": "serve", "fingerprint": "fp4", "compute": "none",
+                      "ram_peak_gb": 0.5, "vram_peak_gb": 4.0, "measured": {}, "at": 0, "mismatch": None})
+    run("fp4")
+    downgraded = gpu_profile.load("budget", "serve", "fp4")
+    assert downgraded["compute"] == "unknown" and "RAM" in downgraded["mismatch"]["reason"]
+    assert gpu_profile.request({"compute": "none"}, "budget", "serve", "fp4").compute == "unknown"
+    assert "fp4" in (gpu_profile.ROOT / gpu_profile.MISMATCHES).read_text(encoding="utf-8")
+    # A compute runtime in the owned tree does the same at once.
+    gpu_profile.save({"repo": "budget", "phase": "serve", "fingerprint": "fp5", "compute": "none",
+                      "ram_peak_gb": 8.0, "vram_peak_gb": 8.0, "measured": {}, "at": 0, "mismatch": None})
+    run("fp5", modules=lambda pid: ["nvcuda.dll"])
+    assert gpu_profile.load("budget", "serve", "fp5")["compute"] == "unknown"
+    assert "nvcuda.dll" in gpu_profile.load("budget", "serve", "fp5")["mismatch"]["reason"]
+
+
+@pytest.mark.skipif(os.name != "nt", reason="Windows module inspection and PDH counters")
+def test_a_real_child_tree_is_profiled_through_windows_apis(tmp_path, monkeypatch):
+    monkeypatch.setattr(gpu_profile, "ROOT", tmp_path / "raw" / "profiles")
+    monkeypatch.setattr(gpu_profile, "INTERVAL", 0.05)
+    child = subprocess.Popen([sys.executable, "-c",
+                              "import time; hold = bytearray(16 * 1024 * 1024); time.sleep(5)"])
+    try:
+        fingerprint = gpu_profile.fingerprint(command="sleep", head="head")
+        with gpu_profile.watch("budget", "serve", fingerprint, resources={"compute": "none"}) as prof:
+            prof.root(native_process.identity(child.pid))
+            deadline = time.monotonic() + 10
+            while prof.samples < 3 and time.monotonic() < deadline:
+                time.sleep(0.1)
+            prof.bounded = True
+        names = gpu_profile.modules(child.pid)
+        assert names and any(name.lower() == "ntdll.dll" for name in names)
+    finally:
+        child.kill()
+        child.wait(15)
+    profile = gpu_profile.load("budget", "serve", fingerprint)
+    assert profile["compute"] == "none" and profile["measured"]["ram_gb"] >= 0.015
+    assert profile["ram_peak_gb"] >= profile["measured"]["ram_gb"]
+    assert profile["vram_peak_gb"] >= profile["measured"]["vram_gb"]
 
 
 def test_metric_cost_tiers(plan_only):

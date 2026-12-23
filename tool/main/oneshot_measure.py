@@ -343,7 +343,7 @@ def measure(repo: str, mode: str | None = None, chapter_id: str | None = None) -
                 if build:   # the frozen copy measured: the owner's measurement starts this one, never a new one
                     record["build"] = build
                 try:
-                    code, text, cut, ran = oneshot_measure_episodes.episodes_run(repo, plan, o, tree, raw, env, halt, hide, how, record)
+                    code, text, cut, ran = oneshot_measure_episodes.episodes_run(repo, plan, o, tree, raw, env, halt, hide, how, record, holder=holder)
                 finally:   # returned or raised, before the teardown: what is left is closing and the report
                     RUNNING[repo].update(cut=None, ended=True)
         except ValueError as exc:

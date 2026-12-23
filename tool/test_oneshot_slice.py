@@ -683,7 +683,7 @@ def test_restart_charges_and_stops_a_running_slice_and_settles_a_slice_left_merg
 
 def test_a_screen_stage_stops_on_a_moved_tree_and_resume_takes_the_screen_head(sliced):
     ns = sliced
-    head = unlock_screen_lane(ns, 71).head
+    unlock_screen_lane(ns, 71)
     # A screen stage's tree moved off `screen.head` stops the stage instead of bouncing to `build`.
     tree = Path(spec()["worktree"])
     write(tree, "ui.txt", "screen work\n")

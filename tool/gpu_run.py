@@ -9,6 +9,9 @@ while it runs. The command is created inside a job of the runner's own from
 its first instruction (`owned_job`), so closing it ends every process it started.
 
 `--stop <counter>` is Codex's stop: it sets the place's event and waits until the place is no longer live.
+
+`--protocol <n>` is the queue protocol the wrapping hook speaks. A hook that passes none is an older one: the
+runner then writes no version metadata, so the queue keeps conservative serial compatibility until it drains.
 """
 
 from __future__ import annotations
@@ -128,7 +131,7 @@ def hold(args) -> int:
             return 1
         watch.append((name, handle))
     who = {"session": session, "shell": shell, "escalated": args.escalated}
-    holder = gpu_queue.Holder("agent job", watch=watch, say=say, who=who, ram_gb=ram_gb)
+    holder = gpu_queue.Holder("agent job", watch=watch, say=say, who=who, ram_gb=ram_gb, version=args.protocol)
     stopped, code, job = None, 1, None
     try:
         counter = holder.take()   # its stop event is watched from the moment the place exists
@@ -197,6 +200,7 @@ def main(argv=None) -> int:
     parser.add_argument("--codex", action="store_true")
     parser.add_argument("--escalated", action="store_true")
     parser.add_argument("--ask", action="store_true")
+    parser.add_argument("--protocol", type=int, default=None)   # a wrapping hook that carries none is an older one
     parser.add_argument("command", nargs="?", default="")
     args = parser.parse_args(argv)
     sys.stdout.reconfigure(encoding="utf-8")

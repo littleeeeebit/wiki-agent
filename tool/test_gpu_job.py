@@ -5,9 +5,11 @@ import base64
 import contextlib
 import json
 import os
+import shutil
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 from pathlib import Path
 
@@ -253,6 +255,56 @@ def test_an_agents_own_background_call_is_still_its_own(repo, tmp_path):
     cuda = env(tmp_path / "cuda", "cuda").as_posix()
     given = out(call(repo, f"{cuda} serve.py", run_in_background=True))["updatedInput"]
     assert given["run_in_background"] is True and "gpu_run.py --hold" in given["command"]
+
+
+def until(test, seconds: float = 30) -> None:
+    deadline = time.monotonic() + seconds
+    while not test():
+        assert time.monotonic() < deadline, "never happened"
+        time.sleep(0.05)
+
+
+SHELL = shutil.which("pwsh") or shutil.which("powershell")
+
+
+@pytest.mark.skipif(os.name != "nt", reason="Windows jobs")
+def test_a_wrapped_job_declares_the_queue_protocol_and_an_older_wrap_stays_legacy(repo, tmp_path):
+    session = native_process.identity(os.getpid())
+    release, taken = threading.Event(), []
+
+    def blocker():
+        with gpu_queue.held("blocker", request=gpu_queue.Request(compute="exclusive", cpu=0)):
+            taken.append("blocker")
+            release.wait(60)
+
+    holder = threading.Thread(target=blocker, daemon=True)
+    holder.start()
+    until(lambda: taken == ["blocker"])
+    queue = gpu_queue.home() / "queue"
+
+    def run(line: str) -> subprocess.Popen:
+        return subprocess.Popen([SHELL, "-NoLogo", "-NoProfile", "-Command", f"{line}; exit $LASTEXITCODE"],
+                                stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, encoding="utf-8",
+                                errors="replace", env=os.environ.copy())
+
+    newer = run(gpu_job.wrapped("Write-Output newer", "ps", session, "claude", {}, {}))
+    try:
+        until(lambda: (queue / "2.who").exists() or newer.poll() is not None)
+        assert json.loads((queue / "2.who").read_text(encoding="utf-8"))["version"] == gpu_queue.PROTOCOL
+        older = run(gpu_job.wrapped("Write-Output older", "ps", session, "claude", {}, {}).replace(" --protocol 2", ""))
+        try:
+            until(lambda: (queue / "3.who").exists() or older.poll() is not None)
+            assert "version" not in json.loads((queue / "3.who").read_text(encoding="utf-8"))
+        finally:
+            release.set()
+        text, _ = older.communicate(timeout=60)
+        assert older.returncode == 0 and "older" in text, text
+    finally:
+        release.set()
+    text, _ = newer.communicate(timeout=60)
+    holder.join(30)
+    assert newer.returncode == 0 and "newer" in text, text
+    assert not list(queue.glob("*.who")) and not list((gpu_queue.home() / "grants").glob("*.json"))
 
 
 def test_a_gpu_job_is_judged_by_every_other_check_first(repo, tmp_path):

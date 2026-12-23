@@ -16,6 +16,7 @@ import time
 from pathlib import Path
 from types import SimpleNamespace
 
+import gpu_profile
 from common import errorlog, masked
 
 from . import oneshot_build, oneshot_contract, oneshot_logs, oneshot_measure_app as product, oneshot_spec, oneshot_state, specs
@@ -115,12 +116,32 @@ def judged_metrics(report, how):
     return [m for m in report.get("metrics") or [] if how == "owner" or not m["person"]]
 
 
+def episode_key(plan: dict, o: dict, e: dict) -> str:
+    """What one episode's measurement depends on: the product's launch config, the script, the episode, the build."""
+
+    head, command = o.get("built_head") or "", plan.get("measure", {}).get("command") or ""
+    return gpu_profile.fingerprint(command=f"{gpu_profile.product(plan, head)}\n{e['id']}\n{command}", head=head)
+
+
+def scripted(command: str, tree: Path, halt, env: dict, idle: float, hide: dict, log: Path, options: dict,
+             key: dict) -> tuple:
+    """The episode's measuring script, sampled by the host's workload profiler while its process tree runs."""
+
+    with gpu_profile.watch(key["repo"], key["phase"], key["fingerprint"], holder=key.get("holder"),
+                           resources=key.get("resources")) as prof:
+        code, said, cut = specs.gate(command, tree, halt, env=env, timeout=math.inf, idle=idle, hide=hide, log=log,
+                                     **options)
+        prof.bounded = not (cut or code or halt.is_set())
+    return code, said, cut
+
+
 def episodes_run(repo: str, plan: dict, o: dict, tree: Path, raw: Path, env: dict, halt, hide: dict[str, str],
-                 how: str, record: dict) -> tuple:
+                 how: str, record: dict, holder=None) -> tuple:
     """The plan's episodes in order from `first_episode`, the program kept running between them, each its own run of
     the measuring command with `ONESHOT_EPISODE` naming it and its own hang guard. It stops at the first episode that
     does not pass; `{out}/report.json` is then every metric measured so far (or that episode's input error, as
-    written). Returns `(code, output, cut, episode ids run)` of the last episode run."""
+    written). Returns `(code, output, cut, episode ids run)` of the last episode run. `holder` is the queue grant
+    kept over the measurement: its root is the product, part of each episode's profiled tree."""
 
     from . import oneshot_ear as ear, oneshot_episode_evaluation as evaluation, oneshot_watch as watch
     from .oneshot_measure_plan import report_of
@@ -160,6 +181,8 @@ def episodes_run(repo: str, plan: dict, o: dict, tree: Path, raw: Path, env: dic
         ok, said, cut, code = False, "", None, None
 
         inspection, found = None, {}
+        profiled = {"repo": repo, "phase": f"measure.{e['id']}", "fingerprint": episode_key(plan, o, e),
+                    "holder": holder, "resources": e.get("resources", {})}
 
         def run_product():
             nonlocal code, said, cut, ok, inspection, found
@@ -179,10 +202,10 @@ def episodes_run(repo: str, plan: dict, o: dict, tree: Path, raw: Path, env: dic
                     return True
                 return False
 
-            code, said, cut = specs.gate(command, tree, halt, env=launch_env, timeout=math.inf,
-                                         idle=e["minutes"] * 60, hide=hide, log=raw / SCRIPT_LOG.format(e["id"]),
-                                         stalled=(lambda pid: stalled(pid)) if members else None,
-                                         **({"service": service} if inspection else {}))
+            options = {"stalled": (lambda pid: stalled(pid)) if members else None,
+                       **({"service": service} if inspection else {})}
+            code, said, cut = scripted(command, tree, halt, launch_env, e["minutes"] * 60, hide,
+                                       raw / SCRIPT_LOG.format(e["id"]), options, profiled)
             cut = cut or isolated_error(record, output, hide)
             found = report_of(output, {**plan, "metrics": [m for m in plan["metrics"] if m["id"] in e["metrics"]]}, hide, env)
             if inspection and not halt.is_set() and (inspection.error or not (cut or code or "input_error" in found)):
