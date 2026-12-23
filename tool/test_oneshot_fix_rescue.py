@@ -142,7 +142,10 @@ def test_active_lane_owns_detail_and_rail(project):
     write(oneshot.RUNS, "run.json", json.dumps({"spec": {"repo": REPO}}))
     for sid in ("S1", "F1"):
         if sid == "F1":
-            prepare(project)
+            _, _, main = prepare(project)
+            with oneshot_slice.at(""):
+                build.unlock_screen(REPO, spec(), main)
+                oneshot_spec.saved(REPO, oneshot={"active_slice": "S2"})
             start_owner_fix(project)
             assert o()["screen"]
         tree = active()["worktree"]
@@ -262,11 +265,7 @@ def release_core(ns, legacy):
     git(ns.repo, "push", "-q", "origin", "main")
     ns.prs[n].update(state="MERGED", merge=main)
     status = ns.client.get(API).json()["oneshot"]
-    screen = ns.tree.parent / "oneshot-initial-screen"
-    assert status["screen"]["branch"] == git(screen, "branch", "--show-current") == screen.name
-    assert git(screen, "rev-parse", "HEAD") == main
-    assert oneshot_spec.own_tree(spec()) == screen.resolve() and oneshot_spec.recorded(str(screen))
-    assert specs.owner(screen)["id"] == oneshot.BRANCH
+    assert not status.get("screen")
     assert git(ns.tree, "branch", "--show-current") == oneshot.BRANCH
     assert (ns.tree / "scratch.txt").read_text(encoding="utf-8") == "keep me"
     assert git(ns.tree, "rev-parse", "oneshot-initial") == legacy["pr1"]["head"]
@@ -277,6 +276,13 @@ def release_core(ns, legacy):
         assert build._tested_anchor(Path(current["worktree"]), current, current["oneshot"]) == (main, "")
         with pytest.raises(ValueError, match="contract_0.rs"):
             build.check_assignment(current, {"contract": [*active()["contract"], "tests/contract_0.rs"], "config": []})
+    screen = ns.tree.parent / "oneshot-initial-screen"
+    with oneshot_slice.at(""):
+        assert build.unlock_screen(REPO, spec(), main)
+    assert o()["screen"]["branch"] == git(screen, "branch", "--show-current") == screen.name
+    assert git(screen, "rev-parse", "HEAD") == main
+    assert oneshot_spec.own_tree(spec()) == screen.resolve() and oneshot_spec.recorded(str(screen))
+    assert specs.owner(screen)["id"] == oneshot.BRANCH
 
 
 def check_history(ns, before):
@@ -988,3 +994,171 @@ def test_failed_measurement_keeps_evidence_on_paused_slice(project):
         oneshot_measure.result(REPO, oneshot_spec.store(REPO), failure)()
     assert active()["implicated_by"]["worker"] == "measure"
     assert not active()["measures"] and o()["slices"][1]["measures"] == [failure]
+
+
+def test_shared_module_edit_and_passing_prose_do_not_trigger_bogus_fix(project):
+    ns = project
+    tree, _, _ = prepare(ns)
+    # S2 legitimately extends an S1-owned shared entrypoint (e.g. server lib.rs/main.rs).
+    write(tree, "app_s1.py", "VALUE = 1\nS2_ENDPOINT = True\n")
+    commit(tree, "Wire S2 endpoint into shared S1 server module")
+    # S1 and S2 also share a common contract runner script.
+    shared_runner = "scripts/run-contract-tests.mjs"
+    write(tree, shared_runner, "console.log('ok');\n")
+    commit(tree, "Add shared runner")
+    save_slice(REPO, "S1", contract=[*oneshot_slice.find(spec(), "S1")["contract"], shared_runner])
+    save_slice(REPO, "S2", contract=[*active()["contract"], shared_runner])
+    prose = ("Implemented P2 endpoints in app_s1.py and added error logging and failure handling to P1.\n"
+             "Verified scripts/run-contract-tests.mjs passes.\n\n" + report())
+    with oneshot_slice.at("S2"):
+        current = oneshot_spec.spec_of(REPO)
+        assert build.fix_turn(tree, Turn(), current, "build", prose) is None
+        # A build/regression failure in a shared module S2 modified stays in S2 instead of spawning F1 off clean main.
+        assert build.failed_check_fix(current, "build", "error in app_s1.py\nFAILED test_s1.py::test_one", None) is None
+        assert active()["id"] == "S2" and not o().get("fixes")
+        # Editing an exclusive upstream contract file still routes to S1.
+        write(tree, "test_s1.py", "# touched exclusive upstream contract\n")
+        assert build.fix_turn(tree, Turn(), current, "build", prose) is not None
+        assert active()["id"] == "F1" and active()["slice"] == "S1"
+
+
+def test_fix_scope_and_checkout_ignore_stop_hook_rebuilt_indexes(project):
+    from common import indexes
+    ns = project
+    prepare(ns)
+    write(ns.repo, ".wiki/graph.json", '{"nodes": 1}\n')
+    main = commit(ns.repo, "Track wiki graph")
+    git(ns.repo, "push", "-q", "origin", "main")
+    path = start_owner_fix(ns)
+    write(path, "app_s1.py", "VALUE = 4\n")
+    fixed_head = commit(path, "Apply fix")
+    # Simulate Stop hook rebuilding .wiki/graph.json in the working tree with a valid receipt.
+    text = '{"nodes": 2}\n'
+    (path / ".wiki/graph.json").write_text(text, encoding="utf-8")
+    indexes.record(path, {".wiki/graph.json": text}, fixed_head)
+    with oneshot_slice.at("F1"):
+        current = oneshot_spec.spec_of(REPO)
+        paths = build._real_changed(path, main)
+        assert ".wiki/graph.json" not in paths
+        build.check_scope(path, current, paths)
+        assert oneshot_fix.checkout(specs.sh, ns.repo, active()) == git(path, "rev-parse", "HEAD")
+        # An unreceipted edit to .wiki/graph.json is still rejected as out of scope.
+        write(path, ".wiki/graph.json", '{"nodes": 999}\n')
+        assert ".wiki/graph.json" in build._real_changed(path, main)
+        with pytest.raises(ValueError, match=r"\.wiki/graph\.json"):
+            build.check_scope(path, current, build._real_changed(path, main))
+
+
+def test_drop_worktree_forgets_session_under_busy_lock_before_removal(project, monkeypatch):
+    ns = project
+    prepare(ns)
+    path = start_owner_fix(ns)
+    fix = active()
+    events = []
+
+    class DummyChat:
+        def __init__(self, fail=False):
+            self.fail = fail
+
+        def close(self):
+            events.append(("close", path.is_dir()))
+            if self.fail:
+                raise RuntimeError("ACL release failed")
+
+    # 1. Busy worktree is never removed.
+    release = build.hold(work._busy, build.work_lock, str(path), "busy", kind="turn")
+    try:
+        notes = build._drop_worktree(ns.repo, fix)
+        assert notes and path.is_dir()
+    finally:
+        release()
+
+    # 2. Failed session/ACL release prevents deleting the directory on disk.
+    monkeypatch.setitem(work._sessions, str(path).upper(), DummyChat(fail=True))
+    notes = build._drop_worktree(ns.repo, fix)
+    assert notes and path.is_dir() and events == [("close", True)]
+    assert str(path).upper() not in work._sessions
+
+    # 3. Clean close releases session BEFORE git worktree remove deletes the folder.
+    events.clear()
+    monkeypatch.setitem(work._sessions, str(path).lower(), DummyChat(fail=False))
+    notes = build._drop_worktree(ns.repo, fix)
+    assert not notes and not path.exists() and events == [("close", True)]
+
+
+def test_fix_merge_conflict_resume_prepares_host_merge_and_completes_without_f2_loop(project, monkeypatch):
+    ns = project
+    tree, before, _ = prepare(ns, conflict=True)
+    path = start_owner_fix(ns)
+    write(path, "app_s1.py", "VALUE = 3\n")
+    write(path, "tests/test_s1_regression.py", "from app_s1 import VALUE\n\ndef test_s1_reg(): assert VALUE >= 3\n")
+    commit(path, "Upstream resolution")
+    fixed = checked_candidate(ns, monkeypatch, "F1")
+    number = active()["pr"]["number"]
+    save_slice(REPO, "F1", stage="merging", working="merge")
+    ns.remote(["gh", "pr", "merge", str(number), "--squash", "--match-head-commit", fixed], path)
+
+    # Automatic recovery stops cleanly without mutating the paused branch.
+    build.recover_slices(REPO, o())
+    assert active()["stopped"]["reason"] == "fix-merge" and "app_s1.py" in active()["stopped"]["detail"]
+    assert not oneshot_fix.merge_head(specs.sh, tree)
+
+    # Explicit owner resume prepares host MERGE_HEAD merge and sends conflict resolution prompt.
+    prompts = []
+    monkeypatch.setattr(build, "send", lambda repo, stage, text: prompts.append((oneshot_slice.lane(), stage, text)))
+    resumed = ns.client.post(API + "/resume", json={})
+    assert resumed.status_code == 200, resumed.text
+    assert oneshot_fix.merge_head(specs.sh, tree) == fixed
+    assert active()["paused"] == "F1" and active()["status"] == "active"
+    assert active()["fix_merge"]["main"] == fixed and "app_s1.py" in active()["fix_merge"]["paths"]
+    assert len(prompts) == 1 and prompts[0][:2] == ("S2", "build") and "MERGE_HEAD" in prompts[0][2]
+    with oneshot_slice.at("S2"):
+        assert not oneshot_tell.diverted(oneshot_spec.store(REPO), "build")
+        # Re-entering after an interrupted turn adopts the existing MERGE_HEAD cleanly.
+        oneshot_spec.store(REPO).stop("restart", "interrupted mid-merge")
+    resumed2 = ns.client.post(API + "/resume", json={})
+    assert resumed2.status_code == 200 and len(prompts) == 2 and oneshot_fix.merge_head(specs.sh, tree) == fixed
+
+    # Finishing the turn before committing the merge is refused, and identical repeat stops with fix-merge (no research).
+    with oneshot_slice.at("S2"):
+        run1 = Turn()
+        follow = build.checked(tree, run1, spec(), report())
+        assert follow is not None and active()["fix_merge"]
+        follow()
+        assert len(prompts) == 3 and "병합을 먼저 마무리" in prompts[-1][2]
+        save_slice(REPO, "S2", last_build_retry=prompts[-1][2].retry)
+        with patch.object(build.oneshot_escalate, "stuck") as stuck:
+            run2 = Turn()
+            assert build.checked(tree, run2, spec(), report()) is None
+            stuck.assert_not_called()
+        assert active()["stopped"]["reason"] == "fix-merge" and active()["fix_merge"]
+
+    # Resolve conflict, commit the 2-parent merge, and add a follow-up compile fix commit on top.
+    write(tree, "app_s1.py", "VALUE = 3\nS2_EXT = True\n")
+    git(tree, "add", "app_s1.py")
+    git(tree, "commit", "-qm", "Merge main into S2")
+    write(tree, "s2_helper.py", "OK = True\n")
+    merged_head = commit(tree, "Follow-up S2 compile fix")
+    assert not oneshot_fix.merge_head(specs.sh, tree)
+
+    # Turn check finalizes integration, runs built() immediately, and does NOT trigger a bogus F2 loop.
+    save_slice(REPO, "S2", working="build", stopped=None, last_build_retry=None)
+    seen = []
+    verdict = {"ok": True, "head": merged_head, "gate_cases": [
+        ("tests", "test_one", "test_s1.py", "passed"),
+        ("tests", "test_second", "test_second.py", "passed"),
+    ]}
+    monkeypatch.setattr(build, "judged", lambda *a: seen.append("gate") or verdict)
+    monkeypatch.setattr(oneshot_measure, "serve_check", lambda *a: "")
+    monkeypatch.setattr("main.oneshot_smoke.smoked", lambda *a: seen.append("smoke") or "")
+    monkeypatch.setattr(oneshot_publish, "begin", lambda repo: seen.append("reviewed"))
+    with oneshot_slice.at("S2"):
+        run3 = Turn()
+        follow3 = build.checked(tree, run3, spec(), report())
+        assert follow3 is not None
+        follow3()
+    assert seen == ["gate", "smoke", "reviewed"]
+    assert not active().get("paused") and not active().get("fix_merge")
+    assert active()["base"] == active()["slice_base"] == fixed
+    assert active()["head"] == merged_head
+    assert len(o()["fixes"]) == 1 and active()["id"] == "S2"

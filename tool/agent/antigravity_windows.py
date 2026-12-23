@@ -377,6 +377,18 @@ class Leases:
         if not entry["leases"]:
             del data["objects"][key]
 
+    def _vanished_exclusive(self, entry, exc: OSError) -> bool:
+        """An exclusive lease target that was deleted from disk has no descriptor left to restore.
+        Replaced objects still open cleanly and fail `_same_object`; shared or pending entries fail closed."""
+        if getattr(exc, "winerror", None) not in (2, 3) or entry.get("pending") or len(entry.get("leases") or {}) != 1:
+            return False
+        raw = entry["path"]
+        if os.path.lexists(raw):
+            return False
+        journal = self.directory.resolve(strict=False)
+        target = Path(raw).resolve(strict=False)
+        return target != journal and target not in journal.parents
+
     def _release(self, data, lease):
         held = data["leases"][lease]
         deadline = time.monotonic() + 2
@@ -386,7 +398,16 @@ class Leases:
             time.sleep(0.01)
         for key in list(reversed(held["objects"])):
             entry = data["objects"][key]
-            with self.win.handle(entry["path"]) as handle:
+            try:
+                cm = self.win.handle(entry["path"])
+                handle = cm.__enter__()
+            except OSError as exc:
+                if self._vanished_exclusive(entry, exc):
+                    self._forget(data, key, lease)
+                    self.save(data)
+                    continue
+                raise
+            try:
                 current = self._settle(data, key, handle, retiring=True)
                 if key not in held["objects"]:
                     continue
@@ -399,6 +420,8 @@ class Leases:
                 entry["pending"] = {"before": current["aces"], "after": after, "lease": lease, "release": True}
                 self.save(data)
                 self._settle(data, key, handle)
+            finally:
+                cm.__exit__(None, None, None)
         del data["leases"][lease]
         self.save(data)
 

@@ -293,15 +293,17 @@ def remove_worktree(repo: Path, path: Path) -> None:
         if path.exists() and (not path.is_dir() or not _remnants(path, files=owned)):
             return
         if owned:
+            work.forget(path)
             done = specs.sh(["git", "worktree", "remove", "--force", str(path)], repo, 120)
             if not path.exists() and not done.returncode:
                 return
         specs.sh(["git", "worktree", "prune"], repo, 60)
         if _worktree_location(repo, path) and path.is_dir() and _remnants(path, files=owned):
+            work.forget(path)
             _remove_tree(path)
             specs.sh(["git", "worktree", "prune"], repo, 60)
-    except (OSError, UnicodeError):
-        return   # An open Windows handle can outlive teardown; checkout will retry safely.
+    except (OSError, UnicodeError, RuntimeError):
+        return   # An open Windows handle or ACL release failure leaves the directory intact for safe retry.
 
 
 def turn(w: Worker, run: dict, text: str, system: str, where: Path, images: tuple = (), write: bool = False,
