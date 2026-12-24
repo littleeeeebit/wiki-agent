@@ -18,7 +18,7 @@ import requirement_fidelity as fidelity
 from fastapi import APIRouter, HTTPException, Request
 from pydantic import BaseModel, StrictBool
 
-from common import within as within
+from common import indexes, within as within
 
 from . import oneshot_dev_lock
 from . import oneshot, oneshot_brief as brief, oneshot_owner_files, oneshot_sheet as sheet, oneshot_slice, specs, work
@@ -607,6 +607,84 @@ def commit(repo: str, tree: Path, files: list[str], message: str) -> str | None:
             store(repo).stop("folder", f"설계 문서를 커밋하지 못했다 — {(done.stderr or done.stdout).strip()[-300:]}")
             return None
     return specs.sh(["git", "rev-parse", "HEAD"], tree, 30).stdout.strip()
+
+
+def _orphan_paths(tree: Path) -> tuple[list[str], list[str]]:
+    """Uncommitted dirty non-hook, non-harvested paths in `tree` as `(tracked, untracked)`."""
+    done = specs.sh(["git", "-c", "core.quotepath=off", "status", "--porcelain", "-z", "-uall"], tree, 30)
+    if done.returncode or not done.stdout:
+        return [], []
+    tokens = done.stdout.split("\0")
+    tracked, untracked, i = [], [], 0
+    while i < len(tokens):
+        row = tokens[i]
+        i += 1
+        if len(row) < 4:
+            continue
+        xy, rel = row[:2], row[3:]
+        old = tokens[i] if (xy[0] in "RC" or xy[1] in "RC") and i < len(tokens) else ""
+        if old:
+            i += 1
+        if xy == "??" and specs.harvested(rel):
+            continue
+        if xy[0] in " ?" and indexes.hook_file(tree, rel):
+            continue
+        if xy == "??":
+            untracked.append(rel)
+        else:
+            tracked.append(rel)
+            if old:
+                tracked.append(old)
+    return sorted(set(tracked)), sorted(set(untracked))
+
+
+def _backup_orphan(tree: Path, folder: Path, tracked: list[str], untracked: list[str]) -> None:
+    try:
+        folder.mkdir(parents=True, exist_ok=True)
+        diff = specs.sh(["git", "-c", "core.quotepath=off", "diff", "HEAD", "--", *tracked], tree, 60).stdout if tracked else ""
+        header = f"# tracked: {', '.join(tracked)}\n# untracked: {', '.join(untracked)}\n"
+        (folder / f"orphan-work-{time.time_ns()}.patch").write_text(header + diff, encoding="utf-8")
+    except OSError:
+        pass
+
+
+def _unlink_orphan(tree: Path, paths: list[str]) -> None:
+    root = tree.resolve()
+    for rel in paths:
+        target = tree / rel
+        if not target.is_symlink() and not target.resolve().is_relative_to(root):
+            continue
+        if target.is_symlink() and not target.parent.resolve().is_relative_to(root):
+            continue
+        target.unlink(missing_ok=True)
+        parent = target.parent
+        while parent != tree and parent.resolve().is_relative_to(root):
+            try:
+                parent.rmdir()
+            except OSError:
+                break
+            parent = parent.parent
+
+
+def retire_orphan_work(spec: dict, folder: Path) -> list[str]:
+    """Archive and discard uncommitted orphan build edits before a design-changed retell enters `tests`."""
+    tree = own_tree(spec)
+    if not tree:
+        return []
+    tracked, untracked = _orphan_paths(tree)
+    if not tracked and not untracked:
+        return []
+    _backup_orphan(tree, folder, tracked, untracked)
+    remove = list(untracked)
+    if tracked:
+        specs.sh(["git", "reset", "-q", "HEAD", "--", *tracked], tree, 60)
+        listed = specs.sh(["git", "-c", "core.quotepath=off", "ls-tree", "-z", "--name-only", "HEAD", "--", *tracked], tree, 30)
+        in_head = {p for p in listed.stdout.split("\0") if p}
+        if restore := sorted(p for p in tracked if p in in_head):
+            specs.sh(["git", "checkout", "--", *restore], tree, 60)
+        remove.extend(p for p in tracked if p not in in_head)
+    _unlink_orphan(tree, sorted(set(remove)))
+    return sorted(set(tracked) | set(untracked))
 
 
 def decided(items: list[str], earlier: dict, given: dict) -> tuple[dict, dict[str, str]]:
