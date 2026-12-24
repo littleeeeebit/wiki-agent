@@ -116,19 +116,37 @@ def judged_metrics(report, how):
     return [m for m in report.get("metrics") or [] if how == "owner" or not m["person"]]
 
 
-def episode_key(plan: dict, o: dict, e: dict) -> str:
-    """What one episode's measurement depends on: the product's launch config, the script, the episode, the build."""
+def episode_key(plan: dict, o: dict, e: dict, tree: str = "", env=()) -> str:
+    """What one episode's measurement depends on: the product's launch config, the script, the episode, the build,
+    and the worktree's installed dependencies and resolved tools."""
 
     head, command = o.get("built_head") or "", plan.get("measure", {}).get("command") or ""
-    return gpu_profile.fingerprint(command=f"{gpu_profile.product(plan, head)}\n{e['id']}\n{command}", head=head)
+    tools = gpu_profile.tools(o)
+    product = gpu_profile.product(plan, head, tree=tree, env=env, tools=tools)
+    return gpu_profile.fingerprint(command=f"{product}\n{e['id']}\n{command}", head=head, cwd=tree, tree=tree,
+                                   env=env, tools=tools)
+
+
+def decide_profiles(profiles: list, ok: bool) -> None:
+    """Only a complete episode measures the workload its profile names: an incomplete one leaves nothing behind."""
+
+    for prof in profiles:
+        if ok:
+            prof.confirm()
+        else:
+            prof.drop()
 
 
 def scripted(command: str, tree: Path, halt, env: dict, idle: float, hide: dict, log: Path, options: dict,
-             key: dict) -> tuple:
-    """The episode's measuring script, sampled by the host's workload profiler while its process tree runs."""
+             key: dict, profiles: list | None = None) -> tuple:
+    """The episode's measuring script, sampled by the host's workload profiler while its process tree runs. The
+    profile stays pending in `profiles` until the caller confirms the episode was a complete measurement."""
 
     with gpu_profile.watch(key["repo"], key["phase"], key["fingerprint"], holder=key.get("holder"),
                            resources=key.get("resources")) as prof:
+        prof.deferred = True
+        if profiles is not None:
+            profiles.append(prof)
         code, said, cut = specs.gate(command, tree, halt, env=env, timeout=math.inf, idle=idle, hide=hide, log=log,
                                      **options)
         prof.bounded = not (cut or code or halt.is_set())
@@ -181,7 +199,8 @@ def episodes_run(repo: str, plan: dict, o: dict, tree: Path, raw: Path, env: dic
         ok, said, cut, code = False, "", None, None
 
         inspection, found = None, {}
-        profiled = {"repo": repo, "phase": f"measure.{e['id']}", "fingerprint": episode_key(plan, o, e),
+        profiled = {"repo": repo, "phase": f"measure.{e['id']}",
+                    "fingerprint": episode_key(plan, o, e, tree=str(tree), env=launch_env),
                     "holder": holder, "resources": e.get("resources", {})}
 
         def run_product():
@@ -204,8 +223,9 @@ def episodes_run(repo: str, plan: dict, o: dict, tree: Path, raw: Path, env: dic
 
             options = {"stalled": (lambda pid: stalled(pid)) if members else None,
                        **({"service": service} if inspection else {})}
+            profiles = []
             code, said, cut = scripted(command, tree, halt, launch_env, e["minutes"] * 60, hide,
-                                       raw / SCRIPT_LOG.format(e["id"]), options, profiled)
+                                       raw / SCRIPT_LOG.format(e["id"]), options, profiled, profiles)
             cut = cut or isolated_error(record, output, hide)
             found = report_of(output, {**plan, "metrics": [m for m in plan["metrics"] if m["id"] in e["metrics"]]}, hide, env)
             if inspection and not halt.is_set() and (inspection.error or not (cut or code or "input_error" in found)):
@@ -217,6 +237,7 @@ def episodes_run(repo: str, plan: dict, o: dict, tree: Path, raw: Path, env: dic
             RUNNING[repo].setdefault('metrics', []).extend(judged)
             ok = not (cut or code or halt.is_set() or found.keys() - {"metrics", "notes"}) and all(m["ok"] for m in judged)
             episode["ok"] = ok
+            decide_profiles(profiles, ok)
             if episodic and plain(output / "report.json"):
                 written(raw / "report.json", (output / "report.json").read_text(encoding="utf-8"))
             return ok

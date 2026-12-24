@@ -256,6 +256,14 @@ def copy_episode_clips(record, out, hide):
                 shutil.copyfile(kept / "clips" / name, out / "clips" / f"{episode['id']}-{name}")
 
 
+def ram_floor(plan: dict, sequence: list) -> float:
+    """The largest minimum free RAM the measurement's grant asks for: the product's own (`serve`, else `app`) and
+    every episode that runs in the same grant."""
+
+    served = ((plan.get("serve") or plan.get("app") or {}).get("resources") or {}).get("ram_gb", 0)
+    return max([served or 0, *(e.get("resources", {}).get("ram_gb", 0) or 0 for e in sequence)], default=0)
+
+
 def measure(repo: str, mode: str | None = None, chapter_id: str | None = None) -> None:
     """One measurement of the built HEAD: `auto` by the server, `owner` on the owner's screen, the one the record
     calls for when the worker reads it (`next_mode`). Manual isolated tests always use automatic mode."""
@@ -333,7 +341,7 @@ def measure(repo: str, mode: str | None = None, chapter_id: str | None = None) -
         logs = oneshot_logs.at_start(data) if data else {}
         # One product launch holds the lease for the entire retry sequence.
         sequence = oneshot_measure_episodes.sequence(o, plan, how)
-        ram = max((e.get("resources", {}).get("ram_gb", 0) for e in sequence), default=0)
+        ram = ram_floor(plan, sequence)
         halt.superseded = lambda: changes(repo, secrets) != since[1]
         try:
             with gpu_queue.launched(f"measure {n}", halt, floor=how != "owner", ram_gb=None if how == "owner" else ram or None,

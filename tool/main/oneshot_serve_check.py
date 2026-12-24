@@ -160,7 +160,8 @@ def serving(path, run, spec, plan, env, hide, halt, *, product, specs) -> str:
         auto_env = {k: v for k, v in env.items() if k.upper() not in blocked}
         log = Path(tempfile.mkdtemp(prefix="oneshot-serve-")) / "serve.log"
         resources = (plan.get("serve") or plan.get("app") or {}).get("resources") or {}
-        fingerprint = gpu_profile.product(plan, head_of(specs, path, spec))
+        fingerprint = gpu_profile.product(plan, head_of(specs, path, spec), tree=str(path), env=env,
+                                          tools=gpu_profile.tools(spec.get("oneshot")))
         repo = spec.get("repo", "")
         try:   # a server launch: its GPU place and lease first, the floor too, before its deadline starts
             for again in (False, True):   # a PC program's first-run setup run to its end, then a start setting up nothing

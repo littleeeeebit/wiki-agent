@@ -670,13 +670,14 @@ class Holder:
             legacy = _note(path, legacy=True)
             path = self.folder / "queue"
             tickets = _places(self.folder, self.version)
-            grants, holders = {}, {}
+            grants, holders, foreign = {}, {}, {}
             for path in self.grants.iterdir():
                 if path.suffix == ".json":
                     raw = _read(path)
                     version = _version(raw)
-                    if version is not None and version != self.version:   # another protocol's: drains, never parsed
+                    if version is not None and version != self.version:   # another protocol's: drains, never admitted
                         holders[int(path.stem) if path.stem.isdigit() else -1] = version
+                        foreign[int(path.stem) if path.stem.isdigit() else -1] = path
                         continue
                     grant = _note(path)
                     n = grant["ticket"]
@@ -685,12 +686,13 @@ class Holder:
                         raise ValueError
                     grants[n] = grant
                     holders[n] = version
-            return tickets, grants, legacy, (self.folder / "next").read_bytes(), holders
+            return tickets, grants, legacy, (self.folder / "next").read_bytes(), holders, foreign
         except (OSError, ValueError, KeyError, TypeError, Refused, OverflowError) as error:
             raise ValueError(f"GPU queue stopped: {INCONCLUSIVE}: {path} ({error})") from None
 
-    def _recover(self, grants, legacy, exits):
-        """A lost place alone proves no exit. Keep each unproven reservation until its members are gone."""
+    def _recover(self, grants, legacy, exits, foreign):
+        """A lost place alone proves no exit. Keep each unproven reservation — another protocol's included — until
+        its members are gone, and keep the legacy interlock marker while any grant of any protocol still stands."""
 
         pending = {}
         for n, line in exits.items():
@@ -698,8 +700,9 @@ class Holder:
                 pending[n] = line
             else:
                 (self.grants / f"{n}.json").unlink(missing_ok=True)
-                del grants[n]
-        if legacy == MARKER and not grants:
+                grants.pop(n, None)
+                foreign.pop(n, None)
+        if legacy == MARKER and not grants and not foreign:
             self.marker.unlink(missing_ok=True)
         return pending
 
@@ -747,12 +750,12 @@ class Holder:
     def _commit(self, snapshot, found, reserved, cores, exits, legacy_wait):
         if self._snapshot() != snapshot or not 0 <= time.time() - found["at"] < machine.KEEP:
             return None
-        tickets, grants, legacy, _, holders = snapshot
+        tickets, grants, legacy, _, holders, foreign = snapshot
         if not tickets.get(self.counter):
             raise Refused("lost queue ticket")
-        count = len(grants)
-        pending = self._recover(grants, legacy, exits)
-        if len(grants) != count:
+        count = len(grants), len(foreign)
+        pending = self._recover(grants, legacy, exits, foreign)
+        if (len(grants), len(foreign)) != count:
             return None
         if self._wait([self.lease], 0) is None:
             return "legacy exclusive", "legacy interlock", sum(n < self.counter for n in tickets)
@@ -781,8 +784,10 @@ class Holder:
 
     def _attempt(self, cores):
         snapshot = self._locked(self._snapshot)
-        tickets, grants, legacy, _, _holders = snapshot
+        tickets, grants, legacy, _, _holders, foreign = snapshot
+        # Another protocol's grant whose place closed is settled like our own: never left on disk, never a stall.
         exits = {n: _pending(self.grants / f"{n}.json", grant) for n, grant in grants.items() if n not in tickets}
+        exits.update({n: _pending(path, _note(path)) for n, path in foreign.items() if n not in tickets})
         legacy_wait = _pending(self.marker, legacy) if legacy and legacy != MARKER else ""
         found, reserved = _sample(grants)
         _possible(self.ticket, found, cores)
@@ -868,13 +873,16 @@ class Holder:
 
     def _locked_any(self, step) -> None:
         """`step` under the queue mutex on any thread of this holder: the clock and records are shared, but no
-        Windows handle of the owning worker is taken or released here."""
+        Windows handle of the owning worker is taken or released here. A wait that failed runs nothing and
+        releases nothing, so no record is written outside the mutex."""
 
         mutex = K.CreateMutexW(None, False, self.queue_name)
         if not mutex:
-            return
+            raise Refused(f"cannot open the queue mutex: Windows error {ctypes.get_last_error()}")
         try:
-            K.WaitForMultipleObjects(1, (w.HANDLE * 1)(mutex), False, INFINITE)
+            result = K.WaitForMultipleObjects(1, (w.HANDLE * 1)(mutex), False, INFINITE)
+            if result not in (0, 0x80):
+                raise Refused(f"cannot wait for the queue mutex: Windows error {ctypes.get_last_error()}")
             try:
                 step()
             finally:

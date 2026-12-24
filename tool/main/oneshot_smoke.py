@@ -94,6 +94,19 @@ def smoked(path: Path, run, spec: dict) -> str:
     return oneshot_measure.build_check(path, run, spec, stages)
 
 
+def ram_floor(smoke: dict, folder: Path, input_key: str, stage_keys: list) -> float | None:
+    """The largest minimum free RAM of the steps this run executes: the smoke's own, its input's, and each stage's
+    that will run now. None when none of them declares one — the queue default applies."""
+
+    needed = [smoke.get("resources", {}).get("ram_gb", 0)]
+    if not (folder / "input" / input_key[:16] / DONE).is_file():
+        needed.append(smoke["input"].get("resources", {}).get("ram_gb", 0))
+    for s, key in zip(smoke["stages"], stage_keys):
+        if not (folder / s["id"] / key[:16] / DONE).is_file():
+            needed.append(s.get("resources", {}).get("ram_gb", 0))
+    return max(needed, default=0) or None
+
+
 def stages(path, run, spec, plan, env, hide, halt) -> str:
     o = spec["oneshot"]
     try:
@@ -113,10 +126,10 @@ def stages(path, run, spec, plan, env, hide, halt) -> str:
         data = product.folder(spec) / "data"
         data.mkdir(parents=True, exist_ok=True)
         with gpu_queue.launched("smoke", halt, say=lambda line: specs.note(run, line),
-                                ram_gb=smoke.get("resources", {}).get("ram_gb")):
+                                ram_gb=ram_floor(smoke, folder, input_key, stage_keys)) as holder:
             given = folder / "input" / input_key[:16]
             if why := step(path, run, o, env, hide, halt, "input", smoke["input"]["command"], given, {}, 30,
-                           (spec["repo"], "smoke.input", head, smoke["input"].get("resources", {}))):
+                           (spec["repo"], "smoke.input", head, smoke["input"].get("resources", {})), holder=holder):
                 return why
             before = given
             for s, key in zip(smoke["stages"], stage_keys):
@@ -125,7 +138,7 @@ def stages(path, run, spec, plan, env, hide, halt) -> str:
                     specs.note(run, f"스모크 {s['id']}: 바뀐 것이 없어 앞선 결과를 다시 쓴다")
                 elif why := step(path, run, o, env, hide, halt, s["id"], s["command"], out,
                                  {"{in}": before, "{data}": data}, s["minutes"],
-                                 (spec["repo"], f"smoke.{s['id']}", head, s.get("resources", {}))):
+                                 (spec["repo"], f"smoke.{s['id']}", head, s.get("resources", {})), holder=holder):
                     return why
                 for old in (out.parent.iterdir() if out.parent.is_dir() else ()):
                     if old != out:
@@ -140,20 +153,21 @@ def stages(path, run, spec, plan, env, hide, halt) -> str:
 
 
 def step(path: Path, run, o: dict, env: dict, hide: dict, halt, name: str, command: str, out: Path,
-         places: dict[str, Path], minutes: int, scope=("", "smoke", "", None)) -> str:
+         places: dict[str, Path], minutes: int, scope=("", "smoke", "", None), *, holder=None) -> str:
     """One run of `command` into `out`, kept only when it passes; the input is made once and kept likewise. The
-    run is profiled under `scope`: (repo, phase, head, effective resources)."""
+    run is profiled under `scope`: (repo, phase, head, effective resources), under the queue grant `holder`."""
 
     if (out / DONE).is_file():
         return ""
     shutil.rmtree(out, ignore_errors=True)
     out.mkdir(parents=True)
     repo, phase, head, resources = scope
-    fingerprint = gpu_profile.fingerprint(command=command, head=head, cwd=str(path))
+    fingerprint = gpu_profile.fingerprint(command=command, head=head, cwd=str(path), tree=str(path), env=env,
+                                          tools=gpu_profile.tools(o))
     for place, where in {"{out}": out, **places}.items():
         command = command.replace(place, oneshot_build.literal(where.as_posix()))
     specs.note(run, f"스모크 {name}: 실행한다")
-    with gpu_profile.watch(repo, phase, fingerprint, resources=resources) as prof:
+    with gpu_profile.watch(repo, phase, fingerprint, holder=holder, resources=resources) as prof:
         code, said, cut = specs.gate(oneshot_build.run_as(command, o, path), path, halt, env=env, timeout=math.inf,
                                      idle=minutes * 60, hide=hide)
         prof.bounded = not (cut or code or halt.is_set())

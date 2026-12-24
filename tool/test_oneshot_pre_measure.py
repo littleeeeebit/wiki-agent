@@ -332,8 +332,10 @@ def test_a_pre_measure_run_profiles_its_own_workload(candidate, monkeypatch, tmp
     monkeypatch.setattr(gpu_profile.machine, "resident_ram", lambda pid: 3 * 2 ** 30)
     monkeypatch.setattr(gpu_profile.machine, "dedicated_usage", lambda: {})
     monkeypatch.setattr(gpu_profile, "modules", lambda pid: ["kernel32.dll"])
+    launched = {}
 
     def gate(cmd, tree, halt, *, log, env, **kw):
+        launched.update(env)
         child = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(0.4)"])
         gpu_profile.root(child.pid)   # the runtime gate reports the process it started, as production does
         write(log.parent, "report.json", json.dumps(dict(ok=True, dataset_version="v1", summary="evaluated")))
@@ -344,18 +346,55 @@ def test_a_pre_measure_run_profiles_its_own_workload(candidate, monkeypatch, tmp
         return 0, "", ""
 
     monkeypatch.setattr(pre.specs, "gate", gate)
+    real_watch, granted = gpu_profile.watch, []
+
+    def watch(*args, **kwargs):
+        granted.append(kwargs.get("holder"))
+        return real_watch(*args, **kwargs)
+
+    monkeypatch.setattr(gpu_profile, "watch", watch)
     assert start().is_success
     run, _ = finish()
     assert run["status"] == "passed", run.get("error")
+    assert granted and hasattr(granted[0], "require_exclusive")   # the live grant, for a downgrade to promote
     files = list(gpu_profile.folder("budget", "pre_measure.M8").glob("*.json"))
     assert len(files) == 1
     profile = json.loads(files[0].read_text(encoding="utf-8"))
     assert profile["repo"] == "budget" and profile["phase"] == "pre_measure.M8"
     assert profile["compute"] == "none" and profile["mismatch"] is None
     assert profile["ram_peak_gb"] == gpu_profile.budget(3.0) and profile["vram_peak_gb"] == 0
+    worktree = str(Path(spec()["worktree"]))
     assert profile["fingerprint"] == gpu_profile.fingerprint(
-        command=ENTRY["command"], head=o()["built_head"], cwd=str(Path(spec()["worktree"])))
-    assert gpu_profile.request({"compute": "none"}, "budget", "pre_measure.M8", profile["fingerprint"]).compute == "none"
+        command=ENTRY["command"], head=o()["built_head"], cwd=worktree, tree=worktree, env=launched,
+        tools=gpu_profile.tools(o()))
+    assert gpu_profile.request({}, "budget", "pre_measure.M8", profile["fingerprint"]).compute == "none"
+
+
+@pytest.mark.parametrize("report", [{"ok": False, "error": "X10 평가 실패"},
+                                    {"ok": True, "input_error": "평가 입력 없음"}])
+def test_a_pre_measure_run_without_a_passing_report_promotes_no_profile(candidate, monkeypatch, tmp_path, report):
+    monkeypatch.setattr(gpu_profile, "ROOT", tmp_path / "raw" / "profiles")
+    monkeypatch.setattr(gpu_profile, "INTERVAL", 0.01)
+    monkeypatch.setattr(gpu_profile, "owned", lambda roots: list(roots))
+    monkeypatch.setattr(gpu_profile.machine, "resident_ram", lambda pid: 3 * 2 ** 30)
+    monkeypatch.setattr(gpu_profile.machine, "dedicated_usage", lambda: {})
+    monkeypatch.setattr(gpu_profile, "modules", lambda pid: ["kernel32.dll"])
+
+    def gate(cmd, tree, halt, *, log, env, **kw):
+        child = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(0.3)"])
+        gpu_profile.root(child.pid)
+        write(log.parent, "report.json", json.dumps(report))
+        write(log.parent, "data/golden.jsonl", "{}")
+        write(log.parent, "eval.json", "{}")
+        time.sleep(0.1)
+        child.wait(30)
+        return 0, "", ""
+
+    monkeypatch.setattr(pre.specs, "gate", gate)
+    assert start().is_success
+    run, _ = finish()
+    assert run["status"] == "failed"
+    assert list(gpu_profile.folder("budget", "pre_measure.M8").glob("*.json")) == []
 
 
 def test_report_failure_keeps_exit_and_unverified_files_separate(candidate, monkeypatch):

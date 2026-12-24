@@ -117,7 +117,7 @@ def artifact(repo: str, n: int, artifact_id: str) -> FileResponse:
     return FileResponse(file, filename=file.name, media_type="application/octet-stream")
 
 
-def execute(tree, o, raw, entry, halt, env, hide, guards, repo=""):
+def execute(tree, o, raw, entry, halt, env, hide, guards, repo="", profiles=None):
     def tripped(kind, why):
         guards["disk"] = why
         halt.flag()
@@ -127,21 +127,38 @@ def execute(tree, o, raw, entry, halt, env, hide, guards, repo=""):
     disk = disk_guard.DiskWatch([tree, raw, *caches], tree, caches, on_trip=tripped)
     watch = oneshot_owner_data.measured(tree)
     resources = entry.get("resources", {})
-    fingerprint = gpu_profile.fingerprint(command=entry["command"], head=o.get("built_head") or "", cwd=str(tree))
-    try:
-        disk.start()
-        with gpu_queue.launched("pre-measure", halt, ram_gb=resources.get("ram_gb")), \
-                gpu_profile.watch(repo, f"pre_measure.{entry['id']}", fingerprint, resources=resources) as prof:
-            code, _, cut = specs.gate(command, tree, halt, env=env, timeout=math.inf,
-                                      idle=entry["minutes"] * 60, hide=hide, log=raw / LOG)
-            prof.bounded = not cut and not code and not halt.is_set()
-    finally:
+    profiles = profiles if profiles is not None else []
+    fingerprint = gpu_profile.fingerprint(command=entry["command"], head=o.get("built_head") or "", cwd=str(tree),
+                                          tree=str(tree), env=env, tools=gpu_profile.tools(o))
+    closed = False
+
+    def close_guards() -> None:
+        nonlocal closed
+        if closed:
+            return
+        closed = True
         try:
             if why := owner_data.reason(watch.close()):
                 guards["owner"] = why
         finally:
             if why := disk_guard.reason(disk.close()):
                 guards["disk"] = why
+
+    try:
+        disk.start()
+        with gpu_queue.launched("pre-measure", halt, ram_gb=resources.get("ram_gb")) as holder, \
+                gpu_profile.watch(repo, f"pre_measure.{entry['id']}", fingerprint, holder=holder,
+                                  resources=resources) as prof:
+            prof.deferred = True   # promoted only when the caller confirms the report and the guards
+            profiles.append(prof)
+            code, _, cut = specs.gate(command, tree, halt, env=env, timeout=math.inf,
+                                      idle=entry["minutes"] * 60, hide=hide, log=raw / LOG)
+            prof.bounded = not cut and not code and not halt.is_set()
+            close_guards()
+            if guards:
+                prof.bounded = False   # a guard tripped: this run is no measurement of the workload
+    finally:
+        close_guards()
     if guards:
         return "", 0  # The command's cancellation is a consequence of the protection failure.
     if cut or code is None:
@@ -262,10 +279,11 @@ def evaluate(repo, store, halt, entry, record, env, hide, previous):
     errors = []
     guards = {}
     exit_code = 0
+    profiles = []
 
     def run(_, spec, tree):
         nonlocal exit_code
-        cut, exit_code = execute(tree, spec["oneshot"], raw, entry, halt, env, hide, guards, repo)
+        cut, exit_code = execute(tree, spec["oneshot"], raw, entry, halt, env, hide, guards, repo, profiles)
         errors.append(cut)
         return lambda: None
 
@@ -303,5 +321,10 @@ def evaluate(repo, store, halt, entry, record, env, hide, previous):
         with oneshot._lock:
             if HALTS.get(store.key) is halt:
                 del HALTS[store.key]
+    for prof in profiles:   # only a passed evaluation measured the workload it declares
+        if record["status"] == "passed":
+            prof.confirm()
+        else:
+            prof.drop()
     if record["status"] == "passed":
         continue_review(repo)

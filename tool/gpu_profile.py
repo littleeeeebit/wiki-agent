@@ -130,50 +130,94 @@ def _stat(file: Path) -> str:
         return f"{os.path.normcase(str(file))}:missing"
 
 
-def _dependencies(program: Path) -> list[str]:
-    """The dependency state beside an executable: a Python environment's config and packages, else nothing."""
+def _packages(base: Path) -> list[str]:
+    """A Python environment's installed distribution names: a changed package set changes the workload."""
 
-    if not PYTHON.match(program.name):
-        return []
     found = []
-    parent = program.parent
-    venv = parent.parent if parent.name.lower() in ("scripts", "bin") and (parent.parent / "pyvenv.cfg").is_file() \
-        else None
-    base = venv or parent
-    if venv is not None:
-        found.append(_stat(venv / "pyvenv.cfg"))
     for site in [base / "Lib" / "site-packages", *base.glob("lib/python*/site-packages")]:
         if site.is_dir():
             found += sorted(item.name for item in site.glob("*.dist-info"))
     return found
 
 
+def _dependencies(program: Path) -> list[str]:
+    """The dependency state beside an executable: a Python environment's config and packages, else nothing."""
+
+    if not PYTHON.match(program.name):
+        return []
+    parent = program.parent
+    venv = parent.parent if parent.name.lower() in ("scripts", "bin") and (parent.parent / "pyvenv.cfg").is_file() \
+        else None
+    base = venv or parent
+    return ([_stat(venv / "pyvenv.cfg")] if venv is not None else []) + _packages(base)
+
+
+# Files whose content decides what a workload in the worktree runs, none of them tracked by the build's HEAD.
+LOCK_FILES = ("setup-manifest.json", "requirements.txt", "pyproject.toml", "package.json", "package-lock.json",
+              "Cargo.toml", "Cargo.lock", "go.mod", "go.sum")
+
+
+def _tree_state(tree: Path) -> list[str]:
+    """A worktree's lock files and installed environments: what a workload there runs with, at any HEAD."""
+
+    found = [_stat(tree / name) for name in LOCK_FILES if (tree / name).is_file()]
+    venv = tree / ".venv"
+    if (venv / "pyvenv.cfg").is_file():
+        found.append(_stat(venv / "pyvenv.cfg"))
+        found += _packages(venv)
+    lock = tree / "node_modules" / ".package-lock.json"
+    if lock.is_file():
+        found.append(_stat(lock))
+    return found
+
+
+def tools(o: dict | None) -> list[str]:
+    """The executable paths a run resolved for its stages (`oneshot.toolpaths`), for `fingerprint(tools=...)`."""
+
+    paths = ((o or {}).get("toolpaths") or {}).get("paths") or {}
+    return [value for _, value in sorted(paths.items()) if isinstance(value, str) and value]
+
+
 def fingerprint(*, command: str = "", head: str = "", cwd: str = "", program: str = "", args=(), env=(),
-                files=()) -> str:
+                files=(), tree: str = "", tools=()) -> str:
     """A stable digest of what decides a workload's resources. Never an environment value or an argument's text
-    beyond the digest: `env` carries names only."""
+    beyond the digest: `env` carries names only. `tree` adds the worktree's installed environments and lock files,
+    `tools` the resolved executables: a change in either invalidates the profile at the same HEAD."""
 
     record = {"command": command, "head": head, "cwd": os.path.normcase(str(cwd or "")), "program": "",
               "args": [str(argument) for argument in args],
-              "env": sorted(str(name).upper() for name in env), "deps": []}
+              "env": sorted(str(name).upper() for name in env), "deps": [], "tree": []}
     if program:
         file = Path(program)
+        if not file.is_absolute() and (tree or cwd):
+            file = Path(tree or cwd) / file
         record["program"] = _stat(file) if file.is_absolute() else os.path.normcase(str(file))
         if file.is_absolute() and file.is_file():
             record["deps"] = _dependencies(file)
+    for tool in tools:
+        file = Path(str(tool))
+        record["deps"].append(_stat(file))
+        if file.is_file():
+            record["deps"] += _dependencies(file)
+    if tree:
+        record["tree"] = _tree_state(Path(tree))
     for extra in files:
         record["deps"].append(_stat(Path(extra)))
     return hashlib.sha256(json.dumps(record, sort_keys=True, ensure_ascii=False).encode("utf-8")).hexdigest()
 
 
-def product(plan: dict, head: str) -> str:
-    """The fingerprint of the product's own launch config (`serve` command, or `app` run block) at `head`."""
+def product(plan: dict, head: str, tree: str = "", env=(), tools=()) -> str:
+    """The fingerprint of the product's own launch config (`serve` command, or `app` run block) at `head`, with the
+    worktree's dependency state, the run's resolved tools and the launch environment's names."""
 
     if "app" in plan:
         run = plan["app"].get("run") or {}
-        return fingerprint(command="app", program=str(run.get("program") or ""), args=run.get("args") or [],
-                           cwd=str(run.get("cwd") or ""), env=run.get("env") or {}, head=head)
-    return fingerprint(command=str((plan.get("serve") or {}).get("command") or ""), head=head)
+        folder, program = str(run.get("folder") or ""), str(run.get("program") or "")
+        return fingerprint(command="app", program=f"{folder}/{program}" if folder and program else program,
+                           args=run.get("args") or [], cwd=str(run.get("cwd") or ""), env=run.get("env") or {},
+                           head=head, tree=tree, tools=tools)
+    return fingerprint(command=str((plan.get("serve") or {}).get("command") or ""), head=head, cwd=tree, env=env,
+                       tree=tree, tools=tools)
 
 
 # -- What a process tree loaded ---------------------------------------------------------------------------------
@@ -297,7 +341,9 @@ class Watch:
         self.interval = interval
         self.bounded = False
         self.roots: list[dict] = []
-        self.profile = verified(repo, phase, fingerprint)
+        stored = load(repo, phase, fingerprint)
+        self.profile = stored if stored is not None and stored["compute"] == "none" else None
+        self.unknown = stored is not None and stored["compute"] == "unknown"   # this key already downgraded
         self.peak_ram = self.peak_vram = 0
         self.samples = 0
         self.started = 0.0
@@ -306,6 +352,8 @@ class Watch:
         self.incomplete = False
         self.unread_vram = False
         self.downgraded = False
+        self.deferred = False   # the caller confirms the run (`confirm`) before its profile is saved
+        self.pending: dict | None = None
         self._stop = threading.Event()
         self._lock = threading.Lock()
         self._thread: threading.Thread | None = None
@@ -345,10 +393,15 @@ class Watch:
         self._judge()
 
     def _violation(self) -> str:
-        """Why this run contradicts its verified profile, or empty (read under the sampler's fields)."""
+        """Why this run contradicts its verified profile, or empty (read under the sampler's fields). An
+        observation the host could not complete fails closed: the profile stops being verified."""
 
         if self.seen:
             return "compute runtime loaded: " + ", ".join(self.seen[:4])
+        if self.incomplete:
+            return "the owned process tree could not be read whole (a module list was unavailable)"
+        if self.unread_vram:
+            return "GPU memory of the owned process tree could not be read"
         ram, vram = self.peak_ram / 2 ** 30, self.peak_vram / 2 ** 30
         if ram > self.profile["ram_peak_gb"] + 1e-9:
             return f"owned process tree peaked at {ram:.2f} GiB RAM, over its {self.profile['ram_peak_gb']:g} GiB budget"
@@ -409,7 +462,10 @@ class Watch:
             bounded = self.bounded
         if self.downgraded or self.profile is not None:
             return None
-        if not bounded or not self.samples or self.incomplete or self.unread_vram or self.seen:
+        if self.seen:   # a compute runtime in the tree: this key is never a verified `compute: none`
+            self._downgrade("compute runtime loaded: " + ", ".join(self.seen[:4]))
+            return None
+        if self.unknown or not bounded or not self.samples or self.incomplete or self.unread_vram:
             return None
         measured_ram, measured_vram = round(self.peak_ram / 2 ** 30, 3), round(self.peak_vram / 2 ** 30, 3)
         record = {"repo": self.repo, "phase": self.phase, "fingerprint": self.fingerprint, "compute": "none",
@@ -417,8 +473,33 @@ class Watch:
                   "measured": {"ram_gb": measured_ram, "vram_gb": measured_vram, "samples": self.samples,
                                "seconds": round(self.ended - self.started, 3)},
                   "at": time.time(), "mismatch": None}
+        if self.deferred:
+            self.pending = record
+            return None
         save(record)
         return record
+
+    def _downgrade(self, reason: str) -> None:
+        """Record this fingerprint `unknown`, with what the host observed: it is no longer verified."""
+
+        mismatch(self.repo, self.phase, self.fingerprint, reason,
+                 {"ram_gb": round(self.peak_ram / 2 ** 30, 3), "vram_gb": round(self.peak_vram / 2 ** 30, 3),
+                  "samples": self.samples})
+        self.unknown = True
+
+    def confirm(self) -> dict | None:
+        """Save the promotion a deferred run earned, once the caller judged it a complete measurement."""
+
+        record, self.pending = self.pending, None
+        if record is not None:
+            save(record)
+        return record
+
+    def drop(self) -> None:
+        """A deferred run the caller found incomplete: its pending promotion is dropped, never saved."""
+
+        self.pending = None
+        self.bounded = False
 
 
 def mismatch(repo: str, phase: str, fingerprint: str, reason: str, observed: dict | None = None) -> dict:
@@ -470,13 +551,14 @@ def watch(repo: str, phase: str, fingerprint: str, *, holder=None, resources: di
 
 
 def request(resources: dict, repo: str, phase: str, fingerprint: str):
-    """The queue request the host would admit for a declaration: `compute: none` and measured peak budgets only
-    when a verified profile for this exact key confirms them; an unverified declaration stays `unknown`."""
+    """The queue request the host would admit for a declaration: `compute: none` and measured peak budgets when a
+    verified profile for this exact key confirms them — declared `none` or not declared at all, so an existing plan
+    qualifies on the host's own measurement. A declared `exclusive` stays exclusive; anything else is `unknown`."""
 
     declared = resources.get("compute") or "unknown"
     ram_gb = resources.get("ram_gb") or 0
     cpu_slots = resources.get("cpu_slots") or 1
-    profile = verified(repo, phase, fingerprint) if declared == "none" else None
+    profile = verified(repo, phase, fingerprint) if declared != "exclusive" else None
     if profile is not None:
         return gpu_queue.Request(compute="none", ram_gb=ram_gb, ram_peak_gb=profile["ram_peak_gb"],
                                  vram_peak_gb=profile["vram_peak_gb"], cpu=cpu_slots)

@@ -126,6 +126,56 @@ def test_a_version_switch_or_rollback_drains_holders_in_the_same_namespace(queue
     assert order == ["v1", "v2"] and not first and not second
 
 
+def foreign_grant(queue: Path, n: int, version: int, process: dict) -> Path:
+    """A grant record another protocol version wrote, left on disk with its place already gone."""
+
+    grants = queue / "grants"
+    grants.mkdir(parents=True, exist_ok=True)
+    record = {"ticket": n, "serial": False, "floor": False, "bypasses": 0, "since": time.time(),
+              "request": {"compute": "exclusive", "ram_gb": 0, "vram_gb": 0, "ram_peak_gb": 0, "vram_peak_gb": 0,
+                          "cpu": 1, "keys": []},
+              "holder": process, "root": None, "processes": [process], "inconclusive": False, "proof": {},
+              "version": version}
+    path = grants / f"{n}.json"
+    path.write_text(json.dumps(record), encoding="utf-8")
+    return path
+
+
+def test_a_draining_protocol_holder_keeps_the_legacy_marker_until_it_leaves(queue):
+    """The interlock marker stays while another protocol's grant is active: nothing starts behind its back."""
+
+    release, lines = threading.Event(), Lines()
+    old, errors = background("v1", hold=release, version=1, lines=Lines())
+    until(lambda: (queue / "queue" / "1.who").exists())
+    marker = queue / "holder"
+    assert marker.exists()   # the grant wrote the legacy marker
+    newer, newer_errors = background("v2", lines=lines, request=gpu_queue.Request(compute="none", cpu=0))
+    until(lambda: any("protocol" in line for line in lines))
+    assert marker.exists(), "the marker went while another protocol still held a grant"
+    release.set()
+    old.join(30)
+    newer.join(30)
+    assert not errors and not newer_errors
+
+
+def test_an_exited_incompatible_grant_is_cleared_so_a_waiter_is_not_stalled(queue):
+    """A crashed holder of another protocol settles like our own: its grant goes, and the queue moves on."""
+
+    child = subprocess.Popen([sys.executable, "-c", "pass"])
+    gone = native_process.identity(child.pid)
+    child.wait(30)
+    grant = foreign_grant(queue, 7, version=1, process=gone)
+    halt, order, lines = threading.Event(), [], Lines()
+    waiter, errors = background("owner", halt=halt, request=gpu_queue.Request(compute="none", cpu=0),
+                                order=order, lines=lines)
+    try:
+        until(lambda: order == ["owner"], 20)
+    finally:
+        halt.set()
+    waiter.join(30)
+    assert order == ["owner"] and not errors and not grant.exists()
+
+
 def test_a_downgraded_grant_admits_no_new_conflicting_grant(queue):
     with gpu_queue.held("verified", request=gpu_queue.Request(compute="none", cpu=0), say=Lines()) as holder:
         order = []
@@ -142,6 +192,21 @@ def test_a_downgraded_grant_admits_no_new_conflicting_grant(queue):
         assert blocked == []   # the downgraded grant now holds the compute device: no conflicting grant
     thread.join(30)
     assert blocked == ["gpu"] and not raised
+
+
+def test_a_failed_queue_mutex_wait_promotes_nothing(queue):
+    """A wait that failed holds no mutex: the records are left as they are and no handle is released."""
+
+    with gpu_queue.held("verified", request=gpu_queue.Request(compute="none", cpu=0), say=Lines()) as holder:
+        before = [path.read_text(encoding="utf-8") for path in (queue / "grants" / "1.json", queue / "queue" / "1.who")]
+        ran = []
+        with patch.object(gpu_queue.K, "WaitForMultipleObjects", return_value=gpu_queue.WAIT_FAILED), \
+                patch.object(gpu_queue.K, "ReleaseMutex", side_effect=AssertionError("released an unowned mutex")):
+            with pytest.raises(gpu_queue.Refused):
+                holder._locked_any(lambda: ran.append(True))
+        assert not ran
+        assert before == [path.read_text(encoding="utf-8")
+                          for path in (queue / "grants" / "1.json", queue / "queue" / "1.who")]
 
 
 def test_safe_metadata_and_grant_before_ack_cancellation(queue):

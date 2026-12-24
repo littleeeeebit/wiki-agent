@@ -2,6 +2,10 @@
 
 from __future__ import annotations
 
+import contextlib
+import threading
+from types import SimpleNamespace
+
 import pytest
 
 from main import oneshot_smoke as smoke
@@ -69,3 +73,52 @@ def test_a_file_two_stages_own_is_refused():
 def test_a_bad_declaration_is_refused_in_the_owners_words(value, said):
     with pytest.raises(ValueError, match=__import__("re").escape(said)):
         smoke.declared(value)
+
+
+def test_the_smoke_grant_takes_the_largest_floor_of_the_steps_it_will_run(tmp_path):
+    folder = tmp_path / "smoke"
+    declared = {"resources": {"ram_gb": 2}, "input": {"resources": {"ram_gb": 5}},
+                "stages": [{"id": "a", "resources": {"ram_gb": 3}}, {"id": "b", "resources": {"ram_gb": 9}}]}
+    assert smoke.ram_floor(declared, folder, "input-key", ["key-a", "key-b"]) == 9
+    (folder / "b" / "key-b").mkdir(parents=True)
+    (folder / "b" / "key-b" / smoke.DONE).write_text("", encoding="utf-8")   # a reused stage asks for nothing
+    assert smoke.ram_floor(declared, folder, "input-key", ["key-a", "key-b"]) == 5
+    (folder / "input" / "input-key").mkdir(parents=True)
+    (folder / "input" / "input-key" / smoke.DONE).write_text("", encoding="utf-8")
+    assert smoke.ram_floor(declared, folder, "input-key", ["key-a", "key-b"]) == 3
+    assert smoke.ram_floor({"input": {}, "stages": [{"id": "c"}]}, folder, "other-key", ["key-c"]) is None
+
+
+def test_a_smoke_step_profiles_under_the_queue_grant(tmp_path, monkeypatch):
+    seen = {}
+
+    def watch(*args, **kwargs):
+        seen.update(kwargs)
+        return contextlib.nullcontext(SimpleNamespace(bounded=False))
+
+    monkeypatch.setattr(smoke.gpu_profile, "watch", watch)
+    monkeypatch.setattr(smoke.specs, "gate", lambda *a, **k: (0, "", ""))
+    monkeypatch.setattr(smoke.specs, "note", lambda *a, **k: None)
+    monkeypatch.setattr(smoke.oneshot_build, "run_as", lambda command, o, path: command)
+    holder, tree = SimpleNamespace(name="grant"), tmp_path / "tree"
+    tree.mkdir()
+    assert smoke.step(tree, None, {}, {"APP_MODE": "1"}, {}, threading.Event(), "input", "cut {out}",
+                      tmp_path / "out", {}, 1, ("budget", "smoke.input", "head", {"ram_gb": 5}),
+                      holder=holder) == ""
+    assert seen["holder"] is holder and seen["resources"] == {"ram_gb": 5}
+
+
+def test_smoke_stages_hold_their_queue_grant_while_they_profile(tmp_path, monkeypatch):
+    holder, given = SimpleNamespace(name="grant"), {}
+    monkeypatch.setattr(smoke.gpu_queue, "launched", lambda *a, **k: contextlib.nullcontext(holder))
+    monkeypatch.setattr(smoke, "step", lambda *a, **k: (given.update(k), "")[1])
+    monkeypatch.setattr(smoke, "keys", lambda blobs, declared, contract: ["k1"])
+    monkeypatch.setattr(smoke.specs, "tracked_blobs", lambda path, head: {})
+    monkeypatch.setattr(smoke.specs, "note", lambda *a, **k: None)
+    monkeypatch.setattr(smoke.specs, "dirty", lambda path: False)
+    monkeypatch.setattr(smoke.oneshot_build, "head", lambda path: "head")
+    monkeypatch.setattr(smoke.oneshot_spec, "store", lambda repo: SimpleNamespace(folder=tmp_path / "store"))
+    monkeypatch.setattr(smoke.product, "folder", lambda spec: tmp_path / "data")
+    plan = {"smoke": {"input": {"command": "cut"}, "stages": [{"id": "a", "command": "run", "minutes": 1}]}}
+    assert smoke.stages(tmp_path, None, {"repo": "budget", "oneshot": {}}, plan, {}, {}, threading.Event()) == ""
+    assert given.get("holder") is holder

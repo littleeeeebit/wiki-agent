@@ -521,6 +521,162 @@ def test_a_workload_profile_is_promoted_invalidated_and_downgraded(tmp_path, mon
     assert "nvcuda.dll" in gpu_profile.load("budget", "serve", "fp5")["mismatch"]["reason"]
 
 
+def test_an_existing_plan_qualifies_on_the_hosts_own_verified_profile(tmp_path, monkeypatch):
+    """A plan that declares nothing, or only a RAM floor, still gets the verified profile's budgets."""
+
+    monkeypatch.setattr(gpu_profile, "ROOT", tmp_path / "raw" / "profiles")
+    gpu_profile.save({"repo": "budget", "phase": "serve", "fingerprint": "fp", "compute": "none",
+                      "ram_peak_gb": 3.0, "vram_peak_gb": 1.0, "measured": {}, "at": 0, "mismatch": None})
+    for resources in ({}, {"ram_gb": 4}, {"ram_gb": 4, "cpu_slots": 2}, {"compute": "unknown"},
+                      {"compute": "none"}):
+        request = gpu_profile.request(resources, "budget", "serve", "fp")
+        assert (request.compute, request.ram_peak_gb, request.vram_peak_gb) == ("none", 3.0, 1.0)
+    assert gpu_profile.request({"compute": "exclusive"}, "budget", "serve", "fp").compute == "exclusive"
+    assert gpu_profile.request({}, "budget", "serve", "elsewhere").compute == "unknown"
+
+
+def test_a_run_seen_loading_compute_leaves_its_fingerprint_unknown_for_good(tmp_path, monkeypatch):
+    monkeypatch.setattr(gpu_profile, "ROOT", tmp_path / "raw" / "profiles")
+    monkeypatch.setattr(gpu_profile, "INTERVAL", 0.01)
+    monkeypatch.setattr(gpu_profile, "owned", lambda roots: list(roots))
+    monkeypatch.setattr(gpu_profile.machine, "resident_ram", lambda pid: 2 * 2 ** 30)
+    monkeypatch.setattr(gpu_profile.machine, "dedicated_usage", lambda: {4242: 512 * 2 ** 20})
+    process = {"pid": 4242, "created": 100, "exe": "c:/windows/system32/notepad.exe"}
+
+    def run(fingerprint, modules, bounded=True):
+        with monkeypatch.context() as m:
+            m.setattr(gpu_profile, "modules", modules)
+            with gpu_profile.watch("budget", "serve", fingerprint, resources={"compute": "none"}) as prof:
+                prof.root(dict(process))
+                time.sleep(0.05)
+                prof.bounded = bounded
+
+    # A first run that loads a compute runtime records `unknown`: a later clean run of it promotes nothing.
+    run("fp1", lambda pid: ["nvcuda.dll"])
+    assert gpu_profile.load("budget", "serve", "fp1")["compute"] == "unknown"
+    run("fp1", lambda pid: ["kernel32.dll"])
+    assert gpu_profile.load("budget", "serve", "fp1")["compute"] == "unknown"
+    # A verified profile a run contradicts stays unknown when the next run is clean again.
+    gpu_profile.save({"repo": "budget", "phase": "serve", "fingerprint": "fp2", "compute": "none",
+                      "ram_peak_gb": 8.0, "vram_peak_gb": 8.0, "measured": {}, "at": 0, "mismatch": None})
+    run("fp2", lambda pid: ["cudart64_12.dll"])
+    assert gpu_profile.load("budget", "serve", "fp2")["compute"] == "unknown"
+    run("fp2", lambda pid: ["kernel32.dll"])
+    assert gpu_profile.load("budget", "serve", "fp2")["compute"] == "unknown"
+    assert gpu_profile.request({}, "budget", "serve", "fp2").compute == "unknown"
+    # A changed fingerprint is a new key, and it is profiled afresh.
+    run("fp3", lambda pid: ["kernel32.dll"])
+    assert gpu_profile.load("budget", "serve", "fp3")["compute"] == "none"
+
+
+def test_a_workload_fingerprint_covers_installed_dependencies_tools_and_the_built_program(tmp_path, monkeypatch):
+    monkeypatch.setattr(gpu_profile, "ROOT", tmp_path / "raw" / "profiles")
+    tree = tmp_path / "tree"
+    site = tree / ".venv" / "Lib" / "site-packages"
+    (site / "alpha-1.0.dist-info").mkdir(parents=True)
+    (tree / ".venv" / "pyvenv.cfg").write_text("home = tools\n", encoding="utf-8")
+    (tree / "requirements.txt").write_text("alpha==1.0\n", encoding="utf-8")
+    (tree / "bin").mkdir()
+    (tree / "bin" / "app.exe").write_bytes(b"MZ" + b"0" * 8)
+    plan = {"app": {"run": {"folder": "bin", "program": "app.exe", "args": [], "cwd": ".", "env": {"APP_MODE": "1"}}}}
+    first = gpu_profile.product(plan, "head", tree=str(tree))
+    assert first == gpu_profile.product(plan, "head", tree=str(tree))
+    (site / "bravo-2.0.dist-info").mkdir()   # another package downloaded at the same HEAD
+    second = gpu_profile.product(plan, "head", tree=str(tree))
+    assert second != first
+    (tree / "bin" / "app.exe").write_bytes(b"MZ" + b"1" * 40)   # the program rebuilt at the same HEAD
+    third = gpu_profile.product(plan, "head", tree=str(tree))
+    assert third != second
+    (tree / "requirements.txt").write_text("alpha==1.0\nbravo==2.0\n", encoding="utf-8")
+    fourth = gpu_profile.product(plan, "head", tree=str(tree))
+    assert fourth != third
+    tool = tmp_path / "tools" / "worker.exe"
+    tool.parent.mkdir()
+    tool.write_bytes(b"MZ" + b"0" * 4)
+    with_tool = gpu_profile.fingerprint(command="run", head="head", tree=str(tree), tools=[str(tool)])
+    assert with_tool == gpu_profile.fingerprint(command="run", head="head", tree=str(tree), tools=[str(tool)])
+    assert with_tool != gpu_profile.fingerprint(command="run", head="head", tree=str(tree))
+    tool.write_bytes(b"MZ" + b"9" * 12)   # the resolved tool replaced at the same HEAD
+    assert with_tool != gpu_profile.fingerprint(command="run", head="head", tree=str(tree), tools=[str(tool)])
+    assert gpu_profile.tools({"toolpaths": {"paths": {"ffmpeg": str(tool)}}}) == [str(tool)]
+
+
+def test_an_unreadable_observation_downgrades_a_verified_profile(tmp_path, monkeypatch):
+    """What the host could not see is never evidence for `compute: none`: the profile fails closed to `unknown`."""
+
+    monkeypatch.setattr(gpu_profile, "ROOT", tmp_path / "raw" / "profiles")
+    monkeypatch.setattr(gpu_profile, "INTERVAL", 0.01)
+    monkeypatch.setattr(gpu_profile, "owned", lambda roots: list(roots))
+    monkeypatch.setattr(gpu_profile.machine, "resident_ram", lambda pid: 2 * 2 ** 30)
+    live = native_process.identity(os.getpid())
+    process = {k: live[k] for k in ("pid", "created", "exe")}
+
+    def run(fingerprint, *, modules, dedicated):
+        with monkeypatch.context() as m:
+            m.setattr(gpu_profile, "modules", modules)
+            m.setattr(gpu_profile.machine, "dedicated_usage", dedicated)
+            with gpu_profile.watch("budget", "serve", fingerprint, resources={"compute": "none"}) as prof:
+                prof.root(dict(process))
+                time.sleep(0.05)
+                prof.bounded = True
+
+    readings = (("fp1", {"modules": lambda pid: None, "dedicated": lambda: {live["pid"]: 512 * 2 ** 20}}),
+                ("fp2", {"modules": lambda pid: ["kernel32.dll"], "dedicated": lambda: None}))
+    for fingerprint, options in readings:
+        gpu_profile.save({"repo": "budget", "phase": "serve", "fingerprint": fingerprint, "compute": "none",
+                          "ram_peak_gb": 8.0, "vram_peak_gb": 8.0, "measured": {}, "at": 0, "mismatch": None})
+        run(fingerprint, **options)
+        profile = gpu_profile.load("budget", "serve", fingerprint)
+        assert profile["compute"] == "unknown", (fingerprint, profile)
+        assert profile["mismatch"]["reason"]
+
+
+def test_the_measured_launch_reserves_the_products_own_ram_floor():
+    plan = {"serve": {"resources": {"ram_gb": 6}}, "app": {"resources": {"ram_gb": 4}},
+            "episodes": [{"id": "E1", "resources": {"ram_gb": 2}}, {"id": "E2"}]}
+    assert measure.ram_floor(plan, plan["episodes"]) == 6
+    assert measure.ram_floor({"app": {"resources": {"ram_gb": 4}}}, [{"id": "E1"}]) == 4
+    assert measure.ram_floor({"serve": {}}, [{"id": "E1", "resources": {"ram_gb": 2}}]) == 2
+    assert measure.ram_floor({}, [{"id": "E1"}]) == 0
+
+
+def test_an_episode_script_defers_its_profile_until_the_episode_is_complete(tmp_path, monkeypatch):
+    from main import oneshot_measure_episodes as episodes
+
+    monkeypatch.setattr(gpu_profile, "ROOT", tmp_path / "raw" / "profiles")
+    monkeypatch.setattr(gpu_profile, "INTERVAL", 0.01)
+    monkeypatch.setattr(gpu_profile, "owned", lambda roots: list(roots))
+    monkeypatch.setattr(gpu_profile.machine, "resident_ram", lambda pid: 2 * 2 ** 30)
+    monkeypatch.setattr(gpu_profile.machine, "dedicated_usage", lambda: {})
+    monkeypatch.setattr(gpu_profile, "modules", lambda pid: ["kernel32.dll"])
+    child = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(0.3)"])
+    try:
+        def gate(command, tree, halt, **kw):
+            gpu_profile.root(child.pid)
+            time.sleep(0.05)
+            return 0, "", ""
+
+        monkeypatch.setattr(episodes.specs, "gate", gate)
+
+        def run(fingerprint):
+            key = {"repo": "budget", "phase": "measure.E1", "fingerprint": fingerprint, "holder": None,
+                   "resources": {"compute": "none"}}
+            profiles = []
+            assert episodes.scripted("cmd", tmp_path, threading.Event(), {}, 1.0, {}, tmp_path / "log", {}, key,
+                                     profiles) == (0, "", "")
+            return profiles
+
+        profiles = run("fp1")
+        assert len(profiles) == 1 and gpu_profile.load("budget", "measure.E1", "fp1") is None   # still pending
+        profiles[0].confirm()
+        assert gpu_profile.load("budget", "measure.E1", "fp1")["compute"] == "none"
+        dropped = run("fp2")   # an episode the caller finds incomplete leaves nothing behind
+        dropped[0].drop()
+        assert gpu_profile.load("budget", "measure.E1", "fp2") is None
+    finally:
+        child.wait(15)
+
+
 @pytest.mark.skipif(os.name != "nt", reason="Windows module inspection and PDH counters")
 def test_a_real_child_tree_is_profiled_through_windows_apis(tmp_path, monkeypatch):
     monkeypatch.setattr(gpu_profile, "ROOT", tmp_path / "raw" / "profiles")
