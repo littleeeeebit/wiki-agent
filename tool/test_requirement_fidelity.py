@@ -317,3 +317,55 @@ def test_split_english_instructions(words, change):
     oneshot_spec.kept(spec, {"requirements": [old[0], {**old[1], **change}]}, "rewrite")
     with pytest.raises(ValueError, match="R1"):
         oneshot_spec.kept(spec, {"requirements": [{**old[0], **change}, old[1]]}, "rewrite")
+
+
+def test_ranged_parenthesized_and_multitell_korean_instructions():
+    old = [
+        {**REQS[0], "id": "R1", "text": "새 프로젝트를 초기화한다", "postconditions": ["DB가 생성된다"]},
+        {**REQS[0], "id": "R2", "text": "Qwen-Image-2.1 멀티 레퍼런스로 캐릭터 시트를 생성한다",
+         "postconditions": ["레퍼런스 4장 이하로 정규화된다"]},
+        {**REQS[0], "id": "R3", "text": "Setup Doctor가 런타임과 모델 경로를 점검한다",
+         "postconditions": ["점검 결과가 표시된다"]},
+        {**REQS[0], "id": "R4", "text": "프레임 체이닝으로 인접 샷을 연결한다",
+         "postconditions": ["종료 프레임이 다음 샷에 주입된다"]},
+    ]
+    spec = {"requirements": old, "oneshot": {
+        "sentence": "studio",
+        "tell_pending": [
+            {"text": "아래 누락을 설계(A3, N4~N6, R2~R4, T2~T4)에 공식 반영해 주세요."},
+            {"text": "Qwen-Image-2.1 기본 체크포인트를 단일화해 고정한다.\n- Setup Doctor, 모델 레지스트리는 기본 1세트만으로 통과한다."},
+        ],
+    }}
+    updated = [
+        old[0],
+        {**old[1], "text": "C: NVMe SSD의 Qwen-Image-2.1 단일 체크포인트로 캐릭터 시트를 생성한다",
+         "postconditions": ["단일 체크포인트로 4장 이하 정규화된다"]},
+        {**old[2], "text": "Setup Doctor가 C: NVMe SSD 단일 기본 모델 1세트를 점검한다",
+         "postconditions": ["단일 기본 세트 점검 결과가 표시된다"]},
+        {**old[3], "text": "종료 1~3프레임 중 최고 선명도 프레임으로 인접 샷을 연결한다",
+         "postconditions": ["최고 선명도 프레임이 다음 샷에 주입된다"]},
+    ]
+    oneshot_spec.kept(spec, {"requirements": updated}, "rewrite")
+    # R1 is outside R2~R4 and stays protected.
+    with pytest.raises(ValueError, match="R1"):
+        oneshot_spec.kept(spec, {"requirements": [{**old[0], "text": "임의로 변경"}, *updated[1:]]}, "rewrite")
+    # A later explicit KEEP still overrides an earlier edit.
+    vetoed = {**spec, "oneshot": {**spec["oneshot"], "tell_pending": [
+        *spec["oneshot"]["tell_pending"], {"text": "R3은 그대로 유지해 주세요."}]}}
+    with pytest.raises(ValueError, match="R3"):
+        oneshot_spec.kept(vetoed, {"requirements": updated}, "rewrite")
+
+
+def test_comma_id_lists_and_mixed_clauses():
+    old = [REQS[0], {**REQS[1], "source": REQS[0]["source"]}]
+    both = [{**old[0], "text": "새 지출 기록"}, {**old[1], "text": "새 월간 합계"}]
+    spec = {"requirements": old, "oneshot": {"sentence": "budget", "tell_pending": [{"text": "R1, R2를 수정해 주세요"}]}}
+    oneshot_spec.kept(spec, {"requirements": both}, "rewrite")
+    for words in ("Do not change R1, R2", "Explain R1, change R2"):
+        spec["oneshot"]["tell_pending"] = [{"text": words}]
+        with pytest.raises(ValueError, match="R1"):
+            oneshot_spec.kept(spec, {"requirements": [both[0], old[1]]}, "rewrite")
+    spec["oneshot"]["tell_pending"] = [{"text": "Change R1, R2 stays unchanged"}]
+    oneshot_spec.kept(spec, {"requirements": [both[0], old[1]]}, "rewrite")
+    with pytest.raises(ValueError, match="R2"):
+        oneshot_spec.kept(spec, {"requirements": [old[0], both[1]]}, "rewrite")
