@@ -1162,3 +1162,205 @@ def test_fix_merge_conflict_resume_prepares_host_merge_and_completes_without_f2_
     assert active()["base"] == active()["slice_base"] == fixed
     assert active()["head"] == merged_head
     assert len(o()["fixes"]) == 1 and active()["id"] == "S2"
+
+
+def test_stale_main_with_hook_sync_and_harvested_decisions_fast_forwards_and_cleans_worktree(project):
+    from common import indexes
+    ns = project
+    decision = ".wiki/decisions/2026-12-23-001-oneshot-initial.md"
+    decision_body = "---\nscope: project\n---\n\n# S1\n\nSource. PR #1\n"
+    write(ns.repo, ".wiki/.sync", "1798038973")
+    write(ns.repo, ".wiki/corpus.json", '{"docs": []}\n')
+    base = commit(ns.repo, "Track wiki sync and corpus")
+    git(ns.repo, "push", "-q", "origin", "main")
+
+    # Advance origin/main from a separate branch, committing updated .wiki/.sync and the harvested decision.
+    other = ns.repo.parent / "other-push"
+    git(ns.repo, "worktree", "add", "-q", "-b", "advance-main", str(other), base)
+    try:
+        write(other, ".wiki/.sync", "1798061377")
+        write(other, ".wiki/corpus.json", '{"docs": ["a"]}\n')
+        write(other, decision, decision_body)
+        write(other, "s3_feature.py", "READY = True\n")
+        advanced = commit(other, "Land S3 with wiki files")
+        git(other, "push", "-q", "origin", "advance-main:main")
+    finally:
+        git(ns.repo, "worktree", "remove", "--force", str(other))
+        git(ns.repo, "branch", "-D", "advance-main")
+
+    # Local main still sits at `base` with Stop-hook .wiki/.sync, receipted corpus.json, and untracked decision.
+    write(ns.repo, ".wiki/.sync", "1798061999")
+    rebuilt_corpus = '{"docs": ["hook"]}\n'
+    write(ns.repo, ".wiki/corpus.json", rebuilt_corpus)
+    indexes.record(ns.repo, {".wiki/corpus.json": rebuilt_corpus}, base)
+    write(ns.repo, decision, decision_body)
+    assert not specs.dirty(ns.repo)
+
+    # Non-numeric .wiki/.sync or staged .wiki/.sync still counts as dirty.
+    write(ns.repo, ".wiki/.sync", "hand-edited-note")
+    assert specs.dirty(ns.repo)
+    write(ns.repo, ".wiki/.sync", "1798061999")
+    assert not specs.dirty(ns.repo)
+
+    # _forward clears only hook-generated files and colliding harvested decisions, then fast-forwards main.
+    assert build._forward(ns.repo, "main") == []
+    assert git(ns.repo, "rev-parse", "main") == advanced
+    assert (ns.repo / "s3_feature.py").is_file()
+
+    # _drop_worktree removes a merged slice worktree containing only untracked harvested decisions,
+    # while still preserving one with real untracked work.
+    wt = ns.repo.parent / "wt-harvest-only"
+    git(ns.repo, "worktree", "add", "-q", "-b", "oneshot-initial-s2-clean", str(wt), advanced)
+    write(wt, ".wiki/decisions/2026-12-23-002-s2.md", decision_body)
+    write(wt, ".wiki/.sync", "1798070000")
+    assert build._drop_worktree(ns.repo, {"worktree": str(wt)}) == []
+    assert not wt.exists()
+
+    wt_dirty = ns.repo.parent / "wt-real-dirty"
+    git(ns.repo, "worktree", "add", "-q", "-b", "oneshot-initial-s2-dirty", str(wt_dirty), advanced)
+    write(wt_dirty, "uncommitted.py", "keep = 1\n")
+    notes = build._drop_worktree(ns.repo, {"worktree": str(wt_dirty)})
+    assert notes and wt_dirty.is_dir()
+    git(ns.repo, "worktree", "remove", "--force", str(wt_dirty))
+
+
+def test_cut_slice_refuses_stale_main_and_exposes_full_merge_base_diagnostics(project):
+    ns = project
+    tree, _, _ = prepare(ns)
+    s1_commit = oneshot_slice.find(spec(), "S1")["merge"]["commit"]
+    # Move local main behind origin/main and leave a real uncommitted edit so _forward must refuse.
+    prev = git(ns.repo, "rev-parse", f"{s1_commit}^")
+    git(ns.repo, "reset", "--hard", "-q", prev)
+    write(ns.repo, "user_wip.txt", "do not lose\n")
+
+    # Intentional git merge-base failure exposes full command, cwd, exit code and stderr (never bare "git merge-base").
+    with pytest.raises(ValueError) as exc:
+        oneshot_fix.git(specs.sh, ns.repo, "merge-base", "--is-ancestor", s1_commit, prev)
+    msg = str(exc.value)
+    assert f"git merge-base --is-ancestor {s1_commit} {prev}" in msg
+    assert f"cwd={ns.repo}" in msg and "exit=1" in msg and "stderr=(empty)" in msg
+
+    # cut_slice refuses to cut S3 off stale main and includes full merge-base diagnostics.
+    why = build.cut_slice(REPO, spec(), "S3")
+    assert "로컬 `main`" in why and s1_commit[:12] in why
+    assert f"git merge-base --is-ancestor {s1_commit} {prev}" in why
+    assert f"cwd={ns.repo}" in why and "exit=1" in why and "stderr=" in why
+    assert not oneshot_slice.find(spec(), "S3").get("worktree")
+
+    # Removing the real uncommitted file lets _synced_main fast-forward main and cut S3 cleanly.
+    (ns.repo / "user_wip.txt").unlink()
+    assert build.cut_slice(REPO, spec(), "S3") == ""
+    assert oneshot_slice.find(spec(), "S3")["slice_base"] == s1_commit
+
+
+def test_stale_slice_base_with_2nd_parent_design_merge_and_committed_deletion_passes_tests(project):
+    import subprocess
+    ns = project
+    # Seed a tracked .wiki/.sync and a pending S2 contract test before S1 squash-merges.
+    write(ns.repo, ".wiki/.sync", "1798038973")
+    write(ns.repo, "tests/pending/test_s2.py", "def test_placeholder(): pass\n")
+    old_main = commit(ns.repo, "Seed sync stamp and pending S2 test")
+    git(ns.repo, "push", "-q", "origin", "main")
+    git(ns.tree, "merge", "--no-edit", old_main)
+
+    # S1 commits updated design (D1) and contract_s1, then squash-merges to origin/main as M1.
+    write(ns.tree, "docs/design/backend.md", "# updated design in S1\n")
+    d1 = commit(ns.tree, "Record the design the owner changed during the build")
+    write(ns.tree, "app_s1.py", "VALUE = 1\n")
+    write(ns.tree, "test_s1.py", "def test_spending_adds_to_the_total(): assert True\n")
+    write(ns.tree, ".wiki/.sync", "1798061377")
+    decision = ".wiki/decisions/2026-12-23-001-s1.md"
+    decision_body = "---\nscope: project\n---\n\n# S1\n\nSource. PR #1\n"
+    write(ns.tree, decision, decision_body)
+    s1_head = commit(ns.tree, "Finish S1")
+
+    other = ns.repo.parent / "s1-squash"
+    git(ns.repo, "worktree", "add", "-q", "-b", "squash-s1", str(other), old_main)
+    try:
+        subprocess.run(["git", "merge", "--squash", s1_head], cwd=other, check=True, capture_output=True)
+        git(other, "commit", "-qm", "Squash S1")
+        m1 = git(other, "rev-parse", "HEAD")
+        git(other, "push", "-q", "origin", "squash-s1:main")
+    finally:
+        git(ns.repo, "worktree", "remove", "--force", str(other))
+        git(ns.repo, "branch", "-D", "squash-s1")
+
+    # Simulate legacy server state: local main stuck at old_main with Stop-hook .wiki/.sync + harvested decision,
+    # S2 cut from stale old_main, and run design_head still pointing to pre-squash D1.
+    write(ns.repo, ".wiki/.sync", "1798061999")
+    write(ns.repo, decision, decision_body)
+    with oneshot_slice.at(""):
+        oneshot_spec.saved(REPO, oneshot={"design_head": d1, "active_slice": "S2"})
+    save_slice(REPO, "S1", status="merged", stage="merged", head=s1_head, tests_head=s1_head,
+               contract=["test_s1.py"], cases=[["test_s1", "test_spending_adds_to_the_total", "test_s1.py"]],
+               merge={"commit": m1, "base": "main", "at": 1.0, "how": "auto"})
+    s2_tree = ns.repo.parent / "s2-stale"
+    git(ns.repo, "worktree", "add", "-q", "-b", "oneshot-initial-s2", str(s2_tree), old_main)
+    save_slice(REPO, "S2", status="active", stage="tests", branch="oneshot-initial-s2", worktree=str(s2_tree),
+               base=old_main, slice_base=old_main, head="", tests_head="", contract=[], cases=[], working="tests")
+
+    # S2 fast-forwards to origin/main (M1), merges D1 as 2nd parent (-s ours), deletes pending test, commits test_s2.py,
+    # and also has an untracked harvested decision sitting in the worktree.
+    git(s2_tree, "merge", "--ff-only", m1)
+    git(s2_tree, "merge", "--no-ff", "-s", "ours", "-m", "Include approved design commit", d1)
+    (s2_tree / "tests/pending/test_s2.py").unlink()
+    write(s2_tree, "test_s2.py", "def test_a_month_lists_its_spendings(): assert False\n")
+    s2_head = commit(s2_tree, "Write S2 contract tests and remove pending placeholder")
+    write(s2_tree, ".wiki/decisions/2026-12-23-002-s1-extra.md", decision_body)
+
+    runner = '```oneshot-runner\n{"command": "pytest --junitxml={report}", "contract": ["test_s2.py"], "config": []}\n```'
+    failing = [("test_s2", "test_a_month_lists_its_spendings", "test_s2.py", "failed")]
+    with oneshot_slice.at("S2"), \
+            patch.object(build, "junit", lambda *a, **k: failing), \
+            patch.object(build.oneshot_owner_data, "read", lambda repo: ""):
+        follow = build.checked(s2_tree, Turn(), oneshot_spec.spec_of(REPO), "tests ready\n" + runner)
+    assert follow is not None
+    assert git(ns.repo, "rev-parse", "main") == m1
+    s2_after = oneshot_slice.find(spec(), "S2")
+    assert s2_after["stage"] == "build" and s2_after["tests_head"]
+    assert s2_after["base"] == m1 and s2_after["slice_base"] == m1
+    assert o()["design_head"] == m1
+    assert not o().get("fixes"), "must not spawn a bogus upstream fix for S1"
+    committed = git(s2_tree, "show", "--name-only", "--format=", s2_after["tests_head"]).splitlines()
+    assert ".wiki/decisions/2026-12-23-002-s1-extra.md" not in committed
+    assert s2_head != ""
+
+    # Intentional failure in _tested_anchor includes full git merge-base args, cwd, exit code and stderr.
+    unrelated = git(ns.repo, "commit-tree", f"{old_main}^{{tree}}", "-m", "detached root")
+    with oneshot_slice.at("S2"):
+        _, bad = build._tested_anchor(s2_tree, {**oneshot_spec.spec_of(REPO), "oneshot": {
+            **oneshot_spec.spec_of(REPO)["oneshot"], "design_head": unrelated,
+            "slices": [{**x, "slice_base": unrelated} if x["id"] == "S2" else x for x in o()["slices"]]}},
+            {**oneshot_spec.spec_of(REPO)["oneshot"], "design_head": unrelated,
+             "slices": [{**x, "slice_base": unrelated} if x["id"] == "S2" else x for x in o()["slices"]]})
+    assert f"git merge-base --is-ancestor {unrelated} HEAD" in bad
+    assert f"cwd={s2_tree}" in bad and "exit=1" in bad and "stderr=" in bad
+
+
+def test_shared_runner_config_edit_during_tests_does_not_trigger_cross_slice_fix(project):
+    ns = project
+    tree, _, _ = prepare(ns)
+    shared = "scripts/run-contract-tests.mjs"
+    save_slice(REPO, "S1", contract=[*oneshot_slice.find(spec(), "S1")["contract"], shared],
+               runner=f"node {shared} {{report}}", runner_config=[shared])
+    save_slice(REPO, "S2", stage="tests", tests_head="", contract=[])
+    write(tree, shared, "console.log('added s2 target');\n")
+    commit(tree, "Register S2 tests in shared runner")
+    runner = f'```oneshot-runner\n{{"command": "node {shared} {{report}}", "contract": ["test_s2.py"], "config": ["{shared}"]}}\n```'
+    with oneshot_slice.at("S2"):
+        assert build.fix_turn(tree, Turn(), oneshot_spec.spec_of(REPO), "tests", runner) is None
+        assert active()["id"] == "S2" and not o().get("fixes")
+        write(tree, "test_s1.py", "# touched exclusive S1 contract\n")
+        assert build.fix_turn(tree, Turn(), oneshot_spec.spec_of(REPO), "tests", runner) is not None
+        assert active()["id"] == "F1" and active()["slice"] == "S1"
+
+
+def test_landed_squash_merge_advances_design_head_for_later_slices_and_leak_scan(project):
+    from main import oneshot_needs
+    ns = project
+    sq = _squash_merge_slice1(ns, "test_s1.py", "def test_spending_adds_to_the_total(): assert True\n")
+    assert o()["design_head"] == sq.squash
+    s2 = oneshot_slice.find(spec(), "S2")
+    s2_tree = Path(s2["worktree"])
+    with oneshot_slice.at("S2"):
+        assert oneshot_needs.leaked(s2_tree, oneshot_spec.spec_of(REPO), {"SUPER_SECRET": "API_KEY"}, "done") == ""

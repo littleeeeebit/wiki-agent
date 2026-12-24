@@ -14,6 +14,7 @@ import uuid
 from common.process import SUSPENDED, contained, resumed
 from . import chat_busy, deepseek, deepseek_dsh, deepseek_relay
 from .chat_events import Event
+from .turn_activity import JobActivityMonitor, PromptTimeout
 
 JOB_PREFIX = "wiki-agent-dsh-"
 
@@ -185,8 +186,9 @@ class DeepSeekSession:
             resume_id = self._resume
             try:
                 client.open(workspace, self.model, want_effort, resume=resume_id)
-            except deepseek_dsh.PreviousSessionUnavailable:
-                if not resume_id:
+            except (deepseek_dsh.PreviousSessionUnavailable, RuntimeError, TimeoutError) as exc:
+                if not resume_id or (not isinstance(exc, deepseek_dsh.PreviousSessionUnavailable)
+                                     and not getattr(self, "_recovering_stall", False)):
                     raise
                 self._lost = resume_id
                 self._resume = None
@@ -194,6 +196,7 @@ class DeepSeekSession:
             marker = Path(private.name) / "ready"
             if not marker.is_file() or marker.read_text(encoding="utf-8") != client.id:
                 raise RuntimeError(f"DSH 가드 세션 확인 실패 ({client.id}): {client._stderr_tail()}")
+            self._dsh_monitor = JobActivityMonitor(job)
             self.session_id = client.id
             self.model_name = client.model or self.model
             self.connection_ms = round((time.monotonic() - self._boot_at) * 1000)
@@ -293,6 +296,11 @@ class DeepSeekSession:
         }))
         return completed, out
 
+    def _dsh_last_activity(self, requests, monitor) -> float:
+        rel = getattr(requests, "last_activity", 0.0)
+        mon = monitor.poll() if monitor is not None else 0.0
+        return rel if rel >= mon else mon
+
     def _say_dsh(self, text: str, halt: threading.Event | None = None, again: bool = False,
                  images: tuple = (), *, timeout: float, followups=None):
         completed = False
@@ -310,6 +318,9 @@ class DeepSeekSession:
             if self._lost:
                 yield Event("context", f"DeepSeek 이어가기 실패 — 새 대화로 시작했다 ({self._lost})")
                 self._lost = None
+                fallback = getattr(self, "_stall_fallback", "")
+                if fallback:
+                    text = text + "\n\nOriginal request:\n" + fallback
             hook_events, prompt_text = self._dsh_pre_hooks(chat_busy.CONTINUE if again else text)
             yield from hook_events
 
@@ -351,6 +362,9 @@ class DeepSeekSession:
         events = queue.Queue()
         calls = {}
         batches = self._dsh_followups
+        monitor = getattr(self, "_dsh_monitor", None)
+        if monitor is not None:
+            monitor.begin_turn()
 
         def on_update(update):
             events.put(("update", _track_call(calls, update)))
@@ -363,12 +377,16 @@ class DeepSeekSession:
                 result = client.prompt(
                     text, images, on_update=on_update, on_permission=on_permission,
                     cancel_event=self._dsh_stop,
-                    last_activity=lambda: getattr(requests, "last_activity", 0.0),
+                    last_activity=lambda: self._dsh_last_activity(requests, monitor),
                     timeout=timeout,
                 )
                 events.put(("done", result))
             except Exception as exc:
-                events.put(("error", str(exc) or type(exc).__name__))
+                is_stall = isinstance(exc, PromptTimeout)
+                detail = getattr(exc, "detail", "") if is_stall else ""
+                if is_stall and not detail and monitor is not None:
+                    detail = monitor.diagnose()
+                events.put(("error", (str(exc) or type(exc).__name__, is_stall, detail)))
 
         threading.Thread(target=worker, name="dsh-acp-prompt", daemon=True).start()
         current = ""
@@ -385,10 +403,15 @@ class DeepSeekSession:
             elif kind == "error":
                 with self._steering:
                     self._open = False
+                message, is_stall, detail = value
                 tokens = deepseek_relay.turn_tokens(requests)
                 meta = {"tokens": tokens} if tokens else {"usage_unknown": bool(requests)}
                 meta["followup_started"] = bool(batches.active)
-                yield Event("error", value, meta)
+                if is_stall:
+                    meta["acp_prompt_timeout"] = True
+                if detail:
+                    meta["stall_detail"] = detail
+                yield Event("error", message, meta)
                 return None, ""
             else:
                 return value, current

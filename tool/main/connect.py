@@ -62,7 +62,7 @@ RETRY = 60.0     # seconds between two handovers of one repository, from the lis
 # trajectory, the team installer. Not the server's writes, and not a person's
 # uncommitted work a handover must stop for.
 GENERATED = {".wiki/corpus.json", ".wiki/graph.json", ".wiki/trajectory.jsonl",
-             ".wiki/installed-agents.json", ".wiki/.gitignore"}
+             ".wiki/installed-agents.json", ".wiki/.gitignore", ".wiki/.sync"}
 
 router = APIRouter()
 _records = threading.RLock()

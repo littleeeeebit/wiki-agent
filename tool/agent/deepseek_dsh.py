@@ -18,6 +18,7 @@ import time
 
 from common.process import background_options
 from .chat_events import IMAGE_TYPES
+from .turn_activity import PromptTimeout
 
 DSH_PROFILE = "acp"
 DSH_PROVIDER = "deepseek-official"
@@ -274,6 +275,14 @@ class DshAcpClient:
         self._initialized = False
         self.config_options: list[dict] = []
 
+        def enqueue(item: dict | None) -> None:
+            while not self.failed.is_set():
+                try:
+                    self._inbox.put(item, timeout=0.2)
+                    return
+                except queue.Full:
+                    continue
+
         def pump_out() -> None:
             try:
                 while raw := stdout_stream.readline(MAX_FRAME_BYTES + 1):
@@ -282,8 +291,8 @@ class DshAcpClient:
                     msg = json.loads(raw)
                     if not isinstance(msg, dict) or msg.get("jsonrpc") != "2.0":
                         raise ValueError("DSH ACP JSON-RPC 응답 형식이 올바르지 않다")
-                    self._inbox.put_nowait(msg)
-            except (OSError, ValueError, RecursionError, queue.Full):
+                    enqueue(msg)
+            except (OSError, ValueError, RecursionError):
                 self.failed.set()
             finally:
                 try:
@@ -294,11 +303,12 @@ class DshAcpClient:
         def pump_err() -> None:
             try:
                 for raw in iter(stderr_stream.readline, b""):
-                    if raw.startswith(b"wiki-dsh-running "):
+                    if raw.startswith((b"wiki-dsh-running ", b"wiki-dsh-activity ")):
+                        kind = "running" if raw.startswith(b"wiki-dsh-running ") else "activity"
                         try:
                             pulse = json.loads(raw.split(b" ", 1)[1])
                             if isinstance(pulse, list) and len(pulse) == 2 and all(isinstance(s, str) for s in pulse):
-                                self._inbox.put_nowait({"running": tuple(pulse)})
+                                self._inbox.put_nowait({kind: tuple(pulse)})
                         except (ValueError, RecursionError, queue.Full):
                             pass
                         continue
@@ -476,6 +486,9 @@ class DshAcpClient:
         if "running" in msg:
             pulse = msg["running"]
             return isinstance(pulse, tuple) and pulse[0] == self.id and pulse[1] in shells
+        if "activity" in msg:
+            pulse = msg["activity"]
+            return isinstance(pulse, tuple) and pulse[0] == self.id and pulse[1] in ("subagent", "job_output")
         if msg.get("method") != "session/update":
             return False
         params = msg.get("params") or {}
@@ -484,7 +497,7 @@ class DshAcpClient:
         update = params.get("update") or {}
         key = update.get("toolCallId")
         if isinstance(key, str) and key:
-            if update.get("sessionUpdate") == "tool_call" and update.get("title") in ("pwsh", "bash"):
+            if update.get("sessionUpdate") == "tool_call" and update.get("title") in ("pwsh", "bash", "job_output"):
                 shells.add(key)
             elif update.get("sessionUpdate") == "tool_call_update" and update.get("status") in ("completed", "failed"):
                 shells.discard(key)
@@ -542,7 +555,10 @@ class DshAcpClient:
                 cancelled = True
                 deadline = min(deadline, time.monotonic() + 3.0)
             deadline, waiting = self._extend_deadline(deadline, timeout, waiting, cancelled, last_activity)
-            msg = self._poll(deadline, step=0.2)
+            try:
+                msg = self._poll(deadline, step=0.2)
+            except TimeoutError as exc:
+                raise PromptTimeout(str(exc) or "DeepSeek DSH ACP 응답 시간이 초과됐다") from None
             if msg is False:
                 continue
             if "method" in msg and "id" in msg:

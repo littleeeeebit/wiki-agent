@@ -332,6 +332,25 @@ def leaked_in(places: dict, hide: dict) -> dict[str, set[str]]:
     return found
 
 
+def _scan_base(path: Path, spec: dict) -> str:
+    """`design_head`, or the merged slice's squash commit when a pre-squash `design_head` has landed on `main`."""
+    base = spec["oneshot"].get("design_head") or ""
+    if not base or not oneshot_slice.current(spec):
+        return base
+    for m in reversed(oneshot_slice.merged(spec)):
+        landed = (m.get("merge") or {}).get("commit") or ""
+        pre = m.get("head") or ""
+        if not (landed and pre):
+            continue
+        if subprocess.run(["git", "merge-base", "--is-ancestor", base, landed],
+                          cwd=path, capture_output=True, timeout=30).returncode == 0:
+            return base
+        if subprocess.run(["git", "merge-base", "--is-ancestor", base, pre],
+                          cwd=path, capture_output=True, timeout=30).returncode == 0:
+            return landed
+    return base
+
+
 def leaked(path: Path, spec: dict, hide: dict | None, final: str, last: bool = False) -> str:
     """Why a build turn is refused when what it leaves holds a secret its session carried (`hide`, from `agent`):
     its answer, every commit since the design commit with its message and names (the history the pull request
@@ -360,7 +379,7 @@ def leaked(path: Path, spec: dict, hide: dict | None, final: str, last: bool = F
         step = "커밋하지 않은 파일 읽기"
         return file.read_bytes().decode("utf-8", "ignore") if file.is_file() else ""
 
-    base = spec["oneshot"].get("design_head")
+    base = _scan_base(path, spec)
     try:   # a tree that cannot be read is refused, never taken as clean
         # ponytail: text diffs and untracked text only; a secret inside a committed binary is not seen
         untracked = [path / f for f in git("ls-files", "--others", "--exclude-standard", "-z").split("\0") if f]

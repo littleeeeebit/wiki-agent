@@ -914,6 +914,12 @@ def steps(events: list[dict]) -> list[dict]:
     return out
 
 
+def _recorded_meta(meta: dict, chat, failed: str) -> dict:
+    if not meta.get("session_id") and chat.session_id and not chat.isolated and not REFUSED.search(failed):
+        return {**meta, "session_id": chat.session_id}
+    return meta
+
+
 def shown(row: dict) -> dict:
     """A record row as the screen reads it. Rows from before `steps` had only
     `tools`, the lines of what ran."""
@@ -1001,6 +1007,7 @@ def run_turn(path: Path, run: Run, text: str, release, decide: bool = False, rep
                 # the gate — is shown after it, in the record too.
                 at = next((i for i, e in enumerate(run.events) if e["kind"] == "done"), None)
                 answered = {} if at is None else {"answered": len(steps(run.events[:at + 1]))}
+            meta = _recorded_meta(meta, chat, failed)
             remember(path, "assistant", masked(final, hide), error=masked(failed, hide), steps=made,
                      turn=run.turn, cell=chat.id, started_at=run.started_at, cancelled=run.halt.is_set(),
                      provider=deepseek.of(chat), diff_base=run.diff_base, **answered, **veil.meta(meta))

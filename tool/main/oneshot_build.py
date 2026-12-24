@@ -89,7 +89,8 @@ class Turn(work.Run):
         timeout = None
         for event in super().reply(text):
             if (self.stage in ("tests", "build", "build-front") and event.kind == "error"
-                    and event.meta.get("acp_prompt_timeout")):
+                    and event.meta.get("acp_prompt_timeout")
+                    and not event.meta.get("stall_recovery_exhausted")):
                 timeout = event
             else:
                 yield event
@@ -624,6 +625,8 @@ def resume(repo: str, *, maintenance: str = "") -> None:
     if turn_stage(oneshot_spec.spec_of(repo)["oneshot"]) in ("build-front", "pr") and not screen_sync(repo):
         return
     spec = oneshot_spec.saved(repo, oneshot={"attempts": 0, "owner_watch": None})   # the attempts start afresh
+    if spec.get("worktree") and Path(spec["worktree"]).is_dir():
+        spec = _reconcile_slice_base(repo, Path(spec["worktree"]), spec)
     stage = turn_stage(spec["oneshot"])
     if maintenance:
         # Keep this handoff local to the turn and preserve any review refusal attached to its text.
@@ -650,13 +653,13 @@ def changed(path: Path, since: str) -> list[str]:
 
 
 def _real_changed(path: Path, since: str) -> list[str]:
-    """`changed`, excluding working-tree-only Stop-hook index rebuilds (`common.indexes`) and harvested records."""
+    """`changed`, excluding working-tree-only Stop-hook index/sync rebuilds (`common.indexes`) and harvested records."""
 
     out = []
     for name in changed(path, since):
         if specs.harvested(name) and specs.sh(["git", "ls-files", "--error-unmatch", "--", name], path).returncode:
             continue
-        if indexes.rebuilt(path, name) and not specs.sh(["git", "diff", "--quiet", since, "HEAD", "--", name], path).returncode:
+        if indexes.hook_file(path, name) and not specs.sh(["git", "diff", "--quiet", since, "HEAD", "--", name], path).returncode:
             continue
         out.append(name)
     return out
@@ -1038,6 +1041,8 @@ def judged_turn(path: Path, run, spec: dict, final: str, stage: str, hide, why: 
     if stage == "build" and (why := terminal.checked(path, run, spec, final, hide, why)) is True:
         return None   # a refused terminal report came back as `why`, told to the builder like any refusal
     final, why = (diagnostic.ASKED, "") if why == terminal.STALE else (final, why)   # the server runs the new T156
+    if not why:
+        spec = _reconcile_slice_base(repo, path, spec)
     why, following = route_turn(path, run, spec, stage, final, why)
     if following:
         return following
@@ -1121,24 +1126,47 @@ def judged_turn(path: Path, run, spec: dict, final: str, stage: str, hide, why: 
     return unless_stopped(run, repo, lambda: send(repo, stage, text))
 
 
+def _design_head_for_slice(path: Path, spec: dict, o: dict) -> str:
+    """Effective `design_head` on `main` or the active slice: when a merged slice's pre-squash `design_head`
+    was superseded by its squash commit on `main`, resolve it to that landed merge commit."""
+    dh = o.get("design_head") or ""
+    if not dh or not oneshot_slice.current(spec):
+        return dh
+    for m in reversed(oneshot_slice.merged(spec)):
+        landed = (m.get("merge") or {}).get("commit") or ""
+        pre = m.get("head") or ""
+        if not (landed and pre):
+            continue
+        if specs.sh(["git", "merge-base", "--is-ancestor", dh, landed], path, 30).returncode == 0:
+            return dh
+        if specs.sh(["git", "merge-base", "--is-ancestor", dh, pre], path, 30).returncode == 0:
+            return landed
+    return dh
+
+
+def _check_ancestor(path: Path, base: str, prefix: str) -> str:
+    cmd = ["git", "merge-base", "--is-ancestor", base, "HEAD"]
+    done = specs.sh(cmd, path)
+    return "" if not done.returncode else f"{prefix} — {oneshot_fix.format_git_error(cmd, path, done)}"
+
+
 def _tested_anchor(path: Path, spec: dict, o: dict) -> tuple[str, str]:
     """`(anchor, error)` for `tested()`: `design_head` for Slice 1 and unsliced runs, or `slice_base` for
     Slice 2+ cut after a squash merge unless a retell committed a newer `design_head` on the slice branch."""
 
-    anchor = o["design_head"]
+    dh = _design_head_for_slice(path, spec, o)
+    anchor = dh or o["design_head"]
     s = oneshot_slice.current(spec)
     first = next((x.get("id") for x in o.get("slices") or [] if isinstance(x, dict)), "")
     if s and (s.get("id") != first or o.get("rescue")) and s.get("slice_base"):
         anchor = s["slice_base"]
         # A rescued monolith's design is on another branch. A later rewrite belongs to this slice.
-        if o.get("design_head") and o["design_head"] != (o.get("rescue") or {}).get("design_head") and not specs.sh(
-            ["git", "merge-base", "--is-ancestor", s["slice_base"], o["design_head"]], path
+        if dh and dh != (o.get("rescue") or {}).get("design_head") and dh != s["slice_base"] and not specs.sh(
+            ["git", "merge-base", "--is-ancestor", s["slice_base"], dh], path
         ).returncode:
-            anchor = o["design_head"]
-    if specs.sh(["git", "merge-base", "--is-ancestor", anchor, "HEAD"], path).returncode:
-        label = "승인된 설계 커밋" if anchor == o["design_head"] else "조각 기반 커밋"
-        return anchor, f"HEAD 가 {label} {anchor[:12]} 위에 있지 않다"
-    return anchor, ""
+            anchor = dh
+    label = "승인된 설계 커밋" if anchor == dh else "조각 기반 커밋"
+    return anchor, _check_ancestor(path, anchor, f"HEAD 가 {label} {anchor[:12]} 위에 있지 않다")
 
 
 def repinning(o):
@@ -1157,8 +1185,8 @@ def checkpoint_sheets(path, o):
 def fixture_runner(path: Path, spec: dict, o: dict, base: str, moved: list) -> tuple:
     """A fixture correction's pinned names and runner, or `(None, why)` when it touches anything else."""
 
-    if specs.sh(["git", "merge-base", "--is-ancestor", base, "HEAD"], path).returncode:
-        return None, "픽스처 교정을 시작한 커밋과 현재 후보가 이어지지 않습니다"
+    if why := _check_ancestor(path, base, "픽스처 교정을 시작한 커밋과 현재 후보가 이어지지 않습니다"):
+        return None, why
     prior = o.get("fixture_work") or {}
     now = fixture_work(path, moved, o["contract"])
     extras = sorted({n for n, _ in prior.items() ^ now.items()})
@@ -1166,6 +1194,22 @@ def fixture_runner(path: Path, spec: dict, o: dict, base: str, moved: list) -> t
     if extras or not names:
         return None, "승인된 기존 고정 파일에서 픽스처만 교정해야 합니다 — " + (", ".join(extras) or "변경 없음")
     return names, {"command": o["runner"], "root": o.get("runner_root", ""), "contract": o["contract"], "config": []}
+
+
+def _commit_contract(path: Path, names: list[str], message: str) -> None:
+    """Stage and commit `names`, skipping paths whose deletion was already committed between `base` and `HEAD`."""
+    stage_names = [n for n in names if os.path.lexists(path / n)
+                   or not specs.sh(["git", "ls-files", "--error-unmatch", "--", n], path).returncode]
+    if not stage_names:
+        return
+    for args in (["add", "-A", "--", *stage_names], ["commit", "-m", message, "--", *stage_names]):
+        if args[0] == "commit" and not specs.sh(["git", "diff", "--cached", "--quiet", "--", *stage_names], path).returncode:
+            break   # none of them differs from HEAD (a retold turn that kept the contract): HEAD is the tests' commit
+        done = specs.sh(["git", *args], path)
+        if done.returncode and "nothing to commit" not in done.stdout + done.stderr:
+            raise ValueError(f"계약 테스트를 커밋하지 못했다 — {(done.stderr or done.stdout).strip()[-300:]}")
+    if left := specs.sh(["git", "status", "--porcelain", "--", *stage_names], path).stdout.strip():
+        raise ValueError(f"계약 테스트 커밋 뒤에도 바뀐 파일이 남았다 — {left[:300]}")
 
 
 def tested(path: Path, run, spec: dict, final: str = "") -> str:
@@ -1181,7 +1225,7 @@ def tested(path: Path, run, spec: dict, final: str = "") -> str:
     from . import oneshot_stuck
     fixture_from = o.get("fixture_from") or oneshot_stuck.approved_fixture_transition(spec, replay=True)
     base = fixture_from or anchor
-    names = moved = changed(path, base)
+    names = moved = _real_changed(path, base)
     if fixture_from:
         names, runner = fixture_runner(path, spec, o, base, moved)
         if names is None:
@@ -1209,7 +1253,7 @@ def tested(path: Path, run, spec: dict, final: str = "") -> str:
         return "계획 테스트 사례가 `contract` 에 없는 파일에서 나왔다 — " + ", ".join(outside[:10])
     if fixture_from and {tuple(c) for c in cases(spec, found)} != {tuple(c) for c in o["cases"]}:
         return "픽스처 교정 뒤 고정 검사 목록이 달라졌습니다"
-    if (snapshot(path, moved), head(path), changed(path, base)) != before:
+    if (snapshot(path, moved), head(path), _real_changed(path, base)) != before:
         return "계획 테스트를 돌리는 동안 작업트리가 바뀌었다"
     gate = o["gate"] if fixture_from else " && ".join([runner["command"].replace("{report}", REPORT), *runner["after"]])
     adapter = path / ".wiki" / "adapter.toml"
@@ -1223,14 +1267,7 @@ def tested(path: Path, run, spec: dict, final: str = "") -> str:
     names = sorted({*names, ".wiki/adapter.toml"})
     message = "Update the contract tests for the design the owner changed" if again else \
         "Write the contract tests before the backend"
-    for args in (["add", "-A", "--", *names], ["commit", "-m", message, "--", *names]):
-        if args[0] == "commit" and not specs.sh(["git", "diff", "--cached", "--quiet", "--", *names], path).returncode:
-            break   # none of them differs from HEAD (a retold turn that kept the contract): HEAD is the tests' commit
-        done = specs.sh(["git", *args], path)
-        if done.returncode and "nothing to commit" not in done.stdout + done.stderr:
-            raise ValueError(f"계약 테스트를 커밋하지 못했다 — {(done.stderr or done.stdout).strip()[-300:]}")
-    if left := specs.sh(["git", "status", "--porcelain", "--", *names], path).stdout.strip():
-        raise ValueError(f"계약 테스트 커밋 뒤에도 바뀐 파일이 남았다 — {left[:300]}")
+    _commit_contract(path, names, message)
     tests_head, pins = head(path), cases(spec, found)   # the last server command, before the watch is read
     if seen := oneshot_owner_data.read(spec["repo"]):   # after every server command: before the save
         return seen   # a retold turn finds the commit made and keeps it as the tests' commit
@@ -1239,7 +1276,7 @@ def tested(path: Path, run, spec: dict, final: str = "") -> str:
                        # the record is version 2's now, whatever version the run started at
                        oneshot={"version": max(o.get("version", 1), 2), "stage": o.get("retell_to") or "build",
                                 "retell_to": None, "fixture_from": None, "fixture_work": None, "tests_head": tests_head,
-                                "contract": runner["contract"] + runner["config"],
+                                "contract": runner["contract"] + runner["config"], "runner_config": runner["config"],
                                 "runner": runner["command"], "runner_root": runner["root"], "gate": gate, "cases": pins, "attempts": 0, "working": None})
     specs.note(run, f"계약 테스트 커밋 {tests_head[:12]} · 파일 {len(runner['contract'])}개 · 테스트 {len(pins)}개 고정")
     return ""
@@ -1415,7 +1452,9 @@ def cross_slice(spec: dict, worker: str, text: str, paths=(), *, details=None, l
         sid, locations = next(iter(hits.items()))
         target = oneshot_slice.find(raw, sid)
         root = Path(specs.channels.repo_for(repo))
-        main = _main_commit(root)
+        main, why = _synced_main(root, raw)
+        if why:
+            raise ValueError(why)
         oneshot_fix.git(specs.sh, root, "merge-base", "--is-ancestor", target["merge"]["commit"], main)
         updated = oneshot_fix.record(raw, root, main, target, worker, text, locations, head(path))
         if details:
@@ -1492,6 +1531,18 @@ def _check_fix_merge(path, run, spec, s, stage, final):
     return None
 
 
+def _declared_runner_config(stage: str, final: str) -> list[str]:
+    if stage != "tests":
+        return []
+    try:
+        value = oneshot.block(final, RUNNER)
+    except ValueError:
+        return []
+    if not isinstance(value, dict) or not isinstance(value.get("config"), list):
+        return []
+    return [str(x) for x in value["config"] if isinstance(x, str) and x]
+
+
 def fix_turn(path, run, spec, stage, final):
     s = oneshot_slice.current(spec)
     if stage not in ("tests", "build") or not s or not oneshot_slice.merged(spec):
@@ -1501,6 +1552,8 @@ def fix_turn(path, run, spec, stage, final):
             return _check_fix_merge(path, run, spec, s, stage, final)
         run.checked = True
         return lambda: True
+    spec = _reconcile_slice_base(spec["repo"], path, spec)
+    s = oneshot_slice.current(spec)
     paths = _real_changed(path, s["slice_base"])
     if pending := pending_fix(spec["repo"]):
         run.checked = True
@@ -1509,8 +1562,8 @@ def fix_turn(path, run, spec, stage, final):
         check_scope(path, spec, paths)
         return None
     # Only exclusive upstream contract files can implicate a merged slice from changed paths alone;
-    # editing shared application entrypoints (e.g., server lib.rs/main.rs) is ordinary active-slice work.
-    contracts = oneshot_fix.contract_owners(spec)
+    # editing shared application entrypoints (e.g., server lib.rs/main.rs) or shared runner config is active-slice work.
+    contracts = oneshot_fix.contract_owners(spec, shared=_declared_runner_config(stage, final))
     contract_edits = [p for p in paths if p in contracts]
     local_edits = [p for p in paths if p not in contracts]
     # Evidence in a completion table can name every requirement, and passing summaries mention phrases
@@ -1624,6 +1677,8 @@ def resume_paused(repo, sid, *, resolve=False):
                 return
             paused_stage = paused["stage"]
         root = Path(specs.channels.repo_for(repo))
+        if fix.get("merge", {}).get("commit"):
+            _synced_main(root, raw)
         merge_info = None
         if resolve and oneshot_fix.merge_head(specs.sh, Path(tree)):
             merge_info = oneshot_fix.prepare_conflict_merge(specs.sh, root, paused, fix)
@@ -1678,6 +1733,83 @@ def _main_commit(path: Path) -> str:
     return done.stdout.strip() if not done.returncode else ""
 
 
+def _merged_commits(spec: dict) -> list[tuple[str, str]]:
+    o = spec.get("oneshot") or {}
+    return [(str(row.get("id") or ""), str((row.get("merge") or {}).get("commit") or ""))
+            for row in oneshot_slice.lanes(o)
+            if row.get("status") == "merged" and (row.get("merge") or {}).get("commit")]
+
+
+def _missing_landed(repo_path: Path, spec: dict, target: str) -> tuple[str, str, subprocess.CompletedProcess | None]:
+    for sid, commit in _merged_commits(spec):
+        done = specs.sh(["git", "merge-base", "--is-ancestor", commit, target], repo_path, 30)
+        if done.returncode:
+            return sid, commit, done
+    return "", "", None
+
+
+def _origin_main(repo_path: Path) -> str:
+    done = specs.sh(["git", "rev-parse", "--verify", "--quiet", "refs/remotes/origin/main"], repo_path, 30)
+    return done.stdout.strip() if not done.returncode else ""
+
+
+def _synced_main(repo_path: Path, spec: dict) -> tuple[str, str]:
+    """`refs/heads/main` synced with `origin/main` so no merged slice commit on `origin/main` is missing.
+    Returns `(main_oid, error)`."""
+    main = _main_commit(repo_path)
+    if not main:
+        return "", "`main` 의 커밋을 읽지 못했다"
+    origin = _origin_main(repo_path)
+    sid, commit, done = _missing_landed(repo_path, spec, main)
+    if not sid and (not origin or main == origin):
+        return main, ""
+    notes = _forward(repo_path, "main")
+    main = _main_commit(repo_path)
+    if not main:
+        return "", "`main` 의 커밋을 읽지 못했다"
+    origin = _origin_main(repo_path)
+    sid, commit, done = _missing_landed(repo_path, spec, main)
+    extra = f" ({'; '.join(notes)})" if notes else ""
+    if sid and (not origin or not specs.sh(["git", "merge-base", "--is-ancestor", commit, origin], repo_path, 30).returncode):
+        cmd = ["git", "merge-base", "--is-ancestor", commit, main]
+        return "", (f"로컬 `main` ({main[:12]}) 이 머지된 조각 `{sid}` ({commit[:12]}) 를 포함하지 않는다{extra} — "
+                    + oneshot_fix.format_git_error(cmd, repo_path, done))
+    if origin and main != origin:
+        cmd = ["git", "merge-base", "--is-ancestor", origin, main]
+        behind = specs.sh(cmd, repo_path, 30)
+        if behind.returncode:
+            return "", (f"로컬 `main` ({main[:12]}) 이 `origin/main` ({origin[:12]}) 보다 뒤처져 있다{extra} — "
+                        + oneshot_fix.format_git_error(cmd, repo_path, behind))
+    return main, ""
+
+
+def _reconcile_slice_base(repo: str, path: Path, spec: dict) -> dict:
+    """If an active slice was cut from a stale `main` missing an already-merged slice's commit, sync local
+    `main` and advance `base`/`slice_base` once `HEAD` already descends from that synced `main` (also
+    advancing a superseded pre-squash `design_head` to the landed commit on `main`)."""
+    s = oneshot_slice.current(spec)
+    if not s or s.get("resume_slice") or s.get("paused") or not s.get("slice_base"):
+        return spec
+    if not _missing_landed(path, spec, s["slice_base"])[0]:
+        return spec
+    try:
+        root = Path(specs.channels.repo_for(repo))
+    except Exception:   # noqa: BLE001
+        return spec
+    main, why = _synced_main(root, oneshot_spec.raw(repo))
+    if why or not main or main == s["slice_base"]:
+        return spec
+    if (specs.sh(["git", "merge-base", "--is-ancestor", s["slice_base"], main], path, 30).returncode
+            or specs.sh(["git", "merge-base", "--is-ancestor", main, "HEAD"], path, 30).returncode):
+        return spec
+    updates = {"base": main, "slice_base": main}
+    resolved_dh = _design_head_for_slice(path, spec, spec["oneshot"])
+    if resolved_dh and resolved_dh != spec["oneshot"].get("design_head"):
+        updates["design_head"] = resolved_dh
+    with oneshot._lock, oneshot_slice.at(s["id"]):
+        return oneshot_spec.saved(repo, oneshot=updates)
+
+
 def cut_slice(repo: str, spec: dict, sid: str) -> str:
     """Cut slice `sid`'s branch and linked worktree off current `main`, recording both before Git writes them.
     A branch or worktree that already exists is adopted only while its HEAD is the recorded head (or its base);
@@ -1694,9 +1826,9 @@ def cut_slice(repo: str, spec: dict, sid: str) -> str:
         return f"저장소 자리를 찾지 못했다 — {type(exc).__name__}: {exc}"
     branch = oneshot_slice.branch_of(s)
     worktree = worktree_home(repo_path) / branch
-    base = _main_commit(repo_path)
+    base, why = _synced_main(repo_path, spec)
     if not base:
-        return "`main` 의 커밋을 읽지 못했다 — 조각을 자를 수 없다"
+        return why or "`main` 의 커밋을 읽지 못했다 — 조각을 자를 수 없다"
     # Recorded before `git worktree add`: a crash in between is recoverable by adopting what is there.
     oneshot_spec.saved(repo, oneshot={"slices": [{**x, "branch": branch, "worktree": str(worktree), "base": base,
                                                    "slice_base": base} if x.get("id") == sid else x
@@ -1838,6 +1970,8 @@ def _screen_merge(tree: Path, main: str) -> tuple[str, str]:
     """`(why, conflicts)`: why `main` did not merge into the screen branch, and its conflicting paths; a conflict
     is aborted so the tree is left as it was."""
 
+    if not specs.dirty(tree):
+        specs.prepare_ff(tree, main)
     done = specs.sh(["git", "merge", "--no-edit", main], tree, 120)
     if not done.returncode:
         return "", ""
@@ -1903,9 +2037,9 @@ def _screen_sync_held(repo: str, tree: Path) -> bool:
         repo_path = Path(specs.channels.repo_for(repo))
     except Exception as exc:   # noqa: BLE001 — the stop names it, nothing forced
         return _screen_stop(repo, o, f"저장소 자리를 찾지 못했다 — {type(exc).__name__}: {exc}")
-    main = _main_commit(repo_path)
+    main, sync_why = _synced_main(repo_path, raw)
     if not main:
-        return _screen_stop(repo, o, "`main` 의 커밋을 읽지 못했다 — 화면 단계를 열지 못한다")
+        return _screen_stop(repo, o, sync_why)
     synced = str(scr.get("synced") or "")
     if main != synced and specs.dirty(tree):
         return _screen_stop(repo, o, "화면 작업트리에 커밋하지 않은 변경이 있어 `main` 을 합치지 못했다", "gate")
@@ -2099,11 +2233,28 @@ def merge_worker(repo: str) -> None:
     _landed(repo, s, landing_commit(s, said), "auto", pr)
 
 
-def _repo_main(repo: str) -> str:
-    try:
-        return _main_commit(Path(specs.channels.repo_for(repo)))
-    except Exception:   # noqa: BLE001 — the unlock's own stop names it
+def _landed_design_head(repo: str, raw: dict, fresh: dict, commit: str) -> str:
+    """If the run's `design_head` was a pre-squash commit on `fresh`, advance it to the squash commit on `main`."""
+    dh = (raw.get("oneshot") or {}).get("design_head") or ""
+    pre = fresh.get("head") or ""
+    if not (dh and pre and commit) or dh == commit:
         return ""
+    try:
+        repo_path = Path(specs.channels.repo_for(repo))
+    except Exception:   # noqa: BLE001
+        return ""
+    if specs.sh(["git", "merge-base", "--is-ancestor", dh, commit], repo_path, 30).returncode == 0:
+        return ""
+    if specs.sh(["git", "merge-base", "--is-ancestor", dh, pre], repo_path, 30).returncode == 0:
+        return commit
+    return ""
+
+
+def _repo_synced_main(repo: str, raw: dict) -> tuple[str, str]:
+    try:
+        return _synced_main(Path(specs.channels.repo_for(repo)), raw)
+    except Exception as exc:   # noqa: BLE001 — the unlock's own stop names it
+        return "", f"저장소 자리를 찾지 못했다 — {type(exc).__name__}: {exc}"
 
 
 def _claim_landing(repo: str, s: dict, commit: str, how: str | None, pr: dict) -> dict | None:
@@ -2154,19 +2305,28 @@ def _landed(repo: str, s: dict, commit: str, how: str | None, pr: dict) -> bool:
         finish_fix(repo, fresh, commit)
         return True
     notes = _cleanup(repo, fresh, commit)
-    if notes:
-        oneshot_spec.saved(repo, oneshot={"slices": [{**x, "cleanup": notes} if x.get("id") == sid else x
-                                                     for x in oneshot_spec.raw(repo)["oneshot"].get("slices") or []]})
+    raw_after = oneshot_spec.raw(repo)
+    dh_update = _landed_design_head(repo, raw_after, fresh, commit)
+    if notes or dh_update:
+        with oneshot_slice.at(""):
+            changes = {}
+            if notes:
+                changes["slices"] = [{**x, "cleanup": notes} if x.get("id") == sid else x
+                                     for x in raw_after["oneshot"].get("slices") or []]
+            if dh_update:
+                changes["design_head"] = dh_update
+            oneshot_spec.saved(repo, oneshot=changes)
     with oneshot_slice.at(""):
         raw = oneshot_spec.raw(repo)
         o = raw["oneshot"]
         if not oneshot_slice.backend_merged(raw):
             advance_slice(repo)
         elif not o.get("screen"):
-            if main := _repo_main(repo):
+            main, why = _repo_synced_main(repo, raw)
+            if main:
                 unlock_screen(repo, raw, main)
             else:
-                _screen_stop(repo, o, "머지한 `main` 커밋을 읽지 못해 화면 브랜치를 열지 못했다")
+                _screen_stop(repo, o, why or "머지한 `main` 커밋을 읽지 못해 화면 브랜치를 열지 못했다")
     return True
 
 
@@ -2218,6 +2378,7 @@ def _forward(repo_path: Path, base: str) -> list[str]:
     if specs.sh(["git", "branch", "--show-current"], repo_path, 30).stdout.strip() == base:
         if specs.dirty(repo_path):
             return [f"로컬 `{base}` 체크아웃에 커밋하지 않은 변경이 있다 — 동기화를 미룬다"]
+        specs.prepare_ff(repo_path, target)
         done = specs.sh(["git", "merge", "--ff-only", f"origin/{base}"], repo_path, 120)
         return [] if not done.returncode else [f"로컬 `{base}` 를 앞으로 옮기지 못했다 — {specs.said(done)}"]
     if head.returncode == 0 and specs.sh(["git", "merge-base", "--is-ancestor", head.stdout.strip(), target],
@@ -2240,6 +2401,10 @@ def _drop_worktree(repo_path: Path, s: dict) -> list[str]:
             except (OSError, RuntimeError) as exc:
                 return [f"조각 작업트리 세션을 정리하지 못해 작업트리를 남긴다 — {exc}"]
             gone = specs.sh(["git", "worktree", "remove", worktree], repo_path, 120)
+            if gone.returncode and Path(worktree).is_dir() and "contains modified or untracked files" in (gone.stderr or ""):
+                st = specs.status(Path(worktree))
+                if st.returncode == 0 and not st.stdout.strip():
+                    gone = specs.sh(["git", "worktree", "remove", "--force", worktree], repo_path, 120)
             if gone.returncode and Path(worktree).is_dir():
                 notes.append(f"조각 작업트리를 지우지 못했다 — {specs.said(gone)}")
         finally:

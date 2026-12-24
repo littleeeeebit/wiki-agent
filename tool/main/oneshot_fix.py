@@ -23,10 +23,21 @@ class MergeConflictError(ValueError):
         super().__init__(f"{branch} 에 main 을 병합한 뒤 재개하세요 — 충돌: {detail}")
 
 
+def format_git_error(cmd, path, result) -> str:
+    """Full git invocation diagnostics (args, cwd, exit code, stderr/stdout) so failures that
+    exit non-zero with empty stderr are never opaque."""
+    cmd_str = " ".join(str(a) for a in cmd)
+    stderr = (getattr(result, "stderr", "") or "").strip()
+    stdout = (getattr(result, "stdout", "") or "").strip()
+    out = f"stderr={stderr}" if stderr else (f"stdout={stdout}" if stdout else "stderr=(empty)")
+    return f"{cmd_str} (cwd={path}, exit={result.returncode}) — {out}"
+
+
 def git(sh, path, *args):
-    result = sh(["git", *args], path, 120)
+    cmd = ["git", *args]
+    result = sh(cmd, path, 120)
     if result.returncode:
-        raise ValueError((result.stderr or result.stdout or "git " + args[0]).strip())
+        raise ValueError(format_git_error(cmd, path, result))
     return result.stdout.rstrip("\r\n")
 
 
@@ -73,14 +84,27 @@ def ownership(sh, tree, spec):
     return owners
 
 
-def contract_owners(spec):
+def _shared_runner_files(s: dict) -> set[str]:
+    """Runner/config files declared on a merged slice that later slices share when wiring new tests."""
+    out = {str(n) for n in s.get("runner_config") or [] if n}
+    runner = str(s.get("runner") or "")
+    if runner:
+        for name in s.get("contract") or []:
+            if name and name in runner:
+                out.add(name)
+    return out
+
+
+def contract_owners(spec, *, shared=()):
     """Merged slices' exclusive contract files, excluding shared runner/config files also pinned by the active slice."""
     active = oneshot_slice.current(spec)
-    active_contracts = set(active.get("contract") or [])
+    excluded = {str(n) for n in active.get("contract") or [] if n} | {str(n) for n in shared if n}
+    for s in oneshot_slice.merged(spec):
+        excluded |= _shared_runner_files(s)
     owners = {}
     for s in oneshot_slice.merged(spec):
         for name in s.get("contract") or []:
-            if name and name not in active_contracts:
+            if name and name not in excluded:
                 owners.setdefault(name, set()).add(s["id"])
     return owners
 
@@ -198,8 +222,8 @@ def _dirty_lines(sh, path):
 
 
 def _restore_hook_indexes(sh, path):
-    for name in indexes.INDEXES:
-        if indexes.rebuilt(path, name):
+    for name in indexes.HOOK_FILES:
+        if indexes.hook_file(path, name):
             sh(["git", "checkout", "--", name], path, 60)
 
 
@@ -228,8 +252,11 @@ def prepare_conflict_merge(sh, repo_path, paused, fix):
     before = paused["head"]
     main = git(sh, repo_path, "rev-parse", "refs/heads/main")
     landed = fix["merge"]["commit"]
-    if sh(["git", "merge-base", "--is-ancestor", landed, main], path).returncode:
-        raise ValueError(f"수정 커밋 {landed} 이 main {main} 에 없습니다. main 동기화 후 재개하세요.")
+    cmd = ["git", "merge-base", "--is-ancestor", landed, main]
+    check = sh(cmd, path)
+    if check.returncode:
+        raise ValueError(f"수정 커밋 {landed} 이 main {main} 에 없습니다. main 동기화 후 재개하세요. — "
+                         + format_git_error(cmd, path, check))
     mh = merge_head(sh, path)
     if mh:
         now = checkout(sh, repo_path, paused, allow_merge_head=main)
@@ -257,8 +284,11 @@ def integrate(sh, repo_path, paused, fix):
     now = checkout(sh, repo_path, paused)
     main = git(sh, repo_path, "rev-parse", "refs/heads/main")
     landed = fix["merge"]["commit"]
-    if sh(["git", "merge-base", "--is-ancestor", landed, main], path).returncode:
-        raise ValueError(f"수정 커밋 {landed} 이 main {main} 에 없습니다. main 동기화 후 재개하세요.")
+    cmd = ["git", "merge-base", "--is-ancestor", landed, main]
+    check = sh(cmd, path)
+    if check.returncode:
+        raise ValueError(f"수정 커밋 {landed} 이 main {main} 에 없습니다. main 동기화 후 재개하세요. — "
+                         + format_git_error(cmd, path, check))
     if now == before:
         preview = sh(["git", "merge-tree", "--write-tree", "--name-only", "-z", now, main], path, 120)
         if preview.returncode:
@@ -267,9 +297,12 @@ def integrate(sh, repo_path, paused, fix):
         _restore_hook_indexes(sh, path)
         git(sh, path, "merge", "--no-ff", "--no-edit", main)
         now = checkout(sh, repo_path, paused)
-    if (sh(["git", "merge-base", "--is-ancestor", before, now], path).returncode
-            or sh(["git", "merge-base", "--is-ancestor", main, now], path).returncode):
-        raise ValueError(f"병합 부모를 확인하세요 — {before} + {main} · HEAD {now}")
+    for parent in (before, main):
+        p_cmd = ["git", "merge-base", "--is-ancestor", parent, now]
+        p_check = sh(p_cmd, path)
+        if p_check.returncode:
+            raise ValueError(f"병합 부모를 확인하세요 — {before} + {main} · HEAD {now} — "
+                             + format_git_error(p_cmd, path, p_check))
     git(sh, path, "merge-base", "--is-ancestor", landed, now)
     if paused.get("tests_head"):
         git(sh, path, "merge-base", "--is-ancestor", paused["tests_head"], now)
