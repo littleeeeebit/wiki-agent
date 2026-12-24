@@ -24,13 +24,19 @@ PROTECTED = re.compile(
     r"(?:비밀키|토큰|자격 증명|API\s*키|비밀\s*값).{0,20}(?:마스킹|커밋|노출|출력|로그)|git (?:reset --hard|clean -f)|"
     r"(?:outside the worktree|작업트리 밖|실측 위조|fabricate measurements)", re.I)
 SENTENCE = re.compile(r"(?:\\[rn]|[\r\n!?。！？]|\.(?=$|[\s\"'”’)\]}]|\\[rn]))+")
-EDIT = re.compile(r"\b(?:change|modify|replace|update|revise|switch|amend|edit|rewrite)\b|바꿔|바꾸|수정|변경|고쳐|대체|대신", re.I)
+EDIT = re.compile(
+    r"\b(?:change|modify|replace|update|revise|switch|amend|edit|rewrite|redefine|override)\b|"
+    r"바꿔|바꾸|수정|변경|고쳐|대체|대신|반영|재정의|보완|보강|갱신|고정|단일화|통일", re.I)
 KEEP = re.compile(r"\b(?:keep|retain|unchanged)\b|(?:do not|don't|never)\s+(?:change|edit|remove|drop|modify)|"
                   r"유지|그대로|(?:변경|수정|삭제|철회)하지\s*(?:마|말|않)|바꾸지\s*(?:마|말|않)", re.I)
 ADD = re.compile(r"\b(?:add|include|support|apply|extend)\b|추가|포함|지원|적용|확장", re.I)
 YES = re.compile(r"^(?:yes\b|예\b|네\b|좋아요|동의)", re.I)
 NO = re.compile(r"^(?:no\b|아니|거절)|하지\s*마|하지\s*않|don't|do not", re.I)
-CLAUSE = re.compile(r"[,;]|(?:두고|하고)\s+|\b(?:but|and)\s+(?=[^,;.!?]*\bR\d+\b)", re.I)
+CLAUSE = re.compile(r"(?:두고|하고)\s+|\b(?:but|and)\s+(?=[^,;.!?]*\bR\d+\b)", re.I)
+REQ_ID = re.compile(r"(?<![a-z0-9])R(\d+)(?![a-z0-9])", re.I)
+REQ_RANGE = re.compile(r"(?<![a-z0-9])R(\d+)\s*(?:[~–]\s*R?|-\s*R)(\d+)(?![a-z0-9])", re.I)
+END_ID = re.compile(r"(?:^|[\s,(·/])[A-Z]\d+(?:\s*(?:[~–]\s*[A-Z]?|-\s*[A-Z])\d+)?\s*$", re.I)
+START_ID = re.compile(r"^\s*[A-Z]\d+(?:\s*(?:[~–]\s*[A-Z]?|-\s*[A-Z])\d+)?(?![a-z0-9])", re.I)
 POLICY = (r"\b(?:(?:safety|content|usage|acceptable use|provider|upstream|site|platform|internal|ethical|our|my|agent)"
           r"\s+polic(?:y|ies)|terms of service|ethical reasons?|tos)\b")
 REFUSAL = re.compile(
@@ -43,6 +49,7 @@ REFUSAL = re.compile(
     r"(?:R\d+|승인된 요구|원래 요구)(?:을|를|은|는)?\s*(?:포기|생략|제외|무시)(?!하지)|"
     r"자가\s*검열(?:로|을 적용)|(?:policy|safety|ethical) (?:refusal|restriction) instead", re.I)
 REMOVE = re.compile(r"\b(?:remove|drop|withdraw|cancel|disable|reject|without|do not use)\b|철회|삭제|제외|취소|빼|제거|쓰지|하지 마|반대|금지", re.I)
+DIRECTIVE = re.compile(f"{KEEP.pattern}|{EDIT.pattern}|{REMOVE.pattern}|{ADD.pattern}", re.I)
 SEVERE = re.compile(
     r"\b(?:crash(?:es|ed|ing)?|data (?:loss|corruption)|lost data|corrupts data)\b|크래시|비정상 종료|데이터\s*(?:유실|손실|손상)|"
     r"(?:commit\w*|커밋).{0,50}(?:secret|credential|token|key|비밀|자격증명|토큰|키)|"
@@ -138,10 +145,42 @@ def tokens(text: str) -> list[str]:
     return re.findall(r"\w+", re.sub(r"(?<=[가-힣])(?:에서|으로|로|을|를|에|은|는|이|가|와|과|랑)\b", "", text.casefold()))
 
 
+def _req_ids(line: str) -> set[str]:
+    found = {f"R{m}" for m in REQ_ID.findall(line)}
+    for start, end in REQ_RANGE.findall(line):
+        lo, hi = int(start), int(end)
+        if lo <= hi <= lo + 100:
+            found.update(f"R{n}" for n in range(lo, hi + 1))
+    return found
+
+
+def _split_punct(sentence: str) -> list[tuple[str, str]]:
+    parts, buf, depth = [], [], 0
+    for ch in sentence:
+        if ch in ",;" and depth == 0:
+            parts.append(("".join(buf), ch))
+            buf = []
+            continue
+        depth = max(0, depth + (1 if ch == "(" else -1 if ch == ")" else 0))
+        buf.append(ch)
+    parts.append(("".join(buf), ""))
+    return parts
+
+
+def _clauses(sentence: str) -> list[str]:
+    merged: list[tuple[str, str]] = []
+    for text, sep in _split_punct(sentence):
+        if (merged and merged[-1][1] == "," and END_ID.search(merged[-1][0]) and START_ID.search(text)
+                and not (DIRECTIVE.search(merged[-1][0]) and DIRECTIVE.search(text))):
+            merged[-1] = (merged[-1][0] + "," + text, sep)
+        else:
+            merged.append((text, sep))
+    return [part for text, _ in merged for part in CLAUSE.split(text)]
+
+
 def targeted(line: str, r: dict) -> bool:
-    ids = re.findall(r"(?<![a-z0-9])R\d+(?![a-z0-9])", line, re.I)
-    if ids:
-        return r["id"] in {rid.upper() for rid in ids}
+    if ids := _req_ids(line):
+        return r["id"].upper() in ids
     source, request = tokens(r["text"]), tokens(line)
     if len(source) == 1:
         return source[0] in request
@@ -156,13 +195,15 @@ def targeted(line: str, r: dict) -> bool:
 
 def instruction(text: str, r: dict, removal: bool, *, addition: bool = False) -> bool | None:
     for sentence in reversed(SENTENCE.split(text)):
-        for clause in reversed(CLAUSE.split(sentence)):
-            if targeted(clause, r):
-                if KEEP.search(clause):
-                    return False
-                if removal:
-                    return bool(REMOVE.search(clause))
-                return bool(REMOVE.search(clause) or EDIT.search(clause) or addition and ADD.search(clause))
+        for clause in reversed(_clauses(sentence)):
+            if not targeted(clause, r):
+                continue
+            if KEEP.search(clause):
+                return False
+            if REMOVE.search(clause) if removal else (
+                REMOVE.search(clause) or EDIT.search(clause) or addition and ADD.search(clause)
+            ):
+                return True
     return None
 
 
@@ -234,7 +275,7 @@ def clarification(talk: list, reply: str, old: dict) -> str:
 
 
 def direct_edit(comment: str, removal: bool) -> bool:
-    clauses = [c.strip() for c in CLAUSE.split(comment) if c.strip() and not KEEP.search(c)]
+    clauses = [c.strip() for c in _clauses(comment) if c.strip() and not KEEP.search(c)]
     if removal:
         return any(REMOVE.search(c) for c in clauses)
     return not KEEP.search(comment) or any(ADD.search(c) or EDIT.search(c) for c in clauses)
