@@ -2407,9 +2407,11 @@ def forward(repo: Path, base: str, *, task_branch: str = "", handover: int | Non
         target = update.capped(repo, f"origin/{base}")
         if target is not None:   # the maintenance clone: as far as the main app came up, never past
             if target and specs.sh(["git", "merge-base", "--is-ancestor", target, "HEAD"], repo).returncode:
+                specs.prepare_ff(repo, target)
                 if specs.sh(["git", "merge", "--ff-only", target], repo, 60).returncode:
                     return "원본이 뒤처짐 — 유지보수 클론을 메인 앱이 뜬 main 으로 옮기지 못했다"
             return "유지보수 클론은 메인 앱이 뜬 main 까지만 옮긴다"
+        specs.prepare_ff(repo, f"origin/{base}")
         done = specs.sh(["git", "merge", "--ff-only", f"origin/{base}"], repo, 60)
         if done.returncode:
             return f"원본이 뒤처짐 — {specs.said(done)}"

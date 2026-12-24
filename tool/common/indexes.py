@@ -17,11 +17,15 @@ from __future__ import annotations
 import hashlib
 import json
 import os
+import re
 import subprocess
 from pathlib import Path
 
 INDEXES = (".wiki/corpus.json", ".wiki/graph.json")
+STAMP = ".wiki/.sync"
+HOOK_FILES = (*INDEXES, STAMP)
 RECEIPT = "wiki-indexes.json"
+_STAMP_VALUE = re.compile(r"\d+(?:\.\d+)?")
 
 
 def git_dir(repo: Path) -> Path | None:
@@ -70,7 +74,7 @@ def record(repo: Path, written: dict[str, str], at: str) -> None:
     kept = _receipt(where)
     files = dict(kept["files"]) if kept.get("head") == at else {}
     files.update({name: hashlib.sha256(text.replace("\n", os.linesep).encode("utf-8")).hexdigest()
-                  for name, text in written.items() if name in INDEXES})
+                  for name, text in written.items() if name in HOOK_FILES})
     try:
         (where / RECEIPT).write_text(json.dumps({"head": at, "files": files}), encoding="utf-8")
     except OSError:
@@ -103,7 +107,7 @@ def _links(repo: Path, commit: str) -> bool:
 def rebuilt(repo: Path, name: str) -> bool:
     """`name` is an index the hook wrote, nobody changed since, at this HEAD or
     at one whose documents are this HEAD's."""
-    found = _receipt(git_dir(repo)) if name in INDEXES else {}
+    found = _receipt(git_dir(repo)) if name in HOOK_FILES else {}
     digest = found.get("files", {}).get(name)
     if not digest or digest != _hash(Path(repo) / name):
         return False
@@ -111,10 +115,33 @@ def rebuilt(repo: Path, name: str) -> bool:
     return bool(at and now) and (at == now or _same_sources(repo, at, now))
 
 
+def sync_stamp(repo: Path, name: str) -> bool:
+    """`name` is `.wiki/.sync` holding only a numeric Unix timestamp written by `tool/sync.py`."""
+    if name != STAMP:
+        return False
+    file = Path(repo) / name
+    try:
+        if file.is_symlink() or not file.is_file() or file.stat().st_size > 32:
+            return False
+        text = file.read_text(encoding="utf-8").strip()
+    except (OSError, UnicodeDecodeError):
+        return False
+    return bool(_STAMP_VALUE.fullmatch(text))
+
+
+def hook_file(repo: Path, name: str) -> bool:
+    """`name` is a Stop-hook generated index (matching its receipt) or `.wiki/.sync` timestamp."""
+    return rebuilt(repo, name) or sync_stamp(repo, name)
+
+
 def hook_row(repo: Path, line: str) -> bool:
     """A `git status --porcelain` row (v1, or v2 with `-z`) that is only the
-    hook's rebuilt index, modified in the worktree and not staged."""
+    hook's rebuilt index or `.wiki/.sync` timestamp, not staged."""
     if line[:3] == " M ":
-        return rebuilt(repo, line[3:].strip('"'))
+        return hook_file(repo, line[3:].strip('"'))
+    if line[:3] == "?? ":
+        return sync_stamp(repo, line[3:].strip('"'))
+    if line.startswith("? "):
+        return sync_stamp(repo, line[2:].strip('"'))
     fields = line.split(" ", 8)
-    return line.startswith("1 .M ") and len(fields) == 9 and rebuilt(repo, fields[8])
+    return line.startswith("1 .M ") and len(fields) == 9 and hook_file(repo, fields[8])
