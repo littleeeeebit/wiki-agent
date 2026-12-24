@@ -2,8 +2,10 @@ import { useState } from 'react'
 import { Btn } from '@/components/Modal'
 import type { Call, MeasureInput, Need } from '@/lib/oneshot'
 
-const KIND: Record<Need['kind'], string> = { secret: '비밀 값', account: '계정', file: '파일' }
-const HINT: Partial<Record<Need['kind'], string>> = { secret: '값', file: '파일의 절대 경로' }
+const KIND: Record<Need['kind'], string> = { secret: '비밀 값', account: '계정', tool: '프로그램', file: '파일' }
+const HINT: Partial<Record<Need['kind'], string>> = {
+  secret: '값', tool: '프로그램 이름 또는 경로', file: '파일의 절대 경로',
+}
 
 /** The needs whose value a build turn left in its answer, commits or files (`oneshot_needs.marked`), and apart from
  *  them those a scan that could not finish carried (`unsure`), shown at any stage, running or stopped: a refusal

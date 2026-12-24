@@ -79,7 +79,9 @@ def intact(root: Path, run: dict) -> None:
                     for p in (root / ".wiki").glob("*")), "원샷 외의 파일이 있습니다.")
 
 
-def project(run):
+def project_root(run):
+    """The folder this run made, wherever the record names it: the run's own project, never the selected one."""
+
     ident = run["identity"]
     name, root = ident["name"], Path(ident["path"])
     expected_root(run, name, root)
@@ -264,7 +266,7 @@ def discard(rid, body):
     with oneshot._lock, ExitStack() as stack:
         run = oneshot.load(rid)
         require(run["id"] == rid and not run.get("working"), "실행이 끝난 뒤 삭제하세요.")
-        root = project(run) if "folder" in run["steps"] or run.get("folder_id") else None
+        root = project_root(run) if "folder" in run["steps"] or run.get("folder_id") else None
         name = root.name if root else ""
         spec, lanes, trees = check_spec(run, root) if root else (None, [], [])
         if root and spec:

@@ -113,7 +113,7 @@ def escalate(tree, turn=None, answer=None):
     from main import handoff
     specs.update("budget", oneshot.BRANCH, author={"model": "m", "cli": "claude"})
     asked = []
-    ask = answer or (lambda *a: asked.append(a) or "")   # the handoff catches a raise: each request is counted
+    ask = answer or (lambda *a, **k: asked.append(a) or "")   # the handoff catches a raise: each request is counted
     with patch.object(handoff, "ask", ask), patch.object(specs.channels, "repo_for", lambda r: tree), \
             patch.object(specs, "owner", lambda path: specs.load("budget", oneshot.BRANCH)):
         then = specs._check(tree, turn or Turn(), ESCALATION)
@@ -138,7 +138,7 @@ def test_a_change_while_the_author_answers_is_refused_and_the_answer_goes_unused
     to_build(tree, sent)
     begun(tree)
 
-    def answer(*a):   # the owner ran their copy while the author thought
+    def answer(*a, **k):   # the owner ran their copy while the author thought
         (data / "during.txt").write_text("x", encoding="utf-8")
         return fenced("guidance", {"text": "S3 쪽을 따른다."})
     then = escalate(tree, answer=answer)
@@ -151,7 +151,7 @@ def test_a_clean_escalation_reaches_the_author_and_its_answer_is_sent_on(owner):
     tree, sent, _ = owner
     to_build(tree, sent)
     begun(tree)
-    then = escalate(tree, answer=lambda *a: fenced("guidance", {"text": "S3 쪽을 따른다."}))
+    then = escalate(tree, answer=lambda *a, **k: fenced("guidance", {"text": "S3 쪽을 따른다."}))
     assert specs.load("budget", oneshot.BRANCH)["escalations"][0]["answer"]["kind"] == "guidance"
     then()
     assert sent[-1][1] == "build" and "S3 쪽을 따른다" in sent[-1][2] and "budget" not in watched._watches
@@ -181,9 +181,9 @@ def test_an_escalation_ends_the_turns_gpu_jobs_and_closes_its_watch_before_and_a
     gpu_queue.wrapped("ab" * 16).parent.mkdir(parents=True)
     gpu_queue.wrapped("ab" * 16).write_text("", encoding="utf-8")
     with patch.object(watched, "read", lambda repo: seen.append(list(closed)) or ""):
-        escalate(tree, turn, answer=lambda *a: fenced("guidance", {"text": "S3 쪽을 따른다."}))
-    # Read before the author and again after, its CLI closed by the first.
-    assert seen == [[True], [True]] and not gpu_queue.wrapped("ab" * 16).exists()
+        escalate(tree, turn, answer=lambda *a, **k: fenced("guidance", {"text": "S3 쪽을 따른다."}))
+    # Read before the author — the escalation's own, then the preflight's — and again after; the first closes the CLI.
+    assert seen == [[True], [True], [True]] and not gpu_queue.wrapped("ab" * 16).exists()
     assert "budget" not in watched._watches   # and its watch closed after
 
 

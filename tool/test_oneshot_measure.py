@@ -402,9 +402,11 @@ def test_review_repair_requires_a_fresh_auto_pass_but_no_second_owner_round(at_m
     assert o()["stage"] == "review" and len(o()["measures"]) == 3
 
 
-def test_resources_merge_field_by_field_and_keep_older_files_valid(at_measure):
+def test_resources_merge_field_by_field_and_keep_older_files_valid(at_measure, monkeypatch):
     from main import oneshot_smoke
     from test_oneshot_build import Turn
+    # The declarations here are larger than a small runner's memory: the PC is the test's, not the host's.
+    monkeypatch.setattr(oneshot_measure_plan, "CAPACITY", {"ram_gb": 64.0, "vram_gb": 24.0, "cpu_slots": 16})
     tree, _ = at_measure
     plan = json.loads((tree / ".wiki/measure.json").read_text(encoding="utf-8"))
     s = spec()
