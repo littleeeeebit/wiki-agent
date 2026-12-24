@@ -176,6 +176,74 @@ def test_an_exited_incompatible_grant_is_cleared_so_a_waiter_is_not_stalled(queu
     assert order == ["owner"] and not errors and not grant.exists()
 
 
+def test_a_grant_of_another_protocol_schema_is_settled_without_parsing_its_ticket(queue):
+    """A rolled-back launcher reads only a foreign grant's exit note: its ticket and request are another's."""
+
+    child = subprocess.Popen([sys.executable, "-c", "pass"])
+    gone = native_process.identity(child.pid)
+    child.wait(30)
+    grants = queue / "grants"
+    grants.mkdir(parents=True, exist_ok=True)
+    future = grants / "7.json"
+    future.write_text(json.dumps({"version": 9, "ticket": 7, "request": {"compute": "exclusive", "future": 1},
+                                  "processes": [gone], "inconclusive": False}), encoding="utf-8")
+    unnamed = grants / "foreign.json"
+    unnamed.write_text(json.dumps({"version": 9, "processes": [gone], "inconclusive": False}), encoding="utf-8")
+    halted, order, lines = threading.Event(), [], Lines()
+    waiter, errors = background("owner", halt=halted, request=gpu_queue.Request(compute="none", cpu=0),
+                                order=order, lines=lines)
+    try:
+        until(lambda: order == ["owner"], 20)
+    finally:
+        halted.set()
+    waiter.join(30)
+    assert order == ["owner"] and not errors and not future.exists() and not unnamed.exists()
+
+
+def test_settling_another_protocols_grant_never_reads_its_file_again(queue, monkeypatch):
+    """The snapshot carries the foreign exit note: two waiters settling it at once never race on the file."""
+
+    child = subprocess.Popen([sys.executable, "-c", "pass"])
+    gone = native_process.identity(child.pid)
+    child.wait(30)
+    grant = foreign_grant(queue, 7, version=1, process=gone)
+    seen, real = [], gpu_queue._note
+
+    def note(path, legacy=False):
+        seen.append(Path(path).name)
+        return real(path, legacy=legacy)
+
+    monkeypatch.setattr(gpu_queue, "_note", note)
+    halted, order = threading.Event(), []
+    waiter, errors = background("owner", halt=halted, request=gpu_queue.Request(compute="none", cpu=0), order=order)
+    try:
+        until(lambda: order == ["owner"], 20)
+    finally:
+        halted.set()
+    waiter.join(30)
+    assert order == ["owner"] and not errors and grant.name not in seen
+
+
+def test_a_foreign_grant_this_version_cannot_read_holds_the_queue_with_its_path(queue):
+    """Unreadable is never exited: the wait names the path, and removing it lets the queue go on."""
+
+    bad = queue / "grants" / "7.json"
+    bad.parent.mkdir(parents=True, exist_ok=True)
+    bad.write_text(json.dumps({"version": 9, "processes": "opaque"}), encoding="utf-8")
+    halted, order, lines = threading.Event(), [], Lines()
+    waiter, errors = background("owner", halt=halted, request=gpu_queue.Request(compute="none", cpu=0),
+                                order=order, lines=lines)
+    try:
+        until(lambda: any(gpu_queue.INCONCLUSIVE in line and str(bad) in line for line in lines), 20)
+        assert order == []
+        bad.unlink()
+        until(lambda: order == ["owner"], 20)
+    finally:
+        halted.set()
+    waiter.join(30)
+    assert order == ["owner"] and not errors
+
+
 def test_a_downgraded_grant_admits_no_new_conflicting_grant(queue):
     with gpu_queue.held("verified", request=gpu_queue.Request(compute="none", cpu=0), say=Lines()) as holder:
         order = []

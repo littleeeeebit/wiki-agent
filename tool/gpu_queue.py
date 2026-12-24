@@ -498,6 +498,19 @@ def _note(path, legacy=False):
     return note
 
 
+def _foreign_note(raw) -> dict:
+    """What another protocol's grant says about its own exit, read without this protocol's ticket schema: only
+    `processes` and `inconclusive`. A record this version cannot read stays blocking, naming why, rather than
+    passing for an exited one or failing the waiter."""
+
+    members = raw.get("processes") if isinstance(raw, dict) else None
+    if isinstance(raw, dict) and raw.get("inconclusive") is False and isinstance(members, list) and members \
+            and all(map(_valid, members)):
+        return {"inconclusive": False, "processes": members}
+    return {"inconclusive": True, "processes": [],
+            "proof": {"reasons": ["another protocol's grant record cannot be read"]}}
+
+
 def _pending(path, note):
     if note["inconclusive"]:
         proof = note.get("proof") or {}
@@ -676,8 +689,9 @@ class Holder:
                     raw = _read(path)
                     version = _version(raw)
                     if version is not None and version != self.version:   # another protocol's: drains, never admitted
-                        holders[int(path.stem) if path.stem.isdigit() else -1] = version
-                        foreign[int(path.stem) if path.stem.isdigit() else -1] = path
+                        n = int(path.stem) if path.stem.isdigit() else -(len(foreign) + 1)
+                        holders[n] = version
+                        foreign[n] = (path, _foreign_note(raw))   # read here, under the mutex: never read again
                         continue
                     grant = _note(path)
                     n = grant["ticket"]
@@ -699,7 +713,8 @@ class Holder:
             if line:
                 pending[n] = line
             else:
-                (self.grants / f"{n}.json").unlink(missing_ok=True)
+                path = foreign[n][0] if n in foreign else self.grants / f"{n}.json"
+                path.unlink(missing_ok=True)
                 grants.pop(n, None)
                 foreign.pop(n, None)
         if legacy == MARKER and not grants and not foreign:
@@ -715,6 +730,8 @@ class Holder:
         drain = sorted(n for n, version in holders.items() if n != self.counter and version != self.version)
         if drain:
             reason = f"protocol {self.version} drains {len(drain)} incompatible holder(s)"
+            if pending:   # an unreadable or unproven foreign grant says why it holds the queue
+                reason += " — " + "; ".join(pending.values())
             return reason, reason, ahead
         winner, reasons, bypass = _scan(waiters, grants, found, reserved, cores)
         proposed = reasons.get(self.counter, "grant" if winner == self.counter else "earlier ready")
@@ -787,7 +804,7 @@ class Holder:
         tickets, grants, legacy, _, _holders, foreign = snapshot
         # Another protocol's grant whose place closed is settled like our own: never left on disk, never a stall.
         exits = {n: _pending(self.grants / f"{n}.json", grant) for n, grant in grants.items() if n not in tickets}
-        exits.update({n: _pending(path, _note(path)) for n, path in foreign.items() if n not in tickets})
+        exits.update({n: _pending(path, note) for n, (path, note) in foreign.items() if n not in tickets})
         legacy_wait = _pending(self.marker, legacy) if legacy and legacy != MARKER else ""
         found, reserved = _sample(grants)
         _possible(self.ticket, found, cores)
