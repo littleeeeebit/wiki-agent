@@ -759,6 +759,47 @@ def dirty(path: Path) -> bool:
     return bool(status(path).stdout.strip())
 
 
+_HARVESTED_PR = re.compile(r"^Source\. PR #\d+", re.M)
+
+
+def _replaceable_harvested(path: Path, target: str, name: str) -> bool:
+    """An untracked harvested record that `target` already commits verbatim (or as a harvested PR record)."""
+    file = path / name
+    if file.is_symlink() or not file.is_file():
+        return False
+    incoming = subprocess.run(["git", "show", f"{target}:{name}"], cwd=path, capture_output=True, timeout=30)
+    if incoming.returncode:
+        return False
+    try:
+        local = file.read_bytes()
+    except OSError:
+        return False
+    if local.replace(b"\r\n", b"\n") == incoming.stdout.replace(b"\r\n", b"\n"):
+        return True
+    return bool(_HARVESTED_PR.search(local.decode("utf-8", "replace")))
+
+
+def prepare_ff(path: Path, target: str) -> None:
+    """Clear only hook-generated `.wiki/` files and colliding harvested records before a fast-forward or merge.
+    Call only after verifying `not dirty(path)`."""
+    if not target:
+        return
+    for name in indexes.HOOK_FILES:
+        if not indexes.hook_file(path, name):
+            continue
+        if sh(["git", "ls-files", "--error-unmatch", "--", name], path, 30).returncode == 0:
+            sh(["git", "checkout", "--", name], path, 60)
+        elif sh(["git", "cat-file", "-e", f"{target}:{name}"], path, 30).returncode == 0:
+            (path / name).unlink(missing_ok=True)
+    listed = sh(["git", "-c", "core.quotepath=off", "ls-files", "--others", "--exclude-standard", "-z",
+                 "--", *HARVESTED], path, 30)
+    if listed.returncode:
+        return
+    for name in (n for n in listed.stdout.split("\0") if n and harvested(n)):
+        if _replaceable_harvested(path, target, name):
+            (path / name).unlink(missing_ok=True)
+
+
 def said(done: subprocess.CompletedProcess) -> str:
     """The first line of what a failed command said."""
 

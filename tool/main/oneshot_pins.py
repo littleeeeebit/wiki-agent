@@ -33,13 +33,23 @@ def regression(spec: dict) -> list[list[str]]:
     return oneshot_slice._union_cases(oneshot_slice.merged_parts(spec))
 
 
+def _ancestry_error(base: str, path: Path, cmd: list[str], done: subprocess.CompletedProcess) -> str:
+    stderr = (done.stderr or "").strip()
+    stdout = (done.stdout or "").strip()
+    out = f"stderr={stderr}" if stderr else (f"stdout={stdout}" if stdout else "stderr=(empty)")
+    return (f"HEAD 가 계약 테스트 커밋 {base[:12]} 위에 있지 않다 — "
+            f"{' '.join(cmd)} (cwd={path}, exit={done.returncode}) — {out}")
+
+
 def differences(path: Path, o: dict):
     base, names = pinning(o)
     if not base:
         yield "", "", "", "계약 테스트 커밋이 아직 없다 — 계약 테스트를 먼저 고정한다"
         return
-    if specs.sh(["git", "merge-base", "--is-ancestor", base, "HEAD"], path).returncode:
-        yield "", "", "", f"HEAD 가 계약 테스트 커밋 {base[:12]} 위에 있지 않다"
+    cmd = ["git", "merge-base", "--is-ancestor", base, "HEAD"]
+    done = specs.sh(cmd, path)
+    if done.returncode:
+        yield "", "", "", _ancestry_error(base, path, cmd, done)
         return
     # Compare in one batch on the usual clean turn; use individual reads for errors and long Windows commands.
     before_ids, after_ids = [], []

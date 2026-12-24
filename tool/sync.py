@@ -95,7 +95,10 @@ def due(repo: Path, every: int) -> bool:
 def touch(repo: Path) -> None:
     stamp = repo / ".wiki" / STAMP
     stamp.parent.mkdir(parents=True, exist_ok=True)
-    stamp.write_text(f"{time.time():.0f}", encoding="utf-8")
+    at = indexes.head(repo)
+    text = f"{time.time():.0f}"
+    stamp.write_text(text, encoding="utf-8")
+    indexes.record(repo, {indexes.STAMP: text}, at)
 
 
 def new_decisions(repo: Path, limit: int) -> list[str]:
