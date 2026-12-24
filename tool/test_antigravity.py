@@ -1742,6 +1742,7 @@ def test_chat_session_agy_streaming_resume_fallback_and_provider_switch(tmp_path
 
     wired(tmp_path)
     reply = "Final answer"
+    force_stall = False
 
     class FakeSession:
         def __init__(self, sid, model, images=True):
@@ -1757,7 +1758,7 @@ def test_chat_session_agy_streaming_resume_fallback_and_provider_switch(tmp_path
         def prompt(self, text, images=(), *, image_blocks=(), on_update=None, cancel_event=None, is_waiting=None,
                    last_activity=None, timeout=600.0):
             assert last_activity() == 123.0
-            if text == "stalled prompt":
+            if force_stall or text == "stalled once":
                 raise PromptTimeout("session/prompt")
             if text.endswith("inspect pixels"):
                 chat._agy_policy.pending_images.append(("test.png", {"type": "image", "data": "YWJj", "mimeType": "image/png"}))
@@ -1823,8 +1824,13 @@ def test_chat_session_agy_streaming_resume_fallback_and_provider_switch(tmp_path
         assert all("IMAGE_PENDING" not in event.text for event in events)
         assert events[-1].text == reply and events[-1].meta["tokens"]["in"] == 53
         assert chat._agy_policy.pending_images is None
+        recovered = list(chat.say("stalled once"))
+        assert any(e.kind == "progress" and e.meta.get("tool") == "stall_recovery" for e in recovered)
+        assert recovered[-1].kind == "done" and recovered[-1].text == reply
+        force_stall = True
         stalled = list(chat.say("stalled prompt"))[-1]
-        assert stalled.kind == "error" and stalled.meta["acp_prompt_timeout"]
+        force_stall = False
+        assert stalled.kind == "error" and stalled.meta["acp_prompt_timeout"] and stalled.meta["stall_recovery_exhausted"]
         assert chat._agy_session is None
         assert list(chat.say("finish remaining work"))[-1].text == reply
         reply = "\n⚠ Individual quota reached. Please upgrade your subscription to increase your limits. Resets in 18h.\n"

@@ -18,6 +18,9 @@ from common.process import SUSPENDED, background_options, contained, killed, res
 from . import antigravity, antigravity_worker, chat_busy, deepseek, read_tools
 from .antigravity_acp import PromptTimeout
 from .chat_events import Event, _claude_hook, _hook, merged
+from .turn_activity import JobActivityMonitor, agy_brain_dir
+
+MAX_IMAGE_ROUNDS = 16
 
 
 def update_usage(used, usage):
@@ -171,6 +174,7 @@ class AntigravitySession:
             final_instructions = self._agy_direct_instructions() if instructions == "__managed__" else instructions
             session.open(self.repo, None, self.model.removeprefix("agy:"), resume=effective_resume,
                          images=images, instructions=final_instructions)
+            self._agy_monitor = JobActivityMonitor(job, brain_dir=agy_brain_dir(getattr(session, "id", "")))
             yield session
         finally:
             with self._halting:
@@ -180,6 +184,7 @@ class AntigravitySession:
                     self._job = None
                 self._agy_direct = False
                 self._agy_stop = None
+                self._agy_monitor = None
             killed(job)
             if proc.poll() is None:
                 proc.kill()
@@ -224,7 +229,7 @@ class AntigravitySession:
                     policy.close()
                 finally:
                     with self._halting:
-                        self._agy_policy = self._agy_stop = self._agy_runtime = None
+                        self._agy_policy = self._agy_stop = self._agy_runtime = self._agy_monitor = None
             stack.callback(release_policy)
             env.update(policy.env)
             endpoint = policy.listen()
@@ -271,6 +276,7 @@ class AntigravitySession:
             if self.tools:
                 policy.listed.wait(5)
                 time.sleep(0.25)
+            self._agy_monitor = JobActivityMonitor(job, brain_dir=agy_brain_dir(getattr(session, "id", ""), runtime))
             yield session
             if not stop.is_set():
                 try:
@@ -321,6 +327,13 @@ class AntigravitySession:
                     self._resume = resume = None
                     continue
                 raise
+            except (RuntimeError, TimeoutError):
+                stack.close()
+                if attempt == 0 and resume and getattr(self, "_recovering_stall", False):
+                    self._lost = resume
+                    self._resume = resume = None
+                    continue
+                raise
             except BaseException:
                 stack.close()
                 raise
@@ -365,11 +378,46 @@ class AntigravitySession:
             images = ()
         return text, images, audio
 
-    def _say_agy(self, text: str, halt: threading.Event | None = None, again: bool = False, images: tuple = (), *, timeout, audio=()):
+    def _agy_last_activity(self, policy, monitor) -> float:
+        pol = policy.last_activity if policy is not None else 0.0
+        mon = monitor.poll() if monitor is not None else 0.0
+        return pol if pol >= mon else mon
+
+    @staticmethod
+    def _agy_error_payload(exc: Exception, monitor) -> dict:
+        is_stall = isinstance(exc, PromptTimeout)
+        detail = getattr(exc, "detail", "") if is_stall else ""
+        if is_stall and not detail and monitor is not None:
+            detail = monitor.diagnose()
+        return {"type": "__agy_error__", "message": str(exc) or type(exc).__name__,
+                "prompt_timeout": is_stall, "stall_detail": detail}
+
+    @staticmethod
+    def _agy_error_event(ev: dict, used: dict, has_usage: bool) -> Event:
+        meta = {"acp_prompt_timeout": True} if ev.get("prompt_timeout") else {}
+        if ev.get("stall_detail"):
+            meta["stall_detail"] = ev["stall_detail"]
+        if has_usage:
+            meta["tokens"] = used
+        return Event("error", str(ev.get("message") or "Gemini 요청 실패"), meta)
+
+    def _agy_turn_text(self, text: str, again: bool) -> tuple[list[Event], str]:
+        out: list[Event] = []
+        if self._lost:
+            out.append(Event("context", f"Gemini 이어가기 실패 — 새 대화로 시작했다 ({self._lost})"))
+            self._lost = None
+            fallback = getattr(self, "_stall_fallback", "")
+            if fallback:
+                text = text + "\n\nOriginal request:\n" + fallback
+        return out, chat_busy.CONTINUE if again else text
+
+    def _say_agy(self, text: str, halt: threading.Event | None = None, again: bool = False, images: tuple = (), *,
+                 timeout, audio=()):
         from .antigravity_worker import save_conversation
 
         completed = False
         policy = self._agy_policy
+        monitor = getattr(self, "_agy_monitor", None)
         direct = self._agy_direct
         try:
             if again and self._lost:
@@ -396,10 +444,8 @@ class AntigravitySession:
                 self.close()
                 yield Event("error", str(exc) or "Gemini 모델을 확인할 수 없습니다")
                 return
-            if self._lost:
-                yield Event("context", f"Gemini 이어가기 실패 — 새 대화로 시작했다 ({self._lost})")
-                self._lost = None
-            text = chat_busy.CONTINUE if again else text
+            lost_events, text = self._agy_turn_text(text, again)
+            yield from lost_events
             prefixes = []
             if not self.isolated and (self.repo / ".git").exists():
                 if not self._agy_started:
@@ -420,6 +466,8 @@ class AntigravitySession:
             prompt_text = "\n\n".join([*prefixes, text]) if prefixes else text
 
             started = time.monotonic()
+            if monitor is not None:
+                monitor.begin_turn()
             turn_cancel = threading.Event()
             events = self._events
             pending = []
@@ -436,16 +484,18 @@ class AntigravitySession:
                     message = prompt_text
                     media = {"images": images, **({"audio": audio} if audio else {})}
                     previous_usage = {}
+                    image_rounds = 0
                     while True:
                         result = session.prompt(
                             message, **media, on_update=on_update, cancel_event=turn_cancel,
                             is_waiting=lambda: bool(policy and policy.waiting), timeout=timeout,
-                            last_activity=lambda: policy.last_activity if policy is not None else 0.0,
+                            last_activity=lambda: self._agy_last_activity(policy, monitor),
                         )
                         if not pending or turn_cancel.is_set() or (policy and policy.wiring_fault) or result.get("stopReason", "end_turn") != "end_turn":
                             break
-                        if time.monotonic() - started >= timeout:
-                            raise TimeoutError("Gemini 이미지 확인 시간이 초과됐습니다.")
+                        image_rounds += 1
+                        if image_rounds > MAX_IMAGE_ROUNDS:
+                            raise TimeoutError("Gemini 이미지 확인 횟수 한도를 초과했습니다.")
                         for key, value in (result.get("usage") or {}).items():
                             if type(value) is int:
                                 previous_usage[key] = previous_usage.get(key, 0) + value
@@ -466,8 +516,7 @@ class AntigravitySession:
                         result["usage"] = usage
                     events.put({"type": "__agy_done__", "result": result})
                 except Exception as exc:
-                    events.put({"type": "__agy_error__", "message": str(exc) or type(exc).__name__,
-                                "prompt_timeout": isinstance(exc, PromptTimeout)})
+                    events.put(self._agy_error_payload(exc, monitor))
 
             runner = threading.Thread(target=worker, name="agy-prompt", daemon=True)
             runner.start()
@@ -506,8 +555,9 @@ class AntigravitySession:
                         if self._turn_stopped(halt):
                             yield Event("error", "멈췄다.")
                         else:
-                            yield Event("error", str(ev.get("message") or "Gemini 요청 실패"),
-                                        {"acp_prompt_timeout": True} if ev.get("prompt_timeout") else {})
+                            if ev.get("prompt_timeout"):
+                                self._save_agy_conversation(save_conversation)
+                            yield self._agy_error_event(ev, used, has_usage)
                         return
                     if kind == "__agy_done__":
                         result = ev.get("result") or {}
@@ -523,11 +573,7 @@ class AntigravitySession:
                         cut = stop_reason == "max_tokens"
                         reported_model = str(result.get("model") or self.model_name or requested_model)
                         self.model_name = reported_model
-                        if self._agy_runtime and self.session_id and not self.isolated:
-                            try:
-                                save_conversation(self._agy_runtime, self.session_id)
-                            except OSError:
-                                pass
+                        self._save_agy_conversation(save_conversation)
                         final = current
                         # ACP can end the turn normally with only a quota notice.
                         quota = final.strip().startswith("⚠ Individual quota reached.")
@@ -559,6 +605,13 @@ class AntigravitySession:
                     policy.pending_images = None
         finally:
             self._finish_agy_turn(policy, completed)
+
+    def _save_agy_conversation(self, save_conversation) -> None:
+        if self._agy_runtime and self.session_id and not self.isolated:
+            try:
+                save_conversation(self._agy_runtime, self.session_id)
+            except OSError:
+                pass
 
     def _finish_agy_turn(self, policy, completed: bool) -> None:
         if policy and policy.wiring_fault:

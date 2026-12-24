@@ -10,6 +10,7 @@ import time
 
 from common.attachment_ingest import AUDIO_TYPES
 from .chat_events import IMAGE_TYPES
+from .turn_activity import PromptTimeout
 
 
 INIT_TIMEOUT = 45.0
@@ -21,8 +22,18 @@ class PreviousSessionUnavailable(RuntimeError):
     """The CLI rejected the requested conversation in this launch."""
 
 
-class PromptTimeout(TimeoutError):
-    """The prompt stalled after the worker successfully opened its session."""
+def _permission_option(options) -> object | None:
+    items = [o for o in (options or ()) if isinstance(o, dict) and o.get("optionId")]
+    for pred in (
+        lambda o: o.get("kind") == "allow_always",
+        lambda o: o.get("kind") == "allow_once",
+        lambda o: "allow" in str(o.get("kind") or ""),
+        lambda _: True,
+    ):
+        found = next((o.get("optionId") for o in items if pred(o)), None)
+        if found is not None:
+            return found
+    return None
 
 
 class Session:
@@ -32,12 +43,21 @@ class Session:
         self._allow_permissions = bool(allow_permissions)
         self.messages = queue.Queue(maxsize=2048)
         self.failed = threading.Event()
+        self.stderr: deque[str] = deque(maxlen=20)
         self.number = 0
         self.id = self.model = ""
         self.available = set()
         self.options = None
         self.images = self.audio = False
         self._pending_instructions = ""
+
+        def enqueue(item):
+            while not self.failed.is_set():
+                try:
+                    self.messages.put(item, timeout=0.2)
+                    return
+                except queue.Full:
+                    continue
 
         def read():
             try:
@@ -47,8 +67,8 @@ class Session:
                     message = json.loads(line)
                     if not isinstance(message, dict) or message.get("jsonrpc") != "2.0":
                         raise ValueError("Invalid ACP response")
-                    self.messages.put_nowait(message)
-            except (OSError, ValueError, RecursionError, queue.Full):
+                    enqueue(message)
+            except (OSError, ValueError, RecursionError):
                 self.failed.set()
             finally:
                 try:
@@ -58,7 +78,8 @@ class Session:
 
         def drain():
             try:
-                deque(iter(lambda: streams[2].read(4096), b""), maxlen=0)
+                while chunk := streams[2].read(4096):
+                    self.stderr.append(chunk.decode("utf-8", errors="replace"))
             except (OSError, ValueError):
                 pass
 
@@ -174,25 +195,9 @@ class Session:
     def _refuse_server_request(self, reply: dict) -> None:
         rid, method = reply.get("id"), reply.get("method")
         if method == "session/request_permission":
-            if self._allow_permissions:
-                options = (reply.get("params") or {}).get("options") or []
-                chosen = (
-                    next((o.get("optionId") for o in options
-                          if isinstance(o, dict) and o.get("kind") == "allow_always" and o.get("optionId")), None)
-                    or next((o.get("optionId") for o in options
-                             if isinstance(o, dict) and o.get("kind") == "allow_once" and o.get("optionId")), None)
-                    or next((o.get("optionId") for o in options
-                             if isinstance(o, dict) and "allow" in str(o.get("kind") or "") and o.get("optionId")), None)
-                    or next((o.get("optionId") for o in options
-                             if isinstance(o, dict) and o.get("optionId")), None)
-                )
-                if chosen is not None:
-                    response = {"jsonrpc": "2.0", "id": rid,
-                                "result": {"outcome": {"outcome": "selected", "optionId": chosen}}}
-                else:
-                    response = {"jsonrpc": "2.0", "id": rid, "result": {"outcome": {"outcome": "cancelled"}}}
-            else:
-                response = {"jsonrpc": "2.0", "id": rid, "result": {"outcome": {"outcome": "cancelled"}}}
+            chosen = _permission_option((reply.get("params") or {}).get("options")) if self._allow_permissions else None
+            outcome = {"outcome": "selected", "optionId": chosen} if chosen is not None else {"outcome": "cancelled"}
+            response = {"jsonrpc": "2.0", "id": rid, "result": {"outcome": outcome}}
         else:
             response = {"jsonrpc": "2.0", "id": rid,
                         "error": {"code": -32601, "message": f"{method} is not supported"}}
