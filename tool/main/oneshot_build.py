@@ -87,7 +87,8 @@ class Turn(work.Run):
         timeout = None
         for event in super().reply(text):
             if (self.stage in ("tests", "build", "build-front") and event.kind == "error"
-                    and event.meta.get("acp_prompt_timeout")):
+                    and event.meta.get("acp_prompt_timeout")
+                    and not event.meta.get("stall_recovery_exhausted")):
                 timeout = event
             else:
                 yield event

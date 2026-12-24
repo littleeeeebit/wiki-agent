@@ -44,6 +44,7 @@ from .chat_deepseek import DeepSeekSession, DshFollowups
 from .chat_events import Event, _claude_hook, _hook, _patch_meta, _result_meta, _tool_brief, _tool_meta, _user, merged
 from .chat_local import claude_usage, cli_command, codex_usage, end_servers, quota_windows, reopen_servers
 from . import antigravity, antigravity_cli, chat_busy, deepseek, read_tools
+from .turn_activity import JobActivityMonitor, recover_stalls
 
 # Something opened in a browser that edits files is not a chat, it is a remote
 # shell. So `Edit` and `Write` are not on the list.
@@ -301,6 +302,7 @@ class ChatSession(AntigravitySession, DeepSeekSession):
         self._agy_runtime: Path | None = None
         self._agy_direct: bool = False
         self._agy_started = False
+        self._agy_monitor: JobActivityMonitor | None = None
         self._dsh_client = None
         self._dsh_private = None
         self._dsh_followups = DshFollowups()
@@ -308,6 +310,10 @@ class ChatSession(AntigravitySession, DeepSeekSession):
         self._dsh_started = False
         self._dsh_stop: threading.Event | None = None
         self._dsh_approvals: dict[str, tuple] = {}
+        self._dsh_monitor: JobActivityMonitor | None = None
+        self._cli_monitor: JobActivityMonitor | None = None
+        self._recovering_stall: bool = False
+        self._stall_fallback: str = ""
         self._web = dict(web or {})
         # `settled(answer)`: the answer closes the work. Background tasks still
         # running after one are left over, not awaited (`_drain`).
@@ -617,6 +623,7 @@ class ChatSession(AntigravitySession, DeepSeekSession):
         except OSError:
             self.close()
             raise
+        self._cli_monitor = JobActivityMonitor(job)
         # `stop()` sets the turn's halt before it looks at `_proc`. So either it
         # sees this process, or this sees its halt — never neither. Waiting for
         # `ensure()` to return left `_open_thread` waiting on a process nobody
@@ -1040,6 +1047,7 @@ class ChatSession(AntigravitySession, DeepSeekSession):
             agy_session, self._agy_session = self._agy_session, None
             dsh_client, self._dsh_client = self._dsh_client, None
             dsh_private, self._dsh_private = self._dsh_private, None
+            self._agy_monitor = self._dsh_monitor = self._cli_monitor = None
             if self._dsh_stop is not None:
                 self._dsh_stop.set()
                 self._dsh_stop = None
@@ -1183,32 +1191,42 @@ class ChatSession(AntigravitySession, DeepSeekSession):
         pending = DshFollowups() if self.is_deepseek or self.intended_model == ASTRA else None
         sent = ""
 
-        def request():
-            nonlocal sent
-            sent = text() if callable(text) else text
-            return sent
+        def run_attempt(current_text, *, recovering: bool = False, stall_fallback: str = ""):
+            def request():
+                nonlocal sent
+                sent = current_text() if callable(current_text) else current_text
+                return sent
 
-        def attempt(again):
-            if self.is_deepseek and self.isolated and pending and pending.active:
-                yield Event("error", "격리 세션의 추가 지시는 이어서 처리할 수 없습니다.")
-                return
-            try:
-                options = {"followups": pending} if self.is_deepseek else {}
-                if self.intended_model == ASTRA or self.is_codex:
-                    while True:
-                        try:
-                            yield from self._guarded(request, halt, again and not self.isolated, images, audio, over, pending)
-                            return
-                        except _RouteExpired:
-                            continue
-                else:
-                    yield from self._say(request(), halt, again and not self.isolated, images, audio, **options)
-            except Exception as exc:
-                if not (self.is_deepseek and pending):
-                    raise
-                yield Event("error", f"추가 지시를 이어서 보낼 수 없습니다 ({type(exc).__name__}).")
+            def attempt(again):
+                if self.is_deepseek and self.isolated and pending and pending.active:
+                    yield Event("error", "격리 세션의 추가 지시는 이어서 처리할 수 없습니다.")
+                    return
+                self._recovering_stall = recovering
+                self._stall_fallback = stall_fallback
+                try:
+                    options = {"followups": pending} if self.is_deepseek else {}
+                    if self.intended_model == ASTRA or self.is_codex:
+                        while True:
+                            try:
+                                yield from self._guarded(request, halt, again and not self.isolated, images, audio, over,
+                                                         pending)
+                                return
+                            except _RouteExpired:
+                                continue
+                    else:
+                        yield from self._say(request(), halt, again and not self.isolated, images, audio, **options)
+                except Exception as exc:
+                    if not (self.is_deepseek and pending):
+                        raise
+                    yield Event("error", f"추가 지시를 이어서 보낼 수 없습니다 ({type(exc).__name__}).")
+                finally:
+                    self._recovering_stall = False
+                    self._stall_fallback = ""
 
-        for event in chat_busy.patiently(attempt, over, mark, lambda: self._capacity(over)):
+            yield from chat_busy.patiently(attempt, over, mark, lambda: self._capacity(over))
+
+        for event in recover_stalls(run_attempt, text, write=self.write, isolated=self.isolated, over=over, mark=mark,
+                                    has_session=lambda: bool(self.session_id or self._resume)):
             if self.intended_model == ASTRA:
                 self._remember(sent, event, over)
             if self.is_deepseek and event.kind in ("done", "error"):
@@ -1239,7 +1257,8 @@ class ChatSession(AntigravitySession, DeepSeekSession):
                 yield Event("error", "멈췄다.", {} if again else {"unsent": True})   # nothing went to the model
                 return
             if self.is_agy:
-                yield from self._say_agy(text, halt, again, images, timeout=TURN_TIMEOUT, **({"audio": audio} if audio else {}))
+                yield from self._say_agy(text, halt, again, images, timeout=TURN_TIMEOUT,
+                                         **({"audio": audio} if audio else {}))
             elif self.is_deepseek:
                 yield from self._say_dsh(text, halt, again, images, timeout=TURN_TIMEOUT, followups=followups)
             else:
@@ -1249,6 +1268,14 @@ class ChatSession(AntigravitySession, DeepSeekSession):
                 self._halt = None
             self._turn.release()
 
+    def _prepare_cli_turn(self, text: str, again: bool) -> str:
+        fallback = getattr(self, "_stall_fallback", "")
+        if self._lost and fallback:
+            text = text + "\n\nOriginal request:\n" + fallback
+        if self._cli_monitor is not None:
+            self._cli_monitor.begin_turn()
+        return chat_busy.CONTINUE if again else text
+
     def _say_cli(self, text, again, images, audio):
         completed = False
         try:
@@ -1257,7 +1284,7 @@ class ChatSession(AntigravitySession, DeepSeekSession):
                 self._lost = None
                 yield Event("error", "용량 초과로 끊긴 턴의 대화를 이어갈 수 없어 멈췄다 — 이미 한 변경을 확인하고 다시 보내라.")
                 return
-            text = chat_busy.CONTINUE if again else text
+            text = self._prepare_cli_turn(text, again)
             assert self._proc and self._proc.stdin
             # An abandoned turn is closed in `finally`. A queue that already
             # holds a start event is not drained.
@@ -1316,6 +1343,29 @@ class ChatSession(AntigravitySession, DeepSeekSession):
         self.model_name = str(ev.get("model") or self.model or "")
         self.connection_ms = round((time.monotonic() - self._boot_at) * 1000)
 
+    def _cli_wait_event(self, timeout: float, unbounded: bool = False, held=None):
+        if unbounded or held is not None:
+            return self._events.get(timeout=1.0 if unbounded else FOLLOWUP_GRACE)
+        monitor = self._cli_monitor
+        if monitor is None or not monitor.has_job:
+            return self._events.get(timeout=timeout)
+        deadline = time.monotonic() + timeout
+        while True:
+            active = monitor.poll()
+            if active > 0.0:
+                deadline = max(deadline, active + timeout)
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                raise queue.Empty
+            try:
+                return self._events.get(timeout=min(remaining, 2.0))
+            except queue.Empty:
+                continue
+
+    def _cli_stall_meta(self) -> dict:
+        detail = self._cli_monitor.diagnose() if self._cli_monitor is not None else ""
+        return {"acp_prompt_timeout": True, **({"stall_detail": detail} if detail else {})}
+
     def _drain(self):
         deadline = BOOT_TIMEOUT if self.session_id is None else TURN_TIMEOUT
         started = time.monotonic()
@@ -1349,7 +1399,7 @@ class ChatSession(AntigravitySession, DeepSeekSession):
             # pipe's end, and so `__closed__`, from ever coming.
             unbounded, expired = foreground_result_seen and background, False
             try:
-                ev = self._events.get(timeout=1.0 if unbounded else FOLLOWUP_GRACE if held else deadline)
+                ev = self._cli_wait_event(deadline, unbounded, held)
             except queue.Empty:
                 if unbounded:
                     if proc is not None and proc.poll() is None:
@@ -1363,8 +1413,9 @@ class ChatSession(AntigravitySession, DeepSeekSession):
                 elif self._pending or (self._agy_policy is not None and self._agy_policy.waiting):
                     continue
                 else:
+                    stall_meta = self._cli_stall_meta()
                     self.close()
-                    yield Event("error", f"{deadline:.0f}초 안에 답이 없다.")
+                    yield Event("error", f"{deadline:.0f}초 안에 답이 없다.", stall_meta)
                     return
             deadline, kind = TURN_TIMEOUT, ev.get("type")
             if kind == "__agy_tool__":
