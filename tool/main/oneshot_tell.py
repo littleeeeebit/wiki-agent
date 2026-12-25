@@ -705,6 +705,14 @@ def bind(spec: dict, pending: list, made: dict, store):
     return made
 
 
+def _retire_orphan_work(spec: dict, folder: Path, stage: str, moved: list[str], pending: list[dict], entry: dict) -> None:
+    """Purge uncommitted pre-retell orphan edits before a design change starts `tests`, leaving fixtures-only alone."""
+    if stage != "tests" or not moved or all(w.get("fixtures_only") for w in pending):
+        return
+    if purged := oneshot_spec.retire_orphan_work(spec, folder):
+        entry["orphan_purged"] = purged
+
+
 def rewritten(repo: str) -> tuple[str, str] | None:
     """`retell`'s rewrite: the stage and text of the turn that follows, or `None` when it stopped or had nothing.
     A word said while its design turn runs ends that turn, and the turn starts again with every word said by then:
@@ -804,6 +812,7 @@ def rewritten(repo: str) -> tuple[str, str] | None:
         base = oneshot_build.head(tree)
         if base:
             work_before = oneshot_build.fixture_work(tree, oneshot_build.changed(tree, base), o.get("contract") or [])
+    _retire_orphan_work(spec, store.folder, stage, moved, pending, entry)
     # One save: the design, its requirements and head, the queue and the stage stand or fall together. Only the words
     # taken in leave the queue; one said during the turn, or kept for the frontend build, waits. A result that
     # waited for the owner's verdict no longer stands for what is built next.

@@ -1343,3 +1343,65 @@ def test_rewrite_prompt_keeps_small_design_inline_and_compacts_large_design_with
     assert '"id": "R1"' in compact and '"id": "T1"' in compact
     assert "omitted from inline JSON due to size" in compact and "M1" in compact.split("omitted from inline JSON")[1]
     assert "[after_measure=ep1]" in compact
+
+
+def _init_retell_repo(tree: Path) -> None:
+    import subprocess
+    run = lambda *a: subprocess.run(["git", *a], cwd=tree, capture_output=True, text=True, check=True)  # noqa: E731
+    run("init", "-q", "-b", oneshot.BRANCH)
+    run("config", "user.email", "t@example.invalid")
+    run("config", "user.name", "t")
+    (tree / "src").mkdir(parents=True, exist_ok=True)
+    (tree / "src" / "hub.rs").write_text("const CLEAN: bool = true;\n", encoding="utf-8")
+    (tree / "src" / "old.rs").write_text("const OLD: bool = true;\n", encoding="utf-8")
+    run("add", "src/hub.rs", "src/old.rs")
+    run("commit", "-qm", "base")
+
+
+def test_retell_entering_tests_purges_uncommitted_orphan_work_and_keeps_hooks_and_harvested(world):  # noqa: F811
+    import subprocess
+    spec = specs.load("budget", oneshot.BRANCH)
+    tree = Path(spec["worktree"])
+    _init_retell_repo(tree)
+    run = lambda *a: subprocess.run(["git", *a], cwd=tree, capture_output=True, text=True, check=True)  # noqa: E731
+    # Simulate aborted pre-retell build leaving dirty tracked, staged-new, renamed, and untracked orphan code.
+    (tree / "src" / "hub.rs").write_text("const HDD: &str = \"D:\\\\StudioModels\";\n", encoding="utf-8")
+    (tree / "src" / "staged_orphan.rs").write_text("orphan\n", encoding="utf-8")
+    run("add", "src/staged_orphan.rs")
+    run("mv", "src/old.rs", "src/renamed.rs")
+    (tree / "scripts").mkdir(parents=True, exist_ok=True)
+    (tree / "scripts" / "smoke-s4.mjs").write_text("orphan smoke\n", encoding="utf-8")
+    (tree / ".wiki" / "decisions").mkdir(parents=True, exist_ok=True)
+    (tree / ".wiki" / ".sync").write_text("1700000000\n", encoding="utf-8")
+    (tree / ".wiki" / "decisions" / "2026-12-23-001-s1.md").write_text("harvested\n", encoding="utf-8")
+
+    at("build", tests_head="t" * 40, working="retell", tell_pending=[{"text": "SSD로 바꿔", "stage": "build"}])
+    with patch.object(oneshot, "turned", lambda *a, **k: (sheet.parsed(DESIGN), changed_reqs(), GLOSSARY, "")), \
+         patch.object(oneshot_build, "tests_text", lambda spec: "TESTS"):
+        result = oneshot_tell.rewritten("budget")
+    assert result == ("tests", "TESTS")
+    assert (tree / "src" / "hub.rs").read_text(encoding="utf-8") == "const CLEAN: bool = true;\n"
+    assert (tree / "src" / "old.rs").read_text(encoding="utf-8") == "const OLD: bool = true;\n"
+    assert not (tree / "src" / "renamed.rs").exists()
+    assert not (tree / "src" / "staged_orphan.rs").exists()
+    assert not (tree / "scripts" / "smoke-s4.mjs").exists()
+    assert (tree / ".wiki" / ".sync").read_text(encoding="utf-8") == "1700000000\n"
+    assert (tree / ".wiki" / "decisions" / "2026-12-23-001-s1.md").is_file()
+    purged = o()["retold"][-1]["orphan_purged"]
+    assert {"src/hub.rs", "src/old.rs", "src/renamed.rs", "src/staged_orphan.rs", "scripts/smoke-s4.mjs"} <= set(purged)
+    patches = list(oneshot_spec.store("budget").folder.glob("orphan-work-*.patch"))
+    assert patches and "StudioModels" in patches[0].read_text(encoding="utf-8")
+
+
+def test_retell_fixtures_only_preserves_uncommitted_build_work(world):  # noqa: F811
+    spec = specs.load("budget", oneshot.BRANCH)
+    tree = Path(spec["worktree"])
+    _init_retell_repo(tree)
+    (tree / "src" / "hub.rs").write_text("in-progress build\n", encoding="utf-8")
+    at("build", tests_head="t" * 40, contract=["test_budget.py"], working="retell",
+       tell_pending=[{"text": "fix fixture", "stage": "build", "contract": True, "fixtures_only": True}])
+    with patch.object(oneshot_build, "tests_text", lambda spec: "TESTS"):
+        result = oneshot_tell.rewritten("budget")
+    assert result == ("tests", "TESTS")
+    assert (tree / "src" / "hub.rs").read_text(encoding="utf-8") == "in-progress build\n"
+    assert "orphan_purged" not in o()["retold"][-1]
