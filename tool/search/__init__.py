@@ -366,4 +366,4 @@ def exchange(conn: http.client.HTTPConnection, token: str, path: str, body: dict
 
 
 # The stage 3 to 5 modules, whole, for the main to compose. Last: they import from here.
-from . import knowledge_graph, providers, retrieval, sources  # noqa: E402
+from . import knowledge_graph, providers, retrieval, sources, tokenize  # noqa: E402

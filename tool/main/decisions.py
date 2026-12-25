@@ -250,7 +250,7 @@ def candidate(cid: str, operation: str, about: str, **args) -> dict:
 def revision(spec: dict | None) -> str | None:
     """A spec's revision: its edits and every move of its state."""
 
-    return f"{spec['rev']}.{len(spec['history'])}" if spec else None
+    return f"{spec['rev']}.{len(spec.get('history') or ())}" if spec else None
 
 
 def facts(repo: Path, path: Path | None, spec: dict | None, session_id: str | None) -> dict:
@@ -910,6 +910,7 @@ def fix_turn(loop, spec: dict, repo: Path, path: Path, n: int, head: str, findin
 
     from . import loop as loops, specs  # both import this module
 
+    cfg = hosted(repo, (spec.get("cell") or {}).get("model"))
     pick = choose("loop.fix", fix_offer,
                   lambda: {"task": "A review refused the merge; the server is about to send its findings to the "
                                    "agent that fixes them.", "round": n,
@@ -918,7 +919,7 @@ def fix_turn(loop, spec: dict, repo: Path, path: Path, n: int, head: str, findin
                   lambda: facts(repo, path, specs.load(spec["repo"], spec["id"]), session_of(path)),
                   occasion=f"fix:{n}:{head}", baseline="fix", log=(spec["repo"], spec["id"]), cancel=loop.halt,
                   # The fix turn goes out on the cell's model (`loop.told`), so that model settles a doubt.
-                  cfg=hosted(repo, (spec.get("cell") or {}).get("model")))
+                  cfg=cfg)
     if pick.candidate is None:
         return None
     touched = [f.get("file", "") for f in findings if isinstance(f, dict) and f.get("file")]
@@ -929,7 +930,7 @@ def fix_turn(loop, spec: dict, repo: Path, path: Path, n: int, head: str, findin
         text = f"{text}\n\n{found}" if found else text
     routed, _ = skill_tool_router.bind_turn_context(
         "\n".join(f["head"] for f in findings) if findings else text, repo,
-        log=(spec["repo"], spec["id"]), cfg=pick.cfg, checks=registered(repo),
+        log=(spec["repo"], spec["id"]), cfg=cfg, checks=registered(repo),
         gate=spec["done"][0], cancel=loop.halt, occasion=f"fix:{n}:{head}",
         phase="mid-session", state_revision=revision(spec), keep=keep,
         normalize=normalized, transport=transport,
