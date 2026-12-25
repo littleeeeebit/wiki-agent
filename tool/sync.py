@@ -168,10 +168,11 @@ def main() -> int:
         # The knowledge graph sits on top of the listing, so it is rebuilt
         # only when the listing moved. Rebuilding every time reads every
         # document, and a hook that expensive is a hook the person turns off.
-        graph = repo_graph.write(repo)
+        graph = repo_graph.build(repo)
+        graph_bytes = repo_graph.write_file(repo, graph) if graph else None
         # What it wrote is the hook's, not a change anybody made (`common.indexes`).
         indexes.record(repo, {".wiki/corpus.json": listing,
-                              **({".wiki/graph.json": repo_graph.text(graph)} if graph else {})}, head)
+                              **({".wiki/graph.json": graph_bytes} if graph_bytes is not None else {})}, head)
         if graph:
             counts = graph["counts"]
             lines.append(

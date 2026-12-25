@@ -760,11 +760,9 @@ def managed_claude_settings(path: Path, name: str) -> bool:
 
 
 def _ignored_row(path: Path, line: str) -> bool:
-    if line.startswith("?? "):
-        name = line[3:].strip('"')
-        if harvested(name) or managed_claude_settings(path, name):
-            return True
-    return indexes.hook_row(path, line)
+    if indexes.ignored_row(path, line):
+        return True
+    return line.startswith("?? ") and managed_claude_settings(path, line[3:].strip('"'))
 
 
 def status(path: Path, *flags: str) -> subprocess.CompletedProcess:
@@ -818,13 +816,7 @@ def prepare_ff(path: Path, target: str) -> None:
     Call only after verifying `not dirty(path)`."""
     if not target:
         return
-    for name in indexes.HOOK_FILES:
-        if not indexes.hook_file(path, name):
-            continue
-        if sh(["git", "ls-files", "--error-unmatch", "--", name], path, 30).returncode == 0:
-            sh(["git", "checkout", "--", name], path, 60)
-        elif sh(["git", "cat-file", "-e", f"{target}:{name}"], path, 30).returncode == 0:
-            (path / name).unlink(missing_ok=True)
+    indexes.clear_hook_files(path, target)
     if (managed_claude_settings(path, ".claude/settings.json")
             and sh(["git", "ls-files", "--error-unmatch", "--", ".claude/settings.json"], path, 30).returncode == 1
             and sh(["git", "cat-file", "-e", f"{target}:.claude/settings.json"], path, 30).returncode == 0):
@@ -1281,7 +1273,9 @@ def activate(sid: str) -> dict:
             raise HTTPException(404, "이 저장소의 작업 브랜치가 아니다")
         if dirty(repo):
             raise HTTPException(409, "현재 변경을 커밋하거나 보관한 뒤 작업 브랜치를 열어라")
-        switched = sh(["git", "switch", branch_of(spec)], repo)
+        target = branch_of(spec)
+        prepare_ff(repo, target)
+        switched = sh(["git", "switch", target], repo)
         if switched.returncode:
             raise HTTPException(409, said(switched))
         work.forget(repo)

@@ -31,7 +31,7 @@ from fastapi import APIRouter, HTTPException, Request
 from pydantic import BaseModel, Field
 
 from agent import cli_command
-from common import errorlog
+from common import errorlog, indexes
 from common.paths import PACKAGED, RAW, release as packaged_release
 
 from . import channels, mobile
@@ -129,10 +129,11 @@ def offer(tip: str, head: str, remote: str, ahead: int, behind: int) -> dict:
 
 def available(details: dict, span: str, past_cap: bool, diverged: bool) -> dict:
     rows = git("log", f"--max-count={SHOWN}", "--format=%h%x1f%s%x1f%cI", span).stdout.splitlines()
-    tree = git("status", "--porcelain=v1", "--branch", "--untracked-files=no")
+    tree = git("-c", "core.quotepath=off", "status", "--porcelain=v1", "--branch", "--untracked-files=no")
     if tree.returncode:
         return {"state": "unknown"}
     branch, *changes = tree.stdout.splitlines()
+    changes = [line for line in changes if not indexes.hook_row(WIKI, line)]
     blocked = ("유지보수 체크아웃이 메인 앱이 실행한 커밋보다 앞서 있습니다" if past_cap
                else "main 브랜치에서만 업데이트할 수 있습니다" if branch.split("...", 1)[0] != "## main"
                else "커밋하지 않은 변경이 있습니다" if changes

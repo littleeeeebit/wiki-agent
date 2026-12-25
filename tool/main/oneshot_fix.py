@@ -415,14 +415,14 @@ def merge_head(sh, path):
 
 
 def _dirty_lines(sh, path):
-    raw = git(sh, path, "status", "--porcelain", "--untracked-files=all")
-    return [line for line in raw.splitlines()
-            if line and not (indexes.hook_row(path, line)
-                             or (line.startswith("?? ")
-                                 and line[3:].strip('"').startswith((".wiki/decisions/", ".wiki/memory/"))))]
+    raw = git(sh, path, "-c", "core.quotepath=off", "status", "--porcelain", "--untracked-files=all")
+    return [line for line in raw.splitlines() if line and not indexes.ignored_row(path, line)]
 
 
-def _restore_hook_indexes(sh, path):
+def _restore_hook_indexes(sh, path, target=""):
+    if target:
+        indexes.clear_hook_files(path, target)
+        return
     for name in indexes.HOOK_FILES:
         if indexes.hook_file(path, name):
             sh(["git", "checkout", "--", name], path, 60)
@@ -467,7 +467,7 @@ def prepare_conflict_merge(sh, repo_path, paused, fix):
         now = checkout(sh, repo_path, paused)
         if now != before:
             raise ValueError(f"조각 HEAD 가 일시정지 커밋과 다릅니다 — {now[:12]} ≠ {before[:12]}")
-        _restore_hook_indexes(sh, path)
+        _restore_hook_indexes(sh, path, main)
         result = sh(["git", "-c", f"core.hooksPath={os.devnull}", "-c", "rerere.enabled=false", "merge",
                      "--no-commit", "--no-ff", "--no-autostash", "--no-overwrite-ignore", main], path, 120)
         if result.returncode not in (0, 1) or merge_head(sh, path) != main:
@@ -495,7 +495,7 @@ def integrate(sh, repo_path, paused, fix):
         if preview.returncode:
             paths = [p for p in preview.stdout.split("\0\0")[0].split("\0")[1:] if p]
             raise MergeConflictError(paused["branch"], paths, main, landed, preview.stderr)
-        _restore_hook_indexes(sh, path)
+        _restore_hook_indexes(sh, path, main)
         git(sh, path, "merge", "--no-ff", "--no-edit", main)
         now = checkout(sh, repo_path, paused)
     for parent in (before, main):

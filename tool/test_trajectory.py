@@ -107,3 +107,23 @@ def test_an_unwritable_path_neither_kills_it_nor_passes_silently():
     blocked = Path(tempfile.mkdtemp()) / "파일"
     blocked.write_text("나는 폴더가 아니다", encoding="utf-8")
     assert trajectory.record(blocked / ".wiki", "아무 말", [], 0, "s1")
+
+
+def test_hush_records_receipt_when_appending_to_existing_gitignore(tmp_path):
+    import subprocess
+    from common import indexes
+
+    repo = tmp_path / "proj"
+    repo.mkdir()
+    subprocess.run(["git", "-C", str(repo), "init", "-q"], check=True)
+    subprocess.run(["git", "-C", str(repo), "config", "user.name", "t"], check=True)
+    subprocess.run(["git", "-C", str(repo), "config", "user.email", "t@t"], check=True)
+    wiki_dir = repo / ".wiki"
+    wiki_dir.mkdir()
+    (wiki_dir / ".gitignore").write_text("local-only.txt\n", encoding="utf-8", newline="\n")
+    subprocess.run(["git", "-C", str(repo), "add", "-f", ".wiki/.gitignore"], check=True)
+    subprocess.run(["git", "-C", str(repo), "commit", "-qm", "init"], check=True)
+
+    trajectory.hush(wiki_dir)
+    assert indexes.hook_file(repo, indexes.HUSH_IGNORE)
+    assert "trajectory.jsonl" in (wiki_dir / ".gitignore").read_text(encoding="utf-8").splitlines()

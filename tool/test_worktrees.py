@@ -320,3 +320,63 @@ def test_a_folder_held_by_a_shell_still_loses_its_branch(repo):
     assert not worktrees(repo)
     assert not git(repo, "branch", "--list", "held").strip()
     assert "남았다" in said
+
+
+def test_worktrees_ignore_hook_metadata_and_untracked_harvested_records(repo, monkeypatch):
+    from common import indexes
+
+    (repo / ".wiki").mkdir()
+    (repo / ".wiki/.sync").write_text("1700000000", encoding="utf-8")
+    (repo / ".wiki/corpus.json").write_text('{"docs": []}\n', encoding="utf-8")
+    git(repo, "add", "-f", ".wiki/.sync", ".wiki/corpus.json")
+    git(repo, "commit", "-qm", "seed wiki")
+
+    # create(linked=False, base=...) clears conflicting unstaged hook files while keeping user edits.
+    base = git(repo, "rev-parse", "HEAD").strip()
+    other = create(repo, "advance")
+    (other / ".wiki/.sync").write_text("1700000100", encoding="utf-8")
+    git(other, "add", "-f", ".wiki/.sync")
+    git(other, "commit", "-qm", "advance sync")
+    advanced = git(other, "rev-parse", "HEAD").strip()
+    remove(repo, other)
+
+    (repo / ".wiki/.sync").write_text("1700000200", encoding="utf-8")
+    (repo / ".wiki/.gitignore").write_text("trajectory.jsonl\n", encoding="utf-8")
+    (repo / ".wiki/decisions").mkdir()
+    (repo / ".wiki/decisions/2026-12-25-001-note.md").write_text("# Note\n", encoding="utf-8")
+    (repo / "wip.txt").write_text("keep me\n", encoding="utf-8")
+    make_workspace(repo, "branch-from-advanced", linked=False, base=advanced)
+    assert git(repo, "rev-parse", "HEAD").strip() == advanced
+    assert (repo / "wip.txt").read_text(encoding="utf-8") == "keep me\n"
+    (repo / "wip.txt").unlink()
+
+    # adopt() succeeds with hook metadata and untracked harvested records, and still refuses real edits.
+    branch = git(repo, "branch", "--show-current").strip()
+    (repo / ".wiki/.sync").write_text("1700000300", encoding="utf-8")
+    (repo / ".wiki/.gitignore").write_text("trajectory.jsonl\n", encoding="utf-8")
+    (repo / ".wiki/decisions/2026-12-25-002-note.md").write_text("# Note 2\n", encoding="utf-8")
+    worktrees_mod = importlib.import_module("workspace.worktrees")
+    real_git = worktrees_mod._git
+    monkeypatch.setattr(worktrees_mod, "_git", lambda r, *a: subprocess.CompletedProcess(a, 0, "", "")
+                        if a[:1] == ("fetch",) else real_git(r, *a))
+    adopted = worktrees_mod.adopt(repo, branch, advanced)
+    assert adopted == repo.resolve()
+    (repo / "real.txt").write_text("dirty\n", encoding="utf-8")
+    with pytest.raises(RuntimeError, match="커밋하지 않은 변경"):
+        worktrees_mod.adopt(repo, branch, advanced)
+    (repo / "real.txt").unlink()
+
+    # worktrees() reports clean and remove() deletes a tree holding only hook + harvested files.
+    tree = create(repo, "hook-only")
+    (tree / ".wiki/.sync").write_text("1700000400", encoding="utf-8")
+    (tree / ".wiki/.gitignore").write_text("trajectory.jsonl\n", encoding="utf-8")
+    (tree / ".wiki/decisions").mkdir()
+    (tree / ".wiki/decisions/2026-12-25-003-note.md").write_text("# Note 3\n", encoding="utf-8")
+    at = indexes.head(tree)
+    indexes.record(tree, {indexes.INDEXES[0]: '{"docs": ["hook"]}\n'}, at)
+    (tree / ".wiki/corpus.json").write_text('{"docs": ["hook"]}\n', encoding="utf-8")
+    row = next(r for r in worktrees(repo) if r["path"] == tree.resolve())
+    assert not row["dirty"]
+    assert "지웠다" in remove(repo, tree)
+    assert not tree.exists()
+    assert base != advanced
