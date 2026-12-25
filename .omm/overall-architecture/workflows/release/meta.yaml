@@ -1,0 +1,9 @@
+created: 2026-12-25T10:50:00.000Z
+updated: 2026-12-25T10:50:00.000Z
+update_count: 1
+last_field: description
+kind: nested-class
+title: release
+children: []
+parentPath:
+  - workflows

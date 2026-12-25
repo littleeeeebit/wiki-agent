@@ -34,7 +34,7 @@ from fastapi import HTTPException
 from workspace import create
 
 from . import oneshot_omm_triage as triage
-from . import oneshot_dev_session
+from . import omm_header, oneshot_dev_session
 from . import (connect, oneshot, oneshot_android, oneshot_calls, oneshot_escalate, oneshot_gate_failure,
                oneshot_logs, oneshot_lost, oneshot_fix, oneshot_merge, oneshot_needs, oneshot_owner_data,
                oneshot_pins, oneshot_slice, oneshot_spec, oneshot_switch, oneshot_worktree_env as provision,
@@ -286,21 +286,31 @@ def run_as(command: str, o: dict, path: Path) -> str:
     return "&&".join(parts)
 
 
+def _with_slice_omm(stage: str, o: dict, text: str, spec: dict | None, slice_obj: dict | None) -> str:
+    if not (spec and spec.get("worktree")) or omm_header.has_header(text):
+        return text
+    if not (o.get("resume_slice") or stage == "build-front" or (stage in ("tests", "build") and slice_obj)):
+        return text
+    touched = list(o.get("modules") or ()) if o.get("resume_slice") else list((slice_obj or {}).get("modules") or ())
+    return omm_header.pipeline_header(Path(spec["worktree"]), base=spec.get("base"), touched=touched) + "\n\n" + text
+
+
 def scoped_turn(stage: str, o: dict, text: str, spec: dict | None = None) -> str:
+    slice_obj = oneshot_slice.current(spec) if spec else None
     if o.get("resume_slice"):
         text = (f"Targeted fix for {o['slice']}. Change only its modules {o['modules']} and regression tests. "
                 f"Include the slice ID in new test filenames (e.g. test_{o['slice'].lower()}_regression). "
                 f"Leave pinned contracts intact. Defect: {o['implicated_by']}\n\n" + text)
-    elif stage in ("tests", "build") and spec and (s := oneshot_slice.current(spec)):
-        text = (f"Current slice {s['id']}. Modules {s.get('modules')}, requirements {s.get('requirements')}, "
-                f"verification {s.get('verify')}. Keep earlier contracts as regression tests. "
+    elif stage in ("tests", "build") and slice_obj:
+        text = (f"Current slice {slice_obj['id']}. Modules {slice_obj.get('modules')}, requirements {slice_obj.get('requirements')}, "
+                f"verification {slice_obj.get('verify')}. Keep earlier contracts as regression tests. "
                 "Do not implement later slices from the full design.\n\n" + text)
     # A gate retry may start a fresh chat with only the refusal.
     if stage == "build-front" and SCREEN_SCOPE not in text:
         text = SCREEN_SCOPE + (MOCK_SCOPE if (o.get("front") or {}).get("ui_improve") else "") + text
     if stage == "pr" and spec and not spec.get("writing") and oneshot_spec.PIPELINE:
         text += oneshot_spec.PIPELINE.sync(spec)
-    return text
+    return _with_slice_omm(stage, o, text, spec, slice_obj)
 
 
 def sendable(repo: str, store, stage: str, held) -> bool:
@@ -383,7 +393,9 @@ def send(repo: str, stage: str, text: str, held=None) -> None:
         text = oneshot_owner_data.begin(repo, path, store, turn.token, text, note, chat, turn)   # before the send
         if getattr(turn, "disk_floor", None):
             return oneshot_owner_data.unsent(repo, store, path, turn, release)
-        work.begin(path, chat, lead + scoped_turn(stage, o, text, spec), release, turn)
+        scoped = scoped_turn(stage, o, text, spec)
+        omm_header.clear_if_present(chat, lead, scoped)
+        work.begin(path, chat, lead + scoped, release, turn)
         oneshot_switch.taken(store, "build")   # the session keeps it from here
     except BaseException as exc:
         oneshot_owner_data.unsent(repo, store, path, turn, release, exc)

@@ -45,3 +45,7 @@ episode and all other cases to pass.
   the next build starts from that copy instead of what was just built. Never
   clean the build cache (`cargo clean`, deleting `target`, `gradle clean`):
   a warm cache rebuilds only the modules a fix changed (on Windows the server bounds Cargo's incremental cache).
+
+When `.omm/` is present, treat the `.omm` header (including `.omm/pipeline/`
+when shown) as a map verified against the code; open only subtree nodes tied to
+the active slice on demand.

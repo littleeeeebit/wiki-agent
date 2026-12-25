@@ -1,0 +1,1 @@
+Warm mockup sessions in ui_sessions reuse their cached system prompt prefix; only fresh, resumed, switched or compacted sessions inject the .omm header. Diagnosis runs read-only against a detached base checkout and never mutates the repository branch directly.

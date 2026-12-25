@@ -102,3 +102,6 @@ stay as they are. Avoid these in particular:
 - closing a plain statement with `~하는 것이다` or `~할 것이다`;
 - `~들` on things that are not people;
 - an English word in parentheses after a Korean word that already says it.
+
+When `.omm/` is present, treat the `.omm` header as a map verified against the
+code; open only specific `.omm/` subtree nodes relevant to the requested scope.

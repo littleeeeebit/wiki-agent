@@ -11,3 +11,6 @@ it writes.
 A finding you disagree with is answered with evidence, not a change. Keep the
 documents' sections and ids as they are unless a finding is about them, and
 keep claims to what a source supports. Write in English.
+
+When `.omm/` is present, treat the `.omm` header as a map verified against the
+code and open only the subtree nodes cited by findings on demand.

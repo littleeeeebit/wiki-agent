@@ -19,7 +19,7 @@ import setup_chat
 from agent import deepseek
 from common import errorlog
 
-from . import channels, handoff, oneshot, oneshot_screens, oneshot_sheet, oneshot_spec, specs
+from . import channels, handoff, omm_header, oneshot, oneshot_screens, oneshot_sheet, oneshot_spec, specs
 from .oneshot_files import git
 
 router = APIRouter()
@@ -382,6 +382,7 @@ def document(store: oneshot.Store) -> str:
                   for f in last["findings"][:MAX_FINDINGS])]
     if rounds := (o.get("research") or {}).get("rounds"):
         out += ["", "## The last deep search's answer", cut(rounds[-1].get("word"))]
+    omm_header.append_doc(out, spec)
     return "\n".join(out)
 
 

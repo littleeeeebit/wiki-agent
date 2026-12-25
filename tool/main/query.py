@@ -35,7 +35,7 @@ from wiki import label, match_pages, pages
 import decision
 import translate
 
-from . import channels, chat_attachments, memory, tracing
+from . import channels, chat_attachments, memory, omm_header, tracing
 from . import knowledge
 from .knowledge import Run, grounded, prepare
 from .search_prompt import SEARCH_NOTE, focus_prompt, search_note  # noqa: F401 -- public prompt API
@@ -303,6 +303,7 @@ def session(cid: str) -> ChatSession:
             # Restarting the server is not clearing the conversation either.
             # Only the same CLI, after an explicit reset, is resumed.
             chat.session_id = resumable(recall(cid, include_context=True), deepseek.provider(cfg["model"]))
+            omm_header.mark_due(chat)
             _sessions[key] = chat
         # ponytail: swept when someone asks, after all that can fail here, not on a timer (an unasked server keeps them).
         idle = [k for k, c in _sessions.items() if c.alive and k not in _busy and now - _used.get(k, now) > IDLE_SECONDS]
@@ -500,11 +501,32 @@ def line(cid: str, ev) -> dict | None:
     if ev.kind == "hook":   # a line of what ran, as the work pane has it
         return {"kind": "tool", "text": f"훅 · {ev.text}"}
     if ev.kind == "compaction":
+        if ev.meta.get("phase") == "completed":
+            _steer_omm(cid)
         return {"kind": "tool", "text": ev.text, **ev.meta}
     if ev.kind == "context":   # the CLI's conversation could not be resumed
         remember(cid, "context", ev.text)
         return {"kind": "tool", "text": ev.text}
     return None
+
+
+def _with_omm(cid: str, repo: Path, sent: str, flags: dict, text: str) -> str:
+    """Prepend the `.omm/` header once on structural boundaries without mutating `chat.system`."""
+    header = omm_header.take_due(session(cid), repo)
+    if not header:
+        return sent
+    flags.setdefault("said", text)
+    return f"{header}\n\n{sent}"
+
+
+def _steer_omm(cid: str) -> None:
+    """Re-anchor `.omm/` after compaction; keep due for the next turn if steering is refused."""
+    chat = _sessions.get(session_key(cid))
+    if chat is None:
+        return
+    header = omm_header.take_due(chat, chat.repo)
+    if header and not chat.steer("The context was just compacted.\n\n" + header):
+        omm_header.mark_due(chat)
 
 
 def drafting(cid: str, lead: str, spent: dict, halt: threading.Event | None = None):
@@ -962,6 +984,7 @@ def ask(cid: str, body: Say, text: str, cfg: dict, run: Run, release) -> None:
         if results:
             sent = "Since your last turn:\n" + "\n".join(f"- {r['text']}" for r in results) + "\n\n" + sent
             flags.setdefault("said", text)
+        sent = _with_omm(cid, run.repo, sent, flags, text)
         # The run's repository, not a read of the selection: this thread writes its record whatever happens after.
         keep(cid, "user", sent, repo=run.repo, run_id=run.id, **flags)
         jev = run.cfg
