@@ -8,6 +8,9 @@ import time
 from contextvars import copy_context
 from pathlib import Path
 
+import gate_resources
+import gpu_profile
+import gpu_queue
 from common import masked
 from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Request
 from pydantic import Field
@@ -20,23 +23,40 @@ from .oneshot_omm_triage import latest
 router = APIRouter(prefix="/api/oneshot/spec/{repo}")
 
 
+def _dev_ui_request(spec, plan, env, data_dir):
+    o = spec.get("oneshot") or {}
+    head = o.get("built_head") or ""
+    tree = Path(spec["worktree"])
+    resources = (plan.get("serve") or plan.get("app") or {}).get("resources") or {}
+    fp = gpu_profile.product(plan, head, tree=str(tree), env=env, tools=gpu_profile.tools(o))
+    keys = gate_resources.plan_keys(plan, data_dir=data_dir, desktop=True)
+    return fp, resources, gpu_profile.request(resources, spec["repo"], "dev_ui", fp, keys=keys)
+
+
+def _run_inspection(spec, plan, env, hide, window, root):
+    repo, halt = spec["repo"], window["halt"]
+    data_dir = measure.product.folder(spec) / "data" if "app" in plan else None
+    fp, resources, req = _dev_ui_request(spec, plan, env, data_dir)
+    with session(spec, plan, env, hide, root, False, window["base"]) as entry, \
+            gpu_queue.launched("dev_ui", halt, floor=False, request=req) as holder, \
+            gpu_profile.watch(repo, "dev_ui", fp, holder=holder, resources=resources) as prof, \
+            measure.product.started(spec, plan, Path(spec["worktree"]), env, halt, root / "serve.log", hide, "dev",
+                                    holder=holder, root=root, desktop=measure.episode_desktop, data_dir=data_dir):
+        alive = getattr(halt, "alive", None) or getattr(halt, "members", None)
+        window["ready"].set()
+        while not halt.is_set() and sessions.get(repo) is entry and time.monotonic() < entry["expires"]:
+            if alive and not alive():
+                break
+            time.sleep(.2)
+        prof.bounded = not halt.is_set()
+
+
 def inspect_product(spec, plan, env, hide, window):
     repo = spec["repo"]
-    halt = window["halt"]
     try:
         with tempfile.TemporaryDirectory(prefix="oneshot-dev-") as temp:
-            root = Path(temp)
             env[measure.product.MODE] = "dev"
-            with session(spec, plan, env, hide, root, False, window["base"]) as entry, measure.product.started(
-                    spec, plan, Path(spec["worktree"]), env, halt, root / "serve.log", hide, "dev",
-                    root=root, desktop=measure.episode_desktop,
-                    data_dir=measure.product.folder(spec) / "data" if "app" in plan else None):
-                alive = getattr(halt, "alive", None) or getattr(halt, "members", None)
-                window["ready"].set()
-                while not halt.is_set() and sessions.get(repo) is entry and time.monotonic() < entry["expires"]:
-                    if alive and not alive():
-                        break
-                    time.sleep(.2)
+            _run_inspection(spec, plan, env, hide, window, Path(temp))
     except Exception as exc:
         window["error"] = masked(str(exc), hide) or "점검 창을 실행하지 못했습니다."
     finally:

@@ -3,7 +3,8 @@ import { Btn } from '@/components/Modal'
 import { SwitchModels } from '@/components/OneshotModels'
 import { Track } from '@/components/OneshotTrack'
 import { OneshotEvalBoard } from '@/components/OneshotEvalBoard'
-import { api, type Conflict, type Keep, type MeasureInput, type MeasureRun, type Metric, type ScenarioApproval, type SpecView, type Step } from '@/lib/oneshot'
+import { api, type Conflict, type Keep, type LivePhase, type MeasureInput, type MeasureRun, type Metric, type ScenarioApproval, type SpecView, type Step } from '@/lib/oneshot'
+import { formatHolders, formatSeconds, PHASE_LABELS, REASON_LABELS } from '@/lib/resourceLabels'
 
 type Act = (fn: () => Promise<SpecView>) => Promise<boolean>
 const PAD = 'flex flex-col gap-4 px-10 py-6 max-[1500px]:px-7 max-[560px]:px-4'
@@ -210,6 +211,7 @@ function Measuring({ repo, view, busy, act }: { repo: string; view: SpecView; bu
   const run = m?.running
   const owner = (run?.mode ?? m?.next) === 'owner'
   const now = useNow(run ? 1000 : 0)
+  const [bestLive, setBestLive] = useState<LivePhase | null>(null)
   if (view.working === 'pre_measure') return null
   if (view.working !== 'measure') return <section aria-label="실측 중" className={BOX}><p>{view.working === 'build'
     ? '실측에서 나온 문제를 빌드 에이전트가 이 단계 안에서 고치는 중이다. 고친 커밋이 빌드 검사를 통과하면 서버가 바로 다시 잰다.'
@@ -219,6 +221,16 @@ function Measuring({ repo, view, busy, act }: { repo: string; view: SpecView; bu
   const episode = plan?.episodes.find((e) => e.id === run?.episode)
   const gone = run ? Math.max(0, Math.floor(now / 1000 - run.ts)) : 0
   const measured = (plan?.metrics ?? []).filter((x) => owner || !x.person)
+  const incoming = run?.live ?? null
+  if (incoming && (!bestLive || incoming.attempt !== bestLive.attempt || incoming.generation > bestLive.generation)) {
+    setBestLive(incoming)
+  }
+  const live = incoming && bestLive && bestLive.attempt === incoming.attempt && incoming.generation < bestLive.generation
+    ? bestLive : incoming
+  const waitText = live?.phase === 'queued'
+    ? (REASON_LABELS[live.reason_code] || live.reason || '자원이 비기를 기다리는 중')
+    : ''
+  const holdersText = live?.phase === 'queued' ? formatHolders(live.holders) : ''
   return (
     <section aria-label="실측 중" className={BOX}>
       <div className="flex flex-wrap items-center justify-between gap-3">
@@ -232,7 +244,15 @@ function Measuring({ repo, view, busy, act }: { repo: string; view: SpecView; bu
         <p className="tabular-nums">
           {clock(run.ts)}에 시작 · {span(gone)} 지났다
           {episode && <> · 에피소드 <span className="font-mono">{episode.id}</span> — {episode.what}</>}
-          {run.approval ? ' · 승인 대기 중' : run.ended ? ' · 재기는 끝났고 프로그램을 닫고 결과를 모으는 중' : run.cut ? ''
+          {run.approval ? ' · 승인 대기 중'
+            : live ? <>
+              {' · '}<span className="rounded bg-secondary px-1.5 py-0.5 text-xs font-medium">{PHASE_LABELS[live.phase]}</span>
+              {live.queue_seconds > 0 && <> · 대기 {formatSeconds(live.queue_seconds)}</>}
+              {live.exec_seconds > 0 && <> · 실행 {formatSeconds(live.exec_seconds)}</>}
+              {waitText && <> · {waitText}</>}
+              {holdersText && <> · 점유: {holdersText}</>}
+            </>
+            : run.ended ? ' · 재기는 끝났고 프로그램을 닫고 결과를 모으는 중' : run.cut ? ''
             : run.gpu != null ? ` · GPU 대기 중 — ${typeof run.gpu === 'number' ? `앞에 ${run.gpu}개` : run.gpu}`
             : ' · 프로그램을 띄우는 중'}
           {episode && run.cut && !run.ended && !run.approval && <> · 끝날 때까지 기다린다. 출력이 {episode.minutes}분 동안 전혀 없을 때만 멈춘 것으로 보고 끊는다.</>}

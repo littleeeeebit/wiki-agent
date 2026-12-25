@@ -128,16 +128,21 @@ class AntigravitySession:
             raise ValueError("Gemini 모델을 선택하세요")
         effective_resume = self._resume if resume_id is None else (resume_id or None)
         binary = antigravity_cli.executable(antigravity_cli.configured_path())
+        job_uuid = uuid.uuid4().hex
+        stripped_exact = {"WIKI_AGENT_MANAGED", "HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "NO_PROXY",
+                          "NODE_USE_ENV_PROXY"}
         env = {k: v for k, v in os.environ.items()
                if not k.upper().startswith(("WIKI_AGY_", "GEMINI_API_KEY", "GOOGLE_API_KEY",
                                             "ANTHROPIC_", "OPENAI_", "DEEPSEEK_"))
-               and k.upper() != "WIKI_AGENT_MANAGED"}
+               and k.upper() not in stripped_exact}
         for key, value in (self._coding_env or {}).items():
             if not str(key).upper().startswith("WIKI_AGY_") and str(key).upper() != "WIKI_AGENT_MANAGED":
                 env[str(key)] = str(value)
         env["AGY_CLI_DISABLE_AUTO_UPDATE"] = "true"
         env["PYTHONUTF8"] = "1"
         env["PYTHONIOENCODING"] = "utf-8"
+        env["WIKI_AGENT_JOB"] = JOB_PREFIX + job_uuid
+        env["WIKI_AGY_BYPASS_GUARD"] = "1"
         opts = background_options()
         opts["creationflags"] = opts.get("creationflags", 0) | SUSPENDED
         proc = subprocess.Popen(
@@ -150,7 +155,6 @@ class AntigravitySession:
             stderr=subprocess.PIPE,
             **opts,
         )
-        job_uuid = uuid.uuid4().hex
         job = contained(proc, JOB_PREFIX + job_uuid)
         try:
             resumed(proc)
@@ -418,6 +422,9 @@ class AntigravitySession:
             events.append(hook_ev)
         if ctx.strip():
             prefixes.append(ctx.strip())
+        _, load_ctx = self._agy_hook("UserPromptSubmit", "gpu_job.py", ["--load-line"], timeout=5)
+        if load_ctx.strip():
+            prefixes.append(load_ctx.strip())
         return events, prefixes
 
     def _agy_turn_text(self, text: str, again: bool) -> tuple[list[Event], str]:

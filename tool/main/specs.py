@@ -33,6 +33,8 @@ from pydantic import BaseModel
 
 import verify
 import debt
+import external_apps
+import gate_resources
 from common import errorlog, indexes, masked, process, python_environment, shell, swap, worktree_home
 from common.answer_blocks import asks, blocks, shape as _shape
 from common.paths import RAW
@@ -1299,11 +1301,12 @@ def kill(proc: subprocess.Popen) -> None:
 def gate(cmd: str, cwd: Path, halt: threading.Event, env: dict | None = None, *, timeout: float | None = None,
          owned_jobs: list | None = None, argv: list[str] | None = None, idle: float | None = None,
          hide: dict[str, str] | None = None, log: Path | None = None, stalled=None, service=None,
-         extend_on_activity: bool = False, diagnostics: dict | None = None) -> tuple[int | None, str, str]:
+         extend_on_activity: bool = False, diagnostics: dict | None = None,
+         holder=None) -> tuple[int | None, str, str]:
     """Run the adapter's shell command as `(code, output, cut reason)`; `idle` replaces runtime's quiet limit.
     Check cancellation and the deadline during and after it. The output shows no `hide` value; `log` keeps it."""
 
-    env = python_environment(env)
+    env = python_environment(gate_resources.ACTIVE_ENV.get() if env is None else env)
     if os.name == "nt":
         # The Codex sandbox runs pytest as another Windows account with the same user
         # name, so it shares `%TEMP%\pytest-of-<user>` and leaves links this account
@@ -1312,7 +1315,7 @@ def gate(cmd: str, cwd: Path, halt: threading.Event, env: dict | None = None, *,
         scratch.mkdir(exist_ok=True)
         env["TMPDIR"] = env["TEMP"] = env["TMP"] = str(scratch)
     direct = {k: v for k, v in dict(argv=argv, idle=idle, hide=hide, log=log, stalled=stalled, service=service,
-                                    diagnostics=diagnostics).items() if v is not None}
+                                    diagnostics=diagnostics, holder=holder).items() if v is not None}
     if extend_on_activity:
         direct["extend_on_activity"] = True
     return runtime.gate(cmd, cwd, halt, env, GATE_SECONDS if timeout is None else timeout, owned_jobs, kill, **direct)
@@ -1414,8 +1417,16 @@ def rounded(repo: Path, path: Path, spec: dict, base: str, halt: threading.Event
         return release_setup.rejected(why, current.stdout.strip(), chosen)
     if reused := verify.cached_round(spec, chosen, current, clean):
         return reused, last
-    with gating(spec.get("repo"), spec.get("id"), "round", " && ".join(chosen["commands"])) as gated:
+    with gating(spec.get("repo"), spec.get("id"), "round", " && ".join(chosen["commands"])) as gated, \
+            gate_resources.scheduled_gate(repo.name, "gate.round", path, chosen["commands"], halt,
+                                          head=current.stdout.strip(), say=noted) as (_h, prof, _env):
         verdict = {**judge(path, chosen["commands"], halt, noted), "selection": chosen["selection"]}
+        if prof is not None:
+            prof.bounded = bool(verdict.get("ok")) and not (halt and halt.is_set())
+        if not verdict.get("ok"):
+            external_apps.record_oom_incident(repo=spec.get("repo") or repo.name, sid=spec.get("id") or "",
+                                              kind="round", workload=f"{repo.name} 라운드 검사",
+                                              tail=verdict.get("tail") or "")
         gated["ok"] = verdict["ok"]
     return verdict, {"head": verdict["head"], **chosen, "ok": verdict["ok"], "finished_at": verdict["ts"]}
 

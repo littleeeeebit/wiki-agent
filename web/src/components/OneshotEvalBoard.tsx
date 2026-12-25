@@ -3,6 +3,7 @@ import { Btn } from './Modal'
 import { type Inspection } from '@/lib/oneshot'
 import { type ReactNode, useEffect, useState } from 'react'
 import { api, type AiEvaluation, type EvalTrack, type MeasureRun, type MeasureView, type Metric, type SpecView } from '@/lib/oneshot'
+import { formatHolders, formatSeconds, PHASE_LABELS, REASON_LABELS } from '@/lib/resourceLabels'
 import { cn } from '@/lib/utils'
 
 const status = {
@@ -233,12 +234,17 @@ function PreMeasure({ view, act, busy }: {
     {m.plan.pre_measure.map(entry => {
       const state = m.pre_measure?.find(s => s.id === entry.id)
       const run = state?.run
+      const live = state?.live ?? null
       const running = run?.status === 'running' && view.working === 'pre_measure'
+      const badgeLabel = running && live ? PHASE_LABELS[live.phase] : run ? preStatus[run.status] : '실행 전'
+      const waitReason = running && live?.phase === 'queued'
+        ? (REASON_LABELS[live.reason_code] || live.reason || '자원이 비기를 기다리는 중') : ''
+      const holders = running && live?.phase === 'queued' ? formatHolders(live.holders) : ''
       return <article key={entry.id} className="space-y-2 border-t border-border pt-3">
         <div className="flex flex-wrap items-center gap-2">
           <h4 className="font-semibold">{entry.what} · {entry.id}</h4>
-          <span role="status" className={cn(badge, run?.status === 'passed' && 'text-st-ready')}>
-            {run ? preStatus[run.status] : '실행 전'}
+          <span role="status" className={cn(badge, run?.status === 'passed' && 'text-st-ready', running && live?.phase === 'queued' && 'text-wait')}>
+            {badgeLabel}
           </span>
           {act && view.stage === 'measure' && (running
             ? <Btn disabled={busy} onClick={() => void act(() => api.preMeasureStop(view.repo, m.head, run.n))}>평가 중단</Btn>
@@ -247,6 +253,14 @@ function PreMeasure({ view, act, busy }: {
                 {run ? '다시 평가' : '평가 시작'}
               </Btn>)}
         </div>
+        {running && live && (live.phase === 'queued' || live.queue_seconds > 0 || live.exec_seconds > 0) && (
+          <p className="text-[12px] text-muted-foreground tabular-nums">
+            {waitReason && <span>{waitReason}</span>}
+            {live.queue_seconds > 0 && <span>{waitReason ? ' · ' : ''}대기 {formatSeconds(live.queue_seconds)}</span>}
+            {live.exec_seconds > 0 && <span> · 실행 {formatSeconds(live.exec_seconds)}</span>}
+            {holders && <span> · 점유: {holders}</span>}
+          </p>
+        )}
         <div className="flex flex-wrap gap-x-4 gap-y-1">
           {entry.env.map(k => <span key={k} className={state?.missing.includes(k) ? 'text-wait' : 'text-muted-foreground'}>
             <code>{k}</code> · {!state ? '확인 중' : state.missing.includes(k) ? '입력 필요' : '준비됨'}

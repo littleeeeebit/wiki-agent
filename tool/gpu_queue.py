@@ -20,6 +20,7 @@ import re
 import threading
 import time
 from contextlib import contextmanager
+from contextvars import ContextVar
 from ctypes import wintypes as w
 from dataclasses import asdict, dataclass
 from pathlib import Path
@@ -31,7 +32,19 @@ HUB = Path(__file__).resolve().parent.parent
 POLL = 0.5   # seconds between looks at the queue and at a note's processes: a pace, never a limit
 PROTOCOL = 2   # the queue's ticket protocol; a launcher without version metadata is an older one that drains
 BYPASSES, AGING = 3, 120
-PHASES = {"agent", "measure", "smoke", "serve_check", "pre-measure", "T156"}
+PHASES = {"agent", "measure", "smoke", "serve_check", "pre-measure", "T156", "gate.round", "gate.final", "dev_ui"}
+ACTIVE_HOLDER: ContextVar = ContextVar("gpu_queue_active_holder", default=None)
+
+
+@contextmanager
+def grant_scope(holder):
+    """Bind `holder` as the active scheduler grant so child gates run inside `owned_job.Job()` with exit proof."""
+
+    token = ACTIVE_HOLDER.set(holder)
+    try:
+        yield holder
+    finally:
+        ACTIVE_HOLDER.reset(token)
 MARKER = {"inconclusive": True, "proof": {"reasons": ["scheduler grants pending in gpu/grants"]}}
 INCONCLUSIVE = "GPU 작업의 끝을 증명하지 못했다 — 확인 후 지우기"
 # The proof a holder is given when reading its job's end raised: it covers nothing, so the note stays inconclusive.
@@ -155,6 +168,22 @@ def home() -> Path:
     return _local_appdata() / "wiki-agent-data" / "gpu"
 
 
+def active_gpu_grant(folder: Path | None = None) -> bool:
+    """Return True when any readable active grant in the queue requests exclusive/unknown compute."""
+
+    grants_dir = (folder or home()) / "grants"
+    if not grants_dir.is_dir():
+        return False
+    for path in grants_dir.glob("*.json"):
+        try:
+            data = json.loads(path.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            continue
+        if isinstance(data, dict) and ((data.get("request") or {}).get("compute") or "unknown") != "none":
+            return True
+    return False
+
+
 def wrapped(job_uuid: str) -> Path:
     """`gpu\\wrapped\\<uuid>`: the app's session `job_uuid` queued a GPU job (`gpu_job.mark`)."""
 
@@ -176,7 +205,7 @@ def stop_event(counter: int, folder: Path | None = None) -> str:
 
 # -- The session a process belongs to ---------------------------------------------------------------------------------
 
-SESSIONS = {"claude.exe", "codex.exe"}
+SESSIONS = {"claude.exe", "codex.exe", "agy.exe"}
 
 
 def ancestry(pid: int | None = None) -> tuple[dict | None, list[dict]]:
@@ -527,6 +556,44 @@ def _pending(path, note):
 
 # -- One participant --------------------------------------------------------------------------------------------------
 
+def _reason_code(reason: str, compute: str) -> str:
+    """Classify a queue wait reason into a stable UI code."""
+
+    if not reason or reason == "grant":
+        return ""
+    if reason.startswith("protocol "):
+        return "protocol_drain"
+    if "GPU lease waits" in reason or INCONCLUSIVE in reason:
+        return "pending_exit_proof"
+    if "reserved for older ticket" in reason:
+        return "starvation_reserved"
+    if "port" in reason:
+        return "shared_port"
+    if "root" in reason or "cache" in reason:
+        return "shared_data"
+    if "desktop" in reason:
+        return "shared_desktop"
+    if "RAM" in reason:
+        return "low_ram"
+    if "VRAM" in reason:
+        return "low_vram"
+    if reason in ("exclusive compute", "exclusive FIFO", "legacy exclusive") or "legacy" in reason:
+        return "unknown_profile" if compute == "unknown" else "busy_device"
+    return "busy_device"
+
+
+def _holder_summaries(grants: dict) -> list[dict]:
+    """Safe summary of active grants for wait diagnostics — never secrets or command lines."""
+
+    out = []
+    for n, grant in sorted(grants.items()):
+        owner = grant.get("owner") or {}
+        req = grant.get("request") or {}
+        out.append({"ticket": n, "phase": owner.get("phase") or "unknown",
+                    "repo": owner.get("repo") or "", "compute": req.get("compute") or "unknown"})
+    return out
+
+
 class Holder:
     """One worker owns the place, grant and Windows handles through the final exit proof.
     `watch` is [(name, handle)] that end the wait when signalled (the stop event, the shell, the session);
@@ -536,7 +603,7 @@ class Holder:
 
     def __init__(self, label: str, watch=(), halt=None, floor: bool = True, say=print, ahead=None, who: dict | None = None,
                  ram_gb: float | None = None, vram_gb: float | None = None, request: Request | None = None,
-                 version: int | None = PROTOCOL):
+                 version: int | None = PROTOCOL, on_state=None):
         if why := joinable():
             raise Refused(why)
         if request is not None and (ram_gb is not None or vram_gb is not None):
@@ -545,7 +612,9 @@ class Holder:
         self.request = request or Request(ram_gb=ram_gb or 0, vram_gb=vram_gb or 0)
         self.version = version
         self.label, self.watch, self.halt, self.use_floor = label, list(watch), halt, floor
-        self.say, self.ahead_to, self.who = say, ahead, who or {}
+        self.say, self.ahead_to, self.who, self.on_state = say, ahead, who or {}, on_state
+        self.queued_at = time.monotonic()
+        self._active_holders: list[dict] = []
         self.folder = home()
         self.lease_name, self.queue_name, self.stop_prefix = names(self.folder)
         (self.folder / "queue").mkdir(parents=True, exist_ok=True)
@@ -802,6 +871,7 @@ class Holder:
     def _attempt(self, cores):
         snapshot = self._locked(self._snapshot)
         tickets, grants, legacy, _, _holders, foreign = snapshot
+        self._active_holders = _holder_summaries(grants)
         # Another protocol's grant whose place closed is settled like our own: never left on disk, never a stall.
         exits = {n: _pending(self.grants / f"{n}.json", grant) for n, grant in grants.items() if n not in tickets}
         exits.update({n: _pending(path, note) for n, (path, note) in foreign.items() if n not in tickets})
@@ -816,11 +886,25 @@ class Holder:
             return decision
         return self._locked(commit)
 
+    def _emit_state(self, phase: str, *, reason_code: str = "", reason: str = "", ahead: int = 0) -> None:
+        if self.on_state is None:
+            return
+        self.on_state({
+            "phase": phase,
+            "reason_code": reason_code,
+            "reason": reason,
+            "ahead": ahead,
+            "holders": list(self._active_holders),
+            "queue_seconds": round(max(0.0, time.monotonic() - self.queued_at), 3),
+            "at": time.time(),
+        })
+
     def take_lease(self) -> None:
         """Callbacks and sampling run outside both mutexes. A stop through acknowledgement rolls back in finish."""
 
         shown = None
         cores = machine.cpu_slots()
+        self.queued_at = time.monotonic()
         while True:
             try:
                 decision = self._attempt(cores)
@@ -832,6 +916,7 @@ class Holder:
             if self.noted:
                 self._wait([], 0)
                 self._waiting(None)
+                self._emit_state("executing")
                 self._wait([], 0)
                 return
             line = card = reason
@@ -850,6 +935,7 @@ class Holder:
                 self.say(line)
                 shown = key
             self._waiting(card)
+            self._emit_state("queued", reason_code=_reason_code(reason, self.request.compute), reason=reason, ahead=ahead)
             self._pause()
 
     def _waiting(self, what) -> None:
@@ -927,6 +1013,10 @@ class Holder:
 
         if not _valid(identity):
             raise Refused("cannot identify the suspended root")
+        if self.proof is not None:
+            if not self.proof.get("clean"):
+                raise Refused("previous child exit not proven")
+            self.proof, self.members = None, []
         self.root_identity = _identity(identity)
         self._locked(lambda: self._write_note([self.me, self.root_identity]), cleanup=True)
 
@@ -965,6 +1055,7 @@ class Holder:
         """Only this worker can return the reservation, after teardown or a pre-launch cancellation."""
 
         self._check_worker()
+        self._emit_state("closing")
         try:
             if self.noted:
                 self._settle()
@@ -1035,13 +1126,13 @@ def probe(path: Path) -> str:
 @contextmanager
 def held(label: str, halt=None, floor: bool = True, say=print, ahead=None, who: dict | None = None,
          ram_gb: float | None = None, vram_gb: float | None = None, *, request: Request | None = None,
-         version: int | None = PROTOCOL):
+         version: int | None = PROTOCOL, on_state=None):
     """A place, its turn and the lease for the block, on this thread; the holder for the block to report its root
     and its end proof to. Leaves the note and the place settled however the block ends. `version` is this
     launcher's protocol; None writes no version metadata, as an older launcher does."""
 
     holder = Holder(label, halt=halt, floor=floor, say=say, ahead=ahead, who=who, ram_gb=ram_gb, vram_gb=vram_gb,
-                    request=request, version=version)
+                    request=request, version=version, on_state=on_state)
     try:
         holder.take()
         holder.lead()
@@ -1054,7 +1145,7 @@ def held(label: str, halt=None, floor: bool = True, say=print, ahead=None, who: 
 @contextmanager
 def launched(label: str, halt, floor: bool = True, ahead=None, say=lambda line: None,
              ram_gb: float | None = None, vram_gb: float | None = None, *, request: Request | None = None,
-             version: int | None = PROTOCOL):
+             version: int | None = PROTOCOL, on_state=None):
     """`held` for the server's own launches, on the worker thread that runs them: the place and the lease before
     the launch and its deadlines start, kept until the program has ended. A halt while waiting is the owner's
     stop (`ValueError`); a queue the server cannot join is the owner's to see to (`RuntimeError`). Off Windows
@@ -1065,7 +1156,7 @@ def launched(label: str, halt, floor: bool = True, ahead=None, say=lambda line: 
         return
     try:
         with held(label, halt=halt, floor=floor, say=say, ahead=ahead, ram_gb=ram_gb, vram_gb=vram_gb,
-                  request=request, version=version) as holder:
+                  request=request, version=version, on_state=on_state) as holder:
             yield holder
     except Stopped:
         raise ValueError("사람이 멈췄다") from None

@@ -15,7 +15,9 @@ still guards it. Once a call is judged a GPU job nothing lets the original throu
 
 from __future__ import annotations
 
+import argparse
 import base64
+import json
 import os
 import re
 import shutil
@@ -29,7 +31,7 @@ import machine
 import native_process
 
 HERE = Path(__file__).resolve().parent
-TOOLS = {"Bash", "PowerShell", "exec_command", "shell_command", "shell", "local_shell"}
+TOOLS = {"Bash", "PowerShell", "exec_command", "shell_command", "shell", "local_shell", "run_command", "pwsh", "bash"}
 INSPECT = {"git", "grep", "rg", "ls", "cat", "head", "tail", "find", "wc", "nvidia-smi", "tasklist", "netstat"}
 FETCHES = {"clone", "fetch", "pull", "submodule", "lfs", "ls-remote", "remote"}   # git's subcommands that download
 GIT_VALUED = {"-C", "-c", "--git-dir", "--work-tree", "--namespace", "--exec-path", "--config-env"}
@@ -47,6 +49,10 @@ QUEUED = {
     "codex": ("This command is a GPU job, so the hook queued it in the machine's GPU queue (`tool/gpu_run.py`): "
               "one GPU job runs at a time. The call returns a session id while it waits; read it with "
               "`write_stdin`. Its first output line is where the exact stop command is."),
+    "agy": ("This command is a GPU job, so the guard queued it in the machine's GPU queue (`tool/gpu_run.py`): "
+            "one exclusive GPU job runs at a time. Wait for it to finish; stop it if no longer needed."),
+    "deepseek": ("This command is a GPU job, so the guard queued it in the machine's GPU queue (`tool/gpu_run.py`): "
+                 "one exclusive GPU job runs at a time. Wait for it to finish; stop it if no longer needed."),
 }
 
 
@@ -470,6 +476,28 @@ def context(text: str) -> dict:
     return {"hookSpecificOutput": {"hookEventName": "PreToolUse", "additionalContext": text}}
 
 
+def _resolve_session(payload: dict, windows: bool) -> dict | None:
+    if not windows:
+        return None
+    session = gpu_queue.ancestry()[0]
+    if session is not None:
+        return session
+    session_pid = payload.get("session_pid")
+    if type(session_pid) is int and session_pid > 0:
+        pids = job_pids()
+        if pids is not None and session_pid in pids:
+            return native_process.identity(session_pid)
+    return None
+
+
+def _load_context(load: dict, mine: list[dict] | None, note: str = "") -> str:
+    line = machine.load_line(load, mine) if load else ""
+    busy = gpu_queue.active_gpu_grant() if load else False
+    hint = (f"Recommended parallel workers now: {machine.adaptive_workers(load, gpu_busy=busy)} "
+            "(cap PYTEST_XDIST_AUTO_NUM_WORKERS / CARGO_BUILD_JOBS).") if load else ""
+    return "\n".join(filter(None, [line, hint, note]))
+
+
 def verdict(payload: dict, host: str = "claude") -> dict | None:
     """`None`; the load line as context; a refusal; or the load line with `updatedInput`, the wrapped call."""
 
@@ -498,12 +526,11 @@ def verdict(payload: dict, host: str = "claude") -> dict | None:
     windows = os.name == "nt"   # the queue is Windows': elsewhere a GPU job is a program like any other
     try:
         load = machine.sample()
-        session = gpu_queue.ancestry()[0] if windows else None
+        session = _resolve_session(payload, windows)
         mine = own(load.get("holders"), session) if windows else None
-        line = machine.load_line(load, mine)
+        line = _load_context(load, mine, note)
     except Exception:  # noqa: BLE001 -- the line is help, not a judgement
-        load, session, mine, line = {}, None, None, ""
-    line = "\n".join(filter(None, [line, note]))
+        load, session, mine, line = {}, None, None, note
     if top != "gpu" or not windows:
         answer = context(line) if line or proxy else None
         if proxy:
@@ -530,3 +557,35 @@ def verdict(payload: dict, host: str = "claude") -> dict | None:
         return answer
     except Exception as error:  # noqa: BLE001
         return refused(f"GPU 작업을 막았다 — 줄에 세우지 못했다 ({type(error).__name__}: {error}). 원래 명령은 실행하지 않는다.")
+
+
+def main(argv=None) -> int:
+    parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    parser.add_argument("--load-line", action="store_true")
+    parser.add_argument("--host", choices=("claude", "codex", "agy", "deepseek"))
+    args = parser.parse_args(argv)
+    sys.stdin.reconfigure(encoding="utf-8")
+    sys.stdout.reconfigure(encoding="utf-8")
+    if args.load_line:
+        try:
+            load = machine.sample()
+            session = gpu_queue.ancestry()[0] if os.name == "nt" else None
+            mine = own(load.get("holders"), session) if os.name == "nt" else None
+            print(_load_context(load, mine))
+        except Exception:  # noqa: BLE001 -- advisory load line never blocks a turn
+            pass
+        return 0
+    if args.host:
+        try:
+            payload = json.load(sys.stdin)
+            result = verdict(payload, host=args.host)
+        except Exception:  # noqa: BLE001
+            result = None
+        print(json.dumps(result or {}, ensure_ascii=False))
+        return 0
+    parser.print_usage()
+    return 2
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

@@ -140,6 +140,30 @@ def cpu_slots() -> int:
     return cores if type(cores) is int and cores > 0 else 1
 
 
+def adaptive_workers(found: dict | None = None, *, gpu_busy: bool = False) -> int:
+    """Choose a safe parallel worker count from physical cores, live CPU/RAM headroom, and GPU contention."""
+
+    current = sample() if found is None else found
+    cores = cpu_slots()
+    cpu_pct = current.get("cpu")
+    if isinstance(cpu_pct, (int, float)) and cpu_pct >= 80:
+        cpu_cap = 1
+    elif isinstance(cpu_pct, (int, float)) and cpu_pct >= 55:
+        cpu_cap = max(1, cores // 2)
+    else:
+        cpu_cap = max(1, min(cores - 1, 4)) if cores > 1 else 1
+    ram = current.get("ram")
+    if ram and len(ram) == 2 and ram[1] > 0:
+        free = max(0.0, ram[1] - ram[0])
+        ram_cap = max(1, int(max(0.0, free - ram[1] * RAM_FLOOR) // 2.0))
+    else:
+        ram_cap = 4
+    workers = max(1, min(cpu_cap, ram_cap, 4))
+    if gpu_busy:
+        workers = max(1, min(workers, max(1, cores // 2), 2))
+    return workers
+
+
 def size_line(found: dict | None = None) -> str:
     """One line for a session's opening context; parts that could not be read are left out."""
 
@@ -409,3 +433,101 @@ def load_line(found: dict, own: list[dict] | None) -> str:
         elif own:
             bits.append("this session's own on the GPU: " + ", ".join(f"{h['name'] or '?'} {h['pid']}" for h in own))
     return "Load now: " + " · ".join(bits)
+
+
+def commit_memory() -> tuple[float, float] | None:
+    """(committed, limit) in GiB from `GlobalMemoryStatusEx`; None off Windows or when unreadable."""
+
+    if os.name != "nt":
+        return None
+
+    class Status(ctypes.Structure):   # MEMORYSTATUSEX
+        _fields_ = [("length", ctypes.c_ulong), ("load", ctypes.c_ulong), ("total", ctypes.c_ulonglong),
+                    ("free", ctypes.c_ulonglong), ("page_total", ctypes.c_ulonglong),
+                    ("page_free", ctypes.c_ulonglong), ("virtual_total", ctypes.c_ulonglong),
+                    ("virtual_free", ctypes.c_ulonglong), ("extended", ctypes.c_ulonglong)]
+
+    status = Status(length=ctypes.sizeof(Status))
+    if not ctypes.WinDLL("kernel32").GlobalMemoryStatusEx(ctypes.byref(status)) or not status.page_total:
+        return None
+    return (status.page_total - status.page_free) / 2 ** 30, status.page_total / 2 ** 30
+
+
+def page_reads_per_sec() -> float | None:
+    """Instantaneous Windows `\\Memory\\Page Reads/sec` from two PDH samples 100 ms apart."""
+
+    if os.name != "nt":
+        return None
+
+    class Value(ctypes.Structure):   # PDH_FMT_COUNTERVALUE (double)
+        _fields_ = [("status", ctypes.c_uint32), ("pad", ctypes.c_uint32), ("value", ctypes.c_double)]
+
+    query, counter = ctypes.c_void_p(), ctypes.c_void_p()
+    try:
+        pdh = ctypes.WinDLL("pdh")
+        if pdh.PdhOpenQueryW(None, 0, ctypes.byref(query)):
+            return None
+        try:
+            if pdh.PdhAddEnglishCounterW(query, r"\Memory\Page Reads/sec", 0, ctypes.byref(counter)):
+                return None
+            if pdh.PdhCollectQueryData(query):
+                return None
+            time.sleep(0.1)
+            if pdh.PdhCollectQueryData(query):
+                return None
+            fmt = Value()
+            if pdh.PdhGetFormattedCounterValue(counter, 0x200, None, ctypes.byref(fmt)) or fmt.status not in (0, 1):
+                return None
+            return round(max(0.0, float(fmt.value)), 2)
+        finally:
+            pdh.PdhCloseQuery(query)
+    except (AttributeError, OSError):
+        return None
+
+
+def _paging_ratios(ram, commit) -> tuple[float | None, float | None, float | None, float | None]:
+    commit_used = commit[0] if commit and len(commit) == 2 else None
+    commit_limit = commit[1] if commit and len(commit) == 2 and commit[1] > 0 else None
+    commit_pct = round(100.0 * commit_used / commit_limit, 1) if (commit_used is not None and commit_limit) else None
+    ram_free_pct = round(100.0 * (ram[1] - ram[0]) / ram[1], 1) if (ram and len(ram) == 2 and ram[1] > 0) else None
+    return commit_used, commit_limit, commit_pct, ram_free_pct
+
+
+class PagingMonitor:
+    """Detect sustained RAM paging pressure without blocking tasks or forcing a reboot."""
+
+    COMMIT_RATIO = 0.85
+    LOW_RAM_RATIO = 0.10
+    PAGE_READS_THRESHOLD = 50.0
+    SUSTAINED_SECONDS = 60.0
+
+    def __init__(self) -> None:
+        self._since: float | None = None
+
+    def observe(self, *, ram=None, commit=None, page_reads=None, now: float | None = None) -> dict:
+        stamp = time.monotonic() if now is None else now
+        commit_used, commit_limit, commit_pct, ram_free_pct = _paging_ratios(ram, commit)
+        memory_tight = (commit_pct is not None and commit_pct >= self.COMMIT_RATIO * 100.0) or (
+            ram_free_pct is not None and ram_free_pct < self.LOW_RAM_RATIO * 100.0)
+        thrashing = page_reads is not None and page_reads >= self.PAGE_READS_THRESHOLD
+        if memory_tight and thrashing:
+            self._since = stamp if self._since is None else self._since
+            sustained = max(0.0, stamp - self._since)
+        else:
+            self._since = None
+            sustained = 0.0
+        recommended = sustained >= self.SUSTAINED_SECONDS
+        reason = ("컴퓨터 메모리가 디스크로 계속 넘치고 있습니다. 지금 작업이 끝나면 PC를 한 번 재시작하는 것을 권장합니다."
+                  if recommended else "")
+        return {
+            "recommended": recommended,
+            "commit_used_gb": None if commit_used is None else round(commit_used, 2),
+            "commit_limit_gb": None if commit_limit is None else round(commit_limit, 2),
+            "commit_pct": commit_pct,
+            "page_reads_per_sec": page_reads,
+            "sustained_seconds": round(sustained, 1),
+            "reason": reason,
+        }
+
+
+PAGING = PagingMonitor()

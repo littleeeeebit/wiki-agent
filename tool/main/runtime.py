@@ -4,6 +4,7 @@ from contextlib import contextmanager
 from contextvars import ContextVar
 import os
 from pathlib import Path
+import re
 import shutil
 import subprocess
 import sys
@@ -12,6 +13,8 @@ import threading
 import time
 
 import gpu_profile
+import gpu_queue
+import owned_job
 from common import masked, process, process_activity, shell
 from common.budget import Budget
 
@@ -93,7 +96,7 @@ def prepare(repo, path, settings):
 
 
 def gate(cmd, cwd, halt, env, timeout, owned_jobs, kill, *, argv=None, idle=None, hide=None, log=None, stalled=None,
-         service=None, extend_on_activity: bool = False, diagnostics: dict | None = None):
+         service=None, extend_on_activity: bool = False, diagnostics: dict | None = None, holder=None):
     """`idle` replaces `IDLE_SECONDS` for a child that is quiet while it works, such as an installer. The output
     and the cut reason show no value of `hide`, such as a secret in `env` (`common.masked`). `log` is a file the
     child's output is written to as it runs, kept after, with `<log>.times` saying when it grew; it is not masked:
@@ -103,19 +106,19 @@ def gate(cmd, cwd, halt, env, timeout, owned_jobs, kill, *, argv=None, idle=None
 
     code, out, cut = _gate(cmd, cwd, halt, env, timeout, owned_jobs, kill, argv=argv, idle=idle, log=log,
                            stalled=stalled, service=service, extend_on_activity=extend_on_activity,
-                           diagnostics=diagnostics)
+                           diagnostics=diagnostics, holder=holder)
     return code, masked(out, hide), masked(cut, hide)
 
 
 def _gate(cmd, cwd, halt, env, timeout, owned_jobs, kill, *, argv=None, idle=None, log=None, stalled=None,
-          service=None, extend_on_activity: bool = False, diagnostics: dict | None = None):
+          service=None, extend_on_activity: bool = False, diagnostics: dict | None = None, holder=None):
     budget = verification_budget.get()
     timeout = min(timeout, budget.left()) if budget else timeout
     if halt.is_set() or timeout <= 0:
         return None, "", "사람이 멈춤" if halt.is_set() else "검증 실행 시간 제한을 넘었다"
     deadline = time.monotonic() + timeout
     opts = dict(direct=argv, idle=idle, stalled=stalled, service=service,
-                extend_on_activity=extend_on_activity, diagnostics=diagnostics)
+                extend_on_activity=extend_on_activity, diagnostics=diagnostics, holder=holder)
     if log is not None:   # on disk while it runs: a server that dies mid-run still leaves what the child said
         with open(log, "w+", encoding="utf-8", errors="replace") as output, open(log, "rb") as reader, \
                 open(f"{log}.times", "a", encoding="utf-8") as times:
@@ -216,9 +219,67 @@ def _monitor_child(pid, wait, output, reader, seen, halt, deadline: float, mark,
     return None if cut else code, cut
 
 
+def _resolve_argv0(argv: list[str], env: dict) -> list[str]:
+    if argv and not re.search(r"[\\/]", argv[0]):
+        found = shutil.which(argv[0], path=env.get("PATH"))
+        if found:
+            return [found, *argv[1:]]
+    return argv
+
+
+def _settle_owned_job(job, holder, desktop) -> None:
+    if not (job.roots or job.stray):
+        return
+    try:
+        proof = job.end()
+    except BaseException:
+        if holder is not None:
+            holder.ended(gpu_queue.UNREAD)
+        raise
+    if holder is not None:
+        holder.ended(proof)
+    elif desktop and not proof["clean"]:
+        raise RuntimeError(f"실측 명령을 끝내지 못했다 — {'; '.join(proof['reasons'])}")
+
+
+def _run_owned_job(argv: list[str], cwd, env: dict, desktop, output, halt, holder, monitor) -> tuple[int | None, str]:
+    job = owned_job.Job()
+    argv = _resolve_argv0(argv, env)
+
+    def before_resume(root):
+        if holder is not None:
+            holder.root(root)
+        gpu_profile.root(root["pid"])
+
+    def last():
+        if halt.is_set():
+            raise gpu_queue.Stopped("halted")
+        if holder is not None:
+            holder._wait([], 0)
+
+    try:
+        root = job.start(argv, cwd, env, desktop, output, before_resume=before_resume, last=last,
+                         gate=getattr(halt, "gate", None))
+
+        def wait(timeout):
+            code = job.code(root, wait_ms=int(timeout * 1000))
+            if code is None:
+                raise subprocess.TimeoutExpired(argv, timeout)
+            return code
+
+        return monitor(root["pid"], wait, job.job)
+    except gpu_queue.Stopped:
+        return None, "사람이 멈춤"
+    finally:
+        try:
+            _settle_owned_job(job, holder, desktop)
+        finally:
+            job.close()
+
+
 def _captured(cmd, cwd, halt, env, deadline, owned_jobs, kill, output, reader=None, seen=None, *, direct=None,
               idle=None, times=None, stalled=None, service=None, extend_on_activity: bool = False,
-              diagnostics: dict | None = None):
+              diagnostics: dict | None = None, holder=None):
     """`gate`'s run into `output`; `seen` gets the last 4 KB of `reader` about once a second; `times` gets a line
     `HH:MM:SS <bytes>` each second `output` grew, and when the child ends or is cut.
     Python writes to a file in blocks: unbuffered, each test's mark reaches `output` as it passes."""
@@ -240,28 +301,11 @@ def _captured(cmd, cwd, halt, env, deadline, owned_jobs, kill, output, reader=No
             service=service, job_handle=job_handle, extend_on_activity=extend_on_activity, diagnostics=diagnostics,
         )
 
-    # A measurement script and its helpers must see the same desktop as the program they drive.
-    if os.name == "nt" and (desktop := getattr(halt, "measure_desktop", None)):
-        import owned_job
-        job = owned_job.Job()
-        try:
-            root = job.start(argv, cwd, env, desktop, output)
-            gpu_profile.root(root["pid"])
-
-            def wait(timeout):
-                code = job.code(root, wait_ms=int(timeout * 1000))
-                if code is None:
-                    raise subprocess.TimeoutExpired(argv, timeout)
-                return code
-
-            code, cut = monitor(root["pid"], wait, job.job)
-        finally:
-            try:
-                proof = job.end()
-                if not proof["clean"]:
-                    raise RuntimeError(f"실측 명령을 끝내지 못했다 — {'; '.join(proof['reasons'])}")
-            finally:
-                job.close()
+    active_holder = gpu_queue.ACTIVE_HOLDER.get() if holder is None else holder
+    desktop = getattr(halt, "measure_desktop", None)
+    # Scheduled runs and desktop measurements share `owned_job.Job()` for durable root identity and exit proof.
+    if os.name == "nt" and owned_jobs is None and isinstance(argv, list) and (active_holder is not None or desktop):
+        code, cut = _run_owned_job(argv, cwd, env, desktop, output, halt, active_holder, monitor)
     else:
         proc = subprocess.Popen(argv, shell=use_shell, cwd=cwd, env=env, stdin=subprocess.DEVNULL,
                                 stdout=output, stderr=subprocess.STDOUT, start_new_session=os.name != "nt",

@@ -156,6 +156,10 @@ def authority(data: Path, spec: dict) -> tuple[dict, Path]:
     return auth, ledger
 
 
+def _t156_request(path: Path, data: Path) -> gpu_queue.Request:
+    return gpu_queue.Request(compute="exclusive", keys=gpu_queue.conflicts(roots=[path, data]))
+
+
 def prepare(path: Path, run, spec: dict, head: str) -> dict:
     """One producer invocation owns both the diagnostic and the pinned ordinary gate."""
     from xml.etree import ElementTree
@@ -183,7 +187,8 @@ def prepare(path: Path, run, spec: dict, head: str) -> dict:
     out, receipt = folder / "producer", folder / "completed.json"
     report, junit = out / "diagnostic.json", folder / "gate.xml"
     check_candidate()
-    with gpu_queue.launched("T156", run.halt, say=lambda s: specs.note(run, s)):
+    with gpu_queue.launched("T156", run.halt, say=lambda s: specs.note(run, s),
+                            request=_t156_request(path, data)) as holder, gpu_queue.grant_scope(holder):
         check_candidate()
         auth, ledger = authority(data, spec)
         for saved_receipt in (receipt, *sorted((folder / "attempts").glob("*/completed.json"))):

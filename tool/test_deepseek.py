@@ -1503,3 +1503,60 @@ def test_relay_tracks_stream_activity_for_dsh_turn_and_ignores_pings(tree, upstr
     finally:
         session.close()
         relay.close()
+
+
+def test_deepseek_uses_shared_job_prefix_and_guard_intercepts_shell_tools():
+    from agent import session_names
+
+    assert chat_deepseek.JOB_PREFIX == session_names.JOB_PREFIX
+    guard_mjs = (Path(__file__).parent / "agent" / "deepseek_guard.mjs").as_uri()
+    script = f"""
+import {{ interceptShellTools }} from {json.dumps(guard_mjs)};
+const handlers = {{}};
+const ctx = {{ on: (ev, fn) => {{ handlers[ev] = fn; }} }};
+const verdicts = {{
+  'gpu-cmd': {{ hookSpecificOutput: {{ updatedInput: {{ command: 'wrapped-gpu' }}, additionalContext: 'Load now: ok' }} }},
+  'deny-cmd': {{ hookSpecificOutput: {{ permissionDecision: 'deny', permissionDecisionReason: 'blocked gpu' }} }},
+}};
+interceptShellTools(ctx, process.cwd(), async (_tool, cmd) => verdicts[cmd] || null);
+const r1 = await handlers['tools/execute'](
+  {{ name: 'pwsh', arguments: {{ command: 'gpu-cmd' }} }},
+  async () => ({{ content: [{{ type: 'text', text: 'out' }}] }})
+);
+const r2 = await handlers['tools/execute'](
+  {{ name: 'pwsh', arguments: {{ command: 'deny-cmd' }} }},
+  async () => {{ throw new Error('must not run'); }}
+);
+const r3 = await handlers['tools/execute'](
+  {{ name: 'read', arguments: {{ command: 'gpu-cmd' }} }},
+  async () => ({{ content: [{{ type: 'text', text: 'plain' }}] }})
+);
+console.log(JSON.stringify({{ r1, r2, r3 }}));
+"""
+    done = subprocess.run(["node", "--input-type=module", "-e", script], capture_output=True, text=True, timeout=15)
+    assert done.returncode == 0, done.stderr
+    data = json.loads(done.stdout)
+    assert "Load now: ok" in data["r1"]["content"][-1]["text"]
+    assert data["r2"]["isError"] is True and "blocked gpu" in data["r2"]["error"]["message"]
+    assert data["r3"]["content"][0]["text"] == "plain"
+
+
+def test_agy_bypass_guard_rewrites_gpu_command_and_preserves_managed_mode():
+    import agy_guard
+
+    with patch.dict("os.environ", {"WIKI_AGY_BYPASS_GUARD": "1"}, clear=False):
+        with patch.object(agy_guard.subprocess, "run") as run_mock:
+            run_mock.return_value = subprocess.CompletedProcess(
+                ["py"], 0, stdout=json.dumps({
+                    "hookSpecificOutput": {
+                        "updatedInput": {"command": "python gpu_run.py --hold ..."},
+                        "additionalContext": "Load now: CPU 10%",
+                    }
+                }), stderr=""
+            )
+            res = agy_guard._bypass_verdict({
+                "toolCall": {"name": "run_command", "args": {"CommandLine": "python train.py"}},
+                "cwd": str(Path(__file__).parent),
+            })
+            assert res == {"decision": "allow", "overwrite": {"CommandLine": "python gpu_run.py --hold ..."}}
+            assert "--host" in run_mock.call_args.args[0] and "agy" in run_mock.call_args.args[0]

@@ -200,9 +200,11 @@ export type EvalTrack = {
   paid_total: number; paid_passed: number; owner_total: number; owner_passed: number
   evaluation_target: string; evaluation_gate: string; owner_gate_summary: string; approved_head: string | null
 }
+import type { LivePhase } from '@/lib/resourceLabels'
+export type { LivePhase } from '@/lib/resourceLabels'
 /** The measurement stage (`oneshot_measure.shown`): the plan the build agent committed, or why it does not hold. */
 export type MeasureView = {
-  pre_measure?: { id: string; missing: string[]; run: {
+  pre_measure?: { id: string; missing: string[]; live?: LivePhase | null; run: {
     n: number; head: string; status: 'running' | 'stopped' | 'passed' | 'failed' | 'stale'
     summary?: unknown; dataset_version?: unknown; metrics?: unknown; error?: string
     exit_code?: number; unverified_artifacts?: string[]
@@ -234,7 +236,7 @@ export type MeasureView = {
   // `gpu`, while the measurement waits in the machine's GPU queue: the places ahead, or once at the head what it
   // waits for (the lease, the last job's processes, free memory); absent once the launch may go
   running?: { n: number; mode: 'auto' | 'owner'; ts: number; cut: number | null; ended: boolean; gpu?: number | string | null
-    episode?: string; chapter_id?: string; approval?: ScenarioApproval } | null
+    live?: LivePhase | null; episode?: string; chapter_id?: string; approval?: ScenarioApproval } | null
 }
 /** An area the builder and the review could not both meet (`oneshot_review.conflicted`). */
 export type Conflict = {
