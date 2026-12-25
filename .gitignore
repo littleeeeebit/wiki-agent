@@ -39,8 +39,5 @@ android/app/tauri.build.gradle.kts
 android/app/proguard-tauri.pro
 android/app/src/main/java/dev/wikiagent/mobile/generated/
 android/app/src/main/jniLibs/
-laya/data/
-laya/notes/
-laya/checkpoints/
 # What an evaluation run writes (`craft/results-stay-off-git`): long, and they muddle review; kept on the machine.
 eval/**/results/

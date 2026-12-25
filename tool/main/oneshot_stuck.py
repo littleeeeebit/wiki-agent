@@ -184,9 +184,7 @@ def server_transition(spec: dict) -> bool:
 
 def readiness_check(spec: dict):
     """Select without running a probe during view rendering or under the run lock."""
-    from . import oneshot_codecopsd
-
-    return next((resolver.verify for resolver in (oneshot_codecopsd,) if resolver.requested(spec)), None)
+    return None
 
 
 def maintenance_state(spec: dict) -> dict:

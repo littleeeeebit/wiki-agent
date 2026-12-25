@@ -25,8 +25,8 @@ route request. Each kind is fitted on both sides (`eval.policy.fit`; ask
 over each intent's parts together, as `Flow.route` reads them); the arm is
 adopted when its total cost falls and no kind's rises by more than one
 case's worst cost. With `--gate`, coverage is also asked on the labelled
-coverage gate states (Laya stage 6) against Jev's answers recorded there
-(`--gate-old`, a `laya/jev_gate.py` result); there coverage is asked alone,
+coverage gate states against Jev's recorded answers
+(`--gate-old`, a prior gate result); there coverage is asked alone,
 so `direct`'s gate numbers carry part of `view`'s change too and are a
 diagnostic, the calibration split the measure.
 
@@ -433,8 +433,8 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("arm", choices=ARMS)
     p.add_argument("--collect", action="store_true", help="ask Jev live (paid; needs the owner's approval)")
     p.add_argument("--answers", type=Path, help="a saved arms record to compare again, nothing sent")
-    p.add_argument("--gate", type=Path, help="labelled coverage gate rows (laya/data/coverage/gate.jsonl)")
-    p.add_argument("--gate-old", type=Path, help="a laya/jev_gate.py result holding Jev's recorded answers")
+    p.add_argument("--gate", type=Path, help="labelled coverage gate rows (JSONL)")
+    p.add_argument("--gate-old", type=Path, help="a prior gate result holding Jev's recorded answers")
     p.add_argument("--tokens", type=int, default=900_000,
                    help="the stage's Jev tokens at most, every arm's journalled spending included")
     p.add_argument("--accept-halts", type=int, default=0,
