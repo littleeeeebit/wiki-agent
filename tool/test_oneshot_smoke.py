@@ -109,16 +109,36 @@ def test_a_smoke_step_profiles_under_the_queue_grant(tmp_path, monkeypatch):
 
 
 def test_smoke_stages_hold_their_queue_grant_while_they_profile(tmp_path, monkeypatch):
-    holder, given = SimpleNamespace(name="grant"), {}
-    monkeypatch.setattr(smoke.gpu_queue, "launched", lambda *a, **k: contextlib.nullcontext(holder))
-    monkeypatch.setattr(smoke, "step", lambda *a, **k: (given.update(k), "")[1])
-    monkeypatch.setattr(smoke, "keys", lambda blobs, declared, contract: ["k1"])
-    monkeypatch.setattr(smoke.specs, "tracked_blobs", lambda path, head: {})
+    holder, launched, watched, scoped = SimpleNamespace(name="grant"), [], [], []
+
+    def launch(*args, **kwargs):
+        launched.append((args, kwargs))
+        return contextlib.nullcontext(holder)
+
+    def watch(*args, **kwargs):
+        watched.append((args, kwargs))
+        return contextlib.nullcontext(SimpleNamespace(bounded=False))
+
+    monkeypatch.setattr(smoke.gpu_queue, "launched", launch)
+    monkeypatch.setattr(smoke.gpu_queue, "grant_scope", lambda h: (scoped.append(h), contextlib.nullcontext())[1])
+    monkeypatch.setattr(smoke.gpu_profile, "watch", watch)
+    monkeypatch.setattr(smoke.specs, "gate", lambda *a, **k: (0, "", ""))
     monkeypatch.setattr(smoke.specs, "note", lambda *a, **k: None)
+    monkeypatch.setattr(smoke.specs, "tracked_blobs", lambda path, head: {})
     monkeypatch.setattr(smoke.specs, "dirty", lambda path: False)
     monkeypatch.setattr(smoke.oneshot_build, "head", lambda path: "head")
+    monkeypatch.setattr(smoke.oneshot_build, "run_as", lambda command, o, path: command)
     monkeypatch.setattr(smoke.oneshot_spec, "store", lambda repo: SimpleNamespace(folder=tmp_path / "store"))
     monkeypatch.setattr(smoke.product, "folder", lambda spec: tmp_path / "data")
-    plan = {"smoke": {"input": {"command": "cut"}, "stages": [{"id": "a", "command": "run", "minutes": 1}]}}
+    monkeypatch.setattr(smoke, "keys", lambda blobs, declared, contract: ["k1"])
+    plan = {"smoke": {"input": {"command": "cut {out}"}, "stages": [{"id": "a", "command": "run", "minutes": 1}]}}
+    # Uncached input and stage each acquire a grant, bind grant_scope, and profile under that grant.
     assert smoke.stages(tmp_path, None, {"repo": "budget", "oneshot": {}}, plan, {}, {}, threading.Event()) == ""
-    assert given.get("holder") is holder
+    assert len(launched) == 2 and scoped == [holder, holder]
+    assert [kw.get("holder") for _, kw in watched] == [holder, holder]
+    # Cached input and stage acquire zero scheduler slots.
+    launched.clear()
+    scoped.clear()
+    watched.clear()
+    assert smoke.stages(tmp_path, None, {"repo": "budget", "oneshot": {}}, plan, {}, {}, threading.Event()) == ""
+    assert launched == [] and scoped == [] and watched == []
