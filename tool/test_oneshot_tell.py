@@ -840,8 +840,14 @@ def test_words_a_parked_run_holds_wait_for_the_owners_apply_and_a_hard_stop_is_n
     oneshot_tell.apply("budget")   # `[지금 반영]`
     assert o()["working"] == "retell"
     at("review", stopped={"reason": "fake", "detail": "고정된 테스트가 가짜다", "state": "review"},
-       tell_pending=[{"text": "소리를 줄여", "stage": "review"}])
-    say("소리를 더 줄여")
+       tell_pending=[{"text": "소리를 줄여", "stage": "review"}], defects_pending=[])
+    with pytest.raises(HTTPException) as say_refused:
+        say("소리를 더 줄여")
+    assert say_refused.value.status_code == 409 and "가짜" in say_refused.value.detail
+    with pytest.raises(HTTPException) as defect_refused:
+        oneshot_tell.tell("budget", oneshot_tell.Tell(text="결함이다", defect=True))
+    assert defect_refused.value.status_code == 409 and "가짜" in defect_refused.value.detail
+    assert len(o()["tell_pending"]) == 1 and not o().get("defects_pending")
     with pytest.raises(HTTPException) as refused:
         oneshot_tell.apply("budget")
     assert "가짜" in refused.value.detail and o()["stopped"]["reason"] == "fake" and o()["working"] is None

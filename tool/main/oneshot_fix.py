@@ -388,8 +388,17 @@ def _allowed_fix_path(name: str, owned: set[PurePosixPath], all_contracts: set[s
         name, target, owned, [], extra_labels=extra_labels, other_slices=other_slices)
 
 
+def _outside_unlocked_contracts(fix: dict, changed) -> list[str] | None:
+    if fix.get("stage") != "tests" or not fix.get("unlocked_contracts"):
+        return None
+    unlocked = {PurePosixPath(str(p).replace("\\", "/")).as_posix() for p in fix["unlocked_contracts"]}
+    return sorted(name for name in changed if PurePosixPath(str(name).replace("\\", "/")).as_posix() not in unlocked)
+
+
 def scope(sh, path, spec, changed):
     fix = oneshot_slice.current(spec)
+    if (outside := _outside_unlocked_contracts(fix, changed)) is not None:
+        return outside
     owners = ownership(sh, path, spec)
     target = oneshot_slice.find(spec, fix["slice"])
     globs = patterns(sh, path, target)
@@ -508,6 +517,7 @@ def integrate(sh, repo_path, paused, fix):
     if paused.get("tests_head"):
         git(sh, path, "merge-base", "--is-ancestor", paused["tests_head"], now)
     stage = "build" if paused.get("tests_head") else "tests"
+    keep_fix = "review" if paused.get("pending_review_findings") else None
     return {"stage": stage, "head": now, "base": main, "slice_base": main, "paused": None, "fix_merge": None,
             "working": stage, "stopped": None, "review": None, "smoke": None, "regression": None,
-            "fix": None, "episode_from": None, "gate": (paused.get("gate") or {}).get("command", "")}
+            "fix": keep_fix, "episode_from": None, "gate": (paused.get("gate") or {}).get("command", "")}

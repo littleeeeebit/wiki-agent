@@ -31,7 +31,7 @@ from pydantic import BaseModel
 
 from agent import read_tools
 
-from . import oneshot, oneshot_answers, oneshot_build, oneshot_desktop, oneshot_fix, oneshot_front, oneshot_measure_scope, oneshot_slice, oneshot_spec, runtime, specs, work  # noqa: F401 — `oneshot_front` registers `split`
+from . import oneshot, oneshot_answers, oneshot_build, oneshot_desktop, oneshot_fake, oneshot_fix, oneshot_front, oneshot_measure_scope, oneshot_slice, oneshot_spec, runtime, specs, work  # noqa: F401 — `oneshot_front` registers `split`
 from .oneshot_profile import environment, kinds_of, shape
 from .query import ROOT, _lock as work_lock, hold
 from .oneshot_kept import measured_text
@@ -481,6 +481,22 @@ def deferred(f: dict, devices: dict[str, set[str]]) -> bool:
              and "expect" not in d if d.get("source") == "owner" else not {"expect", "act", "observe"} & set(d))
 
 
+def _shape_finding(f: dict, rules: dict | None) -> dict:
+    item = {
+        **{k: f[k] for k in ("location", "severity", "reason", "evidence")},
+        **({"area": " ".join(str(f["area"]).split())} if area_of(f) else {}),
+        **({k: f[k] for k in ("breaks", "repro", "rebuttal", "fake") if f.get(k)}),
+    }
+    if f.get("fake") and (rules or {}).get("seen"):
+        item.update(file=f["file"], pinned=pinned(rules["seen"], f["file"], rules.get("contract") or ()))
+    if "later" in f:
+        item["later"] = {k: str(f["later"][k]).strip() for k in ("kind", "what")}
+    if "device" in f:
+        item["device"] = {k: f["device"][k] for k in ("kind", "requirement", "check", "source", "act", "expect", "observe")
+                          if k in f["device"]}
+    return item
+
+
 def verdict_of(value, head: str, devices: dict[str, set[str]] | None = None, rules: dict | None = None) -> dict:
     """An `oneshot-review` block, checked: a verdict on the HEAD read, findings that justify it, and `rules`
     (`ruled`) met. A P0 or P1 finding marked `device` waits for that kind's device (`devices`, from
@@ -523,16 +539,10 @@ def verdict_of(value, head: str, devices: dict[str, set[str]] | None = None, rul
         raise ValueError("P0·P1 발견이 있는데 승인했다")
     if value["verdict"] == "refuse" and not serious:
         raise ValueError("거부에는 P0·P1 발견이 하나 이상 있어야 한다")
-    return {"verdict": value["verdict"], "head": head,
-            "findings": [{**{k: f[k] for k in ("location", "severity", "reason", "evidence")},
-                          **({"area": " ".join(str(f["area"]).split())} if area_of(f) else {}),
-                          **({k: f[k] for k in ("breaks", "repro", "rebuttal", "fake") if f.get(k)}),
-                          **({"file": f["file"], "pinned": pinned(rules["seen"], f["file"], rules.get("contract") or ())}
-                             if f.get("fake") and (rules or {}).get("seen") else {}),
-                          **({"later": {k: str(f["later"][k]).strip() for k in ("kind", "what")}} if "later" in f else {}),
-                          **({"device": {k: f["device"][k] for k in ("kind", "requirement", "check", "source", "act", "expect", "observe")
-                                         if k in f["device"]}}
-                             if "device" in f else {})} for f in findings]}
+    out_findings = [_shape_finding(f, rules) for f in findings]
+    if rules and rules.get("seen") and rules.get("spec"):
+        oneshot_fake.annotate_fakes(rules["spec"], rules["seen"], out_findings)
+    return {"verdict": value["verdict"], "head": head, "findings": out_findings}
 
 
 def later_ok(f: dict, kinds) -> bool:
@@ -728,13 +738,20 @@ def decided(repo: str, store, spec: dict, found: dict):
         oneshot_spec.saved(repo, oneshot={"stage": "split", "reviews": reviews, "owed": owing(found), "evidence_return": None,
                                           "later": later_of(o, found), "working": "split"})
         return lambda: oneshot_spec.handoff(repo, "split") or True   # the split holds the tree itself
-    # A fake in a pinned contract test is one no build turn may fix: the run stops, and the owner sees it.
-    # The verdict read each fake's `file` and the pins in the checkout the review read, as files (`pinned`).
-    if faked := [f for f in blocking(found) if f.get("fake") and f.get("pinned")]:
+    if action := oneshot_fake.plan_review_action(spec, reviews, found):
+        if action["mode"] == "auto_rewrite":
+            oneshot_spec.saved(repo, oneshot={
+                "stage": "tests", "working": "tests", "stopped": None,
+                "reviews": reviews, "later": later_of(o, found), "attempts": 0, "fix": None,
+                "retell_to": "build", "fake_attempts": action["fake_attempts"],
+                "fake_fix": action["fake_fix"],
+            })
+            return lambda: oneshot_build.send(repo, "tests", oneshot_build.tests_text(oneshot_spec.spec_of(repo)))
         with oneshot._lock:
             store.put(reviews=reviews, working=None, later=later_of(o, found), stopped={
-                "reason": "fake", "state": store.get()[store.state], "detail": "고정한 계약 테스트에 가짜가 있어 빌드가 "
-                "고칠 수 없다 — " + " / ".join(f"{f['file']} ({f['location']}) {f['fake']}: {f['reason']}" for f in faked)})
+                "reason": "fake", "state": store.get()[store.state],
+                "detail": action["detail"], "fake_review": action["fake_review"],
+            })
         return None
     refused = int(o.get("refused") or 0) + 1
     if conflicts := conflicted(o, found):   # a decision only the owner can make: no build turn, no round counted
@@ -902,6 +919,33 @@ def recurring(reviews: list[dict], found: dict, serious: list[dict], replaced=()
     return said
 
 
+def _resolve_pending_ref(o: dict) -> tuple[dict | None, list[int]]:
+    pending = o.get("pending_review_findings") or {}
+    head = pending.get("head")
+    indices = pending.get("indices") or []
+    if not head or not indices:
+        return None, []
+    ref = next((r for r in reversed(o.get("reviews") or []) if r.get("verdict") == "refuse" and r.get("head") == head), None)
+    if not ref:
+        return None, []
+    findings = ref.get("findings") or []
+    sent = [i for i in indices if 0 <= i < len(findings) and not ruled_out(o, findings[i])]
+    return ref, sent
+
+
+def _pending_review_turn(spec: dict, o: dict) -> str | None:
+    ref, sent = _resolve_pending_ref(o)
+    if not ref or not sent:
+        return None
+    scoped_ref = {**ref, "findings": [ref["findings"][i] for i in sent]}
+    serious = [f for f in blocking(scoped_ref) if not ruled_out(o, f)]
+    new = stuck_areas((o.get("reviews") or [])[:-1], serious, o.get("replaced") or [])
+    if new != (o.get("replacing") or []):
+        oneshot_spec.saved(spec["repo"], oneshot={"replacing": new or None})
+    refusal = {"head": ref["head"], "areas": sorted({area_of(f) for f in serious}), "sent": sent}
+    return oneshot_answers.composed(fixing(spec, scoped_ref), refusal)
+
+
 def build_turn(spec: dict) -> str:
     """A resumed build's turn: what sent the build back, again, while it stands: the real measurement's failure
     (`oneshot_measure.fixing`) or the review's refusal of the built HEAD."""
@@ -912,9 +956,13 @@ def build_turn(spec: dict) -> str:
         if text := oneshot_measure.fixing(spec):
             return text
     # Only a build the review sent back resends it; one saved before `fix` was kept is a plain build (owner).
-    if o.get("fix") != "review" or not (last := standing(o)):
+    if o.get("fix") != "review":
         return oneshot_build.build_text(spec)
-    return oneshot_answers.composed(fixing(spec, last), replacing(spec["repo"], o, last))
+    if pending := _pending_review_turn(spec, o):
+        return pending
+    if last := standing(o):
+        return oneshot_answers.composed(fixing(spec, last), replacing(spec["repo"], o, last))
+    return oneshot_build.build_text(spec)
 
 
 def standing(o: dict) -> dict | None:
@@ -949,6 +997,7 @@ def limits(spec: dict) -> dict:
 
 
 oneshot_spec.VIEWS.append(limits)
+oneshot_spec.VIEWS.append(lambda spec: {"fake_review": oneshot_fake.view_of(spec)})
 
 
 class Rulings(BaseModel):
