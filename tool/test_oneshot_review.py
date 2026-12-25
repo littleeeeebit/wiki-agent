@@ -122,7 +122,8 @@ def committed(tree: Path, *paths: str) -> str:
 
 @pytest.mark.parametrize("file, stops", [("test_budget.py", True), ("./test_budget.py", True), ("tests/test_own.py", False)])
 def test_a_fake_in_a_pinned_contract_test_stops_for_the_owner_and_one_the_build_wrote_goes_to_it(reviewed, file, stops):
-    # A pinned contract test is one no build turn may change: its fake is the owner's to see, never a repair round.
+    # A pinned contract test is one no build turn may change: the 1st fake auto-returns to `tests` once,
+    # and a repeated fake stops for the owner rather than entering a build repair round.
     tree, _, sent = reviewed
     head = committed(tree, "test_budget.py", "tests/test_own.py")
     _, asking = answers(verdict(head, "refuse", {**FAKE, "location": f"`{file}:3`", "file": file}))
@@ -131,20 +132,29 @@ def test_a_fake_in_a_pinned_contract_test_stops_for_the_owner_and_one_the_build_
     if not stops:
         assert o()["stage"] == "build" and len(sent) == 1 and "the translation API" in sent[0][2]
         return
+    assert o()["stage"] == "tests" and o()["working"] == "tests" and o().get("stopped") is None
+    assert o()["fake_fix"]["target_files"] == ["test_budget.py"] and len(sent) == 1 and sent[0][:2] == ("budget", "tests")
+    assert "the translation API" in sent[0][2] and not o().get("refused")
+    oneshot_spec.saved("budget", oneshot={"stage": "review", "working": "review"})
+    _, asking_again = answers(verdict(head, "refuse", {**FAKE, "location": f"`{file}:3`", "file": file, "area": "rephrased fake area"}))
+    with asking_again:
+        oneshot_review.review("budget")
     stopped = o()["stopped"]
-    # The card names the file that stopped it, beside the reviewer's place for it.
-    assert stopped["reason"] == "fake" and f"{file} (`{file}:3`) the translation API" in stopped["detail"] and not sent
+    assert stopped["reason"] == "fake" and f"{file} (`{file}:3`) the translation API" in stopped["detail"] and len(sent) == 1
+    assert stopped["fake_review"]["kind"] == "repeat" and stopped["fake_review"]["auto_attempted"] is True
     finding, = o()["reviews"][-1]["findings"]
     assert finding["fake"] == "the translation API" and finding["file"] == file and finding["pinned"] and not o().get("refused")
     with pytest.raises(HTTPException) as refused:   # `[재개]` would only send the build what it may not change
         oneshot_spec.resume("budget")
-    assert refused.value.status_code == 409 and refused.value.detail == stopped["detail"]
+    assert refused.value.status_code == 409 and stopped["detail"] in refused.value.detail
 
 
 def test_every_pinned_fake_is_named_in_the_stop(reviewed):
     tree, _, sent = reviewed
     head = committed(tree, "test_budget.py")
     six = [{**FAKE, "location": f"test_budget.py:{n}", "fake": f"service {n}"} for n in range(1, 7)]
+    # Pre-seed one automatic attempt so the next refusal surfaces all 6 fakes on the stop card.
+    oneshot_spec.saved("budget", oneshot={"fake_attempts": {"test_budget.py|T1": 1}})
     _, asking = answers(verdict(head, "refuse", *six))
     with asking:
         oneshot_review.review("budget")

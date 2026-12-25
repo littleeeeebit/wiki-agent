@@ -6,6 +6,7 @@ import { Btn, Zoom } from '@/components/Modal'
 import { Board } from '@/components/OneshotBoard'
 import { OneshotBudget } from '@/components/OneshotBudget'
 import { OneshotConfirm, RefusalHalt } from '@/components/OneshotConfirm'
+import { OneshotFakeCard } from '@/components/OneshotFakeCard'
 import { DevLock, Owner } from '@/components/OneshotMeasure'
 import { SwitchModels } from '@/components/OneshotModels'
 import { Calls, Leaked, Needs } from '@/components/OneshotNeeds'
@@ -398,7 +399,9 @@ export function OneshotSpec({ repo, onView }: { repo: string; onView?: (view: Sp
       {maintenance?.can_confirm_ready && <Btn tone="wait" className={GO} disabled={busy}
         onClick={() => void act(() => api.resume(repo, { confirm_ready: true, handoff_id: maintenance.handoff_id }))}>
         {maintenance.needs_server_update ? '서버 업데이트 없이 강제 재개' : '환경 조치 완료 · 재개'}</Btn>}
-    </> : !view.proposal?.blocks_resume && !['kind', 'rekind', 'fake', 'result_kept', 'design_input', 'budget', 'confirm_requirements'].includes(view.stopped?.reason ?? '') && (
+    </> : !view.proposal?.blocks_resume && (view.stop_policy
+      ? view.stop_policy.can_resume
+      : !['kind', 'rekind', 'fake', 'result_kept', 'design_input', 'budget', 'confirm_requirements'].includes(view.stopped?.reason ?? '')) && (
       <Btn tone="wait" className={GO} disabled={busy} onClick={() => void act(() => api.resume(repo))}>재개</Btn>)}
     {switching}
   </>
@@ -444,7 +447,12 @@ export function OneshotSpec({ repo, onView }: { repo: string; onView?: (view: Sp
     </div>
   ) : null
   const stopCard = view.stopped && (
-    view.stopped.reason === 'confirm_requirements' && view.req_confirm ? (
+    view.stopped.reason === 'fake' && view.fake_review ? (
+      <OneshotFakeCard key={`${view.fake_review.head}-${view.fake_review.round}`}
+        repo={repo} fakeReview={view.fake_review} busy={busy} act={act}>
+        {switching}
+      </OneshotFakeCard>
+    ) : view.stopped.reason === 'confirm_requirements' && view.req_confirm ? (
       <OneshotConfirm key={view.req_confirm.asked} repo={repo} confirm={view.req_confirm} busy={busy} act={act}>
         {switching}
       </OneshotConfirm>
@@ -483,8 +491,17 @@ export function OneshotSpec({ repo, onView }: { repo: string; onView?: (view: Sp
     act(() => api.tell(repo, text, asked, turn, defect)),
     apply: () => act(() => api.applyTell(repo)) }
   const uiDesigning = view.stage === 'r2' && !!view.ui_run && !view.stopped
+  const tellBlocked = !!view.stop_policy?.decision_required
   const tell = (!view.working || uiDesigning) && TELLS.includes(view.stage) ? (
-    <div className="shrink-0 px-10 pt-4 pb-6 max-[1500px]:px-7 max-[560px]:px-4"><Tell view={view} {...told} /></div>
+    tellBlocked ? (view.stop_policy?.notice ? (
+      <div className="shrink-0 px-10 pt-4 pb-6 max-[1500px]:px-7 max-[560px]:px-4">
+        <p role="status" className="rounded-md border border-border bg-card px-4 py-3 text-[13px] text-muted-foreground">
+          {view.stop_policy.notice}
+        </p>
+      </div>
+    ) : null) : (
+      <div className="shrink-0 px-10 pt-4 pb-6 max-[1500px]:px-7 max-[560px]:px-4"><Tell view={view} {...told} /></div>
+    )
   ) : null
   if (ownerScreen) return <>{faulted}{backend}{budget}{needs}<Owner key={view.active_slice} repo={repo} view={view} busy={busy} act={act} />{tell}</>
   if (view.stopped) {
