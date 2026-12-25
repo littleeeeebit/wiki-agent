@@ -918,7 +918,7 @@
       "cc": 21
     },
     "tool/main/specs.py::_check": {
-      "cc": 88
+      "cc": 84
     },
     "tool/main/specs.py::edit": {
       "cc": 23
