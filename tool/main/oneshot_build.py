@@ -1973,6 +1973,13 @@ def _fix_merge_prompt(spec: dict, paused: dict, fix: dict, main: str, paths: lis
     )
 
 
+def _ensure_fix_main_synced(root: Path, raw: dict, fix: dict) -> None:
+    if (fix.get("merge") or {}).get("commit"):
+        _, why = _synced_main(root, raw)
+        if why:
+            raise ValueError(why)
+
+
 def resume_paused(repo, sid, *, resolve=False):
     with oneshot._lock, oneshot_slice.at(sid):
         raw = oneshot_spec.raw(repo)
@@ -1998,8 +2005,7 @@ def resume_paused(repo, sid, *, resolve=False):
                 return
             paused_stage = paused["stage"]
         root = Path(specs.channels.repo_for(repo))
-        if fix.get("merge", {}).get("commit"):
-            _synced_main(root, raw)
+        _ensure_fix_main_synced(root, raw, fix)
         merge_info = None
         if resolve and oneshot_fix.merge_head(specs.sh, Path(tree)):
             merge_info = oneshot_fix.prepare_conflict_merge(specs.sh, root, paused, fix)
@@ -2741,6 +2747,15 @@ def _cleanup(repo: str, s: dict, commit: str) -> list[str]:
     return notes
 
 
+def _dirty_summary(repo_path: Path) -> str:
+    rows = [line for line in specs.status(repo_path).stdout.splitlines() if line.strip()]
+    if not rows:
+        return ""
+    names = [line[3:].strip('"') if len(line) > 3 else line.strip() for line in rows]
+    extra = f" 외 {len(names) - 5}건" if len(names) > 5 else ""
+    return ", ".join(names[:5]) + extra
+
+
 def _forward(repo_path: Path, base: str) -> list[str]:
     """Local `main` to `origin/main`: fetch, then fast-forward the checked-out base or move its ref."""
 
@@ -2754,8 +2769,8 @@ def _forward(repo_path: Path, base: str) -> list[str]:
     if head.returncode == 0 and head.stdout.strip() == target:
         return []
     if specs.sh(["git", "branch", "--show-current"], repo_path, 30).stdout.strip() == base:
-        if specs.dirty(repo_path):
-            return [f"로컬 `{base}` 체크아웃에 커밋하지 않은 변경이 있다 — 동기화를 미룬다"]
+        if shown := _dirty_summary(repo_path):
+            return [f"로컬 `{base}` 체크아웃에 커밋하지 않은 변경이 있다 ({shown}) — 동기화를 미룬다"]
         specs.prepare_ff(repo_path, target)
         done = specs.sh(["git", "merge", "--ff-only", f"origin/{base}"], repo_path, 120)
         return [] if not done.returncode else [f"로컬 `{base}` 를 앞으로 옮기지 못했다 — {specs.said(done)}"]
