@@ -4,6 +4,7 @@ import remarkGfm from 'remark-gfm'
 import { Choices } from '@/components/Blocks'
 import { Btn, Zoom } from '@/components/Modal'
 import { Board } from '@/components/OneshotBoard'
+import { OneshotBudget } from '@/components/OneshotBudget'
 import { DevLock, Owner } from '@/components/OneshotMeasure'
 import { SwitchModels } from '@/components/OneshotModels'
 import { Calls, Leaked, Needs } from '@/components/OneshotNeeds'
@@ -395,7 +396,7 @@ export function OneshotSpec({ repo, onView }: { repo: string; onView?: (view: Sp
       {maintenance?.can_confirm_ready && <Btn tone="wait" className={GO} disabled={busy}
         onClick={() => void act(() => api.resume(repo, { confirm_ready: true, handoff_id: maintenance.handoff_id }))}>
         {maintenance.needs_server_update ? '서버 업데이트 없이 강제 재개' : '환경 조치 완료 · 재개'}</Btn>}
-    </> : !view.proposal?.blocks_resume && !['kind', 'rekind', 'fake', 'result_kept', 'design_input'].includes(view.stopped?.reason ?? '') && (
+    </> : !view.proposal?.blocks_resume && !['kind', 'rekind', 'fake', 'result_kept', 'design_input', 'budget'].includes(view.stopped?.reason ?? '') && (
       <Btn tone="wait" className={GO} disabled={busy} onClick={() => void act(() => api.resume(repo))}>재개</Btn>)}
     {switching}
   </>
@@ -423,6 +424,11 @@ export function OneshotSpec({ repo, onView }: { repo: string; onView?: (view: Sp
   const measureSheet = ownerScreen && view.stage === 'measure' && !view.working && !!view.measure?.plan
   const head = view.measure_secrets?.head ?? view.measure?.head ?? ''
   const inputs = view.measure_secrets?.inputs ?? view.measure?.plan?.inputs.filter(x => x.kind === 'secret') ?? []
+  const budget = view.budget ? (
+    <div className="shrink-0 px-10 pt-4 max-[1500px]:px-7 max-[560px]:px-4">
+      <OneshotBudget repo={repo} view={view} busy={busy} act={act} />
+    </div>
+  ) : null
   const needs = (view.needs?.length || view.secrets_kept?.length || inputs.length) ? (
     <div className="shrink-0 px-10 pt-4 max-[1500px]:px-7 max-[560px]:px-4">
       <Needs key={JSON.stringify([repo, source, head])} needs={view.needs ?? []} kept={view.secrets_kept ?? []}
@@ -467,13 +473,14 @@ export function OneshotSpec({ repo, onView }: { repo: string; onView?: (view: Sp
   const tell = (!view.working || uiDesigning) && TELLS.includes(view.stage) ? (
     <div className="shrink-0 px-10 pt-4 pb-6 max-[1500px]:px-7 max-[560px]:px-4"><Tell view={view} {...told} /></div>
   ) : null
-  if (ownerScreen) return <>{faulted}{backend}{needs}<Owner key={view.active_slice} repo={repo} view={view} busy={busy} act={act} />{tell}</>
+  if (ownerScreen) return <>{faulted}{backend}{budget}{needs}<Owner key={view.active_slice} repo={repo} view={view} busy={busy} act={act} />{tell}</>
   if (view.stopped) {
     return (
       <>{backend}<Track view={view} {...told} act={act} busy={busy} halt={<>
         {view.phone_owned?.length || unposted || leaked ? faulted : <Fault text={fault} />}
         <Halt title={STOP[view.stopped.reason] ?? view.stopped.reason} detail={view.stopped.detail}>{resume}</Halt>
         {view.stage === 'r3' && o.pc?.results ? <PcResults title="주인 화면 회차 — 통과" results={o.pc.results} /> : null}
+        {budget}
         {needs}
         {view.stage === 'pr' && <DevLock key={repo} view={view} />}
       </>} /></>
@@ -483,6 +490,7 @@ export function OneshotSpec({ repo, onView }: { repo: string; onView?: (view: Sp
     <>
       {faulted}
       {backend}
+      {budget}
       {needs}
       {idle && view.stage === 'r1' && view.sheet && o.r1 && (
         <Sheet key={`r1-${o.run}-${o.r1.round}-${view.brief?.source}`} gate="r1" text={view.sheet} items={view.items ?? []}

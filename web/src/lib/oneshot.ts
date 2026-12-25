@@ -254,10 +254,32 @@ export type Inflight = {
   moved?: number; doing?: string; wrote?: number; waiting?: string
 }
 
+export type BudgetGuide = {
+  why: string; what: string; models: string[]; usage: string
+  criteria: string; positive: string; negative: string
+}
+export type BudgetCategory = {
+  id: string; kind: 'agent' | 'pre_measure' | 'episode'; label: string; summary: string
+  estimated_usd: number; spent_usd: number; approved_usd?: number | null
+  estimated: boolean; estimated_calls: number; models: string[]; guide: BudgetGuide
+}
+export type BudgetView = {
+  slice: string; plan_fingerprint: string
+  status: 'free_only' | 'approved' | 'redesigning' | 'needs_approval' | 'budget_exhausted'
+  needs_approval: boolean; trigger: '' | 'new_plan' | 'budget_exhausted'; has_paid_eval: boolean
+  estimated_total_usd: number; approved_total_usd?: number | null; spent_total_usd: number
+  categories: BudgetCategory[]; guide: BudgetGuide; hints: { id: string; label: string }[]
+  redesign?: { status: string; direction: string; target_total_usd: number; hints: string[]; note: string } | null
+}
+export type BudgetApplyPayload = {
+  plan_fingerprint: string; budgets: Record<string, number>; hints: string[]; note: string
+}
+
 export type Inspection = { open: boolean; attached_to_measurement: boolean; head: string | null; url: string | null }
 export type SpecView = SpecSummary & {
   dev_lock?: { required: boolean; configured: boolean }
   design_review?: string | null
+  budget?: BudgetView | null
   /** Where the run's work turns go: the screen follows them as maintenance does. */
   worktree?: string
   /** The server's caps on a stage's tries. */
@@ -496,6 +518,8 @@ export const api = {
   clip: (repo: string, n: number, name: string) => `${base(repo)}/measure/${n}/clips/${encodeURIComponent(name)}`,
   rule: (repo: string, head: string, rulings: Record<string, { keep: Keep; note: string }>) =>
     post(`${base(repo)}/conflict`, { head, rulings }).then(answer),
+  budgetApply: (repo: string, body: BudgetApplyPayload) =>
+    post(`${base(repo)}/budget/apply`, body).then(answer),
 }
 
 // The stages in order. `talk` and `gate` wait for the owner; the rest run on their own.
@@ -528,6 +552,7 @@ export const stagesOf = <T extends { id: string; label: string }>(stages: readon
     .map((s) => ({ ...s, label: (cored(kinds) && CORE_LABELS[s.id]) || s.label }))
 export const STOP: Record<string, string> = {
   rescue: '조각 분리 대기',
+  budget: '예상 비용 견적서 승인 필요',
   maintenance: '유지보수 또는 환경 확인이 필요합니다',
   disk: '디스크 여유 공간이 부족하거나 비정상적인 대용량 쓰기가 감지되어 멈췄다',
   block: '모델 답을 쓸 수 없었다', restart: '서버가 다시 켜져 멈췄다', tests: '계약 테스트를 쓰지 못했다',
