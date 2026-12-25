@@ -65,6 +65,13 @@ HANGUL = re.compile(r"[ᄀ-ᇿ㄰-㆏가-힯]+")
 NOT_LATIN = re.compile(r"[^\W\d_A-Za-z]+")
 RECORD_SCHEMA = "action-record/1"
 RRF_K = 60
+CONTEXT_HEADER = "Routed closed-catalog guidance ("
+
+
+def has_context(text: str) -> bool:
+    """True when `text` already embeds a routed skill/tool guidance block."""
+
+    return CONTEXT_HEADER in (text or "")
 
 # Explicitly excluded deterministic paths — never enter the Jev routing catalog.
 EXCLUDED_DETERMINISTIC = frozenset((
@@ -265,16 +272,17 @@ def _hybrid_rank(hit_paths: list[str], catalog: list[dict]) -> dict[int, int]:
 
 
 def narrow(query: str, catalog: list[dict], *, k: int = MAX_SKILLS, repo: Path | None = None,
-           search_fn: Callable | None = None) -> list[dict]:
+           search_fn: Callable | None = None, query_en: str | None = None) -> list[dict]:
     """Narrow a closed catalog using `tool/search` BM25 tokenization plus optional daemon hits."""
 
     if not query.strip() or not catalog or k <= 0:
         return []
+    search_query = f"{query} {query_en}".strip() if query_en and query_en != query else query
     docs = [search.tokenize.terms(item.get("text") or item.get("description") or "") for item in catalog]
-    bm25_scores = _bm25(search.tokenize.terms(query), docs)
+    bm25_scores = _bm25(search.tokenize.terms(search_query), docs)
     positive = sorted(((i, s) for i, s in enumerate(bm25_scores) if s > 0), key=lambda pair: -pair[1])
     bm25_rank = {idx: rank for rank, (idx, _score) in enumerate(positive, start=1)}
-    hybrid_rank = _hybrid_rank(_hybrid_hits(query, repo, search_fn), catalog)
+    hybrid_rank = _hybrid_rank(_hybrid_hits(query_en or query, repo, search_fn), catalog)
     fused = []
     for idx, item in enumerate(catalog):
         score = (1.0 / (RRF_K + bm25_rank[idx]) if idx in bm25_rank else 0.0) + (
@@ -425,16 +433,34 @@ def score_candidates(point: str, query: str, candidates: list[dict], cfg: decisi
     return {**rec, "status": "routed", "selected": selected, "rejected": rejected}
 
 
+def _normalize_query(query: str, *, cancel=None, normalize: Callable | None = None,
+                     budget_seconds: float = NORMALIZE_SECONDS) -> str:
+    """Return an English rendering of `query` before BM25 narrowing when a normalizer is provided."""
+
+    if not query.strip() or not HANGUL.search(query) or normalize is None:
+        return query
+    try:
+        state_en, _ver = normalize({"prompt": query}, budget_seconds, cancel=cancel, mask=True)
+    except Exception:  # noqa: BLE001 — normalization failure leaves raw query for lexical/hybrid lookup
+        return query
+    translated = (state_en or {}).get("prompt") if isinstance(state_en, dict) else None
+    return translated.strip() if isinstance(translated, str) and translated.strip() else query
+
+
 def route_skills(query: str, repo: Path | None, *, cfg: decision.Config | None = None,
                  hub: Path | None = None, occasion: str = "", phase: str = "turn-0",
                  cancel=None, state_revision: str | None = None, search_fn: Callable | None = None,
-                 normalize: Callable | None = None, transport: Callable | None = None) -> dict:
+                 normalize: Callable | None = None, transport: Callable | None = None,
+                 query_en: str | None = None) -> dict:
     """Narrow tracked skills via local search and score them in one bounded Jev Noul call."""
 
     cfg = cfg or decision.config(repo)
+    if cfg.mode == "off":
+        return {**_empty_record(SKILL_POINT, [], cfg, occasion, phase), "reason": "mode_off"}
+    en = _normalize_query(query, cancel=cancel, normalize=normalize) if query_en is None else query_en
     catalog = skill_catalog(hub)
-    narrowed = narrow(query, catalog, k=MAX_SKILLS, repo=repo, search_fn=search_fn)
-    return score_candidates(SKILL_POINT, query, narrowed, cfg, occasion=occasion, phase=phase,
+    narrowed = narrow(query, catalog, k=MAX_SKILLS, repo=repo, search_fn=search_fn, query_en=en)
+    return score_candidates(SKILL_POINT, en or query, narrowed, cfg, occasion=occasion, phase=phase,
                             cancel=cancel, state_revision=state_revision, normalize=normalize,
                             transport=transport)
 
@@ -443,13 +469,17 @@ def route_tools(query: str, repo: Path | None, *, cfg: decision.Config | None = 
                 checks: dict[str, dict] | None = None, gate: str = "",
                 occasion: str = "", phase: str = "turn-0", cancel=None,
                 state_revision: str | None = None, search_fn: Callable | None = None,
-                normalize: Callable | None = None, transport: Callable | None = None) -> dict:
+                normalize: Callable | None = None, transport: Callable | None = None,
+                query_en: str | None = None) -> dict:
     """Narrow closed optional tools/checks/actions via local search and score them in one Noul call."""
 
     cfg = cfg or decision.config(repo)
+    if cfg.mode == "off":
+        return {**_empty_record(TOOL_POINT, [], cfg, occasion, phase), "reason": "mode_off"}
+    en = _normalize_query(query, cancel=cancel, normalize=normalize) if query_en is None else query_en
     catalog = tool_catalog(checks, gate=gate)
-    narrowed = narrow(query, catalog, k=MAX_TOOLS, repo=repo, search_fn=search_fn)
-    return score_candidates(TOOL_POINT, query, narrowed, cfg, occasion=occasion, phase=phase,
+    narrowed = narrow(query, catalog, k=MAX_TOOLS, repo=repo, search_fn=search_fn, query_en=en)
+    return score_candidates(TOOL_POINT, en or query, narrowed, cfg, occasion=occasion, phase=phase,
                             cancel=cancel, state_revision=state_revision, normalize=normalize,
                             transport=transport)
 
@@ -462,7 +492,7 @@ def render_context(skills_rec: dict | None, tools_rec: dict | None, *, phase: st
     if not skills and not tools:
         return ""
     label = "Turn-0 binding" if phase == "turn-0" else "mid-session appended context"
-    lines = [f"Routed closed-catalog guidance ({label}; top-level tools schema unchanged):"]
+    lines = [f"{CONTEXT_HEADER}{label}; top-level tools schema unchanged):"]
     for item in skills:
         where = f" (`{item['path']}`)" if item.get("path") else ""
         lines.append(f"- Skill `{item['name']}`{where} (p={item['p']:.2f})")
@@ -486,16 +516,18 @@ def bind_turn_context(query: str, repo: Path | None, *, log: tuple[str, str] | N
     """
 
     cfg = cfg or decision.config(repo)
-    if cfg.mode == "off" or not query.strip():
+    if cfg.mode == "off" or not query.strip() or has_context(query):
         return "", {"skills": None, "tools": None, "cache_safe": True, "mutates_tools_schema": False}
 
     def run_both() -> tuple[dict, dict]:
+        # Normalize Korean prompts once before BM25 narrowing for both catalogs.
+        en = _normalize_query(query, cancel=cancel, normalize=normalize)
         s_rec = route_skills(query, repo, cfg=cfg, occasion=occasion, phase=phase, cancel=cancel,
                              state_revision=state_revision, search_fn=search_fn,
-                             normalize=normalize, transport=transport)
+                             normalize=normalize, transport=transport, query_en=en)
         t_rec = route_tools(query, repo, cfg=cfg, checks=checks, gate=gate, occasion=occasion,
                             phase=phase, cancel=cancel, state_revision=state_revision,
-                            search_fn=search_fn, normalize=normalize, transport=transport)
+                            search_fn=search_fn, normalize=normalize, transport=transport, query_en=en)
         if log is not None and keep is not None:
             keep(log, {**s_rec, "applied": cfg.mode == "active"})
             keep(log, {**t_rec, "applied": cfg.mode == "active"})

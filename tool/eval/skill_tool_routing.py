@@ -126,7 +126,7 @@ def _score_thresholds(point: str, labelled: list[dict], no: float, yes: float) -
         "recall": round(recall, 4),
         "f1": round(f1, 4),
         "accuracy": round(acc, 4),
-        "wilson_95": wilson([(float(tp + tn), float(total))], 0.95) if total else None,
+        "wilson_95": wilson([(1.0, 1.0)] * (tp + tn) + [(0.0, 1.0)] * (fp + fn), 0.95) if total else None,
         "false_drop_rate": round(fn / (tp + fn), 4) if (tp + fn) else 0.0,
         "false_inject_rate": round(fp / (fp + tn), 4) if (fp + tn) else 0.0,
     }

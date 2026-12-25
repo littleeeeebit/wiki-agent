@@ -350,3 +350,114 @@ def test_offline_eval_script_fits_thresholds_and_restricts_output_dir(tmp_path):
         assert fit["best"]["no"] < fit["best"]["yes"]
         assert fit["best"]["f1"] == 1.0
     assert report["telemetry"]["cache"]["read_tokens"] == 900
+    assert report["points"]["work.files"]["fit"]["best"]["wilson_95"]["n"] == 3
+    assert report["points"]["skill.route"]["fit"]["best"]["wilson_95"]["n"] == 2
+    assert report["points"]["tool.route"]["fit"]["best"]["wilson_95"]["n"] == 2
+
+
+# -- Round 1 regressions (F1-F4) ------------------------------------------------
+
+
+def test_empty_done_spec_does_not_crash_routing_or_start_state(tmp_path, monkeypatch):
+    monkeypatch.setattr(decisions, "LOGS", tmp_path / "actions")
+    monkeypatch.setattr(decisions, "hosted", lambda repo, model: _cfg("off"))
+    spec = {"repo": "r", "id": "s", "rev": 1, "goal": "Add feature", "out": [], "done": [],
+            "grounds": {}, "decisions": [], "history": []}
+    run = SimpleNamespace(turn="t1", halt=threading.Event(), chat=SimpleNamespace(model="claude:default"),
+                          routed=False)
+    assert decisions.mid_session_context(spec, tmp_path, run, "hello") == "hello"
+    state = decisions.start_state(spec)
+    assert state["specification"]["command"] == ""
+    assert decisions._gate_of(spec) == ""
+
+
+def test_fix_turn_and_already_routed_context_never_route_twice(tmp_path, monkeypatch):
+    monkeypatch.setattr(decisions, "LOGS", tmp_path / "actions")
+    monkeypatch.setattr(decisions.knowledge, "english", _english_or_fail)
+    stand_in = NoulStandIn({"dashboard-design": 0.95, "evidence_search": 0.9})
+    monkeypatch.setattr(decisions, "transport", stand_in)
+    monkeypatch.setattr(decisions, "hosted", lambda repo, model: _cfg("active"))
+    spec = {"repo": "r", "id": "s", "rev": 1, "goal": "g", "out": [], "done": ["pytest"],
+            "grounds": {}, "decisions": [], "history": []}
+    run_routed = SimpleNamespace(turn="t2", halt=threading.Event(), chat=SimpleNamespace(model="claude:default"),
+                                 routed=True)
+    # Shadow/active fix turn already routed by loop.fix_turn: run.routed suppresses a second call.
+    assert decisions.mid_session_context(spec, tmp_path, run_routed, "fix dashboard layout") == "fix dashboard layout"
+    assert stand_in.requests == []
+
+    # Already-embedded guidance block also suppresses re-routing even when run.routed is False.
+    run_plain = SimpleNamespace(turn="t3", halt=threading.Event(), chat=SimpleNamespace(model="claude:default"),
+                                routed=False)
+    already = "fix body\n\nRouted closed-catalog guidance (mid-session appended context; top-level tools schema unchanged):\n- Skill `dashboard-design`"
+    assert decisions.mid_session_context(spec, tmp_path, run_plain, already) == already
+    assert stand_in.requests == []
+    text, meta = skill_tool_router.bind_turn_context(
+        already, tmp_path, log=("r", "s"), cfg=_cfg("active"), keep=decisions.keep,
+        normalize=decisions.normalized, transport=stand_in, search_fn=lambda q, r: [],
+    )
+    assert text == "" and meta["skills"] is None and stand_in.requests == []
+
+
+def test_loop_told_forwards_routed_flag_to_turn(tmp_path, monkeypatch):
+    from main import loop as loops
+
+    seen: list[bool] = []
+    monkeypatch.setattr(loops, "turn", lambda lp, sp, p, t, *, routed=False: (seen.append(routed), "ok")[1])
+    lp = SimpleNamespace(born="", repo="r", sid="s", halt=threading.Event(), refused=False)
+    plan_spec = {"id": "s", "repo": "r", "planning": {"phase": "draft"}}
+    assert loops.told(lp, plan_spec, tmp_path, "fix", routed=True) == "ok"
+    assert seen == [True]
+
+
+def test_korean_prompts_normalize_before_bm25_narrowing_and_normalize_once(tmp_path, monkeypatch):
+    monkeypatch.setattr(decisions, "LOGS", tmp_path / "actions")
+    translations = {
+        "대시보드 레이아웃 정리": "clean up dashboard layout",
+        "기존 결정 기록 검색": "search existing decision records",
+        "대시보드 레이아웃과 기존 결정 기록 검색": "dashboard layout and search existing decision records",
+    }
+    norm_calls: list[str] = []
+
+    def fake_normalize(state, seconds, *, cancel=None, mask=True):
+        out = {}
+        for k, v in state.items():
+            if isinstance(v, str) and v in translations:
+                norm_calls.append(v)
+                out[k] = translations[v]
+            else:
+                out[k] = v
+        return out, "tr:1"
+
+    stand_in = NoulStandIn({"dashboard-design": 0.94, "evidence_search": 0.92})
+    s_rec = skill_tool_router.route_skills(
+        "대시보드 레이아웃 정리", None, cfg=_cfg("active"),
+        search_fn=lambda q, r: [], normalize=fake_normalize, transport=stand_in,
+    )
+    assert s_rec["status"] == "routed"
+    assert [s["name"] for s in s_rec["selected"]] == ["dashboard-design"]
+
+    t_rec = skill_tool_router.route_tools(
+        "기존 결정 기록 검색", None, cfg=_cfg("active"),
+        search_fn=lambda q, r: [], normalize=fake_normalize, transport=stand_in,
+    )
+    assert t_rec["status"] == "routed"
+    assert [t["name"] for t in t_rec["selected"]] == ["evidence_search"]
+
+    norm_calls.clear()
+    text, _meta = skill_tool_router.bind_turn_context(
+        "대시보드 레이아웃과 기존 결정 기록 검색", None, log=("proj", "ko"), cfg=_cfg("active"),
+        keep=decisions.keep, normalize=fake_normalize, transport=stand_in, search_fn=lambda q, r: [],
+    )
+    assert "dashboard-design" in text and "evidence_search" in text
+    assert norm_calls == ["대시보드 레이아웃과 기존 결정 기록 검색"]
+
+
+def test_fit_thresholds_wilson_reports_actual_sample_count():
+    items = [{"id": f"p{i}", "p": 0.9, "label": 1} for i in range(10)] + [
+        {"id": f"n{i}", "p": 0.1, "label": 0} for i in range(10)
+    ]
+    fit = eval_script.fit_thresholds("skill.route", items)
+    assert fit["fitted"] is True
+    w = fit["best"]["wilson_95"]
+    assert w["n"] == 20 and w["value"] == 1.0
+    assert w["low"] > 0.80, f"expected 20-sample Wilson lower bound > 0.80, got {w}"

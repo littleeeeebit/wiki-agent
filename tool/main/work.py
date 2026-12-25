@@ -789,6 +789,7 @@ class Run:
         self.wake = threading.Condition()
         self.diff_base: str | None = None
         self.report_at: dict | None = None
+        self.routed = False
 
     def reply(self, text):
         return self.chat.say(text, self.halt)

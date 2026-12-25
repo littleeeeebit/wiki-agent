@@ -568,15 +568,22 @@ def record_turn_usage(spec: dict | None, run, meta: dict, provider: str, failed:
     )
 
 
+def _gate_of(spec: dict | None) -> str:
+    done = (spec or {}).get("done") or ()
+    return str(done[0]) if done else ""
+
+
 def mid_session_context(spec: dict | None, repo: Path | None, run, text: str) -> str:
     """Cache-safe mid-session skill/tool routing appended to user message text; never mutates `tools=` or `system=`."""
 
-    if spec is None or repo is None:
+    if spec is None or repo is None or getattr(run, "routed", False) or skill_tool_router.has_context(text):
         return text
     cfg = hosted(repo, getattr(run.chat, "model", None))
+    if cfg.mode == "off":
+        return text
     routed, _ = skill_tool_router.bind_turn_context(
         text, repo, log=(spec["repo"], spec["id"]), cfg=cfg, checks=registered(repo),
-        gate=spec["done"][0], cancel=run.halt, occasion=f"turn:{run.turn}",
+        gate=_gate_of(spec), cancel=run.halt, occasion=f"turn:{run.turn}",
         phase="mid-session", state_revision=revision(spec), keep=keep, note=note, run=run,
         normalize=normalized, transport=transport,
     )
@@ -720,7 +727,7 @@ def start_state(spec: dict | None) -> dict:
         return {}
     grounds = spec["grounds"]
     return {"task": "An agent is about to start work on this specification.",
-            "specification": {"goal": spec["goal"], "command": spec["done"][0],
+            "specification": {"goal": spec["goal"], "command": _gate_of(spec),
                               "acceptance_criteria": spec["done"][1:], "out_of_scope": spec["out"],
                               "decisions": [d["what"] for d in spec["decisions"]],
                               "grounds": {"pages": grounds.get("pages", []), "files": grounds.get("files", []),
@@ -758,7 +765,7 @@ def start_turn(path: Path, run, text: str) -> tuple[str | None, str, str]:
     text += file_filter.first(spec, repo, path, pick.cfg, cancel=run.halt, occasion=f"start:{run.turn}", run=run)
     routed, _ = skill_tool_router.bind_turn_context(
         spec["goal"], repo, log=(spec["repo"], spec["id"]), cfg=pick.cfg,
-        checks=registered(repo), gate=spec["done"][0], cancel=run.halt,
+        checks=registered(repo), gate=_gate_of(spec), cancel=run.halt,
         occasion=f"start:{run.turn}", phase="turn-0", state_revision=revision(spec),
         keep=keep, note=note, run=run, normalize=normalized, transport=transport,
     )
@@ -853,7 +860,7 @@ def extra_check(repo: Path, path: Path, run, spec: dict) -> tuple[bool, str]:
         return True, ""  # The declared round and final owners already cover this repository.
     checked = (spec.get("validation") or {}).get("round") or {}
     already = checked.get("commands", []) if checked.get("head") == (spec.get("gate") or {}).get("head") else []
-    gate = spec["done"][0]
+    gate = _gate_of(spec)
     pick = choose("specs.check", lambda: [c for c in check_offer(repo, gate) if c["id"] == "none" or c["args"]["cmd"] not in already],
                   lambda: {"task": "The required gate passed; the server may run one registered check more "
                                    "before it opens the pull request.",
@@ -931,7 +938,7 @@ def fix_turn(loop, spec: dict, repo: Path, path: Path, n: int, head: str, findin
     routed, _ = skill_tool_router.bind_turn_context(
         "\n".join(f["head"] for f in findings) if findings else text, repo,
         log=(spec["repo"], spec["id"]), cfg=cfg, checks=registered(repo),
-        gate=spec["done"][0], cancel=loop.halt, occasion=f"fix:{n}:{head}",
+        gate=_gate_of(spec), cancel=loop.halt, occasion=f"fix:{n}:{head}",
         phase="mid-session", state_revision=revision(spec), keep=keep,
         normalize=normalized, transport=transport,
     )

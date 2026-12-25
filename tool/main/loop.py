@@ -1085,7 +1085,7 @@ def own(loop: Loop, **fields) -> dict | None:
         return specs.update(loop.repo, loop.sid, **fields)
 
 
-def told(loop: Loop, spec: dict, path: Path, text: str) -> str | None:
+def told(loop: Loop, spec: dict, path: Path, text: str, *, routed: bool = False) -> str | None:
     """A repair turn of the work cell (`turn`) — review, gate, merge conflict,
     local verification — held to its test cleanup (`sweep.held`)."""
 
@@ -1093,7 +1093,7 @@ def told(loop: Loop, spec: dict, path: Path, text: str) -> str | None:
     if loop.born and born(spec) != loop.born:   # another task made under this ID since: not this loop's to repair
         return None
     if spec.get("planning"):    # a plan's revision writes documents only
-        return turn(loop, spec, path, text)
+        return turn(loop, spec, path, text, routed=routed)
 
     def follow(t: str) -> str | None:
         # Each turn reads the spec again, for the cell it names. A provider that cut a turn of this
@@ -1101,7 +1101,7 @@ def told(loop: Loop, spec: dict, path: Path, text: str) -> str | None:
         if loop.refused:
             raise RuntimeError("A response was blocked by our safety systems earlier in this repair; "
                                "nothing more is sent to that provider")
-        return turn(loop, specs.load(loop.repo, loop.sid) or spec, path, t)
+        return turn(loop, specs.load(loop.repo, loop.sid) or spec, path, t, routed=routed)
 
     mine = loop.born or born(spec)
 
@@ -1117,7 +1117,7 @@ def told(loop: Loop, spec: dict, path: Path, text: str) -> str | None:
                       (specs.load(loop.repo, loop.sid) or spec).get("cleanup_owed", ""))
 
 
-def turn(loop: Loop, spec: dict, path: Path, text: str) -> str | None:
+def turn(loop: Loop, spec: dict, path: Path, text: str, *, routed: bool = False) -> str | None:
     """One turn of the work cell, as a person's turn would run: every write it
     asks for waits on a person. Its final answer; `None` when stopped.
 
@@ -1155,6 +1155,7 @@ def turn(loop: Loop, spec: dict, path: Path, text: str) -> str | None:
             return None
         from . import oneshot_switch  # it imports `oneshot_spec`, which imports this module's neighbours
         lead, took = oneshot_switch.carried(spec, include_omm=not omm_header.has_header(text))   # a oneshot whose build model changed: the handoff, once
+        run.routed = routed
         work.begin(path, run.chat, lead + text, release, run)
         took()
     except BaseException:
@@ -2252,7 +2253,7 @@ def corrected(loop: Loop, spec: dict, repo: Path, path: Path) -> bool:
     for attempt in range(2):
         cut = False
         try:
-            answer = told(loop, spec, path, text)
+            answer = told(loop, spec, path, text, routed=True)
             if answer is None:
                 return False
             # Revised requirements invalidate the old review; do not restore it.
