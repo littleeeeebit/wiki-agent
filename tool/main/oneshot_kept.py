@@ -24,7 +24,8 @@ from .oneshot_chapter_engine import newest
 from .oneshot_eval_view import SMOKE_DONE, SMOKE_KEYS, evaluation_view
 from .oneshot_evidence_files import committed as committed
 from .oneshot_evidence_files import MAX_CLIP, MAX_CLIPS, plain, staged, strict, written
-from .oneshot_measurement_evidence import measured, next_mode, owner_approval, pre_latest, pre_passes, ready_for_review
+from .oneshot_measurement_evidence import (measured, next_mode, owner_approval, pre_latest, pre_passes,
+                                           ready_for_review, slice_pre_measures)
 
 CLIPS = {".wav": "audio/wav", ".mp3": "audio/mpeg", ".m4a": "audio/mp4", ".ogg": "audio/ogg", ".opus": "audio/ogg",
          ".flac": "audio/flac", ".mp4": "video/mp4", ".webm": "video/webm"}
@@ -487,7 +488,7 @@ def pre_view(spec, plan, head, has):
     key = f"{spec['repo']}:{active}" if active else spec["repo"]
     live = gate_resources.PRE_LIVE.get(key)
     out = []
-    for entry in (plan or {}).get("pre_measure", []):
+    for entry in slice_pre_measures(spec, plan):
         run = latest.get(entry["id"])
         row = {"id": entry["id"], "run": run,
                "missing": [k for k in entry["env"] if not has(spec, {"env": k, "kind": "secret"})]}
