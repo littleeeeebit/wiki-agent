@@ -382,8 +382,9 @@ def test_protection_failure_outweighs_halt_and_keeps_masked_reason(candidate, mo
 
     def watch(*args, **kwargs):
         nonlocal disk
+        extra = {"max_local_amplification_bytes": 100} if trip == "amplification" else {}
         disk = disk_watch(*args, **kwargs, disk_usage_fn=lambda path: usage, net_bytes_fn=lambda: 0,
-                          orphan_tmp_bytes=10)
+                          orphan_tmp_bytes=10, **extra)
         return disk
 
     def gate(cmd, tree, halt, *, log, **kw):
@@ -396,6 +397,8 @@ def test_protection_failure_outweighs_halt_and_keeps_masked_reason(candidate, mo
         elif trip == "owner_data" and halted:
             halt.flag()
         elif halted:
+            if trip == "amplification":
+                write(log.parent, "dup-weights.safetensors", "x" * 200)
             usage.free = 0 if trip == "disk_floor" else 50 * 1024**3
             disk.poll()
         stopped = halt.is_set()

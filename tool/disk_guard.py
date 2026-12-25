@@ -127,8 +127,9 @@ class DiskWatch:
             if (net := _counter(self.net_bytes())) is not None:
                 self._net_token, self.net_before = net
                 self._net_last = self.net_before
+            floor = min(self.large_file_bytes, self.orphan_tmp_bytes, max(1, self.max_local_amplification_bytes // 4))
             for path, info in _files(roots):
-                if info.st_size >= min(self.large_file_bytes, self.orphan_tmp_bytes):
+                if info.st_size >= floor:
                     self.baseline[path] = _stamp(info)
                 for root in self.hf_roots:
                     if path.is_relative_to(root) and len(parts := path.relative_to(root).parts) > 1:
@@ -165,6 +166,27 @@ class DiskWatch:
         with self._poll_lock:
             self._poll()
 
+    def _nonstandard_changed(self) -> list[tuple[Path, os.stat_result, int]]:
+        floor = min(self.orphan_tmp_bytes, max(1, self.max_local_amplification_bytes // 4))
+        out = []
+        for path, info in _files(self._roots()):
+            before = self.baseline.get(path, (0, 0))[0]
+            if info.st_size >= floor and info.st_size > before and not self._standard(path):
+                out.append((path, info, info.st_size - before))
+        return out
+
+    def _check_amplification(self, total: int, net_delta: int) -> tuple[str, str]:
+        if total - net_delta < self.max_local_amplification_bytes:
+            return "", ""
+        grown = self._nonstandard_changed()
+        local = sum(delta for _, _, delta in grown)
+        amp = min(total, local) - net_delta
+        if amp < self.max_local_amplification_bytes:
+            return "", ""
+        top = sorted(grown, key=lambda item: item[1].st_size, reverse=True)[:5]
+        paths = "; ".join(f"{p} ({_size(s.st_size)})" for p, s, _ in top)
+        return "amplification", f"다운로드를 제외한 로컬 디스크 쓰기가 과도하다: {_size(amp)} — {paths}"
+
     def _poll(self) -> None:
         if not self._started or self.tripped and self.tripped[0] == "disk_floor":
             return
@@ -188,11 +210,7 @@ class DiskWatch:
                 self.net_before = None   # a restarted proxy cannot account for this window's earlier downloads
                 return
             self._net_last = count
-            amp = total - (count - self.net_before)
-            if amp >= self.max_local_amplification_bytes:
-                top = sorted(self._changed().items(), key=lambda item: item[1].st_size, reverse=True)[:5]
-                paths = "; ".join(f"{p} ({_size(s.st_size)})" for p, s in top)
-                kind, why = "amplification", f"다운로드를 제외한 로컬 디스크 쓰기가 과도하다: {_size(amp)} — {paths}"
+            kind, why = self._check_amplification(total, count - self.net_before)
         if kind:
             self.tripped = kind, why
             if kind == "disk_floor":
@@ -212,7 +230,15 @@ class DiskWatch:
                 if len(parts) >= 4 and parts[0] == "hub" and parts[1].startswith("models--") \
                         and parts[2] in {"blobs", "snapshots"}:
                     return True
+                if len(parts) >= 2 and parts[0] == "xet":
+                    return True
         return False
+
+    def _same_volume(self, a: Path, b: Path) -> bool:
+        try:
+            return self.drive_key(a) == self.drive_key(b)
+        except OSError:
+            return True
 
     def _digest(self, path: Path, stat, full=False):
         key = path, _stamp(stat), full
@@ -230,6 +256,24 @@ class DiskWatch:
                 raise OSError("file changed during hashing")
             self._hashes[key] = digest.digest()
         return self._hashes[key]
+
+    def _classify_copy(self, path: Path, stat, item: dict, existing: dict) -> tuple[dict | None, dict | None]:
+        near = None
+        for old, before in existing.items():
+            if _same_inode(stat, before) or not self._same_volume(path, old):
+                continue
+            if stat.st_size == before.st_size:
+                try:
+                    if self._digest(path, stat) == self._digest(old, before) \
+                            and self._digest(path, stat, True) == self._digest(old, before, True):
+                        return {**item, "original": str(old)}, None
+                except OSError:
+                    continue
+            if near is None and path.suffix.lower() in WEIGHT_SUFFIXES and stat.st_size >= self.near_copy_min_bytes \
+                    and not self._standard(path) and (old.suffix.lower() in WEIGHT_SUFFIXES or self._standard(old)) \
+                    and 0.90 * before.st_size <= stat.st_size <= 1.10 * before.st_size:
+                near = {**item, "original": str(old)}
+        return None, near
 
     def audit(self) -> dict:
         result = {"tripped": self.tripped, "duplicates": [], "near_copies": [], "cache_pollution": [], "orphan_temps": []}
@@ -251,27 +295,13 @@ class DiskWatch:
                         and (root / parts[0] not in self.hf_existing or stat.st_size >= self.near_copy_min_bytes):
                     result["cache_pollution"].append(item)
                     break
-            duplicate, near = False, None
             if any(_same_inode(stat, before) for before in existing.values()):
                 existing[path] = stat
                 continue
-            for old, before in existing.items():
-                if _same_inode(stat, before):
-                    continue
-                if stat.st_size == before.st_size:
-                    try:
-                        if self._digest(path, stat) == self._digest(old, before) \
-                                and self._digest(path, stat, True) == self._digest(old, before, True):
-                            result["duplicates"].append({**item, "original": str(old)})
-                            duplicate = True
-                            break
-                    except OSError:
-                        continue
-                if near is None and path.suffix.lower() in WEIGHT_SUFFIXES and stat.st_size >= self.near_copy_min_bytes \
-                        and not self._standard(path) and (old.suffix.lower() in WEIGHT_SUFFIXES or self._standard(old)) \
-                        and 0.90 * before.st_size <= stat.st_size <= 1.10 * before.st_size:
-                    near = {**item, "original": str(old)}
-            if not duplicate and near is not None:
+            dup, near = self._classify_copy(path, stat, item, existing)
+            if dup is not None:
+                result["duplicates"].append(dup)
+            elif near is not None:
                 result["near_copies"].append(near)
             existing[path] = stat
         return result
@@ -292,5 +322,6 @@ def reason(result: dict) -> str:
         for item in result.get(key, []):
             original = f" ← {item['original']}" if item.get("original") else ""
             found.append(f"{label}: {item['path']} ({_size(item['size'])}){original}")
-    return ("; ".join(found) + ". 이미 저장된 대형 가중치는 디스크에 사본을 복제하지 말고 원본에서 직접 로드하세요. "
+    return ("; ".join(found) + ". 같은 볼륨에 이미 저장된 대형 가중치는 디스크에 사본을 중복 복제하지 말고 원본에서 직접 로드하세요"
+            "(느린 HDD에서 빠른 SSD로의 1회성 이전은 예외). "
             "임시 `.tmp`/`.part`/`.incomplete` 파일은 종료 전 정리하세요. 캐시 크기 상한이나 자동 퇴거는 추가하지 마세요.") if found else ""

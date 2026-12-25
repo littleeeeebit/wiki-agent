@@ -37,6 +37,8 @@ def test_poll_subtracts_downloads_and_enforces_headroom(tmp_path, net, drop, kin
                                 floor_min_drop_bytes=5, max_local_amplification_bytes=100,
                                 on_trip=lambda *args: trips.append(args)).start()
     try:
+        if drop >= 100 and kind != "disk_floor":
+            (tmp_path / "local.bin").write_bytes(b"x" * drop)
         downloaded[0], free[0] = net, 1000 - drop
         guard.poll()
         assert (guard.tripped or (None,))[0] == kind
@@ -69,9 +71,10 @@ def test_start_below_floor_requires_a_drop_but_critical_space_does_not(tmp_path)
 
 def test_floor_stays_armed_after_amplification_while_the_build_turn_finishes(tmp_path):
     free, trips = [1000], []
-    with disk_guard.DiskWatch([], tmp_path, disk_usage_fn=lambda _: SimpleNamespace(free=free[0]),
+    with disk_guard.DiskWatch([tmp_path], tmp_path, disk_usage_fn=lambda _: SimpleNamespace(free=free[0]),
                               net_bytes_fn=lambda: 0, min_free_bytes=20, critical_free_bytes=10,
                               max_local_amplification_bytes=100, on_trip=lambda kind, _: trips.append(kind)) as guard:
+        (tmp_path / "dup.safetensors").write_bytes(b"x" * 200)
         free[0] = 800
         guard.poll()
         guard.poll()
@@ -344,7 +347,7 @@ def test_measurement_disk_guard_routes_stops_and_build_failures(at_measure, monk
         value = real(*args, **kwargs)
         into = args[4].with_name(args[4].stem + "-listen.raw") if kind == "sibling_audit" else args[4]
         into.mkdir(exist_ok=True)
-        (into / f"{KEY}.tmp").write_bytes(b"x" * 20)
+        (into / f"{KEY}.tmp").write_bytes(b"x" * (200 if kind == "amplification" else 20))
         if kind not in {"audit", "sibling_audit"}:
             free[0] = 1 if kind == "disk_floor" else 800
             guards[0].poll()
@@ -451,9 +454,11 @@ def test_default_counter_subtracts_downloads_and_still_detects_local_amplificati
     with disk_guard.DiskWatch([tmp_path], tmp_path, disk_usage_fn=lambda _: SimpleNamespace(free=free[0]),
                               min_free_bytes=20, critical_free_bytes=10,
                               max_local_amplification_bytes=100) as guard:
+        (tmp_path / "dl.bin").write_bytes(b"x" * 150)
         free[0], downloaded[0] = 850, 650
         guard.poll()
         assert guard.tripped is None
+        (tmp_path / "local-copy.bin").write_bytes(b"y" * 150)
         free[0] = 700
         guard.poll()
         assert guard.tripped[0] == "amplification"
@@ -482,6 +487,8 @@ def test_all_volumes_and_missing_roots_are_monitored_once(tmp_path, kind):
         if kind == "disk_floor":
             free["C"] = 1
         else:
+            (tree / "d.bin").write_bytes(b"a" * 70)
+            (hf / "c.bin").write_bytes(b"b" * 80)
             free.update(D=930, C=920)
             downloaded[0] = 20
         guard.poll()
@@ -562,7 +569,7 @@ def test_current_episode_sibling_paths_are_in_amplification_and_exit_audit(tmp_p
         sibling = tmp_path / "m2-head-listen.raw"
         sibling.mkdir()
         target = sibling / ("weights.incomplete" if kind == "temp" else "copy.safetensors")
-        target.write_bytes(b"x" * 60 if kind == "temp" else source.read_bytes())
+        target.write_bytes(b"x" * 120 if kind == "temp" else source.read_bytes())
         free[0] = 800
         guard.poll()
         assert str(target) in guard.tripped[1]
@@ -791,6 +798,8 @@ def test_unavailable_auxiliary_roots_do_not_disable_available_volumes(tmp_path, 
                               drive_key_fn=drive, net_bytes_fn=lambda: 0, min_free_bytes=20,
                               critical_free_bytes=10, max_local_amplification_bytes=100) as guard:
         assert guard._started and guard.free_before == {tree: 1000}
+        if kind == "amplification":
+            (tree / "dup.bin").write_bytes(b"x" * 150)
         free[0] = 1 if kind == "disk_floor" else 850
         guard.poll()
         assert guard.tripped[0] == kind and tree in guard.free_before
@@ -868,3 +877,67 @@ def test_real_auto_then_owner_measurements_accept_identical_large_outputs(at_mea
                 previous.append(kept)
     assert len(guards) == 2 and not any(g._thread.is_alive() for g in guards)
     assert len(sent) == turns and not o().get("fix")
+
+
+def test_unwatched_drive_drop_does_not_trip_amplification_but_keeps_floor(tmp_path):
+    """Unproxied downloads outside watched roots (e.g. Node https.get to runtime dir) or other host writes never
+    falsely trip amplification, while the host disk floor remains enforced."""
+    free, trips = [1000], []
+    with disk_guard.DiskWatch([tmp_path], tmp_path, disk_usage_fn=lambda _: SimpleNamespace(free=free[0]),
+                              net_bytes_fn=lambda: 0, min_free_bytes=20, critical_free_bytes=10,
+                              max_local_amplification_bytes=100, on_trip=lambda *a: trips.append(a)) as guard:
+        free[0] = 500
+        guard.poll()
+        assert guard.tripped is None and not trips
+        free[0] = 5
+        guard.poll()
+        assert guard.tripped[0] == "disk_floor" and len(trips) == 1
+
+
+def test_unproxied_standard_hf_downloads_do_not_trip_amplification(tmp_path):
+    hf = tmp_path / "hf"
+    blobs = hf / "hub" / "models--demo" / "blobs"
+    xet = hf / "xet" / "chunks"
+    blobs.mkdir(parents=True)
+    xet.mkdir(parents=True)
+    free = [1000]
+    with disk_guard.DiskWatch([tmp_path], tmp_path, hf_roots=[hf],
+                              disk_usage_fn=lambda _: SimpleNamespace(free=free[0]),
+                              net_bytes_fn=lambda: 0, min_free_bytes=20, critical_free_bytes=10,
+                              max_local_amplification_bytes=100, orphan_tmp_bytes=10) as guard:
+        (blobs / "sha256-model").write_bytes(b"a" * 200)
+        (xet / "chunk-0").write_bytes(b"b" * 200)
+        free[0] = 600
+        guard.poll()
+        assert guard.tripped is None
+        bad = hf / "converted-weights" / "copy.safetensors"
+        bad.parent.mkdir(parents=True)
+        bad.write_bytes(b"c" * 150)
+        free[0] = 450
+        guard.poll()
+        assert guard.tripped[0] == "amplification" and str(bad) in guard.tripped[1]
+
+
+def test_cross_volume_hdd_to_ssd_staging_is_not_flagged_as_duplicate(tmp_path):
+    hdd, ssd = tmp_path / "D-hdd", tmp_path / "C-ssd"
+    hdd.mkdir()
+    ssd.mkdir()
+    payload = b"w" * 200
+    (hdd / "qwen3vl_32b.safetensors").write_bytes(payload)
+
+    def drive(path):
+        return "D" if path.is_relative_to(hdd) else "C"
+
+    with disk_guard.DiskWatch([hdd, ssd], ssd, disk_usage_fn=lambda _: SimpleNamespace(free=1000),
+                              net_bytes_fn=lambda: None, drive_key_fn=drive, min_free_bytes=20,
+                              critical_free_bytes=10, large_file_bytes=50, near_copy_min_bytes=100,
+                              orphan_tmp_bytes=10) as guard:
+        staged = ssd / "qwen3vl_32b.safetensors"
+        staged.write_bytes(payload)
+        first = guard.audit()
+        assert not first["duplicates"] and not first["near_copies"]
+        same_vol_copy = ssd / "qwen3vl_32b_dup.safetensors"
+        same_vol_copy.write_bytes(payload)
+        second = guard.audit()
+        assert [x["path"] for x in second["duplicates"]] == [str(same_vol_copy)]
+        assert second["duplicates"][0]["original"] == str(staged)
