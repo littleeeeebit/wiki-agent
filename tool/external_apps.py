@@ -12,7 +12,10 @@ import threading
 import time
 import uuid
 
-import psutil
+try:
+    import psutil
+except ImportError:
+    psutil = None
 
 from common.paths import RAW
 import gpu_queue
@@ -185,14 +188,15 @@ def _own_protected_pids() -> set[int]:
     """PIDs of this app, its ancestors/descendants, and any active GPU queue holder."""
 
     protected: set[int] = {os.getpid()}
-    try:
-        me = psutil.Process(os.getpid())
-        for ancestor in me.parents():
-            protected.add(ancestor.pid)
-        for child in me.children(recursive=True):
-            protected.add(child.pid)
-    except (psutil.Error, OSError):
-        pass
+    if psutil is not None:
+        try:
+            me = psutil.Process(os.getpid())
+            for ancestor in me.parents():
+                protected.add(ancestor.pid)
+            for child in me.children(recursive=True):
+                protected.add(child.pid)
+        except (psutil.Error, OSError):
+            pass
     grants = gpu_queue.home() / "grants"
     if grants.is_dir():
         for path in grants.glob("*.json"):
@@ -286,6 +290,8 @@ def group_apps(processes: list[dict], vram_by_pid: dict[int, int] | None = None,
 def snapshot_apps() -> list[dict]:
     """Read live processes, dedicated VRAM usage, and window titles into grouped app entries."""
 
+    if psutil is None:
+        return []
     procs = []
     for proc in psutil.process_iter(["pid", "ppid", "name", "exe", "memory_info"]):
         try:
@@ -327,6 +333,8 @@ def _post_wm_close(pids: set[int]) -> int:
 
 
 def _wait_exited(pids: set[int], seconds: float) -> set[int]:
+    if psutil is None:
+        return set(pids)
     deadline = time.monotonic() + max(0.0, seconds)
     remaining = set(pids)
     while remaining and time.monotonic() < deadline:
@@ -337,6 +345,8 @@ def _wait_exited(pids: set[int], seconds: float) -> set[int]:
 
 
 def _force_kill(pids: set[int]) -> None:
+    if psutil is None:
+        return
     for pid in pids:
         try:
             psutil.Process(pid).terminate()
