@@ -65,33 +65,79 @@ def _add_fix_owners(sh, tree, spec, owners):
                 owners.setdefault(name, set()).add(target)
 
 
+def _module_tokens(design: dict, slice_row: dict) -> list[list[str]]:
+    def words(text: str) -> list[str]:
+        parts = re.findall(r"[A-Z]?[a-z0-9]+|[A-Z]+(?=[A-Z][a-z]|$)", text)
+        return [p.casefold() for p in parts if p]
+
+    by_id = {it["id"]: it for sec in ("modules", "api") for it in design.get(sec) or []
+             if isinstance(it, dict) and it.get("id")}
+    labels = [*(slice_row.get("modules") or []), *str(slice_row.get("title") or "").split(" · ")]
+    for mid in slice_row.get("modules") or []:
+        if item := by_id.get(mid):
+            labels.append(str(item.get("name") or item.get("does") or ""))
+    return [tok for label in labels if (tok := words(str(label)))]
+
+
+def _matches_tokens(path: str, token_lists: list[list[str]]) -> bool:
+    stem = PurePosixPath(path).stem
+    tokens = [p.casefold() for p in re.findall(r"[A-Z]?[a-z0-9]+|[A-Z]+(?=[A-Z][a-z]|$)", stem) if p]
+    for label in token_lists:
+        if any(tokens[i:i + len(label)] == label for i in range(len(tokens) - len(label) + 1)):
+            return True
+    return False
+
+
+def _unscoped_rescued_core(spec: dict, s: dict, globs: list[str]) -> bool:
+    rescue = (spec.get("oneshot") or {}).get("rescue") or {}
+    return bool(rescue) and s.get("id") == rescue.get("core") and not globs
+
+
+def _core_file_matches(name: str, own_tokens: list[list[str]], other_tokens: list[list[str]]) -> bool:
+    return _matches_tokens(name, own_tokens) and not _matches_tokens(name, other_tokens)
+
+
+def _owned_commit_names(sh, tree, spec, s, commit, globs) -> list[str]:
+    names = (git(sh, tree, "ls-tree", "-rz", "--name-only", commit) if globs else
+             git(sh, tree, "diff", "--name-only", "--diff-filter=AM", "--no-renames", "-z", commit + "^", commit))
+    raw = [n for n in names.split("\0") if n and not n.startswith(("docs/", ".wiki/", ".github/"))]
+    if globs:
+        return [n for n in raw if any(PurePosixPath(n).full_match(p) for p in globs)]
+    if not _unscoped_rescued_core(spec, s, globs):
+        return raw
+    o = spec.get("oneshot") or {}
+    design = o.get("design") or {}
+    own = _module_tokens(design, s)
+    others = [t for row in o.get("slices") or [] if row.get("id") != s["id"] for t in _module_tokens(design, row)]
+    return [n for n in raw if _core_file_matches(n, own, others)]
+
+
 def ownership(sh, tree, spec):
     """Index exact contract files and committed module sources, excluding shared project metadata."""
     owners = {}
     for s in oneshot_slice.merged(spec):
         commit = s["merge"]["commit"]
         globs = patterns(sh, tree, s)
-        names = (git(sh, tree, "ls-tree", "-rz", "--name-only", commit) if globs else
-                 git(sh, tree, "diff", "--name-only", "--diff-filter=AM", "--no-renames", "-z", commit + "^", commit))
-        for name in names.split("\0"):
-            if not name or name.startswith(("docs/", ".wiki/", ".github/")):
-                continue
-            if not globs or any(PurePosixPath(name).full_match(p) for p in globs):
-                owners.setdefault(name, set()).add(s["id"])
+        for name in _owned_commit_names(sh, tree, spec, s, commit, globs):
+            owners.setdefault(name, set()).add(s["id"])
         for name in s.get("contract") or []:
             owners.setdefault(name, set()).add(s["id"])
     _add_fix_owners(sh, tree, spec, owners)
     return owners
 
 
+def _case_files(s: dict) -> set[str]:
+    return {str(c[2]) for c in s.get("cases") or [] if isinstance(c, list) and len(c) >= 3 and c[2]}
+
+
 def _shared_runner_files(s: dict) -> set[str]:
     """Runner/config files declared on a merged slice that later slices share when wiring new tests."""
     out = {str(n) for n in s.get("runner_config") or [] if n}
     runner = str(s.get("runner") or "")
-    if runner:
-        for name in s.get("contract") or []:
-            if name and name in runner:
-                out.add(name)
+    mapped = _case_files(s)
+    for name in s.get("contract") or []:
+        if name and ((runner and name in runner) or (name not in mapped and oneshot_slice.is_build_config(name))):
+            out.add(name)
     return out
 
 

@@ -173,7 +173,15 @@ def slice_rows(rows, owner, modules, graph):
 
 
 def destination(rows, deps):
-    # Rows are in dependency order, including S10 and later.
+    # Match `oneshot_slice._core_tests` (PR #670): place a test on the earliest slice whose
+    # available modules (own + transitive `depends_on`) satisfy every module `deps` names.
+    # Fall back to the first matching slice when a shared file spans unrelated sibling slices.
+    modules = {m for row in rows.values() for m in row["modules"]}
+    required = deps.intersection(modules)
+    if required:
+        available = oneshot_slice.available_modules(list(rows.values()))
+        if owner := next((sid for sid, ready in available.items() if required <= ready), None):
+            return owner
     return next((sid for sid, row in rows.items() if deps.intersection(row["modules"])), "S1")
 
 

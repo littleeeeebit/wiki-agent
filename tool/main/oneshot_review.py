@@ -170,12 +170,19 @@ def review_text(spec: dict, head: str, how: str, rules: dict | None = None) -> s
              "part of the approved design is below; the whole design stays in the committed design files: "
              f"{', '.join(oneshot_spec.design_files(o))}.\n\n" if slice_ else "")
     where = "the slice base" if slice_ else "the base commit"
+    empty_diff_note = (
+        "\n\nNote: `slice_base..HEAD` has zero changes because the builder reports this slice is already "
+        "implemented on `main`. Inspect the actual files in the checkout for every module and requirement of "
+        "this slice. Refuse with concrete P1 findings if anything is missing or incomplete; approve only if "
+        "the existing code at HEAD genuinely satisfies every requirement of this slice."
+        if slice_ and head == oneshot_slice.base(spec) else ""
+    )
     return (f"Review HEAD `{head}` of this repository's {built} build.\n\n" + scope +
             f"The approved design:\n\n{json.dumps(design, ensure_ascii=False)}\n\nThe requirements:\n\n"
             f"{json.dumps(reqs, ensure_ascii=False)}\n\nThe environment profile and the stack:\n\n"
             f"{environment(o)}\n\nThe pinned contract tests, unchanged since "
             f"`{seen.get('tests_head', '')}`: {', '.join(seen.get('contract') or [])}.\n\nThe whole diff from {where} "
-            f"`{oneshot_slice.base(spec)}` to HEAD: {how}.\n" + measured_text(seen, head)
+            f"`{oneshot_slice.base(spec)}` to HEAD: {how}.\n" + measured_text(seen, head) + empty_diff_note
             + earlier_text(seen.get("reviews") or []) + answers_text(seen) + rulings_text(seen) + "\n"
             + ROUNDS_PROMPT.replace("{kinds}", ", ".join(kinds_of(o))) + rules_text(rules or {}))
 

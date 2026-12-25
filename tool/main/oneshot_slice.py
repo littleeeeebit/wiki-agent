@@ -47,6 +47,19 @@ STATUS = {"tests": "active", "build": "active", "measure": "measure", "review": 
 LANE: contextvars.ContextVar[str] = contextvars.ContextVar("oneshot_slice_lane", default="")
 
 
+BUILD_CONFIG_NAMES = frozenset({
+    "build.gradle", "build.gradle.kts", "settings.gradle", "settings.gradle.kts",
+    "gradle.properties", "gradlew", "gradlew.bat",
+    "Cargo.toml", "Cargo.lock", "package.json", "pyproject.toml", "pytest.ini",
+})
+
+
+def is_build_config(path: str) -> bool:
+    name = path.rsplit("/", 1)[-1]
+    return (name in BUILD_CONFIG_NAMES or path == ".config/nextest.toml"
+            or name.startswith(("vitest.config.", "jest.config.")))
+
+
 def lane() -> str:
     """The lane the current thread runs in: a slice id, `screen`, or empty for the run's own record."""
 
@@ -338,17 +351,24 @@ def loop_excluded(runs: list[dict], number: int = 0, branch: str = "") -> str:
     return ""
 
 
+def _newest_field(parts: list[dict], key: str):
+    for s in sorted(parts, key=lambda row: float((row.get("merge") or {}).get("at") or 0), reverse=True):
+        val = s.get(key)
+        if val:
+            return val
+    return ""
+
+
 def screen_record(spec: dict) -> dict:
     """The screen lane's state built from every merged slice (and merged fix): the newest merged slice's
     `tests_head`, the union of their contract files and pinned cases, and one pin per merged slice against the
     squash commit on `main` its files live at."""
 
     parts = merged_parts(spec)
-    newest = max(parts, key=lambda s: float((s.get("merge") or {}).get("at") or 0), default={})
-    gate = newest.get("gate")
+    gate = _newest_field(parts, "gate")
     return {"branch": "oneshot-initial", "base": "", "head": "", "synced": "",
-            "tests_head": newest.get("tests_head") or "", "contract": _union(parts, "contract"),
-            "cases": _union_cases(parts), "pins": _pins(parts), "runner": newest.get("runner") or "",
+            "tests_head": _newest_field(parts, "tests_head"), "contract": _union(parts, "contract"),
+            "cases": _union_cases(parts), "pins": _pins(parts), "runner": _newest_field(parts, "runner"),
             "gate": gate.get("command", "") if isinstance(gate, dict) else (gate or "")}
 
 

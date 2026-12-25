@@ -24,7 +24,8 @@ from pathlib import Path
 INDEXES = (".wiki/corpus.json", ".wiki/graph.json")
 HARVESTED = (".wiki/decisions/", ".wiki/memory/")
 STAMP = ".wiki/.sync"
-HOOK_FILES = (*INDEXES, STAMP)
+HUSH_IGNORE = ".wiki/.gitignore"
+HOOK_FILES = (*INDEXES, STAMP, HUSH_IGNORE)
 RECEIPT = "wiki-indexes.json"
 _STAMP_VALUE = re.compile(r"\d+(?:\.\d+)?")
 
@@ -142,19 +143,33 @@ def sync_stamp(repo: Path, name: str) -> bool:
     return bool(_STAMP_VALUE.fullmatch(text))
 
 
+def hush_ignore(repo: Path, name: str) -> bool:
+    """`name` is `.wiki/.gitignore` holding only `trajectory.jsonl` written by `tool/trajectory.py:hush`."""
+    if name != HUSH_IGNORE:
+        return False
+    file = Path(repo) / name
+    try:
+        if file.is_symlink() or not file.is_file() or file.stat().st_size > 64:
+            return False
+        text = file.read_text(encoding="utf-8").strip()
+    except (OSError, UnicodeDecodeError):
+        return False
+    return text == "trajectory.jsonl"
+
+
 def hook_file(repo: Path, name: str) -> bool:
-    """`name` is a Stop-hook generated index (matching its receipt) or `.wiki/.sync` timestamp."""
-    return rebuilt(repo, name) or sync_stamp(repo, name)
+    """`name` is a Stop-hook generated index (matching its receipt), `.wiki/.sync`, or `.wiki/.gitignore`."""
+    return rebuilt(repo, name) or sync_stamp(repo, name) or hush_ignore(repo, name)
 
 
 def hook_row(repo: Path, line: str) -> bool:
-    """A `git status --porcelain` row (v1, or v2 with `-z`) that is only the
-    hook's rebuilt index or `.wiki/.sync` timestamp, not staged."""
+    """A `git status --porcelain` row (v1, or v2 with `-z`) that is only a
+    hook-generated index, `.wiki/.sync` timestamp, or `.wiki/.gitignore`, not staged."""
     if line[:3] == " M ":
         return hook_file(repo, line[3:].strip('"'))
     if line[:3] == "?? ":
-        return sync_stamp(repo, line[3:].strip('"'))
+        return hook_file(repo, line[3:].strip('"'))
     if line.startswith("? "):
-        return sync_stamp(repo, line[2:].strip('"'))
+        return hook_file(repo, line[2:].strip('"'))
     fields = line.split(" ", 8)
     return line.startswith("1 .M ") and len(fields) == 9 and hook_file(repo, fields[8])
