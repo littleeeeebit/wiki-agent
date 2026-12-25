@@ -56,7 +56,7 @@ function BudgetCard({ repo, budget, busy, act }: { repo: string; budget: BudgetV
   const sameAll = budget.categories.every((c) => Math.abs(parsedBudgets[c.id] - c.estimated_usd) <= TOL)
   const topUpOnly = budget.trigger === 'budget_exhausted' && !hasHintsOrNote
     && submittedTotal > budget.spent_total_usd + TOL
-    && budget.categories.every((c) => c.kind === 'agent' || (
+    && budget.categories.every((c) => (
       parsedBudgets[c.id] >= c.spent_usd
       && (!(c.spent_usd > 0 && c.approved_usd != null && c.spent_usd >= c.approved_usd - TOL)
         || parsedBudgets[c.id] > c.spent_usd + TOL)
@@ -97,14 +97,28 @@ function BudgetCard({ repo, budget, busy, act }: { repo: string; budget: BudgetV
             {badge.label}
           </span>
           <span className="font-mono text-[12px] text-muted-foreground tabular-nums">
-            예상 {fmtUsd(budget.estimated_total_usd)} · 사용 {fmtUsd(budget.spent_total_usd)}
-            {budget.approved_total_usd != null && ` · 승인 ${fmtUsd(budget.approved_total_usd)}`}
+            {budget.categories.length === 0
+              ? '유료 평가 없음 ($0.00)'
+              : (
+                <>
+                  예상 {fmtUsd(budget.estimated_total_usd)} · 사용 {fmtUsd(budget.spent_total_usd)}
+                  {budget.approved_total_usd != null && ` · 승인 ${fmtUsd(budget.approved_total_usd)}`}
+                </>
+              )}
           </span>
         </button>
         <Btn tone="ghost" onClick={() => setOpen((v) => !v)}>{open ? '접기' : '견적서 보기'}</Btn>
       </div>
 
-      {open && (
+      {open && budget.categories.length === 0 && (
+        <div className="mt-3 border-t border-border pt-3">
+          <p className="rounded-md bg-secondary/60 px-3 py-2 text-[13px] text-muted-foreground">
+            이번 조각은 유료 LLM이나 외부 유료 API 호출 없이 무료 검사로만 진행됩니다. 별도 비용 승인이 필요하지 않습니다.
+          </p>
+        </div>
+      )}
+
+      {open && budget.categories.length > 0 && (
         <div className="mt-4 flex flex-col gap-4 border-t border-border pt-4">
           {budget.needs_approval && (
             <p role="alert" className="rounded-md bg-wait/10 px-3 py-2 text-[13px]">

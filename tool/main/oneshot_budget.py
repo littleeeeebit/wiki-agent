@@ -30,7 +30,7 @@ def view_of(spec: dict) -> dict:
 def approve_for_test(spec: dict, plan: dict, *, extra_usd: float = 100.0) -> dict:
     """Helper for runner unit tests whose fixtures assume an already-approved budget."""
     bv = oneshot_budget_view.build_view(spec, plan)
-    if not bv:
+    if not bv or not bv["categories"]:
         return {}
     budgets = {c["id"]: round(float(c["estimated_usd"]) + extra_usd, 2) for c in bv["categories"]}
     return {
@@ -88,8 +88,6 @@ def _validate_budgets(raw_budgets: dict[str, float], cats: list[dict]) -> dict[s
 
 
 def _cat_is_top_up_ok(c: dict, val: float) -> bool:
-    if c["kind"] == "agent":
-        return True
     if val < c["spent_usd"]:
         return False
     app = c.get("approved_usd")
@@ -135,28 +133,34 @@ class BudgetApply(BaseModel):
     note: str = ""
 
 
+def _apply_context(repo: str, body: BudgetApply) -> tuple[dict, dict, list[str], str, dict[str, float]]:
+    spec = oneshot_spec.spec_of(repo)
+    if spec["oneshot"].get("working"):
+        raise HTTPException(409, "진행 중인 작업이 끝난 뒤에 견적서를 적용할 수 있습니다.")
+    bv = oneshot_budget_view.build_view(spec)
+    if not bv:
+        raise HTTPException(409, "적용할 평가 계획(`.wiki/measure.json`)이 아직 없습니다.")
+    if not bv["categories"]:
+        raise HTTPException(409, "이번 조각에는 승인·조정할 유료 평가 항목이 없습니다.")
+    if body.plan_fingerprint != bv["plan_fingerprint"]:
+        raise HTTPException(409, "평가 계획이 그 사이 바뀌었습니다 — 새로고침해 새 견적서를 확인하세요.")
+    hints = [h for h in body.hints if h in HINT_LABELS]
+    if len(hints) != len(body.hints):
+        raise HTTPException(400, "알 수 없는 방향 선택 항목이 포함되어 있습니다.")
+    note = body.note.strip()
+    if len(note) > 500:
+        raise HTTPException(400, "메모는 500자 이하로 적어 주세요.")
+    return spec, bv, hints, note, _validate_budgets(body.budgets, bv["categories"])
+
+
 @router.post("/api/oneshot/spec/{repo}/budget/apply")
 @oneshot_spec.on_displayed_lane
 def apply_budget(repo: str, body: BudgetApply) -> dict:
     redesign_prompt = ""
     resume_measure = False
     with oneshot._lock:
-        spec = oneshot_spec.spec_of(repo)
+        spec, bv, hints, note, budgets = _apply_context(repo, body)
         o = spec["oneshot"]
-        if o.get("working"):
-            raise HTTPException(409, "진행 중인 작업이 끝난 뒤에 견적서를 적용할 수 있습니다.")
-        bv = oneshot_budget_view.build_view(spec)
-        if not bv:
-            raise HTTPException(409, "적용할 평가 계획(`.wiki/measure.json`)이 아직 없습니다.")
-        if body.plan_fingerprint != bv["plan_fingerprint"]:
-            raise HTTPException(409, "평가 계획이 그 사이 바뀌었습니다 — 새로고침해 새 견적서를 확인하세요.")
-        hints = [h for h in body.hints if h in HINT_LABELS]
-        if len(hints) != len(body.hints):
-            raise HTTPException(400, "알 수 없는 방향 선택 항목이 포함되어 있습니다.")
-        note = body.note.strip()
-        if len(note) > 500:
-            raise HTTPException(400, "메모는 500자 이하로 적어 주세요.")
-        budgets = _validate_budgets(body.budgets, bv["categories"])
         submitted_total = round(sum(budgets.values()), 2)
         saved = dict(o.get("budget") or {})
         was_budget_stop = (o.get("stopped") or {}).get("reason") == "budget" and o.get("stage") == "measure"

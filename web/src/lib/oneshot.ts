@@ -259,7 +259,7 @@ export type BudgetGuide = {
   criteria: string; positive: string; negative: string
 }
 export type BudgetCategory = {
-  id: string; kind: 'agent' | 'pre_measure' | 'episode'; label: string; summary: string
+  id: string; kind: 'pre_measure' | 'episode'; label: string; summary: string
   estimated_usd: number; spent_usd: number; approved_usd?: number | null
   estimated: boolean; estimated_calls: number; models: string[]; guide: BudgetGuide
 }

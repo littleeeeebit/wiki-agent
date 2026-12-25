@@ -28,18 +28,26 @@ def _paid_plan(*, threshold=0.8, pre_usd=2.25, pre_calls=150, include_pre=True, 
     metrics = [
         {"id": "local_ok", "what": "로컬 검증 통과", "unit": "", "requirements": ["R2"], "calls": [],
          "cost_tier": "free_local", "pass": {"op": "==", "value": True}},
+        {"id": "portal_ok", "what": "계정 포털 접속", "unit": "", "requirements": ["R1"], "calls": ["X5"],
+         "pass": {"op": "==", "value": True}},
+        {"id": "sync_ok", "what": "로컬 Wi-Fi 동기화", "unit": "", "requirements": ["R1"], "calls": ["X6"],
+         "pass": {"op": "==", "value": True}},
+        {"id": "trace_ok", "what": "셀프 호스팅 트레이스 기록", "unit": "", "requirements": ["R1"], "calls": ["X8"],
+         "pass": {"op": "==", "value": True}},
     ]
     episodes = [
         {"id": "local_ep", "what": "로컬 GPU 실행", "metrics": ["local_ok"], "minutes": 5},
+        {"id": "portal_ep", "what": "계정 포털 및 로컬 동기화", "metrics": ["portal_ok", "sync_ok"], "minutes": 5},
+        {"id": "tracing_ep", "what": "Docker 셀프 호스팅 트레이스", "metrics": ["trace_ok"], "minutes": 5},
     ]
     if include_paid_ep:
         metrics.append({
-            "id": "llm_score", "what": "추천 품질 점수", "unit": "점", "requirements": ["R1"], "calls": ["X1"],
-            "cost_tier": "paid_external", "pass": {"op": ">=", "value": threshold},
+            "id": "llm_score", "what": "추천 품질 점수", "unit": "점", "requirements": ["R1"], "calls": ["X1", "X2"],
+            "pass": {"op": ">=", "value": threshold},
         })
         episodes.append({
             "id": "paid_ep", "what": "외부 LLM 품질 평가", "metrics": ["llm_score"], "minutes": 5,
-            "estimated_usd": 1.25, "estimated_calls": 10, "models": ["gemini-3.5-flash-lite"],
+            "estimated_calls": 10,
             "why": "무료 테스트로 문장 품질을 재기 어렵습니다.",
             "positive": "추천 점수가 기준 이상이면 통과합니다.",
             "negative": "기준 미달이나 반복 오류가 나오면 수정합니다.",
@@ -83,8 +91,22 @@ def _setup_budget_world(ns, plan, *, active="S3", pre_req="R29", s3_reqs=("R1", 
         {"id": pre_req, "text": "골든셋 품질"},
     ]
     original["oneshot"]["design"]["outside"] = [
-        {"id": "X1", "target": "Gemini API", "does": "llm", "failure": "stop", "depends_on": ["R1"]},
-        {"id": "X10", "target": "OpenAI RAG Eval", "does": "eval", "failure": "stop", "depends_on": [pre_req]},
+        {"id": "X1", "target": "Gemini API", "does": "paid LLM completion", "failure": "stop", "depends_on": ["R1"],
+         "needs": [{"id": "N1", "kind": "secret", "env": "GEMINI_API_KEY", "what": "Gemini API 키"}]},
+        {"id": "X2", "target": "PublicCatalogApi", "does": "무료 API 중계 서버로 공개 카탈로그 조회",
+         "failure": "stop", "depends_on": ["R1"],
+         "needs": [{"id": "N2", "kind": "secret", "env": "PUBLIC_CATALOG_KEY", "what": "공개 API 키"}]},
+        {"id": "X5", "target": "MunicipalPortal", "does": "사용자 계정으로 도서관 포털 조회",
+         "failure": "stop", "depends_on": ["R1"],
+         "needs": [{"id": "N5", "kind": "account", "what": "도서관 회원 계정"}]},
+        {"id": "X6", "target": "LanPeerSync", "does": "같은 Wi-Fi 로컬 HTTP 동기화",
+         "failure": "stop", "depends_on": ["R1"], "needs": []},
+        {"id": "X8", "target": "SelfHostedTracing", "does": "Docker에서 셀프 호스팅 중인 OTLP 트레이스 서버",
+         "failure": "stop", "depends_on": ["R1"],
+         "needs": [{"id": "N6", "kind": "secret", "env": "TRACE_PUBLIC_KEY", "what": "셀프 호스팅 트레이스 공개 키"},
+                   {"id": "N7", "kind": "secret", "env": "TRACE_SECRET_KEY", "what": "셀프 호스팅 트레이스 비밀 키"}]},
+        {"id": "X10", "target": "OpenAI RAG Eval", "does": "OpenAI API evaluation", "failure": "stop", "depends_on": [pre_req],
+         "needs": [{"id": "N10", "kind": "secret", "env": "OPENAI_API_KEY", "what": "OpenAI API 키"}]},
     ]
     original["oneshot"]["design"]["modules"] = [
         {"id": "M1", "name": "Recommender", "contract": "recommend()", "does": "llm", "stores": "",
@@ -119,7 +141,7 @@ def _setup_budget_world(ns, plan, *, active="S3", pre_req="R29", s3_reqs=("R1", 
     return tree, head
 
 
-def test_seven_item_guide_and_free_only_slice_isolation(project):  # noqa: F811
+def test_seven_item_guide_and_free_only_slice_isolation(project, monkeypatch):  # noqa: F811
     plan = _paid_plan()
     _setup_budget_world(project, plan, active="S3")
     with oneshot_slice.at("S3"):
@@ -127,26 +149,40 @@ def test_seven_item_guide_and_free_only_slice_isolation(project):  # noqa: F811
         assert bv is not None and bv["has_paid_eval"] is True
         assert bv["needs_approval"] is True and bv["trigger"] == "new_plan"
         cat_ids = [c["id"] for c in bv["categories"]]
-        assert "agent" in cat_ids
+        assert "agent" not in cat_ids  # coding-agent cost must never appear
         assert "pre_measure:rag-evaluation" in cat_ids
         assert "episode:paid_ep" in cat_ids
         assert "episode:local_ep" not in cat_ids  # free local episode hidden
+        assert "episode:portal_ep" not in cat_ids  # account-only portal & LAN sync hidden
+        assert "episode:tracing_ep" not in cat_ids  # self-hosted Docker tracing hidden
+        paid_ep = next(c for c in bv["categories"] if c["id"] == "episode:paid_ep")
+        assert paid_ep["models"] == ["Gemini API"]  # free public catalog API excluded
         for key in ("why", "what", "models", "usage", "criteria", "positive", "negative"):
             assert bv["guide"][key]
         assert "0.8점 이상" in bv["guide"]["criteria"]
 
-    # S4 with only free local episode -> no paid approval needed and S3 estimate does not leak.
+    # S4 with only free local episode -> free_only, no paid items, apply returns 409.
     free_plan = _paid_plan(include_pre=False, include_paid_ep=False)
     _setup_budget_world(project, free_plan, active="S4")
+    monkeypatch.setattr(budget, "_load_plan", lambda spec: free_plan)
     with oneshot_slice.at("S4"):
         bv4 = budget.build_view(oneshot_spec.spec_of(REPO), free_plan)
-        assert bv4 is None or (bv4["has_paid_eval"] is False and bv4["needs_approval"] is False)
+        assert bv4 is not None and bv4["status"] == "free_only"
+        assert bv4["categories"] == [] and bv4["estimated_total_usd"] == 0.0 and bv4["spent_total_usd"] == 0.0
+        assert bv4["has_paid_eval"] is False and bv4["needs_approval"] is False
         assert budget.problem(oneshot_spec.spec_of(REPO), free_plan) == ""
+        resp = _client().post(f"/api/oneshot/spec/{REPO}/budget/apply", json={
+            "plan_fingerprint": bv4["plan_fingerprint"], "budgets": {}, "hints": [], "note": "",
+        })
+        assert resp.status_code == 409
 
 
 def test_optional_estimate_fields_preserved_by_measure_plan():
     plan = _paid_plan()
-    checked = oneshot_measure_plan.episodes_of(plan["episodes"], ["local_ok", "llm_score"])
+    plan["episodes"][-1].update(estimated_usd=1.25, models=["gemini-3.5-flash-lite"])
+    checked = oneshot_measure_plan.episodes_of(
+        plan["episodes"], [m["id"] for m in plan["metrics"]],
+    )
     paid_ep = next(e for e in checked if e["id"] == "paid_ep")
     assert paid_ep["estimated_usd"] == 1.25
     assert paid_ep["estimated_calls"] == 10
@@ -276,7 +312,7 @@ def test_raw_vs_checked_fingerprint_exact_cap_pass_stuck_redesign_and_resume(pro
         if m["id"] == "llm_score":
             m.pop("cost_tier", None)
     checked_metrics, _ = oneshot_measure_plan.metrics_of(
-        raw_plan, {"R1", "R2", "R29"}, {"X1", "X10"}, {"id": "S3", "requirements": ["R1", "R29"]},
+        raw_plan, {"R1", "R2", "R29"}, {"X1", "X2", "X5", "X6", "X8", "X10"}, {"id": "S3", "requirements": ["R1", "R29"]},
     )
     checked_episodes = oneshot_measure_plan.episodes_of(raw_plan["episodes"], [m["id"] for m in checked_metrics])
     checked_plan = {**raw_plan, "metrics": checked_metrics, "episodes": checked_episodes}
@@ -293,6 +329,9 @@ def test_raw_vs_checked_fingerprint_exact_cap_pass_stuck_redesign_and_resume(pro
         assert bv_raw["plan_fingerprint"] == bv_chk["plan_fingerprint"]
         assert [c["id"] for c in bv_raw["categories"]] == [c["id"] for c in bv_chk["categories"]]
         assert "episode:paid_ep" in [c["id"] for c in bv_raw["categories"]]
+        assert "episode:tracing_ep" not in [c["id"] for c in bv_chk["categories"]]
+        assert "episode:portal_ep" not in [c["id"] for c in bv_chk["categories"]]
+        assert "agent" not in [c["id"] for c in bv_chk["categories"]]
 
         # Simulate a "budget" stop at measure stage -> approving invokes budget_resume.
         oneshot_spec.saved(REPO, oneshot={"stage": "measure", "stopped": {"reason": "budget", "detail": "승인 대기"}})
