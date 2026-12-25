@@ -14,7 +14,7 @@ import json
 import re
 from pathlib import Path
 
-from . import oneshot_eval_view, oneshot_measurement_evidence, oneshot_slice
+from . import oneshot_eval_view, oneshot_measure_scope, oneshot_measurement_evidence, oneshot_slice
 
 PLAN_FILE = ".wiki/measure.json"
 HINT_LABELS = {
@@ -283,7 +283,7 @@ def _fingerprint_payload(spec: dict, plan: dict) -> dict:
     pre = [_norm_pre_fp(e) for e in oneshot_measurement_evidence.slice_pre_measures(spec, plan) if _pre_is_paid(spec, e)]
     eps = [
         _norm_ep_fp(spec, o, plan, ep, metrics_by_id)
-        for ep in plan.get("episodes") or []
+        for ep in oneshot_measure_scope.slice_episodes(spec, plan)
         if _is_paid_episode(spec, o, plan, ep, metrics_by_id)
     ]
     return {"pre_measure": pre, "episodes": eps}
@@ -443,7 +443,7 @@ def _categories(spec: dict, plan: dict) -> list[dict]:
         if _pre_is_paid(spec, entry)
     ]
     metrics_by_id = {m["id"]: m for m in plan.get("metrics") or [] if isinstance(m, dict) and m.get("id")}
-    for ep in plan.get("episodes") or []:
+    for ep in oneshot_measure_scope.slice_episodes(spec, plan):
         if _is_paid_episode(spec, o, plan, ep, metrics_by_id):
             ep_metrics = [metrics_by_id[mid] for mid in ep.get("metrics") or [] if mid in metrics_by_id]
             cats.append(_episode_cat(spec, o, plan, ep, ep_metrics))
@@ -515,8 +515,26 @@ def _is_exhausted(
     return total_over or any(_cat_exhausted(o, c, app_budgets, target_category=target_category) for c in categories)
 
 
+def _effective_approved(spec: dict, saved: dict, fp: str, categories: list[dict]) -> dict | None:
+    approved = saved.get("approved")
+    if approved and approved.get("plan_fingerprint") == fp:
+        return approved
+    s = oneshot_slice.current(spec)
+    if s.get("resume_slice"):
+        paused = oneshot_slice.find(spec, str(s["resume_slice"]))
+        p_app = (paused.get("budget") or {}).get("approved") or {}
+        if p_app:
+            p_budgets = p_app.get("budgets") or {}
+            if p_app.get("plan_fingerprint") == fp or (
+                categories and p_app.get("total_usd") and all(c["id"] in p_budgets for c in categories)
+            ):
+                return {**p_app, "plan_fingerprint": fp}
+    return approved
+
+
 def _status_of(
     o: dict, saved: dict, categories: list[dict], fp: str, *, target_category: str | None = None,
+    approved_override: dict | None = None,
 ) -> tuple[str, bool, str, float, float]:
     spent_total = round(sum(c["spent_usd"] for c in categories), 4)
     est_total = round(sum(c["estimated_usd"] for c in categories), 2)
@@ -524,7 +542,7 @@ def _status_of(
         return "redesigning", False, "", est_total, spent_total
     if not categories:
         return "free_only", False, "", 0.0, 0.0
-    approved = saved.get("approved") or {}
+    approved = (saved.get("approved") if approved_override is None else approved_override) or {}
     if not approved or approved.get("plan_fingerprint") != fp:
         return "needs_approval", True, "new_plan", est_total, spent_total
     if _is_exhausted(o, approved, categories, spent_total, target_category):
@@ -544,10 +562,10 @@ def build_view(spec: dict, plan: dict | None = None, *, target_category: str | N
     fp = plan_fingerprint(spec, plan)
     o = oneshot_slice.reading(spec)
     saved = o.get("budget") or {}
+    approved = _effective_approved(spec, saved, fp, cats)
     status, needs_approval, trigger, est_total, spent_total = _status_of(
-        o, saved, cats, fp, target_category=target_category,
+        o, saved, cats, fp, target_category=target_category, approved_override=approved or {},
     )
-    approved = saved.get("approved")
     approved_budgets = (approved or {}).get("budgets") or {}
     same_fp = bool(approved and approved.get("plan_fingerprint") == fp)
     rows = [{**c, "approved_usd": approved_budgets.get(c["id"]) if same_fp else None} for c in cats]
