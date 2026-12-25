@@ -1364,3 +1364,96 @@ def test_landed_squash_merge_advances_design_head_for_later_slices_and_leak_scan
     s2_tree = Path(s2["worktree"])
     with oneshot_slice.at("S2"):
         assert oneshot_needs.leaked(s2_tree, oneshot_spec.spec_of(REPO), {"SUPER_SECRET": "API_KEY"}, "done") == ""
+
+
+def test_untracked_receipted_indexes_and_managed_claude_settings_allow_main_ff(project):
+    import apply
+    from common import indexes
+    ns = project
+    base = git(ns.repo, "rev-parse", "main")
+
+    # Advance origin/main with a markdown document commit so a stale receipt HEAD differs from HEAD.
+    other = ns.repo.parent / "other-docs"
+    git(ns.repo, "worktree", "add", "-q", "-b", "advance-docs", str(other), base)
+    try:
+        write(other, "docs/guide.md", "# Updated guide\n")
+        advanced = commit(other, "Update docs on main")
+        git(other, "push", "-q", "origin", "advance-docs:main")
+    finally:
+        git(ns.repo, "worktree", "remove", "--force", str(other))
+        git(ns.repo, "branch", "-D", "advance-docs")
+
+    # Untracked wiki indexes matching their receipt from an older commit stay clean.
+    corpus = '{"docs": ["a"]}\n'
+    graph = '{"nodes": []}\n'
+    write(ns.repo, ".wiki/corpus.json", corpus)
+    write(ns.repo, ".wiki/graph.json", graph)
+    indexes.record(ns.repo, {".wiki/corpus.json": corpus, ".wiki/graph.json": graph}, base)
+    assert not specs.dirty(ns.repo)
+
+    # Modifying an untracked index breaks its receipt and blocks _forward, naming the file.
+    write(ns.repo, ".wiki/corpus.json", '{"docs": ["edited"]}\n')
+    assert specs.dirty(ns.repo)
+    notes = build._forward(ns.repo, "main")
+    assert notes and ".wiki/corpus.json" in notes[0]
+    write(ns.repo, ".wiki/corpus.json", corpus)
+    assert not specs.dirty(ns.repo)
+
+    # Untracked wiki-managed .claude/settings.json containing only declared deny rules stays clean.
+    rules = sorted(apply.declared()[0])
+    write(ns.repo, ".claude/settings.json", json.dumps({"permissions": {"deny": rules}}) + "\n")
+    assert not specs.dirty(ns.repo)
+
+    # User env or custom deny rules keep .claude/settings.json dirty and block _forward.
+    write(ns.repo, ".claude/settings.json", json.dumps({"permissions": {"deny": rules}, "env": {"X": "1"}}) + "\n")
+    assert specs.dirty(ns.repo)
+    notes = build._forward(ns.repo, "main")
+    assert notes and ".claude/settings.json" in notes[0]
+    write(ns.repo, ".claude/settings.json", json.dumps({"permissions": {"deny": [*rules, "Bash(custom*)"]}}) + "\n")
+    assert specs.dirty(ns.repo)
+
+    # Restoring the managed-only deny rules lets _forward fast-forward main cleanly.
+    write(ns.repo, ".claude/settings.json", json.dumps({"permissions": {"deny": rules}}) + "\n")
+    assert build._forward(ns.repo, "main") == []
+    assert git(ns.repo, "rev-parse", "main") == advanced
+
+
+def test_resume_paused_surfaces_synced_main_error_and_blocking_filename(project):
+    ns = project
+    prepare(ns)
+    old_main = git(ns.repo, "rev-parse", "main")
+    fix_path = start_owner_fix(ns)
+    write(fix_path, "fixed.py", "FIXED = True\n")
+    fix_head = commit(fix_path, "Fix S1")
+    git(fix_path, "push", "-q", "origin", active()["branch"])
+
+    # Land F1 on origin/main while local main stays behind with an untracked user file.
+    other = ns.repo.parent / "land-f1"
+    git(ns.repo, "worktree", "add", "-q", "-b", "land-f1", str(other), old_main)
+    try:
+        write(other, "fixed.py", "FIXED = True\n")
+        landed = commit(other, "Merge F1")
+        git(other, "push", "-q", "origin", "land-f1:main")
+    finally:
+        git(ns.repo, "worktree", "remove", "--force", str(other))
+        git(ns.repo, "branch", "-D", "land-f1")
+
+    with oneshot_slice.at("F1"):
+        oneshot_spec.saved(REPO, oneshot={
+            "stage": "merged", "head": fix_head, "working": None, "stopped": None,
+            "merge": {"commit": landed, "base": "main", "at": 1.0, "how": "auto"},
+        })
+    write(ns.repo, "user_wip.txt", "keep me\n")
+    build.resume_paused(REPO, "S2")
+    s2 = oneshot_slice.find(spec(), "S2")
+    assert s2["stopped"]["reason"] == "fix-merge"
+    assert "user_wip.txt" in s2["stopped"]["detail"]
+    assert "로컬 `main`" in s2["stopped"]["detail"]
+    assert "수정 커밋" not in s2["stopped"]["detail"]
+
+    # Removing the real untracked file lets resume_paused sync main and unblock S2 cleanly.
+    (ns.repo / "user_wip.txt").unlink()
+    with patch.object(build, "send"):
+        build.resume_paused(REPO, "S2")
+    assert git(ns.repo, "rev-parse", "main") == landed
+    assert oneshot_slice.find(spec(), "S2")["stopped"] is None
