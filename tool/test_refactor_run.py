@@ -982,7 +982,7 @@ def test_a_person_declares_a_deleted_test_file_removed_whole(running, after):
     card = landed(sid)
     assert card["state"] == "PR #7" and card["rev"] == 1 + (after == "revised"), card["fault"]
     heard = [h for w in Worker.made for h in w.heard]
-    assert heard.count(specs.REPORT_APPROVED) == (after in ("committed", "stopped")), heard
+    assert sum(h.startswith(specs.REPORT_APPROVED) for h in heard) == (after in ("committed", "stopped")), heard
     assert len(heard) == 2 + bool(after in ("talked", "committed", "stopped")), heard
     assert api.get(f"/api/refactors/specs/{sid}/removals").json()["files"] == []
 

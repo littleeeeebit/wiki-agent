@@ -1740,9 +1740,10 @@ def test_a_refused_review_goes_once_more_in_a_new_review_conversation_from_its_h
     Reviewer.replies = [deny(finding), allow]
     Worker.replies = [fixed((finding, "fixed"))]
     assert looped(spec["id"])["state"] == "머지 가능" and len(calls) == 3
-    assert calls[0].startswith("[.omm] Absent:") and not calls[1].startswith("[.omm] Absent:")
-    assert calls[2].endswith("\n\n" + calls[1]), "the round's own instruction, in the new conversation"
-    assert calls[2].startswith("[.omm] Absent:"), "the fresh review cell re-anchors .omm once"
+    assert "[.omm] Absent:" in calls[0] and "[.omm] Absent:" not in calls[1]
+    assert calls[2].startswith(calls[1] + "\n\n"), "the round's own instruction, in the new conversation"
+    assert calls[2].endswith("[.omm] Absent: no .omm/ directory in this repository. Verify structure directly from code."), \
+        "the fresh review cell re-anchors .omm once"
     first, fresh = Reviewer.made[0], Reviewer.made[-1]
     stamp, handoff = (loop.folder("proj", 7) / "handoff.md").read_text(encoding="utf-8").split("\n", 1)
     assert stamp == f"<!-- provider: {deepseek.of(first)} -->"

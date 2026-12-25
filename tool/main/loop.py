@@ -1010,7 +1010,7 @@ def ask(loop: Loop, chat: ChatSession, text: str | Callable[[], tuple[str, str]]
     sent = text
 
     def _omm_turn(text_in: str) -> str:
-        return omm_header.prepend_due(chat, path, text_in)
+        return omm_header.attach_due(chat, path, text_in)
 
     def turn():
         def render():

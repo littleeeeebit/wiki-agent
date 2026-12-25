@@ -933,7 +933,7 @@ def shown(row: dict) -> dict:
 
 
 def _outgoing_text(chat, path: Path, text: str, events, decide: bool) -> str:
-    return omm_header.prepend_due(chat, path, text) if events is None and not decide else text
+    return omm_header.attach_due(chat, path, text) if events is None and not decide else text
 
 
 def run_turn(path: Path, run: Run, text: str, release, decide: bool = False, replay: str | None = None) -> None:

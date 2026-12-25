@@ -712,17 +712,17 @@ def start_turn(path: Path, run, text: str) -> tuple[str | None, str, str]:
                               json.dumps({k: spec[k] for k in ("goal", "done", "out")}, ensure_ascii=False))
         note(run, f"근거 {len(ids)}건을 첫 턴에 붙였다" if ids else "근거 없음 — 명세대로 보낸다")
         out = f"{text}\n\n{found}" if found else text
-        return _prepend_start_omm(run.chat, path, spec, out), "", "done"
+        return _attach_start_omm(run.chat, path, spec, out), "", "done"
     if pick.record is not None:
         note(run, f"Jev · 명세대로 바로 보낸다 ({how})")
     pick.done("executed")
-    return _prepend_start_omm(run.chat, path, spec, text), "", "done"
+    return _attach_start_omm(run.chat, path, spec, text), "", "done"
 
 
-def _prepend_start_omm(chat, path: Path, spec: dict, text: str) -> str:
+def _attach_start_omm(chat, path: Path, spec: dict, text: str) -> str:
     touched = (spec.get("refactor") or {}).get("files") or None
     header = omm_header.take_due(chat, path, touched=touched, turn_one=True)
-    return f"{header}\n\n{text}" if header else text
+    return f"{text}\n\n{header}" if header else text
 
 
 # -- specs.check ------------------------------------------------------------
@@ -869,9 +869,9 @@ def fix_turn(loop, spec: dict, repo: Path, path: Path, n: int, head: str, findin
     if pick.operation == "retrieve_evidence" and findings:
         found, _ = gathered(pick, "\n".join(f["head"] for f in findings), repo)
         body = f"{text}\n\n{found}" if found else text
-        return f"{header}\n\n{body}"
+        return f"{body}\n\n{header}"
     pick.done("executed")
-    return f"{header}\n\n{text}"
+    return f"{text}\n\n{header}"
 
 
 # -- specs.candidates -------------------------------------------------------

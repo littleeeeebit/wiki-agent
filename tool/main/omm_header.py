@@ -316,15 +316,15 @@ def take_due(chat, root: Path, *, base: str | None = None, touched: Iterable[str
         root, base=base, touched=touched)
 
 
-def prepend_due(chat, root: Path, text: str, *, base: str | None = None, touched: Iterable[str] | None = None,
-                turn_one: bool = False, pipeline: bool = False) -> str:
-    """Prepend the `.omm/` header when structurally due and not already present."""
+def attach_due(chat, root: Path, text: str, *, base: str | None = None, touched: Iterable[str] | None = None,
+               turn_one: bool = False, pipeline: bool = False) -> str:
+    """Append the `.omm/` header when structurally due and not already present."""
     if has_header(text):
         if chat is not None:
             chat._omm_due = False
         return text
     header = take_due(chat, root, base=base, touched=touched, turn_one=turn_one, pipeline=pipeline)
-    return f"{header}\n\n{text}" if header else text
+    return f"{text}\n\n{header}" if header else text
 
 
 def steer_due(chat, root: Path, *, base: str | None = None,
@@ -339,14 +339,14 @@ def steer_due(chat, root: Path, *, base: str | None = None,
     return False
 
 
-def prepend_present(root: Path, text: str, *, base: str | None = None,
-                    touched: Iterable[str] | None = None, pipeline: bool = True) -> str:
-    """Prepend `.omm/` header only when `root/.omm` exists and `text` lacks one."""
+def attach_present(root: Path, text: str, *, base: str | None = None,
+                   touched: Iterable[str] | None = None, pipeline: bool = True) -> str:
+    """Append `.omm/` header only when `root/.omm` exists and `text` lacks one."""
     if not root or _safe_omm_dir(Path(root)) is None or has_header(text):
         return text
     header = pipeline_header(root, base=base, touched=touched) if pipeline else summary_header(
         root, base=base, touched=touched)
-    return f"{header}\n\n{text}"
+    return f"{text}\n\n{header}"
 
 
 def clear_if_present(chat, *texts: str) -> None:

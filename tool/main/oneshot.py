@@ -277,7 +277,7 @@ def ask(store: Store, role: str, system: str, text: str, where: Path | None = No
                      name=f"oneshot-beat-{store.key}").start()
     if halt is not None:
         threading.Thread(target=cutter, args=(chat, halt, ended), daemon=True, name=f"oneshot-cut-{store.key}").start()
-    text = omm_header.prepend_present(where, text)
+    text = omm_header.attach_present(where, text)
     try:
         for ev in chat.say(text, halt or runtime.stopping, images, **({"audio": audio} if audio else {})):
             if (ev.meta or {}).get("tool") == "busy":   # the host waits on the provider: shown, not movement

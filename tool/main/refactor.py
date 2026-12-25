@@ -377,7 +377,7 @@ def _turn(w: Worker, run: dict, text: str, system: str, where: Path, images: tup
     chat = _chat_for_turn(pooled_chat, where, write=write, system=system, role=role,
                           effort=effort, tools=tools, isolated=isolated)
     chat.tools = tools   # a write session's own default carries the shell
-    text = omm_header.prepend_due(chat, where, text)
+    text = omm_header.attach_due(chat, where, text)
     active = work.Run(chat)
     w.active = active
     if w.halt.is_set():

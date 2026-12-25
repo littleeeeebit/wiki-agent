@@ -420,7 +420,7 @@ def research(lp, spec: dict, path: Path, key: str, s: dict) -> bool:
         timer.start()
         try:
             final, failed, meta, _, web = planning.consume(
-                path, run, omm_header.prepend_due(chat, path, text))
+                path, run, omm_header.attach_due(chat, path, text))
             cut = run.halt.is_set()   # the turn's own stop (`/api/work/stop`), the deadline's too
         finally:
             timer.cancel()

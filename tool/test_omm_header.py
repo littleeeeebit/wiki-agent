@@ -157,15 +157,15 @@ def test_compaction_resume_and_model_switch_reanchor_without_mutating_system(tmp
     resumed = ChatSession(repo, model="sonnet", system="BASE PROMPT", resume="sess-1")
     system_before = resumed.system
     assert resumed._omm_due is True
-    assert omm_header.has_header(omm_header.prepend_due(resumed, repo, "after restart"))
-    assert omm_header.prepend_due(resumed, repo, "routine next") == "routine next"
+    assert omm_header.has_header(omm_header.attach_due(resumed, repo, "after restart"))
+    assert omm_header.attach_due(resumed, repo, "routine next") == "routine next"
     assert resumed.system == system_before
 
     # Model switch sets _omm_due once without mutating system.
     resumed.reconfigure("opus", None)
     assert resumed._omm_due is True
-    assert omm_header.has_header(omm_header.prepend_due(resumed, repo, "after switch"))
-    assert omm_header.prepend_due(resumed, repo, "routine after switch") == "routine after switch"
+    assert omm_header.has_header(omm_header.attach_due(resumed, repo, "after switch"))
+    assert omm_header.attach_due(resumed, repo, "routine after switch") == "routine after switch"
     assert resumed.system == system_before
 
     # Compaction completed sets _omm_due; steer clears on success or leaves due on failure.
@@ -284,9 +284,9 @@ def test_has_header_detects_embedded_header_after_prefixes_and_clears_due(tmp_pa
 
     chat = ChatSession(repo, model="sonnet")
     omm_header.mark_due(chat)
-    assert omm_header.prepend_due(chat, repo, combined) == combined
+    assert omm_header.attach_due(chat, repo, combined) == combined
     assert chat._omm_due is False
-    assert omm_header.prepend_due(chat, repo, "routine turn 2") == "routine turn 2"
+    assert omm_header.attach_due(chat, repo, "routine turn 2") == "routine turn 2"
 
 
 def test_oneshot_scoped_turn_skips_retry_reinjection_and_deduplicates_switched_lead(tmp_path):
@@ -326,4 +326,4 @@ def test_oneshot_scoped_turn_skips_retry_reinjection_and_deduplicates_switched_l
     assert not omm_header.has_header(
         oneshot_build.scoped_turn("build-front", spec["oneshot"], "front retry", spec, chat=chat))
     combined = "# You take over this run\n\n" + omm_header.pipeline_header(repo) + "\n\nasked"
-    assert len(omm_header._HEADER_MARK.findall(omm_header.prepend_present(repo, combined))) == 1
+    assert len(omm_header._HEADER_MARK.findall(omm_header.attach_present(repo, combined))) == 1

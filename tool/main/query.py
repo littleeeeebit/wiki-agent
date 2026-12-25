@@ -511,12 +511,12 @@ def line(cid: str, ev) -> dict | None:
 
 
 def _with_omm(cid: str, repo: Path, sent: str, flags: dict, text: str) -> str:
-    """Prepend the `.omm/` header once on structural boundaries without mutating `chat.system`."""
+    """Append the `.omm/` header once on structural boundaries without mutating `chat.system`."""
     header = omm_header.take_due(session(cid), repo)
     if not header:
         return sent
     flags.setdefault("said", text)
-    return f"{header}\n\n{sent}"
+    return f"{sent}\n\n{header}"
 
 
 def _steer_omm(cid: str) -> None:

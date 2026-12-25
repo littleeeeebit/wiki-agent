@@ -704,7 +704,7 @@ class Worker:
             timer.daemon = True
             timer.start()
         try:
-            final, failed, meta, tools, web = consume(path, run, omm_header.prepend_due(chat, path, text))
+            final, failed, meta, tools, web = consume(path, run, omm_header.attach_due(chat, path, text))
         except BaseException:
             # Sent, and whatever broke after it, its usage was never charged: unknown, never zero.
             self.unknown = True
@@ -1165,7 +1165,7 @@ def revise(lp, spec: dict, path: Path, text: str) -> str | None:
             run.halt.set()
         root = spec["artifact_root"]
         header = omm_header.take_due(chat, path)
-        sent = f"{header}\n\n{text}" if header else text
+        sent = f"{text}\n\n{header}" if header else text
         final, failed, meta, _, _ = consume(path, run, f"{sent}\n\nThe plan's documents are under `{root}/`.")
         if lp.halt.is_set():
             return None

@@ -305,7 +305,7 @@ def _with_slice_omm(stage: str, o: dict, text: str, spec: dict | None, slice_obj
         chat._omm_context = context_key
         chat._omm_due = False
     touched = list(o.get("modules") or ()) if o.get("resume_slice") else list((slice_obj or {}).get("modules") or ())
-    return omm_header.pipeline_header(Path(spec["worktree"]), touched=touched) + "\n\n" + text
+    return text + "\n\n" + omm_header.pipeline_header(Path(spec["worktree"]), touched=touched)
 
 
 def scoped_turn(stage: str, o: dict, text: str, spec: dict | None = None, *,
