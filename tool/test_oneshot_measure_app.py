@@ -173,6 +173,11 @@ def test_a_run_that_builds_a_pc_app_measures_its_program_never_a_server(at_measu
         served = {k: v for k, v in plan.items() if k != "serve"}
         served["dev_ui"]["mode"] = "embedded"
         assert measure.checked({**served, "app": app}, s, tree)["app"]["run"]["program"] == "app.exe"
+        scoped = measure.checked({**served, "resources": {"ram_gb": 6}, "app": {**app, "resources": {"vram_peak_gb": 2}}},
+                                 s, tree)
+        assert scoped["app"]["resources"] == {"ram_gb": 6, "vram_peak_gb": 2, "compute": "unknown"}
+        with pytest.raises(ValueError, match="app.resources.compute"):
+            measure.checked({**served, "app": {**app, "resources": {"compute": "maybe"}}}, s, tree)
         with pytest.raises(ValueError, match="ONESHOT_MEASURE"):   # the server's to set
             measure.checked({**served, "app": {**app, "run": {**app["run"], "env": {"ONESHOT_MEASURE": "owner"}}}}, s, tree)
         with pytest.raises(ValueError, match="data"):   # the data it keeps goes under `{data}`

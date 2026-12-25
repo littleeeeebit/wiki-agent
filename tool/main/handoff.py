@@ -28,6 +28,8 @@ from pathlib import Path
 
 import requirement_fidelity as fidelity
 
+from . import oneshot_preflight
+
 KINDS = ("fix", "change", "feature", "refactor", "docs")
 ROLES = {"current": "the contract for this task",
          "legacy": "an earlier design: context only; do not change what it describes unless the task says so",
@@ -300,23 +302,8 @@ def ask(path: Path, author: dict, system: str, text_: str, run, read_roots=(), *
     # last lines: on a turn with values to hide they show by name only (`clipped`). A command's output comes in
     # chunks (`item_id`), which `Run.put`'s whole-value mask cannot cover: those never go.
     hide = getattr(run.chat, "hide", None)
-    final, failed = "", ""
     try:
-        for ev in chat.say(text_, run.halt):
-            meta = ev.meta or {}
-            if ev.kind == "tool" and ev.text.strip() and not meta.get("item_id"):
-                show("tool", f"{who} · {clipped(ev.text, hide, str(meta.get('tool') or '도구'))}")
-            elif ev.kind == "progress" and ev.text.strip():
-                # Whole text, so the mask holds. As `said`: a `progress` after the implementer's answer would
-                # empty that answer on the live screen.
-                show("said", f"{who} · {ev.text}")
-            elif ev.kind == "done":
-                final = ev.text
-                failed = (final or "완료된 답이 없다") if (ev.meta or {}).get("error") else ""
-                if not failed and not hold_answer:
-                    show("said", f"{who}의 답\n\n{final}")
-            elif ev.kind == "error":
-                failed = ev.text
+        final, failed = relay(chat.say(text_, run.halt), show, who, hide, hold_answer)
     except Exception as exc:   # the CLI did not start: shown, and still the person's to settle (`escalated`)
         show("said", f"{who}의 턴이 실패했다 — {clipped(str(exc), hide, type(exc).__name__)}")
         raise
@@ -331,6 +318,84 @@ def ask(path: Path, author: dict, system: str, text_: str, run, read_roots=(), *
     return final
 
 
+def relay(events, show, who: str, hide, hold_answer: bool) -> tuple[str, str]:
+    """One author turn's events forwarded to the implementer's session, as its `(final answer, failure)`."""
+
+    final, failed = "", ""
+    for ev in events:
+        meta = ev.meta or {}
+        if ev.kind == "tool" and ev.text.strip() and not meta.get("item_id"):
+            show("tool", f"{who} · {clipped(ev.text, hide, str(meta.get('tool') or '도구'))}")
+        elif ev.kind == "progress" and ev.text.strip():
+            # Whole text, so the mask holds. As `said`: a `progress` after the implementer's answer would
+            # empty that answer on the live screen.
+            show("said", f"{who} · {ev.text}")
+        elif ev.kind == "done":
+            final = ev.text
+            failed = (final or "완료된 답이 없다") if (ev.meta or {}).get("error") else ""
+            if not failed and not hold_answer:
+                show("said", f"{who}의 답\n\n{final}")
+        elif ev.kind == "error":
+            failed = ev.text
+    return final, failed
+
+
+def conflict_key(specs, path: Path, spec: dict, value: dict, update):
+    """A conflict's identity in this revision: target, scope, heads, revision and spec model; None when the tree
+    cannot be read cleanly."""
+
+    o = spec.get("oneshot") or {}
+    head = specs.sh(["git", "rev-parse", "HEAD"], path)
+    if head.returncode or specs.dirty(path):
+        return None
+    key = [value["target"], value["scope"], head.stdout.strip(), o.get("tests_head"), o.get("design_head"),
+           spec["rev"], o.get("models", {}).get("spec")]
+    if value.get("scope") == "maintenance":
+        key.append(update.STARTED)   # keep the checkout evidence for approved checkpoint and fixture transitions
+    return key
+
+
+def prior_answer(past: list, value: dict, key: list, check: dict, o: dict, update):
+    """The earlier answer to this same conflict when it still settles the new one, or None."""
+
+    if value.get("scope") == "maintenance":
+        cleared = max((c["ts"] for c in o.get("maintenance_confirmations") or []
+                       if c["target"] == value["target"]), default=0)
+        prior = next((e for e in reversed(past) if update.STARTED and e.get("ts", 0) > cleared
+                      and (old := e.get("conflict_key") or [])[:2] == key[:2] and old[3:] == key[3:]
+                      and e.get("answer", {}).get("kind") in ("guidance", "person")), None)
+    else:
+        prior = next((e for e in reversed(past) if e.get("conflict_key") == key
+                      and e.get("answer", {}).get("kind") in ("guidance", "person")), None)
+    if prior and prior.get("answer", {}).get("value") and (not check or prior.get("preflight") == check):
+        return prior
+    return None
+
+
+def repeated(specs, oneshot_build, repo: Path, path: Path, run, spec: dict, past: list[dict], entry: dict,
+             value: dict, check: dict, final: str, update) -> tuple:
+    """`(True, the answer to send)` when this conflict repeats one already answered in this revision; else
+    `(False, None)`."""
+
+    o = spec.get("oneshot") or {}
+    if o.get("stage") in (None, "done") or not isinstance(value.get("target"), str) or not value["target"].strip() \
+            or value.get("scope") not in ("plan", "fixtures", "timing", "design", "maintenance"):
+        return False, None
+    key = conflict_key(specs, path, spec, value, update)
+    if key is None:
+        return False, None
+    entry["conflict_key"] = key
+    prior = prior_answer(past, value, key, check, o, update)
+    if not prior:
+        return False, None
+    previous = prior["answer"]
+    if check and previous["kind"] == "guidance":
+        return True, oneshot_build.checked(path, run, spec, final)
+    reason = previous["value"].get("text") or previous["value"].get("reason", "")
+    return True, person(spec, run, [*past, {**entry, "answer": previous, "reused": prior["ts"]}],
+                        f"같은 {value['target']} 충돌이 같은 개정에서 반복됐습니다. 이전 결정: {reason}")
+
+
 def escalated(repo: Path, path: Path, run, spec: dict, final: str):
     """`specs._check`'s step for an answer ending in an `escalation` block: `None` when there is none (the
     check goes on), otherwise what `_check` returns — the next turn to send, or nothing after a stop."""
@@ -339,7 +404,7 @@ def escalated(repo: Path, path: Path, run, spec: dict, final: str):
     blocks = found(specs.blocks(final)[1])
     if not blocks:
         return None
-    from . import oneshot_build
+    from . import oneshot_owner_data, oneshot_build
     if oneshot_build.owns(spec) and (getattr(run, "person", False) or oneshot_build.turn_stage(spec["oneshot"]) not in oneshot_build.STAGES):
         # Only a turn its stage's check owns goes up: a person's turn, or one at an owner gate (R1, R2 …), is
         # left as that check leaves it, so no answer starts a build turn the owner has not let in.
@@ -349,52 +414,28 @@ def escalated(repo: Path, path: Path, run, spec: dict, final: str):
         return ended(spec, run, "`escalation` 블록은 conflict·where·question 을 담은 JSON 객체 하나여야 한다")
     author, past = author_of(spec) or configured(spec), spec.get("escalations") or []
     entry = {"ts": time.time(), "rev": spec["rev"], "escalation": value}
-    from . import oneshot_preflight as preflight
     try:
-        check = preflight.probe(path, run, spec)
+        check = oneshot_build.probe(path, run, spec)
     except (OSError, ValueError, subprocess.SubprocessError):
         if run.halt.is_set():
             return stopped(spec, run, [*past, {**entry, "answer": {"kind": "stopped"}}])
         specs.note(run, "명세 변경 전 고정 검사를 실행하지 못해 빌드에서 다시 확인합니다.")
         return oneshot_build.checked(path, run, spec, final)
     if check:
-        from . import oneshot_owner_data
         if refused := oneshot_owner_data.after_author(path, run, spec, final):
             return refused[0]
         entry["preflight"] = check
         specs.note(run, f"명세 변경 전 고정 검사 {check['cases']}개 실행 · 실패한 항목 {check['failed']}")
         if run.halt.is_set():
             return stopped(spec, run, [*past, {**entry, "answer": {"kind": "stopped"}}])
-        if why := preflight.redirect(check, value):
+        if why := oneshot_preflight.redirect(check, value):
             if past and past[-1].get("preflight") == check and past[-1].get("escalation") == value:
                 return oneshot_build.checked(path, run, spec, final)
-            return applied(repo, path, run, spec, past, entry, preflight.guidance(why, check))
-    if (o := spec.get("oneshot") or {}).get("stage") not in (None, "done") and isinstance(value.get("target"), str) \
-            and value["target"].strip() and value.get("scope") in ("plan", "fixtures", "timing", "design", "maintenance"):
-        head = specs.sh(["git", "rev-parse", "HEAD"], path)
-        if not head.returncode and not specs.dirty(path):
-            entry["conflict_key"] = [value["target"], value["scope"], head.stdout.strip(), o.get("tests_head"),
-                                     o.get("design_head"), spec["rev"], o.get("models", {}).get("spec")]
-            key = entry["conflict_key"]
-            if value["scope"] == "maintenance":
-                from . import update
-                # Keep the checkout evidence for approved checkpoint and fixture transitions.
-                key.append(update.STARTED)
-                cleared = max((c["ts"] for c in o.get("maintenance_confirmations") or []
-                               if c["target"] == value["target"]), default=0)
-                prior = next((e for e in reversed(past) if update.STARTED and e.get("ts", 0) > cleared
-                              and (old := e.get("conflict_key") or [])[:2] == key[:2] and old[3:] == key[3:]
-                              and e.get("answer", {}).get("kind") in ("guidance", "person")), None)
-            else:
-                prior = next((e for e in reversed(past) if e.get("conflict_key") == key
-                              and e.get("answer", {}).get("kind") in ("guidance", "person")), None)
-            if prior and prior.get("answer", {}).get("value") and (not check or prior.get("preflight") == check):
-                previous = prior["answer"]
-                if check and previous["kind"] == "guidance":
-                    return oneshot_build.checked(path, run, spec, final)
-                reason = previous["value"].get("text") or previous["value"].get("reason", "")
-                return person(spec, run, [*past, {**entry, "answer": previous, "reused": prior["ts"]}],
-                              f"같은 {value['target']} 충돌이 같은 개정에서 반복됐습니다. 이전 결정: {reason}")
+            return applied(repo, path, run, spec, past, entry, oneshot_preflight.guidance(why, check))
+    from . import update
+    handled, response = repeated(specs, oneshot_build, repo, path, run, spec, past, entry, value, check, final, update)
+    if handled:
+        return response
     # No count of the author's answers stops the task: a cap of two per revision and four in a row kept
     # handing working tasks to the person (realtime-screen-translator).
     if not (author.get("model") or "").strip():
@@ -407,7 +448,6 @@ def escalated(repo: Path, path: Path, run, spec: dict, final: str):
     specs.note(run, f"충돌을 명세를 쓴 모델 `{author['model']}` 에게 넘긴다 "
                     f"(명세 {spec['rev']}판)")
     hide = getattr(getattr(run, "chat", None), "hide", None)   # a oneshot's secrets: never saved or sent on
-    from . import oneshot_owner_data   # a build turn's data watch, read again once the author is done
 
     from . import oneshot_switch   # a spec model switched in: its first turn carries the handoff (taken in `applied`)
     lead, took = oneshot_switch.carried(spec, "spec")
@@ -518,6 +558,33 @@ def guidance(value) -> None:
         raise ValueError("`guidance` 는 {\"text\": ...} 여야 한다")
 
 
+def prerequisite_answer(spec: dict, run, held: list, name: str, value) -> str:
+    """The author's answer while a prerequisite review runs: the loop stops and the person reads the answer."""
+
+    said = value["text"] if name == "guidance" and isinstance(value, dict) and isinstance(value.get("text"), str) \
+        else json.dumps(value, ensure_ascii=False, indent=1)
+    return person(spec, run, held, f"상위 모델이 `{name}` 로 답했다 — 선행 리뷰 중이라 반영하지 않고 리뷰 루프를 "
+                                   f"멈췄다. 답을 보고 에이전트 칸에서 이어 가라:\n{said[:6000]}")
+
+
+def guided(specs, spec: dict, owed: dict, looping: bool, history: list):
+    """A guidance answer saved: one write carries the answer and, in a loop, the delivery it owes (`loop.handed`)."""
+
+    return specs.update(spec["repo"], spec["id"], escalations=history, **(
+        {"handoff_owed": {**owed, "report_at": spec.get("report_at")}} if looping else {}))
+
+
+def scoped(value, word) -> None:
+    """A oneshot change's scope checked: one of the stages that takes a change, with its change items."""
+
+    if value.get("scope", "design") not in ("design", "fixtures", "timing", "plan", "maintenance"):
+        raise ValueError("제안을 적용할 단계를 확인할 수 없습니다")
+    if value.get("scope") in ("plan", "maintenance", "timing"):
+        if not value.get("changes"):
+            raise ValueError("해당 단계에 적용할 변경 항목이 없습니다")
+        word(value)
+
+
 def applied(repo: Path, path: Path, run, spec: dict, past: list[dict], entry: dict, answer: str):
     """The author's answer put into effect, and the implementer's next turn."""
 
@@ -528,11 +595,10 @@ def applied(repo: Path, path: Path, run, spec: dict, past: list[dict], entry: di
                       f"상위 모델이 {', '.join(ANSWERS)} 중 하나로 답하지 않았다")
     name, value = got[0]["name"], got[0]["value"]
     if name == "spec-update" and (spec.get("oneshot") or {}).get("stage") not in (None, "done"):
-        from . import oneshot_preflight as preflight
         check = entry.get("preflight") or {}
-        if why := preflight.problem(spec, value, check):
+        if why := oneshot_preflight.problem(spec, value, check):
             specs.note(run, "검사 결과와 맞지 않는 변경 제안을 폐기하고 구현 단계에서 원인을 고칩니다.")
-            return applied(repo, path, run, spec, past, entry, preflight.guidance(why, check))
+            return applied(repo, path, run, spec, past, entry, oneshot_preflight.guidance(why, check))
     history = [*past, {**entry, "answer": {"kind": name, "value": value}}]
     held = [*past, {**entry, "answer": {"kind": "person", "proposed": name, "value": value}}]   # the person decides it
     oneshot = bool((spec.get("oneshot") or {}).get("stage") not in (None, "done"))
@@ -544,10 +610,7 @@ def applied(repo: Path, path: Path, run, spec: dict, past: list[dict], entry: di
     if looping and spec.get("prerequisite_review"):
         # Its acceptance turn reports to the prerequisite controller (`prerequisite_review.advance`), which a
         # restarted step would leave: that review's answer stays the person's.
-        said = value["text"] if name == "guidance" and isinstance(value, dict) and isinstance(value.get("text"), str) \
-            else json.dumps(value, ensure_ascii=False, indent=1)
-        return person(spec, run, held, f"상위 모델이 `{name}` 로 답했다 — 선행 리뷰 중이라 반영하지 않고 리뷰 루프를 "
-                                          f"멈췄다. 답을 보고 에이전트 칸에서 이어 가라:\n{said[:6000]}")
+        return prerequisite_answer(spec, run, held, name, value)
     try:
         if name == "guidance":
             guidance(value)
@@ -556,19 +619,12 @@ def applied(repo: Path, path: Path, run, spec: dict, past: list[dict], entry: di
             # `at`, the escalation's own moment: a reply that repeats the last one's text is still a new one
             # to deliver (the loop tells owed answers apart by equality, `loop.handed`).
             owed = {"kind": name, "rev": spec["rev"], "text": value["text"], "at": entry["ts"]}
-            # One write: a loop's answer is never saved without the delivery it owes (`loop.handed`).
-            spec = specs.update(spec["repo"], spec["id"], escalations=history, **(
-                {"handoff_owed": {**owed, "report_at": spec.get("report_at")}} if looping else {})) or spec
+            spec = guided(specs, spec, owed, looping, history) or spec
         elif oneshot and (not isinstance(value, dict) or not isinstance(value.get("reason"), str)):
             raise ValueError("원샷 설계 변경은 이유와 변경 항목을 담은 객체여야 한다")
         elif oneshot:   # a oneshot's contract is its committed design: only the person changes it mid-build
-            if value.get("scope", "design") not in ("design", "fixtures", "timing", "plan", "maintenance"):
-                raise ValueError("제안을 적용할 단계를 확인할 수 없습니다")
-            if value.get("scope") in ("plan", "maintenance", "timing"):
-                from . import oneshot_stuck
-                if not value.get("changes"):
-                    raise ValueError("해당 단계에 적용할 변경 항목이 없습니다")
-                oneshot_stuck.word(spec, value)
+            from . import oneshot_stuck
+            scoped(value, lambda one: oneshot_stuck.word(spec, one))
             result = person(spec, run, held, f"상위 모델이 원샷 설계를 바꾸자고 답했다 ({name}) — 사람이 정한다")
             from . import oneshot_proposal_edit
             oneshot_proposal_edit.schedule(spec["repo"], entry["ts"])

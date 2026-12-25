@@ -11,6 +11,7 @@ from urllib.error import HTTPError
 from urllib.parse import urljoin, urlsplit
 
 import gpu_queue
+import gpu_profile
 from common import masked
 
 from . import oneshot_state
@@ -140,6 +141,17 @@ def reset_desktop_state(halt):
         raise ValueError("PC 프로그램의 이전 상태 파일을 지우지 못했습니다.") from exc
 
 
+def head_of(specs, path, spec) -> str:
+    """The HEAD this launch checks: the worktree's own, never a stale `built_head` from the build before."""
+
+    try:
+        done = specs.sh(["git", "rev-parse", "HEAD"], path)
+        head = done.stdout.strip() if done.returncode == 0 else ""
+    except (AttributeError, OSError, ValueError):
+        head = ""
+    return head or spec["oneshot"].get("built_head") or ""
+
+
 def serving(path, run, spec, plan, env, hide, halt, *, product, specs) -> str:
     """At the build's gate: the backend starts and answers its health address, or why not."""
 
@@ -147,13 +159,20 @@ def serving(path, run, spec, plan, env, hide, halt, *, product, specs) -> str:
         blocked = product.DEV_ENV | {"ONESHOT_DEV_LOCK_HASH"}
         auto_env = {k: v for k, v in env.items() if k.upper() not in blocked}
         log = Path(tempfile.mkdtemp(prefix="oneshot-serve-")) / "serve.log"
+        resources = (plan.get("serve") or plan.get("app") or {}).get("resources") or {}
+        fingerprint = gpu_profile.product(plan, head_of(specs, path, spec), tree=str(path), env=env,
+                                          tools=gpu_profile.tools(spec.get("oneshot")))
+        repo = spec.get("repo", "")
         try:   # a server launch: its GPU place and lease first, the floor too, before its deadline starts
             for again in (False, True):   # a PC program's first-run setup run to its end, then a start setting up nothing
                 with gpu_queue.launched("serve_check", halt, say=lambda line: specs.note(run, line),
-                                        **plan.get("resources", {})) as holder, \
+                                        ram_gb=resources.get("ram_gb")) as holder, \
+                        gpu_profile.watch(repo, "serve", fingerprint, holder=holder,
+                                          resources=resources) as prof, \
                         product.started(spec, plan, path, {**auto_env, product.MODE: "auto"}, halt, log, hide, "auto",
                                         holder=holder, desktop=private_desktop):
                     oneshot_state.settled(halt, again)
+                    prof.bounded = True
                 if not getattr(halt, "members", None):
                     break   # a backend keeps no setup to do again
             # WebView caches written by the workbench must never count as repeated setup.
@@ -162,13 +181,16 @@ def serving(path, run, spec, plan, env, hide, halt, *, product, specs) -> str:
                     reset_desktop_state(halt)
                 dev_env = {**auto_env, product.MODE: "dev", "ONESHOT_DEV_UI": "1"}
                 with gpu_queue.launched("serve_check", halt, say=lambda line: specs.note(run, line),
-                                        **plan.get("resources", {})) as holder, \
+                                        ram_gb=resources.get("ram_gb")) as holder, \
+                        gpu_profile.watch(repo, "serve.dev", fingerprint, holder=holder,
+                                          resources=resources) as prof, \
                         product.started(spec, plan, path, dev_env, halt, log, hide, "dev", holder=holder,
                                         desktop=private_desktop, quiet=True):
                     if "app" in plan and not isinstance(getattr(halt, "data", None), Path):
                         raise ValueError("개발자 화면의 상태 폴더가 없습니다.")
                     oneshot_state.settled(halt, False)
                     skeleton(plan, halt, getattr(product, "NO_REDIRECT", None))
+                    prof.bounded = True
         finally:
             error = None
             for _ in range(40):   # a file the ended backend held a moment ago: Windows lets it go shortly

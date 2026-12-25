@@ -168,7 +168,7 @@ def to_build(tree, sent):
 
 
 def test_preflight_runs_the_pinned_suite_before_contacting_the_author(built_world):
-    from main import handoff, oneshot_preflight
+    from main import handoff, oneshot_build, oneshot_preflight
     from test_handoff import ESCALATION
 
     tree, sent = built_world
@@ -183,7 +183,7 @@ def test_preflight_runs_the_pinned_suite_before_contacting_the_author(built_worl
     evidence = applied.call_args.args[-2]["preflight"]
     assert evidence["cases"] == 2 and evidence["failed"] == [] and evidence["measurement_ready"] and evidence["dirty"]
     write(tree, "app.py", APP.replace("return amount", "return 0"))
-    failed = oneshot_preflight.probe(tree, Turn(), current)
+    failed = oneshot_build.probe(tree, Turn(), current)
     assert len(failed["failed"]) == 1
     value = dict(scope="fixtures", changes=[dict(id=failed["failed"][0], before="wrong input", after="valid input")])
     assert oneshot_preflight.problem(current, value, failed)

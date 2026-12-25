@@ -320,7 +320,7 @@ def test_work_and_review_sessions_replace_cached_reference_roots(reference, tmp_
             "pr": {"number": 12, "head": "abc"}, "cell": {"model": "agy:fixture", "effort": "", "fast": False}}
     monkeypatch.setattr(specs, "owner", lambda path: spec)
     monkeypatch.setattr(specs, "system", lambda path: "system")
-    monkeypatch.setattr(oneshot_needs, "agent", lambda spec: ({}, False))
+    monkeypatch.setattr(oneshot_needs, "agent", lambda spec, path=None: ({}, False))
     monkeypatch.setattr(oneshot_needs, "rotated", lambda *args: None)
     monkeypatch.setattr(release_repair, "unshared", lambda spec: {})
     monkeypatch.setattr(work, "settings", lambda: {"bypass": False})

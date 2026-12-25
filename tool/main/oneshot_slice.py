@@ -19,6 +19,8 @@ import contextlib
 import contextvars
 from pathlib import Path
 
+from .oneshot_names import named
+
 # The design's item kinds that rest on a slice's own items: a flow uses its endpoints, a planned test names the
 # endpoint or module it checks, an outside call is made by its endpoint, an assumption explains a requirement. A
 # core design also has endpoints (`api`) that rest on its modules. Core outside calls are selected separately
@@ -451,7 +453,6 @@ def available_modules(slices):
 
 def _core_tests(design, slices, s, resting):
     """A shared module alone cannot own every downstream test. Keep existing pins as regressions."""
-    from .oneshot_contract import named
 
     available = available_modules(slices)
     modules = {m["id"] for m in design["modules"]}
@@ -472,6 +473,19 @@ def _core_tests(design, slices, s, resting):
             resting.discard(test["id"])
 
 
+def _step(design: dict, kinds: tuple[str, ...], by_id: dict, under: dict, items: set[str], needs: set[str],
+          resting: set[str]) -> tuple[set[str], set[str], set[str]]:
+    """One reach step: the items, requirements and resting items the slice newly reaches from `items` and `needs`."""
+
+    reached = {str(d) for i in items for d in _links(by_id[i])}
+    reached |= {str(d) for r in needs for d in under.get(r, ())}
+    more_items = (reached & set(by_id)) - items
+    more_needs = {d for d in reached if d.startswith("R")} - needs
+    anchored = _anchored(design, kinds, by_id, items | more_items | resting, needs | more_needs)
+    anchored -= items | resting
+    return more_items, more_needs, anchored
+
+
 def _closure(design: dict, by_id: dict, under: dict, s: dict, slices: list[dict]) -> tuple[set[str], set[str], set[str]]:
     """`(items, needs, resting)` for the slice: its own items and requirements, what each reaches through
     `depends_on` and a module's `calls`, and the items of the resting kinds that belong to those. Only the slice's
@@ -483,12 +497,7 @@ def _closure(design: dict, by_id: dict, under: dict, s: dict, slices: list[dict]
     resting: set[str] = set()
     kinds = CORE_RESTING if "modules" in design else RESTING
     while True:
-        reached = {str(d) for i in items for d in _links(by_id[i])}
-        reached |= {str(d) for r in needs for d in under.get(r, ())}
-        more_items = (reached & set(by_id)) - items
-        more_needs = {d for d in reached if d.startswith("R")} - needs
-        anchored = _anchored(design, kinds, by_id, items | more_items | resting, needs | more_needs)
-        anchored -= items | resting
+        more_items, more_needs, anchored = _step(design, kinds, by_id, under, items, needs, resting)
         if not (more_items or more_needs or anchored):
             break
         items |= more_items

@@ -4,11 +4,14 @@ server runs it (`checked`) and read at the built HEAD (`planned`). `oneshot_meas
 
 from __future__ import annotations
 
+import math
 import operator
 import re
 import stat
 import sys
 from pathlib import Path
+
+import machine
 
 from common import masked
 
@@ -39,14 +42,105 @@ def step_problem(s, where: str) -> str:
     return ""
 
 
-def resources(source: dict) -> dict:
-    if "resources" not in source:
+RESOURCE_KEYS = {"compute", "ram_gb", "ram_peak_gb", "vram_peak_gb", "cpu_slots"}
+COMPUTE = ("none", "exclusive", "unknown")   # `unknown` is what an omission means: exclusive admission
+CAPACITY: dict | None = None   # this PC's physical limits, read once per process; tests replace it
+
+
+def capacity() -> dict:
+    """What this PC physically has for resource validation: RAM, the largest GPU's memory and the CPU cores. A part
+    it cannot read is left out, never guessed, so the check it guards is skipped rather than invented."""
+
+    global CAPACITY
+    if CAPACITY is None:
+        found = {}
+        try:
+            size = machine.size()
+            if isinstance(ram := size.get("ram_gb"), (int, float)) and ram > 0:
+                found["ram_gb"] = float(ram)
+            vrams = [g["vram_gb"] for g in size.get("gpus") or []
+                     if isinstance(g, dict) and isinstance(g.get("vram_gb"), (int, float)) and g["vram_gb"] > 0]
+            if vrams:
+                found["vram_gb"] = float(max(vrams))
+            cores = (size.get("cpu") or {}).get("cores")
+            if type(cores) is int and cores > 0:
+                found["cpu_slots"] = cores
+        except Exception:  # noqa: BLE001 -- an unreadable machine leaves the check out, never a guess
+            found = {}
+        CAPACITY = found
+    return CAPACITY
+
+
+def impossible(values: dict, where: str) -> None:
+    """Refuse a declaration this PC can never grant: its own RAM, GPU memory or CPU cores."""
+
+    limits = capacity()
+    for name in ("ram_gb", "ram_peak_gb"):
+        if name in values and "ram_gb" in limits and values[name] >= limits["ram_gb"]:
+            raise ValueError(f"`{where}.{name}` 은 이 PC 의 RAM {limits['ram_gb']:g} GB 보다 작아야 한다")
+    if "vram_peak_gb" in values and "vram_gb" in limits and values["vram_peak_gb"] >= limits["vram_gb"]:
+        raise ValueError(f"`{where}.vram_peak_gb` 은 이 PC 의 GPU 메모리 {limits['vram_gb']:g} GB 보다 작아야 한다")
+    if "cpu_slots" in values and "cpu_slots" in limits and values["cpu_slots"] > limits["cpu_slots"]:
+        raise ValueError(f"`{where}.cpu_slots` 는 이 PC 의 CPU 코어 {limits['cpu_slots']} 개보다 클 수 없다")
+
+
+def resources(source, where: str = "resources") -> dict:
+    """One scope's declared resources, checked: `compute` (none, exclusive, unknown), `ram_gb` (the minimum free
+    RAM floor PR #583 kept), `ram_peak_gb`, `vram_peak_gb` and `cpu_slots`. `{}` when the scope declares none.
+    `ValueError` in the owner's words."""
+
+    if not isinstance(source, dict) or "resources" not in source:
         return {}
     limits = source["resources"]
-    ram = limits.get("ram_gb") if isinstance(limits, dict) else None
-    if type(ram) not in (int, float) or not 0 < ram <= sys.float_info.max or set(limits) != {"ram_gb"}:
-        raise ValueError("`resources.ram_gb`에는 필요한 가용 RAM을 양수로 적어 주세요.")
-    return {"resources": limits}
+    if not isinstance(limits, dict) or not limits or set(limits) - RESOURCE_KEYS:
+        raise ValueError(f"`{where}` 는 compute, ram_gb, ram_peak_gb, vram_peak_gb, cpu_slots 만 담은 객체다")
+    found = {}
+    if "compute" in limits:
+        if limits["compute"] not in COMPUTE:
+            raise ValueError(f"`{where}.compute` 는 none, exclusive, unknown 중 하나다")
+        found["compute"] = limits["compute"]
+    for name in ("ram_gb", "ram_peak_gb", "vram_peak_gb"):
+        if name in limits:
+            value = limits[name]
+            if type(value) not in (int, float) or not math.isfinite(value) or value <= 0:
+                raise ValueError(f"`{where}.{name}` 에는 양의 유한수를 적어 주세요.")
+            found[name] = value
+    if "cpu_slots" in limits:
+        if type(limits["cpu_slots"]) is not int or limits["cpu_slots"] < 1:
+            raise ValueError(f"`{where}.cpu_slots` 는 1 이상의 정수다")
+        found["cpu_slots"] = limits["cpu_slots"]
+    impossible(found, where)
+    return found
+
+
+def merged(*layers: dict) -> dict:
+    """Field-by-field resource override: a nearer scope replaces only the fields it names, and `compute` left
+    unsaid is the conservative `unknown`."""
+
+    found = {}
+    for layer in layers:
+        found.update(layer)
+    if found:
+        found.setdefault("compute", "unknown")
+    return found
+
+
+def smoke_scopes(smoke: dict, raw, defaults: dict) -> None:
+    """Each smoke scope's effective resources, field by field: defaults, `smoke`, `smoke.input` and every stage."""
+
+    if not isinstance(raw, dict):
+        return
+    own = merged(defaults, resources(raw, "smoke.resources"))
+    if own:
+        smoke["resources"] = own
+    given = raw.get("input")
+    scope = merged(own, resources(given if isinstance(given, dict) else {}, "smoke.input.resources"))
+    if scope:
+        smoke["input"]["resources"] = scope
+    for n, (stage, declared) in enumerate(zip(smoke["stages"], raw.get("stages") or [])):
+        scope = merged(own, resources(declared if isinstance(declared, dict) else {}, f"smoke.stages[{n}].resources"))
+        if scope:
+            stage["resources"] = scope
 
 
 def slice_scope(spec: dict, o: dict) -> tuple[set[str], dict, dict, dict]:
@@ -224,7 +318,7 @@ def pre_secrets(design, inputs):
             and not launched(k) and not oneshot_needs.LAUNCH.fullmatch(k) and not oneshot_needs.STARTED.fullmatch(k)}
 
 
-def pre_measure(value, design, inputs, calls, reqs, path, tools):
+def pre_measure(value, design, inputs, calls, reqs, path, tools, defaults=None):
     entries = value.get("pre_measure", [])
     if not isinstance(entries, list):
         raise ValueError("pre_measure는 사전 측정 평가 목록입니다.")
@@ -232,7 +326,7 @@ def pre_measure(value, design, inputs, calls, reqs, path, tools):
         return {}
     allowed = pre_secrets(design, inputs)
     result = {}
-    for entry in entries:
+    for n, entry in enumerate(entries):
         if not isinstance(entry, dict) or not isinstance(entry.get("id"), str) or not PRE_ID.fullmatch(entry["id"]):
             raise ValueError("pre_measure.id에 짧은 식별자를 적으세요.")
         key = entry["id"]
@@ -245,10 +339,11 @@ def pre_measure(value, design, inputs, calls, reqs, path, tools):
         minutes = entry.get("minutes")
         if type(minutes) is not int or not 1 <= minutes <= MAX_MINUTES or "env" not in entry:
             raise ValueError("pre_measure에 minutes(1–240)와 env 목록을 적으세요.")
+        scope = merged(defaults or {}, resources(entry, f"pre_measure[{n}].resources"))
         result[key] = dict(id=key, what=entry["what"].strip(), command=command.strip(), minutes=minutes,
                            env=references(entry, "env", allowed), calls=references(entry, "calls", calls),
                            requirements=references(entry, "requirements", reqs), artifacts=pre_artifacts(entry.get("artifacts")),
-                           **(resources(entry) or resources(value)))
+                           **({"resources": scope} if scope else {}))
     return {"pre_measure": list(result.values())}
 
 
@@ -262,12 +357,126 @@ def runtime_input(env: str, what: str, tools: set[str]) -> bool:
         re.search(rf"(?<![a-z0-9]){re.escape(name.lower())}(?![a-z0-9])", label) for label in tools)
 
 
+def input_guide(x: dict, where: str) -> list:
+    """One input's `guide`: the steps that start from nothing, the last naming what to copy to the box."""
+
+    guide = x.get("guide", [] if "resolve" in x else None)
+    if not isinstance(guide, list) or len(guide) < 3 and "resolve" not in x:
+        raise ValueError(f"{where} {x['id']}: `guide` 는 그 값을 얻는 단계를 처음부터 셋 이상 적은 목록이다")
+    for m, s in enumerate(guide, 1):
+        if why := step_problem(s, f"{where} {x['id']} {m}단계"):
+            raise ValueError(why)
+    if guide and "copy" not in guide[-1]:
+        raise ValueError(f"{where} {x['id']}: 마지막 단계의 `copy` 에 그 화면에서 복사해 넣을 값을 적는다")
+    return guide
+
+
+def input_resolve(value: dict, x: dict, where: str, row: dict) -> None:
+    """An input that names how its value is read back from the run's own records (dub13), checked."""
+
+    if x["resolve"] != {"kind": "dub13-history"} or (x["id"], x["env"], x["kind"]) != (
+            "M8", "VKD_DUB13_URL", "text") or not isinstance(value.get("listen"), dict) or value["listen"].get("version") != 2:
+        raise ValueError(f"{where}: 지원하지 않는 원본 입력 확인 방식입니다")
+    row["resolve"] = x["resolve"]
+
+
+def input_entry(value: dict, x, where: str, envs: set, secret: set, runtime: set) -> dict:
+    """One input row, checked: a value only the owner can give, never a runtime the agent prepares."""
+
+    if not isinstance(x, dict) or not isinstance(x.get("id"), str) or not IID.fullmatch(x["id"]):
+        raise ValueError(f"{where}: `id` 는 M1, M2 … 다")
+    if x.get("kind") not in ("secret", "text"):
+        raise ValueError(f"{where} {x['id']}: `kind` 는 secret(비밀 값) 이나 text(주소 같은 보통 글) 다")
+    if not isinstance(x.get("env"), str) or not oneshot_needs.ENV.fullmatch(x["env"]) or x["env"] in envs:
+        raise ValueError(f"{where} {x['id']}: `env` 는 서로 다른 대문자 환경 변수 이름이다")
+    if launched(x["env"]):
+        raise ValueError(f"{where} {x['id']}: `{x['env']}` 는 실측 스크립트를 띄우는 쪽이 정하는 이름이다 — 다른 이름을 쓴다")
+    if x["kind"] == "text" and x["env"].upper() in secret:
+        raise ValueError(f"{where} {x['id']}: `{x['env']}` 는 설계의 비밀 값이다 — kind 를 secret 으로 적는다")
+    if not isinstance(x.get("what"), str) or not x["what"].strip():
+        raise ValueError(f"{where} {x['id']}: `what` 이 비었다")
+    if x["kind"] == "text" and runtime_input(x["env"], x["what"], runtime):
+        raise ValueError(f"{where} {x['id']}: 실행 도구와 모델은 에이전트가 자동으로 준비하고 실측한다 — inputs 에서 뺀다")
+    guide = input_guide(x, where)
+    envs.add(x["env"])
+    row = {k: x[k] for k in ("id", "kind", "env")} | {"what": " ".join(x["what"].split()), "guide": guide}
+    if "resolve" in x:
+        input_resolve(value, x, where, row)
+    return row
+
+
+def inputs_of(value: dict, spec: dict, o: dict) -> list[dict]:
+    """`inputs` as the server reads them, each checked once against the design's secrets and runtime tools."""
+
+    inputs, envs = [], set()
+    secret = {n["env"].upper() for _, n in oneshot_needs.secret_needs(spec)}   # the design's secrets stay secret
+    runtime = {n["what"].casefold() for n, _ in oneshot_needs.owed(o.get("design") or {}).values()
+               if n["kind"] == "tool"}
+    for n, x in enumerate(value.get("inputs") or []):
+        inputs.append(input_entry(value, x, f"inputs[{n}]", envs, secret, runtime))
+    if len({x["id"] for x in inputs}) != len(inputs):
+        raise ValueError("`inputs` 의 id 가 겹친다")
+    return inputs
+
+
+def during_of(value: dict) -> tuple[list, list]:
+    """The owner's `during` steps and the metric ids each one is needed for."""
+
+    during = value.get("during") or []
+    if not isinstance(during, list) or any(why := step_problem(s, f"during {m}단계") for m, s in enumerate(during, 1)):
+        raise ValueError(why if isinstance(during, list) else "`during` 은 실측하는 동안 주인이 할 단계의 목록이다")
+    serving = [s.get("metrics") for s in during]
+    if not all(isinstance(ids, list) and ids and all(isinstance(i, str) for i in ids) for ids in serving):
+        raise ValueError("during 의 단계마다 `metrics` 에 그 단계가 있어야 잴 수 있는 측정값 id 를 적는다")
+    return during, serving
+
+
+def metric_bound(m: dict, where: str) -> dict:
+    """One metric's `pass`: an op and a number, or `==` and a truth value."""
+
+    bound = m.get("pass")
+    if not isinstance(bound, dict) or not isinstance(bound.get("op"), str) or bound["op"] not in OPS \
+            or isinstance(bound.get("value"), str) \
+            or not isinstance(bound.get("value"), (int, float)) \
+            or isinstance(bound["value"], bool) and bound["op"] != "==":
+        raise ValueError(f"{where} {m['id']}: `pass` 는 op({', '.join(OPS)})와 숫자 value, 또는 == 와 true/false 다")
+    return bound
+
+
+def metrics_of(value: dict, allowed_reqs: set, allowed_calls: set, slice_: dict) -> tuple[list[dict], set]:
+    """`metrics` as the server judges them, and the outside calls their judgments cover."""
+
+    metrics, covered = [], set()
+    for n, m in enumerate(value.get("metrics") or []):
+        where = f"metrics[{n}]"
+        if not isinstance(m, dict) or not isinstance(m.get("id"), str) or not MID.fullmatch(m["id"]):
+            raise ValueError(f"{where}: `id` 는 소문자로 시작하는 짧은 이름이다 (live_delay_s)")
+        if not isinstance(m.get("what"), str) or not m["what"].strip():
+            raise ValueError(f"{where} {m['id']}: `what` 이 비었다")
+        rq, cl = m.get("requirements"), m.get("calls", [])
+        if not isinstance(rq, list) or not rq or not set(map(str, rq)) <= allowed_reqs:
+            raise ValueError(f"{where} {m['id']}: `requirements` 는 이 값이 재는 요구 번호의 목록이다")
+        if not isinstance(cl, list) or not set(map(str, cl)) <= allowed_calls:
+            raise ValueError(f"{where} {m['id']}: `calls` 는 설계의 바깥 호출 번호(X1 …)의 목록이다")
+        bound = metric_bound(m, where)
+        if not isinstance(m.get("person", False), bool):
+            raise ValueError(f"{where} {m['id']}: `person` 은 사람이 during 단계를 해야 잴 수 있으면 true 다")
+        covered |= set(map(str, cl))
+        metrics.append({"id": m["id"], "what": " ".join(m["what"].split()), "unit": str(m.get("unit") or ""),
+                        "requirements": list(map(str, rq)), "calls": list(map(str, cl)), "pass": bound,
+                        "person": m.get("person", False), "cost_tier": cost_tier(m)})
+    if unnamed(metrics, slice_):
+        raise ValueError("`metrics` 는 id 가 겹치지 않는 하나 이상의 측정값이다")
+    return metrics, covered
+
+
 def checked(value, spec: dict, path: Path) -> dict:
     """`.wiki/measure.json`, as the server runs it; `ValueError` says what is wrong, in the owner's words."""
 
     o = spec["oneshot"]
     if not isinstance(value, dict):
         raise ValueError(f"`{PLAN}` 는 serve(또는 app), measure, episodes, smoke, inputs, metrics 를 담은 객체다")
+    defaults = merged(resources(value, "resources"))
     desktop = "desktop" in oneshot_profile.kinds_of(o)   # the program the owner installs, never a headless server
     part = "app" if desktop else "serve"
     if ("serve" if desktop else "app") in value:
@@ -285,6 +494,7 @@ def checked(value, spec: dict, path: Path) -> dict:
     seconds = serve.get("seconds", 120)
     if not isinstance(seconds, int) or isinstance(seconds, bool) or not 5 <= seconds <= MAX_SERVE_SECONDS:
         raise ValueError(f"`{part}.seconds` 는 {'프로그램' if desktop else '백엔드'}가 뜨기를 기다릴 초, 5–{MAX_SERVE_SECONDS} 다")
+    launch_resources = merged(defaults, resources(serve, f"{part}.resources"))
     command = measure.get("command") if isinstance(measure, dict) else None
     check_command(command, "measure.command")
     started = measure["command"].replace("{out}", "x") if desktop else f"{serve['command']} && {measure['command'].replace('{out}', 'x')}"
@@ -293,78 +503,13 @@ def checked(value, spec: dict, path: Path) -> dict:
     for part in ("inputs", "during", "metrics"):
         if not isinstance(value.get(part) or [], list):
             raise ValueError(f"`{part}` 는 목록이다")
-    inputs, envs = [], set()
-    secret = {n["env"].upper() for _, n in oneshot_needs.secret_needs(spec)}   # the design's secrets stay secret
-    runtime = {n["what"].casefold() for n, _ in oneshot_needs.owed(o.get("design") or {}).values() if n["kind"] == "tool"}
-    for n, x in enumerate(value.get("inputs") or []):
-        where = f"inputs[{n}]"
-        if not isinstance(x, dict) or not isinstance(x.get("id"), str) or not IID.fullmatch(x["id"]):
-            raise ValueError(f"{where}: `id` 는 M1, M2 … 다")
-        if x.get("kind") not in ("secret", "text"):
-            raise ValueError(f"{where} {x['id']}: `kind` 는 secret(비밀 값) 이나 text(주소 같은 보통 글) 다")
-        if not isinstance(x.get("env"), str) or not oneshot_needs.ENV.fullmatch(x["env"]) or x["env"] in envs:
-            raise ValueError(f"{where} {x['id']}: `env` 는 서로 다른 대문자 환경 변수 이름이다")
-        if launched(x["env"]):
-            raise ValueError(f"{where} {x['id']}: `{x['env']}` 는 실측 스크립트를 띄우는 쪽이 정하는 이름이다 — 다른 이름을 쓴다")
-        if x["kind"] == "text" and x["env"].upper() in secret:
-            raise ValueError(f"{where} {x['id']}: `{x['env']}` 는 설계의 비밀 값이다 — kind 를 secret 으로 적는다")
-        if not isinstance(x.get("what"), str) or not x["what"].strip():
-            raise ValueError(f"{where} {x['id']}: `what` 이 비었다")
-        if x["kind"] == "text" and runtime_input(x["env"], x["what"], runtime):
-            raise ValueError(f"{where} {x['id']}: 실행 도구와 모델은 에이전트가 자동으로 준비하고 실측한다 — inputs 에서 뺀다")
-        guide = x.get("guide", [] if "resolve" in x else None)
-        if not isinstance(guide, list) or len(guide) < 3 and "resolve" not in x:
-            raise ValueError(f"{where} {x['id']}: `guide` 는 그 값을 얻는 단계를 처음부터 셋 이상 적은 목록이다")
-        for m, s in enumerate(guide, 1):
-            if why := step_problem(s, f"{where} {x['id']} {m}단계"):
-                raise ValueError(why)
-        if guide and "copy" not in guide[-1]:
-            raise ValueError(f"{where} {x['id']}: 마지막 단계의 `copy` 에 그 화면에서 복사해 넣을 값을 적는다")
-        envs.add(x["env"])
-        inputs.append({k: x[k] for k in ("id", "kind", "env")} | {"what": " ".join(x["what"].split()), "guide": guide})
-        if "resolve" in x:
-            if x["resolve"] != {"kind": "dub13-history"} or (x["id"], x["env"], x["kind"]) != (
-                    "M8", "VKD_DUB13_URL", "text") or not isinstance(value.get("listen"), dict) or value["listen"].get("version") != 2:
-                raise ValueError(f"{where}: 지원하지 않는 원본 입력 확인 방식입니다")
-            inputs[-1]["resolve"] = x["resolve"]
-    if len({x["id"] for x in inputs}) != len(inputs):
-        raise ValueError("`inputs` 의 id 가 겹친다")
-    during = value.get("during") or []
-    if not isinstance(during, list) or any(why := step_problem(s, f"during {m}단계") for m, s in enumerate(during, 1)):
-        raise ValueError(why if isinstance(during, list) else "`during` 은 실측하는 동안 주인이 할 단계의 목록이다")
-    serving = [s.get("metrics") for s in during]
-    if not all(isinstance(ids, list) and ids and all(isinstance(i, str) for i in ids) for ids in serving):
-        raise ValueError("during 의 단계마다 `metrics` 에 그 단계가 있어야 잴 수 있는 측정값 id 를 적는다")
+    inputs = inputs_of(value, spec, o)
+    during, serving = during_of(value)
     allowed_reqs, allowed_design, slice_design, slice_ = slice_scope(spec, o)
     allowed_calls = outside_ids(allowed_design)
     allowed_basis = allowed_reqs | {str(a["id"]) for a in allowed_design.get("assumptions") or []}
     required_calls = outside_ids(slice_design)
-    metrics, covered = [], set()
-    for n, m in enumerate(value.get("metrics") or []):
-        where = f"metrics[{n}]"
-        if not isinstance(m, dict) or not isinstance(m.get("id"), str) or not MID.fullmatch(m["id"]):
-            raise ValueError(f"{where}: `id` 는 소문자로 시작하는 짧은 이름이다 (live_delay_s)")
-        if not isinstance(m.get("what"), str) or not m["what"].strip():
-            raise ValueError(f"{where} {m['id']}: `what` 이 비었다")
-        rq, cl = m.get("requirements"), m.get("calls", [])
-        if not isinstance(rq, list) or not rq or not set(map(str, rq)) <= allowed_reqs:
-            raise ValueError(f"{where} {m['id']}: `requirements` 는 이 값이 재는 요구 번호의 목록이다")
-        if not isinstance(cl, list) or not set(map(str, cl)) <= allowed_calls:
-            raise ValueError(f"{where} {m['id']}: `calls` 는 설계의 바깥 호출 번호(X1 …)의 목록이다")
-        bound = m.get("pass")
-        if not isinstance(bound, dict) or not isinstance(bound.get("op"), str) or bound["op"] not in OPS \
-                or isinstance(bound.get("value"), str) \
-                or not isinstance(bound.get("value"), (int, float)) \
-                or isinstance(bound["value"], bool) and bound["op"] != "==":
-            raise ValueError(f"{where} {m['id']}: `pass` 는 op({', '.join(OPS)})와 숫자 value, 또는 == 와 true/false 다")
-        if not isinstance(m.get("person", False), bool):
-            raise ValueError(f"{where} {m['id']}: `person` 은 사람이 during 단계를 해야 잴 수 있으면 true 다")
-        covered |= set(map(str, cl))
-        metrics.append({"id": m["id"], "what": " ".join(m["what"].split()), "unit": str(m.get("unit") or ""),
-                        "requirements": list(map(str, rq)), "calls": list(map(str, cl)), "pass": bound,
-                        "person": m.get("person", False), "cost_tier": cost_tier(m)})
-    if unnamed(metrics, slice_):
-        raise ValueError("`metrics` 는 id 가 겹치지 않는 하나 이상의 측정값이다")
+    metrics, covered = metrics_of(value, allowed_reqs, allowed_calls, slice_)
     person = {m["id"] for m in metrics if m["person"]}
     if stray := sorted({i for ids in serving for i in ids} - person):
         raise ValueError(f"during 단계가 적은 측정값 {', '.join(stray)} 은 person: true 인 측정값이 아니다")
@@ -397,16 +542,19 @@ def checked(value, spec: dict, path: Path) -> dict:
                          "덮지 않게 다른 이름을 쓴다")
     launch = {"app": {"run": run, "health": serve["health"], "seconds": seconds}} if desktop else \
         {"serve": {"command": serve["command"].strip(), "health": serve["health"], "seconds": seconds}}
+    if launch_resources:
+        launch["app" if desktop else "serve"]["resources"] = launch_resources
     from .oneshot_smoke import declared   # it imports this module's neighbours
     smoke = declared(value.get("smoke"))
     if why := verify_problems(slice_, metrics, smoke):
         raise ValueError(why)
     chapters = oneshot_chapter_engine.optional(value, episodes, metrics, smoke)
     check_stages(chapters, episodes, path, tools)
-    defaults = resources(value)
-    smoke.update(resources(value["smoke"]) or defaults)
-    for episode, source in zip(episodes, declared_episodes):
-        episode.update(resources(source) or defaults)
+    smoke_scopes(smoke, value.get("smoke"), defaults)
+    for n, (episode, source) in enumerate(zip(episodes, declared_episodes)):
+        scope = merged(defaults, resources(source, f"episodes[{n}].resources"))
+        if scope:
+            episode["resources"] = scope
     common = value.get("listen")
     episodic = isinstance(common, dict) and "version" in common
     if episodic:
@@ -432,9 +580,9 @@ def checked(value, spec: dict, path: Path) -> dict:
         for e in episodes:
             if e["id"] in AD_SCENARIOS and not e.get("evaluation", {}).get("inspection"):
                 raise ValueError(f"{e['id']}: 실측 후 검사 전에 M10에 검수 결과를 반환하려면 evaluation.inspection=ad가 필요합니다")
-    return {**launch, **defaults, **chapters, **workbench(value, spec, chapters, desktop), "measure": {"command": measure["command"].strip()}, "episodes": episodes, "smoke": smoke,
+    return {**launch, **({"resources": defaults} if defaults else {}), **chapters, **workbench(value, spec, chapters, desktop), "measure": {"command": measure["command"].strip()}, "episodes": episodes, "smoke": smoke,
             "inputs": inputs, "during": during, "metrics": metrics, "clips": bool(value.get("clips")),
-            **pre_measure(value, allowed_design, inputs, allowed_calls, allowed_reqs, path, tools),
+            **pre_measure(value, allowed_design, inputs, allowed_calls, allowed_reqs, path, tools, defaults),
             **({"excluded_calls": excluded_calls} if excluded_calls else {}),
             **({"listen": listen} if listen else {}),
             **({"watch": watch} if watch else {})}

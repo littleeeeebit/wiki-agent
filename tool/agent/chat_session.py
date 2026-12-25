@@ -40,6 +40,7 @@ from common.process import SUSPENDED, contained, killed, resumed, terminated
 from .chat_antigravity import AntigravitySession
 from .astra_guard import ASTRA, cliff, guard
 from .chat_deepseek import DeepSeekSession, DshFollowups
+from .session_names import JOB_PREFIX
 
 from .chat_events import Event, _claude_hook, _hook, _patch_meta, _result_meta, _tool_brief, _tool_meta, _user, merged
 from .chat_local import claude_usage, cli_command, codex_usage, end_servers, quota_windows, reopen_servers
@@ -132,9 +133,6 @@ def our_worktree(repo: Path) -> bool:
 def _blocks(message: dict) -> list[dict]:
     content = (message or {}).get("content")
     return content if isinstance(content, list) else []
-
-
-JOB_PREFIX = "Local\\wiki-agent-session-"   # + `job_uuid`: the CLI's named job, read by the GPU hook
 
 
 # Every session with a provider running, whoever made it — a one-off explanation
@@ -1036,6 +1034,18 @@ class ChatSession(AntigravitySession, DeepSeekSession):
             if self._proc.poll() is None:
                 self._proc.kill()
 
+    def _close_agy_lease(self):
+        """The antigravity policy `close` still has to close, called under `_halting`: a stopped turn's own
+        launcher closes the endpoint after retiring the job and lease, so that policy is the launcher's."""
+
+        if self._agy_stop is not None:
+            self._agy_stop.set()
+            if self._agy_policy is not None:
+                self._agy_policy.retire()
+            return None  # The launcher closes its endpoint after retiring the job and lease.
+        policy, self._agy_policy = self._agy_policy, None
+        return policy
+
     def close(self) -> None:
         # Taken from `stop` under its lock: once here, no stop still holds
         # this job's handle, so closing it cannot end a job that reuses it.
@@ -1052,13 +1062,7 @@ class ChatSession(AntigravitySession, DeepSeekSession):
                 self._dsh_stop.set()
                 self._dsh_stop = None
             self._dsh_approvals.clear()
-            if self._agy_stop is not None:
-                self._agy_stop.set()
-                if self._agy_policy is not None:
-                    self._agy_policy.retire()
-                policy = None  # The launcher closes its endpoint after retiring the job and lease.
-            else:
-                policy, self._agy_policy = self._agy_policy, None
+            policy = self._close_agy_lease()
         if agy_session is not None:
             agy_session.cancel()
         if dsh_client is not None and (self._open or not dsh_client.close()):

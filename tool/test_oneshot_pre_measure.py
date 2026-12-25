@@ -3,12 +3,17 @@
 import hashlib
 import json
 import os
+import subprocess
+import sys
 import threading
+import time
 from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
 from fastapi import HTTPException
+
+import gpu_profile
 
 from main import (oneshot, oneshot_kept, oneshot_measure as measure, oneshot_needs as needs,
                   oneshot_pre_measure as pre, oneshot_review, oneshot_sheet, oneshot_slice, oneshot_spec, specs)
@@ -102,9 +107,14 @@ def test_r29_separate_from_episodes_and_validated(candidate):
     assert checked["excluded_calls"] == plan["excluded_calls"]
     assert [e["id"] for e in checked["episodes"]] == ["core", "portal_sync", "langfuse"]
     assert checked["measure"] == plan["measure"] and checked["smoke"]["input"] == plan["smoke"]["input"]
+    assert "resources" not in checked["pre_measure"][0]   # an older plan needs no declaration and stays valid
+    merged = measure.checked(dict(plan, resources={"ram_gb": 12, "compute": "none"},
+                                  pre_measure=[dict(ENTRY, resources={"vram_peak_gb": 2})]), spec(), tree)
+    assert merged["pre_measure"][0]["resources"] == {"ram_gb": 12, "vram_peak_gb": 2, "compute": "none"}
     for change in [dict(command="python score.py"), dict(command="python score.py {out} && echo x"),
                    dict(env=["FROM_DOTENV"]), dict(env=["BUDGET_URL"]), dict(requirements=["R100"]),
                    dict(calls=["X11"]), dict(artifacts=[]), dict(minutes=True), dict(resources={"ram_gb": -1}),
+                   dict(resources={"compute": "sometimes"}), dict(resources={"ram_peak_gb": float("inf")}),
                    *[dict(artifacts=[dict(id="file", kind="txt", path=p)]) for p in ("../x", "/x", "C:/x", "a\\x", "x:stream")]]:
         with pytest.raises(ValueError):
             measure.checked(dict(plan, pre_measure=[dict(ENTRY, **change)]), spec(), tree)
@@ -313,6 +323,78 @@ def test_real_script_isolation_preservation_and_review(candidate, monkeypatch):
     assert o()["pre_measures"][0]["status"] == "stale"
     oneshot_review.review("budget")
     assert o()["stage"] == "measure"
+
+
+def test_a_pre_measure_run_profiles_its_own_workload(candidate, monkeypatch, tmp_path):
+    monkeypatch.setattr(gpu_profile, "ROOT", tmp_path / "raw" / "profiles")
+    monkeypatch.setattr(gpu_profile, "INTERVAL", 0.01)
+    monkeypatch.setattr(gpu_profile, "owned", lambda roots: list(roots))
+    monkeypatch.setattr(gpu_profile.machine, "resident_ram", lambda pid: 3 * 2 ** 30)
+    monkeypatch.setattr(gpu_profile.machine, "dedicated_usage", lambda: {})
+    monkeypatch.setattr(gpu_profile, "modules", lambda pid: ["kernel32.dll"])
+    launched = {}
+
+    def gate(cmd, tree, halt, *, log, env, **kw):
+        launched.update(env)
+        child = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(0.4)"])
+        gpu_profile.root(child.pid)   # the runtime gate reports the process it started, as production does
+        write(log.parent, "report.json", json.dumps(dict(ok=True, dataset_version="v1", summary="evaluated")))
+        write(log.parent, "data/golden.jsonl", "{}")
+        write(log.parent, "eval.json", "{}")
+        time.sleep(0.1)
+        child.wait(30)
+        return 0, "", ""
+
+    monkeypatch.setattr(pre.specs, "gate", gate)
+    real_watch, granted = gpu_profile.watch, []
+
+    def watch(*args, **kwargs):
+        granted.append(kwargs.get("holder"))
+        return real_watch(*args, **kwargs)
+
+    monkeypatch.setattr(gpu_profile, "watch", watch)
+    assert start().is_success
+    run, _ = finish()
+    assert run["status"] == "passed", run.get("error")
+    assert granted and hasattr(granted[0], "require_exclusive")   # the live grant, for a downgrade to promote
+    files = list(gpu_profile.folder("budget", "pre_measure.M8").glob("*.json"))
+    assert len(files) == 1
+    profile = json.loads(files[0].read_text(encoding="utf-8"))
+    assert profile["repo"] == "budget" and profile["phase"] == "pre_measure.M8"
+    assert profile["compute"] == "none" and profile["mismatch"] is None
+    assert profile["ram_peak_gb"] == gpu_profile.budget(3.0) and profile["vram_peak_gb"] == 0
+    worktree = str(Path(spec()["worktree"]))
+    assert profile["fingerprint"] == gpu_profile.fingerprint(
+        command=ENTRY["command"], head=o()["built_head"], cwd=worktree, tree=worktree, env=launched,
+        tools=gpu_profile.tools(o()))
+    assert gpu_profile.request({}, "budget", "pre_measure.M8", profile["fingerprint"]).compute == "none"
+
+
+@pytest.mark.parametrize("report", [{"ok": False, "error": "X10 평가 실패"},
+                                    {"ok": True, "input_error": "평가 입력 없음"}])
+def test_a_pre_measure_run_without_a_passing_report_promotes_no_profile(candidate, monkeypatch, tmp_path, report):
+    monkeypatch.setattr(gpu_profile, "ROOT", tmp_path / "raw" / "profiles")
+    monkeypatch.setattr(gpu_profile, "INTERVAL", 0.01)
+    monkeypatch.setattr(gpu_profile, "owned", lambda roots: list(roots))
+    monkeypatch.setattr(gpu_profile.machine, "resident_ram", lambda pid: 3 * 2 ** 30)
+    monkeypatch.setattr(gpu_profile.machine, "dedicated_usage", lambda: {})
+    monkeypatch.setattr(gpu_profile, "modules", lambda pid: ["kernel32.dll"])
+
+    def gate(cmd, tree, halt, *, log, env, **kw):
+        child = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(0.3)"])
+        gpu_profile.root(child.pid)
+        write(log.parent, "report.json", json.dumps(report))
+        write(log.parent, "data/golden.jsonl", "{}")
+        write(log.parent, "eval.json", "{}")
+        time.sleep(0.1)
+        child.wait(30)
+        return 0, "", ""
+
+    monkeypatch.setattr(pre.specs, "gate", gate)
+    assert start().is_success
+    run, _ = finish()
+    assert run["status"] == "failed"
+    assert list(gpu_profile.folder("budget", "pre_measure.M8").glob("*.json")) == []
 
 
 def test_report_failure_keeps_exit_and_unverified_files_separate(candidate, monkeypatch):

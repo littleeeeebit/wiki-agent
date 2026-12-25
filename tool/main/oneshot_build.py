@@ -37,6 +37,8 @@ from . import oneshot_dev_session
 from . import (connect, oneshot, oneshot_android, oneshot_calls, oneshot_escalate, oneshot_logs, oneshot_lost,
                oneshot_fix, oneshot_merge, oneshot_needs, oneshot_owner_data, oneshot_pins, oneshot_slice, oneshot_spec,
                oneshot_switch, oneshot_worktree_env as provision, runtime, specs, work)
+from . import oneshot_measure_plan as measure_plan
+from . import oneshot_preflight
 from .oneshot_measurement_evidence import measured, missing_evidence
 from .oneshot_ui_text import MOCK_SCOPE, SCREEN_SCOPE
 from .oneshot_contract import (Remeasure, candidate_changed, cases, deferred, evidence_contract, green,
@@ -297,6 +299,13 @@ def scoped_turn(stage: str, o: dict, text: str, spec: dict | None = None) -> str
     return text
 
 
+def sendable(repo: str, store, stage: str, held) -> bool:
+    """Whether a turn may be sent now: not stopped for its kind, not diverted by a queued word, tools resolved."""
+
+    return not (stopped_for_kind(repo) or (not held and oneshot.diverted(store, stage))
+                or not resolve_tools(repo, stage))
+
+
 def send(repo: str, stage: str, text: str, held=None) -> None:
     """One work turn for `stage` in the spec's worktree, answering only the refusal its `text` was `composed` with;
     a turn that cannot be sent stops the stage, and the instruction the person queued for the worktree goes then.
@@ -306,7 +315,7 @@ def send(repo: str, stage: str, text: str, held=None) -> None:
     try:
         oneshot_dev_session.close(repo)
         store = oneshot_spec.store(repo)
-        if stopped_for_kind(repo) or (not held and oneshot.diverted(store, stage)) or not resolve_tools(repo, stage):
+        if not sendable(repo, store, stage, held):
             return let_go()
         spec = oneshot_spec.spec_of(repo)
         path, codex = Path(spec["worktree"]), oneshot.codex_role("build", store)
@@ -707,6 +716,27 @@ def declared(path: Path, final: str, kind: str = "webapp", declared_tools: list[
             "root": "" if folder == "." else folder, "after": after}
 
 
+def test_env(path: Path, env: dict | None, gate_evidence, evidence, adapter_env) -> dict:
+    """A contract run's environment: the server's own or `env`, without the episode or evidence settings, with the
+    adapter's gate settings and the report's evidence."""
+
+    env = {k: v for k, v in (os.environ if env is None else env).items()
+           if k.upper() not in ("ONESHOT_EPISODE", "ONESHOT_EVIDENCE_DIR", "ONESHOT_EVIDENCE_HEAD")}
+    env.update(adapter_env(path), **(gate_evidence or {}), **(evidence or {}))
+    return env
+
+
+def unavailable_cases(root, unavailable: set) -> None:
+    """Record each testcase that failed on an unavailable adapter, module, file or refused connection."""
+
+    for case in root.iter("testcase"):
+        for error in case:
+            if error.tag in ("failure", "error") and re.search(
+                    r"ERR_ADAPTER_UNAVAILABLE|ModuleNotFoundError|FileNotFoundError|ECONNREFUSED|MODULE_NOT_FOUND",
+                    (error.get("message") or "") + (error.text or "")):
+                unavailable.add(case.get("name", ""))
+
+
 def junit(path: Path, run, spec: dict, command: str, evidence: dict | None = None,
           *, gate_evidence: dict | None = None, unavailable=None) -> list[tuple[str, str, str, str]]:
     """One run of `command`: every testcase of its JUnit report as `(classname, name, file, outcome)`, where
@@ -715,11 +745,9 @@ def junit(path: Path, run, spec: dict, command: str, evidence: dict | None = Non
 
     folder = oneshot_spec.store(spec["repo"]).folder / "junit"
     folder.mkdir(parents=True, exist_ok=True)
-    report, env = folder / f"run-{time.time_ns()}.xml", toolchain(spec)
+    report = folder / f"run-{time.time_ns()}.xml"
     from .oneshot_measure_plan import gate_adapter_env
-    env = {k: v for k, v in (os.environ if env is None else env).items()
-           if k.upper() not in ("ONESHOT_EPISODE", "ONESHOT_EVIDENCE_DIR", "ONESHOT_EVIDENCE_HEAD")}
-    env.update(gate_adapter_env(path), **(gate_evidence or {}), **(evidence or {}))
+    env = test_env(path, toolchain(spec), gate_evidence, evidence, gate_adapter_env)
     hide = oneshot_needs.hidden(spec, env)
     try:   # the report may quote a secret in a failure: read once and never kept
         code, text, cut = specs.gate(run_as(command.replace("{report}", literal(report.as_posix())), spec["oneshot"], path),
@@ -740,12 +768,7 @@ def junit(path: Path, run, spec: dict, command: str, evidence: dict | None = Non
         report.unlink(missing_ok=True)
     found = oneshot_calls.listed(root)
     if unavailable is not None:
-        for case in root.iter("testcase"):
-            for error in case:
-                if error.tag in ("failure", "error") and re.search(
-                        r"ERR_ADAPTER_UNAVAILABLE|ModuleNotFoundError|FileNotFoundError|ECONNREFUSED|MODULE_NOT_FOUND",
-                        (error.get("message") or "") + (error.text or "")):
-                    unavailable.add(case.get("name", ""))
+        unavailable_cases(root, unavailable)
     if leaked := sorted({label for c in found for v, label in hide.items() if any(v in f for f in c[:3])}):
         raise ValueError(f"테스트 사례 이름에 비밀 값이 들어 있다 — {', '.join(leaked)}: 값을 사례 이름에 넣지 말라")
     oneshot_calls.reached(spec, found)
@@ -1159,6 +1182,20 @@ def checkpoint_sheets(path, o):
     return {f for f in oneshot_spec.design_files(o) if f.endswith(".md")} - set(changed(path, rescue["from_head"]))
 
 
+def fixture_runner(path: Path, spec: dict, o: dict, base: str, moved: list) -> tuple:
+    """A fixture correction's pinned names and runner, or `(None, why)` when it touches anything else."""
+
+    if why := _check_ancestor(path, base, "픽스처 교정을 시작한 커밋과 현재 후보가 이어지지 않습니다"):
+        return None, why
+    prior = o.get("fixture_work") or {}
+    now = fixture_work(path, moved, o["contract"])
+    extras = sorted({n for n, _ in prior.items() ^ now.items()})
+    names = [n for n in moved if n in o["contract"]]
+    if extras or not names:
+        return None, "승인된 기존 고정 파일에서 픽스처만 교정해야 합니다 — " + (", ".join(extras) or "변경 없음")
+    return names, {"command": o["runner"], "root": o.get("runner_root", ""), "contract": o["contract"], "config": []}
+
+
 def _commit_contract(path: Path, names: list[str], message: str) -> None:
     """Stage and commit `names`, skipping paths whose deletion was already committed between `base` and `HEAD`."""
     stage_names = [n for n in names if os.path.lexists(path / n)
@@ -1190,15 +1227,9 @@ def tested(path: Path, run, spec: dict, final: str = "") -> str:
     base = fixture_from or anchor
     names = moved = _real_changed(path, base)
     if fixture_from:
-        if why := _check_ancestor(path, base, "픽스처 교정을 시작한 커밋과 현재 후보가 이어지지 않습니다"):
-            return why
-        prior = o.get("fixture_work") or {}
-        now = fixture_work(path, moved, o["contract"])
-        extras = sorted({n for n, _ in prior.items() ^ now.items()})
-        names = [n for n in moved if n in o["contract"]]
-        if extras or not names:
-            return "승인된 기존 고정 파일에서 픽스처만 교정해야 합니다 — " + (", ".join(extras) or "변경 없음")
-        runner = {"command": o["runner"], "root": o.get("runner_root", ""), "contract": o["contract"], "config": []}
+        names, runner = fixture_runner(path, spec, o, base, moved)
+        if names is None:
+            return runner
     else:
         runner = declared(path, final, shape(o), tools(o))
     check_assignment(spec, runner)
@@ -1278,6 +1309,16 @@ def build_gate_env(spec: dict, plan: dict) -> dict | None:
     return env
 
 
+def uncommitted(path: Path) -> str:
+    """Why the worktree holds changes the gate would not judge, or empty: the gate runs on a clean HEAD."""
+
+    before = specs.status(path)
+    if not before.stdout.strip():
+        return ""
+    reason = "커밋 안 된 변경" if not before.returncode else before.stdout.strip()[3:]
+    return f"게이트 실패 — {reason}\n{before.stdout.strip()}"
+
+
 def built(path: Path, run, spec: dict, final: str) -> str:
     """A done-report meeting every item, the contract tests unchanged, the gate green on a clean HEAD, and
     every node id pinned at the tests commit passing: then the run moves to the backend review."""
@@ -1292,10 +1333,8 @@ def built(path: Path, run, spec: dict, final: str) -> str:
         diagnosis = diagnosis_fields(spec, final, path)
         answers = sent.answered(path, spec, final, getattr(run, "token", None))
         gate = run_as(o["gate"], o, path)   # the worktree as it is now: a file the build moved out is refused
-        before = specs.status(path)
-        if before.stdout.strip():
-            reason = "커밋 안 된 변경" if not before.returncode else before.stdout.strip()[3:]
-            return f"게이트 실패 — {reason}\n{before.stdout.strip()}"
+        if why := uncommitted(path):
+            return why
         plan = oneshot_measure.planned(path, spec, "HEAD")   # committed, as the screen reads it: never an ignored file
     except ValueError as e:
         return str(e)
@@ -2531,3 +2570,66 @@ STAGES = {"tests": (tested, "tests", tests_text, lambda repo: send(repo, (s := o
           "build": (built, "gate", lambda spec: review_module().build_turn(spec), reviewed)}
 work.ADMITS.append(admitted)
 work.WAITS.append(ending)
+
+
+# -- Server evidence before a contract change ----------------------------------------------------------------
+
+
+def allocation(design, rows):
+    """Replay the plan without legacy pins, which would otherwise conceal a misplaced test."""
+
+    run = {"design": design, "slices": [{**s, "cases": []} for s in rows]}
+    return {row["id"]: [t["id"] for t in planned({"oneshot": {**run, "active_slice": row["id"]}})] for row in rows}
+
+
+def check_design(spec, design):
+    """Every planned test of a slice waits for the modules it needs to be ready: `oneshot_spec.DESIGN_CHECKS`."""
+
+    rows = spec["oneshot"].get("slices") or design.get("slices")
+    if not rows or not design.get("modules"):
+        return
+    plan = allocation(design, rows)
+    ready = oneshot_slice.available_modules(rows)
+    modules = {m["id"] for m in design["modules"]}
+    for test in design.get("tests", []):
+        required = modules.intersection(test.get("depends_on") or [])
+        assigned = [sid for sid, ids in plan.items() if test["id"] in ids]
+        if required and (len(assigned) != 1 or not required <= ready[assigned[0]]):
+            raise ValueError(f"{test['id']} 검사는 {sorted(required)} 모듈이 모두 준비된 뒤 한 번 배정해야 합니다.")
+
+
+oneshot_spec.DESIGN_CHECKS.append(check_design)   # the design sheet's own check runs it for every design
+
+
+def probe(path: Path, run, spec: dict) -> dict:
+    """Only the previously pinned runner can execute. Never run a command supplied in a proposal."""
+
+    o = spec.get("oneshot") or {}
+    if o.get("stage") != "build" or not o.get("tests_head") or not o.get("runner") or not o.get("cases"):
+        return {}
+    if run.halt.is_set():
+        raise ValueError("명세 변경 전 검사를 중지했습니다.")
+    if why := pinned(path, o):
+        raise ValueError(why)
+    provision.requested(path, o)
+    unavailable = set()
+    found = junit(path, run, spec, o["runner"], unavailable=unavailable)
+    due = deferred(o)
+    failed, missing = [], []
+    for test in planned(spec):
+        pins = [case for case in o["cases"] if named(test["test_name"], case[1])]
+        if not pins or green(pins, found, due):
+            failed.append(test["id"])
+            if any(case[1] in unavailable for case in pins):
+                missing.append(test["id"])
+    try:
+        measure_plan.planned(path, spec, "HEAD")
+        plan = True
+    except ValueError:
+        plan = False
+    dirty = bool(specs.dirty(path))
+    return {"head": head(path), "pin": o["tests_head"], "slice": o.get("active_slice"),
+            "cases": len(o["cases"]), "failed": failed, "unavailable": missing, "measurement_ready": plan,
+            "dirty": dirty,
+            "allocation": allocation(o["design"], o.get("slices") or []),
+            "future_modules": oneshot_preflight.future_modules(o)}

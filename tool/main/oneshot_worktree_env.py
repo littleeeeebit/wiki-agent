@@ -234,6 +234,12 @@ def hydrate(tree, o=None, *, requested_only=False):
                 unchanged()
                 install(tree, env, digest, unchanged)
     unchanged()
+    verified(locked)
+
+
+def verified(locked):
+    """After installing: every locked environment is ready, or the worktree is the owner's to see to."""
+
     for env, digest in locked:
         if not ready(env, digest):
             raise ValueError(f"작업 환경을 확인하세요 — {env}")

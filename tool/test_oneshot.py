@@ -726,15 +726,15 @@ def test_initial_documents_survive_handoff_and_discard(world, monkeypatch):
     other = Path(spec["worktree"]).parent / "other"
     other.mkdir()
     with pytest.raises(HTTPException):
-        removal.discard(rid, oneshot.Discard())
+        removal.discard(rid, removal.Discard())
     other.rmdir()
     for key in [rid, "spec-budget-tracker", "spec-budget-tracker-S1", "spec-budget-tracker-other"]:
         oneshot.folder(key).mkdir(exist_ok=True)
-    preview = removal.discard(rid, oneshot.Discard())
-    request = oneshot.Discard(confirm=preview["confirm"], github=preview["github"])
+    preview = removal.discard(rid, removal.Discard())
+    request = removal.Discard(confirm=preview["confirm"], github=preview["github"])
     assert preview["github"] == "someone/budget-tracker"
     with pytest.raises(HTTPException):
-        removal.discard(rid, oneshot.Discard(confirm=request.confirm))
+        removal.discard(rid, removal.Discard(confirm=request.confirm))
     with patch.object(oneshot, "remote_id", return_value="replacement"), patch.object(oneshot, "gh") as gh:
         with pytest.raises(HTTPException):
             removal.discard(rid, request)
@@ -748,8 +748,8 @@ def test_initial_documents_survive_handoff_and_discard(world, monkeypatch):
             with pytest.raises(HTTPException):
                 removal.discard(rid, request)
         assert oneshot.listing()["runs"][0]["deleting"] and repo.exists()
-        retry = removal.discard(rid, oneshot.Discard())
-        assert not retry["github"] and removal.discard(rid, oneshot.Discard(confirm=retry["confirm"]))["ok"]
+        retry = removal.discard(rid, removal.Discard())
+        assert not retry["github"] and removal.discard(rid, removal.Discard(confirm=retry["confirm"]))["ok"]
         assert gh.call_count == 1
         assert gh.call_args.args[0] == ["api", "--method", "DELETE", "repos/someone/budget-tracker"]
     assert not repo.exists() and not Path(spec["worktree"]).exists()
@@ -760,18 +760,18 @@ def test_initial_documents_survive_handoff_and_discard(world, monkeypatch):
 
 
 def test_discard_before_bootstrap_leaves_picked_folder_and_rejects_stale_confirmation(world):
-    from main.oneshot_discard import discard
+    from main.oneshot_discard import Discard, discard
     picked = world["tmp"] / "picked"
     picked.mkdir()
     rid = oneshot.start(oneshot.Start(models=MODELS, kinds=["webapp"], sentence="app", path=str(picked)))["id"]
     with pytest.raises(HTTPException):
-        discard(rid, oneshot.Discard())
+        discard(rid, Discard())
     oneshot.changed(rid, working=None)
-    ticket = discard(rid, oneshot.Discard())["confirm"]
+    ticket = discard(rid, Discard())["confirm"]
     oneshot.changed(rid, sentence="updated")
     with pytest.raises(HTTPException):
-        discard(rid, oneshot.Discard(confirm=ticket))
-    assert discard(rid, oneshot.Discard(confirm=discard(rid, oneshot.Discard())["confirm"]))["ok"]
+        discard(rid, Discard(confirm=ticket))
+    assert discard(rid, Discard(confirm=discard(rid, Discard())["confirm"]))["ok"]
     assert picked.exists() and not oneshot.file_of(rid).exists()
 
 

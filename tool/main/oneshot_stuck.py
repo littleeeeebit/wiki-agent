@@ -17,7 +17,7 @@ from typing import Literal
 from fastapi import APIRouter, HTTPException
 from pydantic import BaseModel
 
-from . import oneshot, oneshot_build, oneshot_contract, oneshot_proposal_edit, oneshot_spec, oneshot_tell, work
+from . import oneshot, oneshot_build, oneshot_contract, oneshot_preflight, oneshot_proposal_edit, oneshot_spec, oneshot_tell, work
 from . import oneshot_convergence as convergence
 
 router = APIRouter()
@@ -27,23 +27,35 @@ router = APIRouter()
 MAX_PROPOSAL = 30_000
 
 
+def changes_of(value: dict) -> list:
+    """A proposal's `changes`, each with an id and a before and after of which one names a change."""
+
+    changes = value["changes"]
+    if not isinstance(changes, list) or not changes or not all(
+            isinstance(c, dict) and all(isinstance(c.get(k), str) for k in ("id", "before", "after"))
+            and c["id"].strip() and (c["before"].strip() or c["after"].strip()) for c in changes):
+        raise ValueError("변경 항목마다 id, before, after를 적어야 한다")
+    return changes
+
+
+def change_lines(value: dict, changes: list) -> list[str]:
+    """The word's lines for the changed items, then any predicted impact the proposal names."""
+
+    lines = [f"{c['id']}: {c['before'] or '(추가)'} → {c['after'] or '(삭제)'}" for c in changes if c["before"] != c["after"]]
+    if not lines:
+        raise ValueError("변경 전후가 같다 — 적용할 변경만 적어 주세요")
+    if isinstance(impact := value.get("impact"), dict):
+        for key, label in (("verification", "예상 검사 결과"), ("next_stage", "다음 단계"), ("remaining_risks", "남은 위험")):
+            if impact.get(key):
+                lines.append(f"{label} · {impact[key]}")
+    return lines
+
+
 def word(spec: dict, value: dict) -> str:
     """The design word a proposal amounts to: its reason, and the items it adds or changes against the task's."""
 
     if "changes" in value:
-        changes = value["changes"]
-        if not isinstance(changes, list) or not changes or not all(
-                isinstance(c, dict) and all(isinstance(c.get(k), str) for k in ("id", "before", "after"))
-                and c["id"].strip() and (c["before"].strip() or c["after"].strip()) for c in changes):
-            raise ValueError("변경 항목마다 id, before, after를 적어야 한다")
-        lines = [f"{c['id']}: {c['before'] or '(추가)'} → {c['after'] or '(삭제)'}" for c in changes if c["before"] != c["after"]]
-        if not lines:
-            raise ValueError("변경 전후가 같다 — 적용할 변경만 적어 주세요")
-        if isinstance(impact := value.get("impact"), dict):
-            for key, label in (("verification", "예상 검사 결과"), ("next_stage", "다음 단계"), ("remaining_risks", "남은 위험")):
-                if impact.get(key):
-                    lines.append(f"{label} · {impact[key]}")
-        return "\n\n".join([str(value.get("reason") or "").strip(), *lines]).strip()
+        return "\n\n".join([str(value.get("reason") or "").strip(), *change_lines(value, changes_of(value))]).strip()
 
     done = [x for x in value.get("done") or [] if isinstance(x, str) and x not in (spec.get("done") or [])]
     out = [x for x in value.get("out") or [] if isinstance(x, str) and x not in (spec.get("out") or [])]
@@ -78,6 +90,23 @@ def builder_changed(o: dict, since: float) -> bool:
     return switched.get("ts", 0) > since and "build" in (switched.get("roles") or [])
 
 
+def timing_binding(spec: dict, value: dict) -> tuple[str, dict]:
+    """A `timing` proposal resolved to its pinned test and episode: the word's suffix and its `binding`."""
+
+    test, resolved = oneshot_contract.proposed_binding(spec, value.get("timing"))
+    name = next(t["test_name"] for t in spec["oneshot"]["design"]["tests"] if t["id"] == test)
+    return f"\n\n{test} · {resolved['classname']}::{name} · {resolved['file']} → {resolved['episode']}", {
+        "test": test, **resolved}
+
+
+def maintenance_edit(spec: dict, last: dict, text: str) -> tuple[dict, bool]:
+    """A maintenance proposal's edit — its kind and update state — and whether its smoke input changed."""
+
+    candidate = maintenance_request(spec, text)
+    change = {"kind": candidate["oneshot"]["stopped"]["kind"], "requires_update": server_transition(candidate)}
+    return change, not change["requires_update"] and oneshot_build.smoke_input_changed(spec, last)
+
+
 def proposal(spec: dict) -> dict | None:
     """The last escalation's design change the server held for the owner, while the run is stopped on it at a stage
     that takes a design word (`oneshot_tell.OPEN`) and no word was said since."""
@@ -90,7 +119,6 @@ def proposal(spec: dict) -> dict | None:
         return None
     if any(w.get("ts", 0) >= last["ts"] for w in o.get("told") or []):   # the owner answered it with a word
         return None
-    from . import oneshot_preflight
     if last.get("source") != "pin-check" and oneshot_preflight.problem(spec, answer["value"], last.get("preflight") or {}):
         return None
     if (check := last.get("preflight")) and (check.get("slice") != o.get("active_slice") or
@@ -100,10 +128,8 @@ def proposal(spec: dict) -> dict | None:
     try:
         text = word(spec, answer["value"]).strip()
         if answer["value"].get("scope") == "timing":
-            test, resolved = oneshot_contract.proposed_binding(spec, answer["value"].get("timing"))
-            binding = {"test": test, **resolved}
-            name = next(t["test_name"] for t in o["design"]["tests"] if t["id"] == test)
-            text += f"\n\n{test} · {resolved['classname']}::{name} · {resolved['file']} → {resolved['episode']}"
+            suffix, binding = timing_binding(spec, answer["value"])
+            text += suffix
     except ValueError as exc:
         text = ""
         condition = str(exc)
@@ -113,15 +139,22 @@ def proposal(spec: dict) -> dict | None:
     text, edit = proposal_text(spec, last, text)
     new_input = False
     if answer["value"].get("scope") == "maintenance" and text:
-        candidate = maintenance_request(spec, text)
-        edit.update(kind=candidate["oneshot"]["stopped"]["kind"], requires_update=server_transition(candidate))
-        new_input = not edit["requires_update"] and oneshot_build.smoke_input_changed(spec, last)
+        change, new_input = maintenance_edit(spec, last, text)
+        edit.update(change)
     return {"ts": last["ts"], "text": text, "limit": MAX_PROPOSAL, "condition": condition, **edit,
             "scope": answer["value"].get("scope", "design"),
+            **flags(spec, last, answer["value"], binding, new_input)}
+
+
+def flags(spec: dict, last: dict, value: dict, binding, new_input: bool) -> dict:
+    """A proposal's flags: a pin conflict, a fixtures-only change, its binding, and whether a resume is blocked."""
+
+    o = spec["oneshot"]
+    return {"pin_conflict": last.get("source") == "pin-check",
+            "fixtures_only": value.get("scope") == "fixtures" and bool(value.get("changes")),
             **({"binding": binding} if binding else {}),
-            "pin_conflict": last.get("source") == "pin-check",
-            "fixtures_only": answer["value"].get("scope") == "fixtures" and bool(answer["value"].get("changes")),
-            "blocks_resume": not (o.get("defects_pending") or o.get("tell_pending") or builder_changed(o, last["ts"]) or new_input)}
+            "blocks_resume": not (o.get("defects_pending") or o.get("tell_pending")
+                                  or builder_changed(o, last["ts"]) or new_input)}
 
 
 def maintenance_request(spec: dict, text: str) -> dict:

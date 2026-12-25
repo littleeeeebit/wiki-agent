@@ -1,0 +1,566 @@
+"""Host workload profiles for the GPU queue (plan 15, PR 2): what a launched workload actually used.
+
+A declaration in `.wiki/measure.json` is a request the host audits. An unprofiled workload runs serialized while
+the host samples its owned process tree: peak resident RAM, PDH dedicated GPU memory (`machine.dedicated_usage`),
+and the compute runtimes the tree loaded — CUDA (`nvcuda.dll`), the CUDA runtime and BLAS (`cudart*`, `cublas*`),
+cuDNN/cuFFT/cuRAND/cuSPARSE/cuSOLVER/NVRTC, `onnxruntime_providers_cuda*`, DirectML and OpenCL compute providers,
+and a child Python whose environment holds a CUDA build. Only a bounded run (ended inside its own bounds, fully
+observed, no stop) with zero local compute activity is promoted to a verified `compute: none` profile, keyed by
+`(repo, phase, fingerprint)` and kept under `raw/`, never `artifacts/`.
+
+The fingerprint covers what decides a workload's resource use: its launch config (command, arguments, working
+directory, environment names), the program and dependency state it runs, and the build it came from. A changed
+fingerprint invalidates the older profile of that workload automatically; a run whose owned tree exceeds the
+recorded peak budget or loads a compute runtime records the contract mismatch and downgrades the profile back to
+`unknown` (exclusive). Profiles never carry environment values, arguments or secrets — only the digest, the
+measured numbers and the mismatch reason.
+"""
+
+from __future__ import annotations
+
+import ctypes
+import hashlib
+import json
+import math
+import os
+import re
+import threading
+import time
+from contextlib import contextmanager
+from contextvars import ContextVar
+from ctypes import wintypes as w
+from pathlib import Path
+
+import gpu_job
+import gpu_queue
+import machine
+import native_process
+from common.paths import RAW
+
+ROOT = RAW / "profiles"          # never `artifacts/`: a profile is a host observation, not a run's output
+INTERVAL = 0.2                   # seconds between samples of the owned process tree
+MARGIN = 1.25                    # multiplier applied to a measured peak before it becomes a budget
+SLACK_GB = 0.25                  # added to a non-zero measured peak, so a small one never budgets zero
+MISMATCHES = "mismatches.jsonl"
+# Loaded compute runtimes (module base names) and compute providers. Graphics-only DLLs (d3d11, opengl32, skia)
+# are not compute and never match.
+COMPUTE = re.compile(
+    r"^(?:nvcuda(?:64)?\.dll|cudart[^\\/]*\.dll|cublas[^\\/]*\.dll|cudnn[^\\/]*\.dll|cufft[^\\/]*\.dll"
+    r"|curand[^\\/]*\.dll|cusparse[^\\/]*\.dll|cusolver[^\\/]*\.dll|nvrtc[^\\/]*\.dll|nvjitlink[^\\/]*\.dll"
+    r"|onnxruntime_providers_cuda[^\\/]*|onnxruntime_providers_tensorrt[^\\/]*|directml[^\\/]*\.dll"
+    r"|opencl[^\\/]*\.dll|nvopencl[^\\/]*\.dll|intelocl[^\\/]*\.dll|amdocl[^\\/]*\.dll)$", re.I)
+PYTHON = re.compile(r"(?i)^(python(3(\.\d+)?)?|pythonw|py)(\.exe)?$")
+CURRENT: ContextVar = ContextVar("gpu_profile_watch", default=None)
+
+_MODULES = 0x0400 | 0x0010      # PROCESS_QUERY_INFORMATION | PROCESS_VM_READ
+_LIST_ALL = 0x03                 # LIST_MODULES_ALL
+
+
+# -- Where profiles live ---------------------------------------------------------------------------------------
+
+def folder(repo: str, phase: str) -> Path:
+    """The folder of one (repo, phase) workload under `raw/`; both names hashed and made filename-safe."""
+
+    tag = hashlib.sha256(f"{repo}\0{phase}".encode("utf-8")).hexdigest()[:16]
+    label = re.sub(r"[^A-Za-z0-9_.-]", "_", f"{repo}-{phase}")[:80]
+    return ROOT / f"{label}-{tag}"
+
+
+def path(repo: str, phase: str, fingerprint: str) -> Path:
+    return folder(repo, phase) / f"{fingerprint}.json"
+
+
+def save(record: dict) -> None:
+    """Write one profile atomically; a changed fingerprint invalidates the older profile of that workload."""
+
+    target = path(record["repo"], record["phase"], record["fingerprint"])
+    target.parent.mkdir(parents=True, exist_ok=True)
+    part = target.with_suffix(f".{os.getpid()}.{threading.get_ident()}.part")
+    part.write_text(json.dumps(record, ensure_ascii=False, allow_nan=False), encoding="utf-8")
+    os.replace(part, target)
+    for other in target.parent.glob("*.json"):
+        if other != target:
+            other.unlink(missing_ok=True)
+
+
+def prune(repo: str, phase: str, fingerprint: str) -> None:
+    """Drop the profiles of this workload whose fingerprint is no longer current."""
+
+    keep = path(repo, phase, fingerprint)
+    try:
+        for other in keep.parent.glob("*.json"):
+            if other != keep:
+                other.unlink(missing_ok=True)
+    except OSError:
+        pass
+
+
+def load(repo: str, phase: str, fingerprint: str) -> dict | None:
+    """The stored profile for this exact key, or None when there is none or it does not validate. Fail closed:
+    a profile that cannot be trusted grants nothing."""
+
+    try:
+        data = json.loads(path(repo, phase, fingerprint).read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+    if not isinstance(data, dict) or (data.get("repo"), data.get("phase"), data.get("fingerprint")) != (
+            repo, phase, fingerprint) or data.get("compute") not in ("none", "unknown"):
+        return None
+    for name in ("ram_peak_gb", "vram_peak_gb"):
+        value = data.get(name)
+        if type(value) not in (int, float) or not math.isfinite(value) or value < 0:
+            return None
+    return data
+
+
+def verified(repo: str, phase: str, fingerprint: str) -> dict | None:
+    """The verified `compute: none` profile for this key, or None: only this may admit non-exclusive work."""
+
+    data = load(repo, phase, fingerprint)
+    return data if data is not None and data["compute"] == "none" else None
+
+
+# -- The fingerprint -------------------------------------------------------------------------------------------
+
+def _stat(file: Path) -> str:
+    try:
+        found = file.stat()
+        return f"{os.path.normcase(str(file.resolve()))}:{found.st_size}:{found.st_mtime_ns}"
+    except OSError:
+        return f"{os.path.normcase(str(file))}:missing"
+
+
+def _packages(base: Path) -> list[str]:
+    """A Python environment's installed distribution names: a changed package set changes the workload."""
+
+    found = []
+    for site in [base / "Lib" / "site-packages", *base.glob("lib/python*/site-packages")]:
+        if site.is_dir():
+            found += sorted(item.name for item in site.glob("*.dist-info"))
+    return found
+
+
+def _dependencies(program: Path) -> list[str]:
+    """The dependency state beside an executable: a Python environment's config and packages, else nothing."""
+
+    if not PYTHON.match(program.name):
+        return []
+    parent = program.parent
+    venv = parent.parent if parent.name.lower() in ("scripts", "bin") and (parent.parent / "pyvenv.cfg").is_file() \
+        else None
+    base = venv or parent
+    return ([_stat(venv / "pyvenv.cfg")] if venv is not None else []) + _packages(base)
+
+
+# Files whose content decides what a workload in the worktree runs, none of them tracked by the build's HEAD.
+LOCK_FILES = ("setup-manifest.json", "requirements.txt", "pyproject.toml", "package.json", "package-lock.json",
+              "Cargo.toml", "Cargo.lock", "go.mod", "go.sum")
+
+
+def _tree_state(tree: Path) -> list[str]:
+    """A worktree's lock files and installed environments: what a workload there runs with, at any HEAD."""
+
+    found = [_stat(tree / name) for name in LOCK_FILES if (tree / name).is_file()]
+    venv = tree / ".venv"
+    if (venv / "pyvenv.cfg").is_file():
+        found.append(_stat(venv / "pyvenv.cfg"))
+        found += _packages(venv)
+    lock = tree / "node_modules" / ".package-lock.json"
+    if lock.is_file():
+        found.append(_stat(lock))
+    return found
+
+
+def tools(o: dict | None) -> list[str]:
+    """The executable paths a run resolved for its stages (`oneshot.toolpaths`), for `fingerprint(tools=...)`."""
+
+    paths = ((o or {}).get("toolpaths") or {}).get("paths") or {}
+    return [value for _, value in sorted(paths.items()) if isinstance(value, str) and value]
+
+
+def fingerprint(*, command: str = "", head: str = "", cwd: str = "", program: str = "", args=(), env=(),
+                files=(), tree: str = "", tools=()) -> str:
+    """A stable digest of what decides a workload's resources. Never an environment value or an argument's text
+    beyond the digest: `env` carries names only. `tree` adds the worktree's installed environments and lock files,
+    `tools` the resolved executables: a change in either invalidates the profile at the same HEAD."""
+
+    record = {"command": command, "head": head, "cwd": os.path.normcase(str(cwd or "")), "program": "",
+              "args": [str(argument) for argument in args],
+              "env": sorted(str(name).upper() for name in env), "deps": [], "tree": []}
+    if program:
+        file = Path(program)
+        if not file.is_absolute() and (tree or cwd):
+            file = Path(tree or cwd) / file
+        record["program"] = _stat(file) if file.is_absolute() else os.path.normcase(str(file))
+        if file.is_absolute() and file.is_file():
+            record["deps"] = _dependencies(file)
+    for tool in tools:
+        file = Path(str(tool))
+        record["deps"].append(_stat(file))
+        if file.is_file():
+            record["deps"] += _dependencies(file)
+    if tree:
+        record["tree"] = _tree_state(Path(tree))
+    for extra in files:
+        record["deps"].append(_stat(Path(extra)))
+    return hashlib.sha256(json.dumps(record, sort_keys=True, ensure_ascii=False).encode("utf-8")).hexdigest()
+
+
+def product(plan: dict, head: str, tree: str = "", env=(), tools=()) -> str:
+    """The fingerprint of the product's own launch config (`serve` command, or `app` run block) at `head`, with the
+    worktree's dependency state, the run's resolved tools and the launch environment's names."""
+
+    if "app" in plan:
+        run = plan["app"].get("run") or {}
+        folder, program = str(run.get("folder") or ""), str(run.get("program") or "")
+        return fingerprint(command="app", program=f"{folder}/{program}" if folder and program else program,
+                           args=run.get("args") or [], cwd=str(run.get("cwd") or ""), env=run.get("env") or {},
+                           head=head, tree=tree, tools=tools)
+    return fingerprint(command=str((plan.get("serve") or {}).get("command") or ""), head=head, cwd=tree, env=env,
+                       tree=tree, tools=tools)
+
+
+# -- What a process tree loaded ---------------------------------------------------------------------------------
+
+def _kernel():
+    k = ctypes.WinDLL("kernel32", use_last_error=True)
+    k.OpenProcess.argtypes, k.OpenProcess.restype = (w.DWORD, w.BOOL, w.DWORD), w.HANDLE
+    k.CloseHandle.argtypes = (w.HANDLE,)
+    k.K32GetModuleBaseNameW.argtypes = (w.HANDLE, w.HMODULE, w.LPWSTR, w.DWORD)
+    k.K32GetModuleBaseNameW.restype = w.DWORD
+    return k
+
+
+def modules(pid: int) -> list[str] | None:
+    """Base names of the modules `pid` has loaded (`EnumProcessModulesEx`), or None when they cannot be read."""
+
+    if os.name != "nt":
+        return None
+    try:
+        k, psapi = _kernel(), ctypes.WinDLL("psapi", use_last_error=True)
+        psapi.EnumProcessModulesEx.argtypes = (w.HANDLE, ctypes.POINTER(w.HMODULE), w.DWORD,
+                                               ctypes.POINTER(w.DWORD), w.DWORD)
+        psapi.EnumProcessModulesEx.restype = w.BOOL
+        handle = k.OpenProcess(_MODULES, False, pid)
+        if not handle:
+            return None
+        try:
+            size, buffer = w.DWORD(), (w.HMODULE * 2048)()
+            if not psapi.EnumProcessModulesEx(handle, buffer, ctypes.sizeof(buffer), ctypes.byref(size), _LIST_ALL):
+                return None
+            found = []
+            for index in range(min(size.value // ctypes.sizeof(w.HMODULE), len(buffer))):
+                name = ctypes.create_unicode_buffer(260)
+                if k.K32GetModuleBaseNameW(handle, buffer[index], name, 260):
+                    found.append(name.value)
+            return found
+        finally:
+            k.CloseHandle(handle)
+    except (AttributeError, OSError):
+        return None
+
+
+def cuda_environment(exe: str) -> bool:
+    """A Python interpreter whose environment holds a CUDA build (`gpu_job`'s reading)."""
+
+    try:
+        path = Path(exe)
+        return bool(PYTHON.match(path.name) and gpu_job.cuda_prefix(gpu_job.prefix_of(path)))
+    except Exception:  # noqa: BLE001 -- an unreadable environment is no evidence of compute
+        return False
+
+
+def loaded(pids: list[dict]) -> tuple[list[str], bool]:
+    """(compute runtimes the processes loaded, whether any live process could not be read)."""
+
+    found, unreadable = set(), False
+    for process in pids:
+        names = modules(process["pid"])
+        if names is None:
+            if native_process.identity(process["pid"]) is not None:
+                unreadable = True
+            continue
+        found.update(name for name in names if COMPUTE.match(name))
+        if cuda_environment(process.get("exe") or ""):
+            found.add(f"child Python CUDA environment ({Path(process['exe']).name})")
+    return sorted(found), unreadable
+
+
+# -- The owned process tree -------------------------------------------------------------------------------------
+
+def owned(roots: list[dict]) -> list[dict]:
+    """The live roots and every live descendant that is theirs, by recorded parents and creation times."""
+
+    if not roots:
+        return []
+    parents, children = native_process.parents(), {}
+    for pid, parent in parents.items():
+        children.setdefault(parent, []).append(pid)
+    found, queue, seen = [], [], set()
+    for root in roots:
+        now = native_process.identity(root["pid"])
+        if native_process.same(root, now) and now["pid"] not in seen:
+            seen.add(now["pid"])
+            found.append(now)
+            queue.append(now)
+    while queue:
+        parent = queue.pop()
+        for pid in children.get(parent["pid"], []):
+            now = native_process.identity(pid, tree=parents)
+            if pid in seen or not now or now["created"] < parent["created"] or now.get("parent") != parent["pid"]:
+                continue
+            seen.add(pid)
+            found.append(now)
+            queue.append(now)
+    return found
+
+
+def budget(measured_gb: float) -> float:
+    """A measured peak in GiB as a budget: its safety margin, and a fixed slack when it is not zero."""
+
+    return round(measured_gb * MARGIN + (SLACK_GB if measured_gb else 0.0), 3)
+
+
+def _valid(identity) -> bool:
+    return (isinstance(identity, dict) and type(identity.get("pid")) is int and 0 < identity["pid"] < 2 ** 32
+            and type(identity.get("created")) is int and identity["created"] > 0
+            and isinstance(identity.get("exe"), str) and bool(identity["exe"]))
+
+
+# -- One workload's sampling ------------------------------------------------------------------------------------
+
+class Watch:
+    """One workload's profiler. It samples the owned process tree while the workload runs and, when it ends,
+    promotes a clean bounded run — or downgrades a profile the run contradicted. `bounded` is set by the caller
+    once the run ended inside its own bounds; an exception through the context manager never promotes."""
+
+    def __init__(self, repo: str, phase: str, fingerprint: str, *, holder=None, resources: dict | None = None,
+                 interval: float = INTERVAL):
+        self.repo, self.phase, self.fingerprint = repo, phase, fingerprint
+        self.holder, self.resources = holder, dict(resources or {})
+        self.interval = interval
+        self.bounded = False
+        self.roots: list[dict] = []
+        stored = load(repo, phase, fingerprint)
+        self.profile = stored if stored is not None and stored["compute"] == "none" else None
+        self.unknown = stored is not None and stored["compute"] == "unknown"   # this key already downgraded
+        self.peak_ram = self.peak_vram = 0
+        self.samples = 0
+        self.started = 0.0
+        self.ended = 0.0
+        self.seen: list[str] = []
+        self.incomplete = False
+        self.unread_vram = False
+        self.downgraded = False
+        self.deferred = False   # the caller confirms the run (`confirm`) before its profile is saved
+        self.pending: dict | None = None
+        self._stop = threading.Event()
+        self._lock = threading.Lock()
+        self._thread: threading.Thread | None = None
+        self._stopped = False
+
+    def root(self, identity: dict | None) -> None:
+        """A root process the host started for this workload (the product's, or a script's)."""
+
+        if _valid(identity):
+            with self._lock:
+                if not any(native_process.same(identity, known) for known in self.roots):
+                    self.roots.append({k: identity[k] for k in ("pid", "created", "exe", "parent") if k in identity})
+
+    def _tree(self) -> list[dict]:
+        with self._lock:
+            roots = list(self.roots)
+        holder = self.holder
+        if holder is not None and _valid(getattr(holder, "root_identity", None)):
+            roots.append(holder.root_identity)
+        return owned(roots)
+
+    def _sample(self) -> None:
+        tree = self._tree()
+        if not tree:
+            return
+        ram = sum(machine.resident_ram(process["pid"]) for process in tree)
+        dedicated = machine.dedicated_usage()
+        vram = sum(dedicated.get(process["pid"], 0) for process in tree) if dedicated is not None else 0
+        compute, unreadable = loaded(tree)
+        with self._lock:
+            self.samples += 1
+            self.peak_ram, self.peak_vram = max(self.peak_ram, ram), max(self.peak_vram, vram)
+            self.incomplete = self.incomplete or unreadable
+            self.unread_vram = self.unread_vram or dedicated is None
+            if compute:
+                self.seen = sorted(set(self.seen) | set(compute))
+        self._judge()
+
+    def _violation(self) -> str:
+        """Why this run contradicts its verified profile, or empty (read under the sampler's fields). An
+        observation the host could not complete fails closed: the profile stops being verified."""
+
+        if self.seen:
+            return "compute runtime loaded: " + ", ".join(self.seen[:4])
+        if self.incomplete:
+            return "the owned process tree could not be read whole (a module list was unavailable)"
+        if self.unread_vram:
+            return "GPU memory of the owned process tree could not be read"
+        ram, vram = self.peak_ram / 2 ** 30, self.peak_vram / 2 ** 30
+        if ram > self.profile["ram_peak_gb"] + 1e-9:
+            return f"owned process tree peaked at {ram:.2f} GiB RAM, over its {self.profile['ram_peak_gb']:g} GiB budget"
+        if vram > self.profile["vram_peak_gb"] + 1e-9:
+            return (f"owned process tree peaked at {vram:.2f} GiB GPU memory, over its "
+                    f"{self.profile['vram_peak_gb']:g} GiB budget")
+        return ""
+
+    def _judge(self) -> None:
+        """A run that contradicts its verified profile downgrades it at once and makes the live grant exclusive,
+        so no new conflicting grant is admitted beside it."""
+
+        with self._lock:
+            if self.downgraded or self.profile is None:
+                return
+            reason = self._violation()
+            if not reason:
+                return
+            self.downgraded = True
+            observed = {"ram_gb": round(self.peak_ram / 2 ** 30, 3), "vram_gb": round(self.peak_vram / 2 ** 30, 3),
+                        "samples": self.samples}
+        mismatch(self.repo, self.phase, self.fingerprint, reason, observed)
+        self.profile = None
+        holder = self.holder
+        if holder is not None and hasattr(holder, "require_exclusive"):
+            holder.require_exclusive()
+
+    def _loop(self) -> None:
+        while not self._stop.is_set():
+            try:
+                self._sample()
+            except Exception:  # noqa: BLE001 -- a sampler that fails never ends the workload
+                pass
+            self._stop.wait(self.interval)
+
+    def start(self) -> "Watch":
+        prune(self.repo, self.phase, self.fingerprint)
+        self.started = time.monotonic()
+        self._thread = threading.Thread(target=self._loop, daemon=True, name="gpu-profile-sample")
+        self._thread.start()
+        return self
+
+    def stop(self, bounded: bool | None = None) -> dict | None:
+        """Finish sampling: promote a clean bounded run, or leave the profile as it stands. Idempotent."""
+
+        if self._stopped:
+            return None
+        self._stopped = True
+        self._stop.set()
+        if self._thread is not None:
+            self._thread.join(timeout=10)
+        try:
+            self._sample()
+        except Exception:  # noqa: BLE001 -- an unreadable last sample is never a promotion
+            self.incomplete = True
+        self.ended = time.monotonic()
+        if bounded is None:
+            bounded = self.bounded
+        if self.downgraded or self.profile is not None:
+            return None
+        if self.seen:   # a compute runtime in the tree: this key is never a verified `compute: none`
+            self._downgrade("compute runtime loaded: " + ", ".join(self.seen[:4]))
+            return None
+        if self.unknown or not bounded or not self.samples or self.incomplete or self.unread_vram:
+            return None
+        measured_ram, measured_vram = round(self.peak_ram / 2 ** 30, 3), round(self.peak_vram / 2 ** 30, 3)
+        record = {"repo": self.repo, "phase": self.phase, "fingerprint": self.fingerprint, "compute": "none",
+                  "ram_peak_gb": budget(measured_ram), "vram_peak_gb": budget(measured_vram),
+                  "measured": {"ram_gb": measured_ram, "vram_gb": measured_vram, "samples": self.samples,
+                               "seconds": round(self.ended - self.started, 3)},
+                  "at": time.time(), "mismatch": None}
+        if self.deferred:
+            self.pending = record
+            return None
+        save(record)
+        return record
+
+    def _downgrade(self, reason: str) -> None:
+        """Record this fingerprint `unknown`, with what the host observed: it is no longer verified."""
+
+        mismatch(self.repo, self.phase, self.fingerprint, reason,
+                 {"ram_gb": round(self.peak_ram / 2 ** 30, 3), "vram_gb": round(self.peak_vram / 2 ** 30, 3),
+                  "samples": self.samples})
+        self.unknown = True
+
+    def confirm(self) -> dict | None:
+        """Save the promotion a deferred run earned, once the caller judged it a complete measurement."""
+
+        record, self.pending = self.pending, None
+        if record is not None:
+            save(record)
+        return record
+
+    def drop(self) -> None:
+        """A deferred run the caller found incomplete: its pending promotion is dropped, never saved."""
+
+        self.pending = None
+        self.bounded = False
+
+
+def mismatch(repo: str, phase: str, fingerprint: str, reason: str, observed: dict | None = None) -> dict:
+    """Record the contract mismatch and downgrade that profile back to `unknown` (exclusive)."""
+
+    previous = load(repo, phase, fingerprint) or {}
+    now = {"at": time.time(), "reason": reason, "observed": observed or {}}
+    record = {"repo": repo, "phase": phase, "fingerprint": fingerprint, "compute": "unknown",
+              "ram_peak_gb": previous.get("ram_peak_gb", 0.0), "vram_peak_gb": previous.get("vram_peak_gb", 0.0),
+              "measured": previous.get("measured") or {}, "at": time.time(), "mismatch": now}
+    save(record)
+    try:
+        line = json.dumps({"at": now["at"], **{k: record[k] for k in ("repo", "phase", "fingerprint")},
+                           "reason": reason, "observed": now["observed"]}, ensure_ascii=False)
+        with (ROOT / MISMATCHES).open("a", encoding="utf-8") as log:
+            log.write(line + "\n")
+    except OSError:
+        pass  # the downgraded profile above is the record that matters; the log is a courtesy
+    return record
+
+
+# -- The host's launches ----------------------------------------------------------------------------------------
+
+def root(pid: int) -> None:
+    """A host launch reports the root it just started to this thread's workload watch, if there is one."""
+
+    watch = CURRENT.get()
+    if watch is not None and os.name == "nt":
+        watch.root(native_process.identity(pid))
+
+
+@contextmanager
+def watch(repo: str, phase: str, fingerprint: str, *, holder=None, resources: dict | None = None,
+          interval: float = INTERVAL):
+    """Sample one host launch under `phase` and record the result when the block ends. An exception through the
+    block is never a bounded run."""
+
+    profiler = Watch(repo, phase, fingerprint, holder=holder, resources=resources, interval=interval).start()
+    token = CURRENT.set(profiler)
+    try:
+        yield profiler
+    except BaseException:
+        CURRENT.reset(token)
+        profiler.stop(bounded=False)
+        raise
+    else:
+        CURRENT.reset(token)
+        profiler.stop(bounded=profiler.bounded)
+
+
+def request(resources: dict, repo: str, phase: str, fingerprint: str):
+    """The queue request the host would admit for a declaration: `compute: none` and measured peak budgets when a
+    verified profile for this exact key confirms them — declared `none` or not declared at all, so an existing plan
+    qualifies on the host's own measurement. A declared `exclusive` stays exclusive; anything else is `unknown`."""
+
+    declared = resources.get("compute") or "unknown"
+    ram_gb = resources.get("ram_gb") or 0
+    cpu_slots = resources.get("cpu_slots") or 1
+    profile = verified(repo, phase, fingerprint) if declared != "exclusive" else None
+    if profile is not None:
+        return gpu_queue.Request(compute="none", ram_gb=ram_gb, ram_peak_gb=profile["ram_peak_gb"],
+                                 vram_peak_gb=profile["vram_peak_gb"], cpu=cpu_slots)
+    return gpu_queue.Request(compute="exclusive" if declared == "exclusive" else "unknown", ram_gb=ram_gb,
+                             cpu=cpu_slots)

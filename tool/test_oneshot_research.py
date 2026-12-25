@@ -231,10 +231,13 @@ def _sliced_with_deleted_s1(tmp_path):
     (s2 / "app.py").write_text("x = 2\n", encoding="utf-8")
     specs.sh(["git", "commit", "-am", "s2 work"], s2)
     s1_tree = oneshot_spec.raw("budget")["worktree"]
+
     def _rm_ro(fn, p, _exc):
-        import os, stat
+        import os
+        import stat
         os.chmod(p, stat.S_IWRITE)
         fn(p)
+
     shutil.rmtree(s1_tree, onexc=_rm_ro)
     slices = [
         {"id": "S1", "title": "S1", "status": "merged", "stage": "merged", "worktree": s1_tree, "branch": "oneshot-initial"},

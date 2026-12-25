@@ -15,9 +15,10 @@ import uuid
 
 from common.host import installed_agents
 from common.process import SUSPENDED, background_options, contained, killed, resumed, terminated
-from . import antigravity, antigravity_worker, chat_busy, deepseek, read_tools
-from .antigravity_acp import PromptTimeout
+from . import antigravity, antigravity_cli, antigravity_worker, chat_busy, deepseek, read_tools
+from .antigravity_acp import PromptTimeout, Session
 from .chat_events import Event, _claude_hook, _hook, merged
+from .session_names import JOB_PREFIX
 from .turn_activity import JobActivityMonitor, agy_brain_dir
 
 MAX_IMAGE_ROUNDS = 16
@@ -123,10 +124,6 @@ class AntigravitySession:
     @contextmanager
     def _antigravity_bypass_worker(self, *, images=False, instructions: str = "", resume_id: str | None = None):
         """Launch `agy acp` directly in `self.repo` inside a kill-on-close job, without ACL leases or AppContainer."""
-        from . import antigravity_cli
-        from .antigravity_acp import Session
-        from .chat_session import JOB_PREFIX
-
         if deepseek.provider(self.model) != "agy":
             raise ValueError("Gemini 모델을 선택하세요")
         effective_resume = self._resume if resume_id is None else (resume_id or None)
@@ -401,6 +398,28 @@ class AntigravitySession:
             meta["tokens"] = used
         return Event("error", str(ev.get("message") or "Gemini 요청 실패"), meta)
 
+    def _agy_hook_prefixes(self, text: str) -> tuple[list[Event], list[str]]:
+        """The hook events and injected contexts before a turn's prompt: the session's own once, then every turn."""
+
+        events, prefixes = [], []
+        if self.isolated or not (self.repo / ".git").exists():
+            return events, prefixes
+        if not self._agy_started:
+            self._agy_started = True
+            hook_ev, ctx = self._agy_hook("SessionStart", "session_state.py",
+                                          ["--project", str(self.repo)], timeout=25)
+            if hook_ev:
+                events.append(hook_ev)
+            if ctx.strip():
+                prefixes.append(ctx.strip())
+        hook_ev, ctx = self._agy_hook("UserPromptSubmit", "inject.py", ["--project", str(self.repo)],
+                                      {"prompt": text, "cwd": str(self.repo)}, timeout=15)
+        if hook_ev:
+            events.append(hook_ev)
+        if ctx.strip():
+            prefixes.append(ctx.strip())
+        return events, prefixes
+
     def _agy_turn_text(self, text: str, again: bool) -> tuple[list[Event], str]:
         out: list[Event] = []
         if self._lost:
@@ -446,23 +465,8 @@ class AntigravitySession:
                 return
             lost_events, text = self._agy_turn_text(text, again)
             yield from lost_events
-            prefixes = []
-            if not self.isolated and (self.repo / ".git").exists():
-                if not self._agy_started:
-                    self._agy_started = True
-                    hook_ev, ctx = self._agy_hook("SessionStart", "session_state.py",
-                                                  ["--project", str(self.repo)], timeout=25)
-                    if hook_ev:
-                        yield hook_ev
-                    if ctx.strip():
-                        prefixes.append(ctx.strip())
-                hook_ev, ctx = self._agy_hook("UserPromptSubmit", "inject.py",
-                                              ["--project", str(self.repo)],
-                                              {"prompt": text, "cwd": str(self.repo)}, timeout=15)
-                if hook_ev:
-                    yield hook_ev
-                if ctx.strip():
-                    prefixes.append(ctx.strip())
+            hook_events, prefixes = self._agy_hook_prefixes(text)
+            yield from hook_events
             prompt_text = "\n\n".join([*prefixes, text]) if prefixes else text
 
             started = time.monotonic()
@@ -624,6 +628,20 @@ class AntigravitySession:
         self.session_id = self._resume = None
 
 
+def _tool_results(update: dict, results: list[str]) -> None:
+    """The texts a `tool_call_update` carries: its content items' text, or its raw output when it has no list."""
+
+    raw_content = update.get("content")
+    if isinstance(raw_content, list):
+        for item in raw_content:
+            if isinstance(item, dict):
+                block = item.get("content") if isinstance(item.get("content"), dict) else item
+                if isinstance(block, dict) and block.get("text"):
+                    results.append(str(block["text"]))
+    elif isinstance(update.get("rawOutput"), str) and update["rawOutput"]:
+        results.append(update["rawOutput"])
+
+
 def _agy_update_events(update: dict, current: str, used: dict, has_usage: bool,
                        *, results: list[str] | None = None) -> tuple[str, bool, list[Event]]:
     u_kind = update.get("sessionUpdate")
@@ -642,15 +660,7 @@ def _agy_update_events(update: dict, current: str, used: dict, has_usage: bool,
         out.append(Event("tool", title[:120], {"tool": str(update.get("kind") or "tool")}))
     elif u_kind == "tool_call_update":
         if results is not None:
-            raw_content = update.get("content")
-            if isinstance(raw_content, list):
-                for item in raw_content:
-                    if isinstance(item, dict):
-                        block = item.get("content") if isinstance(item.get("content"), dict) else item
-                        if isinstance(block, dict) and block.get("text"):
-                            results.append(str(block["text"]))
-            elif isinstance(update.get("rawOutput"), str) and update["rawOutput"]:
-                results.append(update["rawOutput"])
+            _tool_results(update, results)
         if update.get("status") == "failed":
             detail = str(update.get("title") or "도구 실행 실패")
             out.append(Event("tool", detail[:200], {"tool": str(update.get("kind") or "tool"), "error": True}))

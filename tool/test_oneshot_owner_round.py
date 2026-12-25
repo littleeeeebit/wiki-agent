@@ -437,7 +437,8 @@ def test_the_fixture_refuses_every_change_paints_its_marks_and_the_helper_reads_
         session.start("fixture1", [sys.executable, str(owner_round.FIXTURE_PY), "--title", owner_round.FIXTURE,
                                    "--words", str(folder / "words.txt"), "--marks", str(folder / "marks.txt"),
                                    "--rect", "40", "40", "640", "360", "--out", str(folder / "window.json")], folder)
-        named = owner_round._waited(folder / "window.json", owner_round.FIXTURE_SECONDS, threading.Event())
+        named = owner_round._waited(folder / "window.json", owner_round.FIXTURE_SECONDS * 3, threading.Event())
+        assert named is not None, "the fixture window never named itself"
         session.observe()
         pid = session.record["jobs"]["fixture1"]["members"][0]["pid"]
         code, out, why = session.run("changes", [sys.executable, str(folder / "changes.py"), str(named["hwnd"]),

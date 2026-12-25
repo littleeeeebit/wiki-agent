@@ -54,10 +54,8 @@ class PreparedBox:
     zero: bytes
 
 
-def _parse_git_write(segment):
-    """Return normalized broker args for a `git ... add|commit` segment, None if not a write, or raise ValueError."""
-    if len(segment) < 2 or segment[0].lower() not in ("git", "git.exe"):
-        return None
+def _global_args(segment):
+    """Scan `git`'s global options before the subcommand: `(kept, rejected, index of the subcommand)`."""
     i, n = 1, len(segment)
     kept, rejected = [], False
     while i < n and segment[i].startswith("-"):
@@ -81,7 +79,15 @@ def _parse_git_write(segment):
         else:
             rejected = True
             i += 1
-    if i >= n or segment[i] not in ("add", "commit"):
+    return kept, rejected, i
+
+
+def _parse_git_write(segment):
+    """Return normalized broker args for a `git ... add|commit` segment, None if not a write, or raise ValueError."""
+    if len(segment) < 2 or segment[0].lower() not in ("git", "git.exe"):
+        return None
+    kept, rejected, i = _global_args(segment)
+    if i >= len(segment) or segment[i] not in ("add", "commit"):
         return None
     if rejected:
         raise ValueError("git add / git commit 에는 허용되지 않은 전역 옵션을 붙일 수 없습니다 — 옵션 없이 실행하세요")
@@ -476,55 +482,43 @@ def _read_box_commit(metadata, tree, oid: bytes, time_window):
             _safe_stamp(author_line, time_window), _safe_stamp(committer_line, time_window))
 
 
-def prepare_box(repo, metadata, tree, box_before: BoxState, box_after: BoxState, baseline,
-                *, exclude_roots=(), time_window=None) -> PreparedBox | None:
-    """Validate sandbox Git mutations before touching the host checkout or real Git metadata."""
-    if box_after == box_before:
-        return None
-    if baseline is None:
-        raise ValueError("체크아웃된 작업 브랜치에서만 변경을 커밋할 수 있습니다")
-    ref, old, index, original, parent = baseline
-    if head(repo) != (ref, old) or signature(index) != original or merge_head(index.parent) != parent:
-        raise ValueError("준비하는 동안 Git 브랜치, 인덱스 또는 병합 대상이 변경되었습니다")
-    if box_after.ref != box_before.ref or box_after.ref != ref:
-        raise ValueError("작업 브랜치를 바꾸거나 분리된 HEAD 로 이동할 수 없습니다")
-    if box_before.merge_head is None and box_after.merge_head is not None:
-        raise ValueError("허용되지 않은 병합 상태 변경입니다")
-    if box_before.merge_head is not None and box_after.merge_head not in (None, box_before.merge_head):
-        raise ValueError("병합 대상 커밋을 바꿀 수 없습니다")
-    if box_before.merge_head is not None and box_after.merge_head is None and box_after.head == box_before.head:
-        raise ValueError("진행 중인 병합을 중단하지 말고 충돌을 해결해 커밋하세요")
+def _box_commit_chain(metadata, tree, box_before: BoxState, box_after: BoxState, time_window):
+    """The commits the sandbox made since `box_before`, oldest first; raises when history is rewritten."""
 
     raw_commits = []
-    if box_after.head != box_before.head:
-        if not box_after.head:
-            raise ValueError("커밋 이력을 지울 수 없습니다")
-        cur = box_after.head
-        for _ in range(_MAX_BOX_COMMITS):
-            if box_before.head and cur == box_before.head:
-                break
-            tree_oid, parents, message, a_date, c_date = _read_box_commit(metadata, tree, cur, time_window)
-            raw_commits.append((cur, tree_oid, parents, message, a_date, c_date))
-            if len(parents) == 0:
-                if box_before.head:
-                    raise ValueError("기존 커밋 이력을 덮어쓰는 작업(--amend, reset 등)은 허용되지 않습니다")
-                break
-            if len(parents) == 1:
-                cur = parents[0]
-            elif (len(parents) == 2 and box_before.merge_head is not None
-                  and parents[0] == box_before.head and parents[1] == box_before.merge_head):
-                cur = parents[0]
-            else:
-                raise ValueError("허용되지 않은 병합 커밋입니다")
+    if box_after.head == box_before.head:
+        return raw_commits
+    if not box_after.head:
+        raise ValueError("커밋 이력을 지울 수 없습니다")
+    cur = box_after.head
+    for _ in range(_MAX_BOX_COMMITS):
+        if box_before.head and cur == box_before.head:
+            break
+        tree_oid, parents, message, a_date, c_date = _read_box_commit(metadata, tree, cur, time_window)
+        raw_commits.append((cur, tree_oid, parents, message, a_date, c_date))
+        if len(parents) == 0:
+            if box_before.head:
+                raise ValueError("기존 커밋 이력을 덮어쓰는 작업(--amend, reset 등)은 허용되지 않습니다")
+            break
+        if len(parents) == 1:
+            cur = parents[0]
+        elif (len(parents) == 2 and box_before.merge_head is not None
+              and parents[0] == box_before.head and parents[1] == box_before.merge_head):
+            cur = parents[0]
         else:
-            raise ValueError("한 명령에서 생성할 수 있는 커밋 수를 초과했습니다")
-        raw_commits.reverse()
-        if box_before.merge_head is not None:
-            if not raw_commits or raw_commits[0][2] != (box_before.head, box_before.merge_head) or box_after.merge_head is not None:
-                raise ValueError("진행 중인 병합 커밋의 두 부모를 모두 유지해야 합니다")
+            raise ValueError("허용되지 않은 병합 커밋입니다")
+    else:
+        raise ValueError("한 명령에서 생성할 수 있는 커밋 수를 초과했습니다")
+    raw_commits.reverse()
+    if box_before.merge_head is not None:
+        if not raw_commits or raw_commits[0][2] != (box_before.head, box_before.merge_head) or box_after.merge_head is not None:
+            raise ValueError("진행 중인 병합 커밋의 두 부모를 모두 유지해야 합니다")
+    return raw_commits
 
-    oid_len = len(old) if old else len(box_after.head) if box_after.head else 40
-    zero = b"0" * oid_len
+
+def _box_commits(raw_commits, metadata, tree, box_before: BoxState, exclude_roots, zero: bytes):
+    """Each commit's tree diff against its parent for the host to replay, and the blobs those diffs name."""
+
     needed_blobs: set[bytes] = set()
     commits: list[BoxCommit] = []
     prev_tree = _box_tree_map(metadata, tree, box_before.head) if raw_commits else {}
@@ -548,6 +542,11 @@ def prepare_box(repo, metadata, tree, box_before: BoxState, box_after: BoxState,
             is_merge=(idx == 0 and box_before.merge_head is not None),
         ))
         prev_tree = cur_tree
+    return commits, needed_blobs
+
+
+def _box_index(box_before: BoxState, box_after: BoxState, exclude_roots, zero: bytes, needed_blobs: set) -> bytes:
+    """The index entries the sandbox changed for the host's index; the blobs they name join `needed_blobs`."""
 
     # Group index entries by path to handle multi-stage entries (merge conflicts) cleanly.
     def by_path(entries):
@@ -573,11 +572,37 @@ def prepare_box(repo, metadata, tree, box_before: BoxState, box_after: BoxState,
         index_chunks.append(b"0 " + zero + b"\t" + name.encode("utf-8", "surrogateescape") + b"\0")
         for stage in sorted(new_stages):
             index_chunks.append(new_stages[stage][2] + b"\0")
+    return b"".join(index_chunks)
 
+
+def prepare_box(repo, metadata, tree, box_before: BoxState, box_after: BoxState, baseline,
+                *, exclude_roots=(), time_window=None) -> PreparedBox | None:
+    """Validate sandbox Git mutations before touching the host checkout or real Git metadata."""
+    if box_after == box_before:
+        return None
+    if baseline is None:
+        raise ValueError("체크아웃된 작업 브랜치에서만 변경을 커밋할 수 있습니다")
+    ref, old, index, original, parent = baseline
+    if head(repo) != (ref, old) or signature(index) != original or merge_head(index.parent) != parent:
+        raise ValueError("준비하는 동안 Git 브랜치, 인덱스 또는 병합 대상이 변경되었습니다")
+    if box_after.ref != box_before.ref or box_after.ref != ref:
+        raise ValueError("작업 브랜치를 바꾸거나 분리된 HEAD 로 이동할 수 없습니다")
+    if box_before.merge_head is None and box_after.merge_head is not None:
+        raise ValueError("허용되지 않은 병합 상태 변경입니다")
+    if box_before.merge_head is not None and box_after.merge_head not in (None, box_before.merge_head):
+        raise ValueError("병합 대상 커밋을 바꿀 수 없습니다")
+    if box_before.merge_head is not None and box_after.merge_head is None and box_after.head == box_before.head:
+        raise ValueError("진행 중인 병합을 중단하지 말고 충돌을 해결해 커밋하세요")
+
+    raw_commits = _box_commit_chain(metadata, tree, box_before, box_after, time_window)
+    oid_len = len(old) if old else len(box_after.head) if box_after.head else 40
+    zero = b"0" * oid_len
+    commits, needed_blobs = _box_commits(raw_commits, metadata, tree, box_before, exclude_roots, zero)
+    index_changes = _box_index(box_before, box_after, exclude_roots, zero, needed_blobs)
     return PreparedBox(
         commits=tuple(commits),
         needed_blobs=tuple(sorted(needed_blobs)),
-        index_changes=b"".join(index_chunks),
+        index_changes=index_changes,
         zero=zero,
     )
 

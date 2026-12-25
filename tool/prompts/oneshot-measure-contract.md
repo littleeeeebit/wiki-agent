@@ -395,6 +395,33 @@ Only exit 0 with literal true, no errors or watch failures and all required
 files valid passes. Review requires a pass for every entry on this build.
 Changing a listed secret requires a fresh evaluation.
 
+### Resource declarations and host profiles
+
+A `resources` declaration is a request the host audits; the host, not the plan, decides what may run beside what.
+Write it at the top level as defaults, or on the scope it applies to: `serve` or `app`, `smoke`, `smoke.input`,
+each `smoke.stages[]` entry, each `pre_measure[]` entry, each of `episodes[]`. A nearer scope replaces only the
+fields it names — everything else stays as the outer scope set it. `compute` left unsaid means `unknown`.
+Older plans with no `resources`, or only `ram_gb`, stay valid and conservative.
+
+- `compute`: `none` (no local compute: the workload never loads a compute runtime), `exclusive` (it needs the
+  GPU's compute device to itself), or `unknown` (the default: exclusive admission).
+- `ram_gb`: the minimum free RAM the workload needs before it starts — still the evidence-based floor of the
+  queue's memory check, never an invented number and never a peak.
+- `ram_peak_gb`, `vram_peak_gb`: how much RAM or GPU memory the workload may grow beyond what it already holds.
+  These budgets are measured, not guessed: the host records them from the workload's own run. A value that is
+  not finite and positive, or that reaches this PC's RAM, GPU memory or CPU cores, is refused.
+- `cpu_slots`: how many CPU cores the workload needs at once.
+
+A declaration never bypasses exclusive admission by itself. The first time a workload runs without a profile,
+the host runs it serialized and samples its owned process tree: peak RAM, PDH dedicated GPU memory, and every
+compute runtime it loads (`nvcuda.dll`, `cudart*`, `cublas*`, `onnxruntime_providers_cuda*`, DirectML or OpenCL
+compute providers, a child Python in a CUDA environment). Only a bounded run that ended inside its own bounds,
+was fully observed and loaded no compute runtime is promoted to a verified `compute: none` profile, with
+safety-margined peak budgets, kept under `raw/` and keyed by repo, phase and the fingerprint of the build, its
+dependencies and its launch config. A changed fingerprint invalidates the profile. A later run whose owned tree
+exceeds the recorded peak budget or loads a compute runtime records the contract mismatch and downgrades that
+profile back to `unknown` (exclusive).
+
 ### Pipeline chapters and isolated tests
 
 On new builds and repairs, upgrade existing scripts without changing the full measurement, tests or gates.

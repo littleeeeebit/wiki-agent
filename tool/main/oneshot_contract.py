@@ -4,6 +4,7 @@ import re
 
 from . import oneshot_slice   # pure: the slice view of the design, no records
 from .oneshot_measurement_evidence import deferred, deferred_of, owned_tests
+from .oneshot_names import named   # re-exported: callers of the contract still ask `oneshot_contract.named`
 
 
 class Remeasure(str):
@@ -142,14 +143,6 @@ def evidence_contract(o: dict) -> str:
             "invokes the same pinned runner and {report} with ONESHOT_EVIDENCE_DIR, ONESHOT_EVIDENCE_HEAD "
             "and ONESHOT_EPISODE set. In that mode execute the designated assertions against this episode's "
             "fresh evidence for this build, write their actual JUnit results, and fail on missing evidence.\n" + extra)
-
-
-def named(name: str, case: str) -> bool:
-    """A testcase's name is the planned `name`, in any case, or a parameter case of it (`name[…]`, `name (…)`)."""
-
-    case, name = case.lower(), name.lower()
-    return case == name or (case.startswith(name + "[") and case.endswith("]")
-                            or case.startswith(name + " (") and case.endswith(")"))
 
 
 def red(spec: dict, found: list[tuple[str, str, str, str]], again: bool = False) -> str:

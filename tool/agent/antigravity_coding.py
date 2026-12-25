@@ -413,6 +413,39 @@ def rust_build_env(env):
                                                              for folder in ("ucrt", "um", "shared"))])
 
 
+def git_baseline(repo, operations: bool):
+    """A repository's before-state for a Git operation: its HEAD, index path, signature and merge head.
+    None without a Git directory, or when its history cannot be read and no operation depends on it."""
+
+    if not (repo / ".git").exists():
+        return None
+    real_index = antigravity_git.invoke(repo, ["rev-parse", "--path-format=absolute", "--git-path", "index"])
+    index = Path(real_index.stdout.decode().strip())
+    try:
+        ref, old = antigravity_git.head(repo)
+    except ValueError:
+        if operations:
+            raise
+        return None
+    return (ref, old, index, antigravity_git.signature(index), antigravity_git.merge_head(index.parent))
+
+
+def box_git(repo, metadata, tree, box_before, baseline, git_pointer, exclude_roots, window):
+    """The sandbox's Git changes validated for publication, or None when the command ran without a checkout."""
+
+    if git_pointer is None or metadata is None or box_before is None:
+        return None
+    box_after = antigravity_git.snapshot_box(metadata, tree)
+    return antigravity_git.prepare_box(repo, metadata, tree, box_before, box_after, baseline,
+                                       exclude_roots=exclude_roots, time_window=window)
+
+
+def private_workdir(relative: Path, protected_rel: tuple) -> bool:
+    """Whether the working directory is private to the tool or one of the read-only reference folders."""
+
+    return workspace.private(relative) or any(relative == ex or ex in relative.parents for ex in protected_rel)
+
+
 def run(win, repo, cwd, command, timeout, *, extra_env, permit, on_output, spawn, read_roots=(),
         build_sid=None, build_home=None):
     if not win.unelevated():
@@ -450,22 +483,11 @@ def run(win, repo, cwd, command, timeout, *, extra_env, permit, on_output, spawn
                 permit()
                 next_check = time.monotonic() + 0.25
         validate_git_marker(repo)
-        baseline = None
-        if (repo / ".git").exists():
-            real_index = antigravity_git.invoke(repo, ["rev-parse", "--path-format=absolute", "--git-path", "index"])
-            index = Path(real_index.stdout.decode().strip())
-            try:
-                ref, old = antigravity_git.head(repo)
-            except ValueError:
-                if operations:
-                    raise
-            else:
-                baseline = (ref, old, index, antigravity_git.signature(index),
-                            antigravity_git.merge_head(index.parent))
+        baseline = git_baseline(repo, operations)
         before = workspace.inventory(win, repo, destination=tree, permit=heartbeat, exclude_roots=protected_rel,
                                      tracked_paths=grep[1] if grep else None)
         relative = cwd.relative_to(repo)
-        if workspace.private(relative) or any(relative == ex or ex in relative.parents for ex in protected_rel):
+        if private_workdir(relative, protected_rel):
             raise ValueError("보호된 폴더를 작업 디렉터리로 사용할 수 없습니다")
         for folder in [*reversed(relative.parents), relative]:
             if folder.parts and folder not in before:
@@ -541,13 +563,8 @@ def run(win, repo, cwd, command, timeout, *, extra_env, permit, on_output, spawn
             _remove_git_pointer(tree, git_pointer)
         after = workspace.inventory(win, tree, permit=heartbeat, output=True, git_repo=repo, previous=before,
                                     exclude_roots=protected_rel)
-        prepared_git = None
-        if git_pointer is not None and metadata is not None and box_before is not None:
-            box_after = antigravity_git.snapshot_box(metadata, tree)
-            prepared_git = antigravity_git.prepare_box(
-                repo, metadata, tree, box_before, box_after, baseline,
-                exclude_roots=protected_rel, time_window=(cmd_start, cmd_end),
-            )
+        prepared_git = box_git(repo, metadata, tree, box_before, baseline, git_pointer, protected_rel,
+                               (cmd_start, cmd_end))
         workspace.publish(win, repo, tree, before, after, permit, exclude_roots=protected_rel)
         if prepared_git is not None:
             antigravity_git.publish_box(repo, metadata, tree, prepared_git, baseline, permit)

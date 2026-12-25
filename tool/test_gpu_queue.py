@@ -94,6 +94,189 @@ def test_legacy_exclusive_blocks_both_directions_despite_headroom(queue, tmp_pat
     assert order == [waiting] and not raised
 
 
+def test_a_legacy_launcher_without_version_metadata_drains_new_grants(queue):
+    release, order, lines = threading.Event(), [], Lines()
+    legacy, errors = background("legacy", hold=release, order=order, version=None)
+    until(lambda: (queue / "queue" / "1.who").exists())
+    assert "version" not in json.loads((queue / "queue" / "1.who").read_text(encoding="utf-8"))
+    newer, newer_errors = background("new", order=order, lines=lines,
+                                     request=gpu_queue.Request(compute="none", cpu=0))
+    until(lambda: any("protocol" in line for line in lines))
+    assert order == ["legacy"]   # conservative serial compatibility until the older holder drains
+    assert json.loads((queue / "queue" / "2.who").read_text(encoding="utf-8"))["version"] == gpu_queue.PROTOCOL
+    release.set()
+    legacy.join(30)
+    newer.join(30)
+    assert order == ["legacy", "new"] and not errors and not newer_errors
+
+
+def test_a_version_switch_or_rollback_drains_holders_in_the_same_namespace(queue):
+    names = gpu_queue.names(queue)
+    release, order, lines = threading.Event(), [], Lines()
+    old, first = background("v1", hold=release, order=order, version=1)
+    until(lambda: (queue / "queue" / "1.who").exists())
+    assert json.loads((queue / "queue" / "1.who").read_text(encoding="utf-8"))["version"] == 1
+    new, second = background("v2", order=order, lines=lines, request=gpu_queue.Request(compute="none", cpu=0))
+    until(lambda: any("protocol" in line for line in lines))
+    assert order == ["v1"] and gpu_queue.names(queue) == names
+    assert {p.name for p in queue.iterdir() if p.is_dir()} == {"grants", "queue"}   # one namespace, never two
+    release.set()
+    old.join(30)
+    new.join(30)
+    assert order == ["v1", "v2"] and not first and not second
+
+
+def foreign_grant(queue: Path, n: int, version: int, process: dict) -> Path:
+    """A grant record another protocol version wrote, left on disk with its place already gone."""
+
+    grants = queue / "grants"
+    grants.mkdir(parents=True, exist_ok=True)
+    record = {"ticket": n, "serial": False, "floor": False, "bypasses": 0, "since": time.time(),
+              "request": {"compute": "exclusive", "ram_gb": 0, "vram_gb": 0, "ram_peak_gb": 0, "vram_peak_gb": 0,
+                          "cpu": 1, "keys": []},
+              "holder": process, "root": None, "processes": [process], "inconclusive": False, "proof": {},
+              "version": version}
+    path = grants / f"{n}.json"
+    path.write_text(json.dumps(record), encoding="utf-8")
+    return path
+
+
+def test_a_draining_protocol_holder_keeps_the_legacy_marker_until_it_leaves(queue):
+    """The interlock marker stays while another protocol's grant is active: nothing starts behind its back."""
+
+    release, lines = threading.Event(), Lines()
+    old, errors = background("v1", hold=release, version=1, lines=Lines())
+    until(lambda: (queue / "queue" / "1.who").exists())
+    marker = queue / "holder"
+    assert marker.exists()   # the grant wrote the legacy marker
+    newer, newer_errors = background("v2", lines=lines, request=gpu_queue.Request(compute="none", cpu=0))
+    until(lambda: any("protocol" in line for line in lines))
+    assert marker.exists(), "the marker went while another protocol still held a grant"
+    release.set()
+    old.join(30)
+    newer.join(30)
+    assert not errors and not newer_errors
+
+
+def test_an_exited_incompatible_grant_is_cleared_so_a_waiter_is_not_stalled(queue):
+    """A crashed holder of another protocol settles like our own: its grant goes, and the queue moves on."""
+
+    child = subprocess.Popen([sys.executable, "-c", "pass"])
+    gone = native_process.identity(child.pid)
+    child.wait(30)
+    grant = foreign_grant(queue, 7, version=1, process=gone)
+    halt, order, lines = threading.Event(), [], Lines()
+    waiter, errors = background("owner", halt=halt, request=gpu_queue.Request(compute="none", cpu=0),
+                                order=order, lines=lines)
+    try:
+        until(lambda: order == ["owner"], 20)
+    finally:
+        halt.set()
+    waiter.join(30)
+    assert order == ["owner"] and not errors and not grant.exists()
+
+
+def test_a_grant_of_another_protocol_schema_is_settled_without_parsing_its_ticket(queue):
+    """A rolled-back launcher reads only a foreign grant's exit note: its ticket and request are another's."""
+
+    child = subprocess.Popen([sys.executable, "-c", "pass"])
+    gone = native_process.identity(child.pid)
+    child.wait(30)
+    grants = queue / "grants"
+    grants.mkdir(parents=True, exist_ok=True)
+    future = grants / "7.json"
+    future.write_text(json.dumps({"version": 9, "ticket": 7, "request": {"compute": "exclusive", "future": 1},
+                                  "processes": [gone], "inconclusive": False}), encoding="utf-8")
+    unnamed = grants / "foreign.json"
+    unnamed.write_text(json.dumps({"version": 9, "processes": [gone], "inconclusive": False}), encoding="utf-8")
+    halted, order, lines = threading.Event(), [], Lines()
+    waiter, errors = background("owner", halt=halted, request=gpu_queue.Request(compute="none", cpu=0),
+                                order=order, lines=lines)
+    try:
+        until(lambda: order == ["owner"], 20)
+    finally:
+        halted.set()
+    waiter.join(30)
+    assert order == ["owner"] and not errors and not future.exists() and not unnamed.exists()
+
+
+def test_settling_another_protocols_grant_never_reads_its_file_again(queue, monkeypatch):
+    """The snapshot carries the foreign exit note: two waiters settling it at once never race on the file."""
+
+    child = subprocess.Popen([sys.executable, "-c", "pass"])
+    gone = native_process.identity(child.pid)
+    child.wait(30)
+    grant = foreign_grant(queue, 7, version=1, process=gone)
+    seen, real = [], gpu_queue._note
+
+    def note(path, legacy=False):
+        seen.append(Path(path).name)
+        return real(path, legacy=legacy)
+
+    monkeypatch.setattr(gpu_queue, "_note", note)
+    halted, order = threading.Event(), []
+    waiter, errors = background("owner", halt=halted, request=gpu_queue.Request(compute="none", cpu=0), order=order)
+    try:
+        until(lambda: order == ["owner"], 20)
+    finally:
+        halted.set()
+    waiter.join(30)
+    assert order == ["owner"] and not errors and grant.name not in seen
+
+
+def test_a_foreign_grant_this_version_cannot_read_holds_the_queue_with_its_path(queue):
+    """Unreadable is never exited: the wait names the path, and removing it lets the queue go on."""
+
+    bad = queue / "grants" / "7.json"
+    bad.parent.mkdir(parents=True, exist_ok=True)
+    bad.write_text(json.dumps({"version": 9, "processes": "opaque"}), encoding="utf-8")
+    halted, order, lines = threading.Event(), [], Lines()
+    waiter, errors = background("owner", halt=halted, request=gpu_queue.Request(compute="none", cpu=0),
+                                order=order, lines=lines)
+    try:
+        until(lambda: any(gpu_queue.INCONCLUSIVE in line and str(bad) in line for line in lines), 20)
+        assert order == []
+        bad.unlink()
+        until(lambda: order == ["owner"], 20)
+    finally:
+        halted.set()
+    waiter.join(30)
+    assert order == ["owner"] and not errors
+
+
+def test_a_downgraded_grant_admits_no_new_conflicting_grant(queue):
+    with gpu_queue.held("verified", request=gpu_queue.Request(compute="none", cpu=0), say=Lines()) as holder:
+        order = []
+        beside, beside_errors = background("beside", request=gpu_queue.Request(compute="exclusive", cpu=0), order=order)
+        beside.join(30)
+        assert order == ["beside"] and not beside_errors   # a `compute: none` grant holds no compute device
+        holder.require_exclusive()
+        for path in (queue / "grants" / "1.json", queue / "queue" / "1.who"):
+            assert json.loads(path.read_text(encoding="utf-8"))["request"]["compute"] == "unknown"
+        lines, blocked = Lines(), []
+        thread, raised = background("gpu", request=gpu_queue.Request(compute="exclusive", cpu=0), order=blocked,
+                                    lines=lines)
+        until(lambda: any("exclusive compute" in line for line in lines))
+        assert blocked == []   # the downgraded grant now holds the compute device: no conflicting grant
+    thread.join(30)
+    assert blocked == ["gpu"] and not raised
+
+
+def test_a_failed_queue_mutex_wait_promotes_nothing(queue):
+    """A wait that failed holds no mutex: the records are left as they are and no handle is released."""
+
+    with gpu_queue.held("verified", request=gpu_queue.Request(compute="none", cpu=0), say=Lines()) as holder:
+        before = [path.read_text(encoding="utf-8") for path in (queue / "grants" / "1.json", queue / "queue" / "1.who")]
+        ran = []
+        with patch.object(gpu_queue.K, "WaitForMultipleObjects", return_value=gpu_queue.WAIT_FAILED), \
+                patch.object(gpu_queue.K, "ReleaseMutex", side_effect=AssertionError("released an unowned mutex")):
+            with pytest.raises(gpu_queue.Refused):
+                holder._locked_any(lambda: ran.append(True))
+        assert not ran
+        assert before == [path.read_text(encoding="utf-8")
+                          for path in (queue / "grants" / "1.json", queue / "queue" / "1.who")]
+
+
 def test_safe_metadata_and_grant_before_ack_cancellation(queue):
     halt, pending, acknowledge = threading.Event(), threading.Event(), threading.Event()
     ran = []

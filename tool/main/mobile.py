@@ -29,25 +29,15 @@ from common import errorlog
 from common.paths import PACKAGED, RAW
 
 from . import mobile_transport, query
+from .request_origin import local   # re-exported: the companion's own callers ask `mobile.local`
 
 HOST = "mobile.wiki-agent.invalid"
 COOKIE = "__Host-wiki-mobile"
-LOCAL = {"127.0.0.1", "localhost"}
 LIFETIME = 30 * 24 * 60 * 60
 # Not under artifacts/: after-merge clears that scratch directory (scratch_dirs).
 APK = RAW / "android" / "wiki-agent.apk"
 PUBLIC_ANDROID_RELEASE = "https://github.com/littleeeeebit/wiki-agent/releases/latest"
 router = APIRouter(prefix="/api/mobile")
-
-
-def local(request: Request | WebSocket) -> bool:
-    # Cloudflared overwrites Host with HOST. Forwarded requests never acquire
-    # the unauthenticated desktop's privileges, even with a forged local Host.
-    try:
-        return urlsplit("//" + request.headers.get("host", "")).hostname in LOCAL and not any(
-            name in request.headers for name in ("cf-connecting-ip", "x-forwarded-for", "x-forwarded-host"))
-    except ValueError:
-        return False
 
 
 class Companion:
