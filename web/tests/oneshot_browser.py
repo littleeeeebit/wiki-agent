@@ -1918,6 +1918,129 @@ def slice_workflow():
     print("PASS: R1 slice DAG and grant, ordered PRs, S5, targeted fix, resume, rescue cancellation, blockers, 409 and retry")
 
 
+def resource_guard_and_phases():
+    head = "c" * 40
+    view = run(
+        "res-demo", "measure", working="pre_measure", waits=False,
+        worktree=TREE,
+        measure={
+            "plan": {
+                "serve": {"command": "python -m http.server", "health": "http://127.0.0.1:9001/health"},
+                "measure": {"command": "python m.py"},
+                "pre_measure": [{"id": "P1", "what": "사전 평가", "env": [], "calls": []}],
+                "inputs": [], "during": [], "metrics": [], "clips": False, "episodes": [],
+            },
+            "error": "", "runs": [], "pr": None, "head": head, "next": "auto", "running": None,
+            "pre_measure": [{
+                "id": "P1", "missing": [],
+                "live": {"attempt": 1, "generation": 1, "phase": "queued", "queue_seconds": 12.0,
+                         "exec_seconds": 0.0, "reason_code": "busy_device", "reason": "exclusive",
+                         "ahead": 1, "holders": [{"repo": "other", "phase": "measure", "compute": "exclusive"}],
+                         "at": time.time()},
+                "run": {"n": 1, "head": head, "status": "running", "artifacts": []},
+            }],
+        },
+    )
+    view["oneshot"]["built_head"] = head
+    resources = {
+        "load": {"cpu": 25.0, "ram": [58.0, 64.0], "gpus": [{"uuid": "g0", "name": "RTX", "used": 8000, "total": 10240}]},
+        "paging": {"recommended": True, "commit_pct": 91.0, "page_reads_per_sec": 120.0, "sustained_seconds": 80.0,
+                   "reason": "컴퓨터 메모리가 디스크로 계속 넘치고 있습니다. 지금 작업이 끝나면 PC를 한 번 재시작하는 것을 권장합니다."},
+        "grants": [],
+        "incidents": [{
+            "id": "inc-1", "status": "open", "repo": "res-demo", "sid": "", "kind": "gate",
+            "workload": "res-demo 최종 검사", "resource_kind": "vram", "required_gb": 5.0,
+            "free_gb": 1.5, "capacity_gb": 10.0, "shortfall_gb": 3.5, "external_reclaimable_gb": 5.0,
+            "exceeds_hardware": False,
+            "apps": [
+                {"app_key": "chrome.exe", "display_name": "크롬 브라우저", "exe_name": "chrome.exe",
+                 "ram_gb": 4.2, "vram_gb": 4.0, "process_count": 12, "pids": [101, 102], "titles": [], "protected": False},
+                {"app_key": "explorer.exe", "display_name": "Windows 탐색기", "exe_name": "explorer.exe",
+                 "ram_gb": 0.3, "vram_gb": 0.2, "process_count": 1, "pids": [4], "titles": [], "protected": True},
+            ],
+        }],
+    }
+    closed_calls = []
+    app = FastAPI()
+
+    @app.api_route("/api/{path:path}", methods=["GET", "POST", "DELETE"])
+    async def api(path: str, request: Request):
+        if path == "mobile/status":
+            return {"local": True}
+        if path == "oneshot":
+            return {"runs": [], "unavailable": {}}
+        if path == "oneshot-specs":
+            return {"specs": [{"repo": "res-demo", "stage": "measure", "working": view["working"],
+                               "stopped": None, "waits": False, "sentence": "자원 테스트"}]}
+        if path == "oneshot/spec/res-demo":
+            return view
+        if path == "system/resources":
+            return resources
+        if path == "system/resources/paging/dismiss":
+            resources["paging"]["recommended"] = False
+            return {"ok": True}
+        if path == "system/resources/relief/close":
+            body = await request.json()
+            closed_calls.append(body)
+            if not body.get("force"):
+                return {"closed_pids": [], "still_running": [{"app_key": "chrome.exe", "display_name": "크롬 브라우저", "exe_name": "chrome.exe", "pids": [101]}],
+                        "needs_force_confirm": True, "reclaimed_ram_gb": 0.0, "reclaimed_vram_gb": 0.0,
+                        "resumed": False, "remaining_shortfall_gb": 3.5, "apps": resources["incidents"][0]["apps"]}
+            resources["incidents"] = []
+            return {"closed_pids": [101], "still_running": [], "needs_force_confirm": False,
+                    "reclaimed_ram_gb": 4.2, "reclaimed_vram_gb": 4.0, "resumed": True,
+                    "remaining_shortfall_gb": 0.0, "apps": []}
+        return fixture(path, request.method)
+
+    app.mount("/", StaticFiles(directory=ROOT / "web/dist", html=True))
+    errors = []
+    with served(app) as port, sync_playwright() as p:
+        browser = p.chromium.launch()
+        page = page_of(browser, errors)
+        page.goto(f"http://127.0.0.1:{port}/#oneshot/spec%3Ares-demo")
+        # 1. Queued pre_measure shows 자원 대기 중 + reason, Stop enabled.
+        pre_section = page.get_by_role("region", name="사전 측정 평가")
+        expect(pre_section).to_contain_text("자원 대기 중")
+        expect(pre_section).to_contain_text("다른 GPU 작업이 끝나기를 기다리는 중")
+        expect(pre_section.get_by_role("button", name="평가 중단")).to_be_enabled()
+        # 2. Non-blocking paging banner is visible behind the modal.
+        expect(page.get_by_text("PC 재시작 권장")).to_be_visible()
+        # 3. Relief modal protects system apps, recalculates shortfall live, and confirms force close.
+        dialog = page.get_by_role("dialog")
+        expect(dialog).to_contain_text("크롬 브라우저")
+        expect(dialog).to_contain_text("보호됨 (종료 불가)")
+        checkboxes = dialog.locator('input[type="checkbox"]')
+        expect(checkboxes.nth(1)).to_be_disabled()
+        checkboxes.nth(0).check()
+        expect(dialog).to_contain_text("충분히 확보됨 — 닫으면 자동 재개")
+        dialog.get_by_role("button", name="선택한 앱 안전하게 닫기").click()
+        expect(dialog).to_contain_text("5초가 지나도 닫히지 않은 앱이 있습니다")
+        dialog.get_by_role("button", name="강제 종료").click()
+        expect(page.get_by_text("자동으로 다시 시작했습니다")).to_be_visible()
+        assert len(closed_calls) == 2 and closed_calls[0]["force"] is False and closed_calls[1]["force"] is True
+        # Now that the modal has closed, dismiss the background paging banner cleanly.
+        page.get_by_role("button", name="나중에 보기").click()
+        expect(page.get_by_text("PC 재시작 권장")).to_have_count(0)
+        # 4. Measuring phase badge drops stale out-of-generation updates.
+        view["working"] = "measure"
+        view["measure"]["running"] = {
+            "n": 1, "mode": "auto", "ts": time.time(), "cut": None, "ended": False,
+            "live": {"attempt": 1, "generation": 5, "phase": "executing", "queue_seconds": 12.0,
+                     "exec_seconds": 4.0, "reason_code": "", "reason": "", "ahead": 0, "holders": [],
+                     "at": time.time()},
+        }
+        page.evaluate("() => window.dispatchEvent(new Event('spec-changed'))")
+        expect(page.get_by_role("region", name="실측 중")).to_contain_text("실행 중")
+        view["measure"]["running"]["live"] = {
+            **view["measure"]["running"]["live"], "generation": 2, "phase": "queued", "reason_code": "busy_device",
+        }
+        page.evaluate("() => window.dispatchEvent(new Event('spec-changed'))")
+        expect(page.get_by_role("region", name="실측 중")).to_contain_text("실행 중")
+        browser.close()
+    assert not errors, errors
+    print("PASS: live phases (queued/executing + generation guard), RAM paging banner, external-app relief modal")
+
+
 def test_oneshot_browser():
     main()
     tracking()
@@ -1927,6 +2050,7 @@ def test_oneshot_browser():
     measurement()
     board_and_ui_reuse()
     slice_workflow()
+    resource_guard_and_phases()
 
 
 if __name__ == "__main__":

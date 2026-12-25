@@ -17,6 +17,7 @@ import sys
 import time
 from pathlib import Path
 
+import gate_resources
 from common import errorlog, masked
 
 from .oneshot_chapter_engine import newest
@@ -406,15 +407,25 @@ def next_step(o: dict, plan=None) -> str:
     return "review" if ready_for_review(o) else next_mode(o)
 
 
+def _live_fields(r: dict) -> dict:
+    raw = r.get("live")
+    if isinstance(raw, dict):
+        return {k: raw.get(k) for k in ("attempt", "generation", "phase", "queue_seconds", "exec_seconds",
+                                        "reason_code", "reason", "ahead", "holders", "at")}
+    return {}
+
+
 def running_measurement(spec, number, halt):
     o = spec["oneshot"]
     r = RUNNING.get(spec["repo"]) or {}
     if (o.get("working") != "measure" or halt is None or r.get("halt") is not halt
             or r.get("head") != o["built_head"] or r.get("n") != number):
         return None
+    live = _live_fields(r)
     return {**{k: r[k] for k in ("n", "mode", "ts", "cut", "ended")},
             **({"approval": r["approval"]} if r.get("approval") else {}),
             **({"gpu": r["gpu"]} if r.get("gpu") is not None else {}),
+            **({"live": live} if live else {}),
             **({"chapter_id": r["chapter_id"]} if r.get("chapter_id") else {}),
             **({"episode": r["episode"]} if r.get("episode") else {})}
 
@@ -473,9 +484,19 @@ def screen_plan(spec, input_plan, has):
 
 def pre_view(spec, plan, head, has):
     latest = pre_latest(spec["oneshot"], head)
-    return [{"id": entry["id"], "run": latest.get(entry["id"]),
-             "missing": [k for k in entry["env"] if not has(spec, {"env": k, "kind": "secret"})]}
-            for entry in slice_pre_measures(spec, plan)]
+    active = spec["oneshot"].get("active_slice")
+    key = f"{spec['repo']}:{active}" if active else spec["repo"]
+    live = gate_resources.PRE_LIVE.get(key)
+    out = []
+    for entry in slice_pre_measures(spec, plan):
+        run = latest.get(entry["id"])
+        row = {"id": entry["id"], "run": run,
+               "missing": [k for k in entry["env"] if not has(spec, {"env": k, "kind": "secret"})]}
+        if live and run and run.get("status") == "running" and live.get("attempt") in (0, run.get("n")):
+            row["live"] = {k: live.get(k) for k in ("attempt", "generation", "phase", "queue_seconds", "exec_seconds",
+                                                    "reason_code", "reason", "ahead", "holders", "at")}
+        out.append(row)
+    return out
 
 
 def stage_summary(test):

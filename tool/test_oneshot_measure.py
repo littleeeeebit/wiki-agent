@@ -434,7 +434,7 @@ def test_resources_merge_field_by_field_and_keep_older_files_valid(at_measure, m
         assert measure.serve_check(tree, Turn(), s) == "cut before launch"
         assert oneshot_smoke.smoked(tree, Turn(), s) == "cut before launch"
         measure.measure("budget", "auto")
-        assert [c.kwargs["ram_gb"] for c in launch.call_args_list] == [20, 8, 24.5]
+        assert [c.kwargs["request"].ram_gb for c in launch.call_args_list] == [20, 8, 24.5]
 
 
 def test_resources_refuse_bad_and_impossible_values(plan_only, monkeypatch):

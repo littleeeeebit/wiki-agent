@@ -526,3 +526,42 @@ def test_stop_or_key_change_supersedes_only_the_active_worker(candidate, monkeyp
     run, _ = finish()
     assert superseded.is_set()
     assert run["status"] == ("stale" if rotate else "stopped")
+
+
+def test_pre_measure_recover_transitions_stuck_running_on_unsliced_and_sliced_runs(candidate):
+    store = oneshot_spec.store("budget")
+    stuck = dict(n=1, id="M8", head=o()["built_head"], ts=time.time(), status="running",
+                 env_names=[], calls=1, requirements=[], artifacts=[])
+    store.put(pre_measures=[stuck], working="pre_measure")
+    pre.recover_pre_measures("budget", store.get())
+    after = store.get()["pre_measures"][0]
+    assert after["status"] == "stopped" and "서버 재시작" in after["error"]
+
+    # Also test sliced lane recovery.
+    from main import oneshot_slice
+    slice_id = "s1"
+    lane = {"id": slice_id, "pre_measures": [dict(stuck, status="running")], "working": "pre_measure"}
+    store.put(slices=[lane])
+    pre.recover_pre_measures("budget", store.get())
+    with oneshot_slice.at(slice_id):
+        recovered = store.get()["pre_measures"][0]
+    assert recovered["status"] == "stopped" and "서버 재시작" in recovered["error"]
+
+
+def test_pre_measure_canceled_while_queued_never_runs_gate(candidate, monkeypatch, tmp_path):
+    halt = pre.Halted()
+    halt.flag()
+    called = []
+    monkeypatch.setattr(pre.specs, "gate", lambda *a, **kw: called.append(1) or (0, "", ""))
+    raw = tmp_path / "raw-pre-cancel"
+    raw.mkdir(exist_ok=True)
+    tree = Path(spec()["worktree"])
+    with pytest.raises(ValueError, match="사람이 멈췄다"):
+        pre.execute(tree, o(), raw, ENTRY, halt, {}, {}, {}, repo="budget", state_key="budget")
+    assert not called
+
+    halt2 = pre.Halted()
+    halt2.superseded = lambda: True
+    with pytest.raises(ValueError, match="사람이 멈췄다"):
+        pre.execute(tree, o(), raw, ENTRY, halt2, {}, {}, {}, repo="budget", state_key="budget")
+    assert not called

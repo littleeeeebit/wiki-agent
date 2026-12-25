@@ -14,9 +14,8 @@ import uuid
 from common.process import SUSPENDED, contained, resumed
 from . import chat_busy, deepseek, deepseek_dsh, deepseek_relay
 from .chat_events import Event
+from .session_names import JOB_PREFIX
 from .turn_activity import JobActivityMonitor, PromptTimeout
-
-JOB_PREFIX = "wiki-agent-dsh-"
 
 
 def _extract_tool_text(items: list) -> str:
@@ -134,6 +133,8 @@ class DeepSeekSession:
         run_env = deepseek_dsh.dsh_environment(named, held.url, self._dsh_token, self._dsh_permission_mode())
         deepseek_dsh.ensure_purge_profile(dsh_cmd, run_env)
         run_env["WIKI_DSH_IDLE_MS"] = str(timeout * 1000)
+        run_env["WIKI_DSH_PYTHON"] = sys.executable
+        run_env["WIKI_DSH_GPU_JOB"] = str(Path(__file__).resolve().parents[1] / "gpu_job.py")
 
         private = tempfile.TemporaryDirectory(prefix="wiki-dsh-")
         self._dsh_private = private
@@ -265,6 +266,9 @@ class DeepSeekSession:
             hook_events.append(ev)
         if ctx.strip():
             prefixes.append(ctx.strip())
+        _, load_ctx = self._agy_hook("UserPromptSubmit", "gpu_job.py", ["--load-line"], timeout=5)
+        if load_ctx.strip():
+            prefixes.append(load_ctx.strip())
         return hook_events, "\n\n".join([*prefixes, text]) if prefixes else text
 
     def _dsh_usage(self, tokens):

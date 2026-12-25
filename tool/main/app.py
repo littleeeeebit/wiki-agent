@@ -44,7 +44,7 @@ from .runtime import server_owner
 from . import onboarding
 from . import (maintenance_intake, oneshot_chapters, oneshot_dev_session, oneshot_dev_ui, oneshot_discard, oneshot_measure,
                oneshot_pre_measure, oneshot_rescue, oneshot_review, oneshot_tell, oneshot_ui, orphan_links, repo_tools,
-               ui_improve, verify_main)
+               system_resources, ui_improve, verify_main)
 from . import ui_adopt, ui_candidates, ui_compose, ui_hand, ui_live, ui_refine, ui_steps, ui_variants  # noqa: F401 — register routes
 
 # On Windows `mimetypes` reads the registry, where `.js` is commonly
@@ -220,6 +220,7 @@ app.include_router(verification.router)
 app.include_router(mobile.router)
 app.include_router(update.router)
 app.include_router(onboarding.router)
+app.include_router(system_resources.router)
 
 
 class NetSettings(BaseModel):
@@ -375,6 +376,9 @@ async def only_this_screen(request: Request, call_next):
         "/api/recovery/settings", "/api/jev/settings", "/api/jev/probe", "/api/net/settings", "/api/measure/settings",
         "/api/mobile/start", "/api/mobile/link", "/api/mobile/stop",
         "/api/folders", "/api/folders/browse",
+        "/api/system/resources/relief/close", "/api/system/resources/relief/dismiss",
+        "/api/system/resources/paging/dismiss", "/api/system/resources/optimize/search",
+        "/api/system/resources/optimize/choose",
     }
     screen = product_screen(request, remote, screen)
     if not screen and request.method != "GET" and not pairing and not setup and not machine_settings:

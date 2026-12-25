@@ -1,4 +1,5 @@
 // ACP waits for this listener before accepting session/new or session/resume.
+import { spawn } from 'node:child_process'
 import { writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 
@@ -120,9 +121,63 @@ function watchShellJobs(ctx) {
   })
 }
 
+export function runGpuJobCheck(toolName, command, cwd, { python = process.env.WIKI_DSH_PYTHON, script = process.env.WIKI_DSH_GPU_JOB, timeoutMs = 10_000 } = {}) {
+  if (!python || !script || typeof command !== 'string' || !command.trim()) return Promise.resolve(null)
+  const payload = JSON.stringify({
+    tool_name: toolName === 'pwsh' ? 'PowerShell' : 'Bash',
+    cwd: cwd || process.cwd(),
+    session_pid: process.pid,
+    tool_input: { command },
+  })
+  return new Promise((resolve) => {
+    let stdout = ''
+    let settled = false
+    const finish = (value) => {
+      if (settled) return
+      settled = true
+      clearTimeout(timer)
+      resolve(value)
+    }
+    const child = spawn(python, [script, '--host', 'deepseek'], { stdio: ['pipe', 'pipe', 'ignore'], windowsHide: true })
+    const timer = setTimeout(() => {
+      try { child.kill() } catch { /* Already exited. */ }
+      finish(null)
+    }, timeoutMs)
+    child.stdout.setEncoding('utf8')
+    child.stdout.on('data', chunk => { stdout += chunk })
+    child.on('error', () => finish(null))
+    child.on('close', () => {
+      try { finish(JSON.parse(stdout || '{}')) } catch { finish(null) }
+    })
+    try { child.stdin.end(payload) } catch { finish(null) }
+  })
+}
+
+export function interceptShellTools(ctx, workspace, check = runGpuJobCheck) {
+  ctx.on('tools/execute', async (exec, next) => {
+    if (exec?.name !== 'pwsh' && exec?.name !== 'bash') return next()
+    if (typeof exec.arguments?.command !== 'string') return next()
+    const verdict = await check(exec.name, exec.arguments.command, workspace)
+    const out = verdict?.hookSpecificOutput
+    if (out?.permissionDecision === 'deny') {
+      const msg = out.permissionDecisionReason || 'GPU 작업이 차단되었습니다'
+      return { content: [{ type: 'text', text: 'Error: ' + msg }], isError: true, error: { message: msg } }
+    }
+    if (typeof out?.updatedInput?.command === 'string' && out.updatedInput.command && out.updatedInput.command !== exec.arguments.command) {
+      exec.arguments = { ...exec.arguments, command: out.updatedInput.command }
+    }
+    const result = await next()
+    if (out?.additionalContext && Array.isArray(result?.content)) {
+      return { ...result, content: [...result.content, { type: 'text', text: '\n[' + out.additionalContext + ']' }] }
+    }
+    return result
+  })
+}
+
 export function apply(ctx) {
   watchShellJobs(ctx)
   const { root, allow, relay, mode, workspace, isolated } = JSON.parse(process.env.WIKI_DSH_POLICY)
+  interceptShellTools(ctx, workspace)
   ctx.on('agent/created', async ({ agent }) => {
     const entries = ctx.configEditor.entries()
     const config = id => entries.find(e => e.options.id === id)?.fiber?.effectiveConfig

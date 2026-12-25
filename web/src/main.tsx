@@ -13,6 +13,7 @@ import { OnboardingGate } from '@/components/Onboarding'
 import { SettingsWindow } from '@/components/SettingsWindow'
 import { UpdatesWindow } from '@/components/UpdateCard'
 import { LegacyTrialRecovery } from '@/components/VerifyMain'
+import { SystemResourceGuard } from '@/components/SystemResourceGuard'
 import { leave } from '@/lib/leave'
 
 // Bound repeated failures locally; reporting must never create another rejection.
@@ -63,6 +64,7 @@ function Windows() {
       <div hidden={mode !== 'main'}><App windowActive={mode === 'main'} theme={theme} onTheme={onTheme} /></div>
       {opened && <div hidden={mode !== 'oneshot'}><OneshotWindow theme={theme} onTheme={onTheme} /></div>}
       <LegacyTrialRecovery />
+      <SystemResourceGuard />
     </>
   )
 }

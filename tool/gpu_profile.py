@@ -550,7 +550,7 @@ def watch(repo: str, phase: str, fingerprint: str, *, holder=None, resources: di
         profiler.stop(bounded=profiler.bounded)
 
 
-def request(resources: dict, repo: str, phase: str, fingerprint: str):
+def request(resources: dict, repo: str, phase: str, fingerprint: str, *, keys: tuple[str, ...] = ()):
     """The queue request the host would admit for a declaration: `compute: none` and measured peak budgets when a
     verified profile for this exact key confirms them — declared `none` or not declared at all, so an existing plan
     qualifies on the host's own measurement. A declared `exclusive` stays exclusive; anything else is `unknown`."""
@@ -561,6 +561,8 @@ def request(resources: dict, repo: str, phase: str, fingerprint: str):
     profile = verified(repo, phase, fingerprint) if declared != "exclusive" else None
     if profile is not None:
         return gpu_queue.Request(compute="none", ram_gb=ram_gb, ram_peak_gb=profile["ram_peak_gb"],
-                                 vram_peak_gb=profile["vram_peak_gb"], cpu=cpu_slots)
+                                 vram_peak_gb=profile["vram_peak_gb"], cpu=cpu_slots, keys=keys)
+    ram_peak = (resources.get("ram_peak_gb") or 0) if declared == "exclusive" else 0
+    vram_peak = (resources.get("vram_peak_gb") or 0) if declared == "exclusive" else 0
     return gpu_queue.Request(compute="exclusive" if declared == "exclusive" else "unknown", ram_gb=ram_gb,
-                             cpu=cpu_slots)
+                             ram_peak_gb=ram_peak, vram_peak_gb=vram_peak, cpu=cpu_slots, keys=keys)

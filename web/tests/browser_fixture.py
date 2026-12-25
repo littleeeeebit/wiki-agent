@@ -95,6 +95,8 @@ def fixture(path, method):
         return {"providers": []}
     if path.startswith("providers/"):
         return {"provider": "claude", "live": False, "connection_ms": None, "error": "", "quota": [], "usage": {}}
+    if path == "system/resources":
+        return {"load": {}, "paging": {"recommended": False, "reason": ""}, "grants": [], "incidents": []}
     if path == "connect":
         return {"rows": [], "settings": {"survey": False}, "hub": {"name": "fixture", "needed": False, "refused": ""}}
     if path == "work/settings":

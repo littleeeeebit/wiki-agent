@@ -1305,3 +1305,30 @@ def test_a_shell_that_is_not_the_runners_runs_nothing(queue):
                            "--session", f"{os.getpid()}:{created}", "--dialect", "ps", encoded],
                           capture_output=True, text=True, timeout=60)
     assert done.returncode == 1 and "cannot find the shell" in done.stdout and "ran\n" not in done.stdout
+
+
+def test_agy_in_sessions_sequential_clean_roots_and_on_state_events(queue, tmp_path):
+    assert "agy.exe" in gpu_queue.SESSIONS
+    states = []
+    root_a = tmp_path / "a"
+    root_b = tmp_path / "b"
+    root_a.mkdir()
+    root_b.mkdir()
+    holder_gpu = gpu_queue.Request(compute="exclusive", cpu=1, vram_peak_gb=1.0, keys=gpu_queue.conflicts(roots=[root_a]))
+    non_gpu = gpu_queue.Request(compute="none", cpu=1, ram_peak_gb=1.0, keys=gpu_queue.conflicts(roots=[root_b]))
+    with gpu_queue.held("measure 1", request=holder_gpu, say=Lines()):
+        with gpu_queue.held("smoke", request=non_gpu, say=Lines(), on_state=states.append) as holder:
+            me = native_process.identity(os.getpid())
+            holder.root(me)
+            holder.ended({"clean": True, "reasons": [], "total": 1, "joined": 1, "terminated": True})
+            holder.root(me)
+            holder.ended({"clean": True, "reasons": [], "total": 1, "joined": 1, "terminated": True})
+    phases = [st["phase"] for st in states]
+    assert phases == ["executing", "closing"]
+    # Reverse direction: active non-GPU grant permits an exclusive GPU grant when headroom fits.
+    with gpu_queue.held("pre-measure", request=non_gpu, say=Lines()):
+        with gpu_queue.held("measure 2", request=holder_gpu, say=Lines()):
+            assert len(list((queue / "grants").glob("*.json"))) == 2
+    # Second exclusive GPU job waits behind the first.
+    with gpu_queue.held("measure 1", request=holder_gpu, say=Lines()):
+        assert_waits(request=gpu_queue.Request(compute="exclusive", cpu=1, keys=gpu_queue.conflicts(roots=[root_b])))

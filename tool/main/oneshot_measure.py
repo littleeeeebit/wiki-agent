@@ -32,6 +32,8 @@ from pydantic import BaseModel
 from common import errorlog, masked
 
 import colab_runner
+import gate_resources
+import gpu_profile
 import gpu_queue
 import owner_data
 import disk_guard
@@ -264,6 +266,41 @@ def ram_floor(plan: dict, sequence: list) -> float:
     return max([served or 0, *(e.get("resources", {}).get("ram_gb", 0) or 0 for e in sequence)], default=0)
 
 
+def _record_measure_state(repo: str, attempt: int, state: dict) -> None:
+    row = RUNNING.get(repo)
+    if row is None:
+        return
+    live_store = row.setdefault("_live", {})
+    row["live"] = gate_resources.record_live(live_store, repo, attempt, state)
+
+
+def _measure_request(plan: dict, sequence: list[dict], repo: str, head: str, tree: Path, env: dict, o: dict,
+                     how: str, data_dir: Path | None) -> gpu_queue.Request:
+    keys = gate_resources.plan_keys(plan, data_dir=data_dir, desktop=True)
+    tools = gpu_profile.tools(o)
+    prod_res = (plan.get("serve") or plan.get("app") or {}).get("resources") or {}
+    prod_fp = gpu_profile.product(plan, head, tree=str(tree), env=env, tools=tools)
+    prod_req = gpu_profile.request(prod_res, repo, "serve", prod_fp, keys=keys)
+    ep_reqs = [gpu_profile.request(ep.get("resources") or {}, repo, f"measure.{ep['id']}",
+                                   gpu_profile.fingerprint(command=ep.get("command") or "", head=head, cwd=str(tree),
+                                                           tree=str(tree), env=env, tools=tools))
+               for ep in sequence]
+    every = [prod_req, *ep_reqs]
+    if all(r.compute == "none" for r in every):
+        compute = "none"
+    elif any(r.compute == "exclusive" for r in every):
+        compute = "exclusive"
+    else:
+        compute = "unknown"
+    combine_peaks = compute in ("none", "exclusive")
+    ram_peak = round(prod_req.ram_peak_gb + max((r.ram_peak_gb for r in ep_reqs), default=0.0), 3) if combine_peaks else 0.0
+    vram_peak = round(prod_req.vram_peak_gb + max((r.vram_peak_gb for r in ep_reqs), default=0.0), 3) if combine_peaks else 0.0
+    ram_gb = 0 if how == "owner" else (ram_floor(plan, sequence) or 0)
+    cpu = max([r.cpu for r in every] + [1])
+    return gpu_queue.Request(compute=compute, ram_gb=ram_gb, ram_peak_gb=ram_peak, vram_peak_gb=vram_peak,
+                             cpu=cpu, keys=keys)
+
+
 def measure(repo: str, mode: str | None = None, chapter_id: str | None = None) -> None:
     """One measurement of the built HEAD: `auto` by the server, `owner` on the owner's screen, the one the record
     calls for when the worker reads it (`next_mode`). Manual isolated tests always use automatic mode."""
@@ -340,20 +377,24 @@ def measure(repo: str, mode: str | None = None, chapter_id: str | None = None) -
         data = product.folder(now) / "data" if "app" in plan and how == "auto" else None   # the build's next note
         logs = oneshot_logs.at_start(data) if data else {}
         # One product launch holds the lease for the entire retry sequence.
+        _record_measure_state(repo, n, {"phase": "preparing", "at": time.time()})
         sequence = oneshot_measure_episodes.sequence(o, plan, how)
-        ram = ram_floor(plan, sequence)
+        req = _measure_request(plan, sequence, repo, o["built_head"], tree, env, o, how, data)
         halt.superseded = lambda: changes(repo, secrets) != since[1]
         try:
-            with gpu_queue.launched(f"measure {n}", halt, floor=how != "owner", ram_gb=None if how == "owner" else ram or None,
-                                    ahead=lambda wait: RUNNING[repo].update(gpu=wait)) as holder, \
+            with gpu_queue.launched(f"measure {n}", halt, floor=how != "owner", ram_gb=None, request=req,
+                                    ahead=lambda wait: RUNNING[repo].update(gpu=wait),
+                                    on_state=lambda st: _record_measure_state(repo, n, st)) as holder, \
                     product.started(now, plan, tree, env, halt, raw / "serve.log", hide, how,
                                     (passed or {}).get("build"), holder=holder, desktop=episode_desktop) as build:
+                _record_measure_state(repo, n, {"phase": "executing", "at": time.time()})
                 if build:   # the frozen copy measured: the owner's measurement starts this one, never a new one
                     record["build"] = build
                 try:
                     code, text, cut, ran = oneshot_measure_episodes.episodes_run(repo, plan, o, tree, raw, env, halt, hide, how, record, holder=holder)
                 finally:   # returned or raised, before the teardown: what is left is closing and the report
                     RUNNING[repo].update(cut=None, ended=True)
+                    _record_measure_state(repo, n, {"phase": "closing", "at": time.time()})
         except ValueError as exc:
             code, text, cut = None, "", masked(str(exc), hide)
         except Exception as exc:   # unforeseen: a masked owner stop once the folder is dealt with

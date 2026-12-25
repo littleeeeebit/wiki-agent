@@ -10,6 +10,7 @@ from pathlib import Path
 from urllib.error import HTTPError
 from urllib.parse import urljoin, urlsplit
 
+import gate_resources
 import gpu_queue
 import gpu_profile
 from common import masked
@@ -152,6 +153,36 @@ def head_of(specs, path, spec) -> str:
     return head or spec["oneshot"].get("built_head") or ""
 
 
+def _check_mode(spec, plan, path, env, halt, log, hide, mode, *, phase, resources, fingerprint,
+                product, specs, run, quiet=False, check=None):
+    data_dir = product.folder(spec) / "data" if "app" in plan and spec.get("repo") else None
+    keys = gate_resources.plan_keys(plan, data_dir=data_dir, desktop=False)
+    req = gpu_profile.request(resources, spec.get("repo", ""), phase, fingerprint, keys=keys)
+    extra = {"quiet": True} if quiet else {}
+    with gpu_queue.launched("serve_check", halt, say=lambda line: specs.note(run, line), request=req) as holder, \
+            gpu_profile.watch(spec.get("repo", ""), phase, fingerprint, holder=holder, resources=resources) as prof, \
+            product.started(spec, plan, path, env, halt, log, hide, mode, holder=holder,
+                            desktop=private_desktop, **extra):
+        check()
+        prof.bounded = True
+
+
+def _clean_serve_log(log: Path) -> None:
+    error = None
+    for _ in range(40):   # a file the ended backend held a moment ago: Windows lets it go shortly
+        try:
+            shutil.rmtree(log.parent)
+            break
+        except FileNotFoundError:
+            break
+        except OSError as exc:
+            error = exc
+            time.sleep(0.25)
+    if log.parent.exists():   # never left quietly: the owner's, not the build's (`RuntimeError`)
+        raise RuntimeError(f"빌드 검사의 임시 로그 폴더 `{log.parent}` 를 지우지 못했다"
+                           f"{f' ({type(error).__name__}: {error})' if error else ''} — 손으로 지운 뒤 [재개]를 누른다")
+
+
 def serving(path, run, spec, plan, env, hide, halt, *, product, specs) -> str:
     """At the build's gate: the backend starts and answers its health address, or why not."""
 
@@ -162,17 +193,11 @@ def serving(path, run, spec, plan, env, hide, halt, *, product, specs) -> str:
         resources = (plan.get("serve") or plan.get("app") or {}).get("resources") or {}
         fingerprint = gpu_profile.product(plan, head_of(specs, path, spec), tree=str(path), env=env,
                                           tools=gpu_profile.tools(spec.get("oneshot")))
-        repo = spec.get("repo", "")
         try:   # a server launch: its GPU place and lease first, the floor too, before its deadline starts
             for again in (False, True):   # a PC program's first-run setup run to its end, then a start setting up nothing
-                with gpu_queue.launched("serve_check", halt, say=lambda line: specs.note(run, line),
-                                        ram_gb=resources.get("ram_gb")) as holder, \
-                        gpu_profile.watch(repo, "serve", fingerprint, holder=holder,
-                                          resources=resources) as prof, \
-                        product.started(spec, plan, path, {**auto_env, product.MODE: "auto"}, halt, log, hide, "auto",
-                                        holder=holder, desktop=private_desktop):
-                    oneshot_state.settled(halt, again)
-                    prof.bounded = True
+                _check_mode(spec, plan, path, {**auto_env, product.MODE: "auto"}, halt, log, hide, "auto",
+                            phase="serve", resources=resources, fingerprint=fingerprint, product=product, specs=specs,
+                            run=run, check=lambda again=again: oneshot_state.settled(halt, again))
                 if not getattr(halt, "members", None):
                     break   # a backend keeps no setup to do again
             # WebView caches written by the workbench must never count as repeated setup.
@@ -180,31 +205,18 @@ def serving(path, run, spec, plan, env, hide, halt, *, product, specs) -> str:
                 if "app" in plan:
                     reset_desktop_state(halt)
                 dev_env = {**auto_env, product.MODE: "dev", "ONESHOT_DEV_UI": "1"}
-                with gpu_queue.launched("serve_check", halt, say=lambda line: specs.note(run, line),
-                                        ram_gb=resources.get("ram_gb")) as holder, \
-                        gpu_profile.watch(repo, "serve.dev", fingerprint, holder=holder,
-                                          resources=resources) as prof, \
-                        product.started(spec, plan, path, dev_env, halt, log, hide, "dev", holder=holder,
-                                        desktop=private_desktop, quiet=True):
+
+                def verify_dev():
                     if "app" in plan and not isinstance(getattr(halt, "data", None), Path):
                         raise ValueError("개발자 화면의 상태 폴더가 없습니다.")
                     oneshot_state.settled(halt, False)
                     skeleton(plan, halt, getattr(product, "NO_REDIRECT", None))
-                    prof.bounded = True
+
+                _check_mode(spec, plan, path, dev_env, halt, log, hide, "dev",
+                            phase="serve.dev", resources=resources, fingerprint=fingerprint, product=product,
+                            specs=specs, run=run, quiet=True, check=verify_dev)
         finally:
-            error = None
-            for _ in range(40):   # a file the ended backend held a moment ago: Windows lets it go shortly
-                try:
-                    shutil.rmtree(log.parent)
-                    break
-                except FileNotFoundError:
-                    break
-                except OSError as exc:
-                    error = exc
-                    time.sleep(0.25)
-            if log.parent.exists():   # never left quietly: the owner's, not the build's (`RuntimeError`)
-                raise RuntimeError(f"빌드 검사의 임시 로그 폴더 `{log.parent}` 를 지우지 못했다"
-                                   f"{f' ({type(error).__name__}: {error})' if error else ''} — 손으로 지운 뒤 [재개]를 누른다")
+            _clean_serve_log(log)
     except ValueError as exc:
         return masked(str(exc), hide)
     if specs.dirty(path):   # the HEAD the build passed is the one measured, so the tree stays as committed

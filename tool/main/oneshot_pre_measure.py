@@ -14,12 +14,13 @@ from fastapi.responses import FileResponse
 from pydantic import BaseModel
 
 import disk_guard
+import gate_resources
 import gpu_queue
 import gpu_profile
 import owner_data
 from common import masked
 
-from . import oneshot, oneshot_build, oneshot_needs, oneshot_owner_data, oneshot_review, oneshot_spec, release, specs
+from . import oneshot, oneshot_build, oneshot_needs, oneshot_owner_data, oneshot_review, oneshot_slice, oneshot_spec, release, specs
 from .oneshot_kept import cleaned, plain, removed, spelled, strict, written
 from .oneshot_measure import Halted, changes, continue_review, in_lane, measuring, reads
 from .oneshot_measure_plan import RUNTIME_ENV
@@ -27,6 +28,7 @@ from .oneshot_measurement_evidence import preserved_file
 
 router = APIRouter(prefix="/api/oneshot/spec/{repo}/pre-measure")
 HALTS: dict[str, Halted] = {}
+RUNNING: dict[str, dict] = {}
 LOG = "pre-measure.log"
 
 
@@ -117,7 +119,23 @@ def artifact(repo: str, n: int, artifact_id: str) -> FileResponse:
     return FileResponse(file, filename=file.name, media_type="application/octet-stream")
 
 
-def execute(tree, o, raw, entry, halt, env, hide, guards, repo="", profiles=None):
+def _pre_measure_request(resources: dict, repo: str, entry_id: str, fingerprint: str, raw: Path) -> gpu_queue.Request:
+    keys = gpu_queue.conflicts(roots=[raw])
+    return gpu_profile.request(resources, repo, f"pre_measure.{entry_id}", fingerprint, keys=keys)
+
+
+def _record_pre_state(key: str, state: dict, attempt: int = 0) -> None:
+    if not key:
+        return
+    RUNNING[key] = state
+    gate_resources.record_live(gate_resources.PRE_LIVE, key, attempt, state)
+
+
+def _canceled_while_queued(halt) -> bool:
+    return bool(halt.is_set() or (callable(getattr(halt, "superseded", None)) and halt.superseded()))
+
+
+def execute(tree, o, raw, entry, halt, env, hide, guards, repo="", profiles=None, state_key=""):
     def tripped(kind, why):
         guards["disk"] = why
         halt.flag()
@@ -130,7 +148,10 @@ def execute(tree, o, raw, entry, halt, env, hide, guards, repo="", profiles=None
     profiles = profiles if profiles is not None else []
     fingerprint = gpu_profile.fingerprint(command=entry["command"], head=o.get("built_head") or "", cwd=str(tree),
                                           tree=str(tree), env=env, tools=gpu_profile.tools(o))
+    req = _pre_measure_request(resources, repo, entry["id"], fingerprint, raw)
     closed = False
+    attempt = int(raw.parent.name) if raw.parent.name.isdigit() else 0
+    _record_pre_state(state_key, {"phase": "preparing", "at": time.time()}, attempt)
 
     def close_guards() -> None:
         nonlocal closed
@@ -146,9 +167,14 @@ def execute(tree, o, raw, entry, halt, env, hide, guards, repo="", profiles=None
 
     try:
         disk.start()
-        with gpu_queue.launched("pre-measure", halt, ram_gb=resources.get("ram_gb")) as holder, \
+        with gpu_queue.launched("pre-measure", halt, request=req,
+                                on_state=lambda st: _record_pre_state(state_key, st, attempt)) as holder, \
+                gpu_queue.grant_scope(holder), \
                 gpu_profile.watch(repo, f"pre_measure.{entry['id']}", fingerprint, holder=holder,
                                   resources=resources) as prof:
+            if _canceled_while_queued(halt):
+                prof.bounded = False
+                return ("비밀 값이 바뀌었습니다." if halt.superseded() else "평가를 중단했습니다."), 0
             prof.deferred = True   # promoted only when the caller confirms the report and the guards
             profiles.append(prof)
             code, _, cut = specs.gate(command, tree, halt, env=env, timeout=math.inf,
@@ -158,6 +184,8 @@ def execute(tree, o, raw, entry, halt, env, hide, guards, repo="", profiles=None
             if guards:
                 prof.bounded = False   # a guard tripped: this run is no measurement of the workload
     finally:
+        RUNNING.pop(state_key, None)
+        gate_resources.PRE_LIVE.pop(state_key, None)
         close_guards()
     if guards:
         return "", 0  # The command's cancellation is a consequence of the protection failure.
@@ -273,6 +301,47 @@ def settle(record: dict, guards: dict, errors: list, exit_code, unverified: list
         record.update(status="passed")
 
 
+def _settle_running_pre(runs: list[dict], reason: str) -> tuple[list[dict], bool]:
+    changed = False
+    out = []
+    for item in runs:
+        if item.get("status") == "running":
+            out.append({**item, "status": "stopped", "ended_at": time.time(), "error": reason})
+            changed = True
+        else:
+            out.append(item)
+    return out, changed
+
+
+def _recover_pre_entry(store, o: dict) -> None:
+    settled, changed = _settle_running_pre(o.get("pre_measures") or [], "서버 재시작으로 중단됨")
+    if changed:
+        store.put(pre_measures=settled)
+
+
+def recover_pre_measures(repo: str, o: dict) -> None:
+    """Transition any interrupted `pre_measures` entry out of `status='running'` on server restart."""
+
+    store = oneshot_spec.store(repo)
+    _recover_pre_entry(store, o)
+    for lane in oneshot_slice.lanes(o):
+        with oneshot_slice.at(lane["id"]):
+            _recover_pre_entry(store, lane)
+
+
+oneshot_spec.RECOVERS.append(recover_pre_measures)
+
+
+def _mark_aborted_record(store, record: dict) -> None:
+    if record.get("status") != "running":
+        return
+    with oneshot._lock:
+        o = store.get()
+        record.update(status="stopped", ended_at=time.time(), error="예기치 않은 오류로 중단됨")
+        runs = [record if r["n"] == record["n"] else r for r in o.get("pre_measures") or []]
+        store.put(pre_measures=runs)
+
+
 def evaluate(repo, store, halt, entry, record, env, hide, previous):
     out = store.folder / "pre-measure" / str(record["n"])
     raw = out / ".raw"
@@ -283,7 +352,8 @@ def evaluate(repo, store, halt, entry, record, env, hide, previous):
 
     def run(_, spec, tree):
         nonlocal exit_code
-        cut, exit_code = execute(tree, spec["oneshot"], raw, entry, halt, env, hide, guards, repo, profiles)
+        cut, exit_code = execute(tree, spec["oneshot"], raw, entry, halt, env, hide, guards, repo, profiles,
+                                 state_key=store.key)
         errors.append(cut)
         return lambda: None
 
@@ -318,6 +388,9 @@ def evaluate(repo, store, halt, entry, record, env, hide, previous):
             runs = [record if r["n"] == record["n"] else r for r in o["pre_measures"]]
             store.put(pre_measures=runs, working=None, stopped=o.get("stopped") or previous)
     finally:
+        RUNNING.pop(store.key, None)
+        gate_resources.PRE_LIVE.pop(store.key, None)
+        _mark_aborted_record(store, record)
         with oneshot._lock:
             if HALTS.get(store.key) is halt:
                 del HALTS[store.key]

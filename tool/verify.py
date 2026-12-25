@@ -26,6 +26,8 @@ if __package__ == "tool":  # Root conftest imports tool.verify before tool is on
     sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 import debt  # noqa: E402
+import external_apps  # noqa: E402
+import gate_resources  # noqa: E402
 from common.file_lock import Pending, locked  # noqa: E402
 from common import errorlog, indexes  # noqa: E402
 from main import repo_tools  # noqa: E402
@@ -668,9 +670,17 @@ def local_result(repo, command, record, receipt, dispatch, deadline, halt, judge
         raise ValueError("로컬 최종 검사 명령을 먼저 등록하세요")
     record.update(status="running", started_at=time.time(), command=command)
     saved(receipt, record)
-    env = {**os.environ, "WIKI_FINAL_RUN": "1", "PYTEST_XDIST_AUTO_NUM_WORKERS": "2", "PYTHONUTF8": "1"}
+    base_env = {**os.environ, "WIKI_FINAL_RUN": "1", "PYTHONUTF8": "1"}
     print(f"로컬 최종 검사 · 한 번만 실행 · {command}", flush=True)
-    verdict = judge(repo, command, env, halt, max(0, deadline - time.monotonic()))
+    if judge is local_judge:
+        with gate_resources.scheduled_gate(Path(repo).name, "gate.final", Path(repo), [command], halt,
+                                           head=record["head"], env=base_env, override_workers=True) as (_h, prof, tuned):
+            verdict = judge(repo, command, tuned, halt, max(0, deadline - time.monotonic()))
+            if prof is not None:
+                prof.bounded = bool(verdict.get("ok")) and not halt.is_set()
+    else:
+        env = {**base_env, "PYTEST_XDIST_AUTO_NUM_WORKERS": "2"}
+        verdict = judge(repo, command, env, halt, max(0, deadline - time.monotonic()))
     if verdict.get("ok") and verdict.get("head") != record["head"]:
         verdict = {**verdict, "ok": False, "code": None, "reason": "검토한 커밋과 실제 검사한 커밋이 다릅니다"}
     record.update(status="passed" if verdict["ok"] else "incomplete" if verdict.get("code", 1) is None else "failed",
@@ -678,6 +688,8 @@ def local_result(repo, command, record, receipt, dispatch, deadline, halt, judge
                   tail=verdict.get("tail", ""), finished_at=time.time(),
                   elapsed_seconds=verdict.get("elapsed_seconds"))
     if not verdict["ok"]:
+        external_apps.record_oom_incident(repo=Path(repo).name, kind="final",
+                                          workload=f"{Path(repo).name} 최종 검사", tail=record.get("tail") or "")
         saved(receipt, record)
         error = Pending if record["status"] == "incomplete" else Failure
         raise error(f"로컬 최종 검사 실패 — {record['reason']}\n{record['tail']}")
