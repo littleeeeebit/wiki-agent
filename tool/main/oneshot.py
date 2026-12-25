@@ -431,7 +431,7 @@ def turned(rid: str | Store, role: str, system: str, text: str, name: str, check
     store = rid if isinstance(rid, Store) else run_store(rid)
     retry, where_kept, before, fixing = "", "", "", None
     from . import oneshot_switch   # it imports this module
-    lead = oneshot_switch.lead(store, role)   # the record a model taking over starts from, once (plan 21a)
+    lead = oneshot_switch.lead(store, role, include_omm=not omm_header.has_header(text))   # the record a model taking over starts from, once (plan 21a)
     if role in KEPT_ROLES:   # a refused spec or design answer is never thrown away: checked again first, with no call
         kept = store.get().get("pending_answer") or adopted(store, role, name, text)
         if kept.get("role") == role and kept.get("name") == name:

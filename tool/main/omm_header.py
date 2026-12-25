@@ -135,14 +135,28 @@ def _git(root: Path, *args: str) -> subprocess.CompletedProcess[str] | None:
         return None
 
 
+_HEADER_MARK = re.compile(
+    r"(?m)^(?:## \.omm architecture map \(verify against code; open subtree nodes on demand\)"
+    r"|\[.omm\] Absent: no \.omm/ directory in this repository\.)"
+)
+
+
+def _resolve_target(root: Path, base: str | None) -> str:
+    """Return `base` only when it resolves to a commit in `root`; else `HEAD`."""
+    if not base:
+        return "HEAD"
+    probe = _git(root, "rev-parse", "--verify", "--quiet", f"{base}^{{commit}}")
+    return base if probe is not None and probe.returncode == 0 else "HEAD"
+
+
 def _staleness(root: Path, base: str | None = None, limit: int = _STALE_CAP) -> str:
-    last_proc = _git(root, "log", "-1", "--format=%H", "--", ".omm")
+    target = _resolve_target(root, base)
+    last_proc = _git(root, "log", "-1", "--format=%H", target, "--", ".omm")
     if last_proc is None or last_proc.returncode:
         return "Staleness: git history unavailable."
     last = last_proc.stdout.strip()
     if not last:
         return "Staleness: .omm/ is uncommitted; verify directly against code."
-    target = base or "HEAD"
     diff_proc = _git(root, "diff", "--no-renames", "--name-only", last, target, "--", ".", ":(exclude).omm")
     if diff_proc is None or diff_proc.returncode:
         return f"Staleness: .omm commit {last[:8]}; diff against {target} unavailable."
@@ -166,9 +180,8 @@ def _staleness(root: Path, base: str | None = None, limit: int = _STALE_CAP) -> 
 
 
 def has_header(text: str) -> bool:
-    """True when `text` already opens with a rendered `.omm/` header."""
-    head = text.lstrip()[:160]
-    return head.startswith("## .omm architecture map") or head.startswith("[.omm] Absent:")
+    """True when `text` already contains a rendered `.omm/` header block."""
+    return bool(_HEADER_MARK.search(text))
 
 
 def _touched_pattern(files: list[str]) -> re.Pattern[str] | None:
@@ -307,6 +320,8 @@ def prepend_due(chat, root: Path, text: str, *, base: str | None = None, touched
                 turn_one: bool = False, pipeline: bool = False) -> str:
     """Prepend the `.omm/` header when structurally due and not already present."""
     if has_header(text):
+        if chat is not None:
+            chat._omm_due = False
         return text
     header = take_due(chat, root, base=base, touched=touched, turn_one=turn_one, pipeline=pipeline)
     return f"{header}\n\n{text}" if header else text
@@ -340,7 +355,7 @@ def clear_if_present(chat, *texts: str) -> None:
         chat._omm_due = False
 
 
-def append_doc(lines: list[str], spec: dict | None) -> None:
+def append_doc(lines: list[str], spec: dict | None, *, include_omm: bool = True) -> None:
     """Append a `.omm/` header to a handoff document when `spec` has a worktree directory."""
-    if spec and spec.get("worktree") and Path(spec["worktree"]).is_dir():
-        lines.extend(["", pipeline_header(Path(spec["worktree"]), base=spec.get("base"))])
+    if include_omm and spec and spec.get("worktree") and Path(spec["worktree"]).is_dir():
+        lines.extend(["", pipeline_header(Path(spec["worktree"]))])

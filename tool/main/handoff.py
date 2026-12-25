@@ -268,7 +268,7 @@ def question(spec: dict, escalation: dict) -> str:
                      "answer": last.get("answer")}
             instructions += "\nPrevious escalation and decision:\n" + json.dumps(prior, ensure_ascii=False)[:4000]
     touched = [str(w).split(":", 1)[0] for w in (escalation.get("where") or []) if isinstance(w, str)]
-    omm = (omm_header.summary_header(Path(spec["worktree"]), base=spec.get("base"), touched=touched) + "\n\n"
+    omm = (omm_header.summary_header(Path(spec["worktree"]), touched=touched) + "\n\n"
            if spec.get("worktree") else "")
     return (f"{omm}The task spec, revision {spec['rev']}:\n\n{text(Path(spec['worktree']), spec)}{specs.brief(spec)}\n"
             f"The implementer stopped and handed back:\n\n```json\n{json.dumps(escalation, ensure_ascii=False, indent=2)}"

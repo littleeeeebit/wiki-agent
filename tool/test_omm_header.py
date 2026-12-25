@@ -9,7 +9,7 @@ from pathlib import Path
 import pytest
 
 from agent.chat_session import ChatSession
-from main import architecture, decisions, handoff, omm_header, query, work
+from main import architecture, decisions, handoff, omm_header, oneshot_build, query, work
 
 
 def _git(cwd: Path, *args: str) -> str:
@@ -210,21 +210,120 @@ def test_escalation_and_fix_turn_inject_header_and_clear_duplicate_due(tmp_path,
             pass
 
     monkeypatch.setattr(decisions, "choose", lambda *args, **kwargs: _Pick())
-    monkeypatch.setattr(decisions, "session_of", lambda _path: chat)
+    monkeypatch.setattr(decisions, "session_of", lambda _path: chat.id)
     fix = decisions.fix_turn(
         type("L", (), {"halt": None})(), spec, repo, repo, 1, "abc1234",
         [{"head": "[P1] src/beta.py:2 bad", "file": "src/beta.py"}], [], "fix body",
     )
-    assert fix is not None and omm_header.has_header(fix)
+    assert fix is not None and len(omm_header._HEADER_MARK.findall(fix)) == 1
     assert "overall-architecture/beta" in fix
-    assert chat._omm_due is False  # prevents duplicate injection in work.run_turn
+    # Outgoing turn sees the embedded header, emits no duplicate, and clears _omm_due for Turn 2.
+    sent = work._outgoing_text(chat, repo, fix, None, False)
+    assert sent == fix and chat._omm_due is False
+    assert work._outgoing_text(chat, repo, "routine turn 2", None, False) == "routine turn 2"
 
 
 def test_repository_omm_includes_ui_improve_refactor_and_release_nodes():
     root = Path(__file__).resolve().parents[1]
     manifest = json.loads((root / ".omm" / "analysis.json").read_text(encoding="utf-8"))
     diagram = (root / ".omm" / "overall-architecture" / "workflows" / "diagram.mmd").read_text(encoding="utf-8")
+    assert len(manifest) <= architecture.MAX_NODES
     for name in ("ui-improve", "refactor", "release"):
         assert f"overall-architecture/workflows/{name}" in manifest
         assert (root / ".omm" / "overall-architecture" / "workflows" / name / "description.md").is_file()
         assert f'{name}["' in diagram
+
+
+def test_staleness_anchors_log_and_diff_on_same_target_ref(tmp_path):
+    repo = tmp_path / "branch"
+    _init_repo(repo)
+    base_sha = _git(repo, "rev-parse", "HEAD")
+
+    # Task branch modifies code without touching .omm.
+    _git(repo, "checkout", "-qb", "task")
+    (repo / "src").mkdir()
+    (repo / "src" / "alpha.py").write_text("a = 1\n", encoding="utf-8")
+    _git(repo, "add", "-A")
+    _git(repo, "commit", "-qm", "code change on task")
+
+    head_stale = architecture.summary_header(repo)
+    assert "1 file(s) changed since .omm" in head_stale and "src/alpha.py" in head_stale
+    assert "up to date" in architecture.summary_header(repo, base="main")
+
+    # Task branch updates both .omm and another code file: never diff backwards against main.
+    (repo / "src" / "beta.py").write_text("b = 2\n", encoding="utf-8")
+    (repo / ".omm" / "overall-architecture" / "description.md").write_text(
+        "Updated architecture description.", encoding="utf-8")
+    _git(repo, "add", "-A")
+    _git(repo, "commit", "-qm", "update omm and beta")
+
+    assert "up to date" in architecture.summary_header(repo)
+    main_view = architecture.summary_header(repo, base="main")
+    assert "up to date" in main_view and "src/beta.py" not in main_view
+    hist_view = architecture.summary_header(repo, base=base_sha)
+    assert "up to date" in hist_view and "src/beta.py" not in hist_view
+
+    # Missing ref falls back to HEAD instead of failing.
+    fallback_view = architecture.summary_header(repo, base="no-such-ref")
+    assert "unavailable" not in fallback_view and "up to date" in fallback_view
+
+
+@pytest.mark.parametrize("prefix,expected", [
+    ("", True),
+    ("Continue the correction for review round 2.\n\n", True),
+    ("# You take over this run\n\nSummary body.\n\n", True),
+])
+def test_has_header_detects_embedded_header_after_prefixes_and_clears_due(tmp_path, prefix, expected):
+    repo = tmp_path / "hdr"
+    _init_repo(repo)
+    header = omm_header.summary_header(repo)
+    combined = prefix + header + "\n\nBody text."
+    assert omm_header.has_header(combined) is expected
+    assert not omm_header.has_header("Plain text with no map.")
+    assert not omm_header.has_header("+" + header.splitlines()[0])
+
+    chat = ChatSession(repo, model="sonnet")
+    omm_header.mark_due(chat)
+    assert omm_header.prepend_due(chat, repo, combined) == combined
+    assert chat._omm_due is False
+    assert omm_header.prepend_due(chat, repo, "routine turn 2") == "routine turn 2"
+
+
+def test_oneshot_scoped_turn_skips_retry_reinjection_and_deduplicates_switched_lead(tmp_path):
+    repo = tmp_path / "slice"
+    _init_repo(repo, with_pipeline=True)
+    spec = {
+        "worktree": str(repo),
+        "oneshot": {
+            "active_slice": "S1",
+            "slices": [
+                {"id": "S1", "status": "active", "modules": ["src/a.py"], "requirements": ["R1"], "verify": "v1"},
+                {"id": "S2", "status": "pending", "modules": ["src/b.py"], "requirements": ["R2"], "verify": "v2"},
+            ],
+        },
+    }
+    chat = ChatSession(repo, model="sonnet")
+    omm_header.mark_due(chat)
+
+    first = oneshot_build.scoped_turn("tests", spec["oneshot"], "start S1", spec, chat=chat)
+    assert len(omm_header._HEADER_MARK.findall(first)) == 1
+    assert chat._omm_due is False
+
+    # Routine retry inside the same slice and stage injects nothing.
+    retry = oneshot_build.scoped_turn("tests", spec["oneshot"], "retry after failure", spec, chat=chat)
+    assert not omm_header.has_header(retry)
+
+    # Transition to build stage injects once; its retry injects nothing.
+    build_turn = oneshot_build.scoped_turn("build", spec["oneshot"], "build S1", spec, chat=chat)
+    assert len(omm_header._HEADER_MARK.findall(build_turn)) == 1
+    build_retry = oneshot_build.scoped_turn("build", spec["oneshot"], "build retry", spec, chat=chat)
+    assert not omm_header.has_header(build_retry)
+
+    # Switched lead carrying header suppresses duplicate injection and clears due.
+    omm_header.mark_due(chat)
+    front = oneshot_build.scoped_turn("build-front", spec["oneshot"], "front work", spec, chat=chat, already_has_omm=True)
+    assert not omm_header.has_header(front) and chat._omm_due is False
+    assert not omm_header.has_header(
+        oneshot_build.scoped_turn("build-front", spec["oneshot"], "front retry", spec, chat=chat))
+    combined = "# You take over this run\n\n" + omm_header.pipeline_header(repo) + "\n\nasked"
+    assert len(omm_header._HEADER_MARK.findall(omm_header.prepend_present(repo, combined))) == 1

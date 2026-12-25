@@ -127,11 +127,14 @@ def answered(root: Path, model: str | None, effort: str | None, halt: threading.
         watcher.join()
 
 
+MAX_NODES = 160
+
+
 def write_nodes(root: Path, nodes: list[dict], halt: threading.Event) -> None:
     """Validate all paths and stage CLI output before replacing generated fields."""
     read_existing(root)
-    if not isinstance(nodes, list) or not nodes or len(nodes) > 120:
-        raise Invalid("Architecture requires 1–120 described elements")
+    if not isinstance(nodes, list) or not nodes or len(nodes) > MAX_NODES:
+        raise Invalid(f"Architecture requires 1–{MAX_NODES} described elements")
     paths = set()
     directory = root / ".omm"
     original = document_state(directory)

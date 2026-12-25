@@ -1055,7 +1055,7 @@ def restate(path: Path, run: Run) -> None:
         return
     text = ("The context was just compacted. The task's spec is restated below; it is unfinished and it "
             "outranks the compacted summary.\n\n" + specs.system(path))
-    if header := omm_header.take_due(run.chat, path, base=spec.get("base")):
+    if header := omm_header.take_due(run.chat, path):
         text += "\n\n" + header
     if run.chat.steer(text):
         run.put({"kind": "tool", "text": "압축 뒤 명세를 다시 넣었다", "meta": {},

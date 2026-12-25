@@ -266,24 +266,24 @@ def routed(o: dict, spec: dict | None) -> bool:
     return bool(spec and handoff.written(spec))
 
 
-def carried(spec: dict, role: str = "build"):
+def carried(spec: dict, role: str = "build", *, include_omm: bool = True):
     """`(lead, took)` for a work turn of a oneshot spec: the handoff, and what marks it taken once the turn is sent.
     Any other spec carries none."""
 
     if not spec.get("oneshot"):
         return "", lambda: None
     store = oneshot_spec.store(spec["repo"])
-    return lead(store, role), lambda: taken(store, role)
+    return lead(store, role, include_omm=include_omm), lambda: taken(store, role)
 
 
-def lead(store: oneshot.Store, role: str) -> str:
+def lead(store: oneshot.Store, role: str, *, include_omm: bool = True) -> str:
     """The handoff before a turn of `role`, when its group's model changed and no turn of that group has gone
     through since; else empty."""
 
     group = oneshot.GROUPS.get(role, "")
     if group not in ((store.get().get("switched") or {}).get("roles") or []):
         return ""
-    return document(store) + "\n\n---\n\n"
+    return document(store, include_omm=include_omm) + "\n\n---\n\n"
 
 
 def taken(store: oneshot.Store, role: str) -> None:
@@ -308,7 +308,7 @@ def clip(text: str, most: int) -> str:
     return text if len(text) <= most else text[:most] + "…"
 
 
-def document(store: oneshot.Store) -> str:
+def document(store: oneshot.Store, *, include_omm: bool = True) -> str:
     """The run as its records hold it, for a model that did not see the turns before: what the owner asked, the
     spec and contract tests, the progress, why it stopped and what is still open."""
 
@@ -382,7 +382,7 @@ def document(store: oneshot.Store) -> str:
                   for f in last["findings"][:MAX_FINDINGS])]
     if rounds := (o.get("research") or {}).get("rounds"):
         out += ["", "## The last deep search's answer", cut(rounds[-1].get("word"))]
-    omm_header.append_doc(out, spec)
+    omm_header.append_doc(out, spec, include_omm=include_omm)
     return "\n".join(out)
 
 

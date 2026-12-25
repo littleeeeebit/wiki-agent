@@ -721,7 +721,7 @@ def start_turn(path: Path, run, text: str) -> tuple[str | None, str, str]:
 
 def _prepend_start_omm(chat, path: Path, spec: dict, text: str) -> str:
     touched = (spec.get("refactor") or {}).get("files") or None
-    header = omm_header.take_due(chat, path, base=spec.get("base"), touched=touched, turn_one=True)
+    header = omm_header.take_due(chat, path, touched=touched, turn_one=True)
     return f"{header}\n\n{text}" if header else text
 
 
@@ -865,9 +865,7 @@ def fix_turn(loop, spec: dict, repo: Path, path: Path, n: int, head: str, findin
     if pick.candidate is None:
         return None
     touched = [f.get("file", "") for f in findings if isinstance(f, dict) and f.get("file")]
-    header = omm_header.summary_header(path, base=spec.get("base"), touched=touched)
-    if (chat := session_of(path)) is not None:
-        chat._omm_due = False
+    header = omm_header.summary_header(path, touched=touched)
     if pick.operation == "retrieve_evidence" and findings:
         found, _ = gathered(pick, "\n".join(f["head"] for f in findings), repo)
         body = f"{text}\n\n{found}" if found else text

@@ -976,7 +976,7 @@ def wait_hold(loop: Loop, path: Path):
 
 
 def _steer_restated(loop: Loop, spec: dict, path: Path, chat: ChatSession, sent: str, instruction: str) -> bool:
-    omm = omm_header.take_due(chat, path, base=spec.get("base"))
+    omm = omm_header.take_due(chat, path)
     steer_text = restated(spec, path, sent, instruction) + (f"\n\n{omm}" if omm else "")
     if chat.steer(steer_text):
         return True
@@ -1010,7 +1010,7 @@ def ask(loop: Loop, chat: ChatSession, text: str | Callable[[], tuple[str, str]]
     sent = text
 
     def _omm_turn(text_in: str) -> str:
-        return omm_header.prepend_due(chat, path, text_in, base=spec.get("base"))
+        return omm_header.prepend_due(chat, path, text_in)
 
     def turn():
         def render():
@@ -1153,7 +1153,7 @@ def turn(loop: Loop, spec: dict, path: Path, text: str) -> str | None:
             release()
             return None
         from . import oneshot_switch  # it imports `oneshot_spec`, which imports this module's neighbours
-        lead, took = oneshot_switch.carried(spec)   # a oneshot whose build model changed: the handoff, once
+        lead, took = oneshot_switch.carried(spec, include_omm=not omm_header.has_header(text))   # a oneshot whose build model changed: the handoff, once
         work.begin(path, run.chat, lead + text, release, run)
         took()
     except BaseException:

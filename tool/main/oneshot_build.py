@@ -286,16 +286,30 @@ def run_as(command: str, o: dict, path: Path) -> str:
     return "&&".join(parts)
 
 
-def _with_slice_omm(stage: str, o: dict, text: str, spec: dict | None, slice_obj: dict | None) -> str:
-    if not (spec and spec.get("worktree")) or omm_header.has_header(text):
+def _with_slice_omm(stage: str, o: dict, text: str, spec: dict | None, slice_obj: dict | None,
+                    chat=None, already_has_omm: bool = False) -> str:
+    context_key = (stage, (slice_obj or {}).get("id"), o.get("slice") if o.get("resume_slice") else None)
+    if already_has_omm or omm_header.has_header(text):
+        if chat is not None:
+            chat._omm_context = context_key
+            chat._omm_due = False
+        return text
+    if not (spec and spec.get("worktree")):
         return text
     if not (o.get("resume_slice") or stage == "build-front" or (stage in ("tests", "build") and slice_obj)):
         return text
+    if chat is not None:
+        transition = getattr(chat, "_omm_context", None) != context_key
+        if not transition and not bool(getattr(chat, "_omm_due", False)):
+            return text
+        chat._omm_context = context_key
+        chat._omm_due = False
     touched = list(o.get("modules") or ()) if o.get("resume_slice") else list((slice_obj or {}).get("modules") or ())
-    return omm_header.pipeline_header(Path(spec["worktree"]), base=spec.get("base"), touched=touched) + "\n\n" + text
+    return omm_header.pipeline_header(Path(spec["worktree"]), touched=touched) + "\n\n" + text
 
 
-def scoped_turn(stage: str, o: dict, text: str, spec: dict | None = None) -> str:
+def scoped_turn(stage: str, o: dict, text: str, spec: dict | None = None, *,
+                chat=None, already_has_omm: bool = False) -> str:
     slice_obj = oneshot_slice.current(spec) if spec else None
     if o.get("resume_slice"):
         text = (f"Targeted fix for {o['slice']}. Change only its modules {o['modules']} and regression tests. "
@@ -310,7 +324,7 @@ def scoped_turn(stage: str, o: dict, text: str, spec: dict | None = None) -> str
         text = SCREEN_SCOPE + (MOCK_SCOPE if (o.get("front") or {}).get("ui_improve") else "") + text
     if stage == "pr" and spec and not spec.get("writing") and oneshot_spec.PIPELINE:
         text += oneshot_spec.PIPELINE.sync(spec)
-    return _with_slice_omm(stage, o, text, spec, slice_obj)
+    return _with_slice_omm(stage, o, text, spec, slice_obj, chat=chat, already_has_omm=already_has_omm)
 
 
 def sendable(repo: str, store, stage: str, held) -> bool:
@@ -393,7 +407,7 @@ def send(repo: str, stage: str, text: str, held=None) -> None:
         text = oneshot_owner_data.begin(repo, path, store, turn.token, text, note, chat, turn)   # before the send
         if getattr(turn, "disk_floor", None):
             return oneshot_owner_data.unsent(repo, store, path, turn, release)
-        scoped = scoped_turn(stage, o, text, spec)
+        scoped = scoped_turn(stage, o, text, spec, chat=chat, already_has_omm=omm_header.has_header(lead))
         omm_header.clear_if_present(chat, lead, scoped)
         work.begin(path, chat, lead + scoped, release, turn)
         oneshot_switch.taken(store, "build")   # the session keeps it from here

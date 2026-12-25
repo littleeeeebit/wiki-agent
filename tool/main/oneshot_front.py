@@ -405,7 +405,7 @@ def frontend(repo: str) -> None:
     def body(store, spec, tree):
         text = front_text(spec)
         if tree and not omm_header.has_header(text):
-            text = omm_header.pipeline_header(tree, base=spec.get("base")) + "\n\n" + text
+            text = omm_header.pipeline_header(tree) + "\n\n" + text
         found = oneshot.turned(store, "frontend", oneshot.prompt("frontend", shape(spec["oneshot"])), text,
                                screens.BLOCKS, lambda final, attempt: front_turn(final, attempt, spec), tree)
         if found is None:
