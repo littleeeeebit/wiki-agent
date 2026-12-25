@@ -915,8 +915,9 @@ def steps(events: list[dict]) -> list[dict]:
 
 
 def _recorded_meta(meta: dict, chat, failed: str) -> dict:
-    if not meta.get("session_id") and chat.session_id and not chat.isolated and not REFUSED.search(failed):
-        return {**meta, "session_id": chat.session_id}
+    session_id = getattr(chat, "session_id", None)
+    if not meta.get("session_id") and session_id and not getattr(chat, "isolated", False) and not REFUSED.search(failed):
+        return {**meta, "session_id": session_id}
     return meta
 
 
