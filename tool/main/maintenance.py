@@ -37,10 +37,10 @@ _EMPTY_DIFF = hashlib.sha256(b"").hexdigest()
 def changes(path: Path) -> set[str]:
     staged = set(git(path, "diff", "--cached", "--name-only", "-z").split("\0")) - {""}
     unstaged = set(git(path, "diff", "--name-only", "-z").split("\0")) - {""}
-    # Untracked decision records and unstaged hook metadata wait outside maintenance commits;
-    # a tracked/staged record or non-hook edit to those paths still counts.
+    # Untracked decision records, managed Claude settings and unstaged hook metadata wait outside
+    # maintenance commits; a tracked/staged record or non-hook edit to those paths still counts.
     untracked = {n for n in git(path, "ls-files", "--others", "--exclude-standard", "-z").split("\0")
-                 if n and not receipts.harvested(n)}
+                 if n and not receipts.harvested(n) and not specs.managed_claude_settings(path, n)}
     return staged | {n for n in (unstaged | untracked) if not receipts.hook_file(path, n)}
 
 

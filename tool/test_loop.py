@@ -1040,11 +1040,14 @@ def test_merge_preparation_ignores_hook_metadata_and_recovers_legacy_interrupted
     ready = looped(spec["id"])
     head = specs.approved(ready)["head"]
 
-    # Simulate Stop hook writing `.wiki/.sync`, `.wiki/.gitignore`, harvested decision, and CRLF `.wiki/graph.json`.
+    # Simulate Stop hook writing `.wiki/.sync`, `.wiki/.gitignore`, harvested decision, managed settings, and CRLF `.wiki/graph.json`.
+    import apply
     (path / ".wiki/.sync").write_text("1798198870", encoding="utf-8", newline="\n")
     (path / ".wiki/.gitignore").write_text("trajectory.jsonl\n", encoding="utf-8", newline="\n")
     (path / ".wiki/decisions").mkdir(parents=True, exist_ok=True)
     (path / ".wiki/decisions/2026-12-25-001-release.md").write_text("# decision\n", encoding="utf-8", newline="\n")
+    (path / ".claude").mkdir(parents=True, exist_ok=True)
+    (path / ".claude/settings.json").write_text(json.dumps({"permissions": {"deny": sorted(apply.declared()[0])}}) + "\n", encoding="utf-8")
     (path / ".wiki/graph.json").write_bytes((path / ".wiki/graph.json").read_bytes().replace(b"\n", b"\r\n"))
 
     # Pre-fix interrupted receipt included `.wiki/.sync` in files and raw diff in working.
@@ -1088,6 +1091,7 @@ def test_merge_preparation_ignores_hook_metadata_and_recovers_legacy_interrupted
     assert "docs/feature.md" in committed
     assert ".wiki/.sync" not in committed
     assert ".wiki/.gitignore" not in committed
+    assert ".claude/settings.json" not in committed
     assert b"\r\n" not in (path / ".wiki/graph.json").read_bytes()
 
     # (c) Hand-edited or staged `.wiki/.sync` is still refused as unexpected.

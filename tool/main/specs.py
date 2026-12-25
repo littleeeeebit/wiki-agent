@@ -31,6 +31,7 @@ from pathlib import Path
 from fastapi import APIRouter, HTTPException
 from pydantic import BaseModel
 
+import apply
 import verify
 import debt
 import external_apps
@@ -735,6 +736,35 @@ def delete_remote_branch(repo: Path, branch: str, approved: str) -> subprocess.C
                "--delete", branch], repo, 120)
 
 
+def managed_claude_settings(path: Path, name: str) -> bool:
+    """An untracked `.claude/settings.json` holding only wiki-declared `permissions.deny` rules."""
+    if name != ".claude/settings.json":
+        return False
+    file = path / name
+    try:
+        if file.is_symlink() or not file.is_file() or file.stat().st_size > 65536:
+            return False
+        data = json.loads(file.read_text(encoding="utf-8"))
+    except (OSError, UnicodeDecodeError, ValueError):
+        return False
+    if not isinstance(data, dict) or set(data) != {"permissions"}:
+        return False
+    perms = data["permissions"]
+    if not isinstance(perms, dict) or set(perms) != {"deny"}:
+        return False
+    rules = perms["deny"]
+    if not isinstance(rules, list) or not all(isinstance(r, str) for r in rules):
+        return False
+    allowed = set(apply.declared()[0]) | set(apply.RETIRED_DENIES)
+    return set(rules) <= allowed
+
+
+def _ignored_row(path: Path, line: str) -> bool:
+    if indexes.ignored_row(path, line):
+        return True
+    return line.startswith("?? ") and managed_claude_settings(path, line[3:].strip('"'))
+
+
 def status(path: Path, *flags: str) -> subprocess.CompletedProcess:
     """`git status --porcelain` without the untracked files the app writes
     (`HARVESTED`: start-hook decision records, cleared conversations' memory);
@@ -742,12 +772,13 @@ def status(path: Path, *flags: str) -> subprocess.CompletedProcess:
     status reads as dirty, so every check on it fails closed. Untracked files
     are listed one by one: a folder Git folds into one line could hide
     anything beside the records. Nor the indexes the hook rebuilt, while they
-    still match its receipt (`common.indexes`)."""
+    still match its receipt (`common.indexes`), nor an untracked wiki-managed
+    `.claude/settings.json` containing only declared deny rules."""
 
     done = sh(["git", "-c", "core.quotepath=off", "status", "--porcelain", "--untracked-files=all", *flags], path)
     if done.returncode:
         return subprocess.CompletedProcess(done.args, done.returncode, f"!! git status 실패 — {said(done)}\n", done.stderr)
-    kept = [line for line in done.stdout.splitlines() if not indexes.ignored_row(path, line)]
+    kept = [line for line in done.stdout.splitlines() if not _ignored_row(path, line)]
     return subprocess.CompletedProcess(done.args, 0, "".join(f"{line}\n" for line in kept), done.stderr)
 
 
@@ -786,6 +817,10 @@ def prepare_ff(path: Path, target: str) -> None:
     if not target:
         return
     indexes.clear_hook_files(path, target)
+    if (managed_claude_settings(path, ".claude/settings.json")
+            and sh(["git", "ls-files", "--error-unmatch", "--", ".claude/settings.json"], path, 30).returncode == 1
+            and sh(["git", "cat-file", "-e", f"{target}:.claude/settings.json"], path, 30).returncode == 0):
+        (path / ".claude/settings.json").unlink(missing_ok=True)
     listed = sh(["git", "-c", "core.quotepath=off", "ls-files", "--others", "--exclude-standard", "-z",
                  "--", *HARVESTED], path, 30)
     if listed.returncode:

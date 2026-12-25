@@ -122,13 +122,28 @@ def _links(repo: Path, commit: str) -> bool:
     return bool(done.returncode) or any(entry.startswith(("120000 ", "160000 ")) for entry in done.stdout.split("\0"))
 
 
+def _tracked(repo: Path, name: str) -> bool:
+    """True if `name` is tracked in git (or if git cannot tell — fail closed)."""
+    try:
+        done = subprocess.run(["git", "ls-files", "--error-unmatch", "--", name],
+                              cwd=repo, capture_output=True, text=True, encoding="utf-8", errors="replace")
+    except OSError:
+        return True
+    return done.returncode != 1
+
+
 def rebuilt(repo: Path, name: str) -> bool:
-    """`name` is an index the hook wrote, nobody changed since, at this HEAD or
-    at one whose documents are this HEAD's."""
+    """`name` is an index the hook wrote, nobody changed since, at this HEAD,
+    at one whose documents are this HEAD's, or untracked matching its receipt."""
+    file = Path(repo) / name
+    if file.is_symlink():
+        return False
     found = _receipt(git_dir(repo)) if name in HOOK_FILES else {}
     digest = found.get("files", {}).get(name)
-    if not digest or digest != _hash(Path(repo) / name):
+    if not digest or digest != _hash(file):
         return False
+    if not _tracked(repo, name):
+        return True
     at, now = found.get("head") or "", head(repo)
     return bool(at and now) and (at == now or _same_sources(repo, at, now))
 
