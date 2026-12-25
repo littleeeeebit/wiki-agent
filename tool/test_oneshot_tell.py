@@ -1096,7 +1096,7 @@ def test_resume_rechecks_a_rewrite_after_the_elapsed_hours_change(tmp_path):
     item = {"id": "R28", "text": "기록을 남긴다"}
     saved.write_text(fenced("oneshot-spec", {"requirements": [item]}), encoding="utf-8")
     spec["oneshot"]["pending_answer"] = {
-        "role": "design", "name": sheet.blocks(kind) + ",oneshot-spec,oneshot-removed",
+        "role": "design", "name": oneshot_tell.rewrite_blocks(kind),
         "asked": hashlib.sha256(original.encode()).hexdigest(), "at": 4990,
         "final": str(saved), "streamed": str(saved)}
     assert prompt("기록을 남겨") == original
@@ -1405,3 +1405,36 @@ def test_retell_fixtures_only_preserves_uncommitted_build_work(world):  # noqa: 
     assert result == ("tests", "TESTS")
     assert (tree / "src" / "hub.rs").read_text(encoding="utf-8") == "in-progress build\n"
     assert "orphan_purged" not in o()["retold"][-1]
+
+
+def test_retell_forbids_oneshot_slices_and_ignores_preexisting_soft_warnings(world):  # noqa: F811
+    from test_oneshot_spec import fenced
+
+    at("build")
+    spec = specs.load("budget", oneshot.BRANCH)
+    kind = oneshot_spec.kinds_of(spec["oneshot"])
+    assert sheet.SLICE_BLOCK not in oneshot_tell.rewrite_blocks(kind)
+    with pytest.raises(ValueError, match=sheet.SLICE_BLOCK):
+        oneshot_tell.by_change(spec, {sheet.SLICE_BLOCK: {"slices": []}}, kind)
+
+    # Seed a pre-existing soft warning (translation-ese `의 연쇄`) in the stored design.
+    dirty_design = spec["oneshot"]["design"]
+    dirty_design["api"][0]["does"] = "분야의 분야의 리스트의 결과를 조회한다"
+    saved = oneshot_spec.saved("budget", oneshot={"design": dirty_design})
+    assert sheet.soft(saved["oneshot"]["design"], saved["requirements"], saved["oneshot"].get("glossary") or [])
+    every = set(sheet.every(saved["oneshot"]["design"], saved["requirements"]))
+
+    # No-op delta passes on attempt=0 despite the pre-existing soft warning.
+    noop = fenced(oneshot_tell.REMOVED, [])
+    made, _, _, warnings = oneshot_spec.design_turn(
+        noop, 0, saved, every, merge=lambda changes: oneshot_tell.by_change(saved, changes, kind),
+    )
+    assert made == dirty_design and warnings
+
+    # Introducing a NEW soft warning on a modified item is still rejected on attempt=0.
+    updated_item = {**dirty_design["api"][0], "does": "목록의 항목의 값의 상태를 반환한다"}
+    with pytest.raises(ValueError, match="다음을 고쳐 다시 내라"):
+        oneshot_spec.design_turn(
+            fenced("oneshot-api", [updated_item]), 0, saved, every,
+            merge=lambda changes: oneshot_tell.by_change(saved, changes, kind),
+        )

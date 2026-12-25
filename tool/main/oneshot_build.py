@@ -2964,6 +2964,28 @@ def allocation(design, rows):
     return {row["id"]: [t["id"] for t in planned({"oneshot": {**run, "active_slice": row["id"]}})] for row in rows}
 
 
+def _assigned_slices(plan: dict, test_id: str) -> list[str]:
+    return [sid for sid, ids in plan.items() if test_id in ids]
+
+
+def _unchanged_test_allocations(spec: dict, design: dict, rows: list[dict], plan: dict) -> set[str]:
+    o = spec["oneshot"]
+    saved_design = o.get("design")
+    if not (o.get("slices") and isinstance(saved_design, dict) and saved_design.get("modules")):
+        return set()
+    old_modules = {m["id"] for m in saved_design["modules"]}
+    new_modules = {m["id"] for m in design["modules"]}
+    old_req = {t["id"]: old_modules.intersection(t.get("depends_on") or []) for t in saved_design.get("tests") or []}
+    old_plan = allocation(saved_design, rows)
+    return {
+        t["id"]
+        for t in design.get("tests") or []
+        if t["id"] in old_req
+        and old_req[t["id"]] == new_modules.intersection(t.get("depends_on") or [])
+        and _assigned_slices(plan, t["id"]) == _assigned_slices(old_plan, t["id"])
+    }
+
+
 def check_design(spec, design):
     """Every planned test of a slice waits for the modules it needs to be ready: `oneshot_spec.DESIGN_CHECKS`."""
 
@@ -2973,9 +2995,12 @@ def check_design(spec, design):
     plan = allocation(design, rows)
     ready = oneshot_slice.available_modules(rows)
     modules = {m["id"] for m in design["modules"]}
+    unchanged = _unchanged_test_allocations(spec, design, rows, plan)
     for test in design.get("tests", []):
+        if test["id"] in unchanged:
+            continue
         required = modules.intersection(test.get("depends_on") or [])
-        assigned = [sid for sid, ids in plan.items() if test["id"] in ids]
+        assigned = _assigned_slices(plan, test["id"])
         if required and (len(assigned) != 1 or not required <= ready[assigned[0]]):
             raise ValueError(f"{test['id']} 검사는 {sorted(required)} 모듈이 모두 준비된 뒤 한 번 배정해야 합니다.")
 
