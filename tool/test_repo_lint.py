@@ -132,3 +132,28 @@ def test_a_page_without_front_matter_is_reported_unless_git_ignores_it():
     (root / ".wiki" / "new.md").write_text("# 새 페이지\n", encoding="utf-8")
     found = [m for k, m in repo_lint.check(root) if k == "페이지 형식 오류"]
     assert len(found) == 1 and found[0].startswith("`.wiki/new.md`")
+
+
+def test_raw_transcripts_and_untracked_harvested_records_are_not_linted():
+    root = repo(docs=["a.md"])
+    subprocess.run(["git", "init", "-q", str(root)], check=True)
+    subprocess.run(["git", "-C", str(root), "config", "user.email", "t@example.com"], check=True)
+    subprocess.run(["git", "-C", str(root), "config", "user.name", "t"], check=True)
+    loud = "# 기록\n\n**첫째** 그리고 **둘째** 강조.\n"
+    (root / ".wiki" / "memory").mkdir()
+    (root / ".wiki" / "decisions").mkdir()
+    # Untracked raw transcript, untracked memory, untracked decision -> all skipped.
+    (root / ".wiki" / "memory" / "2026-12-25-next.raw.md").write_text(loud, encoding="utf-8")
+    (root / ".wiki" / "memory" / "2026-12-25-next.md").write_text(loud, encoding="utf-8")
+    (root / ".wiki" / "decisions" / "2026-12-25-001.md").write_text(loud, encoding="utf-8")
+    assert kinds(root) == set()
+    # Even a tracked raw transcript stays excluded.
+    subprocess.run(["git", "-C", str(root), "add", "-f", ".wiki/memory/2026-12-25-next.raw.md"], check=True)
+    assert kinds(root) == set()
+    # Tracked decision/memory (non-raw) and ordinary untracked docs ARE still linted.
+    subprocess.run(["git", "-C", str(root), "add", "-f", ".wiki/decisions/2026-12-25-001.md"], check=True)
+    (root / "docs" / "new.md").write_text(loud, encoding="utf-8")
+    found = [m for k, m in repo_lint.check(root) if k == "강조 과다"]
+    assert any(".wiki/decisions/2026-12-25-001.md" in m for m in found)
+    assert any("docs/new.md" in m for m in found)
+    assert not any(".raw.md" in m for m in found)

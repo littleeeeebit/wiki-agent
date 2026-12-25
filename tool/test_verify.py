@@ -1245,3 +1245,56 @@ def test_identity_remote_outage_keeps_ci_owner(hosted_repo, monkeypatch, failure
     result = ci.verdict(hosted_repo, hosted_repo, "main", "", None)
     assert result["backend"] == "ci" and result["ci_retryable"] and result["pending"]
     assert not ci.verdict(hosted_repo, hosted_repo, "main", "", None, local_only=True)["ci_retryable"]
+
+
+def test_identity_ignores_untracked_harvested_bytes_and_refuses_ordinary_untracked(tmp_path):
+    def git(*args):
+        subprocess.run(["git", *args], cwd=tmp_path, check=True, capture_output=True)
+
+    git("init", "-q", "-b", "main")
+    git("config", "user.email", "t@example.com")
+    git("config", "user.name", "t")
+    (tmp_path / "verification.toml").write_text('[verification]\nmode = "local"\nround = "ok"\nlocal = "ok"\n', encoding="utf-8")
+    git("add", "verification.toml")
+    git("commit", "-q", "-m", "base")
+    remote = tmp_path.parent / (tmp_path.name + "-remote.git")
+    git("init", "--bare", "-q", str(remote))
+    git("remote", "add", "origin", str(remote))
+    git("push", "-q", "origin", "main")
+    base_identity = ci.identity(tmp_path, "main")
+    (tmp_path / ".wiki" / "memory").mkdir(parents=True)
+    raw = tmp_path / ".wiki" / "memory" / "2026-12-25-next.raw.md"
+    raw.write_text("before **PR #22** **PR #23**\n", encoding="utf-8")
+    (tmp_path / ".wiki" / "decisions").mkdir(parents=True)
+    (tmp_path / ".wiki" / "decisions" / "2026-12-25-001.md").write_text("note\n", encoding="utf-8")
+    assert ci.identity(tmp_path, "main") == base_identity
+    raw.write_text("after PR #22 PR #23\n", encoding="utf-8")
+    assert ci.identity(tmp_path, "main") == base_identity
+    (tmp_path / "stray.txt").write_text("dirty\n", encoding="utf-8")
+    with pytest.raises(RuntimeError, match="커밋하지 않은 변경"):
+        ci.identity(tmp_path, "main")
+
+
+def test_confirm_raises_proof_mismatch_with_reason_when_command_changes(tmp_path):
+    def git(*args):
+        subprocess.run(["git", *args], cwd=tmp_path, check=True, capture_output=True)
+
+    git("init", "-q", "-b", "main")
+    git("config", "user.email", "t@example.com")
+    git("config", "user.name", "t")
+    (tmp_path / "verification.toml").write_text('[verification]\nmode = "local"\nround = "ok"\nlocal = "cmd-a"\n', encoding="utf-8")
+    git("add", "verification.toml")
+    git("commit", "-q", "-m", "base")
+    remote = tmp_path.parent / (tmp_path.name + "-confirm.git")
+    git("init", "--bare", "-q", str(remote))
+    git("remote", "add", "origin", str(remote))
+    git("push", "-q", "origin", "main")
+    head = ci.run(["git", "rev-parse", "HEAD"], tmp_path)
+    proof = ci.final(tmp_path, "main", judge=lambda repo, cmd, env, halt, timeout: {"ok": True, "head": head, "code": 0})
+    with pytest.raises(ci.ProofMismatch, match="검사 명령"):
+        ci.confirm(tmp_path, tmp_path, "main", "cmd-b", proof)
+    common = Path(ci.run(["git", "rev-parse", "--path-format=absolute", "--git-common-dir"], tmp_path))
+    with ci.locked(common / "wiki-verification.lock"):
+        with pytest.raises(ci.Pending) as held:
+            ci.confirm(tmp_path, tmp_path, "main", "cmd-a", proof)
+    assert not isinstance(held.value, ci.ProofMismatch)

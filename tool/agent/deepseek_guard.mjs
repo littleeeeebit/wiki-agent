@@ -28,7 +28,7 @@ function watchShellJobs(ctx) {
   const startCallPulse = (key, sessionId, jobId, waitMs) => {
     const existing = calls.get(key)
     if (existing?.timer) return
-    const started = performance.now()
+    let lastProgress = performance.now()
     const silentCap = Number.isFinite(waitMs) ? waitMs : Math.max(idleHalf * 2, 600_000)
     let lastBytes = -1
     const stop = () => {
@@ -42,7 +42,9 @@ function watchShellJobs(ctx) {
         const total = Number(job.output?.total ?? 0)
         const grew = lastBytes >= 0 && total > lastBytes
         lastBytes = total
-        if (!grew && performance.now() - started >= silentCap) return stop()
+        const now = performance.now()
+        if (grew) lastProgress = now
+        if (!grew && now - lastProgress >= silentCap) return stop()
         process.stderr.write('wiki-dsh-running ' + key + '\n')
       } catch { stop() }
     }, interval).unref()
@@ -104,7 +106,7 @@ function watchShellJobs(ctx) {
       try {
         const { job_id, wait, timeout_ms } = JSON.parse(data.arguments)
         if (wait === true && typeof job_id === 'string' && job_id) {
-          const waitMs = Number.isFinite(timeout_ms) && timeout_ms > 0 ? Math.min(timeout_ms, 600_000) : 600_000
+          const waitMs = Number.isFinite(timeout_ms) && timeout_ms > 0 ? timeout_ms : Math.max(idleHalf * 2, 600_000)
           startCallPulse(key, sid, job_id, waitMs)
         }
       } catch { /* DSH handles invalid tool arguments. */ }
