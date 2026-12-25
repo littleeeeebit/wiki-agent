@@ -17,13 +17,13 @@ def merge_commit(pr: dict) -> str:
     return str((value or {}).get("oid") or "") if isinstance(value, dict) else str(value or "")
 
 
-def authorized(spec: dict, s: dict) -> str:
+def authorized(spec: dict, s: dict, *, already_landed: bool = False) -> str:
     """The owner's authorization at R1 for this run only, and a slice sitting in `review`, unstopped, without an
     open conflict."""
 
     o = spec.get("oneshot") or {}
     am = o.get("auto_merge") or {}
-    if not am or am.get("run") != o.get("run"):
+    if not already_landed and (not am or am.get("run") != o.get("run")):
         return "R1 에서 이 실행의 조각 자동 머지를 허가하지 않았다 — 주인이 PR 을 머지한다"
     if s.get("stopped"):
         stopped = s.get("stopped") or {}
@@ -47,6 +47,8 @@ def identity(s: dict, head: str, facts: dict) -> str:
 
     if facts.get("moved"):
         return f"작업트리가 리뷰한 HEAD 와 다르다 — {facts['moved']}"
+    if facts.get("already_landed"):
+        return ""
     pr = s.get("pr") or {}
     n = pr.get("number")
     if not n:
@@ -95,4 +97,5 @@ def ready(spec: dict, s: dict, facts: dict) -> str:
         return "빌드를 통과한 HEAD 가 없다"
     if facts.get("base_now") != (s.get("base") or ""):
         return f"`main` 이 조각의 기반 `{(s.get('base') or '')[:12]}` 에서 움직였다"
-    return authorized(spec, s) or reviewed(s, head) or identity(s, head, facts) or gated(s, head, facts)
+    return authorized(spec, s, already_landed=bool(facts.get("already_landed"))) or reviewed(s, head) \
+        or identity(s, head, facts) or gated(s, head, facts)

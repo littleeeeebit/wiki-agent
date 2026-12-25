@@ -18,12 +18,14 @@ import os
 import re
 import subprocess
 import tempfile
+import time
 from pathlib import Path
 
 from fastapi import HTTPException
 
 from . import oneshot, oneshot_slice, oneshot_spec, prerequisite_review, specs, work
-from .oneshot_measurement_evidence import measured, owner_approval, pre_passes
+from .oneshot_measurement_evidence import (measured, owner_approval, pre_passes, pre_problem,
+                                           reusable_measurement, zero_diff)
 
 TITLE_LIMIT = 80       # the draft pull request's title, Korean, never the raw goal cut wherever it lands
 MAX_IDS = 240          # characters of requirement ids on one line: the body stays bounded however many there are
@@ -454,31 +456,72 @@ def after_feedback(repo, pr, measure):
                     f"{repo} · 개발자 점검 창에서 확인하거나 원하는 단계를 테스트하세요")
 
 
+def _try_reuse_measurement(repo: str, spec: dict, tree: Path, head: str) -> bool:
+    if measured(oneshot_slice.reading(spec), head):
+        return not pre_problem(spec, oneshot_spec.store(repo).folder)
+    reused = reusable_measurement(spec, tree, head)
+    if not reused or pre_problem(spec, oneshot_spec.store(repo).folder):
+        return False
+    m, rec, app = reused
+    runs = list(oneshot_slice.reading(spec).get("measures") or [])
+    reused_from = {"slice": m["id"], "head": m["head"],
+                   "commit": (m.get("merge") or {}).get("commit") or "", "n": rec.get("n")}
+    inherited = {
+        "n": len(runs) + 1, "head": head, "ts": time.time(), "mode": "auto", "status": "passed",
+        "reused_from": reused_from, "metrics": list(rec.get("metrics") or []),
+        "notes": f"{m['id']} m{rec.get('n', '?')} 승인 기록 재사용 (프로덕션 코드 변경 없음)",
+        "owner": {**(app.get("owner") or {}), "approve": True, "reused_from": reused_from},
+    }
+    oneshot_spec.saved(repo, oneshot={"measures": [*runs, inherited]})
+    return True
+
+
+def _publish_label(s: dict, pr: dict | None) -> str:
+    return f"PR #{pr['number']} 초안" if pr else f"조각 {s['id']} · 변경 없음(이미 본선 반영)"
+
+
+def _already_landed(spec: dict) -> bool:
+    s = oneshot_slice.current(spec)
+    head = oneshot_slice.reading(spec).get("built_head") or ""
+    tree = Path(s.get("worktree") or spec["worktree"])
+    return bool(s and not s.get("resume_slice") and zero_diff(tree, s.get("slice_base") or "", head))
+
+
 def publish(repo: str) -> None:
-    try:
-        pr = published(repo)
-    except ValueError as exc:
-        if oneshot_slice.current(oneshot_spec.spec_of(repo)).get("resume_slice"):
-            oneshot_spec.store(repo).stop("fix-publish", f"수정 PR 발행 실패 — {exc}")
-        else:
-            oneshot_spec.store(repo).stop("measure", f"PR #1 을 올리지 못했다 — {exc} — [실측 시작]을 누르면 다시 올린다")
-        return
+    spec = oneshot_spec.spec_of(repo)
+    s = oneshot_slice.current(spec)
+    head = oneshot_slice.reading(spec).get("built_head") or ""
+    tree = Path(s.get("worktree") or spec["worktree"])
+    pr = None
+    if not _already_landed(spec):
+        try:
+            pr = published(repo)
+        except ValueError as exc:
+            if s.get("resume_slice"):
+                oneshot_spec.store(repo).stop("fix-publish", f"수정 PR 발행 실패 — {exc}")
+            else:
+                oneshot_spec.store(repo).stop("measure", f"PR #1 을 올리지 못했다 — {exc} — [실측 시작]을 누르면 다시 올린다")
+            return
     with oneshot._lock:
         if oneshot_spec.pause_worker(oneshot_spec.store(repo)):
             return
         spec = oneshot_spec.saved(repo, oneshot={"working": None})
-    if not oneshot_slice.verifying(spec):   # a slice with an empty `verify.measure`: its gate and smoke are its checks
-        oneshot_spec.saved(repo, oneshot={"stage": "review", "working": None})
+    label = _publish_label(s, pr)
+    if not oneshot_slice.verifying(spec) or _try_reuse_measurement(repo, spec, tree, head):
+        oneshot_spec.saved(repo, oneshot={"stage": "review", "working": None, "stopped": None})
         oneshot_spec.ENTRIES.get("review", lambda r: None)(repo)   # `oneshot_review.begin`, registered there
-        work.notice(f"PR #{pr['number']} 초안 · 리뷰를 시작한다", f"{repo} · 게이트와 스모크로 확인하는 조각이다")
+        work.notice(f"{label} · 리뷰를 시작한다", f"{repo} · 게이트와 스모크 또는 기존 승인 기록으로 확인한다")
+        return
+    if pr is None:
+        oneshot_spec.store(repo).stop("measure", "실측이 필요한데 변경 사항이 없어 PR 을 만들 수 없다")
         return
     from . import oneshot_measure   # it imports this module
-    if not oneshot_slice.current(spec).get("resume_slice") and oneshot_slice.reading(spec).get("dev_ui_repair"):
+    if not s.get("resume_slice") and oneshot_slice.reading(spec).get("dev_ui_repair"):
         return after_feedback(repo, pr, oneshot_measure)
     try:   # the server measures by itself at once (plan 13): the owner is called once a machine has nothing to find
         oneshot_measure.start(repo, oneshot_measure.Start(head=oneshot_slice.reading(spec).get("built_head")))
     except HTTPException as exc:   # an input not given yet, or the run moved on: the owner's `[실측 시작]` starts it
-        work.notice(f"PR #{pr['number']} 초안 · 실측을 기다린다", f"{repo} · {exc.detail} — 입력을 넣고 [실측 시작]을 누른다")
+        work.notice(f"{label} · 실측을 기다린다", f"{repo} · {exc.detail} — 입력을 넣고 [실측 시작]을 누른다")
 
 
 def commented(spec: dict, record: dict) -> str:

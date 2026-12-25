@@ -2,10 +2,61 @@
 
 import hashlib
 import stat
+import subprocess
 from pathlib import Path
+
+from common import process
 
 from .oneshot_evidence_files import committed, plain, strict
 from . import oneshot_slice   # pure: the slice view of the design, no records
+
+
+def _is_non_production(path: str, contract: set[str], runner_config: set[str]) -> bool:
+    if path.startswith("docs/design/") or path == ".wiki/adapter.toml":
+        return True
+    if path.startswith((".wiki/", "scripts/")) or oneshot_slice.is_build_config(path):
+        return False
+    return path in contract and path not in runner_config
+
+
+def production_changed(tree: Path, base: str, head: str, contract=(), runner_config=()) -> bool:
+    """True when `base..head` touches anything outside design docs, adapter metadata or pinned test files."""
+
+    if not (base and head) or not tree.is_dir():
+        return True
+    try:
+        done = subprocess.run(["git", "-c", "core.quotepath=off", "diff", "--name-only", "--no-renames", "-z", base, head],
+                              cwd=tree, capture_output=True, text=True, encoding="utf-8", errors="replace",
+                              timeout=60, **process.background_options())
+    except (OSError, subprocess.SubprocessError):
+        return True
+    if done.returncode:
+        return True
+    contract_set, config_set = {str(p) for p in contract or ()}, {str(p) for p in runner_config or ()}
+    return any(not _is_non_production(p, contract_set, config_set) for p in done.stdout.split("\0") if p)
+
+
+def _is_ancestor(tree: Path, ancestor: str, head: str) -> bool:
+    try:
+        done = subprocess.run(["git", "merge-base", "--is-ancestor", ancestor, head], cwd=tree,
+                              capture_output=True, timeout=30, **process.background_options())
+    except (OSError, subprocess.SubprocessError):
+        return False
+    return done.returncode == 0
+
+
+def zero_diff(tree: Path, base: str, head: str) -> bool:
+    """True when `head` adds zero commits and zero file changes over `base`."""
+
+    if not (base and head) or not tree.is_dir():
+        return False
+    try:
+        opts = dict(cwd=tree, capture_output=True, text=True, timeout=30, **process.background_options())
+        ahead = subprocess.run(["git", "rev-list", "--count", f"{base}..{head}"], **opts)
+        diff = subprocess.run(["git", "diff", "--quiet", base, head], **opts)
+    except (OSError, subprocess.SubprocessError):
+        return False
+    return ahead.returncode == 0 and ahead.stdout.strip() == "0" and diff.returncode == 0
 
 
 def owned_tests(o: dict, tests: list[dict]) -> list[dict]:
@@ -128,20 +179,99 @@ def preserved(root, entry, run):
     return True
 
 
+def _part_scope(spec: dict, s: dict) -> tuple[set[str], set[str]]:
+    part_design, _ = oneshot_slice.part(spec)
+    calls = {str(x["id"]) for x in part_design.get("outside") or [] if isinstance(x, dict) and x.get("id")}
+    direct_reqs = {str(d) for sec in ("modules", "api") for it in part_design.get(sec) or []
+                   if isinstance(it, dict) for d in it.get("depends_on") or [] if str(d).startswith("R")}
+    return calls, direct_reqs | {str(r) for r in s.get("requirements") or []}
+
+
+def _entry_in_scope(entry: dict, calls: set[str], reqs: set[str]) -> bool:
+    return bool((set(entry.get("calls") or []) & calls) or (set(entry.get("requirements") or []) & reqs))
+
+
+def slice_pre_measures(spec: dict, plan: dict | None) -> list[dict]:
+    """`pre_measure` entries that belong to the active slice; rescued core before any merge keeps all entries."""
+
+    entries = list((plan or {}).get("pre_measure") or [])
+    s = oneshot_slice.current(spec)
+    if not s or not entries:
+        return entries
+    rescue = (spec.get("oneshot") or {}).get("rescue") or {}
+    if rescue and not oneshot_slice.merged(spec) and (not rescue.get("core") or s.get("id") == rescue.get("core")):
+        return entries
+    calls, reqs = _part_scope(spec, s)
+    return [e for e in entries if _entry_in_scope(e, calls, reqs)]
+
+
+def _covers_requirements(rec: dict, needed: set[str]) -> bool:
+    passed = {str(r) for met in rec.get("metrics") or [] if met.get("ok") for r in met.get("requirements") or []}
+    return needed <= passed
+
+
+def _merged_candidate(spec: dict, s: dict, tree: Path, head: str, m: dict, needed: set[str]):
+    commit = str((m.get("merge") or {}).get("commit") or "")
+    mhead = str(m.get("head") or "")
+    if not (commit and mhead and _is_ancestor(tree, commit, head)):
+        return None
+    rec, app = measured(m, mhead), owner_approval(m)
+    if not (rec and app and _covers_requirements(rec, needed)):
+        return None
+    if production_changed(tree, commit, head, s.get("contract") or [], s.get("runner_config") or []):
+        return None
+    return m, rec, app
+
+
+def reusable_measurement(spec: dict, tree: Path, head: str) -> tuple[dict, dict, dict] | None:
+    """Return `(merged_slice, passed_record, approval_record)` when an ancestor merged slice already verified it."""
+
+    s = oneshot_slice.current(spec)
+    if not s or s.get("resume_slice") or not oneshot_slice.verifying(spec) or deferred(spec.get("oneshot") or {}):
+        return None
+    needed = {str(r) for r in (s.get("verify") or {}).get("measure") or []}
+    if not needed:
+        return None
+    for m in reversed(oneshot_slice.merged(spec)):
+        if found := _merged_candidate(spec, s, tree, head, m, needed):
+            return found
+    return None
+
+
+def _reusable_pre_measure(spec: dict, tree: Path | None, head: str, folder: Path, entry: dict) -> bool:
+    s = oneshot_slice.current(spec)
+    if not (s and tree and tree.is_dir() and not s.get("resume_slice")):
+        return False
+    for m in reversed(oneshot_slice.merged(spec)):
+        commit = str((m.get("merge") or {}).get("commit") or "")
+        mhead = str(m.get("head") or "")
+        if not (commit and mhead and _is_ancestor(tree, commit, head)):
+            continue
+        if production_changed(tree, commit, head, s.get("contract") or [], s.get("runner_config") or []):
+            continue
+        merged_folder = folder.parent / f"spec-{spec['repo']}-{m['id']}"
+        if preserved(merged_folder / "pre-measure", entry, pre_latest(m, mhead).get(entry["id"])):
+            return True
+    return False
+
+
 def pre_problem(spec, folder, plan=None):
     """Recheck on review entry too, including after a repair or a server restart."""
     o = oneshot_slice.reading(spec)
     head = o.get("built_head")
+    raw_tree = oneshot_slice.current(spec).get("worktree") or spec.get("worktree") or ""
+    tree = Path(raw_tree) if raw_tree else None
     try:
         if plan is None:
-            tree = Path(oneshot_slice.current(spec).get("worktree") or spec["worktree"])
             data = committed(tree, plan_revision(spec, head), ".wiki/measure.json")
             if data is None and not (tree / ".wiki/measure.json").exists() and not o.get("pre_measures"):
                 return ""  # Legacy approvals may predate a committed plan.
             plan = strict((data or b"").decode("utf-8"))
+        entries = slice_pre_measures(spec, plan)
         latest = pre_latest(o, head)
-        missing = [e["id"] for e in plan.get("pre_measure", [])
-                   if not preserved(folder / "pre-measure", e, latest.get(e["id"]))]
+        missing = [e["id"] for e in entries
+                   if not preserved(folder / "pre-measure", e, latest.get(e["id"]))
+                   and not _reusable_pre_measure(spec, tree, head, folder, e)]
     except (AttributeError, KeyError, OSError, ValueError, TypeError, RecursionError):
         return "사전 측정 평가 기록을 확인할 수 없습니다."
     return "이 빌드의 사전 측정 평가 통과 기록이 필요합니다 — " + ", ".join(missing) if missing else ""
