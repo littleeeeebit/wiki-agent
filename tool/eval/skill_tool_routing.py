@@ -175,6 +175,7 @@ def evaluate(rows: list[dict]) -> dict:
 
 
 def main(argv: list[str] | None = None) -> int:
+    sys.stdout.reconfigure(encoding="utf-8")
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("--actions-dir", type=Path, default=decisions.LOGS)
     parser.add_argument("--fixtures", type=Path, default=None)
