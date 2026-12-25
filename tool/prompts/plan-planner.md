@@ -52,3 +52,7 @@ Each stage file has these `##` sections: `Requirements` (the ids it serves),
 (transitions and error behaviour), `Edits` (ordered), `Tests` (scenarios and
 commands), `Rollback` (and migration). Links to other files are relative and
 must resolve. Write in English. Keep claims to what a source supports.
+
+When `.omm/` is present, treat the `.omm` header as a map and verify every
+boundary against source code. Open only the subtree nodes relevant to the
+planned modules on demand.

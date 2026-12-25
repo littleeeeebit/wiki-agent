@@ -5,6 +5,7 @@ import { Choices } from '@/components/Blocks'
 import { Btn, Zoom } from '@/components/Modal'
 import { Board } from '@/components/OneshotBoard'
 import { OneshotBudget } from '@/components/OneshotBudget'
+import { OneshotConfirm, RefusalHalt } from '@/components/OneshotConfirm'
 import { DevLock, Owner } from '@/components/OneshotMeasure'
 import { SwitchModels } from '@/components/OneshotModels'
 import { Calls, Leaked, Needs } from '@/components/OneshotNeeds'
@@ -249,6 +250,7 @@ export function OneshotSpec({ repo, onView }: { repo: string; onView?: (view: Sp
     || [...(view?.oneshot.slices ?? []), ...(view?.oneshot.fixes ?? [])].some(s => s.working || s.status === 'merging')
     || (!!view?.stopped && ['asked', 'design_input'].includes(view.stopped.reason) && !!view.oneshot.tell_pending?.some((w) => w.answers || w.review_key))
     || !!view?.ending || view?.proposal?.editing === 'running' || view?.proposal?.editing === 'needed'
+    || view?.req_confirm?.plain_status === 'polishing'
   useEffect(() => {
     if (!working) return
     const timer = window.setInterval(() => read(true), 1500)
@@ -396,7 +398,7 @@ export function OneshotSpec({ repo, onView }: { repo: string; onView?: (view: Sp
       {maintenance?.can_confirm_ready && <Btn tone="wait" className={GO} disabled={busy}
         onClick={() => void act(() => api.resume(repo, { confirm_ready: true, handoff_id: maintenance.handoff_id }))}>
         {maintenance.needs_server_update ? '서버 업데이트 없이 강제 재개' : '환경 조치 완료 · 재개'}</Btn>}
-    </> : !view.proposal?.blocks_resume && !['kind', 'rekind', 'fake', 'result_kept', 'design_input', 'budget'].includes(view.stopped?.reason ?? '') && (
+    </> : !view.proposal?.blocks_resume && !['kind', 'rekind', 'fake', 'result_kept', 'design_input', 'budget', 'confirm_requirements'].includes(view.stopped?.reason ?? '') && (
       <Btn tone="wait" className={GO} disabled={busy} onClick={() => void act(() => api.resume(repo))}>재개</Btn>)}
     {switching}
   </>
@@ -441,11 +443,22 @@ export function OneshotSpec({ repo, onView }: { repo: string; onView?: (view: Sp
         forget={(env) => act(() => api.forget(repo, env))} />
     </div>
   ) : null
+  const stopCard = view.stopped && (
+    view.stopped.reason === 'confirm_requirements' && view.req_confirm ? (
+      <OneshotConfirm key={view.req_confirm.asked} repo={repo} confirm={view.req_confirm} busy={busy} act={act}>
+        {switching}
+      </OneshotConfirm>
+    ) : view.stopped.reason === 'block' && view.stopped.refusal ? (
+      <RefusalHalt title={STOP[view.stopped.reason] ?? view.stopped.reason} detail={view.stopped.detail}
+        refusal={view.stopped.refusal}>{resume}</RefusalHalt>
+    ) : (
+      <Halt title={STOP[view.stopped.reason] ?? view.stopped.reason} detail={view.stopped.detail}>{resume}</Halt>
+    )
+  )
   if (view.stage === 'spec') {
     return <>{faulted}{needs}<Conversation talk={o.talk ?? []} requirements={view.requirements ?? []} stack={o.stack ?? []}
       android={android} kinds={o.intent?.kinds ?? [o.intent?.kind ?? 'webapp']}
-      halt={view.stopped && <Halt title={STOP[view.stopped.reason] ?? view.stopped.reason} detail={view.stopped.detail}>
-        {resume}</Halt>}
+      halt={stopCard}
       busy={busy || !idle} send={(text) => act(() => api.say(repo, text))}
       confirm={(part, choice, tools) => act(() => api.confirmBuild(repo, part, choice, tools))} /></>
   }
@@ -478,7 +491,7 @@ export function OneshotSpec({ repo, onView }: { repo: string; onView?: (view: Sp
     return (
       <>{backend}<Track view={view} {...told} act={act} busy={busy} halt={<>
         {view.phone_owned?.length || unposted || leaked ? faulted : <Fault text={fault} />}
-        <Halt title={STOP[view.stopped.reason] ?? view.stopped.reason} detail={view.stopped.detail}>{resume}</Halt>
+        {stopCard}
         {view.stage === 'r3' && o.pc?.results ? <PcResults title="주인 화면 회차 — 통과" results={o.pc.results} /> : null}
         {budget}
         {needs}

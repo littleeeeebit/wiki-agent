@@ -16,3 +16,7 @@ alternatives weighed, the gates, who owns what, and the rollback.
 - A preference for another library or design is not a defect unless the one
   chosen cannot meet a stated constraint. Name that constraint, or grade it P2.
 - Cite the plan's own lines: `path:line` points at the document.
+
+When `.omm/` is present, treat the `.omm` header as a map verified against
+source code. Open only relevant `.omm/` subtree nodes on demand when checking
+module boundaries or existing constraints.

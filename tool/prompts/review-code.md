@@ -17,3 +17,7 @@ still needed by screens or modes outside the approved scope.
 Test cleanup is part of the change. A deleted test that still guarded current
 behaviour or a live regression is P1. A test this PR made dead or superseded
 and left in place is P2.
+
+When `.omm/` is present, treat the `.omm` header as a map verified against the
+PR diff and source. Open only subtree nodes under `.omm/` tied to changed paths
+to check stated constraints and boundaries.

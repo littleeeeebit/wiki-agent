@@ -1,39 +1,6 @@
 {
   "artifact_max_bytes": 262144,
   "complexity": {
-    "laya/augment.py::main": {
-      "cc": 22
-    },
-    "laya/generate.py::generate": {
-      "cc": 54
-    },
-    "laya/generate.py::generate.run_queries": {
-      "cc": 28
-    },
-    "laya/generate.py::teacher_turn": {
-      "cc": 39
-    },
-    "laya/guided.py::run": {
-      "cc": 57
-    },
-    "laya/jev_gate.py::verdict": {
-      "cc": 21
-    },
-    "laya/joint.py::main": {
-      "cc": 26
-    },
-    "laya/label.py::label": {
-      "cc": 35
-    },
-    "laya/loop.py::run": {
-      "cc": 28
-    },
-    "laya/support.py::main": {
-      "cc": 23
-    },
-    "laya/support.py::restated": {
-      "cc": 23
-    },
     "tool/agent/antigravity.py::Policy.execute": {
       "cc": 38
     },
@@ -182,12 +149,6 @@
     "tool/desktop_migrate.py::import_source": {
       "cc": 22
     },
-    "tool/disk_guard.py::DiskWatch._poll": {
-      "cc": 21
-    },
-    "tool/disk_guard.py::DiskWatch.audit": {
-      "cc": 31
-    },
     "tool/doc_lint.py::document_links": {
       "cc": 21
     },
@@ -283,7 +244,7 @@
       "cc": 24
     },
     "tool/gpu_job.py::verdict": {
-      "cc": 28
+      "cc": 27
     },
     "tool/gpu_run.py::hold": {
       "cc": 38
@@ -558,19 +519,16 @@
       "cc": 25
     },
     "tool/main/oneshot_build.py::declared": {
-      "cc": 29
+      "cc": 24
     },
     "tool/main/oneshot_build.py::judged_turn": {
-      "cc": 43
+      "cc": 42
     },
     "tool/main/oneshot_build.py::tested": {
       "cc": 37
     },
     "tool/main/oneshot_ci.py::matches": {
       "cc": 21
-    },
-    "tool/main/oneshot_codecopsd.py::verify": {
-      "cc": 31
     },
     "tool/main/oneshot_contract.py::red": {
       "cc": 24
@@ -660,7 +618,7 @@
       "cc": 24
     },
     "tool/main/oneshot_measure.py::measure.body": {
-      "cc": 139
+      "cc": 133
     },
     "tool/main/oneshot_measure_app.py::running": {
       "cc": 31,
@@ -869,7 +827,7 @@
       "cc": 22
     },
     "tool/main/refactor.py::_turn": {
-      "cc": 34
+      "cc": 30
     },
     "tool/main/refactor_run.py::_binds.visit": {
       "cc": 23
@@ -960,7 +918,7 @@
       "cc": 21
     },
     "tool/main/specs.py::_check": {
-      "cc": 88
+      "cc": 84
     },
     "tool/main/specs.py::edit": {
       "cc": 23
@@ -1403,7 +1361,6 @@
       "tool/main/oneshot_calls.py",
       "tool/main/oneshot_contract.py",
       "tool/main/oneshot_escalate.py",
-      "tool/main/oneshot_kept.py",
       "tool/main/oneshot_logs.py",
       "tool/main/oneshot_measure.py",
       "tool/main/oneshot_measure_plan.py",
@@ -1431,11 +1388,6 @@
     ],
     "tool/main/oneshot_ci.py": [
       "tool/main/oneshot_build.py"
-    ],
-    "tool/main/oneshot_codecopsd.py": [
-      "tool/main/oneshot_build.py",
-      "tool/main/oneshot_stuck.py",
-      "tool/main/specs.py"
     ],
     "tool/main/oneshot_contract.py": [
       "tool/main/oneshot.py",
@@ -1802,7 +1754,6 @@
     "tool/main/oneshot_stuck.py": [
       "tool/main/oneshot.py",
       "tool/main/oneshot_build.py",
-      "tool/main/oneshot_codecopsd.py",
       "tool/main/oneshot_contract.py",
       "tool/main/oneshot_proposal_edit.py",
       "tool/main/oneshot_reference_result.py",
@@ -1868,7 +1819,6 @@
       "tool/main/work.py"
     ],
     "tool/main/pr_text.py": [
-      "tool/main/decisions.py",
       "tool/main/refactor_run.py",
       "tool/main/review_contract.py"
     ],
@@ -1922,7 +1872,6 @@
       "tool/main/specs.py"
     ],
     "tool/main/refactor_survey.py": [
-      "tool/main/decisions.py",
       "tool/main/handoff.py",
       "tool/main/query.py",
       "tool/main/refactor.py",
@@ -2257,8 +2206,6 @@
     ]
   },
   "deferred_imports": {
-    "laya/stage1.py::development -> laya/gate.py": 1,
-    "laya/stage1.py::recorded -> laya/pool.py": 1,
     "tool/agent/antigravity_cli.py::_discovery -> tool/agent/antigravity_windows.py": 1,
     "tool/agent/chat_antigravity.py::AntigravitySession._agy_boundary -> tool/agent/antigravity_edits.py": 1,
     "tool/agent/chat_antigravity.py::AntigravitySession._antigravity_worker -> tool/agent/antigravity_acp.py": 1,
@@ -2442,16 +2389,12 @@
     "tool/main/oneshot_build.py::judged_turn -> tool/main/oneshot_answers.py": 1,
     "tool/main/oneshot_build.py::judged_turn -> tool/main/oneshot_reference_result.py": 1,
     "tool/main/oneshot_build.py::judged_turn -> tool/main/oneshot_repair_diagnostic.py": 1,
-    "tool/main/oneshot_build.py::junit -> tool/main/oneshot_kept.py": 1,
     "tool/main/oneshot_build.py::junit -> tool/main/oneshot_measure_plan.py": 1,
     "tool/main/oneshot_build.py::owner -> tool/main/oneshot_tell.py": 1,
     "tool/main/oneshot_build.py::review_module -> tool/main/oneshot_review.py": 1,
     "tool/main/oneshot_build.py::reviewed -> tool/main/oneshot_publish.py": 1,
     "tool/main/oneshot_build.py::tested -> tool/main/oneshot_stuck.py": 1,
     "tool/main/oneshot_calls.py::reached -> tool/main/oneshot_build.py": 1,
-    "tool/main/oneshot_codecopsd.py::verify -> tool/main/oneshot_build.py": 1,
-    "tool/main/oneshot_codecopsd.py::verify -> tool/main/oneshot_stuck.py": 1,
-    "tool/main/oneshot_codecopsd.py::verify -> tool/main/specs.py": 1,
     "tool/main/oneshot_contract.py::candidate_changed -> tool/main/specs.py": 1,
     "tool/main/oneshot_contract.py::design_prompt -> tool/main/oneshot.py": 1,
     "tool/main/oneshot_contract.py::evidence_contract -> tool/main/query.py": 1,
@@ -2558,7 +2501,6 @@
     "tool/main/oneshot_stuck.py::maintenance_request -> tool/main/update.py": 1,
     "tool/main/oneshot_stuck.py::maintenance_state -> tool/main/update.py": 1,
     "tool/main/oneshot_stuck.py::queue_review -> tool/main/oneshot_reference_result.py": 1,
-    "tool/main/oneshot_stuck.py::readiness_check -> tool/main/oneshot_codecopsd.py": 1,
     "tool/main/oneshot_stuck.py::server_transition -> tool/main/oneshot_reference_result.py": 1,
     "tool/main/oneshot_switch.py::default_of -> tool/main/loop.py": 1,
     "tool/main/oneshot_switch.py::document -> tool/main/oneshot_measure.py": 1,
@@ -2610,7 +2552,6 @@
     "tool/main/refactor_api.py::recheck -> tool/main/query.py": 1,
     "tool/main/refactor_api.py::resume -> tool/main/query.py": 1,
     "tool/main/refactor_api.py::surveyed -> tool/main/query.py": 1,
-    "tool/main/refactor_survey.py::moded -> tool/main/decisions.py": 1,
     "tool/main/release.py::main -> tool/main/release_rehearsal.py": 1,
     "tool/main/review_audit.py::compose -> tool/main/review_contract.py": 1,
     "tool/main/review_audit.py::compose -> tool/main/verification.py": 1,

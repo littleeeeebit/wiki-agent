@@ -41,8 +41,8 @@ import disk_guard
 from . import oneshot_omm_triage as triage
 from . import oneshot_dev_session
 from . import (oneshot, oneshot_budget_view, oneshot_build, oneshot_escalate, oneshot_measure_app as product,
-               oneshot_measure_episodes, oneshot_needs, oneshot_owner_data, oneshot_logs, oneshot_publish,
-               oneshot_spec, release, oneshot_tell, runtime, specs, work)
+               oneshot_measure_episodes, oneshot_measure_scope, oneshot_needs, oneshot_owner_data, oneshot_logs,
+               oneshot_publish, oneshot_spec, release, oneshot_tell, runtime, specs, work)
 from . import oneshot_ear as ear_   # plan 23: the ear
 from . import oneshot_watch as watch_
 from . import oneshot_chapter_engine as chapters, oneshot_pipeline_map as pipeline_map, oneshot_stage_cache as stages
@@ -266,6 +266,26 @@ def ram_floor(plan: dict, sequence: list) -> float:
     return max([served or 0, *(e.get("resources", {}).get("ram_gb", 0) or 0 for e in sequence)], default=0)
 
 
+def _scoped_episodes(spec: dict, plan: dict) -> list[dict]:
+    return oneshot_measure_scope.slice_episodes(spec, plan) or plan["episodes"]
+
+
+def _maybe_inherit_fix_approval(repo: str, store, o: dict, record: dict, runs: list[dict]):
+    spec = oneshot_spec.spec_of(repo)
+    plan = None
+    tree_raw = oneshot_spec.oneshot_slice.current(spec).get("worktree") or spec.get("worktree") or ""
+    if tree_raw and Path(tree_raw).is_dir() and record.get("head"):
+        try:
+            plan = historical(spec, record, planned)
+        except (OSError, ValueError, KeyError):
+            plan = None
+    approval = oneshot_measure_scope.inherited_fix_approval(spec, plan, record)
+    if not approval:
+        return None
+    runs[-1] = {**record, "owner": approval}
+    return resume_review(repo, store, {**o, "measures": runs}, runs)
+
+
 def _record_measure_state(repo: str, attempt: int, state: dict) -> None:
     row = RUNNING.get(repo)
     if row is None:
@@ -378,7 +398,7 @@ def measure(repo: str, mode: str | None = None, chapter_id: str | None = None) -
         logs = oneshot_logs.at_start(data) if data else {}
         # One product launch holds the lease for the entire retry sequence.
         _record_measure_state(repo, n, {"phase": "preparing", "at": time.time()})
-        sequence = oneshot_measure_episodes.sequence(o, plan, how)
+        sequence = oneshot_measure_episodes.sequence(o, plan, how, spec=now)
         req = _measure_request(plan, sequence, repo, o["built_head"], tree, env, o, how, data)
         halt.superseded = lambda: changes(repo, secrets) != since[1]
         try:
@@ -391,7 +411,7 @@ def measure(repo: str, mode: str | None = None, chapter_id: str | None = None) -
                 if build:   # the frozen copy measured: the owner's measurement starts this one, never a new one
                     record["build"] = build
                 try:
-                    code, text, cut, ran = oneshot_measure_episodes.episodes_run(repo, plan, o, tree, raw, env, halt, hide, how, record, holder=holder)
+                    code, text, cut, ran = oneshot_measure_episodes.episodes_run(repo, plan, o, tree, raw, env, halt, hide, how, record, holder=holder, spec=now)
                 finally:   # returned or raised, before the teardown: what is left is closing and the report
                     RUNNING[repo].update(cut=None, ended=True)
                     _record_measure_state(repo, n, {"phase": "closing", "at": time.time()})
@@ -410,6 +430,7 @@ def measure(repo: str, mode: str | None = None, chapter_id: str | None = None) -
                 measured = {i for e in plan["episodes"] if e["id"] in ran for i in e["metrics"]}
                 found = report_of(raw, {**plan, "metrics": [m for m in plan["metrics"] if m["id"] in measured]}, hide,
                                   env)
+                oneshot_measure_scope.annotate_metrics(now, found, plan)
             finally:
                 listen = None if plan.get("listen", {}).get("episodes") else ear_.listened(raw, plan, hide)
                 watched = None if plan.get("watch", {}).get("episodes") else watch_.watched(raw, plan, hide)
@@ -482,7 +503,7 @@ def measure(repo: str, mode: str | None = None, chapter_id: str | None = None) -
             if rule:
                 record["retry"] = rule.get("retry", "current")
         # A run from a later episode, the earlier ones passed before: the whole pass from the first still follows.
-        partial = bool(record.get("partial")) or bool(ran) and record.get("from") != plan["episodes"][0]["id"]
+        partial = bool(record.get("partial")) or bool(ran) and record.get("from") != _scoped_episodes(now, plan)[0]["id"]
         targets = {e.get("evaluation", {}).get("target") for e in plan["episodes"]} - {"metrics"}
         static = bool(targets) and targets <= {"image", "ui", "text"}
         unheard = plan["clips"] and not static and not record["clips"] and not partial
@@ -490,7 +511,7 @@ def measure(repo: str, mode: str | None = None, chapter_id: str | None = None) -
         unwatched = not partial and missing_verdict(watched, assess, "eye", record)
         missing_watch = missing_watch or watch_.undeclared(out, plan, partial)
         # The server's own measurement judges only what needs no person; the owner's judges every metric.
-        judged = [m for m in found.get("metrics") or [] if how == "owner" or not m["person"]]
+        judged = oneshot_measure_episodes.judged_metrics(found, how)
         if "input_error" in found:
             record["status"] = "input"
             keep_given(record, out)
@@ -504,7 +525,7 @@ def measure(repo: str, mode: str | None = None, chapter_id: str | None = None) -
                     record["error"] = "변환한 소리를 들어 볼 클립이 `{out}/clips` 에 없다"
                 elif unpaired:
                     record["error"] = (listen or {}).get("error") or ear_.NO_OUTPUT
-        elif ran != [e["id"] for e in oneshot_measure_episodes.sequence(o, plan, how)]:
+        elif ran != [e["id"] for e in oneshot_measure_episodes.sequence(o, plan, how, spec=now)]:
             record.update(status="failed", error="선택한 실측 에피소드를 모두 완료하지 못했습니다")
         else:
             record["status"] = "owner" if how == "owner" else "episodes" if partial else "passed"
@@ -643,6 +664,8 @@ def result(repo: str, store, record: dict, hide: dict[str, str] | None = None): 
     if record["status"] == "passed":
         if owner_approval(o):
             return resume_review(repo, store, o, runs)
+        if inherited := _maybe_inherit_fix_approval(repo, store, o, record, runs):
+            return inherited
         oneshot_spec.saved(repo, oneshot={"measures": runs, "working": None, "measure_fails": 0, "episode_from": None})
         work.notice("자동 실측 통과 · 주인 실측을 기다린다", f"{repo} · [주인 실측 시작]을 누르면 " + (
             "통과한 PC 프로그램이 이 화면에 뜨고 소리가 난다" if record.get("build") else "사람이 필요한 항목까지 잰다"))
@@ -668,9 +691,11 @@ def result(repo: str, store, record: dict, hide: dict[str, str] | None = None): 
 
 
 def upstream_failure(repo, store, record, runs, hide):
-    evidence = masked(json.dumps([record.get("error"), failed_metrics(record)], ensure_ascii=False), hide)
+    failed = failed_metrics(record)
+    evidence = masked(json.dumps([record.get("error"), failed], ensure_ascii=False), hide)
     try:
-        return oneshot_build.cross_slice(oneshot_spec.spec_of(repo), "measure", evidence, measures=runs)
+        return oneshot_build.cross_slice(oneshot_spec.spec_of(repo), "measure", evidence, measures=runs,
+                                         failed_metrics=failed)
     except (ValueError, OSError) as exc:
         store.put(measures=runs, working=None, stopped={"reason": "measure", "state": "measure", "detail": str(exc)})
         return lambda: False

@@ -31,6 +31,13 @@ def _git(repo: Path, *args: str) -> subprocess.CompletedProcess:
                           encoding="utf-8", errors="replace", timeout=60)
 
 
+def _dirty_rows(path: Path, *extra: str) -> list[str] | None:
+    done = _git(path, "-c", "core.quotepath=off", "status", "--porcelain", "--untracked-files=all", *extra)
+    if done.returncode:
+        return None
+    return [line for line in done.stdout.splitlines() if not indexes.ignored_row(path, line)]
+
+
 def _main(repo: Path) -> Path:
     """The original checkout, or `ValueError`. A worktree made inside a worktree
     would put its folder beside the wrong directory."""
@@ -56,6 +63,8 @@ def create(repo: Path, task: str, *, linked: bool = False, base: str = "") -> Pa
             raise RuntimeError(clean.stderr.strip() or "현재 변경을 확인하지 못했다")
         # Git carries compatible edits into the new task and refuses a switch
         # that would overwrite them. Never commit or stash the person's work.
+        if base:
+            indexes.clear_hook_files(repo, base)
         done = _git(repo, "switch", "-c", task, *([base] if base else []))
         if done.returncode:
             raise RuntimeError(done.stderr.strip() or f"git switch 실패: {task}")
@@ -114,8 +123,8 @@ def adopt(repo: Path, branch: str, oid: str, detached: bool = False) -> Path:
     if local and local != oid and not detached:
         raise RuntimeError(f"로컬 `{branch}` 가 PR 머리와 다르다 — 로컬 {local[:12]}, PR {oid[:12]}")
     if not detached and _git(repo, "branch", "--show-current").stdout.strip() == branch:
-        clean = _git(repo, "status", "--porcelain")
-        if clean.returncode or any(not indexes.hook_row(repo, line) for line in clean.stdout.splitlines()):
+        rows = _dirty_rows(repo)
+        if rows is None or rows:
             raise RuntimeError("PR 브랜치에 커밋하지 않은 변경이 있다. 변경을 보존한 채 리뷰를 기다린다")
         if _git(repo, "rev-parse", "HEAD").stdout.strip() != oid:
             raise RuntimeError("체크아웃의 커밋이 PR 머리와 다르다")
@@ -126,9 +135,8 @@ def adopt(repo: Path, branch: str, oid: str, detached: bool = False) -> Path:
         # Another checkout holds it — an Orca workspace that published the PR (rfg_rag #75) — so
         # `worktree add` refuses. Clean and at the head, it lets go on that commit; its files stay.
         # Untracked and submodule changes count whatever the person's `status` settings hide.
-        clean = _git(held, "status", "--porcelain", "--untracked-files=all", "--ignore-submodules=none")
-        rows = [line for line in clean.stdout.splitlines() if not indexes.hook_row(held, line)]
-        if clean.returncode or rows or _git(held, "rev-parse", "HEAD").stdout.strip() != oid:
+        rows = _dirty_rows(held, "--ignore-submodules=none")
+        if rows is None or rows or _git(held, "rev-parse", "HEAD").stdout.strip() != oid:
             raise RuntimeError(f"`{branch}` 가 다른 작업트리 {held} 에 열려 있고, 커밋하지 않은 변경이 있거나 PR 머리와 다르다")
         freed = _git(held, "switch", "--detach")
         if freed.returncode:
@@ -250,11 +258,20 @@ def worktrees(repo: Path, *, details: bool = True, kept: bool = False) -> list[d
             survey = not row["branch"] and row["path"].name.startswith("refactor-survey-")
             if row["path"] == repo or row["path"].parent == root and not survey:
                 if details:
-                    row["dirty"] = bool(_git(row["path"], "status", "--porcelain").stdout.strip())
+                    dirty = _dirty_rows(row["path"])
+                    row["dirty"] = dirty is None or bool(dirty)
                     row["merged"] = row["path"] != repo and merged(repo, row["branch"], kept=kept)
                 rows.append(row)
             row = {}
     return rows
+
+
+def _remove_tree(repo: Path, path: Path, force: bool):
+    done = _git(repo, "worktree", "remove", *(["--force"] if force else []), str(path))
+    if (done.returncode and not force and "contains modified or untracked files" in (done.stderr or "")
+            and _dirty_rows(path) == []):
+        return _git(repo, "worktree", "remove", "--force", str(path))
+    return done
 
 
 def remove(repo: Path, path: Path, force: bool = False, *, keep_branch: bool = False) -> str:
@@ -275,7 +292,7 @@ def remove(repo: Path, path: Path, force: bool = False, *, keep_branch: bool = F
         raise ValueError(f"{worktree_home(repo)} 아래 작업트리가 아니다: {path}")
     if row["dirty"] and not force:
         raise ValueError(f"커밋하지 않은 변경이 있다: {path}")
-    done = _git(repo, "worktree", "remove", *(["--force"] if force else []), str(row["path"]))
+    done = _remove_tree(repo, row["path"], force)
     left = ""
     if done.returncode:
         # On Windows a process whose current directory is in there — a shell,

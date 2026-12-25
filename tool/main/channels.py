@@ -314,8 +314,8 @@ CHANNELS: list[Channel] = [
             "additional pages have a context cost.\n\n"
             "When the question is why something does not work, look at what ran "
             "before reading code: follow `.wiki/telemetry.md` where it exists, and "
-            "inspect the available `.omm/`, `data/latency_logs/`, Langfuse and "
-            "`artifacts/live/*.jsonl` evidence. Code shows what could happen; logs "
+            "inspect the available `.omm/` and `artifacts/live/*.jsonl` evidence. "
+            "Code shows what could happen; logs "
             "show what ran. Label hypotheses, state the observation that would "
             "confirm them, and name the sources that were unavailable."
         ),

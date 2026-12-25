@@ -182,6 +182,19 @@ def test_invalid_hierarchy_is_rejected_before_any_cli_publication(tmp_path, cli,
     assert not (tmp_path / ".omm").exists()
 
 
+def test_write_nodes_accepts_123_elements_and_enforces_max_cap(tmp_path, cli):
+    nodes = [{"path": "overall-architecture", "description": "Root"},
+             *[{"path": f"overall-architecture/m{i}", "description": f"Node {i}"} for i in range(122)]]
+    assert len(nodes) == 123
+    architecture.write_nodes(tmp_path, nodes, threading.Event())
+    assert len(architecture.read_existing(tmp_path)["nodes"]) == 123
+
+    over = [{"path": "overall-architecture", "description": "Root"},
+            *[{"path": f"overall-architecture/n{i}", "description": f"Node {i}"} for i in range(architecture.MAX_NODES)]]
+    with pytest.raises(architecture.Invalid, match=f"1–{architecture.MAX_NODES}"):
+        architecture.write_nodes(tmp_path, over, threading.Event())
+
+
 def test_a_rejected_answer_gets_one_retry_told_why(tmp_path, cli, monkeypatch):
     undescribed = [{"path": "overall-architecture", "description": "Invalid",
                     "diagram": 'graph LR\n missing["Undescribed node"]\n'}]

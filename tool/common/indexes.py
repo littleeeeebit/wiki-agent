@@ -78,16 +78,20 @@ def _receipt(where: Path | None) -> dict:
     return found if isinstance(found, dict) and isinstance(found.get("files"), dict) else {}
 
 
-def record(repo: Path, written: dict[str, str], at: str) -> None:
+def _encode(data: str | bytes) -> bytes:
+    return data if isinstance(data, bytes) else data.replace("\n", os.linesep).encode("utf-8")
+
+
+def record(repo: Path, written: dict[str, str | bytes], at: str) -> None:
     """After the hook wrote `written` (name -> the text it passed to
-    `write_text`) at HEAD `at`, read before writing: the hashes of those bytes,
-    with the platform's line ends as text mode wrote them."""
+    `write_text`, or exact bytes written) at HEAD `at`, read before writing:
+    the hashes of those bytes."""
     where = git_dir(repo)
     if where is None or not at:
         return
     kept = _receipt(where)
     files = dict(kept["files"]) if kept.get("head") == at else {}
-    files.update({name: hashlib.sha256(text.replace("\n", os.linesep).encode("utf-8")).hexdigest()
+    files.update({name: hashlib.sha256(_encode(text)).hexdigest()
                   for name, text in written.items() if name in HOOK_FILES})
     try:
         (where / RECEIPT).write_text(json.dumps({"head": at, "files": files}), encoding="utf-8")
@@ -118,13 +122,28 @@ def _links(repo: Path, commit: str) -> bool:
     return bool(done.returncode) or any(entry.startswith(("120000 ", "160000 ")) for entry in done.stdout.split("\0"))
 
 
+def _tracked(repo: Path, name: str) -> bool:
+    """True if `name` is tracked in git (or if git cannot tell — fail closed)."""
+    try:
+        done = subprocess.run(["git", "ls-files", "--error-unmatch", "--", name],
+                              cwd=repo, capture_output=True, text=True, encoding="utf-8", errors="replace")
+    except OSError:
+        return True
+    return done.returncode != 1
+
+
 def rebuilt(repo: Path, name: str) -> bool:
-    """`name` is an index the hook wrote, nobody changed since, at this HEAD or
-    at one whose documents are this HEAD's."""
+    """`name` is an index the hook wrote, nobody changed since, at this HEAD,
+    at one whose documents are this HEAD's, or untracked matching its receipt."""
+    file = Path(repo) / name
+    if file.is_symlink():
+        return False
     found = _receipt(git_dir(repo)) if name in HOOK_FILES else {}
     digest = found.get("files", {}).get(name)
-    if not digest or digest != _hash(Path(repo) / name):
+    if not digest or digest != _hash(file):
         return False
+    if not _tracked(repo, name):
+        return True
     at, now = found.get("head") or "", head(repo)
     return bool(at and now) and (at == now or _same_sources(repo, at, now))
 
@@ -173,3 +192,35 @@ def hook_row(repo: Path, line: str) -> bool:
         return hook_file(repo, line[2:].strip('"'))
     fields = line.split(" ", 8)
     return line.startswith("1 .M ") and len(fields) == 9 and hook_file(repo, fields[8])
+
+
+def ignored_row(repo: Path, line: str) -> bool:
+    """A `git status --porcelain` row (v1, or v2 with `-z`) that is only an
+    unstaged hook-generated file or an untracked harvested record."""
+    if hook_row(repo, line):
+        return True
+    if line[:3] == "?? ":
+        return harvested(line[3:].strip('"'))
+    if line.startswith("? "):
+        return harvested(line[2:].strip('"'))
+    return False
+
+
+def clear_hook_files(repo: Path, target: str) -> None:
+    """Restore or remove unstaged hook-generated `.wiki/` files that would block a switch or merge."""
+    if not target:
+        return
+    for name in HOOK_FILES:
+        if not hook_file(repo, name):
+            continue
+        staged = subprocess.run(["git", "diff", "--cached", "--quiet", "--", name],
+                                cwd=repo, capture_output=True, timeout=30)
+        if staged.returncode != 0:
+            continue
+        tracked = subprocess.run(["git", "ls-files", "--error-unmatch", "--", name],
+                                 cwd=repo, capture_output=True, timeout=30)
+        if tracked.returncode == 0:
+            subprocess.run(["git", "checkout", "--", name], cwd=repo, capture_output=True, timeout=60)
+        elif subprocess.run(["git", "cat-file", "-e", f"{target}:{name}"],
+                            cwd=repo, capture_output=True, timeout=30).returncode == 0:
+            (Path(repo) / name).unlink(missing_ok=True)

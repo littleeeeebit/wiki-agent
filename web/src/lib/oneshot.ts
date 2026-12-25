@@ -73,13 +73,27 @@ export type RescuePreview = {
   warnings: { dirty: string[]; blob_diffs: string[]; unmapped_cases: string[]; unassigned_tests: string[] }
   needs_repin: boolean; defaults: { slice_merge: boolean; close_pr1: boolean }
 }
+export type RefusalInfo = {
+  role: string; blocks: string[]; reason: string; saved_path: string
+}
+export type ReqConfirmItem = {
+  id: string; risk: 'edit' | 'remove'; kinds: string[]
+  title: string; change_summary: string; before_plain: string; after_plain: string; postconditions_note: string
+  before_text: string; after_text: string; before_status: string; after_status: string
+  before_postconditions: string[]; after_postconditions: string[]
+  lost_postconditions: string[]; added_postconditions: string[]
+}
+export type ReqConfirmView = {
+  asked: string; role: string; blocks: string[]; saved_path: string; raw_reason: string
+  plain_status: 'polishing' | 'ready' | 'fallback'; items: ReqConfirmItem[]
+}
 export type SpecSummary = {
   run?: string
   active_slice?: string; slice_stopped?: boolean
   repo: string; stage: string; working: string | null; waits: boolean; kind?: string; kinds?: string[]
   /** `counted`: the critiques a cap stop reached (`oneshot_critique`); `turn`: the work-log turn that asked. */
   stopped: { reason: string; detail: string; counted?: number; turn?: string; review_key?: string | null;
-    choices?: ChoiceQuestion | { questions: ChoiceQuestion[] } | null } | null
+    refusal?: RefusalInfo; choices?: ChoiceQuestion | { questions: ChoiceQuestion[] } | null } | null
 }
 export type Reading = { round: number; seconds: number | null; opened: string[]; edited: string[] }
 export type RunSummary = {
@@ -279,6 +293,7 @@ export type Inspection = { open: boolean; attached_to_measurement: boolean; head
 export type SpecView = SpecSummary & {
   dev_lock?: { required: boolean; configured: boolean }
   design_review?: string | null
+  req_confirm?: ReqConfirmView | null
   budget?: BudgetView | null
   /** Where the run's work turns go: the screen follows them as maintenance does. */
   worktree?: string
@@ -469,6 +484,8 @@ export const api = {
     post(`${base(repo)}/build`, { part, choice, tools }).then(answer),
   resume: (repo: string, options?: { confirm_ready: boolean; handoff_id?: number | null }) =>
     post(`${base(repo)}/resume`, options ?? {}, 'POST', repo).then(answer),
+  confirmRequirements: (repo: string, asked: string, approved_ids: string[]) =>
+    post(`${base(repo)}/confirm-requirements`, { asked, approved_ids }, 'POST', repo).then(answer),
   designReview: (repo: string, key: string, keep = false) =>
     post(`${base(repo)}/design-review`, { key, keep }).then(answer),
   // A stopped run's models (plan 21a): the next turn of each changed role starts from the server's handoff.
@@ -561,6 +578,7 @@ export const STOP: Record<string, string> = {
   measure: '실측이 멈췄다', 'measure-input': '실측에 넣은 값이 틀렸다', fake: '고정한 계약 테스트에 가짜가 있다',
   terminal_rejected: '등록 거부 결과를 보존하고 구현 턴을 종료했습니다',
   design_input: '설계를 이어갈 새 입력이 필요합니다',
+  confirm_requirements: '기존 요구사항 변경 확인이 필요합니다',
   result_kept: '현재 결과로 종료했습니다',
   asked: '구현 에이전트가 묻는다', provider: '모델 제공자 로그인이 끊겼다',
 }

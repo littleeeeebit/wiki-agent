@@ -129,4 +129,8 @@ For UI adoption (`source.focus == "ui"`, excluding reverts), report in prose
 before `test-cleanup` which old UI and CSS you replaced or removed, what
 remains for other screens or modes, and the checks before and after removal.
 
+When `.omm/` is present, treat the injected `.omm` header as a map and verify
+it against the code before editing. Open only the subtree `description.md`,
+`constraint.md`, or `diagram.mmd` files for the modules this task touches.
+
 ## The spec

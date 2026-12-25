@@ -1016,6 +1016,151 @@ def test_forward_preserves_unpublished_main_and_reports_pending(world):
     assert git(world.repo, "rev-parse", "HEAD") == unpublished
 
 
+def test_merge_preparation_ignores_hook_metadata_and_recovers_legacy_interrupted_eol_state(world):
+    """Reproduces realtime-screen-translator PR #12:
+    - `.gitattributes` sets `* text=auto eol=lf`
+    - `.wiki/.sync` is tracked and updated by the Stop hook (numeric timestamp)
+    - `.wiki/.gitignore` is untracked (`trajectory.jsonl`)
+    - `.wiki/graph.json` is tracked as LF in HEAD, dirty as CRLF on disk (no semantic diff)
+    - legacy `maintenance` receipt is `interrupted` with `.wiki/.sync` inside `outputs.files`
+      and raw `git diff HEAD --binary` in `outputs.working`."""
+    import hashlib
+    from common import indexes
+
+    spec = pr_spec(world, "sync-and-eol", 12, file="docs/feature.md")
+    path = Path(spec["worktree"])
+    (path / ".gitattributes").write_text("* text=auto eol=lf\n", encoding="utf-8", newline="\n")
+    (path / ".wiki").mkdir(parents=True, exist_ok=True)
+    (path / ".wiki/.sync").write_text("1797386198", encoding="utf-8", newline="\n")
+    (path / ".wiki/corpus.json").write_text('{"docs": []}\n', encoding="utf-8", newline="\n")
+    (path / ".wiki/graph.json").write_text('{\n "ns": "repo"\n}\n', encoding="utf-8", newline="\n")
+    git(path, "add", "-f", ".gitattributes", ".wiki/.sync", ".wiki/corpus.json", ".wiki/graph.json")
+    git(path, "commit", "-qm", "seed tracked wiki files")
+    git(path, "push", "origin", spec["id"])
+    ready = looped(spec["id"])
+    head = specs.approved(ready)["head"]
+
+    # Simulate Stop hook writing `.wiki/.sync`, `.wiki/.gitignore`, harvested decision, managed settings, and CRLF `.wiki/graph.json`.
+    import apply
+    (path / ".wiki/.sync").write_text("1798198870", encoding="utf-8", newline="\n")
+    (path / ".wiki/.gitignore").write_text("trajectory.jsonl\n", encoding="utf-8", newline="\n")
+    (path / ".wiki/decisions").mkdir(parents=True, exist_ok=True)
+    (path / ".wiki/decisions/2026-12-25-001-release.md").write_text("# decision\n", encoding="utf-8", newline="\n")
+    (path / ".claude").mkdir(parents=True, exist_ok=True)
+    (path / ".claude/settings.json").write_text(json.dumps({"permissions": {"deny": sorted(apply.declared()[0])}}) + "\n", encoding="utf-8")
+    (path / ".wiki/graph.json").write_bytes((path / ".wiki/graph.json").read_bytes().replace(b"\n", b"\r\n"))
+
+    # Pre-fix interrupted receipt included `.wiki/.sync` in files and raw diff in working.
+    legacy_outputs = {
+        "files": {
+            ".wiki/.sync": maintenance.outputs_hash(path / ".wiki/.sync"),
+            ".wiki/corpus.json": maintenance.outputs_hash(path / ".wiki/corpus.json"),
+            ".wiki/graph.json": maintenance.outputs_hash(path / ".wiki/graph.json"),
+        },
+        "working": hashlib.sha256(maintenance.git(path, "diff", "HEAD", "--binary").encode("utf-8")).hexdigest(),
+        "staged": hashlib.sha256(maintenance.git(path, "diff", "--cached", "--binary").encode("utf-8")).hexdigest(),
+    }
+    specs.update("proj", spec["id"], maintenance={
+        "rev": ready["rev"], "base": "main", "pr": 12,
+        "source_head": head, "head": head, "state": "interrupted", "outputs": legacy_outputs,
+    })
+
+    # (a) set_aside() clears the legacy receipt + CRLF-only graph.json cleanly (no git stash exit 1).
+    assert maintenance.set_aside(path, specs.load("proj", spec["id"]))
+    assert not (path / ".wiki/graph.json").read_bytes().count(b"\r\n")
+    assert not specs.dirty(path)
+
+    # (b) Retry with legacy receipt + Stop hook bumping `.wiki/.sync` mid-repair still prepares & merges cleanly.
+    (path / ".wiki/graph.json").write_bytes((path / ".wiki/graph.json").read_bytes().replace(b"\n", b"\r\n"))
+    specs.update("proj", spec["id"], maintenance={
+        "rev": ready["rev"], "base": "main", "pr": 12,
+        "source_head": head, "head": head, "state": "interrupted", "outputs": legacy_outputs,
+    })
+    (path / ".wiki/.sync").write_text("1798199999", encoding="utf-8", newline="\n")
+
+    def repair_with_hook(_path, _spec, _problems):
+        (path / "docs/feature.md").write_text("# Repaired\n\nClean prose.\n", encoding="utf-8")
+        (path / ".wiki/.sync").write_text("1798200001", encoding="utf-8", newline="\n")
+
+    with patch.object(maintenance, "findings", side_effect=[[("lint", "fix")], []]), \
+         patch.object(maintenance, "repair", repair_with_hook), \
+         patch.object(maintenance.architecture, "changed"):
+        prepared = maintenance.prepare(world.repo, path, specs.load("proj", spec["id"]), head, "main")
+
+    committed = git(path, "show", "--name-only", "--format=", prepared).splitlines()
+    assert "docs/feature.md" in committed
+    assert ".wiki/.sync" not in committed
+    assert ".wiki/.gitignore" not in committed
+    assert ".claude/settings.json" not in committed
+    assert b"\r\n" not in (path / ".wiki/graph.json").read_bytes()
+
+    # (c) Hand-edited or staged `.wiki/.sync` is still refused as unexpected.
+    (path / ".wiki/.sync").write_text("hand-edited\n", encoding="utf-8")
+    with pytest.raises(ValueError, match="코드까지.*\\.wiki/\\.sync"):
+        maintenance.commit_documents(path, specs.load("proj", spec["id"]), prepared, list(indexes.INDEXES))
+    (path / ".wiki/.sync").write_text("1798200005", encoding="utf-8")
+    git(path, "add", "-f", ".wiki/.sync")
+    with pytest.raises(ValueError, match="코드까지.*\\.wiki/\\.sync"):
+        maintenance.commit_documents(path, specs.load("proj", spec["id"]), prepared, list(indexes.INDEXES))
+    git(path, "reset", "-q", "--", ".wiki/.sync")
+
+
+def test_branch_mode_merge_cleanup_switches_past_hook_sync_stamp(world):
+    """In `workspace_mode='branch'`, `loop.forward()` must switch back to `main` even when the Stop hook
+    modified a tracked `.wiki/.sync` that differs between branches."""
+    (world.repo / ".wiki").mkdir(exist_ok=True)
+    (world.repo / ".wiki/.sync").write_text("1700000001", encoding="utf-8")
+    git(world.repo, "add", "-f", ".wiki/.sync")
+    git(world.repo, "commit", "-qm", "seed main sync")
+    git(world.repo, "push", "-q", "origin", "main")
+
+    task = "branch-sync-switch"
+    git(world.repo, "switch", "-q", "-c", task)
+    (world.repo / "feature.txt").write_text("done\n", encoding="utf-8")
+    (world.repo / ".wiki/.sync").write_text("1700000100", encoding="utf-8")
+    git(world.repo, "add", "-f", "feature.txt", ".wiki/.sync")
+    git(world.repo, "commit", "-qm", "task commit")
+    git(world.repo, "push", "-q", "-u", "origin", task)
+    # Stop hook updates `.wiki/.sync` again in working tree before cleanup switches to `main`.
+    (world.repo / ".wiki/.sync").write_text("1700000200", encoding="utf-8")
+
+    note = loop.forward(world.repo, "main", task_branch=task)
+    assert note.startswith("원본을"), note
+    assert git(world.repo, "branch", "--show-current") == "main"
+
+
+def test_sync_review_and_prepare_merge_clear_hook_sync_stamp(world):
+    spec = pr_spec(world, "sync-review-stamp", 12, file="docs/a.md")
+    path = Path(spec["worktree"])
+    (path / ".wiki").mkdir(exist_ok=True)
+    (path / ".wiki/.sync").write_text("1700000001", encoding="utf-8")
+    git(path, "add", "-f", ".wiki/.sync")
+    git(path, "commit", "-qm", "seed sync")
+    base_head = git(path, "rev-parse", "HEAD")
+    (path / ".wiki/.sync").write_text("1700000100", encoding="utf-8")
+    (path / "docs/b.md").write_text("# B\n", encoding="utf-8")
+    git(path, "add", "-f", ".wiki/.sync", "docs/b.md")
+    git(path, "commit", "-qm", "advance")
+    advanced = git(path, "rev-parse", "HEAD")
+    git(path, "push", "-q", "origin", spec["id"])
+
+    # Move worktree back to base_head with Stop-hook modified `.wiki/.sync`.
+    git(path, "reset", "--hard", "-q", base_head)
+    (path / ".wiki/.sync").write_text("1700000200", encoding="utf-8")
+    loop.sync_review(spec, path, advanced)
+    assert git(path, "rev-parse", "HEAD") == advanced
+
+    # prepare_merge clears hook `.wiki/.sync` before `git merge --no-commit`.
+    (path / ".wiki/.sync").write_text("1700000300", encoding="utf-8")
+    (world.repo / ".wiki").mkdir(exist_ok=True)
+    (world.repo / ".wiki/.sync").write_text("1700000400", encoding="utf-8")
+    git(world.repo, "add", "-f", ".wiki/.sync")
+    git(world.repo, "commit", "-qm", "main sync")
+    main_tip = git(world.repo, "rev-parse", "HEAD")
+    loop.prepare_merge(path, spec["id"], {"head": advanced, "base_oid": main_tip})
+    assert git(path, "rev-parse", "--verify", "MERGE_HEAD") == main_tip
+
+
 @pytest.mark.parametrize("environment", ["external", "claude-cloud"])
 def test_manual_pr_attachment_preserves_external_implementation_ownership(world, environment):
     spec = pr_spec(world, "external-manual-pr", 11, implementation_environment=environment)
@@ -1740,7 +1885,10 @@ def test_a_refused_review_goes_once_more_in_a_new_review_conversation_from_its_h
     Reviewer.replies = [deny(finding), allow]
     Worker.replies = [fixed((finding, "fixed"))]
     assert looped(spec["id"])["state"] == "머지 가능" and len(calls) == 3
-    assert calls[2] == calls[1], "the round's own instruction, in the new conversation"
+    assert "[.omm] Absent:" in calls[0] and "[.omm] Absent:" not in calls[1]
+    assert calls[2].startswith(calls[1] + "\n\n"), "the round's own instruction, in the new conversation"
+    assert calls[2].endswith("[.omm] Absent: no .omm/ directory in this repository. Verify structure directly from code."), \
+        "the fresh review cell re-anchors .omm once"
     first, fresh = Reviewer.made[0], Reviewer.made[-1]
     stamp, handoff = (loop.folder("proj", 7) / "handoff.md").read_text(encoding="utf-8").split("\n", 1)
     assert stamp == f"<!-- provider: {deepseek.of(first)} -->"

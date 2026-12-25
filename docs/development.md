@@ -181,7 +181,7 @@ candidate. A label run names the base tip; both its identity step and the local
 result reader normalize that tip to the reviewed merge base. Only a new commit
 or an explicit final request can cancel an older final run; unrelated labels
 cannot cancel verification. Ordinary PR events do not run the suites. CI includes Windows Python
-and native fixtures, isolated Laya tests, lint, debt and frontend build/browser
+and native fixtures, lint, debt and frontend build/browser
 checks. JUnit reports are retained for three days. See [test costs](#test-costs)
 for longer-lived measurements and the Windows budget.
 

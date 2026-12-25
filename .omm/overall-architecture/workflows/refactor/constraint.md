@@ -1,0 +1,1 @@
+Survey turns are strictly read-only and leave HEAD and the worktree clean. A spec-update cannot alter refactor_run test contracts; removing or amending an unlisted test requires explicit maintainer approval on the card.

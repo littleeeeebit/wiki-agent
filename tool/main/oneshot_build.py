@@ -34,12 +34,13 @@ from fastapi import HTTPException
 from workspace import create
 
 from . import oneshot_omm_triage as triage
-from . import oneshot_dev_session
+from . import omm_header, oneshot_dev_session
 from . import (connect, oneshot, oneshot_android, oneshot_calls, oneshot_escalate, oneshot_gate_failure,
                oneshot_logs, oneshot_lost, oneshot_fix, oneshot_merge, oneshot_needs, oneshot_owner_data,
                oneshot_pins, oneshot_slice, oneshot_spec, oneshot_switch, oneshot_worktree_env as provision,
                runtime, specs, work)
 from . import oneshot_measure_plan as measure_plan
+from . import oneshot_measure_scope
 from . import oneshot_preflight
 from .oneshot_evidence_files import plain
 from .oneshot_measurement_evidence import measured, missing_evidence, zero_diff
@@ -286,21 +287,74 @@ def run_as(command: str, o: dict, path: Path) -> str:
     return "&&".join(parts)
 
 
-def scoped_turn(stage: str, o: dict, text: str, spec: dict | None = None) -> str:
+def _with_slice_omm(stage: str, o: dict, text: str, spec: dict | None, slice_obj: dict | None,
+                    chat=None, already_has_omm: bool = False) -> str:
+    context_key = (stage, (slice_obj or {}).get("id"), o.get("slice") if o.get("resume_slice") else None)
+    if already_has_omm or omm_header.has_header(text):
+        if chat is not None:
+            chat._omm_context = context_key
+            chat._omm_due = False
+        return text
+    if not (spec and spec.get("worktree")):
+        return text
+    if not (o.get("resume_slice") or stage == "build-front" or (stage in ("tests", "build") and slice_obj)):
+        return text
+    if chat is not None:
+        transition = getattr(chat, "_omm_context", None) != context_key
+        if not transition and not bool(getattr(chat, "_omm_due", False)):
+            return text
+        chat._omm_context = context_key
+        chat._omm_due = False
+    touched = list(o.get("modules") or ()) if o.get("resume_slice") else list((slice_obj or {}).get("modules") or ())
+    return text + "\n\n" + omm_header.pipeline_header(Path(spec["worktree"]), touched=touched)
+
+
+def _fix_measure_prompt(spec: dict | None, o: dict) -> str:
+    if not spec:
+        return ""
+    plan = None
+    worktree = o.get("worktree")
+    if worktree and Path(worktree).is_dir():
+        target = oneshot_slice.find(spec, str(o.get("slice") or ""))
+        plan = oneshot_fix._load_plan_for_fix(specs.sh, Path(worktree), target, o)
+    ctx = oneshot_measure_scope.fix_measure_context(spec, plan)
+    if not ctx["is_measure_fix"]:
+        return ""
+    parts = [f"Targeted measurement fix for {o['slice']} (base modules {o['modules']})."]
+    if ctx["metric_ids"]:
+        parts.append(f"Failed metrics: {ctx['metric_ids']}.")
+    if ctx["modules"]:
+        parts.append(f"Implicated modules from calls: {ctx['modules']}.")
+    if ctx["chapter_ids"]:
+        parts.append(f"Chapters: {ctx['chapter_ids']} (owns: {ctx['chapter_owns']}).")
+    parts.append(
+        "Change only allowed source paths (target module, chapter owns excluding other merged slices' exclusive "
+        "files and frozen contracts) and non-frozen unit/regression tests (include the slice ID in new test filenames). "
+        f"Leave pinned contracts intact. Defect: {o['implicated_by']}\n\n"
+    )
+    return " ".join(parts)
+
+
+def scoped_turn(stage: str, o: dict, text: str, spec: dict | None = None, *,
+                chat=None, already_has_omm: bool = False) -> str:
+    slice_obj = oneshot_slice.current(spec) if spec else None
     if o.get("resume_slice"):
-        text = (f"Targeted fix for {o['slice']}. Change only its modules {o['modules']} and regression tests. "
-                f"Include the slice ID in new test filenames (e.g. test_{o['slice'].lower()}_regression). "
-                f"Leave pinned contracts intact. Defect: {o['implicated_by']}\n\n" + text)
-    elif stage in ("tests", "build") and spec and (s := oneshot_slice.current(spec)):
-        text = (f"Current slice {s['id']}. Modules {s.get('modules')}, requirements {s.get('requirements')}, "
-                f"verification {s.get('verify')}. Keep earlier contracts as regression tests. "
+        measure_prefix = _fix_measure_prompt(spec, o)
+        text = (measure_prefix or (
+            f"Targeted fix for {o['slice']}. Change only its modules {o['modules']} and regression tests. "
+            f"Include the slice ID in new test filenames (e.g. test_{o['slice'].lower()}_regression). "
+            f"Leave pinned contracts intact. Defect: {o['implicated_by']}\n\n"
+        )) + text
+    elif stage in ("tests", "build") and slice_obj:
+        text = (f"Current slice {slice_obj['id']}. Modules {slice_obj.get('modules')}, requirements {slice_obj.get('requirements')}, "
+                f"verification {slice_obj.get('verify')}. Keep earlier contracts as regression tests. "
                 "Do not implement later slices from the full design.\n\n" + text)
     # A gate retry may start a fresh chat with only the refusal.
     if stage == "build-front" and SCREEN_SCOPE not in text:
         text = SCREEN_SCOPE + (MOCK_SCOPE if (o.get("front") or {}).get("ui_improve") else "") + text
     if stage == "pr" and spec and not spec.get("writing") and oneshot_spec.PIPELINE:
         text += oneshot_spec.PIPELINE.sync(spec)
-    return text
+    return _with_slice_omm(stage, o, text, spec, slice_obj, chat=chat, already_has_omm=already_has_omm)
 
 
 def sendable(repo: str, store, stage: str, held) -> bool:
@@ -383,7 +437,9 @@ def send(repo: str, stage: str, text: str, held=None) -> None:
         text = oneshot_owner_data.begin(repo, path, store, turn.token, text, note, chat, turn)   # before the send
         if getattr(turn, "disk_floor", None):
             return oneshot_owner_data.unsent(repo, store, path, turn, release)
-        work.begin(path, chat, lead + scoped_turn(stage, o, text, spec), release, turn)
+        scoped = scoped_turn(stage, o, text, spec, chat=chat, already_has_omm=omm_header.has_header(lead))
+        omm_header.clear_if_present(chat, lead, scoped)
+        work.begin(path, chat, lead + scoped, release, turn)
         oneshot_switch.taken(store, "build")   # the session keeps it from here
     except BaseException as exc:
         oneshot_owner_data.unsent(repo, store, path, turn, release, exc)
@@ -1706,7 +1762,22 @@ def held(path: Path, run, spec: dict, verdict: dict, also=lambda found: "",
 
 # -- Slices: branch, worktree, merge and the screen unlock (`26-pipeline-pr-slices.md`) ----------------------
 
-def cross_slice(spec: dict, worker: str, text: str, paths=(), *, details=None, local_edits=(), **fields):
+def _cross_slice_hits(spec: dict, path: Path, worker: str, text: str, paths, local_edits, failed_metrics):
+    if worker == "measure":
+        metrics = failed_metrics if failed_metrics is not None else oneshot_measure_scope.parse_failed_metrics(text)
+        if metrics:
+            return oneshot_fix.implicated_measure(spec, metrics)
+        owners = oneshot_fix.ownership(specs.sh, path, spec)
+        try:
+            return oneshot_fix.implicated(spec, owners, text, paths, local_edits=local_edits)
+        except ValueError:
+            return {}
+    owners = oneshot_fix.ownership(specs.sh, path, spec)
+    return oneshot_fix.implicated(spec, owners, text, paths, local_edits=local_edits)
+
+
+def cross_slice(spec: dict, worker: str, text: str, paths=(), *, details=None, local_edits=(),
+                failed_metrics=None, **fields):
     """Pause and reserve a single fix before any Git writes. Dispatch once the caller releases its tree."""
     s = oneshot_slice.current(spec)
     if not s or s.get("resume_slice") or not oneshot_slice.merged(spec):
@@ -1717,8 +1788,7 @@ def cross_slice(spec: dict, worker: str, text: str, paths=(), *, details=None, l
         text = oneshot_fix.failures(text)
         if not text and not paths:
             return None
-    owners = oneshot_fix.ownership(specs.sh, path, spec)
-    hits = oneshot_fix.implicated(spec, owners, text, paths, local_edits=local_edits)
+    hits = _cross_slice_hits(spec, path, worker, text, paths, local_edits, failed_metrics)
     if not hits:
         return None
     with oneshot._lock, oneshot_slice.at(s["id"]):
@@ -1929,6 +1999,13 @@ def _fix_merge_prompt(spec: dict, paused: dict, fix: dict, main: str, paths: lis
     )
 
 
+def _ensure_fix_main_synced(root: Path, raw: dict, fix: dict) -> None:
+    if (fix.get("merge") or {}).get("commit"):
+        _, why = _synced_main(root, raw)
+        if why:
+            raise ValueError(why)
+
+
 def resume_paused(repo, sid, *, resolve=False):
     with oneshot._lock, oneshot_slice.at(sid):
         raw = oneshot_spec.raw(repo)
@@ -1954,8 +2031,7 @@ def resume_paused(repo, sid, *, resolve=False):
                 return
             paused_stage = paused["stage"]
         root = Path(specs.channels.repo_for(repo))
-        if fix.get("merge", {}).get("commit"):
-            _synced_main(root, raw)
+        _ensure_fix_main_synced(root, raw, fix)
         merge_info = None
         if resolve and oneshot_fix.merge_head(specs.sh, Path(tree)):
             merge_info = oneshot_fix.prepare_conflict_merge(specs.sh, root, paused, fix)
@@ -2697,6 +2773,15 @@ def _cleanup(repo: str, s: dict, commit: str) -> list[str]:
     return notes
 
 
+def _dirty_summary(repo_path: Path) -> str:
+    rows = [line for line in specs.status(repo_path).stdout.splitlines() if line.strip()]
+    if not rows:
+        return ""
+    names = [line[3:].strip('"') if len(line) > 3 else line.strip() for line in rows]
+    extra = f" 외 {len(names) - 5}건" if len(names) > 5 else ""
+    return ", ".join(names[:5]) + extra
+
+
 def _forward(repo_path: Path, base: str) -> list[str]:
     """Local `main` to `origin/main`: fetch, then fast-forward the checked-out base or move its ref."""
 
@@ -2710,8 +2795,8 @@ def _forward(repo_path: Path, base: str) -> list[str]:
     if head.returncode == 0 and head.stdout.strip() == target:
         return []
     if specs.sh(["git", "branch", "--show-current"], repo_path, 30).stdout.strip() == base:
-        if specs.dirty(repo_path):
-            return [f"로컬 `{base}` 체크아웃에 커밋하지 않은 변경이 있다 — 동기화를 미룬다"]
+        if shown := _dirty_summary(repo_path):
+            return [f"로컬 `{base}` 체크아웃에 커밋하지 않은 변경이 있다 ({shown}) — 동기화를 미룬다"]
         specs.prepare_ff(repo_path, target)
         done = specs.sh(["git", "merge", "--ff-only", f"origin/{base}"], repo_path, 120)
         return [] if not done.returncode else [f"로컬 `{base}` 를 앞으로 옮기지 못했다 — {specs.said(done)}"]

@@ -148,20 +148,20 @@ def test_tighten_drops_each_resolved_axis_without_adding_another(tmp_path):
 
 def test_script_directory_does_not_shadow_installed_package():
     metrics = debt.debt_ast.analyze({
-        "laya/train.py": "def train():\n    from laya.train import TrainConfig\n    import laya.train",
-        "laya/a.py": "import b",
-        "laya/b.py": "from a import f",
-        "laya/sub/__init__.py": "",
-        "laya/sub/a.py": "from . import b",
-        "laya/sub/b.py": "import sub.a",
+        "scripts/train.py": "def train():\n    from scripts.train import TrainConfig\n    import scripts.train",
+        "scripts/a.py": "import b",
+        "scripts/b.py": "from a import f",
+        "scripts/sub/__init__.py": "",
+        "scripts/sub/a.py": "from . import b",
+        "scripts/sub/b.py": "import sub.a",
         "tool/main/__init__.py": "",
         "tool/main/a.py": "import tool.main.b",
         "tool/main/b.py": "from main import a",
         "tool/guard.py": "if __name__ == '__main__':\n    import guard",
     })
     assert metrics["deferred_imports"] == {}
-    assert metrics["cycles"] == {"laya/a.py": ["laya/b.py"], "laya/b.py": ["laya/a.py"],
-                                 "laya/sub/a.py": ["laya/sub/b.py"], "laya/sub/b.py": ["laya/sub/a.py"],
+    assert metrics["cycles"] == {"scripts/a.py": ["scripts/b.py"], "scripts/b.py": ["scripts/a.py"],
+                                 "scripts/sub/a.py": ["scripts/sub/b.py"], "scripts/sub/b.py": ["scripts/sub/a.py"],
                                  "tool/main/a.py": ["tool/main/b.py"], "tool/main/b.py": ["tool/main/a.py"],
                                  "tool/guard.py": ["tool/guard.py"]}
 

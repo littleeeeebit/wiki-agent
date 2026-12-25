@@ -171,3 +171,40 @@ def test_a_pr_worktree_writes_what_the_original_checkout_writes(tmp_path, local_
     assert built[0]["counts"]["injectable_decisions"] == 1
     assert (original / ".wiki/graph.json").read_bytes() == (branch / ".wiki/graph.json").read_bytes()
     assert local.read_text(encoding="utf-8") == local_text
+
+
+def test_repo_graph_respects_gitattributes_eol_lf_and_records_exact_receipt(tmp_path):
+    from common import indexes
+
+    def git(cwd, *args):
+        subprocess.run(["git", "-C", str(cwd), *args], check=True, capture_output=True)
+
+    root = repo({"docs/a.md": "[비](b.md)", "docs/b.md": ""})
+    (root / ".gitattributes").write_text("* text=auto eol=lf\n", encoding="utf-8", newline="\n")
+    git(root, "init", "-q")
+    git(root, "config", "core.autocrlf", "true")
+    git(root, "add", "-A")
+    git(root, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "init")
+
+    data = repo_graph.build(root)
+    repo_graph.write_file(root, data)
+    git(root, "add", "-f", ".wiki/graph.json")
+    git(root, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "track graph")
+
+    graph_path = root / ".wiki" / "graph.json"
+    head = indexes.head(root)
+    written = repo_graph.write_file(root, data)
+    indexes.record(root, {indexes.INDEXES[1]: written}, head)
+    assert b"\r\n" not in graph_path.read_bytes()
+    assert subprocess.run(["git", "-C", str(root), "status", "--porcelain"],
+                          capture_output=True, text=True).stdout.strip() == ""
+    assert indexes.rebuilt(root, indexes.INDEXES[1])
+
+    # Even if an older writer left CRLF on disk, write_file rewrites LF cleanly.
+    graph_path.write_bytes(written.replace(b"\n", b"\r\n"))
+    assert "graph.json" in subprocess.run(["git", "-C", str(root), "status", "--porcelain"],
+                                          capture_output=True, text=True).stdout
+    repo_graph.write(root)
+    assert b"\r\n" not in graph_path.read_bytes()
+    assert subprocess.run(["git", "-C", str(root), "status", "--porcelain"],
+                          capture_output=True, text=True).stdout.strip() == ""

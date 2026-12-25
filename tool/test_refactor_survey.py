@@ -487,7 +487,7 @@ def test_an_omm_document_is_offered_with_its_staleness(surveyed):
     run = settled(api, start(api).json()["id"])
     told = Host.made[0].text
     assert run["state"] == "done" and "`.omm/` structure document" in told and "orders" in told
-    assert "src/orders.py" in told.split("since `.omm` was last committed", 1)[1], "the code changed since"
+    assert "src/orders.py" in told.split("since .omm", 1)[1], "the code changed since"
 
 
 def test_failures_are_named_or_unparsed():

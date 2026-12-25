@@ -20,7 +20,7 @@ from agent import cli_command, read_tools
 from .agent_session import ChatSession
 from common.process import background_options
 from .channels import CLAUDE_MODEL, CODEX_MODEL, EFFORT, WIKI, checked_agy
-from . import query
+from . import omm_header, query
 
 router = APIRouter()
 _lock = threading.Lock()
@@ -127,11 +127,14 @@ def answered(root: Path, model: str | None, effort: str | None, halt: threading.
         watcher.join()
 
 
+MAX_NODES = 160
+
+
 def write_nodes(root: Path, nodes: list[dict], halt: threading.Event) -> None:
     """Validate all paths and stage CLI output before replacing generated fields."""
     read_existing(root)
-    if not isinstance(nodes, list) or not nodes or len(nodes) > 120:
-        raise Invalid("Architecture requires 1–120 described elements")
+    if not isinstance(nodes, list) or not nodes or len(nodes) > MAX_NODES:
+        raise Invalid(f"Architecture requires 1–{MAX_NODES} described elements")
     paths = set()
     directory = root / ".omm"
     original = document_state(directory)
@@ -289,6 +292,11 @@ def scan(root: Path, *, model: str | None = None, halt: threading.Event | None =
 
 
 DIFF_CHARS = 60_000   # the model reads a file itself where the diff is cut
+
+
+def summary_header(root: Path, base: str | None = None, touched: list[str] | tuple[str, ...] | None = None) -> str:
+    """Return a bounded (~300-500 token), staleness-aware `.omm/` structural header."""
+    return omm_header.summary_header(root, base=base, touched=touched)
 
 
 def touched(nodes: list[dict], files: list[str]) -> set[str]:

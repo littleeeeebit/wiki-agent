@@ -59,7 +59,7 @@ def test_local_full_suites_are_refused_but_focused_and_collection_remain_availab
     config = SimpleNamespace(args=[str(root / "tool")],
                              option=SimpleNamespace(collectonly=False, keyword="", markexpr=""),
                              getoption=lambda *_: False)
-    for target in (root, root / "tool", root / "laya"):
+    for target in (root, root / "tool"):
         config.args = [str(target)]
         assert ci.local_full_run(config)
     config.args = [str(root / "tool/test_ci.py")]
@@ -82,7 +82,7 @@ def test_round_lints_the_task_tree_without_host_wiring(monkeypatch, tmp_path):
     monkeypatch.setattr(specs, "merge_base", lambda *_: BASE)
     selected = specs.selected(tmp_path, root, "main", "fallback")
     assert selected["commands"][0].split(" && ") == [
-        "python -m ruff check tool laya", "python tool/debt.py check", "python tool/lint.py --check --no-wiring --wiki ."]
+        "python -m ruff check tool", "python tool/debt.py check", "python tool/lint.py --check --no-wiring --wiki ."]
 
 
 def test_only_exact_identity_matches_and_the_newest_failure_wins(monkeypatch, tmp_path):
@@ -629,7 +629,7 @@ def test_workflow_runs_only_requested_candidates_and_refuses_private_jobs():
     assert set(workflow["on"]) == {"workflow_dispatch", "pull_request"}
     assert "!github.event.repository.private" in workflow["jobs"]["identity"]["if"]
     assert workflow["concurrency"]["cancel-in-progress"] == "true"
-    for name in ("python", "laya", "web"):
+    for name in ("python", "web"):
         assert workflow["jobs"][name]["needs"] == "identity"
         assert "self-hosted" not in workflow["jobs"][name]["runs-on"]
     steps = "\n".join(step.get("run", "") for step in workflow["jobs"]["web"]["steps"])

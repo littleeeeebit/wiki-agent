@@ -37,7 +37,7 @@ from workspace import checkout, remove, worktrees
 
 # One lock with the wiki query's. A project switch reads every hold and
 # changes the project under it, so a hold can never land in between.
-from . import chat_attachments, decisions, memory, query, runtime
+from . import chat_attachments, decisions, memory, omm_header, query, runtime
 from .query import (NO_MODEL, _lock, checked_cell, current_repo, hold, keep, project, remember_model, resumable,
                     sse, streaming, work_model)
 
@@ -672,6 +672,7 @@ def session(path: Path, model: str, effort: str, fast: bool = False, role: str |
             if (digest := oneshot_needs.rotated(spec, secrets, recall(path, 0))) is not None:   # ends the old one
                 remember(path, "context", "비밀 값이 바뀌었다 — 새 대화로 시작한다", secrets=digest)
             chat.session_id = resumable(recall(path), deepseek.provider(model))
+            omm_header.mark_due(chat)
             _sessions[key] = chat
         else:
             if chat.bypass != bypass:
@@ -947,6 +948,10 @@ def shown(row: dict) -> dict:
     return row
 
 
+def _outgoing_text(chat, path: Path, text: str, events, decide: bool) -> str:
+    return omm_header.attach_due(chat, path, text) if events is None and not decide else text
+
+
 def run_turn(path: Path, run: Run, text: str, release, decide: bool = False, replay: str | None = None) -> None:
     """One turn, to its end, whoever is watching. The hold and the record are
     let go here, so a turn nobody watched is still on record.
@@ -983,6 +988,7 @@ def run_turn(path: Path, run: Run, text: str, release, decide: bool = False, rep
                 remember(path, "user", text, provider=deepseek.of(chat))
         else:
             text = _prepare_mid_session(specs, path, run, text)
+        text = _outgoing_text(chat, path, text, events, decide)
         for ev in run.reply(text) if events is None else events:
             if ev.kind == "compaction" and ev.meta.get("phase") == "completed":
                 restate(path, run)
@@ -1064,9 +1070,13 @@ def restate(path: Path, run: Run) -> None:
         return
     text = ("The context was just compacted. The task's spec is restated below; it is unfinished and it "
             "outranks the compacted summary.\n\n" + specs.system(path))
+    if header := omm_header.take_due(run.chat, path):
+        text += "\n\n" + header
     if run.chat.steer(text):
         run.put({"kind": "tool", "text": "압축 뒤 명세를 다시 넣었다", "meta": {},
                  "session_id": run.chat.id, "parent_id": run.chat.parent_id})
+    elif header:
+        omm_header.mark_due(run.chat)
 
 
 def dispatch(path: Path, ended: Run) -> None:

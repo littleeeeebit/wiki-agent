@@ -94,7 +94,7 @@ def local_full_run(config):
             or config.option.keyword or config.option.markexpr or config.getoption("lf", False):
         return False
     root = Path(__file__).resolve().parent.parent
-    return any(Path(arg.split("::", 1)[0]).resolve() in (root, root / "tool", root / "laya") for arg in config.args)
+    return any(Path(arg.split("::", 1)[0]).resolve() in (root, root / "tool") for arg in config.args)
 
 
 def command(repo, base, local, *, local_only=False):
@@ -165,8 +165,7 @@ def identity(repo, base):
     # Neither `lint.py` nor `repo_lint.py` reads untracked harvested records, so their bytes stay out of
     # the verification signature (and keep the 3-tuple return shape for callers and tests).
     rows = run(["git", "status", "--porcelain=v2", "--untracked-files=all", "-z"], repo).split("\0")
-    records = sorted(r[2:] for r in rows if r.startswith("? ") and r[2:].startswith(HARVESTED))
-    if any(r and r[2:] not in records and not indexes.hook_row(repo, r) for r in rows):
+    if any(r and not indexes.ignored_row(repo, r) for r in rows):
         raise RuntimeError("커밋하지 않은 변경이 있어 최종 검증 결과를 사용할 수 없습니다")
     run(["git", "fetch", "--quiet", "origin", f"+refs/heads/{base}:refs/remotes/origin/{base}"], repo)
     return head, run(["git", "merge-base", "HEAD", f"origin/{base}"], repo), ""

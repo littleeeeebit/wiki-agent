@@ -25,7 +25,7 @@ from pydantic import BaseModel
 
 from common import is_junction, shell
 
-from . import oneshot_dev_lock
+from . import omm_header, oneshot_dev_lock
 from . import oneshot, oneshot_android, oneshot_brief as brief, oneshot_build, oneshot_front_build, \
     oneshot_screens as screens, oneshot_sheet as sheet, oneshot_spec, runtime, specs
 from .oneshot_profile import DEVICES, kinds_of, shape
@@ -403,7 +403,10 @@ def frontend(repo: str) -> None:
         return
 
     def body(store, spec, tree):
-        found = oneshot.turned(store, "frontend", oneshot.prompt("frontend", shape(spec["oneshot"])), front_text(spec),
+        text = front_text(spec)
+        if tree and not omm_header.has_header(text):
+            text = text + "\n\n" + omm_header.pipeline_header(tree)
+        found = oneshot.turned(store, "frontend", oneshot.prompt("frontend", shape(spec["oneshot"])), text,
                                screens.BLOCKS, lambda final, attempt: front_turn(final, attempt, spec), tree)
         if found is None:
             return None

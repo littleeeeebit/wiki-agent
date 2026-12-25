@@ -14,6 +14,7 @@ HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
 
 from census import DEFAULT_MARKERS, Markers  # noqa: E402
+from common import indexes  # noqa: E402
 
 KEEP = 4000         # How much of an utterance to keep. `inject.MAX_RENDERED`:
                     # `trigger_audit replay` and `ab` read the utterance back,
@@ -46,9 +47,12 @@ def hush(wiki: Path) -> None:
     # shows up as a diff of the whole file.
     # Replaced whole, never truncated in place: `hook_deadline` can end the
     # process mid-write, and an emptied ignore file exposes what it hid.
+    body = "\n".join([*lines, FILENAME]) + "\n"
+    at = indexes.head(wiki.parent)
     fresh = ignore.with_name(f".gitignore.{os.getpid()}.tmp")
-    fresh.write_text("\n".join([*lines, FILENAME]) + "\n", encoding="utf-8", newline="\n")
+    fresh.write_text(body, encoding="utf-8", newline="\n")
     os.replace(fresh, ignore)
+    indexes.record(wiki.parent, {indexes.HUSH_IGNORE: body.encode("utf-8")}, at)
 
 
 def last_row(path: Path) -> dict | None:

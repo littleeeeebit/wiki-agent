@@ -31,6 +31,7 @@ from pathlib import Path
 from fastapi import APIRouter, HTTPException
 from pydantic import BaseModel
 
+import apply
 import verify
 import debt
 import external_apps
@@ -735,6 +736,35 @@ def delete_remote_branch(repo: Path, branch: str, approved: str) -> subprocess.C
                "--delete", branch], repo, 120)
 
 
+def managed_claude_settings(path: Path, name: str) -> bool:
+    """An untracked `.claude/settings.json` holding only wiki-declared `permissions.deny` rules."""
+    if name != ".claude/settings.json":
+        return False
+    file = path / name
+    try:
+        if file.is_symlink() or not file.is_file() or file.stat().st_size > 65536:
+            return False
+        data = json.loads(file.read_text(encoding="utf-8"))
+    except (OSError, UnicodeDecodeError, ValueError):
+        return False
+    if not isinstance(data, dict) or set(data) != {"permissions"}:
+        return False
+    perms = data["permissions"]
+    if not isinstance(perms, dict) or set(perms) != {"deny"}:
+        return False
+    rules = perms["deny"]
+    if not isinstance(rules, list) or not all(isinstance(r, str) for r in rules):
+        return False
+    allowed = set(apply.declared()[0]) | set(apply.RETIRED_DENIES)
+    return set(rules) <= allowed
+
+
+def _ignored_row(path: Path, line: str) -> bool:
+    if indexes.ignored_row(path, line):
+        return True
+    return line.startswith("?? ") and managed_claude_settings(path, line[3:].strip('"'))
+
+
 def status(path: Path, *flags: str) -> subprocess.CompletedProcess:
     """`git status --porcelain` without the untracked files the app writes
     (`HARVESTED`: start-hook decision records, cleared conversations' memory);
@@ -742,13 +772,13 @@ def status(path: Path, *flags: str) -> subprocess.CompletedProcess:
     status reads as dirty, so every check on it fails closed. Untracked files
     are listed one by one: a folder Git folds into one line could hide
     anything beside the records. Nor the indexes the hook rebuilt, while they
-    still match its receipt (`common.indexes`)."""
+    still match its receipt (`common.indexes`), nor an untracked wiki-managed
+    `.claude/settings.json` containing only declared deny rules."""
 
     done = sh(["git", "-c", "core.quotepath=off", "status", "--porcelain", "--untracked-files=all", *flags], path)
     if done.returncode:
         return subprocess.CompletedProcess(done.args, done.returncode, f"!! git status 실패 — {said(done)}\n", done.stderr)
-    kept = [line for line in done.stdout.splitlines()
-            if not (line.startswith("?? ") and harvested(line[3:].strip('"')) or indexes.hook_row(path, line))]
+    kept = [line for line in done.stdout.splitlines() if not _ignored_row(path, line)]
     return subprocess.CompletedProcess(done.args, 0, "".join(f"{line}\n" for line in kept), done.stderr)
 
 
@@ -786,13 +816,11 @@ def prepare_ff(path: Path, target: str) -> None:
     Call only after verifying `not dirty(path)`."""
     if not target:
         return
-    for name in indexes.HOOK_FILES:
-        if not indexes.hook_file(path, name):
-            continue
-        if sh(["git", "ls-files", "--error-unmatch", "--", name], path, 30).returncode == 0:
-            sh(["git", "checkout", "--", name], path, 60)
-        elif sh(["git", "cat-file", "-e", f"{target}:{name}"], path, 30).returncode == 0:
-            (path / name).unlink(missing_ok=True)
+    indexes.clear_hook_files(path, target)
+    if (managed_claude_settings(path, ".claude/settings.json")
+            and sh(["git", "ls-files", "--error-unmatch", "--", ".claude/settings.json"], path, 30).returncode == 1
+            and sh(["git", "cat-file", "-e", f"{target}:.claude/settings.json"], path, 30).returncode == 0):
+        (path / ".claude/settings.json").unlink(missing_ok=True)
     listed = sh(["git", "-c", "core.quotepath=off", "ls-files", "--others", "--exclude-standard", "-z",
                  "--", *HARVESTED], path, 30)
     if listed.returncode:
@@ -1245,7 +1273,9 @@ def activate(sid: str) -> dict:
             raise HTTPException(404, "이 저장소의 작업 브랜치가 아니다")
         if dirty(repo):
             raise HTTPException(409, "현재 변경을 커밋하거나 보관한 뒤 작업 브랜치를 열어라")
-        switched = sh(["git", "switch", branch_of(spec)], repo)
+        target = branch_of(spec)
+        prepare_ff(repo, target)
+        switched = sh(["git", "switch", target], repo)
         if switched.returncode:
             raise HTTPException(409, said(switched))
         work.forget(repo)
@@ -2030,7 +2060,20 @@ def _check(path: Path, run, final: str):
         return lambda: again(path, run.chat, sweep.PROMPT, spec)
     if refactor_run.surveyed(spec):   # proven against the survey's baseline instead
         return refactor_run.published(repo, path, run, spec)
-    verdict, record = rounded(repo, path, spec, local_base(spec, path), run.halt, lambda text: note(run, text))
+    return _round_checked(repo, path, run, spec, release_setup)
+
+
+def _round_checked(repo: Path, path: Path, run, spec: dict, release_setup):
+    """Run the round gate and proceed to `pr_turn`, recording a stop when halted before or while queued."""
+
+    if run.halt.is_set():
+        return failed(run, spec, "사람이 멈춤 — 게이트를 돌리지 않았다")
+    try:
+        verdict, record = rounded(repo, path, spec, local_base(spec, path), run.halt, lambda text: note(run, text))
+    except ValueError:
+        if run.halt.is_set():
+            return failed(run, spec, "사람이 멈춤 — 게이트를 돌리지 않았다")
+        raise
     update(spec["repo"], spec["id"], gate=verdict)
     spec = validate(spec["repo"], spec["id"], round=record)
     if not verdict["ok"]:
