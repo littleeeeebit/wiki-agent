@@ -61,8 +61,7 @@ RETRY = 60.0     # seconds between two handovers of one repository, from the lis
 # What the hooks themselves write into a target's `.wiki/` — `sync`, the
 # trajectory, the team installer. Not the server's writes, and not a person's
 # uncommitted work a handover must stop for.
-GENERATED = {".wiki/corpus.json", ".wiki/graph.json", ".wiki/trajectory.jsonl",
-             ".wiki/installed-agents.json", ".wiki/.gitignore", ".wiki/.sync"}
+GENERATED = {*indexes.HOOK_FILES, ".wiki/trajectory.jsonl", ".wiki/installed-agents.json"}
 
 router = APIRouter()
 _records = threading.RLock()
@@ -733,7 +732,9 @@ def _handover(repo: Path, n: int) -> dict:
         return wait(f"메인 앱이 뜬 main 을 읽지 못했다 — {exc}")
     if short:
         return wait("메인 앱이 이 머지를 담은 main 으로 아직 뜨지 않았다")
-    forward = git(repo, "merge", "--ff-only", target or f"{remote}/{base}")
+    ff_target = target or f"{remote}/{base}"
+    specs.prepare_ff(repo, ff_target)
+    forward = git(repo, "merge", "--ff-only", ff_target)
     if forward.returncode:
         return wait(f"fast-forward 하지 못했다 — {specs.said(forward)}")
     # 6. What came is the merged adapter.

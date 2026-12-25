@@ -870,6 +870,7 @@ def prepare_merge(path: Path, branch: str, preview: dict) -> None:
             or specs.dirty(path) or not specs.sh(["git", "rev-parse", "--verify", "-q", "MERGE_HEAD"], path).returncode):
         raise ValueError("작업 브랜치나 커밋이 달라졌거나 미완료 변경이 있어 병합을 시작하지 않았다")
     tip = preview["base_oid"]
+    specs.prepare_ff(path, tip)
     result = specs.sh(["git", "-c", f"core.hooksPath={os.devnull}", "-c", "rerere.enabled=false", "merge",
                        "--no-commit", "--no-ff", "--no-autostash", "--no-overwrite-ignore", tip], path, 120)
     if result.returncode not in (0, 1) or specs.sh(["git", "rev-parse", "--verify", "MERGE_HEAD"], path).stdout.strip() != tip:
@@ -1319,6 +1320,8 @@ def _synced_head(path: Path, branch: str, head: str) -> str:
     specs.sh(["git", "fetch", "origin", f"+refs/heads/{branch}:refs/remotes/origin/{branch}"], path, 120)
     local = specs.sh(["git", "rev-parse", "HEAD"], path).stdout.strip()
     if local != head and not specs.sh(["git", "merge-base", "--is-ancestor", local, head], path).returncode:
+        if not specs.dirty(path):
+            specs.prepare_ff(path, head)
         specs.sh(["git", "merge", "--ff-only", head], path, 60)
         local = specs.sh(["git", "rev-parse", "HEAD"], path).stdout.strip()
     return local
@@ -1604,10 +1607,12 @@ def sync_review(spec: dict, path: Path, head: str) -> None:
         return
     detached = specs.sh(["git", "symbolic-ref", "-q", "HEAD"], path).returncode == 1
     if detached or spec.get("implementation_environment") not in (None, "local"):
+        specs.prepare_ff(path, head)
         synced = specs.sh(["git", "checkout", "--detach", head], path, 60)
     else:
         if specs.sh(["git", "merge-base", "--is-ancestor", local, head], path).returncode:
             raise ValueError("리뷰 폴더와 PR 커밋이 갈라졌다 — 사용자 확인 필요")
+        specs.prepare_ff(path, head)
         synced = specs.sh(["git", "merge", "--ff-only", head], path, 60)
     if synced.returncode or specs.sh(["git", "rev-parse", "HEAD"], path).stdout.strip() != head:
         raise ValueError("리뷰 폴더를 PR 커밋으로 옮기지 못했다")
@@ -2420,6 +2425,11 @@ def landed(repo: Path, spec: dict) -> None:
             stop(None, repo.name, spec["id"], Why.LEFT_QUEUE, "PR 이 닫혔다", WAITING)
 
 
+def _switch_base(repo: Path, args: list[str], target: str, base: str):
+    specs.prepare_ff(repo, f"origin/{base}" if "-c" in args else target)
+    return specs.sh(args, repo)
+
+
 def forward(repo: Path, base: str, *, task_branch: str = "", handover: int | None = None) -> str:
     """Fast-forward a clean base, optionally returning from the merged task.
 
@@ -2455,7 +2465,7 @@ def forward(repo: Path, base: str, *, task_branch: str = "", handover: int | Non
                                          f"{target}@{{upstream}}"], repo)
                     if upstream.returncode or upstream.stdout.strip() != f"origin/{base}":
                         return f"원본이 뒤처짐 — `{target}` 의 upstream 을 확인해라"
-            switched = specs.sh(args, repo)
+            switched = _switch_base(repo, args, target, base)
             if switched.returncode:
                 return f"원본이 뒤처짐 — {specs.said(switched)}"
             work.forget(repo)

@@ -36,6 +36,7 @@ from pydantic import BaseModel
 import improvement
 from agent import deepseek
 from .agent_session import ChatSession
+from common import indexes
 from common.budget import Budget, Cancelled, Exhausted
 
 from . import channels, loop, prerequisite_review, runtime, specs, work
@@ -414,7 +415,8 @@ def uncommitted(path: Path, root: str) -> set[str] | None:
     if done.returncode:
         return None
     return {line[3:].strip('"') for line in done.stdout.splitlines()
-            if line.strip() and not (line.startswith("?? ") and not line[3:].strip('"').startswith(f"{root}/"))}
+            if line.strip() and not indexes.hook_row(path, line)
+            and not (line.startswith("?? ") and not line[3:].strip('"').startswith(f"{root}/"))}
 
 
 def clean(path: Path, root: str) -> bool:

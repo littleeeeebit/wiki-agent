@@ -747,8 +747,7 @@ def status(path: Path, *flags: str) -> subprocess.CompletedProcess:
     done = sh(["git", "-c", "core.quotepath=off", "status", "--porcelain", "--untracked-files=all", *flags], path)
     if done.returncode:
         return subprocess.CompletedProcess(done.args, done.returncode, f"!! git status 실패 — {said(done)}\n", done.stderr)
-    kept = [line for line in done.stdout.splitlines()
-            if not (line.startswith("?? ") and harvested(line[3:].strip('"')) or indexes.hook_row(path, line))]
+    kept = [line for line in done.stdout.splitlines() if not indexes.ignored_row(path, line)]
     return subprocess.CompletedProcess(done.args, 0, "".join(f"{line}\n" for line in kept), done.stderr)
 
 
@@ -786,13 +785,7 @@ def prepare_ff(path: Path, target: str) -> None:
     Call only after verifying `not dirty(path)`."""
     if not target:
         return
-    for name in indexes.HOOK_FILES:
-        if not indexes.hook_file(path, name):
-            continue
-        if sh(["git", "ls-files", "--error-unmatch", "--", name], path, 30).returncode == 0:
-            sh(["git", "checkout", "--", name], path, 60)
-        elif sh(["git", "cat-file", "-e", f"{target}:{name}"], path, 30).returncode == 0:
-            (path / name).unlink(missing_ok=True)
+    indexes.clear_hook_files(path, target)
     listed = sh(["git", "-c", "core.quotepath=off", "ls-files", "--others", "--exclude-standard", "-z",
                  "--", *HARVESTED], path, 30)
     if listed.returncode:
@@ -1245,7 +1238,9 @@ def activate(sid: str) -> dict:
             raise HTTPException(404, "이 저장소의 작업 브랜치가 아니다")
         if dirty(repo):
             raise HTTPException(409, "현재 변경을 커밋하거나 보관한 뒤 작업 브랜치를 열어라")
-        switched = sh(["git", "switch", branch_of(spec)], repo)
+        target = branch_of(spec)
+        prepare_ff(repo, target)
+        switched = sh(["git", "switch", target], repo)
         if switched.returncode:
             raise HTTPException(409, said(switched))
         work.forget(repo)

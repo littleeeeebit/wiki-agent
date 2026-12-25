@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import subprocess
 import sys
 from pathlib import Path
@@ -198,11 +199,45 @@ def text(data: dict) -> str:
     return json.dumps(data, ensure_ascii=False, indent=1) + "\n"
 
 
+def _eol(repo: Path, target: Path) -> str:
+    try:
+        rel = target.relative_to(repo).as_posix()
+    except ValueError:
+        rel = ""
+    if rel:
+        attr = git(repo, "check-attr", "eol", "--", rel)
+        if attr:
+            value = attr.strip().rsplit(":", 1)[-1].strip().lower()
+            if value == "lf":
+                return "\n"
+            if value == "crlf":
+                return "\r\n"
+    if target.is_file():
+        try:
+            raw = target.read_bytes()
+        except OSError:
+            return os.linesep
+        if b"\r\n" in raw:
+            return "\r\n"
+        if b"\n" in raw:
+            return "\n"
+    return os.linesep
+
+
+def write_file(repo: Path, data: dict) -> bytes:
+    target = repo / ".wiki" / "graph.json"
+    encoded = text(data).replace("\n", _eol(repo, target)).encode("utf-8")
+    if not (target.is_file() and target.read_bytes() == encoded):
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_bytes(encoded)
+    return encoded
+
+
 def write(repo: Path) -> dict | None:
     data = build(repo)
     if data is None:
         return None
-    (repo / ".wiki" / "graph.json").write_text(text(data), encoding="utf-8")
+    write_file(repo, data)
     return data
 
 

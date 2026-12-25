@@ -31,19 +31,35 @@ def publish(path: Path, spec: dict) -> None:
         raise ValueError(specs.said(done))
 
 
+_EMPTY_DIFF = hashlib.sha256(b"").hexdigest()
+
+
 def changes(path: Path) -> set[str]:
-    names = set(git(path, "diff", "--name-only", "HEAD", "-z").split("\0"))
-    names.update(git(path, "diff", "--cached", "--name-only", "-z").split("\0"))
-    # Untracked decision records wait for a person's batch commit; a tracked or staged one still counts.
-    names.update(n for n in git(path, "ls-files", "--others", "--exclude-standard", "-z").split("\0")
-                 if not specs.harvested(n))
-    return names - {""}
+    staged = set(git(path, "diff", "--cached", "--name-only", "-z").split("\0")) - {""}
+    unstaged = set(git(path, "diff", "--name-only", "-z").split("\0")) - {""}
+    # Untracked decision records and unstaged hook metadata wait outside maintenance commits;
+    # a tracked/staged record or non-hook edit to those paths still counts.
+    untracked = {n for n in git(path, "ls-files", "--others", "--exclude-standard", "-z").split("\0")
+                 if n and not receipts.harvested(n)}
+    return staged | {n for n in (unstaged | untracked) if not receipts.hook_file(path, n)}
+
+
+def _unstaged_hook_files(path: Path) -> list[str]:
+    staged = set(git(path, "diff", "--cached", "--name-only", "-z").split("\0")) - {""}
+    return [name for name in receipts.HOOK_FILES if name not in staged and receipts.hook_file(path, name)]
+
+
+def _working_diff(path: Path, exclude: list[str] = ()) -> str:
+    args = ["diff", "HEAD", "--binary"]
+    if exclude:
+        args += ["--", ".", *(f":(exclude,literal){name}" for name in exclude)]
+    return hashlib.sha256(git(path, *args).encode("utf-8")).hexdigest()
 
 
 def maintained(name: str) -> bool:
     """A file merge preparation may change: documents (`GUIDE.MD` too, as Windows collects it),
     `.omm` and the wiki indexes."""
-    return name.lower().endswith(".md") or name.startswith(".omm/") or name in (".wiki/corpus.json", ".wiki/graph.json")
+    return name.lower().endswith(".md") or name.startswith(".omm/") or name in receipts.INDEXES
 
 
 def same(path: Path, name: str) -> bool:
@@ -108,17 +124,50 @@ def repaired(path: Path, spec: dict) -> str:
 def outputs(path: Path, repo: Path | None = None) -> dict:
     names = changes(path)
     if not repo_tools.is_hub(repo or path):
-        names |= {name for name in (".wiki/corpus.json", ".wiki/graph.json") if (path / name).exists()}
+        names |= {name for name in receipts.INDEXES if (path / name).exists()}
     return {"files": {name: outputs_hash(path / name) for name in sorted(names)},
-            "working": hashlib.sha256(git(path, "diff", "HEAD", "--binary").encode("utf-8")).hexdigest(),
+            "working": _working_diff(path, _unstaged_hook_files(path)),
             "staged": hashlib.sha256(git(path, "diff", "--cached", "--binary").encode("utf-8")).hexdigest()}
 
 
-def comparable(saved: dict | None, repo: Path) -> dict | None:
+def _comparable_legacy_hooks(saved: dict, repo: Path, path: Path) -> dict:
+    excluded = _unstaged_hook_files(path)
+    if not excluded:
+        return saved
+    current = outputs(path, repo)
+    legacy_hooks = {name for name in excluded if name in saved["files"] and name not in current["files"]}
+    if not legacy_hooks:
+        return saved
+    stripped = {name: value for name, value in saved["files"].items() if name not in legacy_hooks}
+    if stripped != current["files"] or saved.get("staged") != current["staged"]:
+        return saved
+    if saved.get("working") == _working_diff(path):
+        return {**saved, "files": stripped, "working": current["working"]}
+    tracked_diff = {n for n in git(path, "diff", "--name-only", "HEAD", "-z").split("\0") if n}
+    if current["working"] == _EMPTY_DIFF and tracked_diff <= legacy_hooks:
+        return {**saved, "files": stripped, "working": current["working"]}
+    return saved
+
+
+def comparable(saved: dict | None, repo: Path, path: Path | None = None) -> dict | None:
     if saved and repo_tools.is_hub(repo):
         saved = {**saved, "files": {name: value for name, value in saved["files"].items()
-                                     if name not in (".wiki/corpus.json", ".wiki/graph.json")}}
+                                     if name not in receipts.INDEXES}}
+    if path is not None and isinstance(saved, dict) and isinstance(saved.get("files"), dict):
+        return _comparable_legacy_hooks(saved, repo, path)
     return saved
+
+
+def _restore_eol_only(path: Path, saved_files: dict) -> None:
+    for row in specs.status(path).stdout.splitlines():
+        if row[:3] != " M ":
+            continue
+        name = row[3:].strip('"')
+        if name not in saved_files or not (maintained(name) or name == debt.RATCHET):
+            continue
+        if (specs.sh(["git", "diff", "--quiet", "HEAD", "--", name], path).returncode == 0
+                and specs.sh(["git", "diff", "--cached", "--quiet", "--", name], path).returncode == 0):
+            git(path, "--literal-pathspecs", "checkout", "--", name)
 
 
 def set_aside(path: Path, spec: dict) -> bool:
@@ -132,7 +181,7 @@ def set_aside(path: Path, spec: dict) -> bool:
     if receipt.get("state") != "interrupted":
         return False
     repo = query.channels.repo_for(spec["repo"]) or path
-    saved = comparable(receipt.get("outputs"), repo)
+    saved = comparable(receipt.get("outputs"), repo, path)
     if git(path, "rev-parse", "HEAD") != receipt.get("head") or saved != outputs(path, repo)             or not all(maintained(name) or name == debt.RATCHET for name in saved["files"]):
         return False
     flagged = hidden(path, saved["files"])
@@ -143,6 +192,7 @@ def set_aside(path: Path, spec: dict) -> bool:
         if names := sorted(changes(path)):
             git(path, "--literal-pathspecs", "stash", "push", "--include-untracked",
                 "-m", "wiki-agent: interrupted merge preparation outputs", "--", *names)
+        _restore_eol_only(path, saved["files"])
     except Exception:
         # What is left is still a part of what was proven; its new fingerprint lets either retry go on.
         specs.update(spec["repo"], spec["id"], maintenance={**receipt, "outputs": outputs(path, repo)})
@@ -166,15 +216,15 @@ def indexes(path: Path, repo: Path | None = None) -> list[str]:
         return []
     published = set(git(path, "ls-files", "--cached", "-z").split("\0")) | changes(path)
     docs = [doc for doc in repo_tools.collect(path) if doc["path"] in published]
-    if not docs and not (path / ".wiki/corpus.json").exists():
+    if not docs and not (path / receipts.INDEXES[0]).exists():
         return []
-    target = path / ".wiki/corpus.json"
+    target = path / receipts.INDEXES[0]
     target.parent.mkdir(parents=True, exist_ok=True)
     architecture.write_changed(target, json.dumps({"docs": docs}, ensure_ascii=False))
     # Lint uses mtime even when checkout left a byte-identical listing older than its documents.
     os.utime(target)
     repo_tools.write_graph(path)
-    return [".wiki/corpus.json", ".wiki/graph.json"]
+    return list(receipts.INDEXES)
 
 
 def repair(path: Path, spec: dict, problems: list[tuple[str, str]]) -> None:
@@ -231,7 +281,7 @@ def preparation_state(repo: Path, path: Path, spec: dict, head: str, receipt: di
         receipt.get("source_head"), receipt.get("head"))
     if local != head and not (resumable and receipt.get("head") == local):
         raise ValueError("작업 폴더가 리뷰한 커밋에 있지 않다")
-    saved = comparable(receipt.get("outputs"), repo)
+    saved = comparable(receipt.get("outputs"), repo, path)
     retry = resumable and receipt.get("state") == "interrupted" and saved == outputs(path, repo)
     if (specs.dirty(path) or resumable and receipt.get("state") == "interrupted") and not retry:
         raise ValueError("커밋하지 않은 변경이 있다 — 보존한 뒤 머지를 다시 요청하세요")
