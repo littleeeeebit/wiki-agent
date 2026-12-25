@@ -2,14 +2,11 @@
 
 from __future__ import annotations
 
-import ctypes as c
-from ctypes import wintypes as w
-import os
 from pathlib import Path
-import struct
 import time
 
 from common import errorlog
+from common.process_activity import ProcessTreeActivity
 from . import chat_busy
 from .chat_events import Event
 
@@ -19,9 +16,6 @@ MAX_IDENTICAL_STALLS = 2
 _POLL_INTERVAL = 2.0
 _LOG_TAIL_LINES = 12
 _LOG_TAIL_CHARS = 900
-_PROCESS_QUERY_LIMITED_INFORMATION = 0x1000
-_JOB_BASIC_PROCESS_ID_LIST = 3
-_JOB_BASIC_AND_IO_ACCOUNTING = 8
 
 
 class PromptTimeout(TimeoutError):
@@ -30,113 +24,6 @@ class PromptTimeout(TimeoutError):
     def __init__(self, message: str, *, detail: str = "") -> None:
         super().__init__(message)
         self.detail = detail.strip()
-
-
-if os.name == "nt":
-    class _JobBasicAccounting(c.Structure):
-        _fields_ = [
-            ("TotalUserTime", c.c_int64),
-            ("TotalKernelTime", c.c_int64),
-            ("ThisPeriodTotalUserTime", c.c_int64),
-            ("ThisPeriodTotalKernelTime", c.c_int64),
-            ("TotalPageFaultCount", w.DWORD),
-            ("TotalProcesses", w.DWORD),
-            ("ActiveProcesses", w.DWORD),
-            ("TotalTerminatedProcesses", w.DWORD),
-        ]
-
-    class _IoCounters(c.Structure):
-        _fields_ = [
-            ("ReadOperationCount", c.c_uint64),
-            ("WriteOperationCount", c.c_uint64),
-            ("OtherOperationCount", c.c_uint64),
-            ("ReadTransferCount", c.c_uint64),
-            ("WriteTransferCount", c.c_uint64),
-            ("OtherTransferCount", c.c_uint64),
-        ]
-
-    class _JobBasicAndIo(c.Structure):
-        _fields_ = [("BasicInfo", _JobBasicAccounting), ("IoInfo", _IoCounters)]
-
-    _k32 = c.WinDLL("kernel32", use_last_error=True)
-    _k32.QueryInformationJobObject.argtypes = [w.HANDLE, c.c_int, c.c_void_p, w.DWORD, c.c_void_p]
-    _k32.QueryInformationJobObject.restype = w.BOOL
-    _k32.OpenProcess.argtypes = [w.DWORD, w.BOOL, w.DWORD]
-    _k32.OpenProcess.restype = w.HANDLE
-    _k32.GetProcessTimes.argtypes = [w.HANDLE, c.c_void_p, c.c_void_p, c.c_void_p, c.c_void_p]
-    _k32.GetProcessTimes.restype = w.BOOL
-    _k32.GetProcessIoCounters.argtypes = [w.HANDLE, c.c_void_p]
-    _k32.GetProcessIoCounters.restype = w.BOOL
-    _k32.QueryFullProcessImageNameW.argtypes = [w.HANDLE, w.DWORD, w.LPWSTR, c.POINTER(w.DWORD)]
-    _k32.QueryFullProcessImageNameW.restype = w.BOOL
-    _k32.CloseHandle.argtypes = [w.HANDLE]
-    _k32.CloseHandle.restype = w.BOOL
-
-
-def _job_handle(job) -> int | None:
-    if os.name != "nt" or isinstance(job, bool) or not isinstance(job, int) or job <= 0:
-        return None
-    return job
-
-
-def _job_total_processes(job: int) -> int | None:
-    info = _JobBasicAndIo()
-    if not _k32.QueryInformationJobObject(job, _JOB_BASIC_AND_IO_ACCOUNTING, c.byref(info), c.sizeof(info), None):
-        return None
-    return int(info.BasicInfo.TotalProcesses)
-
-
-def _job_pids(job: int) -> list[int]:
-    capacity = 64
-    ptr_size = c.sizeof(c.c_size_t)
-    for _ in range(4):
-        header_size = 8
-        buf_size = header_size + capacity * ptr_size
-        buf = c.create_string_buffer(buf_size)
-        ok = _k32.QueryInformationJobObject(job, _JOB_BASIC_PROCESS_ID_LIST, buf, buf_size, None)
-        if not ok:
-            if c.get_last_error() == 234:  # ERROR_MORE_DATA
-                assigned, _ = struct.unpack_from("<II", buf, 0)
-                capacity = max(capacity * 2, assigned + 16)
-                continue
-            return []
-        _, count = struct.unpack_from("<II", buf, 0)
-        fmt = "<Q" if ptr_size == 8 else "<I"
-        return [struct.unpack_from(fmt, buf, header_size + i * ptr_size)[0] for i in range(count)]
-    return []
-
-
-def _process_counters(pid: int) -> tuple[int, int, int, int] | None:
-    """Return `(creation_time, cpu_ticks, io_bytes, io_ops)` for `pid`, or `None` if unavailable."""
-    handle = _k32.OpenProcess(_PROCESS_QUERY_LIMITED_INFORMATION, False, pid)
-    if not handle:
-        return None
-    try:
-        created, exited, kernel, user = c.c_uint64(), c.c_uint64(), c.c_uint64(), c.c_uint64()
-        if not _k32.GetProcessTimes(handle, c.byref(created), c.byref(exited), c.byref(kernel), c.byref(user)):
-            return None
-        io = _IoCounters()
-        if not _k32.GetProcessIoCounters(handle, c.byref(io)):
-            return None
-        io_bytes = int(io.ReadTransferCount + io.WriteTransferCount + io.OtherTransferCount)
-        io_ops = int(io.ReadOperationCount + io.WriteOperationCount + io.OtherOperationCount)
-        return int(created.value), int(kernel.value + user.value), io_bytes, io_ops
-    finally:
-        _k32.CloseHandle(handle)
-
-
-def _process_basename(pid: int) -> str:
-    handle = _k32.OpenProcess(_PROCESS_QUERY_LIMITED_INFORMATION, False, pid)
-    if not handle:
-        return ""
-    try:
-        buf = c.create_unicode_buffer(1024)
-        size = w.DWORD(len(buf))
-        if not _k32.QueryFullProcessImageNameW(handle, 0, buf, c.byref(size)):
-            return ""
-        return Path(buf.value).name
-    finally:
-        _k32.CloseHandle(handle)
 
 
 def _watched_file_stamps(brain_dir: Path | None) -> dict[Path, tuple[int, int]]:
@@ -203,27 +90,20 @@ class JobActivityMonitor:
 
     def __init__(self, job=None, *, brain_dir: Path | None = None,
                  poll_interval: float = _POLL_INTERVAL) -> None:
-        self._job = _job_handle(job)
+        self._tree = ProcessTreeActivity(job, exclude_baseline=True, poll_interval=poll_interval)
         self._brain_dir = brain_dir
         self._poll_interval = poll_interval
-        self._baseline: set[int] = set()
-        self._total_procs: int | None = None
-        self._descendants: dict[tuple[int, int], tuple[int, int, int]] = {}
         self._files: dict[Path, tuple[int, int]] = {}
         self._started_ns = time.time_ns()
         self._last_poll: float | None = None
         self.last_activity = 0.0
-        self.capture_baseline()
+        self._files = _watched_file_stamps(self._brain_dir)
 
     def capture_baseline(self) -> None:
         """Record the harness's own PIDs and existing files before a turn starts."""
         self._started_ns = time.time_ns()
         self._files = _watched_file_stamps(self._brain_dir)
-        if self._job is None:
-            return
-        self._baseline = set(_job_pids(self._job))
-        self._total_procs = _job_total_processes(self._job)
-        self._descendants.clear()
+        self._tree.capture_baseline()
 
     def begin_turn(self) -> None:
         """Reset per-turn file/log watermarks while keeping the original harness baseline PIDs."""
@@ -231,45 +111,18 @@ class JobActivityMonitor:
         self._last_poll = None
         self.last_activity = 0.0
         self._files = _watched_file_stamps(self._brain_dir)
-        if self._job is not None:
-            self._total_procs = _job_total_processes(self._job)
-            self._descendants.clear()
+        self._tree.reset_turn()
 
     @property
     def has_job(self) -> bool:
-        return self._job is not None
+        return self._tree.has_job
 
     def set_brain_dir(self, brain_dir: Path | None) -> None:
         self._brain_dir = brain_dir
         self._files = _watched_file_stamps(brain_dir)
 
     def _poll_job(self) -> bool:
-        if self._job is None:
-            return False
-        moved = False
-        total = _job_total_processes(self._job)
-        if total is not None:
-            if self._total_procs is not None and total > self._total_procs:
-                moved = True
-            self._total_procs = total
-        live_keys: set[tuple[int, int]] = set()
-        for pid in _job_pids(self._job):
-            if pid in self._baseline:
-                continue
-            counters = _process_counters(pid)
-            if counters is None:
-                continue
-            key = (pid, counters[0])
-            live_keys.add(key)
-            current = counters[1:]
-            previous = self._descendants.get(key)
-            if previous is None or current != previous:
-                moved = True
-            self._descendants[key] = current
-        for stale in list(self._descendants):
-            if stale not in live_keys:
-                self._descendants.pop(stale, None)
-        return moved
+        return self._tree._sample()
 
     def _poll_files(self) -> bool:
         current = _watched_file_stamps(self._brain_dir)
@@ -290,16 +143,7 @@ class JobActivityMonitor:
         return self.last_activity
 
     def active_descendant_names(self) -> list[str]:
-        if self._job is None:
-            return []
-        names: list[str] = []
-        for pid in _job_pids(self._job):
-            if pid in self._baseline:
-                continue
-            name = _process_basename(pid)
-            if name and name not in names:
-                names.append(name)
-        return names
+        return self._tree.active_names()
 
     def diagnose(self) -> str:
         """Summarize still-living silent descendants and recent task-log tail before teardown."""

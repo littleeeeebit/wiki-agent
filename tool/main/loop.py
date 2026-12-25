@@ -876,8 +876,31 @@ def prepare_merge(path: Path, branch: str, preview: dict) -> None:
         raise ValueError(f"병합을 준비하지 못했다 — {specs.said(result)}")
 
 
+def _record_merge_repair(loop: Loop, repair_state: dict) -> None:
+    with specs._files:
+        fresh = specs.load(loop.repo, loop.sid)
+        if fresh is not None and (not loop.born or born(fresh) == loop.born):
+            specs.update(loop.repo, loop.sid, merge_repair=repair_state)
+
+
+def _merge_repair_committed(path: Path, preview: dict) -> str:
+    head = specs.sh(["git", "rev-parse", "HEAD"], path).stdout.strip()
+    if head and head != preview["head"] and not specs.sh(
+            ["git", "merge-base", "--is-ancestor", preview["base_oid"], head], path).returncode:
+        return head
+    return ""
+
+
+def _merge_repair_allowed(previous: dict, preview: dict, gemini: bool) -> bool:
+    if previous.get("base_oid") != preview["base_oid"]:
+        return True
+    # An old Gemini turn could not start the merge; an interrupted turn never produced a verdict.
+    return (gemini and not previous.get("prepared") and previous.get("head") == preview["head"]) or (
+        previous.get("status") == "interrupted")
+
+
 def resolve_merge(loop: Loop, spec: dict, repo: Path, path: Path, preview: dict, base: str) -> bool:
-    """One persisted repair per base tip; the resulting commit needs fresh review."""
+    """One persisted repair per base tip; interrupted attempts without a commit remain retryable."""
     reason = f"{base}와 병합 충돌 — 승인된 커밋을 그대로 머지할 수 없다"
     if verification.cloud(spec):
         verification.return_to_cloud(repo, spec, preview["head"], reason + "\n" + preview["detail"], ["merge/conflict"])
@@ -887,23 +910,24 @@ def resolve_merge(loop: Loop, spec: dict, repo: Path, path: Path, preview: dict,
     if spec.get("planning"):
         return stop(loop, loop.repo, loop.sid, Why.PREPARATION, reason + " — 계획 파일 충돌을 먼저 해결한다")
     gemini = deepseek.provider(work.for_spec(spec)["model"]) == "agy"
-    previous = spec.get("merge_repair") or {}
-    # An old Gemini turn could not even start the merge. Allow the host to start it once on the same head.
-    retry = gemini and not previous.get("prepared") and previous.get("head") == preview["head"]
-    if previous.get("base_oid") == preview["base_oid"] and not retry:
+    if not _merge_repair_allowed(spec.get("merge_repair") or {}, preview, gemini):
         return stop(loop, loop.repo, loop.sid, Why.GATE, reason + " — 한 번의 병합 수정 뒤에도 충돌이 남아 있다")
-    saved = change(loop, f"고치는 중 R{len(counted(spec)) + 1}", merge_repair=preview,
+    repair_state = {**preview, "status": "running"}
+    saved = change(loop, f"고치는 중 R{len(counted(spec)) + 1}", merge_repair=repair_state,
                    auto_merge_pending=False)
     if saved is None:
         return False
     if gemini:
         release = wait_hold(loop, path)
         if release is None:
+            _record_merge_repair(loop, {**repair_state, "status": "interrupted"})
             return False
         try:
             prepare_merge(path, specs.branch_of(saved), preview)
-            saved = change(loop, merge_repair={**preview, "prepared": True})
+            repair_state = {**repair_state, "prepared": True}
+            saved = change(loop, merge_repair=repair_state)
             if saved is None:
+                _record_merge_repair(loop, {**repair_state, "status": "interrupted"})
                 return False
         finally:
             release()
@@ -919,13 +943,24 @@ def resolve_merge(loop: Loop, spec: dict, repo: Path, path: Path, preview: dict,
               "Preserve both intended behaviors and any uncommitted user changes. Do not force-push, reset, "
               "drop either side wholesale, merge the PR, or claim the old review still applies. "
               "The server will run checks and request a fresh review.")
-    if told(loop, saved, path, prompt + report_request(saved)) is None:
+    try:
+        answer = told(loop, saved, path, prompt + report_request(saved))
+    except BaseException:
+        committed = _merge_repair_committed(path, preview)
+        status = {"status": "committed", "repaired_head": committed} if committed else {"status": "interrupted"}
+        _record_merge_repair(loop, {**repair_state, **status})
+        raise
+    if answer is None:
+        committed = _merge_repair_committed(path, preview)
+        status = {"status": "committed", "repaired_head": committed} if committed else {"status": "interrupted"}
+        _record_merge_repair(loop, {**repair_state, **status})
         return False
-    head = specs.sh(["git", "rev-parse", "HEAD"], path).stdout.strip()
-    if head == preview["head"] or specs.sh(
-            ["git", "merge-base", "--is-ancestor", preview["base_oid"], head], path).returncode:
+    committed = _merge_repair_committed(path, preview)
+    if not committed:
+        _record_merge_repair(loop, {**repair_state, "status": "failed"})
         return stop(loop, loop.repo, loop.sid, Why.GATE, "병합 수정 커밋에 대상 브랜치가 포함되지 않았다")
-    return refresh_report(loop, path, head)
+    _record_merge_repair(loop, {**repair_state, "status": "done", "repaired_head": committed})
+    return refresh_report(loop, path, committed)
 
 
 def wait_hold(loop: Loop, path: Path):
@@ -1646,7 +1681,8 @@ def cloud_shipped(loop: Loop, spec: dict, repo: Path, path: Path, head: str, bas
         chosen = specs.for_round(repo, path, spec, base)
         if not reusable(spec, head, chosen) or not gate_passed(spec, head):   # as `external_shipped`
             settings = verification.redaction(verification.local(repo), path)
-            verdict, check = specs.rounded(repo, path, spec, base, loop.halt, chosen=chosen)
+            with runtime.unbounded_gate_scope():
+                verdict, check = specs.rounded(repo, path, spec, base, loop.halt, chosen=chosen)
             verdict = {**verdict, **{k: verification.redact(verdict[k], settings) for k in ("reason", "tail")}}
             if specs.validate(loop.repo, loop.sid, loop.born, round=check) is None:
                 return False
@@ -1772,6 +1808,26 @@ def capture_adoption(loop, repo, path, spec, head, base, base_oid, paths):
     return spec, digest, challenge
 
 
+def _preflight_merge_conflict(loop: Loop, spec: dict, repo: Path, path: Path, pr: int):
+    """Read PR head and check mergeability outside `verification_scope`.
+
+    Returns `(head, base)` when clean and gated for this head, or a `bool` step outcome
+    when the loop should stop, retry, or resolve a merge conflict.
+    """
+    try:
+        head, base = review_read(spec, pr_head, repo, pr)
+        if (spec.get("gate") or {}).get("head") != head:
+            return True
+        preview = review_read(spec, merge_preview, path, head, base)
+    except specs.verify.TransientPending:
+        raise
+    except (OSError, ValueError, RuntimeError, subprocess.SubprocessError) as exc:
+        return stop(loop, loop.repo, loop.sid, Why.PREPARATION, str(exc))
+    if not preview["ok"]:
+        return resolve_merge(loop, spec, repo, path, preview, base)
+    return head, base
+
+
 def stepped(loop: Loop) -> bool:
     spec = specs.load(loop.repo, loop.sid)
     if spec is None or loop.halt.is_set() or not LOOPING.fullmatch(spec["state"]):
@@ -1825,17 +1881,16 @@ def stepped(loop: Loop) -> bool:
         if pending is not None:
             return pending
         spec = specs.load(loop.repo, loop.sid)
+    # Resolve merge conflicts outside the bounded inspection budget so long conflict repairs are never cut.
+    ready = _preflight_merge_conflict(loop, spec, repo, path, pr)
+    if isinstance(ready, bool):
+        return ready
+    head, base = ready
     seconds = min(runtime.LOCAL_SECONDS, max(0, spec["local_verification"]["deadline_at"] - time.time())) if verification.cloud(spec) else runtime.LOCAL_SECONDS
     inspection_budget = Budget(seconds=seconds, calls=None, candidates=0, cancel=loop.halt)
     with runtime.verification_scope(loop.halt, budget=inspection_budget):
         from . import review_inspection
         try:
-            head, base = review_read(spec, pr_head, repo, pr)
-            if (spec.get("gate") or {}).get("head") != head:
-                return True
-            preview = review_read(spec, merge_preview, path, head, base)
-            if not preview["ok"]:
-                return resolve_merge(loop, spec, repo, path, preview, base)
             if verification.cloud(spec):
                 problem = verification.proven(repo, path, spec, head, specs.current_merge_base(path, base, head))
                 if problem:
@@ -2944,40 +2999,65 @@ def check_skip_merge(repo, path, spec, allowed):
         raise HTTPException(409, why)
 
 
+def _recover_missing_final_proof(repo: Path, spec: dict, head: str, exc: Exception) -> str:
+    """Mark a stale local final proof pending so the merge automatically re-verifies instead of deadlocking at 409."""
+    sid = spec["id"]
+    reason = str(exc)
+    with specs._files:
+        current = specs.load(repo.name, sid)
+        if (current and born(current) == born(spec) and current["state"] == "머지 가능"
+                and current["rev"] == spec["rev"]):
+            specs.save(specs.moved(current, "리뷰 대기", merge_request=None, stopped=None, continued=time.time()))
+            specs.validate(repo.name, sid, born(spec), final={
+                "head": head, "ok": False, "pending": True, "finished_at": None, "reason": reason,
+            })
+            specs.merge_progress(repo.name, sid, f"{reason} — 최종 검사를 자동으로 다시 시작합니다"[:300], "waiting_review")
+    return f"최종 검증 결과 확인 실패 — {reason} — 최종 검사를 자동으로 다시 시작합니다"
+
+
 def submit_merge(repo: Path, path: Path, spec: dict, allowed: dict, base: str, skip_ci=False) -> dict:
     sid, n = spec["id"], spec["pr"]["number"]
     release = hold(work._busy, _lock, str(path), "작업이 끝난 뒤 머지를 요청하세요", kind="turn")
+    reverify = ""
     try:
         if not skip_ci and (spec.get("validation") or {}).get("final", {}).get("verification"):
+            expected = spec["validation"]["final"]["verification"]
             try:
-                specs.verify.confirm(repo, path, base, specs.local_required(repo, spec), spec["validation"]["final"]["verification"],
+                specs.verify.confirm(repo, path, base, specs.local_required(repo, spec), expected,
                                      local_only=bool(review_contract.preservation_command(spec)))
             except (RuntimeError, ValueError, OSError, subprocess.SubprocessError) as exc:
-                if isinstance(exc, specs.verify.TransientPending) and spec["validation"]["final"]["verification"].get("backend") == "ci":
+                if isinstance(exc, specs.verify.TransientPending) and expected.get("backend") == "ci":
                     defer_ci(repo, spec, exc)
-                raise HTTPException(409, f"최종 검증 결과 확인 실패 — {exc}") from exc
-        clean_approved_head(path, allowed["head"])
-        if skip_ci:
-            check_merge_request(repo, spec, allowed["head"])
-        # A work agent may open its PR as a draft, which GitHub refuses to
-        # merge. The person's merge click is the request to take it out of draft.
-        try:
-            draft = gh_json(repo, ["pr", "view", str(n), "--json", "isDraft"]).get("isDraft")
-        except (RuntimeError, ValueError) as exc:
-            raise HTTPException(502, str(exc)) from exc
-        if draft:
-            specs.merge_progress(repo.name, sid, "드래프트 PR 을 리뷰 준비 상태로 바꾸는 중")
-            ready = specs.sh(["gh", "pr", "ready", str(n)], repo, 60)
-            if ready.returncode:
-                raise HTTPException(409, f"드래프트 PR 을 준비 상태로 바꾸지 못했다 — {specs.said(ready)}")
-        specs.merge_progress(repo.name, sid, "GitHub에 squash 머지 요청 중")
-        done = specs.sh(["gh", "pr", "merge", str(n), "--squash", "--match-head-commit", allowed["head"]], repo, 120)
-        if not done.returncode:
-            with specs._files:
-                spec = specs.load(repo.name, sid)
-                specs.save(specs.moved(spec, "머지 대기", merge_request=None, stopped=None))
+                if isinstance(exc, specs.verify.ProofMismatch) and expected.get("backend") == "local" and not verification.cloud(spec):
+                    reverify = _recover_missing_final_proof(repo, spec, allowed["head"], exc)
+                else:
+                    raise HTTPException(409, f"최종 검증 결과 확인 실패 — {exc}") from exc
+        if not reverify:
+            clean_approved_head(path, allowed["head"])
+            if skip_ci:
+                check_merge_request(repo, spec, allowed["head"])
+            # A work agent may open its PR as a draft, which GitHub refuses to
+            # merge. The person's merge click is the request to take it out of draft.
+            try:
+                draft = gh_json(repo, ["pr", "view", str(n), "--json", "isDraft"]).get("isDraft")
+            except (RuntimeError, ValueError) as exc:
+                raise HTTPException(502, str(exc)) from exc
+            if draft:
+                specs.merge_progress(repo.name, sid, "드래프트 PR 을 리뷰 준비 상태로 바꾸는 중")
+                ready = specs.sh(["gh", "pr", "ready", str(n)], repo, 60)
+                if ready.returncode:
+                    raise HTTPException(409, f"드래프트 PR 을 준비 상태로 바꾸지 못했다 — {specs.said(ready)}")
+            specs.merge_progress(repo.name, sid, "GitHub에 squash 머지 요청 중")
+            done = specs.sh(["gh", "pr", "merge", str(n), "--squash", "--match-head-commit", allowed["head"]], repo, 120)
+            if not done.returncode:
+                with specs._files:
+                    spec = specs.load(repo.name, sid)
+                    specs.save(specs.moved(spec, "머지 대기", merge_request=None, stopped=None))
     finally:
         release()
+    if reverify:
+        kick(repo.name, sid)
+        raise HTTPException(409, reverify)
     if done.returncode:
         rejected_merge(repo, path, spec, allowed, base, done)
     specs.merge_progress(repo.name, sid, "GitHub 실제 머지 결과 확인 중", "queued")

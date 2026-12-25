@@ -207,6 +207,43 @@ setTimeout(() => process.exit(0), 180);
     assert 'wiki-dsh-activity ["root-1","job_output"]' in lines
 
 
+def test_deepseek_guard_resets_silence_window_on_growth_past_silent_cap():
+    guard_path = Path(__file__).resolve().parent / "agent" / "deepseek_guard.mjs"
+    script = f"""
+import {{ apply }} from {json.dumps(guard_path.as_uri())};
+const listeners = new Map();
+let totalBytes = 10;
+const jobs = {{
+  get: (jobId, sid) => ({{ id: jobId, status: 'running', output: {{ total: totalBytes }} }}),
+  list: (sid) => [],
+}};
+const ctx = {{
+  on: (event, fn) => listeners.set(event, fn),
+  get: (name) => name === 'jobs' ? jobs : {{ resolve: () => ({{ timeoutMs: 220 }}) }},
+  provide: () => {{}},
+  effect: () => {{}},
+}};
+process.env.WIKI_DSH_IDLE_MS = '80';
+process.env.WIKI_DSH_POLICY = JSON.stringify({{ root: '.', allow: [], relay: 'http://127.0.0.1:1', mode: 'read-only', workspace: '.', isolated: false }});
+apply(ctx);
+const onEvent = listeners.get('session/event');
+onEvent({{ header: {{ id: 'root-1' }} }}, {{
+  type: 'tool/call',
+  data: {{ callId: 'c-long', name: 'job_output', arguments: JSON.stringify({{ job_id: 'j-long', wait: true, timeout_ms: 140 }}) }}
+}});
+// Keep growing output past the initial 140 ms silence cap.
+setTimeout(() => {{ totalBytes = 20; }}, 60);
+setTimeout(() => {{ totalBytes = 35; }}, 120);
+setTimeout(() => {{ totalBytes = 50; }}, 180);
+// Now stay quiet well past 140 ms so the pulse must eventually stop after silence, not total wall time.
+setTimeout(() => process.exit(0), 500);
+"""
+    done = subprocess.run(["node", "--input-type=module", "-e", script], capture_output=True, text=True, timeout=10, check=True)
+    pulses = [line.strip() for line in done.stderr.splitlines() if line.strip() == 'wiki-dsh-running ["root-1","c-long"]']
+    # With 40 ms interval: growth at 60/120/180 ms keeps pulsing past 200 ms, so > 4 pulses; then stops before 500 ms (< 11 pulses).
+    assert 5 <= len(pulses) <= 10, f"expected silence-window pulse reset, got {len(pulses)} pulses: {done.stderr!r}"
+
+
 def test_recover_stalls_resets_budget_on_progress_and_stops_on_zero_progress_or_identical_deadlock():
     # 1. Intermittent stalls WITH progress between them recover across 4 stalls (> MAX_ZERO_PROGRESS_STALLS).
     seen_prompts = []

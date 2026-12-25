@@ -3888,3 +3888,150 @@ def test_transient_review_errors_preserve_the_cell_and_session(world, monkeypatc
         assert result["stopped"]["reason"] == loop.Why.EXTERNAL.value
     if case == "format":
         assert json.loads((folder / "session.json").read_bytes())["session_id"] == Reviewer.made[0].session_id
+
+
+def test_resolve_merge_not_killed_by_local_verification_deadline(world, monkeypatch):
+    spec = pr_spec(world, "merge-past-deadline", 7, file="collision.txt")
+    conflicting_base(world)
+    monkeypatch.setattr(loop.runtime, "LOCAL_SECONDS", 0.15)
+    budget_in_worker = []
+    budget_in_resolve = []
+    real_told = loop.told
+
+    def slow_resolve(path, halt):
+        budget_in_worker.append(loop.runtime.verification_budget.get())
+        time.sleep(0.35)
+        monkeypatch.setattr(loop.runtime, "LOCAL_SECONDS", 60.0)
+        return integrate_conflict(path, halt)
+
+    def capture_budget(loop_, saved, path, prompt):
+        budget_in_resolve.append(loop.runtime.verification_budget.get())
+        return real_told(loop_, saved, path, prompt)
+
+    Worker.replies = [slow_resolve]
+    with patch.object(loop, "told", side_effect=capture_budget):
+        fresh = looped(spec["id"])
+    assert budget_in_resolve and all(b is None for b in budget_in_resolve)
+    assert budget_in_worker == [None]
+    assert fresh["state"] == "머지 가능", fresh.get("stopped")
+    assert fresh["merge_repair"]["status"] == "done"
+
+
+def test_interrupted_merge_repair_can_retry_and_committed_unpushed_resumes(world):
+    # Case A: interrupted with no commit leaves merge_repair retryable.
+    spec = pr_spec(world, "merge-retry-after-interrupt", 7, file="collision.txt")
+    conflicting_base(world)
+
+    def interrupt_without_commit(loop_, saved, path, prompt):
+        loop.stop(loop_, loop_.repo, loop_.sid, loop.Why.PERSON, "interrupted")
+        return None
+
+    with patch.object(loop, "told", side_effect=interrupt_without_commit):
+        paused = looped(spec["id"])
+    assert paused["merge_repair"]["status"] == "interrupted"
+    Worker.replies = [integrate_conflict]
+    done = looped(spec["id"])
+    assert done["state"] == "머지 가능", done.get("stopped")
+
+    # Case B: committed locally without push resumes cleanly through the round gate.
+    spec2 = pr_spec(world, "merge-committed-unpushed", 8, file="collision2.txt")
+    tip = conflicting_base(world, "collision2.txt")
+    path2 = Path(spec2["worktree"])
+
+    def commit_without_push(loop_, saved, path, prompt):
+        git_command(["git", "merge", "--no-commit", "-X", "ours", tip], path)
+        (path / "collision2.txt").write_text("upstream behavior\ntask behavior\n", encoding="utf-8")
+        git(path, "add", "collision2.txt")
+        git(path, "commit", "-m", "Integrate both behaviors")
+        loop.stop(loop_, loop_.repo, loop_.sid, loop.Why.PERSON, "interrupted")
+        return None
+
+    with patch.object(loop, "told", side_effect=commit_without_push):
+        interrupted = looped(spec2["id"])
+    assert interrupted["merge_repair"]["status"] == "committed"
+    resumed = looped(spec2["id"])
+    assert resumed["state"] == "머지 가능", resumed.get("stopped")
+    assert world.hub.head(8) == git(path2, "rev-parse", "HEAD")
+
+
+def test_merge_succeeds_after_untracked_harvested_memory_and_raw_md_change(world):
+    spec = pr_spec(world, "merge-harvested-safe", 7)
+    path = Path(spec["worktree"])
+    (path / "verification.toml").write_text(
+        '[verification]\nmode = "local"\nround = "ok"\nlocal = "ok"\n', encoding="utf-8")
+    head = commit(path, "add policy")
+    git(path, "push", "origin", specs.branch_of(spec))
+    world.hub.prs[7]["headRefOid"] = head
+    specs.update("proj", spec["id"], pr={**spec["pr"], "head": head})
+    with patch.object(specs, "judge", lambda p, cmds, halt, noted=lambda t: None, **kw: {
+        "ok": True, "reason": "", "cmd": " && ".join(cmds), "commands": cmds, "code": 0,
+        "tail": "", "head": git(p, "rev-parse", "HEAD"), "ts": time.time(), "elapsed_seconds": 0.1,
+    }):
+        ready = looped(spec["id"])
+        assert ready["state"] == "머지 가능", ready.get("stopped")
+        (path / ".wiki" / "memory").mkdir(parents=True, exist_ok=True)
+        (path / ".wiki" / "decisions").mkdir(parents=True, exist_ok=True)
+        (path / ".wiki" / "memory" / "2026-12-25-next.raw.md").write_text(
+            "# Raw\n\n**PR #22** **PR #23** **PR #40**\n", encoding="utf-8")
+        (path / ".wiki" / "decisions" / "2026-12-25-001.md").write_text(
+            "# Note\n\n**one** **two** **three**\n", encoding="utf-8")
+        res = client().post(f"/api/specs/{spec['id']}/merge", json={"head": head})
+        assert res.status_code == 200, res.text
+
+
+def test_merge_proof_mismatch_auto_recovers_instead_of_permanent_409_deadlock(world):
+    spec = pr_spec(world, "merge-proof-recover", 7)
+    path = Path(spec["worktree"])
+    (path / "verification.toml").write_text(
+        '[verification]\nmode = "local"\nround = "ok"\nlocal = "ok"\n', encoding="utf-8")
+    head = commit(path, "add policy")
+    git(path, "push", "origin", specs.branch_of(spec))
+    world.hub.prs[7]["headRefOid"] = head
+    specs.update("proj", spec["id"], pr={**spec["pr"], "head": head})
+    with patch.object(specs, "judge", lambda p, cmds, halt, noted=lambda t: None, **kw: {
+        "ok": True, "reason": "", "cmd": " && ".join(cmds), "commands": cmds, "code": 0,
+        "tail": "", "head": git(p, "rev-parse", "HEAD"), "ts": time.time(), "elapsed_seconds": 0.1,
+    }):
+        ready = looped(spec["id"])
+        assert ready["state"] == "머지 가능", ready.get("stopped")
+        # Plain Pending (e.g. lock contention from another final run) must not trigger recovery.
+        with patch.object(specs.verify, "confirm", side_effect=specs.verify.Pending(
+                "이 저장소의 다른 최종 검증이 진행 중입니다")), patch.object(loop, "kick") as not_kicked:
+            busy = client().post(f"/api/specs/{spec['id']}/merge", json={"head": head})
+        assert busy.status_code == 409
+        not_kicked.assert_not_called()
+        assert specs.load("proj", spec["id"])["state"] == "머지 가능"
+
+        # Remove the local receipt file to trigger a real confirm() ProofMismatch.
+        common = Path(git(path, "rev-parse", "--path-format=absolute", "--git-common-dir"))
+        for receipt in common.glob("wiki-verification-*.json"):
+            receipt.unlink()
+        with patch.object(loop, "kick") as kicked:
+            res = client().post(f"/api/specs/{spec['id']}/merge", json={"head": head})
+        assert res.status_code == 409 and "최종 검사를 자동으로 다시 시작합니다" in res.json()["detail"]
+        kicked.assert_called_once_with("proj", spec["id"])
+        after = specs.load("proj", spec["id"])
+        assert after["state"] == "리뷰 대기"
+        final = after["validation"]["final"]
+        assert final["head"] == head and final["ok"] is False and final["pending"] is True
+        assert after.get("continued")
+
+        # The kicked re-verification reaches mergeable state again.
+        recovered = looped(spec["id"])
+        assert recovered["state"] == "머지 가능", recovered.get("stopped")
+
+        # A stale incomplete receipt on disk also auto-recovers via final_retry() and merges cleanly.
+        receipts = list(common.glob("wiki-verification-*.json"))
+        assert len(receipts) == 1
+        data = json.loads(receipts[0].read_text(encoding="utf-8"))
+        data["status"] = "incomplete"
+        data.pop("proof", None)
+        receipts[0].write_text(json.dumps(data, ensure_ascii=False), encoding="utf-8")
+        with patch.object(loop, "kick") as kicked_stale:
+            stale = client().post(f"/api/specs/{spec['id']}/merge", json={"head": head})
+        assert stale.status_code == 409 and "최종 검사를 자동으로 다시 시작합니다" in stale.json()["detail"]
+        kicked_stale.assert_called_once_with("proj", spec["id"])
+        retried = looped(spec["id"])
+        assert retried["state"] == "머지 가능", retried.get("stopped")
+        merged = client().post(f"/api/specs/{spec['id']}/merge", json={"head": head})
+        assert merged.status_code == 200, merged.text

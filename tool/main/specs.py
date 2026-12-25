@@ -1298,7 +1298,8 @@ def kill(proc: subprocess.Popen) -> None:
 
 def gate(cmd: str, cwd: Path, halt: threading.Event, env: dict | None = None, *, timeout: float | None = None,
          owned_jobs: list | None = None, argv: list[str] | None = None, idle: float | None = None,
-         hide: dict[str, str] | None = None, log: Path | None = None, stalled=None, service=None) -> tuple[int | None, str, str]:
+         hide: dict[str, str] | None = None, log: Path | None = None, stalled=None, service=None,
+         extend_on_activity: bool = False, diagnostics: dict | None = None) -> tuple[int | None, str, str]:
     """Run the adapter's shell command as `(code, output, cut reason)`; `idle` replaces runtime's quiet limit.
     Check cancellation and the deadline during and after it. The output shows no `hide` value; `log` keeps it."""
 
@@ -1310,13 +1311,30 @@ def gate(cmd: str, cwd: Path, halt: threading.Event, env: dict | None = None, *,
         scratch = Path(env.get("TEMP") or tempfile.gettempdir()) / "wiki-agent-gate"
         scratch.mkdir(exist_ok=True)
         env["TMPDIR"] = env["TEMP"] = env["TMP"] = str(scratch)
-    direct = {k: v for k, v in dict(argv=argv, idle=idle, hide=hide, log=log, stalled=stalled, service=service).items() if v is not None}
+    direct = {k: v for k, v in dict(argv=argv, idle=idle, hide=hide, log=log, stalled=stalled, service=service,
+                                    diagnostics=diagnostics).items() if v is not None}
+    if extend_on_activity:
+        direct["extend_on_activity"] = True
     return runtime.gate(cmd, cwd, halt, env, GATE_SECONDS if timeout is None else timeout, owned_jobs, kill, **direct)
+
+
+def _judge_options(argv: list[str] | None, timeout: float | None, extend_on_activity: bool | None) -> dict:
+    extra = {"argv": argv} if argv is not None else {}
+    if (timeout is None) if extend_on_activity is None else extend_on_activity:
+        extra["extend_on_activity"] = True
+    return extra
+
+
+def _judge_tail(out: str, cut: str, diag: dict) -> str:
+    lines = out.splitlines()[-TAIL:]
+    if cut == runtime.STUCK and diag.get("processes"):
+        lines.append("멈춘 시점 활성 프로세스(CPU/I/O 무진전): " + ", ".join(diag["processes"]))
+    return "\n".join(lines)
 
 
 def judge(path: Path, cmds: list[str], halt: threading.Event, noted=lambda text: None, env: dict | None = None,
           *, timeout: float | None = None, argv: list[str] | None = None, expect: str | None = None,
-          hide: dict[str, str] | None = None) -> dict:
+          hide: dict[str, str] | None = None, extend_on_activity: bool | None = None) -> dict:
     """Check a clean HEAD, `expect`'s commit when named, with one shared command deadline, stopping on failure.
     HEAD and status are read before and after: commands that change either fail. Reports and rounds pass here."""
 
@@ -1332,11 +1350,12 @@ def judge(path: Path, cmds: list[str], halt: threading.Event, noted=lambda text:
             "커밋 안 된 변경" if not before.returncode else before.stdout.strip()[3:]
         return {"ok": False, "reason": reason, "cmd": cmd, "commands": cmds, "code": None, "tail": before.stdout.strip(),
                 "head": head, "ts": time.time()}
-    code, out, cut = None, "", ""
+    code, out, cut, diag = None, "", "", {}
+    extra = _judge_options(argv, timeout, extend_on_activity)
     for one in cmds:
         noted(f"게이트 · {one}")
-        direct = {"argv": argv} if argv is not None else {}
-        code, out, cut = gate(one, path, halt, env=env, timeout=deadline - time.monotonic(), hide=hide, **direct)
+        code, out, cut = gate(one, path, halt, env=env, timeout=deadline - time.monotonic(), hide=hide,
+                              diagnostics=diag, **extra)
         if code != 0:
             break
     moved = "게이트가 HEAD 를 바꿨다" if sh(["git", "rev-parse", "HEAD"], path).stdout.strip() != head else \
@@ -1344,7 +1363,7 @@ def judge(path: Path, cmds: list[str], halt: threading.Event, noted=lambda text:
     ok = code == 0 and not moved
     reason = "" if ok else cut or (f"게이트가 {code} 로 끝났다" if code != 0 else moved)
     return {"ok": ok, "reason": reason, "cmd": cmd, "commands": cmds, "code": code,
-            "tail": "\n".join(out.splitlines()[-TAIL:]), "head": head, "ts": time.time(),
+            "tail": _judge_tail(out, cut, diag), "head": head, "ts": time.time(),
             "elapsed_seconds": round(time.monotonic() - started, 3)}
 
 
