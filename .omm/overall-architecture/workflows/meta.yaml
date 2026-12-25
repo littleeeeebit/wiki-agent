@@ -9,7 +9,10 @@ children:
   - git
   - oneshot
   - planning
+  - refactor
+  - release
   - review
   - specification
+  - ui-improve
   - verification
 parentPath: []

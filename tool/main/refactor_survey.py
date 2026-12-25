@@ -531,17 +531,12 @@ def said(w, run: dict, phase: str, text: str, system: str) -> str:
 def omm(w, run: dict, path: Path) -> str:
     """What the map turn is told about `.omm/`: where it is, what it holds, how stale it is."""
 
-    folder = path / ".omm" if (path / ".omm").is_dir() else w.repo / ".omm" if (w.repo / ".omm").is_dir() else None
-    if folder is None:
+    target = path if (path / ".omm").is_dir() else w.repo if (w.repo / ".omm").is_dir() else None
+    if target is None:
         return "There is no `.omm/` structure document: analyse the code alone and set `omm.used` to false."
-    nodes = sorted(p.relative_to(folder).as_posix() for p in folder.rglob("*") if p.is_dir())[:200]
-    last = specs.sh(["git", "log", "-1", "--format=%H", "--", ".omm"], w.repo).stdout.strip()
-    changed = specs.sh(["git", "diff", "--name-only", last, run["base"], "--", ".", ":(exclude).omm"],
-                       w.repo).stdout.split() if last else []
-    since = (f"Files changed in code since `.omm` was last committed ({last[:12]}): "
-             + (", ".join(changed[:300]) or "none")) if last else "`.omm` is not committed; its age is unknown."
-    return (f"A `.omm/` structure document is at `{folder}` (read it with absolute paths). Nodes: "
-            f"{', '.join(nodes) or 'none'}.\n{since}\nCheck it against the code; the code wins.")
+    return (f"A `.omm/` structure document is at `{target / '.omm'}` (read specific subtree nodes with absolute paths).\n"
+            + omm_header.summary_header(target, base=run["base"])
+            + "\nCheck it against the code; the code wins.")
 
 
 def mapped(w, run: dict) -> dict:
@@ -762,4 +757,4 @@ def rechecked(w, run: dict) -> dict:
 PHASES = {"baseline": baselined, "map": mapped, "pipelines": explained, "integrate": integrated, "recheck": rechecked}
 
 # Last: `refactor` builds its phase table from `PHASES` at import, and `specs` leads back to `refactor`.
-from . import handoff, refactor, specs, work  # noqa: E402
+from . import handoff, omm_header, refactor, specs, work  # noqa: E402

@@ -39,7 +39,7 @@ from .agent_session import ChatSession
 from common import indexes
 from common.budget import Budget, Cancelled, Exhausted
 
-from . import channels, loop, prerequisite_review, runtime, specs, work
+from . import channels, loop, omm_header, prerequisite_review, runtime, specs, work
 from .query import ROOT, _lock, current_repo, hold
 
 PROMPT = (ROOT / "tool/prompts/plan-planner.md").read_text(encoding="utf-8")
@@ -566,6 +566,11 @@ def web_problem(failed: bool) -> str:
             "이 턴에서 웹 검색·가져오기 기록을 확인하지 못했습니다")
 
 
+def _steer_compaction_omm(ev, chat, path: Path) -> None:
+    if ev.kind == "compaction" and ev.meta.get("phase") == "completed":
+        omm_header.steer_due(chat, path)
+
+
 def consume(path: Path, run: work.Run, text: str) -> tuple[str, str, dict, int, int]:
     """Stream and record one turn, returning (final, failed, meta, tools, web).
     Omit its CLI session id from history so future worktree sessions cannot resume it."""
@@ -574,6 +579,7 @@ def consume(path: Path, run: work.Run, text: str) -> tuple[str, str, dict, int, 
     web_failed = False
     try:
         for ev in run.chat.say(text, run.halt):
+            _steer_compaction_omm(ev, run.chat, path)
             if ev.kind == "tool":
                 tools += 1
                 info = ev.meta or {}
@@ -661,6 +667,7 @@ class Worker:
             role = spec["planning"]["roles"]["planner"]
             self.chat = ChatSession(path, tools=PLANNER_TOOLS, system=PROMPT, model=role["model"],
                                     effort=role["effort"])
+            omm_header.mark_due(self.chat)
             planned(self.repo, self.sid, sessions={**spec["planning"].get("sessions", {}), "planner": {
                 "cell": self.chat.id, "model": role["model"], "effort": role["effort"], "tools": PLANNER_TOOLS}})
         return self.chat
@@ -699,7 +706,7 @@ class Worker:
             timer.daemon = True
             timer.start()
         try:
-            final, failed, meta, tools, web = consume(path, run, text)
+            final, failed, meta, tools, web = consume(path, run, omm_header.attach_due(chat, path, text))
         except BaseException:
             # Sent, and whatever broke after it, its usage was never charged: unknown, never zero.
             self.unknown = True
@@ -1153,12 +1160,15 @@ def revise(lp, spec: dict, path: Path, text: str) -> str | None:
         return None
     role = spec["planning"]["roles"]["reviser"]
     chat = ChatSession(path, tools=REVISER_TOOLS, system=REVISER_PROMPT, model=role["model"], effort=role["effort"])
+    omm_header.mark_due(chat)
     try:
         run = lp.run = opened(path, chat)
         if lp.halt.is_set():
             run.halt.set()
         root = spec["artifact_root"]
-        final, failed, meta, _, _ = consume(path, run, f"{text}\n\nThe plan's documents are under `{root}/`.")
+        header = omm_header.take_due(chat, path)
+        sent = f"{text}\n\n{header}" if header else text
+        final, failed, meta, _, _ = consume(path, run, f"{sent}\n\nThe plan's documents are under `{root}/`.")
         if lp.halt.is_set():
             return None
         if run.halt.is_set():   # stopped on its own (`/api/work/stop`): writes nothing, and the step stops the loop

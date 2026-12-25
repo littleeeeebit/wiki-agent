@@ -721,7 +721,7 @@ def test_evidence_major_fails_auto_measurement_and_leads_repair_and_review(watch
 
 @pytest.mark.parametrize("cause", ["crash", "episode"])
 def test_missing_watch_output_never_hides_script_crashes_or_prior_episode_failures(watching, cause):
-    def failed_episode(repo, plan, current, tree, raw, env, halt, hide, how, record, holder=None):
+    def failed_episode(repo, plan, current, tree, raw, env, halt, hide, how, record, holder=None, *, spec=None):
         eid = plan["episodes"][0]["id"]
         record.update({"from": eid, "episodes": [{"id": eid, "ok": False}] if cause == "episode" else []})
         (raw / "report.json").write_text(json.dumps({"metrics": {"total_ok": cause != "episode"}}), encoding="utf-8")

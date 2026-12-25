@@ -29,7 +29,7 @@ from common import masked, swap, worktree_home
 from common.paths import DATA, RAW, RESOURCES
 from workspace import TASK, create
 
-from . import channels, connect, oneshot_android, oneshot_lost, oneshot_slice, prerequisite_review, runtime, specs
+from . import channels, connect, omm_header, oneshot_android, oneshot_lost, oneshot_slice, prerequisite_review, runtime, specs
 from . import oneshot_owner_files as owner_files
 from .oneshot_files import as_planned, git, planned, tracked  # noqa: F401 — `tracked` is read by tests
 from .oneshot_kept import Journal, answer_kept, strict
@@ -277,6 +277,7 @@ def ask(store: Store, role: str, system: str, text: str, where: Path | None = No
                      name=f"oneshot-beat-{store.key}").start()
     if halt is not None:
         threading.Thread(target=cutter, args=(chat, halt, ended), daemon=True, name=f"oneshot-cut-{store.key}").start()
+    text = omm_header.attach_present(where, text)
     try:
         for ev in chat.say(text, halt or runtime.stopping, images, **({"audio": audio} if audio else {})):
             if (ev.meta or {}).get("tool") == "busy":   # the host waits on the provider: shown, not movement
@@ -430,7 +431,7 @@ def turned(rid: str | Store, role: str, system: str, text: str, name: str, check
     store = rid if isinstance(rid, Store) else run_store(rid)
     retry, where_kept, before, fixing = "", "", "", None
     from . import oneshot_switch   # it imports this module
-    lead = oneshot_switch.lead(store, role)   # the record a model taking over starts from, once (plan 21a)
+    lead = oneshot_switch.lead(store, role, include_omm=not omm_header.has_header(text))   # the record a model taking over starts from, once (plan 21a)
     if role in KEPT_ROLES:   # a refused spec or design answer is never thrown away: checked again first, with no call
         kept = store.get().get("pending_answer") or adopted(store, role, name, text)
         if kept.get("role") == role and kept.get("name") == name:

@@ -5,6 +5,9 @@ planning["Research-backed planner\ntool/main/planning.py"]
 review["Explicit review loop\ntool/main/loop.py"]
 verification["Cloud local verification\ntool/main/verification.py"]
 git["Checkout and branch operations\ntool/workspace/worktrees.py"]
+refactor["Purpose-mode refactoring\ntool/main/refactor.py"]
+ui-improve["UI diagnosis and candidates\ntool/main/ui_improve.py"]
+release["Pinned build and publish\ntool/main/release.py"]
 specification -->|"Start creates a task branch and sends the accepted specification"| execution
 specification -->|"fork creates or activates the task checkout"| git
 execution -->|"Completed final text supplies spec-update or done-report blocks"| specification
@@ -13,3 +16,6 @@ review -->|"An explicit Review Loop request attaches a PR and persists rounds"| 
 review -->|"Denied local rounds send findings to the implementation session"| execution
 review -->|"Cloud PRs require local runtime receipts before independent review"| verification
 review -->|"PR adoption and merge cleanup verify checkout and ref ownership"| git
+refactor -->|"Survey writes unstarted spec cards enforced by refactor_run"| specification
+ui-improve -->|"Accepted candidate creates a ui_adoption task"| specification
+release -->|"Source build failure opens a pinned repair task"| specification

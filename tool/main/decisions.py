@@ -40,7 +40,7 @@ from common.paths import RAW
 from session_state import run as git
 from wiki import adapter_path
 
-from . import knowledge, memory, tracing
+from . import knowledge, memory, omm_header, tracing
 from .query import ROOT
 
 PROPOSAL = "action-proposal/1"
@@ -657,11 +657,18 @@ def start_turn(path: Path, run, text: str) -> tuple[str | None, str, str]:
         found, ids = gathered(pick, spec["goal"], repo,
                               json.dumps({k: spec[k] for k in ("goal", "done", "out")}, ensure_ascii=False))
         note(run, f"근거 {len(ids)}건을 첫 턴에 붙였다" if ids else "근거 없음 — 명세대로 보낸다")
-        return (f"{text}\n\n{found}" if found else text), "", "done"
+        out = f"{text}\n\n{found}" if found else text
+        return _attach_start_omm(run.chat, path, spec, out), "", "done"
     if pick.record is not None:
         note(run, f"Jev · 명세대로 바로 보낸다 ({how})")
     pick.done("executed")
-    return text, "", "done"
+    return _attach_start_omm(run.chat, path, spec, text), "", "done"
+
+
+def _attach_start_omm(chat, path: Path, spec: dict, text: str) -> str:
+    touched = (spec.get("refactor") or {}).get("files") or None
+    header = omm_header.take_due(chat, path, touched=touched, turn_one=True)
+    return f"{text}\n\n{header}" if header else text
 
 
 # -- specs.check ------------------------------------------------------------
@@ -803,11 +810,14 @@ def fix_turn(loop, spec: dict, repo: Path, path: Path, n: int, head: str, findin
                   cfg=hosted(repo, (spec.get("cell") or {}).get("model")))
     if pick.candidate is None:
         return None
+    touched = [f.get("file", "") for f in findings if isinstance(f, dict) and f.get("file")]
+    header = omm_header.summary_header(path, touched=touched)
     if pick.operation == "retrieve_evidence" and findings:
         found, _ = gathered(pick, "\n".join(f["head"] for f in findings), repo)
-        return f"{text}\n\n{found}" if found else text
+        body = f"{text}\n\n{found}" if found else text
+        return f"{body}\n\n{header}"
     pick.done("executed")
-    return text
+    return f"{text}\n\n{header}"
 
 
 # -- specs.candidates -------------------------------------------------------

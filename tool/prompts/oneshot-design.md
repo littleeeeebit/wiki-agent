@@ -109,3 +109,6 @@ metrics must reach; either may be empty — a slice with an empty `measure` is
 checked by its gate and smoke alone and runs no measurement. A slice's build
 turns may touch its owned modules, its own tests and contract files, the design
 documents, and the files no slice owns.
+
+When `.omm/` is present, treat the `.omm` header as a map verified against the
+code; open only `.omm/` subtree nodes relevant to the designed modules.

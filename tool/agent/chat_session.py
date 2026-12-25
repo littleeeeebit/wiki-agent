@@ -365,6 +365,8 @@ class ChatSession(AntigravitySession, DeepSeekSession):
         self._quota_error = ""
         self._quota_lock = threading.Lock()
         self._compacting = False
+        # Structural boundary flag (fresh/resumed/switched/compacted): never mutates `self.system`.
+        self._omm_due = bool(resume)
 
     def status(self) -> dict:
         """Connection timing and provider usage, without login identifiers."""
@@ -736,6 +738,7 @@ class ChatSession(AntigravitySession, DeepSeekSession):
                 if not any(mark in message for mark in NO_THREAD):
                     raise
                 self._lost = self._resume
+                self._omm_due = True
         if result is None:
             if self.source_only and self.tools:
                 params["dynamicTools"] = read_tools.dynamic_specs(self)
@@ -981,6 +984,8 @@ class ChatSession(AntigravitySession, DeepSeekSession):
             self.session_id, self.quota, self._quota_error = None, [], ""
             self._quota_at = self._quota_poll_at = _NEVER_POLLED
             self.usage, self._resume, self._lost = {}, None, None
+        if model != self.model:
+            self._omm_due = True
         self.model = model
         self.model_name = self.model or ""
         self.effort = effort or None
@@ -1366,6 +1371,14 @@ class ChatSession(AntigravitySession, DeepSeekSession):
             except queue.Empty:
                 continue
 
+    def _sync_compaction(self, started: bool) -> None:
+        self._compacting = started
+        if not started:
+            self._omm_due = True
+
+    def _finish_compaction(self) -> None:
+        self._sync_compaction(False)
+
     def _cli_stall_meta(self) -> dict:
         detail = self._cli_monitor.diagnose() if self._cli_monitor is not None else ""
         return {"acp_prompt_timeout": True, **({"stall_detail": detail} if detail else {})}
@@ -1484,11 +1497,11 @@ class ChatSession(AntigravitySession, DeepSeekSession):
                     yield Event("tool", str(params["message"])[:4000],
                                 {"tool": "mcpToolCall", "item_id": params.get("itemId")})
                 elif method in ("item/started", "item/completed") and item.get("type") == "contextCompaction":
-                    self._compacting = method == "item/started"
+                    self._sync_compaction(method == "item/started")
                     yield Event("compaction", "Context compaction started" if self._compacting else "Context compaction completed",
                                 {"phase": "started" if self._compacting else "completed"})
                 elif method == "thread/compacted" and self._compacting:
-                    self._compacting = False
+                    self._finish_compaction()
                     yield Event("compaction", "Context compaction completed", {"phase": "completed"})
                 elif method == "item/started" and item.get("type") in (
                     "commandExecution", "fileChange", "mcpToolCall", "webSearch",
@@ -1589,7 +1602,7 @@ class ChatSession(AntigravitySession, DeepSeekSession):
                 yield Event("compaction", "Context compaction started", {"phase": "started"})
 
             elif kind == "system" and ev.get("subtype") == "compact_boundary":
-                self._compacting = False
+                self._finish_compaction()
                 info = ev.get("compact_metadata") or {}
                 tokens = info.get("pre_tokens")
                 detail = f" · {tokens:,} tokens before compaction" if isinstance(tokens, int) else ""

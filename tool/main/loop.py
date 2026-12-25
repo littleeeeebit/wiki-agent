@@ -30,7 +30,7 @@ from common.budget import Budget, Cancelled, Exhausted
 from common.paths import RAW
 from workspace import adopt, base_branch, checkout, folder_for, holder, merged, remove, worktrees
 
-from . import (channels, connect, decisions, handoff, knowledge, maintenance, oneshot_profile, oneshot_slice, pr_text, prerequisite_review, query,
+from . import (channels, connect, decisions, handoff, knowledge, maintenance, omm_header, oneshot_profile, oneshot_slice, pr_text, prerequisite_review, query,
                refactor_run, release_setup, review_contract, runtime, specs, sweep, update, verification, work)
 from .query import ROOT, _lock, current_repo, hold, project, streaming
 from .chat_attachments import adoption_verifier
@@ -498,6 +498,7 @@ def cell(spec: dict, path: Path) -> ChatSession:
             chat.session_id = saved.get("session_id")
     except (OSError, ValueError, AttributeError):
         pass
+    omm_header.mark_due(chat)
     with _lock:
         _cells[key] = chat
     return chat
@@ -975,6 +976,16 @@ def wait_hold(loop: Loop, path: Path):
     return None
 
 
+def _steer_restated(loop: Loop, spec: dict, path: Path, chat: ChatSession, sent: str, instruction: str) -> bool:
+    omm = omm_header.take_due(chat, path)
+    steer_text = restated(spec, path, sent, instruction) + (f"\n\n{omm}" if omm else "")
+    if chat.steer(steer_text):
+        return True
+    if omm:
+        omm_header.mark_due(chat)
+    return False
+
+
 def ask(loop: Loop, chat: ChatSession, text: str | Callable[[], tuple[str, str]], instruction: str = "") -> str:
     """One turn of the review cell. Quota exhaustion pauses the entire step."""
 
@@ -999,14 +1010,18 @@ def ask(loop: Loop, chat: ChatSession, text: str | Callable[[], tuple[str, str]]
     loop.chat = chat
     sent = text
 
+    def _omm_turn(text_in: str) -> str:
+        return omm_header.attach_due(chat, path, text_in)
+
     def turn():
         def render():
             nonlocal sent, instruction
             sent, instruction = text()
+            sent = _omm_turn(sent)
             return sent
 
         if not callable(text):
-            return chat.say(text, loop.halt)
+            return chat.say(_omm_turn(text), loop.halt)
         # Only Astra can change providers between attempts of the same turn.
         return chat.say(render if getattr(chat, "intended_model", None) == guard.model else render(), loop.halt)
 
@@ -1017,7 +1032,7 @@ def ask(loop: Loop, chat: ChatSession, text: str | Callable[[], tuple[str, str]]
             if verification.cloud(spec):
                 payload = verification.sanitize(payload, redaction)
             run.put(payload)
-            if ev.kind == "compaction" and ev.meta.get("phase") == "completed" and chat.steer(restated(spec, path, sent, instruction)):
+            if ev.kind == "compaction" and ev.meta.get("phase") == "completed" and _steer_restated(loop, spec, path, chat, sent, instruction):
                 run.put({"kind": "tool", "text": "압축 뒤 명세를 다시 넣었다", "meta": {}, "session_id": chat.id,
                          "parent_id": None})
             if ev.kind == "done":
@@ -1139,7 +1154,7 @@ def turn(loop: Loop, spec: dict, path: Path, text: str) -> str | None:
             release()
             return None
         from . import oneshot_switch  # it imports `oneshot_spec`, which imports this module's neighbours
-        lead, took = oneshot_switch.carried(spec)   # a oneshot whose build model changed: the handoff, once
+        lead, took = oneshot_switch.carried(spec, include_omm=not omm_header.has_header(text))   # a oneshot whose build model changed: the handoff, once
         work.begin(path, run.chat, lead + text, release, run)
         took()
     except BaseException:

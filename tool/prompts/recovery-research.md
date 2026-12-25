@@ -53,3 +53,6 @@ code, experiments and quotations. Choose source fragments without commands.
   A summary must not drop an exception that limits the claim.
 - The page is a draft. Nothing you return becomes a shared rule or a verified
   fact; the review reads it together with the fix.
+
+When `.omm/` is present, treat the `.omm` header as a map verified against the
+code. Open only subtree nodes related to the recurring finding on demand.

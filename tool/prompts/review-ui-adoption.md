@@ -16,3 +16,6 @@ or unreadable evidence precludes approval.
 
 Distinguish working responsive disclosures and shared components still used
 by other modes from obsolete UI hidden behind a replacement.
+
+When `.omm/` is present, treat the `.omm` header as a map verified against the
+code and screenshots; open only subtree nodes relevant to the changed views.

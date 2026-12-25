@@ -31,7 +31,7 @@ from common import errorlog, is_junction
 from common.paths import RAW
 from common.budget import Budget, Cancelled
 
-from . import refactor_survey, repo_tools, runtime, specs, work
+from . import omm_header, refactor_survey, repo_tools, runtime, specs, work
 from .query import _lock
 
 RUNS = RAW / "refactor" / "runs"
@@ -317,8 +317,10 @@ def turn(w: Worker, run: dict, text: str, system: str, where: Path, images: tupl
     effort = (role["effort"] if effort is None else effort) or ""
     key = (*session_key, role["model"], effort, hashlib.sha256(system.encode()).hexdigest())
     def factory():
-        return ChatSession(where, write=False, bypass=False, system=system, model=role["model"] or None,
+        chat = ChatSession(where, write=False, bypass=False, system=system, model=role["model"] or None,
                            effort=effort or None, tools=tools, isolated=isolated)
+        omm_header.mark_due(chat)
+        return chat
     for attempt in range(2):
         slot, warm = ui_sessions.acquire(key, factory)
         prompt, screens = ui_sessions.prompt(slot, text, warm)
@@ -334,6 +336,16 @@ def turn(w: Worker, run: dict, text: str, system: str, where: Path, images: tupl
         finally:
             ui_sessions.release(key, slot, screens, ok)
     raise Stop("host", "session disconnected")
+
+
+def _chat_for_turn(pooled_chat, where: Path, *, write: bool, system: str, role: dict,
+                   effort: str | None, tools: str, isolated: bool):
+    if pooled_chat is not None:
+        return pooled_chat
+    chat = ChatSession(where, write=write, bypass=False, system=system, model=role["model"] or None,
+                       effort=(role["effort"] if effort is None else effort) or None, tools=tools, isolated=isolated)
+    omm_header.mark_due(chat)
+    return chat
 
 
 def _turn(w: Worker, run: dict, text: str, system: str, where: Path, images: tuple = (), write: bool = False,
@@ -362,9 +374,10 @@ def _turn(w: Worker, run: dict, text: str, system: str, where: Path, images: tup
     before = state() if git_check else None
     if w.halt.is_set():
         raise Stop("cancelled")
-    chat = pooled_chat or ChatSession(where, write=write, bypass=False, system=system, model=role["model"] or None,
-                                      effort=(role["effort"] if effort is None else effort) or None, tools=tools, isolated=isolated)
+    chat = _chat_for_turn(pooled_chat, where, write=write, system=system, role=role,
+                          effort=effort, tools=tools, isolated=isolated)
     chat.tools = tools   # a write session's own default carries the shell
+    text = omm_header.attach_due(chat, where, text)
     active = work.Run(chat)
     w.active = active
     if w.halt.is_set():
