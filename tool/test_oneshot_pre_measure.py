@@ -15,7 +15,7 @@ from fastapi import HTTPException
 
 import gpu_profile
 
-from main import (oneshot, oneshot_kept, oneshot_measure as measure, oneshot_needs as needs,
+from main import (oneshot, oneshot_budget, oneshot_kept, oneshot_measure as measure, oneshot_needs as needs,
                   oneshot_pre_measure as pre, oneshot_review, oneshot_sheet, oneshot_slice, oneshot_spec, specs)
 from oneshot_fixtures import git, o, spec, write
 from test_main import client, no_machine_settings  # noqa: F401
@@ -77,6 +77,7 @@ def candidate(world, monkeypatch):  # noqa: F811
     oneshot_spec.saved("budget", requirements=[*REQS, dict(REQS[0], id="R29")],
                        oneshot=dict(stage="measure", built_head=head, design=design, pr1=dict(head=head, number=1),
                                     measures=[dict(n=1, head=head, status="owner", mode="owner", metrics=[])]))
+    oneshot_spec.saved("budget", oneshot={"budget": oneshot_budget.approve_for_test(spec(), declared())})
     return keys
 
 
@@ -203,6 +204,8 @@ def test_rescued_s1_review_requires_its_own_evaluation_of_the_checkpoint(candida
     first = oneshot_slice.current(raw)
     first.update(head=head, worktree=str(tree), measures=[dict(o()["measures"][0], head=head)])
     oneshot_spec.saved("budget", **raw)
+    with oneshot_slice.at("S1"):
+        oneshot_spec.saved("budget", oneshot={"budget": oneshot_budget.approve_for_test(oneshot_spec.spec_of("budget"), plan)})
     monkeypatch.setattr(oneshot_spec, "view", lambda spec: {})  # The fixture omits the design sheet's display fields.
     decision = measure.Decision(head=head, approve=True, n=1)
     with pytest.raises(HTTPException, match="rag-evaluation"):
@@ -225,6 +228,8 @@ def test_active_slice_owns_the_run_and_key_rotation(candidate):
     lane = dict(id="S1", title="첫 조각", head=head, worktree=spec()["worktree"], stage="measure", modules=["P1"],
                 requirements=["R1", "R29"], verify={"measure": ["R1"]}, status="measure")
     oneshot_spec.saved("budget", oneshot={"active_slice": "S1", "slices": [lane]})
+    with oneshot_slice.at("S1"):
+        oneshot_spec.saved("budget", oneshot={"budget": oneshot_budget.approve_for_test(oneshot_spec.spec_of("budget"), declared())})
     assert client().post(URL + "/start", json=dict(id="M8", head="old")).status_code == 409
     response = start()
     assert response.is_success, response.text

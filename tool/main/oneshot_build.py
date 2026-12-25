@@ -1517,6 +1517,26 @@ def uncommitted(path: Path) -> str:
     return f"게이트 실패 — {reason}\n{before.stdout.strip()}"
 
 
+def _budget_redesign_update(o: dict) -> dict:
+    b_state = o.get("budget") or {}
+    if (b_state.get("redesign") or {}).get("status") == "running":
+        return {"budget": {**b_state, "redesign": {**b_state["redesign"], "status": "done"}}}
+    return {}
+
+
+def _build_save_extra(spec: dict, o: dict, verdict: dict, plan: dict) -> dict:
+    if not oneshot_slice.current(spec):
+        return _budget_redesign_update(o)
+    return {
+        **_budget_redesign_update(o),
+        "gate": {"command": o.get("gate"), "head": verdict["head"], "passed": True, "at": time.time(),
+                 "cases": len(o.get("cases") or [])},
+        "smoke": {"head": verdict["head"], "at": time.time(),
+                  "stages": [st["id"] for st in (plan.get("smoke") or {}).get("stages") or []]},
+        "regression": {"head": verdict["head"], "ok": True, "cases": len(oneshot_pins.regression(spec))},
+    }
+
+
 def built(path: Path, run, spec: dict, final: str) -> str:
     """A done-report meeting every item, the contract tests unchanged, the gate green on a clean HEAD, and
     every node id pinned at the tests commit passing: then the run moves to the backend review."""
@@ -1545,18 +1565,11 @@ def built(path: Path, run, spec: dict, final: str) -> str:
             or (recorded := sent.passed(path, o, answers)) \
             and oneshot_owner_data.read(spec["repo"]):   # the gate, the health check, the smoke and `passed`'s Git read ran
         return why   # the watch is judged last, before the stage is saved
-    # What the isolated merge gate reads again for a slice (`oneshot_merge.ready`): the gate passed here with the
-    # slice's pinned cases and the merged slices' regression checks, the smoke stages that ran, and their HEAD.
-    extra = {}
-    if oneshot_slice.current(spec):
-        extra = {"gate": {"command": o.get("gate"), "head": verdict["head"], "passed": True, "at": time.time(),
-                          "cases": len(o.get("cases") or [])},
-                 "smoke": {"head": verdict["head"], "at": time.time(),
-                           "stages": [st["id"] for st in (plan.get("smoke") or {}).get("stages") or []]},
-                 "regression": {"head": verdict["head"], "ok": True, "cases": len(oneshot_pins.regression(spec))}}
+    extra = _build_save_extra(spec, o, verdict, plan)
     # `working` names PR #1's push before its worker starts: a server that dies in between leaves it for `recover`.
     oneshot_spec.saved(spec["repo"], oneshot={"stage": "measure", "built_head": verdict["head"], "attempts": 0,
-                                              "working": "publish", "fix": None, "dev_ui": bool(plan.get("dev_ui")), **diagnosis, **recorded, **extra})
+                                              "working": "publish", "fix": None, "dev_ui": bool(plan.get("dev_ui")),
+                                              **diagnosis, **recorded, **extra})
     if oneshot_spec.PIPELINE:
         oneshot_spec.PIPELINE.ensure(spec, verdict["head"], plan)
     specs.note(run, f"백엔드 빌드 통과 · {verdict['head'][:12]}" + (f" · 답한 발견 {len(answers)}개" if answers else ""))
@@ -2888,6 +2901,13 @@ def review_module():
     from . import oneshot_review   # it imports this module
 
     return oneshot_review
+
+
+def _send_budget_redesign(repo: str, prompt: str) -> None:
+    send(repo, "build", prompt + "\n\n" + build_text(oneshot_spec.spec_of(repo)))
+
+
+oneshot_spec.ENTRIES["budget_redesign"] = _send_budget_redesign
 
 
 def reviewed(repo: str) -> None:

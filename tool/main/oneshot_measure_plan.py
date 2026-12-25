@@ -318,6 +318,35 @@ def pre_secrets(design, inputs):
             and not launched(k) and not oneshot_needs.LAUNCH.fullmatch(k) and not oneshot_needs.STARTED.fullmatch(k)}
 
 
+def _check_estimate_text(entry: dict, where: str) -> dict:
+    out: dict = {}
+    if (models := entry.get("models")) is not None:
+        if not isinstance(models, list) or not all(isinstance(m, str) and m.strip() for m in models):
+            raise ValueError(f"{where}: `models` 는 모델 이름 문자열 목록이어야 합니다.")
+        out["models"] = [m.strip() for m in models]
+    for key in ("why", "positive", "negative"):
+        if (text := entry.get(key)) is not None:
+            if not isinstance(text, str):
+                raise ValueError(f"{where}: `{key}` 는 문자열이어야 합니다.")
+            if cleaned := text.strip():
+                out[key] = cleaned
+    return out
+
+
+def _estimate_fields(entry: dict, where: str) -> dict:
+    """Optional human-friendly cost estimate metadata on `pre_measure` or `episodes` entries."""
+    out: dict = {}
+    if (val := entry.get("estimated_usd")) is not None:
+        if isinstance(val, bool) or not isinstance(val, (int, float)) or not math.isfinite(val) or val < 0:
+            raise ValueError(f"{where}: `estimated_usd` 는 0 이상의 유한한 숫자여야 합니다.")
+        out["estimated_usd"] = round(float(val), 4)
+    if (calls := entry.get("estimated_calls")) is not None:
+        if isinstance(calls, bool) or not isinstance(calls, int) or calls < 0:
+            raise ValueError(f"{where}: `estimated_calls` 는 0 이상의 정수여야 합니다.")
+        out["estimated_calls"] = calls
+    return {**out, **_check_estimate_text(entry, where)}
+
+
 def pre_measure(value, design, inputs, calls, reqs, path, tools, defaults=None):
     entries = value.get("pre_measure", [])
     if not isinstance(entries, list):
@@ -343,7 +372,8 @@ def pre_measure(value, design, inputs, calls, reqs, path, tools, defaults=None):
         result[key] = dict(id=key, what=entry["what"].strip(), command=command.strip(), minutes=minutes,
                            env=references(entry, "env", allowed), calls=references(entry, "calls", calls),
                            requirements=references(entry, "requirements", reqs), artifacts=pre_artifacts(entry.get("artifacts")),
-                           **({"resources": scope} if scope else {}))
+                           **({"resources": scope} if scope else {}),
+                           **_estimate_fields(entry, f"pre_measure[{n}]"))
     return {"pre_measure": list(result.values())}
 
 
@@ -784,7 +814,8 @@ def episodes_of(value, metric_ids: list[str]) -> list[dict]:
             if i in seen:
                 raise ValueError(f"측정값 {i} 이 에피소드 {seen[i]} 와 {e['id']} 에 함께 있다 — 한 에피소드에만 둔다")
             seen[i] = e["id"]
-        episodes.append({"id": e["id"], "what": " ".join(e["what"].split()), "metrics": list(ids), "minutes": minutes})
+        episodes.append({"id": e["id"], "what": " ".join(e["what"].split()), "metrics": list(ids), "minutes": minutes,
+                         **_estimate_fields(e, where)})
     if len({e["id"] for e in episodes}) != len(episodes):
         raise ValueError("`episodes` 의 id 가 겹친다")
     if stray := sorted(set(seen) - set(metric_ids)):

@@ -23,7 +23,7 @@ from pathlib import Path
 
 from fastapi import HTTPException
 
-from . import oneshot, oneshot_slice, oneshot_spec, prerequisite_review, specs, work
+from . import oneshot, oneshot_budget_view, oneshot_slice, oneshot_spec, prerequisite_review, specs, work
 from .oneshot_measurement_evidence import (measured, owner_approval, pre_passes, pre_problem,
                                            reusable_measurement, zero_diff)
 
@@ -518,9 +518,17 @@ def publish(repo: str) -> None:
     from . import oneshot_measure   # it imports this module
     if not s.get("resume_slice") and oneshot_slice.reading(spec).get("dev_ui_repair"):
         return after_feedback(repo, pr, oneshot_measure)
+    if why := oneshot_budget_view.problem(spec, None):
+        oneshot_spec.store(repo).stop("budget", why)
+        work.notice(f"{label} · 견적서 승인 대기", f"{repo} · {why}")
+        return
     try:   # the server measures by itself at once (plan 13): the owner is called once a machine has nothing to find
         oneshot_measure.start(repo, oneshot_measure.Start(head=oneshot_slice.reading(spec).get("built_head")))
     except HTTPException as exc:   # an input not given yet, or the run moved on: the owner's `[실측 시작]` starts it
+        if exc.status_code == 409 and "견적서" in str(exc.detail):
+            oneshot_spec.store(repo).stop("budget", str(exc.detail))
+            work.notice(f"{label} · 견적서 승인 대기", f"{repo} · {exc.detail}")
+            return
         work.notice(f"{label} · 실측을 기다린다", f"{repo} · {exc.detail} — 입력을 넣고 [실측 시작]을 누른다")
 
 

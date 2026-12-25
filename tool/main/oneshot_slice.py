@@ -38,7 +38,7 @@ SLICE_FIELDS = frozenset({
     "replaced", "later", "owed", "fix", "run_cases", "pre_measures", "measures", "stage_tests", "cut_measures", "dev_ui_repair",
     "measure", "measure_fails", "measure_fails_seen",
     "measure_restart_after", "episode_from", "evidence_return", "fixture_from", "fixture_work", "retell_to", "defect", "review_key",
-    "tell_pending", "pr", "merge", "head", "slice_base", "base", "branch", "worktree", "paused", "fix_merge",
+    "tell_pending", "pr", "merge", "head", "slice_base", "base", "branch", "worktree", "paused", "fix_merge", "budget",
 })
 # A slice's stage as its status names it (`queued` → `active` → `measure` → `review` → `merging` → `merged`).
 STATUS = {"tests": "active", "build": "active", "measure": "measure", "review": "review", "conflict": "review",

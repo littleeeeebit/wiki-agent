@@ -40,9 +40,9 @@ import disk_guard
 
 from . import oneshot_omm_triage as triage
 from . import oneshot_dev_session
-from . import (oneshot, oneshot_build, oneshot_escalate, oneshot_measure_app as product, oneshot_measure_episodes,
-               oneshot_needs, oneshot_owner_data, oneshot_logs, oneshot_publish, oneshot_spec, release,
-               oneshot_tell, runtime, specs, work)
+from . import (oneshot, oneshot_budget_view, oneshot_build, oneshot_escalate, oneshot_measure_app as product,
+               oneshot_measure_episodes, oneshot_needs, oneshot_owner_data, oneshot_logs, oneshot_publish,
+               oneshot_spec, release, oneshot_tell, runtime, specs, work)
 from . import oneshot_ear as ear_   # plan 23: the ear
 from . import oneshot_watch as watch_
 from . import oneshot_chapter_engine as chapters, oneshot_pipeline_map as pipeline_map, oneshot_stage_cache as stages
@@ -1010,6 +1010,8 @@ def launch(repo: str, spec: dict, plan: dict, *, restart: bool = False, chapter_
     o = spec["oneshot"]
     if not chapter_id:
         require_inputs(spec, plan)
+    if why := oneshot_budget_view.problem(spec, plan):
+        raise HTTPException(409, why)
     if (last := (o.get("measures") or [None])[-1]) and last["head"] == o["built_head"] and waiting(last):
         raise HTTPException(409, "이 빌드의 실측이 판정을 기다린다 — 듣고 승인하거나 거절한다")
     HALTS[repo] = Halted()   # before the worker: a stop pressed as it starts is kept
@@ -1186,6 +1188,19 @@ oneshot_needs.INPUT_PLAN = input_plan
 oneshot_needs.CHANGED.append(secret_changed)
 oneshot_spec.SHEETS.add("measure")
 oneshot_spec.WAITS.add("measure")
+
+
+def _resume_after_budget(repo: str) -> None:
+    head = oneshot_spec.spec_of(repo)["oneshot"].get("built_head") or ""
+    if not head:
+        return
+    try:
+        start(repo, Start(head=head))
+    except HTTPException:
+        pass
+
+
+oneshot_spec.ENTRIES["budget_resume"] = _resume_after_budget
 
 
 def interrupted_repair(spec, o, last):

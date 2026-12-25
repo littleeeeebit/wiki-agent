@@ -20,7 +20,8 @@ import gpu_profile
 import owner_data
 from common import masked
 
-from . import oneshot, oneshot_build, oneshot_needs, oneshot_owner_data, oneshot_review, oneshot_slice, oneshot_spec, release, specs
+from . import (oneshot, oneshot_budget_view, oneshot_build, oneshot_needs, oneshot_owner_data, oneshot_review,
+               oneshot_slice, oneshot_spec, release, specs)
 from .oneshot_kept import cleaned, plain, removed, spelled, strict, written
 from .oneshot_measure import Halted, changes, continue_review, in_lane, measuring, reads
 from .oneshot_measure_plan import RUNTIME_ENV
@@ -72,6 +73,8 @@ def start(repo: str, body: Start) -> dict:
         entry = next((e for e in plan.get("pre_measure", []) if e["id"] == body.id), None)
         if not entry:
             raise HTTPException(404, "계획에 없는 사전 측정 평가입니다.")
+        if why := oneshot_budget_view.problem(spec, plan, category_id=f"pre_measure:{entry['id']}"):
+            raise HTTPException(409, why)
         env, hide = environment(spec, plan, entry)
         store = oneshot_spec.store(repo)
         runs = o.get("pre_measures") or []
