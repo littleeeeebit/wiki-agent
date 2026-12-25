@@ -390,7 +390,7 @@ def research(lp, spec: dict, path: Path, key: str, s: dict) -> bool:
     if not (chosen.get("model") or "").strip():
         halt(lp, {key: s}, "host", "기본 재조사 모델을 찾지 못했습니다. 재조사 모델을 선택한 뒤 계속하세요.")
         return False
-    original = text = asked(spec, key, s)
+    original = text = f"{asked(spec, key, s)}\n\n{omm_header.summary_header(path)}"
     found = None
     for attempt in range(2):
         try:
@@ -419,8 +419,8 @@ def research(lp, spec: dict, path: Path, key: str, s: dict) -> bool:
         timer.daemon = True
         timer.start()
         try:
-            final, failed, meta, _, web = planning.consume(
-                path, run, omm_header.attach_due(chat, path, text))
+            chat._omm_due = False
+            final, failed, meta, _, web = planning.consume(path, run, text)
             cut = run.halt.is_set()   # the turn's own stop (`/api/work/stop`), the deadline's too
         finally:
             timer.cancel()
