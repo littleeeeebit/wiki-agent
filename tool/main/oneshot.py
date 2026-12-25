@@ -500,15 +500,15 @@ def turned(rid: str | Store, role: str, system: str, text: str, name: str, check
         # a cut answer, were lost (2026-11-30), so every block the whole turn wrote is read too.
         # A spec or design is checked as a last attempt at once: what a retry would only warn about (translationese)
         # is shown as a warning beside the answer it came with, never thrown away for another.
-        ok, got, reason = checked_answer(final, meta.get("streamed", ""), name, check,
-                                         1 if role in KEPT_ROLES else attempt, schema)
+        ok, got, reason, exc = _checked_answer_detail(final, meta.get("streamed", ""), name, check,
+                                                      1 if role in KEPT_ROLES else attempt, schema)
         if not ok:
             where_kept, files = answer_kept(store.folder, f"{owner_cut_name(halt)}refused-{role}-{attempt + 1}",
                                             final, meta.get("streamed", ""), hide)
             if owner_cut_name(halt):   # refused as the owner spoke
                 return owner_cut(store, role, name, text, files)   # begun again with the new words
             if role in KEPT_ROLES:
-                return pending(store, role, name, text, files, meta, reason, hide)
+                return pending(store, role, name, text, files, meta, reason, hide, exc=exc)
             if not attempt:
                 retry = correction(reason, final or rest, hide)
             continue
@@ -530,6 +530,8 @@ def turned(rid: str | Store, role: str, system: str, text: str, name: str, check
 
 
 KEPT_ROLES = ("spec", "design")   # the turns that write the spec and the design: a refused answer is never thrown away
+REFUSAL_HOOKS: list = []   # optional handlers for structured refusals (`oneshot_confirm`)
+RECHECK_HOOKS: list = []   # optional handlers turning a rechecked refusal into a targeted `Fix`
 FRESH = object()   # `saved_again`'s word that the model is to be asked anew
 
 
@@ -605,8 +607,9 @@ def adopted(store: Store, role: str, name: str, text: str) -> dict:
     return kept
 
 
-def checked_answer(final: str, streamed: str, name: str, check, attempt: int, schema=None) -> tuple[bool, object, str]:
-    """`(passed, value, reason)`: the last message alone, then every block the whole turn wrote (`whole`)."""
+def _checked_answer_detail(final: str, streamed: str, name: str, check, attempt: int,
+                           schema=None) -> tuple[bool, object, str, Exception | None]:
+    """`(passed, value, reason, exc)`: the last message alone, then every block the whole turn wrote (`whole`)."""
 
     if schema is not None:
         answer = final.strip() or streamed.strip()
@@ -615,20 +618,26 @@ def checked_answer(final: str, streamed: str, name: str, check, attempt: int, sc
                 if match[1] not in (name, "json", ""):
                     raise ValueError(f"Expected a single {name} block")
                 answer = match[2]
-            return True, check(strict(answer)), ""
+            return True, check(strict(answer)), "", None
         except (ValueError, TypeError, KeyError, AttributeError, RecursionError) as exc:
-            return False, None, str(exc) or "Invalid JSON answer"
-    reason = ""
+            return False, None, str(exc) or "Invalid JSON answer", exc
+    reason, last_exc = "", None
     for answer in dict.fromkeys(a for a in (final, whole(streamed)) if a) or ("",):
         try:
-            return True, check(answer, attempt) if "," in name else check(block(answer, name)), ""
+            return True, check(answer, attempt) if "," in name else check(block(answer, name)), "", None
         except (ValueError, TypeError, KeyError, AttributeError) as exc:   # the answer's shape, refused
-            reason = str(exc)   # the whole turn's, when it wrote blocks: what is still wrong with all of it
-    return False, None, reason
+            reason, last_exc = str(exc), exc   # the whole turn's, when it wrote blocks: what is still wrong with all of it
+    return False, None, reason, last_exc
+
+
+def checked_answer(final: str, streamed: str, name: str, check, attempt: int, schema=None) -> tuple[bool, object, str]:
+    """`(passed, value, reason)`: the last message alone, then every block the whole turn wrote (`whole`)."""
+
+    return _checked_answer_detail(final, streamed, name, check, attempt, schema)[:3]
 
 
 def pending(store: Store, role: str, name: str, text: str, files: dict[str, str], meta: dict, reason: str,
-            hide) -> None:
+            hide, exc: Exception | None = None) -> None:
     """A refused spec or design answer, already saved (`files`, by `answer_kept`), listed for good in `answers_saved`
     and the stage stopped: `[재개]` checks it again (`saved_again`), and only then has the model fix the blocks the
     reason names; the model is never asked on its own."""
@@ -642,8 +651,19 @@ def pending(store: Store, role: str, name: str, text: str, files: dict[str, str]
             "answering": meta.get("asked") or {"model": str(meta.get("model") or ""), "effort": ""}}
     with _lock:
         store.put(pending_answer=kept, answers_saved=[*(store.get().get("answers_saved") or []), kept])
-    store.stop("block", masked(f"`{name}` 답이 거부됐다 — {reason}. 답은 버리지 않고 `{kept['streamed']}` 에 "
-                               "저장했다. [재개]하면 저장된 답을 다시 검사하고, 그래도 걸리면 걸린 블록만 고쳐 받는다", hide))
+    for hook in REFUSAL_HOOKS:
+        if hook(store, role, name, text, kept, exc, hide):
+            return None
+    clean_reason = masked(reason, hide)
+    saved_path = masked(kept["streamed"], hide)
+    detail = (f"{clean_reason}\n\n답안은 버리지 않고 안전하게 저장해 두었다. "
+              "[재개]하면 저장된 답안을 다시 검사하고, 그래도 걸리면 걸린 블록만 고쳐 받는다")
+    store.stop("block", detail, refusal={
+        "role": role,
+        "blocks": [b.strip() for b in name.split(",") if b.strip()],
+        "reason": clean_reason,
+        "saved_path": saved_path,
+    })
     return None
 
 
@@ -656,22 +676,25 @@ def saved_again(store: Store, kept: dict, text: str, name: str, check, hide):
     if kept.get("rechecked") or kept.get("asked") != hashlib.sha256(text.encode()).hexdigest():
         # The owner resumed again after being told it would ask anew, or asked a new question since (new words or a
         # changed spec): the saved answer answers neither, and stays where it was saved.
-        store.put(pending_answer=None)
+        store.put(pending_answer=None, req_confirm=None, req_confirm_grant=None)
         return FRESH
     try:
         final, streamed = (Path(kept[k]).read_text(encoding="utf-8") for k in ("final", "streamed"))
     except OSError as exc:
         why = f"저장된 답을 읽지 못했다 ({exc})"
     else:
-        ok, got, why = checked_answer(final, streamed, name, check, 1)
+        ok, got, why, exc = _checked_answer_detail(final, streamed, name, check, 1)
         if ok:
             with _lock:
-                store.put(pending_answer=None,
+                store.put(pending_answer=None, req_confirm=None, req_confirm_grant=None,
                           answering={**(store.get().get("answering") or {}), kept["role"]: kept.get("answering")})
             return got
         store.put(pending_answer=None)
         if kept.get("partial"):   # cut short, so not whole yet: the rest is asked for after it, never the whole again
             return Partial(streamed)
+        for hook in RECHECK_HOOKS:
+            if hooked := hook(store, kept, final, streamed, why, exc):
+                return hooked
         fix = Fix(whole(streamed) or final)
         fix.why = why
         return fix
