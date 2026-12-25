@@ -41,6 +41,7 @@ from . import (connect, oneshot, oneshot_android, oneshot_calls, oneshot_escalat
                runtime, specs, work)
 from . import oneshot_measure_plan as measure_plan
 from . import oneshot_preflight
+from .oneshot_evidence_files import plain
 from .oneshot_measurement_evidence import measured, missing_evidence, zero_diff
 from .oneshot_ui_text import MOCK_SCOPE, SCREEN_SCOPE
 from .oneshot_contract import (Remeasure, candidate_changed, cases, deferred, evidence_contract, green,
@@ -785,14 +786,14 @@ def junit(path: Path, run, spec: dict, command: str, evidence: dict | None = Non
     hide = oneshot_needs.hidden(spec, env)
     try:   # the report may quote a secret in a failure: read once and never kept
         code, text, cut = specs.gate(run_as(command.replace("{report}", literal(report.as_posix())), spec["oneshot"], path),
-                                  path, run.halt, env=env, timeout=RUN_SECONDS, hide=hide)
+                                  path, run.halt, env=env, timeout=RUN_SECONDS, hide=hide,
+                                  extend_on_activity=True)
         if evidence and code != 0 and not cut:
             raise ValueError(f"실측 후 계약 검사 실패 (종료 코드 {code}) — {text.strip()[-800:]}")
         if cut:
             raise ValueError(f"계약 테스트 실행이 끊겼다 ({cut}) — {text.strip()[-800:]}")
         try:
             if evidence:
-                from .oneshot_kept import plain
                 if not plain(report):
                     raise ValueError("실측 후 계약 검사의 JUnit 파일이 없거나 올바르지 않다")
             root = ElementTree.parse(report).getroot()
@@ -1576,13 +1577,39 @@ def built(path: Path, run, spec: dict, final: str) -> str:
     return ""
 
 
+def _matches_runner(command: str, spec: dict, path: Path) -> bool:
+    o = spec["oneshot"]
+    runner = o.get("runner")
+    if not runner or REPORT not in command:
+        return False
+    try:
+        expected = run_as(runner.replace("{report}", REPORT), o, path).strip()
+    except ValueError:
+        return False
+    cmd = command.strip()
+    return cmd == expected or (cmd.startswith(expected) and cmd[len(expected):].lstrip().startswith("&&"))
+
+
+def _read_gate_cases(report: Path, hide: dict[str, str]) -> list[tuple[str, str, str, str]] | None:
+    if not plain(report):
+        return None
+    try:
+        root = ElementTree.parse(report).getroot()
+    except (OSError, ElementTree.ParseError):
+        return None
+    found = oneshot_calls.listed(root)
+    if leaked := sorted({label for c in found for v, label in hide.items() if any(v in f for f in c[:3])}):
+        raise ValueError(f"테스트 사례 이름에 비밀 값이 들어 있다 — {', '.join(leaked)}: 값을 사례 이름에 넣지 말라")
+    return found
+
+
 def judged(path: Path, run, spec: dict, commands: list[str], env: dict | None, **kw) -> dict:
     """`specs.judge` of `commands` in `env` as the server runs a gate: the output shows no secret `env` carries, and
     each command's JUnit report, which may quote one, is written outside the tree, counted and deleted after."""
 
     from .oneshot_measure_plan import gate_adapter_env
     from . import oneshot_repair_diagnostic as diagnostic
-    env = {**(os.environ if env is None else env), **gate_adapter_env(path)}
+    env = test_env(path, env, None, None, gate_adapter_env)
     producer = None
     if diagnostic.required(spec):
         candidate = kw.get("expect") or head(path)
@@ -1605,6 +1632,9 @@ def judged(path: Path, run, spec: dict, commands: list[str], env: dict | None, *
             verdict["tail"] = oneshot_gate_failure.format_for_worker(verdict)
         if producer:
             verdict.update({k: producer[k] for k in ("gate_cases", "diagnostic", "diagnostic_sha256")})
+        elif verdict.get("ok") and commands and _matches_runner(commands[0], spec, path):
+            if (found := _read_gate_cases(reports[0], hide)) is not None:
+                verdict["gate_cases"] = found
         return verdict
     finally:
         for r in reports: r.unlink(missing_ok=True)  # noqa: E701
