@@ -1093,7 +1093,7 @@ def told(loop: Loop, spec: dict, path: Path, text: str, *, routed: bool = False)
     if loop.born and born(spec) != loop.born:   # another task made under this ID since: not this loop's to repair
         return None
     if spec.get("planning"):    # a plan's revision writes documents only
-        return turn(loop, spec, path, text, routed=routed)
+        return turn(loop, spec, path, text, **({"routed": True} if routed else {}))
 
     def follow(t: str) -> str | None:
         # Each turn reads the spec again, for the cell it names. A provider that cut a turn of this
@@ -1101,7 +1101,7 @@ def told(loop: Loop, spec: dict, path: Path, text: str, *, routed: bool = False)
         if loop.refused:
             raise RuntimeError("A response was blocked by our safety systems earlier in this repair; "
                                "nothing more is sent to that provider")
-        return turn(loop, specs.load(loop.repo, loop.sid) or spec, path, t, routed=routed)
+        return turn(loop, specs.load(loop.repo, loop.sid) or spec, path, t, **({"routed": True} if routed else {}))
 
     mine = loop.born or born(spec)
 
