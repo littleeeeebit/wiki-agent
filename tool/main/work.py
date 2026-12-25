@@ -37,7 +37,7 @@ from workspace import checkout, remove, worktrees
 
 # One lock with the wiki query's. A project switch reads every hold and
 # changes the project under it, so a hold can never land in between.
-from . import chat_attachments, memory, query, runtime
+from . import chat_attachments, decisions, memory, query, runtime
 from .query import (NO_MODEL, _lock, checked_cell, current_repo, hold, keep, project, remember_model, resumable,
                     sse, streaming, work_model)
 
@@ -914,6 +914,22 @@ def steps(events: list[dict]) -> list[dict]:
     return out
 
 
+def _prepare_mid_session(specs_mod, path: Path, run: Run, text: str) -> str:
+    spec = specs_mod.owner(path)
+    repo = query.channels.repo_for(spec["repo"]) if spec else None
+    return decisions.mid_session_context(spec, repo, run, text)
+
+
+def _record_turn_usage(specs_mod, path: Path, run: Run, meta: dict, provider: str, failed: str,
+                       replay: str | None) -> None:
+    if replay is not None or specs_mod is None:
+        return
+    try:
+        decisions.record_turn_usage(specs_mod.owner(path), run, meta, provider, failed)
+    except Exception as exc:  # noqa: BLE001 — telemetry never blocks turn teardown or handoff
+        errorlog.record("turn-usage", exc, turn=run.turn, path=str(path))
+
+
 def _recorded_meta(meta: dict, chat, failed: str) -> dict:
     session_id = getattr(chat, "session_id", None)
     if not meta.get("session_id") and session_id and not getattr(chat, "isolated", False) and not REFUSED.search(failed):
@@ -943,19 +959,17 @@ def run_turn(path: Path, run: Run, text: str, release, decide: bool = False, rep
     `replay`: an earlier answer the task check reads again, with nothing sent
     to the CLI; `text` is the server's line this turn shows and keeps."""
 
-    chat, final, failed, meta, then = run.chat, "", "", {}, None
+    chat, final, failed, meta, then, specs = run.chat, "", "", {}, None, None
     hide = getattr(chat, "hide", None) or {}   # a oneshot's secrets: shown and kept as `[N1]`, checked as given
     veil = Veil(hide)
     try:
-        from . import oneshot_needs   # owed from its start: a turn that never reaches its last scan still holds
+        from . import oneshot_needs, specs   # owed from its start: a turn that never reaches its last scan still holds
         oneshot_needs.owe(path, run)
         events = None
         if replay is not None:
             final, events = text, ()
             run.put({"kind": "done", "text": text, "meta": {}, "session_id": chat.id, "parent_id": chat.parent_id})
         elif decide:
-            from . import decisions  # `decisions` reads this module's sessions
-
             sent, shown, kind = decisions.start_turn(path, run, text)
             if run.halt.is_set():
                 sent, shown, kind = None, "사람이 멈춤", "error"
@@ -967,6 +981,8 @@ def run_turn(path: Path, run: Run, text: str, release, decide: bool = False, rep
             else:
                 text = sent
                 remember(path, "user", text, provider=deepseek.of(chat))
+        else:
+            text = _prepare_mid_session(specs, path, run, text)
         for ev in run.reply(text) if events is None else events:
             if ev.kind == "compaction" and ev.meta.get("phase") == "completed":
                 restate(path, run)
@@ -991,8 +1007,6 @@ def run_turn(path: Path, run: Run, text: str, release, decide: bool = False, rep
         if not failed:
             # Still holding the worktree: the gate runs where nothing else
             # writes, and its lines are in this turn's record.
-            from . import specs
-
             then = specs.check(path, run, final if replay is None else replay)
     except Exception as exc:  # a turn that broke still owes the screen a reason
         errorlog.record("agent-exception", masked(f"{type(exc).__name__}: {exc}", hide) if hide else exc,
@@ -1012,6 +1026,7 @@ def run_turn(path: Path, run: Run, text: str, release, decide: bool = False, rep
             remember(path, "assistant", masked(final, hide), error=masked(failed, hide), steps=made,
                      turn=run.turn, cell=chat.id, started_at=run.started_at, cancelled=run.halt.is_set(),
                      provider=deepseek.of(chat), diff_base=run.diff_base, **answered, **veil.meta(meta))
+            _record_turn_usage(specs, path, run, meta, deepseek.of(chat), failed, replay)
             if REFUSED.search(failed):
                 remember(path, "context", "안전 거절 — 다음 턴은 새 대화로 시작한다",
                          handoff=handoff(recall(path), deepseek.of(chat)), provider=deepseek.of(chat))

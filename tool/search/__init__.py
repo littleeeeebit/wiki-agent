@@ -34,7 +34,7 @@ from common.paths import DATA, PACKAGED, RESOURCES
 
 __all__ = ("ask", "local_index", "evidence_store", "resolve", "spawn", "PORT", "HUB",
            "cache_dir", "state_path", "version", "records", "refresh", "sources", "providers",
-           "knowledge_graph", "projection", "retrieval", "retrieve", "published")
+           "knowledge_graph", "projection", "retrieval", "retrieve", "published", "tokenize")
 
 HERE = Path(__file__).resolve().parent
 # The hub whose `operator/` and `craft/` every search covers. `WIKI_ROOT` as in `wiki`.
