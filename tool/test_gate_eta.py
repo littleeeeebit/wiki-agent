@@ -63,6 +63,36 @@ def test_a_gate_is_cut_when_its_output_stops_not_when_it_has_run_long(tmp_path, 
     assert (code, out, cut) == (None, ".", runtime.STUCK) and time.monotonic() - started < 15
 
 
+@pytest.mark.skipif(sys.platform != "win32", reason="Windows Job Object CPU/I/O liveness tracking")
+def test_silent_active_gate_survives_wall_timeout_while_stuck_gate_records_processes(tmp_path, monkeypatch):
+    monkeypatch.setattr(runtime, "IDLE_SECONDS", 2)
+    (tmp_path / "busy.py").write_text(
+        "import time\n"
+        "end = time.monotonic() + 3.5\n"
+        "x = 0\n"
+        "while time.monotonic() < end:\n"
+        "    x = (x * 3 + 7) % 1000003\n",
+        encoding="utf-8",
+    )
+    (tmp_path / "hang.py").write_text("import time\ntime.sleep(60)\n", encoding="utf-8")
+    kill = lambda proc: proc.kill()   # noqa: E731
+    # Silent stdout, short wall timeout (1 s), IDLE_SECONDS=2 s, runtime 3.5 s of pure CPU work -> must finish OK.
+    code, out, cut = runtime.gate(
+        f'"{sys.executable}" busy.py', tmp_path, threading.Event(), None, 1, None, kill,
+        extend_on_activity=True,
+    )
+    assert (code, cut) == (0, "")
+    # Truly silent + sleeping process -> cut with STUCK and diagnostics names the live process.
+    diag: dict = {}
+    code, out, cut = runtime.gate(
+        f'"{sys.executable}" hang.py', tmp_path, threading.Event(), None, 60, None, kill,
+        extend_on_activity=True, diagnostics=diag,
+    )
+    assert code is None and cut == runtime.STUCK
+    assert diag.get("processes"), diag
+    assert "python" in " ".join(diag["processes"]).lower()
+
+
 def test_a_passing_gate_keeps_its_time_and_the_next_one_starts_from_it(tmp_path, monkeypatch):
     monkeypatch.setattr(specs, "SPECS", tmp_path / "specs")
     for ok in (True, True, False, True):

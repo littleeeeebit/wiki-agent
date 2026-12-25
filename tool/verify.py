@@ -27,7 +27,7 @@ if __package__ == "tool":  # Root conftest imports tool.verify before tool is on
 
 import debt  # noqa: E402
 from common.file_lock import Pending, locked  # noqa: E402
-from common import errorlog  # noqa: E402
+from common import errorlog, indexes  # noqa: E402
 from main import repo_tools  # noqa: E402
 import wiki  # noqa: E402
 
@@ -36,7 +36,7 @@ POLICY = "verification.toml"
 # Untracked files the app itself writes into a checkout, never the task's work: the start hook's records
 # (`tool/sync.py`) and a cleared conversation's memory pair (`main/memory.py`). Left out, a memory written
 # beside a refactor turn read as its uncommitted tests (ai-coding-wiki `preserve-repository-boundaries`).
-HARVESTED = (".wiki/decisions/", ".wiki/memory/")
+HARVESTED = indexes.HARVESTED
 # Only a ceiling: a stuck local run is cut when its output stops growing (`runtime.IDLE_SECONDS`).
 FINAL_SECONDS = 2 * 60 * 60
 CI_TRANSPORT_GRACE_SECONDS = 15 * 60
@@ -45,6 +45,10 @@ CI_DISPATCH_CONFIRM_SECONDS = 180
 
 class TransientPending(Pending):
     """Hosted work can be checked again without a new user decision."""
+
+
+class ProofMismatch(Pending):
+    """A saved final verification proof no longer matches the current commit, base, or environment."""
 
 
 class Failure(RuntimeError):
@@ -153,20 +157,17 @@ def run(args, repo):
 
 
 def identity(repo, base):
-    from common import indexes   # here: `conftest` imports this file as `tool.verify`, before `tool` is a path
-
     head = run(["git", "rev-parse", "HEAD"], repo)
     # v2: `run` strips the leading space of a v1 row. The start hook's rebuilt indexes and harvested
     # records are not changes; untracked files one by one, so a folded folder hides nothing beside them.
+    # Neither `lint.py` nor `repo_lint.py` reads untracked harvested records, so their bytes stay out of
+    # the verification signature (and keep the 3-tuple return shape for callers and tests).
     rows = run(["git", "status", "--porcelain=v2", "--untracked-files=all", "-z"], repo).split("\0")
     records = sorted(r[2:] for r in rows if r.startswith("? ") and r[2:].startswith(HARVESTED))
     if any(r and r[2:] not in records and not indexes.hook_row(repo, r) for r in rows):
         raise RuntimeError("커밋하지 않은 변경이 있어 최종 검증 결과를 사용할 수 없습니다")
-    # Yet a check may read them (`lint.py` lists untracked files): the evidence is bound to their bytes.
-    held = hashlib.sha256(json.dumps({r: hashlib.sha256((Path(repo) / r).read_bytes()).hexdigest()
-                                      for r in records}).encode()).hexdigest()
     run(["git", "fetch", "--quiet", "origin", f"+refs/heads/{base}:refs/remotes/origin/{base}"], repo)
-    return head, run(["git", "merge-base", "HEAD", f"origin/{base}"], repo), held
+    return head, run(["git", "merge-base", "HEAD", f"origin/{base}"], repo), ""
 
 
 def triggers(path):
@@ -659,10 +660,10 @@ def local_result(repo, command, record, receipt, dispatch, deadline, halt, judge
     if record.get("status") == "passed":
         return record["proof"]
     if record.get("status"):
-        error = Failure if record["status"] == "failed" else Pending
+        error = Failure if record["status"] == "failed" else (ProofMismatch if not dispatch else Pending)
         raise error(f"기존 로컬 최종 검사: {record['status']} — {record.get('reason', '')}. 자동 재실행하지 않습니다")
     if not dispatch:
-        raise Pending("현재 커밋·조건의 로컬 최종 검사 결과가 없습니다")
+        raise ProofMismatch("현재 커밋·조건의 로컬 최종 검사 결과가 없습니다")
     if not command:
         raise ValueError("로컬 최종 검사 명령을 먼저 등록하세요")
     record.update(status="running", started_at=time.time(), command=command)
@@ -719,7 +720,7 @@ def carried(repo, common, head, base_oid, signature):
 def local_judge(repo, command, env, halt, timeout):
     from main import specs
 
-    return specs.judge(repo, [command], halt, env=env, timeout=timeout)
+    return specs.judge(repo, [command], halt, env=env, timeout=timeout, extend_on_activity=True)
 
 
 def initial_record(repo, receipt, head, base_oid, signature, cfg, local_only, halt, deadline, noted):
@@ -871,10 +872,48 @@ def verdict(project, repo, base, command, halt, noted=None, local_only=False, re
     return {**result, "elapsed_seconds": round(time.monotonic() - started, 3)}
 
 
+def _describe_mismatch(repo, base, expected, local_command, project, local_only):
+    """Explain in Korean why a saved final proof no longer matches the checkout."""
+    if not isinstance(expected, dict):
+        return "현재 커밋·조건의 로컬 최종 검사 결과가 없습니다"
+    try:
+        head, base_oid, _ = identity(repo, base)
+        common = Path(run(["git", "rev-parse", "--path-format=absolute", "--git-common-dir"], repo))
+    except (OSError, ValueError, RuntimeError, subprocess.SubprocessError):
+        return "현재 커밋·조건의 로컬 최종 검사 결과가 없습니다"
+    if expected.get("head") != head:
+        return "최종 검사 이후 커밋이 바뀌었습니다"
+    if expected.get("base_oid") != base_oid:
+        return "최종 검사 이후 기준 브랜치(base)가 바뀌었습니다"
+    old_sig = expected.get("environment_digest")
+    if old_sig:
+        old_path = common / f"wiki-verification-{head}-{base_oid}-{old_sig}.json"
+        if old_path.is_file():
+            try:
+                old_cmd = json.loads(old_path.read_text(encoding="utf-8")).get("command") or ""
+            except (OSError, ValueError):
+                old_cmd = ""
+            if old_cmd and local_command and old_cmd != local_command:
+                return "최종 검사 이후 검사 명령이 바뀌었습니다"
+            return "최종 검사 이후 설정 파일(verification.toml·의존성 잠금 파일) 또는 실행 환경(Python)이 바뀌었습니다"
+    return "현재 커밋·조건의 로컬 최종 검사 결과가 없습니다"
+
+
 def confirm(project, repo, base, command, expected, local_only=False):
-    proof = final(repo, base, project=project, local_command=command, local_only=local_only, dispatch=False)
+    try:
+        proof = final(repo, base, project=project, local_command=command, local_only=local_only, dispatch=False)
+    except ProofMismatch as exc:
+        if isinstance(expected, dict) and expected.get("backend") == "local":
+            detail = str(exc)
+            if detail == "현재 커밋·조건의 로컬 최종 검사 결과가 없습니다":
+                detail = _describe_mismatch(repo, base, expected, command, project, local_only)
+            raise ProofMismatch(detail) from exc
+        raise
     if proof != expected:
-        raise Pending("최종 검증 뒤 실행·조건이 바뀌었습니다")
+        detail = (_describe_mismatch(repo, base, expected, command, project, local_only)
+                  if isinstance(expected, dict) and expected.get("backend") == "local"
+                  else "최종 검증 뒤 실행·조건이 바뀌었습니다")
+        raise ProofMismatch(detail)
 
 
 def main():

@@ -23,6 +23,7 @@ sys.path.insert(0, str(HERE))
 
 import markdown_emphasis  # noqa: E402
 from apply import wiring_drift  # noqa: E402
+from common import indexes  # noqa: E402
 from doc_lint import check as doc_check  # noqa: E402
 from shell_lint import check as shell_check  # noqa: E402
 from wiki import (  # noqa: E402
@@ -672,46 +673,44 @@ def pipeline_surface(wiki: Path = WIKI) -> list[tuple[str, str]]:
     return found
 
 
+def _lintable_markdown(name: str, *, tracked: bool) -> bool:
+    if not name.lower().endswith(".md") or indexes.raw_transcript(name):
+        return False
+    return tracked or not indexes.harvested(name)
+
+
 def tracked_markdown(root: Path) -> list[str]:
-    """The `.md` this repository considers its own. No hand-written exclusions.
+    """The `.md` this repository considers its own.
 
-    The first version filtered `web/`, `artifacts/`, `raw/` and `node_modules`
-    by name. Those are the hub's circumstances and not a target repository's,
-    so in someone else's repository real documents disappeared wholesale — and
-    so did files that merely started the same way, like
-    `node_modules-guide.md`.
-
-    "Is this file ours" is a question git already answers. What is tracked,
-    plus what is not yet `git add`ed and not ignored either: build output and
-    vendored code are in `.gitignore`, so they drop out, and nobody reviews
-    them anyway.
+    Uses git to include tracked files and untracked non-ignored files, while
+    excluding immutable raw chat transcripts (`.wiki/memory/*.raw.md`) and
+    untracked local harvested records (`.wiki/decisions/`, `.wiki/memory/`).
     """
 
-    # `-c` is the index, `-o` is what has not been `git add`ed, and
-    # `--exclude-standard` removes what is ignored. With `-c` alone a document
-    # just created by `Write` is invisible, and once fragment edits pile onto
-    # that file no check ever looks at it.
-    #
-    # The extension is not filtered with a pathspec. `*.md` is case-sensitive
-    # and would drop `UPPER.MD`, while the hook lowercases before deciding —
-    # and then the two checks are looking at different sets of files.
-    done = subprocess.run(
-        ["git", "-C", str(root), "ls-files", "-z", "-co", "--exclude-standard"],
+    tracked = subprocess.run(
+        ["git", "-C", str(root), "ls-files", "-z", "-c"],
         capture_output=True, check=False,
     )
-    if done.returncode == 0:
-        names = done.stdout.decode("utf-8", "replace").split("\0")
-    else:
-        # Not a git repository: look at everything. This path is the tests,
-        # which run against a temporary directory.
-        names = [p.relative_to(root).as_posix() for p in root.rglob("*")]
-    # Drop what is still in the index but gone from the working tree.
-    # Reporting a file being deleted as unreadable turns an ordinary deletion
-    # into a red gate.
-    return sorted(
-        name for name in names
-        if name.lower().endswith(".md") and (root / name).is_file()
+    untracked = subprocess.run(
+        ["git", "-C", str(root), "ls-files", "-z", "-o", "--exclude-standard"],
+        capture_output=True, check=False,
     )
+    if tracked.returncode == 0 and untracked.returncode == 0:
+        kept = {
+            name for name in tracked.stdout.decode("utf-8", "replace").split("\0")
+            if _lintable_markdown(name, tracked=True)
+        }
+        kept.update(
+            name for name in untracked.stdout.decode("utf-8", "replace").split("\0")
+            if _lintable_markdown(name, tracked=False)
+        )
+    else:
+        # Not a git repository: look at everything except raw transcripts.
+        kept = {
+            p.relative_to(root).as_posix() for p in root.rglob("*")
+            if _lintable_markdown(p.relative_to(root).as_posix(), tracked=True)
+        }
+    return sorted(name for name in kept if (root / name).is_file())
 
 
 SHA256 = re.compile(r"\b[0-9a-f]{64}\b")

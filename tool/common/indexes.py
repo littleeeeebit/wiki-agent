@@ -22,10 +22,23 @@ import subprocess
 from pathlib import Path
 
 INDEXES = (".wiki/corpus.json", ".wiki/graph.json")
+HARVESTED = (".wiki/decisions/", ".wiki/memory/")
 STAMP = ".wiki/.sync"
 HOOK_FILES = (*INDEXES, STAMP)
 RECEIPT = "wiki-indexes.json"
 _STAMP_VALUE = re.compile(r"\d+(?:\.\d+)?")
+
+
+def raw_transcript(name: str) -> bool:
+    """Verbatim chat transcripts under `.wiki/memory/` are archival records, never style-linted."""
+    norm = name.replace("\\", "/")
+    return norm.startswith(".wiki/memory/") and norm.lower().endswith(".raw.md")
+
+
+def harvested(name: str) -> bool:
+    """A path belonging to the app's untracked harvested record directories."""
+    norm = name.replace("\\", "/")
+    return norm.startswith(HARVESTED)
 
 
 def git_dir(repo: Path) -> Path | None:
