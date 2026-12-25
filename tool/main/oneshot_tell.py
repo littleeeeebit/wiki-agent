@@ -175,6 +175,12 @@ def tell(repo: str, body: Tell) -> dict:
     return take(repo, text, asked, body.turn)
 
 
+def _clear_confirm(o: dict, transition: dict) -> dict:
+    if o.get("req_confirm") or o.get("req_confirm_grant"):
+        return {**transition, "req_confirm": None, "req_confirm_grant": None}
+    return transition
+
+
 def take(repo: str, text: str, asked: list[dict] = (), turn: str = "", contract: bool = False,
          fixtures_only: bool = False, binding: dict | None = None, plan_only: bool = False) -> dict:
     """A design word, checked by its caller. `contract`: the word changes contract tests the design may not name
@@ -223,7 +229,8 @@ def take(repo: str, text: str, asked: list[dict] = (), turn: str = "", contract:
             if asked and stop.get("detail"):
                 word["context"] = stop["detail"]
             word["contract"] = True
-        spec = oneshot_spec.saved(repo, oneshot={**transition, "told": [*(o.get("told") or []), said],
+        spec = oneshot_spec.saved(repo, oneshot={**_clear_confirm(o, transition),
+                                                 "told": [*(o.get("told") or []), said],
                                                  "tell_pending": [*(o.get("tell_pending") or []), word]})
         o = spec["oneshot"]
         if (cut := _cuts.get(repo)) is not None and word in taken(o):   # a rewrite runs: it begins again with this
@@ -761,7 +768,7 @@ def rewritten(repo: str) -> tuple[str, str] | None:
                 names += ",oneshot-plan"
             every = set(sheet.every(o["design"], reqs))
 
-            current_spec = {**spec, "oneshot": {**o, "tell_pending": pending}}
+            current_spec = oneshot_spec.with_confirm_grant({**spec, "oneshot": {**o, "tell_pending": pending}}, o, text)
 
             def check(final, attempt):
                 if review:
@@ -802,7 +809,8 @@ def rewritten(repo: str) -> tuple[str, str] | None:
                       tell_pending=[w for w in current["tell_pending"] if w not in pending],
                       retold=[*(current.get("retold") or []), entry])
         return None
-    again, changes = {"attempts": 0, "fix": None, "dev_ui_repair": None, "measure_fails": 0, "working": None}, {}
+    again, changes = {"attempts": 0, "fix": None, "dev_ui_repair": None, "measure_fails": 0, "working": None,
+                      "req_confirm": None, "req_confirm_grant": None}, {}
     if moved:   # committed before the run's record holds it: a failed commit leaves the record as the files are
         again["evidence_return"] = None   # a new design needs the usual split and owner approvals
         candidate = {**spec, "requirements": new_reqs, "oneshot": {**o, "design": made, "glossary": glossary}}

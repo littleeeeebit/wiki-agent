@@ -281,7 +281,42 @@ def direct_edit(comment: str, removal: bool) -> bool:
     return not KEEP.search(comment) or any(ADD.search(c) or EDIT.search(c) for c in clauses)
 
 
+class UnauthorizedRequirementsError(ValueError):
+    """One or more original requirements changed without explicit owner authorization."""
+
+    def __init__(self, items: list[dict]) -> None:
+        self.items = list(items)
+        ids = ", ".join(item["id"] for item in self.items)
+        super().__init__(f"{ids}: 주인이 변경이나 철회를 지시하지 않은 요구나 사후조건입니다.")
+
+
+def _diff_item(old: dict, r: dict, removed: bool, downgraded: bool, changed: bool, lost: set[str]) -> dict:
+    old_posts = list(old.get("postconditions") or [])
+    new_posts = list(r.get("postconditions") or [])
+    old_norm = {" ".join(p.split()) for p in old_posts}
+    kinds = [label for flag, label in (
+        (removed, "철회"), (downgraded, "확정 해제"), (bool(lost), "완료 조건 축소"), (bool(changed), "내용 수정"),
+    ) if flag] or ["내용 수정"]
+    return {
+        "id": r["id"],
+        "risk": "remove" if (removed or downgraded or lost) else "edit",
+        "kinds": kinds,
+        "before_text": old.get("text") or "",
+        "after_text": r.get("text") or "",
+        "before_status": old.get("status") or "",
+        "after_status": r.get("status") or "",
+        "before_postconditions": old_posts,
+        "after_postconditions": new_posts,
+        "lost_postconditions": sorted(lost),
+        "added_postconditions": [p for p in new_posts if " ".join(p.split()) not in old_norm],
+    }
+
+
 def authorized(o: dict, r: dict, removal: bool, addition: bool) -> bool:
+    if r["id"] in (o.get("rejected_req_edits") or ()):
+        return False
+    if r["id"] in (o.get("confirmed_req_edits") or ()):
+        return True
     comments = o.get("edit_comments") or {}
     if comments:
         comment = comments.get(r["id"], "").strip()
@@ -300,30 +335,34 @@ def authorized(o: dict, r: dict, removal: bool, addition: bool) -> bool:
     return bool(instruction(list(words(o))[-1], r, removal))
 
 
-def original(o: dict, old: dict, r: dict, where: str) -> None:
+def original(o: dict, old: dict, r: dict, where: str) -> dict | None:
     removed = r["status"] == "not_applicable" and old.get("status") != r["status"]
     lost = {" ".join(p.split()) for p in old.get("postconditions") or []} - set(r.get("postconditions") or [])
     downgraded = old.get("status") == "confirmed" and r["status"] in ("assumed", "undecided")
-    changed = old and " ".join(old["text"].split()) != r["text"]
+    changed = bool(old and " ".join(old["text"].split()) != r["text"])
     if not (removed or lost or downgraded or changed):
-        return
+        return None
     if where == "S2" and old and not removed and not downgraded and expansion(o, old, r):
-        return
+        return None
     if not authorized(o, old or r, removed, addition=where != "S2" and not downgraded and not lost):
-        raise ValueError(f"{r['id']}: 주인이 변경이나 철회를 지시하지 않은 요구나 사후조건입니다.")
+        return _diff_item(old, r, removed, downgraded, changed, lost)
+    return None
 
 
 def requirements(spec: dict, reqs: list[dict], where: str) -> None:
     before = {r["id"]: r for r in spec.get("requirements") or []}
+    blocked: list[dict] = []
     for r in reqs:
         old = before.get(r["id"]) or {}
         if where == "S2" and not old and r["source"]["kind"] == "policy" and not (r.get("capability") or r.get("invariants")):
             raise ValueError(f"{r['id']}: 새 policy 요구에는 capability 또는 invariants가 필요합니다.")
         if old == r:
             continue
-        if (old or r)["source"]["kind"] == "original":
-            original(spec["oneshot"], old, r, where)
+        if (old or r)["source"]["kind"] == "original" and (item := original(spec["oneshot"], old, r, where)):
+            blocked.append(item)
         check(spec, {k: v for k, v in r.items() if k != "source"})
+    if blocked:
+        raise UnauthorizedRequirementsError(blocked)
 
 
 def verdict(payload: dict, *, codex: bool = False) -> dict | None:
