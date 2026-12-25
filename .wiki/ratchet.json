@@ -41,10 +41,10 @@
       "cc": 23
     },
     "tool/agent/antigravity_acp.py::Session.prompt": {
-      "cc": 34
+      "cc": 29
     },
     "tool/agent/antigravity_coding.py::run": {
-      "cc": 46
+      "cc": 45
     },
     "tool/agent/antigravity_commands.py::_spawn_confined": {
       "cc": 30
@@ -75,10 +75,10 @@
       "nesting": 6
     },
     "tool/agent/chat_antigravity.py::AntigravitySession._say_agy": {
-      "cc": 23
+      "cc": 21
     },
     "tool/agent/chat_antigravity.py::AntigravitySession._say_agy.drain_agy": {
-      "cc": 41
+      "cc": 39
     },
     "tool/agent/chat_busy.py::patiently": {
       "cc": 22
@@ -87,13 +87,13 @@
       "cc": 31
     },
     "tool/agent/chat_session.py::ChatSession._drain": {
-      "cc": 277
+      "cc": 275
     },
     "tool/agent/chat_session.py::ChatSession._open_thread": {
       "cc": 27
     },
     "tool/agent/chat_session.py::ChatSession._say_cli": {
-      "cc": 24
+      "cc": 23
     },
     "tool/agent/chat_session.py::ChatSession._spawn": {
       "cc": 41
@@ -416,16 +416,13 @@
       "cc": 24
     },
     "tool/main/handoff.py::applied": {
-      "cc": 30
-    },
-    "tool/main/handoff.py::ask": {
-      "cc": 21
+      "cc": 28
     },
     "tool/main/handoff.py::checked": {
       "cc": 33
     },
     "tool/main/handoff.py::escalated": {
-      "cc": 47
+      "cc": 35
     },
     "tool/main/knowledge.py::Flow.judge": {
       "cc": 64
@@ -514,7 +511,7 @@
       "cc": 26
     },
     "tool/main/loop.py::stepped": {
-      "cc": 153,
+      "cc": 151,
       "nesting": 7
     },
     "tool/main/loop.py::stop": {
@@ -527,7 +524,7 @@
       "cc": 45
     },
     "tool/main/maintenance_intake.py::context": {
-      "cc": 27
+      "cc": 23
     },
     "tool/main/mobile_transport.py::cloudflared": {
       "cc": 24,
@@ -564,13 +561,10 @@
       "cc": 29
     },
     "tool/main/oneshot_build.py::judged_turn": {
-      "cc": 44
-    },
-    "tool/main/oneshot_build.py::send": {
-      "cc": 22
+      "cc": 43
     },
     "tool/main/oneshot_build.py::tested": {
-      "cc": 47
+      "cc": 37
     },
     "tool/main/oneshot_ci.py::matches": {
       "cc": 21
@@ -666,7 +660,7 @@
       "cc": 24
     },
     "tool/main/oneshot_measure.py::measure.body": {
-      "cc": 140
+      "cc": 139
     },
     "tool/main/oneshot_measure_app.py::running": {
       "cc": 31,
@@ -679,7 +673,7 @@
       "cc": 21
     },
     "tool/main/oneshot_measure_plan.py::checked": {
-      "cc": 141
+      "cc": 79
     },
     "tool/main/oneshot_measure_plan.py::episodes_of": {
       "cc": 24
@@ -697,7 +691,7 @@
       "cc": 28
     },
     "tool/main/oneshot_needs.py::leaked": {
-      "cc": 30
+      "cc": 28
     },
     "tool/main/oneshot_needs.py::still_tainted": {
       "cc": 21
@@ -796,7 +790,7 @@
       "cc": 31
     },
     "tool/main/oneshot_spec.py::recover": {
-      "cc": 38
+      "cc": 32
     },
     "tool/main/oneshot_spec.py::resume_run": {
       "cc": 38
@@ -814,10 +808,7 @@
       "cc": 25
     },
     "tool/main/oneshot_stuck.py::proposal": {
-      "cc": 27
-    },
-    "tool/main/oneshot_stuck.py::word": {
-      "cc": 34
+      "cc": 25
     },
     "tool/main/oneshot_switch.py::document": {
       "cc": 66
@@ -826,7 +817,7 @@
       "cc": 24
     },
     "tool/main/oneshot_tell.py::rewritten": {
-      "cc": 72
+      "cc": 67
     },
     "tool/main/oneshot_tell.py::take": {
       "cc": 42
@@ -2578,7 +2569,6 @@
     "tool/main/oneshot_tell.py::mend -> tool/main/oneshot_measure.py": 1,
     "tool/main/oneshot_tell.py::next_build -> tool/main/oneshot_front_build.py": 1,
     "tool/main/oneshot_tell.py::reported.change -> tool/main/oneshot_measure.py": 1,
-    "tool/main/oneshot_tell.py::rewritten -> tool/main/oneshot_contract.py": 1,
     "tool/main/oneshot_tell.py::rewritten -> tool/main/oneshot_measure.py": 1,
     "tool/main/oneshot_tell.py::take -> tool/main/oneshot_measure.py": 1,
     "tool/main/oneshot_tell.py::take -> tool/main/oneshot_stuck.py": 1,
