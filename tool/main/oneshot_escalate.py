@@ -19,7 +19,7 @@ import time
 
 from fastapi import HTTPException
 
-from . import oneshot_lost, oneshot_spec
+from . import oneshot_gate_failure, oneshot_lost, oneshot_spec
 from .oneshot_spec import oneshot_slice
 
 DIGITS = re.compile(r"\d+")
@@ -27,7 +27,7 @@ MAX_SEEN = 10
 
 
 def key(why: str) -> str:
-    return DIGITS.sub("#", " ".join(str(why).split()))[:300]
+    return oneshot_gate_failure.escalation_key(why)
 
 
 def counted(o: dict, field: str, why: str) -> dict:
@@ -40,38 +40,83 @@ def counted(o: dict, field: str, why: str) -> dict:
     return {field: 1 if new else int(o.get(field) or 0) + 1, f"{field}_seen": [*seen, k] if new else seen}
 
 
-def stuck(repo: str, store, kind: str, stage: str, why: str, stop: str) -> None:
-    """Research a new recurring failure, then route a researched failure to design review."""
+def _safety_direction(why: str, analysis: dict) -> str:
+    tests = ", ".join(analysis.get("failed_tests") or []) or "unknown test"
+    return (
+        "Not the owner's words: the server asks. The gate hit an LLM safety-filter false positive "
+        f"on `{tests}`:\n\n{why}\n\n"
+        "Search for similar real-world false-positive cases and legitimate mitigations (e.g. neutral prompt "
+        "phrasing, explicit creative/test context, allowed API safety threshold settings, or switching/combining "
+        "allowed model slots). Do NOT propose bypassing real safety policies or deleting assertions. "
+        "Return 3 to 4 concrete, ranked mitigation candidates as a numbered list, plus short guidance on "
+        "combining candidates if single steps stay blocked."
+    )
+
+
+def research_safety(repo: str, store, stage: str, why: str, analysis: dict) -> bool:
+    """Launch targeted deep research for an LLM safety-filter false positive; `False` if unavailable."""
+
+    return bool(stuck(repo, store, "safety_filter", stage, why, "gate", safety_analysis=analysis))
+
+
+def _clear_research_folder(research_mod, repo: str) -> None:
+    folder = research_mod.store(repo).folder
+    for old in folder.glob("*.md") if folder.is_dir() else ():
+        old.unlink()
+
+
+def stuck(repo: str, store, kind: str, stage: str, why: str, stop: str,
+          *, safety_analysis: dict | None = None) -> bool:
+    """Research a new recurring failure (or safety filter false positive), then route repeats to design review."""
 
     from . import oneshot_research   # it imports this module's neighbours
-    k = key(why)
-    direction = ("Not the owner's words: the server asks. The server's checks refused the build's repair "
-                 f"several times for the same reason:\n\n{why}\n\nFind why it keeps failing, outside the approaches "
-                 "the build already tried (the dossier lists them), and say the fix the build should make.")
-
     lane = oneshot_slice.lane()
+    if safety_analysis is not None:
+        direction = _safety_direction(why, safety_analysis)
+        auto = {"kind": "safety_filter", "stage": stage, "why": why, "stop": stop,
+                "lane": lane, "fingerprint": safety_analysis.get("fingerprint", "")}
+    else:
+        k = key(why)
+        direction = ("Not the owner's words: the server asks. The server's checks refused the build's repair "
+                     f"several times for the same reason:\n\n{why}\n\nFind why it keeps failing, outside the approaches "
+                     "the build already tried (the dossier lists them), and say the fix the build should make.")
+        auto = {"kind": kind, "stage": stage, "why": why, "stop": stop, "lane": lane}
 
     def fresh(o: dict) -> None:
-        folder = oneshot_research.store(repo).folder
-        for old in folder.glob("*.md") if folder.is_dir() else ():
-            old.unlink()
-        oneshot_spec.saved(repo, oneshot={"working": "research", "escalated": [*(o.get("escalated") or []), k],
+        _clear_research_folder(oneshot_research, repo)
+        extra = {} if safety_analysis is not None else {"escalated": [*(o.get("escalated") or []), k]}
+        oneshot_spec.saved(repo, oneshot={"working": "research", **extra,
                                           "research": {"direction": direction, "ts": time.time(), "state": "dossier",
-                                                       "lane": lane, "rounds": [], "error": None, "auto": {
-                                                           "kind": kind, "stage": stage, "why": why, "stop": stop,
-                                                           "lane": lane}}})
+                                                       "lane": lane, "rounds": [], "error": None, "auto": auto}})
 
     try:
         with oneshot_spec.worker_handoff(store, defer_to_turn=True) as o:
             if o is None:
-                return
-            if k in (o.get("escalated") or []):
+                return False
+            if safety_analysis is None and k in (o.get("escalated") or []):
                 from . import oneshot_stuck
                 oneshot_stuck.reconsider(repo, store, stop, f"딥서칭 뒤에도 같은 이유로 막혔습니다. {why}", k)
-                return
+                return True
             oneshot_research.begin(repo, fresh)
+        return True
     except HTTPException as exc:   # one the owner asked for is running: their answer comes first, then they decide
-        store.stop(stop, f"{why} — 자동 딥서칭을 시작하지 못했다: {exc.detail}")
+        if safety_analysis is None:
+            store.stop(stop, f"{why} — 자동 딥서칭을 시작하지 못했다: {exc.detail}")
+        return False
+
+
+def _resume_safety(repo: str, current: dict, r: dict, auto: dict, build_mod) -> tuple[str, str]:
+    research_word = r["rounds"][-1]["word"]
+    prev = dict(current.get("safety_mitigation") or {})
+    mitigation = {
+        **prev, "status": "mitigating", "fingerprint": auto.get("fingerprint") or prev.get("fingerprint", ""),
+        "research_done": True, "research_word": research_word[:4000],
+        "candidates": oneshot_gate_failure.extract_candidates(research_word),
+        "tried": list(prev.get("tried") or []),
+    }
+    spec = oneshot_spec.saved(repo, oneshot={
+        "safety_mitigation": mitigation, "attempts": 0, "working": "build", "stopped": None})
+    return "build", oneshot_gate_failure.format_safety_prompt(mitigation) + "\n\n" + build_mod.build_text(spec)
 
 
 def resumed(repo: str) -> None:
@@ -92,17 +137,20 @@ def resumed(repo: str) -> None:
             store.stop(detail=f"{auto['why']} — 자동 딥서칭이 끝나지 않았다: {r.get('error') or r.get('state')}",
                        **oneshot_lost.reason(r.get("error") or "", auto["stop"]))   # its provider lost (plan 21c)
             return
-        said = (f"The server's checks refused this run several times for the same reason:\n\n{auto['why']}\n\nA deep "
-                f"search looked for the cause outside what was tried. Its answer:\n\n{r['rounds'][-1]['word']}\n\nUse it: "
-                "find the cause, fix it, and finish the turn again.\n\n")
         with oneshot_spec.worker_handoff(store) as current:
             if current is None:
                 return
-            fields = {"fix": "measure", "measure_fails": 0} if auto["kind"] == "measure" else {}
-            stage = "build" if auto["kind"] == "measure" else auto["stage"]
-            spec = oneshot_spec.saved(repo, oneshot={**fields, "attempts": 0, "working": stage, "stopped": None})
-        if auto["kind"] == "measure":
-            oneshot_build.send(repo, "build", said + (oneshot_measure.fixing(spec) or oneshot_build.build_text(spec)))
-            return
-        oneshot_build.send(repo, auto["stage"], said + (oneshot_build.build_text(spec) if auto["stage"] == "build" else "")
-                           + oneshot_owner_data.resources_text(spec))
+            if auto["kind"] == "safety_filter":
+                target_stage, prompt = _resume_safety(repo, current, r, auto, oneshot_build)
+            else:
+                said = (f"The server's checks refused this run several times for the same reason:\n\n{auto['why']}\n\nA deep "
+                        f"search looked for the cause outside what was tried. Its answer:\n\n{r['rounds'][-1]['word']}\n\nUse it: "
+                        "find the cause, fix it, and finish the turn again.\n\n")
+                fields = {"fix": "measure", "measure_fails": 0} if auto["kind"] == "measure" else {}
+                target_stage = "build" if auto["kind"] == "measure" else auto["stage"]
+                spec = oneshot_spec.saved(repo, oneshot={**fields, "attempts": 0, "working": target_stage, "stopped": None})
+                body = (oneshot_measure.fixing(spec) or oneshot_build.build_text(spec)) if auto["kind"] == "measure" else (
+                    (oneshot_build.build_text(spec) if target_stage == "build" else "")
+                    + oneshot_owner_data.resources_text(spec))
+                prompt = said + body
+        oneshot_build.send(repo, target_stage, prompt)

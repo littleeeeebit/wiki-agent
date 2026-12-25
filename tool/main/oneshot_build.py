@@ -35,9 +35,10 @@ from workspace import create
 
 from . import oneshot_omm_triage as triage
 from . import oneshot_dev_session
-from . import (connect, oneshot, oneshot_android, oneshot_calls, oneshot_escalate, oneshot_logs, oneshot_lost,
-               oneshot_fix, oneshot_merge, oneshot_needs, oneshot_owner_data, oneshot_pins, oneshot_slice, oneshot_spec,
-               oneshot_switch, oneshot_worktree_env as provision, runtime, specs, work)
+from . import (connect, oneshot, oneshot_android, oneshot_calls, oneshot_escalate, oneshot_gate_failure,
+               oneshot_logs, oneshot_lost, oneshot_fix, oneshot_merge, oneshot_needs, oneshot_owner_data,
+               oneshot_pins, oneshot_slice, oneshot_spec, oneshot_switch, oneshot_worktree_env as provision,
+               runtime, specs, work)
 from . import oneshot_measure_plan as measure_plan
 from . import oneshot_preflight
 from .oneshot_measurement_evidence import measured, missing_evidence, zero_diff
@@ -50,6 +51,7 @@ from .oneshot_profile import charged, environment, held as kind_held, kinds_of, 
 from .query import ROOT, _lock as work_lock, hold
 
 MAX_ATTEMPTS = 3
+TRANSIENT_RETRY_WAIT = 5.0
 # A stage whose turn may write the worktree's adapter, only while it runs, by whether its spec's turn may.
 GRANTS: dict[str, Callable[[dict], bool]] = {}
 # A stage's turn another module checks while its condition on the spec holds: `(applies, check)`.
@@ -645,7 +647,11 @@ def resume(repo: str, *, maintenance: str = "") -> None:
     oneshot_owner_data.cleared(repo)   # an unwatched window is the owner's to judge: their resume clears it
     if turn_stage(oneshot_spec.spec_of(repo)["oneshot"]) in ("build-front", "pr") and not screen_sync(repo):
         return
-    spec = oneshot_spec.saved(repo, oneshot={"attempts": 0, "owner_watch": None})   # the attempts start afresh
+    o_now = oneshot_spec.spec_of(repo)["oneshot"]
+    clear: dict = {"attempts": 0, "owner_watch": None, "last_gate_failure": None}
+    if (o_now.get("safety_mitigation") or {}).get("status") == "exhausted":
+        clear["safety_mitigation"] = None
+    spec = oneshot_spec.saved(repo, oneshot=clear)   # the attempts start afresh
     if spec.get("worktree") and Path(spec["worktree"]).is_dir():
         spec = _reconcile_slice_base(repo, Path(spec["worktree"]), spec)
     stage = turn_stage(spec["oneshot"])
@@ -764,7 +770,8 @@ def unavailable_cases(root, unavailable: set) -> None:
 
 
 def junit(path: Path, run, spec: dict, command: str, evidence: dict | None = None,
-          *, gate_evidence: dict | None = None, unavailable=None) -> list[tuple[str, str, str, str]]:
+          *, gate_evidence: dict | None = None, unavailable=None,
+          env_override: dict | None = None) -> list[tuple[str, str, str, str]]:
     """One run of `command`: every testcase of its JUnit report as `(classname, name, file, outcome)`, where
     `file` is empty when the report carries none and the outcome is `passed`, `failure`, `error` or `skipped`.
     The report goes to the run's folder, outside the tree."""
@@ -773,7 +780,8 @@ def junit(path: Path, run, spec: dict, command: str, evidence: dict | None = Non
     folder.mkdir(parents=True, exist_ok=True)
     report = folder / f"run-{time.time_ns()}.xml"
     from .oneshot_measure_plan import gate_adapter_env
-    env = test_env(path, toolchain(spec), gate_evidence, evidence, gate_adapter_env)
+    base_env = toolchain(spec) if env_override is None else env_override
+    env = test_env(path, base_env, gate_evidence, evidence, gate_adapter_env)
     hide = oneshot_needs.hidden(spec, env)
     try:   # the report may quote a secret in a failure: read once and never kept
         code, text, cut = specs.gate(run_as(command.replace("{report}", literal(report.as_posix())), spec["oneshot"], path),
@@ -1005,6 +1013,11 @@ def _checked(path: Path, run, spec: dict, final: str):
 
 
 class OwnerAction(ValueError):
+    """A concrete stop requiring the owner's input, never retried or researched."""
+
+
+class SafetyResearchStarted(Exception):
+    """Control signal when safety-filter research has taken over the active lane."""
     """Only the owner can resolve this stop. Retrying the turn would spend the same budget again."""
 
 
@@ -1059,6 +1072,17 @@ def _after_route_spec(repo: str, spec: dict, why: str) -> dict:
     return oneshot_spec.spec_of(repo) if not why and spec["oneshot"].get("fix_merge") else spec
 
 
+def _run_stage_check(path, run, spec, stage, final, hide, why, check):
+    if not why:
+        fidelity.check(spec, final)
+        if stage in ("tests", "build"):
+            provision.requested(path, spec["oneshot"])
+        why = check(path, run, spec, final)
+        if following := failed_check_fix(spec, stage, why, hide):
+            return why, following
+    return why, None
+
+
 def judged_turn(path: Path, run, spec: dict, final: str, stage: str, hide, why: str):
     from . import oneshot_reference_result as terminal, oneshot_repair_diagnostic as diagnostic
     repo = spec["repo"]
@@ -1085,13 +1109,11 @@ def judged_turn(path: Path, run, spec: dict, final: str, stage: str, hide, why: 
     run.checked = True
     check, stop, _, after = STAGES[stage]
     try:
-        if not why:
-            fidelity.check(spec, final)
-            if stage in ("tests", "build"):
-                provision.requested(path, spec["oneshot"])
-            why = check(path, run, spec, final)
-            if following := failed_check_fix(spec, stage, why, hide):
-                return following
+        why, following = _run_stage_check(path, run, spec, stage, final, hide, why, check)
+        if following is not None:
+            return following
+    except SafetyResearchStarted:
+        return None
     except (diagnostic.MissingHistory, OwnerAction) as exc:
         detail = oneshot_owner_data.joined(repo, run, str(exc))
         if not floor_stopped(repo, run):
@@ -1369,9 +1391,120 @@ def head(path: Path) -> str:
 def build_gate_env(spec: dict, plan: dict) -> dict | None:
     env = toolchain(spec)
     design = {n["env"] for _, n in oneshot_needs.secret_needs(spec)}
-    if drop := oneshot_needs.server_only(design, plan["inputs"]):
+    dropped_excluded, _ = oneshot_needs.slice_excluded_secrets(spec, plan)
+    if drop := oneshot_needs.server_only(design, plan["inputs"]) | dropped_excluded:
         return {k: v for k, v in (os.environ if env is None else env).items() if k.upper() not in drop}
     return env
+
+
+def _failure_record(path: Path, verdict: dict) -> dict:
+    analysis = verdict.get("failure_analysis") or {}
+    return {
+        "head": verdict.get("head") or head(path),
+        "ts": time.time(),
+        "category": analysis.get("category") or "code_defect",
+        "summary": analysis.get("summary") or "",
+        "failed_tests": list(analysis.get("failed_tests") or []),
+        "matched": analysis.get("matched") or "",
+        "fingerprint": analysis.get("fingerprint") or "",
+    }
+
+
+def _safety_approach(path: Path, final: str) -> str:
+    first = next((line.strip() for line in str(final or "").splitlines() if line.strip()), "")
+    if first:
+        return first[:160]
+    subj = specs.sh(["git", "log", "-1", "--format=%s"], path).stdout.strip()
+    return (subj or "수정 시도")[:160]
+
+
+def _handle_safety_filter(path: Path, run, spec: dict, verdict: dict, final: str, again_cls=str) -> str:
+    repo = spec["repo"]
+    o = spec["oneshot"]
+    store = oneshot_spec.store(repo)
+    analysis = verdict["failure_analysis"]
+    fp = analysis.get("fingerprint") or ""
+    why = f"게이트 실패 — {verdict['reason']}\n{verdict['tail']}"
+    prev = dict(o.get("safety_mitigation") or {})
+    same_case = bool(prev and prev.get("status") not in ("resolved", "exhausted")
+                     and (not prev.get("fingerprint") or prev.get("fingerprint") == fp))
+    record = _failure_record(path, verdict)
+    if not same_case or not prev.get("research_done"):
+        mitigation = {
+            "status": "researching", "fingerprint": fp, "failed_tests": record["failed_tests"],
+            "research_done": False, "candidates": [], "tried": [],
+        }
+        oneshot_spec.saved(repo, oneshot={"safety_mitigation": mitigation, "last_gate_failure": record})
+        if oneshot_escalate.research_safety(repo, store, "build", why, analysis):
+            raise SafetyResearchStarted()
+        mitigation.update(status="mitigating", research_done=True,
+                          candidates=list(oneshot_gate_failure.DEFAULT_SAFETY_CANDIDATES))
+        oneshot_spec.saved(repo, oneshot={"safety_mitigation": mitigation})
+        return again_cls(oneshot_gate_failure.format_safety_prompt(mitigation))
+    tried = [*list(prev.get("tried") or []), {
+        "round": len(prev.get("tried") or []) + 1, "head": record["head"],
+        "approach": _safety_approach(path, final), "outcome": "여전히 검열 차단",
+        "observed": analysis.get("matched") or verdict["reason"],
+    }]
+    mitigation = {**prev, "tried": tried, "failed_tests": record["failed_tests"]}
+    if len(tried) >= oneshot_gate_failure.SAFETY_MAX_ROUNDS:
+        mitigation["status"] = "exhausted"
+        oneshot_spec.saved(repo, oneshot={"safety_mitigation": mitigation, "last_gate_failure": record})
+        raise OwnerAction(oneshot_gate_failure.format_safety_report(mitigation))
+    mitigation["status"] = "mitigating"
+    oneshot_spec.saved(repo, oneshot={"safety_mitigation": mitigation, "last_gate_failure": record})
+    return again_cls(oneshot_gate_failure.format_safety_prompt(mitigation))
+
+
+def _handle_gate_failure(path: Path, run, spec: dict, gate: str, gate_env: dict | None,
+                         verdict: dict, final: str, again_cls=str):
+    repo = spec["repo"]
+    analysis = verdict.get("failure_analysis") or oneshot_gate_failure.classify([], verdict["tail"], verdict["reason"])
+    category = analysis["category"]
+    if category == "external_transient":
+        if not run.halt.wait(TRANSIENT_RETRY_WAIT):
+            retry = judged(path, run, spec, [gate], gate_env)
+            if retry["ok"]:
+                return retry, ""
+            verdict = retry
+            analysis = retry.get("failure_analysis") or oneshot_gate_failure.classify([], retry["tail"], retry["reason"])
+        oneshot_spec.saved(repo, oneshot={"last_gate_failure": _failure_record(path, verdict)})
+        raise OwnerAction(oneshot_gate_failure.format_for_owner(
+            analysis, title="외부 API 일시 장애가 재시도 뒤에도 이어져 멈췄습니다.",
+            guidance="잠시 뒤 외부 서비스 상태를 확인한 다음 `[재개]`를 눌러 주세요."))
+    if category == "external_account":
+        oneshot_spec.saved(repo, oneshot={"last_gate_failure": _failure_record(path, verdict)})
+        raise OwnerAction(oneshot_gate_failure.format_for_owner(
+            analysis, title="외부 API 키·잔액·계정 제한으로 테스트를 진행할 수 없어 멈췄습니다.",
+            guidance="API 키 유효성·잔액(한도)·계정의 모델 사용 승인 상태를 확인한 뒤 `[재개]`를 눌러 주세요."))
+    if category == "safety_filter":
+        return None, _handle_safety_filter(path, run, spec, verdict, final, again_cls)
+    oneshot_spec.saved(repo, oneshot={"last_gate_failure": _failure_record(path, verdict)})
+    return None, f"게이트 실패 — {verdict['reason']}\n{verdict['tail']}"
+
+
+def _run_build_gate(path: Path, run, spec: dict, gate: str, plan: dict, final: str, again_cls=str):
+    o = spec["oneshot"]
+    cur_head = head(path)
+    prev = o.get("last_gate_failure") or {}
+    if prev and prev.get("head") == cur_head and o.get("turn_head") == cur_head:
+        raise OwnerAction(oneshot_gate_failure.format_unreproducible_stop(prev))
+    gate_env = build_gate_env(spec, plan)
+    _, withheld_calls = oneshot_needs.slice_excluded_secrets(spec, plan)
+    verdict = judged(path, run, spec, [gate], gate_env)
+    if not verdict["ok"]:
+        retried, why = _handle_gate_failure(path, run, spec, gate, gate_env, verdict, final, again_cls)
+        if why:
+            return None, gate_env, withheld_calls, why
+        verdict = retried
+    updates: dict = {}
+    if o.get("last_gate_failure"):
+        updates["last_gate_failure"] = None
+    if (sm := o.get("safety_mitigation")) and sm.get("status") not in ("resolved", "exhausted"):
+        updates["safety_mitigation"] = {**sm, "status": "resolved"}
+    if updates:
+        oneshot_spec.saved(spec["repo"], oneshot=updates)
+    return verdict, gate_env, withheld_calls, ""
 
 
 def uncommitted(path: Path) -> str:
@@ -1403,10 +1536,11 @@ def built(path: Path, run, spec: dict, final: str) -> str:
         plan = oneshot_measure.planned(path, spec, "HEAD")   # committed, as the screen reads it: never an ignored file
     except ValueError as e:
         return str(e)
-    verdict = judged(path, run, spec, [gate], build_gate_env(spec, plan))
-    if not verdict["ok"]:
-        return f"게이트 실패 — {verdict['reason']}\n{verdict['tail']}"
-    if why := held(path, run, spec, verdict, lambda found: sent.ran(found, answers, o, path)) \
+    verdict, gate_env, withheld_calls, why = _run_build_gate(path, run, spec, gate, plan, final, again_cls=sent.Again)
+    if why:
+        return why
+    if why := held(path, run, spec, verdict, lambda found: sent.ran(found, answers, o, path),
+                   env_override=gate_env, skipped_calls=withheld_calls) \
             or oneshot_measure.serve_check(path, run, spec) or oneshot_smoke.smoked(path, run, spec) \
             or (recorded := sent.passed(path, o, answers)) \
             and oneshot_owner_data.read(spec["repo"]):   # the gate, the health check, the smoke and `passed`'s Git read ran
@@ -1445,10 +1579,17 @@ def judged(path: Path, run, spec: dict, commands: list[str], env: dict | None, *
         kw["expect"] = candidate
     reports = [oneshot_spec.store(spec["repo"]).folder / "junit" / f"gate-{time.time_ns()}-{i}.xml" for i in range(len(commands))]
     reports[0].parent.mkdir(parents=True, exist_ok=True)
+    hide = oneshot_needs.hidden(spec, env)
     try:
         verdict = specs.judge(path, [c.replace(REPORT, literal(r.as_posix())) for c, r in zip(commands, reports)], run.halt,
-                              lambda text: specs.note(run, text), env=env, hide=oneshot_needs.hidden(spec, env), **kw)
+                              lambda text: specs.note(run, text), env=env, hide=hide, **kw)
         oneshot_calls.ran(spec, reports)
+        if not verdict["ok"]:
+            failures = oneshot_gate_failure.extract_junit(reports, hide)
+            analysis = oneshot_gate_failure.classify(failures, verdict["tail"], verdict["reason"])
+            verdict["failure_details"] = failures
+            verdict["failure_analysis"] = analysis
+            verdict["tail"] = oneshot_gate_failure.format_for_worker(verdict)
         if producer:
             verdict.update({k: producer[k] for k in ("gate_cases", "diagnostic", "diagnostic_sha256")})
         return verdict
@@ -1456,18 +1597,44 @@ def judged(path: Path, run, spec: dict, commands: list[str], env: dict | None, *
         for r in reports: r.unlink(missing_ok=True)  # noqa: E701
 
 
-def regression_ok(spec: dict, found) -> str:
+def _excluded_regression_pins(spec: dict, pins: list[list[str]], skipped_calls) -> set[tuple[str, ...]]:
+    if not skipped_calls:
+        return set()
+    design = (spec.get("oneshot") or {}).get("design") or {}
+    reaching = oneshot_calls.reaching(design)
+    skipped_names = {n for cid in skipped_calls for n in reaching.get(cid, ())}
+    return {tuple(p) for p in pins if any(named(n, p[1]) for n in skipped_names)}
+
+
+def _regression_checked(pins: list[list[str]], found, allow_skip: set[tuple[str, ...]]) -> str:
+    by: dict[tuple[str, ...], list[str]] = {}
+    for *key, kind in found:
+        by.setdefault(tuple(key), []).append(kind)
+    bad = []
+    for pin in pins:
+        pkey = tuple(pin)
+        outcomes = by.get(pkey, [])
+        ok = outcomes in (["passed"], ["skipped"]) if pkey in allow_skip else outcomes == ["passed"]
+        if not ok:
+            label = "돌지 않음" if not outcomes else "두 번 이상 보고됨" if len(outcomes) > 1 else outcomes[0]
+            bad.append(f"{'::'.join(filter(None, pin))}({label})")
+    return "통과하지 못한 계획 테스트: " + ", ".join(bad) if bad else ""
+
+
+def regression_ok(spec: dict, found, *, skipped_calls=()) -> str:
     """Why the pinned cases of every slice already merged to `main` did not all run and pass in `found`, or empty:
     the main regression check, run in the same report as the active slice's own (`oneshot_pins.regression`)."""
 
     pins = oneshot_pins.regression(spec)
     if not pins:
         return ""
-    why = green(pins, found)
+    allow_skip = _excluded_regression_pins(spec, pins, skipped_calls)
+    why = _regression_checked(pins, found, allow_skip) if allow_skip else green(pins, found)
     return f"머지된 조각의 회귀 검사가 통과하지 않았다 — {why}" if why else ""
 
 
-def held(path: Path, run, spec: dict, verdict: dict, also=lambda found: "") -> str:
+def held(path: Path, run, spec: dict, verdict: dict, also=lambda found: "",
+         *, env_override: dict | None = None, skipped_calls=()) -> str:
     """Empty when every case pinned at the tests commit passes in a run of the pinned command, the merged slices'
     regression cases pass in the same report, and `also` finds nothing wrong with that run's cases, and the run
     left HEAD and the worktree as the green gate saw them."""
@@ -1479,8 +1646,10 @@ def held(path: Path, run, spec: dict, verdict: dict, also=lambda found: "") -> s
             return why
         if candidate_changed(path, approved["head"], verdict["head"]):
             return Remeasure("실측 뒤 구현이나 입력이 바뀌었다 — 현재 후보를 다시 빌드하고 실측한 뒤 승인한다")
-    found = verdict["gate_cases"] if "gate_cases" in verdict else junit(path, run, spec, o["runner"])
-    if why := green(o["cases"], found, deferred(o)) or also(found) or regression_ok(spec, found):
+    found = verdict["gate_cases"] if "gate_cases" in verdict else junit(path, run, spec, o["runner"],
+                                                                         env_override=env_override)
+    if why := green(o["cases"], found, deferred(o)) or also(found) or regression_ok(
+            spec, found, skipped_calls=skipped_calls):
         return why
     if "diagnostic" in verdict:
         from . import oneshot_repair_diagnostic as diagnostic

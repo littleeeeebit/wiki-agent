@@ -1328,8 +1328,39 @@ def _judge_options(argv: list[str] | None, timeout: float | None, extend_on_acti
     return extra
 
 
-def _judge_tail(out: str, cut: str, diag: dict) -> str:
-    lines = out.splitlines()[-TAIL:]
+_ERROR_ANCHOR = re.compile(
+    r"(?:^---- .+ stdout ----$|panicked at|^FAILED |^ERROR |^error(?:\[E\d+\])?:|"
+    r"Traceback \(most recent call last\)|AssertionError|fatal exception|HTTP\s*[45]\d\d)",
+    re.I,
+)
+
+
+def _error_excerpt(lines: list[str], tail_lines: int) -> list[str]:
+    cutoff = len(lines) - tail_lines
+    anchors = [i for i in range(cutoff) if _ERROR_ANCHOR.search(lines[i])]
+    if not anchors:
+        return lines[-tail_lines:]
+    picked: list[str] = []
+    seen: set[int] = set()
+    budget = max(20, tail_lines // 2)
+    for idx in anchors:
+        start, end = max(0, idx - 1), min(cutoff, idx + 4)
+        for pos in range(start, end):
+            if pos not in seen:
+                seen.add(pos)
+                picked.append(lines[pos])
+                if len(picked) >= budget:
+                    break
+        if len(picked) >= budget:
+            break
+    keep_tail = max(20, tail_lines - len(picked))
+    return [*picked, "...", *lines[-keep_tail:]]
+
+
+def _judge_tail(out: str, cut: str, diag: dict, *, ok: bool = True) -> str:
+    lines = out.splitlines()
+    if len(lines) > TAIL:
+        lines = lines[-TAIL:] if ok else _error_excerpt(lines, TAIL)
     if cut == runtime.STUCK and diag.get("processes"):
         lines.append("멈춘 시점 활성 프로세스(CPU/I/O 무진전): " + ", ".join(diag["processes"]))
     return "\n".join(lines)
@@ -1366,7 +1397,7 @@ def judge(path: Path, cmds: list[str], halt: threading.Event, noted=lambda text:
     ok = code == 0 and not moved
     reason = "" if ok else cut or (f"게이트가 {code} 로 끝났다" if code != 0 else moved)
     return {"ok": ok, "reason": reason, "cmd": cmd, "commands": cmds, "code": code,
-            "tail": _judge_tail(out, cut, diag), "head": head, "ts": time.time(),
+            "tail": _judge_tail(out, cut, diag, ok=ok), "head": head, "ts": time.time(),
             "elapsed_seconds": round(time.monotonic() - started, 3)}
 
 

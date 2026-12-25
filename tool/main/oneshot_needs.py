@@ -294,6 +294,41 @@ def server_only(design: set[str], inputs: list[dict]) -> set[str]:
     return names - design
 
 
+def _secret_calls_by_env(spec: dict) -> dict[str, set[str]]:
+    by_env: dict[str, set[str]] = {}
+    for x in ((spec.get("oneshot") or {}).get("design") or {}).get("outside") or []:
+        if not isinstance(x, dict) or not (cid := str(x.get("id") or "")):
+            continue
+        for n in x.get("needs") or []:
+            if isinstance(n, dict) and n.get("kind") == "secret" and n.get("env"):
+                by_env.setdefault(str(n["env"]).upper(), set()).add(cid)
+    return by_env
+
+
+def _plan_secret_sets(plan: dict) -> tuple[set[str], set[str]]:
+    excluded = {str(e.get("call") or "") for e in plan.get("excluded_calls") or []
+                if isinstance(e, dict) and e.get("call")}
+    inputs = {str(x["env"]).upper() for x in plan.get("inputs") or []
+              if isinstance(x, dict) and x.get("kind") == "secret" and x.get("env")}
+    return excluded, inputs
+
+
+def slice_excluded_secrets(spec: dict, plan: dict | None) -> tuple[set[str], set[str]]:
+    """Return `(dropped_envs, withheld_call_ids)` for paid API secrets excluded from the active slice's plan."""
+    s = oneshot_slice.current(spec)
+    if not s or s.get("resume_slice") or not isinstance(plan, dict):
+        return set(), set()
+    excluded, plan_inputs = _plan_secret_sets(plan)
+    if not excluded:
+        return set(), set()
+    by_env = _secret_calls_by_env(spec)
+    dropped = {env for env, calls in by_env.items() if calls and calls <= excluded and env not in plan_inputs}
+    withheld = {cid for env in dropped for cid in by_env[env]}
+    if (dropped & GOOGLE_KEYS) and not any(not (c <= excluded) for e, c in by_env.items() if e in GOOGLE_KEYS):
+        dropped.update(GOOGLE_KEYS - plan_inputs)
+    return dropped, withheld
+
+
 def agent(spec: dict | None, path: Path | None = None) -> tuple[dict, dict]:
     """A build session's environment and masks. Drop absent and server-only project keys from the shell."""
 
