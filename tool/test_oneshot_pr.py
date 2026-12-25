@@ -155,7 +155,7 @@ def test_evidence_refresh_returns_to_final_acceptance_without_requiring_another_
     assert o()["stage"] == "pr" and o()["front_built_head"] == baseline and o()["evidence_return"] is None
     assert sent[-1][:2] == ("budget", "pr")
     results = [(*p, "skipped" if p == pin else "passed") for p in o()["cases"]]
-    with patch.object(oneshot_build, "junit", return_value=results):
+    with patch.object(oneshot_build, "_read_gate_cases", return_value=results):
         assert oneshot_pr.readied(tree, Run(), spec(), report()) == ""
     assert o()["final_head"] == candidate and o()["r2"]["decisions"] == {"S1": {"approve": True}}
 

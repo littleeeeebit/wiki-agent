@@ -306,3 +306,70 @@ def test_excluded_paid_api_secrets_isolated_and_regression_skip_allowed(project,
         raw_unsliced = {**raw, "oneshot": {**raw["oneshot"], "active_slice": ""}}
         assert oneshot_needs.slice_excluded_secrets(raw_unsliced, plan) == (set(), set())
     assert threading.active_count() >= 1
+
+
+def test_judged_reuses_runner_junit_cases_so_held_skips_second_run(project, monkeypatch):  # noqa: F811
+    tree, base, _ = _setup_slice_run(project)
+    seen_reports = []
+    secret = "sk-live-secret-111222"
+    runner_cmd = f"pytest -q --junitxml={build.REPORT}"
+
+    def make_fake_judge(case_name: str):
+        def fake_judge(path, cmds, halt, noted, env=None, hide=None, **kw):
+            report = Path(cmds[0].split("'")[-2])
+            seen_reports.append(report)
+            report.write_text(
+                '<testsuite>'
+                '<testcase classname="tests.test_s3" name="test_paid_s3" file="tests/test_s3.py"/>'
+                f'<testcase classname="tests.test_s4" name="{case_name}" file="tests/test_s4.py"/>'
+                '</testsuite>',
+                encoding="utf-8",
+            )
+            return {
+                "ok": True, "reason": "", "code": 0, "cmd": cmds[0], "commands": cmds,
+                "tail": "1 passed", "head": base, "ts": 1.0, "elapsed_seconds": 1.0,
+            }
+        return fake_judge
+
+    monkeypatch.setattr(build.oneshot_calls, "ran", lambda *a, **kw: None)
+    monkeypatch.setattr(build.oneshot_needs, "hidden", lambda *a, **kw: {secret: "[N2]"})
+    with oneshot_slice.at("S4"):
+        spec = oneshot_spec.spec_of(REPO)
+        spec["oneshot"]["runner"] = "pytest -q --junitxml={report}"
+        monkeypatch.setattr(specs, "judge", make_fake_judge("test_local_s4"))
+        verdict = build.judged(tree, Turn(), spec, [runner_cmd], {})
+        assert verdict["gate_cases"] == [
+            ("tests.test_s3", "test_paid_s3", "tests/test_s3.py", "passed"),
+            ("tests.test_s4", "test_local_s4", "tests/test_s4.py", "passed"),
+        ]
+        assert seen_reports and not seen_reports[-1].exists()
+        monkeypatch.setattr(build, "junit", lambda *a, **kw: pytest.fail("held() must reuse verdict['gate_cases']"))
+        assert build.held(tree, Turn(), spec, verdict) == ""
+
+        monkeypatch.setattr(specs, "judge", make_fake_judge(f"test_local_s4_{secret}"))
+        with pytest.raises(ValueError, match=r"\[N2\]") as exc:
+            build.judged(tree, Turn(), spec, [runner_cmd], {})
+        assert secret not in str(exc.value)
+        assert not seen_reports[-1].exists()
+
+
+def test_junit_passes_extend_on_activity_for_liveness_monitoring(project, monkeypatch):  # noqa: F811
+    tree, _, _ = _setup_slice_run(project)
+    captured_kw = {}
+
+    def fake_gate(cmd, cwd, halt, env=None, timeout=None, **kw):
+        captured_kw.update(timeout=timeout, **kw)
+        report = Path(cmd.split("'")[-2])
+        report.write_text(
+            '<testsuite><testcase classname="tests.test_s4" name="test_local_s4" file="tests/test_s4.py"/></testsuite>',
+            encoding="utf-8",
+        )
+        return 0, "", ""
+
+    monkeypatch.setattr(specs, "gate", fake_gate)
+    monkeypatch.setattr(build.oneshot_calls, "reached", lambda *a, **kw: None)
+    with oneshot_slice.at("S4"):
+        found = build.junit(tree, Turn(), oneshot_spec.spec_of(REPO), "pytest -q --junitxml={report}")
+    assert found == [("tests.test_s4", "test_local_s4", "tests/test_s4.py", "passed")]
+    assert captured_kw.get("extend_on_activity") is True
+
