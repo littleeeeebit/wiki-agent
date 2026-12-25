@@ -406,6 +406,17 @@ def marked(items: list[str], comments: dict, reach: list[str], old: dict, new: d
     return marks, {k: v for k, v in decisions.items() if k not in marks and v.get("approve")}
 
 
+def _soft_warnings(
+    spec: dict, design: dict, reqs: list[dict], glossary: list[dict], merge,
+) -> tuple[list[str], list[str]]:
+    warnings = sheet.soft(design, reqs, glossary)
+    if merge is None or not warnings:
+        return warnings, warnings
+    o = spec["oneshot"]
+    prior = set(sheet.soft(o["design"], spec.get("requirements") or [], o.get("glossary") or []))
+    return warnings, [w for w in warnings if w not in prior]
+
+
 def design_turn(final: str, attempt: int, spec: dict, partial: set[str] | None = None, merge=None):
     found = merge(blocks(final)) if merge else blocks(final)   # a rewrite's changes laid over the stored design
     reqs, glossary = spec.get("requirements") or [], spec["oneshot"].get("glossary") or []
@@ -436,9 +447,9 @@ def design_turn(final: str, attempt: int, spec: dict, partial: set[str] | None =
     sheet.checked(design, reqs, glossary, spec["oneshot"]["profile"], kind)
     for check in DESIGN_CHECKS:
         check(spec, design)
-    warnings = sheet.soft(design, reqs, glossary)
-    if warnings and attempt == 0:
-        raise ValueError("다음을 고쳐 다시 내라 — " + " / ".join(warnings[:12]))
+    warnings, fresh = _soft_warnings(spec, design, reqs, glossary, merge)
+    if fresh and attempt == 0:
+        raise ValueError("다음을 고쳐 다시 내라 — " + " / ".join(fresh[:12]))
     return design, reqs, glossary, warnings
 
 

@@ -799,6 +799,49 @@ def test_shared_modules_do_not_pull_future_contracts_into_the_skeleton_or_parall
         oneshot_build.check_design(dict(oneshot=dict(slices=slices[:3])), design)
 
 
+def test_check_design_preserves_unchanged_active_slice_tests_and_rejects_new_violations():
+    import copy
+
+    slices = [
+        dict(id="S1", modules=["M1"], tests=[], depends_on=[]),
+        dict(id="S2", modules=["M2"], tests=["T1"], depends_on=["S1"]),
+        dict(id="S3", modules=["M3"], tests=[], depends_on=["S2"]),
+        dict(id="S4", modules=["M4"], tests=[], depends_on=["S3"]),
+    ]
+    design = dict(
+        modules=[dict(id=f"M{n}", depends_on=[], calls=[]) for n in range(1, 5)],
+        tests=[dict(id="T1", test_name="test_early_legacy", depends_on=["M2", "M3"], then="old")],
+    )
+    spec = dict(oneshot=dict(design=design, slices=slices))
+
+    # Historical early placement on an active slice stays accepted when unchanged...
+    oneshot_build.check_design(spec, copy.deepcopy(design))
+
+    # ...including text-only edits that do not change module dependencies or placement.
+    text_edited = copy.deepcopy(design)
+    text_edited["tests"][0]["then"] = "updated assertion"
+    oneshot_build.check_design(spec, text_edited)
+
+    # Adding an unready module to an existing test is rejected.
+    more_deps = copy.deepcopy(design)
+    more_deps["tests"][0]["depends_on"] = ["M2", "M3", "M4"]
+    with pytest.raises(ValueError, match="T1"):
+        oneshot_build.check_design(spec, more_deps)
+
+    # Adding a brand-new test that cannot be placed on a ready slice is rejected.
+    new_test = copy.deepcopy(design)
+    new_test["tests"].append(dict(id="T2", test_name="test_unready_new", depends_on=["M4", "M9"]))
+    spec_with_s2_t2 = copy.deepcopy(spec)
+    spec_with_s2_t2["oneshot"]["slices"][1]["tests"].append("T2")
+    new_test["tests"][-1]["depends_on"] = ["M2", "M4"]
+    with pytest.raises(ValueError, match="T2"):
+        oneshot_build.check_design(spec_with_s2_t2, new_test)
+
+    # Fresh S3/R1 design without saved active slices still rejects early T1 placement.
+    with pytest.raises(ValueError, match="T1"):
+        oneshot_build.check_design(dict(oneshot=dict(slices=slices)), design)
+
+
 def test_core_slice_projects_only_explicit_and_uncovered_measure_calls():
     module = dict(id="M1", depends_on=["R1", "R2"], calls=[])
     design = dict(modules=[module], assumptions=[dict(id="A1", depends_on=["R1"])],

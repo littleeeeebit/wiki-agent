@@ -127,8 +127,12 @@ def table(kind: str | list[str] = "webapp") -> dict:
     return CORE if kinds[0] in ("android", "desktop") else KINDS
 
 
+def item_blocks(kind: str | list[str] = "webapp") -> str:
+    return ",".join(block for block, _, _ in table(kind).values())
+
+
 def blocks(kind: str | list[str] = "webapp") -> str:
-    return ",".join([*(block for block, _, _ in table(kind).values()), SLICE_BLOCK])
+    return f"{item_blocks(kind)},{SLICE_BLOCK}"
 
 
 EMPTY = {"outside"}   # a product that never leaves the device has no outside calls

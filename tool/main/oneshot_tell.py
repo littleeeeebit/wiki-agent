@@ -631,6 +631,25 @@ def check_removed(out: dict, gone: list[str]) -> None:
                          "표 길이 때문에 합쳤다면 기존 항목과 참조를 그대로 두고 필요한 항목만 추가한다.")
 
 
+def rewrite_blocks(kind) -> str:
+    """Blocks `by_change` accepts during a mid-build rewrite (never `oneshot-slices`)."""
+    return f"{sheet.item_blocks(kind)},oneshot-spec,{REMOVED}"
+
+
+def _removed_ids(o: dict, found: dict, reqs: list[dict]) -> list[str]:
+    if sheet.SLICE_BLOCK in found:
+        raise ValueError(
+            f"조각 계획(`{sheet.SLICE_BLOCK}`)은 빌드 중 바꿀 수 없다 — 바뀌는 설계 항목만 내거나, "
+            f"바뀔 게 없으면 `{REMOVED}` 를 `[]` 로 낸다"
+        )
+    gone = found.get(REMOVED, [])
+    if not isinstance(gone, list) or not all(isinstance(i, str) for i in gone):
+        raise ValueError(f"`{REMOVED}` 는 지울 id 의 목록이다")
+    if unknown := [i for i in gone if i not in sheet.every(o["design"], reqs)]:
+        raise ValueError(f"`{REMOVED}` 에 지금 설계에 없는 id 가 있다: {', '.join(unknown)}")
+    return gone
+
+
 def by_change(spec: dict, found: dict, kind) -> dict:
     """A rewrite's answer, which carries only what changes, as the full blocks a design turn checks. Each item it
     gives replaces the stored item with its id or is added after the rest; each id in `oneshot-removed` goes;
@@ -638,14 +657,10 @@ def by_change(spec: dict, found: dict, kind) -> dict:
     whole). A design too large to write out whole in one answer still takes the owner's words (2026-12-03)."""
 
     o, reqs = spec["oneshot"], spec.get("requirements") or []
+    gone = _removed_ids(o, found, reqs)
     named = {block for block, _, _ in sheet.table(kind).values()} | {"oneshot-spec", REMOVED}
     if not named & set(found):   # an answer that wrote nothing is no answer, never "nothing changes"
         raise ValueError(f"설계 블록이 하나도 없다 — 바뀌는 게 없으면 빈 `{REMOVED}` 블록([])만 낸다")
-    gone = found.get(REMOVED, [])
-    if not isinstance(gone, list) or not all(isinstance(i, str) for i in gone):
-        raise ValueError(f"`{REMOVED}` 는 지울 id 의 목록이다")
-    if unknown := [i for i in gone if i not in sheet.every(o["design"], reqs)]:
-        raise ValueError(f"`{REMOVED}` 에 지금 설계에 없는 id 가 있다: {', '.join(unknown)}")
 
     def merged(old: list[dict], given, block: str) -> list[dict]:
         if not isinstance(given, list) or not all(isinstance(i, dict) and isinstance(i.get("id"), str) for i in given):
@@ -683,7 +698,8 @@ def rewrite_system(kind, o: dict) -> str:
         "When correcting an unnecessary merge, return [] for oneshot-removed and replace each affected "
         "delta block with just the requested changes, keeping all additions."
         "\nFor each rewritten requirement include id, text, and status (confirmed, assumed, undecided, "
-        "or not_applicable). Only mark confirmed when the owner said so. The server assigns source.")
+        "or not_applicable). Only mark confirmed when the owner said so. The server assigns source."
+        "\nDo not output an oneshot-slices block during a mid-build rewrite; active slice boundaries stay fixed.")
     if o["stage"] in FRONT or o.get("retell_to") == "build-front":
         system += "\n" + SCREEN_SCOPE
     return system
@@ -738,7 +754,7 @@ def rewritten(repo: str) -> tuple[str, str] | None:
             review = any(w.get("review_key") for w in pending)
             answered_review = all(w.get("review_key") and w.get("asked") for w in pending)
             text = rewrite_prompt(spec, said, kind, review=review, answered_review=answered_review)
-            names = sheet.blocks(kind) + ",oneshot-spec," + REMOVED
+            names = rewrite_blocks(kind)
             if review:
                 names += ",oneshot-input,choices"
             if answered_review:
