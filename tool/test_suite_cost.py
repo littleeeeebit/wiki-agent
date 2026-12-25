@@ -24,7 +24,7 @@ def test_plan_is_stable_balanced_and_includes_new_modules():
 def test_discovery_keeps_both_pytest_patterns_in_nested_packages(tmp_path, monkeypatch):
     monkeypatch.chdir(tmp_path)
     expected = {"tool/test_first.py", "tool/nested/second_test.py"}
-    for name in expected | {"tool/nested/helper.py", "laya/test_other.py"}:
+    for name in expected | {"tool/nested/helper.py", "other/test_other.py"}:
         path = tmp_path / name
         path.parent.mkdir(parents=True, exist_ok=True)
         path.touch()

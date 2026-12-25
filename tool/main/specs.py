@@ -2030,7 +2030,20 @@ def _check(path: Path, run, final: str):
         return lambda: again(path, run.chat, sweep.PROMPT, spec)
     if refactor_run.surveyed(spec):   # proven against the survey's baseline instead
         return refactor_run.published(repo, path, run, spec)
-    verdict, record = rounded(repo, path, spec, local_base(spec, path), run.halt, lambda text: note(run, text))
+    return _round_checked(repo, path, run, spec, release_setup)
+
+
+def _round_checked(repo: Path, path: Path, run, spec: dict, release_setup):
+    """Run the round gate and proceed to `pr_turn`, recording a stop when halted before or while queued."""
+
+    if run.halt.is_set():
+        return failed(run, spec, "사람이 멈춤 — 게이트를 돌리지 않았다")
+    try:
+        verdict, record = rounded(repo, path, spec, local_base(spec, path), run.halt, lambda text: note(run, text))
+    except ValueError:
+        if run.halt.is_set():
+            return failed(run, spec, "사람이 멈춤 — 게이트를 돌리지 않았다")
+        raise
     update(spec["repo"], spec["id"], gate=verdict)
     spec = validate(spec["repo"], spec["id"], round=record)
     if not verdict["ok"]:

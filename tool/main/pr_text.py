@@ -19,13 +19,12 @@ import re
 import threading
 from pathlib import Path
 
-import decision
 from session_state import run as git
 
-from . import decisions, sweep
+from . import sweep
 
 # The turn that asks for the text right before the pull request: the shared guide, then one section per
-# `pr.form` form (`decisions.FORMS`), each with its spec → PR example where it has one.
+# form, each with its spec → PR example where it has one.
 WRITE = (Path(__file__).resolve().parents[1] / "prompts" / "pr-write.md").read_text(encoding="utf-8").strip()
 _body, _now = WRITE.split("\n## Now\n")
 SHARED, *_parts = re.split(r"^## Form: (\S+)[ \t]*\r?\n", _body, flags=re.M)
@@ -33,7 +32,6 @@ SECTIONS = {_parts[i]: _parts[i + 1].strip() for i in range(0, len(_parts), 2)}
 NOW = "## Now\n\n" + _now.strip()
 # Paths a reader checks by listing them: data, recorded results, notebooks, lockfiles, images.
 DATA = re.compile(r"\.(json|jsonl|csv|tsv|parquet|ipynb|lock|png|jpe?g|gif|webp|svg|pdf)$", re.I)
-FORM_FILES = 40
 FILES_SHOWN = 30
 TITLE_LIMIT = 80
 KEYS = ("title", "context", "changes", "behavior", "why", "verify")
@@ -108,9 +106,9 @@ def guide(form: str) -> str:
 
 
 def form_facts(spec: dict, numstat: str) -> dict:
-    """What the `pr.form` choice reads off the branch, code's baseline and Jev alike: the goal, the
-    diff's files with their line counts (`None` for a binary file), the artifact root, the review
-    criteria asked and a survey run's refactoring mode."""
+    """What the PR form baseline reads off the branch: the goal, the diff's files with their line counts
+    (`None` for a binary file), the artifact root, the review criteria asked and a survey run's
+    refactoring mode."""
 
     rows = [line.split("\t", 2) for line in numstat.splitlines() if line.count("\t") >= 2]
     return {"goal": spec["goal"], "artifact_root": spec.get("artifact_root"),
@@ -121,7 +119,7 @@ def form_facts(spec: dict, numstat: str) -> dict:
 
 
 def form_baseline(facts: dict) -> str:
-    """Code's `pr.form`, from the diff alone. The wiki's own indexes and records under `.wiki/` say
+    """Code's PR form, from the diff alone. The wiki's own indexes and records under `.wiki/` say
     nothing of the change and are left out, unless they are all there is. Code never reads a fix
     from a diff: that is left to the feature form."""
 
@@ -138,29 +136,13 @@ def form_baseline(facts: dict) -> str:
     return "feature-with-behaviour-change"
 
 
-def form_state(facts: dict) -> dict:
-    """What Jev reads for `pr.form`: English, the paths sent as they are."""
-
-    files = facts["files"]
-    return {"task": "A coding agent finished this change and is about to write its pull request.",
-            "goal": facts["goal"], "files_changed": len(files),
-            "lines": {"added": sum(f["added"] or 0 for f in files), "removed": sum(f["removed"] or 0 for f in files)},
-            "changed_files": files[:FORM_FILES], "review_criteria": facts["criteria"],
-            "artifact_root": {"path": facts["artifact_root"]} if facts["artifact_root"] else None,
-            "refactoring_mode": facts["refactor_mode"]}
-
-
 def writing(spec: dict, repo: Path, path: Path, cancel: threading.Event | None = None) -> str:
-    """The first request for the text, sent once the report is in, in the form code's baseline reads
-    off the diff. Jev's `pr.form` is recorded beside it (`decisions.choose_form`); only a fitted point
-    a person activated hands Jev's form on instead."""
+    """The first request for the text, sent once the report is in, in the deterministic form read
+    off the diff."""
 
     start = spec.get("start_head") or "origin/HEAD"
     facts = form_facts(spec, git(path, "-c", "core.quotepath=off", "diff", "--numstat", start, "HEAD"))
-    form = decisions.choose_form("pr.form", form_state(facts), form_baseline(facts), log=(spec["repo"], spec["id"]),
-                                 occasion=f"pr:{(spec.get('writing') or {}).get('head', '')}",
-                                 cfg=decision.config(repo), cancel=cancel)["form"]
-    return guide(form).replace("<start>", start[:12])
+    return guide(form_baseline(facts)).replace("<start>", start[:12])
 
 
 def asking(found: list[str]) -> str:

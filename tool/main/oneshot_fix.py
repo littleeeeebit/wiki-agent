@@ -8,7 +8,7 @@ from pathlib import Path, PurePosixPath
 
 from common import indexes, worktree_home
 
-from . import oneshot_slice
+from . import oneshot_measure_scope, oneshot_slice
 
 
 class MergeConflictError(ValueError):
@@ -50,42 +50,86 @@ def patterns(sh, tree, row):
     return [pattern for stage in plan["smoke"]["stages"] if stage["id"] in stages for pattern in stage["owns"]]
 
 
+def _word_tokens(text: str) -> list[str]:
+    parts = re.findall(r"[A-Z]?[a-z0-9]+|[A-Z]+(?=[A-Z][a-z]|$)", text)
+    return [p.casefold() for p in parts if p]
+
+
+def _has_seq(tokens: list[str], seq: list[str]) -> bool:
+    return bool(seq) and any(tokens[i:i + len(seq)] == seq for i in range(len(tokens) - len(seq) + 1))
+
+
+_TEST_WORDS = frozenset({"test", "tests", "spec", "specs"})
+
+
+def _is_test_path(name: str) -> bool:
+    file = PurePosixPath(name)
+    if any(tok in _TEST_WORDS for seg in file.parts[:-1] for tok in _word_tokens(seg)):
+        return True
+    stem_tokens = _word_tokens(file.stem)
+    return bool(stem_tokens) and (stem_tokens[0] in _TEST_WORDS or stem_tokens[-1] in _TEST_WORDS)
+
+
+def _diff_name_status(sh, tree, commit: str) -> list[tuple[str, str]]:
+    diff = sh(["git", "diff", "--name-status", "--diff-filter=AM", "--no-renames", "-z", commit + "^", commit],
+              tree, 120)
+    if diff.returncode:
+        return []
+    parts = diff.stdout.split("\0")
+    out = []
+    i = 0
+    while i + 1 < len(parts):
+        status, name = parts[i], parts[i + 1]
+        i += 2
+        if status and name and not name.startswith(("docs/", ".wiki/", ".github/")):
+            out.append((status[0], name))
+    return out
+
+
+def _fix_file_allowed_for_owner(status: str, name: str, target: str, owners: dict, own, others, rescued_core: bool) -> bool:
+    existing = owners.get(name) or set()
+    if existing - {target}:
+        return False
+    if status == "A":
+        stem_tokens = _word_tokens(PurePosixPath(name).stem)
+        if _matches_tokens(name, others) and not _matches_tokens(name, own) and not _has_seq(stem_tokens, _word_tokens(target)):
+            return False
+        return True
+    if rescued_core:
+        return _core_file_matches(name, own, others)
+    return not (_matches_tokens(name, others) and target not in existing)
+
+
 def _add_fix_owners(sh, tree, spec, owners):
-    for fix in (spec.get("oneshot") or {}).get("fixes") or []:
+    o = spec.get("oneshot") or {}
+    design = o.get("design") or {}
+    for fix in o.get("fixes") or []:
         commit = isinstance(fix, dict) and fix.get("status") == "merged" and (fix.get("merge") or {}).get("commit")
         target = commit and fix.get("slice")
         if not target:
             continue
-        diff = sh(["git", "diff", "--name-only", "--diff-filter=AM", "--no-renames", "-z", commit + "^", commit],
-                  tree, 120)
-        if diff.returncode:
-            continue
-        for name in diff.stdout.split("\0"):
-            if name and not name.startswith(("docs/", ".wiki/", ".github/")):
+        target_row = oneshot_slice.find(spec, target)
+        own = _module_tokens(design, target_row)
+        others = [t for row in o.get("slices") or [] if row.get("id") != target for t in _module_tokens(design, row)]
+        rescued_core = _unscoped_rescued_core(spec, target_row, patterns(sh, tree, target_row) if target_row else [])
+        for status, name in _diff_name_status(sh, tree, commit):
+            if _fix_file_allowed_for_owner(status, name, target, owners, own, others, rescued_core):
                 owners.setdefault(name, set()).add(target)
 
 
 def _module_tokens(design: dict, slice_row: dict) -> list[list[str]]:
-    def words(text: str) -> list[str]:
-        parts = re.findall(r"[A-Z]?[a-z0-9]+|[A-Z]+(?=[A-Z][a-z]|$)", text)
-        return [p.casefold() for p in parts if p]
-
     by_id = {it["id"]: it for sec in ("modules", "api") for it in design.get(sec) or []
              if isinstance(it, dict) and it.get("id")}
     labels = [*(slice_row.get("modules") or []), *str(slice_row.get("title") or "").split(" · ")]
     for mid in slice_row.get("modules") or []:
         if item := by_id.get(mid):
             labels.append(str(item.get("name") or item.get("does") or ""))
-    return [tok for label in labels if (tok := words(str(label)))]
+    return [tok for label in labels if (tok := _word_tokens(str(label)))]
 
 
 def _matches_tokens(path: str, token_lists: list[list[str]]) -> bool:
-    stem = PurePosixPath(path).stem
-    tokens = [p.casefold() for p in re.findall(r"[A-Z]?[a-z0-9]+|[A-Z]+(?=[A-Z][a-z]|$)", stem) if p]
-    for label in token_lists:
-        if any(tokens[i:i + len(label)] == label for i in range(len(tokens) - len(label) + 1)):
-            return True
-    return False
+    tokens = _word_tokens(PurePosixPath(path).stem)
+    return any(_has_seq(tokens, label) for label in token_lists)
 
 
 def _unscoped_rescued_core(spec: dict, s: dict, globs: list[str]) -> bool:
@@ -204,6 +248,52 @@ def implicated(spec, owners, text, changed, *, local_edits=()):
     return hits
 
 
+def _measure_metric_hit(spec: dict, metric: dict, active: dict, merged: list[dict], active_reqs: set[str]):
+    owners = oneshot_measure_scope.metric_owner_slices(spec, metric)
+    mreqs = {str(r) for r in metric.get("requirements") or [] if r}
+    if active["id"] in owners or (mreqs & active_reqs):
+        return None, True
+    merged_ids = {s["id"] for s in merged}
+    call_owners = oneshot_measure_scope.metric_owner_slices(spec, metric, calls_only=True)
+    if call_owners:
+        matched = call_owners & merged_ids
+        if not matched:
+            return {}, False
+        design = (spec.get("oneshot") or {}).get("design") or {}
+        mids = set(oneshot_measure_scope.modules_for_calls(design, metric.get("calls") or []))
+        hits = {}
+        for s in merged:
+            if s["id"] in matched:
+                hits[s["id"]] = sorted({*(metric.get("calls") or []), *(mids & set(s.get("modules") or []))})
+        return hits, False
+    hits = {s["id"]: sorted(found) for s in merged if (found := (mreqs - active_reqs) & set(s.get("requirements") or []))}
+    return hits, False
+
+
+def implicated_measure(spec: dict, failed_metrics_list: list[dict]) -> dict[str, list[str]]:
+    """Attribute failed measurement metrics: active-slice-first, calls-first, no crash on multi-slice ties."""
+    active = oneshot_slice.current(spec)
+    if not active or active.get("resume_slice"):
+        return {}
+    merged = oneshot_slice.merged(spec)
+    if not merged:
+        return {}
+    active_reqs = set(active.get("requirements") or []) | set((active.get("verify") or {}).get("measure") or [])
+    judged = [
+        m for m in failed_metrics_list or ()
+        if isinstance(m, dict) and not m.get("informational")
+        and oneshot_measure_scope.metric_in_slice_scope(spec, m)
+    ]
+    hits: dict[str, set[str]] = {}
+    for metric in judged:
+        found, local = _measure_metric_hit(spec, metric, active, merged, active_reqs)
+        if local:
+            return {}
+        for sid, locs in (found or {}).items():
+            hits.setdefault(sid, set()).update(locs)
+    return {sid: sorted(locs) for sid, locs in hits.items()} if len(hits) == 1 else {}
+
+
 def record(spec, repo_path, main, target, source, evidence, locations, paused_head):
     o = spec["oneshot"]
     paused = oneshot_slice.current(spec)
@@ -228,18 +318,74 @@ def record(spec, repo_path, main, target, source, evidence, locations, paused_he
     return fields
 
 
-def related_addition(name, target, owned, globs):
+def _load_plan_for_fix(sh, path, target: dict, fix: dict) -> dict | None:
+    revs = [r for r in ((target.get("merge") or {}).get("commit"), fix.get("slice_base")) if r]
+    for rev in revs:
+        try:
+            raw = git(sh, path, "show", f"{rev}:.wiki/measure.json")
+            data = json.loads(raw)
+            if isinstance(data, dict):
+                return data
+        except (ValueError, OSError):
+            continue
+    return None
+
+
+def _matches_any_label(file: PurePosixPath, labels: list[str], other_slices) -> bool:
+    stem_tokens = _word_tokens(file.stem)
+    if any(_has_seq(stem_tokens, _word_tokens(str(sid))) for sid in other_slices):
+        return False
+    return any(_has_seq(stem_tokens, tok) for label in labels if (tok := _word_tokens(str(label))))
+
+
+def related_addition(name, target, owned, globs, *, extra_labels=(), other_slices=()):
     """A new test must name the slice, a module or one of its files. Without globs use source siblings."""
     file = PurePosixPath(name)
     sources = [p for p in owned if p.as_posix() not in target["contract"]]
     if any(file.full_match(p) for p in globs):
         return True
-    if re.search(r"(^|[./_-])(?:tests?|spec)(?=[./_-]|$)", name, re.I):
-        labels = [target["id"], *target["modules"], *(p.stem for p in owned)]
-        return any(re.search(r"(?<![a-z0-9])" + re.escape(label) + r"(?![a-z0-9])", file.stem, re.I)
-                   for label in labels)
+    if _is_test_path(name):
+        labels = [target["id"], *target["modules"], *(p.stem for p in owned), *extra_labels]
+        return _matches_any_label(file, labels, other_slices)
     return not globs and any(file.parent == p.parent and file.suffix == p.suffix
                              and file.stem.startswith((p.stem + "_", p.stem + "-")) for p in sources)
+
+
+def _fix_scope_context(sh, path, spec: dict, fix: dict, target: dict, existing: set[str],
+                       all_contracts: set[str], other_merged_owned: set[str]) -> tuple[bool, list[str], list[str]]:
+    ctx = oneshot_measure_scope.fix_measure_context(spec, _load_plan_for_fix(sh, path, target, fix))
+    if not ctx["is_measure_fix"]:
+        return False, [], []
+    chapter_owns = list(ctx["chapter_owns"])
+    chapter_stems = [
+        PurePosixPath(n).stem for n in existing
+        if n not in all_contracts and n not in other_merged_owned
+        and not n.startswith((".wiki/", "docs/", ".github/"))
+        and any(PurePosixPath(n).full_match(p) for p in chapter_owns)
+    ] if chapter_owns else []
+    design = (spec.get("oneshot") or {}).get("design") or {}
+    mod_names = [
+        str(m.get("name") or "") for m in design.get("modules") or []
+        if isinstance(m, dict) and str(m.get("id")) in set(ctx["modules"])
+    ]
+    return True, chapter_owns, [*ctx["modules"], *mod_names, *ctx["chapter_ids"], *chapter_stems]
+
+
+def _allowed_fix_path(name: str, owned: set[PurePosixPath], all_contracts: set[str], other_merged_owned: set[str],
+                      existing: set[str], owners: dict, target: dict, globs: list[str],
+                      is_measure_fix: bool, chapter_owns: list[str], extra_labels: list[str],
+                      other_slices: set[str]) -> bool:
+    file = PurePosixPath(name)
+    if file in owned:
+        return True
+    if name.startswith((".wiki/", "docs/", ".github/")) or name in all_contracts or name in other_merged_owned:
+        return False
+    if chapter_owns and any(file.full_match(p) for p in chapter_owns):
+        return True
+    if name not in existing and name not in owners:
+        return related_addition(name, target, owned, globs, extra_labels=extra_labels, other_slices=other_slices)
+    return is_measure_fix and name in existing and _is_test_path(name) and related_addition(
+        name, target, owned, [], extra_labels=extra_labels, other_slices=other_slices)
 
 
 def scope(sh, path, spec, changed):
@@ -248,10 +394,19 @@ def scope(sh, path, spec, changed):
     target = oneshot_slice.find(spec, fix["slice"])
     globs = patterns(sh, path, target)
     owned = {PurePosixPath(name) for name, ids in owners.items() if ids == {target["id"]}}
+    other_merged_owned = {name for name, ids in owners.items() if ids and target["id"] not in ids}
+    slices = (spec.get("oneshot") or {}).get("slices") or []
+    all_contracts = ({str(p) for row in slices for p in row.get("contract") or []}
+                     | {str(p) for p in fix.get("contract") or []})
+    other_slices = {row["id"] for row in slices if row.get("id") != target["id"]}
     existing = set(git(sh, path, "ls-tree", "-rz", "--name-only", fix["slice_base"]).split("\0"))
-    return sorted(name for name in changed if PurePosixPath(name) not in owned
-                  and (name in existing or name in owners or name.startswith((".wiki/", "docs/", ".github/"))
-                       or not related_addition(name, target, owned, globs)))
+    is_measure, chapter_owns, extra_labels = _fix_scope_context(
+        sh, path, spec, fix, target, existing, all_contracts, other_merged_owned)
+    return sorted(
+        name for name in changed
+        if not _allowed_fix_path(name, owned, all_contracts, other_merged_owned, existing, owners,
+                                 target, globs, is_measure, chapter_owns, extra_labels, other_slices)
+    )
 
 
 def merge_head(sh, path):

@@ -54,7 +54,8 @@ point that `fitted` finds fitted and that `ACTIVATED` names, in active mode,
 hands Jev's form on; doubt, deferral or a failed ask runs the baseline, never
 the host model. `ACTIVATED` is empty: activating a point is a person's change.
 
-`python tool/eval/branches.py` asks every frozen fixture under
+python tool/eval/branches.py (removed with `eval/jev/branches/` and the
+unactivated `ACTIVATED = frozenset()` stubs) asked every frozen fixture under
 `eval/jev/branches/` in the registered option order and reversed, since Jev's
 Choice leans toward the first option, and writes a result under
 `eval/jev/branches/results/`, which git ignores: results stay on the machine

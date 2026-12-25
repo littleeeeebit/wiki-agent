@@ -40,6 +40,7 @@ from . import (connect, oneshot, oneshot_android, oneshot_calls, oneshot_escalat
                oneshot_pins, oneshot_slice, oneshot_spec, oneshot_switch, oneshot_worktree_env as provision,
                runtime, specs, work)
 from . import oneshot_measure_plan as measure_plan
+from . import oneshot_measure_scope
 from . import oneshot_preflight
 from .oneshot_evidence_files import plain
 from .oneshot_measurement_evidence import measured, missing_evidence, zero_diff
@@ -308,13 +309,42 @@ def _with_slice_omm(stage: str, o: dict, text: str, spec: dict | None, slice_obj
     return text + "\n\n" + omm_header.pipeline_header(Path(spec["worktree"]), touched=touched)
 
 
+def _fix_measure_prompt(spec: dict | None, o: dict) -> str:
+    if not spec:
+        return ""
+    plan = None
+    worktree = o.get("worktree")
+    if worktree and Path(worktree).is_dir():
+        target = oneshot_slice.find(spec, str(o.get("slice") or ""))
+        plan = oneshot_fix._load_plan_for_fix(specs.sh, Path(worktree), target, o)
+    ctx = oneshot_measure_scope.fix_measure_context(spec, plan)
+    if not ctx["is_measure_fix"]:
+        return ""
+    parts = [f"Targeted measurement fix for {o['slice']} (base modules {o['modules']})."]
+    if ctx["metric_ids"]:
+        parts.append(f"Failed metrics: {ctx['metric_ids']}.")
+    if ctx["modules"]:
+        parts.append(f"Implicated modules from calls: {ctx['modules']}.")
+    if ctx["chapter_ids"]:
+        parts.append(f"Chapters: {ctx['chapter_ids']} (owns: {ctx['chapter_owns']}).")
+    parts.append(
+        "Change only allowed source paths (target module, chapter owns excluding other merged slices' exclusive "
+        "files and frozen contracts) and non-frozen unit/regression tests (include the slice ID in new test filenames). "
+        f"Leave pinned contracts intact. Defect: {o['implicated_by']}\n\n"
+    )
+    return " ".join(parts)
+
+
 def scoped_turn(stage: str, o: dict, text: str, spec: dict | None = None, *,
                 chat=None, already_has_omm: bool = False) -> str:
     slice_obj = oneshot_slice.current(spec) if spec else None
     if o.get("resume_slice"):
-        text = (f"Targeted fix for {o['slice']}. Change only its modules {o['modules']} and regression tests. "
-                f"Include the slice ID in new test filenames (e.g. test_{o['slice'].lower()}_regression). "
-                f"Leave pinned contracts intact. Defect: {o['implicated_by']}\n\n" + text)
+        measure_prefix = _fix_measure_prompt(spec, o)
+        text = (measure_prefix or (
+            f"Targeted fix for {o['slice']}. Change only its modules {o['modules']} and regression tests. "
+            f"Include the slice ID in new test filenames (e.g. test_{o['slice'].lower()}_regression). "
+            f"Leave pinned contracts intact. Defect: {o['implicated_by']}\n\n"
+        )) + text
     elif stage in ("tests", "build") and slice_obj:
         text = (f"Current slice {slice_obj['id']}. Modules {slice_obj.get('modules')}, requirements {slice_obj.get('requirements')}, "
                 f"verification {slice_obj.get('verify')}. Keep earlier contracts as regression tests. "
@@ -1732,7 +1762,22 @@ def held(path: Path, run, spec: dict, verdict: dict, also=lambda found: "",
 
 # -- Slices: branch, worktree, merge and the screen unlock (`26-pipeline-pr-slices.md`) ----------------------
 
-def cross_slice(spec: dict, worker: str, text: str, paths=(), *, details=None, local_edits=(), **fields):
+def _cross_slice_hits(spec: dict, path: Path, worker: str, text: str, paths, local_edits, failed_metrics):
+    if worker == "measure":
+        metrics = failed_metrics if failed_metrics is not None else oneshot_measure_scope.parse_failed_metrics(text)
+        if metrics:
+            return oneshot_fix.implicated_measure(spec, metrics)
+        owners = oneshot_fix.ownership(specs.sh, path, spec)
+        try:
+            return oneshot_fix.implicated(spec, owners, text, paths, local_edits=local_edits)
+        except ValueError:
+            return {}
+    owners = oneshot_fix.ownership(specs.sh, path, spec)
+    return oneshot_fix.implicated(spec, owners, text, paths, local_edits=local_edits)
+
+
+def cross_slice(spec: dict, worker: str, text: str, paths=(), *, details=None, local_edits=(),
+                failed_metrics=None, **fields):
     """Pause and reserve a single fix before any Git writes. Dispatch once the caller releases its tree."""
     s = oneshot_slice.current(spec)
     if not s or s.get("resume_slice") or not oneshot_slice.merged(spec):
@@ -1743,8 +1788,7 @@ def cross_slice(spec: dict, worker: str, text: str, paths=(), *, details=None, l
         text = oneshot_fix.failures(text)
         if not text and not paths:
             return None
-    owners = oneshot_fix.ownership(specs.sh, path, spec)
-    hits = oneshot_fix.implicated(spec, owners, text, paths, local_edits=local_edits)
+    hits = _cross_slice_hits(spec, path, worker, text, paths, local_edits, failed_metrics)
     if not hits:
         return None
     with oneshot._lock, oneshot_slice.at(s["id"]):

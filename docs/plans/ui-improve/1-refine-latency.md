@@ -238,7 +238,7 @@
 5. 원인 5 (워밍 Chromium):
    - 연속 `drawn()` + `shoot_mockups()` 호출 시 Chromium이 1회만 기동되고 재사용되며, `ui_browser.close()` 호출 시 정상 종료된다.
 6. 저장소 검증 게이트 전체 통과:
-   - `python -m ruff check tool laya`
+   - `python -m ruff check tool`
    - `python tool/lint.py --check`
    - `python tool/debt.py check`
    - UI 개선 관련 pytest 스위트(`test_ui_refine_speed.py`, `test_ui_candidates.py`, `test_ui_refine.py`, `test_ui_variants.py`, `test_ui_adopt.py`, `test_ui_improve.py`, `test_workflow_stop.py`) 통과

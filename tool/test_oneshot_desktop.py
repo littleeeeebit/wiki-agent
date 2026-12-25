@@ -332,7 +332,8 @@ def test_an_undeclared_command_goes_back_to_its_author_and_nothing_runs(desktop)
         with pytest.raises(ValueError, match=f"도구도 작업트리 안의 파일도 아닌 프로그램을 부른다: {re.escape(bad)}"):
             oneshot_build.declared(desktop, runner(command), "desktop", tools)
     # In the stage: the refusal is the turn's, sent back to it, and no command of it ran.
-    oneshot_spec.saved("budget", oneshot={"stack": STACK, "stage": "tests", "design_head": git_head(desktop)})
+    oneshot_spec.saved("budget", oneshot={"stack": STACK, "stage": "tests", "design_head": git_head(desktop),
+                                          "design": {"tests": [{"id": "T1", "test_name": "test_a_box_already_translated_is_skipped"}]}})
     with patch.object(oneshot_build.specs, "gate", lambda *a, **k: pytest.fail("no command runs")), \
             pytest.raises(ValueError, match="winget"):   # `checked` sends this reason back as the turn's refusal
         oneshot_build.tested(desktop, None, specs.load("budget", oneshot.BRANCH),

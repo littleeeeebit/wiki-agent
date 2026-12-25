@@ -13,7 +13,13 @@ from . import oneshot_slice
 
 def future_modules(o):
     rows = o.get("slices") or []
-    ready = oneshot_slice.available_modules(rows).get(o.get("active_slice"))
+    avail = oneshot_slice.available_modules(rows)
+    sid = o.get("active_slice")
+    ready = avail.get(sid)
+    if ready is None and sid:
+        fix = oneshot_slice.find({"oneshot": o}, sid)
+        if fix.get("resume_slice"):
+            ready = avail.get(fix.get("slice"))
     if ready is None:
         return {}
     owners = {mid: row["id"] for row in rows for mid in row.get("modules", []) if mid not in ready}

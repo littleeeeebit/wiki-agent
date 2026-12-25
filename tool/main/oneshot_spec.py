@@ -4,6 +4,7 @@ The spec keeps the run, glossary, conversation, design and R1 decisions in `ones
 
 from __future__ import annotations
 
+import hashlib
 import json
 import math
 import re
@@ -289,6 +290,19 @@ def spec_turn(final: str, spec: dict):
     return reqs, glossary, stack, choices, said, mismatch
 
 
+def with_confirm_grant(spec: dict, o: dict, text: str) -> dict:
+    """Apply owner-approved/rejected requirement edit decisions scoped strictly to `text`'s turn hash."""
+
+    grant = o.get("req_confirm_grant") or {}
+    if not grant or grant.get("asked") != hashlib.sha256(text.encode()).hexdigest():
+        return spec
+    return {**spec, "oneshot": {
+        **spec["oneshot"],
+        "confirmed_req_edits": list(grant.get("approved") or []),
+        "rejected_req_edits": list(grant.get("rejected") or []),
+    }}
+
+
 def talk(repo: str) -> None:
     """One S2 turn: the requirements and glossary replaced whole, at most three questions asked."""
 
@@ -305,8 +319,10 @@ def talk(repo: str) -> None:
     files, images = oneshot_owner_files.section(o.get("talk") or [], store(repo).folder)
     kinds = kinds_of(o)
     system = oneshot.prompt("spec-kinds") if len(kinds) > 1 else oneshot.prompt("spec", kinds[0])
-    found = oneshot.turned(store(repo), "spec", system, text + initial + files, "oneshot-spec,choices",
-                           lambda final, _: spec_turn(final, spec), images=(attached + images)[-oneshot_owner_files.MAX_IMAGES:])
+    prompt_text = text + initial + files
+    current_spec = with_confirm_grant(spec, o, prompt_text)
+    found = oneshot.turned(store(repo), "spec", system, prompt_text, "oneshot-spec,choices",
+                           lambda final, _: spec_turn(final, current_spec), images=(attached + images)[-oneshot_owner_files.MAX_IMAGES:])
     if found is None:
         return
     reqs, glossary, stack, choices, said, mismatch = found
@@ -314,7 +330,8 @@ def talk(repo: str) -> None:
     why = ended(reqs, stack, kinds) or ("주인의 답을 기다리는 질문이 있다" if choices else "")
     turns = [*(o.get("talk") or []), {"role": "agent", "text": said, "choices": choices, "ts": time.time()}]
     # The stack now lives in this spec, in version 3's shape, whatever version the run started at.
-    fields = {"glossary": glossary, "stack": stack, "talk": turns, "version": max(o.get("version", 1), 3)}
+    fields = {"glossary": glossary, "stack": stack, "talk": turns, "version": max(o.get("version", 1), 3),
+              "req_confirm": None, "req_confirm_grant": None}
     # A PC app's pressed build holds only while the stack still offers that build: replaced or dropped, it is gone.
     build = next(({"choice": s["choice"], "tools": s.get("tools")} for s in stack if tooled(s["part"], kinds)), None)
     fields["confirmed_build"] = o.get("confirmed_build") if same(o.get("confirmed_build"), build) else None
@@ -417,6 +434,15 @@ def _soft_warnings(
     return warnings, [w for w in warnings if w not in prior]
 
 
+def _check_partial_scope(spec: dict, design: dict, reqs: list[dict], partial: set[str] | None) -> None:
+    if partial is None:   # an approval outside the reach survives, so nothing outside it may move
+        return
+    allowed = partial | set(spec["oneshot"].get("confirmed_req_edits") or ())
+    old, new = sheet.every(spec["oneshot"]["design"], spec.get("requirements") or []), sheet.every(design, reqs)
+    if moved := sorted(i for i in old if i not in allowed and old[i] != new.get(i)):
+        raise ValueError(f"고치라고 한 범위 밖 항목을 바꾸거나 지웠다: {', '.join(moved)} — 그대로 두어라")
+
+
 def design_turn(final: str, attempt: int, spec: dict, partial: set[str] | None = None, merge=None):
     found = merge(blocks(final)) if merge else blocks(final)   # a rewrite's changes laid over the stored design
     reqs, glossary = spec.get("requirements") or [], spec["oneshot"].get("glossary") or []
@@ -440,10 +466,7 @@ def design_turn(final: str, attempt: int, spec: dict, partial: set[str] | None =
     kind = kinds_of(spec["oneshot"])
     design = sheet.parsed(found, kind)
     fidelity.design_changes(spec, design)
-    if partial is not None:   # an approval outside the reach survives, so nothing outside it may move
-        old, new = sheet.every(spec["oneshot"]["design"], spec.get("requirements") or []), sheet.every(design, reqs)
-        if moved := sorted(i for i in old if i not in partial and old[i] != new.get(i)):
-            raise ValueError(f"고치라고 한 범위 밖 항목을 바꾸거나 지웠다: {', '.join(moved)} — 그대로 두어라")
+    _check_partial_scope(spec, design, reqs, partial)
     sheet.checked(design, reqs, glossary, spec["oneshot"]["profile"], kind)
     for check in DESIGN_CHECKS:
         check(spec, design)
@@ -508,7 +531,8 @@ def redesign(repo: str, comments: dict[str, str], reach: list[str]) -> None:
             f"\n\nReplace every item in this set and keep the rest as it is: {', '.join(reach)}. Return every "
             "design block in full, and an `oneshot-spec` block in full when a requirement changes.\n")
     kind = kinds_of(spec["oneshot"])
-    current_spec = {**spec, "oneshot": {**spec["oneshot"], "edit_comments": comments}}
+    current_spec = with_confirm_grant({**spec, "oneshot": {**spec["oneshot"], "edit_comments": comments}},
+                                      spec["oneshot"], text)
     found = oneshot.turned(store(repo), "design", design_prompt(kind), text, sheet.blocks(kind) + ",oneshot-spec",
                            lambda final, attempt: design_turn(final, attempt, current_spec, set(reach)), Path(spec["worktree"]))
     if found is None:
@@ -520,6 +544,7 @@ def redesign(repo: str, comments: dict[str, str], reach: list[str]) -> None:
     marks, decisions = marked(sheet.decidable(made, reqs), comments, reach, old, new, r1["decisions"])
     saved(repo, requirements=reqs, oneshot={
         "design": made, "design_author": store(repo).get()["answering"]["design"], "glossary": glossary, "working": "brief",
+        "req_confirm": None, "req_confirm_grant": None,
         "r1": {"round": r1["round"] + 1, "decisions": decisions, "marks": marks, "warnings": warnings}})
     briefed(repo)
 
@@ -1136,7 +1161,8 @@ def decide(repo: str, body: Decisions) -> dict:
         decisions, comments = decided(items, o["r1"]["decisions"], given)
         if comments:   # an edit round carries no authorization: the re-shown sheet asks for it again
             reach = sorted(sheet.dependents(o["design"], spec.get("requirements") or [], set(comments)))
-            start(repo, "redesign", comments, reach, r1={**o["r1"], "decisions": decisions},
+            start(repo, "redesign", comments, reach, r1={**o["r1"], "decisions": decisions,
+                  "pending_edit": {"comments": comments, "reach": reach}},
                   reading=read(o, "r1", body.reading, comments, briefed))
             return view(spec_of(repo))
         from . import oneshot_calls, oneshot_needs   # they import this module
@@ -1146,7 +1172,8 @@ def decide(repo: str, body: Decisions) -> dict:
         now = time.time()
         grant = ({"auto_merge": {"run": o.get("run"), "r1_round": round_, "at": now}} if body.slice_merge else
                  {"slice_merge": {"run": o.get("run"), "r1_round": round_, "auto_merge": False, "at": now}})
-        saved(repo, oneshot={"r1": {**o["r1"], "decisions": decisions},
+        clean_r1 = {k: v for k, v in o["r1"].items() if k != "pending_edit"}
+        saved(repo, oneshot={"r1": {**clean_r1, "decisions": decisions},
                              "reading": read(o, "r1", body.reading, (), briefed), **grant})
         approved(repo)
     from . import oneshot_build   # it imports this module
@@ -1269,7 +1296,7 @@ def resume_run(repo: str, body: Resume | None, spec: dict, *, expected: dict | N
         if expected is None:
             o = waiting(repo, o)
         # The kind's next stage is not in this version, or the owner kept a requirement the kind cannot meet.
-        if o["stopped"]["reason"] in ("kind", "rekind", "fake"):
+        if o["stopped"]["reason"] in ("kind", "rekind", "fake", "confirm_requirements"):
             raise HTTPException(409, o["stopped"]["detail"])
         thread = oneshot._workers.get(store(repo).key)
         if (settle := brief.orphaned(o)) and not (thread and thread.is_alive()):   # no turn left to charge it
