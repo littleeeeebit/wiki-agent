@@ -31,7 +31,7 @@ from pydantic import BaseModel
 
 from agent import read_tools
 
-from . import oneshot, oneshot_answers, oneshot_build, oneshot_desktop, oneshot_front, oneshot_slice, oneshot_spec, runtime, specs, work  # noqa: F401 — `oneshot_front` registers `split`
+from . import oneshot, oneshot_answers, oneshot_build, oneshot_desktop, oneshot_fix, oneshot_front, oneshot_measure_scope, oneshot_slice, oneshot_spec, runtime, specs, work  # noqa: F401 — `oneshot_front` registers `split`
 from .oneshot_profile import environment, kinds_of, shape
 from .query import ROOT, _lock as work_lock, hold
 from .oneshot_kept import measured_text
@@ -157,18 +157,67 @@ def frozen(spec: dict, seen: Path) -> tuple[str, str, int | None]:
     return head, how, added   # `None`: Git could not count, and the card says it does not know
 
 
+def _merge_items(existing: list, extra: list) -> list:
+    seen = {str(it.get("id")) for it in existing if isinstance(it, dict) and it.get("id")}
+    return [*existing, *(it for it in extra if isinstance(it, dict) and str(it.get("id")) not in seen)]
+
+
+def _items_by_id(items: list, wanted: set[str]) -> list:
+    return [it for it in items if isinstance(it, dict) and str(it.get("id")) in wanted]
+
+
+def _extra_fix_design(spec: dict, design: dict, reqs: list[dict], ctx: dict) -> tuple[dict, list[dict]]:
+    full = (spec.get("oneshot") or {}).get("design") or {}
+    extra_mods = _items_by_id(full.get("modules") or [], set(ctx["modules"]))
+    call_ids = set(ctx["calls"]) | {str(c) for m in extra_mods for c in m.get("calls") or []}
+    extra_out = _items_by_id(full.get("outside") or [], call_ids)
+    req_ids = set(ctx["requirements"]) | {
+        str(d) for m in extra_mods for d in m.get("depends_on") or [] if str(d).startswith("R")
+    }
+    extra_reqs = _items_by_id(spec.get("requirements") or [], req_ids)
+    merged_design = dict(design)
+    if extra_mods:
+        merged_design["modules"] = _merge_items(list(design.get("modules") or []), extra_mods)
+    if extra_out:
+        merged_design["outside"] = _merge_items(list(design.get("outside") or []), extra_out)
+    return merged_design, _merge_items(list(reqs), extra_reqs)
+
+
+def _review_part(spec: dict) -> tuple[dict, list[dict], dict]:
+    design, reqs = oneshot_slice.part(spec)
+    slice_ = oneshot_slice.current(spec)
+    if not slice_.get("resume_slice"):
+        return design, reqs, {}
+    plan = None
+    worktree = slice_.get("worktree") or ""
+    if worktree and Path(worktree).is_dir():
+        target = oneshot_slice.find(spec, str(slice_.get("slice") or ""))
+        plan = oneshot_fix._load_plan_for_fix(specs.sh, Path(worktree), target, slice_)
+    ctx = oneshot_measure_scope.fix_measure_context(spec, plan)
+    if not (ctx["is_measure_fix"] and ctx["modules"]):
+        return design, reqs, ctx
+    merged_design, merged_reqs = _extra_fix_design(spec, design, reqs, ctx)
+    return merged_design, merged_reqs, ctx
+
+
 def review_text(spec: dict, head: str, how: str, rules: dict | None = None) -> str:
     """The reviewer's prompt: the active slice's part of the design, its requirements, contract files, earlier
     refusals with their answers and rulings, and the measurement of this head — never another slice's. Everything
     of the whole design for an unsliced run, as before."""
 
     o, seen = spec["oneshot"], oneshot_slice.reading(spec)
-    design, reqs = oneshot_slice.part(spec)
+    design, reqs, fix_ctx = _review_part(spec)
     slice_ = oneshot_slice.current(spec)
     built = "core" if "modules" in o["design"] else "backend"
+    fix_note = (
+        f"This is a targeted measurement fix for metrics {fix_ctx['metric_ids']} "
+        f"(chapters: {fix_ctx['chapter_ids']}, implicated modules: {fix_ctx['modules']}). "
+        "Relevant implicated module designs are included below.\n\n"
+        if fix_ctx.get("is_measure_fix") else ""
+    )
     scope = (f"The active slice: `{slice_['id']}` — {' '.join(str(slice_.get('title') or '').split())}. Only its "
              "part of the approved design is below; the whole design stays in the committed design files: "
-             f"{', '.join(oneshot_spec.design_files(o))}.\n\n" if slice_ else "")
+             f"{', '.join(oneshot_spec.design_files(o))}.\n\n" + fix_note if slice_ else "")
     where = "the slice base" if slice_ else "the base commit"
     empty_diff_note = (
         "\n\nNote: `slice_base..HEAD` has zero changes because the builder reports this slice is already "
@@ -211,7 +260,7 @@ def anchors(spec: dict) -> set[str]:
     the requirements those depend on (the whole design's for an unsliced run). A requirement nothing of that
     design reaches is not this build's to meet."""
 
-    design, _ = oneshot_slice.part(spec)
+    design, _, _ = _review_part(spec)
     items = [it for v in design.values() if isinstance(v, list) for it in v if isinstance(it, dict)]
     under = {str(r["id"]): [str(d) for d in r.get("depends_on") or []] for r in spec.get("requirements") or []}
     reached, todo = set(), [str(d) for it in items for d in it.get("depends_on") or [] if str(d).startswith("R")]
@@ -347,7 +396,7 @@ def ruled(spec: dict, tree: Path, head: str) -> dict:
     rulings are the active slice's own."""
 
     o = oneshot_slice.reading(spec)
-    design, _ = oneshot_slice.part(spec)
+    design, _, _ = _review_part(spec)
     reviews = o.get("reviews") or []
     rounds: dict[str, set[int]] = {}
     for f in refusals(reviews):

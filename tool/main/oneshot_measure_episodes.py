@@ -19,22 +19,25 @@ from types import SimpleNamespace
 import gpu_profile
 from common import errorlog, masked
 
-from . import oneshot_build, oneshot_contract, oneshot_logs, oneshot_measure_app as product, oneshot_spec, oneshot_state, specs
+from . import oneshot_build, oneshot_contract, oneshot_logs, oneshot_measure_app as product, oneshot_measure_scope, oneshot_spec, oneshot_state, specs
 from . import oneshot_chapter_engine as chapters, oneshot_stage_cache as stages
 from .oneshot_kept import RUNNING, SCRIPT_LOG, kept_from, plain, strict, written
 
 
-def first_episode(o: dict, plan: dict, how: str) -> int:
+def first_episode(o: dict, plan: dict, how: str, episodes=None) -> int:
     """Where this measurement starts: the server's own at the episode the last one failed in, while the plan still
     has it; the owner's, and every other, at the first."""
 
-    ids = [e["id"] for e in plan["episodes"]]
+    pool = plan["episodes"] if episodes is None else episodes
+    ids = [e["id"] for e in pool]
     return ids.index(o["episode_from"]) if how == "auto" and o.get("episode_from") in ids else 0
 
 
-def sequence(o, plan, how):
-    episodes = plan["episodes"]
-    first = first_episode(o, plan, how)
+def sequence(o, plan, how, *, spec: dict | None = None):
+    episodes = oneshot_measure_scope.slice_episodes(spec, plan) if spec is not None else plan["episodes"]
+    if not episodes:
+        return []
+    first = first_episode(o, plan, how, episodes)
     retry = episodes[first].get("evaluation", {}).get("retry", "current")
     if retry == "all":
         return episodes
@@ -105,7 +108,8 @@ def save_checkpoints(pending, cache, output, episode, hide):
 
 def checkpoint_error(cut, code, halt, found, output, plan, episode, record, hide):
     if not (cut or code or halt.is_set() or "input_error" in found or found.get("error")
-            or any(m.get("ok") is False and not m.get("person") for m in found.get("metrics", []))):
+            or any(m.get("ok") is False and not m.get("person") and not m.get("informational")
+                   for m in found.get("metrics", []))):
         if why := chapters.checkpoints(output, plan, episode["id"], record.get("chapter_id"), hide):
             episode["error"] = why
             return why
@@ -113,7 +117,8 @@ def checkpoint_error(cut, code, halt, found, output, plan, episode, record, hide
 
 
 def judged_metrics(report, how):
-    return [m for m in report.get("metrics") or [] if how == "owner" or not m["person"]]
+    return [m for m in report.get("metrics") or []
+            if not m.get("informational") and (how == "owner" or not m["person"])]
 
 
 def episode_key(plan: dict, o: dict, e: dict, tree: str = "", env=()) -> str:
@@ -153,8 +158,13 @@ def scripted(command: str, tree: Path, halt, env: dict, idle: float, hide: dict,
     return code, said, cut
 
 
+def _initial_record(episodes: list[dict], scoped: list[dict]) -> dict:
+    extra = {"partial": True} if len(episodes) != len(scoped) else {}
+    return {"from": episodes[0]["id"] if episodes else "", "episodes": [], **extra}
+
+
 def episodes_run(repo: str, plan: dict, o: dict, tree: Path, raw: Path, env: dict, halt, hide: dict[str, str],
-                 how: str, record: dict, holder=None) -> tuple:
+                 how: str, record: dict, holder=None, *, spec: dict | None = None) -> tuple:
     """The plan's episodes in order from `first_episode`, the program kept running between them, each its own run of
     the measuring command with `ONESHOT_EPISODE` naming it and its own hang guard. It stops at the first episode that
     does not pass; `{out}/report.json` is then every metric measured so far (or that episode's input error, as
@@ -164,10 +174,9 @@ def episodes_run(repo: str, plan: dict, o: dict, tree: Path, raw: Path, env: dic
     from . import oneshot_ear as ear, oneshot_episode_evaluation as evaluation, oneshot_watch as watch
     from .oneshot_measure_plan import report_of
 
-    episodes = sequence(o, plan, how)
-    record |= {"from": episodes[0]["id"], "episodes": []}
-    if len(episodes) != len(plan["episodes"]):
-        record["partial"] = True
+    scoped = oneshot_measure_scope.slice_episodes(spec, plan) if spec is not None else plan["episodes"]
+    episodes = sequence(o, plan, how, spec=spec)
+    record |= _initial_record(episodes, scoped)
     code, texts, cut, ran, merged = None, [], None, [], {"metrics": {}, "notes": []}
     # What the program does is watched in every round (`oneshot_state`); the whole-tree stop only in the server's
     # own, which waits for no person. ponytail: a backend run (no PC program) is watched by its script's output only.
@@ -228,6 +237,7 @@ def episodes_run(repo: str, plan: dict, o: dict, tree: Path, raw: Path, env: dic
                                        raw / SCRIPT_LOG.format(e["id"]), options, profiled, profiles)
             cut = cut or isolated_error(record, output, hide)
             found = report_of(output, {**plan, "metrics": [m for m in plan["metrics"] if m["id"] in e["metrics"]]}, hide, env)
+            oneshot_measure_scope.annotate_metrics(spec, found, plan)
             if inspection and not halt.is_set() and (inspection.error or not (cut or code or "input_error" in found)):
                 if why := inspection.finish(assets["watch"]):
                     cut = episode["error"] = why
@@ -381,4 +391,5 @@ def failed_metrics(record: dict) -> list[dict]:
     """The metrics that failed the measurement: in the server's own, only those that need no person."""
 
     return [m for m in record.get("metrics") or [] if not m["ok"]
+            and not m.get("informational")
             and (record.get("mode") != "auto" or not m.get("person"))]
