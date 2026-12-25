@@ -23,10 +23,7 @@ request (its prose is the worker's `pr-summary`, written in Korean from the
 diff; never a translated spec). Korean
 survives in English text only where it names a Korean thing — the glossary
 holds that list, and a word the translator refuses to render is exactly a word
-this rule may not deny. A host with no mirror is the exception: in an Orca
-terminal (`ORCA_TERMINAL_HANDLE` is set) the person reads chat replies,
-progress lines and the options of a question exactly as written, so those
-are Korean there. Tool descriptions stay English, as the hook holds them.
+this rule may not deny.
 
 What goes wrong. Thinking in one language and writing in another costs the
 agent accuracy on every turn, and Korean docs are missed by English retrieval.

@@ -1,8 +1,7 @@
-"""Mechanical checks for hub metadata, document links, `.cmd` encoding, `laya/` isolation and `.omm/` shape."""
+"""Mechanical checks for hub metadata, document links, `.cmd` encoding and `.omm/` shape."""
 
 from __future__ import annotations
 
-import ast
 import re
 import subprocess
 import sys
@@ -136,33 +135,6 @@ def cmd_ascii_only(wiki: Path) -> list[tuple[str, str]]:
                 break
         if rel == "tool/app.cmd" and not any(line.strip().lower() == b":halt" for line in raw.splitlines()):
             found.append(("CMD 종료 대기 누락", f"`{rel}` 에 `:halt` 가 없다"))
-    return found
-
-
-def laya_isolation(wiki: Path) -> list[tuple[str, str]]:
-    """`laya/` must not define `__init__.py` or import `tool` directly."""
-    laya = wiki / "laya"
-    if not laya.is_dir():
-        return []
-    found = []
-    if (laya / "__init__.py").exists():
-        found.append(("Laya 패키지 금지", "`laya/__init__.py` 를 두지 마라"))
-    for path in _sources(wiki, "laya/**/*.py"):
-        try:
-            tree = ast.parse(path.read_text(encoding="utf-8"))
-        except (OSError, SyntaxError, UnicodeDecodeError) as error:
-            found.append(("Laya 검사 실패", f"`{path.relative_to(wiki).as_posix()}`: {type(error).__name__}"))
-            continue
-        rel = path.relative_to(wiki).as_posix()
-        for node in ast.walk(tree):
-            if isinstance(node, ast.Import):
-                for alias in node.names:
-                    if alias.name == "tool" or alias.name.startswith("tool."):
-                        found.append(("Laya 경계 위반", f"`{rel}:{node.lineno}` 가 `{alias.name}` 를 직접 import 한다"))
-            elif isinstance(node, ast.ImportFrom) and not node.level:
-                module = node.module or ""
-                if module == "tool" or module.startswith("tool."):
-                    found.append(("Laya 경계 위반", f"`{rel}:{node.lineno}` 가 `{module}` 를 직접 import 한다"))
     return found
 
 
@@ -369,7 +341,6 @@ def check(wiki: Path, loaded: dict, names: set[str]) -> tuple[set[frozenset[str]
         + conflicts
         + document_links(wiki, loaded)
         + cmd_ascii_only(wiki)
-        + laya_isolation(wiki)
         + omm_structure(wiki)
     )
 

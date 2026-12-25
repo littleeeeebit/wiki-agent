@@ -1009,7 +1009,7 @@ def test_a_slice_is_reviewed_without_a_measurement_only_when_its_verify_names_no
         slice_["verify"] = verify
     oneshot_spec.saved("budget", oneshot={"measures": [], "slices": [slice_], "active_slice": "S2"})
     heard, asking = answers(verdict(head, "approve"))
-    with asking:
+    with asking, patch.object(oneshot_review.oneshot_build, "merge_begin"):
         oneshot_review.review("budget")
     assert o()["stage"] == stage
     if stage == "measure":

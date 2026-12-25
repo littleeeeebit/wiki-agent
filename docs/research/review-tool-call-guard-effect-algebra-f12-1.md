@@ -113,7 +113,7 @@ The evaluator's interface is wrong for PowerShell. Location is state that any in
 
 ## Experiment
 
-In pwsh, from a scratch directory with a sibling directory: run `& { Set-Location .. }; (Get-Location).Path`, `Write-Output $(Set-Location ..); (Get-Location).Path`, `Set-Location .. | Out-Null; (Get-Location).Path`, `Get-Item .. | Set-Location; (Get-Location).Path`, and `Set-Content t.txt (Set-Location ..)` followed by checking which t.txt exists. Each location that changed confirms the hypothesis for that construct. Then add each as an OUTSIDE_FORMS-style guard test that must be denied, with `"$(Get-Date)"; Set-Content target.txt x` staying allowed, and `pwsh -c 'Set-Location ..'; Set-Content target.txt x` plus bash `$(cd ..); echo x > target.txt` and `cd .. | cat; echo x > target.txt` still judged at the original location. Run only `python -m pytest -q tool/test_guard.py` and `python -m ruff check tool laya`.
+In pwsh, from a scratch directory with a sibling directory: run `& { Set-Location .. }; (Get-Location).Path`, `Write-Output $(Set-Location ..); (Get-Location).Path`, `Set-Location .. | Out-Null; (Get-Location).Path`, `Get-Item .. | Set-Location; (Get-Location).Path`, and `Set-Content t.txt (Set-Location ..)` followed by checking which t.txt exists. Each location that changed confirms the hypothesis for that construct. Then add each as an OUTSIDE_FORMS-style guard test that must be denied, with `"$(Get-Date)"; Set-Content target.txt x` staying allowed, and `pwsh -c 'Set-Location ..'; Set-Content target.txt x` plus bash `$(cd ..); echo x > target.txt` and `cd .. | cat; echo x > target.txt` still judged at the original location. Run only `python -m pytest -q tool/test_guard.py` and python -m ruff check tool laya.
 
 ## Result
 

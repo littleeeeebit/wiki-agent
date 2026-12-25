@@ -60,7 +60,6 @@
   "tool/test_jev_contract.py": [12.2, 31],
   "tool/test_knowledge_graph.py": [34.83, 31],
   "tool/test_korean.py": [61.27, 29],
-  "tool/test_laya_policy.py": [0.13, 1],
   "tool/test_lint.py": [26.22, 205],
   "tool/test_local_adapter.py": [0.32, 1],
   "tool/test_local_verification.py": [1015.18, 77],

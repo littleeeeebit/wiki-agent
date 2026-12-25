@@ -404,14 +404,6 @@ DOC_PLANTED = [
      lambda p, r: (_clean_tool(r, "x.py", ""),
                    (r / "tool" / "app.cmd").write_bytes(b"@echo off\r\nexit /b 0\r\n")),
      "CMD 종료 대기 누락"),
-    ("laya/__init__.py 가 있다",
-     lambda p, r: ((r / "laya").mkdir(exist_ok=True),
-                   (r / "laya" / "__init__.py").write_text("", encoding="utf-8")),
-     "Laya 패키지 금지"),
-    ("laya 가 tool 을 직접 import 한다",
-     lambda p, r: ((r / "laya").mkdir(exist_ok=True),
-                   (r / "laya" / "bad.py").write_text("from tool.wiki import WIKI\n", encoding="utf-8")),
-     "Laya 경계 위반"),
     (".omm diagram.mmd 에 Mermaid 예약어 노드 ID 가 있다",
      lambda p, r: ((r / ".omm" / "core").mkdir(parents=True, exist_ok=True),
                    (r / ".omm" / "core" / "diagram.mmd").write_text("graph TD\n    end[End]\n", encoding="utf-8")),
@@ -447,7 +439,7 @@ def test_malformed_slots_report_the_page_without_hiding_other_findings(tmp_path,
     assert any(kind == "끊어진 문서 링크" and "craft/b.md" in msg for kind, msg in findings)
 
 
-@pytest.mark.parametrize("path", [".omm/core/diagram.mmd", "tool/sample.cmd", "laya/sample.py"])
+@pytest.mark.parametrize("path", [".omm/core/diagram.mmd", "tool/sample.cmd"])
 def test_unreadable_source_keeps_independent_findings(tmp_path, monkeypatch, path):
     build(tmp_path, {**CLEAN, "operator/a": {**CLEAN["operator/a"], "extra": "[doc](missing.md)"}})
     bad = tmp_path / path
@@ -513,11 +505,10 @@ def test_unreadable_index_does_not_invent_missing_entries(tmp_path):
     assert not any(kind == "색인 누락" for kind, _ in findings)
 
 
-def test_tracked_launchers_and_laya_modules_at_any_depth(tmp_path):
+def test_tracked_launchers_at_any_depth(tmp_path):
     build(tmp_path, CLEAN)
-    paths = {"sample.cmd": "rem café", "tool/launch/app.cmd": "rem café",
-             "laya/helpers/sample.py": "from tool.wiki import WIKI", "laya/helpers/nested/other.py": "import tool"}
-    for name, content in {**paths, "laya/helpers/local.py": "from .tool import local"}.items():
+    paths = {"sample.cmd": "rem café", "tool/launch/app.cmd": "rem café"}
+    for name, content in paths.items():
         path = tmp_path / name
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text(content, encoding="utf-8")
@@ -528,8 +519,7 @@ def test_tracked_launchers_and_laya_modules_at_any_depth(tmp_path):
     findings = kinds_and_messages(tmp_path)
     assert len(findings) == len(paths), findings
     for name in paths:
-        expected = "CMD 비ASCII" if name.endswith(".cmd") else "Laya 경계 위반"
-        assert any(kind == expected and name in msg for kind, msg in findings)
+        assert any(kind == "CMD 비ASCII" and name in msg for kind, msg in findings)
 
 
 @pytest.mark.parametrize("line,expected", [
