@@ -824,9 +824,17 @@ class LeafRun(Run):
 
     def __init__(self, parent: Run, path: Path, name: str, system: str, *, write: bool):
         super().__init__(parent.chat, task=True)
+        # The feed and reconnecting screens can see the turn before its thread opens the child.
+        self.parent_id, self.session_id = parent.chat.id, uuid.uuid4().hex
         self.path, self.leaf, self.system, self.write = path, name, system, write
         self.halt = parent.halt
         self.routed = True
+
+    def put(self, payload: dict) -> None:
+        # Server errors and gate notes still belong to this stream after the coordinator returns.
+        if payload.get("session_id") == self.parent_id:
+            payload = {**payload, "session_id": self.session_id, "parent_id": self.parent_id}
+        super().put(payload)
 
     def _open(self, leaf):
         main = self.chat
@@ -837,6 +845,7 @@ class LeafRun(Run):
         child = ChatSession(self.path, model=role["model"], effort=effort,
                             write=self.write, bypass=self.write and main.bypass, parent_id=main.id,
                             system=self.system, read_roots=main.read_roots, local_reads=main.local_reads, **options)
+        child.id = self.session_id
         child.hide = getattr(main, "hide", None)
         child.fast = getattr(main, "fast", False)
         child.settled = SETTLING.search
@@ -1248,7 +1257,7 @@ def begin(path: Path, chat: ChatSession, text: str, release, run: Run | None = N
         raise
     # A turn the server started — the plan row's, a loop's — reaches a screen
     # that already shows this worktree only through here.
-    feed.put({"kind": "turn", "path": str(path), "turn": run.turn, "session_id": chat.id})
+    feed.put({"kind": "turn", "path": str(path), "turn": run.turn, "session_id": run.session_id})
     return run
 
 
@@ -1366,7 +1375,10 @@ def answer(body: Answer) -> dict:
     """
 
     run = _runs.get(body.path)
-    chat = run.chat if isinstance(run, LeafRun) and not run.done else _sessions.get(body.path)
+    if isinstance(run, LeafRun) and not run.done:
+        chat = run.chat if run.session_id == body.session_id else None
+    else:
+        chat = _sessions.get(body.path)
     if chat is None or chat.id != body.session_id:
         raise HTTPException(409, "그 승인을 물은 세션이 이제 없다")
     run = run if run is not None and run.chat is chat else None

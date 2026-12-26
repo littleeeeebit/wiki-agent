@@ -7,9 +7,11 @@ import pytest
 
 import agent
 import improvement_host
-from agent import model_profiles
+from agent import chat_session, model_profiles
+from common import codex_cli
 from common.budget import Cancelled
 from main import subagent_tiers as tiers, ui_roles, work
+from test_main import _repo
 
 
 def test_closed_roles_and_ui_fallback():
@@ -46,6 +48,51 @@ def test_depth_one_even_after_exception_or_across_contexts():
     with pytest.raises(Cancelled), tiers.turn("spec", "scout", factory, "", halt):
         pass
     factory.assert_called_once()
+
+
+@pytest.fixture
+def codex_root(tmp_path, monkeypatch):
+    monkeypatch.setattr(chat_session, "cli_command", lambda _: ["codex"])
+    monkeypatch.setattr(chat_session, "skill_config", lambda *_: None)
+    return _repo(tmp_path)
+
+
+@pytest.mark.parametrize("role,name,write,bypass", [
+    ("build", "mechanical_finisher", True, False),
+    ("build", "fresh_debugger", True, True),
+    ("build", "mechanical_finisher", False, False),
+    ("refactor", "local", True, True),
+    ("refactor", "structural", True, True),
+])
+def test_codex_leaves_disable_native_delegation(codex_root, role, name, write, bypass):
+    main = agent.ChatSession(codex_root, model="codex:offline", write=True, bypass=bypass, effort="low")
+    features = {"multi_agent", "multi_agent_v2"}
+    assert features.isdisjoint(main._codex_command())
+
+    def create(leaf):
+        if role == "build":
+            return work.LeafRun(work.Run(main), codex_root, name, "assignment", write=write)._open(leaf)
+        return agent.ChatSession(codex_root, model=main.model, write=write, bypass=bypass, isolated=True)
+
+    with tiers.turn(role, name, create, "task", threading.Event()) as (child, _):
+        command = child._codex_command()
+        assert command[1] == ("exec" if role == "refactor" else "app-server")
+        assert child.write == write and child.bypass == bypass
+        assert features <= {option for flag, option in zip(command, command[1:]) if flag == "--disable"}
+        assert ("--no-subagents" in command) == child.isolated
+
+
+@pytest.mark.parametrize("feature", ["multi_agent", "multi_agent_v2"])
+@pytest.mark.parametrize("isolated", [False, True])
+def test_codex_leaf_refuses_always_on_delegation(codex_root, monkeypatch, feature, isolated):
+    # The app server cannot use exec's flag, even when exec supports it.
+    flags = frozenset() if isolated else frozenset({"--no-subagents"})
+    caps = codex_cli.Capabilities({feature: ("removed", True)}, flags)
+    monkeypatch.setattr(codex_cli, "capabilities", lambda _: caps)
+    child = agent.ChatSession(codex_root, model="codex:offline", write=True, bypass=True, isolated=isolated)
+    with tiers.turn("build", "fresh_debugger", lambda _: child, "task", threading.Event()):
+        with pytest.raises(ValueError, match=feature):
+            child._codex_command()
 
 
 def test_deadline_stops_one_turn_and_joins_before_close():

@@ -1,14 +1,17 @@
 """Structural build handoffs through the real work queue with an offline worker."""
 
+import asyncio
 import json
 from pathlib import Path
+import threading
 from unittest.mock import Mock
 
 import pytest
 
+from agent import Event
 from common.budget import Cancelled
 from main import decisions, specs, work
-from test_main import client, no_machine_settings, settled, until  # noqa: F401
+from test_main import client, no_machine_settings, parse, settled, until  # noqa: F401
 from test_specs import FAIL, Remote, Worker, _adapter, _git, fresh_workers, made, repo, report, spec_block, started  # noqa: F401
 
 
@@ -48,6 +51,76 @@ def test_second_failure_opens_one_fresh_debugger_on_existing_tree(repo, tmp_path
     assert last["leaf"] == "fresh_debugger" and "session_id" not in last
     assert decisions.task_summary((repo.name, sid))["host"]["calls"] == 3
     assert not remote.pushes()
+
+
+@pytest.mark.parametrize("name,write", [("mechanical_finisher", True), ("mechanical_finisher", False),
+                                        ("fresh_debugger", True)])
+def test_live_leaf_attachment_keeps_the_asking_session(repo, monkeypatch, name, write):  # noqa: F811
+    path, web = str(repo), client()
+    main = work.ChatSession(repo, model="opus", write=True)
+    work._sessions[path] = main
+    run = work.LeafRun(work.Run(main), repo, name, "assignment", write=write)
+    opened, answered = threading.Event(), threading.Event()
+    replies = []
+    open_child = run._open
+
+    def opening(leaf):
+        assert opened.wait(10)
+        return open_child(leaf)
+
+    async def attach(turn):
+        seen = []
+        async for chunk in work.events(path, turn).body_iterator:
+            seen.extend(parse(chunk))
+            if seen and seen[-1]["kind"] == "approval":
+                break
+        return seen
+
+    def provider(self, *_):
+        # ChatSession.say stamps the real child and parent IDs on these events.
+        yield Event("progress", "Checking")
+        yield Event("approval", "Continue?", {"id": "q1", "tool": "Read"})
+        assert answered.wait(10)
+        yield Event("done", "Finished")
+
+    def answer(self, request, allow, *_):
+        replies.append((self, request, allow))
+        answered.set()
+        return True
+
+    monkeypatch.setattr(work.ChatSession, "_guarded", provider)
+    monkeypatch.setattr(work.ChatSession, "answer", answer)
+    monkeypatch.setattr(run, "_open", opening)
+    monkeypatch.setattr(work, "feed", work.Feed())
+    monkeypatch.setattr(specs, "check", lambda path, run, text: specs.note(run, "Checked"))
+    work.begin(repo, main, "start", lambda: None, run)
+    try:
+        early = web.get("/api/work/log", params={"path": path}).json()["running"]
+        old = {"path": path, "id": "q1", "allow": True, "session_id": main.id}
+        assert web.post("/api/work/answer", json=old).status_code == 409
+        opened.set()
+        first = asyncio.run(attach(early["turn"]))
+        assert [e["kind"] for e in first] == ["progress", "approval"]
+        log = web.get("/api/work/log", params={"path": path}).json()
+        child, running = run.chat, log["running"]
+        owner = running["session_id"]
+        assert {e["session_id"] for e in first} == {owner}
+        assert child.id == owner
+        assert early["session_id"] == owner != main.id == log["session_id"]
+        assert [e["session_id"] for e in work.feed.events if e["kind"] == "turn"] == [owner]
+        body = {"path": path, "id": first[-1]["meta"]["id"], "allow": True, "session_id": owner}
+        assert web.post("/api/work/answer", json={**body, "session_id": main.id}).status_code == 409
+        assert web.post("/api/work/answer", json=body).is_success
+        assert replies == [(child, "q1", True)]
+    finally:
+        opened.set()
+        answered.set()
+        settled(path)
+    params = {"path": path, "turn": running["turn"], "after": first[-1]["seq"]}
+    rest = parse(web.get("/api/work/events", params=params).text)
+    assert [e["kind"] for e in rest] == ["answered", "done", "tool"]
+    assert {(e["session_id"], e["parent_id"]) for e in first + rest} == {(owner, main.id)}
+    assert run.chat is main and web.post("/api/work/answer", json=body).status_code == 409
 
 
 def test_stop_reaches_active_leaf_and_coordinator_is_restored(tmp_path, monkeypatch):

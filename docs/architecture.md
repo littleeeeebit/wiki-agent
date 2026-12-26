@@ -177,6 +177,15 @@ worker model with effort selected by level. If no lower effort is available,
 the configured effort stands. `ui_roles.tier_for` describes the resolved
 slot, including the existing fallback to main when fast is unset.
 
+The server reserves a build leaf's session ID before announcing its turn. The
+change feed, the running turn in the work log and all events through the
+gate use that ID. Approval replies go only to the active child. The
+work log keeps the coordinator's ID for its session rules.
+
+Codex leaves disable native delegation even with write access. If Codex
+reports delegation as permanently enabled, a leaf can start only when
+the isolated command supports a separate switch to prevent delegation.
+
 Spec and review assignments describe available choices only. The
 [shadow router](jev-maintenance.md#subagent-shadow-observations) records
 predictions separately from execution. It never changes a session's
