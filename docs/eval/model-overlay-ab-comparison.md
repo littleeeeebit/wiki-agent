@@ -22,7 +22,7 @@ Each model gets three passes through the list. Adjacent tasks alternate AB and B
 | GPT-6 Luna | `codex:gpt-6-luna` | medium |
 | Gemini Helium | `agy:gemini-helium-high` | high, encoded in the ID |
 
-Sol, Terra and Luna test the same `codex-gpt6` text. The live comparison excludes Claude and DeepSeek by owner request. Each of the four selected models has a limit of 72 calls, 1,500,000 tokens and four hours. A turn has a 180-second deadline and a soft cap of 32,000 tokens. A turn already in flight can exceed its token cap. The runner charges actual usage before admitting the next turn.
+Sol, Terra and Luna test the same `codex-gpt6` text. Helium High tests `gemini4-deep`. The live comparison excludes Claude and DeepSeek by owner request. Each of the four selected models has a limit of 72 calls, 1,500,000 tokens and four hours. A turn has a 180-second deadline and a soft cap of 32,000 tokens. A turn already in flight can exceed its token cap. The runner charges actual usage before admitting the next turn.
 
 Each turn starts with a clean archive of named base sources in a new one-commit repository with no remote or shared object store. The [native CLI host](../self-improvement.md#native-cli-experiments) runs in a separate empty directory without tools or resume. It sees only the request and excerpts. A separate archive of the base receives exact source replacements and the pinned grading modules. Generated code runs locally in a subprocess with a temporary home and restricted environment. Use a machine suitable for executing untrusted code.
 
@@ -43,7 +43,9 @@ Both adoption paths require at least 12 complete tasks, no drop in pass³, no ou
 - Quality requires a positive lower quality bound, an upper efficiency bound at most 1.10 and at least 90% posterior probability of a gain above 0.03.
 - Efficiency requires a lower quality bound of at least −0.02, an upper efficiency bound below 1 and at least 90% joint posterior probability of a quality change of at least −0.02 and an efficiency ratio at most 0.85.
 
-The CLI requires the probability threshold and cost ceiling before it starts. If neither path passes, the verdict is disable when the intervals rule out both paths and revise otherwise. Only adoption qualifies for default use.
+If neither path passes, the verdict is disable when the intervals rule out both paths and revise otherwise. Only adopt enables the overlay for a measured model. Sharing the same prompt does not transfer a pass from one model to another.
+
+If all four models pass, extend default use across the existing catalog, including Claude and DeepSeek. That extension is unmeasured. Otherwise only the individual passing model IDs qualify. An incomplete experiment cannot authorize adoption.
 
 The primary p-value enumerates two-sided sign flips of task-grade deltas. The secondary family contains exact McNemar on discordant pass³ pairs, exact signed-rank tests of positive paired token, latency and tool-count ratios on the log scale, and paired sign flips for false completion, redundant verification and churn. Report the exponentiated Hodges–Lehmann shift and the number of valid ratios. Zero denominators or numerators give no log ratio. Benjamini–Hochberg adjusts the estimable secondary p-values within each model.
 
@@ -54,6 +56,15 @@ Use a full checkout containing the pinned Git objects. These commands check the 
 ```powershell
 python tool/eval/model_overlay_ab.py reference
 python tool/eval/model_overlay_ab.py run --help
+```
+
+These four commands spend subscription quota. Run each once in order and stop on the first failure. Helium's high effort is part of the model ID, so its separate effort argument is empty.
+
+```powershell
+python tool/eval/model_overlay_ab.py run --profile cli --model agy:gemini-helium-high --effort= --seconds 14400 --turn-seconds 180 --tokens 1500000 --turn-tokens 32000 --probability 0.90 --cost-ceiling 1.10
+python tool/eval/model_overlay_ab.py run --profile cli --model codex:gpt-6.2-sol --effort=high --seconds 14400 --turn-seconds 180 --tokens 1500000 --turn-tokens 32000 --probability 0.90 --cost-ceiling 1.10
+python tool/eval/model_overlay_ab.py run --profile cli --model codex:gpt-6.1-terra --effort=medium --seconds 14400 --turn-seconds 180 --tokens 1500000 --turn-tokens 32000 --probability 0.90 --cost-ceiling 1.10
+python tool/eval/model_overlay_ab.py run --profile cli --model codex:gpt-6-luna --effort=medium --seconds 14400 --turn-seconds 180 --tokens 1500000 --turn-tokens 32000 --probability 0.90 --cost-ceiling 1.10
 ```
 
 The runner checks the reference receipt, clean evaluator inputs and ignored output directory before inference. Contracts, per-turn reservations and settlements, grader logs and machine-readable summaries stay under `eval/model-overlays/results/`. The contract records model, effort, overlay digest, caps, thresholds, Git revision and fingerprints of the evaluator, executables and environment.

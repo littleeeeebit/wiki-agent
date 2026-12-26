@@ -122,6 +122,23 @@ def test_all_mocked_turns_are_fresh_identical_except_overlay(tmp_path, monkeypat
     assert len(calls) == 72
 
 
+def test_helium_high_uses_the_deep_treatment_only_in_arm_b(monkeypatch):
+    model = "agy:gemini-helium-high"
+    cfg = ab.configuration(SimpleNamespace(**dict(config(), model=model, effort="")))
+    prompts = []
+
+    def answer(chat, *_args, **kwargs):
+        assert chat.model == model and chat.effort is None
+        prompts.append(chat._agy_instructions())
+        yield agent.Event("done", "{}", {"model": "gemini-helium-high", "tokens": {"in": 3, "out": 1}})
+
+    monkeypatch.setattr(agent.ChatSession, "_say", answer)
+    rows = [ab.host({}, model, cfg["effort"], arm, 5)[1] for arm in "AB"]
+    assert all(not r["infra"] for r in rows)
+    assert [r["model_profile_id"] for r in rows] == ["", "gemini4-deep"]
+    assert prompts[1] == prompts[0] + "\n\n" + agent.model_profiles.candidate("agy:gemini-4-neon-high").text
+
+
 def test_models_with_the_same_overlay_have_independent_ledgers(tmp_path, monkeypatch):
     monkeypatch.setattr(ab, "RESULTS", tmp_path)
     monkeypatch.setattr(ab, "freeze", lambda cfg: cfg)

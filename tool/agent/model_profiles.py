@@ -26,13 +26,14 @@ class Profile:
 PROFILES = (
     Profile("codex-gpt6", ("codex:gpt-6.*", "codex:gpt-6-luna")),
     Profile("codex-gpt56", ("codex:gpt-5.6-*",)),
-    Profile("gemini4-deep", ("agy:gemini-4-neon*", "agy:gemini-4-carbon*", "agy:gemini-4-argon*")),
+    Profile("gemini4-deep", ("agy:gemini-4-neon*", "agy:gemini-4-carbon*", "agy:gemini-4-argon*",
+                             "agy:gemini-helium-high")),
     Profile("gemini4-hydrogen", ("agy:gemini-4-hydrogen*", "gemini:gemini-4-hydrogen*")),
     Profile("claude", ("claude:default", "opus", "fable", "sonnet", "haiku", "claude-*")),
     Profile("deepseek-flash", ("deepseek-flash",)),
 )
 NEUTRAL = Profile("", ())
-EVALUATION_ONLY = {"codex:gpt-6-luna"}
+EVALUATION_ONLY = {"codex:gpt-6-luna", "agy:gemini-helium-high"}
 
 
 def candidate(name: str) -> Profile:
