@@ -24,7 +24,7 @@ class Profile:
 
 
 PROFILES = (
-    Profile("codex-gpt6", ("codex:gpt-6.*",)),
+    Profile("codex-gpt6", ("codex:gpt-6.*", "codex:gpt-6-luna")),
     Profile("codex-gpt56", ("codex:gpt-5.6-*",)),
     Profile("gemini4-deep", ("agy:gemini-4-neon*", "agy:gemini-4-carbon*", "agy:gemini-4-argon*")),
     Profile("gemini4-hydrogen", ("agy:gemini-4-hydrogen*", "gemini:gemini-4-hydrogen*")),
@@ -32,14 +32,20 @@ PROFILES = (
     Profile("deepseek-flash", ("deepseek-flash",)),
 )
 NEUTRAL = Profile("", ())
+EVALUATION_ONLY = {"codex:gpt-6-luna"}
 
 
-def resolve(model: str | None) -> Profile:
-    name = (model or "").strip().removesuffix("[1m]")
+def candidate(name: str) -> Profile:
+    """The treatment remains reproducible even when its default is off."""
     for profile in PROFILES:
         if any(fnmatchcase(name, pattern) for pattern in profile.patterns):
             return profile
     return NEUTRAL
+
+
+def resolve(model: str | None) -> Profile:
+    name = (model or "").strip().removesuffix("[1m]")
+    return NEUTRAL if name in EVALUATION_ONLY else candidate(name)
 
 
 def qualified(host: str | None, model: str) -> str:

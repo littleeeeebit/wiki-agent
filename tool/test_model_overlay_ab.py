@@ -15,8 +15,14 @@ from eval import model_overlay_ab as ab
 
 
 def config():
-    return dict(profile="cli", model="codex:gpt-6.1-sol", effort="medium", turn_seconds=5, seconds=180,
+    return dict(profile="cli", model="codex:gpt-6-luna", effort="medium", turn_seconds=5, seconds=180,
                 turn_tokens=40, tokens=3000, probability=.95, cost_ceiling=1.1)
+
+
+@pytest.fixture
+def ledger_dir(tmp_path, monkeypatch):
+    monkeypatch.setattr(ab, "RESULTS", tmp_path)
+    return tmp_path / "codex-gpt-6-luna"
 
 
 def test_frozen_strata_and_interleaving():
@@ -71,11 +77,13 @@ def test_real_single_commit_snapshot_and_separate_hidden_grading(tmp_path, monke
         ab.fixtures(task)
 
 
-def test_all_mocked_turns_are_fresh_identical_except_overlay(tmp_path, monkeypatch):
+def test_all_mocked_turns_are_fresh_identical_except_overlay(tmp_path, monkeypatch, ledger_dir):
     calls, folders = [], set()
+    monkeypatch.setattr(agent.model_profiles, "EVALUATION_ONLY", {config()["model"]})
+    assert not agent.model_profiles.resolve(config()["model"]).text
     monkeypatch.setenv("OPENAI_API_KEY", "unused")
     monkeypatch.setenv("GIT_DIR", "private")
-    monkeypatch.setattr(ab, "RESULTS", tmp_path)
+    monkeypatch.setenv("WIKI_ROOT", "private")
     monkeypatch.setattr(ab.archive, "git", lambda command, *a: b"frozen" if command == "rev-parse" else b"")
     monkeypatch.setattr(ab, "binaries", lambda _: [Path(sys.executable)])
     ab.improvement.atomic(tmp_path / "reference/verified.json", ab.evaluator())
@@ -84,34 +92,48 @@ def test_all_mocked_turns_are_fresh_identical_except_overlay(tmp_path, monkeypat
 
     def answer(chat, text, *_args, **kwargs):
         assert chat.isolated and not chat.tools and not chat.session_id and not list(chat.repo.iterdir())
-        assert "GIT_DIR" not in chat._env and "OPENAI_API_KEY" not in chat._env
+        assert not {"GIT_DIR", "WIKI_ROOT", "OPENAI_API_KEY"}.intersection(chat._env)
         calls.append((chat.resolved_instructions(), text))
         folders.add(chat.repo)
         assert "wiki:model-profile" not in text
         changes = [{"path": "a.py", "before": "1", "after": "2"}]
         response = json.dumps({"replacements": changes, "complete": True, "tokens": 1})
         used = 8 if chat.overlay_id else 18
-        yield agent.Event("done", response, {"model": "gpt-6.1-sol", "tokens": {"in": used, "out": 2}})
+        yield agent.Event("done", response, {"model": "gpt-6-luna", "tokens": {"in": used, "out": 2}})
 
     monkeypatch.setattr(agent.ChatSession, "_say", answer)
-    folder = tmp_path / "run"
     cfg = ab.configuration(SimpleNamespace(**config()))
-    result = ab.run(ab.manifest(), cfg, folder)
-    contract = (folder / "contract.json").read_text(encoding="utf-8")
+    result = ab.run(ab.manifest(), cfg)
+    contract = (ledger_dir / "contract.json").read_text(encoding="utf-8")
     assert "unused" not in contract and json.loads(contract)["config"]["calls"] == 72
     assert result["verdict"] == "adopt-efficiency" and result["n"] == 12
     assert len(folders) == len(calls) == 72 and not any(p.exists() for p in folders)
     assert calls[0][0] == ab.SYSTEM and calls[0][1] == calls[1][1]
-    assert calls[1][0] == ab.SYSTEM + "\n\n" + agent.model_profiles.resolve(config()["model"]).text
-    ledger = (folder / "ledger.jsonl").read_text(encoding="utf-8")
+    assert cfg["profile_id"] == "codex-gpt6"
+    assert calls[1][0] == ab.SYSTEM + "\n\n" + agent.model_profiles.candidate(cfg["model"]).text
+    ledger = (ledger_dir / "ledger.jsonl").read_text(encoding="utf-8")
     assert len(ledger.splitlines()) == 144 and "replacements" not in ledger and "unused" not in ledger
     assert result["arms"]["A"]["tokens"] == 720
     with pytest.raises(FileExistsError):
-        ab.run(ab.manifest(), cfg, folder)
+        ab.run(ab.manifest(), dict(cfg, effort="high"))
     ab.improvement.atomic(tmp_path / "reference/verified.json", {})
     with pytest.raises(ValueError, match="reference"):
-        ab.run(ab.manifest(), cfg, tmp_path / "other")
+        ab.run(ab.manifest(), dict(cfg, model="codex:gpt-6.1-terra"))
     assert len(calls) == 72
+
+
+def test_models_with_the_same_overlay_have_independent_ledgers(tmp_path, monkeypatch):
+    monkeypatch.setattr(ab, "RESULTS", tmp_path)
+    monkeypatch.setattr(ab, "freeze", lambda cfg: cfg)
+    monkeypatch.setattr(ab, "trial", lambda *_: {"tokens": 3, "infra": "quota"})
+    for model, effort in (("gpt-6.2-sol", "high"), ("gpt-6.1-terra", "medium")):
+        cfg = ab.configuration(SimpleNamespace(**dict(config(), model="codex:" + model, effort=effort)))
+        assert cfg["profile_id"] == "codex-gpt6"
+        with pytest.raises(RuntimeError, match="quota"):
+            ab.run(ab.manifest(), cfg)
+        folder = tmp_path / ("codex-" + model)
+        assert json.loads((folder / "contract.json").read_bytes())["effort"] == effort
+        assert len((folder / "ledger.jsonl").read_bytes().splitlines()) == 2
 
 
 def test_no_api_route_or_invalid_limits_before_inference():
@@ -121,7 +143,7 @@ def test_no_api_route_or_invalid_limits_before_inference():
             ab.configuration(SimpleNamespace(**(config() | change)))
 
 
-def test_stopped_counts_do_not_inflate_partial_tasks_or_publish_diagnostics(tmp_path, monkeypatch):
+def test_stopped_counts_do_not_inflate_partial_tasks_or_publish_diagnostics(ledger_dir, monkeypatch):
     monkeypatch.setattr(ab, "freeze", lambda cfg: {})
     calls = 0
 
@@ -133,12 +155,11 @@ def test_stopped_counts_do_not_inflate_partial_tasks_or_publish_diagnostics(tmp_
         return {"tokens": 2, "infra": ""}
 
     monkeypatch.setattr(ab, "trial", trial)
-    folder = tmp_path / "run"
     with pytest.raises(RuntimeError, match="1 complete tasks, 25 replicate pairs, 52 turns attempted, 102 known tokens"):
-        ab.run(ab.manifest(), config(), folder)
-    ledger = (folder / "ledger.jsonl").read_text(encoding="utf-8")
+        ab.run(ab.manifest(), config())
+    ledger = (ledger_dir / "ledger.jsonl").read_text(encoding="utf-8")
     assert "confidential" not in ledger and json.loads(ledger.splitlines()[-1])["infra"] == "OSError"
-    assert not (folder / "report.json").exists()
+    assert not (ledger_dir / "report.json").exists()
 
 
 @pytest.mark.parametrize("extra,reason", [
@@ -147,26 +168,24 @@ def test_stopped_counts_do_not_inflate_partial_tasks_or_publish_diagnostics(tmp_
     ({"model": "other"}, "model_changed"),
     ({"quota_exhausted": True, "error": True}, "quota"),
 ])
-def test_unusable_host_stops_before_a_second_turn(tmp_path, monkeypatch, extra, reason):
+def test_unusable_host_stops_before_a_second_turn(ledger_dir, monkeypatch, extra, reason):
     monkeypatch.setattr(ab, "freeze", lambda cfg: {})
     monkeypatch.setattr(ab, "snapshot", lambda *_: ({}, {}))
     monkeypatch.setattr(agent.ChatSession, "_say", lambda *_: iter([agent.Event(
-        "done", "private", {"tokens": {"in": 1, "out": 5}, "model": "gpt-6.1-sol", **extra})]))
-    folder = tmp_path / "run"
+        "done", "private", {"tokens": {"in": 1, "out": 5}, "model": "gpt-6-luna", **extra})]))
     with pytest.raises(RuntimeError, match=reason):
-        ab.run(ab.manifest(), config(), folder)
-    start, end = (json.loads(s) for s in (folder / "ledger.jsonl").read_text(encoding="utf-8").splitlines())
+        ab.run(ab.manifest(), config())
+    start, end = (json.loads(s) for s in (ledger_dir / "ledger.jsonl").read_text(encoding="utf-8").splitlines())
     assert start["reserve"]["calls"] == 1 and end["infra"] == reason
-    assert not (folder / "report.json").exists()
+    assert not (ledger_dir / "report.json").exists()
 
 
-def test_charge_soft_overrun_and_reject_incomplete_budget(tmp_path, monkeypatch):
+def test_charge_soft_overrun_and_reject_incomplete_budget(ledger_dir, monkeypatch):
     monkeypatch.setattr(ab, "freeze", lambda cfg: {})
     monkeypatch.setattr(ab, "trial", lambda *_: {"tokens": 52, "infra": ""})
-    folder = tmp_path / "run"
     with pytest.raises(RuntimeError, match="allowance"):
-        ab.run(ab.manifest(), dict(config(), tokens=80), folder)
-    _, end = (json.loads(s) for s in (folder / "ledger.jsonl").read_text(encoding="utf-8").splitlines())
+        ab.run(ab.manifest(), dict(config(), tokens=80))
+    _, end = (json.loads(s) for s in (ledger_dir / "ledger.jsonl").read_text(encoding="utf-8").splitlines())
     assert end["overrun"] == 12 and end["tokens"] == 52
 
 

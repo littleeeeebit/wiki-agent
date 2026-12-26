@@ -212,11 +212,12 @@ def host(payload, model, effort, arm, seconds):
     improvement_host.check_model(model)
     if model == ASTRA and guard.settings()["enabled"]:
         raise ValueError("A guarded model can invoke an unmetered probe or change models")
-    expected = agent.model_profiles.resolve(model).id if arm == "B" else ""
+    expected = agent.model_profiles.candidate(model).id if arm == "B" else ""
     with tempfile.TemporaryDirectory() as empty:
         env = improvement_host.isolated_env(empty)
         env.update(dict.fromkeys((*agent.deepseek.ROUTE, "CODEX_API_KEY", "GOOGLE_API_KEY")))
-        env.update(dict.fromkeys(k for k in os.environ if k.startswith("GIT_")))
+        env.update(dict.fromkeys(k for k in os.environ if k.startswith("GIT_")
+                                 or k in ("WIKI_ROOT", "WIKI_DATA_HOME", "PWD", "OLDPWD")))
         chat = agent.ChatSession(Path(empty), tools="", isolated=True, system=SYSTEM, model=model,
                                  effort=effort or None, env=env)
         chat.overlay_id = expected
@@ -333,8 +334,12 @@ def measure(task, arm, cfg, folder, label, deadline):
         return {"tokens": None, "infra": type(exc).__name__}
 
 
-def run(tasks, cfg, folder):
-    profile = agent.model_profiles.resolve(cfg["model"])
+def run(tasks, cfg):
+    # Several models can share one overlay. Each model gets one non-restartable allowance.
+    folder = RESULTS / cfg["model"].replace(":", "-")
+    if folder.resolve().parent != RESULTS:
+        raise ValueError("Model ledger must stay under results")
+    profile = agent.model_profiles.candidate(cfg["model"])
     cfg = dict(cfg, calls=2 * stats.REPS * len(tasks), overlay=improvement.digest(profile.text))
     contract = freeze(cfg)
     folder.mkdir(parents=True, exist_ok=False)
@@ -372,7 +377,7 @@ def run(tasks, cfg, folder):
 def configuration(args):
     model = args.model
     improvement_host.check_model(model)
-    profile = agent.model_profiles.resolve(model)
+    profile = agent.model_profiles.candidate(model)
     if not profile.id or not re.fullmatch(r"(?:codex:gpt-|agy:gemini-|claude-)[\w.-]+", model):
         raise ValueError("Pin a versioned native model with a known overlay")
     if args.profile != "cli" or not re.fullmatch("[a-z]*", args.effort):
@@ -409,8 +414,8 @@ def main():
         reference(tasks)
         return
     cfg = configuration(args)
-    report = run(tasks, cfg, RESULTS / cfg["profile_id"])
-    print(cfg["profile_id"], report["n"], "tasks", report["verdict"])
+    report = run(tasks, cfg)
+    print(cfg["model"], cfg["profile_id"], report["n"], "tasks", report["verdict"])
 
 
 if __name__ == "__main__":

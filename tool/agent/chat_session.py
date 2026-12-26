@@ -432,7 +432,7 @@ class ChatSession(AntigravitySession, DeepSeekSession):
         return CLAUDE_ASKS if self.write else ""
 
     def resolved_instructions(self) -> str:
-        overlay = model_profiles.resolve(self.model).text if self.overlay_id else ""
+        overlay = model_profiles.candidate(self.model.removesuffix("[1m]")).text if self.overlay_id else ""
         return "\n\n".join(filter(None, (self.system, overlay))) + self.asking
 
     @property

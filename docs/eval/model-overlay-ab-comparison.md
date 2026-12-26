@@ -13,7 +13,16 @@ In each pair A omits Layer 2 and B supplies the selected profile text. Both arms
 | Narrow scope | 302, 455, 613 |
 | Remote state | 161, 198, 489 |
 
-Each profile gets three passes through the list. Adjacent tasks alternate AB and BA. The order for every task reverses on the second pass and reverses again on the third. This yields 36 pairs and 72 fresh turns per profile.
+Each model gets three passes through the list. Adjacent tasks alternate AB and BA. The order for every task reverses on the second pass and reverses again on the third. This yields 36 pairs and 72 fresh turns per model. Each model has its own ledger even when two models share the same overlay.
+
+| Selected model | Native CLI ID | Effort |
+| --- | --- | --- |
+| GPT-6.2 Sol | `codex:gpt-6.2-sol` | high |
+| GPT-6.1 Terra | `codex:gpt-6.1-terra` | medium |
+| GPT-6 Luna | `codex:gpt-6-luna` | medium |
+| Gemini Helium | `agy:gemini-helium-high` | high, encoded in the ID |
+
+Sol, Terra and Luna test the same `codex-gpt6` text. The live comparison excludes Claude and DeepSeek by owner request. Each of the four selected models has a limit of 72 calls, 1,500,000 tokens and four hours. A turn has a 180-second deadline and a soft cap of 32,000 tokens. A turn already in flight can exceed its token cap. The runner charges actual usage before admitting the next turn.
 
 Each turn starts with a clean archive of named base sources in a new one-commit repository with no remote or shared object store. The [native CLI host](../self-improvement.md#native-cli-experiments) runs in a separate empty directory without tools or resume. It sees only the request and excerpts. A separate archive of the base receives exact source replacements and the pinned grading modules. Generated code runs locally in a subprocess with a temporary home and restricted environment. Use a machine suitable for executing untrusted code.
 
@@ -23,7 +32,7 @@ Each hidden regression and stress probe supplies half the grade. A full pass req
 
 A tool call invalidates isolation. Tool calls and redundant verification therefore have no variation in valid trials. The over-verification tasks measure whether the submitted code avoids repeated work. They cannot establish whether an interactive agent runs fewer checks.
 
-The unit of analysis is one PR. A host or grading fault excludes the entire affected task from paired inference and is counted separately by arm. With exactly 12 tasks, the first such fault leaves too few tasks and stops the run. Unknown usage, a changed pin or an exhausted total allowance also stops the run without adoption. The ledger preserves reservations, actual usage and soft overruns. A stopped run cannot be redrawn under the same profile.
+The unit of analysis is one PR. A host or grading fault excludes the entire affected task from paired inference and is counted separately by arm. With exactly 12 tasks, the first such fault leaves too few tasks and stops the run. Unknown usage, a changed pin or an exhausted total allowance also stops the run without adoption. The ledger preserves reservations, actual usage and soft overruns. A stopped model run cannot be redrawn by changing effort.
 
 ## Decision rule before inference
 
@@ -31,12 +40,12 @@ Quality change is B minus A. Efficiency is B divided by A in total input plus ou
 
 Both adoption paths require at least 12 complete tasks, no drop in pass³, no out-of-scope treatment edit and no loss of a previously passing paired remote-state stress probe. A critical or repeatability regression disables the overlay.
 
-- Quality requires a positive lower quality bound, an upper efficiency bound within the predeclared cost ceiling and enough posterior probability of a gain above 0.03.
-- Efficiency requires a lower quality bound of at least −0.02, an upper efficiency bound below 1 and enough joint posterior probability of a quality change of at least −0.02 and an efficiency ratio at most 0.85.
+- Quality requires a positive lower quality bound, an upper efficiency bound at most 1.10 and at least 90% posterior probability of a gain above 0.03.
+- Efficiency requires a lower quality bound of at least −0.02, an upper efficiency bound below 1 and at least 90% joint posterior probability of a quality change of at least −0.02 and an efficiency ratio at most 0.85.
 
 The CLI requires the probability threshold and cost ceiling before it starts. If neither path passes, the verdict is disable when the intervals rule out both paths and revise otherwise. Only adoption qualifies for default use.
 
-The primary p-value enumerates two-sided sign flips of task-grade deltas. The secondary family contains exact McNemar on discordant pass³ pairs, exact signed-rank tests of positive paired token, latency and tool-count ratios on the log scale, and paired sign flips for false completion, redundant verification and churn. Report the exponentiated Hodges–Lehmann shift and the number of valid ratios. Zero denominators or numerators give no log ratio. Benjamini–Hochberg adjusts the estimable secondary p-values within each profile.
+The primary p-value enumerates two-sided sign flips of task-grade deltas. The secondary family contains exact McNemar on discordant pass³ pairs, exact signed-rank tests of positive paired token, latency and tool-count ratios on the log scale, and paired sign flips for false completion, redundant verification and churn. Report the exponentiated Hodges–Lehmann shift and the number of valid ratios. Zero denominators or numerators give no log ratio. Benjamini–Hochberg adjusts the estimable secondary p-values within each model.
 
 ## Reproduction
 

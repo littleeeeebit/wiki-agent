@@ -131,7 +131,9 @@ The layers describe prompt composition. The five enforcement mechanisms in
    instructions live in `ChatSession.system` and stay independent of the model.
 2. The active model selects one short behavioral overlay. The first matching
    pattern in `agent.model_profiles` names a file in `tool/prompts/models/`.
-   Unknown models get empty text. At process or thread start and resume,
+   Unknown models and models excluded from default use get empty text.
+   The isolated comparison can request the candidate text for its treatment
+   arm independent of the default. At process or thread start and resume,
    `resolved_instructions()` combines the shared text, overlay and current
    question protocol for the provider's system or developer channel. Direct
    Gemini ear and eye requests carry the overlay in `systemInstruction`.
