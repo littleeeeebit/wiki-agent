@@ -315,11 +315,38 @@ def ask(store: Store, role: str, system: str, text: str, where: Path | None = No
     return final, {**meta, "asked": {"model": cfg["model"], "effort": cfg["effort"]}}, chat.is_codex
 
 
-def prompt(name: str, kind: str = "webapp") -> str:
-    """`tool/prompts/oneshot-{name}.md`, or its `-android`, `-desktop` or `-kinds` (several kinds) one: a `desktop`
-    stage without its file is one a run waits before (`KIND_STOPS`), never one the web app's instructions run."""
+STAGE_PROMPTS = ("spec", "design", "tests", "build", "review", "split", "frontend", "build-front")
+TARGET_SECTION = re.compile(r"^<!-- for: (.+?) -->\n", re.M)
 
-    return (ROOT / f"tool/prompts/oneshot-{name}{'-' + kind if kind in ('android', 'desktop', 'kinds') else ''}.md").read_text(encoding="utf-8")
+
+def prompt(name: str, kind: str = "webapp") -> str:
+    """Keep the base and the selected overlays in order. Each marker applies until the next one.
+
+    The build-front stage processes its own kind and shared blocks after this pass.
+    """
+
+    folder = ROOT / "tool/prompts"
+    # Some callers supply the target in the stage name (spec-kinds, design-kinds).
+    variants = ("android", "desktop", "kinds")
+    stage, _, suffix = name.rpartition("-")
+    if stage in STAGE_PROMPTS and suffix in variants:
+        name, kind = stage, suffix
+    elif kind not in variants:
+        kind = "webapp"
+    if name not in STAGE_PROMPTS and kind != "webapp":
+        name += "-" + kind
+
+    text = (folder / f"oneshot-{name}.md").read_text(encoding="utf-8")
+    if name not in STAGE_PROMPTS:
+        return text
+    base, *sections = TARGET_SECTION.split(text)
+    if not any(kind in targets.split() for targets in sections[::2]):
+        raise ValueError(f"Missing {kind} overlay for {name}")
+    text = base + "".join(part for targets, part in zip(sections[::2], sections[1::2])
+                          if targets == "all" or kind in targets.split())
+    if "<!-- dev-ui -->" in text:
+        text = text.replace("<!-- dev-ui -->\n", (folder / "dev-ui.md").read_text(encoding="utf-8"))
+    return text
 
 
 def _tagged_fence(info: str) -> str:

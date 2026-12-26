@@ -17,13 +17,13 @@ def test_local_adapter():
             local = project / ".wiki"
             local.mkdir(parents=True)
             (local / "adapter.toml").write_text(
-                'agents=["claude"]\n[slots]\nreview_dir="' + value + '"\nrule_budget=1234\n',
+                'agents=["claude"]\n[slots]\nlive_cmd="' + value + '"\nrule_budget=1234\n',
                 encoding="utf-8", newline="\n",
             )
-            assert inject.slots_for(None, project)["review_dir"] == value
-            assert inject.slots_for("example", project)["review_dir"] == value
+            assert inject.slots_for(None, project)["live_cmd"] == value
+            assert inject.slots_for("example", project)["live_cmd"] == value
             assert inject.budget(None, inject.RULE_BUDGET, project) == 1234
-            assert "review_dir" not in apply.unfilled(None, project)
+            assert "live_cmd" not in apply.unfilled(None, project)
             assert apply.wiring_drift(project), "설정 전체 누락도 찾아야 한다"
             settings = {}
             apply.configure(settings, project, None, sys.executable, "claude")
@@ -43,7 +43,7 @@ def test_local_adapter():
             assert "--adapter" not in command
             moved = project.with_name("renamed 이름")
             project.rename(moved)
-            assert inject.slots_for(None, moved)["review_dir"] == value
+            assert inject.slots_for(None, moved)["live_cmd"] == value
             assert apply.wiring_drift(moved), "이동 후 이전 절대 경로는 드리프트다"
             (moved / ".wiki/adapter.toml").unlink()
             assert inject.slots_for(None, moved) == {}, "로컬 원본 누락을 허브의 동명 adapter로 숨기지 않는다"

@@ -51,6 +51,7 @@ EFFORTS = [
 ]
 
 ANSWER_PROMPT = (WIKI / "tool/prompts/chat-answer.md").read_text(encoding="utf-8")
+NEXT_TASK = (WIKI / "tool/prompts/next-task.md").read_text(encoding="utf-8").strip()
 
 
 # How long a fetched Codex model list is served before asking again. Held for
@@ -280,14 +281,13 @@ CHANNELS: list[Channel] = [
         id="next",
         label="다음 작업",
         blurb="후보를 내고, 되물어, 명세로 정한다",
-        preamble=(WIKI / "tool/prompts/next-task.md").read_text(encoding="utf-8").strip(),
+        preamble=NEXT_TASK,
     ),
     Channel(
         id="refactor",
         label="리팩터링",
         blurb="목적 모드를 골라 저장소를 조사하고, 파이프라인별 설명과 실행할 명세를 만든다",
-        preamble=(WIKI / "tool/prompts/next-task.md").read_text(encoding="utf-8").strip() + "\n\n"
-                 + (WIKI / "tool/prompts/refactor-task.md").read_text(encoding="utf-8").strip(),
+        preamble=NEXT_TASK + "\n\n" + (WIKI / "tool/prompts/refactor-task.md").read_text(encoding="utf-8").strip(),
     ),
     Channel(
         id="ui",

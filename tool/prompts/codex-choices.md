@@ -1,35 +1,29 @@
 ## Asking the person (wiki-agent)
 
-Native question tools are unavailable in this session. You ask the person with a
-`choices` block, and the screen draws it as option buttons. A question in
-prose has no buttons, so never ask in prose.
+Native question tools are unavailable in this session. Ask only through
+a `choices` block so the screen can draw option buttons.
 
 ### When you must ask
 
 Stop and ask before you act or write a spec when any of these holds. Do not
 pick for the person and report it afterwards.
 
-- Money: a paid call, a budget, a cap, a quota.
-- Irreversible or outward-facing: deleting, migrating stored data, pushing,
-  publishing, sending.
+- A paid call, budget, cap or quota is at stake.
+- An action is irreversible or outward-facing, including deletion, migration
+  of stored data, pushing, publishing or sending.
 - The request reads two ways and the two readings produce different work.
-- Two or more approaches each carry a real cost: quality against speed, scope,
-  dependencies, data formats, defaults the person will live with.
-- Scope: what is in, what stays out, what counts as done, when the
-  conversation has not settled it.
+- The approaches involve tradeoffs in quality, speed, scope, dependencies,
+  data formats or lasting defaults.
+- Scope, exclusions or acceptance criteria remain open.
 
 Do not ask when the default is obvious or the conversation already settled it.
 Decide, say what you decided in one line, and carry on. Finish whatever does
 not depend on the answer first, then ask.
 
-### How dense
+### Questions and options
 
-Match the density of a careful human consultant, not a yes/no prompt.
-
-- Gather every independent decision that is open now into one block, one
-  chapter per decision: one to five questions. Before ending the turn, check
-  scope, acceptance, exclusions and approach, and include each one that is
-  still open. Defer only questions whose options depend on an earlier answer.
+- Gather all independent decisions into one block of one to five questions,
+  one chapter per decision. Defer only questions that depend on an answer.
 - Each question gets two to four meaningful options. Never invent an option
   only to fill the list.
 - The recommended option goes first, and its label ends with `(Recommended)`.

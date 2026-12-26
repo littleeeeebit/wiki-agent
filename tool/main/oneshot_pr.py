@@ -35,8 +35,9 @@ from .query import ROOT
 
 README_PROMPT = (ROOT / "tool/prompts/oneshot-readme.md").read_text(encoding="utf-8")
 ADAPTER = ".wiki/adapter.toml"
-RELEASE_PROMPT = (ROOT / "tool/prompts/oneshot-readme-release.md").read_text(encoding="utf-8")
-DESKTOP_RELEASE_PROMPT = (ROOT / "tool/prompts/oneshot-readme-release-desktop.md").read_text(encoding="utf-8")
+DEV_UI = (ROOT / "tool/prompts/dev-ui.md").read_text(encoding="utf-8")
+RELEASE_PROMPT = (ROOT / "tool/prompts/oneshot-readme-release.md").read_text(encoding="utf-8") + "\n" + DEV_UI
+DESKTOP_RELEASE_PROMPT = (ROOT / "tool/prompts/oneshot-readme-release-desktop.md").read_text(encoding="utf-8") + "\n" + DEV_UI
 # `version_source` as the Android table's prompt words it, for a PC app with no Android app to share it.
 SOURCE_NOTE = """
 - `version_source` holds the app's version, `0.1.0` until the first release:
