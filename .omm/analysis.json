@@ -28,6 +28,7 @@
   "overall-architecture/hooks/sync",
   "overall-architecture/hosts",
   "overall-architecture/hosts/approvals",
+  "overall-architecture/hosts/model-profiles",
   "overall-architecture/hosts/process",
   "overall-architecture/hosts/protocol",
   "overall-architecture/hosts/read-tools",

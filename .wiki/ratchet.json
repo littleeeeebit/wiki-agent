@@ -57,7 +57,7 @@
       "cc": 275
     },
     "tool/agent/chat_session.py::ChatSession._open_thread": {
-      "cc": 27
+      "cc": 26
     },
     "tool/agent/chat_session.py::ChatSession._say_cli": {
       "cc": 23
@@ -612,7 +612,7 @@
       "cc": 24
     },
     "tool/main/oneshot_measure.py::measure.body": {
-      "cc": 133
+      "cc": 131
     },
     "tool/main/oneshot_measure_app.py::running": {
       "cc": 31,
@@ -821,7 +821,7 @@
       "cc": 22
     },
     "tool/main/refactor.py::_turn": {
-      "cc": 30
+      "cc": 28
     },
     "tool/main/refactor_run.py::_binds.visit": {
       "cc": 23
@@ -981,7 +981,7 @@
       "cc": 27
     },
     "tool/main/verification.py::_execute": {
-      "cc": 113
+      "cc": 112
     },
     "tool/main/verification.py::proven": {
       "cc": 35
@@ -1221,7 +1221,6 @@
     "tool/main/chat_attachments.py": [
       "tool/main/query.py",
       "tool/main/specs.py",
-      "tool/main/ui_adopt.py",
       "tool/main/work.py"
     ],
     "tool/main/connect.py": [
@@ -1848,16 +1847,6 @@
       "tool/main/ui_sessions.py",
       "tool/main/work.py"
     ],
-    "tool/main/refactor_api.py": [
-      "tool/main/channels.py",
-      "tool/main/query.py",
-      "tool/main/refactor.py",
-      "tool/main/refactor_run.py",
-      "tool/main/refactor_survey.py",
-      "tool/main/runtime.py",
-      "tool/main/specs.py",
-      "tool/main/work.py"
-    ],
     "tool/main/refactor_run.py": [
       "tool/main/query.py",
       "tool/main/refactor.py",
@@ -1973,20 +1962,7 @@
     "tool/main/ui_actions.py": [
       "tool/main/ui_improve.py"
     ],
-    "tool/main/ui_adopt.py": [
-      "tool/main/query.py",
-      "tool/main/refactor.py",
-      "tool/main/release_repair.py",
-      "tool/main/specs.py",
-      "tool/main/ui_candidates.py",
-      "tool/main/ui_improve.py",
-      "tool/main/ui_live.py",
-      "tool/main/ui_sessions.py"
-    ],
     "tool/main/ui_candidates.py": [
-      "tool/main/query.py",
-      "tool/main/refactor.py",
-      "tool/main/specs.py",
       "tool/main/ui_actions.py",
       "tool/main/ui_concepts.py",
       "tool/main/ui_improve.py",
@@ -1998,19 +1974,14 @@
       "tool/main/ui_verification.py"
     ],
     "tool/main/ui_capture.py": [
-      "tool/main/oneshot_look.py",
-      "tool/main/refactor.py",
       "tool/main/ui_improve.py",
       "tool/main/ui_refine.py"
     ],
     "tool/main/ui_compose.py": [
-      "tool/main/query.py",
-      "tool/main/refactor.py",
       "tool/main/ui_actions.py",
       "tool/main/ui_candidates.py",
       "tool/main/ui_improve.py",
-      "tool/main/ui_mockups.py",
-      "tool/main/ui_sessions.py"
+      "tool/main/ui_mockups.py"
     ],
     "tool/main/ui_concepts.py": [
       "tool/main/ui_actions.py",
@@ -2021,39 +1992,22 @@
       "tool/main/ui_improve.py"
     ],
     "tool/main/ui_improve.py": [
-      "tool/main/oneshot_look.py",
-      "tool/main/query.py",
-      "tool/main/refactor.py",
-      "tool/main/refactor_api.py",
-      "tool/main/refactor_survey.py",
-      "tool/main/runtime.py",
-      "tool/main/specs.py",
       "tool/main/ui_capture.py",
       "tool/main/ui_critic.py",
       "tool/main/ui_live.py",
-      "tool/main/ui_scan.py",
-      "tool/main/ui_sessions.py",
-      "tool/main/ui_verification.py",
-      "tool/main/ui_worker.py"
+      "tool/main/ui_verification.py"
     ],
     "tool/main/ui_live.py": [
-      "tool/main/oneshot_look.py",
-      "tool/main/query.py",
-      "tool/main/refactor.py",
       "tool/main/ui_candidates.py",
       "tool/main/ui_capture.py",
-      "tool/main/ui_improve.py",
-      "tool/main/ui_scan.py"
+      "tool/main/ui_improve.py"
     ],
     "tool/main/ui_mockup_audit.py": [
-      "tool/main/refactor.py",
       "tool/main/ui_actions.py",
       "tool/main/ui_improve.py",
-      "tool/main/ui_mockups.py",
-      "tool/main/ui_scan.py"
+      "tool/main/ui_mockups.py"
     ],
     "tool/main/ui_mockup_studio.py": [
-      "tool/main/refactor.py",
       "tool/main/ui_actions.py",
       "tool/main/ui_candidates.py",
       "tool/main/ui_improve.py",
@@ -2061,9 +2015,6 @@
       "tool/main/ui_mockups.py"
     ],
     "tool/main/ui_mockups.py": [
-      "tool/main/channels.py",
-      "tool/main/query.py",
-      "tool/main/refactor.py",
       "tool/main/ui_actions.py",
       "tool/main/ui_candidates.py",
       "tool/main/ui_capture.py",
@@ -2072,51 +2023,33 @@
       "tool/main/ui_mockup_audit.py",
       "tool/main/ui_mockup_studio.py",
       "tool/main/ui_refine.py",
-      "tool/main/ui_sessions.py",
-      "tool/main/ui_variants.py",
-      "tool/main/work.py"
+      "tool/main/ui_variants.py"
     ],
     "tool/main/ui_references.py": [
-      "tool/main/refactor.py",
       "tool/main/ui_candidates.py",
       "tool/main/ui_concepts.py",
       "tool/main/ui_improve.py"
     ],
     "tool/main/ui_refine.py": [
-      "tool/main/query.py",
       "tool/main/ui_actions.py",
       "tool/main/ui_candidates.py",
       "tool/main/ui_improve.py",
       "tool/main/ui_mockups.py"
     ],
-    "tool/main/ui_scan.py": [
-      "tool/main/oneshot_look.py",
-      "tool/main/refactor.py"
-    ],
     "tool/main/ui_sessions.py": [
       "tool/main/channels.py"
     ],
     "tool/main/ui_variants.py": [
-      "tool/main/query.py",
-      "tool/main/refactor.py",
-      "tool/main/specs.py",
       "tool/main/ui_actions.py",
       "tool/main/ui_candidates.py",
       "tool/main/ui_improve.py",
       "tool/main/ui_live.py",
-      "tool/main/ui_mockups.py",
-      "tool/main/ui_sessions.py"
+      "tool/main/ui_mockups.py"
     ],
     "tool/main/ui_verification.py": [
-      "tool/main/refactor.py",
       "tool/main/ui_actions.py",
       "tool/main/ui_candidates.py",
-      "tool/main/ui_improve.py",
-      "tool/main/ui_scan.py"
-    ],
-    "tool/main/ui_worker.py": [
-      "tool/main/refactor.py",
-      "tool/main/runtime.py"
+      "tool/main/ui_improve.py"
     ],
     "tool/main/update.py": [
       "tool/main/channels.py",
@@ -2154,8 +2087,7 @@
       "tool/main/query.py",
       "tool/main/release_repair.py",
       "tool/main/runtime.py",
-      "tool/main/specs.py",
-      "tool/main/ui_adopt.py"
+      "tool/main/specs.py"
     ],
     "tool/native_verification.py": [
       "tool/native_webview.py"
@@ -2286,7 +2218,6 @@
     "tool/main/chat_attachments.py::promote -> tool/main/specs.py": 1,
     "tool/main/chat_attachments.py::refined -> tool/main/specs.py": 1,
     "tool/main/chat_attachments.py::shared -> tool/main/specs.py": 1,
-    "tool/main/chat_attachments.py::shared -> tool/main/ui_adopt.py": 1,
     "tool/main/chat_attachments.py::snapshot -> tool/main/query.py": 1,
     "tool/main/chat_attachments.py::snapshot -> tool/main/specs.py": 1,
     "tool/main/chat_attachments.py::work_key -> tool/main/specs.py": 1,
@@ -2599,12 +2530,8 @@
     "tool/main/ui_capture.py::captured -> tool/main/ui_improve.py": 1,
     "tool/main/ui_capture.py::captured -> tool/main/ui_refine.py": 1,
     "tool/main/ui_capture.py::readied -> tool/main/ui_improve.py": 1,
-    "tool/main/ui_improve.py::asked -> tool/main/ui_sessions.py": 1,
-    "tool/main/ui_improve.py::cancel -> tool/main/ui_sessions.py": 1,
     "tool/main/ui_improve.py::close_all -> tool/main/ui_browser.py": 1,
-    "tool/main/ui_improve.py::close_all -> tool/main/ui_sessions.py": 1,
     "tool/main/ui_improve.py::removed -> tool/main/ui_live.py": 1,
-    "tool/main/ui_improve.py::removed -> tool/main/ui_sessions.py": 1,
     "tool/main/ui_mockup_audit.py::optional_impeccable_detect -> tool/main/ui_mockups.py": 1,
     "tool/main/ui_mockups.py::_scheme -> tool/main/ui_candidates.py": 1,
     "tool/main/ui_mockups.py::built -> tool/main/ui_candidates.py": 1,
@@ -2665,7 +2592,6 @@
     "tool/main/work.py::session -> tool/main/oneshot_needs.py": 1,
     "tool/main/work.py::session -> tool/main/release_repair.py": 1,
     "tool/main/work.py::session -> tool/main/specs.py": 1,
-    "tool/main/work.py::session -> tool/main/ui_adopt.py": 1,
     "tool/main/work.py::set_settings -> tool/main/loop.py": 1,
     "tool/measure_self.py::canonical -> tool/gpu_job.py": 1,
     "tool/measure_self.py::commands -> tool/gpu_job.py": 1,
