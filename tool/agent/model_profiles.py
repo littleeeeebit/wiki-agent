@@ -28,8 +28,7 @@ PROFILES = (
     Profile("codex-gpt56", ("codex:gpt-5.6-*",)),
     Profile("gemini4-deep", ("agy:gemini-4-neon*", "agy:gemini-4-carbon*", "agy:gemini-4-argon*")),
     Profile("gemini4-hydrogen", ("agy:gemini-4-hydrogen*", "gemini:gemini-4-hydrogen*")),
-    Profile("claude", ("claude:default", "opus", "fable", "sonnet", "haiku",
-                       "claude-opus-*", "claude-fable-*", "claude-sonnet-*", "claude-haiku-*")),
+    Profile("claude", ("claude:default", "opus", "fable", "sonnet", "haiku", "claude-*")),
     Profile("deepseek-flash", ("deepseek-flash",)),
 )
 NEUTRAL = Profile("", ())
@@ -44,7 +43,9 @@ def resolve(model: str | None) -> Profile:
 
 
 def qualified(host: str | None, model: str) -> str:
-    """Native events and saved replies may omit the provider prefix."""
+    """Native events and saved replies may omit the provider prefix or the Claude default."""
+    if not model and host == "claude":
+        return "claude:default"
     if model and ":" not in model and host in ("codex", "agy", "gemini"):
         return f"{host}:{model}"
     return model
@@ -61,8 +62,6 @@ def hook_model(host: str | None, payload: dict) -> str:
             model = tomllib.loads((home / "config.toml").read_text(encoding="utf-8")).get("model")
         except (OSError, ValueError):
             return ""
-    if not model and host == "claude":
-        return "claude:default"
     return qualified(host, model.strip()) if isinstance(model, str) else ""
 
 

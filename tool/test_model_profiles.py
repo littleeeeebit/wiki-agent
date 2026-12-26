@@ -18,7 +18,8 @@ from main import oneshot_ear, oneshot_watch, query, work
     ("agy:gemini-4-neon-high", "gemini4-deep"), ("agy:gemini-4-carbon", "gemini4-deep"),
     ("agy:gemini-4-argon-low", "gemini4-deep"), ("agy:gemini-4-hydrogen", "gemini4-hydrogen"),
     ("gemini:gemini-4-hydrogen-preview", "gemini4-hydrogen"), ("deepseek-flash", "deepseek-flash"),
-    *((name, "claude") for name in ("opus", "sonnet", "haiku", "fable", "claude:default", "opus[1m]")),
+    *((name, "claude") for name in ("opus", "sonnet", "haiku", "fable", "claude:default", "opus[1m]",
+                                    "claude-3-5-sonnet-20241022")),
     ("gemini:gemini-4-neon", ""), ("codex:gpt-5.60-sol", ""), ("codex:gpt-60", ""), ("unknown", ""), (None, ""),
 ])
 def test_ordered_profiles(model, expected):
@@ -168,6 +169,14 @@ def test_work_session_reuses_the_worker_but_discards_an_incompatible_thread(tmp_
     list(first.say("continue work"))
     text = first._say.call_args.args[0]
     assert "current task" in text and text.endswith("continue work") and "wiki:model-profile" not in text
+
+
+def test_provider_only_records_do_not_bypass_profile_checks():
+    rows = [{"role": "assistant", "provider": "claude", "session_id": "legacy"}]
+    assert query.resumable(rows, "claude", "sonnet") == "legacy"
+    assert query.resumable(rows, "claude", "custom") is None
+    rows[0]["provider"] = "codex"
+    assert query.resumable(rows, "codex", "codex:gpt-6.2-sol") is None
 
 
 def test_saved_model_and_refusal_history_use_the_actual_profile():
