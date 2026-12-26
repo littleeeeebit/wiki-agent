@@ -265,6 +265,34 @@ def test_rendered_review_repairs_and_guards_adoption(mockup_run, rejected):
         ui_visual.require_review(item, screens)
 
 
+def test_recheck_siblings_after_repair_without_recapturing_them(mockup_run):
+    w, run = setup_studio(mockup_run, 2)
+    run["candidates"]["items"][0]["visual_review"] = True
+    repairs, reviews = [], []
+
+    def turn(child, run, text, system, where, images, **opts):
+        if child.phase == "studio:visual":
+            rows = json.loads(text)["images"]
+            reviews.append([r["screen"] for r in rows])
+            rejected = ["Home", "Settings", None][len(reviews) - 1]
+            return "```ui-visual\n" + json.dumps([
+                dict(image=r["image"], first="Content", keep="Type",
+                     fix="Match spacing" if r["screen"] == rejected else "") for r in rows]) + "\n```"
+        name = text.split("Design only ")[1].split(" at ")[0]
+        if child.phase == "studio:gate-repair":
+            repairs.append(name)
+            return mockup_reply([name], GOOD.replace("30vh", "28vh"))
+        return mockup_reply([name], GOOD)
+
+    with patch.object(refactor, "turn", side_effect=turn), patch.object(audit, "optional_impeccable_detect", return_value=[]), \
+            patch.object(mock, "_screenshots", wraps=mock._screenshots) as shots:
+        item = mock.built(w, run)["candidates"]["items"][0]
+    assert reviews == [["Home", "Home", "Settings", "Settings"]] * 3
+    assert repairs == ["Home", "Settings"] and not item["problems"]
+    assert shots.call_count == 12  # Two drafts, two initial screens and one changed screen per repair, at both widths.
+    ui_visual.require_review(item, ui_candidates.screens_of(run))
+
+
 def test_visual_review_cannot_skip_a_width_or_return_an_implicit_pass():
     row = dict(image=1, first="Content", keep="Type", fix="")
     for response in [[row], [row, row], [row, {**row, "image": 2, "fix": None}]]:

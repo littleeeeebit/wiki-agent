@@ -316,7 +316,8 @@ def _screenshots(page, picture, long_page, view, width, review):
 
 
 def shoot_mockups(w, run: dict, item: dict, folder: Path, screens: list[dict] | None = None,
-                  reference_view: dict | None = None, *, draft: str = "", audit: bool = False) -> dict:
+                  reference_view: dict | None = None, *, draft: str = "", audit: bool = False,
+                  review_all: bool = False) -> dict:
     from . import ui_browser, ui_candidates as c
 
     all_screens = c.screens_of(run)
@@ -391,7 +392,7 @@ def shoot_mockups(w, run: dict, item: dict, folder: Path, screens: list[dict] | 
     if review:
         child = w.child(run)
         try:
-            ui_visual.review(child, run, item, screens, each, folder)
+            ui_visual.review(child, run, item, all_screens if review_all else screens, each, folder)
         finally:
             w.collect(child)
     top = each[all_screens[0]["name"]]

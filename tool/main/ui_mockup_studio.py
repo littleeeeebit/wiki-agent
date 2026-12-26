@@ -250,15 +250,17 @@ class Studio:
                   if f["action"] in {a["id"] for a in ui_actions.of(s)}]
         item = {**self.item, "sync_anchor": self.name, "folded": folded, "views": views,
                 "mockups": mock.write_mockups(self.run, html, self.folder)}
-        return dict(mock.shoot_mockups(self.w, self.run, item, self.folder, targets, audit=True), folded=folded)
+        return dict(mock.shoot_mockups(self.w, self.run, item, self.folder, targets, audit=True, review_all=True),
+                    folded=folded)
 
     def repairs(self, done, attempt):
         failing = {}
         for name, view in done["views"].items():
-            if self.state.get("repaired_screens", []).count(name) != attempt:
+            previous_repairs = self.state.get("repaired_screens", []).count(name)
+            if previous_repairs > attempt:
                 continue
             issues = [i for i in done["consistency"]["issues"] if i["severity"] == "critical" and i["screen"] == name]
-            if attempt:
+            if previous_repairs:
                 # Only retry a blocker on a changed render. Repeating an unchanged draft spends another turn for nothing.
                 previous = self.state.get("repair_inputs", {}).get(name)
                 if not previous or previous == view["reviewed"][0]:

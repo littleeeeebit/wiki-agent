@@ -92,10 +92,13 @@ def review(w, run, item, screens, views, folder):
         task = json.dumps(request, ensure_ascii=False)
         results = ui.asked(w, run, "studio:visual", task, "ui-visual", lambda v: verdicts(v, targets),
                            tuple(images), where=folder, system=REVIEW, write=False, tools="", isolate=True, git_check=False)
+        # Regrade the complete design after a studio repair, reusing unchanged captures and DOM checks.
+        for name, reviewed in hashes.items():
+            findings = [f for f in views[name]["findings"] if f.get("rule") != "visual-review"]
+            views[name] = dict(views[name], findings=findings, visual={}, reviewed=reviewed)
         for (name, width), row in zip(targets.values(), results):
             view = views[name]
-            view.setdefault("visual", {})[str(width)] = row
-            view["reviewed"] = hashes[name]
+            view["visual"][str(width)] = row
             if row["fix"]:
                 view["findings"].append(dict(rule="visual-review", tier="floor", source="audit", where=name,
                                              widths=[width], what=f"{width}px · {row['fix']} · 유지할 부분 — {row['keep']}"))
