@@ -26,7 +26,8 @@ from collections.abc import Callable
 from contextlib import ExitStack, contextmanager, suppress
 from pathlib import Path
 
-from common import masked, process, shell, within
+from common import masked, process, process_identity, shell, within
+from common.process_identity import parents
 
 from .oneshot_screens import VIEWPORTS, api_paths
 
@@ -135,40 +136,12 @@ def listeners(port: int) -> set[int] | None:
     return found | ({0} if inodes - seen else set())   # a listener with no owner found is nobody's we know
 
 
-class _Entry(ctypes.Structure):   # PROCESSENTRY32W
-    _fields_ = [("size", ctypes.c_uint32), ("usage", ctypes.c_uint32), ("pid", ctypes.c_uint32),
-                ("heap", ctypes.c_size_t), ("module", ctypes.c_uint32), ("threads", ctypes.c_uint32),
-                ("parent", ctypes.c_uint32), ("priority", ctypes.c_long), ("flags", ctypes.c_uint32),
-                ("exe", ctypes.c_wchar * 260)]
-
-
 if os.name == "nt":
     _k32 = ctypes.WinDLL("kernel32", use_last_error=True)
-    _k32.CreateToolhelp32Snapshot.restype = ctypes.c_void_p
-    _k32.CreateToolhelp32Snapshot.argtypes = (ctypes.c_uint32, ctypes.c_uint32)
-    _k32.Process32FirstW.argtypes = _k32.Process32NextW.argtypes = (ctypes.c_void_p, ctypes.c_void_p)
     _k32.OpenProcess.restype = ctypes.c_void_p
     _k32.OpenProcess.argtypes = (ctypes.c_uint32, ctypes.c_int, ctypes.c_uint32)
     _k32.TerminateProcess.argtypes = (ctypes.c_void_p, ctypes.c_uint32)
     _k32.CloseHandle.argtypes = (ctypes.c_void_p,)
-
-
-def parents() -> dict[int, int]:
-    """Every process's parent pid, from one Toolhelp snapshot; empty when no snapshot is taken."""
-
-    snap = _k32.CreateToolhelp32Snapshot(2, 0)   # TH32CS_SNAPPROCESS
-    if not snap or snap == ctypes.c_void_p(-1).value:
-        return {}
-    found: dict[int, int] = {}
-    try:
-        entry = _Entry(size=ctypes.sizeof(_Entry))
-        ok = _k32.Process32FirstW(snap, ctypes.byref(entry))
-        while ok:
-            found[entry.pid] = entry.parent
-            ok = _k32.Process32NextW(snap, ctypes.byref(entry))
-    finally:
-        _k32.CloseHandle(snap)
-    return found
 
 
 class Tree:
@@ -199,8 +172,17 @@ class Tree:
             while more:
                 more = {p for p, up in parent.items() if up in known and p not in known and p != up}
                 for pid in more:
-                    if handle := _k32.OpenProcess(0x1001, False, pid):   # QUERY_LIMITED_INFORMATION | TERMINATE
+                    handle = _k32.OpenProcess(process_identity.QUERY | process_identity.TERMINATE, False, pid)
+                    if not handle:
+                        continue
+                    # A stale PPID can point at our new launcher. Re-read the edge after pinning both ends.
+                    up = parent[pid]
+                    born = process_identity.created(self.proc._handle if up == self.proc.pid else self.held[up])
+                    child = process_identity.identity(pid, handle)
+                    if born is not None and child and child["parent"] == up and child["created"] >= born:
                         self.held[pid] = handle
+                    else:
+                        _k32.CloseHandle(handle)
                 known |= set(self.held)
                 more &= set(self.held)   # an unopened pid may be reused: nothing is traced through it
 

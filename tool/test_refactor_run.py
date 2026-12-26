@@ -963,7 +963,8 @@ def test_a_person_declares_a_deleted_test_file_removed_whole(running, after):
     assert "[테스트 파일 삭제 승인]" in card["fault"] and not remote.created()
     assert card["rev"] == 1 + (after == "revised")
     assert card["report_at"]["rev"] == card["rev"]
-    stamped = next(r for r in work.recall(Path(card["worktree"])) if r.get("turn") == card["report_at"]["turn"])
+    request, stamped = [r for r in work.recall(Path(card["worktree"])) if r.get("turn") == card["report_at"]["turn"]]
+    assert request["role"] == "user"
     assert stamped["role"] == "assistant" and stamped["cancelled"] == (after == "stopped")
     api = client()
     path, branch = Path(card["worktree"]), card["branch"]

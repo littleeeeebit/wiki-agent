@@ -6,7 +6,7 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 use std::collections::HashMap;
-use std::fs::File;
+use std::fs::{File, OpenOptions};
 use std::io::{Read, Write};
 use std::net::{SocketAddr, TcpListener, TcpStream};
 use std::path::{Path, PathBuf};
@@ -71,6 +71,21 @@ fn python(root: &Path) -> PathBuf {
     if venv.is_file() { venv } else { PathBuf::from("python") }
 }
 
+// Keep the preceding server's last lines, including when the window itself was killed.
+fn server_log(path: &Path) -> std::io::Result<File> {
+    if path.metadata().is_ok_and(|m| m.len() >= 2_000_000) {
+        let _ = std::fs::rename(path, path.with_extension("log.1"));
+    }
+    OpenOptions::new().create(true).append(true).open(path)
+}
+
+fn lifecycle(log: &Path, event: &str) {
+    if let Ok(mut file) = OpenOptions::new().create(true).append(true).open(log) {
+        let at = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default();
+        let _ = writeln!(file, "{} shell={} {}", at.as_millis(), std::process::id(), event);
+    }
+}
+
 /// Start `python tool/main` on a free port. Its stdin stays with us: when this
 /// process goes, however it goes, the pipe closes and the server shuts down
 /// with its agent processes.
@@ -85,8 +100,8 @@ fn spawn_sidecar(root: &Path, data: &Path, log: &Path, port: Option<u16>) -> std
         .env("PYTHONUTF8", "1")
         .env("PYTHONIOENCODING", "utf-8")
         .stdin(Stdio::piped())
-        .stdout(Stdio::from(File::create(log)?))
-        .stderr(Stdio::from(File::create(log.with_extension("err.log"))?));
+        .stdout(Stdio::from(server_log(log)?))
+        .stderr(Stdio::from(server_log(&log.with_extension("err.log"))?));
     if cfg!(desktop_bundle) { cmd.env("WIKI_DATA_HOME", data); }
     #[cfg(windows)]
     {
@@ -95,7 +110,9 @@ fn spawn_sidecar(root: &Path, data: &Path, log: &Path, port: Option<u16>) -> std
         // the hidden console instead of each opening one.
         cmd.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
     }
-    Ok((cmd.spawn()?, port))
+    let child = cmd.spawn()?;
+    lifecycle(log, &format!("started server={}", child.id()));
+    Ok((child, port))
 }
 
 fn answers(port: u16) -> bool {
@@ -227,14 +244,18 @@ fn end_terminals(app: &AppHandle, label: &str) {
 /// only if it does not go.
 fn stop_sidecar(app: &AppHandle) {
     let Some(mut child) = app.state::<Sidecar>().0.lock().unwrap().take() else { return };
+    let log = app.state::<Layout>().data.join("raw/main.log");
+    lifecycle(&log, &format!("closing server={}", child.id()));
     drop(child.stdin.take());
     let started = Instant::now();
     while started.elapsed() < Duration::from_secs(10) {
-        if let Ok(Some(_)) = child.try_wait() {
+        if let Ok(Some(status)) = child.try_wait() {
+            lifecycle(&log, &format!("server exited {status}"));
             return;
         }
         thread::sleep(Duration::from_millis(100));
     }
+    lifecycle(&log, &format!("shutdown timeout server={}", child.id()));
     let _ = child.kill();
     let _ = child.wait();
 }
@@ -246,6 +267,7 @@ fn stop_sidecar(app: &AppHandle) {
 /// the shutdown was cut short, and the shell cannot be relinked while it runs.
 #[tauri::command]
 fn restart(app: AppHandle) -> Result<(), String> {
+    lifecycle(&app.state::<Layout>().data.join("raw/main.log"), "restart requested");
     if cfg!(desktop_bundle) {
         stop_children(&app);
         app.restart();

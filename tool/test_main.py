@@ -1696,6 +1696,124 @@ def _said(web, path, count, wait=10.0):
         time.sleep(0.05)
 
 
+def test_restart_during_gate_recovers_answer_and_queue_without_dispatch(tmp_path):
+    repo = _repo(tmp_path)
+    check, entered, go = _gated()
+    snapshot = tmp_path / "snapshot"
+    with patch.object(chat_channels, "repo_for", side_effect=lambda name: repo if name == "proj" else None), \
+         patch.object(chat, "_project", "proj"), patch.object(work, "ChatSession", Agent), \
+         patch.object(specs, "check", check):
+        path = _made()
+        work.say(work.Order(model="claude:default", path=path, text="첫째"))
+        try:
+            assert entered.wait(120)
+            run = work._runs[path]
+            work.queue(work.Queued(model="claude:default", path=path, turn=run.turn, text="둘째"))
+            assert len(work.recall(Path(path))) == 1
+            shutil.copytree(work.LOGS, snapshot)
+            work.unqueue(work.Where(path=path))
+        finally:
+            go.set()
+        settled(path)
+        assert not list(work.LOGS.glob("*/*.queued")) and not list(work.LOGS.glob("*/*.pending"))
+        with patch.object(work, "LOGS", snapshot), patch.object(work, "begin", side_effect=AssertionError):
+            work.recover()
+            work.recover()
+            user, answer, waiting = work.recall(Path(path))
+            assert user["turn"] == answer["turn"] == run.turn
+            assert answer["interrupted"] and answer["text"] == "했다" and answer["session_id"] == "cli-1"
+            assert answer["steps"][answer["answered"]]["text"].startswith("게이트")
+            assert waiting["interrupted"] and "둘째" in waiting["error"] and not work._queued
+
+
+def test_cut_stream_preserves_masked_progress_approval_and_partial_utf8(tmp_path):
+    path = tmp_path / "repo" / "tree"
+    agent = Agent(path, model="claude:default", write=True)
+    agent.hide = {"private-value": "[N1]"}
+    agent.session_id = "provider-thread"
+    run = work.Run(agent)
+    log = work.record(path)
+    run.journal = work.work_journal.Journal(log, path, run.turn, provider="claude")
+    run.put({"kind": "delta", "text": "앞", "meta": {}})
+    run.put({"kind": "progress", "text": "앞 private-value", "meta": {}})
+    run.put({"kind": "approval", "text": "쓰기", "meta": {"tool": "Write", "input": "raw-file", "id": "a"}})
+    run.put({"kind": "answered", "text": "", "meta": {"id": "a", "by": "person", "allow": True}})
+    run.put({"kind": "delta", "text": "진행 중", "meta": {}})
+    run.journal.close()
+    file = run.journal.file
+    before = file.read_bytes()
+    assert b"private-value" not in before and b"raw-file" not in before
+    file.write_bytes(before + b'{"kind":"delta","text":"\xec')
+    log.write_bytes(b'{"text":"\xec')
+    work.recover()
+    # Another crash between publishing the transcript and removing its journal.
+    file.write_bytes(before)
+    work.recover()
+    answer, = work.recall(path)
+    assert answer["text"] == "진행 중" and answer["interrupted"]
+    assert work.resumable([answer], "claude", agent.model) == "provider-thread"
+    assert work.resumable([answer], "codex") is None
+    assert answer["steps"][0]["text"] == "앞 [N1]" and answer["steps"][1]["answer"] == "allow"
+    assert not file.exists()
+    assert work.memory.clear(log, lambda row: True, {"role": "context", "text": work.memory.CLEARED,
+                                                    "ts": time.time(), "path": str(path)}, True) == [answer]
+    assert not work.recall(path)
+
+
+@pytest.mark.parametrize("finished", [False, True])
+def test_restart_after_provider_switch_resumes_only_the_actual_thread(tmp_path, finished):
+    path = tmp_path / "repo" / "tree"
+    agent = Agent(path, model="codex:gpt-6.3-astra", write=True)
+    run = work.Run(agent)
+    run.journal = work.work_journal.Journal(work.record(path), path, run.turn, provider="codex")
+    # Even identical thread IDs across providers refer to different conversations.
+    agent.session_id = "thread"
+    run.put({"kind": "tool", "text": "시작", "meta": {}})
+    agent.model, agent.is_codex = "sonnet", False
+    run.put({"kind": "delta", "text": "답변", "meta": {"actual_model": agent.model}})
+    if finished:
+        run.put({"kind": "done", "text": "답변",
+                 "meta": {"session_id": agent.session_id, "actual_model": agent.model}})
+        run.put({"kind": "tool", "text": "검증", "meta": {}})
+    run.journal.close()
+    work.recover()
+    answer, = work.recall(path)
+    assert answer["provider"] == "claude"
+    assert work.resumable([answer], "claude", agent.model) == agent.session_id
+    assert work.resumable([answer], "codex") is None
+
+
+def test_restart_during_queue_dispatch_keeps_the_instruction_once(tmp_path):
+    path = tmp_path / "repo" / "tree"
+    log = work.record(path)
+    for sent in (False, True):
+        turn = uuid.uuid4().hex
+        work.work_journal.Journal(log, path, turn, queued="대기").close()
+        work.work_journal.Journal(log, path, turn).close()
+        if sent:
+            work.remember(path, "user", "대기", turn=turn)
+        work.recover()
+        work.recover()
+        rows = [row for row in work.recall(path) if row["turn"] == turn]
+        assert [r["role"] for r in rows] == (["user", "assistant"] if sent else ["assistant"])
+        assert ("대기" in rows[-1]["error"]) is not sent
+
+
+def test_pending_recovery_respects_clear_and_rejects_invalid_target(tmp_path):
+    path = tmp_path / "repo" / "tree"
+    log = work.record(path)
+    journal = work.work_journal.Journal(log, path, uuid.uuid4().hex)
+    journal.close()
+    work.remember(path, "user", "지운 대화", turn=journal.file.stem)
+    work.memory.clear(log, lambda row: True, {"role": "context", "text": work.memory.CLEARED,
+                                            "ts": time.time(), "path": str(path)}, False)
+    bad = journal.file.with_name("bad.pending")
+    bad.write_text(json.dumps({"log": "../outside.jsonl", "turn": "bad"}), encoding="utf-8")
+    work.recover()
+    assert not journal.file.exists() and not work.recall(path)
+    assert bad.exists() and not (work.LOGS / "outside.jsonl").exists()
+
+
 def test_an_instruction_written_during_the_gate_goes_once_the_worktree_is_let_go(tmp_path):
     """After the answer the agent reads nothing more, so it is not steered: the
     server keeps it and starts it when the gate's run ends. The record keeps
@@ -1842,6 +1960,7 @@ def test_a_stop_drops_the_waiting_instruction(tmp_path):
         turn = web.get("/api/work/log", params={"path": path}).json()["running"]["turn"]
         web.post("/api/work/queue", json={"model": "claude:default", "path": path, "turn": turn, "text": "둘째"}).raise_for_status()
         web.post("/api/work/stop", json={"path": path, "turn": turn}).raise_for_status()
+        assert not list(work.LOGS.glob("*/*.queued"))
         go.set()
         settled(path)
         said, log = _said(web, path, 1)

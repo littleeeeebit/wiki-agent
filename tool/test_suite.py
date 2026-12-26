@@ -17,6 +17,19 @@ def append(file, *rows):
     file.write_text("\n".join(json.dumps(row) for row in rows) + "\n", encoding="utf-8")
 
 
+def test_torn_line_does_not_hide_recovered_work_or_conversations(tmp_path):
+    repo = tmp_path / "repo"
+    for root in (work.LOGS, query.LOGS):
+        root.mkdir(parents=True, exist_ok=True)
+        file = root / "broken.jsonl"
+        file.write_bytes(b'{"text":"\xec')
+        work.memory.append(file, {"role": "assistant", "repo": str(repo), "text": "답변",
+                                  "interrupted": True, "error": "서버 종료"})
+    row, = suite.transcript("work", "broken", suite.records(work.LOGS / "broken.jsonl", work.LOGS))
+    assert row["status"] == "interrupted" and row["text"] == "답변"
+    assert query.recall("broken", repo=repo)[0]["text"] == "답변"
+
+
 def test_suite_reads_history_and_live_cells_only_for_the_selected_repository(tmp_path, monkeypatch):
     repo = tmp_path / "project"
     repo.mkdir()
