@@ -35,6 +35,23 @@ def test_only_proven_exit_reclaims(tmp_path, monkeypatch, dead):
     assert folder.exists() == (dead is not True)
 
 
+@pytest.mark.parametrize("kind", ["tools", "history", "coding"])
+def test_coding_scratch_stamps_owner_and_retires_through_long_path_cleanup(tmp_path, monkeypatch, kind):
+    calls = []
+    remove = scratch.remove_tree
+    monkeypatch.setattr(scratch, "remove_tree", lambda path: calls.append(path) or remove(path))
+    with coding.Scratch(kind, tmp_path) as name:
+        path = Path(name)
+        assert path.name.startswith(scratch.LEGACY)
+        record = json.loads((path / scratch.OWNER).read_text(encoding="utf-8"))
+        assert record["pid"] == os.getpid() and record["kind"] == kind
+        assert not scratch.reclaim_stale(tmp_path, scratch.LEGACY)
+    assert calls == [path] and not path.exists()
+    path.mkdir()
+    os.utime(path, (1, 1))
+    assert scratch.reclaim_stale(tmp_path, scratch.LEGACY) == 1
+
+
 def test_legacy_grace_and_unreadable_marker(tmp_path):
     for name in ("wiki-agy-tools-old", "wiki-agy-tools-active", "wiki-agy-tools-unknown", "other"):
         folder = tmp_path / name

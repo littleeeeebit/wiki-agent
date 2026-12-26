@@ -37,6 +37,20 @@ _copying = threading.Lock()
 _readers = {}
 
 
+class Scratch(tempfile.TemporaryDirectory):
+    def __init__(self, kind, parent):
+        super().__init__(prefix=f"wiki-agy-{kind}-", ignore_cleanup_errors=kind != "coding", dir=parent)
+        try:
+            temp_reclaim.stamp_owner(Path(self.name), kind)
+        except BaseException:
+            self.cleanup()
+            raise
+
+    def cleanup(self):
+        temp_reclaim.cleanup(Path(self.name))
+        super().cleanup()
+
+
 def _release_tools(temp):
     with _preparing:
         _readers[temp] -= 1
@@ -177,8 +191,7 @@ def toolchain(win, reader, tree, repo, command, pins):
     with _preparing:
         if _prepared and _prepared[0] == key:
             return _borrow(pins)
-        temp = tempfile.TemporaryDirectory(prefix="wiki-agy-tools-", ignore_cleanup_errors=True, dir=Path(os.environ["LOCALAPPDATA"]) / "Temp")
-        temp_reclaim.stamp_owner(Path(temp.name), "tools")
+        temp = Scratch("tools", Path(os.environ["LOCALAPPDATA"]) / "Temp")
         tools = Path(temp.name) / "runtime"
         try:
             with win.security(launch_sid=reader, access=0x1200a9, descendants=True) as attributes:
@@ -224,9 +237,8 @@ def _snapshot_history(repo, metadata, invoke):
         bare = cached[2]
     else:
         temp = Path(os.environ["LOCALAPPDATA"]) / "Temp" if os.name == "nt" else None
-        bare = tempfile.TemporaryDirectory(prefix="wiki-agy-history-", ignore_cleanup_errors=True, dir=temp)
+        bare = Scratch("history", temp)
         try:
-            temp_reclaim.stamp_owner(Path(bare.name), "history")
             # Keep owner metadata outside the Git view, which must start empty.
             where = Path(bare.name) / "bare"
             invoke(["clone", "--bare", "--no-local", "--no-hardlinks", "--", str(repo), str(where)])
@@ -513,8 +525,7 @@ def run(win, repo, cwd, command, timeout, *, extra_env, permit, on_output, spawn
     # Build tools need sockets and volume queries. Use the restricted Low token on the same private checkout.
     build = bool(build_sid and not grep and not operations)
     scope = nullcontext((build_sid, None, build_sid)) if build else identity(win, repo)
-    with scope as (sid, caps, reader), ExitStack() as pins, tempfile.TemporaryDirectory(
-            prefix="wiki-agy-coding-", dir=Path(os.environ["LOCALAPPDATA"]) / "Temp") as name:
+    with scope as (sid, caps, reader), ExitStack() as pins, Scratch("coding", Path(os.environ["LOCALAPPDATA"]) / "Temp") as name:
         for parent in [*reversed(repo.parents), repo]:
             pins.enter_context(win.handle(parent, access=0x80))
         base = Path(name)

@@ -13,7 +13,7 @@ from common.build_cache import linked
 from common.tree_cleanup import remove_tree
 
 OWNER = ".wiki-owner.json"
-LEGACY = ("wiki-agy-policy-", "wiki-agy-tools-", "wiki-agy-history-", "wiki-agent-gate-")
+LEGACY = ("wiki-agy-policy-", "wiki-agy-tools-", "wiki-agy-history-", "wiki-agy-coding-", "wiki-agent-gate-")
 START = time.time()
 
 
