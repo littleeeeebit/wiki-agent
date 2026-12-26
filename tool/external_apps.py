@@ -184,7 +184,7 @@ def friendly_name(exe_name: str, exe_path: str = "", titles: list[str] | tuple[s
     return Path(exe_name or "프로그램").stem or "프로그램"
 
 
-def _own_protected_pids() -> set[int]:
+def _own_protected_pids() -> set[int] | None:
     """PIDs of this app, its ancestors/descendants, and any active GPU queue holder."""
 
     protected: set[int] = {os.getpid()}
@@ -197,7 +197,10 @@ def _own_protected_pids() -> set[int]:
                 protected.add(child.pid)
         except (psutil.Error, OSError):
             pass
-    for data in gpu_queue.grant_records():
+    records = gpu_queue.grant_records()
+    if records is None:
+        return None
+    for data in records:
         for item in [data.get("holder"), data.get("root"), *(data.get("processes") or [])]:
             if isinstance(item, dict) and type(item.get("pid")) is int:
                 protected.add(item["pid"])
@@ -300,7 +303,10 @@ def snapshot_apps() -> list[dict]:
             })
         except (psutil.Error, OSError):
             continue
-    return group_apps(procs, machine.dedicated_usage() or {}, _window_titles(), _own_protected_pids())
+    protected = _own_protected_pids()
+    if protected is None:
+        return []
+    return group_apps(procs, machine.dedicated_usage() or {}, _window_titles(), protected)
 
 
 def _post_wm_close(pids: set[int]) -> int:
@@ -360,6 +366,8 @@ def close_app_groups(app_keys: list[str], *, force: bool = False, wait_seconds: 
     wanted = set(app_keys or ())
     groups = [g for g in snapshot_apps() if g["app_key"] in wanted and not g["protected"]]
     protected_pids = _own_protected_pids()
+    if protected_pids is None:
+        groups = []
     target_pids = {pid for g in groups for pid in g["pids"] if pid not in protected_pids}
     before_ram = round(sum(g["ram_gb"] for g in groups), 2)
     before_vram = round(sum(g["vram_gb"] for g in groups), 2)

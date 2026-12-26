@@ -54,6 +54,17 @@ def test_failed_profile_publication_still_reserves_compute_and_invalidates_overl
         assert gpu_profile.request({}, "proj", "serve", "fp").compute == "unknown"
 
 
+@pytest.mark.skipif(os.name != "nt", reason="Windows file sharing")
+def test_a_locked_profile_cannot_authorize_overlap_after_a_failed_downgrade(isolated_queue):
+    key = "proj", "serve", "fp"
+    gpu_profile.save({"repo": key[0], "phase": key[1], "fingerprint": key[2], "compute": "none",
+                      "ram_peak_gb": 1.0, "vram_peak_gb": 0.0})
+    with gpu_profile.path(*key).open("rb"), pytest.raises(gpu_queue.QueueError):
+        gpu_profile.mismatch(*key, "compute runtime loaded")
+    assert gpu_profile.request({}, *key).compute == "unknown"
+    assert gpu_profile.Watch(*key).unknown
+
+
 def test_adaptive_workers_scales_with_cpu_ram_and_gpu_busy(monkeypatch):
     monkeypatch.setattr(gate_resources.machine, "cpu_slots", lambda: 8)
     assert gate_resources.adaptive_workers({"cpu": 10, "ram": [8, 64]}, gpu_busy=False) == 4

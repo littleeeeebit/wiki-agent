@@ -35,7 +35,8 @@ import gpu_job
 import gpu_queue
 import machine
 import native_process
-from common import retry_permission, swap
+from common import swap
+from common.file_lock import shared_reader
 from common.paths import RAW
 
 ROOT = RAW / "profiles"          # never `artifacts/`: a profile is a host observation, not a run's output
@@ -77,16 +78,13 @@ def save(record: dict) -> None:
     target = path(record["repo"], record["phase"], record["fingerprint"])
     try:
         target.parent.mkdir(parents=True, exist_ok=True)
+        if record["compute"] == "unknown":
+            # A reader can deny both replacement and deletion. Revoke overlap before touching that file.
+            target.with_suffix(".revoked").touch()
         part = target.with_suffix(f".{os.getpid()}.{threading.get_ident()}.part")
         part.write_text(json.dumps(record, ensure_ascii=False, allow_nan=False), encoding="utf-8")
         swap(part, target)
     except OSError as error:
-        if record["compute"] == "unknown":
-            # Never reuse a contradicted permission to overlap when its downgrade cannot be published.
-            try:
-                retry_permission(lambda: target.unlink(missing_ok=True))
-            except OSError as cleanup:
-                raise gpu_queue.QueueError(f"GPU 자원 기록 갱신 실패 ({error}), 이전 기록 제거 실패 ({cleanup})") from error
         raise gpu_queue.QueueError(f"GPU 자원 기록 갱신 실패 ({error})") from error
     prune(record["repo"], record["phase"], record["fingerprint"])
 
@@ -99,6 +97,7 @@ def prune(repo: str, phase: str, fingerprint: str) -> None:
         for other in keep.parent.glob("*.json"):
             if other != keep:
                 other.unlink(missing_ok=True)
+                other.with_suffix(".revoked").unlink(missing_ok=True)
     except OSError:
         pass
 
@@ -108,7 +107,10 @@ def load(repo: str, phase: str, fingerprint: str) -> dict | None:
     a profile that cannot be trusted grants nothing."""
 
     try:
-        data = json.loads(path(repo, phase, fingerprint).read_text(encoding="utf-8"))
+        target = path(repo, phase, fingerprint)
+        with open(target, encoding="utf-8", opener=shared_reader) as stream:
+            data = json.load(stream)
+        revoked = target.with_suffix(".revoked").exists()
     except (OSError, ValueError):
         return None
     if not isinstance(data, dict) or (data.get("repo"), data.get("phase"), data.get("fingerprint")) != (
@@ -118,6 +120,8 @@ def load(repo: str, phase: str, fingerprint: str) -> dict | None:
         value = data.get(name)
         if type(value) not in (int, float) or not math.isfinite(value) or value < 0:
             return None
+    if revoked:
+        data["compute"] = "unknown"
     return data
 
 
@@ -444,7 +448,7 @@ class Watch:
         while not self._stop.is_set():
             try:
                 self._sample()
-            except gpu_queue.QueueError as error:
+            except (gpu_queue.QueueError, gpu_queue.Refused) as error:
                 self.storage_error = error
                 return
             except Exception:  # noqa: BLE001 -- a sampler that fails never ends the workload
@@ -471,7 +475,7 @@ class Watch:
             raise self.storage_error
         try:
             self._sample()
-        except gpu_queue.QueueError:
+        except (gpu_queue.QueueError, gpu_queue.Refused):
             raise
         except Exception:  # noqa: BLE001 -- an unreadable last sample is never a promotion
             self.incomplete = True

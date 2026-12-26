@@ -309,11 +309,17 @@ def test_suspended_root_waits_for_publication_or_rolls_back(queue, tmp_path, blo
 
 
 def test_long_reader_during_cleanup_does_not_pin_a_finished_job_to_the_live_host(queue):
-    with pytest.raises(gpu_queue.QueueError), gpu_queue.launched("smoke", threading.Event()) as holder:
-        reader = holder.note.open("rb")
+    from contextlib import ExitStack
+
+    with ExitStack() as readers, pytest.raises(gpu_queue.QueueError), \
+            gpu_queue.launched("smoke", threading.Event()) as holder:
+        exclusive = gpu_queue.K.CreateFileW(str(holder.note), 0x80000000, 0, None, 3, 0x80, None)
+        assert exclusive and exclusive != gpu_queue.BAD
+        readers.callback(gpu_queue.K.CloseHandle, exclusive)
+        readers.enter_context((queue / "queue" / f"{holder.counter}.who").open("rb"))
         holder.ended({"clean": True})
-    reader.close()
     assert holder.note.exists() and holder.marker.exists()
+    assert not gpu_queue.active_gpu_grant()
     with gpu_queue.held("next"):
         assert not holder.note.exists()
     assert not holder.marker.exists() and not list((queue / "queue").iterdir())
@@ -337,6 +343,48 @@ def test_either_half_of_interrupted_promotion_is_repaired_only_towards_exclusive
         assert grants[holder.counter]["request"]["compute"] == "unknown"
         for path in (holder.note, queue / "queue" / f"{holder.counter}.who"):
             assert gpu_queue._read(path)["request"]["compute"] == "unknown"
+
+
+def test_both_records_locked_cannot_keep_a_revoked_permission_to_overlap(queue):
+    order, lines = [], Lines()
+    with pytest.raises(gpu_queue.Refused, match="exclusive compute"), \
+            gpu_queue.held("verified", request=gpu_queue.Request(compute="none", cpu=0)) as holder:
+        assert not gpu_queue.active_gpu_grant()
+        with holder.note.open("rb"), (queue / "queue" / f"{holder.counter}.who").open("rb"), \
+                pytest.raises(gpu_queue.Refused):
+            holder.require_exclusive()
+        assert gpu_queue.active_gpu_grant()
+        assert holder.ticket["request"]["compute"] == "none"
+        thread, errors = background("gpu", request=gpu_queue.Request(compute="exclusive", cpu=0),
+                                    order=order, lines=lines)
+        until(lambda: order or any("exclusive compute" in line for line in lines))
+        assert not order
+        holder.require_exclusive()
+        assert gpu_queue._read(holder.note)["request"]["compute"] == "unknown"
+    thread.join(30)
+    assert order == ["gpu"] and not errors and not gpu_queue.active_gpu_grant()
+
+
+def test_a_product_failure_cannot_hide_a_failed_promotion(queue):
+    with pytest.raises(gpu_queue.QueueError, match="exclusive compute"), \
+            gpu_queue.launched("smoke", threading.Event(), request=gpu_queue.Request(compute="none")) as holder:
+        with patch.object(gpu_queue, "_save", side_effect=PermissionError()), pytest.raises(gpu_queue.Refused):
+            holder.require_exclusive()
+        raise ValueError("health failed")
+
+
+def test_denied_status_mutex_does_not_lose_the_session_or_authorize_app_closure(queue):
+    import external_apps
+    import gate_resources
+
+    with patch.object(gpu_queue.K, "CreateMutexW", return_value=0):
+        assert gpu_queue.active_gpu_grant()
+        assert gate_resources.adaptive_workers({"cpu": 0, "ram": [2, 64]}) <= 2
+        with patch.object(external_apps, "snapshot_apps", return_value=[
+                {"app_key": "candidate", "protected": False, "pids": [1]}]), \
+                patch.object(external_apps, "_force_kill") as kill:
+            assert not external_apps.close_app_groups(["candidate"], force=True)["closed_pids"]
+            kill.assert_not_called()
 
 
 def test_a_downgraded_grant_admits_no_new_conflicting_grant(queue):

@@ -213,6 +213,7 @@ class Stage(Input):
 @router.post("/test")
 @in_lane
 def test_stage(repo: str, body: Stage):
+    verification = oneshot_measure.checked_queue_stop(repo)
     with oneshot._lock:
         spec, plan, _ = oneshot_measure.measuring(repo)
         o = spec["oneshot"]
@@ -223,7 +224,7 @@ def test_stage(repo: str, body: Stage):
             if not any(r["id"] == body.chapter_id and r.get("stage_command") for r in plan.get("chapters", [])):
                 raise HTTPException(422, "단독 테스트를 지원하지 않는 단계입니다.")
             oneshot_measure.require_inputs(spec, plan)
-            oneshot_measure.launch(repo, spec, plan, chapter_id=body.chapter_id)
+            oneshot_measure.launch(repo, spec, plan, chapter_id=body.chapter_id, **verification)
             then = None
         else:
             last = (o.get("measures") or [{}])[-1]

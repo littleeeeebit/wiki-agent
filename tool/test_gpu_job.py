@@ -291,7 +291,8 @@ def test_a_wrapped_job_declares_the_queue_protocol_and_an_older_wrap_stays_legac
     try:
         until(lambda: (queue / "2.who").exists() or newer.poll() is not None)
         assert json.loads((queue / "2.who").read_text(encoding="utf-8"))["version"] == gpu_queue.PROTOCOL
-        older = run(gpu_job.wrapped("Write-Output older", "ps", session, "claude", {}, {}).replace(" --protocol 2", ""))
+        wrapped = gpu_job.wrapped("Write-Output older", "ps", session, "claude", {}, {})
+        older = run(wrapped.replace(f" --protocol {gpu_queue.PROTOCOL}", ""))
         try:
             until(lambda: (queue / "3.who").exists() or older.poll() is not None)
             assert "version" not in json.loads((queue / "3.who").read_text(encoding="utf-8"))

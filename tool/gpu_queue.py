@@ -33,7 +33,7 @@ from common.file_lock import shared_reader
 
 HUB = Path(__file__).resolve().parent.parent
 POLL = 0.5   # seconds between looks at the queue and at a note's processes: a pace, never a limit
-PROTOCOL = 2   # the queue's ticket protocol; a launcher without version metadata is an older one that drains
+PROTOCOL = 3   # Older readers cannot see revocation when both on-disk records are locked. Drain them first.
 BYPASSES, AGING = 3, 120
 PHASES = {"agent", "measure", "smoke", "serve_check", "pre-measure", "T156", "gate.round", "gate.final", "dev_ui"}
 ACTIVE_HOLDER: ContextVar = ContextVar("gpu_queue_active_holder", default=None)
@@ -200,23 +200,46 @@ def _queue_lock(name, wait=None):
         K.CloseHandle(mutex)
 
 
-def grant_records(folder: Path | None = None) -> list[dict]:
-    """Close all status readers under the publication mutex before returning to a caller."""
+def _sharing_event(folder, ticket):
+    return f"{names(folder)[1]}-shared-{ticket}"
+
+
+def _effective_grant(folder, record):
+    """A stale 'none' on disk cannot authorize overlap after the owner revoked it or exited."""
+    if (os.name == "nt" and record.get("version") == PROTOCOL
+            and (record.get("request") or {}).get("compute") == "none"):
+        permission = K.OpenEventW(0x00100000, False, _sharing_event(folder, record.get("ticket")))  # SYNCHRONIZE
+        if permission:
+            K.CloseHandle(permission)
+        else:
+            record["request"]["compute"] = "unknown"
+    return record
+
+
+def grant_records(folder: Path | None = None) -> list[dict] | None:
+    """None means ownership could not be checked. Never allow a close action based on that."""
     folder = folder or home()
     records = []
-    with _queue_lock(names(folder)[1]):
-        for path in sorted((folder / "grants").glob("*.json")):
-            try:
-                records.append(_read(path))
-            except (OSError, ValueError):
-                continue
+    try:
+        with _queue_lock(names(folder)[1]):
+            for path in sorted((folder / "grants").glob("*.json")):
+                try:
+                    record = _read(path)
+                    receipt = folder / "queue" / path.with_suffix(".released").name
+                    if not _released(receipt, record):
+                        records.append(_effective_grant(folder, record))
+                except FileNotFoundError:
+                    continue
+    except (Refused, OSError, ValueError, KeyError, TypeError):
+        return None
     return records
 
 
 def active_gpu_grant(folder: Path | None = None) -> bool:
     """Return True when any readable active grant in the queue requests exclusive/unknown compute."""
 
-    return any((data.get("request") or {}).get("compute") != "none" for data in grant_records(folder))
+    records = grant_records(folder)
+    return records is None or any((data.get("request") or {}).get("compute") != "none" for data in records)
 
 
 def wrapped(job_uuid: str) -> Path:
@@ -480,13 +503,19 @@ def _remove(path):
     retry_permission(lambda: path.unlink(missing_ok=True))
 
 
-def check_storage() -> None:
+def check_storage(*additional_folders: Path) -> None:
     """Exercise publication and cleanup without allocating a ticket or touching another job's grant."""
     if why := joinable():
         raise Refused(why)
-    grants = home() / "grants"
-    grants.mkdir(parents=True, exist_ok=True)
-    with tempfile.NamedTemporaryFile(dir=grants, suffix=".probe", delete=False) as probe_file:
+    folder = home()
+    with _queue_lock(names(folder)[1]):
+        for directory in (folder / "queue", folder / "grants", *additional_folders):
+            _probe_storage(directory)
+
+
+def _probe_storage(folder):
+    folder.mkdir(parents=True, exist_ok=True)
+    with tempfile.NamedTemporaryFile(dir=folder, suffix=".probe", delete=False) as probe_file:
         path = Path(probe_file.name)
     try:
         record = {"version": PROTOCOL}
@@ -494,8 +523,10 @@ def check_storage() -> None:
         if _read(path) != record:
             raise Refused("queue storage readback failed")
     finally:
-        _remove(path)
-        _remove(path.with_suffix(".probe.part"))
+        try:
+            _remove(path)
+        finally:
+            _remove(path.with_suffix(".probe.part"))
 
 
 def _identity(process):
@@ -543,8 +574,8 @@ def _places(folder, own=PROTOCOL):
     tickets = {}
     queue = folder / "queue"
     for path in sorted(queue.iterdir(), key=lambda p: int(p.name) if p.name.isdigit() else 0):
-        if path.suffix == ".who" and not path.with_suffix("").exists():
-            _retire(folder, path)
+        if path.suffix in (".who", ".released") and not path.with_suffix("").exists():
+            _retire(folder, path.with_suffix(".who"))
         if not path.name.isdigit():
             continue
         state = probe(path)
@@ -564,13 +595,23 @@ def _places(folder, own=PROTOCOL):
     return tickets
 
 
+def _ownership(note):
+    # Admission can repair the compute field without changing the owner's published process set.
+    return {key: note[key] for key in ("ticket", "holder", "root", "processes", "inconclusive", "proof")}
+
+
+def _released(receipt, record):
+    return receipt.is_file() and not record["inconclusive"] and _read(receipt) == _ownership(record)
+
+
 def _retire(folder, who):
-    """A denied deletion left the exact, already settled grant in its orphaned ticket."""
+    """Only a settled owner with no live place can release this exact set of processes."""
     note = folder / "grants" / who.with_suffix(".json").name
-    if who.is_file() and note.is_file():
-        released = _read(who).get("released")
-        if released and released == _note(note) and not released["inconclusive"]:
+    receipt = who.with_suffix(".released")
+    if receipt.is_file() and note.is_file():
+        if _released(receipt, _note(note)):
             _remove(note)
+    _remove(receipt)
     _remove(who)
 
 
@@ -714,6 +755,7 @@ class Holder:
         self.marker = self.folder / "holder"
         self.last_decision = None
         self.counter = self.place = self.lease = self.stop_handle = None
+        self.sharing = None
         self.noted = False
         self.root_identity, self.proof, self.members = None, None, []
         self.unwritten = False
@@ -848,7 +890,7 @@ class Holder:
                         raise ValueError
                     if n in tickets:
                         _match_ticket(self.folder, tickets[n], grant)
-                    grants[n] = grant
+                    grants[n] = _effective_grant(self.folder, grant)
                     holders[n] = version
             return tickets, grants, legacy, (self.folder / "next").read_bytes(), holders, foreign
         except (OSError, ValueError, KeyError, TypeError, Refused, OverflowError) as error:
@@ -912,6 +954,10 @@ class Holder:
         if not self.marker.exists():
             _save(self.marker, MARKER)
         self.ticket = tickets[self.counter]
+        if self.request.compute == "none" and self.version == PROTOCOL:
+            self.sharing = K.CreateEventW(None, True, True, _sharing_event(self.folder, self.counter))
+            if not self.sharing:
+                raise Refused(f"cannot create sharing event: Windows error {ctypes.get_last_error()}")
         self._write_note([self.me])
 
     def _commit(self, snapshot, found, reserved, cores, exits, legacy_wait):
@@ -1025,8 +1071,10 @@ class Holder:
 
     def _write_note(self, processes: list[dict], inconclusive: bool = False) -> None:
         with self._record_lock:
-            _save(self.note, {**self.ticket, "root": self.root_identity, "processes": [_identity(p) for p in processes],
-                              "inconclusive": inconclusive, "proof": proven(self.proof)})
+            record = {**self.ticket, "root": self.root_identity, "processes": [_identity(p) for p in processes],
+                      "inconclusive": inconclusive, "proof": proven(self.proof)}
+            _save(self.note, record)
+            self.published = _ownership(record)
         self.noted = True
 
     def require_exclusive(self) -> None:
@@ -1041,22 +1089,33 @@ class Holder:
             self.promotion_error = Refused(f"cannot reserve exclusive compute (ticket {self.counter}): {error}")
             raise self.promotion_error from error
 
+    def _revoke_sharing(self):
+        if self.sharing:
+            K.CloseHandle(self.sharing)
+            self.sharing = None
+
     def _promote_ticket(self) -> None:
         """Rewrite both records the queue compares: the ticket anyone may read and the grant the next holder reads."""
 
         with self._record_lock:
             if not self.noted or self.ticket["request"]["compute"] == "unknown":
                 return
+            self._revoke_sharing()
             grant = _note(self.note)
             if any(grant[key] != value for key, value in self.ticket.items()):
                 raise Refused("grant no longer matches its ticket")
-            self.ticket = {**self.ticket, "request": {**self.ticket["request"], "compute": "unknown"}}
-            self.request = Request(**self.ticket["request"])
-            try:
-                _save(self.note, {**grant, "request": self.ticket["request"]})
-            finally:
-                # Either durable copy is enough for the next snapshot to enforce exclusivity.
-                _save(self.folder / "queue" / f"{self.counter}.who", self.ticket)
+            promoted = {**self.ticket, "request": {**self.ticket["request"], "compute": "unknown"}}
+            failure = None
+            who = self.folder / "queue" / f"{self.counter}.who"
+            for path, record in ((self.note, {**grant, "request": promoted["request"]}), (who, promoted)):
+                try:
+                    _save(path, record)
+                except OSError as error:
+                    failure = error
+                else:
+                    self.ticket, self.request = promoted, Request(**promoted["request"])
+            if failure:
+                raise failure
 
     def _locked_any(self, step) -> None:
         """`step` under the queue mutex on any thread of this holder: the clock and records are shared, but no
@@ -1166,8 +1225,10 @@ class Holder:
                 try:
                     _remove(self.note)
                 except PermissionError:
-                    # A live long-running host must not keep a proven exit reserved indefinitely.
-                    _save(who, {"released": _note(self.note)})
+                    # Neither the grant nor its ticket needs to be readable or replaceable at teardown.
+                    _save(who.with_suffix(".released"), self.published)
+                    K.CloseHandle(self.place)
+                    self.place = None
                     raise
                 self.noted = False
                 if not any(self.grants.glob("*.json")) and _note(self.marker, legacy=True) == MARKER:
@@ -1183,6 +1244,7 @@ class Holder:
             if self.place is not None:
                 self._locked(dropped, cleanup=True)
         finally:
+            self._revoke_sharing()
             if self.place is not None:   # a failed mutex wait still releases the exclusive file handle
                 K.CloseHandle(self.place)
                 self.place = None
@@ -1216,7 +1278,12 @@ def held(label: str, halt=None, floor: bool = True, say=print, ahead=None, who: 
         holder.take()
         holder.lead()
         holder.take_lease()
-        yield holder
+        try:
+            yield holder
+        except (OSError, ValueError) as error:
+            if holder.promotion_error and not (halt is not None and halt.is_set()):
+                raise holder.promotion_error from error
+            raise
         if holder.promotion_error:
             raise holder.promotion_error
     finally:

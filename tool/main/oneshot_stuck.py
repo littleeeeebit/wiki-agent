@@ -17,8 +17,6 @@ from typing import Literal
 from fastapi import APIRouter, HTTPException
 from pydantic import BaseModel
 
-import gpu_queue
-
 from . import oneshot, oneshot_build, oneshot_contract, oneshot_preflight, oneshot_proposal_edit, oneshot_spec, oneshot_tell, work
 from . import oneshot_convergence as convergence
 
@@ -184,19 +182,16 @@ def server_transition(spec: dict) -> bool:
         return True
 
 
-def _verify_queue(spec: dict) -> str:
-    try:
-        gpu_queue.check_storage()
-    except (gpu_queue.Refused, OSError, ValueError) as error:
-        raise HTTPException(409, f"GPU 큐의 실행 기록을 교체하거나 정리하지 못했습니다. {error}") from error
-    return "Queue storage checked. Rerun the current stage's checks on the current HEAD before claiming success."
+def _maintenance_target(spec: dict) -> str:
+    stop = spec["oneshot"].get("stopped") or {}
+    entry = (spec.get("escalations") or [{}])[-1]
+    return stop.get("target") or (entry.get("escalation") or {}).get("target") or ""
 
 
 def readiness_check(spec: dict):
     """Select without running a probe during view rendering or under the run lock."""
-    stop = spec["oneshot"].get("stopped") or {}
-    if (stop.get("target") or "").partition(".")[0] == "gpu_queue":
-        return _verify_queue
+    if _maintenance_target(spec).partition(".")[0] == "gpu_queue":
+        return oneshot_spec.verify_queue
     return None
 
 
@@ -207,15 +202,16 @@ def maintenance_state(spec: dict) -> dict:
     stop = o.get("stopped") or {}
     if stop.get("reason") != "maintenance":
         return {}
-    entry = (spec.get("escalations") or [{}])[-1]
-    target = stop.get("target") or (entry.get("escalation") or {}).get("target", "")
+    target = _maintenance_target(spec)
     probe = readiness_check(spec) is not None
-    waiting = not probe and bool(update.STARTED) and update.STARTED == stop.get("server")
     required = server_transition(spec)
+    same_server = bool(update.STARTED) and update.STARTED == stop.get("server")
+    needs_update = same_server and (required or stop.get("kind") == "server")
+    waiting = needs_update or (same_server and not probe)
     reason = "유지보수 변경을 적용한 서버에서 재개해 주세요." if required else "유지보수 변경을 적용하거나 환경 조치를 마친 뒤 확인해 주세요."
-    return {"can_resume": not waiting and not probe, "can_check": probe,
+    return {"can_resume": not waiting and not probe, "can_check": probe and not needs_update,
             "can_confirm_ready": waiting and not required,
-            "needs_server_update": waiting and (required or stop.get("kind") == "server"),
+            "needs_server_update": needs_update,
             "target": target, "handoff_id": stop.get("handoff_id"),
             "reason": reason if waiting else ""}
 
@@ -312,15 +308,17 @@ def maintenance_handoff(spec: dict, confirm_ready: bool = False) -> str:
     stop = o["stopped"]
     if stop["reason"] != "maintenance":
         if stop.get("source") == "gpu_queue":
-            _verify_queue(spec)
+            oneshot_spec.verify_queue(spec)
         return ""
     if confirm_ready and server_transition(spec):
         raise HTTPException(409, "이 유지보수 전환은 서버 변경을 적용한 뒤 일반 재개로 진행하세요.")
+    state = maintenance_state(spec)
+    if state["needs_server_update"] and not confirm_ready:
+        raise HTTPException(409, state["reason"])
     if verify := readiness_check(spec):
         return stop["detail"] + "\n\n" + verify(spec)
     if confirm_ready:
         return stop.get("detail", "") + "\n\nThe owner confirmed readiness. Continue the current stage and verify the result."
-    state = maintenance_state(spec)
     if not state["can_resume"]:
         raise HTTPException(409, state["reason"])
     return stop.get("detail", "") if turn_stage(o) in ("tests", *oneshot_tell.BUILDS) else ""

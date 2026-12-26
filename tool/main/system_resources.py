@@ -43,7 +43,7 @@ class OptimizeChoose(BaseModel):
 
 def _active_grants() -> list[dict]:
     rows = []
-    for data in gpu_queue.grant_records():
+    for data in gpu_queue.grant_records() or []:
         owner = data.get("owner") or {}
         req = data.get("request") or {}
         rows.append({
