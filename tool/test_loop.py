@@ -24,6 +24,7 @@ import pytest
 import debt
 from agent import chat_session, deepseek, read_tools
 from agent.chat_session import Event
+from common import worktree_home
 from common.indexes import git_dir
 from main import channels as chat_channels
 from main import app as main_app
@@ -33,7 +34,7 @@ from main import maintenance
 from main import query as chat
 from test_main import _repo, client, copy_project, fixture_run, no_machine_settings  # noqa: F401 — the fixture is autouse
 from test_specs import Worker
-from workspace import adopt, create
+from workspace import TASK, adopt, create
 
 GATE = "python gate.py"
 FINAL = f"{GATE} && {debt.command('main')}"   # these fixtures attach their PRs to main
@@ -46,10 +47,14 @@ def git(cwd: Path, *args: str) -> str:
     return done.stdout.strip()
 
 
-def commit(path: Path, name: str, text: str = "x\n") -> str:
+def write_commit(path: Path, name: str, text: str = "x\n") -> None:
     (path / name).write_text(text, encoding="utf-8")
     git(path, "add", "-A")
     git(path, "commit", "-qm", name)
+
+
+def commit(path: Path, name: str, text: str = "x\n") -> str:
+    write_commit(path, name, text)
     return git(path, "rev-parse", "HEAD")
 
 
@@ -128,16 +133,23 @@ class Hub:
         directory = git_dir(cwd) if cwd and args[0] == "git" else None
         if not directory or (directory != self.common and directory.parent != self.common / "worktrees"):
             return None
-        key = directory, tuple(args)
         try:
+            # The loop asks about the same commit by ID and by HEAD. Resolve only for the cache key.
+            if args[-1] == "HEAD":
+                ref = (directory / "HEAD").read_text(encoding="utf-8").strip()
+                if not ref.startswith("ref: refs/heads/"):
+                    return None
+                tip = (self.common / ref.removeprefix("ref: ")).read_bytes().strip()
+                if not re.fullmatch(rb"[0-9a-f]{40}", tip):
+                    return None
+                if args == ["git", "rev-parse", "HEAD"]:
+                    return directory, ref, tip
+                args = [*args[:-1], tip.decode("ascii")]
+            key = directory, tuple(args)
             tracking = self.common / "refs/remotes/origin/main"
             match args:
-                case ["git", "rev-parse", "HEAD"]:
-                    ref = (directory / "HEAD").read_text(encoding="utf-8").strip()
-                    if ref.startswith("ref: refs/heads/"):
-                        tip = (self.common / ref.removeprefix("ref: ")).read_bytes()
-                        if re.fullmatch(rb"[0-9a-f]{40}", tip.strip()):
-                            return key, ref, tip
+                case ["git", "rev-parse", "origin/main"]:
+                    return key, tracking.read_bytes()
                 case ["git", "merge-base", "origin/main", oid] if re.fullmatch("[0-9a-f]{40}", oid):
                     return key, tracking.read_bytes()
                 case ["git", "-c", "core.quotepath=off", "diff", "--name-only", "--no-renames", a, b] if (
@@ -264,9 +276,9 @@ def fixed(*entries, name=None, broken=False, cleanup=CLEANED):
     disposition of `(finding, action)`."""
 
     def reply(path, halt):
-        commit(path, name or f"fix-{uuid.uuid4().hex[:6]}.txt")
+        write_commit(path, name or f"fix-{uuid.uuid4().hex[:6]}.txt")
         if broken:
-            commit(path, "broken")
+            write_commit(path, "broken")
         items = [{"finding": f, "action": a, "evidence": "ran it"} for f, a in entries]
         return "고쳤다.\n\n" + cleanup + "```disposition\n" + json.dumps(items, ensure_ascii=False) + "\n```"
     return reply
@@ -342,25 +354,36 @@ def test_disposable_git_round_trip_starts_no_housekeeping(world, monkeypatch):
 def test_git_polls_reuse_only_unchanged_fixture_refs(world):
     path = create(world.repo, "polls", linked=True)
     head = ["git", "rev-parse", "HEAD"]
+    tracking = ["git", "rev-parse", "origin/main"]
+    base = ["git", "merge-base", "origin/main"]
     fetch = ["git", "fetch", "origin", "+refs/heads/main:refs/remotes/origin/main"]
     initial = git(path, "rev-parse", "HEAD")
+    diff = ["git", "-c", "core.quotepath=off", "diff", "--name-only", "--no-renames", initial]
     with patch.object(world.hub, "real", wraps=world.hub.real) as run:
         for _ in range(2):
             specs.sh(fetch, path).check_returncode()
             assert specs.sh(head, path).stdout.strip() == initial
         assert run.call_count == 2
+        for rev in (initial, "HEAD"):
+            assert specs.sh(tracking, path).stdout.strip() == initial
+            unchanged = specs.sh([*diff, rev], path)
+            unchanged.check_returncode()
+            assert unchanged.stdout == ""
+        assert run.call_count == 4
         local = commit(path, "local.txt")
         assert specs.sh(head, path).stdout.strip() == local
-        base = ["git", "merge-base", "origin/main", local]
-        assert specs.sh(base, path).stdout.strip() == initial
+        for rev in ("HEAD", local):
+            assert specs.sh([*base, rev], path).stdout.strip() == initial
+            assert specs.sh([*diff, rev], path).stdout.strip() == "local.txt"
+        assert run.call_count == 7
         git(path, "push", "-q", "origin", "HEAD:main")
         git(path, "update-ref", "refs/remotes/origin/main", initial)
         specs.sh(fetch, path).check_returncode()
-        assert specs.sh(base, path).stdout.strip() == local
-        diff = ["git", "-c", "core.quotepath=off", "diff", "--name-only", "--no-renames", initial]
-        for _ in range(2):
-            assert specs.sh([*diff, local], path).stdout.strip() == "local.txt"
-        assert run.call_count == 7
+        for rev in (local, "HEAD"):
+            assert specs.sh(tracking, path).stdout.strip() == local
+            assert specs.sh([*base, rev], path).stdout.strip() == local
+            assert specs.sh([*diff, rev], path).stdout.strip() == "local.txt"
+        assert run.call_count == 10
         (path / "a.txt").write_text("changed", encoding="utf-8")
         assert set(specs.sh(diff, path).stdout.splitlines()) == {"a.txt", "local.txt"}
 
@@ -369,11 +392,15 @@ def pr_spec(w, name: str, n: int, file: str = "", **extra) -> dict:
     """A spec as stage 3 leaves it: the pull request up, its gate passed.
     Its one commit adds `file`, by default `<name>.txt`."""
 
-    path = create(w.repo, name, linked=True)
+    # world already owns a fresh main checkout. Avoid rediscovering its root twice per PR.
+    assert TASK.fullmatch(name)
+    path = worktree_home(w.repo) / name
+    git(w.repo, "worktree", "add", "-b", name, str(path))
     (path / (file or name)).parent.mkdir(parents=True, exist_ok=True)
-    head = commit(path, file or f"{name}.txt")
+    write_commit(path, file or f"{name}.txt")
     git(path, "push", "-q", "-u", "origin", name)
     w.hub.open(n, name)
+    head = w.hub.head(n)
     spec = {"id": name, "repo": "proj", "rev": 1, "goal": f"{name} 의 목표", "out": [], "done": [GATE],
             "cell": {"model": "claude:default", "effort": "", "fast": False},
             "grounds": {"pages": [], "files": [], "rules": []}, "decisions": [],
