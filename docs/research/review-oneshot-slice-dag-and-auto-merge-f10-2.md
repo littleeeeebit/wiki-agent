@@ -88,8 +88,8 @@ Trigger: recurrence, rounds 2, 4, 6, 8, 9.
 - Fragment: [verification]
 mode = "auto"
 workflow = "verify.yml"
-round = "python -m ruff check tool laya && python tool/debt.py check"
-local = "python -m ruff check tool laya && python tool/lint.py --check && python tool/debt.py check && python -m pytest tool -n auto -p tool.suite_cost --suite-report=.pytest_cache/wiki-costs.json && python -m pytest laya -n 0 && npm --prefix web run lint && npm --prefix web run build && python web/tests/task_browser.py"
+round = "python -m ruff check tool && python tool/debt.py check"
+local = "python -m ruff check tool && python tool/lint.py --check && python tool/debt.py check && python -m pytest tool -n auto -p tool.suite_cost --suite-report=.pytest_cache/wiki-costs.json && npm --prefix web run lint && npm --prefix web run build && python web/tests/task_browser.py"
 - Applicability: Confirms that the server's per-round check (`Already run`) runs only `ruff` and `debt.py` by design, so focused `pytest` evidence for any commit (including merge commits produced by `resolve_merge()`) must be supplied by the worker's current-head `done-report`.
 - Counterevidence: Adding `pytest` to `round` would violate `craft/verify-narrow-then-wide` and slow every review round unnecessarily.
 - Validation: Confirmed directly from `verification.toml:5`.

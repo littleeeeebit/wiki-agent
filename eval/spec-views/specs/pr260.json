@@ -30,7 +30,7 @@
       "CI-backend final checks (ci_result in tool/verify.py)"
     ],
     "done": [
-      "python -m ruff check tool laya",
+      "python -m ruff check tool",
       "tool/main/runtime.py defines IDLE_SECONDS = 10 * 60 and STUCK = '검증 실행이 10분째 출력 없이 멈췄다'. _captured checks the capture file's size about once a second, on both the watched path (reader) and the unwatched TemporaryFile path. When the size has not grown for IDLE_SECONDS it kills the process tree the same way it does at the deadline, and returns (None, output, runtime.STUCK).",
       "runtime.gate runs the command with PYTHONUNBUFFERED=1 set, without overwriting a value the caller's env already sets, so pytest's per-test dots reach the capture file right away",
       "tool/verify.py defines FINAL_SECONDS = 2 * 60 * 60, and final(...) uses it as its default seconds instead of 19 * 60",
@@ -108,7 +108,7 @@
       "CI-backend final checks (ci_result in tool/verify.py)"
     ],
     "done": [
-      "python -m ruff check tool laya",
+      "python -m ruff check tool",
       "tool/main/runtime.py defines IDLE_SECONDS = 10 * 60 and STUCK = '검증 실행이 10분째 출력 없이 멈췄다'. _captured checks the capture file's size about once a second, on both the watched path (reader) and the unwatched TemporaryFile path. When the size has not grown for IDLE_SECONDS it kills the process tree the same way it does at the deadline, and returns (None, output, runtime.STUCK).",
       "runtime.gate runs the command with PYTHONUNBUFFERED=1 set, without overwriting a value the caller's env already sets, so pytest's per-test dots reach the capture file right away",
       "tool/verify.py defines FINAL_SECONDS = 2 * 60 * 60, and final(...) uses it as its default seconds instead of 19 * 60",
@@ -382,7 +382,7 @@
         "status": "confirmed",
         "verify": [
           {
-            "item": "python -m ruff check tool laya",
+            "item": "python -m ruff check tool",
             "expected": "No findings"
           },
           {

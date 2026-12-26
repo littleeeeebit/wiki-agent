@@ -239,6 +239,8 @@ def test_shared_cache_roots_retains_hf_home_before_it_exists(tmp_path, monkeypat
 
 @pytest.fixture
 def build_watch(tmp_path, monkeypatch):
+    monkeypatch.setenv("ONESHOT_RUNTIME_ROOT", str(tmp_path / "runtime"))
+    monkeypatch.setenv("UV_CACHE_DIR", str(tmp_path / "uv"))
     clean = {"state": "clean"}
     monkeypatch.setattr(watched.owner_data, "roots", lambda _: [])
     monkeypatch.setattr(watched.owner_data, "Watch", lambda *_: SimpleNamespace(settled=lambda: clean, close=lambda: clean))
@@ -263,6 +265,8 @@ def test_build_read_and_close_audit_and_mask_the_disk_verdict(tmp_path, build_wa
     store, guards, _ = build_watch
     chat = SimpleNamespace(hide={"secret-value": "[hidden]"})
     watched.begin("disk-test", tmp_path, store, "turn", "build", None, chat)
+    assert tmp_path / "runtime/disk-test" in guards[0].roots
+    assert tmp_path / "uv" in guards[0].tmp_only_roots
     (tmp_path / "secret-value.tmp").write_bytes(b"x" * 20)
     why = watched.read("disk-test")
     assert "secret-value" not in why and "[hidden]" in why and "임시" in why
@@ -333,6 +337,7 @@ def test_measurement_disk_guard_routes_stops_and_build_failures(at_measure, monk
         folder = measure.oneshot_spec.store("budget").folder
         assert tree in roots and any(p.suffix == ".raw" for p in roots) and folder / "measure" not in roots
         assert folder / "measure-app" in roots and callable(kwargs["extra_roots"])
+        assert watched.oneshot_runtime.shared_runtime_dir("budget") in roots
         guard = constructor(roots, drive, hf, disk_usage_fn=lambda _: SimpleNamespace(free=free[0]),
                             net_bytes_fn=lambda: 0, min_free_bytes=20, critical_free_bytes=10,
                             max_local_amplification_bytes=100, large_file_bytes=50,
@@ -941,3 +946,40 @@ def test_cross_volume_hdd_to_ssd_staging_is_not_flagged_as_duplicate(tmp_path):
         second = guard.audit()
         assert [x["path"] for x in second["duplicates"]] == [str(same_vol_copy)]
         assert second["duplicates"][0]["original"] == str(staged)
+
+def test_temporary_only_root_reports_orphans_without_weight_growth(tmp_path):
+    cache = tmp_path / "cache"
+    cache.mkdir()
+    old = cache / "old.tmp"
+    old.write_bytes(b"a" * 100)
+    free = [1000]
+    with watch(tmp_path, tmp_only_roots=[tmp_path / "unused/../cache"], disk_usage_fn=lambda _: SimpleNamespace(free=free[0]),
+               net_bytes_fn=lambda: 0, max_local_amplification_bytes=100) as guard:
+        assert guard.tmp_only_roots == (cache,)
+        for name in ("download.part", "copy.incomplete", "other.tmp", "weights.bin"):
+            (cache / name).write_bytes(b"b" * 150)
+        (cache / "small.tmp").write_bytes(b"a")
+        free[0] -= 600
+        guard.poll()
+        audit = guard.audit()
+        assert not guard.tripped and not audit["duplicates"] and not audit["near_copies"]
+        assert {Path(item["path"]).name for item in audit["orphan_temps"]} == {
+            "download.part", "copy.incomplete", "other.tmp"}
+    assert old.exists() and (cache / "weights.bin").exists()
+
+
+def test_floor_reports_three_largest_deltas_on_affected_drive(tmp_path):
+    free = [1000]
+    (tmp_path / "unchanged").write_bytes(b"u" * 800)
+    small = tmp_path / "existing"
+    small.write_bytes(b"a" * 9)
+    with watch(tmp_path, disk_usage_fn=lambda _: SimpleNamespace(free=free[0])) as guard:
+        small.write_bytes(b"a" * 15)
+        for name, size in (("big", 52), ("medium", 24), ("third", 10)):
+            (tmp_path / name).write_bytes(b"x" * size)
+        free[0] = 1
+        guard.poll()
+        kind, why = guard.tripped
+        assert kind == "disk_floor" and "999 bytes" in why
+        assert why.index("big") < why.index("medium") < why.index("third")
+        assert "unchanged" not in why and "existing" not in why

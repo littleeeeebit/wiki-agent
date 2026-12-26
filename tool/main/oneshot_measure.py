@@ -42,7 +42,7 @@ from . import oneshot_omm_triage as triage
 from . import oneshot_dev_session
 from . import (oneshot, oneshot_budget_view, oneshot_build, oneshot_escalate, oneshot_measure_app as product,
                oneshot_measure_episodes, oneshot_measure_scope, oneshot_needs, oneshot_owner_data, oneshot_logs,
-               oneshot_publish, oneshot_slice, oneshot_spec, release, oneshot_tell, runtime, specs, work)
+               oneshot_publish, oneshot_runtime, oneshot_slice, oneshot_spec, release, oneshot_tell, runtime, specs, work)
 from . import oneshot_ear as ear_   # plan 23: the ear
 from . import oneshot_watch as watch_
 from . import oneshot_chapter_engine as chapters, oneshot_pipeline_map as pipeline_map, oneshot_stage_cache as stages
@@ -121,6 +121,7 @@ def env_of(spec: dict, plan: dict, base: dict | None = None) -> tuple[dict, dict
     # that prints its environment shows none of them on the card.
     # The owner's own text, put in place of what the name held, is ordinary words, whatever the name spells.
     named = {k: v for k, v in env.items() if CREDENTIAL.search(k) and len(v) >= 8 and k not in secrets.keys() | texts}
+    env.update(oneshot_runtime.shared_env(spec.get("repo")))
     return env, spelled(oneshot_needs.hidden(spec, env, {**named, **secrets}))   # every reader of the run's text masks the JSON-escaped spellings too
 
 
@@ -385,9 +386,8 @@ def measure(repo: str, mode: str | None = None, chapter_id: str | None = None) -
             halt.disk_trip = (kind, why)
             halt.flag()
 
-        hf = disk_guard.shared_cache_roots()
-        disk = disk_guard.DiskWatch([tree, store.folder / "measure-app", raw, *hf], tree, hf, on_trip=disk_trip,
-                                    extra_roots=lambda: raw.parent.glob(f"{raw.stem}-*.raw"))
+        disk = oneshot_runtime.disk_watch(repo, tree, [store.folder / "measure-app", raw], on_trip=disk_trip,
+                                          extra_roots=lambda: raw.parent.glob(f"{raw.stem}-*.raw"))
         try:
             disk.start()
         except BaseException:

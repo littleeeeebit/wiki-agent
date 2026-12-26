@@ -255,6 +255,7 @@ def test_drop_worktree_closes_sessions_and_cells_before_git_remove(tmp_path):
     tree = tmp_path / "repo-worktrees" / "oneshot-fix-s1-1"
     repo.mkdir()
     tree.mkdir(parents=True)
+    (tree / ".git").touch()
 
     events = []
     fake_work_chat = SimpleNamespace(close=lambda: events.append("close-work"))
@@ -272,7 +273,9 @@ def test_drop_worktree_closes_sessions_and_cells_before_git_remove(tmp_path):
         with patch.object(specs, "sh", fake_sh):
             notes = oneshot_build._drop_worktree(repo, {"worktree": str(tree)})
         assert notes == []
-        assert events[:3] == ["close-work", "close-cell", ("git", ["git", "worktree", "remove"])]
+        assert events[:2] == ["close-work", "close-cell"]
+        assert events[2][1][:2] == ["git", "-c"]
+        assert ("git", ["git", "worktree", "remove"]) in events[3:]
         assert str(tree) not in work._sessions
         assert ("repo", 99) not in loop._cells
     finally:
@@ -310,10 +313,10 @@ def test_oneshot_turn_settle_closes_agy_worker_once_and_keeps_session_id():
 
 
 def test_loop_cleared_forgets_session_even_when_worktree_already_deleted(tmp_path):
-    from main import loop, specs, work
+    from main import loop, work
 
     repo = tmp_path / "repo"
-    repo.mkdir()
+    subprocess.run(["git", "init", "-q", str(repo)], check=True)
     gone_tree = tmp_path / "repo-worktrees" / "gone-task"
     closed = []
     with work._lock:
@@ -322,9 +325,7 @@ def test_loop_cleared_forgets_session_even_when_worktree_already_deleted(tmp_pat
         loop._cells[("repo", 77)] = SimpleNamespace(repo=gone_tree, verification=None,
                                                     close=lambda: closed.append("cell"))
     try:
-        fake_list = subprocess.CompletedProcess([], 0, f"worktree {repo}\0", "")
-        with patch.object(specs, "sh", lambda *a, **k: fake_list):
-            msg = loop.cleared(repo, gone_tree)
+        msg = loop.cleared(repo, gone_tree)
         assert msg == "작업트리는 이미 없다"
         assert closed == ["work", "cell"]
         assert str(gone_tree) not in work._sessions

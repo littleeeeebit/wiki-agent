@@ -2,6 +2,7 @@
 
 import json
 import os
+from pathlib import Path
 import subprocess
 import sys
 import threading
@@ -63,7 +64,9 @@ def test_a_gate_keeps_its_own_temp_folder_apart_from_other_accounts(tmp_path, mo
     command = 'python -c "import tempfile; print(tempfile.gettempdir())"'
     code, output, cut = specs.gate(command, tmp_path, threading.Event())
     assert (code, cut) == (0, ""), output
-    assert output.strip() == str(tmp_path / "wiki-agent-gate")
+    scratch = Path(output.strip())
+    assert scratch.parent == tmp_path / "wiki-agent-gate" and scratch.name.startswith("run-")
+    assert not scratch.exists()
 
 
 def test_gate_receipt_changes_when_the_interpreter_changes(tmp_path, monkeypatch):

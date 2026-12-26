@@ -16,9 +16,26 @@ import disk_guard
 import netcap
 from common.build_cache import linked
 from common.file_lock import locked, Pending
+from common.paths import shared_runtime_dir, uv_cache
 
 from . import oneshot_slice
 from .oneshot_design_needs import owed
+
+
+def disk_watch(repo, tree, roots, **options):
+    hf = disk_guard.shared_cache_roots()
+    slot = [shared_runtime_dir(repo)] if repo else []
+    cache = uv_cache()
+    return disk_guard.DiskWatch([tree, *roots, *slot, *hf], tree, hf,
+                                tmp_only_roots=[cache if cache.is_absolute() else tree / cache], **options)
+
+
+def shared_env(repo):
+    if not repo:
+        return {}
+    folder = shared_runtime_dir(repo)
+    folder.mkdir(parents=True, exist_ok=True)
+    return {"ONESHOT_SHARED_RUNTIME": str(folder)}
 
 
 @contextmanager

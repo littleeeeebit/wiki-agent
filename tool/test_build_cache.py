@@ -35,6 +35,79 @@ def link(at, to):
     subprocess.run(["cmd", "/c", "mklink", "/J", str(at), str(to)], check=True, capture_output=True)
 
 
+def test_active_cargo_units_survive_while_superseded_hashes_and_sibling_caches_go(tmp_path, monkeypatch):
+    monkeypatch.setenv("WIKI_CARGO_DEPS_CAP", "1")
+    primary, secondary = tmp_path / "target/debug", tmp_path / "target/stage/debug"
+    for profile in (primary, secondary):
+        (profile / "deps").mkdir(parents=True)
+        (profile / ".cargo-lock").touch()
+    (secondary.parent / "CACHEDIR.TAG").touch()
+
+    def unit(profile, n, marker):
+        key = f"{n:016x}"
+        stamp = time.time() - 9000 + n
+        folder = profile / ".fingerprint" / f"pkg-{key}"
+        folder.mkdir(parents=True)
+        artifact = profile / "deps" / f"libpkg-{key}.rlib"
+        for path in (folder / marker, folder / "invoked.timestamp", folder / f"dep-{marker}", artifact):
+            path.write_bytes(b"old")
+            os.utime(path, (stamp, stamp))
+        return artifact
+
+    old = unit(primary, 1, "lib-pkg")
+    active = [unit(primary, n, marker) for n, marker in enumerate(
+        ("lib-pkg", "bin-cli", "build-script-build", "run-build-script-build", "test-lib-pkg", "lib-macro"), 2)]
+    other = unit(secondary, 1, "lib-pkg")
+    assert build_cache.pruned(tmp_path) > 0
+    assert all(path.exists() for path in active)
+    assert not old.exists() and not other.exists()
+
+
+def test_stray_fingerprint_file_does_not_block_pruning_or_displace_active_unit(tmp_path, monkeypatch):
+    monkeypatch.setenv("WIKI_CARGO_DEPS_CAP", "1")
+    profile = tmp_path / "target/debug"
+    fingerprints = profile / ".fingerprint"
+    (profile / "deps").mkdir(parents=True)
+    (profile / ".cargo-lock").touch()
+    stale, active = "aaaaaaaa", "bbbbbbbb"
+    for key, age in ((stale, 9000), (active, 8000)):
+        folder = fingerprints / f"pkg-{key}"
+        folder.mkdir(parents=True)
+        stamp = time.time() - age
+        for path in (folder / "lib-pkg", profile / "deps" / f"libpkg-{key}.rlib"):
+            path.write_bytes(b"old")
+            os.utime(path, (stamp, stamp))
+    (fingerprints / "pkg-cccccccc").touch()
+    assert build_cache.pruned(tmp_path) > 0
+    assert (fingerprints / f"pkg-{active}/lib-pkg").is_file()
+    assert (profile / "deps" / f"libpkg-{active}.rlib").is_file()
+    assert not (fingerprints / f"pkg-{stale}").exists()
+    assert not (profile / "deps" / f"libpkg-{stale}.rlib").exists()
+
+
+def test_one_locked_artifact_does_not_lose_freed_bytes_or_block_later_removals(tmp_path, monkeypatch):
+    monkeypatch.setenv("WIKI_CARGO_DEPS_CAP", "1")
+    profile = tmp_path / "target/debug"
+    (profile / "deps").mkdir(parents=True)
+    (profile / ".cargo-lock").touch()
+    paths = [profile / "deps" / f"unit-{n:016x}.dll" for n in range(3)]
+    for n, path in enumerate(paths):
+        path.write_bytes(b"lib")
+        os.utime(path, (100 + n, 100 + n))
+    with patch.object(build_cache.errorlog, "record") as record, paths[1].open("rb"):
+        assert build_cache.pruned(tmp_path) == 6
+    assert [p.exists() for p in paths] == [False, True, False]
+    assert any(call.kwargs.get("path") == str(paths[1]) for call in record.call_args_list)
+
+
+def test_failed_incremental_pin_reports_partial_total(tmp_path):
+    cache(tmp_path, "old", 200)
+    with patch.object(build_cache, "pinned", side_effect=PermissionError), patch.object(build_cache.errorlog, "record") as log:
+        assert not build_cache.pruned(tmp_path)
+    assert any("some not read" in str(call.args[1]) for call in log.call_args_list)
+    assert caches(tmp_path) == ["old"]
+
+
 def test_the_oldest_caches_go_until_the_rest_fit_wherever_cargo_built_and_nothing_past_a_link_is_read(tmp_path):
     tree, outside = tmp_path / "tree", tmp_path / "outside"
     cache(tree, "old", 400)

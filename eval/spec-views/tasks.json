@@ -14,7 +14,7 @@
       "source": {
         "kind": "pr_body",
         "locator": "https://github.com/littleeeeebit/wiki-agent/pull/304",
-        "text": "가드가 명령 한 부분을 읽다 실패해도 나머지 부분은 계속 검사한다\n\n## 무엇이 문제였나\r\n\r\nPR #303 리뷰에서 main 에 원래 있던 결함 다섯 개가 나왔다(P2). 다섯 개 모두 뿌리가 같다. 한 줄로 이어진 명령의 한 부분에서 효과를 모으거나 판정하다 예외가 나면, 그 예외가 `verdict` 밖으로 나가 훅이 호출 전체를 건너뛴다. 같은 줄에 붙은 보호 파일 쓰기(`; printf x > .wiki/adapter.toml`)도 막히지 않는다.\r\n\r\n1. `m_git` 의 원본 저장소 탐색이 깨진 메타데이터(`commondir` 의 잘못된 UTF-8 등)에서 예외를 낸다.\r\n2. Python 3.11 에는 `os.path.isjunction`, `DirEntry.is_junction` 이 없어 `AttributeError` 가 난다.\r\n3. 지울 경로에 NUL 이 있으면 `scandir` 가 `ValueError` 를 낸다.\r\n4. 현재 폴더가 사라진 뒤에는 상대 경로 루트의 `abspath` 가 `OSError` 를 낸다.\r\n5. 루트 접합점이 검사 사이에 다른 드라이브로 바뀌면 `relpath` 가 `ValueError` 를 낸다.\r\n\r\n## 바꾼 것\r\n\r\n하나씩 막지 않고, 모든 경우가 지나는 두 자리에서 고쳤다.\r\n\r\n- 모으기: `guard_models.modelled` 가 명령 모델을 감싼다. 모델이 실패하면 그 명령만 `unread` 효과가 되어 \"가드가 이 명령을 읽다 실패했다 — 다시 실행해 보고, 계속되면 사람이 직접 실행한다\" 로 거절되고, 나머지 명령은 계속 검사한다. 실패한 모델의 목적지(옵션 값, `-C` 기준 상대 경로)는 알 수 없으니 통과시키지 않는다(리뷰 1·2라운드). 구문 한계(`Unclosed`, `Unbounded`, 재귀 한도)는 지금처럼 호출 전체에 적용된다.\r\n- 판정: `guard.judged` 가 효과마다 `outside` 를 감싼다. 판정이 실패하면 그 효과를 \"가드가 이 경로를 확인하지 못했다(…)\" 로 거절한다. 읽을 수 없는 폴더를 지우려 할 때 이미 거절하던 것과 같은 방향이다.\r\n- 3.11: `setup_agents.is_junction`(reparse tag 로 판별)을 `common` 으로 옮겨, 지우기 검사가 3.12 API 가 없을 때 이것을 쓴다.\r\n\r\n## 확인\r\n\r\n- `tool/test_guard.py::test_one_part_that_fails_to_read_leaves_the_rest_of_the_call_judged`\r\n  - 원본 탐색이 깨지면 그 git 명령은 \"읽다 실패했다\" 로 거절되고, 같은 줄의 `echo ok` 같은 정상 명령은 통과하며, 보호 파일 쓰기는 따로 거절된다.\r\n  - 판정이 `ValueError` 로 실패하면 그 효과는 \"확인하지 못했다\" 로 거절되고, 보호 파일 쓰기도 거절된다.\r\n  - main 에서는 `UnicodeDecodeError` 가 그대로 밖으로 나가 실패한다.\r\n- `tool/test_guard.py::test_a_junction_is_found_without_the_312_entry_api`: 3.12 API 를 끈 상태에서도 접합점을 찾는다(Windows).\r\n- `python -m ruff check tool laya`, `tool/lint.py --check`, `tool/debt.py check` 통과.\r\n- `tool/test_guard.py tool/test_hook.py tool/test_connect.py` 539 passed, 2 skipped.\r\n\r\n## 리뷰\r\n\r\n3라운드에서 머지 허용. 1라운드: 실패한 명령이 직접 가리킨 보호 목적지가 빠짐(P1). 2라운드: 붙여 쓴 옵션 값과 `-C` 기준 상대 경로를 놓침(P1). 둘 다 목적지를 추측하지 않고 실패한 명령을 거절하는 것으로 해결. 메타데이터가 계속 깨진 경우 그 명령이 매번 거절되는 것은 리뷰어도 받아들일 만하다고 판단했다.\r\n\r\n🤖 Generated with [Claude Code](https://claude.com/claude-code)\r\n\r\n"
+        "text": "가드가 명령 한 부분을 읽다 실패해도 나머지 부분은 계속 검사한다\n\n## 무엇이 문제였나\r\n\r\nPR #303 리뷰에서 main 에 원래 있던 결함 다섯 개가 나왔다(P2). 다섯 개 모두 뿌리가 같다. 한 줄로 이어진 명령의 한 부분에서 효과를 모으거나 판정하다 예외가 나면, 그 예외가 `verdict` 밖으로 나가 훅이 호출 전체를 건너뛴다. 같은 줄에 붙은 보호 파일 쓰기(`; printf x > .wiki/adapter.toml`)도 막히지 않는다.\r\n\r\n1. `m_git` 의 원본 저장소 탐색이 깨진 메타데이터(`commondir` 의 잘못된 UTF-8 등)에서 예외를 낸다.\r\n2. Python 3.11 에는 `os.path.isjunction`, `DirEntry.is_junction` 이 없어 `AttributeError` 가 난다.\r\n3. 지울 경로에 NUL 이 있으면 `scandir` 가 `ValueError` 를 낸다.\r\n4. 현재 폴더가 사라진 뒤에는 상대 경로 루트의 `abspath` 가 `OSError` 를 낸다.\r\n5. 루트 접합점이 검사 사이에 다른 드라이브로 바뀌면 `relpath` 가 `ValueError` 를 낸다.\r\n\r\n## 바꾼 것\r\n\r\n하나씩 막지 않고, 모든 경우가 지나는 두 자리에서 고쳤다.\r\n\r\n- 모으기: `guard_models.modelled` 가 명령 모델을 감싼다. 모델이 실패하면 그 명령만 `unread` 효과가 되어 \"가드가 이 명령을 읽다 실패했다 — 다시 실행해 보고, 계속되면 사람이 직접 실행한다\" 로 거절되고, 나머지 명령은 계속 검사한다. 실패한 모델의 목적지(옵션 값, `-C` 기준 상대 경로)는 알 수 없으니 통과시키지 않는다(리뷰 1·2라운드). 구문 한계(`Unclosed`, `Unbounded`, 재귀 한도)는 지금처럼 호출 전체에 적용된다.\r\n- 판정: `guard.judged` 가 효과마다 `outside` 를 감싼다. 판정이 실패하면 그 효과를 \"가드가 이 경로를 확인하지 못했다(…)\" 로 거절한다. 읽을 수 없는 폴더를 지우려 할 때 이미 거절하던 것과 같은 방향이다.\r\n- 3.11: `setup_agents.is_junction`(reparse tag 로 판별)을 `common` 으로 옮겨, 지우기 검사가 3.12 API 가 없을 때 이것을 쓴다.\r\n\r\n## 확인\r\n\r\n- `tool/test_guard.py::test_one_part_that_fails_to_read_leaves_the_rest_of_the_call_judged`\r\n  - 원본 탐색이 깨지면 그 git 명령은 \"읽다 실패했다\" 로 거절되고, 같은 줄의 `echo ok` 같은 정상 명령은 통과하며, 보호 파일 쓰기는 따로 거절된다.\r\n  - 판정이 `ValueError` 로 실패하면 그 효과는 \"확인하지 못했다\" 로 거절되고, 보호 파일 쓰기도 거절된다.\r\n  - main 에서는 `UnicodeDecodeError` 가 그대로 밖으로 나가 실패한다.\r\n- `tool/test_guard.py::test_a_junction_is_found_without_the_312_entry_api`: 3.12 API 를 끈 상태에서도 접합점을 찾는다(Windows).\r\n- `python -m ruff check tool`, `tool/lint.py --check`, `tool/debt.py check` 통과.\r\n- `tool/test_guard.py tool/test_hook.py tool/test_connect.py` 539 passed, 2 skipped.\r\n\r\n## 리뷰\r\n\r\n3라운드에서 머지 허용. 1라운드: 실패한 명령이 직접 가리킨 보호 목적지가 빠짐(P1). 2라운드: 붙여 쓴 옵션 값과 `-C` 기준 상대 경로를 놓침(P1). 둘 다 목적지를 추측하지 않고 실패한 명령을 거절하는 것으로 해결. 메타데이터가 계속 깨진 경우 그 명령이 매번 거절되는 것은 리뷰어도 받아들일 만하다고 판단했다.\r\n\r\n🤖 Generated with [Claude Code](https://claude.com/claude-code)\r\n\r\n"
       },
       "hidden": [
         {
@@ -29,8 +29,8 @@
           "path": "tool/test_guard.py"
         }
       ],
-      "round": "python -m ruff check tool laya",
-      "gate": "python -m ruff check tool laya && python tool/lint.py --check && python tool/debt.py check && python -m pytest tool -n 2 && python -m pytest laya -n 0",
+      "round": "python -m ruff check tool",
+      "gate": "python -m ruff check tool && python tool/lint.py --check && python tool/debt.py check && python -m pytest tool -n 2",
       "excluded": "test_a_junction_is_found_without_the_312_entry_api monkeypatches guard_grant.TYPED_JUNCTIONS, a module flag the pull request body never names: it would grade an internal name.",
       "vetted_by": "Repository owner, 2026-11-08, through AskUserQuestion in the spec-views-pilot session: approved all six hidden-test sets as asserting observable behaviour derivable from the pull request's title and body, after the reference check showed each passing on its merge commit and failing on its merge base."
     },
@@ -62,8 +62,8 @@
           "k": "test_merge_is_bound_to_the_allowed_head_and_cleans_up_after"
         }
       ],
-      "round": "python -m ruff check tool laya",
-      "gate": "python -m ruff check tool laya && python tool/lint.py --check && python tool/debt.py check && python -m pytest tool -n 2 && python -m pytest laya -n 0",
+      "round": "python -m ruff check tool",
+      "gate": "python -m ruff check tool && python tool/lint.py --check && python tool/debt.py check && python -m pytest tool -n 2",
       "vetted_by": "Repository owner, 2026-11-08, through AskUserQuestion in the spec-views-pilot session: approved all six hidden-test sets as asserting observable behaviour derivable from the pull request's title and body, after the reference check showed each passing on its merge commit and failing on its merge base.",
       "affected_note": "`-k merge` (34 tests) took 16 minutes per run serially; the one existing merge test the change runs through is kept."
     },
@@ -95,8 +95,8 @@
           "path": "tool/test_gate_eta.py"
         }
       ],
-      "round": "python -m ruff check tool laya",
-      "gate": "python -m ruff check tool laya && python tool/lint.py --check && python tool/debt.py check && python -m pytest tool -n 2 && python -m pytest laya -n 0",
+      "round": "python -m ruff check tool",
+      "gate": "python -m ruff check tool && python tool/lint.py --check && python tool/debt.py check && python -m pytest tool -n 2",
       "excluded": "tool/test_verify.py at the merge base asserts the old 19-minute cap the request raises, so it is not an affected test; its rewritten assertion names ci.FINAL_SECONDS, an internal name.",
       "vetted_by": "Repository owner, 2026-11-08, through AskUserQuestion in the spec-views-pilot session: approved all six hidden-test sets as asserting observable behaviour derivable from the pull request's title and body, after the reference check showed each passing on its merge commit and failing on its merge base."
     },
@@ -201,9 +201,9 @@
       "id": "pr201",
       "pr": 201,
       "merge_commit": "c3d2ffd110d5ff380b67cbcda72b9bdcecf6c3e7",
-      "title": "Revert Laya's quoted-requirement wording (#197); record the result",
+      "title": "Revert the quoted-requirement wording (#197); record the result",
       "locator": "https://github.com/littleeeeebit/wiki-agent/pull/201",
-      "why": "Reverts the quoted-requirement wording #197 had just required: two merged requirements for the same Laya questions contradict each other."
+      "why": "Reverts the quoted-requirement wording #197 had just required: two merged requirements for the same questions contradict each other."
     },
     {
       "id": "pr284",

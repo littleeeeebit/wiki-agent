@@ -625,18 +625,18 @@ def pinned(model: str, effort: str, fast: bool, spec) -> tuple[str, str, bool]:
 def session(path: Path, model: str, effort: str, fast: bool = False, role: str | None = None,
             repo: Path | None = None) -> ChatSession:
     """Resume on the same CLI. Changed roles, prompts or reference roots require a new process."""
-    from . import oneshot_listening, oneshot_needs, release_repair, specs, ui_adopt  # they import this module
+    from . import oneshot_listening, oneshot_needs, release_repair, specs  # they import this module
 
     spec = specs.owner(path)
     if not (model := (model or "").strip()):
         raise ValueError(NO_MODEL)
     model, effort, fast = pinned(model, effort, fast, spec)
     gemini = deepseek.provider(model) == "agy"
-    read_roots = _session_roots(path, repo, spec, gemini, ui_adopt.adopted_dir(spec), specs.attachment_dir(spec))
+    read_roots = _session_roots(path, repo, spec, gemini, chat_attachments.adopted_dir(spec), specs.attachment_dir(spec))
     # A oneshot's session carries the owner's secrets, and starts again when they change (`oneshot_needs.agent`).
     secrets, hide = oneshot_needs.agent(spec, path)
     oneshot = (spec or {}).get("oneshot")
-    programs = oneshot_needs.runtime_env(spec, path) if oneshot else {}
+    programs = oneshot_needs.runtime_env(spec, path, role) if oneshot else {}
     env = {**release_repair.unshared(spec).get("env", {}), **programs, **secrets}
     if hide:
         env[SECRETS_HELD] = "1"
@@ -1046,7 +1046,7 @@ def run_turn(path: Path, run: Run, text: str, release, decide: bool = False, rep
             then = then if oneshot_needs.settle(path, run, final, moving=bool(then)) else None   # refused: stops
             from . import oneshot_owner_data   # a build turn that never reached its check: its data watch read here
             oneshot_owner_data.settle(run, path)
-            build_cache.pruned(path)   # while the turn still holds the tree, so no build of it runs
+            build_cache.pruned(path, started=run.started_at)   # while the turn still holds the tree, so no build of it runs
             release()   # before the end is told, so a screen that sees the end can send the next instruction at once
             try:
                 run.finish()

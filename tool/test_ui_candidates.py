@@ -1266,7 +1266,7 @@ def test_two_concepts_are_built_on_their_branches_shot_and_repaired_until_they_k
     head = subprocess.run(["git", "-C", str(repo), "rev-parse", "HEAD"], capture_output=True, text=True).stdout.strip()
     calls = []
 
-    def turn(w, run, text, system, where, images=(), write=False, tools=""):
+    def turn(w, run, text, system, where, images=(), write=False, tools="", **options):
         calls.append({"write": write, "tools": tools, "images": len(images), "where": where.name, "text": text,
                       "text_repair": text if "지켜야 할 것을 잃었다" in text else ""})
         if "ui-concepts" in text:

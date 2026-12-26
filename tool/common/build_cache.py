@@ -27,11 +27,14 @@ Elsewhere an open file pins nothing, and the oneshot builds on Windows, so nothi
 
 import os
 import stat
+import re
+import time
 from contextlib import ExitStack
 from pathlib import Path
 
 from common import errorlog, is_junction
 
+DEPS_CAP = 8 * 2**30
 CAP = 6 * 2**30   # per worktree: a few flag sets of a large crate, warm
 DEPTH = 8   # how deep a build folder is looked for: `apps/desktop/src-tauri/target/<triple>/debug` is five
 SKIP = {".git", "node_modules"}   # never a Cargo build, and large
@@ -60,7 +63,7 @@ def builds(tree: Path, unread: list, depth: int = DEPTH):
     except OSError as exc:
         unread.append(exc)
         return
-    found = any(e.name == "incremental" for e in inside) and os.path.isfile(tree / ".cargo-lock") \
+    found = os.path.isfile(tree / ".cargo-lock") \
         and not linked(tree / ".cargo-lock")
     if found:
         yield tree
@@ -90,6 +93,10 @@ def pin(folder: Path) -> int:
 def lock(fd: int, take: bool) -> None:
     """Cargo's own lock on a build folder: exclusive, and refused at once while a build holds it."""
 
+    if os.name != "nt":
+        import fcntl
+        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB if take else fcntl.LOCK_UN)
+        return
     import msvcrt
     os.lseek(fd, 0, os.SEEK_SET)   # Cargo locks the whole file; any byte of it conflicts
     msvcrt.locking(fd, msvcrt.LK_NBLCK if take else msvcrt.LK_UNLCK, 1)
@@ -305,7 +312,7 @@ def measured(path, seen: dict | None = None, mine: dict | None = None) -> tuple[
         os.close(fd)
 
 
-def pruned(tree: Path, cap: int = CAP) -> int:
+def pruned(tree: Path, cap: int = CAP, *, started=None) -> int:
     """The least recently used incremental caches under `tree` removed until the rest fit in `cap` bytes; the bytes
     freed. A build folder a build holds is left whole, and so is a cache that cannot be read, for the next turn's end.
     Never raises: it runs as a turn ends. Off Windows it trims nothing (the module's note)."""
@@ -314,7 +321,7 @@ def pruned(tree: Path, cap: int = CAP) -> int:
     if os.name != "nt":
         return freed
     try:
-        freed = trimmed(tree, cap)
+        freed = trimmed(tree, cap, started)
     except Exception as exc:
         errorlog.record("build-cache", exc, path=str(tree))
     return freed
@@ -347,12 +354,12 @@ def counted(incs: list[Path]) -> tuple[list, dict, bool]:
     return found, files, short
 
 
-def trimmed(tree: Path, cap: int) -> int:
+def trimmed(tree: Path, cap: int, started=None) -> int:
     if linked(tree):   # a worktree is a real folder: a link here is not one to trim through
         return 0
     root, unread = os.stat(tree), []
     with ExitStack() as stack:
-        incs, partial = [], False
+        profiles, partial = [], False
         for build in builds(tree, unread):   # names only: each is checked under its own lock's pin before any use
             if not real(tree, root, build):
                 continue
@@ -363,11 +370,14 @@ def trimmed(tree: Path, cap: int) -> int:
                         continue
                     if not mine:   # a build is using it: left whole, and not read, so its share of the disk is unknown
                         raise OSError(f"{build} is building: its caches are not counted")
-                    incs.append(pinned(one, build))
+                    profiles.append(build)
                     stack.enter_context(one.pop_all())
             except OSError as exc:
                 errorlog.record("build-cache", exc, path=str(build))
                 partial = True
+        incs, missed = pin_incrementals(stack, profiles)
+        partial |= missed
+        artifacts = prune_profiles(profiles, started)
         # One count, then the oldest go until what is left of it fits. Only counted files a removal itself freed come
         # off, wherever their last link was: a cache that will not go, or moved away meanwhile, stays counted. What is
         # left is an estimate of the count, and the next turn's end counts again.
@@ -395,4 +405,124 @@ def trimmed(tree: Path, cap: int) -> int:
         if total > cap or partial:
             errorlog.record("build-cache", OSError(f"{total} bytes counted over {cap}" + (", some not read" if partial
                                                    else "")), path=str(tree))
+    return freed + artifacts
+
+
+def pin_incrementals(stack, profiles):
+    incs, missed = [], False
+    for build in profiles:
+        if (build / "incremental").is_dir():
+            try:
+                incs.append(pinned(stack, build))
+            except OSError as exc:
+                missed = True
+                errorlog.record("build-cache", exc, path=str(build))
+    return incs, missed
+
+
+def idle(tree):
+    """Probe all locks before a rename. Windows requires closing the pins to rename the tree."""
+    unread = []
+    with ExitStack() as stack:
+        root = tree.stat()
+        for build in builds(tree, unread):
+            if not real(tree, root, build) or not held(stack, build) or not real(tree, root, build):
+                return False
+    return not unread
+
+
+def entries(stack, profile):
+    """Collect only Cargo payloads under pinned parents. Group files by compilation hash."""
+    for name in ("deps", ".fingerprint", "build"):
+        folder = profile / name
+        if linked(folder) or not folder.is_dir():
+            continue
+        stack.callback(os.close, pin(folder))
+        if linked(folder):
+            raise OSError(f"linked Cargo folder: {folder}")
+        for item in os.scandir(folder):
+            match = re.fullmatch(r"(.+)-([0-9a-f]{8,64})(?:\..*)?", item.name)
+            if not match or linked(item):
+                continue
+            path = Path(item.path)
+            if item.is_dir(follow_symlinks=False):
+                size, stamp, ident = measured(path)
+            else:
+                ident = os.lstat(path)
+                size, stamp = ident.st_size, ident.st_mtime
+            if ident:
+                yield match[1], match[2], path, size, stamp, ident
+
+
+def unit(path, ident):
+    """Cargo writes a target marker and its JSON beside dep-* and invoked.timestamp."""
+    with ExitStack() as stack:
+        stack.callback(os.close, pin(path))
+        if linked(path) or not os.path.samestat(ident, path.stat()):
+            raise OSError(f"replaced fingerprint: {path}")
+        markers = {e.name.removesuffix(".json") for e in os.scandir(path)
+                   if e.name not in (PIN, "invoked.timestamp") and not e.name.startswith("dep-")
+                   and e.is_file(follow_symlinks=False)}
+    return frozenset(markers) or path.name
+
+
+def prune_profile(profile, cap, cutoff, secondary):
+    with ExitStack() as stack:
+        rows = list(entries(stack, profile))
+        total = sum(row[3] for row in rows)
+        if total <= cap:
+            return 0
+        newest, times, units = {}, {}, {}
+        for crate, key, path, _, stamp, ident in rows:
+            times[key] = max(times.get(key, 0), stamp)
+            if path.parent.name == ".fingerprint" and stat.S_ISDIR(ident.st_mode):
+                target = crate, unit(path, ident)
+                units[key] = target, stamp
+                newest[target] = max(newest.get(target, 0), stamp)
+        protected = {key for key, (target, stamp) in units.items() if stamp == newest[target]}
+        if secondary and max(times.values(), default=0) < cutoff:
+            protected.clear()
+        freed = 0
+        for _, key, path, size, stamp, ident in sorted(rows, key=lambda row: times[row[1]]):
+            if total - freed <= cap:
+                break
+            if key in protected or times[key] >= cutoff or linked(path):
+                continue
+            try:
+                freed += remove_artifact(path, ident, size)
+            except OSError as exc:
+                errorlog.record("build-cache", exc, path=str(path))
+        return freed
+
+
+def remove_artifact(path, ident, size):
+    now = os.lstat(path)
+    if not os.path.samestat(now, ident):
+        return 0
+    if stat.S_ISDIR(ident.st_mode):
+        wiped(path, ident)
+        return 0 if path.exists() else size
+    return size if now.st_mtime_ns == ident.st_mtime_ns and removed(path) else 0
+
+
+def newest_output(profile):
+    return max((e.stat(follow_symlinks=False).st_mtime for e in os.scandir(profile)
+                if e.is_file(follow_symlinks=False) and not e.name.startswith(".")), default=0)
+
+
+def prune_profiles(profiles, started):
+    cap = max(0, int(os.environ.get("WIKI_CARGO_DEPS_CAP", DEPS_CAP)))
+    cutoff = min(started or time.time(), time.time() - 3600)
+    freed = 0
+    for profile in profiles:
+        try:
+            primary = next((p for p in profiles if p in profile.parents), None)
+            if primary is None and (profile.parent / "CACHEDIR.TAG").is_file():
+                primary = next((p for p in profiles if p.parent == profile.parent.parent and p != profile.parent), None)
+            secondary = primary and any((p / "CACHEDIR.TAG").is_file() for p in (profile, profile.parent)
+                                        if p != primary)
+            before = min(cutoff, newest_output(primary) or cutoff) if secondary else cutoff
+            freed += prune_profile(profile, cap, before, secondary)
+        except OSError as exc:
+            errorlog.record("build-cache", exc, path=str(profile))
     return freed

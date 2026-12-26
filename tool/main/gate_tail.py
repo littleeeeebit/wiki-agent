@@ -80,3 +80,54 @@ SUMMARY = re.compile(rf"^(?:=+ )?{_COUNT}(?:, {_COUNT})* in [\d.]+s(?: \(\d+:\d\
 def _counted(line: str) -> dict:
     """The failed and error counts of a pytest summary line."""
     return {kind.rstrip("s"): int(n) for n, kind in re.findall(r"(\d+) (failed|errors?)\b", line)}
+
+
+TAIL = 80          # lines of the gate's output kept on the spec
+
+_ERROR_ANCHOR = re.compile(
+    r"(?:^---- .+ stdout ----$|panicked at|^FAILED |^ERROR |^error(?:\[E\d+\])?:|"
+    r"Traceback \(most recent call last\)|AssertionError|fatal exception|HTTP\s*[45]\d\d)",
+    re.I,
+)
+
+
+def error_excerpt(lines: list[str], tail_lines: int) -> list[str]:
+    cutoff = len(lines) - tail_lines
+    anchors = [i for i in range(cutoff) if _ERROR_ANCHOR.search(lines[i])]
+    if not anchors:
+        return lines[-tail_lines:]
+    picked: list[str] = []
+    seen: set[int] = set()
+    budget = max(20, tail_lines // 2)
+    for idx in anchors:
+        start, end = max(0, idx - 1), min(cutoff, idx + 4)
+        for pos in range(start, end):
+            if pos not in seen:
+                seen.add(pos)
+                picked.append(lines[pos])
+                if len(picked) >= budget:
+                    break
+        if len(picked) >= budget:
+            break
+    keep_tail = max(20, tail_lines - len(picked))
+    return [*picked, "...", *lines[-keep_tail:]]
+
+
+def compared(baseline: dict, trees: tuple[Path, ...], ok: bool, code: int, tail: str, what: str) -> tuple[str, dict]:
+    """Compare the freeze, held-out checks and final gate against the same survey evidence."""
+    check = {"baseline": {"cmd": baseline["cmd"], "code": baseline["code"], "failures": baseline["failures"]}}
+    now = [] if ok else failures({"code": code, "tail": tail})
+    if now is None or not ok and not baseline["parsed"]:
+        return f"{what}이 실패했고, 실패한 검사를 이름으로 가리지 못해 시작 전부터 있던 실패인지 알 수 없다", \
+            {**check, "unparsed": True}
+    new, old = sorted(set(now) - set(baseline["failures"])), sorted(set(now) & set(baseline["failures"]))
+    check.update(new=new, pre_existing=old, code=code)
+    if new:
+        return f"새 실패: {', '.join(new[:10])}", check
+    if not ok and code != baseline["code"]:
+        # Named old failures excuse only the same failing run: another exit code means something else failed too.
+        return f"{what}이 {code} 로 끝났다 — 기준 게이트는 {baseline['code']} 였다", check
+    if not ok and (odd := unexplained(tail, baseline.get("tail") or "", trees)):
+        # A name extracted is not a run explained: a wrapper's own error beside an old failing test is new.
+        return f"{what}의 실패 줄이 기준 게이트 출력에 없다: " + " · ".join(odd[:5]), {**check, "unexplained": odd[:10]}
+    return "", check

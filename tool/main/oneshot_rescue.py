@@ -15,7 +15,7 @@ from fastapi import APIRouter, HTTPException, Query
 from pydantic import BaseModel, ConfigDict
 
 from . import (adapter_file, oneshot, oneshot_build, oneshot_contract, oneshot_publish, oneshot_sheet, oneshot_slice,
-               oneshot_spec, oneshot_switch, oneshot_worktree_env as provision, specs, work)
+               oneshot_spec, oneshot_storage, oneshot_switch, oneshot_worktree_env as provision, specs, work)
 from .query import _lock as work_lock, hold
 
 router = APIRouter()
@@ -410,8 +410,12 @@ def discard_checkpoint(root, tree, plan, head, branched):
                 or staged.intersection(git(tree, *diff, plan["checkpoint"]).split("\0"))):
             raise ValueError(f"복구용 파일과 다른 변경이 있습니다 — {tree}")
         args.append("--force")
-    work.forget(tree)
-    git(root, *args, str(tree))
+    release = hold(work._busy, work_lock, str(tree), "작업트리가 사용 중입니다", kind="turn")
+    try:
+        work.drop_sessions(tree)
+        git(root, *args, str(tree))
+    finally:
+        release()
     if branched:
         git(root, "update-ref", "-d", f"refs/heads/{BRANCH}", head)
 
@@ -549,6 +553,7 @@ def cut(spec, root, plan, body):
         if body.commit_dirty and plan["warnings"]["dirty"]:
             plan["head"] = commit_changes(tree, plan)
         migrate(spec, root, plan, body)
+        oneshot_storage.retire_caches(specs, root, tree)
     except (ValueError, OSError, RuntimeError, subprocess.SubprocessError) as exc:
         raise HTTPException(409, str(exc)) from exc
     finally:

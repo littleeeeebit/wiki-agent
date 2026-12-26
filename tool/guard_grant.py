@@ -14,6 +14,7 @@ row at a time cost more than the accidents it caught.
 
 from __future__ import annotations
 
+from contextlib import suppress
 from dataclasses import dataclass
 import json
 import os
@@ -24,7 +25,7 @@ import tempfile
 
 from common import is_junction, layout  # noqa: F401 -- `guard_git.common_dir` reads `layout` from here
 from guard import contained, real_path
-from common.paths import RAW
+from common.paths import RAW, shared_runtime_dir
 
 
 @dataclass
@@ -226,6 +227,13 @@ def run_folder(repo: str) -> Path:
     return old if old.is_dir() and not new.exists() else new
 
 
+def run_repo(spec, main):
+    repo = spec.get("repo") or main.name
+    if spec.get("oneshot") and isinstance(repo, str) and repo not in (".", "..") and Path(repo).name == repo:
+        return repo
+    return None
+
+
 def measure_agent(cwd: Path) -> Path | None:
     """The run's `measure-app\\agent` for the oneshot checkout `cwd`, or `None` outside one."""
 
@@ -233,7 +241,8 @@ def measure_agent(cwd: Path) -> Path | None:
     if found is None:
         return None
     top, gitdir, _, main = found
-    return run_folder(main.name) / "measure-app" / "agent" if task_spec(top, gitdir, main).get("oneshot") else None
+    repo = run_repo(task_spec(top, gitdir, main), main)
+    return run_folder(repo) / "measure-app" / "agent" if repo else None
 
 
 def live(spec: dict) -> bool:
@@ -259,8 +268,10 @@ def grant(cwd: Path, payload: dict) -> Grant | None:
         return None
     spec = task_spec(top, gitdir, main)
     roots = [plan_root(top, spec) or top, *temps()]
-    if spec.get("oneshot") and os.environ.get("WIKI_AGENT_ROLE") == "build":
-        roots.append(run_folder(main.name) / "measure-app" / "agent")   # where its own launches keep their data
+    if os.environ.get("WIKI_AGENT_ROLE") == "build" and (repo := run_repo(spec, main)):
+        with suppress(ValueError, OSError):
+            roots.append(shared_runtime_dir(repo))
+        roots.append(run_folder(repo) / "measure-app" / "agent")
     if payload.get("transcript_path"):
         roots.append(Path(str(payload["transcript_path"])).parent / "memory")
     remotes = remote_hosts(common)

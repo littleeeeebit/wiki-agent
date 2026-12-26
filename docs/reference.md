@@ -62,7 +62,7 @@ python tool/trigger_audit.py raw/census-<name>.jsonl --project ~/PycharmProjects
   for Langfuse traces; missing keys or an unreachable server skip tracing
   without failing answers (`tool/main/tracing.py`).
 - Run `lint --check` (hub rules, doc links, wiring drift, encoding, pipeline
-  boundaries, `.cmd` ASCII, `laya/` isolation, `.omm/` shape) and
+  boundaries, `.cmd` ASCII, `.omm/` shape) and
   `apply --check` for Claude and Codex (see [`docs/hooks-setup.md`](hooks-setup.md)).
 - Public-copy withheld grounds (`sources_withheld: true`) are specified in
   [`SCHEMA.md`](../SCHEMA.md#grounds-in-the-public-copy) and

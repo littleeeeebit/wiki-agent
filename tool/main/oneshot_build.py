@@ -16,7 +16,6 @@ import posixpath
 import re
 import shlex
 import shutil
-import stat
 import subprocess
 import threading
 import time
@@ -39,7 +38,7 @@ from . import oneshot_omm_triage as triage
 from . import omm_header, oneshot_dev_session
 from . import (connect, oneshot, oneshot_android, oneshot_calls, oneshot_escalate, oneshot_fake, oneshot_gate_failure,
                oneshot_logs, oneshot_lost, oneshot_fix, oneshot_merge, oneshot_needs, oneshot_owner_data,
-               oneshot_pins, oneshot_slice, oneshot_spec, oneshot_stop_policy, oneshot_switch,
+               oneshot_pins, oneshot_runtime, oneshot_slice, oneshot_spec, oneshot_storage, oneshot_stop_policy, oneshot_switch,
                oneshot_worktree_env as provision, runtime, specs, work)
 from . import oneshot_measure_plan as measure_plan
 from . import oneshot_measure_scope
@@ -602,7 +601,8 @@ def built_env(spec: dict) -> dict | None:
     kinds, since several kinds' gate builds the Android app on the core; else the server's own. Either has the
     owner's secrets for the outside calls."""
 
-    return oneshot_needs.gate_env(spec, oneshot_android.build_env() if "android" in kinds_of(spec["oneshot"]) else None)
+    env = oneshot_needs.gate_env(spec, oneshot_android.build_env() if "android" in kinds_of(spec["oneshot"]) else None)
+    return {**(os.environ if env is None else env), **oneshot_runtime.shared_env(spec.get("repo"))}
 
 
 def smoke_input_changed(spec: dict, escalation: dict) -> bool:
@@ -1987,6 +1987,7 @@ def start_fix(repo: str, sid: str) -> bool:
                 raise ValueError(why)
             if oneshot_fix.checkout(specs.sh, root, s) != s["base"]:
                 raise ValueError(f"{s['branch']} HEAD ≠ {s['base']}")
+            oneshot_storage.handoff(specs, root, Path(s["worktree"]))
             target_stage = "tests" if s.get("stage") == "tests" else "build"
             spec = oneshot_spec.saved(repo, oneshot={"working": target_stage})
             text = tests_text(spec) if target_stage == "tests" else build_text(spec)
@@ -2363,17 +2364,18 @@ def cut_slice(repo: str, spec: dict, sid: str) -> str:
                                               for x in spec["oneshot"].get("slices") or []]})
     if why := _materialize(s, repo_path, branch, worktree, base):
         return why
-    why = _hydrate_new(worktree)
+    why = _hydrate_new(repo_path, worktree)
     if why and not s.get("stage"):
         # The branch exists now. Resume retries provisioning in the slice's first tests turn.
         oneshot_spec.slice_store(repo, sid).put(stage="tests")
     return why
 
 
-def _hydrate_new(tree: Path) -> str:
+def _hydrate_new(repo_path: Path, tree: Path) -> str:
     try:
         release = hold(work._busy, work_lock, str(tree), "작업트리를 다른 턴이 쓰고 있다", kind="turn")
         try:
+            oneshot_storage.handoff(specs, repo_path, tree)
             provision.hydrate(tree)
         finally:
             release()
@@ -2500,7 +2502,7 @@ def unlock_screen(repo: str, spec: dict, main: str) -> bool:
             return _screen_stop(repo, o, f"화면 브랜치를 만들지 못했다 — {exc}")
     screen = oneshot_slice.screen_record(spec)
     screen.update(branch=branch, base=main, head=main, synced=main)
-    why = _hydrate_new(tree)
+    why = _hydrate_new(repo_path, tree)
     stop = {"reason": "block", "state": "split", "detail": why} if why else None
     oneshot_spec.saved(repo, worktree=str(tree), branch=branch, oneshot={
         "screen": screen, "stage": "split", "active_slice": "", "working": None if stop else "split", "stopped": stop})
@@ -2942,7 +2944,7 @@ def finish_fix(repo, fix, commit):
     resume_paused(repo, fix["resume_slice"])
 
 
-def _cleanup(repo: str, s: dict, commit: str) -> list[str]:
+def _cleanup(repo: str, s: dict, commit: str, *, sync_base=True) -> list[str]:
     """Fast-forward local `main` to `origin/main`, then remove the slice's worktree and its local branch, and its
     remote branch only while its tree is the merged commit's — the Review Loop's own cleanup rule. Idempotent and
     re-runnable: every step checks before doing, and a failure is a note, never a force."""
@@ -2952,8 +2954,8 @@ def _cleanup(repo: str, s: dict, commit: str) -> list[str]:
     except Exception as exc:   # noqa: BLE001 — the cleanup note names it; nothing forced
         return [f"저장소 자리를 찾지 못했다 — {type(exc).__name__}: {exc}"]
     notes: list[str] = []
-    for step in (lambda: _forward(repo_path, "main"), lambda: _drop_worktree(repo_path, s),
-                 lambda: _drop_branch(repo_path, s, commit)):
+    for step in (lambda: _forward(repo_path, "main") if sync_base else [], lambda: _drop_worktree(repo_path, s, repo),
+                 lambda: _drop_branch(repo_path, s, commit, remote=sync_base)):
         try:
             notes += step()
         except (OSError, subprocess.SubprocessError) as exc:
@@ -2995,41 +2997,9 @@ def _forward(repo_path: Path, base: str) -> list[str]:
     return [] if not done.returncode else [f"로컬 `{base}` 를 앞으로 옮기지 못했다 — {specs.said(done)}"]
 
 
-def _remove_long_path_tree(repo_path: Path, worktree: str) -> bool:
-    if os.name != "nt":
-        return False
-    resolved = Path(worktree).resolve()
-    if not resolved.is_dir() or resolved.parent != worktree_home(repo_path).resolve():
-        return False
-    st = specs.status(resolved)
-    if st.returncode != 0 or st.stdout.strip():
-        return False
-
-    def _clear_ro(func, target, _exc):
-        os.chmod(target, stat.S_IWRITE)
-        func(target)
-
-    shutil.rmtree("\\\\?\\" + str(resolved), onexc=_clear_ro)
-    return not Path(worktree).exists()
-
-
-def _try_git_remove(repo_path: Path, worktree: str) -> str:
-    gone = specs.sh(["git", "worktree", "remove", worktree], repo_path, 120)
-    if gone.returncode and Path(worktree).is_dir() and "contains modified or untracked files" in (gone.stderr or ""):
-        st = specs.status(Path(worktree))
-        if st.returncode == 0 and not st.stdout.strip():
-            gone = specs.sh(["git", "worktree", "remove", "--force", worktree], repo_path, 120)
-    if not (gone.returncode and Path(worktree).is_dir()):
-        return ""
-    said = (gone.stderr or "") + (gone.stdout or "")
-    if ("Filename too long" in said or "failed to delete" in said) and _remove_long_path_tree(repo_path, worktree):
-        return ""
-    return f"조각 작업트리를 지우지 못했다 — {specs.said(gone)}"
-
-
-def _drop_worktree(repo_path: Path, s: dict) -> list[str]:
+def _drop_worktree(repo_path: Path, s: dict, repo: str = "") -> list[str]:
     worktree, notes = s.get("worktree") or "", []
-    if worktree and Path(worktree).is_dir():
+    if worktree:
         try:
             release = hold(work._busy, work_lock, worktree, "작업트리를 다른 턴이 쓰고 있다", kind="turn")
         except HTTPException as exc:
@@ -3039,20 +3009,17 @@ def _drop_worktree(repo_path: Path, s: dict) -> list[str]:
                 work.drop_sessions(Path(worktree))
             except (OSError, RuntimeError) as exc:
                 return [f"조각 작업트리 세션을 정리하지 못해 작업트리를 남긴다 — {exc}"]
-            if note := _try_git_remove(repo_path, worktree):
+            if Path(worktree).exists() and (note := oneshot_storage.remove_checkout(specs, repo_path, Path(worktree), s)):
                 notes.append(note)
         finally:
             release()
-    elif worktree:
-        try:
-            work.drop_sessions(Path(worktree))
-        except (OSError, RuntimeError) as exc:
-            notes.append(f"사라진 조각 작업트리 세션을 정리하지 못했다 — {exc}")
     specs.sh(["git", "worktree", "prune"], repo_path, 60)
+    if repo and not notes and (not worktree or not Path(worktree).exists()):
+        notes += oneshot_storage.reclaim(oneshot.folder, repo, s, oneshot_dev_session.sessions, oneshot_storage.RUNNING)
     return notes
 
 
-def _drop_branch(repo_path: Path, s: dict, commit: str) -> list[str]:
+def _drop_branch(repo_path: Path, s: dict, commit: str, *, remote: bool = True) -> list[str]:
     branch = s.get("branch") or ""
     if not branch:
         return []
@@ -3061,18 +3028,20 @@ def _drop_branch(repo_path: Path, s: dict, commit: str) -> list[str]:
     head = specs.sh(["git", "rev-parse", "--verify", "--quiet", f"refs/heads/{branch}"], repo_path, 30)
     notes = []
     if not head.returncode:
-        if head.stdout.strip() != (s.get("head") or head.stdout.strip()):
+        if head.stdout.strip() != s.get("head"):
             return [f"조각 브랜치 `{branch}` 에 새 커밋 — 남긴다"]
         done = specs.sh(["git", "update-ref", "-d", f"refs/heads/{branch}", head.stdout.strip()], repo_path, 60)
         if done.returncode:
             notes.append(f"조각 브랜치 `{branch}` 를 지우지 못했다 — {specs.said(done)}")
+    if not remote:
+        return notes
     if not (s.get("pr") or {}).get("number"):
         if not s.get("resume_slice"):
             return notes
-        remote = specs.sh(["git", "ls-remote", "--heads", "origin", f"refs/heads/{branch}"], repo_path, 60)
-        if remote.returncode:
-            return notes + [f"원격 브랜치 `{branch}` 를 확인하지 못했다 — {specs.said(remote)}"]
-        if not remote.stdout.strip():
+        found = specs.sh(["git", "ls-remote", "--heads", "origin", f"refs/heads/{branch}"], repo_path, 60)
+        if found.returncode:
+            return notes + [f"원격 브랜치 `{branch}` 를 확인하지 못했다 — {specs.said(found)}"]
+        if not found.stdout.strip():
             return notes
     return notes + _remote_deleted(repo_path, branch, s.get("head") or "", commit)
 
@@ -3150,8 +3119,23 @@ def reconcile(repo: str) -> None:
         raw = oneshot_spec.raw(repo)
     except HTTPException:
         return
+    rows = oneshot_slice.lanes(raw.get("oneshot") or {})
+    for s in oneshot_storage.pending(specs, repo, rows, oneshot.folder, oneshot_dev_session.sessions):
+        if not _merge_live(repo, s["id"]):
+            _retry_cleanup(repo, s)
     for s in _waiting(raw, repo):
         _settle_slice(repo, raw, s)
+
+
+def _retry_cleanup(repo, row):
+    key = "fixes" if row.get("resume_slice") else "slices"
+    notes = _cleanup(repo, row, (row.get("merge") or {}).get("commit", ""), sync_base=False)
+    if notes == (row.get("cleanup") or []):
+        return
+    with oneshot._lock, oneshot_slice.at(""):
+        rows = oneshot_spec.raw(repo)["oneshot"].get(key) or []
+        if row in rows:
+            oneshot_spec.saved(repo, oneshot={key: [{**s, "cleanup": notes} if s == row else s for s in rows]})
 
 
 def recover_fix(repo, s):

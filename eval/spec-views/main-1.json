@@ -24,7 +24,7 @@
           "path": "tool/test_specs.py"
         }
       ],
-      "gate": "python -m ruff check tool laya && python tool/lint.py --check && python tool/debt.py check && python -m pytest tool -n 2 && python -m pytest laya -n 0",
+      "gate": "python -m ruff check tool && python tool/lint.py --check && python tool/debt.py check && python -m pytest tool -n 2",
       "spec_version": 1,
       "spec_digest": "aef5887422ef39f225c927a6b20edc0d928d80aab6d2af321f36199ef8241c8b",
       "select": [
@@ -95,7 +95,7 @@
           "path": "tool/test_planning.py"
         }
       ],
-      "gate": "python -m ruff check tool laya && python tool/lint.py --check && python tool/debt.py check && python -m pytest tool -n 2 && python -m pytest laya -n 0",
+      "gate": "python -m ruff check tool && python tool/lint.py --check && python tool/debt.py check && python -m pytest tool -n 2",
       "spec_version": 1,
       "spec_digest": "4fdda7784d662df39164dea8d04dca6356f19def02e8894a8f2cc2e07c320c68",
       "select": [
@@ -217,7 +217,7 @@
           "path": "tool/test_specs.py"
         }
       ],
-      "gate": "python -m ruff check tool laya && python tool/lint.py --check && python tool/debt.py check && python -m pytest tool -n 2 && python -m pytest laya -n 0",
+      "gate": "python -m ruff check tool && python tool/lint.py --check && python tool/debt.py check && python -m pytest tool -n 2",
       "spec_version": 1,
       "spec_digest": "fa7392f63eb1fbf920bccaf6e609644f827b41807f86cee0546248ae319be8bd",
       "select": [
@@ -248,7 +248,7 @@
           "path": "tool/test_loop_progress.py"
         }
       ],
-      "gate": "python -m ruff check tool laya && python tool/lint.py --check && python tool/debt.py check && python -m pytest tool -n 2 && python -m pytest laya -n 0",
+      "gate": "python -m ruff check tool && python tool/lint.py --check && python tool/debt.py check && python -m pytest tool -n 2",
       "spec_version": 1,
       "spec_digest": "e1b7f4021b61f7bbf0331297d30a2bbb5c376eef633ed70d2255d6d3a37447f6",
       "select": [
@@ -284,7 +284,7 @@
           "path": "tool/test_connect.py"
         }
       ],
-      "gate": "python -m ruff check tool laya && python tool/lint.py --check && python tool/debt.py check && python -m pytest tool -n 2 && python -m pytest laya -n 0",
+      "gate": "python -m ruff check tool && python tool/lint.py --check && python tool/debt.py check && python -m pytest tool -n 2",
       "spec_version": 1,
       "spec_digest": "a91ecb68ae63d5937a69e65ea0a13e711577f76b899625162a954c4afe097c7e",
       "select": [

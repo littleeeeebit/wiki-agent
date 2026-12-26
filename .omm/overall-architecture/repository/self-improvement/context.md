@@ -1,0 +1,1 @@
+docs/self-improvement.md defines the wiki-improvement/1 experiment contract, soft_caps semantics for native CLI roles, frozen merged-PR replay setup, and separation between hub and project experiment scopes.

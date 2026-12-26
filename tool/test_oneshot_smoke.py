@@ -97,15 +97,30 @@ def test_a_smoke_step_profiles_under_the_queue_grant(tmp_path, monkeypatch):
         return contextlib.nullcontext(SimpleNamespace(bounded=False))
 
     monkeypatch.setattr(smoke.gpu_profile, "watch", watch)
-    monkeypatch.setattr(smoke.specs, "gate", lambda *a, **k: (0, "", ""))
+    monkeypatch.setenv("ONESHOT_RUNTIME_ROOT", str(tmp_path / "shared"))
+
+    def gate(command, *args, **kwargs):
+        assert kwargs["env"]["ONESHOT_SHARED_RUNTIME"] == str(tmp_path / "shared/budget")
+        assert (tmp_path / "shared/budget").as_posix() in command
+        return 0, "", ""
+
+    monkeypatch.setattr(smoke.specs, "gate", gate)
     monkeypatch.setattr(smoke.specs, "note", lambda *a, **k: None)
     monkeypatch.setattr(smoke.oneshot_build, "run_as", lambda command, o, path: command)
     holder, tree = SimpleNamespace(name="grant"), tmp_path / "tree"
     tree.mkdir()
-    assert smoke.step(tree, None, {}, {"APP_MODE": "1"}, {}, threading.Event(), "input", "cut {out}",
+    assert smoke.step(tree, None, {}, {"APP_MODE": "1"}, {}, threading.Event(), "input", "cut {out} {runtime}",
                       tmp_path / "out", {}, 1, ("budget", "smoke.input", "head", {"ram_gb": 5}),
                       holder=holder) == ""
     assert seen["holder"] is holder and seen["resources"] == {"ram_gb": 5}
+
+    def unscoped(command, *args, **kwargs):
+        assert "ONESHOT_SHARED_RUNTIME" not in kwargs["env"]
+        return 0, "", ""
+
+    monkeypatch.setattr(smoke.specs, "gate", unscoped)
+    assert smoke.step(tree, None, {}, {}, {}, threading.Event(), "input", "cut {out}",
+                      tmp_path / "unscoped", {}, 1) == ""
 
 
 def test_smoke_stages_hold_their_queue_grant_while_they_profile(tmp_path, monkeypatch):

@@ -1,0 +1,12 @@
+graph TD
+controller["Experiment controller\ntool/improvement.py"]
+native-host["Native CLI role host\ntool/improvement_host.py"]
+replay["Frozen PR replay\ntool/improvement_replay.py"]
+evaluator["Task-command evaluator\ntool/improvement_evaluate.py"]
+refactor-profile["Refactor competition profile\ntool/refactor_profile.py"]
+refactor-profile -->|"Prepares and drives refactor runs"| controller
+controller -->|"Invokes propose and critic turns"| native-host
+controller -->|"Evaluates CLI replay splits"| replay
+controller -->|"Runs task-command evaluations"| evaluator
+replay -->|"Calls isolated CLI turns"| native-host
+evaluator -->|"Executes preserve, shrink, gate"| refactor-profile

@@ -1,1 +1,1 @@
-Document-link checks cover hub pages, skills, root Markdown and immediate docs/*.md files. CMD and Laya source checks use tracked files in Git checkouts. OMM checks inspect saved files; they do not generate architecture or establish runtime relationships.
+Document-link checks cover hub pages, skills, root Markdown and immediate docs/*.md files. CMD source checks use tracked files in Git checkouts. OMM checks inspect saved files; they do not generate architecture or establish runtime relationships.

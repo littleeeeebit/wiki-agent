@@ -30,7 +30,7 @@
       "The startLoops call in Review.tsx (the claude-cloud restart): it gets no new argument"
     ],
     "done": [
-      "python -m ruff check tool laya",
+      "python -m ruff check tool",
       "test_a_pr_adopted_from_github_repairs_on_the_work_model_the_screen_chose exists and passes. It checks three things: after POST /api/loops with a choice, the spec of a newly adopted PR has cell equal to that choice; the repair turn opens work.session with that model, effort and fast; and when the loop is started again with a different choice, an already-set cell does not change",
       "The same test fails on main before the fix, because cell stays empty",
       "Starting a loop with no choice or an empty choice (model empty) leaves an existing spec's cell as it is and creates no new cell, and a test checks this",
@@ -91,7 +91,7 @@
       "The startLoops call in Review.tsx (the claude-cloud restart): it gets no new argument"
     ],
     "done": [
-      "python -m ruff check tool laya",
+      "python -m ruff check tool",
       "test_a_pr_adopted_from_github_repairs_on_the_work_model_the_screen_chose exists and passes. It checks three things: after POST /api/loops with a choice, the spec of a newly adopted PR has cell equal to that choice; the repair turn opens work.session with that model, effort and fast; and when the loop is started again with a different choice, an already-set cell does not change",
       "The same test fails on main before the fix, because cell stays empty",
       "Starting a loop with no choice or an empty choice (model empty) leaves an existing spec's cell as it is and creates no new cell, and a test checks this",
@@ -354,7 +354,7 @@
         ],
         "verify": [
           {
-            "item": "python -m ruff check tool laya",
+            "item": "python -m ruff check tool",
             "expected": "No findings"
           },
           {

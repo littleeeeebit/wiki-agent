@@ -36,7 +36,7 @@ from fastapi.exceptions import RequestValidationError
 
 import translate
 import agent
-from common import errorlog, process
+from common import errorlog, process, temp_reclaim
 from common import settings as settings_file
 
 from . import architecture, channels, connect, improvements, loop, mobile, oneshot, oneshot_android, oneshot_critique, oneshot_front, oneshot_needs, oneshot_pc, oneshot_phone, oneshot_research, oneshot_spec, oneshot_stuck, oneshot_switch, planning, powershell, query, recovery, refactor, refactor_api, release_api, runtime, specs, suite, survey, update, verification, wiring, work
@@ -44,7 +44,7 @@ from .runtime import server_owner
 from . import onboarding
 from . import (maintenance_intake, oneshot_budget, oneshot_chapters, oneshot_confirm, oneshot_dev_session, oneshot_dev_ui, oneshot_discard,
                oneshot_fake_api, oneshot_measure, oneshot_pre_measure, oneshot_rescue, oneshot_review, oneshot_tell, oneshot_ui,
-               orphan_links, repo_tools, system_resources, ui_improve, verify_main)
+               orphan_links, repo_tools, system_resources, ui_improve, ui_roles, verify_main)
 from . import ui_adopt, ui_candidates, ui_compose, ui_hand, ui_live, ui_refine, ui_steps, ui_variants  # noqa: F401 — register routes
 
 # On Windows `mimetypes` reads the registry, where `.js` is commonly
@@ -57,6 +57,7 @@ mimetypes.add_type("application/json", ".json")
 
 ROOT = channels.WIKI
 agent.guard.catalog = channels.fallback_seen
+ui_roles.provider_ready = lambda model: oneshot_switch.provider_ready(model)
 DIST = ROOT / "web" / "dist"
 SCREEN_BUILDING = ("<!doctype html><meta charset=utf-8><meta http-equiv=refresh content=3>"
                    "<title>wiki-agent</title><body style='font:14px system-ui;padding:24px;background:#14161a;"
@@ -76,6 +77,7 @@ async def lifespan(application: FastAPI):
         from agent import recover_antigravity_acls
         if failure := recover_antigravity_acls():
             errorlog.record("antigravity-acl-recovery", RuntimeError(failure))
+        temp_reclaim.startup()
         onboarding.desktop_migrate.resume_import(onboarding.DATA)
         runtime.stopping.clear()
         work.feed.done = False

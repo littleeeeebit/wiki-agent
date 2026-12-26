@@ -36,7 +36,7 @@ import verify
 import debt
 import external_apps
 import gate_resources
-from common import errorlog, indexes, masked, process, python_environment, shell, swap, worktree_home
+from common import errorlog, indexes, masked, process, python_environment, shell, swap, temp_reclaim, worktree_home
 from common.answer_blocks import asks, blocks, shape as _shape
 from common.paths import RAW
 from session_state import active_page, decisions, plans, steps_block
@@ -45,6 +45,7 @@ from workspace import TASK, create, folder_for
 
 from . import channels, gate_eta, handoff, oneshot_slice, orphan_links, pr_text, prerequisite_review, query, repo_tools, review_contract, runtime, sweep, work
 from .chat_attachments import attachment_dir, refined, relocate, snapshot as attachment_snapshot, spec_note
+from .gate_tail import TAIL, error_excerpt
 from .pr_text import body_of
 from .decisions import extra_check, recommend, registered
 from .query import ROOT, _lock, current_repo, hold, project
@@ -53,7 +54,6 @@ SPECS = RAW / "specs"
 SPEC_PROMPT = (ROOT / "tool/prompts/work-spec.md").read_text(encoding="utf-8")
 
 GATE_SECONDS = verify.FINAL_SECONDS   # a ceiling only: a stuck gate is cut by silence (`runtime.IDLE_SECONDS`)
-TAIL = 80          # lines of the gate's output kept on the spec
 MAX_PLANS = 3      # materials for the candidates
 MAX_ROWS = 10
 MAX_PRS = 10
@@ -1380,18 +1380,12 @@ def gate(cmd: str, cwd: Path, halt: threading.Event, env: dict | None = None, *,
     Check cancellation and the deadline during and after it. The output shows no `hide` value; `log` keeps it."""
 
     env = python_environment(gate_resources.ACTIVE_ENV.get() if env is None else env)
-    if os.name == "nt":
-        # The Codex sandbox runs pytest as another Windows account with the same user
-        # name, so it shares `%TEMP%\pytest-of-<user>` and leaves links this account
-        # cannot read; pytest's cleanup then fails a gate whose tests all passed (rfg_rag #64).
-        scratch = Path(env.get("TEMP") or tempfile.gettempdir()) / "wiki-agent-gate"
-        scratch.mkdir(exist_ok=True)
-        env["TMPDIR"] = env["TEMP"] = env["TMP"] = str(scratch)
     direct = {k: v for k, v in dict(argv=argv, idle=idle, hide=hide, log=log, stalled=stalled, service=service,
                                     diagnostics=diagnostics, holder=holder).items() if v is not None}
     if extend_on_activity:
         direct["extend_on_activity"] = True
-    return runtime.gate(cmd, cwd, halt, env, GATE_SECONDS if timeout is None else timeout, owned_jobs, kill, **direct)
+    with temp_reclaim.gate(env, owned_jobs):
+        return runtime.gate(cmd, cwd, halt, env, GATE_SECONDS if timeout is None else timeout, owned_jobs, kill, **direct)
 
 
 def _judge_options(argv: list[str] | None, timeout: float | None, extend_on_activity: bool | None) -> dict:
@@ -1401,39 +1395,10 @@ def _judge_options(argv: list[str] | None, timeout: float | None, extend_on_acti
     return extra
 
 
-_ERROR_ANCHOR = re.compile(
-    r"(?:^---- .+ stdout ----$|panicked at|^FAILED |^ERROR |^error(?:\[E\d+\])?:|"
-    r"Traceback \(most recent call last\)|AssertionError|fatal exception|HTTP\s*[45]\d\d)",
-    re.I,
-)
-
-
-def _error_excerpt(lines: list[str], tail_lines: int) -> list[str]:
-    cutoff = len(lines) - tail_lines
-    anchors = [i for i in range(cutoff) if _ERROR_ANCHOR.search(lines[i])]
-    if not anchors:
-        return lines[-tail_lines:]
-    picked: list[str] = []
-    seen: set[int] = set()
-    budget = max(20, tail_lines // 2)
-    for idx in anchors:
-        start, end = max(0, idx - 1), min(cutoff, idx + 4)
-        for pos in range(start, end):
-            if pos not in seen:
-                seen.add(pos)
-                picked.append(lines[pos])
-                if len(picked) >= budget:
-                    break
-        if len(picked) >= budget:
-            break
-    keep_tail = max(20, tail_lines - len(picked))
-    return [*picked, "...", *lines[-keep_tail:]]
-
-
 def _judge_tail(out: str, cut: str, diag: dict, *, ok: bool = True) -> str:
     lines = out.splitlines()
     if len(lines) > TAIL:
-        lines = lines[-TAIL:] if ok else _error_excerpt(lines, TAIL)
+        lines = lines[-TAIL:] if ok else error_excerpt(lines, TAIL)
     if cut == runtime.STUCK and diag.get("processes"):
         lines.append("멈춘 시점 활성 프로세스(CPU/I/O 무진전): " + ", ".join(diag["processes"]))
     return "\n".join(lines)

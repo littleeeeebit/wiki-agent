@@ -6,7 +6,7 @@ import sys
 import threading
 from pathlib import Path
 
-from . import refactor, runtime
+from . import refactor, runtime, ui_roles
 
 
 class Worker(refactor.Worker):
@@ -45,11 +45,21 @@ class Worker(refactor.Worker):
             for key in ("calls", "tokens"):
                 self.budget.used[key] += child.budget.used[key] - child._counted[key]
                 child._counted[key] = child.budget.used[key]
+                for slot, counts in child.by_role.items():
+                    self.by_role[slot][key] += counts[key]
+                    counts[key] = 0
             self.unknown |= child.unknown
+
+    def spent(self) -> dict:
+        with self._child_lock:
+            return {**super().spent(), "by_role": ui_roles.totals(self.base.get("by_role", {}), self.by_role)}
 
     def live(self) -> dict | None:
         with self._child_lock:
-            return next((child.live() or {"phase": child.phase} for child in self._children), None) or super().live()
+            for child in self._children:
+                if live := child.live():
+                    return live
+            return super().live() or ({"phase": self._children[0].phase} if self._children else None)
 
     def cancel(self) -> None:
         super().cancel()

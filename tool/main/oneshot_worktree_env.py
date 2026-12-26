@@ -5,12 +5,18 @@ import json
 import os
 import shutil
 import subprocess
+import time
 import tomllib
+from contextlib import suppress
 from pathlib import Path
 
 import netcap
 from common import errorlog, process
 from common.build_cache import linked
+from common.file_lock import Pending, locked
+from common.paths import uv_cache
+from common.temp_reclaim import old
+from common.tree_cleanup import remove_tree
 from . import oneshot_runtime as runtime
 
 ADAPTER = ".wiki/adapter.toml"
@@ -156,12 +162,45 @@ def matching_npm(env):
         return False
 
 
+def clean_uv(cache):
+    cutoff = time.time() - 24 * 3600
+    try:
+        cache = cache.parent.resolve() / cache.name
+        if not cache.is_dir() or linked(cache) or cache.resolve() != cache or linked(cache / ".lock"):
+            return
+        with locked(cache / ".lock"):
+            for item in cache.glob(".tmp*"):
+                with suppress(OSError):
+                    if linked(item) or item.stat().st_mtime >= cutoff:
+                        continue
+                    if item.is_dir() and old(item, cutoff):
+                        remove_tree(item)
+                    elif item.is_file():
+                        item.unlink()
+    except (Pending, OSError):
+        return
+
+
+def uv_settings(env, settings):
+    cache = uv_cache()
+    if not cache.is_absolute():
+        cache = env.parent / cache
+    try:
+        clean_uv(cache)
+        volume = next((p for p in (cache, *cache.parents) if p.exists()), None)
+        if volume is not None and env.parent.stat().st_dev == volume.stat().st_dev:
+            settings.setdefault("UV_LINK_MODE", "hardlink")
+    except OSError:
+        pass
+
+
 def sync(env, offline):
     flags = ["--offline"] if offline else []
     settings = os.environ.copy()
     if not offline and (proxy := netcap.ensure()):
         settings.update(netcap.variables(proxy))
     if env.name == ".venv":
+        uv_settings(env, settings)
         settings["UV_PROJECT_ENVIRONMENT"] = str(env)
         args = ["uv", "sync", "--frozen", *flags, "--no-progress"]
     else:

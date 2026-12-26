@@ -255,7 +255,7 @@
   {
    "dialect": "posix",
    "source": "claude",
-   "command": "S=\"C:/Users/me/AppData/Local/Temp/claude/C--Users-me-PycharmProjects-wiki-agent/3161e665-ba83-41ce-98b2-0b9287426c86/scratchpad\"; sed -i 's/63 passed/62 passed/' \"$S/pr-absence.md\" && gh pr edit 151 --body-file \"$S/pr-absence.md\" >/dev/null && echo ok; cd /c/Users/me/PycharmProjects/wiki-agent && grep -n \"def pack\" -A30 laya/train.py | head -45",
+   "command": "S=\"C:/Users/me/AppData/Local/Temp/claude/C--Users-me-PycharmProjects-wiki-agent/3161e665-ba83-41ce-98b2-0b9287426c86/scratchpad\"; sed -i 's/63 passed/62 passed/' \"$S/pr-absence.md\" && gh pr edit 151 --body-file \"$S/pr-absence.md\" >/dev/null && echo ok; cd /c/Users/me/PycharmProjects/wiki-agent && grep -n \"def pack\" -A30 sample/train.py | head -45",
    "effects": [
     "read",
     "spawn(gh)",
@@ -286,7 +286,7 @@
   {
    "dialect": "posix",
    "source": "claude",
-   "command": "S=\"C:/Users/me/AppData/Local/Temp/claude/C--Users-me-PycharmProjects-wiki-agent/3161e665-ba83-41ce-98b2-0b9287426c86/scratchpad\"; sh \"$S/label-full.sh\" \"$S/label-aug2.log\" aug2 aug2.candidates.jsonl coverage:2:0.8; grep -a \"^{\\\"round\\|===\\|stopped\" \"$S/label-aug2.log\" | cut -c1-240; python -I -c \"\nimport json,collections\nc=collections.Counter(v for l in open(r'C:/Users/me/PycharmProjects/wiki-agent/laya/data/coverage/aug2.jsonl',encoding='utf-8') for v in json.loads(l)['expected'].values()); print(c)\"",
+   "command": "S=\"C:/Users/me/AppData/Local/Temp/claude/C--Users-me-PycharmProjects-wiki-agent/3161e665-ba83-41ce-98b2-0b9287426c86/scratchpad\"; sh \"$S/label-full.sh\" \"$S/label-aug2.log\" aug2 aug2.candidates.jsonl coverage:2:0.8; grep -a \"^{\\\"round\\|===\\|stopped\" \"$S/label-aug2.log\" | cut -c1-240; python -I -c \"\nimport json,collections\nc=collections.Counter(v for l in open(r'C:/Users/me/PycharmProjects/wiki-agent/sample/data/coverage/aug2.jsonl',encoding='utf-8') for v in json.loads(l)['expected'].values()); print(c)\"",
    "effects": [
     "read",
     "spawn(python)",
@@ -598,7 +598,7 @@
   {
    "dialect": "posix",
    "source": "claude",
-   "command": "cd \"/c/Users/Public/Documents/ESTsoft/CreatorTemp\" && for d in tmp*/; do [ -d \"$d/drive/MyDrive/laya\" ] && rm -rf \"$d\" && echo \"removed $d\"; done; cd /c/Users/me/PycharmProjects/wiki-agent && grep -n \"MICRO_BATCH\" docs/plans/laya/4-training.md",
+   "command": "cd \"/c/Users/Public/Documents/ESTsoft/CreatorTemp\" && for d in tmp*/; do [ -d \"$d/drive/MyDrive/sample\" ] && rm -rf \"$d\" && echo \"removed $d\"; done; cd /c/Users/me/PycharmProjects/wiki-agent && grep -n \"MICRO_BATCH\" docs/plans/sample/4-training.md",
    "effects": [
     "read",
     "top(`do`: a loop, function or trap the table does not model)",
@@ -724,13 +724,13 @@
   {
    "dialect": "posix",
    "source": "claude",
-   "command": "cd \"C:/Users/me/PycharmProjects/wiki-agent/laya\" && python -m pytest test_laya.py -q -p no:cacheprovider -o addopts=\"\" 2>&1 | tail -3; ruff check . 2>&1 | tail -1; python support.py widen train 0 2>&1 | tail -1; git stash push -q support.py && python -m pytest test_laya.py -q -p no:cacheprovider -o addopts=\"\" -k support_asks 2>&1 | grep -E \"^E .*Error\" | head -1; git stash pop -q; git status --short",
+   "command": "cd \"C:/Users/me/PycharmProjects/wiki-agent/sample\" && python -m pytest test_sample.py -q -p no:cacheprovider -o addopts=\"\" 2>&1 | tail -3; ruff check . 2>&1 | tail -1; python support.py widen train 0 2>&1 | tail -1; git stash push -q support.py && python -m pytest test_sample.py -q -p no:cacheprovider -o addopts=\"\" -k support_asks 2>&1 | grep -E \"^E .*Error\" | head -1; git stash pop -q; git status --short",
    "effects": [
     "read",
     "spawn(python)",
     "spawn(ruff)",
     "write(C:/Users/me/PycharmProjects/wiki-agent)",
-    "write(C:/Users/me/PycharmProjects/wiki-agent/laya/support.py)"
+    "write(C:/Users/me/PycharmProjects/wiki-agent/sample/support.py)"
    ]
   },
   {
@@ -848,7 +848,7 @@
   {
    "dialect": "posix",
    "source": "claude",
-   "command": "cd /c/Users/me/PycharmProjects/wiki-agent && git fetch -q && git log --oneline main..origin/main | head; git log --oneline -3 origin/main; grep -n \"def ask\\|Near\\|held\\|def main\\|asked\\|before\\b\" laya/joint.py; grep -n \"class Near\" -A25 laya/gate.py | head -40",
+   "command": "cd /c/Users/me/PycharmProjects/wiki-agent && git fetch -q && git log --oneline main..origin/main | head; git log --oneline -3 origin/main; grep -n \"def ask\\|Near\\|held\\|def main\\|asked\\|before\\b\" sample/joint.py; grep -n \"class Near\" -A25 sample/gate.py | head -40",
    "effects": [
     "read",
     "top(git fetch: a verb the table does not model)"
@@ -882,7 +882,7 @@
   {
    "dialect": "posix",
    "source": "claude",
-   "command": "cd /c/Users/me/PycharmProjects/wiki-agent-gen; python -m pytest laya tool/test_search.py -q -p no:cacheprovider 2>&1 | grep -E \"^E |FAILED|passed|failed\" | head -20",
+   "command": "cd /c/Users/me/PycharmProjects/wiki-agent-gen; python -m pytest sample tool/test_search.py -q -p no:cacheprovider 2>&1 | grep -E \"^E |FAILED|passed|failed\" | head -20",
    "effects": [
     "read",
     "spawn(python)"
@@ -921,7 +921,7 @@
   {
    "dialect": "posix",
    "source": "claude",
-   "command": "cd /c/Users/me/PycharmProjects/wiki-agent/laya/data && for k in route source useful conflict redirect coverage ask analysis progress repair; do [ -f $k/pilot1-train.candidates.jsonl ] && { echo \"exists $k\"; continue; }; mv $k/train.candidates.jsonl $k/pilot1-train.candidates.jsonl && printf \"%s %s\\n\" $k \"$(wc -l < $k/pilot1-train.candidates.jsonl)\"; done",
+   "command": "cd /c/Users/me/PycharmProjects/wiki-agent/sample/data && for k in route source useful conflict redirect coverage ask analysis progress repair; do [ -f $k/pilot1-train.candidates.jsonl ] && { echo \"exists $k\"; continue; }; mv $k/train.candidates.jsonl $k/pilot1-train.candidates.jsonl && printf \"%s %s\\n\" $k \"$(wc -l < $k/pilot1-train.candidates.jsonl)\"; done",
    "effects": [
     "read",
     "top(`do`: a loop, function or trap the table does not model)",
@@ -984,7 +984,7 @@
   {
    "dialect": "posix",
    "source": "claude",
-   "command": "cd /c/Users/me/PycharmProjects/wiki-agent; W=../wiki-agent-worktrees/laya-wiki; ls .wiki/laya*.md 2>/dev/null; mv $W/.wiki/laya*.md .wiki/; git worktree remove $W && git branch -D docs/laya-wiki; ls .wiki/*.md; python tool/repo_lint.py --repo . | tail -2; python tool/repo_graph.py --repo . 2>&1 | tail -3; python -c \"\nimport json;g=json.load(open('.wiki/graph.json',encoding='utf-8'))\ne=[x for x in g['edges'] if 'laya' in x['a'] and x['a'].startswith('.wiki')]; print(len(e)); [print(x) for x in e[:30]]; print(g['counts'], [o for o in g['orphans'] if 'laya' in o])\"",
+   "command": "cd /c/Users/me/PycharmProjects/wiki-agent; W=../wiki-agent-worktrees/sample-wiki; ls .wiki/sample*.md 2>/dev/null; mv $W/.wiki/sample*.md .wiki/; git worktree remove $W && git branch -D docs/sample-wiki; ls .wiki/*.md; python tool/repo_lint.py --repo . | tail -2; python tool/repo_graph.py --repo . 2>&1 | tail -3; python -c \"\nimport json;g=json.load(open('.wiki/graph.json',encoding='utf-8'))\ne=[x for x in g['edges'] if 'sample' in x['a'] and x['a'].startswith('.wiki')]; print(len(e)); [print(x) for x in e[:30]]; print(g['counts'], [o for o in g['orphans'] if 'sample' in o])\"",
    "effects": [
     "read",
     "spawn(python)",
@@ -997,7 +997,7 @@
   {
    "dialect": "posix",
    "source": "claude",
-   "command": "cd /c/Users/me/PycharmProjects/wiki-agent; python -m pytest laya -q -p no:cacheprovider 2>&1 | tail -1; ruff check laya tool/agent 2>&1 | tail -1; git diff --stat",
+   "command": "cd /c/Users/me/PycharmProjects/wiki-agent; python -m pytest sample -q -p no:cacheprovider 2>&1 | tail -1; ruff check sample tool/agent 2>&1 | tail -1; git diff --stat",
    "effects": [
     "read",
     "spawn(python)",
@@ -1007,7 +1007,7 @@
   {
    "dialect": "posix",
    "source": "claude",
-   "command": "cd C:/Users/me/PycharmProjects/wiki-agent && S=C:/Users/me/AppData/Local/Temp/claude/C--Users-me-PycharmProjects-wiki-agent/0948f81c-d3f2-48b1-8a23-2264519d7ec2/scratchpad; python web/tests/task_browser.py > $S/tb2.log 2>&1; echo \"task_browser $?\"; tail -1 $S/tb2.log | cut -c1-200; rm -f artifacts/refactor-survey.png; python -m ruff check tool laya | tail -1; python tool/lint.py --check > /dev/null 2>&1; echo \"lint $?\"; python tool/debt.py check --base main 2>&1 | tail -4",
+   "command": "cd C:/Users/me/PycharmProjects/wiki-agent && S=C:/Users/me/AppData/Local/Temp/claude/C--Users-me-PycharmProjects-wiki-agent/0948f81c-d3f2-48b1-8a23-2264519d7ec2/scratchpad; python web/tests/task_browser.py > $S/tb2.log 2>&1; echo \"task_browser $?\"; tail -1 $S/tb2.log | cut -c1-200; rm -f artifacts/refactor-survey.png; python -m ruff check tool | tail -1; python tool/lint.py --check > /dev/null 2>&1; echo \"lint $?\"; python tool/debt.py check --base main 2>&1 | tail -4",
    "effects": [
     "delete(C:/Users/me/PycharmProjects/wiki-agent/artifacts/refactor-survey.png)",
     "read",
@@ -1120,10 +1120,10 @@
   {
    "dialect": "posix",
    "source": "claude",
-   "command": "cd C:/Users/me/PycharmProjects/wiki-agent; T=$(mktemp -d); python -c \"import zipfile,sys; zipfile.ZipFile('laya/data/useful/colab-useful.zip').extractall(sys.argv[1])\" \"$T\"; cd \"$T\"; PYTHONIOENCODING=utf-8 /c/Users/me/PycharmProjects/wiki-agent/laya/.venv/Scripts/python -I -c \"\nimport sys; sys.path.insert(0, r'$T/laya')\nimport label, train, laya\nprint('DATA', label.DATA, 'laya pkg', laya.__file__[-30:])\nfor s in train.SPLITS:\n    p = label.DATA/'useful'/f'{s}.jsonl'\n    if p.exists():\n        rows = label.read(p); print(s, len(rows), sum(len(r['expected']) for r in rows))\nprint(sorted(train.PUBLISHED), train.MAX_LEN)\n\"; cd /; rm -rf \"$T\"",
+   "command": "cd C:/Users/me/PycharmProjects/wiki-agent; T=$(mktemp -d); python -c \"import zipfile,sys; zipfile.ZipFile('sample/data/useful/colab-useful.zip').extractall(sys.argv[1])\" \"$T\"; cd \"$T\"; PYTHONIOENCODING=utf-8 /c/Users/me/PycharmProjects/wiki-agent/sample/.venv/Scripts/python -I -c \"\nimport sys; sys.path.insert(0, r'$T/sample')\nimport label, train, sample\nprint('DATA', label.DATA, 'sample pkg', sample.__file__[-30:])\nfor s in train.SPLITS:\n    p = label.DATA/'useful'/f'{s}.jsonl'\n    if p.exists():\n        rows = label.read(p); print(s, len(rows), sum(len(r['expected']) for r in rows))\nprint(sorted(train.PUBLISHED), train.MAX_LEN)\n\"; cd /; rm -rf \"$T\"",
    "effects": [
     "read",
-    "spawn(c:/users/me/pycharmprojects/wiki-agent/laya/.venv/scripts/python)",
+    "spawn(c:/users/me/pycharmprojects/wiki-agent/sample/.venv/scripts/python)",
     "spawn(mktemp)",
     "spawn(python)",
     "top(variable in a delete path)"
@@ -1225,7 +1225,7 @@
   {
    "dialect": "posix",
    "source": "claude",
-   "command": "for a in \"--picks\" \"--picks joint\" '--picks \"\"' \"--picks ,\"  \"--picks --bad.zip\" \"--picks a.zip,,b.zip\"; do echo \"[$a]\"; eval python train.py pack $a 2>&1 | tail -n 1 | cut -c1-50; done; python train.py pack --picks a.zip,b.zip joint | tail -n 1; python -m pytest test_laya.py -q -x -k \"joint or pack\" && ruff check .",
+   "command": "for a in \"--picks\" \"--picks joint\" '--picks \"\"' \"--picks ,\"  \"--picks --bad.zip\" \"--picks a.zip,,b.zip\"; do echo \"[$a]\"; eval python train.py pack $a 2>&1 | tail -n 1 | cut -c1-50; done; python train.py pack --picks a.zip,b.zip joint | tail -n 1; python -m pytest test_sample.py -q -x -k \"joint or pack\" && ruff check .",
    "effects": [
     "read",
     "spawn(python)",
@@ -1369,7 +1369,7 @@
   {
    "dialect": "posix",
    "source": "claude",
-   "command": "git check-ignore -v data/joint/picks.jsonl; mv -n data/joint/picks.jsonl data/joint/picks-validation.jsonl && ls data/joint; ruff check . && ruff format --check joint.py support.py train.py test_laya.py; cd .. && grep -n \"picks\" docs/plans/laya/4-training.md | head -20",
+   "command": "git check-ignore -v data/joint/picks.jsonl; mv -n data/joint/picks.jsonl data/joint/picks-validation.jsonl && ls data/joint; ruff check . && ruff format --check joint.py support.py train.py test_sample.py; cd .. && grep -n \"picks\" docs/plans/sample/4-training.md | head -20",
    "effects": [
     "delete(C:/Users/me/PycharmProjects/wiki-agent/data/joint/picks.jsonl)",
     "read",
@@ -1457,7 +1457,7 @@
   {
    "dialect": "posix",
    "source": "claude",
-   "command": "git fetch origin --prune -q && git pull --ff-only -q && git log --oneline -1 && echo tree: $(git rev-parse fix/laya-refusal^{tree}) $(git rev-parse 556d2a1^{tree}) && git -C ../wiki-agent-refusal status --porcelain | head && git worktree remove ../wiki-agent-refusal && git branch -D fix/laya-refusal && git branch -r | grep refusal; git push origin --delete fix/laya-refusal 2>&1 | tail -1; git worktree list; git branch",
+   "command": "git fetch origin --prune -q && git pull --ff-only -q && git log --oneline -1 && echo tree: $(git rev-parse fix/sample-refusal^{tree}) $(git rev-parse 556d2a1^{tree}) && git -C ../wiki-agent-refusal status --porcelain | head && git worktree remove ../wiki-agent-refusal && git branch -D fix/sample-refusal && git branch -r | grep refusal; git push origin --delete fix/sample-refusal 2>&1 | tail -1; git worktree list; git branch",
    "effects": [
     "read",
     "top(git fetch: a verb the table does not model)",
@@ -1686,7 +1686,7 @@
   {
    "dialect": "posix",
    "source": "claude",
-   "command": "python -m ruff check tool laya && python tool/lint.py --check > \"$TEMP/lint.log\" 2>&1; echo lint=$?; tail -2 \"$TEMP/lint.log\"; python tool/debt.py check 2>&1 | tail -4; cd web && npx tsc -b 2>&1 | tail -3; echo tsc=$?; npx oxlint src/components/Refactor.tsx 2>&1 | tail -2",
+   "command": "python -m ruff check tool && python tool/lint.py --check > \"$TEMP/lint.log\" 2>&1; echo lint=$?; tail -2 \"$TEMP/lint.log\"; python tool/debt.py check 2>&1 | tail -4; cd web && npx tsc -b 2>&1 | tail -3; echo tsc=$?; npx oxlint src/components/Refactor.tsx 2>&1 | tail -2",
    "effects": [
     "read",
     "spawn(npx)",
@@ -1697,7 +1697,7 @@
   {
    "dialect": "posix",
    "source": "claude",
-   "command": "python -m ruff check tool laya && python tool/lint.py --check > \"$TEMP/lint.log\" 2>&1; echo lint=$?; tail -3 \"$TEMP/lint.log\"; python tool/debt.py check 2>&1 | tail -6; cd web && npx tsc --noEmit -p . 2>&1 | tail -5; echo tsc=$?; ls src/lib/*.test.ts 2>/dev/null | head",
+   "command": "python -m ruff check tool && python tool/lint.py --check > \"$TEMP/lint.log\" 2>&1; echo lint=$?; tail -3 \"$TEMP/lint.log\"; python tool/debt.py check 2>&1 | tail -6; cd web && npx tsc --noEmit -p . 2>&1 | tail -5; echo tsc=$?; ls src/lib/*.test.ts 2>/dev/null | head",
    "effects": [
     "read",
     "spawn(npx)",
@@ -1746,7 +1746,7 @@
   {
    "dialect": "posix",
    "source": "claude",
-   "command": "python tool/debt.py check >/dev/null 2>&1; echo debt exit $?; git add laya/test_laya.py && git commit -q -m \"Laya test: keep test_laya.py within its line ratchet\n\nCo-Authored-By: Claude Opus 5.5 (1M context) <noreply@anthropic.com>\" && git push -q && git diff 674ccce HEAD --stat && S=\"/c/Users/me/AppData/Local/Temp/claude/C--Users-me-PycharmProjects-wiki-agent/3161e665-ba83-41ce-98b2-0b9287426c86/scratchpad\"; python tool/verify.py final --base main > \"$S/final-197b.log\" 2>&1; echo exit $?; tail -5 \"$S/final-197b.log\"",
+   "command": "python tool/debt.py check >/dev/null 2>&1; echo debt exit $?; git add sample/test_sample.py && git commit -q -m \"sample test: keep test_sample.py within its line ratchet\n\nCo-Authored-By: Claude Opus 5.5 (1M context) <noreply@anthropic.com>\" && git push -q && git diff 674ccce HEAD --stat && S=\"/c/Users/me/AppData/Local/Temp/claude/C--Users-me-PycharmProjects-wiki-agent/3161e665-ba83-41ce-98b2-0b9287426c86/scratchpad\"; python tool/verify.py final --base main > \"$S/final-197b.log\" 2>&1; echo exit $?; tail -5 \"$S/final-197b.log\"",
    "effects": [
     "network(github.com)",
     "read",
@@ -1754,7 +1754,7 @@
     "top(git push without `-c http.followRedirects=false` and `--no-recurse-submodules`)",
     "top(variable in a write path)",
     "write(C:/Users/me/PycharmProjects/wiki-agent)",
-    "write(C:/Users/me/PycharmProjects/wiki-agent/laya/test_laya.py)"
+    "write(C:/Users/me/PycharmProjects/wiki-agent/sample/test_sample.py)"
    ]
   },
   {
@@ -1845,9 +1845,9 @@
   {
    "dialect": "posix",
    "source": "claude",
-   "command": "rm laya/__init__.py && for m in kinds notes loop pool train label; do ls tool/$m.py tool/$m 2>/dev/null; done; grep -n \"from laya\\|import laya\\|python -m laya\" laya/*.py laya/prompts/*.md",
+   "command": "rm sample/__init__.py && for m in kinds notes loop pool train label; do ls tool/$m.py tool/$m 2>/dev/null; done; grep -n \"from sample\\|import sample\\|python -m sample\" sample/*.py sample/prompts/*.md",
    "effects": [
-    "delete(C:/Users/me/PycharmProjects/wiki-agent/laya/__init__.py)",
+    "delete(C:/Users/me/PycharmProjects/wiki-agent/sample/__init__.py)",
     "read",
     "top(`do`: a loop, function or trap the table does not model)",
     "top(`for`: a loop, function or trap the table does not model)"
@@ -1975,7 +1975,7 @@
   {
    "dialect": "posix",
    "source": "claude",
-   "command": "which python && python -c \"import sys;print(sys.version)\"; python -c \"import torch;print('torch',torch.__version__,torch.cuda.is_available(), torch.cuda.get_device_name(0) if torch.cuda.is_available() else '')\" 2>&1 | tail -1; python -c \"import transformers;print('transformers',transformers.__version__)\" 2>&1 | tail -1; pip index versions laya 2>&1 | head -2; nvidia-smi --query-gpu=name,memory.total,memory.used --format=csv 2>&1 | tail -2; ls /c/Users/me/AppData/Local/Temp/claude/C--Users-me-PycharmProjects-wiki-agent/3161e665-ba83-41ce-98b2-0b9287426c86/scratchpad/laya-src/ 2>&1",
+   "command": "which python && python -c \"import sys;print(sys.version)\"; python -c \"import torch;print('torch',torch.__version__,torch.cuda.is_available(), torch.cuda.get_device_name(0) if torch.cuda.is_available() else '')\" 2>&1 | tail -1; python -c \"import transformers;print('transformers',transformers.__version__)\" 2>&1 | tail -1; pip index versions sample 2>&1 | head -2; nvidia-smi --query-gpu=name,memory.total,memory.used --format=csv 2>&1 | tail -2; ls /c/Users/me/AppData/Local/Temp/claude/C--Users-me-PycharmProjects-wiki-agent/3161e665-ba83-41ce-98b2-0b9287426c86/scratchpad/sample-src/ 2>&1",
    "effects": [
     "read",
     "spawn(nvidia-smi)",

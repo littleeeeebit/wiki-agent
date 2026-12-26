@@ -78,11 +78,35 @@ def original_roots(repo, path, maintenance=None, wiki=app_paths.RESOURCES):
     return () if path.resolve().is_relative_to(root) else (root,)
 
 
+def ui_runs() -> Path:
+    return app_paths.RAW / "ui" / "runs"
+
+
+def adopted_dir(spec: dict | None) -> Path | None:
+    if not isinstance(spec, dict) or not isinstance(spec.get("source"), dict):
+        return None
+    source = spec["source"]
+    repo, run = spec.get("repo"), source.get("run")
+    if source.get("focus") != "ui" or any(not isinstance(v, str) or not v or ".." in v or v == "."
+                                           or "/" in v or "\\" in v or ":" in v for v in (repo, run)):
+        return None
+    try:
+        base = ui_runs().resolve(strict=True)
+        candidate = base / repo / run / "adopted"
+        parts = [base / repo, base / repo / run, candidate]
+        if any(p.is_symlink() or is_junction(p) for p in parts):
+            return None
+        resolved = candidate.resolve(strict=True)
+        return resolved if base in resolved.parents and resolved.is_dir() else None
+    except (OSError, ValueError):
+        return None
+
+
 def shared(spec, path):
-    from . import specs, ui_adopt
+    from . import specs
     sent = work_sent_dir(Path(spec["repo"]), path, spec)
     roots = (list(adoption_verifier().roots(spec)) if spec.get("review_profile") == "ui_adoption"
-             else [ui_adopt.adopted_dir(spec)])
+             else [adopted_dir(spec)])
     roots.append(specs.attachment_dir(spec))
     note = spec_note(spec)
     if spec.get("review_profile") == "ui_adoption":

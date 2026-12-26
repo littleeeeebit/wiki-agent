@@ -113,7 +113,7 @@ def test_disconnected_warm_session_retries_with_full_html(monkeypatch, tmp_path)
             self.alive = False
 
     prompts = []
-    def turn(w, run, text, system, where, images, write, tools, effort, isolated, git_check, chat):
+    def turn(w, run, text, system, where, images, write, tools, effort, isolated, git_check, chat, role, role_slot):
         prompts.append(text)
         if len(prompts) == 2:
             chat.alive = False
@@ -138,6 +138,7 @@ def test_partial_batch_fills_missing_variants_in_parallel(monkeypatch, tmp_path,
     screen = {"name": "Home", "path": "/", "findings": []}
     run = {"role": {"model": "opus", "effort": "high"}, "screens": [screen],
            "candidates": {"screens": ["Home"], "identity": "identity"}}
+    run["roles"] = {"main": run["role"], "fast": {"model": "agy:helper", "effort": ""}}
     html = tmp_path / "home.html"
     html.write_text("<html>old</html>", encoding="utf-8")
     variant = {"element": {"tag": "p", "selector": "p", "text": "", "html": ""},
@@ -150,6 +151,7 @@ def test_partial_batch_fills_missing_variants_in_parallel(monkeypatch, tmp_path,
            "patches": [{"target": "old", "replacement": "one"}]}
     monkeypatch.setattr(ui_improve, "folder_of", lambda repo, rid: tmp_path)
     def batch(*args, **kwargs):
+        assert kwargs["role_slot"] == "fast" and kwargs["effort"] == "" and not kwargs["isolated"]
         assert "Make variant 1 of 3" not in args[2] and "ui-candidate" not in args[2] + args[3]
         return "```ui-variants\n" + json.dumps([one]) + "\n```"
     monkeypatch.setattr(refactor, "turn", batch)
@@ -246,7 +248,7 @@ def test_codex_image_turn_uses_tool_free_app_server(monkeypatch, tmp_path):
     worker = SimpleNamespace(repo=tmp_path, rid="run")
     opts = ui_mockups.generated(worker, run, {"id": 1, "mockups": {"Home": "x"}}, [], "", tmp_path, (tmp_path / "pin.png",))
     assert opts["effort"] == "low"
-    assert opts["isolated"] is False and opts["tools"] == "" and opts["images"] == (tmp_path / "pin.png",)
+    assert opts["isolate"] is True and opts["tools"] == "" and opts["images"] == (tmp_path / "pin.png",)
 
 
 def test_agy_pool_reuses_nonisolated_session(monkeypatch, tmp_path):

@@ -1,10 +1,11 @@
 created: 2026-11-01T04:07:31.037Z
-updated: 2026-11-01T04:07:31.038Z
-update_count: 1
+updated: 2026-12-26T05:21:24.441Z
+update_count: 2
 last_field: description
 kind: nested-class
 title: repository
 children:
   - agent-text-ablation
   - health
+  - self-improvement
 parentPath: []

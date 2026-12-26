@@ -31,7 +31,7 @@
       "Any change to how a plan phase moves (`clarify`, `answer`, `resume`, `cancel`) beyond what the two fixes need"
     ],
     "done": [
-      "python -m ruff check tool laya",
+      "python -m ruff check tool",
       "`work.begin` (tool/main/work.py) raises HTTPException 409 before it does anything else (before `refactor_continuation.take`, `diff_base`, `remember`, or starting the thread) when the repository has a plan record whose `worktree` is this path and whose `planning.phase` is not `handoff` or `stopped`. The message, in Korean, says the worktree belongs to a plan that is running or waiting for answers, and tells the person to answer the questions on the plan card",
       "The caller's hold is released on that 409: `POST` of a chat turn returns 409, and a second chat turn on the same worktree after the plan is cancelled (phase `stopped`) or handed off (phase `handoff`) starts normally",
       "A new test in tool/test_planning.py: a plan stopped in `clarify` with a question pending; a chat turn posted to its worktree gets 409, no turn starts (no run in `work._runs` from it, nothing remembered, HEAD unchanged). The test fails with the fix reverted",
@@ -103,7 +103,7 @@
       "Any change to how a plan phase moves (`clarify`, `answer`, `resume`, `cancel`) beyond what the two fixes need"
     ],
     "done": [
-      "python -m ruff check tool laya",
+      "python -m ruff check tool",
       "`work.begin` (tool/main/work.py) raises HTTPException 409 before it does anything else (before `refactor_continuation.take`, `diff_base`, `remember`, or starting the thread) when the repository has a plan record whose `worktree` is this path and whose `planning.phase` is not `handoff` or `stopped`. The message, in Korean, says the worktree belongs to a plan that is running or waiting for answers, and tells the person to answer the questions on the plan card",
       "The caller's hold is released on that 409: `POST` of a chat turn returns 409, and a second chat turn on the same worktree after the plan is cancelled (phase `stopped`) or handed off (phase `handoff`) starts normally",
       "A new test in tool/test_planning.py: a plan stopped in `clarify` with a question pending; a chat turn posted to its worktree gets 409, no turn starts (no run in `work._runs` from it, nothing remembered, HEAD unchanged). The test fails with the fix reverted",
@@ -388,7 +388,7 @@
         ],
         "verify": [
           {
-            "item": "python -m ruff check tool laya",
+            "item": "python -m ruff check tool",
             "expected": "No findings"
           },
           {
