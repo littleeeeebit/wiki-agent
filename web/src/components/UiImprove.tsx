@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react'
 import { Btn, Modal } from '@/components/Modal'
 import { Picture } from '@/components/Picture'
+import { UiRoles, ModelMeta, type Roles } from '@/components/UiRoles'
 import { Toolbar, type Choice } from '@/components/Toolbar'
 import { Stages, Said, letter, named, namesOf, type Action, type Candidates, type Item, type OneshotUiBridge } from '@/components/UiCandidates'
 import { ProblemNote, Progress, RatioSeg, RunBar, ShotButton, Spinner, StepBar, Title, card, clock, heading, type Shot, type Step }
@@ -31,7 +32,11 @@ export type Screen = Route & { shots: Record<string, string>; findings: Finding[
 export type Run = { id: string; state: 'running' | 'waiting' | 'stopped' | 'done'; phase: string; base?: string; branch?: string
   proposed?: Profile; previews?: Previews; profile?: Profile; screens?: Screen[]; reused_profile?: string
   diagnosis?: Record<string, Record<string, Capture>>
-  live?: { phase: string; since?: number; last?: string }; candidates?: Candidates; at?: Record<string, number>
+  roles?: Roles
+  spent?: { seconds: number; calls: number; tokens: number; unknown: boolean
+    by_role?: Partial<Record<keyof Roles, { calls: number; tokens: number }>> }
+  live?: { phase: string; since?: number; last?: string; slot?: keyof Roles; model?: string; effort?: string }
+  candidates?: Candidates; at?: Record<string, number>
   stale?: { tip: string; files: string[] }; task?: string; worktree?: string; pr?: number | null; reverting?: string
   implementation?: string | null
   history?: { ts: number; state: string }[]; role?: Choice; stopped?: { reason: string; detail: string } | null
@@ -83,8 +88,6 @@ export function UiSurvey({ worker, repo, korean, busy, options, onOpen, onSpecs 
   onSpecs?: () => void   // reads the task list again, once an adoption or a revert has made a task
 }) {
   const [runs, setRuns] = useState<Run[] | null>(null)
-  const [picked, setRole] = useState<Choice | null>(null)
-  const role = picked ?? runs?.[0]?.role ?? EMPTY
   const [manual, setWorker] = useState<Choice>()
   const choice = manual ?? (worker.savedWorker?.model ? worker.savedWorker : worker.startChoice.model ? worker.startChoice : EMPTY)
   const [readError, setReadError] = useState('')
@@ -141,22 +144,22 @@ export function UiSurvey({ worker, repo, korean, busy, options, onOpen, onSpecs 
       <Btn disabled={working} onClick={() => setRevision(n => n + 1)}>기록 다시 읽기</Btn>
     </div>}
     {!runs && !readError && <p role="status" className="text-faint">진단 기록을 읽는 중…</p>}
-    {runs && starting && <div className="diagnosis survey-setup">
+    {runs && starting && <section aria-label="화면 개선" className="@container diagnosis survey-setup">
       <Title text="화면 개선" line={`${repo}의 화면을 캡처해 개선할 곳을 찾습니다. 진단 중에는 파일을 변경하지 않습니다.`} />
       <StepBar at={0} notes={['화면 선택', '개선 목표', '시안 비교', '수정 요청', '작업과 PR']} />
-      <div className="diagnosis-card survey-models">
-        <h3 className="w-full font-semibold">진단 모델</h3>
-        <Toolbar value={role} options={options} busy={busy || working}
-          onChange={(next) => setRole({ model: next.model, effort: next.effort })} />
+      <UiRoles key={`${repo}:${latest?.id ?? 'none'}`} run={latest} options={options} busy={busy || working} submit="화면 진단 시작"
+        onCancel={latest ? () => setFresh(false) : undefined}
+        onSave={async roles => {
+          const saved = await act('/api/ui/runs', { request_id: crypto.randomUUID(), role: roles.main, roles, rediscover })
+          if (saved) setFresh(false)
+          return saved
+        }}>
         {latest && <label className="flex items-center gap-2">
           <input type="checkbox" checked={rediscover} onChange={(e) => setRediscover(e.target.checked)} />
           화면 목록 새로 조사</label>}
-        <Btn tone="primary" disabled={busy || working || !role.model}
-          onClick={() => { setFresh(false); void act('/api/ui/runs', { request_id: crypto.randomUUID(), role, rediscover }) }}>화면 진단 시작</Btn>
-        {latest && <Btn tone="ghost" disabled={working} onClick={() => setFresh(false)}>취소</Btn>}
-      </div>
-    </div>}
-    {latest && !starting && <Report worker={control} key={latest.id} run={latest} korean={korean} working={working} onAct={act}
+      </UiRoles>
+    </section>}
+    {latest && !starting && <Report worker={control} options={options} key={latest.id} run={latest} korean={korean} working={working} onAct={act}
       onFresh={() => setFresh(true)} onOpen={onOpen} />}
   </div></PictureRoot.Provider>
 }
@@ -195,7 +198,8 @@ export function OneshotUiPanel({ repo, run, busy, onRefresh, onReopenBoard, onAd
   </PictureRoot.Provider>
 }
 
-function Report({ worker, run, korean, working, onAct, onFresh, onOpen, oneshot }: {
+function Report({ worker, run, korean, working, onAct, onFresh, onOpen, oneshot, options = null }: {
+  options?: api.Options | null
   worker: WorkerControl
   run: Run; korean: boolean; working: boolean
   onAct: (path: string, body?: unknown, method?: string) => Promise<boolean>; onFresh?: () => void
@@ -203,6 +207,7 @@ function Report({ worker, run, korean, working, onAct, onFresh, onOpen, oneshot 
   oneshot?: OneshotUiBridge
 }) {
   const [live, onLive] = useLive()
+  const [editing, setEditing] = useState(false)
   const findings = (run.screens ?? []).flatMap((s) => s.findings)
   const items = run.candidates?.items ?? []
   const originals = [...findings.flatMap((f) => [f.what, f.fix ?? '', f.name ?? '', f.label ?? '']),
@@ -240,6 +245,8 @@ function Report({ worker, run, korean, working, onAct, onFresh, onOpen, oneshot 
     oneshot ? '프런트 빌드' : run.task ?? '작업·PR']
   const open = run.state === 'running' || run.state === 'waiting'
   const live1 = live.rid === run.id && live.state !== 'off' && focused && live.cid === focused.id ? live : null
+  const canChange = !oneshot && !run.oneshot && !c?.adopted && !live1 && run.state !== 'running'
+  if (editing && !canChange) setEditing(false)
   const framed = live1?.state === 'ready' || live1?.state === 'starting'   // refused or failed: the pictures again
   // The adopted task, or its merge's revert, still on its way: the line spins while the card reads it again.
   const task = run.reverting ?? run.task ?? ''
@@ -276,8 +283,11 @@ function Report({ worker, run, korean, working, onAct, onFresh, onOpen, oneshot 
     <StepBar at={stage} notes={notes} steps={oneshot ? ['기능 보드', '설계 방향', '시안 비교', '수정 요청', '프런트엔드 제작'] : undefined} />
     <RunBar moving={moving} tone={run.state === 'stopped' || fault ? 'stop' : task === '머지됨' ? 'ok' : 'plain'}
       state={said} since={run.state === 'running' ? run.live?.since ?? run.at?.[run.phase] : undefined} id={run.id.slice(0, 8)}
-      meta={live1?.state === 'ready' ? '미사용 30분 후 자동 종료' : run.role && `${run.role.model} · ${run.role.effort}`
-        + (run.phase === 'build' && c?.depth ? ` · ${DEPTH_NAME[c.depth] ?? c.depth}` : '')}>
+      meta={<><ModelMeta run={run} />
+        {live1?.state === 'ready' ? ' · 미사용 30분 후 자동 종료'
+          : run.phase === 'build' && c?.depth ? ` · ${DEPTH_NAME[c.depth] ?? c.depth}` : ''}</>}>
+      {canChange && <Btn tone="ghost" disabled={working} aria-expanded={editing}
+        onClick={() => setEditing(!editing)}>모델 바꾸기</Btn>}
       {open && <Btn tone="ghost" disabled={working} onClick={() => void onAct(`/api/ui/runs/${run.id}/cancel`)}>멈추기</Btn>}
       {resumable && <Btn disabled={working} onClick={() => void onAct(`/api/ui/runs/${run.id}/resume`)}>재개</Btn>}
       {back && !live1 && <Btn tone="ghost" disabled={working}
@@ -285,6 +295,13 @@ function Report({ worker, run, korean, working, onAct, onFresh, onOpen, oneshot 
       {live1 && <Btn tone="ghost" onClick={() => onLive('/api/ui/live/stop')}>실시간 끄기</Btn>}
       {onFresh && !open && !live1 && !back && <Btn tone="ghost" disabled={working} onClick={onFresh}>새 진단</Btn>}
     </RunBar>
+    {canChange && editing && <UiRoles key={JSON.stringify([run.id, run.roles ?? run.role])}
+      run={run} options={options} busy={working} submit="바꾸기" onCancel={() => setEditing(false)}
+      onSave={async roles => {
+        const saved = await onAct(`/api/ui/runs/${run.id}/models`, roles)
+        if (saved) setEditing(false)
+        return saved
+      }} />}
     {run.state === 'stopped' && stopText && <Stopped text={stopText} />}
     {stage === 0 && run.phase !== 'done' && <ScreensStage run={run} t={t} working={working} onAct={onAct} />}
     {stage > 0 && c && (chosen.length > 0 || run.phase === 'identity') && <Stages worker={worker} run={run} screens={chosen} working={working} onAct={onAct} t={t}

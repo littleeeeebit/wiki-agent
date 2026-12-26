@@ -20,7 +20,7 @@ from pathlib import Path
 from fastapi import HTTPException
 from pydantic import BaseModel, Field
 
-from . import refactor, specs, ui_actions, ui_candidates, ui_improve, ui_live, ui_sessions
+from . import refactor, specs, ui_actions, ui_candidates, ui_improve, ui_live, ui_roles, ui_sessions
 from .query import current_repo
 
 COUNT = 3
@@ -145,10 +145,13 @@ def mockup_variants(w, run: dict, item: dict, path: Path) -> tuple[dict, dict]:
                  "restrained, balanced and bold. Each has label, summary, answers, folded and patches "
                  "(an array of target and replacement), or html only if necessary.\n")
         task += f"\nCurrent screen `{screen['name']}`:\n```html\n{original}\n```"
-        effort = ui_sessions.refine_effort(run["role"], deep=v.get("deep", False))
+        w.phase = "variants"
+        slot, role = ui_roles.resolve(run, ui_roles.slot_for(w.phase))
+        effort = ui_sessions.refine_effort(role, deep=v.get("deep", False))
         system = ui_candidates.BUILDER.split("\nEnd with one fence per screen:", 1)[0] + "\n\n" + ui_improve.GUIDES
         said = refactor.turn(w, run, task, system, path, write=False, tools="", effort=effort,
-                             isolated=ui_sessions.isolated_for(run["role"]), git_check=False, session_key=(w.repo.name, w.rid, item["id"]))
+                             role=role, role_slot=slot, isolated=ui_sessions.isolated_for(role),
+                             git_check=False, session_key=(w.repo.name, w.rid, item["id"]))
         for value in parse_batched_variants(said, original, screen, run):
             save(value)
 

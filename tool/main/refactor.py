@@ -14,8 +14,6 @@ import hashlib
 import json
 import os
 import re
-import shutil
-import stat
 import sys
 import threading
 import time
@@ -33,6 +31,7 @@ from common.budget import Budget, Cancelled
 
 from . import omm_header, refactor_survey, repo_tools, runtime, specs, work
 from .query import _lock
+from .ui_deps import _writable as _writable, remove_tree_safe as _remove_tree, safe_internal_link
 
 RUNS = RAW / "refactor" / "runs"
 LEGACY = ("cleanup", "restructure", "full")   # the earlier workflow's modes: read, never run
@@ -132,6 +131,8 @@ class Worker:
         self.unknown = self.base.get("unknown", False)
         self.started = time.monotonic()
         self.active: work.Run | None = None
+        self.active_role: dict | None = None
+        self.by_role = {slot: {"calls": 0, "tokens": 0} for slot in ("main", "fast")}
         self.phase = ""   # the turn `refactor_survey.said` sent, its `:repair` too
 
     def live(self) -> dict | None:
@@ -143,13 +144,21 @@ class Worker:
             return None
         tools = [e for e in list(run.events) if e["kind"] == "tool"]
         return {"phase": self.phase, "since": run.started_at, "tools": len(tools),
-                "last": tools[-1]["text"][:160] if tools else ""}
+                "last": tools[-1]["text"][:160] if tools else "", **(self.active_role or {})}
 
     def cancel(self) -> None:
         self.halt.set()
         if self.active is not None:
             self.active.halt.set()
             self.active.chat.stop(self.active.halt)
+
+    def charge(self, tokens, usage):
+        if type(tokens.get("in")) is not int or type(tokens.get("out")) is not int:
+            self.unknown = True
+            return
+        before = self.budget.used["tokens"]
+        self.budget.charge({"input_tokens": tokens["in"], "output_tokens": tokens["out"]})
+        usage["tokens"] += self.budget.used["tokens"] - before
 
     def spent(self) -> dict:
         active = time.monotonic() - self.started - self.budget.aside_ms / 1000
@@ -220,12 +229,17 @@ def _worktree_location(repo: Path, path: Path) -> bool:
     return _unlinked(repo, path) and not source.is_relative_to(target) and not target.is_relative_to(source)
 
 
-def _remnants(path: Path, files: bool = False) -> bool:
-    """No links; regular files only in dependencies or a verified worktree's teardown."""
+def _remnants(path: Path, files: bool = False, *, modules_root: Path | None = None,
+               links: list[Path] | None = None) -> bool:
+    """Only dependency links resolving inside the same physical node_modules are safe."""
 
     for child in path.iterdir():
         if child.is_symlink() or is_junction(child):
-            return False
+            if modules_root is None or not safe_internal_link(child, modules_root):
+                return False
+            if links is not None:
+                links.append(child)
+            continue
         if child.name == ".git" and not files:
             if not child.is_file():
                 return False
@@ -233,24 +247,12 @@ def _remnants(path: Path, files: bool = False) -> bool:
             if not pointer or (child.parent / pointer[1]).exists():
                 return False
         elif child.is_dir():
-            if not _remnants(child, files or child.name == "node_modules"):
+            root = modules_root or (child if child.name == "node_modules" else None)
+            if not _remnants(child, files or root is not None, modules_root=root, links=links):
                 return False
         elif not files or not child.is_file():
             return False
     return True
-
-
-def _writable(func, path, exc) -> None:
-    parent = Path(path).parent
-    if any(p.is_symlink() or is_junction(p) for p in (Path(path), parent)):
-        raise exc if isinstance(exc, BaseException) else exc[1]
-    os.chmod(parent, parent.stat().st_mode | stat.S_IWUSR | stat.S_IXUSR)
-    os.chmod(path, stat.S_IRWXU)
-    func(path)
-
-
-def _remove_tree(path: Path) -> None:
-    shutil.rmtree(path, **({"onexc": _writable} if sys.version_info >= (3, 12) else {"onerror": _writable}))
 
 
 def ensure_worktree(repo: Path, path: Path, base: str, *, branch: str = "", label: str = "조사",
@@ -290,10 +292,17 @@ def remove_worktree(repo: Path, path: Path) -> None:
         return
     owned = valid_worktree(repo, path)
     try:
-        if path.exists() and (not path.is_dir() or not _remnants(path, files=owned)):
+        links = []
+        if path.exists() and (not path.is_dir() or not _remnants(path, files=owned, links=links)):
             return
         if owned:
             work.drop_sessions(path)
+            # Git for Windows can delete a junction's target first and leave a broken remnant.
+            for link in links:
+                if is_junction(link):
+                    link.rmdir()
+                else:
+                    link.unlink()
             done = specs.sh(["git", "worktree", "remove", "--force", str(path)], repo, 120)
             if not path.exists() and not done.returncode:
                 return
@@ -308,13 +317,14 @@ def remove_worktree(repo: Path, path: Path) -> None:
 
 def turn(w: Worker, run: dict, text: str, system: str, where: Path, images: tuple = (), write: bool = False,
          tools: str = "Read,Glob,Grep", effort: str | None = None, isolated: bool = False,
-         git_check: bool = True, session_key: tuple | None = None) -> str:
+         git_check: bool = True, session_key: tuple | None = None, role: dict | None = None,
+         role_slot: str = "") -> str:
+    role = run["role"] if role is None else role
+    effort = (role.get("effort") if effort is None else effort) or ""
     if session_key is None:
-        return _turn(w, run, text, system, where, images, write, tools, effort, isolated, git_check)
+        return _turn(w, run, text, system, where, images, write, tools, effort, isolated, git_check, None, role, role_slot)
     from . import ui_sessions
 
-    role = run["role"]
-    effort = (role["effort"] if effort is None else effort) or ""
     key = (*session_key, role["model"], effort, hashlib.sha256(system.encode()).hexdigest())
     def factory():
         chat = ChatSession(where, write=False, bypass=False, system=system, model=role["model"] or None,
@@ -326,7 +336,7 @@ def turn(w: Worker, run: dict, text: str, system: str, where: Path, images: tupl
         prompt, screens = ui_sessions.prompt(slot, text, warm)
         ok = False
         try:
-            result = _turn(w, run, prompt, system, where, images, write, tools, effort, isolated, git_check, slot["chat"])
+            result = _turn(w, run, prompt, system, where, images, write, tools, effort, isolated, git_check, slot["chat"], role, role_slot)
             ok = True
             return result
         except Exception as exc:
@@ -350,7 +360,7 @@ def _chat_for_turn(pooled_chat, where: Path, *, write: bool, system: str, role: 
 
 def _turn(w: Worker, run: dict, text: str, system: str, where: Path, images: tuple = (), write: bool = False,
           tools: str = "Read,Glob,Grep", effort: str | None = None, isolated: bool = False,
-          git_check: bool = True, pooled_chat=None) -> str:
+          git_check: bool = True, pooled_chat=None, role: dict | None = None, role_slot: str = "") -> str:
     """One read-only native turn in the worktree `where`, shown in the agent
     pane like any work turn; usage is recorded without a ceiling. It gets read
     tools only — no shell — and must leave HEAD and the tree as it found them.
@@ -364,7 +374,10 @@ def _turn(w: Worker, run: dict, text: str, system: str, where: Path, images: tup
         w.budget.call()
     except Cancelled as exc:
         raise Stop("cancelled") from exc
-    role = run["role"]
+    role = run["role"] if role is None else role
+    usage = w.by_role.get(role_slot, {"calls": 0, "tokens": 0})
+    usage["calls"] += 1
+
     def state() -> tuple[str, str]:
         seen = specs.status(where)
         if seen.returncode:   # two failed reads must never compare equal
@@ -379,6 +392,7 @@ def _turn(w: Worker, run: dict, text: str, system: str, where: Path, images: tup
     chat.tools = tools   # a write session's own default carries the shell
     text = omm_header.attach_due(chat, where, text)
     active = work.Run(chat)
+    w.active_role = {"slot": role_slot, "model": role["model"], "effort": effort}
     w.active = active
     if w.halt.is_set():
         active.halt.set()
@@ -411,11 +425,9 @@ def _turn(w: Worker, run: dict, text: str, system: str, where: Path, images: tup
                       cell=chat.id, started_at=active.started_at)
         active.finish()
         w.active = None
+        w.active_role = None
         work.feed.put({"kind": "work-record", "path": str(where)})
-    if type(tokens.get("in")) is not int or type(tokens.get("out")) is not int:
-        w.unknown = True
-    else:
-        w.budget.charge({"input_tokens": tokens["in"], "output_tokens": tokens["out"]})
+    w.charge(tokens, usage)
     if failed or active.halt.is_set():
         raise Stop("cancelled" if w.halt.is_set() else "host", failed or "턴이 끊겼다")
     if git_check and not write and state() != before:

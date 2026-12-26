@@ -7,12 +7,13 @@ import pytest
 
 from agent import antigravity, antigravity_commands, antigravity_edits, read_tools
 from agent.chat_session import ChatSession
-from main import ui_adopt, ui_improve
+from main import chat_attachments, ui_adopt, ui_improve
 
 
 @pytest.fixture
 def reference(tmp_path, monkeypatch):
-    runs = tmp_path / "runs"
+    monkeypatch.setattr(chat_attachments.app_paths, "RAW", tmp_path / "raw")
+    runs = chat_attachments.ui_runs()
     adopted = runs / "project" / "run-1" / "adopted"
     adopted.mkdir(parents=True)
     monkeypatch.setattr(ui_improve, "RUNS", runs)
@@ -307,9 +308,7 @@ def test_image_execution_records_only_the_text_summary(reference, tmp_path, monk
 
 
 def test_work_and_review_sessions_replace_cached_reference_roots(reference, tmp_path, monkeypatch):
-    from common import paths
-    from main import channels, chat_attachments, loop, oneshot_needs, release_repair, specs, work
-    monkeypatch.setattr(paths, "RAW", tmp_path / "raw")
+    from main import channels, loop, oneshot_needs, release_repair, specs, work
     original = tmp_path / "project"
     monkeypatch.setattr(channels, "repo_for", lambda name: original if name == original.name else None)
 

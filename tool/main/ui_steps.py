@@ -17,7 +17,7 @@ from contextlib import ExitStack
 from fastapi import HTTPException
 from pydantic import BaseModel
 
-from . import refactor, ui_improve, ui_scan
+from . import refactor, ui_improve, ui_roles, ui_scan
 from .query import current_repo
 from .ui_sessions import refine_effort
 
@@ -41,6 +41,8 @@ def _publish(w, previews, card):
 def _failure(part, exc):
     if isinstance(exc, refactor.Stop) and exc.reason not in ("ready", "detect"):
         raise exc
+    if scripts := getattr(exc, "fatal_scripts", None):
+        part["fatal_scripts"] = scripts
     part["fault"] = exc.detail if isinstance(exc, refactor.Stop) else ui_improve.diagnostic(str(exc) or type(exc).__name__)[:400]
 
 
@@ -98,6 +100,15 @@ def _preview_todo(folder, n: int, route: dict, card: dict) -> list[tuple[int, ob
             if not card["parts"].get(str(width), {}).get("done") or not picture.is_file()]
 
 
+def _shoot_card(w, path, browser, second, url, route, todo, previews, card):
+    if second and len(todo) == 2:
+        _batch(w, path, url, route, [(browser, *todo[0]), (second, *todo[1])], previews, card)
+    else:
+        for job in todo:
+            _batch(w, path, url, route, [(browser, *job)], previews, card)
+    return {script for part in card["parts"].values() for script in part.get("fatal_scripts", [])}
+
+
 def _preview(w, run):
     """Publish each capture, then its findings. A resume only owes missing or failed widths."""
     w.phase = "preview"
@@ -106,7 +117,10 @@ def _preview(w, run):
     previews = run.get("previews") or {"screens": []}
     previews["fault"] = ""
     previews.pop("kind", None)
+    previews.pop("server_log", None)
     cards = previews["screens"]
+    succeeded = any(card.get("pictures") for card in cards)
+    previous_scripts = set()
     path = ui_improve.checkout(w, run)
     try:
         with ui_improve.launched(w, path, run["proposed"]) as (browser, url), ExitStack() as extra:
@@ -119,14 +133,17 @@ def _preview(w, run):
                     cards.append({"name": route["name"], "parts": {}})
                 card = cards[n - 1]
                 todo = _preview_todo(folder, n, route, card)
-                if len(todo) == 2 and ui_scan.parallel():
-                    if second is None:
-                        second = _second_browser(browser, extra)
-                    if second:
-                        _batch(w, path, url, route, [(browser, *todo[0]), (second, *todo[1])], previews, card)
-                        continue
-                for job in todo:
-                    _batch(w, path, url, route, [(browser, *job)], previews, card)
+                if len(todo) == 2 and second is None and ui_scan.parallel():
+                    second = _second_browser(browser, extra)
+                scripts = _shoot_card(w, path, browser, second, url, route, todo, previews, card)
+                succeeded |= bool(card.get("pictures"))
+                if not succeeded and previous_scripts and scripts:
+                    paths = ", ".join(sorted(previous_scripts & scripts or previous_scripts | scripts)[:5])
+                    log = ui_scan.app_log()
+                    previews.update(kind="bundle", server_log=log,
+                                    fault=f"앱이 스크립트 오류로 화면을 띄우지 못했다 — {paths}" + (f"\n\n{log}" if log else ""))
+                    break
+                previous_scripts = scripts
     except refactor.Stop as exc:
         if exc.reason != "app":
             raise
@@ -147,8 +164,14 @@ def _remaining(old, new, previews):
 
 def _preview_failure(previews: dict, previous) -> tuple[str | tuple[int, int] | None, dict | None]:
     if previews["fault"]:
-        failure = re.sub(r"(?<=:)\d{2,5}\b", "PORT", previews["fault"])
-        return (None, None) if failure == previous else (failure, {"kind": previews["kind"], "app": previews["fault"]})
+        kind = previews.get("kind") or ""
+        log = previews.get("server_log") or ""
+        summary = previews["fault"].removesuffix(log).rstrip()
+        failure = kind + " " + re.sub(r"(?<=:)\d{2,5}\b", "PORT", summary)
+        report = {"kind": kind, "app": summary}
+        if log:
+            report["server_log"] = log
+        return (None, None) if failure == previous else (failure, report)
     failed = []
     fault_count = 0
     for screen in previews["screens"]:
@@ -191,8 +214,10 @@ def previewed(w: ui_improve.Worker, run: dict) -> dict:
                   + json.dumps({"profile": old, "diagnostics": report}, ensure_ascii=False))
         try:
             w.phase = "preview:repair"
+            slot = ui_roles.slot_for(w.phase, fault=previews["fault"], attempts=attempts)
+            _, role = ui_roles.resolve(run, slot)
             new = ui_improve.asked(w, run, w.phase, prompt, "ui-profile", ui_improve.profile_shape,
-                                    effort=refine_effort(run.get("role", {})))
+                                    slot=slot, effort=refine_effort(role))
         except refactor.Stop as exc:
             if exc.reason != "format":
                 raise

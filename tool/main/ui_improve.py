@@ -7,7 +7,6 @@ import hashlib
 import json
 import os
 import re
-import shutil
 import subprocess
 import tempfile
 import threading
@@ -18,21 +17,23 @@ from fastapi import APIRouter, HTTPException
 from pydantic import BaseModel
 
 import improvement
-from common import process, worktree_home
+from common import process, within, worktree_home
 from common.paths import RAW
 
-from . import ui_capture, oneshot_look, refactor, refactor_api, refactor_survey, specs, ui_scan, ui_sessions
+from . import ui_capture, oneshot_look, refactor, refactor_survey, specs, ui_roles, ui_scan, ui_sessions
 from . import runtime as runtime
+from .chat_attachments import ui_runs
 from .query import ROOT, _lock, current_repo
 from .ui_capture import (ATTRS as ATTRS, DRAWN as DRAWN, KEPT as KEPT, KINDS as KINDS, captured, counts,
                          diagnostic, lost as lost, readied as readied)
 from .ui_profile import (MAX_ROUTES as MAX_ROUTES, PROFILE_LIMITS as PROFILE_LIMITS, PROFILE_PROMPT,
                          READY as READY, profile_shape)
+from .ui_deps import copy_node_modules
 from .ui_scan import settled as settled
 from .ui_verification import Shots as Shots
 from .ui_worker import Worker as Worker
 
-RUNS = RAW / "ui" / "runs"
+RUNS = ui_runs()
 CARGO = RAW / "ui" / "cargo"   # one Cargo build folder per project and workspace, shared by its worktrees
 REQUEST = refactor.REQUEST
 WIDTHS = (320, 375, 414, 768, 1024, 1280, 1440, 1920)   # Hallmark's `sloplint-render.mjs`
@@ -265,15 +266,13 @@ def checkout(w: Worker, run: dict) -> Path:
 
 
 def installed(repo: Path, path: Path) -> None:
-    """The checkout's installed `node_modules` beside each tracked `package.json`, copied into the worktree `path`:
-    its app starts on what is installed, never on a fresh install. A link let the app write into the checkout: on
-    2026-12-03 the diagnosis of ai-generation rewrote its `node_modules/.vite/deps`. A copy of 295 MB took 17 s."""
-
-    listed = specs.sh(["git", "ls-files", "--", "package.json", "*/package.json"], path, 60).stdout.splitlines()
-    for parent in {Path(p).parent for p in listed}:
-        src, dst = repo / parent / "node_modules", path / parent / "node_modules"
-        if src.is_dir() and not dst.exists():
-            shutil.copytree(src, dst, symlinks=False)
+    """Isolate installed dependencies beside each tracked manifest."""
+    listed = specs.sh(["git", "ls-files", "-z", "--", "package.json", "*/package.json"], path, 60)
+    for parent in {Path(p).parent for p in listed.stdout.split("\0") if p}:
+        parts = (*parent.parts, "node_modules")
+        src, dst = within(repo, *parts), within(path, *parts)
+        if src and dst:
+            copy_node_modules(src, dst, repo_root=repo)
     for target, kept in targets(repo, path):
         if not target.exists():
             with contextlib.suppress(OSError):   # absent, or another worktree holds it: this one builds from scratch
@@ -334,7 +333,7 @@ def dropped(repo: Path, path: Path) -> None:
 def removed(repo: Path, rid: str) -> None:
     """The run's worktrees, the base commit's and any candidate's; a candidate's branch stays."""
 
-    from . import ui_live, ui_sessions   # it reads this module's records
+    from . import ui_live   # it reads this module's records
 
     ui_sessions.invalidate(repo.name, rid)
     ui_live.stop(rid)
@@ -348,10 +347,9 @@ def invalidate_sessions(repo_name: str) -> None:
 
 
 def asked(w: Worker, run: dict, phase: str, text: str, tag: str, shape, images: tuple = (), where: Path | None = None,
-          system: str = SYSTEM, whole: bool = False, **write):
+          system: str = SYSTEM, whole: bool = False, slot: str = "", isolate: bool = False,
+          effort: str | None = None, **write):
     """Allow a second repair after parsing succeeds or the same stage reports fewer violations."""
-    from .ui_sessions import refine_effort
-
     if len(images) > MAX_IMAGES:
         raise ValueError("Too many images for one UI turn")
     path = where or checkout(w, run)
@@ -359,7 +357,12 @@ def asked(w: Worker, run: dict, phase: str, text: str, tag: str, shape, images: 
     previous = None
     for attempt in range(3):
         w.phase = f"{phase}:repair" if attempt else phase
-        said = refactor.turn(w, run, prompt, system, path, images, **write)
+        selected = ui_roles.slot_for("asked():repair") if attempt else slot or ui_roles.slot_for(phase)
+        actual, role = ui_roles.resolve(run, selected)
+        initial = role.get("effort", "") if effort is None else effort
+        said = refactor.turn(w, run, prompt, system, path, images, role=role, role_slot=actual,
+                             isolated=isolate and ui_sessions.isolated_for(role),
+                             effort=ui_sessions.refine_effort(role) if attempt else initial, **write)
         try:
             value = said if whole else refactor.fenced(tag, said)
             return shape(value)
@@ -388,7 +391,6 @@ def asked(w: Worker, run: dict, phase: str, text: str, tag: str, shape, images: 
             else:
                 prompt = refactor_survey.REPAIR.format(tag=tag, reason=reason, block=block)
         prompt += "\nIf you have the information, skip rereading the repository. Fix only the refusals and return immediately."
-        write["effort"] = refine_effort(run.get("role", {}))
 
 
 def based(w: Worker, run: dict) -> dict:
@@ -606,7 +608,7 @@ def launch(repo: Path, run: dict) -> None:
 
 
 def close_all(wait: bool = True) -> list[threading.Thread]:
-    from . import ui_browser, ui_sessions
+    from . import ui_browser
 
     workers = refactor.closed(_workers, wait)
     ui_sessions.close_all()
@@ -631,7 +633,8 @@ def recover() -> None:
 class Start(BaseModel):
     request_id: str
     rediscover: bool = False
-    role: refactor_api.Role | None = None   # required for a new run, omitted on a retry
+    roles: ui_roles.Roles | None = None
+    role: ui_roles.Role | None = None   # required for a new run, omitted on a retry
 
 
 class Profile(BaseModel):
@@ -705,7 +708,6 @@ def start(body: Start) -> dict:
     repo = current_repo()
     if not REQUEST.fullmatch(body.request_id):
         raise HTTPException(400, "요청 id 가 올바르지 않다")
-    role = refactor_api.runnable("진단", body.role).model_dump() if body.role else None
     with _files:
         if run := load(repo.name, body.request_id):
             if run.get("oneshot"):
@@ -713,15 +715,27 @@ def start(body: Start) -> dict:
             return run
         if any(r["state"] in ("running", "waiting") and not r.get("oneshot") for r in listing(repo.name)):
             raise HTTPException(409, "이 저장소에는 끝나지 않은 화면 진단이 있다 — 그것을 끝내거나 멈춰라")
-        if role is None:
-            raise HTTPException(400, "진단 모델을 먼저 선택하세요")
+        chosen = body.roles or ui_roles.Roles(main=body.role)
+        roles = ui_roles.validate_roles(chosen.main, chosen.fast)
         run = {"id": body.request_id, "repo": repo.name, "created": time.time(), "updated": time.time(),
                "rediscover": body.rediscover,
-               "state": "stopped", "phase": "base", "at": {"base": time.time()}, "role": role,
+               "state": "stopped", "phase": "base", "at": {"base": time.time()}, "role": roles["main"], "roles": roles,
                "spent": {"seconds": 0.0, "calls": 0, "tokens": 0, "unknown": False}}
         improvement.atomic(file_of(repo.name, run["id"]), run)
     launch(repo, run)
     return load(repo.name, run["id"])
+
+
+@router.post("/api/ui/runs/{rid}/models")
+def models(rid: str, body: ui_roles.Roles) -> dict:
+    repo = current_repo()
+    with _files:
+        run = mine(repo, rid)
+        with _lock:
+            active = (repo.name, rid) in _workers
+        fields = ui_roles.changes(run, body, active)
+        ui_sessions.invalidate(repo.name, rid)
+        return update(repo.name, rid, **fields)
 
 
 def _selected_screens(body: Profile, profile: dict) -> list[str]:
@@ -788,7 +802,6 @@ def cancel(rid: str) -> dict:
     """Stops a running run where it is, or ends one waiting on its profile; the worktree goes either way."""
 
     repo = current_repo()
-    from . import ui_sessions
     run = mine(repo, rid)
     with _lock:
         w = _workers.get((repo.name, rid))

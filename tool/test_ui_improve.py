@@ -128,7 +128,7 @@ def test_detect_ends_its_process_tree_and_reaps_the_child_on_cancel_or_timeout(t
     child.wait.side_effect = waited
     child.kill.side_effect = PermissionError("already terminating")
     monkeypatch.setattr(ui_improve, "DETECT_SECONDS", 180 if cancel else 0)
-    with patch.object(ui_improve.shutil, "which", return_value="npx"), \
+    with patch.object(ui_improve.ui_scan.shutil, "which", return_value="npx"), \
          patch.object(ui_improve.subprocess, "Popen", return_value=child), \
          patch.object(ui_improve.process, "contained", return_value=job), \
          patch.object(ui_improve.process, "resumed"), \
@@ -158,7 +158,7 @@ def test_detect_cleans_up_when_containment_fails_or_a_stop_arrives_at_a_boundary
             halt.set()
 
     child.wait.side_effect = waited
-    with patch.object(ui_improve.shutil, "which", return_value="npx"), \
+    with patch.object(ui_improve.ui_scan.shutil, "which", return_value="npx"), \
          patch.object(ui_improve.subprocess, "Popen", return_value=child), \
          patch.object(ui_improve.process, "contained", side_effect=contained), \
          patch.object(ui_improve.process, "resumed") as resumed, \
@@ -364,7 +364,7 @@ def test_a_diagnosis_shoots_every_width_keeps_the_wiring_and_hands_the_critic_tw
     subprocess.run(["git", "-C", str(repo), "commit", "-qm", "page"], check=True)
     runs, sent = tmp_path / "runs", []
 
-    def turn(w, run, text, system, where, images=()):
+    def turn(w, run, text, system, where, images=(), **options):
         sent.append(images)
         assert (where / "index.html").is_file() and system == ui_improve.SYSTEM
         assert "testid:go · text:Search" in text   # the controls the actions are named by
@@ -470,7 +470,8 @@ def test_a_resume_arriving_while_the_concepts_are_confirmed_leaves_the_build_alo
     assert answers == [409] and (final["state"], final["phase"]) == ("running", "build")
 
 
-def test_one_open_diagnosis_a_repository_and_the_profile_is_confirmed_only_while_it_waits(tmp_path):
+def test_one_open_diagnosis_a_repository_and_the_profile_is_confirmed_only_while_it_waits(tmp_path, monkeypatch):
+    monkeypatch.setattr(ui_improve.ui_roles, "check_provider_ready", Mock())
     repo = _repo(tmp_path)
     web = client()
     with patch.object(ui_improve, "RUNS", tmp_path / "runs"), patch.object(ui_improve, "launch") as launch, \
@@ -526,7 +527,8 @@ def test_one_open_diagnosis_a_repository_and_the_profile_is_confirmed_only_while
         assert web.put("/api/ui/runs/run-0001/profile", json=profile).status_code == 409
 
 
-def test_the_pick_shoots_again_on_request_and_a_question_steps_back_until_a_candidate_is_built(tmp_path):
+def test_the_pick_shoots_again_on_request_and_a_question_steps_back_until_a_candidate_is_built(tmp_path, monkeypatch):
+    monkeypatch.setattr(ui_improve.ui_roles, "check_provider_ready", Mock())
     repo = _repo(tmp_path)
     web = client()
     with patch.object(ui_improve, "RUNS", tmp_path / "runs"), patch.object(ui_improve, "launch") as launch, \

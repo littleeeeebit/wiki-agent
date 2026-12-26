@@ -132,6 +132,7 @@ def _fetch_codex_models() -> list[dict]:
                 models.append({
                     "id": "codex:" + model["model"], "label": model["displayName"], "note": "Codex",
                     "default_effort": default,
+                    **({"supports_images": "image" in model["inputModalities"]} if model.get("inputModalities") else {}),
                     "is_default": model.get("isDefault", False),
                     "supports_fast": any(tier.get("id") in {"fast", "priority"} for tier in model.get("serviceTiers", []))
                     or bool({"fast", "priority"} & set(model.get("additionalSpeedTiers", []))),

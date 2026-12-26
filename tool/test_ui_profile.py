@@ -1,6 +1,7 @@
 """Regression coverage for shared app initialization and bounded UI block repairs."""
 
 import json
+import os
 import threading
 from contextlib import nullcontext
 from types import SimpleNamespace
@@ -12,6 +13,38 @@ from main import refactor, ui_actions, ui_candidates, ui_capture, ui_critic, ui_
 from main import ui_live, ui_mockups, ui_sessions
 
 GOOD = {"command": "start", "routes": [{"name": "Home", "path": "/"}]}
+
+
+@pytest.mark.parametrize("command", [
+    "node ../../other/node_modules/tool/bin/start.js", r'cd frontend; node --config="..\..\some dir\cfg"',
+    "npm --prefix web run dev; node ../outside", "Push-Location web; Pop-Location; node '../other/app.js'",
+])
+def test_command_paths_stay_inside_worktree(command):
+    with pytest.raises(ValueError) as error:
+        ui.profile_shape({**GOOD, "command": command, "backend": {"command": command}})
+    assert str(error.value).count("워크트리 밖 경로") == 2
+
+
+@pytest.mark.skipif(os.name != "nt", reason="PowerShell gate")
+def test_command_collects_path_and_executable_errors():
+    with pytest.raises(ValueError) as error:
+        ui.profile_shape({**GOOD, "command": "& $cmd ../outside/tool.js"})
+    assert "워크트리 밖 경로" in str(error.value) and "literal executable" in str(error.value)
+
+
+@pytest.mark.parametrize("option", ["-Path", "-LiteralPath"])
+def test_set_location_with_equals_tracks_directory(option):
+    command = f"Set-Location {option}=frontend; node ../shared/tool.js"
+    assert ui.profile_shape({**GOOD, "command": command})["command"] == command
+    with pytest.raises(ValueError, match="워크트리 밖 경로"):
+        ui.profile_shape({**GOOD, "command": command.replace("../", "../../")})
+
+
+def test_integrated_launcher_and_monorepo_paths():
+    for token in ("0.0.0.0", "integrated launcher", "outside the worktree", "--host 127.0.0.1"):
+        assert token in ui.PROFILE_PROMPT
+    for command in ("Set-Location frontend; node ../shared/tool.js", "npm --prefix web run dev -- --config=../cfg"):
+        assert ui.profile_shape({**GOOD, "command": command})["command"] == command
 
 
 def test_profile_reports_every_length_and_line_violation():

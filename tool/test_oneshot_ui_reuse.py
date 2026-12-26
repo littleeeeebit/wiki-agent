@@ -126,6 +126,7 @@ def test_identified_runs_greenfield_without_reading_throwaway_shell(world, tmp_p
     with patch.object(ui_improve, "launch", lambda repo, run: launched.append((repo, run))):
         front.submit_board("budget", front.Board(frequency={**FREQUENCY, "export": "never"}, first_screen="오늘 쓴 돈"))
     repo_path, run = launched[0]
+    assert ui_improve.ui_roles.resolve(run, "fast") == ("main", run["role"])
 
     seen_calls = []
 

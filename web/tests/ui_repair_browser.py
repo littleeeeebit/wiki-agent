@@ -24,6 +24,70 @@ PROBLEMS = [f"Build failed: {LONG_PATH}src/Library.svelte:516:10\n"
                         for i in range(12)), "Second independent failure"]
 
 
+def model_choices(page, load, records, posted):
+    def pick(group, option):
+        page.get_by_role("group", name=group, exact=True).get_by_role("combobox").first.click()
+        page.get_by_role("option", name=option).click()
+
+    load()
+    start = page.get_by_role("button", name="화면 진단 시작", exact=True)
+    expect(start).to_be_disabled()
+    pick("메인 모델", "Text only")
+    page.get_by_role("group", name="보조 모델").get_by_role("combobox").first.click()
+    expect(page.get_by_role("option", name="Secondary")).to_be_visible()
+    expect(page.get_by_role("option", name="Text only")).to_have_count(0)
+    page.keyboard.press("Escape")
+    pick("메인 모델", "Primary")
+    expect(page.get_by_role("group", name="보조 모델").get_by_text("메인 모델 사용")).to_be_visible()
+    main = {"model": "planner", "effort": ""}
+    fast = {"model": "helper", "effort": ""}
+    with page.expect_response("**/api/ui/runs"):
+        start.click()
+    switch = page.get_by_role("button", name="모델 바꾸기", exact=True)
+    expect(switch).to_be_visible()
+    assert posted[-1]["role"] == main and posted[-1]["roles"] == {"main": main}
+    page.get_by_role("button", name="새 진단", exact=True).click()
+    pick("보조 모델", "Secondary")
+    with page.expect_response("**/api/ui/runs"):
+        start.click()
+    expect(switch).to_be_visible()
+    assert posted[-1]["roles"] == {"main": main, "fast": fast} and posted[-1]["role"] == main
+    expect(page.get_by_text("메인 planner · 보조 helper", exact=True)).to_be_visible()
+    editor = page.locator(".survey-models")
+    switch.click()
+    expect(switch.locator("..").locator(".survey-models")).to_have_count(0)
+    expect(page.locator("div:has(> button[aria-expanded=true]) + .survey-models")).to_be_visible()
+    pick("보조 모델", "Alternate")
+    editor.get_by_role("button", name="취소").click()
+    expect(editor).to_have_count(0)
+    switch.click()
+    expect(editor.get_by_text("Secondary", exact=True)).to_be_visible()
+    pick("보조 모델", "Alternate")
+    with page.expect_response("**/models"):
+        page.get_by_role("button", name="바꾸기", exact=True).click()
+    expect(page.get_by_text("메인 planner · 보조 alternate", exact=True)).to_be_visible()
+    assert posted[-1] == {"main": main, "fast": {"model": "alternate", "effort": ""}}
+    expect(switch).to_be_visible()
+    for state in ("waiting", "done"):
+        roles = {"main": {**main, "effort": "high"}, "fast": {**main, "effort": "low"}}
+        records[0].update(state=state, roles=roles, role=roles["main"])
+        load()
+        expect(page.get_by_text("메인 planner (high) · 보조 planner (low)", exact=True)).to_be_visible()
+        switch.click()
+        expect(editor).to_be_visible()
+        pick("보조 모델", "Alternate")
+        with page.expect_response("**/models"):
+            editor.get_by_role("button", name="바꾸기", exact=True).click()
+        expect(editor).to_have_count(0)
+        assert posted[-1]["fast"]["model"] == "alternate"
+    records[0].update(state="running", live={"phase": "studio:fanout", "slot": "fast",
+                                            "model": "alternate", "effort": "low"})
+    load()
+    expect(page.get_by_text("보조 · alternate (low)", exact=True)).to_be_visible()
+    expect(switch).to_have_count(0)
+    print("PASS: role filtering, editor reset, stopped/waiting/done changes and live effort")
+
+
 def mockup_preview(page, run, candidates, load, requests, pictures):
     shot = page.context.browser.new_page(viewport={"width": 1920, "height": 1080})
     shot.goto(page.url.split("#", 1)[0].rstrip("/") + "/api/ui/runs/repair-fixture/candidates/1/mockup")
@@ -225,6 +289,7 @@ def main():
     app = FastAPI()
     requests = []
     saved_worker = {}
+    records, posted = [], []
     pictures = {}
     mimetypes.add_type("application/javascript", ".js")
 
@@ -234,7 +299,10 @@ def main():
             return {**fixture(path, request.method), "worker": saved_worker or None}
         if path == "options":
             return {**fixture(path, request.method),
-                    "models": [{"id": "codex:gpt-6.3-astra", "label": "Astra", "supports_fast": True}],
+                    "models": [{"id": "codex:gpt-6.3-astra", "label": "Astra", "supports_fast": True},
+                               {"id": "planner", "label": "Primary"}, {"id": "helper", "label": "Secondary"},
+                               {"id": "alternate", "label": "Alternate"},
+                               {"id": "text", "label": "Text only", "supports_images": False}],
                     "efforts": [{"id": "", "label": "기본"}, {"id": "medium", "label": "medium"}]}
         if path.endswith(("/candidates/1/adopt", "/revert")):
             body = await request.json()
@@ -290,8 +358,20 @@ def main():
         if path == "channels":
             rows = fixture(path, request.method)
             return [{**rows[0], "id": "ui", "label": "화면 개선"}, *rows]
+        if path == "ui/runs" and request.method == "POST":
+            body = await request.json()
+            posted.append(body)
+            records[:] = [dict(id=body["request_id"], state="stopped", phase="profile",
+                               role=body["role"], roles=body["roles"])]
+            return records[0]
+        if path.endswith("/models") and path.startswith("ui/runs/"):
+            assert path == f'ui/runs/{records[0]["id"]}/models'
+            body = await request.json()
+            posted.append(body)
+            records[0].update(roles=body, role=body["main"])
+            return records[0]
         if path == "ui/runs":
-            return {"repo": "fixture", "runs": [run]}
+            return {"repo": "fixture", "runs": records}
         if path == "ui/live":
             return live
         if path == "log/ui":
@@ -312,6 +392,8 @@ def main():
             page.get_by_role("navigation", name="기능", exact=True).get_by_role("button", name="화면 개선", exact=True).click()
             expect(page.get_by_role("region", name="화면 개선", exact=True)).to_be_visible()
 
+        model_choices(page, load, records, posted)
+        records[:] = [run]
         load()
         comparison(page, problems)
         candidates["focus"] = 1
