@@ -522,10 +522,10 @@
       "cc": 24
     },
     "tool/main/oneshot_build.py::judged_turn": {
-      "cc": 42
+      "cc": 27
     },
     "tool/main/oneshot_build.py::tested": {
-      "cc": 37
+      "cc": 32
     },
     "tool/main/oneshot_ci.py::matches": {
       "cc": 21
@@ -703,7 +703,7 @@
       "cc": 34
     },
     "tool/main/oneshot_review.py::verdict_of": {
-      "cc": 57
+      "cc": 47
     },
     "tool/main/oneshot_screens.py::_screens": {
       "cc": 24
@@ -778,7 +778,7 @@
       "cc": 67
     },
     "tool/main/oneshot_tell.py::take": {
-      "cc": 42
+      "cc": 41
     },
     "tool/main/oneshot_tell_prompt.py::review_input": {
       "cc": 23
@@ -1146,7 +1146,7 @@
       "cc": 35
     },
     "tool/workspace/worktrees.py::adopt": {
-      "cc": 33
+      "cc": 30
     }
   },
   "cycles": {
@@ -2664,7 +2664,6 @@
     "tool/main/work.py::listing -> tool/main/specs.py": 1,
     "tool/main/work.py::record -> tool/main/specs.py": 1,
     "tool/main/work.py::restate -> tool/main/specs.py": 1,
-    "tool/main/work.py::run_turn -> tool/main/decisions.py": 1,
     "tool/main/work.py::run_turn -> tool/main/oneshot_needs.py": 2,
     "tool/main/work.py::run_turn -> tool/main/oneshot_owner_data.py": 1,
     "tool/main/work.py::run_turn -> tool/main/specs.py": 1,

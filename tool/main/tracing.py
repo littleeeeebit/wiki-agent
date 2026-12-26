@@ -150,13 +150,33 @@ def usage(tokens: dict | None) -> dict | None:
 # keeps them whole.
 
 CALL = "call-record/1"
+HOST_USAGE = "host-usage/1"
+TASK_SUMMARY = "task-cost-summary/1"
 PURPOSES = ("route", "source_select", "grade", "sufficiency", "support", "normalize", "decompose", "draft",
             "explain", "graph_extract", "research")
 # The purpose of each Jev question kind (`decision.policy.KINDS`).
 PURPOSE_OF = {"route": "route", "analysis": "route", "progress": "route", "ask": "route", "action": "route",
-              "source": "source_select",
+              "source": "source_select", "relevance": "source_select",
               "useful": "grade", "conflict": "grade", "redirect": "grade", "coverage": "sufficiency",
               "repair": "sufficiency", "relation": "support", "answers": "support", "faithful": "support"}
+# USD per million (input, output) tokens. Decision models return typed answers, not prose.
+# `jev-1.14.0`: published TypeSafe rate ($0.042/1M input, $0 output).
+# `gemini-decision-2`: matches `oneshot_decision.PRICE` and docs/research/gemini-decision-2-ear-eye-comparison.md.
+PRICES: dict[str, tuple[float, float]] = {
+    "jev-1.14.0": (0.042, 0.0),
+    "gemini-decision-2": (0.10, 0.0),
+}
+
+
+def cost_for(model: str | None, tokens: dict | None) -> float | None:
+    """Computed USD cost for a priced decision model from its token usage; `None` if unpriced or missing input count."""
+
+    rate = PRICES.get(model or "")
+    norm = usage(tokens)
+    if rate is None or norm is None or "input" not in norm:
+        return None
+    rate_in, rate_out = rate
+    return round((norm["input"] * rate_in + norm.get("output", 0) * rate_out) / 1_000_000, 8)
 
 
 def digest(value) -> str:
@@ -201,11 +221,13 @@ def jev_call(req: dict, res: dict, *, parent: str | None = None, state_revision:
     elapsed = res.get("elapsed_ms")
     if elapsed is not None and res.get("second"):
         elapsed = max(0, elapsed - res["second"]["elapsed_ms"])
+    model = res.get("model") or req.get("model")
+    tok = None if cached else res.get("usage")
     return call({PURPOSE_OF[q["decision"]] for q in req["questions"].values()}, "jev", provider,
-                model=res.get("model") or req.get("model"), parent=parent,
+                model=model, parent=parent,
                 sent={"state": req["state_en"], "questions": req["questions"]}, state_revision=state_revision,
-                elapsed_ms=elapsed, tokens=None if cached else res.get("usage"), retry_of=retry_of,
-                outcome=res["status"], request_id=req["request_id"])
+                elapsed_ms=elapsed, tokens=tok, cost_usd=None if cached else cost_for(model, tok),
+                retry_of=retry_of, outcome=res["status"], request_id=req["request_id"])
 
 
 def second_call(req: dict, res: dict, *, parent: str | None = None, state_revision: str | None = None) -> dict | None:
@@ -237,16 +259,96 @@ def fallback_call(req: dict, res: dict, *, parent: str | None = None,
                 asked=len(host["asked"]), settled=len(host["answers"]))
 
 
+def host_call(meta: dict, *, provider: str, owner: str = "host", turn: str = "",
+              state_revision: str | None = None, outcome: str = "ok") -> dict:
+    """One finished host CLI turn as a `call-record/1`, preserving input, output, and cached token counts."""
+
+    meta = meta if isinstance(meta, dict) else {}
+    raw_cost = meta.get("cost_usd")
+    elapsed = meta.get("ms")
+    return call("draft", owner, provider, model=meta.get("model"), state_revision=state_revision,
+                elapsed_ms=int(elapsed) if isinstance(elapsed, (int, float)) and math.isfinite(elapsed) else None,
+                tokens=meta.get("tokens"), cost_usd=raw_cost, outcome=outcome,
+                turn=turn, session_id=meta.get("session_id"))
+
+
 def totals(calls: list[dict]) -> dict:
     """What a run's calls add up to: the known cost, and how many calls' cost is unknown.
     A record from before these fields existed counts as unknown."""
 
     paid = [c for c in calls if c.get("provider") != "cache"]
-    tokens = {k: sum((c.get("token_usage") or {}).get(k, 0) for c in calls) for k in ("input", "output")}
+    tokens = {
+        "input": sum((c.get("token_usage") or {}).get("input", 0) for c in calls),
+        "output": sum((c.get("token_usage") or {}).get("output", 0) for c in calls),
+        "cache_read": sum((c.get("token_usage") or {}).get("cache_read_input_tokens", 0) for c in calls),
+        "cache_write": sum((c.get("token_usage") or {}).get("cache_creation_input_tokens", 0) for c in calls),
+    }
     return {"calls": len(calls), "provider_calls": len(paid), "cache_hits": len(calls) - len(paid),
-            "cost_usd_known": round(sum(c["cost_usd"] for c in paid if c.get("cost_known")), 6),
+            "cost_usd_known": round(sum(c["cost_usd"] for c in paid if c.get("cost_known")), 8),
             "cost_unknown": sum(not c.get("cost_known") for c in paid), "tokens": tokens,
             "by_purpose": dict(Counter(p for c in calls for p in c.get("purpose") or ["unknown"]))}
+
+
+def _collect_decision_calls(row: dict) -> list[dict]:
+    found = []
+    jev = row.get("jev")
+    if isinstance(jev, dict):
+        for key in ("call", "second_call", "fallback_call"):
+            rec = jev.get(key)
+            if isinstance(rec, dict):
+                found.append(rec)
+    for outcome in row.get("outcomes") or ():
+        if isinstance(outcome, dict):
+            found.extend(c for c in outcome.get("calls") or () if isinstance(c, dict))
+    return found
+
+
+def summarize_task(rows: list[dict]) -> dict:
+    """Joined decision and host CLI cost/cache summary over one spec's `raw/actions/` rows."""
+
+    decision_calls: list[dict] = []
+    host_calls: list[dict] = []
+    by_point: dict[str, list[dict]] = {}
+    for row in rows:
+        if not isinstance(row, dict):
+            continue
+        if row.get("schema_version") == HOST_USAGE:
+            rec = row.get("call")
+            if isinstance(rec, dict):
+                host_calls.append(rec)
+            continue
+        if row.get("schema_version") == "action-record/1":
+            calls = _collect_decision_calls(row)
+            decision_calls.extend(calls)
+            point = str(row.get("point") or "unknown")
+            by_point.setdefault(point, []).extend(calls)
+        elif isinstance(row.get("outcome"), dict):
+            decision_calls.extend(c for c in row["outcome"].get("calls") or () if isinstance(c, dict))
+    joined = [*decision_calls, *host_calls]
+    by_provider: dict[str, dict[str, int]] = {}
+    for rec in joined:
+        prov = str(rec.get("provider") or "unknown")
+        bucket = by_provider.setdefault(prov, {"input": 0, "output": 0, "cache_read": 0, "cache_write": 0})
+        tu = rec.get("token_usage") or {}
+        bucket["input"] += tu.get("input", 0)
+        bucket["output"] += tu.get("output", 0)
+        bucket["cache_read"] += tu.get("cache_read_input_tokens", 0)
+        bucket["cache_write"] += tu.get("cache_creation_input_tokens", 0)
+    jt = totals(joined)
+    return {
+        "schema_version": TASK_SUMMARY,
+        "decision": totals(decision_calls),
+        "host": totals(host_calls),
+        "joined": jt,
+        "cache": {
+            "input_tokens": jt["tokens"]["input"],
+            "output_tokens": jt["tokens"]["output"],
+            "read_tokens": jt["tokens"]["cache_read"],
+            "write_tokens": jt["tokens"]["cache_write"],
+            "by_provider": by_provider,
+        },
+        "by_point": {p: totals(cs) for p, cs in sorted(by_point.items())},
+    }
 
 
 def root(run_id: str, question: str, tags: list[str], metadata: dict):

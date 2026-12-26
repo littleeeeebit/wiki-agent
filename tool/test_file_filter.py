@@ -151,18 +151,38 @@ def test_one_request_judges_every_file_and_the_record_keeps_each_probability(wor
     ({"key": ""}, "no_key"),
     ({"mode": "off"}, "mode_off"),
     (decision.JevError("network"), "unavailable:network"),
-    ("korean", "normalization_failed"),
+    ("mostly_korean", "normalization_failed"),
 ])
 def test_a_filter_that_cannot_judge_loads_every_file_and_says_fallback(world, monkeypatch, how, reason):
     repo, _ = world
     stand_in = Jev(how if isinstance(how, Exception) else {"a.py": 0.0, "b.md": 0.0})
     monkeypatch.setattr(decisions, "transport", stand_in)
-    s = spec(goal="포트 설정 이름을 바꾼다") if how == "korean" else spec()
+    # >50% untranslated strings still falls back safely without sending Korean to Jev.
+    s = spec(goal="포트 설정 이름을 바꾼다", done=["python -m ruff check .", "설정을 바꾼다"],
+             out=["화면"], decisions=[{"what": "별칭을 유지한다", "why": "", "rejected": ""}]) \
+        if how == "mostly_korean" else spec()
     offered = file_filter.candidates(s, repo, file_filter.Tree(repo), hits=["b.md"], before=50.0)
+    if how == "mostly_korean":
+        offered = [{"path": "docs/설계.md", "via": ["한글"]}]
     rec = file_filter.judge(s, offered, cfg(**how) if isinstance(how, dict) else cfg())
     assert rec["status"] == "fallback" and rec["reason"] == reason
-    assert [f["path"] for f in rec["kept"]] == ["a.py", "b.md", "c.py"] and rec["dropped"] == []
+    expected_kept = [c["path"] for c in offered]
+    assert [f["path"] for f in rec["kept"]] == expected_kept and rec["dropped"] == []
     assert len(stand_in.requests) == (1 if isinstance(how, Exception) else 0), "nothing Korean is sent"
+
+
+def test_a_single_untranslated_string_is_masked_instead_of_falling_back(world, monkeypatch):
+    repo, _ = world
+    stand_in = Jev({"a.py": 0.95, "b.md": 0.1, "c.py": 0.5})
+    monkeypatch.setattr(decisions, "transport", stand_in)
+    s = spec(goal="포트 설정 이름을 바꾼다")
+    offered = file_filter.candidates(s, repo, file_filter.Tree(repo), hits=["b.md"], before=50.0)
+    rec = file_filter.judge(s, offered, cfg())
+    assert rec["status"] == "filtered" and len(stand_in.requests) == 1
+    sent_state, _ = stand_in.requests[0]
+    assert not decisions.HANGUL.search(json.dumps(sent_state, ensure_ascii=False))
+    assert "…" in sent_state["specification"]["goal"]
+    assert rec["jev"]["call"] is not None
 
 
 # -- the first turn -------------------------------------------------------------
