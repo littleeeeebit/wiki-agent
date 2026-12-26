@@ -284,7 +284,6 @@ def main():
         {"id": 1, "preset": "layout", "brief": "Repair layout", "state": "repair", "repairs": 1, "problems": problems},
         {"id": 2, "preset": "hierarchy", "brief": "Other layout", "state": "queued", "repairs": 0}]}
     run = {"id": "repair-fixture", "phase": "build", "state": "running", "screens": [screen], "candidates": candidates}
-    run["role"] = {"model": "opus", "effort": "high"}
     live = {"state": "off"}
     app = FastAPI()
     requests = []
@@ -396,12 +395,15 @@ def main():
         records[:] = [run]
         load()
         comparison(page, problems)
+        bar = page.get_by_role("button", name="멈추기", exact=True).locator("..")
+        expect(bar.get_by_text("다시 짜기", exact=True)).to_be_visible()
         candidates["focus"] = 1
         for width in (1280, 1920, 2560, 600):
             page.set_viewport_size({"width": width, "height": 900})
             load()
             aside = page.get_by_role("region", name="화면 개선", exact=True).locator("aside")
             print(json.dumps({"refine": {"viewport": width, "width": no_overflow(aside), "log": output(aside, problems)}}))
+        run["role"] = {"model": "opus", "effort": "high"}
         live.update(state="failed", rid=run["id"], cid=1, detail="\n".join(problems))
         load()
         alert = page.get_by_role("alert").filter(has_text="띄우지 못했다")
@@ -536,6 +538,7 @@ def main():
             no_overflow(concept)
         mockup_preview(page, run, candidates, load, requests, pictures)
         candidates["adopted"] = {"id": 1, "task": "fixture"}
+        del run["role"]
         run["task"] = "작업 중"
         screen["path"] = "/api/ui/implementation"
         load()
@@ -545,6 +548,7 @@ def main():
         result = page.get_by_role("region", name="구현 결과", exact=True)
         iframe = result.locator("iframe")
         expect(iframe).to_be_visible(timeout=15000)
+        expect(page.get_by_text("미사용 30분 후 자동 종료", exact=True)).to_be_visible()
         assert iframe.evaluate("e => [e.offsetWidth,e.offsetHeight]") == [1920, 1080]
         result.get_by_role("tab", name="휴대폰").click()
         expect(iframe).to_have_attribute("title", "실시간 화면 · 375px")

@@ -40,6 +40,29 @@ def test_set_location_with_equals_tracks_directory(option):
         ui.profile_shape({**GOOD, "command": command.replace("../", "../../")})
 
 
+@pytest.mark.parametrize("command", [
+    "pnpm --dir frontend dev -- --config ../shared/config.js",
+    "pnpm -C frontend dev -- --config ../shared/config.js",
+    "sl frontend; node ../shared/tool.js", "chdir frontend; node ../shared/tool.js",
+    "Set-Location -Path:frontend; node ../shared/tool.js",
+])
+def test_package_and_shell_directories(command):
+    assert ui.profile_shape({**GOOD, "command": command})["command"] == command
+    with pytest.raises(ValueError, match="워크트리 밖 경로"):
+        ui.profile_shape({**GOOD, "command": command.replace("../", "../../")})
+
+
+@pytest.mark.parametrize("command", [
+    "Set-Location -Path:../../other; npm run dev", "sl -LiteralPath:../other; npm run dev",
+    '$env:NODE_OPTIONS="--require=../../outside.js"; npm run dev',
+    'node "$PSScriptRoot/../outside.js"', 'node "$env:PWD/../outside.js"',
+    "pnpm -C frontend dev; node ../outside.js", "node -c frontend ../outside.js", "node pnpm -C frontend ../outside.js",
+])
+def test_nested_command_paths_cannot_escape(command):
+    with pytest.raises(ValueError, match="워크트리 밖 경로"):
+        ui.profile_shape({**GOOD, "command": command})
+
+
 def test_integrated_launcher_and_monorepo_paths():
     for token in ("0.0.0.0", "integrated launcher", "outside the worktree", "--host 127.0.0.1"):
         assert token in ui.PROFILE_PROMPT

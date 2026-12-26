@@ -98,11 +98,18 @@ def lost(before: dict, after: dict) -> list[str]:
     return out
 
 
+def _is_blank(page, *, waiting=False):
+    try:
+        return page.evaluate("""waiting => (!waiting || window.__uiReady === null)
+            && (document.body?.innerText || '').trim().length < 5""", waiting)
+    except Exception:  # A navigation can discard the execution context while collecting diagnostics.
+        return False
+
+
 def _boot_failed(page, scripts, pending):
     if not scripts or pending or time.monotonic() - scripts[0][0] < 2.5:
         return False
-    blank = "() => window.__uiReady === null && (document.body?.innerText || '').trim().length < 5"
-    return page.evaluate(blank) and not pending
+    return _is_blank(page, waiting=True) and not pending
 
 
 SETUP_MS = 60_000
@@ -153,16 +160,16 @@ def _watch(page, url, errors, api_url=None, scripts=None):
     failures: list[str] = []
 
     def requested(request):
-        if request.resource_type in ("fetch", "xhr") and request.url.startswith(origins):
+        if request.resource_type in ("fetch", "xhr", "script") and request.url.startswith(origins):
             pending[request] = f"{request.method} {urlsplit(request.url).path[:160]}"
 
     def finished(request, failure=""):
-        if scripts is not None and request.resource_type == "script" and (
+        target = pending.pop(request, None)
+        if target and scripts is not None and request.resource_type == "script" and (
                 isinstance(failure, int) and failure >= 500 or str(failure).startswith((
                     "net::ERR_CONNECTION_", "net::ERR_NAME_NOT_RESOLVED", "net::ERR_TIMED_OUT"))):
             scripts.append((time.monotonic(), f"{diagnostic(urlsplit(request.url).path)[:160]} ({failure})"))
-        target = pending.pop(request, None)
-        if target and failure:
+        if target and failure and request.resource_type != "script":
             failures.append(f"API 요청 실패 · {target} ({failure})")
             del failures[:-5]
 
@@ -216,6 +223,10 @@ def setup_app(browser, url: str, script: str, halt=None):
         raise oneshot_look.LaunchFailed("setup", diagnostic(str(exc))) from exc
 
 
+def _pending_data(pending):
+    return any(request.resource_type in ("fetch", "xhr") for request in pending or ())
+
+
 def readied(page, route: dict, errors=(), start: int = 0, pending=None, failures=(), halt=None, *,
             timeout=None, early_alert: bool = True, scripts=()) -> None:
     """Keep the deadline outside the page so even a script that never yields can be stopped."""
@@ -250,7 +261,7 @@ def readied(page, route: dict, errors=(), start: int = 0, pending=None, failures
                 raise refactor.Stop("cancelled")
             remaining = limit - (time.monotonic() - began) * 1000
             if remaining <= 0:
-                if pending and timeout is None and limit == READY_MS:
+                if timeout is None and limit == READY_MS and _pending_data(pending):
                     limit = 3 * READY_MS
                     continue
                 waiting = f" · 응답 대기 {next(iter(pending.values()))}" if pending else ""
@@ -277,7 +288,7 @@ def readied(page, route: dict, errors=(), start: int = 0, pending=None, failures
     except Exception as exc:   # noqa: BLE001 — Playwright raises its own Error, a script that does not parse too
         raise failed(str(exc).partition("\n")[0]) from None
     if outcome is not True:   # an error's message is a string, whatever it says
-        raise failed(str(outcome))
+        raise failed(str(outcome), boot=bool(scripts and _is_blank(page)))
 
 
 class CaptureRecord(dict):

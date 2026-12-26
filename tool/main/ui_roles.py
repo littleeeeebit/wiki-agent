@@ -46,15 +46,10 @@ def check_provider_ready(model: str) -> None:
 
 
 def _supports_images(model):
-    if model.startswith("codex:"):
-        catalog = channels.codex_models()
-    elif model.startswith("agy:"):
-        catalog = channels.agy_models()
-    else:
-        catalog = channels.MODELS
-    return all(m.get("supports_images") is not False for m in catalog if m["id"] == model)
+    return all(m.get("supports_images") is not False for m in channels.catalog_for(model) if m["id"] == model)
 
 
+@channels.shared_catalogs()
 def validate_roles(main: Role | None, fast: Role | None, *, check_login: bool = True) -> dict:
     if main is None:
         raise HTTPException(400, "진단 모델을 먼저 선택하세요")
@@ -63,10 +58,13 @@ def validate_roles(main: Role | None, fast: Role | None, *, check_login: bool = 
         roles["fast"] = channels.runnable("보조", fast).model_dump()
     elif fast and fast.effort.strip():
         raise HTTPException(400, "보조 모델을 고르지 않고 추론 강도만 지정할 수 없다")
+    checked = set()
     for slot, role in roles.items():
         model = role["model"]
-        if check_login:
+        provider = model.partition(":")[:2]  # Share CLI logins for prefixed models, keep bare names distinct.
+        if check_login and provider not in checked:
             check_provider_ready(model)
+            checked.add(provider)
         try:
             if role["effort"] not in channels.efforts_of(model):
                 raise HTTPException(400, f"{model} 모델에서 지원하지 않는 추론 강도입니다")
@@ -77,15 +75,19 @@ def validate_roles(main: Role | None, fast: Role | None, *, check_login: bool = 
     return roles
 
 
-def changes(run: dict, body: Roles, active: bool) -> dict:
+def changeable(run: dict, active: bool) -> dict:
     if run.get("oneshot"):
         raise HTTPException(409, "원샷 화면 설계의 모델은 원샷 화면에서 바꾸세요")
     if active or run["state"] not in ("stopped", "waiting", "done"):
         raise HTTPException(409, "실행 중인 진단의 모델은 바꿀 수 없다 — 먼저 멈춘 뒤 바꿔라")
     if (run.get("candidates") or {}).get("adopted"):
         raise HTTPException(409, "이미 적용한 진단의 모델은 바꿀 수 없다")
-    before = {k: v for k, v in roles_of(run).items() if v}
-    roles = validate_roles(body.main, body.fast)
+    return {k: v for k, v in roles_of(run).items() if v}
+
+
+def changes(run: dict, before: dict, roles: dict, active: bool) -> dict:
+    if changeable(run, active) != before:
+        raise HTTPException(409, "진단 모델이 이미 변경됐다 — 새로 확인한 뒤 바꿔라")
     if roles == before:
         raise HTTPException(400, "바뀐 모델이 없다")
     entry = {"ts": time.time(), "from": before, "to": roles}

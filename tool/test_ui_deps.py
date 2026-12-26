@@ -1,6 +1,7 @@
 """Isolation and teardown with the same directory links pnpm uses."""
 
 import os
+import subprocess
 
 import pytest
 
@@ -52,6 +53,56 @@ def test_copy_maps_links_and_shims_without_sharing_caches(tmp_path):
         assert shim.read_text(encoding="utf-8") == f"NODE_PATH={dst};{dst.as_posix()}/.pnpm"
     ui_deps.remove_tree_safe(dst)
     assert not dst.exists() and package.is_dir()
+
+
+def test_workspace_links_and_shims_resolve_inside_worktree(tmp_path):
+    repo, tree = tmp_path / "repo", tmp_path / "repo-worktree"
+    web = repo / "web"
+    web.mkdir(parents=True)
+    refactor.git(repo, "init", "-q")
+    for root in (repo, web):
+        (root / "package.json").write_bytes(b"{}")
+    refactor.git(repo, "add", ".")
+    refactor.git(repo, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "init")
+    store = repo / "node_modules/.pnpm"
+    pkg = store / "builder@1/node_modules/builder"
+    sibling = store / "compiler@1/node_modules/compiler"
+    for package in (pkg, sibling):
+        package.mkdir(parents=True)
+        (package / "package.json").write_bytes(b'{"type":"module","exports":"./index.js"}')
+    (pkg / "index.js").write_bytes(b'export {default} from "compiler"')
+    (sibling / "index.js").write_bytes(b'export default "original"')
+    directory_link(pkg.parent / "compiler", sibling)
+    modules = web / "node_modules"
+    (modules / ".bin").mkdir(parents=True)
+    directory_link(modules / "builder", pkg)
+    shim = modules / ".bin/builder.cmd"
+    shim.write_text(f"NODE_PATH={store / 'node_modules'};{modules.as_posix()}/.bin", encoding="utf-8")
+    refactor.git(repo, "worktree", "add", "--detach", str(tree), "HEAD")
+    ui.installed(repo, tree)
+    copied = tree / "web/node_modules/builder"
+    assert ui_deps.linked(copied) and copied.resolve() == tree / pkg.relative_to(repo)
+    text = (tree / shim.relative_to(repo)).read_text(encoding="utf-8")
+    assert text == f"NODE_PATH={tree / 'node_modules/.pnpm/node_modules'};{(tree / 'web/node_modules').as_posix()}/.bin"
+    (tree / sibling.relative_to(repo) / "index.js").write_bytes(b'export default "isolated"')
+    result = subprocess.run(["node", "--input-type=module", "-e", 'import value from "builder"; console.log(value)'],
+                            cwd=tree / "web", check=True, capture_output=True)
+    assert result.stdout.strip() == b"isolated"
+    ui.dropped(repo, tree)
+    assert not tree.exists() and (modules / "builder").resolve() == pkg
+    assert (sibling / "index.js").read_bytes() == b'export default "original"'
+
+
+@pytest.mark.parametrize("location,target", [("web/node_modules", "node_modules/store"),
+                                             ("web/link", "node_modules/store"),
+                                             ("web/node_modules/pkg", "web/src"),
+                                             ("web/node_modules/pkg/node_modules", "node_modules/store")])
+def test_non_dependency_links_block_teardown(tmp_path, location, target):
+    link = tmp_path / location
+    link.parent.mkdir(parents=True)
+    (tmp_path / target).mkdir(parents=True)
+    directory_link(link, tmp_path / target)
+    assert not refactor._remnants(tmp_path, files=True)
 
 
 def test_pnpm_worktree_returns_cargo(tmp_path, monkeypatch):

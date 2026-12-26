@@ -97,11 +97,24 @@ def _depth(value, depth):
     if path.anchor or "$" in value:
         depth = 0
     for part in path.parts:
-        if part != path.anchor:
+        if part != path.anchor and "$" not in part:
             depth += -1 if part == ".." else 1
             if depth < 0:
                 return -1
     return 0 if path.anchor or "$" in value else depth
+
+
+def _argument_depth(value, depth):
+    # An assignment may carry another option, e.g. NODE_OPTIONS="--require=...".
+    for part in value.split("="):
+        after = _depth(part, depth)
+        if after < 0:
+            return after
+    return after
+
+
+def _is_prefix(key, pnpm):
+    return key.lower() == "--prefix" or pnpm and key in ("--dir", "-C")
 
 
 def _escapes_worktree(command: str) -> str | None:
@@ -110,14 +123,16 @@ def _escapes_worktree(command: str) -> str | None:
     stack = []
     cwd = depth = 0
     mode = "command"
+    pnpm = False
     for raw in tokens:
         token = raw.replace('"', "").replace("'", "")
+        token = re.sub(r"^(-(?:literal)?path):", r"\1=", token, flags=re.I)
         key, sep, value = token.partition("=")
         name = key.lower()
         if token in (";", "&", "|", "(", ")", "{", "}"):
-            mode, depth = "command", cwd
+            mode, depth, pnpm = "command", cwd, False
             continue
-        if mode == "command" and name in ("cd", "set-location", "push-location", "pushd"):
+        if mode == "command" and name in ("cd", "set-location", "sl", "chdir", "push-location", "pushd"):
             if name.startswith("push"):
                 stack.append(cwd)
             mode = "cd"
@@ -125,17 +140,20 @@ def _escapes_worktree(command: str) -> str | None:
         if mode == "command" and name in ("pop-location", "popd"):
             depth = cwd = stack.pop() if stack else 0
             continue
-        if name == "--prefix" and not sep:
+        if mode == "command":
+            pnpm = PureWindowsPath(name).stem == "pnpm"
+        prefix = _is_prefix(key, pnpm)
+        if prefix and not sep:
             mode = "prefix"
             continue
         if mode == "cd" and not sep and name in ("-path", "-literalpath"):
             continue
-        after = _depth(value if sep else token, depth)
+        after = _argument_depth(value if sep else token, depth)
         if after < 0:
             return raw
         if mode == "cd":
             cwd = depth = after
-        elif mode == "prefix" or name == "--prefix":
+        elif mode == "prefix" or prefix:
             depth = after
         mode = "arg"
     return None

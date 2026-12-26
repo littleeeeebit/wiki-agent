@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react'
 import { Btn, Modal } from '@/components/Modal'
 import { Picture } from '@/components/Picture'
-import { UiRoles, ModelMeta, type Roles } from '@/components/UiRoles'
+import { UiRoles, type Roles } from '@/components/UiRoles'
 import { Toolbar, type Choice } from '@/components/Toolbar'
 import { Stages, Said, letter, named, namesOf, type Action, type Candidates, type Item, type OneshotUiBridge } from '@/components/UiCandidates'
 import { ProblemNote, Progress, RatioSeg, RunBar, ShotButton, Spinner, StepBar, Title, card, clock, heading, type Shot, type Step }
@@ -198,6 +198,20 @@ export function OneshotUiPanel({ repo, run, busy, onRefresh, onReopenBoard, onAd
   </PictureRoot.Provider>
 }
 
+function modelLabel(model: string, effort?: string) {
+  return effort ? `${model} (${effort})` : model
+}
+
+function modelMeta(run: Run) {
+  if (run.state === 'running' && run.live?.model)
+    return `${run.live.slot === 'fast' ? '보조' : '메인'} · ${modelLabel(run.live.model, run.live.effort)}`
+  const main = run.roles?.main ?? run.role
+  const fast = run.roles?.fast
+  if (!main?.model) return ''
+  const distinct = fast?.model && (fast.model !== main.model || (fast.effort || '') !== (main.effort || ''))
+  return `메인 ${modelLabel(main.model, main.effort)}` + (distinct ? ` · 보조 ${modelLabel(fast.model, fast.effort)}` : '')
+}
+
 function Report({ worker, run, korean, working, onAct, onFresh, onOpen, oneshot, options = null }: {
   options?: api.Options | null
   worker: WorkerControl
@@ -247,6 +261,9 @@ function Report({ worker, run, korean, working, onAct, onFresh, onOpen, oneshot,
   const live1 = live.rid === run.id && live.state !== 'off' && focused && live.cid === focused.id ? live : null
   const canChange = !oneshot && !run.oneshot && !c?.adopted && !live1 && run.state !== 'running'
   if (editing && !canChange) setEditing(false)
+  const context = live1?.state === 'ready' ? '미사용 30분 후 자동 종료'
+    : run.phase === 'build' && c?.depth ? DEPTH_NAME[c.depth] ?? c.depth : ''
+  const meta = [modelMeta(run), context].filter(Boolean).join(' · ')
   const framed = live1?.state === 'ready' || live1?.state === 'starting'   // refused or failed: the pictures again
   // The adopted task, or its merge's revert, still on its way: the line spins while the card reads it again.
   const task = run.reverting ?? run.task ?? ''
@@ -283,9 +300,7 @@ function Report({ worker, run, korean, working, onAct, onFresh, onOpen, oneshot,
     <StepBar at={stage} notes={notes} steps={oneshot ? ['기능 보드', '설계 방향', '시안 비교', '수정 요청', '프런트엔드 제작'] : undefined} />
     <RunBar moving={moving} tone={run.state === 'stopped' || fault ? 'stop' : task === '머지됨' ? 'ok' : 'plain'}
       state={said} since={run.state === 'running' ? run.live?.since ?? run.at?.[run.phase] : undefined} id={run.id.slice(0, 8)}
-      meta={<><ModelMeta run={run} />
-        {live1?.state === 'ready' ? ' · 미사용 30분 후 자동 종료'
-          : run.phase === 'build' && c?.depth ? ` · ${DEPTH_NAME[c.depth] ?? c.depth}` : ''}</>}>
+      meta={meta || undefined}>
       {canChange && <Btn tone="ghost" disabled={working} aria-expanded={editing}
         onClick={() => setEditing(!editing)}>모델 바꾸기</Btn>}
       {open && <Btn tone="ghost" disabled={working} onClick={() => void onAct(`/api/ui/runs/${run.id}/cancel`)}>멈추기</Btn>}

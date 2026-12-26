@@ -8,20 +8,6 @@ export type Roles = { main: Choice; fast?: Choice }
 const EMPTY = { model: '', effort: '' }
 const INHERIT = { id: '', label: '메인 모델 사용', note: '메인 모델과 같은 모델로 실행' }
 
-function modelLabel(model: string, effort?: string) {
-  return effort ? `${model} (${effort})` : model
-}
-
-export function ModelMeta({ run }: { run: Run }) {
-  if (run.state === 'running' && run.live?.model)
-    return `${run.live.slot === 'fast' ? '보조' : '메인'} · ${modelLabel(run.live.model, run.live.effort)}`
-  const main = run.roles?.main ?? run.role
-  const fast = run.roles?.fast
-  if (!main?.model) return ''
-  const distinct = fast?.model && (fast.model !== main.model || (fast.effort || '') !== (main.effort || ''))
-  return `메인 ${modelLabel(main.model, main.effort)}` + (distinct ? ` · 보조 ${modelLabel(fast.model, fast.effort)}` : '')
-}
-
 type Props = {
   run?: Run
   options: Options | null

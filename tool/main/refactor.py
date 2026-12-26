@@ -39,7 +39,7 @@ REQUEST = re.compile(r"[A-Za-z0-9-]{8,64}")
 
 _files = threading.RLock()   # reads too: on Windows a read racing `atomic`'s replace fails
 _workers: dict[tuple[str, str], "Worker"] = {}
-_launching = threading.Lock()   # a workerless cancel's release never interleaves with a resume
+_launching = threading.RLock()   # a workerless cancel's release never interleaves with a resume
 
 
 class Stop(Exception):
@@ -229,13 +229,15 @@ def _worktree_location(repo: Path, path: Path) -> bool:
     return _unlinked(repo, path) and not source.is_relative_to(target) and not target.is_relative_to(source)
 
 
-def _remnants(path: Path, files: bool = False, *, modules_root: Path | None = None,
+def _remnants(path: Path, files: bool = False, *, worktree_root: Path | None = None,
                links: list[Path] | None = None) -> bool:
-    """Only dependency links resolving inside the same physical node_modules are safe."""
+    """Allow dependency links only between physical node_modules in this worktree."""
+
+    worktree_root = worktree_root or path.resolve()
 
     for child in path.iterdir():
         if child.is_symlink() or is_junction(child):
-            if modules_root is None or not safe_internal_link(child, modules_root):
+            if not safe_internal_link(child, worktree_root):
                 return False
             if links is not None:
                 links.append(child)
@@ -247,8 +249,7 @@ def _remnants(path: Path, files: bool = False, *, modules_root: Path | None = No
             if not pointer or (child.parent / pointer[1]).exists():
                 return False
         elif child.is_dir():
-            root = modules_root or (child if child.name == "node_modules" else None)
-            if not _remnants(child, files or root is not None, modules_root=root, links=links):
+            if not _remnants(child, files or child.name == "node_modules", worktree_root=worktree_root, links=links):
                 return False
         elif not files or not child.is_file():
             return False

@@ -2,6 +2,8 @@
 
 import subprocess
 import sys
+import threading
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import Mock
@@ -9,7 +11,7 @@ from unittest.mock import Mock
 import pytest
 from fastapi import HTTPException
 
-from main import channels, oneshot_switch, query, refactor, ui_improve as ui, ui_mockups, ui_roles, ui_sessions
+from main import channels, onboarding, oneshot_switch, query, refactor, ui_improve as ui, ui_mockups, ui_roles, ui_sessions
 from test_main import _repo, client, no_machine_settings  # noqa: F401
 
 MAIN = {"model": "codex:planner", "effort": "high"}
@@ -20,6 +22,8 @@ ROLES = {"main": MAIN, "fast": FAST}
 def test_roles_without_app_bootstrap():
     script = """
 import sys
+import threading
+from concurrent.futures import ThreadPoolExecutor
 from main import ui_roles
 assert "main.app" not in sys.modules
 roles = ui_roles.validate_roles(ui_roles.Role(model="primary"), None)
@@ -174,6 +178,71 @@ def test_role_validation_and_switching(tmp_path, monkeypatch):
         roles, changed = changed, roles
     assert ui.launch.call_count == 2
     assert ui_sessions.invalidate.call_count == 3
+
+
+@pytest.mark.parametrize("provider", ["agy", "codex"])
+def test_catalog_is_shared_only_within_one_validation(monkeypatch, provider):
+    models = [f"{provider}:one", f"{provider}:two"]
+    catalog = Mock(return_value=[{"id": name, "efforts": [{"id": ""}]} for name in models])
+    monkeypatch.setattr(channels, provider + "_models", catalog)
+    monkeypatch.setattr(onboarding, "agy_selected", lambda: True)
+    login = Mock(return_value="")
+    monkeypatch.setattr(ui_roles, "provider_ready", login)
+    main, fast = (ui_roles.Role(model=name) for name in models)
+    assert ui_roles.validate_roles(main, fast)["fast"]["model"] == fast.model
+    catalog.assert_called_once_with()
+    login.assert_called_once_with(main.model)
+    catalog.return_value[1]["supports_images"] = False
+    with pytest.raises(HTTPException) as error:
+        ui_roles.validate_roles(main, fast)
+    assert error.value.status_code == 400 and catalog.call_count == 2
+
+
+@pytest.mark.parametrize("race", ["duplicate", "conflict", "running", "changed"])
+def test_validation_releases_files_and_rechecks_run(tmp_path, monkeypatch, race):
+    monkeypatch.setattr(ui, "current_repo", lambda: tmp_path)
+    monkeypatch.setattr(ui, "RUNS", tmp_path / "runs")
+    monkeypatch.setattr(ui, "launch", Mock())
+    monkeypatch.setattr(ui_sessions, "invalidate", Mock())
+    entered, release = threading.Event(), threading.Event()
+    def probe(model):
+        entered.set()
+        assert release.wait(10)
+        return ""
+    monkeypatch.setattr(ui_roles, "provider_ready", probe)
+    rid = "run-test"
+    before = {"model": "original", "effort": ""}
+    run = dict(id=rid, created=0, state="stopped", role=before)
+    starting = race in ("duplicate", "conflict")
+    chosen = ui_roles.Role(model="requested")
+    if not starting:
+        ui.improvement.atomic(ui.file_of(tmp_path.name, rid), run)
+    with ThreadPoolExecutor(1) as pool:
+        future = (pool.submit(ui.start, ui.Start(request_id=rid, role=chosen)) if starting else
+                  pool.submit(ui.models, rid, ui_roles.Roles(main=chosen)))
+        try:
+            assert entered.wait(5)
+            assert refactor._files.acquire(timeout=1)
+            try:
+                if race == "conflict":
+                    run.update(id="other-run", state="waiting")
+                elif race == "running":
+                    run.update(state="running")
+                elif race == "changed":
+                    run.update(roles={"main": {"model": "other", "effort": ""}})
+                ui.improvement.atomic(ui.file_of(tmp_path.name, run["id"]), run)
+            finally:
+                refactor._files.release()
+        finally:
+            release.set()
+        if race == "duplicate":
+            assert future.result()["role"] == before
+        else:
+            with pytest.raises(HTTPException) as error:
+                future.result()
+            assert error.value.status_code == 409
+    ui.launch.assert_not_called()
+    ui_sessions.invalidate.assert_not_called()
 
 
 def test_empty_main():

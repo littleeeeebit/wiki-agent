@@ -172,7 +172,8 @@ def test_stops_without_progress_or_permission(preview, case, monkeypatch):
         assert "GET /data 500" in asked.call_args.args[3]
 
 
-def test_bundle_boot_failure_stops_after_two_screens_and_reports_masked_log(tmp_path, monkeypatch):
+@pytest.mark.parametrize("ready", ["await new Promise(() => {})", "document.querySelector('#missing').click()"])
+def test_bundle_boot_failure_stops_after_two_screens_and_reports_masked_log(tmp_path, monkeypatch, ready):
     (tmp_path / "server.py").write_text("""
 import http.server, os, sys
 class Handler(http.server.BaseHTTPRequestHandler):
@@ -185,10 +186,10 @@ class Handler(http.server.BaseHTTPRequestHandler):
             print('bundle unavailable token=private-value', file=sys.stderr, flush=True)
         else:
             self.wfile.write(b'<script src="/assets/app.js?key=secret"></script>')
-http.server.HTTPServer(('127.0.0.1', int(os.environ['PORT'])), Handler).serve_forever()
+http.server.ThreadingHTTPServer(('127.0.0.1', int(os.environ['PORT'])), Handler).serve_forever()
 """, encoding="utf-8")
     routes = [{"name": f"page{i}", "path": f"/{i}", "size": [800, 600],
-               "ready": "await new Promise(() => {})"} for i in range(5)]
+               "ready": ready} for i in range(5)]
     run = {"id": "bundle-test", "spent": {}, "proposed": {"command": f"{PYTHON} server.py", "routes": routes}}
     worker = ui.Worker(tmp_path, run)
     worker.note = Mock()
@@ -196,8 +197,8 @@ http.server.HTTPServer(('127.0.0.1', int(os.environ['PORT'])), Handler).serve_fo
     monkeypatch.setattr(ui, "folder_of", lambda *_: tmp_path)
     began = time.monotonic()
     previews = ui_steps._preview(worker, run)
-    assert time.monotonic() - began < 25
-    assert len(previews["screens"]) == 2 and previews["kind"] == "bundle"
+    assert len(previews["screens"]) == 2 and previews["kind"] == "bundle", previews
+    assert time.monotonic() - began < 25, previews
     assert "/assets/app.js (500)" in previews["fault"] and "bundle unavailable" in previews["fault"]
     assert "private-value" not in str(previews) and "key=secret" not in str(previews)
     assert not ui_scan.app_log()
@@ -231,6 +232,36 @@ def test_bundle_fault_without_server_log(preview, monkeypatch):
     bad.fatal_scripts = ["/app.js (500)"]
     monkeypatch.setattr(ui, "captured", Mock(side_effect=bad))
     assert ui_steps._preview(w, run)["fault"].endswith("/app.js (500)")
+
+
+def test_external_script_failure_is_not_a_bundle_failure():
+    origin = "http://app.test"
+    html = '<script src="https://analytics.invalid/tag.js"></script>'
+    with sync_playwright() as p, p.chromium.launch() as browser:
+        page = browser.new_page()
+        page.route("**/*", lambda r: r.fulfill(status=500) if r.request.resource_type == "script"
+                   else r.fulfill(content_type="text/html", body=html))
+        scripts, errors = [], []
+        pending, failures = ui_capture._watch(page, origin, errors, scripts=scripts)
+        page.goto(origin)
+        assert errors and not scripts and not failures and not pending
+        assert not ui_capture._boot_failed(page, scripts, pending)
+        with pytest.raises(refactor.Stop) as stopped:
+            ui_capture.readied(page, {**HOME, "ready": "throw Error('missing')"}, scripts=scripts)
+        assert not hasattr(stopped.value, "fatal_scripts")
+
+
+def test_local_script_in_flight_delays_boot_failure():
+    events = {}
+    page = Mock()
+    page.on.side_effect = lambda name, handler: events.setdefault(name, handler)
+    scripts = [(time.monotonic() - 5, "/broken.js (500)")]
+    pending, failures = ui_capture._watch(page, "http://app.test", [], scripts=scripts)
+    request = Mock(resource_type="script", url="http://app.test/slow.js", method="GET")
+    events["request"](request)
+    assert request in pending and not ui_capture._boot_failed(page, scripts, pending)
+    events["requestfinished"](request)
+    assert not failures and ui_capture._boot_failed(page, scripts, pending)
 
 
 def test_setup_fails_early_on_broken_script(tmp_path):

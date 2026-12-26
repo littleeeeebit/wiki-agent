@@ -268,11 +268,12 @@ def checkout(w: Worker, run: dict) -> Path:
 def installed(repo: Path, path: Path) -> None:
     """Isolate installed dependencies beside each tracked manifest."""
     listed = specs.sh(["git", "ls-files", "-z", "--", "package.json", "*/package.json"], path, 60)
-    for parent in {Path(p).parent for p in listed.stdout.split("\0") if p}:
+    parents = {Path(p).parent for p in listed.stdout.split("\0") if p}
+    for parent in sorted(parents, key=lambda p: (len(p.parts), p.as_posix())):
         parts = (*parent.parts, "node_modules")
         src, dst = within(repo, *parts), within(path, *parts)
         if src and dst:
-            copy_node_modules(src, dst, repo_root=repo)
+            copy_node_modules(src, dst, repo_root=repo, worktree_root=path)
     for target, kept in targets(repo, path):
         if not target.exists():
             with contextlib.suppress(OSError):   # absent, or another worktree holds it: this one builds from scratch
@@ -701,6 +702,16 @@ def runs() -> dict:
             "runs": [live(repo, r) for r in listing(repo.name) if not r.get("oneshot")]}
 
 
+def _existing(repo: Path, rid: str) -> dict | None:
+    if run := load(repo.name, rid):
+        if run.get("oneshot"):
+            raise HTTPException(409, "원샷 화면 설계는 원샷에서 이어가세요.")
+        return run
+    if any(r["state"] in ("running", "waiting") and not r.get("oneshot") for r in listing(repo.name)):
+        raise HTTPException(409, "이 저장소에는 끝나지 않은 화면 진단이 있다 — 그것을 끝내거나 멈춰라")
+    return None
+
+
 @router.post("/api/ui/runs")
 def start(body: Start) -> dict:
     """A new diagnosis; the same request twice is one run. One open run a repository: a second waits for it."""
@@ -709,31 +720,33 @@ def start(body: Start) -> dict:
     if not REQUEST.fullmatch(body.request_id):
         raise HTTPException(400, "요청 id 가 올바르지 않다")
     with _files:
-        if run := load(repo.name, body.request_id):
-            if run.get("oneshot"):
-                raise HTTPException(409, "원샷 화면 설계는 원샷에서 이어가세요.")
+        if run := _existing(repo, body.request_id):
             return run
-        if any(r["state"] in ("running", "waiting") and not r.get("oneshot") for r in listing(repo.name)):
-            raise HTTPException(409, "이 저장소에는 끝나지 않은 화면 진단이 있다 — 그것을 끝내거나 멈춰라")
-        chosen = body.roles or ui_roles.Roles(main=body.role)
-        roles = ui_roles.validate_roles(chosen.main, chosen.fast)
+    chosen = body.roles or ui_roles.Roles(main=body.role)
+    roles = ui_roles.validate_roles(chosen.main, chosen.fast)
+    # Keep launch's lock order and publish the running state before admitting a second start.
+    with refactor._launching, _files:
+        if run := _existing(repo, body.request_id):
+            return run
         run = {"id": body.request_id, "repo": repo.name, "created": time.time(), "updated": time.time(),
                "rediscover": body.rediscover,
                "state": "stopped", "phase": "base", "at": {"base": time.time()}, "role": roles["main"], "roles": roles,
                "spent": {"seconds": 0.0, "calls": 0, "tokens": 0, "unknown": False}}
         improvement.atomic(file_of(repo.name, run["id"]), run)
-    launch(repo, run)
+        launch(repo, run)
     return load(repo.name, run["id"])
 
 
 @router.post("/api/ui/runs/{rid}/models")
 def models(rid: str, body: ui_roles.Roles) -> dict:
     repo = current_repo()
+    key = (repo.name, rid)
+    with _files, _lock:
+        before = ui_roles.changeable(mine(repo, rid), key in _workers)
+    roles = ui_roles.validate_roles(body.main, body.fast)
     with _files:
-        run = mine(repo, rid)
         with _lock:
-            active = (repo.name, rid) in _workers
-        fields = ui_roles.changes(run, body, active)
+            fields = ui_roles.changes(mine(repo, rid), before, roles, key in _workers)
         ui_sessions.invalidate(repo.name, rid)
         return update(repo.name, rid, **fields)
 

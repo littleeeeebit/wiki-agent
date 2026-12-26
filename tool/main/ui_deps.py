@@ -7,7 +7,7 @@ import stat
 import sys
 from pathlib import Path
 
-from common import is_junction
+from common import is_junction, within
 from common.build_cache import linked
 
 if os.name == "nt":
@@ -34,9 +34,16 @@ def internal_target(link: Path, modules_root: Path) -> Path | None:
     return None
 
 
-def safe_internal_link(link: Path, modules_root: Path) -> bool:
-    return (not linked(modules_root) and link.parent.resolve().is_relative_to(modules_root.resolve())
-            and internal_target(link, modules_root) is not None)
+def _in_modules(path: Path, root: Path) -> bool:
+    # Both paths are physical. A link named node_modules cannot supply a dependency root.
+    return path.is_relative_to(root) and "node_modules" in path.relative_to(root).parts[:-1]
+
+
+def safe_internal_link(link: Path, worktree_root: Path) -> bool:
+    if link.name == "node_modules" or not _in_modules(link.parent.resolve() / link.name, worktree_root):
+        return False
+    target = read_link_target(link)
+    return target is not None and _in_modules(target, worktree_root)
 
 
 def _writable(func, path, exc) -> None:
@@ -58,19 +65,28 @@ def remove_tree_safe(path: Path) -> None:
         shutil.rmtree(path, **{"onexc" if sys.version_info >= (3, 12) else "onerror": _writable})
 
 
-def _copy_file(src, dst, file, dest):
+def _shim_paths(src, dst, repo, tree):
+    pairs = [(src, dst), (repo, tree)]
+    paths = [(form(old).encode(), form(new).encode()) for old, new in pairs for form in (str, Path.as_posix)]
+    # Match the original shim once even when the worktree name starts with the checkout name.
+    replacements = {old.lower(): new for old, new in dict.fromkeys(paths)}
+    pattern = re.compile(b"|".join(map(re.escape, replacements)), re.I)
+    return pattern, replacements
+
+
+def _copy_file(shims, file, dest):
     if file.parent.name == ".bin" and file.suffix.lower() in ("", ".cmd", ".ps1") and file.stat().st_size <= 65536:
         data = file.read_bytes()
         if b"\0" not in data:
-            for old, new in ((str(src), str(dst)), (src.as_posix(), dst.as_posix())):
-                data = re.sub(re.escape(old.encode()), lambda _: new.encode(), data, flags=re.I)
+            pattern, replacements = shims
+            data = pattern.sub(lambda match: replacements[match[0].lower()], data)
             dest.write_bytes(data)
             shutil.copystat(file, dest)
             return
     shutil.copy2(file, dest)
 
 
-def _copy_entries(src, dst, folder, output, links):
+def _copy_entries(src, shims, folder, output, links):
     for entry in os.scandir(folder):
         file, dest = Path(entry.path), output / entry.name
         if folder == src and entry.name in CACHES:
@@ -80,9 +96,9 @@ def _copy_entries(src, dst, folder, output, links):
                 links.append((file, dest))
         elif entry.is_dir(follow_symlinks=False):
             dest.mkdir()
-            _copy_entries(src, dst, file, dest, links)
+            _copy_entries(src, shims, file, dest, links)
         elif entry.is_file(follow_symlinks=False):
-            _copy_file(src, dst, file, dest)
+            _copy_file(shims, file, dest)
 
 
 def _relink(target, dest):
@@ -97,23 +113,40 @@ def _relink(target, dest):
         shutil.copy2(target, dest)
 
 
-def copy_node_modules(src: Path, dst: Path, *, repo_root: Path | None = None) -> None:
+def _copy_link(link, dest, src, dst, repo, tree, shims):
+    if link.name == "node_modules":
+        return
+    if relative := internal_target(link, src):
+        if (dst / relative).exists():
+            _relink(dst / relative, dest)
+        return
+    target = read_link_target(link)
+    if not target or not target.is_relative_to(repo):
+        return
+    if _in_modules(target, repo):
+        mapped = within(tree, *target.relative_to(repo).parts)
+        if mapped and mapped.exists():
+            _relink(mapped, dest)
+            return
+    if target.is_dir() and not src.is_relative_to(target) and not dst.is_relative_to(target):
+        dest.mkdir()
+        _copy_entries(src, shims, target, dest, None)
+
+
+def copy_node_modules(src: Path, dst: Path, *, repo_root: Path | None = None,
+                      worktree_root: Path | None = None) -> None:
     if linked(src) or not src.is_dir() or linked(dst) or dst.exists():
         return
     src, dst = src.resolve(), dst.resolve()
     repo = (repo_root or src.parent).resolve()
+    tree = (worktree_root or dst.parent).resolve()
+    shims = _shim_paths(src, dst, repo, tree)
     links = []
     dst.mkdir()
     try:
-        _copy_entries(src, dst, src, dst, links)
+        _copy_entries(src, shims, src, dst, links)
         for link, dest in links:
-            if relative := internal_target(link, src):
-                if (dst / relative).exists():
-                    _relink(dst / relative, dest)
-            elif (target := read_link_target(link)) and target.is_relative_to(repo) and target.is_dir() \
-                    and not src.is_relative_to(target) and not dst.is_relative_to(target):
-                dest.mkdir()
-                _copy_entries(src, dst, target, dest, None)
+            _copy_link(link, dest, src, dst, repo, tree, shims)
     except BaseException:
         remove_tree_safe(dst)
         raise
