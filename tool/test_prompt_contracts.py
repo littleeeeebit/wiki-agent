@@ -275,7 +275,7 @@ def test_critical_protocol_markers_and_placeholders_intact():
         "oneshot-tests-android.md": {"tests", "profile", "report", "needs", "toolchain"},
         "oneshot-tests-desktop.md": {"tests", "profile", "report", "needs", "tools"},
         "oneshot-tests-kinds.md": {"tests", "profile", "report", "needs", "tools"},
-        "oneshot-resources.md": {"machine", "roots", "agent"},
+        "oneshot-resources.md": {"machine", "roots", "agent", "data", "runtime"},
         "oneshot-review-rounds.md": {"kinds"},
     }
     for name, expected_keys in placeholder_templates.items():

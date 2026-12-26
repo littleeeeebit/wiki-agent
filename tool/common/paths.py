@@ -2,9 +2,8 @@
 
 import json
 import os
+import stat
 from pathlib import Path
-
-from common import is_junction
 
 RESOURCES = Path(__file__).resolve().parents[2]
 PACKAGED = (RESOURCES / "release.json").is_file()
@@ -12,8 +11,20 @@ DATA = Path(os.environ.get("WIKI_DATA_HOME") or (
     Path(os.environ["LOCALAPPDATA"]) / "wiki-agent-data" if PACKAGED else RESOURCES
 )).expanduser().resolve()
 RAW = DATA / "raw"
-ONESHOT_WORK = (Path(os.environ.get("LOCALAPPDATA") or Path.home() / ".local/share") / "wiki-agent-data/oneshot"
-                if DATA == RESOURCES else None)
+try:
+    ONESHOT_WORK = (Path(os.environ.get("LOCALAPPDATA") or Path.home() / ".local/share") / "wiki-agent-data/oneshot"
+                    if DATA == RESOURCES else None)
+except RuntimeError:  # A minimal hook environment may have no home directory.
+    ONESHOT_WORK = None
+
+
+def _is_junction(path: Path) -> bool:
+    # The installer also runs this file alone under python -I, without the common package.
+    mount = getattr(stat, "IO_REPARSE_TAG_MOUNT_POINT", None)
+    try:
+        return mount is not None and getattr(os.lstat(path), "st_reparse_tag", 0) == mount
+    except (OSError, ValueError):
+        return False
 
 
 def uv_cache():
@@ -28,7 +39,7 @@ def shared_runtime_dir(repo: str) -> Path:
         raise ValueError("Invalid shared runtime repository")
     root = Path(os.environ.get("ONESHOT_RUNTIME_ROOT") or (ONESHOT_WORK or RAW / "oneshot") / "runtime")
     slot = root.expanduser().resolve() / repo
-    if slot.resolve() != slot or slot.is_symlink() or is_junction(slot):
+    if slot.resolve() != slot or slot.is_symlink() or _is_junction(slot):
         raise ValueError(f"Invalid shared runtime path: {slot}")
     return slot
 

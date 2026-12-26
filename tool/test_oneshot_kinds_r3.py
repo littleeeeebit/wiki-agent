@@ -118,7 +118,8 @@ def test_s8_of_several_kinds_builds_on_the_android_toolchain_and_releases_the_an
     assert "`android-actions/setup-android`" in text and "In the Android app's section" in text
     assert "Give each its own section" in text and "For the web app, Run is" in text
     with patch.object(oneshot_build.oneshot_android, "build_env", lambda: {"JAVA_HOME": "jdk"}):
-        assert oneshot_build.built_env(oneshot_spec.spec_of("budget")) == {"JAVA_HOME": "jdk"}
+        assert oneshot_build.built_env(oneshot_spec.spec_of("budget")) == {
+            "JAVA_HOME": "jdk", **oneshot_build.oneshot_runtime.shared_env("budget")}
         assert oneshot_build.toolchain(oneshot_spec.spec_of("budget")) is None   # S4: the core in the host runner
     released = []
     with patch.object(oneshot_pr, "released", lambda spec, keys: released.append(keys) or {"apk": {"head": "h", "error": "없음"}}), \
