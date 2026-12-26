@@ -5,6 +5,7 @@ Account quota reads the existing CLI credential file without changing it.
 
 import json
 import hashlib
+from collections import deque
 from contextlib import contextmanager
 from datetime import datetime
 import os
@@ -18,6 +19,7 @@ import time
 from urllib.request import Request, urlopen
 from urllib.error import HTTPError, URLError
 
+from common import codex_cli
 from common.host import environment, unproxied
 from common.process import background_options
 from common.paths import DATA
@@ -61,6 +63,16 @@ def cli_command(name):
     raise ValueError(f"{name} 실행 파일을 확인할 수 없습니다. 공식 CLI 설치 후 다시 시도하세요: {binary}")
 
 
+def _server_command(audio_probe: bool) -> tuple[list[str], bool]:
+    cli = cli_command("codex")
+    command = [*cli, "app-server"]
+    if audio_probe:
+        # An inherited Orca hook can mistake probe completion for the parent turn ending.
+        caps = codex_cli.capabilities(cli)
+        return command + caps.disable("hooks", "features.hooks"), caps.cached
+    return command, False
+
+
 class CodexServer:
     """One `codex app-server`, spoken to a request at a time.
 
@@ -74,48 +86,66 @@ class CodexServer:
     def __init__(self, env=None, cwd=None, timeout=180, *, stopped=None, audio_probe=False):
         self.stopped = stopped
         self.audio_probe = audio_probe
-        command = [*cli_command("codex"), "app-server"]
+        self.cwd = cwd
         if audio_probe:
-            # An inherited Orca hook can mistake probe completion for the parent turn ending.
-            command += ["-c", "features.hooks=false"]
-            child_env = environment({**(env or {}), "WIKI_ASTRA_PROBE": "1"})
+            self.child_env = environment({**(env or {}), "WIKI_ASTRA_PROBE": "1"})
         else:
-            child_env = unproxied({**os.environ, **(env or {})})
+            self.child_env = unproxied({**os.environ, **(env or {})})
+        self._start()
+        self.deadline = time.monotonic() + timeout
+
+    def _start(self):
+        command, self.cached_caps = _server_command(self.audio_probe)
         with _servers_lock:   # registered as it starts: `end_servers` either lists it or was first and refuses it
             if _servers_closed or servers_retired():
                 raise RuntimeError("서버가 꺼지는 중이라 Codex 를 띄우지 않는다")
             self.proc = subprocess.Popen(
                 command, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
-                stderr=subprocess.DEVNULL, text=True, encoding="utf-8", errors="replace",
-                env=child_env, cwd=cwd, **background_options(),  # plan 17
+                stderr=subprocess.PIPE if self.audio_probe else subprocess.DEVNULL,
+                text=True, encoding="utf-8", errors="replace",
+                env=self.child_env, cwd=self.cwd, **background_options(),  # plan 17
             )
             _servers.add(self)
         self.replies = queue.Queue()
-        self.deadline = time.monotonic() + timeout
         self.ids = 0
+        if self.audio_probe:
+            self.errors = deque(maxlen=20)
+            self.error_reader = threading.Thread(target=self.errors.extend, args=(self.proc.stderr,), daemon=True)
+            self.error_reader.start()
 
-        def read():
-            for line in self.proc.stdout:
+        def read(stream, replies):
+            for line in stream:
                 try:
-                    self.replies.put(json.loads(line))
+                    replies.put(json.loads(line))
                 except json.JSONDecodeError:
                     continue
-            self.replies.put(None)
+            replies.put(None)
 
-        self.reader = threading.Thread(target=read, daemon=True)
+        self.reader = threading.Thread(target=read, args=(self.proc.stdout, self.replies), daemon=True)
         self.reader.start()
 
     def __enter__(self):
-        try:
-            params = {"clientInfo": {"name": "wiki", "version": "0.1.0"}}
-            if self.audio_probe:
-                params["capabilities"] = {"experimentalApi": True}
-            self.request("initialize", params)
-            self._send('{"method":"initialized"}\n', "initialized")
-        except BaseException:
-            self.__exit__()
-            raise
-        return self
+        params = {"clientInfo": {"name": "wiki", "version": "0.1.0"}}
+        if self.audio_probe:
+            params["capabilities"] = {"experimentalApi": True}
+        for attempt in range(2):
+            initialized = False
+            try:
+                self.request("initialize", params)
+                initialized = True
+                self._send('{"method":"initialized"}\n', "initialized")
+                return self
+            except BaseException as exc:
+                self.__exit__()
+                if (self.audio_probe and not initialized and isinstance(exc, RuntimeError)
+                        and time.monotonic() < self.deadline and not _servers_closed and not servers_retired()
+                        and not (self.stopped and self.stopped())
+                        and (codex_cli.is_option_error(str(exc)) or codex_cli.is_option_error("".join(self.errors)))):
+                    codex_cli.invalidate()
+                    if self.cached_caps and attempt == 0:
+                        self._start()
+                        continue
+                raise
 
     def request(self, method, params):
         self.ids += 1
@@ -163,6 +193,9 @@ class CodexServer:
             self.proc.wait(timeout=5)
         self.reader.join(timeout=1)
         self.proc.stdout.close()
+        if self.audio_probe:
+            self.error_reader.join(timeout=1)
+            self.proc.stderr.close()
         with _servers_lock:
             _servers.discard(self)
 

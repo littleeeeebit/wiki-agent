@@ -23,6 +23,25 @@ process.hide_child_consoles()
 
 
 @pytest.fixture(autouse=True)
+def codex_caps():
+    """Stand-in CLI processes must never probe the developer's Codex installation."""
+    from unittest.mock import patch
+
+    from common import codex_cli
+
+    stages = dict.fromkeys(("view_image", "hooks", "multi_agent_v2", "apps", "plugins", "computer_use",
+                            "shell_tool", "unified_exec", "browser_use", "browser_use_external", "in_app_browser",
+                            "browser_use_full_cdp_access", "memories", "image_generation", "sleep_tool",
+                            "goals", "code_mode_host"), "stable")
+    stages.update(multi_agent="deprecated", default_mode_request_user_input="under development",
+                  request_permissions_tool="under development")
+    flags = frozenset({"--web-search", "--service-tier", "--effort", "--no-subagents", "--no-read-memories"})
+    profile = codex_cli.Capabilities({name: (stage, True) for name, stage in stages.items()}, flags)
+    with patch.object(codex_cli, "capabilities", lambda command: profile):
+        yield
+
+
+@pytest.fixture(autouse=True)
 def _no_bare_powershell_left():
     """A test that patches `shutil.which` to return a bare name and reaches `shell.detect` cached `pwsh` with no
     path; every later test on that worker launched it inside an owned job, where `CreateProcessW` does not search

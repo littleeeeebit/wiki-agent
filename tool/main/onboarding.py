@@ -17,7 +17,7 @@ from fastapi import APIRouter, HTTPException, Request
 from pydantic import BaseModel, Field
 
 from agent import antigravity_cli, cli_command
-from common import errorlog, process, settings, shell
+from common import codex_cli, errorlog, process, settings, shell
 from common.paths import DATA, PACKAGED, RESOURCES, onboarding_file, release
 import desktop_migrate
 import setup_chat
@@ -211,10 +211,10 @@ def detect(name: str) -> dict:
         minimum = {"git": (2, 31), "pwsh": (7, 0)}.get(name)
         ready = done.returncode == 0 and (not minimum or number is not None and tuple(map(int, number.groups())) >= minimum)
         if name == "codex" and ready:
-            features = subprocess.run([*argv, "features", "list"], capture_output=True, text=True,
-                                      encoding="utf-8", errors="replace", timeout=15, **process.background_options())
-            hooks = re.search(r"^hooks\s+(.+?)\s+(?:true|false)\s*$", features.stdout, re.M)
-            ready = features.returncode == 0 and hooks is not None and hooks[1].strip() not in {"removed", "deprecated"}
+            try:
+                ready = codex_cli.supports_hooks(argv)
+            except ValueError:
+                ready = False
         return {"ready": ready, "path": argv[0], "version": version,
                 **({"error": f"{name}: 지원 버전과 hooks 기능을 확인하고 설치/업데이트하세요"} if not ready else {})}
     except (OSError, ValueError, subprocess.SubprocessError) as exc:

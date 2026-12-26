@@ -106,7 +106,7 @@ def tree(tmp_path, monkeypatch):
     return create(repo, "task", linked=True)
 
 
-def run(session, fixture, tree, answer=None, halt=None, each=None):
+def run(session, fixture, tree, answer=None, halt=None, each=None, **turn):
     """Drive one turn against a stand-in CLI. `answer` sees each approval a
     person is asked; `each` sees every event."""
 
@@ -119,7 +119,7 @@ def run(session, fixture, tree, answer=None, halt=None, each=None):
 
     with patch.object(chat_session.subprocess, "Popen", spawn), \
          patch.object(chat_session, "cli_command", side_effect=lambda name: [name]):
-        for event in session.say("write it", halt):
+        for event in session.say("write it", halt, **turn):
             events.append(event)
             if each:
                 each(event)
@@ -424,7 +424,11 @@ def test_a_stop_before_the_process_exists_cuts_a_slow_start(tmp_path):
         session.stop(halt)   # nothing to kill yet
         return real_popen([sys.executable, "-c", "import time; time.sleep(30)"], **kwargs)
 
-    with patch.object(chat_session.subprocess, "Popen", spawn),          patch.object(chat_session, "cli_command", side_effect=lambda name: [name]),          patch.object(chat_session, "BOOT_TIMEOUT", 10):
+    # The time bound measures cancellation, independent of the installed skill directories.
+    with patch.object(chat_session.subprocess, "Popen", spawn), \
+         patch.object(chat_session, "cli_command", side_effect=lambda name: [name]), \
+         patch.object(chat_session, "skill_config", return_value=None), \
+         patch.object(chat_session, "BOOT_TIMEOUT", 10):
         started = time.monotonic()
         events = list(session.say("x", halt))
         assert time.monotonic() - started < 5
@@ -524,8 +528,12 @@ def test_codex_source_profile_has_no_shell_connectors_or_permission_dialog(tree,
     session = ChatSession(tree, model="codex:m", tools=tools, bypass=True)
     with patch.object(read_tools, "call", side_effect=bounded_call):
         command, events = run(session, CODEX_SOURCE, tree)
-    for feature in ("shell_tool", "unified_exec", "apps", "plugins", "computer_use", "request_permissions_tool"):
+    for feature in ("shell_tool", "unified_exec", "apps", "plugins", "computer_use", "request_permissions_tool",
+                    "view_image", "browser_use", "memories", "multi_agent", "multi_agent_v2", "image_generation",
+                    "sleep_tool", "browser_use_external", "browser_use_full_cdp_access", "in_app_browser", "goals"):
         assert command[command.index(feature) - 1] == "--disable"
+    assert "tools.view_image=false" not in command
+    assert command[command.index("code_mode_host") - 1] == "--enable"
     assert f'web_search="{web}"' in command
     assert not session.bypass and not session._pending
     assert not any(e.kind in {"approval", "error"} for e in events)
@@ -537,6 +545,31 @@ say({"method": "item/completed", "params": {"item": {"type": "agentMessage", "te
 say({"method": "turn/completed", "params": {"turn": {"status": "completed"}}})
 sys.stdin.read()
 '''
+
+
+def test_source_only_media_does_not_need_builtin_view_image(tmp_path):
+    from test_chat_attachments import sound
+
+    image, audio = tmp_path / "shot.png", tmp_path / "clip.wav"
+    image.write_bytes(b"\x89PNG\r\n\x1a\ncontent")
+    audio.write_bytes(sound())
+    fixture = CODEX_SOURCE_START + '''
+assert [item["type"] for item in m["params"]["input"]] == ["localImage", "localAudio", "text"]
+for i, (kind, path) in enumerate([("image", "shot.png"), ("audio", "clip.wav")]):
+    name = "repo_read_" + kind
+    assert name in {t["name"] for t in p["dynamicTools"]}
+    say({"id": 100+i, "method": "item/tool/call", "params": {"tool": name, "arguments": {"path": path}}})
+    result = read()["result"]
+    item = result["contentItems"][0]
+    assert result["success"] and item["type"] == "input" + kind.title()
+    assert item[kind + "Url"].startswith("data:" + kind + "/")
+say({"method": "turn/completed", "params": {"turn": {"status": "completed"}}})
+sys.stdin.read()
+'''
+    session = ChatSession(tmp_path, model="codex:m", tools="Read,Glob,Grep", local_reads=True)
+    command, events = run(session, fixture, tmp_path, images=(image,), audio=(audio,))
+    assert command[command.index("view_image") - 1] == "--disable"
+    assert events[-1].kind == "done", events
 
 
 @pytest.mark.parametrize("cid", ["wiki", "next"])
