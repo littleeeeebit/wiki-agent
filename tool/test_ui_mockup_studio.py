@@ -127,6 +127,8 @@ def setup_studio(fixture, count, candidates=1):
 @pytest.mark.parametrize("count,candidates,expected", [(1, 1, 2), (3, 2, 10)])
 def test_render_polish_spread_and_repair(mockup_run, count, candidates, expected):
     w, run = setup_studio(mockup_run, count, candidates)
+    fast = {"model": "agy:helper", "effort": ""}
+    run = ui_improve.update(w.repo.name, w.rid, roles={"main": run["role"], "fast": fast})
     phases = []
     first = threading.Event()
 
@@ -136,6 +138,10 @@ def test_render_polish_spread_and_repair(mockup_run, count, candidates, expected
         name = text.split("Design only ")[1].split(" at ")[0]
         phase = child.phase
         phases.append((phase, name))
+        if phase in ("studio:fanout", "studio:gate-repair"):
+            assert opts["role_slot"] == "fast" and opts["role"] == fast and opts["effort"] == ""
+        else:
+            assert opts["role_slot"] == "main" and opts["role"] == run["role"]
         html = GOOD
         if phase == "studio:keystone":
             assert name == "Home" and opts["tools"] == "Read,Glob,Grep"

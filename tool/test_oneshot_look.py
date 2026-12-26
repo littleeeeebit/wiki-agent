@@ -14,7 +14,7 @@ import sys
 import threading
 import time
 from urllib.parse import quote
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 import pytest
 
@@ -117,6 +117,14 @@ def app_tree(tmp_path):
 
 def high(found):
     return [f["what"] for f in found if f["severity"] == "high"]
+
+
+def test_log_cleanup_tolerates_a_persistent_file_lock():
+    path = Mock()
+    path.unlink.side_effect = PermissionError
+    with patch.object(time, "sleep") as sleep:
+        look._remove_log(path)
+    assert sleep.called and path.unlink.call_count == sleep.call_count + 1
 
 
 def test_a_clean_app_is_shot_in_every_state_with_no_high_finding(app_tree):

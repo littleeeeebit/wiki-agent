@@ -127,7 +127,7 @@ from main import chat_attachments, loop, review_contract, ui_improve
 
 root = Path(sys.argv[1])
 chat_attachments.app_paths.RAW = root
-ui_improve.RUNS = root / "runs"
+ui_improve.RUNS = chat_attachments.ui_runs()
 loop.REVIEW = root / "review"
 head = "a" * 40
 spec = dict(repo="proj", id="task", source=dict(focus="ui", run="run1"),

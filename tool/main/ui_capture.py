@@ -1,14 +1,12 @@
 """Capture one prepared page and record its controls and rendering failures."""
 
 import contextlib
-import re
 import time
 from collections import Counter
 from pathlib import Path
 from urllib.parse import urlsplit
 
-from common import errorlog
-
+from .ui_profile import diagnostic
 from . import oneshot_look, refactor, ui_mocks, ui_page_audit
 
 DRAWN = {"image": "그림", "stylesheet": "스타일", "script": "스크립트", "font": "글꼴"}   # what a page needs to look right
@@ -100,13 +98,18 @@ def lost(before: dict, after: dict) -> list[str]:
     return out
 
 
-def diagnostic(text: str) -> str:
-    """Keep paths and statuses even when the page echoes a credentialed URL."""
-    text = re.sub(r"(//)[^/\s?#]*@", r"\1", text)
-    text = re.sub(r"""\?[^\s<>]*""", "", text)
-    text = re.sub(r"(?i)(\bBasic\s+)[a-z0-9+/]+=*", r"\1[redacted]", text)
-    text = re.sub(r"""(?i)(\btoken["']?\s*[:=]\s*)("[^"]*"|'[^']*'|[^\s,}]+)""", r"\1[redacted]", text)
-    return errorlog.redact(text)
+def _is_blank(page, *, waiting=False):
+    try:
+        return page.evaluate("""waiting => (!waiting || window.__uiReady === null)
+            && (document.body?.innerText || '').trim().length < 5""", waiting)
+    except Exception:  # A navigation can discard the execution context while collecting diagnostics.
+        return False
+
+
+def _boot_failed(page, scripts, pending):
+    if not scripts or pending or time.monotonic() - scripts[0][0] < 2.5:
+        return False
+    return _is_blank(page, waiting=True) and not pending
 
 
 SETUP_MS = 60_000
@@ -148,7 +151,7 @@ globalThis.$ui = Object.freeze({
 """
 
 
-def _watch(page, url, errors, api_url=None):
+def _watch(page, url, errors, api_url=None, scripts=None):
     origins = (url.rstrip("/") + "/",)
     if api_url:
         api_url = api_url.rstrip("/")
@@ -157,12 +160,16 @@ def _watch(page, url, errors, api_url=None):
     failures: list[str] = []
 
     def requested(request):
-        if request.resource_type in ("fetch", "xhr") and request.url.startswith(origins):
+        if request.resource_type in ("fetch", "xhr", "script") and request.url.startswith(origins):
             pending[request] = f"{request.method} {urlsplit(request.url).path[:160]}"
 
     def finished(request, failure=""):
         target = pending.pop(request, None)
-        if target and failure:
+        if target and scripts is not None and request.resource_type == "script" and (
+                isinstance(failure, int) and failure >= 500 or str(failure).startswith((
+                    "net::ERR_CONNECTION_", "net::ERR_NAME_NOT_RESOLVED", "net::ERR_TIMED_OUT"))):
+            scripts.append((time.monotonic(), f"{diagnostic(urlsplit(request.url).path)[:160]} ({failure})"))
+        if target and failure and request.resource_type != "script":
             failures.append(f"API 요청 실패 · {target} ({failure})")
             del failures[:-5]
 
@@ -199,12 +206,13 @@ def setup_app(browser, url: str, script: str, halt=None):
         page = browser.new_page()
         try:
             errors = []
-            pending, failures = _watch(page, url, errors, ui_mocks.install(page, url))
+            scripts = []
+            pending, failures = _watch(page, url, errors, ui_mocks.install(page, url), scripts)
             opened = page.goto(url.rstrip("/") + "/", wait_until="domcontentloaded", timeout=oneshot_look.PAGE_MS)
             if opened is not None and opened.status >= 400:
                 raise oneshot_look.LaunchFailed("setup", f"앱 초기화 주소가 응답하지 않았다 ({opened.status})")
             readied(page, {"name": "setup", "ready": script}, errors, 0, pending, failures, halt,
-                    timeout=SETUP_MS, early_alert=False)
+                    timeout=SETUP_MS, early_alert=False, scripts=scripts)
         finally:
             page.close()
     except refactor.Stop as exc:
@@ -215,15 +223,19 @@ def setup_app(browser, url: str, script: str, halt=None):
         raise oneshot_look.LaunchFailed("setup", diagnostic(str(exc))) from exc
 
 
+def _pending_data(pending):
+    return any(request.resource_type in ("fetch", "xhr") for request in pending or ())
+
+
 def readied(page, route: dict, errors=(), start: int = 0, pending=None, failures=(), halt=None, *,
-            timeout=None, early_alert: bool = True) -> None:
+            timeout=None, early_alert: bool = True, scripts=()) -> None:
     """Keep the deadline outside the page so even a script that never yields can be stopped."""
 
     from playwright.sync_api import TimeoutError as Late
 
     from .ui_improve import READY_MS
 
-    def failed(why: str) -> refactor.Stop:
+    def failed(why: str, *, boot=False) -> refactor.Stop:
         if halt is not None and halt.is_set():
             return refactor.Stop("cancelled")
         # Read the live list here: ready scripts can emit errors while their completion is awaited.
@@ -232,7 +244,10 @@ def readied(page, route: dict, errors=(), start: int = 0, pending=None, failures
         details = [*failures[:-1], *errors[start:]]
         context = "\n".join(oneshot_look.excerpt(diagnostic(e), 400) for e in list(dict.fromkeys(details))[:5])
         message = f"화면 `{diagnostic(route['name'])}` 의 준비 단계가 실패했다 — {diagnostic(why)[:300]}"
-        return refactor.Stop("ready", message + ("\n" + context if context else ""))
+        exc = refactor.Stop("ready", message + ("\n" + context if context else ""))
+        if boot and scripts:
+            exc.fatal_scripts = list(dict.fromkeys(path for _, path in scripts))[:5]
+        return exc
 
     try:
         page.evaluate(f"""() => {{ window.__uiReady = null; {HELPERS} setTimeout(() => (async () => {{\n{route['ready']}\n}})()
@@ -246,11 +261,11 @@ def readied(page, route: dict, errors=(), start: int = 0, pending=None, failures
                 raise refactor.Stop("cancelled")
             remaining = limit - (time.monotonic() - began) * 1000
             if remaining <= 0:
-                if pending and timeout is None and limit == READY_MS:
+                if timeout is None and limit == READY_MS and _pending_data(pending):
                     limit = 3 * READY_MS
                     continue
                 waiting = f" · 응답 대기 {next(iter(pending.values()))}" if pending else ""
-                raise failed(f"{limit // 1000}초 안에 끝나지 않았다{waiting}")
+                raise failed(f"{limit // 1000}초 안에 끝나지 않았다{waiting}", boot=True)
             try:
                 # An optional API can return 404. Only surface it early with a visible screen error.
                 check = "() => window.__uiReady !== null"
@@ -263,7 +278,8 @@ def readied(page, route: dict, errors=(), start: int = 0, pending=None, failures
                 page.wait_for_function(check, timeout=min(1000, remaining))
                 break
             except Late:
-                continue
+                if _boot_failed(page, scripts, pending):
+                    raise failed(f"스크립트를 불러오지 못했다 · {scripts[0][1]}", boot=True)
         if halt is not None and halt.is_set():
             raise refactor.Stop("cancelled")
         outcome = page.evaluate("() => window.__uiReady")
@@ -272,7 +288,7 @@ def readied(page, route: dict, errors=(), start: int = 0, pending=None, failures
     except Exception as exc:   # noqa: BLE001 — Playwright raises its own Error, a script that does not parse too
         raise failed(str(exc).partition("\n")[0]) from None
     if outcome is not True:   # an error's message is a string, whatever it says
-        raise failed(str(outcome))
+        raise failed(str(outcome), boot=bool(scripts and _is_blank(page)))
 
 
 class CaptureRecord(dict):
@@ -295,17 +311,19 @@ def captured(browser, url: str, route: dict, width: int, picture: Path | None, r
     try:
         trace = []
         api = ui_mocks.install(page, url, route.get("mocks", ()), trace=trace)
-        pending, failures = _watch(page, url, errors, api)
+        scripts = []
+        pending, failures = _watch(page, url, errors, api, scripts)
 
         def load() -> None:
             start = len(errors)
             pending.clear()
             failures.clear()
+            scripts.clear()
             opened = page.goto(url + route["path"], wait_until="domcontentloaded", timeout=oneshot_look.PAGE_MS)
             if opened is not None and opened.status >= 400:   # the screen itself: `goto` does not throw on a 404
                 raise refactor.Stop("ready", f"화면 주소가 응답하지 않았다 ({opened.status}) {diagnostic(opened.url)[:200]}")
             if route.get("ready"):
-                readied(page, route, errors, start, pending, failures, halt)
+                readied(page, route, errors, start, pending, failures, halt, scripts=scripts)
             else:
                 page.wait_for_timeout(800)   # A loading placeholder can be stable for several frames.
             settled(page)

@@ -12,7 +12,7 @@ from fastapi import HTTPException
 from fastapi.responses import HTMLResponse, Response
 
 from common import worktree_home as worktree_home
-from . import refactor, ui_actions, ui_capture, ui_consistency, ui_fonts, ui_improve, ui_mockup_audit, ui_refine, work
+from . import refactor, ui_actions, ui_capture, ui_consistency, ui_fonts, ui_improve, ui_mockup_audit, ui_refine, ui_roles, work
 from .query import current_repo
 
 LEGACY_BUILDER = ("Improve the existing app source in this candidate's worktree. Use read and edit tools without "
@@ -207,11 +207,14 @@ def generated(w, run: dict, item: dict, screens: list[dict], task: str, path: Pa
         if phase == "compose" and (reply := _prior_composition(path, task)):
             with contextlib.suppress(refactor.Stop, ValueError):
                 return shape(reply)
-        opts = {"git_check": False, "isolated": ui_sessions.isolated_for(run["role"])} if phase else {}
+        opts = {"git_check": False, "isolate": True} if phase or item.get("mockups") else {}
         if item.get("mockups") and not phase:
-            opts = {"effort": ui_sessions.refine_effort(run["role"], deep=request.get("deep", False),
-                    multi_screen=len(screens) > 1, take=bool(request.get("take"))), "isolated": ui_sessions.isolated_for(run["role"]), "git_check": False,
-                    "session_key": (w.repo.name, w.rid, item["id"])}
+            deep, take = request.get("deep", False), bool(request.get("take"))
+            stage = "variants" if item.get("state") == "variants" else "revise"
+            slot = ui_roles.slot_for(stage, deep=deep, take=take, targets=len(screens))
+            _, role = ui_roles.resolve(run, slot)
+            effort = ui_sessions.refine_effort(role, deep=deep, multi_screen=len(screens) > 1, take=take)
+            opts.update(slot=slot, effort=effort, session_key=(w.repo.name, w.rid, item["id"]))
         return ui_improve.asked(w, run, phase or f"build {item['id']}", task, "ui-candidate", shape, images,
                                 where=path, system=c.BUILDER, write=False, tools=tools, whole=True, **opts)
     finally:

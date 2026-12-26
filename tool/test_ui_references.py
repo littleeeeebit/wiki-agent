@@ -230,7 +230,7 @@ def test_identified_reviews_before_removing_checkout_and_commits_only_kept_pages
     order = []
     monkeypatch.setattr(ui, "removed", lambda *_: order.append("removed"))
 
-    def answer(w, run, text, system, path, images, tools):
+    def answer(w, run, text, system, path, images, tools, **options):
         order.append(w.phase)
         if w.phase == "identity":
             return concepts(text)

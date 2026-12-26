@@ -40,7 +40,7 @@ def test_three_variants_of_a_picked_element_switch_live_and_one_becomes_a_round(
     committed(repo, "index.html", PAGE, "page")
     asked = []
 
-    def turn(w, run, text, system, where, images=(), write=False, tools=""):
+    def turn(w, run, text, system, where, images=(), write=False, tools="", **options):
         if "ui-concepts" in text:
             return concepts(text)
         mark = text.split(" ", 3)[2] if text.startswith("Make variant") else where.name[-1]
