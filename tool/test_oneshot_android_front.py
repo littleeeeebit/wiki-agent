@@ -214,6 +214,15 @@ def test_a_picture_counts_only_as_a_whole_png_whose_rows_decode(data, size):
     assert drawn.tobytes() == Image.open(io.BytesIO(found[1])).convert("RGBA").tobytes()
 
 
+def test_png_needs_one_complete_stream_and_a_final_empty_end_chunk():
+    data = png(40, 40)
+    compressed = data[41:-16]
+    for stream in (compressed[:-1], compressed + b"trailing"):
+        assert screens.picture(data[:33] + chunk(b"IDAT", stream) + data[-12:], (40, 40)) is None
+    assert screens.picture(data + b"trailing", (40, 40)) is None
+    assert screens.picture(data[:-12] + chunk(b"IEND", b"trailing"), (40, 40)) is None
+
+
 def test_a_huge_declared_size_is_refused_before_anything_is_allocated_for_it():
     tiny = (b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", struct.pack(">IIBBBBB", 1, 1_000_000, 8, 0, 0, 0, 0)) +
             chunk(b"IDAT", zlib.compress(b"\x00\x00")) + chunk(b"IEND", b""))

@@ -3,10 +3,18 @@ import tempfile
 import time
 from pathlib import Path
 
-from . import refactor, ui_actions, ui_fonts, ui_improve, ui_page_audit, ui_scan
+from . import refactor, ui_actions, ui_consistency, ui_fonts, ui_improve, ui_page_audit, ui_scan
 
 
 def check_actions(result, screen, width, marks, record, before=None):
+    if repeated := ui_actions.duplicates(before or {}, record):
+        result["floor"].append(dict(rule="duplicate-action", tier="floor", source="audit",
+                                    what=", ".join(repeated), where=screen["name"], widths=[width]))
+    if extra := ui_actions.extra_navigation(before or {}, record, ui_actions.of(screen)):
+        result["floor"].append(dict(rule="unexpected-navigation", tier="floor", source="audit",
+                                    what=", ".join(extra), where=screen["name"], widths=[width]))
+    if marks is None:
+        return
     actions = [a for a in ui_actions.of(screen) if str(a["id"]) in marks]
     if not before:
         before = {"elements": [(a["keys"], True) for a in actions]}
@@ -21,19 +29,67 @@ def audit_page(page, screen, width, *, mode="mockup", html="", page_errors=(), m
     if mode == "app":
         return result
     m = result["metrics"]
-    if not screen.get("size") and not m["shell"]:
+    if ui_consistency.shared_shell(screen) and not m["shell"]:
         m["missing"].append("shell styles or landmarks")
     if m["missing"]:
         result["floor"].append(dict(rule="missing-design-contract", tier="floor", source="audit",
                                     what="Missing " + ", ".join(m["missing"]), where=screen["name"], widths=[width]))
     if marks and kept_record is not None:
         check_actions(result, screen, width, marks, kept_record)
-    if m["body_font"].split(",")[0].strip("'\" ").lower() in {
-            "malgun gothic", "gulim", "dotum", "batang", "times new roman", "맑은 고딕"} or (
-            not m["font_loaded"] and ui_fonts.registry()):
+    family = m["body_font"].split(",")[0].strip("'\" ").lower()
+    if family in {"malgun gothic", "gulim", "dotum", "batang", "times new roman", "맑은 고딕"} or (
+            not m["font_loaded"] and any(family == f.lower() for font in ui_fonts.registry().values() for f in font.families)):
         result["craft"].append(dict(rule="fallback-system-font", tier="reflex", source="audit",
-                                    what=m["body_font"], where=screen["name"], widths=[width]))
+                                    what=f"기본 글꼴로 표시되는지 확인하세요 · {family}", where=screen["name"], widths=[width]))
     return result
+
+
+def probe_widths(page, screen, width, result, records, marks):
+    if screen.get("size") or width != ui_improve.SEEN[-1]:
+        return
+    vw, vh = ui_improve.viewport(screen, width)
+    try:
+        result["responsive"] = responsive_checks(page, screen, records, marks)
+    finally:
+        page.set_viewport_size(dict(width=vw, height=vh))
+
+
+def responsive_checks(page, screen, records=None, marks=None):
+    """Probe the same breakpoints as diagnosis without extra screenshot files or page loads."""
+    issues = []
+    # Skip reachability until a full capture, retaining shared keys to distinguish contextual actions.
+    visible = {key: "drop" if mark == "hide" else mark for key, mark in (marks or {}).items()}
+    sizes = [ui_improve.viewport(screen, w) for w in ui_improve.WIDTHS if w not in ui_improve.SEEN]
+    # A shorter laptop can use different controls at the same CSS width.
+    laptop = ui_improve.KEPT_AT
+    sizes.append((laptop, round(laptop * ui_improve.HEIGHT / ui_improve.SEEN[0])))
+    for width, height in sizes:
+        page.set_viewport_size(dict(width=width, height=height))
+        before = (records or {}).get(str(width))
+        for problem in ui_page_audit.repeated_features(page, screen):
+            issues.append(dict(rule="duplicate-action", tier="floor", source="audit", widths=[width],
+                               where=screen["name"], what=problem))
+        if before or screen.get("features"):
+            check_actions({"floor": issues}, screen, width, visible or None, page.evaluate(ui_improve.KEPT), before)
+        wide, cut = page.evaluate("""() => {
+          const wide = document.documentElement.scrollWidth > innerWidth + 1
+          const cut = [...document.querySelectorAll('button,[role=button],input,select')].find(el => {
+            const r = el.getBoundingClientRect()
+            if (!r.width || !r.height || r.right <= innerWidth + 1 && r.left >= -1 ||
+                !el.checkVisibility({opacityProperty:true,visibilityProperty:true})) return false
+            for (let p = el.parentElement; p && p !== document.body; p = p.parentElement) {
+              if (p.scrollWidth > p.clientWidth + 1 && ['auto','scroll'].includes(getComputedStyle(p).overflowX))
+                return true
+            }
+            return false
+          })
+          return [wide, cut && (cut.ariaLabel || cut.innerText || cut.tagName).slice(0,60)]
+        }""")
+        if wide or cut:
+            issues.append(dict(rule="horizontal-overflow" if wide else "scroll-hidden-control",
+                               tier="floor" if wide else "reflex", source="audit", where=screen["name"],
+                               what="가로로 넘친다" if wide else f"가로로 스크롤해야 보이는 조작부 · {cut}", widths=[width]))
+    return issues
 
 
 def optional_impeccable_detect(where, html_file, screen, widths, halt, *, color_scheme=None, status=None):

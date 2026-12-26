@@ -29,6 +29,7 @@ from pathlib import Path
 from common import masked, process, process_identity, shell, within
 from common.process_identity import parents
 
+from . import ui_page_audit
 from .oneshot_screens import VIEWPORTS, api_paths
 
 READY_SECONDS = 180
@@ -656,6 +657,8 @@ def shot(browser, url: str, s: dict, view: str, state: str, api: re.Pattern, fol
                 errors += [why for why in [same_picture(page, hide, picture)] if why]
         wide = page.evaluate("document.documentElement.scrollWidth") > VIEWPORTS[view][0]
         if state == "full":
+            if mock:
+                errors.extend(ui_page_audit.repeated_features(page, s))
             if mock and not page.locator(EDITABLE).count():
                 if count := mock_fields(browser, mock, page.viewport_size):
                     errors.append(f"채택 목업의 입력란 {count}개가 모두 사라졌다. 필요한 백엔드와 저장 동작까지 구현한다.")

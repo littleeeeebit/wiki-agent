@@ -23,7 +23,7 @@ from fastapi import HTTPException
 from pydantic import BaseModel, StrictBool
 
 import improvement
-from . import refactor, release_repair, specs, ui_candidates, ui_consistency, ui_improve, ui_live, ui_sessions
+from . import refactor, release_repair, specs, ui_candidates, ui_consistency, ui_improve, ui_live, ui_sessions, ui_visual
 from .chat_attachments import adopted_dir as adopted_dir
 from .query import checked_cell, current_repo, remember_model
 
@@ -77,7 +77,8 @@ def write_manifest(folder, screens, run, item, baseline, artifacts):
     for i, screen in enumerate(screens, 1):
         name = screen["name"]
         route = next((r for r in run.get("profile", {}).get("routes", []) if r["name"] == name), screen)
-        targets.append(dict(route={k: route[k] for k in ("name", "path", "ready", "size", "mocks") if k in route},
+        route = {**route, **{k: screen[k] for k in ("surface", "state_of") if k in screen}}
+        targets.append(dict(route={k: route[k] for k in ("name", "path", "ready", "size", "mocks", "surface", "state_of") if k in route},
                             actions=(screen.get("composition") or {}).get("actions", []),
                             fingerprint=(item.get("views") or {}).get(name, {}).get("fingerprint", {}),
                             shots={str(w): f"{i}-{w}.png" for w in ui_improve.SEEN}))
@@ -97,7 +98,9 @@ def landing_mockup(repo: Path, run: dict, item: dict, artifacts: list[str], *, b
     write_manifest(kept_file.parent / "adopted", screens, run, item, baseline, artifacts)
     block.update(review_profile="ui_adoption", review={"criteria": [], "evidence": ["browser"]}, done=[
         "Build and run the app using adopted/manifest.json. Compare Playwright captures of every target with "
-        "the approved PNGs at 1920×1080 and 375×812 for layout, tokens, fonts and landmarks.",
+        "the approved PNGs at 1920×1080 and 375×812 for layout, tokens, fonts and landmarks. "
+        "Keep shared controls in place across states, with one visible entry per intent and target. "
+        "Check narrow and tablet widths for unreachable actions.",
         "Click through tabs, navigation, menus, drawers and modals at both widths before and after removing "
         "replaced markup and CSS. Verify kept actions, routes, guards, live API data, console and overflow. "
         "Confirm no override sheet or display: none rule hides replaced UI.",
@@ -153,7 +156,7 @@ def adopted_mockups(repo: Path, run: dict, item: dict) -> list[str]:
             shutil.copyfile(src, dst)
             out.append(str(dst))
     report = item.get("consistency") or {}
-    eligible = [s["name"] for s in screens if not s.get("size")] or [s["name"] for s in screens]
+    eligible = [s["name"] for s in screens if ui_consistency.shared_shell(s)] or [s["name"] for s in screens]
     anchor = report.get("anchor") if report.get("anchor") in eligible else eligible[0]
     html = (item.get("mockups") or {}).get(anchor) or views[anchor]["mockup"]
     contract = ui_consistency.extract_system_contract(Path(html).read_text(encoding="utf-8"))
@@ -190,8 +193,9 @@ def adopt(rid: str, cid: int, body: Adoption = Adoption()) -> dict:
         raise HTTPException(409, "원샷 시안은 원샷에서 프런트엔드로 만들 수 있습니다.")
     if item.get("variants"):
         raise HTTPException(409, "변형 하나를 채택하거나 그만둔 뒤에 적용한다")
-    ui_live.stop(rid, cid)   # its worktree holds the branch the task replaces
     screens = ui_candidates.screens_of(run)
+    ui_visual.require_review(item, screens)
+    ui_live.stop(rid, cid)   # its worktree holds the branch the task replaces
     paths = [s["path"] for s in screens]
     source = {"focus": "ui", "run": rid, "candidate": cid, "screen": paths[0], "screens": paths, "plan": None}
     name = specs.slugged(f"ui-{screens[0]['name']}-{ui_candidates.took(item)}") or f"ui-{item['preset']}"

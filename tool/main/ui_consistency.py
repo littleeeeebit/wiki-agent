@@ -6,13 +6,69 @@ from collections import Counter
 from html.parser import HTMLParser
 from pathlib import Path
 
+
+def shared_shell(screen):
+    return not screen.get("size") and screen.get("surface", "app") == "app"
+
+
+def surface_rule(screen):
+    rule = {
+        "passive": "Passive display. Preserve transparency, placement and content. No controls, panels or app navigation.",
+        "standalone": "Standalone view. Keep its task controls and return path. No shared app navigation.",
+    }.get(screen.get("surface"), "Keep the original scope of navigation.")
+    if base := screen.get("state_of"):
+        rule += (f" State of {base}. Reuse its layout, typography, data, landmarks and controls in place. "
+                 "Change only what this state needs.")
+    return rule
+
+
+def _has_shared_menu(screens):
+    links = Counter(k for s in screens for k in {
+        key for a in (s.get("composition") or {}).get("actions") or [] for key in a.get("keys", [])
+        if key.startswith("href:") and not key.startswith("href:#")})
+    return sum(count > 1 for count in links.values()) >= 2
+
+
+def screen_roles(screens):
+    """Use the recorded roles. For older captures infer only from the original controls, in capture order."""
+    has_menu = _has_shared_menu(screens)
+    bases = {}
+    for screen in screens:
+        actions = (screen.get("composition") or {}).get("actions")
+        if screen.get("surface") or screen.get("size") or actions is None:
+            yield screen
+            continue
+        counts = screen.get("kept", {})
+        if has_menu and counts.get("links") == 0:
+            passive = not actions and counts.get("buttons") == counts.get("fields") == 0
+            yield dict(screen, surface="passive" if passive else "standalone")
+            continue
+        features = {k for a in actions for k in a.get("keys", []) if k.startswith(("feature:", "testid:"))}
+        path = screen.get("path")
+        if path and features and not screen.get("state_of"):
+            name, keys = bases.setdefault(path, (screen["name"], features))
+            if name != screen["name"] and screen.get("ready") and features & keys:
+                screen = dict(screen, state_of=name)
+        yield screen
+
+
 FINGERPRINT_JS = r"""() => {
   const root = getComputedStyle(document.documentElement), b = getComputedStyle(document.body)
   const visible = (selector, match = () => true) => Array.from(document.querySelectorAll(selector)).find(el => {
     const r = el.getBoundingClientRect()
-    return r.width && r.height && r.right > 0 && r.left < innerWidth && getComputedStyle(el).visibility === 'visible' && match(r)
+    return r.width > 1 && r.height > 1 && r.right > 0 && r.left < innerWidth &&
+      el.checkVisibility({opacityProperty:true, visibilityProperty:true}) && match(r)
   })
-  const heading = visible('h1,h2')
+  const heading = visible('h1') || visible('h2')
+  const type = s => ({font:s.fontFamily, font_size:s.fontSize, weight:s.fontWeight, line_height:s.lineHeight})
+  const parts = new Map()
+  for (const el of document.querySelectorAll('[data-ui-part],input[type=search],[role=searchbox]')) {
+    const r = el.getBoundingClientRect()
+    if (!r.width || !r.height || !el.checkVisibility({opacityProperty:true,visibilityProperty:true})) continue
+    const key = el.dataset.uiPart || 'search'
+    parts.set(key, parts.has(key) ? null : {
+      rect:[r.x,r.y,r.width,r.height].map(Math.round), ...type(getComputedStyle(el))})
+  }
   const radius = selector => {
     const el = visible(selector)
     return el ? parseFloat(getComputedStyle(el).borderRadius) : null
@@ -27,13 +83,15 @@ FINGERPRINT_JS = r"""() => {
   const layout = !rect ? 'none' : bottom ? 'bottom-bar'
     : rect.width < innerWidth * .45 && rect.height > innerHeight * .45 ? 'left-sidebar' : 'top-bar'
   const items = nav ? Array.from(nav.querySelectorAll('a,button,[role="tab"],[role="menuitem"]'))
-    .filter(el => el.getClientRects().length).map(el => (el.innerText || el.ariaLabel || '').trim().replace(/\s+/g,' ').toLowerCase()).filter(Boolean) : []
+    .filter(el => el.checkVisibility({opacityProperty:true,visibilityProperty:true}))
+    .map(el => (el.innerText || el.ariaLabel || '').trim().replace(/\s+/g,' ').toLowerCase()).filter(Boolean) : []
   return {
     has_token_block: !!document.querySelector('style#ui-design-tokens'),
     has_shell_block: !!document.querySelector('style#ui-shell-styles'),
     tokens: Object.fromEntries(Array.from(root).filter(k => k.startsWith('--ui-')).map(k => [k,root.getPropertyValue(k).trim()])),
-    body: {bg:b.backgroundColor, color:b.color, font:b.fontFamily, font_size:b.fontSize},
-    heading: heading && {font:getComputedStyle(heading).fontFamily, weight:getComputedStyle(heading).fontWeight},
+    body: {bg:b.backgroundColor, color:b.color, ...type(b)},
+    heading: heading && type(getComputedStyle(heading)),
+    parts: Object.fromEntries([...parts].filter(([,v]) => v)),
     button_radius: radius('button,[role="button"]'), card_radius: radius('.card,.panel,article,[class*="card"],[class*="panel"]'),
     shell: {nav_layout: layout, has_header: !!header, has_bottom_nav: layout === 'bottom-bar', nav_items:items}
   }
@@ -121,7 +179,7 @@ def _original_nav(screen, width, folder):
 
 def navigation_modes(screens, anchor, folder):
     """Only separate repeated, disjoint menus measured at the same original landmark."""
-    regular = [s for s in screens if not s.get("size")]
+    regular = [s for s in screens if shared_shell(s)]
     if not folder or len(regular) < 3:
         return {}
     modes = {}
@@ -153,11 +211,64 @@ def _mode_menus(modes, at):
             for width, labels in widths.items() if (width, labels) in best}
 
 
+def _compare_states(screens, views, anchor, at, issues):
+    def issue(kind, left, right):
+        issues.append(dict(screen=name, width=width, severity="critical", kind=kind, detail=f"{left} → {right}"))
+
+    for screen in screens:
+        name, base = screen["name"], screen.get("state_of")
+        if not base or base not in views:
+            continue
+        if name == anchor:
+            name, base = base, name
+        for width in (1920, 375):
+            expected, actual = (at(n, width).get("parts", {}) for n in (base, name))
+            for part in sorted(expected.keys() & actual.keys()):
+                left, right = expected[part], actual[part]
+                if any(abs(x - y) > 8 for x, y in zip(left["rect"], right["rect"])):
+                    issue("state_layout", f"{part} {right['rect']}", f"{base} {left['rect']}")
+                for key in ("font_size", "weight", "line_height"):
+                    if left.get(key) != right.get(key):
+                        issue("state_type", f"{part} {key} {right.get(key)}", f"{base} {left.get(key)}")
+
+
+def _compare_shell(reference, rendered, width, menu, issue):
+    for role in ("body", "heading"):
+        a = reference.get(role) or {}
+        b = rendered.get(role) or {}
+        changed = [k for k in ("font_size", "weight", "line_height") if k in a and k in b and a[k] != b[k]]
+        if changed:
+            issue("typography", role + " " + ", ".join(f"{k} {b[k]}" for k in changed),
+                  ", ".join(a[k] for k in changed), "warning")
+    left, right = reference.get("shell"), rendered.get("shell")
+    if left and right:
+        key = "nav_layout"
+        if width == 375 and left.get(key) == right.get(key):
+            key = "has_bottom_nav"
+        if left.get(key) != right.get(key):
+            issue("shell", f"{key} {right.get(key)}", left.get(key))
+        left = menu or left
+        expected, actual = (s.get("nav_items", []) for s in (left, right))
+        if expected != actual:
+            issue("nav_items", actual, expected, "warning")
+
+
+def _compare_tokens(a, b, anchor, issue):
+    keys = ("--ui-bg", "--ui-surface", "--ui-ink", "--ui-accent", "--ui-font-sans")
+    ta, tb = a.get("tokens", {}), b.get("tokens", {})
+    changed = [k for k in keys if (k in ta) != (k in tb)
+               or k in ta and ta[k].strip().casefold() != tb[k].strip().casefold()]
+    if changed or (a.get("has_token_block") is True and b.get("has_token_block") is False):
+        issue("tokens", ", ".join(changed) or "#ui-design-tokens", anchor)
+
+
 def audit(screens: list[dict], views: dict[str, dict], anchor_screen: str | None = None,
           reference_view: dict | None = None, *, folder: Path | None = None) -> dict:
-    regular = [s["name"] for s in screens if not s.get("size")]
-    fixed = [s["name"] for s in screens if s.get("size")]
-    anchor = anchor_screen or next(iter(regular + fixed), "")
+    regular = [s["name"] for s in screens if shared_shell(s)]
+    fixed = [s["name"] for s in screens if s.get("size") and s.get("surface", "app") == "app"]
+    independent = [s["name"] for s in screens if s.get("surface", "app") != "app"]
+    checked = regular + fixed + independent
+    anchor = anchor_screen or next(iter(checked), "")
     shell_anchor = anchor if anchor in regular else next(iter(regular), "")
     issues = []
 
@@ -173,24 +284,21 @@ def audit(screens: list[dict], views: dict[str, dict], anchor_screen: str | None
         issues.append(dict(screen=name, width=width, severity=severity, kind=kind, detail=f"{left} → {right}"))
 
     menus = _mode_menus(navigation_modes(screens, shell_anchor, folder), at)
-    for name in regular + fixed:
+    _compare_states(screens, views, anchor, at, issues)
+    for name in checked:
         width = 1920
         a, b = reference(anchor, width), at(name, width)
         if (name != anchor or reference_view is not None) and a and b:
-            x, y = a["body"], b["body"]
+            _compare_tokens(a, b, anchor, issue)
+            if name in independent or anchor in independent:
+                continue
+            x, y = a.get("body", {}), b.get("body", {})
             bg = _different(x.get("bg"), y.get("bg"))
             font = _family(x) != _family(y)
             if bg:
                 issue("background", y["bg"], x["bg"])
             if font:
                 issue("font", _family(y), _family(x))
-            keys = ("--ui-bg", "--ui-surface", "--ui-ink", "--ui-accent", "--ui-font-sans")
-            ta, tb = a.get("tokens", {}), b.get("tokens", {})
-            changed = [k for k in keys if (k in ta) != (k in tb)
-                       or k in ta and ta[k].strip().casefold() != tb[k].strip().casefold()]
-            if changed or (a.get("has_token_block") != b.get("has_token_block") and
-                           (font or bg or _different(x.get("color"), y.get("color")))):
-                issue("tokens", ", ".join(changed) or "#ui-design-tokens", anchor)
             if name in regular and anchor in regular:
                 for key in ("button_radius", "card_radius"):
                     if a.get(key) is not None and b.get(key) is not None and abs(a[key] - b[key]) > 6:
@@ -200,17 +308,7 @@ def audit(screens: list[dict], views: dict[str, dict], anchor_screen: str | None
         if name not in regular or (name == shell_anchor and reference_view is None):
             continue
         for width in (1920, 375):
-            left, right = reference(shell_anchor, width).get("shell"), at(name, width).get("shell")
-            if left and right:
-                key = "nav_layout"
-                if width == 375 and left.get(key) == right.get(key):
-                    key = "has_bottom_nav"
-                if left.get(key) != right.get(key):
-                    issue("shell", f"{key} {right.get(key)}", left.get(key))
-                left = menus.get((name, width), left)
-                expected, actual = (sorted(set(s.get("nav_items", []))) for s in (left, right))
-                if expected != actual:
-                    issue("nav_items", actual, expected, "warning")
+            _compare_shell(reference(shell_anchor, width), at(name, width), width, menus.get((name, width)), issue)
     critical = sum(i["severity"] == "critical" for i in issues)
     return dict(ok=not issues, critical_count=critical, warning_count=len(issues) - critical, anchor=anchor,
-                checked_screens=regular + fixed, skipped_fixed=fixed, issues=issues)
+                checked_screens=checked, shell_screens=regular, skipped_fixed=fixed, issues=issues)

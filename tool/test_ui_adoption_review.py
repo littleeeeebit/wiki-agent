@@ -1,11 +1,13 @@
 """Real local Git, app and Chromium. The review cell and GitHub stay local fixtures."""
 
+import errno
 import json
 import struct
 import subprocess
 import sys
 import threading
 from pathlib import Path
+from unittest.mock import Mock
 
 import pytest
 
@@ -69,6 +71,7 @@ Path({str(launch_record)!r}).write_text(json.dumps([str(data), os.environ['PORT'
     report = json.loads((live / "report.json").read_bytes())
     prompt = order(world, 1, 1)
     assert "12345678" not in prompt
+    assert "12345678" not in json.dumps(report)
     assert all(x in prompt for x in ("1-1920.png", "1-375.png", "added display: none", "Missing design-system",
                                      "tokens.--ui-bg", "DIV.old", "save", "dead click: Dead", "closing"))
     assert len(report["views"]) == 4
@@ -83,10 +86,21 @@ Path({str(launch_record)!r}).write_text(json.dumps([str(data), os.environ['PORT'
     base = report["base"]
     assert verify.current(done, head, base, digest)
     assert not verify.current(done, "a" * 40, base, digest)
+    previous = dict(report, version=1)
+    improvement.atomic(live / "report.json", previous)
+    assert not verify.current(done, head, base, verify.verification.sha(previous))
+    improvement.atomic(live / "report.json", report)
     original = manifest.read_bytes()
     manifest.write_bytes(original + b" ")
     assert not verify.current(done, head, base, digest)
     manifest.write_bytes(original)
+    probe = live / report["probe"]
+    original_png = probe.read_bytes()
+    probe.write_bytes(b"changed")
+    assert not verify.current(done, head, base, digest)
+    with pytest.raises(ValueError, match="before dispatch"):
+        verify.instructions(done, head, base, digest)
+    probe.write_bytes(original_png)
     (live / report["views"][0]["clicks"][0]["image"]).unlink()
     assert review_contract.merge_problem(world.repo, path, done, head, base)
 
@@ -147,6 +161,148 @@ assert "main.app" not in sys.modules
     assert result.returncode == 0, result.stderr
 
 
+def test_vision_probe_renders_fresh_digits_without_screenshot(tmp_path, monkeypatch):
+    from playwright.sync_api import Page, sync_playwright
+
+    monkeypatch.setattr(Page, "screenshot", lambda *a, **kw: pytest.fail("probe used screenshot"))
+    monkeypatch.setattr(verify.secrets, "randbelow", Mock(side_effect=[1234567, 98765432]))
+    with sync_playwright() as pw:
+        browser = pw.chromium.launch()
+        first, second = tmp_path / "first.png", tmp_path / "second.png"
+        assert verify._vision_probe(browser, first) == ("01234567", improvement.file_hash(first))
+        assert verify._vision_probe(browser, second) == ("98765432", improvement.file_hash(second))
+        assert not browser.contexts
+        assert first.read_bytes() != second.read_bytes()
+        page = browser.new_page()
+        page.goto(first.as_uri())
+        assert page.evaluate("""() => {
+          const img = document.images[0], canvas = document.createElement('canvas')
+          canvas.width = img.naturalWidth
+          canvas.height = img.naturalHeight
+          const ctx = canvas.getContext('2d')
+          ctx.drawImage(img, 0, 0)
+          const pixels = ctx.getImageData(0, 0, canvas.width, canvas.height).data
+          const ink = Array.from({length:canvas.width}, (_, x) =>
+            Array.from({length:canvas.height}, (_, y) => pixels[(y*canvas.width+x)*4]).some(v => v < 128))
+          return [canvas.width, canvas.height, ink.filter((v,i) => v && !ink[i-1]).length]
+        }""") == [360, 90, 8]
+        browser.close()
+
+
+def test_retry_transient_capture_on_same_page(tmp_path, monkeypatch):
+    from playwright.sync_api import Error, sync_playwright
+
+    with sync_playwright() as pw:
+        browser = pw.chromium.launch()
+        page = browser.new_page()
+        page.set_content("<button onclick='this.textContent += 1'>Clicked </button>")
+        page.locator("button").click()
+        capture = page.screenshot
+        attempts = []
+
+        def transient(**kwargs):
+            attempts.append(kwargs["timeout"])
+            if len(attempts) == 1:
+                raise Error("Protocol error (Page.captureScreenshot): Unable to capture screenshot")
+            return capture(**kwargs)
+
+        monkeypatch.setattr(page, "screenshot", transient)
+        path = tmp_path / "after.png"
+        verify._screenshot(page, path, threading.Event())
+        assert len(attempts) == 2 and 0 < attempts[1] <= attempts[0] == 5000
+        assert page.locator("button").inner_text() == "Clicked 1" and path.stat().st_size > 0
+        browser.close()
+
+
+@pytest.mark.parametrize("failure, attempts", [("Target closed", 1), ("Screenshot timeout", 1),
+                                               ("Protocol error (Page.captureScreenshot): Unable to capture screenshot", 2)])
+def test_capture_retry_is_bounded(tmp_path, failure, attempts):
+    from playwright.sync_api import Error
+
+    page = Mock()
+    page.screenshot.side_effect = Error(failure)
+    with pytest.raises(Error) as caught:
+        verify._screenshot(page, tmp_path / "view.png", threading.Event())
+    assert str(caught.value) == failure and page.screenshot.call_count == attempts
+
+
+def test_capture_skips_retry_after_deadline_or_cancellation(tmp_path, monkeypatch):
+    from playwright.sync_api import Error
+
+    page, halt, path = Mock(), threading.Event(), tmp_path / "view.png"
+    page.screenshot.side_effect = Error("Protocol error (Page.captureScreenshot): Unable to capture screenshot")
+    monkeypatch.setattr(verify, "time", Mock(monotonic=Mock(side_effect=[0, 1, 5, 6, 7])))
+    with pytest.raises(Error, match="Unable to capture"):
+        verify._screenshot(page, path, halt)
+    assert page.screenshot.call_count == 1
+    page.wait_for_function.side_effect = lambda *args, **kwargs: halt.set()
+    with pytest.raises(ValueError, match="cancelled"):
+        verify._screenshot(page, path, halt)
+    assert page.screenshot.call_count == 2 and not path.exists()
+
+
+def test_evidence_rejects_blank_truncated_changed_and_wrong_size(tmp_path):
+    from playwright.sync_api import sync_playwright
+
+    with sync_playwright() as pw:
+        browser = pw.chromium.launch()
+        page = browser.new_page(viewport=dict(width=375, height=812))
+        inspector = browser.new_page()
+        path = tmp_path / "live.png"
+        halt = threading.Event()
+        blank = verify._screenshot(page, path, halt)
+        with pytest.raises(ValueError, match="Blank"):
+            verify._check_image(inspector, path, (375, 812), blank)
+        page.set_content("<main style='height:1200px'>Test</main>")
+        digest = verify._screenshot(page, path, halt)
+        verify._check_image(inspector, path, (375, 812), digest)
+        with pytest.raises(ValueError, match="Changed"):
+            verify._check_image(inspector, path, (375, 812), blank)
+        with pytest.raises(ValueError, match="viewport"):
+            verify._check_image(inspector, path, (1920, 1080), digest)
+        full = verify._store(path, page.screenshot(full_page=True))
+        verify._check_image(inspector, path, (375, 812), full, scrolling=True)
+        with pytest.raises(ValueError, match="viewport"):
+            verify._check_image(inspector, path, (375, 812), full)
+        truncated = verify._store(path, path.read_bytes()[:-1])
+        with pytest.raises(ValueError, match="Invalid"):
+            verify._check_image(inspector, path, (375, 812), truncated)
+        browser.close()
+
+
+@pytest.mark.parametrize("fault", ["disk", "memory", "short", "cancel"])
+def test_failed_writes_never_supply_a_digest(tmp_path, monkeypatch, fault):
+    path, page, halt = tmp_path / "live.png", Mock(), threading.Event()
+    page.screenshot.return_value = b"image"
+    if fault == "cancel":
+        page.screenshot.side_effect = lambda **kwargs: halt.set()
+        failure = ValueError
+    else:
+        error = {"disk": OSError(errno.ENOSPC, "disk full"), "memory": MemoryError(), "short": None}[fault]
+        monkeypatch.setattr(Path, "write_bytes", Mock(side_effect=error, return_value=2))
+        failure = type(error) if error else OSError
+    with pytest.raises(failure):
+        verify._screenshot(page, path, halt)
+    assert not path.exists() and page.screenshot.call_count == 1
+
+
+def test_walk_never_swallows_a_missing_frame_after_a_click(tmp_path, monkeypatch):
+    from playwright.sync_api import Error, sync_playwright
+
+    with sync_playwright() as pw:
+        browser = pw.chromium.launch()
+        page = browser.new_page()
+        page.set_content("<button onclick='this.textContent+=1'>Click</button><button>Other</button>")
+        capture = Mock(side_effect=Error("Protocol error (Page.captureScreenshot): Unable to capture screenshot"))
+        monkeypatch.setattr(page, "screenshot", capture)
+        images = {}
+        with pytest.raises(Error, match="Unable to capture"):
+            verify.walk(page, None, threading.Event(), tmp_path, "view", [], images)
+        assert capture.call_count == 2 and not images
+        assert page.locator("button").first.inner_text() == "Click1"
+        browser.close()
+
+
 def test_walk_handles_navigation_and_invalid_links(tmp_path, monkeypatch):
     from playwright.sync_api import Error, sync_playwright
 
@@ -154,7 +310,7 @@ def test_walk_handles_navigation_and_invalid_links(tmp_path, monkeypatch):
         <svg width="160" height="30"><a href="https://outside.invalid/" aria-label="Outside">
           <text y="20">Outside</text></a></svg>
         <a href="/next">Next</a>
-        <button>Interrupted</button><button>Timeout</button><button>Reload</button><button>Last</button></nav>"""
+        <button>Interrupted</button><button>Reload</button><button>Last</button></nav>"""
     with sync_playwright() as pw:
         browser = pw.chromium.launch()
         page = browser.new_page()
@@ -175,14 +331,12 @@ def test_walk_handles_navigation_and_invalid_links(tmp_path, monkeypatch):
 
         def shot(**kwargs):
             attempts.append(page.url)
-            if len(attempts) == 3:
-                raise Error("Screenshot timeout")
             return screenshot(**kwargs)
 
         def inspect(expression, *args):
             if len(attempts) == 2 and expression == verify.ui_capture.KEPT:
                 raise Error("Execution context was destroyed")
-            if len(attempts) == 3 and expression == verify.CONTROLS and not reload_errors:
+            if len(attempts) == 2 and expression == verify.CONTROLS and not reload_errors:
                 reload_errors.append("Reload interrupted")
                 raise Error(reload_errors[0])
             return evaluate(expression, *args)
@@ -190,12 +344,12 @@ def test_walk_handles_navigation_and_invalid_links(tmp_path, monkeypatch):
         monkeypatch.setattr(page, "screenshot", shot)
         monkeypatch.setattr(page, "evaluate", inspect)
         findings, reload_errors = [], []
-        clicks, _ = verify.walk(page, load, threading.Event(), tmp_path, "view", findings)
+        images = {}
+        clicks, _ = verify.walk(page, load, threading.Event(), tmp_path, "view", findings, images)
         assert attempts[0] == "http://localhost/next"
         assert all(url.startswith("http://localhost/") for url in requests)
         assert [c["label"] for c in clicks] == ["Next", "Interrupted", "Last"]
-        assert all((tmp_path / c["image"]).is_file() for c in clicks)
+        assert images == {c["image"]: improvement.file_hash(tmp_path / c["image"]) for c in clicks}
         assert any("Execution context" in f for f in findings)
-        assert any("Screenshot timeout" in f for f in findings)
         assert any("Reload interrupted" in f for f in findings)
         browser.close()

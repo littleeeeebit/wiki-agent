@@ -16,6 +16,7 @@ import json
 import math
 import re
 import subprocess
+from collections import Counter
 from pathlib import Path
 
 from .ui_improve import ATTRS, Validation, _text
@@ -270,12 +271,16 @@ def marked_text(screens: list[dict], marks: dict[str, str]) -> str:
              + ", ".join(a["keys"]) for s in screens for a in of(s)]
     return ("What a person can do on these screens, each found by any one of its keys, with its mark:\n\n"
             + ("\n".join(lines) or "(none)")
-            + "\n\n`keep`: stays on the page at every width; its wording may change while another of its keys still "
-            "finds it. `hide`: may fold behind a control (a menu, a disclosure, a tab); when you fold one, add it to "
+            + "\n\n`keep`: stays visible wherever originally visible. A shared destination alone cannot identify "
+            "a contextual action with its own key. Present each intent once per target. "
+            "`hide`: may fold behind a control (a menu, a disclosure, a tab); when you fold one, add it to "
             'the `ui-candidate` block as `"folded": [{"action": <number>, "opener": "<one key of the control that '
-            'opens it>"}]` — the check clicks that control and looks for the action there (only actions marked `hide` '
+            'opens it>"}]` — one click must expose the action. If a compact layout puts the opener inside '
+            'a collapsed panel, give its outer button type="button", aria-controls and aria-expanded. '
+            'The exact key must be on the control. text: means its entire whitespace-normalized text, '
+            'including nested captions. Keep explanations alongside it using aria-describedby. Only actions marked `hide` '
             'may appear in `folded`; never list `keep` or `drop` actions, and use `"folded": []` when no action on '
-            'this screen is marked `hide`). `drop`: may go. '
+            'this screen is marked `hide`. `drop`: may go. '
             "Whatever the mark, keep every `data-testid`, every control the project's tests or scripts name, and the terms and consent links. Keys read `kind:value`, the kind one of "
             + ", ".join((*ATTRS, "text")) + ".")
 
@@ -315,11 +320,29 @@ def queried(path: Path, records: dict) -> set[str]:
     return {k for v in set(found.stdout.splitlines()) for k in values.get(v, ())}
 
 
-def locate(page, key: str):
+def open_control(page, key: str):
     kind, _, value = key.partition(":")
     found = page.get_by_text(value, exact=True) if kind == "text" else \
         page.locator(f"[{ATTRS[kind]}={json.dumps(value, ensure_ascii=False)}]")
-    return found.filter(visible=True).first
+    # A responsive inspector can be offscreen yet still count as visible to Playwright.
+    # Follow only an explicit, unambiguous disclosure. Never guess links or form actions.
+    trigger = 'button[type="button"][aria-expanded="false"][aria-controls]'
+    panel = found.evaluate_all("""(matches, trigger) => {
+      const shown = el => {
+        const r = el.getBoundingClientRect()
+        return el.checkVisibility({opacityProperty:true,visibilityProperty:true}) &&
+          r.width && r.height && r.bottom > 0 && r.top < innerHeight && r.right > 0 && r.left < innerWidth
+      }
+      if (!matches.length || matches.some(shown)) return null
+      const owners = [...document.querySelectorAll(trigger)].filter(button => {
+        const panel = document.getElementById(button.getAttribute('aria-controls'))
+        return panel && shown(button) && !panel.contains(button) && matches.some(el => panel.contains(el))
+      })
+      return owners.length === 1 ? owners[0].getAttribute('aria-controls') : null
+    }""", trigger)
+    if panel:
+        page.locator(f"{trigger}[aria-controls={json.dumps(panel, ensure_ascii=False)}]:visible").click(timeout=CLICK_MS)
+    found.filter(visible=True).first.click(timeout=CLICK_MS)
 
 
 def reacher(openers: list[str], read: str, settle) -> callable:
@@ -328,11 +351,11 @@ def reacher(openers: list[str], read: str, settle) -> callable:
 
     def reach(page, load) -> dict:
         out = {}
-        for n, key in enumerate(openers):
+        for n, key in enumerate(dict.fromkeys(openers)):
             if n:
                 load()
             try:
-                locate(page, key).click(timeout=CLICK_MS)
+                open_control(page, key)
             except Exception:   # not on the page at this width, or never clickable  # noqa: BLE001
                 out[key] = None
                 continue
@@ -343,6 +366,68 @@ def reacher(openers: list[str], read: str, settle) -> callable:
     return reach
 
 
+def action_keys(action, actions):
+    """Keep a contextual link distinct from a navigation link to the same destination."""
+    own = set(action["keys"])
+    shared = {key for other in actions if other["id"] != action["id"]
+              for key in other["keys"] if key.startswith("href:")}
+    return own - shared or own
+
+
+def duplicates(before, after):
+    """Compare visible controls and link totals. Renaming a second shortcut does not make it a new action."""
+    def counts(record):
+        result = Counter()
+        for keys, shown in record.get("elements", []):
+            if not shown:
+                continue
+            target = next((k for k in keys if k.startswith("href:")), None)
+            label = next((k for k in keys if k.startswith(("label:", "text:"))), "")
+            if target and (target == "href:#" or not label):
+                continue
+            target = target or next((k for k in keys if k.startswith(("controls:", "part:"))), None)
+            target = target or next((k for k in keys if k.startswith(("id:", "testid:"))), None)
+            if target:
+                result[target, label.partition(":")[2].strip().casefold()] += 1
+        return result
+
+    def links(controls):
+        totals = Counter()
+        for (target, _), n in controls.items():
+            if target.startswith("href:"):
+                totals[target] += n
+        return totals
+
+    original, current = counts(before), counts(after)
+    repeated = {(target, label): n for (target, label), n in current.items() if n > max(1, original[target, label])}
+    issues = [f"중복 조작 {label} ({target}) · {n}개" for (target, label), n in repeated.items()]
+    prior, reported = links(original), links(repeated)
+    for target, n in links(current).items():
+        if target in prior and n > prior[target] and target not in reported:
+            issues.append(f"중복 링크 {target} · {n}개 (기존 {prior[target]}개)")
+    return issues
+
+
+def extra_navigation(before, after, actions):
+    """Check even closed menus against the original screen and its actions at other widths."""
+    if "links" not in before:
+        return []
+    known = {href for href, _ in before["links"]}
+    known.update(k[5:] for a in actions for k in a["keys"] if k.startswith("href:"))
+    extra = {href for href in after.get("nav_links", []) if href and not href.startswith("#")} - known
+    if not extra:
+        return []
+    targets = ", ".join(sorted(extra)[:5])[:300]
+    return [f"원본에 없는 메뉴 링크 {len(extra)}개 ({targets}) · 접힌 메뉴도 확인하고 빈 메뉴와 여는 버튼을 함께 제거하세요. "
+            "현재 화면으로 가는 링크만 남으면 제목이나 로고로 옮겨 유지하고 불필요한 메뉴 바를 없애세요."]
+
+
+def _control_keys(record):
+    elements = record.get("elements", [])
+    return ({k for keys, _ in elements for k in keys},
+            {k for keys, visible in elements if visible for k in keys})
+
+
 def missed(actions: list[dict], marks: dict[str, str], folded: list[dict], before: dict, after: dict,
            kept: set[str]) -> list[str]:
     """What `after`, one width's record, lost against `before`, the same width's as the screen was: a `keep`
@@ -350,21 +435,20 @@ def missed(actions: list[dict], marks: dict[str, str], folded: list[dict], befor
     does not bring it out — and a key that stays whatever the marks. A `hide` action already hidden in `before` and
     still in the page is as it was."""
 
-    keys = {k for ks, _ in after.get("elements", []) for k in ks}
-    had = {k for ks, _ in before.get("elements", []) for k in ks}
-    shown = {k for ks, s in after.get("elements", []) if s for k in ks}
-    was = {k for ks, s in before.get("elements", []) if s for k in ks}
-    opener = {f["action"]: f["opener"] for f in folded}
+    keys, shown = _control_keys(after)
+    had, was = _control_keys(before)
     out = []
     for a in actions:
-        own, mark = set(a["keys"]), marks[str(a["id"])]
+        own, mark = action_keys(a, actions), marks[str(a["id"])]
         if not own & had:
             continue
         if mark == "keep" and not own & keys:
             out.append(f"남길 일 「{a['do']}」 이(가) 페이지에 없다")
-        elif mark == "hide" and not own & shown and a["id"] in opener:
-            if not own & set((after.get("reached") or {}).get(opener[a["id"]]) or ()):
-                out.append(f"접은 일 「{a['do']}」 이(가) `{opener[a['id']]}` 를 눌러도 나오지 않는다")
+        elif mark == "keep" and own & was and not own & shown:
+            out.append(f"남길 일 「{a['do']}」 이(가) 보이지 않는다")
+        elif mark == "hide" and not own & shown and (openers := [f["opener"] for f in folded if f["action"] == a["id"]]):
+            if not any(own.intersection((after.get("reached") or {}).get(key) or ()) for key in openers):
+                out.append(f"접은 일 「{a['do']}」 이(가) `{', '.join(openers)}` 를 눌러도 나오지 않는다")
         elif mark == "hide" and not own & shown and (own & was or not own & keys):
             out.append(f"숨겨도 되는 일 「{a['do']}」 에 닿을 수 없다 — 접었다면 여는 컨트롤을 `folded` 에 적는다")
     out += [f"`{k}` 이(가) 사라졌다 (표시와 상관없이 남는다)" for k in sorted(kept - keys)]

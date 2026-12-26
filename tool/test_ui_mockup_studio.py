@@ -1,5 +1,7 @@
 """Exercise studio turns with controlled replies and real browser captures."""
+import json
 import threading
+from pathlib import Path
 from contextlib import nullcontext
 from unittest.mock import patch
 
@@ -7,7 +9,7 @@ import pytest
 from fastapi import HTTPException
 
 from main import refactor, ui_browser, ui_candidates, ui_fonts, ui_improve, ui_mockup_audit as audit
-from main import ui_mockup_studio as studio, ui_mockups as mock
+from main import ui_consistency, ui_mockup_studio as studio, ui_mockups as mock, ui_visual
 import test_ui_candidates
 
 mockup_run = test_ui_candidates.mockup_run
@@ -52,6 +54,85 @@ def test_select_keystone():
     root = dict(path="/")
     assert studio.select_keystone([b, root, fixed]) is root
     assert studio.select_keystone([fixed]) is fixed
+
+
+def test_legacy_roles_prefer_a_shared_workflow_over_the_landing_page():
+    base = dict(name="Orders", path="/orders", kept=dict(links=3),
+                composition=dict(actions=[dict(keys=["href:/", "href:/orders", "feature:filter"])]))
+    layer = dict(name="Layer", path="/layer", kept=dict(links=0, fields=0, buttons=0),
+                 composition=dict(actions=[]))
+    screens = list(ui_consistency.screen_roles([
+        dict(name="Landing", path="/"), base, dict(base, name="Edit", ready="edit()"),
+        dict(base, name="Other", composition=dict(actions=[dict(keys=["feature:other"])])),
+        layer, dict(layer, name="Reader", kept=dict(links=0, fields=0, buttons=2))]))
+    assert studio.select_keystone(screens) is base
+    assert screens[2]["state_of"] == "Orders" and "state_of" not in screens[3]
+    assert [s["surface"] for s in screens[4:]] == ["passive", "standalone"]
+    assert "surface" not in layer
+
+
+def test_independent_surfaces_and_responsive_warnings():
+    def check(browser):
+        page = browser.new_page(viewport={"width": 1920, "height": 1080})
+        try:
+            surface = dict(name="Layer", surface="passive")
+            layer = GOOD.split('<style id="ui-shell-styles">')[0] + """</head><body>
+                <h2 style="position:absolute;clip:rect(0,0,0,0);width:1px;overflow:hidden">Screen reader</h2>
+                <div style="clip-path:inset(50%)"><div style="width:1px;overflow:hidden">Hidden title</div></div>
+                <main><canvas width="1400" height="850"></canvas><p>Current caption</p></main>"""
+            page.set_content(layer)
+            assert not audit.audit_page(page, surface, 1920)["floor"]
+            page.set_content(layer.replace("Current caption", ""))
+            assert "blank-canvas" in {f["rule"] for f in audit.audit_page(page, surface, 1920)["floor"]}
+            page.set_content(layer + '<nav data-ui-shell="nav"><button>Tools</button></nav>')
+            assert {f["rule"] for f in audit.audit_page(page, surface, 1920)["floor"]} == {
+                "passive-controls", "unexpected-navigation"}
+            page.set_content("""<style>@media(width:768px){button{margin-left:850px}}</style>
+                <div style="overflow:auto"><button>Actions</button></div>""")
+            issue, = audit.responsive_checks(page, surface)
+            assert issue["rule"] == "scroll-hidden-control" and issue["widths"] == [768]
+            page.set_content("""<style>@media(width < 768px) or (width > 1024px){main a{display:none}}
+              @media(width:768px){button{display:none}}</style>
+              <nav><a href="/work">Work</a></nav><main><a href="/work">Browse work</a></main>
+              <button id="add">Add</button>""")
+            before = {"elements": [[["href:/work", "text:Work"], True], [["id:add"], True]]}
+            screen = dict(name="Work", composition=dict(actions=[dict(id=1, do="Add", keys=["id:add"])]))
+            issues = audit.responsive_checks(page, screen, {str(w): before for w in ui_improve.WIDTHS}, {"1": "keep"})
+            assert [(x["rule"], x["widths"]) for x in issues] == [
+                ("duplicate-action", [768]), ("missing-keep-actions", [768]), ("duplicate-action", [1024])]
+            page.set_content("""<nav><a href="/work">Work</a></nav><main><a href="/item">Item</a></main>
+              <div hidden data-ui-shell="nav"><a href="/desktop">Desktop</a></div>
+              <div hidden data-ui-shell="bottom-nav"><a href="/phone">Phone</a></div>
+              <dialog><nav><a href="/detail?id=4">Example</a><a href="#top">Top</a></nav></dialog>""")
+            assert page.evaluate(ui_improve.KEPT)["nav_links"] == ["/work", "/desktop", "/phone", "/detail?id=4", "#top"]
+            screen["composition"]["actions"] = [dict(id=1, do="Work", keys=["href:/work"]),
+                                                dict(id=2, do="Change", keys=["href:/work", "text:Change"])]
+            before = {"links": [["/work", True]], "elements": [
+                [["href:/work", "text:Work"], True], [["href:/work", "text:Change"], True]]}
+            issues = audit.responsive_checks(page, screen, {"768": before}, {"1": "hide", "2": "keep"})
+            assert [x["rule"] for x in issues] == ["unexpected-navigation", "missing-keep-actions"]
+            assert "3개" in issues[0]["what"] and "/phone" in issues[0]["what"] and "Change" in issues[1]["what"]
+            page.set_content("""<style>@media(width:768px){main button{display:none}}
+                nav button{display:none}
+                @media(width:1024px){nav button{display:block}}</style>
+                <nav><button data-feature="open">Start</button></nav>
+                <main><button data-feature="open">Open</button></main>
+                <article><button data-feature="open">Open row</button></article>""")
+            fresh = dict(name="Desk", features=["open"], composition=dict(actions=[
+                dict(id=1, do="Open", keys=["feature:open"])]))
+            issues = audit.responsive_checks(page, fresh, {}, {"1": "keep"})
+            assert [(i["rule"], i["widths"]) for i in issues] == [("duplicate-action", [1024])]
+            page.locator("article").evaluate("el=>el.remove()")
+            issues = audit.responsive_checks(page, fresh, {}, {"1": "keep"})
+            assert [(i["rule"], i["widths"]) for i in issues] == [
+                ("missing-keep-actions", [768]), ("duplicate-action", [1024])]
+            page.set_content("""<style>@media(min-width:1100px) and (max-height:750px) {
+                main {min-width:2000px} }</style><main>Work</main>""")
+            issue, = audit.responsive_checks(page, screen)
+            assert issue["rule"] == "horizontal-overflow" and issue["widths"] == [ui_improve.KEPT_AT]
+        finally:
+            page.close()
+    ui_browser.run(check)
 
 
 def test_offline_fonts_and_preview(mockup_run, tmp_path, monkeypatch):
@@ -104,6 +185,12 @@ def test_browser_audit(tmp_path):
                 "text-overflow", "missing-keep-actions"}
             assert {i["rule"] for i in result["craft"]} >= {
                 "native-form-control", "flat-type-hierarchy", "undersized-touch-target", "undersized-ui-text"}
+            hero = ('<div style="overflow:hidden;width:180px;white-space:nowrap">'
+                    '<h1>Title</h1><svg aria-hidden="true" width="320" height="48"></svg></div>')
+            page.set_content(hero)
+            assert not audit.audit_page(page, screen, 375)["metrics"].get("clipped")
+            page.set_content(hero.replace("Title", "A headline too long for this screen"))
+            assert "A headline" in audit.audit_page(page, screen, 375)["metrics"]["clipped"]
             page.set_content("<body><div>hi</div></body>")
             assert "blank-canvas" in {i["rule"] for i in audit.audit_page(page, screen, 375)["floor"]}
             page.set_viewport_size({"width": 1920, "height": 1080})
@@ -122,6 +209,185 @@ def setup_studio(fixture, count, candidates=1):
     group = run["candidates"]
     group.update(screens=[s["name"] for s in screens], items=group["items"][:candidates])
     return w, ui_improve.update(repo.name, w.rid, screens=screens, candidates=group)
+
+
+@pytest.mark.parametrize("rejected", [False, True])
+def test_rendered_review_repairs_and_guards_adoption(mockup_run, rejected):
+    w, run = setup_studio(mockup_run, 1)
+    run["candidates"]["items"][0]["visual_review"] = True
+    run["screens"][0]["shots"] = {}
+    phases = []
+    long_page = GOOD.replace("<main ", '<main style="min-height:200vh" ')
+
+    def turn(child, run, text, system, where, images, **opts):
+        phases.append(child.phase)
+        if child.phase == "studio:visual":
+            assert opts["role_slot"] == "main" and not opts["write"] and not opts["tools"]
+            assert len(images) == 2 and all(p.is_file() for p in images)
+            assert [p.name for p in images] == ["first-1920.png", "first-375.png"]
+            assert "Clear grouping" not in text and "Order history" not in text
+            assert [r["image"] for r in json.loads(text)["images"]] == [1, 2]
+            bad = rejected or phases.count("studio:visual") == 1
+            rows = [dict(image=i, first="주문 내역", keep="제목", fix="큰 버튼" if bad and i == 1 else "")
+                    for i in (1, 2)]
+            return "```ui-visual\n" + json.dumps(rows) + "\n```"
+        if child.phase == "studio:gate-repair":
+            assert "큰 버튼" in text and "visual-review" in text
+            return mockup_reply(["Home"], long_page.replace("30vh", "28vh"))
+        return mockup_reply(["Home"], long_page)
+
+    with patch.object(refactor, "turn", side_effect=turn), patch.object(audit, "optional_impeccable_detect", return_value=[]):
+        item = mock.built(w, run)["candidates"]["items"][0]
+    assert phases[-3:] == ["studio:visual", "studio:gate-repair", "studio:visual"]
+    assert phases.count("studio:gate-repair") == (2 if rejected else 1)
+    assert item["visual_review"] and bool(item["problems"]) == rejected
+    screens = ui_candidates.screens_of(run)
+    if rejected:
+        with pytest.raises(HTTPException, match="수정"):
+            ui_visual.require_review(item, screens)
+    else:
+        ui_visual.require_review(item, screens)
+        view = item["views"]["Home"]
+        first = Path(view["first_shots"]["375"])
+        assert first.read_bytes() != Path(view["shots"]["375"]).read_bytes()
+        verdict = view["visual"]["375"].pop("first")
+        with pytest.raises(HTTPException, match="검증"):
+            ui_visual.require_review(item, screens)
+        view["visual"]["375"]["first"] = verdict
+        original = first.read_bytes()
+        first.write_bytes(b"changed")
+        with pytest.raises(HTTPException, match="검증"):
+            ui_visual.require_review(item, screens)
+        first.write_bytes(original)
+    item["problems"] = []
+    Path(item["shots"]["375"]).write_bytes(b"changed")
+    with pytest.raises(HTTPException, match="검증"):
+        ui_visual.require_review(item, screens)
+
+
+def test_recheck_siblings_after_repair_without_recapturing_them(mockup_run):
+    w, run = setup_studio(mockup_run, 2)
+    run["candidates"]["items"][0]["visual_review"] = True
+    repairs, reviews = [], []
+
+    def turn(child, run, text, system, where, images, **opts):
+        if child.phase == "studio:visual":
+            rows = json.loads(text)["images"]
+            reviews.append([r["screen"] for r in rows])
+            rejected = ["Home", "Settings", None][len(reviews) - 1]
+            return "```ui-visual\n" + json.dumps([
+                dict(image=r["image"], first="Content", keep="Type",
+                     fix="Match spacing" if r["screen"] == rejected else "") for r in rows]) + "\n```"
+        name = text.split("Design only ")[1].split(" at ")[0]
+        if child.phase == "studio:gate-repair":
+            repairs.append(name)
+            return mockup_reply([name], GOOD.replace("30vh", "28vh"))
+        return mockup_reply([name], GOOD)
+
+    with patch.object(refactor, "turn", side_effect=turn), patch.object(audit, "optional_impeccable_detect", return_value=[]), \
+            patch.object(mock, "_screenshots", wraps=mock._screenshots) as shots:
+        item = mock.built(w, run)["candidates"]["items"][0]
+    assert reviews == [["Home", "Home", "Settings", "Settings"]] * 3
+    assert repairs == ["Home", "Settings"] and not item["problems"]
+    assert shots.call_count == 12  # Two drafts, two initial screens and one changed screen per repair, at both widths.
+    ui_visual.require_review(item, ui_candidates.screens_of(run))
+
+
+def test_visual_review_cannot_skip_a_width_or_return_an_implicit_pass():
+    row = dict(image=1, first="Content", keep="Type", fix="")
+    for response in [[row], [row, row], [row, {**row, "image": 2, "fix": None}]]:
+        with pytest.raises(ValueError):
+            ui_visual.verdicts(response, [1, 2])
+    assert studio.select_keystone([dict(name="Other", path="/"), dict(name="Work", primary=True)])["name"] == "Work"
+
+
+def test_wide_command_rows_use_rendered_content_and_keep_real_media():
+    def check(browser):
+        page = browser.new_page(viewport={"width": 1440, "height": 900})
+        try:
+            def measure(inner, size=False):
+                source = '<style>button{width:40vw;height:7em;font:inherit}</style>' + inner
+                page.set_content(GOOD.replace("</main>", source + "</main>"))
+                screen = dict(name="Options", size=[1440, 900] if size else None)
+                issues = audit.audit_page(page, screen, 1440)["craft"]
+                return any(f["rule"] == "stretched-commands" for f in issues)
+
+            actions = "<button>Browse</button><button>Import</button>"
+            assert measure(actions)
+            assert not measure(actions, size=True)
+            assert not measure(actions.replace("Import", "<svg width='350' height='80'></svg>Import"))
+            assert not measure("<button>Browse</button>")
+        finally:
+            page.close()
+    ui_browser.run(check)
+
+
+def test_reviewed_variant_uses_resumable_worker_and_rechecks_only_the_edit(mockup_run):
+    from main import ui_variants
+
+    w, run = setup_studio(mockup_run, 2)
+    item = dict(run["candidates"]["items"][0], summary="before", label="old", answers=[], folded=[], visual_review=True)
+    turns = []
+
+    def turn(child, run, prompt, system, where, images, **options):
+        assert child.phase == "studio:visual"
+        request = json.loads(prompt)
+        turns.append([entry["screen"] for entry in request["images"]])
+        if len(turns) == 2:
+            assert [r["screen"] for r in request["related_reference_images_do_not_grade"]] == ["Settings"] * 2
+        return "```ui-visual\n" + json.dumps([dict(image=r["image"], first="Next", keep="Type", fix="")
+                                            for r in request["images"]]) + "\n```"
+
+    with patch.object(refactor, "turn", side_effect=turn):
+        _, item = mock.save_round(w, run, item, {"Home": GOOD, "Settings": GOOD})
+        file = Path(item["mockups"]["Home"]).parent / "choice.html"
+        file.write_bytes(GOOD.replace("Order history", "Current orders").encode())
+        choices = [dict(k=i, mockup=str(file), mockups={**item["mockups"], "Home": str(file)},
+                        label="choice", answers=[], summary="new", folded=[]) for i in range(1,4)]
+        run = ui_improve.update(w.repo.name, w.rid, state="done")
+        ui_variants.changed(w.repo, w.rid, run, dict(item, variants=dict(items=choices, screen="Home",
+                            move="bolder", text="", element=dict(tag="h1", selector="h1"))))
+        pending = ui_variants.accept(w.rid, 1, 1)
+        assert pending["candidates"]["items"][0]["state"] == "built" and len(turns) == 1
+        done = mock.built(w, pending)["candidates"]["items"][0]
+    assert turns == [["Home", "Home", "Settings", "Settings"], ["Home", "Home"]]
+    assert "Current orders" in mock.read_mockups(done)["Home"]
+    assert done["views"]["Settings"]["reviewed"] == item["views"]["Settings"]["reviewed"]
+    ui_visual.require_review(done, ui_candidates.screens_of(run))
+
+
+def test_additional_concept_is_chosen_once_and_states_reuse_locked_html(mockup_run):
+    w, run = setup_studio(mockup_run, 2)
+    group = run["candidates"]
+    group["items"][0]["preset"] = "concept"
+    run["screens"][1].update(state_of="Home", surface="app")
+    run = ui_improve.update(w.repo.name, w.rid, screens=run["screens"], candidates=group)
+    shortcut = '<button style="height:44px" aria-controls="filters">Filters</button>'
+
+    def turn(child, run, text, system, where, images, **opts):
+        assert "design-pass for the screen studio" in system
+        assert ("Explore a new spatial metaphor" in text) == (child.phase == "studio:keystone")
+        if child.phase != "studio:keystone":
+            assert "Locked visual direction: illuminated map" in text
+        if child.phase == "studio:polish":
+            assert "second selected tab" in text and "thumbnail size" in text
+        if child.phase == "studio:fanout":
+            assert "State of Home" in text and GOOD in text
+            return mockup_reply(["Settings"], GOOD.replace("</main>", shortcut * 2 + "</main>"))
+        if child.phase == "studio:gate-repair":
+            assert "duplicate-action" in text and "State of Home" in text
+            return mockup_reply(["Settings"], GOOD.replace("</main>", shortcut + "</main>"))
+        result = mockup_reply(["Home"], GOOD)
+        if child.phase == "studio:keystone":
+            return result.replace('"answers":[]', '"answers":[],"direction":"illuminated map"')
+        return result
+
+    with patch.object(refactor, "turn", side_effect=turn), patch.object(audit, "optional_impeccable_detect", return_value=[]):
+        item = mock.built(w, run)["candidates"]["items"][0]
+    assert item["studio"]["direction"] == "illuminated map"
+    assert "illuminated map" in ui_candidates.aim(item)
+    assert item["studio"]["repaired"] and not item["problems"]
+    assert mock.read_mockups(item)["Settings"].count(shortcut) == 1
 
 
 @pytest.mark.parametrize("count,candidates,expected", [(1, 1, 2), (3, 2, 10)])

@@ -14,7 +14,7 @@ from pydantic import BaseModel, Field
 
 from common import worktree_home
 
-from . import oneshot_ui_text, refactor, specs, ui_actions, ui_improve, ui_references, ui_refine
+from . import oneshot_ui_text, refactor, specs, ui_actions, ui_consistency, ui_improve, ui_references, ui_refine
 from .query import ROOT, current_repo
 from .ui_concepts import CONCEPTS, DEEP_FIELDS, concept_limits, concept_shape
 from .ui_verification import checked, local_repair, missing as missing, repair_text
@@ -77,6 +77,8 @@ def candidate_shape(value, count: int, marks: dict | None = None) -> dict:
                 validation.errors.append(f"`answers[{i}]` 는 1..{count} 의 발견 번호여야 한다")
     label = validation.check(ui_improve._text, value.get("label"), "label", ui_improve.LABEL)
     extra = {} if marks is None else {"folded": validation.check(ui_actions.folded_shape, value.get("folded"), marks)}
+    if "direction" in value:
+        extra["direction"] = validation.check(ui_improve._text, value["direction"], "direction", 800)
     validation.finish()
     return {"summary": value["summary"].strip()[:1200], "answers": sorted(set(answers)), "label": label, **extra}
 
@@ -86,7 +88,7 @@ def candidate_shape(value, count: int, marks: dict | None = None) -> dict:
 def screens_of(run: dict) -> list[dict]:
     """The screens picked to improve, as shot, in the order picked: every candidate changes them all."""
 
-    shot = {s["name"]: s for s in run["screens"]}
+    shot = {s["name"]: s for s in ui_consistency.screen_roles(run["screens"])}
     return [shot[n] for n in ui_improve.picked(run) if n in shot]
 
 
@@ -119,7 +121,7 @@ def numbered(screens: list[dict]) -> str:
 
 def actions_listed(screens: list[dict]) -> str:
     many = len(screens) > 1
-    return "\n".join(f"{a['id']}. " + (f"[{s['name']}] " if many else "") + a["do"]
+    return "\n".join(f"{a['id']}. " + (f"[{s['name']}] " if many else "") + a["do"] + " — " + ", ".join(a.get("keys", []))
                      for s in screens for a in ui_actions.of(s)) or "(none)"
 
 
@@ -161,7 +163,10 @@ def concept_text(screens: list[dict], depth: str, marked: bool = False) -> str:
         "1. Craft-Native Evolution: perfect the native interaction with clear spatial hierarchy, controlled "
         "density and less noise. 2. Cross-Domain Structural Transfer: find an unrelated field solving the same "
         "cognitive task. Borrow its spatial grammar, rhythm and hierarchy. Consider field guides, precision "
-        "instruments, maps or archives as starting points only. Use distinct analogy_domain values.\n\n")
+        "instruments, maps or archives as starting points only. Use distinct analogy_domain values. "
+        "Give BOTH concepts a specific visual signature worth choosing: art direction, expressive type, "
+        "palette, icon construction and a distinctive content treatment. Explain how it scales down to a "
+        "phone and survives in secondary states. A familiar interaction deserves as much finish as a bold one.\n\n")
     return (f"Read {where(screens)}, and the source in this worktree. Depth `{depth}`: {DEPTHS[depth]}.\n\n"
             + theme_contract(screens, depth)
             + "First, for each screen, its purpose: one line of who comes to it and what for. Then `hold`: what the "
@@ -191,7 +196,9 @@ def concept_text(screens: list[dict], depth: str, marked: bool = False) -> str:
             "The critic's verdict on each screen's composition:\n\n" + verdicts(screens)
             + "\n\nThe diagnosis's findings:\n\n" + numbered(screens)
             + ("\n\nWhat a person can do on these screens, by number:\n\n" + actions_listed(screens)
-               + "\n\nMark each by the purpose, for every candidate alike: `keep` stays on the page, `hide` may fold "
+               + "\n\nCompare keys across states. Reuse one entry point per intent and target. Distinguish "
+               "different objects and recovery paths. Mark redundant shortcuts hide or drop if the task remains "
+               "available. Mark each by the purpose, for every candidate alike: `keep` stays on the page, `hide` may fold "
                "behind a tap, `drop` may go"
                + (" — at `polish` keep what the screen offers now unless it plainly serves no one. "
                   if depth == "polish" else " — what the purpose needs is `keep`, what few use is `hide` or `drop`. ")
@@ -220,8 +227,10 @@ def aim(item: dict, attached: bool = False) -> str:
     """What a candidate builds: its concept, or the one axis or move a candidate from before took. `attached`: the
     turn carries the reference pictures, as only the first build's does."""
 
+    direction = (item.get("studio") or {}).get("direction")
+    locked = f"Locked visual direction: {direction}\n" if direction else ""
     if c := item.get("concept"):
-        idea = (f"Concept \"{c['name']}\": {c['line']}\nPC layout: {c['pc']}\nPhone layout: {c['phone']}\n"
+        idea = (f"{locked}Concept \"{c['name']}\": {c['line']}\nPC layout: {c['pc']}\nPhone layout: {c['phone']}\n"
                 + "".join(f"{key.replace('_', ' ').capitalize()}: {c[key]}\n"
                           for key in DEEP_FIELDS if c.get(key)))
         refs = c.get("references") or []
@@ -233,6 +242,10 @@ def aim(item: dict, attached: bool = False) -> str:
     if item["preset"] in ("mix", "compose"):
         return item["brief"] + (item.get("diffs", "") if attached else "")   # the changes, for its first build only
     if item["preset"] == "concept":   # asked for with `[다른 구성 하나 더]`: the builder finds it
+        if locked:
+            return locked
+        if item.get("mockups"):
+            return "Retain the existing candidate's visual direction. " + item.get("summary", "")
         return ("A concept of your own, different from every earlier candidate; name it in the summary. "
                 "Explore a new spatial metaphor and structural principle from an unrelated domain.")
     return f"Axis `{item['preset']}`: {PRESETS[item['preset']]}. " + (item.get("brief") or "")
@@ -247,12 +260,14 @@ def held(kept: dict) -> str:
 def held_each(kept: dict, run: dict, screens: list[dict], *, adoption: bool = False) -> str:
     """Render the action contract for a builder or for adoption, falling back to kept records for older runs."""
 
+    roles = "".join(f"[{s['name']}] {ui_consistency.surface_rule(s)}\n" for s in screens
+                    if s.get("surface") or s.get("state_of"))
     if "marks" in run["candidates"]:
         render = ui_actions.adopted_contract_text if adoption else ui_actions.marked_text
-        return render(screens, run["candidates"]["marks"])
+        return roles + render(screens, run["candidates"]["marks"])
     if len(kept) == 1:
-        return held(next(iter(kept.values())))
-    return "\n\n".join(f"On `{name}`: " + held(record) for name, record in kept.items())
+        return roles + held(next(iter(kept.values())))
+    return roles + "\n\n".join(f"On `{name}`: " + held(record) for name, record in kept.items())
 
 
 BLOCK = ('End with a fenced block labelled `ui-candidate`: {"answers": [the numbers of the findings this candidate '
@@ -777,7 +792,7 @@ def confirmed(rid: str, body: Marks | None = None) -> dict:
         if body is not None and body.marks is not None:
             c = {**c, "marks": validated_marks(run, body.marks)}
         items = [{"id": n, "preset": "concept", "concept": concept, "brief": concept["line"], "aim": concept["label"],
-                  "state": "queued", "repairs": 0} for n, concept in enumerate(c["concepts"], 1)]
+                  "state": "queued", "repairs": 0, "visual_review": True} for n, concept in enumerate(c["concepts"], 1)]
         run = ui_improve.update(repo.name, rid, state="stopped", phase="build", stopped=None,
                                 candidates={**c, "items": items})
     ui_improve.launch(repo, run)
@@ -794,7 +809,8 @@ def more(rid: str) -> dict:
         c = run.get("candidates")
         if not c or not c["items"]:
             raise HTTPException(409, "먼저 후보를 만든다")
-        item = {"id": len(c["items"]) + 1, "preset": "concept", "brief": "", "state": "queued", "repairs": 0}
+        item = {"id": len(c["items"]) + 1, "preset": "concept", "brief": "", "state": "queued", "repairs": 0,
+                "visual_review": True}
         run = ui_improve.update(repo.name, rid, state="stopped", phase="build", stopped=None,   # back to comparing
                                 candidates={**c, "focus": None, "items": [*c["items"], item]})
     ui_improve.launch(repo, run)

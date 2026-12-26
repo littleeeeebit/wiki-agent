@@ -1,7 +1,7 @@
 import { useContext, useRef, useState } from 'react'
 import { Btn } from '@/components/Modal'
 import { Said, asked, letter, named, viewOf, type Item } from '@/components/UiCandidates'
-import { Making, Menu, TargetRows, broken, diffTitle, entry, measured, reach } from '@/components/UiCompare'
+import { CraftNotes, Making, Menu, TargetRows, broken, diffTitle, entry, measured, reach } from '@/components/UiCompare'
 import type { Run, Screen } from '@/components/UiImprove'
 import { ProblemNote, RatioSeg, Seg, ShotButton, card, useGrace, type Shot } from '@/components/UiKit'
 import { Frame, LiveView, VariantPanel, type VariantElement } from '@/components/UiLive'
@@ -78,6 +78,8 @@ export function Refine({ worker, run, item, screens, t, open, working, live, onL
   const r = reach(run, screens, (name) => viewOf(shown, name, screens[0].name)?.fates)
   const fates = view?.fates
   const widths = broken(view?.findings)
+  const shared = screens.filter((s) => !s.size && (!s.surface || s.surface === 'app') &&
+    (shown.consistency?.shell_screens?.includes(s.name) ?? true))
   const since = item.since ?? 0   // rounds before it stand on an older base and are kept to read only
   const others = (run.candidates?.items ?? []).filter((i) => i.state === 'done' && i.id !== item.id)
   const label = (x: { n: number; request: { back?: number } | null }) => x.n === 0 ? '만듦'
@@ -120,9 +122,9 @@ export function Refine({ worker, run, item, screens, t, open, working, live, onL
       <strong>화면 일관성 · {(round ?? item).consistency?.repaired ? '자동 교정 1회 후 남은 차이' : '화면별 차이'}</strong>
       <ul>{(round ?? item).consistency?.issues.map((x, i) => <li key={i} className="break-words">
         {x.severity === 'critical' ? '치명적' : '경고'} · {t(x.screen)} · {x.width}px · {x.kind} · {x.detail}</li>)}</ul>
-      {many && (!screen.size || screens.every((s) => s.size)) && open && !round && !item.variants &&
+      {many && (!shared.length || shared.some((s) => s.name === screen.name)) && open && !round && !item.variants &&
         <Btn disabled={working} onClick={() => act('sync-system', { anchor_screen: screen.name })}>
-        이 화면({t(screen.name)}) 스타일·셸을 나머지 화면에도 맞추기</Btn>}
+        {t(screen.name)} 기준으로 글꼴·스타일·공통 조작부 맞추기</Btn>}
     </section>}
     <div className="flex flex-wrap items-center gap-2">
       {!screen.size && <RatioSeg width={width} setWidth={setWidth} />}
@@ -174,6 +176,7 @@ export function Refine({ worker, run, item, screens, t, open, working, live, onL
               <dt className="text-muted-foreground">{current ? `${current.n}회차` : '이번 회차'}</dt>
               <dd><Said line={t((round ? round.label : item.label) || item.aim || '')} more={[shown.summary ? t(shown.summary) : '']} /></dd>
             </dl>
+            <CraftNotes findings={view?.findings} />
             <details className={cn(card, 'py-2')}>
               <summary className="cursor-pointer text-muted-foreground">검사 발견 · 바뀐 파일 · 커밋</summary>
               {draftCheck && <p className="mt-2">Impeccable 초안 검사 · {{
@@ -224,7 +227,9 @@ export function Refine({ worker, run, item, screens, t, open, working, live, onL
               if (ok) { setPins([]); setTargets([]) }
               return ok
             }} />}
-          {oneshotAdopt ? (
+          {item.visual_review && !!item.problems?.length ? (
+            <p className="text-sm text-wait">위 문제를 수정한 뒤 다시 검증한 시안을 적용할 수 있습니다.</p>
+          ) : oneshotAdopt ? (
             <Btn tone="primary" className="w-full justify-center" disabled={working || variantBusy}
               onClick={() => void oneshotAdopt()}>이 디자인으로 프런트엔드 만들기 →</Btn>
           ) : <>

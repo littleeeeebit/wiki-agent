@@ -52,7 +52,7 @@ def compose(rid: str, body: ComposeRequest) -> dict:
         brief = f"System from candidate {body.system}. Layouts: " + ", ".join(
             f"{name} (PC {cid}, phone {phones[name]})" if name in phones else f"{name} ({cid})"
             for name, cid in body.screens.items())
-        item = dict(id=len(items) + 1, preset="compose", state="queued", repairs=0, auto_focus=True,
+        item = dict(id=len(items) + 1, preset="compose", state="queued", repairs=0, auto_focus=True, visual_review=True,
                     composition=dict(screens=body.screens, phones=phones, system=body.system, notes=notes), brief=brief, aim=brief)
         run = ui_improve.update(repo.name, rid, state="stopped", phase="build", stopped=None,
                                 candidates={**candidates, "focus": None, "items": [*items.values(), item]})
@@ -72,9 +72,9 @@ def sync_system(rid: str, cid: int, body: SyncSystemRequest) -> dict:
             raise HTTPException(409, "변형을 먼저 확정하거나 취소해 주세요")
         if len(names) < 2 or anchor not in names:
             raise HTTPException(400, "두 화면 이상에서 기준 화면을 선택해 주세요")
-        regular = [s["name"] for s in c.screens_of(run) if not s.get("size")]
+        regular = [s["name"] for s in c.screens_of(run) if ui_consistency.shared_shell(s)]
         if regular and anchor not in regular:
-            raise HTTPException(400, "고정 크기 창은 전체 화면의 스타일·셸 기준으로 쓸 수 없다")
+            raise HTTPException(400, "공통 탐색 메뉴를 쓰는 앱 화면을 기준으로 선택해 주세요")
         item.update(state="sync_system", sync_anchor=anchor, problems=[],
                     request=dict(text=f"{anchor} 화면의 스타일·셸을 나머지 화면에 맞춘다", pins=[], sync_anchor=anchor))
         run = ui_improve.update(repo.name, rid, state="stopped", phase="build", stopped=None, candidates=run["candidates"])
@@ -88,7 +88,7 @@ def build_compose(w, run: dict, item: dict):
     items = {i["id"]: i for i in run["candidates"]["items"]}
     system = items[comp["system"]]
     sources = {name: items[cid] for name, cid in comp["screens"].items()}
-    regular = [s["name"] for s in c.screens_of(run) if not s.get("size")]
+    regular = [s["name"] for s in c.screens_of(run) if ui_consistency.shared_shell(s)]
     anchor = next((n for n in regular if sources[n] is system), (regular or ui_improve.picked(run))[0])
     targets = [n for n, source in sources.items()
                if source is not system or n in comp["notes"] or n in comp.get("phones", {})]
@@ -113,12 +113,27 @@ def _build(w, run, item, system, anchor, sources, targets, notes):
 def _navigation(screen, modes):
     if screen.get("size"):
         return "Fixed window: never add an app shell. Align only tokens, colors, typography and surfaces.\n"
+    if not ui_consistency.shared_shell(screen):
+        return "Apply the visual language to this independent surface without the shared shell.\n"
     if not modes:
         return "Use the shared shell and navigation, preserving this page's active state.\n"
     menus = {width: sorted(labels) for width, labels in modes.items()}
     return ("Use the shared shell layout and styling. This mode has separate navigation. "
             "Keep its own destinations and active state. Do not import the anchor's destinations. "
             f"Original menus by width: {json.dumps(menus, ensure_ascii=False)}\n")
+
+
+def _repairs(done, targets, syncing):
+    issues = list(done["consistency"]["issues"])
+    for name in targets:
+        issues.extend(dict(f, screen=name, severity="critical") for f in done["views"][name]["findings"]
+                      if f.get("rule") in ("duplicate-action", "passive-controls", "unexpected-navigation",
+                                           "missing-keep-actions", "horizontal-overflow", "visual-review",
+                                           "stretched-commands"))
+    targets = sorted({i["screen"] for i in issues
+                      if (i["severity"] == "critical" or i["kind"] == "nav_items")
+                      and (syncing or i.get("kind") not in ("state_layout", "state_type"))})
+    return issues, targets
 
 
 def _render(w, run, item, system, anchor, sources, targets, notes):
@@ -157,11 +172,21 @@ def _render(w, run, item, system, anchor, sources, targets, notes):
                       + Path(ui_mockups.mockup_paths(phone)[name]).read_text(encoding="utf-8") + "\n")
         kept = {name: baseline.get(name, {}).get(str(ui_improve.KEPT_AT), {})} if baseline else {}
         phase = "compose:consistency-repair" if issues else "compose"
-        task = (f"{phase}: preserve the selected layout and content of {name}. Match the shared design system "
+        shared = contract if ui_consistency.shared_shell(screen) else {"tokens": contract["tokens"]}
+        goal = "preserve the selected layout and content"
+        if item["state"] == "sync_system":
+            goal = "align typography, icons, spacing and shared controls. Preserve the content"
+            base = screen.get("state_of")
+            if screens[anchor].get("state_of") == name:
+                base = anchor
+            if base in html:
+                layout = (f"Match unchanged regions to {base} exactly, including search and toolbar positions. "
+                          f"Preserve this state's own changes. Base HTML:\n{html[base]}\n")
+        task = (f"{phase}: {goal} of {name}. Match the shared design system "
                 f"from {anchor} at PC and phone widths. Identity: {candidates['identity']}. Depth: {candidates['depth']}.\n"
                 + _navigation(screen, modes.get(name))
                 + c.held_each(kept, run, [screen]) + "\n" + c.numbered(list(screens.values()))
-                + "\nSystem contract: " + json.dumps(contract, ensure_ascii=False)
+                + "\nSystem contract: " + json.dumps(shared, ensure_ascii=False)
                 + "\nIssues to fix: " + json.dumps(issues, ensure_ascii=False)
                 + f"\nPrioritize the person's note: {notes.get(name, '')}\n{layout}Source HTML:\n{html[name]}\n"
                 + f"Return ui-mockup:{name} or ui-patch:{name}. " + ui_mockups.PATCH + c.BLOCK)
@@ -176,10 +201,9 @@ def _render(w, run, item, system, anchor, sources, targets, notes):
         finally:
             w.collect(child)
 
-    issues = []
-    for attempt in range(2):
+    def render_group(names):
         with ThreadPoolExecutor(max_workers=2) as pool:
-            futures = {pool.submit(turn, n, [i for i in issues if i["screen"] == n]): n for n in targets}
+            futures = {pool.submit(turn, n, [i for i in issues if i["screen"] == n]): n for n in names}
             try:
                 for future in as_completed(futures):
                     name = futures[future]
@@ -189,6 +213,11 @@ def _render(w, run, item, system, anchor, sources, targets, notes):
                 for pending in futures:
                     pending.cancel()
                 raise
+
+    issues = []
+    for attempt in range(2):
+        render_group([n for n in targets if not screens[n].get("state_of")])
+        render_group([n for n in targets if screens[n].get("state_of")])
         item.update(mockups=ui_mockups.write_mockups(run, html, folder),
                     answers=sorted({a for m in meta.values() for a in m.get("answers", [])}),
                     folded=[f for n, m in meta.items() for f in m.get("folded") or []
@@ -199,8 +228,7 @@ def _render(w, run, item, system, anchor, sources, targets, notes):
         item.update(done)
         if attempt:
             item["consistency"]["repaired"] = True
-        issues = done["consistency"]["issues"]
-        targets = sorted({i["screen"] for i in issues if i["severity"] == "critical" or i["kind"] == "nav_items"})
+        issues, targets = _repairs(done, targets, item["state"] == "sync_system")
         if not targets:
             break
     item.pop("sync_anchor")

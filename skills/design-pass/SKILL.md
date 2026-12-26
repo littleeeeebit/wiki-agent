@@ -12,6 +12,9 @@ description: >-
 
 # One design pass — five steps
 
+For the automated screen studio use [the studio pass](studio.md). The host
+owns rendering and the person chooses a complete visual direction in Compare.
+
 The rule behind this skill is `craft/screen-follows-the-purpose`. Why the order
 is what it is lives on that page; only how to do it is written here.
 

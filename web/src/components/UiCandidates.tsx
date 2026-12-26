@@ -29,7 +29,7 @@ export const asked = (r: Request, t?: (s: string) => string, showScreen = true) 
 export type Fates = { dropped: string[]; folded: string[]; lines: number }
 type View = { shots: Record<string, string>; findings: Finding[]; fates?: Fates; mockup?: string }
 export type Composition = { system: number; screens: Record<string, number>; phones?: Record<string, number>; notes?: Record<string, string> }
-type Design = { composition?: Composition; consistency?: { anchor: string; repaired?: boolean
+type Design = { composition?: Composition; consistency?: { anchor: string; repaired?: boolean; shell_screens?: string[]
   issues: { severity: 'warning' | 'critical'; screen: string; width: number; kind: string; detail: string }[] } }
 export type Round = Design & { n: number; commit?: string; mockups?: Record<string, string>; summary: string; label?: string; answers: number[]; request: Request | null
   shots: Record<string, string>; findings: Finding[]; files: string[]; structural: string[]; views?: Record<string, View>; problems?: string[] }
@@ -50,7 +50,7 @@ export type StudioProgress = {
 export type Item = Design & { id: number; preset: string; brief: string; concept?: Concept; studio?: StudioProgress
   state: 'queued' | 'built' | 'repair' | 'revise' | 'restore' | 'rebuild' | 'variants' | 'done' | 'dropped' | 'sync_system'
   repairs: number; commit?: string; branch?: string; summary?: string; label?: string; aim?: string
-  answers?: number[]; problems?: string[]; mockups?: Record<string, string>
+  answers?: number[]; problems?: string[]; mockups?: Record<string, string>; visual_review?: boolean
   shots?: Record<string, string>; findings?: Finding[]; files?: string[]; structural?: string[]; reverted?: string[]
   request?: Request; rounds?: Round[]; since?: number; variants?: Variants | null; views?: Record<string, View>
   mix?: number[] }   // `mix`: built from these two candidates

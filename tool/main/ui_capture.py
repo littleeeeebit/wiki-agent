@@ -17,7 +17,8 @@ DRAWN = {"image": "그림", "stylesheet": "스타일", "script": "스크립트",
 # whether its value or text is there. Wording may change; an element gone, or emptied, is lost. Hidden elements
 # count too: a menu folded on a phone is still the page's. `text` is the visible lines, counted, never compared.
 ATTRS = {"testid": "data-testid", "feature": "data-feature", "name": "name", "href": "href", "label": "aria-label",
-         "id": "id", "title": "title", "placeholder": "placeholder"}   # a control's keys besides its text
+         "id": "id", "title": "title", "placeholder": "placeholder",
+         "controls": "aria-controls", "part": "data-ui-part"}   # a control's keys besides its text
 KEPT = """() => {
   const all = s => [...document.querySelectorAll(s)];
   const said = e => (e.getAttribute('aria-label') || e.value || e.textContent || '').replace(/\\s+/g, ' ').trim();
@@ -55,15 +56,18 @@ KEPT = """() => {
     const keys = [...ATTRS.map(([k, a]) => [k, e.getAttribute(a)]),
       ['text', (e.textContent || '').replace(/\\s+/g, ' ').trim().slice(0, 80)]].filter(([, v]) => v)
       .map(([k, v]) => k + ':' + v);
-    const shown = !!e.getClientRects().length && getComputedStyle(e).visibility !== 'hidden';
     const r = e.getBoundingClientRect();
-    const box = shown && r.width > 0 && r.height > 0
+    const shown = r.width > 0 && r.height > 0 && e.checkVisibility({opacityProperty:true,visibilityProperty:true});
+    const box = shown
       ? [r.left + scrollX, r.top + scrollY, r.width, r.height].map(Math.round) : null;
     return {keys, shown, box};
   }).filter(({keys}) => keys.length);
   return {
     theme,
     links: all('a[href]').map(a => [a.getAttribute('href'), !!said(a)]),
+    nav_links: all('a[href]').filter(a => a.closest(
+      'nav,[role=navigation],[role=menu],[role=menubar],[data-ui-shell="nav"],[data-ui-shell="bottom-nav"]'))
+      .map(a => a.getAttribute('href')),
     fields: all('input, select, textarea').map((e, i) => [key(e, i, e.name), !!e.value]),
     buttons: all('button, [role=button], input[type=submit]').map((e, i) =>
       [key(e, i, e.getAttribute('data-testid'), e.name), !!said(e)]),

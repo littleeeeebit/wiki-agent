@@ -12,7 +12,7 @@ from fastapi import HTTPException
 from fastapi.responses import HTMLResponse, Response
 
 from common import worktree_home as worktree_home
-from . import refactor, ui_actions, ui_capture, ui_consistency, ui_fonts, ui_improve, ui_mockup_audit, ui_refine, ui_roles, work
+from . import refactor, ui_actions, ui_capture, ui_consistency, ui_fonts, ui_improve, ui_mockup_audit, ui_refine, ui_roles, ui_visual, work
 from .query import current_repo
 
 LEGACY_BUILDER = ("Improve the existing app source in this candidate's worktree. Use read and edit tools without "
@@ -305,11 +305,23 @@ def measure_reference(w, run, screen, path, widths):
     return ui_browser.run(measure)
 
 
+def _screenshots(page, picture, long_page, view, width, review):
+    # Stitched pages displace fixed controls and hide the first viewport's hierarchy.
+    if review:
+        first = picture.with_name(f"first-{width}.png") if long_page else picture
+        if long_page:
+            page.screenshot(path=str(first))
+        view.setdefault("first_shots", {})[str(width)] = str(first)
+    page.screenshot(path=str(picture), full_page=long_page)
+
+
 def shoot_mockups(w, run: dict, item: dict, folder: Path, screens: list[dict] | None = None,
-                  reference_view: dict | None = None, *, draft: str = "", audit: bool = False) -> dict:
+                  reference_view: dict | None = None, *, draft: str = "", audit: bool = False,
+                  review_all: bool = False) -> dict:
     from . import ui_browser, ui_candidates as c
 
     all_screens = c.screens_of(run)
+    review = audit and not draft and item.get("visual_review")
     screens = all_screens if screens is None else screens
     baseline = _baseline(w)
     each = dict(item.get("views") or {})
@@ -327,6 +339,9 @@ def shoot_mockups(w, run: dict, item: dict, folder: Path, screens: list[dict] | 
                 sub.mkdir(parents=True, exist_ok=True)
                 html_file = Path(item["mockups"][name])
                 shots, records, findings, fingerprints = {}, {}, [], {}
+                view = {}
+                ids = {a["id"] for a in ui_actions.of(screen)}
+                openers = [f["opener"] for f in item.get("folded") or [] if f["action"] in ids]
                 audits = {}
                 html = html_file.read_text(encoding="utf-8")
                 for width in (ui_improve.SEEN[:1] if screen.get("size") else ui_improve.SEEN):
@@ -339,31 +354,33 @@ def shoot_mockups(w, run: dict, item: dict, folder: Path, screens: list[dict] | 
                         scroll_h = page.evaluate("document.documentElement.scrollHeight")
                         wide = page.evaluate("document.documentElement.scrollWidth") > vw
                         picture = sub / f"{draft}{width}.png"
-                        page.screenshot(path=str(picture), full_page=not screen.get("size") and scroll_h > vh)
+                        _screenshots(page, picture, not screen.get("size") and scroll_h > vh, view, width, review)
                         fingerprints[str(width)] = ui_consistency.fingerprint(page, html)
                         if audit:
                             result = ui_mockup_audit.audit_page(page, screen, width, html=html, page_errors=page._ui_errors)
                             audits[str(width)] = result
                         if not draft:
                             ui_refine.boxed(page, picture)
-                        ids = {a["id"] for a in ui_actions.of(screen)}
-                        openers = [f["opener"] for f in item.get("folded") or [] if f["action"] in ids]
+                            if audit:
+                                ui_mockup_audit.probe_widths(page, screen, width, result, records_before,
+                                                             run["candidates"].get("marks"))
                         if openers:
                             record["reached"] = ui_actions.reacher(openers, ui_improve.KEPT,
                                                                   lambda p: p.wait_for_timeout(50))(page, load)
                         records[str(width)], shots[str(width)] = record, str(picture)
                         if audit:
-                            if (marks := run["candidates"].get("marks")) is not None:
-                                ui_mockup_audit.check_actions(result, screen, width, marks,
-                                                             {**record, "folded": item.get("folded", [])},
-                                                             before[str(width)])
+                            ui_mockup_audit.check_actions(result, screen, width, run["candidates"].get("marks"),
+                                                         {**record, "folded": item.get("folded", [])},
+                                                         before[str(width)])
                             findings.extend(result["floor"])
+                            findings.extend(result["craft"])
+                            findings.extend(result.get("responsive", []))
                         elif wide:
                             findings.append({"source": "page", "tier": "floor", "what": "가로로 넘친다", "widths": [width]})
                 if screen.get("size"):
                     records["375"], shots["375"] = records["1920"], shots["1920"]
-                view = {"fingerprint": fingerprints, "mockup": str(html_file), "shots": shots, "findings": findings,
-                        "kept": ui_improve.counts(records["1920"])}
+                view.update(fingerprint=fingerprints, mockup=str(html_file), shots=shots, findings=findings,
+                            kept=ui_improve.counts(records["1920"]))
                 if audit:
                     view.update(audits=audits, findings=ui_improve.merged(findings))
                 if "marks" in run["candidates"]:
@@ -372,6 +389,12 @@ def shoot_mockups(w, run: dict, item: dict, folder: Path, screens: list[dict] | 
     ui_browser.run(capture)
     if draft:
         return each[screens[0]["name"]]
+    if review:
+        child = w.child(run)
+        try:
+            ui_visual.review(child, run, item, all_screens if review_all else screens, each, folder)
+        finally:
+            w.collect(child)
     top = each[all_screens[0]["name"]]
     anchor = item.get("sync_anchor") or (item.get("consistency") or {}).get("anchor")
     return {"consistency": ui_consistency.audit(all_screens, each, anchor, reference_view,
@@ -392,9 +415,13 @@ def write_mockups(run: dict, html: dict[str, str], folder: Path) -> dict[str, st
     return paths
 
 
+def blocking(finding):
+    return finding["tier"] == "floor" or finding.get("rule") == "stretched-commands"
+
+
 def remaining_problems(done):
     problems = [f"{name} · {f.get('rule', 'floor')} · {f['what']}" for name, view in done["views"].items()
-                for f in view["findings"] if f["tier"] == "floor"]
+                for f in view["findings"] if blocking(f)]
     problems.extend(f"{i['screen']} · {i['kind']} · {i['detail']}" for i in done["consistency"]["issues"]
                     if i["severity"] == "critical")
     return problems
@@ -433,6 +460,13 @@ def built(w, run: dict) -> dict:
     if not pending:
         return w.note(phase="done", state="done")
 
+    def resume_capture(child, latest, item):
+        names = item.get("mockup_screens") or item["mockups"]
+        targets = [s for s in c.screens_of(latest) if s["name"] in names]
+        save_round(child, latest, item, read_mockups(item), targets)
+        if (item.get("request") or {}).get("element"):
+            ui_variants.clear_mockup_variants(w.repo, w.rid, item["id"])
+
     def build(item):
         if item["state"] == "sync_system":
             return ui_compose.build_sync_system(w, run, item)
@@ -443,8 +477,7 @@ def built(w, run: dict) -> dict:
         try:
             latest = ui_improve.load(w.repo.name, w.rid)
             if item["state"] == "built" and item.get("mockups"):
-                targets = [s for s in c.screens_of(latest) if s["name"] in (item.get("mockup_screens") or item["mockups"])]
-                save_round(child, latest, item, read_mockups(item), targets)
+                resume_capture(child, latest, item)
                 return
             path.mkdir(parents=True, exist_ok=True)
             if item["state"] == "variants":

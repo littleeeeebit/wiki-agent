@@ -15,6 +15,17 @@ from main import ui_live, ui_mockups, ui_sessions
 GOOD = {"command": "start", "routes": [{"name": "Home", "path": "/"}]}
 
 
+def test_surface_and_state_contract_roundtrip():
+    base = dict(name="Reader", path="/read", surface="standalone")
+    state = dict(base, name="Contents", ready="openContents()", state_of="Reader")
+    routes = [base, state, dict(name="Layer", path="/layer", surface="passive")]
+    assert ui.profile_shape(ui.Profile(**{**GOOD, "routes": routes}).model_dump())["routes"] == routes
+    for change in (dict(state_of="Missing"), dict(state_of="Contents"), dict(surface="app"),
+                   dict(size=[500, 400]), dict(surface="unknown")):
+        with pytest.raises(ValueError):
+            ui.profile_shape({**GOOD, "routes": [base, {**state, **change}]})
+
+
 @pytest.mark.parametrize("command", [
     "node ../../other/node_modules/tool/bin/start.js", r'cd frontend; node --config="..\..\some dir\cfg"',
     "npm --prefix web run dev; node ../outside", "Push-Location web; Pop-Location; node '../other/app.js'",

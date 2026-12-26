@@ -85,6 +85,31 @@ def test_actions_name_known_controls_and_every_action_takes_one_mark():
         ui_actions.folded_shape([{"action": 2, "opener": "label:Menu"}], {"2": "keep"})
 
 
+def test_folded_actions_share_one_explicit_panel_opener(monkeypatch):
+    from main import ui_browser
+
+    def check(browser):
+        page = browser.new_page(viewport={"width": 375, "height": 812})
+        try:
+            page.set_content("""<button type="button" aria-controls="tools" aria-expanded="false"
+                onclick="this.ariaExpanded='true';document.querySelector('aside').hidden=false">Tools</button>
+                <aside id="tools" hidden><details><summary id="more">More</summary>
+                <button id="edit">Edit</button><button id="copy">Copy</button></details></aside>""")
+            reach = ui_actions.reacher(["id:more", "id:more"], ui_improve.KEPT, lambda p: None)
+            shown = reach(page, lambda: pytest.fail("same menu was opened twice"))["id:more"]
+            assert {"id:edit", "id:copy"} <= set(shown)
+            page.locator("aside").evaluate("el => el.hidden = true")
+            page.locator("[aria-controls]").evaluate("""el => {
+              el.ariaExpanded='false'; el.type='submit'
+            }""")
+            monkeypatch.setattr(ui_actions, "CLICK_MS", 200)
+            assert reach(page, lambda: None)["id:more"] is None
+            assert page.locator("aside").is_hidden()
+        finally:
+            page.close()
+    ui_browser.run(check)
+
+
 def test_a_folded_action_is_reached_through_its_opener_and_the_rest_by_their_marks(tmp_path):
     """The page as a candidate left it: sign out folded behind the menu, save hidden with no opener, the search
     field in place. The app and the browser are real."""
@@ -127,6 +152,28 @@ def test_a_folded_action_is_reached_through_its_opener_and_the_rest_by_their_mar
     assert ui_actions.missed([gone], {"3": "keep"}, [], before, after, set()) == ["남길 일 「Search orders」 이(가) 페이지에 없다"]
     assert ui_actions.missed([gone], {"3": "drop"}, [], before, after, {"href:/terms", "testid:go"}) == [
         "`testid:go` 이(가) 사라졌다 (표시와 상관없이 남는다)"]
+
+
+def test_duplicates_keep_contextual_links_and_repeated_row_actions():
+    nav = [["href:/prefs", "text:Preferences"], True]
+    edit = [["href:/prefs", "text:Change"], True]
+    row = [["text:Remove"], True]
+    before = {"elements": [nav, edit, row, row]}
+    after = {"elements": [nav, edit, [nav[0], False], row, row, row]}
+    assert not ui_actions.duplicates(before, after)
+    after["elements"].append(nav)
+    assert ui_actions.duplicates(before, after) == ["중복 조작 preferences (href:/prefs) · 2개"]
+    assert not ui_actions.duplicates(after, after)
+    shortcut = [["href:/prefs", "text:Manage preferences"], True]
+    assert ui_actions.duplicates(before, {"elements": [nav, edit, shortcut]}) == [
+        "중복 링크 href:/prefs · 3개 (기존 2개)"]
+    assert not ui_actions.duplicates(before, {"elements": [shortcut, edit]})
+    toggles = [[[f"id:{key}", "controls:filters", "label:Filter"], True] for key in ("top", "bottom")]
+    assert ui_actions.duplicates({}, {"elements": toggles}) == ["중복 조작 filter (controls:filters) · 2개"]
+    actions = [dict(id=1, do="Preferences", keys=["href:/prefs"]), dict(id=2, do="Change", keys=edit[0])]
+    after = {"elements": [nav, [edit[0], False]]}
+    missing, = ui_actions.missed(actions, {"1": "keep", "2": "keep"}, [], before, after, set())
+    assert "Change" in missing and "보이지 않는다" in missing
 
 
 @pytest.mark.parametrize("width", [375, 1920])
