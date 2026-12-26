@@ -38,13 +38,13 @@ NID = re.compile(r"N[1-9]\d*")
 ENV = re.compile(r"[A-Z][A-Z0-9_]*")
 # Reserved launch settings cannot be declared as product secrets.
 LAUNCH = re.compile(r"WIKI_AGENT_.*|ORCA_.*|RELEASE_KEY_PASSWORD|ANTHROPIC_.*|CLAUDE_.*|DEEPSEEK_API_KEY|"
-                    r"CODEX_.*|ONESHOT_LISTEN_.*|ONESHOT_AGENT_DIR|ONESHOT_RUNTIME_(?:TOOLS|PATHS)")
+                    r"CODEX_.*|ONESHOT_LISTEN_.*|ONESHOT_AGENT_DIR|ONESHOT_SHARED_RUNTIME|ONESHOT_RUNTIME_(?:TOOLS|PATHS)")
 # Product SDKs and agent CLIs share these names. Only server-run checks get the project's values.
 GOOGLE_KEYS = {"GEMINI_API_KEY", "GOOGLE_API_KEY"}
 GATE_ONLY = {"OPENAI_API_KEY", *GOOGLE_KEYS}
 # What a look sets when it starts the product (`oneshot_look.served`, `oneshot_desktop.LOOK_ENV` and `OWNED_ENV`), and
 # the measurement's mode (plan 13): a need of that name would reach the started app as that value, never the owner's.
-STARTED = re.compile(r"PORT|APP_DATA_DIR|PYTHONUNBUFFERED|ONESHOT_(SCREEN|STATE|MEASURE)|APPDATA|LOCALAPPDATA|TEMP|TMP")
+STARTED = re.compile(r"PORT|APP_DATA_DIR|PYTHONUNBUFFERED|ONESHOT_(SCREEN|STATE|MEASURE|SHARED_RUNTIME)|APPDATA|LOCALAPPDATA|TEMP|TMP")
 WEB_STARTED = frozenset({"PORT", "APP_DATA_DIR", "PYTHONUNBUFFERED"})   # what `oneshot_look.served` sets itself
 KINDS = {"secret": "비밀 값", "account": "계정", "tool": "프로그램", "file": "파일"}
 MAX_SECRET = 2560   # bytes Credential Manager holds in one credential, as UTF-16
@@ -68,10 +68,10 @@ def parsed(value, where: str) -> list[dict]:
         env = n.get("env")
         if n["kind"] == "secret" and not (isinstance(env, str) and ENV.fullmatch(env)):
             raise ValueError(f"{where} {n['id']}: 비밀 값은 `env` 에 대문자 환경 변수 이름을 적는다")
-        if n["kind"] == "secret" and LAUNCH.fullmatch(env):
-            raise ValueError(f"{where} {n['id']}: `{env}` 는 서버가 에이전트를 띄울 때 정하는 이름이다 — 다른 이름을 적는다")
         if n["kind"] == "secret" and STARTED.fullmatch(env):
             raise ValueError(f"{where} {n['id']}: `{env}` 는 화면 검사가 앱을 띄울 때 정하는 이름이다 — 다른 이름을 적는다")
+        if n["kind"] == "secret" and LAUNCH.fullmatch(env):
+            raise ValueError(f"{where} {n['id']}: `{env}` 는 서버가 에이전트를 띄울 때 정하는 이름이다 — 다른 이름을 적는다")
         if n["kind"] != "secret" and env is not None:
             raise ValueError(f"{where} {n['id']}: `env` 는 비밀 값에만 붙는다")
         out.append({"id": n["id"], "what": " ".join(n["what"].split()), "kind": n["kind"], **({"env": env} if env else {})})

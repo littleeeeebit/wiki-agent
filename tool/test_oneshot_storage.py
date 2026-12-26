@@ -4,6 +4,7 @@ import os
 import subprocess
 import time
 from contextlib import ExitStack
+from pathlib import Path
 
 import pytest
 
@@ -49,7 +50,9 @@ def test_retry_merged_once(repo, monkeypatch, key):  # noqa: F811
     monkeypatch.setattr(oneshot_spec, "raw", lambda name: data)
     monkeypatch.setattr(oneshot_spec, "saved", lambda name, oneshot: data.update(oneshot=oneshot))
     monkeypatch.setattr(specs.channels, "repo_for", lambda name: repo)
-    monkeypatch.setattr(build, "_forward", lambda *a: calls.append(a) or [])
+    monkeypatch.setattr(build, "_forward", lambda *a: pytest.fail("poll fetched main"))
+    retry = build._retry_cleanup
+    monkeypatch.setattr(build, "_retry_cleanup", lambda *a: calls.append(a) or retry(*a))
     monkeypatch.setattr(build.oneshot, "WORK", None)
     monkeypatch.setattr(build.oneshot, "RUNS", repo.parent / "runs")
     root = build.oneshot.folder("spec-alias-s")
@@ -58,12 +61,39 @@ def test_retry_merged_once(repo, monkeypatch, key):  # noqa: F811
     monkeypatch.setitem(storage.RUNNING, "alias", {"ended": False})
     build.reconcile("alias")
     assert (root / "measure-app/data/input").exists()
+    build.reconcile("alias")
     storage.RUNNING["alias"]["ended"] = True
+    monkeypatch.setitem(build.oneshot_dev_session.sessions, "alias", {})
+    build.reconcile("alias")
+    assert len(calls) == 1
+    monkeypatch.delitem(build.oneshot_dev_session.sessions, "alias")
     build.reconcile("alias")
     build.reconcile("alias")
     assert not (root / "measure-app/data").exists()
     assert not tree.exists() and not git(repo, "branch", "--list", "slice")
     assert not data["oneshot"][key][0]["cleanup"] and len(calls) == 2
+
+
+def test_preservation_notes_and_unsafe_worktrees_do_not_retry(repo, monkeypatch):  # noqa: F811
+    head = git(repo, "rev-parse", "HEAD")
+    dirty = create(repo, "dirty")
+    write(dirty, "untracked", "keep")
+    missing = worktree_home(repo) / "gone"
+    missing.mkdir()
+    foreign = repo.parent / "foreign"
+    write(foreign, ".git", "not ours")
+    rows = [dict(id=name, status="merged", cleanup=["preserved"], head=head, branch=name,
+                 worktree=str(tree) if tree else "") for name, tree in
+            (("dirty", dirty), ("gone", missing), ("foreign", foreign), ("moved", None), ("note", None))]
+    git(repo, "commit", "--allow-empty", "-qm", "advance")
+    git(repo, "branch", "moved", "HEAD")
+    monkeypatch.setattr(specs.channels, "repo_for", lambda name: repo)
+    monkeypatch.setattr(oneshot_spec, "raw", lambda name: {"oneshot": {"slices": rows}})
+    monkeypatch.setattr(build, "_retry_cleanup", lambda *a: pytest.fail("preserved cleanup retried"))
+    monkeypatch.setattr(build.oneshot, "WORK", repo.parent / "runs")
+    for _ in range(2):
+        build.reconcile("alias")
+    assert (dirty / "untracked").is_file() and missing.is_dir() and (foreign / ".git").exists()
 
 
 def test_unregistered_shell_settles_without_deleting_other_files(repo):  # noqa: F811
@@ -199,12 +229,15 @@ def test_shared_runtime_is_repo_scoped_and_separate_from_data(tmp_path, monkeypa
     assert build.oneshot_needs.runtime_env(spec, role="build")["ONESHOT_SHARED_RUNTIME"] == str(slot)
 
 
-def test_shared_runtime_granted_only_for_build(repo, monkeypatch):  # noqa: F811
+@pytest.mark.parametrize("alias", ["", "other-name"])
+def test_shared_runtime_granted_only_for_build(repo, monkeypatch, alias):  # noqa: F811
     monkeypatch.setenv("ONESHOT_RUNTIME_ROOT", str(repo.parent / "runtime"))
     write(repo, ".wiki/adapter.toml", "")
-    monkeypatch.setattr(guard_grant, "task_spec", lambda *args: {"oneshot": {"stage": "build"}})
-    slot = str(oneshot_runtime.shared_runtime_dir(repo.name))
-    agent = str(guard_grant.run_folder(repo.name) / "measure-app/agent")
+    monkeypatch.setattr(guard_grant, "task_spec", lambda *args: {"repo": alias, "oneshot": {"stage": "build"}})
+    key = alias or repo.name
+    slot = str(oneshot_runtime.shared_runtime_dir(key))
+    agent = str(guard_grant.run_folder(key) / "measure-app/agent")
+    assert str(guard_grant.measure_agent(repo)) == agent
     data = repo.parent / "runtime" / "private"
     assert not owner_data.named(f"run {slot}", [repo.parent / repo.name], agent)
     assert owner_data.named(f"run {slot} {data}", [data], agent)
@@ -212,4 +245,98 @@ def test_shared_runtime_granted_only_for_build(repo, monkeypatch):  # noqa: F811
         monkeypatch.setenv("WIKI_AGENT_ROLE", role)
         roots = guard_grant.grant(repo, {}).roots
         assert (slot in roots) == (role == "build")
-        assert str(guard_grant.run_folder(repo.name) / "measure-app/data") not in roots
+        assert (agent in roots) == (role == "build")
+        assert str(guard_grant.run_folder(key) / "measure-app/data") not in roots
+
+    def invalid(name):
+        raise ValueError(name)
+
+    monkeypatch.setattr(guard_grant, "shared_runtime_dir", invalid)
+    monkeypatch.setattr(owner_data, "shared_runtime_dir", invalid)
+    assert slot not in guard_grant.grant(repo, {}).roots
+    assert owner_data.named(f"run {slot} {data}", [data], agent) == [data]
+
+
+def test_resolved_prefix_preserves_owned_paths_and_refuses_linked_targets(tmp_path, monkeypatch):
+    def link(path, target):
+        if os.name == "nt":
+            from test_build_cache import link as junction
+            junction(path, target)
+        else:
+            path.symlink_to(target, target_is_directory=True)
+
+    base, alias = tmp_path / "long directory name", tmp_path / "alias"
+    base.mkdir()
+    if os.name == "nt":
+        import ctypes
+        short = ctypes.create_unicode_buffer(32768)
+        assert ctypes.windll.kernel32.GetShortPathNameW(str(base), short, len(short))
+        monkeypatch.setenv("ONESHOT_RUNTIME_ROOT", str(Path(short.value) / "runtime"))
+        assert oneshot_runtime.shared_runtime_dir("demo") == base.resolve() / "runtime/demo"
+    link(alias, base)
+    monkeypatch.setenv("ONESHOT_RUNTIME_ROOT", str(alias / "runtime"))
+    assert oneshot_runtime.shared_runtime_dir("demo") == base / "runtime/demo"
+    write(base, "src/target/debug/app", "cargo")
+    assert storage.transfer(alias / "src/target", alias / "pool/target", True)
+    assert (base / "pool/target/debug/app").exists()
+    write(base, "uv/.tmp-old", "old")
+    os.utime(base / "uv/.tmp-old", (1, 1))
+    provision.clean_uv(alias / "uv")
+    assert not (base / "uv/.tmp-old").exists()
+
+    def folder(name, read_only):
+        return alias / name
+
+    write(base, "spec-demo-s/smoke/item", "old")
+    link(base / "spec-demo-s/measure-app", base / "pool")
+    write(base, "pool/data/keep", "keep")
+    assert storage.scratch(folder, "demo", {"id": "s"}) == [base / "spec-demo-s/smoke"]
+    storage.reclaim(folder, "demo", {"id": "s"}, {}, {})
+    assert not (base / "spec-demo-s/smoke").exists() and (base / "pool/data/keep").exists()
+    (base / "runtime").mkdir()
+    link(base / "runtime/demo", base / "pool")
+    with pytest.raises(ValueError):
+        oneshot_runtime.shared_runtime_dir("demo")
+
+
+def test_uv_unreachable_root_and_independent_locked_temp_entries(tmp_path, monkeypatch):
+    cache = tmp_path / "uv"
+    monkeypatch.setenv("UV_CACHE_DIR", str(cache))
+    settings = {}
+    with monkeypatch.context() as unavailable:
+        unavailable.setattr(Path, "exists", lambda path: False)
+        provision.uv_settings(tmp_path / ".venv", settings)
+    assert "UV_LINK_MODE" not in settings
+    files = [cache / ".tmp-first", cache / ".tmp-second"]
+    cache.mkdir()
+    for path in files:
+        path.touch()
+        os.utime(path, (1, 1))
+    unlink = Path.unlink
+    attempts = []
+
+    def busy_first(path):
+        attempts.append(path)
+        if len(attempts) == 1:
+            raise PermissionError
+        unlink(path)
+
+    monkeypatch.setattr(Path, "unlink", busy_first)
+    provision.clean_uv(cache)
+    assert len(attempts) == 2 and attempts[0].exists() and not attempts[1].exists()
+
+
+@pytest.mark.parametrize("placeholder", ["{data}", "{runtime}"])
+def test_placeholder_cannot_form_a_sibling_path(placeholder):
+    for value in (placeholder + "-other", placeholder + "2", "prefix" + placeholder, placeholder + "{data}"):
+        with pytest.raises(ValueError):
+            oneshot_desktop.run_of(dict(folder="dist", program="app.exe", args=["{data}", value]), "run")
+    assert not oneshot_desktop._reaches_out("--dir=" + placeholder + "/lib")
+
+
+def test_shared_runtime_is_reserved_before_secret_collection():
+    key = "ONESHOT_SHARED_RUNTIME"
+    needs = build.oneshot_needs
+    assert needs.LAUNCH.fullmatch(key) and needs.STARTED.fullmatch(key)
+    with pytest.raises(ValueError, match=key):
+        needs.parsed([dict(id="N1", kind="secret", what="key", env=key)], "outside")

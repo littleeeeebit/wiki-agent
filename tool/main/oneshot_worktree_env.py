@@ -7,6 +7,7 @@ import shutil
 import subprocess
 import time
 import tomllib
+from contextlib import suppress
 from pathlib import Path
 
 import netcap
@@ -162,19 +163,20 @@ def matching_npm(env):
 
 
 def clean_uv(cache):
-    if not cache.is_dir() or linked(cache) or cache.resolve() != cache.absolute() or linked(cache / ".lock"):
-        return
     cutoff = time.time() - 24 * 3600
     try:
+        cache = cache.parent.resolve() / cache.name
+        if not cache.is_dir() or linked(cache) or cache.resolve() != cache or linked(cache / ".lock"):
+            return
         with locked(cache / ".lock"):
             for item in cache.glob(".tmp*"):
-                if linked(item) or item.stat().st_mtime >= cutoff:
-                    continue
-                if item.is_dir():
-                    if old(item, cutoff):
+                with suppress(OSError):
+                    if linked(item) or item.stat().st_mtime >= cutoff:
+                        continue
+                    if item.is_dir() and old(item, cutoff):
                         remove_tree(item)
-                elif item.is_file():
-                    item.unlink()
+                    elif item.is_file():
+                        item.unlink()
     except (Pending, OSError):
         return
 
@@ -185,8 +187,8 @@ def uv_settings(env, settings):
         cache = env.parent / cache
     try:
         clean_uv(cache)
-        volume = next(p for p in (cache, *cache.parents) if p.exists())
-        if env.parent.stat().st_dev == volume.stat().st_dev:
+        volume = next((p for p in (cache, *cache.parents) if p.exists()), None)
+        if volume is not None and env.parent.stat().st_dev == volume.stat().st_dev:
             settings.setdefault("UV_LINK_MODE", "hardlink")
     except OSError:
         pass

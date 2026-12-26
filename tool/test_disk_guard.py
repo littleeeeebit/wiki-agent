@@ -953,8 +953,9 @@ def test_temporary_only_root_reports_orphans_without_weight_growth(tmp_path):
     old = cache / "old.tmp"
     old.write_bytes(b"a" * 100)
     free = [1000]
-    with watch(tmp_path, tmp_only_roots=[cache], disk_usage_fn=lambda _: SimpleNamespace(free=free[0]),
+    with watch(tmp_path, tmp_only_roots=[tmp_path / "unused/../cache"], disk_usage_fn=lambda _: SimpleNamespace(free=free[0]),
                net_bytes_fn=lambda: 0, max_local_amplification_bytes=100) as guard:
+        assert guard.tmp_only_roots == (cache,)
         for name in ("download.part", "copy.incomplete", "other.tmp", "weights.bin"):
             (cache / name).write_bytes(b"b" * 150)
         (cache / "small.tmp").write_bytes(b"a")

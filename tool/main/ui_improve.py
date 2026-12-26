@@ -276,7 +276,7 @@ def installed(repo: Path, path: Path) -> None:
             shutil.copytree(src, dst, symlinks=False)
     for target, kept in targets(repo, path):
         with contextlib.suppress(OSError):
-            oneshot_storage.transfer(kept, target, False)
+            oneshot_storage.transfer(kept, target, False, tree=path, pool=CARGO)
 
 
 def targets(repo: Path, path: Path) -> list[tuple[Path, Path]]:
@@ -322,7 +322,7 @@ def dropped(repo: Path, path: Path) -> None:
     except (OSError, UnicodeError):
         return
     for target, kept in targets(repo, path) if owned else []:
-        if not oneshot_storage.transfer(target, kept, True):
+        if not oneshot_storage.transfer(target, kept, True, tree=path, pool=CARGO):
             return
     refactor.remove_worktree(repo, path)
 

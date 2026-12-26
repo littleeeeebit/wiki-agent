@@ -2921,7 +2921,7 @@ def finish_fix(repo, fix, commit):
     resume_paused(repo, fix["resume_slice"])
 
 
-def _cleanup(repo: str, s: dict, commit: str) -> list[str]:
+def _cleanup(repo: str, s: dict, commit: str, *, sync_base=True) -> list[str]:
     """Fast-forward local `main` to `origin/main`, then remove the slice's worktree and its local branch, and its
     remote branch only while its tree is the merged commit's — the Review Loop's own cleanup rule. Idempotent and
     re-runnable: every step checks before doing, and a failure is a note, never a force."""
@@ -2931,7 +2931,7 @@ def _cleanup(repo: str, s: dict, commit: str) -> list[str]:
     except Exception as exc:   # noqa: BLE001 — the cleanup note names it; nothing forced
         return [f"저장소 자리를 찾지 못했다 — {type(exc).__name__}: {exc}"]
     notes: list[str] = []
-    for step in (lambda: _forward(repo_path, "main"), lambda: _drop_worktree(repo_path, s, repo),
+    for step in (lambda: _forward(repo_path, "main") if sync_base else [], lambda: _drop_worktree(repo_path, s, repo),
                  lambda: _drop_branch(repo_path, s, commit)):
         try:
             notes += step()
@@ -3087,7 +3087,8 @@ def reconcile(repo: str) -> None:
         raw = oneshot_spec.raw(repo)
     except HTTPException:
         return
-    for s in oneshot_storage.pending(specs, repo, oneshot_slice.lanes(raw.get("oneshot") or {}), oneshot.folder):
+    rows = oneshot_slice.lanes(raw.get("oneshot") or {})
+    for s in oneshot_storage.pending(specs, repo, rows, oneshot.folder, oneshot_dev_session.sessions):
         if not _merge_live(repo, s["id"]):
             _retry_cleanup(repo, s)
     for s in _waiting(raw, repo):
@@ -3096,7 +3097,7 @@ def reconcile(repo: str) -> None:
 
 def _retry_cleanup(repo, row):
     key = "fixes" if row.get("resume_slice") else "slices"
-    notes = _cleanup(repo, row, (row.get("merge") or {}).get("commit", ""))
+    notes = _cleanup(repo, row, (row.get("merge") or {}).get("commit", ""), sync_base=False)
     if notes == (row.get("cleanup") or []):
         return
     with oneshot._lock, oneshot_slice.at(""):

@@ -24,10 +24,10 @@ def uv_cache():
 
 def shared_runtime_dir(repo: str) -> Path:
     """One repo-scoped slot shared by the server and the standalone build guard."""
-    if not repo or repo in (".", "..") or Path(repo).name != repo:
+    if not isinstance(repo, str) or not repo or repo in (".", "..") or Path(repo).name != repo:
         raise ValueError("Invalid shared runtime repository")
     root = Path(os.environ.get("ONESHOT_RUNTIME_ROOT") or (ONESHOT_WORK or RAW / "oneshot") / "runtime")
-    slot = root.expanduser().absolute() / repo
+    slot = root.expanduser().resolve() / repo
     if slot.resolve() != slot or slot.is_symlink() or is_junction(slot):
         raise ValueError(f"Invalid shared runtime path: {slot}")
     return slot

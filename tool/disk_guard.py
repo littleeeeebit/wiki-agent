@@ -82,6 +82,10 @@ def _counter(value):
     return (None, value) if type(value) is int else value
 
 
+def _absolute(path):
+    return Path(os.path.normpath(Path(path).absolute()))
+
+
 class DiskWatch:
     def __init__(self, watch_roots: Iterable[Path], drive_path: Path, hf_roots: Iterable[Path] = (),
                  on_trip: Callable[[str, str], None] | None = None, poll_interval: float = 5.0,
@@ -91,11 +95,11 @@ class DiskWatch:
                  max_local_amplification_bytes: int = MAX_LOCAL_AMPLIFICATION_BYTES,
                  large_file_bytes: int = LARGE_FILE_BYTES, near_copy_min_bytes: int = NEAR_COPY_MIN_BYTES,
                  orphan_tmp_bytes: int = ORPHAN_TMP_BYTES, tmp_only_roots: Iterable[Path] = ()):
-        self.tmp_only_roots = tuple(dict.fromkeys(Path(p).absolute() for p in tmp_only_roots))
-        self.roots = list(dict.fromkeys(Path(p).absolute() for p in watch_roots))
+        self.tmp_only_roots = tuple(dict.fromkeys(_absolute(p) for p in tmp_only_roots))
+        self.roots = list(dict.fromkeys(_absolute(p) for p in watch_roots))
         self.extra_roots = extra_roots
         self.drive_path = drive_path
-        self.hf_roots = [Path(p).absolute() for p in hf_roots]
+        self.hf_roots = [_absolute(p) for p in hf_roots]
         self.on_trip, self.poll_interval = on_trip, poll_interval
         self.disk_usage = disk_usage_fn or shutil.disk_usage
         self.net_bytes = net_bytes_fn or netcap.download_counter
@@ -122,7 +126,7 @@ class DiskWatch:
             if self._started:
                 return self
             roots, volumes = self._roots(), set()
-            for root in [Path(self.drive_path).absolute(), *roots, *self.tmp_only_roots]:
+            for root in [_absolute(self.drive_path), *roots, *self.tmp_only_roots]:
                 try:
                     ancestor = _ancestor(root)
                     key = self.drive_key(ancestor)
@@ -166,7 +170,7 @@ class DiskWatch:
         roots = list(self.roots)
         try:
             if self.extra_roots is not None:
-                roots.extend(Path(p).absolute() for p in self.extra_roots())
+                roots.extend(_absolute(p) for p in self.extra_roots())
         except OSError:   # discovering transient episode folders may race with their creation or removal
             pass
         return list(dict.fromkeys(roots))

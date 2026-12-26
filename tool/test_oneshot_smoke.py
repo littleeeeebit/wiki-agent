@@ -114,6 +114,14 @@ def test_a_smoke_step_profiles_under_the_queue_grant(tmp_path, monkeypatch):
                       holder=holder) == ""
     assert seen["holder"] is holder and seen["resources"] == {"ram_gb": 5}
 
+    def unscoped(command, *args, **kwargs):
+        assert "ONESHOT_SHARED_RUNTIME" not in kwargs["env"]
+        return 0, "", ""
+
+    monkeypatch.setattr(smoke.specs, "gate", unscoped)
+    assert smoke.step(tree, None, {}, {}, {}, threading.Event(), "input", "cut {out}",
+                      tmp_path / "unscoped", {}, 1) == ""
+
 
 def test_smoke_stages_hold_their_queue_grant_while_they_profile(tmp_path, monkeypatch):
     holder, launched, watched, scoped = SimpleNamespace(name="grant"), [], [], []

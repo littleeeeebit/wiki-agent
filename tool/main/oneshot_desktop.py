@@ -127,6 +127,8 @@ def _reaches_out(setting: str, name: str = "") -> bool:
     """Whether a setting may name a place on this PC other than the copy, `{data}` and `{runtime}` (`OUTSIDE`). `name` is the
     variable a value is for, if any: `RUST_LOG`'s may name modules with `::`."""
 
+    if re.search(r"(?<=[^\s=:,;])\{(?:data|runtime)\}|\{(?:data|runtime)\}(?=[^/\s,;])", setting):
+        return True
     if _remote(setting):
         return RUNTIME in setting
     s = setting.replace(DATA, "data").replace(RUNTIME, "runtime")

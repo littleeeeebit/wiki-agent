@@ -174,7 +174,9 @@ def step(path: Path, run, o: dict, env: dict, hide: dict, halt, name: str, comma
     resources = resources or {}
     fingerprint = gpu_profile.fingerprint(command=command, head=head, cwd=str(path), tree=str(path), env=env,
                                           tools=gpu_profile.tools(o))
-    for place, where in {"{out}": out, "{runtime}": oneshot_runtime.shared_runtime_dir(repo), **places}.items():
+    if repo:
+        places = {"{runtime}": Path(env["ONESHOT_SHARED_RUNTIME"]), **places}
+    for place, where in {"{out}": out, **places}.items():
         command = command.replace(place, oneshot_build.literal(where.as_posix()))
     specs.note(run, f"스모크 {name}: 실행한다")
     data_dir = places.get("{data}")
