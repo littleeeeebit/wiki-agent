@@ -254,8 +254,16 @@ def test_nothing_korean_is_sent_and_mode_off_or_shadow_runs_the_baseline(jev, mo
     stand_in = jev(**{"loop.fix": "look"})
     outcome = {"status": "unavailable", "text": None, "reason": "no_key"}
     monkeypatch.setattr(decisions.knowledge, "english", lambda texts, seconds: [
-        outcome if t == korean else {"status": "original_english", "text": t} for t in texts])
-    pick = chosen(stand_in, state={"findings": [korean]})
+        outcome if t.startswith("로그인") else {"status": "original_english", "text": t} for t in texts])
+    # Single untranslated string (<50%) is masked and proceeds without sending Hangul.
+    pick_masked = chosen(stand_in, state={"findings": [korean]}, occasion="o1m")
+    assert pick_masked.record["jev"]["status"] == "decided"
+    assert not decisions.HANGUL.search(json.dumps(stand_in.states[0], ensure_ascii=False))
+    assert "…" in stand_in.states[0]["findings"][0]
+    stand_in.states.clear()
+
+    # >50% untranslated strings still falls back safely with normalization_failed and sends nothing.
+    pick = chosen(stand_in, state={"findings": [korean, "로그인 오류 둘", "로그인 오류 셋"]})
     assert pick.record["jev"]["reason"] == "normalization_failed" and stand_in.states == []
     assert pick.candidate["id"] == "send"
     outcome.update(status="translated", text="It does not return to the page after login")

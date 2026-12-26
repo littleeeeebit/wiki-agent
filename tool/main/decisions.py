@@ -40,11 +40,12 @@ from common.paths import RAW
 from session_state import run as git
 from wiki import adapter_path
 
-from . import knowledge, memory, omm_header, tracing
+from . import knowledge, memory, omm_header, skill_tool_router, tracing
 from .query import ROOT
 
 PROPOSAL = "action-proposal/1"
 RECORD = "action-record/1"
+HOST_USAGE = tracing.HOST_USAGE
 OPERATIONS = ("retrieve_evidence", "read_registered_source", "request_clarification", "prepare_work_turn",
               "run_registered_check", "summarize_result", "defer")
 # What must already stand before an operation runs. Nothing here grants it: a
@@ -104,6 +105,14 @@ POINTS = {
     "work.files": {"entry": "main.work.run_turn -> main.decisions.start_turn -> main.file_filter.first",
                    "operations": ["keep", "drop"], "baseline": "the full list",
                    "note": "a relevance Noul per candidate file; dropped files are listed as available"},
+    "skill.route": {"entry": "main.decisions.start_turn / main.decisions.fix_turn -> main.skill_tool_router.route_skills",
+                    "operations": ["select", "skip"], "baseline": "no routed skills appended",
+                    "note": "closed tracked skills/*/SKILL.md catalog narrowed by local search, scored in one "
+                            "bounded Noul call; cache-safe Turn-0 binding or appended turn context"},
+    "tool.route": {"entry": "main.decisions.start_turn / main.decisions.fix_turn -> main.skill_tool_router.route_tools",
+                   "operations": ["select", "skip"], "baseline": "no optional tools appended",
+                   "note": "closed optional tool/check/action catalog narrowed by local search, scored in one "
+                           "bounded Noul call; never mutates top-level tools= or deterministic guards/buttons"},
     "specs.check": {"entry": "main.work.run_turn -> main.specs.check -> main.specs._check",
                     "operations": ["summarize_result", "run_registered_check"], "baseline": "summarize_result"},
     "loop.fix": {"entry": "main.loop.step -> main.loop.told",
@@ -129,6 +138,13 @@ OWNERS = [
        "kinds": ("action",), "policy": "action"} for p in ("work.start", "specs.check", "loop.fix")),
     {"point": "work.files", "owner": "jev", "allowed_operations": [], "kinds": ("relevance",), "policy": "files",
      "authority": "code builds the candidates and loads the full list on any failure; Jev only drops"},
+    {"point": "skill.route", "owner": "jev", "allowed_operations": [], "kinds": ("relevance",), "policy": "routing",
+     "authority": "code builds the closed tracked SKILL.md catalog and narrows via tool/search; Jev only scores; "
+                  "delivered cache-safely without mutating tools="},
+    {"point": "tool.route", "owner": "jev", "allowed_operations": list(OPERATIONS), "kinds": ("relevance",),
+     "policy": "routing",
+     "authority": "code owns the closed optional tool/check/action catalog excluding buttons, guards, permissions, "
+                  "PowerShell resolver, and model routing; delivered cache-safely without mutating tools="},
     {"point": "specs.candidates", "owner": "jev", "allowed_operations": [], "kinds": ("action",), "policy": "action",
      "authority": "a recommendation only: the person chooses the goal"},
     {"point": "query.route", "owner": "jev", "allowed_operations": ["retrieve_evidence", "summarize_result"],
@@ -207,7 +223,8 @@ def coverage(cfg: decision.Config | None = None) -> dict:
     made = knowledge.manifest(cfg)
     from . import file_filter  # it imports this module
     held = {**made["policies"], "action": knowledge.fitted(policy(cfg), ("action",)),
-            "files": knowledge.fitted(file_filter.policy(cfg), ("relevance",))}
+            "files": knowledge.fitted(file_filter.policy(cfg), ("relevance",)),
+            "routing": knowledge.fitted(skill_tool_router.policy(cfg), ("relevance",))}
     items = []
     for o in OWNERS:
         pol = held.get(o["policy"]) or {}
@@ -233,7 +250,7 @@ def candidate(cid: str, operation: str, about: str, **args) -> dict:
 def revision(spec: dict | None) -> str | None:
     """A spec's revision: its edits and every move of its state."""
 
-    return f"{spec['rev']}.{len(spec['history'])}" if spec else None
+    return f"{spec['rev']}.{len(spec.get('history') or ())}" if spec else None
 
 
 def facts(repo: Path, path: Path | None, spec: dict | None, session_id: str | None) -> dict:
@@ -306,7 +323,7 @@ def ask(point: str, options: dict[str, str], state: dict, cfg: decision.Config, 
 
     seconds = max(0.0, min(knowledge.NORMALIZE_SECONDS, budget.left() - budget.call_seconds))
     # The options too: a registered check's description is the adapter's prose, in any language.
-    both, version = normalized({"state": state, "options": options}, seconds)
+    both, version = normalized({"state": state, "options": options}, seconds, mask=True)
     empty = {"request_id": None, "answer": None, "verdict": None, "choice": None, "model": None, "usage": None,
              "elapsed_ms": 0, "call": None}
     if both is None:
@@ -479,6 +496,100 @@ def file_of(log: tuple[str, str]) -> Path:
     return LOGS / repo / f"{name}.jsonl"
 
 
+def summary_file(log: tuple[str, str]) -> Path:
+    repo, name = log
+    return LOGS / repo / f"{name}.summary.json"
+
+
+def _rows(log: tuple[str, str]) -> list[dict]:
+    try:
+        return [json.loads(line) for line in file_of(log).read_text(encoding="utf-8").splitlines() if line]
+    except OSError:
+        return []
+
+
+def task_summary(log: tuple[str, str]) -> dict:
+    """Joined decision and host CLI cost/cache summary for `log`."""
+
+    return tracing.summarize_task(_rows(log))
+
+
+def write_summary(log: tuple[str, str]) -> dict:
+    """Persist `raw/actions/<repo>/<spec>.summary.json` atomically without touching `specs.json`."""
+
+    summary = task_summary(log)
+    target = summary_file(log)
+    target.parent.mkdir(parents=True, exist_ok=True)
+    tmp = target.with_suffix(".summary.tmp")
+    tmp.write_text(json.dumps(summary, ensure_ascii=False, indent=1) + "\n", encoding="utf-8")
+    tmp.replace(target)
+    return summary
+
+
+def record_host_usage(log: tuple[str, str], meta: dict, *, provider: str, turn: str = "",
+                      state_revision: str | None = None, failed: str = "",
+                      cancelled: bool = False) -> dict:
+    """Append one host CLI turn's token/cache/cost telemetry and refresh the joined task summary."""
+
+    outcome_kind = "cancelled" if cancelled else "failed" if failed else "ok"
+    call_rec = tracing.host_call(meta, provider=provider, turn=turn,
+                                 state_revision=state_revision, outcome=outcome_kind)
+    rec = {
+        "schema_version": HOST_USAGE,
+        "id": uuid.uuid4().hex,
+        "ts": time.time(),
+        "turn": turn,
+        "provider": provider,
+        "model": call_rec.get("model"),
+        "state_revision": state_revision,
+        "token_usage": call_rec.get("token_usage"),
+        "cost_usd": call_rec.get("cost_usd"),
+        "cost_known": call_rec.get("cost_known"),
+        "duration_ms": call_rec.get("duration_ms"),
+        "cancelled": cancelled,
+        "outcome": outcome_kind,
+        "call": call_rec,
+    }
+    keep(log, rec)
+    write_summary(log)
+    return rec
+
+
+def record_turn_usage(spec: dict | None, run, meta: dict, provider: str, failed: str) -> dict | None:
+    """Exit-boundary helper for `work.run_turn`: record host usage when a spec owns the turn and CLI reported usage."""
+
+    if spec is None or not isinstance(meta, dict):
+        return None
+    if not (meta.get("tokens") or meta.get("cost_usd") is not None or meta.get("session_id")):
+        return None
+    return record_host_usage(
+        (spec["repo"], spec["id"]), meta, provider=provider, turn=run.turn,
+        state_revision=revision(spec), failed=failed, cancelled=run.halt.is_set(),
+    )
+
+
+def _gate_of(spec: dict | None) -> str:
+    done = (spec or {}).get("done") or ()
+    return str(done[0]) if done else ""
+
+
+def mid_session_context(spec: dict | None, repo: Path | None, run, text: str) -> str:
+    """Cache-safe mid-session skill/tool routing appended to user message text; never mutates `tools=` or `system=`."""
+
+    if spec is None or repo is None or getattr(run, "routed", False) or skill_tool_router.has_context(text):
+        return text
+    cfg = hosted(repo, getattr(run.chat, "model", None))
+    if cfg.mode == "off":
+        return text
+    routed, _ = skill_tool_router.bind_turn_context(
+        text, repo, log=(spec["repo"], spec["id"]), cfg=cfg, checks=registered(repo),
+        gate=_gate_of(spec), cancel=run.halt, occasion=f"turn:{run.turn}",
+        phase="mid-session", state_revision=revision(spec), keep=keep, note=note, run=run,
+        normalize=normalized, transport=transport,
+    )
+    return f"{text}{routed}"
+
+
 def keep(log: tuple[str, str], record: dict) -> None:
     memory.append(file_of(log), record)
 
@@ -616,7 +727,7 @@ def start_state(spec: dict | None) -> dict:
         return {}
     grounds = spec["grounds"]
     return {"task": "An agent is about to start work on this specification.",
-            "specification": {"goal": spec["goal"], "command": spec["done"][0],
+            "specification": {"goal": spec["goal"], "command": _gate_of(spec),
                               "acceptance_criteria": spec["done"][1:], "out_of_scope": spec["out"],
                               "decisions": [d["what"] for d in spec["decisions"]],
                               "grounds": {"pages": grounds.get("pages", []), "files": grounds.get("files", []),
@@ -652,6 +763,13 @@ def start_turn(path: Path, run, text: str) -> tuple[str | None, str, str]:
         return None, (f"시작하기 전에 정해 줄 것이 있다 — {asked}. 이 작업트리에 지시로 적어 보내면 그것으로 "
                       f"시작한다. ({how})"), "done"
     text += file_filter.first(spec, repo, path, pick.cfg, cancel=run.halt, occasion=f"start:{run.turn}", run=run)
+    routed, _ = skill_tool_router.bind_turn_context(
+        spec["goal"], repo, log=(spec["repo"], spec["id"]), cfg=pick.cfg,
+        checks=registered(repo), gate=_gate_of(spec), cancel=run.halt,
+        occasion=f"start:{run.turn}", phase="turn-0", state_revision=revision(spec),
+        keep=keep, note=note, run=run, normalize=normalized, transport=transport,
+    )
+    text += routed
     if pick.operation == "retrieve_evidence":
         note(run, f"Jev · 근거를 먼저 모은다 ({how})")
         found, ids = gathered(pick, spec["goal"], repo,
@@ -742,7 +860,7 @@ def extra_check(repo: Path, path: Path, run, spec: dict) -> tuple[bool, str]:
         return True, ""  # The declared round and final owners already cover this repository.
     checked = (spec.get("validation") or {}).get("round") or {}
     already = checked.get("commands", []) if checked.get("head") == (spec.get("gate") or {}).get("head") else []
-    gate = spec["done"][0]
+    gate = _gate_of(spec)
     pick = choose("specs.check", lambda: [c for c in check_offer(repo, gate) if c["id"] == "none" or c["args"]["cmd"] not in already],
                   lambda: {"task": "The required gate passed; the server may run one registered check more "
                                    "before it opens the pull request.",
@@ -799,6 +917,7 @@ def fix_turn(loop, spec: dict, repo: Path, path: Path, n: int, head: str, findin
 
     from . import loop as loops, specs  # both import this module
 
+    cfg = hosted(repo, (spec.get("cell") or {}).get("model"))
     pick = choose("loop.fix", fix_offer,
                   lambda: {"task": "A review refused the merge; the server is about to send its findings to the "
                                    "agent that fixes them.", "round": n,
@@ -807,17 +926,25 @@ def fix_turn(loop, spec: dict, repo: Path, path: Path, n: int, head: str, findin
                   lambda: facts(repo, path, specs.load(spec["repo"], spec["id"]), session_of(path)),
                   occasion=f"fix:{n}:{head}", baseline="fix", log=(spec["repo"], spec["id"]), cancel=loop.halt,
                   # The fix turn goes out on the cell's model (`loop.told`), so that model settles a doubt.
-                  cfg=hosted(repo, (spec.get("cell") or {}).get("model")))
+                  cfg=cfg)
     if pick.candidate is None:
         return None
     touched = [f.get("file", "") for f in findings if isinstance(f, dict) and f.get("file")]
     header = omm_header.summary_header(path, touched=touched)
-    if pick.operation == "retrieve_evidence" and findings:
+    gathered_evidence = pick.operation == "retrieve_evidence" and bool(findings)
+    if gathered_evidence:
         found, _ = gathered(pick, "\n".join(f["head"] for f in findings), repo)
-        body = f"{text}\n\n{found}" if found else text
-        return f"{body}\n\n{header}"
-    pick.done("executed")
-    return f"{text}\n\n{header}"
+        text = f"{text}\n\n{found}" if found else text
+    routed, _ = skill_tool_router.bind_turn_context(
+        "\n".join(f["head"] for f in findings) if findings else text, repo,
+        log=(spec["repo"], spec["id"]), cfg=cfg, checks=registered(repo),
+        gate=_gate_of(spec), cancel=loop.halt, occasion=f"fix:{n}:{head}",
+        phase="mid-session", state_revision=revision(spec), keep=keep,
+        normalize=normalized, transport=transport,
+    )
+    if not gathered_evidence:
+        pick.done("executed")
+    return f"{text}{routed}\n\n{header}"
 
 
 # -- specs.candidates -------------------------------------------------------

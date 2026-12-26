@@ -98,9 +98,9 @@ def test_two_calls_share_a_need_by_its_id_and_one_id_or_env_for_two_needs_is_ref
             needs.owed(design)
 
 
-@pytest.mark.parametrize("prompt", ["oneshot-design", "oneshot-design-android", "oneshot-design-desktop", "oneshot-design-kinds"])
-def test_every_design_prompt_asks_for_needs_in_the_shape_the_server_takes(prompt):
-    text = (Path(__file__).parent / "prompts" / f"{prompt}.md").read_text(encoding="utf-8")
+@pytest.mark.parametrize("kind", ["webapp", "android", "desktop", "kinds"])
+def test_every_design_prompt_asks_for_needs_in_the_shape_the_server_takes(kind):
+    text = oneshot.prompt("design", kind)
     example = json.loads(re.search(r"- `oneshot-outside`: `(\[.*?\])`\n", text)[1])
     assert needs.parsed(example[0]["needs"], "X1") == [{"id": "N1", "what": "…", "kind": "secret", "env": "SERVICE_API_KEY"}]
     for launch in ("WIKI_AGENT_MANAGED", "ORCA_TOKEN", "RELEASE_KEY_PASSWORD", "ANTHROPIC_API_KEY", "DEEPSEEK_API_KEY",

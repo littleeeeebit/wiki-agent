@@ -41,7 +41,7 @@ from pydantic import BaseModel
 import apply
 import setup_agents
 from agent import cli_command, pin_servers, server_epoch, servers_retired
-from common import indexes, process, shell, swap
+from common import codex_cli, indexes, process, shell, swap
 from common.paths import PACKAGED, RAW
 from common.host import conda_exe, environment, skill_config
 from workspace import base_branch
@@ -293,7 +293,15 @@ def cheapest() -> str:
 def command(host: str) -> list[str]:
     if host == "claude":
         return [*cli_command("claude"), "-p", "--model", "haiku", "--disable-slash-commands", "Reply OK"]
-    return [*cli_command("codex"), "exec", "--model", cheapest(), "-c", 'model_reasoning_effort="low"', "Reply OK"]
+    cli = cli_command("codex")
+    return [*cli, "exec", "--model", cheapest(), *codex_cli.capabilities(cli).exec_options("low"), "Reply OK"]
+
+
+def _probe_failure(host: str, done: subprocess.CompletedProcess) -> str:
+    detail = specs.said(done)
+    if host == "codex" and codex_cli.is_option_error(f"{done.stderr or ''}\n{done.stdout or ''}"):
+        codex_cli.invalidate()
+    return detail
 
 
 def probe(path: Path, host: str) -> dict:
@@ -317,7 +325,7 @@ def probe(path: Path, host: str) -> dict:
             raise RuntimeError("서버가 꺼지는 중이라 시험을 시작하지 않는다")
         done = spawn(args, path, env, PROBE_SECONDS)
         if done.returncode:
-            detail = specs.said(done)
+            detail = _probe_failure(host, done)
     except Exception as exc:  # noqa: BLE001 — a CLI that would not start is a failed test
         detail = f"{type(exc).__name__}: {exc}"
     try:

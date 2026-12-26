@@ -96,6 +96,20 @@ def test_packaged_install_qr_uses_public_releases_without_a_local_apk_or_tunnel(
     assert phone.get("/api/mobile/status").status_code == 403
 
 
+def test_standalone_research_settings_are_local_without_a_project(companion, tmp_path, monkeypatch):
+    from main import loop
+
+    monkeypatch.setattr(loop, "_file", lambda: tmp_path / "loop.json")
+    desktop, phone = browsers()
+    pair(desktop, phone)
+    preferences = TestClient(app.app, base_url="http://127.0.0.1:8787")
+    route = "/api/oneshot/research/settings"
+    assert preferences.post(route, json={"deep_model": "codex:local"}).status_code == 200
+    assert preferences.post(route, json={}, headers={"Origin": "https://evil.example"}).status_code == 403
+    assert phone.post(route, json={}).status_code == 400
+    assert preferences.get(route).json()["deep_model"] == "codex:local"
+
+
 def test_pairing_origin_expiry_replay_cookie_and_revocation(companion):
     desktop, phone = browsers()
     assert phone.get("/api/switch").status_code == 401

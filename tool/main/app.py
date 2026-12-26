@@ -375,6 +375,7 @@ async def only_this_screen(request: Request, call_next):
     if onboarding.importing() and request.url.path.startswith("/api/") and not setup:
         return refused(409, "가져오기가 끝나지 않았다. 준비 화면에서 다시 시도하거나 앱을 다시 시작하세요")
     machine_settings = not remote and request.url.path in {
+        "/api/oneshot/research/settings",
         "/api/astra-guard/settings", "/api/astra-guard/probe",
         "/api/switch", "/api/loop/settings", "/api/connect/settings", "/api/architecture/settings",
         "/api/recovery/settings", "/api/jev/settings", "/api/jev/probe", "/api/net/settings", "/api/measure/settings",

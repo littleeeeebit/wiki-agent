@@ -25,9 +25,13 @@ def run(script, *args, payload=None, env=None):
     )
 
 
-def test_wiring():
+def test_wiring(monkeypatch):
+    # A maintenance session can inherit WIKI_ROOT from the server's separate checkout.
+    monkeypatch.setattr(apply, "WIKI", TOOL.parent)
     assert "tree" not in apply.unfilled("example"), "git 리비전 문법은 슬롯이 아니다"
-    assert "review_dir" in apply.unfilled("__health_missing_adapter__"), "선언된 실제 슬롯 누락은 잡아야 한다"
+    missing = apply.unfilled("__health_missing_adapter__")
+    assert "operator/codex-review-loop" in missing["live_cmd"]
+    assert "review_dir" not in missing
     with tempfile.TemporaryDirectory() as tmp:
         project = Path(tmp)
         agents = ("claude", "codex")

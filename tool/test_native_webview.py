@@ -396,9 +396,11 @@ def test_owned_webview_driver_tree_is_reaped_on_cancellation_and_preserves_unrel
     marker = tmp_path / "child.txt"
     script = tmp_path / "tree.mjs"
     script.write_text("import {spawn} from 'node:child_process';\n"
-                      "import {writeFileSync} from 'node:fs';\n"
+                      "import {renameSync, writeFileSync} from 'node:fs';\n"
                       "const child = spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)'], {stdio:'ignore'});\n"
-                      "writeFileSync(process.argv[2], String(child.pid));\n"
+                      "const tmp = process.argv[2] + '.tmp';\n"
+                      "writeFileSync(tmp, String(child.pid));\n"
+                      "renameSync(tmp, process.argv[2]);\n"
                       "setInterval(() => {}, 1000);\n", encoding="utf-8")
     k = ctypes.WinDLL("kernel32", use_last_error=True)
     k.OpenProcess.argtypes, k.OpenProcess.restype = (w.DWORD, w.BOOL, w.DWORD), w.HANDLE
@@ -410,9 +412,15 @@ def test_owned_webview_driver_tree_is_reaped_on_cancellation_and_preserves_unrel
             with pytest.raises(RuntimeError, match="cancelled"):
                 with launched([node, str(script), str(marker)], tmp_path, dict(os.environ), desktop, log):
                     deadline = time.monotonic() + 10
-                    while not marker.exists() and time.monotonic() < deadline:
+                    pid_text = ""
+                    while time.monotonic() < deadline:
+                        if marker.exists():
+                            pid_text = marker.read_text(encoding="utf-8").strip()
+                            if pid_text.isdigit():
+                                break
                         time.sleep(0.05)
-                    handle = k.OpenProcess(0x100000, False, int(marker.read_text()))
+                    assert pid_text.isdigit(), f"Owned child PID marker was not written: {pid_text!r}"
+                    handle = k.OpenProcess(0x100000, False, int(pid_text))
                     assert handle, "Observe the owned child before cancellation"
                     raise RuntimeError("cancelled")
             assert k.WaitForSingleObject(handle, 5000) == 0, "The owned grandchild must have exited"

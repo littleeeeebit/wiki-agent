@@ -37,7 +37,7 @@ import search
 from common.budget import ACTION, Budget
 from session_state import run as git
 
-from . import decisions
+from . import decisions, tracing
 from .query import ROOT
 
 POINT = "work.files"
@@ -171,7 +171,7 @@ def judge(spec: dict, offered: list[dict], cfg: decision.Config, *, cancel=None,
     rec ={**rec, "threshold": pol.rules["relevance"]["no"], "policy": pol.record()}
     budget = Budget(**ACTION, cancel=cancel)
     try:
-        state, version = decisions.normalized(state_of(spec, offered), decisions.knowledge.NORMALIZE_SECONDS)
+        state, version = decisions.normalized(state_of(spec, offered), decisions.knowledge.NORMALIZE_SECONDS, mask=True)
         if state is None:
             return {**rec, "reason": "normalization_failed", "kept": keep, "dropped": []}
         ids = [c["id"] for c in state["candidates"]]
@@ -186,7 +186,9 @@ def judge(spec: dict, offered: list[dict], cfg: decision.Config, *, cancel=None,
         return {**rec, "reason": f"error:{type(exc).__name__}", "kept": keep, "dropped": []}
     rec["jev"] = {"request_id": req["request_id"], "status": res["status"], "reason": res["reason_code"],
                   "model": res["model"], "usage": res["usage"], "elapsed_ms": res["elapsed_ms"],
-                  "second": res.get("second")}
+                  "second": res.get("second"),
+                  "call": tracing.jev_call(req, res, state_revision=decisions.revision(spec)),
+                  "second_call": tracing.second_call(req, res, state_revision=decisions.revision(spec))}
     if res["status"] not in READY:
         return {**rec, "reason": f"{res['status']}:{res['reason_code']}", "kept": keep, "dropped": []}
     judged = [({"path": c["path"], "p": res["answers"][i]}, res["verdicts"][i]) for i, c in zip(ids, offered)]
