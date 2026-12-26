@@ -564,6 +564,7 @@ def record_host_usage(log: tuple[str, str], meta: dict, *, provider: str, turn: 
         "cancelled": cancelled,
         "outcome": outcome_kind,
         "call": call_rec,
+        **tracing.turn_fields(call_rec),
     }
     keep(log, rec)
     write_summary(log)
@@ -571,11 +572,11 @@ def record_host_usage(log: tuple[str, str], meta: dict, *, provider: str, turn: 
 
 
 def record_turn_usage(spec: dict | None, run, meta: dict, provider: str, failed: str) -> dict | None:
-    """Exit-boundary helper for `work.run_turn`: record host usage when a spec owns the turn and CLI reported usage."""
+    """Charge each spec-owned host turn once, even when usage was lost on failure."""
 
     if spec is None or not isinstance(meta, dict):
         return None
-    if not (meta.get("tokens") or meta.get("cost_usd") is not None or meta.get("session_id")):
+    if meta.get("unsent"):
         return None
     return record_host_usage(
         (spec["repo"], spec["id"]), meta, provider=provider, turn=run.turn,

@@ -29,7 +29,7 @@ from common import errorlog, is_junction
 from common.paths import RAW
 from common.budget import Budget, Cancelled
 
-from . import omm_header, refactor_survey, repo_tools, runtime, specs, work
+from . import omm_header, refactor_survey, repo_tools, runtime, specs, tracing, ui_roles, work
 from .query import _lock
 from .ui_deps import _writable as _writable, remove_tree_safe as _remove_tree, safe_internal_link
 
@@ -354,12 +354,14 @@ def turn(w: Worker, run: dict, text: str, system: str, where: Path, images: tupl
 
 
 def _chat_for_turn(pooled_chat, where: Path, *, write: bool, system: str, role: dict,
-                   effort: str, tools: str, isolated: bool):
-    if pooled_chat is not None:
-        return pooled_chat
-    chat = ChatSession(where, write=write, bypass=False, system=system, model=role["model"] or None,
-                       effort=effort or None, tools=tools, isolated=isolated)
-    omm_header.mark_due(chat)
+                   effort: str, tools: str, isolated: bool, role_slot: str):
+    chat = pooled_chat
+    if chat is None:
+        chat = ChatSession(where, write=write, bypass=False, system=system, model=role["model"] or None,
+                           effort=effort or None, tools=tools, isolated=isolated)
+        omm_header.mark_due(chat)
+    if role_slot:
+        chat.subagent_leaf, chat.reasoning_tier = role_slot, ui_roles.tier_for(role_slot)
     return chat
 
 
@@ -393,7 +395,7 @@ def _turn(w: Worker, run: dict, text: str, system: str, where: Path, images: tup
     if w.halt.is_set():
         raise Stop("cancelled")
     chat = _chat_for_turn(pooled_chat, where, write=write, system=system, role=role,
-                          effort=effort, tools=tools, isolated=isolated)
+                          effort=effort, tools=tools, isolated=isolated, role_slot=role_slot)
     chat.tools = tools   # a write session's own default carries the shell
     text = omm_header.attach_due(chat, where, text)
     active = work.Run(chat)
@@ -404,6 +406,7 @@ def _turn(w: Worker, run: dict, text: str, system: str, where: Path, images: tup
     with _lock:
         work._runs[str(where)] = active
     final, failed, tokens, said = "", "", {}, []
+    metrics = {"model": role["model"], "subagent_leaf": role_slot}
     try:
         work.remember(where, "user", text)
         work.feed.put({"kind": "started", "path": str(where), "turn": active.turn})
@@ -421,13 +424,15 @@ def _turn(w: Worker, run: dict, text: str, system: str, where: Path, images: tup
                 said.append(ev.text)
             if ev.kind == "done":
                 final, tokens = ev.text, ev.meta.get("tokens") or {}
+                metrics.update(ev.meta)
             if ev.kind == "error" or (ev.kind == "done" and ev.meta.get("error")):
+                metrics.update(ev.meta)
                 failed = ev.text or "호스트 오류"
     finally:
         if pooled_chat is None:
             chat.close()
         work.remember(where, "assistant", final, error=failed, steps=work.steps(active.events), turn=active.turn,
-                      cell=chat.id, started_at=active.started_at)
+                      cell=chat.id, started_at=active.started_at, **tracing.turn_fields(metrics))
         active.finish()
         w.active = None
         w.active_role = None

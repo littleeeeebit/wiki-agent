@@ -24,7 +24,7 @@ sys.path.insert(0, str(HERE))
 import agent  # noqa: E402
 from common.budget import Cancelled, Exhausted  # noqa: E402
 from common.process import background_options  # noqa: E402
-from main import channels, subagent_tiers  # noqa: E402
+from main import channels, subagent_tiers, tracing  # noqa: E402
 
 TIERS = {
     "L0": "Mechanical only: delete dead code, rename locals, tidy formatting. Move nothing between files.",
@@ -81,7 +81,7 @@ def prompt(request: dict, spec: dict) -> str:
     ]))
 
 
-def turn(chat, text: str, seconds: float | None) -> tuple[str, int | None, str]:
+def turn(chat, text: str, seconds: float | None, metrics=None) -> tuple[str, int | None, str]:
     halt = threading.Event()
 
     def expire() -> None:
@@ -94,20 +94,22 @@ def turn(chat, text: str, seconds: float | None) -> tuple[str, int | None, str]:
         timer.daemon = True
         timer.start()
     try:
-        return result_of(chat.say(text, halt))
+        return result_of(chat.say(text, halt), metrics)
     finally:
         if timer:
             timer.cancel()
         chat.close()
 
 
-def result_of(events) -> tuple[str, int | None, str]:
+def result_of(events, metrics=None) -> tuple[str, int | None, str]:
     final, tokens, failed = "", {}, ""
     for ev in events:
         if ev.meta.get("fallback_from"):
             failed = "The pinned model changed"
             break
         if ev.kind in ("done", "error"):
+            if metrics is not None:
+                metrics.update(ev.meta)
             final = ev.text
             tokens = {} if ev.meta.get("usage_unknown") else ev.meta.get("tokens") or {}
         if ev.kind == "error" or (ev.kind == "done" and ev.meta.get("error")):
@@ -132,6 +134,14 @@ def check_model(model: str) -> None:
         raise ValueError("Select a native Claude, Codex or Agy model")
 
 
+def isolated_env(folder: str) -> dict:
+    env = dict.fromkeys(("ANTHROPIC_API_KEY", "ANTHROPIC_BASE_URL", "OPENAI_API_KEY", "OPENAI_BASE_URL",
+                         "DEEPSEEK_API_KEY", "GEMINI_API_KEY"))
+    env.update(WIKI_IMPROVEMENT_CACHE=folder, TMPDIR=folder, TEMP=folder, TMP=folder,
+               CLAUDE_CODE_DISABLE_AUTO_MEMORY="1")
+    return env
+
+
 def native(system: str, payload: dict, model: str, effort: str, seconds: float) -> dict:
     """Give a fresh host only the supplied text. No checkout, tools or previous session."""
     check_model(model)
@@ -139,12 +149,8 @@ def native(system: str, payload: dict, model: str, effort: str, seconds: float) 
     cache.mkdir(parents=True, exist_ok=True)
     text = json.dumps(payload, ensure_ascii=False)
     with tempfile.TemporaryDirectory(dir=cache) as folder:
-        env = {key: None for key in ("ANTHROPIC_API_KEY", "ANTHROPIC_BASE_URL", "OPENAI_API_KEY",
-                                     "OPENAI_BASE_URL", "DEEPSEEK_API_KEY", "GEMINI_API_KEY")}
-        env.update(WIKI_IMPROVEMENT_CACHE=folder, TMPDIR=folder, TEMP=folder, TMP=folder,
-                   CLAUDE_CODE_DISABLE_AUTO_MEMORY="1")
         chat = agent.ChatSession(Path(folder), tools="", isolated=True, system=system, model=model,
-                                 effort=effort or None, env=env)
+                                 effort=effort or None, env=isolated_env(folder))
         final, tokens, failed = turn(chat, text, seconds)
     usage = {"calls": 1, "tokens": tokens}
     if failed or tokens is None:
@@ -190,20 +196,23 @@ def propose(request: dict, spec: dict, model: str, effort: str) -> dict:
                                  effort=chosen or None)
 
     name = subagent_tiers.REFACTOR[spec["tier"]]
+    metrics = {"model": model, "subagent_leaf": name}
     with subagent_tiers.turn("refactor", name, create, prompt(request, spec), threading.Event(),
                               seconds=request["limits"]["seconds"]) as (_, events):
-        final, tokens, failed = result_of(events)
+        final, tokens, failed = result_of(events, metrics)
     patch, paths = captured(root, start)
+    metrics["out_of_scope_churn"] = len(set(paths) - set(spec["files"]))
+    record = {"usage": {"calls": 1, "tokens": tokens}, "telemetry": tracing.turn_fields(metrics)}
     if failed:
-        return {"error": failed, "usage": {"calls": 1, "tokens": tokens}}
+        return {"error": failed, **record}
     scope = re.findall(r"^```refactor-scope[ \t]*\r?\n(.*?)^```", final, re.M | re.S)
     if scope:
-        return {"scope_change": json.loads(scope[-1]), "usage": {"calls": 1, "tokens": tokens}}
+        return {"scope_change": json.loads(scope[-1]), **record}
     lines = [line for line in final.splitlines() if line.startswith("Hypothesis:")]
     hypothesis = lines[-1].removeprefix("Hypothesis:").strip() if lines else (failed or final.strip()[:200])
     # No paths makes the runner reject this candidate rather than stop the experiment.
     return {"edits": [{"component": "step", "hypothesis": hypothesis or "no change", "paths": paths}],
-            "patch": patch, "usage": {"calls": 1, "tokens": tokens}}
+            "patch": patch, **record}
 
 
 def run(request: dict, model: str, effort: str, profile: str = "", spec: dict | None = None) -> dict:

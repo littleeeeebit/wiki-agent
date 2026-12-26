@@ -129,6 +129,9 @@ def test_live_turn_pool_keys_and_child_costs(tmp_path, monkeypatch):
         w.collect(child)
         w.collect(idle)
         assert created == [(FAST["model"], None), (MAIN["model"], "high")]
+        saved = [c.kwargs for c in refactor.work.remember.call_args_list if c.args[1] == "assistant"]
+        assert [r["subagent_leaf"] for r in saved] == ["fast", "main", "fast"]
+        assert [r["reasoning_tier"] for r in saved] == ["T1", "T2", "T1"]
         assert w.live() is None
         assert w.spent()["by_role"] == {"main": {"calls": 2, "tokens": 14}, "fast": {"calls": 2, "tokens": 10}}
         assert w.spent()["calls"] == 4 and w.spent()["tokens"] == 24

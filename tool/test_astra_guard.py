@@ -186,7 +186,9 @@ def test_watch_and_restore_after_capacity(tmp_path, monkeypatch, fallback, profi
     chat.session_id = "astra-thread"
     events = list(chat.say("two"))
     assert not any(e.meta.get("tool") == "busy" for e in events)
-    assert events[-1].meta == dict(actual_model=fallback, fallback_from=ag.ASTRA)
+    assert events[-1].meta == dict(actual_model=fallback, fallback_from=ag.ASTRA, model_profile_id=profile,
+                                   reasoning_tier="T2", subagent_leaf=None, tool_calls=0,
+                                   redundant_verify_ratio=0, false_done_flag=False, out_of_scope_churn=0)
     assert chat.session_id is None and chat.effort == "medium"
     assert chat.overlay_id == profile and "wiki:model-profile:codex-gpt6" not in chat.resolved_instructions()
     assert loop.reviewer(chat)["model"] == loop.reviewer(chat)["actual_model"] == fallback

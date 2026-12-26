@@ -42,7 +42,8 @@ from .astra_guard import ASTRA, cliff, guard
 from .chat_deepseek import DeepSeekSession, DshFollowups
 from .session_names import JOB_PREFIX
 
-from .chat_events import Event, _claude_hook, _hook, _patch_meta, _result_meta, _tool_brief, _tool_meta, _user, merged
+from .chat_events import (Event, TurnMetrics, _claude_hook, _hook, _patch_meta, _result_meta, _tool_brief, _tool_meta,
+                          _user, merged)
 from .chat_local import claude_usage, cli_command, codex_usage, end_servers, quota_windows, reopen_servers
 from . import antigravity, antigravity_cli, chat_busy, deepseek, model_profiles, read_tools
 from .turn_activity import JobActivityMonitor, recover_stalls
@@ -255,6 +256,8 @@ class ChatSession(AntigravitySession, DeepSeekSession):
         self.id = uuid.uuid4().hex
         self.parent_id = parent_id
         self.leaf_depth = 0
+        self.reasoning_tier = "T2"
+        self.subagent_leaf = None
         # The CLI's login is whatever its environment points at (`CODEX_HOME`,
         # Claude's config). Held from here, so a restart or a `--resume` goes
         # on as the same account even if the server's environment changed.
@@ -429,7 +432,7 @@ class ChatSession(AntigravitySession, DeepSeekSession):
         return CLAUDE_ASKS if self.write else ""
 
     def resolved_instructions(self) -> str:
-        overlay = model_profiles.resolve(self.model).text
+        overlay = model_profiles.resolve(self.model).text if self.overlay_id else ""
         return "\n\n".join(filter(None, (self.system, overlay))) + self.asking
 
     @property
@@ -1272,9 +1275,13 @@ class ChatSession(AntigravitySession, DeepSeekSession):
 
             yield from chat_busy.patiently(attempt, over, mark, lambda: self._capacity(over))
 
+        metrics = TurnMetrics()
         for event in recover_stalls(run_attempt, text, write=self.write, isolated=self.isolated, over=over, mark=mark,
                                     has_session=lambda: bool(self.session_id or self._resume)):
             self._remember(sent, event, over)
+            metrics.observe(event)
+            if event.kind in ("done", "error") and not event.meta.get("unsent"):
+                event.meta.update(metrics.fields(self))
             if self.is_deepseek and event.kind in ("done", "error"):
                 self._dsh_usage(event.meta.get("tokens"))
                 if pending:

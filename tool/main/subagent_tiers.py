@@ -77,6 +77,7 @@ def turn(role, name, create, text, halt, *, parent=None, seconds=None):
         chat = create(leaf)
         try:
             chat.leaf_depth = 1
+            chat.reasoning_tier, chat.subagent_leaf = leaf.tier, name
             with _deadline(chat, budget):
                 events = chat.say(text, halt)
                 with closing(events) if hasattr(events, "close") else nullcontext():

@@ -549,11 +549,12 @@ def drafting(cid: str, lead: str, spent: dict, halt: threading.Event | None = No
             elif ev.kind == "tool":
                 yield {"kind": "tool", "text": ev.text, **ev.meta}
             elif ev.kind == "error":
-                raise Failed(ev.text)
+                yield {**ev.meta, "kind": "usage"}
+                raise Failed(ev.text, ev.meta)
             elif ev.kind == "done":
+                yield {**ev.meta, "kind": "usage"}   # this turn's model and tokens, for the trace
                 if ev.meta.get("error"):
                     raise Failed(ev.text or "완료된 답변이 없습니다", ev.meta)
-                yield {**ev.meta, "kind": "usage"}   # this turn's model and tokens, for the trace (`knowledge.drafted`)
                 for name in ("ms", "cost_usd"):
                     if isinstance(ev.meta.get(name), (int, float)):
                         ev.meta[name] += spent.get(name, 0)
@@ -1082,10 +1083,12 @@ def ask(cid: str, body: Say, text: str, cfg: dict, run: Run, release) -> None:
             # gone when the conversation is restored — a retro that hit a
             # session limit survived as the single line `세겠습니다`.
             if ev.kind == "done" and ev.meta.get("error"):
+                metadata = ev.meta
                 failed, code = ev.text or "완료된 답변이 없습니다", "host_failed"
                 put({"kind": "error", "text": failed, "code": code, **ev.meta})
                 break
             if ev.kind == "error":
+                metadata = ev.meta
                 failed, code = ev.text, "host_failed"
             if ev.kind == "done" and not run.seal():
                 break
@@ -1114,7 +1117,8 @@ def ask(cid: str, body: Say, text: str, cfg: dict, run: Run, release) -> None:
             run.called(tracing.call("draft", "host", "host", model=metadata.get("model"), parent=run.id, sent=sent,
                                     elapsed_ms=round((time.monotonic() - started) * 1000),
                                     tokens=metadata.get("tokens"), cost_usd=metadata.get("cost_usd"),
-                                    outcome="ok" if finished else "failed", host_searches=searches))
+                                    outcome="ok" if finished else "failed", host_searches=searches,
+                                    **tracing.turn_fields(metadata)))
         if run.cancel.is_set() and not run.sealed:
             getattr(events, "close", lambda: None)()   # the host's turn lets go of its session now
             raise Stopped()
@@ -1135,6 +1139,7 @@ def ask(cid: str, body: Say, text: str, cfg: dict, run: Run, release) -> None:
                         if verification is not None:
                             continue   # a verified answer's explanation is shown once it is checked
                     elif ev.kind == "done":
+                        simple_meta = ev.meta
                         if ev.meta.get("error") or not ev.text.strip():
                             raise ValueError(ev.text or "쉬운 설명이 비어 있습니다")
                         # Explaining may drop a fact of the accepted answer, never add one.
@@ -1143,8 +1148,8 @@ def ask(cid: str, body: Say, text: str, cfg: dict, run: Run, release) -> None:
                             raise ValueError(f"표시 오류 — 답에 없는 숫자나 식별자가 생겼다: {', '.join(new[:5])}")
                         simple = ev.text
                         simple_finished = True
-                        simple_meta = ev.meta
                     elif ev.kind == "error":
+                        simple_meta = ev.meta
                         raise ValueError(ev.text)
                     elif ev.kind == "tool":   # a capacity wait: the next attempt starts over (`chat_busy`)
                         simple = ""
@@ -1159,7 +1164,7 @@ def ask(cid: str, body: Say, text: str, cfg: dict, run: Run, release) -> None:
             run.called(tracing.call("explain", "host", "host", model=simple_meta.get("model"), parent=run.id,
                                     sent=reply, elapsed_ms=round((time.monotonic() - started) * 1000),
                                     tokens=simple_meta.get("tokens"), cost_usd=simple_meta.get("cost_usd"),
-                                    outcome="failed" if simple_error else "ok"))
+                                    outcome="failed" if simple_error else "ok", **tracing.turn_fields(simple_meta)))
     except Stopped:
         # A stop is its own outcome: not an error, not an answer. What had
         # streamed before it stays on record beside the reason.

@@ -160,5 +160,8 @@ def test_native_refactor_proposal_keeps_pin_and_uses_tier(tmp_path, monkeypatch,
     spec = {"tier": level, "goal": "simplify", "files": ["a.py"], "tests": ["test_a.py"]}
     result = improvement_host.run(req, "opus", "high", "refactor", spec)
     assert result["usage"] == {"calls": 1, "tokens": 3}
+    assert result["telemetry"]["reasoning_tier"] == ("T1" if expected == "low" else "T2")
+    assert result["telemetry"]["subagent_leaf"] == tiers.REFACTOR[level]
+    assert result["telemetry"]["out_of_scope_churn"] == 0
     assert create.call_args.kwargs["model"] == "opus" and create.call_args.kwargs["effort"] == expected
     child.close.assert_called_once()

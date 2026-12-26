@@ -28,6 +28,21 @@ def test_ordered_profiles(model, expected):
     assert bool(profile.text) == bool(expected)
 
 
+def test_turn_metrics_ignore_output_and_reset_on_edits_and_new_turns(tmp_path):
+    session = ChatSession(tmp_path, model="opus")
+    check = Event("tool", "pytest private_case", {"tool": "Bash"})
+    session._say = Mock(side_effect=[
+        [check, check, Event("tool", "private_case", {"tool": "Edit"}), check,
+         Event("tool", "pytest private_case", {"tool": "commandExecution", "item_id": "output"}),
+         Event("error", "private_case")],
+        [check, Event("done", "finished")],
+    ])
+    failed = list(session.say("private_case"))[-1].meta
+    assert "private_case" not in json.dumps(failed)
+    assert failed["tool_calls"] == 4 and failed["redundant_verify_ratio"] == 1 / 3
+    assert list(session.say("again"))[-1].meta["redundant_verify_ratio"] == 0
+
+
 def test_hook_model_fallbacks_and_managed_override(tmp_path, monkeypatch):
     monkeypatch.delenv("WIKI_AGENT_MODEL", raising=False)
     monkeypatch.delenv("WIKI_AGENT_MANAGED", raising=False)
