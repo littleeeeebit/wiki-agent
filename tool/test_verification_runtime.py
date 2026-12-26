@@ -154,10 +154,26 @@ def test_metadata_timeout_does_not_wait_for_a_descendant_holding_stdout(tmp_path
                            stderr=subprocess.DEVNULL, timeout=5, **process.background_options())
 
 
-def test_judgement_commands_share_one_deadline(git_world):  # noqa: F811
-    world = git_world
+def test_judgement_commands_share_one_deadline(git_world, monkeypatch):  # noqa: F811
+    # Charge a completed first command and the real second gate, excluding Git startup on busy runners.
+    now, allowances, gate = 0.0, [], specs.gate
+
+    def measured(command, *args, timeout, **kwargs):
+        nonlocal now
+        allowances.append(timeout)
+        if command == "first":
+            now += 0.6
+            return 0, "complete", ""
+        started = time.monotonic()
+        result = gate(command, *args, timeout=timeout, **kwargs)
+        now += time.monotonic() - started
+        return result
+
+    monkeypatch.setattr(specs, "time", SimpleNamespace(monotonic=lambda: now, time=time.time))
+    monkeypatch.setattr(specs, "gate", measured)
     command = subprocess.list2cmdline([sys.executable, "-c", "import time; time.sleep(0.6); print('complete')"])
-    result = specs.judge(world.repo, [command, command], threading.Event(), timeout=0.9)
+    result = specs.judge(git_world.repo, ["first", command], threading.Event(), timeout=0.9)
+    assert allowances == pytest.approx([0.9, 0.3]) and result["failed_command"] == command
     assert not result["ok"] and result["code"] is None and "시간 제한" in result["reason"]
     assert result["elapsed_seconds"] < 3
 

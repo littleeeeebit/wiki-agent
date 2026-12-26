@@ -310,11 +310,15 @@ def test_an_animation_not_started_yet_starts_before_it_is_held(browser):
 def test_rendered_text_an_animation_would_change_holds_while_the_page_is_still(browser):
     page = browser.new_page(offline=True)
     page.set_content("<main>key-<span>note</span>gap</main><style>@keyframes off { to { visibility: hidden } }"
-                     " span { animation: off 50ms 600ms both }</style>")
+                     " span { animation: off 50ms 600ms both paused }</style>")
     with look.still(page):
+        # Arm the transition after attachment so a busy browser cannot finish it before the hold.
+        page.evaluate("document.getAnimations()[0].play()")
         assert look.secrets_shown(page, {"key-gap": "[N1]"}) == ""
         time.sleep(1)
         assert look.secrets_shown(page, {"key-gap": "[N1]"}) == ""   # the span never hides while held
+    page.locator("span").wait_for(state="hidden")
+    assert "[N1]" in look.secrets_shown(page, {"key-gap": "[N1]"})
     page.close()
 
 

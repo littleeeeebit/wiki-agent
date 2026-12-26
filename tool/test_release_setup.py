@@ -306,7 +306,8 @@ def test_server_checks_the_adapter_and_build_before_pr(app, monkeypatch, change,
     monkeypatch.setattr(specs.channels, "repo_for", lambda name: app)
     monkeypatch.setattr(specs, "reported", lambda *a: spec)
     monkeypatch.setattr(specs.sweep, "owed", lambda *a: False)
-    monkeypatch.setattr(specs, "failed", lambda run, spec, why: why)
+    failures = []
+    monkeypatch.setattr(specs, "failed", lambda run, spec, why: failures.append(why))
     monkeypatch.setattr(specs, "for_round", lambda *a: {"commands": ["changed"], "selection": "mapped"})
     monkeypatch.setattr(specs, "update", lambda *a, **kw: spec)
     monkeypatch.setattr(specs, "validate", lambda *a, **kw: spec)
@@ -321,11 +322,13 @@ def test_server_checks_the_adapter_and_build_before_pr(app, monkeypatch, change,
     monkeypatch.setattr(specs, "pr_turn", lambda *a: "PR")
     monkeypatch.setattr(release_setup.release_verify, "verify", lambda *a: error)
     run = SimpleNamespace(chat=None, halt=threading.Event())
-    why = specs._check(app, run, '```done-report\n[{"item":"check","pass":true}]\n```')
+    follow = specs._check(app, run, '```done-report\n[{"item":"check","pass":true}]\n```')
     if change:
-        assert "밖" in why
+        assert follow is None and len(failures) == 1 and "밖" in failures[0]
+    elif error:
+        assert follow is None and failures == [error]
     else:
-        assert why == (error or "PR")
+        assert follow == "PR" and not failures
 
 
 @pytest.mark.parametrize("broken", [b"{", b"\xff"])

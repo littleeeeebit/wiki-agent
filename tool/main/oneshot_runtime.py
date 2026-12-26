@@ -7,7 +7,6 @@ import re
 import shutil
 import time
 from contextlib import contextmanager, ExitStack
-from functools import lru_cache
 from http.client import HTTPException
 from pathlib import Path
 from urllib.request import ProxyHandler, Request, build_opener
@@ -111,17 +110,12 @@ def paths(tree, o):
     return found
 
 
-@lru_cache(maxsize=128)
-def checksum(path, fingerprint):
-    with path.open("rb") as f:
-        return hashlib.file_digest(f, "sha256").hexdigest()
-
-
 def verified(path, size, digest):
-    if not path.is_file() or linked(path):
+    if not path.is_file() or linked(path) or path.stat().st_size != size:
         return False
-    st = path.stat()
-    return st.st_size == size and checksum(path, (st.st_ino, st.st_mtime_ns, st.st_ctime_ns, size)) == digest
+    # A same-size rewrite can leave the file ID and both timestamps unchanged.
+    with path.open("rb") as source:
+        return hashlib.file_digest(source, "sha256").hexdigest() == digest
 
 
 def model_parts(item: dict) -> tuple[str, str, str, int, str]:

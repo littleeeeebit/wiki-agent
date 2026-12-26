@@ -116,6 +116,7 @@ def test_invalid_request_can_be_repaired_without_global_install(world, packages)
 
 
 def test_digest_reuse_resume_and_corrupt_download(tmp_path, monkeypatch):
+    monkeypatch.setattr(Path, "home", lambda: tmp_path)
     monkeypatch.setenv("HF_HOME", str(tmp_path / "hf"))
     monkeypatch.setenv("ONESHOT_MODEL_ROOTS", str(tmp_path / "existing"))
     monkeypatch.setattr(runtime.disk_guard, "MIN_FREE_BYTES", 0)
@@ -124,8 +125,12 @@ def test_digest_reuse_resume_and_corrupt_download(tmp_path, monkeypatch):
     existing = tmp_path / "existing" / "renamed.bin"
     existing.parent.mkdir()
     existing.write_bytes(b"model")
-    assert runtime.model_file(item, True) == existing
+    with patch.object(runtime, "download", side_effect=AssertionError("matching bytes must be reused")):
+        assert runtime.model_file(item, True) == existing
+    # A same-size rewrite can land in the same filesystem clock tick on Windows.
+    original, stat = existing.stat(), Path.stat
     existing.write_bytes(b"wrong")
+    monkeypatch.setattr(Path, "stat", lambda path, *a, **kw: original if path == existing else stat(path, *a, **kw))
     dest = tmp_path / "wiki-agent-models" / digest
     dest.parent.mkdir()
     partial = dest.with_suffix(".part")
