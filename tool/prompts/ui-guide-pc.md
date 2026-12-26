@@ -15,4 +15,5 @@ stretched wide.
 - Density. A person at a desk scans; more fits on one screen than on a phone.
   Group with alignment and spacing before boxes and borders.
 - Line length stays near 60–80 characters even in a wide pane.
-- Where the app has shared navigation, place it at the top or the side.
+- Place shared navigation at the top or side. A page whose purpose is choosing
+  where to go can present those links directly in the main reading order.

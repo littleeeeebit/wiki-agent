@@ -354,7 +354,7 @@ def action_keys(action, actions):
 
 
 def duplicates(before, after):
-    """Only count extra visible copies with the same destination and label or stable control identity."""
+    """Compare visible controls and link totals. Renaming a second shortcut does not make it a new action."""
     def counts(record):
         result = Counter()
         for keys, shown in record.get("elements", []):
@@ -370,9 +370,21 @@ def duplicates(before, after):
                 result[target, label.partition(":")[2].strip().casefold()] += 1
         return result
 
-    original = counts(before)
-    return [f"중복 조작 {label} ({target}) · {n}개" for (target, label), n in counts(after).items()
-            if n > max(1, original[target, label])]
+    def links(controls):
+        totals = Counter()
+        for (target, _), n in controls.items():
+            if target.startswith("href:"):
+                totals[target] += n
+        return totals
+
+    original, current = counts(before), counts(after)
+    repeated = {(target, label): n for (target, label), n in current.items() if n > max(1, original[target, label])}
+    issues = [f"중복 조작 {label} ({target}) · {n}개" for (target, label), n in repeated.items()]
+    prior, reported = links(original), links(repeated)
+    for target, n in links(current).items():
+        if target in prior and n > prior[target] and target not in reported:
+            issues.append(f"중복 링크 {target} · {n}개 (기존 {prior[target]}개)")
+    return issues
 
 
 def _control_keys(record):

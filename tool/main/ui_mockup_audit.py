@@ -41,24 +41,28 @@ def audit_page(page, screen, width, *, mode="mockup", html="", page_errors=(), m
     return result
 
 
-def probe_widths(page, screen, width, result):
+def probe_widths(page, screen, width, result, records, marks):
     if screen.get("size") or width != ui_improve.SEEN[-1]:
         return
     vw, vh = ui_improve.viewport(screen, width)
     try:
-        result["responsive"] = responsive_checks(page, screen)
+        result["responsive"] = responsive_checks(page, screen, records, marks)
     finally:
         page.set_viewport_size(dict(width=vw, height=vh))
 
 
-def responsive_checks(page, screen):
+def responsive_checks(page, screen, records=None, marks=None):
     """Probe the same breakpoints as diagnosis without extra screenshot files or page loads."""
     issues = []
+    # Disclosure openers are exercised on the two full captures. Only test visible actions here.
+    visible = {key: mark for key, mark in (marks or {}).items() if mark == "keep"}
     for width in ui_improve.WIDTHS:
         if width in ui_improve.SEEN:
             continue
         vw, vh = ui_improve.viewport(screen, width)
         page.set_viewport_size(dict(width=vw, height=vh))
+        if before := (records or {}).get(str(width)):
+            check_actions({"floor": issues}, screen, width, visible or None, page.evaluate(ui_improve.KEPT), before)
         wide, cut = page.evaluate("""() => {
           const wide = document.documentElement.scrollWidth > innerWidth + 1
           const cut = [...document.querySelectorAll('button,[role=button],input,select')].find(el => {

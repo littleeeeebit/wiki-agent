@@ -60,6 +60,17 @@ MEASURE = r"""phone => {
   const words=[]
   let left=innerWidth, top=innerHeight, right=0, bottom=0, samples=0, heading=0
   const clipped = new Set()
+  // Cropped artwork can extend beyond the box without clipping a single line of text.
+  function clippedText(el, box) {
+    const walker = document.createTreeWalker(el, NodeFilter.SHOW_TEXT)
+    const range = document.createRange()
+    for (let node; (node = walker.nextNode());) {
+      if (!node.textContent.trim() || !node.parentElement.checkVisibility({opacityProperty:true,visibilityProperty:true})) continue
+      range.selectNodeContents(node)
+      if ([...range.getClientRects()].some(r => r.width && (r.left < box.left-4 || r.right > box.right+4)))
+        return node.textContent.trim().slice(0,40)
+    }
+  }
   for (const el of [body,...body.querySelectorAll('*')]) {
     const s = getComputedStyle(el)
     if (clipped.has(el.parentElement) || s.clip === 'rect(0px, 0px, 0px, 0px)' ||
@@ -75,9 +86,11 @@ MEASURE = r"""phone => {
     if (el.matches('[data-ui-shell="nav"],[data-ui-shell="bottom-nav"]')) m.app_nav=true
     const nodes = [...el.childNodes].filter(n => n.nodeType===3 && n.textContent.trim())
     const text = nodes[0]
-    if (['hidden','clip'].includes(s.overflowX) && s.textOverflow!=='ellipsis' &&
-        el.scrollWidth>el.clientWidth+4 && el.textContent.trim())
-      m.clipped ||= el.tagName+' '+el.textContent.trim().slice(0,40)+' '+(el.scrollWidth-el.clientWidth)+'px'
+    if (!m.clipped && ['hidden','clip'].includes(s.overflowX) && s.textOverflow!=='ellipsis' &&
+        el.scrollWidth>el.clientWidth+4) {
+      const cut = clippedText(el, r)
+      if (cut) m.clipped = el.tagName+' '+cut
+    }
     if (el.matches('h1,h2')) heading = Math.max(heading,parseFloat(s.fontSize))
     const visible=r.right>0 && r.bottom>0 && r.left<innerWidth && r.top<innerHeight
     if (visible && !el.closest(shell)) {

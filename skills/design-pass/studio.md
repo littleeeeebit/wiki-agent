@@ -13,7 +13,9 @@ each candidate. Stay within the tools provided for this turn.
    at each width. Group with proximity. Reserve borders, shadows and filled
    surfaces for meaningful layers and selections. Show each action once per
    target and state. Check the existing navigation before adding shortcuts.
-   Omit a menu that only repeats visible choices. Keep skip links focusable
+   Omit a menu that only repeats visible choices. When removing a duplicate,
+   retain the instance that best explains the next step. Preserve its position,
+   scale and distinctive styling. Keep skip links focusable
    and reveal them on keyboard focus. Preserve distinct per-item actions,
    error recovery, keyboard access and the person's explicit choices.
 3. Type. Give titles, body, controls and supporting text a small named
@@ -26,7 +28,9 @@ each candidate. Stay within the tools provided for this turn.
    palette and one distinctive treatment of the main content. Where it adds
    recognition or delight, draw an original, detailed inline SVG illustration
    with coherent perspective, light and a deliberate crop at both sizes.
-   Carry its visual language into small details on quieter screens. Reserve
+   Size the focal element to hold its place in the composition on both
+   desktop and phone. At phone width check that the distinctive detail
+   still reads clearly. Carry its visual language into small details on quieter screens. Reserve
    strong accent contrast for the next action. Respect the selected depth.
 5. Polish the render. Compare the wide and narrow captures. Trace the first
    task, then inspect edges, awkward gaps, clipping, color contrast, visual

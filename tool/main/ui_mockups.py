@@ -349,7 +349,8 @@ def shoot_mockups(w, run: dict, item: dict, folder: Path, screens: list[dict] | 
                         if not draft:
                             ui_refine.boxed(page, picture)
                             if audit:
-                                ui_mockup_audit.probe_widths(page, screen, width, result)
+                                ui_mockup_audit.probe_widths(page, screen, width, result, records_before,
+                                                             run["candidates"].get("marks"))
                         if openers:
                             record["reached"] = ui_actions.reacher(openers, ui_improve.KEPT,
                                                                   lambda p: p.wait_for_timeout(50))(page, load)

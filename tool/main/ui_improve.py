@@ -558,7 +558,7 @@ def _diagnosis(w: Worker, run: dict, path: Path, take=None) -> tuple[list, dict]
     (folder / "shots").mkdir(parents=True, exist_ok=True)
     screens, kept = [], {}
     focus = picked(run)   # the screens picked at the profile: only they are shot
-    inputs = ["app-audit-v2", str(w.repo.resolve()), run["base"], profile, focus, WIDTHS, HEIGHT, PHONE_HEIGHT, IMPECCABLE]
+    inputs = ["app-audit-v3", str(w.repo.resolve()), run["base"], profile, focus, WIDTHS, HEIGHT, PHONE_HEIGHT, IMPECCABLE]
     inputs.append(ui_scan.build_stamp(path, profile["command"]))
     stamp = hashlib.sha256(json.dumps(inputs, sort_keys=True).encode()).hexdigest()
     progress = (run.get("diagnosis") or {}) if run.get("diagnosis_base") == stamp else {}

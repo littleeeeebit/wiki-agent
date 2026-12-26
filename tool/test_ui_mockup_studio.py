@@ -89,6 +89,15 @@ def test_independent_surfaces_and_responsive_warnings():
                 <div style="overflow:auto"><button>Actions</button></div>""")
             issue, = audit.responsive_checks(page, surface)
             assert issue["rule"] == "scroll-hidden-control" and issue["widths"] == [768]
+            page.set_content("""<style>@media(width < 768px) or (width > 1024px){main a{display:none}}
+              @media(width:768px){button{display:none}}</style>
+              <nav><a href="/work">Work</a></nav><main><a href="/work">Browse work</a></main>
+              <button id="add">Add</button>""")
+            before = {"elements": [[["href:/work", "text:Work"], True], [["id:add"], True]]}
+            screen = dict(name="Work", composition=dict(actions=[dict(id=1, do="Add", keys=["id:add"])]))
+            issues = audit.responsive_checks(page, screen, {str(w): before for w in ui_improve.WIDTHS}, {"1": "keep"})
+            assert [(x["rule"], x["widths"]) for x in issues] == [
+                ("duplicate-action", [768]), ("missing-keep-actions", [768]), ("duplicate-action", [1024])]
         finally:
             page.close()
     ui_browser.run(check)
@@ -144,6 +153,12 @@ def test_browser_audit(tmp_path):
                 "text-overflow", "missing-keep-actions"}
             assert {i["rule"] for i in result["craft"]} >= {
                 "native-form-control", "flat-type-hierarchy", "undersized-touch-target", "undersized-ui-text"}
+            hero = ('<div style="overflow:hidden;width:180px;white-space:nowrap">'
+                    '<h1>Title</h1><svg aria-hidden="true" width="320" height="48"></svg></div>')
+            page.set_content(hero)
+            assert not audit.audit_page(page, screen, 375)["metrics"].get("clipped")
+            page.set_content(hero.replace("Title", "A headline too long for this screen"))
+            assert "A headline" in audit.audit_page(page, screen, 375)["metrics"]["clipped"]
             page.set_content("<body><div>hi</div></body>")
             assert "blank-canvas" in {i["rule"] for i in audit.audit_page(page, screen, 375)["floor"]}
             page.set_viewport_size({"width": 1920, "height": 1080})
@@ -177,6 +192,8 @@ def test_additional_concept_is_chosen_once_and_states_reuse_locked_html(mockup_r
         assert ("Explore a new spatial metaphor" in text) == (child.phase == "studio:keystone")
         if child.phase != "studio:keystone":
             assert "Locked visual direction: illuminated map" in text
+        if child.phase == "studio:polish":
+            assert "second selected tab" in text and "thumbnail size" in text
         if child.phase == "studio:fanout":
             assert "State of Home" in text and GOOD in text
             return mockup_reply(["Settings"], GOOD.replace("</main>", shortcut * 2 + "</main>"))

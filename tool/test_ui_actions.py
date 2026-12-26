@@ -139,6 +139,10 @@ def test_duplicates_keep_contextual_links_and_repeated_row_actions():
     after["elements"].append(nav)
     assert ui_actions.duplicates(before, after) == ["중복 조작 preferences (href:/prefs) · 2개"]
     assert not ui_actions.duplicates(after, after)
+    shortcut = [["href:/prefs", "text:Manage preferences"], True]
+    assert ui_actions.duplicates(before, {"elements": [nav, edit, shortcut]}) == [
+        "중복 링크 href:/prefs · 3개 (기존 2개)"]
+    assert not ui_actions.duplicates(before, {"elements": [shortcut, edit]})
     toggles = [[[f"id:{key}", "controls:filters", "label:Filter"], True] for key in ("top", "bottom")]
     assert ui_actions.duplicates({}, {"elements": toggles}) == ["중복 조작 filter (controls:filters) · 2개"]
     actions = [dict(id=1, do="Preferences", keys=["href:/prefs"]), dict(id=2, do="Change", keys=edit[0])]

@@ -149,8 +149,16 @@ class Studio:
         prompt = (f"Perform {MAX_POLISH_PASSES} visual critique and polish pass on the draft (first images). Compare the original, references "
                   "and earlier design. Fix every floor finding. Replace default form styling, balance whitespace "
                   "with real domain context, clarify title/body/metadata hierarchy, surface layers and hover, focus "
-                  "and active states. Inspect both sizes. Refine the most memorable detail, illustration and crop. "
-                  "Remove competing actions, repeated links and filler. Keep this direction through repairs.\n"
+                  "and active states. Inspect both sizes. Resolve these even if the audit is clean:\n"
+                  "1. Trace the first action. After removing repeated shortcuts, keep the next step obvious. "
+                  "Give the current location a single unmistakable marker. Make the next action read as an "
+                  "invitation, never a second selected tab. Demote incidental status information.\n"
+                  "2. Look at each render at thumbnail size. What makes this product recognizable? If the answer "
+                  "is only a color or a tiny icon, develop the concept in the main content itself. Use the "
+                  "product's subject matter, a purposeful visual composition or crafted artwork at a legible scale. "
+                  "Keep dense tools and passive content functional. Remove filler.\n"
+                  "3. Check full-size alignment, type, detail and crop. Preserve the strongest visual feature "
+                  "across both widths and keep this direction through repairs.\n"
                   + directions + "\nAudit: " + json.dumps(state["draft_audit"], ensure_ascii=False))
         images = pictures(state["draft_shots"]) + original + self.refs[:2] + anchors[:1]
         html, meta = self.turn("polish", self.key, prompt, images, Path(state["draft_html"]))
