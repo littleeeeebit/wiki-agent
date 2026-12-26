@@ -19,7 +19,7 @@ import requirement_fidelity as fidelity
 from fastapi import APIRouter, HTTPException, Request
 from pydantic import BaseModel, StrictBool
 
-from common import indexes, within as within
+from common import within as within
 
 from . import oneshot_dev_lock
 from . import oneshot, oneshot_brief as brief, oneshot_owner_files, oneshot_sheet as sheet, oneshot_slice, specs, work
@@ -667,9 +667,7 @@ def _orphan_paths(tree: Path) -> tuple[list[str], list[str]]:
         old = tokens[i] if (xy[0] in "RC" or xy[1] in "RC") and i < len(tokens) else ""
         if old:
             i += 1
-        if xy == "??" and specs.harvested(rel):
-            continue
-        if xy[0] in " ?" and indexes.hook_file(tree, rel):
+        if specs._is_ignored_status(tree, xy, rel):
             continue
         if xy == "??":
             untracked.append(rel)

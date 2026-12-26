@@ -1438,3 +1438,30 @@ def test_retell_forbids_oneshot_slices_and_ignores_preexisting_soft_warnings(wor
             fenced("oneshot-api", [updated_item]), 0, saved, every,
             merge=lambda changes: oneshot_tell.by_change(saved, changes, kind),
         )
+
+
+def test_retell_fixtures_only_ignores_hook_and_managed_files(world):  # noqa: F811
+    import apply
+    import subprocess
+    spec = specs.load("budget", oneshot.BRANCH)
+    tree = Path(spec["worktree"])
+    _init_retell_repo(tree)
+    run = lambda *a: subprocess.run(["git", *a], cwd=tree, capture_output=True, text=True, check=True)  # noqa: E731
+    (tree / ".wiki").mkdir(parents=True, exist_ok=True)
+    (tree / ".wiki" / ".sync").write_text("1700000001\n", encoding="utf-8")
+    run("add", "-f", ".wiki/.sync")
+    run("commit", "-m", "seed sync")
+    base = oneshot_build.head(tree)
+    # Hook rewrites .wiki/.sync and drops managed .claude/settings.json alongside uncommitted product work.
+    (tree / ".wiki" / ".sync").write_text("1799999999\n", encoding="utf-8")
+    rules = sorted(apply.declared()[0])
+    (tree / ".claude").mkdir(parents=True, exist_ok=True)
+    (tree / ".claude" / "settings.json").write_text(json.dumps({"permissions": {"deny": rules}}) + "\n", encoding="utf-8")
+    (tree / "src" / "hub.rs").write_text("in-progress build\n", encoding="utf-8")
+    at("build", tests_head=base, contract=["test_budget.py"], working="retell",
+       tell_pending=[{"text": "fix fixture", "stage": "build", "contract": True, "fixtures_only": True}])
+    with patch.object(oneshot_build, "tests_text", lambda spec: "TESTS"):
+        result = oneshot_tell.rewritten("budget")
+    assert result == ("tests", "TESTS")
+    fw = o()["fixture_work"]
+    assert ".wiki/.sync" not in fw and ".claude/settings.json" not in fw and "src/hub.rs" in fw

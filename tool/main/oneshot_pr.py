@@ -244,7 +244,7 @@ def readied(path: Path, run, spec: dict, final: str) -> str:
     require_lock(spec)
     if why := oneshot_build.reported(spec, final):
         return why
-    names = oneshot_build.changed(path, o.get("front_built_head") or o["tests_head"])
+    names = oneshot_build._real_changed(path, o.get("front_built_head") or o["tests_head"])
     if "README.md" not in names or not (path / "README.md").is_file():
         return "`README.md` 를 쓰지 않았다 — 설치, 실행, 테스트 명령을 적는다"
     # Before its gate is read, let alone run: the turn may have added `[release]` and nothing else. The gate is
@@ -359,7 +359,7 @@ def unapproved(path: Path, o: dict, head: str, adapter: dict) -> list[str]:
     source = str((adapter.get("release") or {}).get("version_source") or "")
     added = set(release.git(path, "-c", "core.quotepath=off", "diff", "--name-only", "--no-renames",
                             "--diff-filter=A", "-z", approved, head).split("\0"))
-    return [n for n in oneshot_build.changed(path, approved)
+    return [n for n in oneshot_build._real_changed(path, approved)
             if not (n == "README.md" or n.startswith((".wiki/", WORKFLOWS))
                     or re.fullmatch(r"\.omm/pipeline/(?:[a-z][a-z0-9-]*/){0,2}(?:description\.md|diagram\.mmd|meta\.yaml|bindings\.json)", n)
                     or n == source and n in added and version_file(path, head, n))]

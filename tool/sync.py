@@ -26,6 +26,7 @@ import repo_lint  # noqa: E402
 from common import indexes  # noqa: E402
 
 STAMP = ".sync"
+GIT_STAMP = "wiki-sync"
 DEFAULT_EVERY = 6 * 3600  # How many seconds between looking for new decisions
 TRANSLATE_BUDGET = 12     # Seconds of the hook's 30 that new records may spend becoming English
 
@@ -82,17 +83,30 @@ def recorded(repo: Path) -> set[int]:
     return found
 
 
+def _git_stamp(repo: Path) -> Path | None:
+    where = indexes.git_dir(repo)
+    return where / GIT_STAMP if where is not None else None
+
+
 def due(repo: Path, every: int) -> bool:
-    stamp = repo / ".wiki" / STAMP
-    if not stamp.exists():
+    timestamps = []
+    for stamp in (_git_stamp(repo), repo / ".wiki" / STAMP):
+        if stamp is not None and stamp.exists():
+            try:
+                timestamps.append(float(stamp.read_text(encoding="utf-8").strip()))
+            except Exception:
+                pass
+    if not timestamps:
         return True
-    try:
-        return time.time() - float(stamp.read_text(encoding="utf-8").strip()) > every
-    except Exception:
-        return True
+    return time.time() - max(timestamps) > every
 
 
 def touch(repo: Path) -> None:
+    git_stamp = _git_stamp(repo)
+    if git_stamp is not None:
+        git_stamp.parent.mkdir(parents=True, exist_ok=True)
+        git_stamp.write_text(f"{time.time():.0f}", encoding="utf-8")
+        return
     stamp = repo / ".wiki" / STAMP
     stamp.parent.mkdir(parents=True, exist_ok=True)
     at = indexes.head(repo)

@@ -532,12 +532,12 @@ def test_the_same_refusal_at_the_cap_is_researched_then_stops_only_if_it_holds_a
     oneshot_spec.saved("budget", oneshot={"turn_head": git(tree, "rev-parse", "HEAD")})
     write(tree, "app.py", APP)
     begun = []
-    with patch.object(oneshot_research, "begin", lambda repo, chk: begun.append(chk(o()))):
+    with patch.object(oneshot_research, "begin", lambda repo, chk, **kw: begun.append(chk(o()))):
         for n in range(1, oneshot_build.MAX_ATTEMPTS + 1):   # the same reason, counted on
             assert check(tree) is None or n < oneshot_build.MAX_ATTEMPTS
             assert o()["attempts"] == n
     assert begun and o()["working"] == "research" and not o().get("stopped") and not sent
-    assert o()["research"]["auto"]["stage"] == "tests" and o()["research"]["auto"]["stop"] == "tests"
+    assert o()["auto_research"]["auto"]["stage"] == "tests" and o()["auto_research"]["auto"]["stop"] == "tests"
     oneshot_spec.saved("budget", oneshot={"attempts": oneshot_build.MAX_ATTEMPTS - 1, "working": "tests"})
     with patch.object(oneshot_research, "begin", lambda *a: pytest.fail("researched twice")):
         assert check(tree) is None and not sent   # the same reason after its research: the owner's stop
@@ -1170,3 +1170,60 @@ def test_the_tree_goes_back_with_the_ordinary_closings_before_the_turn_ends(buil
          patch.object(oneshot, "codex_role", lambda *a: False):
         SEND("budget", "tests", "x")
     assert seen == [True, (False, False)]
+
+
+def test_protocol_refusals_count_cleanly_and_stop_without_deep_search(built_world):
+    tree, sent = built_world
+    oneshot_spec.saved("budget", oneshot={
+        "stage": "build", "working": "build", "turn_head": git(tree, "rev-parse", "HEAD"),
+        "attempts": 0, "attempts_seen": [], "last_build_retry": None,
+    })
+    with patch.object(oneshot_build.oneshot_escalate, "stuck") as escalate:
+        for n in range(1, oneshot_build.MAX_ATTEMPTS):
+            follow = oneshot_build.judged_turn(tree, Turn(), spec(), "no done-report", "build", {}, "")
+            assert follow is not None
+            follow()
+            assert o()["attempts"] == n
+            assert f"attempt {n + 1} of {oneshot_build.MAX_ATTEMPTS}" in sent[-1][2]
+            assert o().get("last_build_retry") is None
+            escalate.assert_not_called()
+        final = oneshot_build.judged_turn(tree, Turn(), spec(), "no done-report", "build", {}, "")
+        assert final is None
+        escalate.assert_not_called()
+    assert o()["attempts"] == oneshot_build.MAX_ATTEMPTS
+    assert o()["stopped"]["reason"] == "gate"
+    assert "형식·절차 검사에서 반복 거절되어 멈췄다" in o()["stopped"]["detail"]
+
+
+def test_real_changed_and_built_ignore_managed_settings_and_check_uncommitted_before_diagnosis(built_world):
+    import apply
+    from main import oneshot_omm_triage as triage
+
+    tree, sent = built_world
+    to_build(tree, sent)
+    write(tree, ".wiki/.sync", "1700000001")
+    git(tree, "add", "-f", ".wiki/.sync")
+    git(tree, "commit", "-qm", "seed sync")
+    base_head = git(tree, "rev-parse", "HEAD")
+
+    # Managed .claude/settings.json and unstaged .wiki/.sync are excluded from _real_changed.
+    write(tree, ".wiki/.sync", "1799999999")
+    rules = sorted(apply.declared()[0])
+    write(tree, ".claude/settings.json", json.dumps({"permissions": {"deny": rules}}) + "\n")
+    assert oneshot_build._real_changed(tree, base_head) == []
+    assert oneshot_build.uncommitted(tree) == ""
+
+    # User-edited .claude/settings.json and staged .wiki/.sync remain visible.
+    write(tree, ".claude/settings.json", json.dumps({"permissions": {"deny": [*rules, "Bash(rm*)"]}}) + "\n")
+    assert ".claude/settings.json" in oneshot_build._real_changed(tree, base_head)
+    write(tree, ".claude/settings.json", json.dumps({"permissions": {"deny": rules}}) + "\n")
+    git(tree, "add", "-f", ".wiki/.sync")
+    assert ".wiki/.sync" in oneshot_build._real_changed(tree, base_head)
+    git(tree, "reset", "-q", "--", ".wiki/.sync")
+
+    # In built(), real uncommitted changes are reported BEFORE diagnosis_fields().
+    write(tree, "app.py", "dirty = True\n")
+    with patch.object(triage, "pending", return_value=True), \
+         patch.object(triage, "check", side_effect=AssertionError("must check uncommitted before diagnosis")):
+        why = oneshot_build.built(tree, Turn(), spec(), report())
+    assert "커밋 안 된 변경" in why and "app.py" in why

@@ -1398,3 +1398,41 @@ def test_legacy_final_debt_check_uses_the_attached_pr_base(tmp_path, monkeypatch
     monkeypatch.setattr(specs, "gate_of", lambda *_: PASS)
     spec = {"base": explicit, "pr": {"base": "dev"}, "done": [PASS]}
     assert specs.required(tmp_path, spec) == f"{PASS} && {specs.debt.command(expected)}"
+
+
+def test_sync_touch_writes_git_dir_and_nested_md_keeps_index_receipt(repo):
+    import importlib.util
+    from common import indexes
+
+    loaded = importlib.util.spec_from_file_location("start_hook_sync", Path(__file__).parent / "sync.py")
+    hook = importlib.util.module_from_spec(loaded)
+    loaded.loader.exec_module(hook)
+
+    (repo / ".wiki").mkdir(exist_ok=True)
+    (repo / ".wiki/.sync").write_text("1700000001", encoding="utf-8")
+    _git(repo, "add", "-f", ".wiki/.sync")
+    _git(repo, "commit", "-qm", "seed sync")
+
+    assert hook.due(repo, 3600)
+    hook.touch(repo)
+    assert not hook.due(repo, 3600)
+    assert (repo / ".wiki/.sync").read_text(encoding="utf-8") == "1700000001"
+    assert not specs.sh(["git", "status", "--porcelain"], repo).stdout.strip()
+    assert (indexes.git_dir(repo) / hook.GIT_STAMP).is_file()
+
+    # Nested markdown outside docs/ and .wiki/ never invalidates a receipted index.
+    at = indexes.head(repo)
+    (repo / "crates/core").mkdir(parents=True)
+    (repo / "crates/core/README.md").write_text("# crate\n", encoding="utf-8")
+    _git(repo, "add", "crates/core/README.md")
+    _git(repo, "commit", "-qm", "nested readme")
+    assert indexes._same_sources(repo, at, indexes.head(repo))
+
+    # Root *.md, docs/*.md, and .wiki/*.md still invalidate.
+    for path in ("NOTES.md", "docs/new.md", ".wiki/page.md"):
+        prev = indexes.head(repo)
+        (repo / path).parent.mkdir(parents=True, exist_ok=True)
+        (repo / path).write_text("# doc\n", encoding="utf-8")
+        _git(repo, "add", "-f", path)
+        _git(repo, "commit", "-qm", path)
+        assert not indexes._same_sources(repo, prev, indexes.head(repo)), path

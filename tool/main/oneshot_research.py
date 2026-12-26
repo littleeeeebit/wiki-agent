@@ -13,7 +13,7 @@ import threading
 import time
 from pathlib import Path
 
-from fastapi import APIRouter, HTTPException
+from fastapi import APIRouter, Body, HTTPException
 from pydantic import BaseModel
 
 from common import errorlog
@@ -63,20 +63,42 @@ oneshot.ROLES["research"] = researcher
 oneshot.ROLES["rebut"] = rebutter
 
 
-def store(repo: str) -> oneshot.Store:
+def worker_key(repo: str, *, auto: bool = False, lane: str = "") -> str:
+    """Unique worker slot so owner manual research and server auto-research never collide."""
+
+    if not auto:
+        return f"research:{repo}"
+    return f"research:{repo}:auto:{lane}" if lane else f"research:{repo}:auto"
+
+
+def store(repo: str, *, auto: bool = False, lane: str | None = None) -> oneshot.Store:
     """The research's own record: a turn's heartbeat and journal never touch the build's `inflight`. `models` rides
-    along so a rebut with no model of its own runs on the run's design model (`role_config("design")`)."""
+    along so a rebut with no model of its own runs on the run's design model (`role_config("design")`).
+    When `auto=True`, state lives in `auto_research` (per-slice for sliced runs) and its own folder/worker."""
+
+    field = "auto_research" if auto else "research"
+    effective_lane = (lane if lane is not None else oneshot_slice.lane()) if auto else ""
+    folder_name = (f"auto-research-{effective_lane}" if effective_lane else "auto-research") if auto else "research"
+    key = worker_key(repo, auto=auto, lane=effective_lane)
 
     def get() -> dict:
-        o = oneshot_spec.spec_of(repo)["oneshot"]
-        return {**(o.get("research") or {}), "models": o.get("models")}
+        if auto:
+            with oneshot_slice.at(effective_lane):
+                o = oneshot_spec.spec_of(repo)["oneshot"]
+        else:
+            o = oneshot_spec.spec_of(repo)["oneshot"]
+        return {**(o.get(field) or {}), "models": o.get("models")}
 
     def put(**fields) -> dict:
         with oneshot._lock:
-            now = oneshot_spec.spec_of(repo)["oneshot"].get("research") or {}
-            return oneshot_spec.saved(repo, oneshot={"research": {**now, **fields}})["oneshot"]["research"]
+            if auto:
+                with oneshot_slice.at(effective_lane):
+                    now = oneshot_spec.spec_of(repo)["oneshot"].get(field) or {}
+                    return oneshot_spec.saved(repo, oneshot={field: {**now, **fields}})["oneshot"][field]
+            now = oneshot_spec.spec_of(repo)["oneshot"].get(field) or {}
+            return oneshot_spec.saved(repo, oneshot={field: {**now, **fields}})["oneshot"][field]
 
-    return oneshot.Store(f"research:{repo}", get, put, "state", oneshot.folder(f"spec-{repo}") / "research",
+    return oneshot.Store(key, get, put, "state", oneshot.folder(f"spec-{repo}") / folder_name,
                          lambda o: True)
 
 
@@ -84,12 +106,20 @@ def newest(text: str, budget: int) -> str:
     return text if len(text) <= budget else "(older entries left out)\n" + text[-budget:]
 
 
-def _lane(repo: str, research: dict | None = None) -> str:
+def _lane(repo: str, research: dict | None = None, *, auto: bool = False) -> str:
     """The slice or screen lane this research belongs to: explicit context, recorded lane, or displayed slice."""
 
     if lane := oneshot_slice.lane():
         return lane
-    r = research if research is not None else (oneshot_spec.raw(repo)["oneshot"].get("research") or {})
+    if research is not None:
+        r = research
+    elif auto:
+        raw = oneshot_spec.raw(repo)
+        raw_o = raw.get("oneshot") or {}
+        active = oneshot_slice.current(raw)
+        r = active.get("auto_research") or raw_o.get("auto_research") or raw_o.get("research") or {}
+    else:
+        r = oneshot_spec.raw(repo)["oneshot"].get("research") or {}
     if lane := (r.get("auto") or {}).get("lane") or r.get("lane"):
         return str(lane)
     raw = oneshot_spec.raw(repo)
@@ -165,14 +195,19 @@ def rebut_role() -> str:
     return "rebut" if rebutter()["model"] else "design"
 
 
-def run(repo: str) -> None:
+def _finish_auto(repo: str, auto: bool, s: oneshot.Store, lane: str) -> None:
+    if auto or s.get().get("auto"):
+        oneshot_escalate.resumed(repo, lane=lane)
+
+
+def run(repo: str, *, auto: bool = False, lane: str = "") -> None:
     """From the last finished round on: a dossier written once, then research and rebut until it converges."""
 
-    s = store(repo)
+    effective_lane = lane or _lane(repo, auto=auto)
+    s = store(repo, auto=auto, lane=effective_lane)
     folder = s.folder
     folder.mkdir(parents=True, exist_ok=True)
-    lane = _lane(repo)
-    with oneshot_slice.at(lane):
+    with oneshot_slice.at(effective_lane):
         try:
             r = s.get()
             spec = oneshot_spec.spec_of(repo)
@@ -211,7 +246,7 @@ def run(repo: str) -> None:
                 rounds = [*rounds, {**entry, "verdict": judged, "rebut": meta.get("asked")}]
                 if judged["converged"] or n >= MAX_ROUNDS:
                     s.put(state="done", rounds=rounds, converged=judged["converged"], error=None)
-                    oneshot_escalate.resumed(repo)   # one the server asked for sends the build on with its answer
+                    _finish_auto(repo, auto, s, effective_lane)   # one the server asked for sends the build on
                     return
         except Exception as exc:   # a stop by the server is resumable; anything else is shown with its reason
             if runtime.stopping.is_set():
@@ -219,27 +254,31 @@ def run(repo: str) -> None:
             else:
                 errorlog.record("oneshot-research", exc, repo=repo)
                 s.put(state="failed", error=str(exc)[:500])
-                oneshot_escalate.resumed(repo)   # one the server asked for stops the run with why, never silently
+                _finish_auto(repo, auto, s, effective_lane)   # one the server asked for stops the run with why
 
 
-def begin(repo: str, check=lambda r: None) -> None:
-    """`check` and the start in one hold of the lock, after the check that no research of this run is alive: two
+def begin(repo: str, check=lambda r: None, *, auto: bool = False) -> None:
+    """`check` and the start in one hold of the lock, after the check that no research of this slot is alive: two
     requests never both pass it. `check` reads the record and may refuse, or write what a new request starts from.
     The worker is one of `oneshot._workers`, so shutdown joins it (`oneshot.close_all`)."""
 
-    key = f"research:{repo}"
     with oneshot._lock:
         if runtime.stopping.is_set():   # shutdown has taken its worker list: nothing new starts or is replaced
             raise HTTPException(503, "서버가 종료 중이다. 다시 시작한 뒤 이어가라")
+        lane = oneshot_slice.lane() if auto else _lane(repo)
+        key = worker_key(repo, auto=auto, lane=lane)
         alive = oneshot._workers.get(key)
         if alive is not None and alive.is_alive():
             raise HTTPException(409, "딥서칭이 이미 돌고 있다")
         check(oneshot_spec.spec_of(repo)["oneshot"])
-        lane = _lane(repo)
+        target_lane = oneshot_slice.lane() if auto else _lane(repo)
 
         def in_lane() -> None:
-            with oneshot_slice.at(lane):
-                run(repo)
+            with oneshot_slice.at(target_lane):
+                if auto:
+                    run(repo, auto=True, lane=target_lane)
+                else:
+                    run(repo)
 
         thread = threading.Thread(target=in_lane, daemon=True, name=f"oneshot-{key}")
         oneshot._workers[key] = thread
@@ -248,6 +287,10 @@ def begin(repo: str, check=lambda r: None) -> None:
 
 class Ask(BaseModel):
     text: str
+
+
+class Resume(BaseModel):
+    auto: bool = False
 
 
 @router.post("/api/oneshot/spec/{repo}/research")
@@ -272,14 +315,17 @@ def ask(repo: str, body: Ask) -> dict:
 
 @router.post("/api/oneshot/spec/{repo}/research/resume")
 @oneshot_spec.on_displayed_lane
-def resume(repo: str) -> dict:
+def resume(repo: str, body: Resume | None = Body(default=None)) -> dict:
+    is_auto = bool(body and body.auto)
+    field = "auto_research" if is_auto else "research"
+
     def stopped(o: dict) -> None:
-        r = o.get("research") or {}
+        r = o.get(field) or {}
         if r.get("state") not in ("stopped", "failed"):
             raise HTTPException(409, "멈춘 딥서칭이 없다")
-        lane = _lane(repo, r)
-        next_state = "research" if (store(repo).folder / "dossier.md").is_file() else "dossier"
-        updates = {"research": {**r, "lane": lane, "state": next_state, "error": None}}
+        lane = _lane(repo, r, auto=is_auto)
+        next_state = "research" if (store(repo, auto=is_auto, lane=lane).folder / "dossier.md").is_file() else "dossier"
+        updates = {field: {**r, "lane": lane, "state": next_state, "error": None}}
         if r.get("auto"):
             updates.update(working="research", stopped=None)
             raw_o = oneshot_spec.raw(repo)["oneshot"]
@@ -289,7 +335,7 @@ def resume(repo: str) -> dict:
         with oneshot_slice.at(lane):
             oneshot_spec.saved(repo, oneshot=updates)
 
-    begin(repo, stopped)
+    begin(repo, stopped, auto=is_auto)
     return oneshot_spec.view(oneshot_spec.spec_of(repo))
 
 
@@ -297,8 +343,9 @@ class Shown(BaseModel):
     ts: float   # the research the owner's screen shows (`research.ts`)
 
 
-def shown(repo: str, ts: float) -> dict:
-    r = oneshot_spec.spec_of(repo)["oneshot"].get("research") or {}
+def shown(repo: str, ts: float, *, auto: bool = False) -> dict:
+    field = "auto_research" if auto else "research"
+    r = oneshot_spec.spec_of(repo)["oneshot"].get(field) or {}
     if r.get("ts") != ts:   # another window asked again: what this screen shows is not the research there now
         raise HTTPException(409, "화면의 딥서칭이 지금 것이 아니다 — 새로 읽고 다시 하라")
     return r
@@ -318,11 +365,12 @@ def apply(repo: str, body: Shown) -> dict:
 
 @router.get("/api/oneshot/spec/{repo}/research/round/{n}")
 @oneshot_spec.on_displayed_lane
-def round_text(repo: str, n: int, ts: float) -> dict:
+def round_text(repo: str, n: int, ts: float, auto: bool = False) -> dict:
     read = lambda p: p.read_text(encoding="utf-8") if p.is_file() else ""   # noqa: E731
     with oneshot._lock:   # a new request replaces these files under the same lock: never another research's text
-        shown(repo, ts)   # a run that exists, and the research its screen shows; only then its folder is resolved
-        folder = store(repo).folder
+        r = shown(repo, ts, auto=auto)   # a run that exists, and the research its screen shows; only then its folder is resolved
+        lane = _lane(repo, r, auto=auto) if auto else None
+        folder = store(repo, auto=auto, lane=lane).folder
         return {"research": read(folder / f"round-{n}.md"), "rebut": read(folder / f"rebut-{n}.md"),
                 "dossier": read(folder / "dossier.md")}
 
@@ -351,6 +399,19 @@ def set_settings(body: Settings) -> dict:
     return settings()
 
 
+def _recover_auto_slot(repo: str, lane: str, record: dict, working, stopped) -> None:
+    if record.get("state") in RUNNING:
+        store(repo, auto=True, lane=lane).put(
+            state="stopped", error="서버가 다시 켜져 멈췄다 — [재개] 로 마지막에 끝난 회차부터 잇는다")
+        if lane:
+            record = (oneshot_slice.find(oneshot_spec.raw(repo), lane) or {}).get("auto_research") or {}
+        else:
+            record = oneshot_spec.raw(repo)["oneshot"].get("auto_research") or {}
+    if record.get("auto") and record.get("state") in ("failed", "stopped") and working == "research" and not stopped:
+        with oneshot_slice.at(lane):
+            oneshot_escalate.resumed(repo, lane=lane)
+
+
 def recovered(repo: str, o: dict) -> None:
     """A research a restart cut is left stopped, resumable from its last finished round. Also reconciles a
     split-brain slice where an earlier failed auto-research wrote `stopped` to root and left the slice `working`."""
@@ -366,6 +427,10 @@ def recovered(repo: str, o: dict) -> None:
             if o.get("stopped"):
                 with oneshot_slice.at(""):
                     oneshot_spec.saved(repo, oneshot={"stopped": None})
+    if not o.get("slices"):
+        _recover_auto_slot(repo, "", o.get("auto_research") or {}, o.get("working"), o.get("stopped"))
+    for s in oneshot_slice.lanes(o):
+        _recover_auto_slot(repo, s["id"], s.get("auto_research") or {}, s.get("working"), s.get("stopped"))
 
 
 oneshot_spec.RECOVERS.append(recovered)

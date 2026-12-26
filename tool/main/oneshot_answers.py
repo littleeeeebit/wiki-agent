@@ -15,6 +15,7 @@ import re
 from pathlib import Path
 
 from . import oneshot_build
+from .oneshot_refusal import ProtocolRefusal
 
 
 class Again(str):
@@ -59,34 +60,34 @@ def answered(path: Path, spec: dict, final: str, turn: str | None = None) -> lis
     last = next((r for r in reversed(o.get("reviews") or [])
                  if r["verdict"] == "refuse" and r["head"] == sent.get("head")), None)
     if len(found) > 1 or not last or not sent.get("turn") or sent["turn"] != turn:
-        raise ValueError("`oneshot-answers` 는 리뷰가 거절해 돌아온 빌드 턴에 하나만 적는다")
+        raise ProtocolRefusal("`oneshot-answers` 는 리뷰가 거절해 돌아온 빌드 턴에 하나만 적는다")
     try:
         value = json.loads(found[0])
     except ValueError as exc:
-        raise ValueError(f"`oneshot-answers` 가 JSON 이 아니다 — {exc}") from None
+        raise ProtocolRefusal(f"`oneshot-answers` 가 JSON 이 아니다 — {exc}") from None
     areas = set(sent["areas"])
     anchors, out, changed = oneshot_review.anchors(spec), [], None
     for n, a in enumerate(value if isinstance(value, list) else [None]):
         where = f"`oneshot-answers`[{n}]"
         if not isinstance(a, dict) or not all(isinstance(a.get(k), str) and a[k].strip()
                                                for k in ("area", "location", "evidence", "test")):
-            raise ValueError(f"{where}: area, location, evidence, breaks, test 를 적는다")
+            raise ProtocolRefusal(f"{where}: area, location, evidence, breaks, test 를 적는다")
         if oneshot_review.area_of(a) not in areas:
-            raise ValueError(f"{where}: `{a['area']}` 는 이번 거절의 영역이 아니다 — 발견의 `area` 를 그대로 적는다")
+            raise ProtocolRefusal(f"{where}: `{a['area']}` 는 이번 거절의 영역이 아니다 — 발견의 `area` 를 그대로 적는다")
         if spot(a) not in [spot(last["findings"][i]) for i in sent.get("sent", [])]:   # only a finding it was sent
-            raise ValueError(f"{where}: `{a['location']}` 는 이번 턴에 보낸 `{a['area']}` 발견의 위치가 아니다 — "
-                             "그 발견의 `location` 을 그대로 적는다")
+            raise ProtocolRefusal(f"{where}: `{a['location']}` 는 이번 턴에 보낸 `{a['area']}` 발견의 위치가 아니다 — "
+                                  "그 발견의 `location` 을 그대로 적는다")
         if not isinstance(a.get("breaks"), list) or not a["breaks"] or not all(isinstance(b, str) and b in anchors
                                                                               for b in a["breaks"]):
-            raise ValueError(f"{where}: `breaks` 는 고치면 깨지는 설계 항목·요구 번호의 목록이다")
+            raise ProtocolRefusal(f"{where}: `breaks` 는 고치면 깨지는 설계 항목·요구 번호의 목록이다")
         file, _, name = a["test"].partition("::")
         file = posixpath.normpath(file.replace("\\", "/"))
         # The test's file is one this turn's commits changed: an uncommitted file never counts. That the test is
         # new is read after the gate, from the test run itself (`ran`), never from parsing its source.
         if not name or oneshot_review.canonical(file) not in (changed := changed or changed_files(path, last["head"])) \
                 or not committed(path, "HEAD", file):   # changed, and still there: a deleted file pins nothing
-            raise ValueError(f"{where}: `test` 는 이번 턴에 커밋으로 새로 더한 테스트다 (`경로::이름`, 클래스 안이면 "
-                             f"`경로::클래스::이름`) — 그 파일이 이번 턴 커밋에서 바뀌지 않았거나 HEAD 에 없다: {a['test']}")
+            raise ProtocolRefusal(f"{where}: `test` 는 이번 턴에 커밋으로 새로 더한 테스트다 (`경로::이름`, 클래스 안이면 "
+                                  f"`경로::클래스::이름`) — 그 파일이 이번 턴 커밋에서 바뀌지 않았거나 HEAD 에 없다: {a['test']}")
         out.append({"round": len(o["reviews"]), "head": last["head"], "area": " ".join(a["area"].split()),
                     **{k: a[k].strip() for k in ("location", "evidence", "test")}, "breaks": a["breaks"]})
     return out

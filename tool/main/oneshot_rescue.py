@@ -328,7 +328,9 @@ def file_state(path):
 
 
 def dirty_snapshot(tree):
-    entries = git(tree, "status", "--porcelain", "--no-renames", "-z", "-uall").split("\0")[:-1]
+    raw = git(tree, "-c", "core.quotepath=off", "status", "--porcelain", "--no-renames", "-z", "-uall")
+    entries = [e for e in raw.split("\0")[:-1]
+               if len(e) >= 4 and not specs._is_ignored_status(tree, e[:2], e[3:])]
     try:
         # Staging changes the status columns, but must preserve the exact paths and contents.
         return entries, digest({entry[3:]: file_state(tree / entry[3:]) for entry in entries})
@@ -397,7 +399,7 @@ def discard_checkpoint(root, tree, plan, head, branched):
     args = ["worktree", "remove"]
     if (git(tree, "rev-parse", "HEAD") != head
             or git(tree, "branch", "--show-current") != (BRANCH if branched else "")
-            or git(tree, "ls-files", "--others", "-z") or git(tree, "diff", "--name-only", "-z")):
+            or any(entry[1] != " " for entry in dirty_snapshot(tree)[0])):
         raise ValueError(f"복구 작업트리가 변경됐습니다 — {tree}")
     diff = ["diff", "--cached", "--no-renames", "--name-only", "-z"]
     staged = set(git(tree, *diff, "HEAD").split("\0")) - {""}

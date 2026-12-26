@@ -339,6 +339,8 @@ export type SpecView = SpecSummary & {
     defects_pending?: { text: string; ts: number }[]
     /** The owner's deep search (`oneshot_research`): researched and rebutted until it converges or four rounds. */
     research?: Research | null
+    /** The server's automatic deep search (`oneshot_escalate`), isolated from the owner's manual `research`. */
+    auto_research?: Research | null
     spend?: Spend
     /** The gate runs that reached each outside call (`oneshot_calls.reached`), by call id. */
     calls?: Record<string, number>; design?: { slices?: SlicePlan[]; outside?: { id: string; target: string }[] }
@@ -474,11 +476,12 @@ export const api = {
     .then(r => json<Pick<SpecView, 'proposal'>>(r, '제안 수정')),
   // A deep search (`oneshot_research`): asked, resumed after a stop, and its answer put into the design.
   research: (repo: string, text: string) => post(`${base(repo)}/research`, { text }).then(answer),
-  researchResume: (repo: string) => post(`${base(repo)}/research/resume`, {}).then(answer),
+  researchResume: (repo: string, auto = false) => post(`${base(repo)}/research/resume`, auto ? { auto: true } : {}).then(answer),
   // `ts`: the research the screen shows (`research.ts`); the server refuses another window's newer one.
   researchApply: (repo: string, ts: number) => post(`${base(repo)}/research/apply`, { ts }).then(answer),
-  researchRound: (repo: string, n: number, ts: number) => get(`${base(repo)}/research/round/${n}?ts=${ts}`)
-    .then((r) => json<{ research: string; rebut: string; dossier: string }>(r, '딥서칭 회차')),
+  researchRound: (repo: string, n: number, ts: number, auto = false) =>
+    get(`${base(repo)}/research/round/${n}?ts=${ts}${auto ? '&auto=true' : ''}`)
+      .then((r) => json<{ research: string; rebut: string; dossier: string }>(r, '딥서칭 회차')),
   // A PC app's build part, confirmed exactly as offered (`oneshot_spec.confirm_build`).
   confirmBuild: (repo: string, part: string, choice: string, tools: Tool[]) =>
     post(`${base(repo)}/build`, { part, choice, tools }).then(answer),

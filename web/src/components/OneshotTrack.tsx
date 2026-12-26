@@ -188,6 +188,7 @@ export function Tell({ view, post, apply }: {
         {fault && <span role="alert" className="text-destructive">{fault}</span>}
       </div>
       {o.research && <ResearchView repo={view.repo} r={o.research} busy={busy} run={run} />}
+      {o.auto_research && <ResearchView repo={view.repo} r={o.auto_research} busy={busy} run={run} auto />}
       {!!history.length && <section className="applied-history" aria-label="반영 기록">
         <strong>반영 기록 · {history.length}</strong>
         {history.slice(0, older ? history.length : 3).map((r,i) => {
@@ -570,18 +571,18 @@ const RESEARCH_STATE: Record<Research['state'], string> = {
 }
 
 /** The deep search's state, each round's critique folded under it, and the press that puts its answer into the design. */
-function ResearchView({ repo, r, busy, run }: {
-  repo: string; r: Research; busy: boolean; run: (fn: () => Promise<boolean>) => void
+function ResearchView({ repo, r, busy, run, auto = false }: {
+  repo: string; r: Research; busy: boolean; run: (fn: () => Promise<boolean>) => void; auto?: boolean
 }) {
   const [open, setOpen] = useState<{ ts: number; n: number; research: string; rebut: string } | null>(null)
   const at = (n: number) => open?.ts === r.ts && open.n === n   // a round of the research shown, never an older one
-  const last = r.rounds[r.rounds.length - 1]
   const shown = (n: number) => at(n) ? setOpen(null)
-    : api.researchRound(repo, n, r.ts).then((t) => setOpen({ ts: r.ts, n, ...t }))
+    : api.researchRound(repo, n, r.ts, auto).then((t) => setOpen({ ts: r.ts, n, ...t }))
+  const last = r.rounds[r.rounds.length - 1]
   return (
-    <div aria-label="딥서칭" className="flex flex-col gap-2 rounded-md border border-border px-3 py-2">
+    <div aria-label={auto ? '자동 딥서칭' : '딥서칭'} className="flex flex-col gap-2 rounded-md border border-border px-3 py-2">
       <p className="font-medium">
-        딥서칭 — {RESEARCH_STATE[r.state]}
+        {auto ? '자동 딥서칭' : '딥서칭'} — {RESEARCH_STATE[r.state]}
         {r.rounds.length > 0 && ` · ${r.rounds.length}회차`}
         {r.state === 'done' && (r.converged ? ' · 되돌릴 것 없이 수렴' : ' · 4회까지 돌고도 비판이 남음')}
       </p>
@@ -608,11 +609,11 @@ function ResearchView({ repo, r, busy, run }: {
         </>
       )}
       <div className="flex flex-wrap gap-3">
-        {r.state === 'done' && (
+        {!auto && r.state === 'done' && (
           <Btn disabled={busy} onClick={() => run(() => api.researchApply(repo, r.ts).then(() => true))}>설계에 넣기</Btn>
         )}
         {(r.state === 'stopped' || r.state === 'failed') && (
-          <Btn disabled={busy} onClick={() => run(() => api.researchResume(repo).then(() => true))}>재개</Btn>
+          <Btn disabled={busy} onClick={() => run(() => api.researchResume(repo, auto).then(() => true))}>재개</Btn>
         )}
       </div>
     </div>

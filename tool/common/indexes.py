@@ -26,6 +26,7 @@ HARVESTED = (".wiki/decisions/", ".wiki/memory/")
 STAMP = ".wiki/.sync"
 HUSH_IGNORE = ".wiki/.gitignore"
 HOOK_FILES = (*INDEXES, STAMP, HUSH_IGNORE)
+EXTRA_UNTRACKED_IGNORED: list = []
 RECEIPT = "wiki-indexes.json"
 _STAMP_VALUE = re.compile(r"\d+(?:\.\d+)?")
 
@@ -99,6 +100,17 @@ def record(repo: Path, written: dict[str, str | bytes], at: str) -> None:
         pass   # no receipt: the rebuilt files count as changes, as before
 
 
+def _is_index_source(path: str) -> bool:
+    """Paths read by `corpus.DEFAULT_ROOTS` (`docs`, root `*.md`), `repo_graph` (`.wiki/*.md`, `.wiki/decisions/*.md`),
+    or ignore rules. Nested markdown outside `docs/` and `.wiki/` never invalidates a hook index receipt."""
+    low = path.replace("\\", "/").lower()
+    return (
+        path in INDEXES
+        or low.endswith(".gitignore")
+        or (low.endswith(".md") and ("/" not in low or low.startswith(("docs/", ".wiki/"))))
+    )
+
+
 def _same_sources(repo: Path, at: str, now: str) -> bool:
     """No commit between `at` and `now` touched a document — what both indexes
     are built from — an ignore rule, which picks the graph's decisions, or an
@@ -111,8 +123,7 @@ def _same_sources(repo: Path, at: str, now: str) -> bool:
         return False
     done = subprocess.run(["git", "diff", "--name-only", "-z", "--no-renames", at, now],
                           cwd=repo, capture_output=True, text=True, encoding="utf-8", errors="replace")
-    return not done.returncode and not any(
-        path in INDEXES or path.lower().endswith((".md", ".gitignore")) for path in done.stdout.split("\0"))
+    return not done.returncode and not any(_is_index_source(path) for path in done.stdout.split("\0") if path)
 
 
 def _links(repo: Path, commit: str) -> bool:
@@ -194,15 +205,21 @@ def hook_row(repo: Path, line: str) -> bool:
     return line.startswith("1 .M ") and len(fields) == 9 and hook_file(repo, fields[8])
 
 
+def _extra_untracked(repo: Path, name: str) -> bool:
+    return any(fn(repo, name) for fn in EXTRA_UNTRACKED_IGNORED)
+
+
 def ignored_row(repo: Path, line: str) -> bool:
     """A `git status --porcelain` row (v1, or v2 with `-z`) that is only an
-    unstaged hook-generated file or an untracked harvested record."""
+    unstaged hook-generated file, an untracked harvested record, or a registered extra predicate."""
     if hook_row(repo, line):
         return True
     if line[:3] == "?? ":
-        return harvested(line[3:].strip('"'))
+        name = line[3:].strip('"')
+        return harvested(name) or _extra_untracked(repo, name)
     if line.startswith("? "):
-        return harvested(line[2:].strip('"'))
+        name = line[2:].strip('"')
+        return harvested(name) or _extra_untracked(repo, name)
     return False
 
 
