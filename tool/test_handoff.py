@@ -8,7 +8,7 @@ from unittest.mock import patch
 
 import pytest
 
-from main import handoff, specs
+from main import channels, handoff, loop, query, specs
 from main import oneshot_needs as needs
 from test_main import no_machine_settings  # noqa: F401 — the fixture is autouse
 from test_specs import made, repo as repository_fixture, spec_block
@@ -128,6 +128,52 @@ def test_guidance_keeps_the_spec_and_resumes_the_implementer(task):
     assert "Commit inside CacheStore.write." in sent[0] and "revision 1" in sent[0]
     spec = specs.load("proj", sid)
     assert spec["rev"] == 1 and spec["escalations"][0]["answer"]["kind"] == "guidance"
+
+
+def test_next_switch_applies_to_existing_escalations_and_inherited_research(task):
+    repo, sid = task
+    original = {"model": "agy:original", "effort": ""}
+    worker = {"model": "haiku", "effort": "low"}
+    spec = specs.update("proj", sid, author=original, source={"focus": "next", "author": original}, cell=worker)
+    model = {"id": "codex:replacement", "efforts": [{"id": "high"}, {"id": "low"}], "default_effort": "low"}
+    with patch.object(channels, "codex_models", return_value=[model]), \
+         patch.object(handoff, "ask", return_value=block("guidance", {"text": "Continue."})) as ask:
+        for effort in ("high", "low"):
+            pick = {"model": model["id"], "effort": effort}
+            query.configure("next", query.Config(repo="proj", **pick))
+            query._config.clear()  # the next conflict may come after a restart, in a different window
+            with patch.object(query, "_project", "other"):
+                assert specs._check(repo, Run(), block("escalation", ESCALATION)) is not None
+                assert ask.call_args.args[1] == pick
+                assert loop.research_choice(spec, {"researcher": original}, loop.settings()) == (pick, "project_settings")
+    saved = specs.load("proj", sid)
+    assert saved["author"] == saved["source"]["author"] == original and saved["cell"] == worker
+    assert [entry["responder"]["effort"] for entry in saved["escalations"]] == ["high", "low"]
+    assert all(entry["responder_source"] == "project_settings" for entry in saved["escalations"])
+    assert ask.call_count == 2
+
+
+@pytest.mark.parametrize("pick", [{"model": "codex:gone", "effort": "high"}, {"model": None}])
+def test_unavailable_next_pick_never_calls_the_old_author_or_default(task, pick):
+    repo, sid = task
+    query.chosen("proj", "next", pick)
+    with patch.object(channels, "codex_models", return_value=[]), patch.object(handoff, "ask") as ask:
+        assert specs._check(repo, Run(), block("escalation", ESCALATION)) is None
+    ask.assert_not_called()
+    assert "명세 모델" in specs.load("proj", sid)["fault"]
+
+
+def test_next_pick_respects_task_roles_and_research_overrides():
+    pick = {"model": "sonnet", "effort": "high"}
+    original = {"model": "opus", "effort": "medium"}
+    spec = {"repo": "proj", "source": {"focus": "next", "author": original}}
+    query.chosen("proj", "next", pick)
+    assert handoff.assigned(spec) == (pick, "project_settings")
+    for role in ("refactor", "planning", "oneshot"):
+        assert handoff.assigned({**spec, role: {"run": "r"}}) == (original, "spec_author")
+    settings = {"research_models": {"proj": original}}
+    assert loop.research_choice(spec, {}, settings) == (original, "project")
+    assert loop.research_choice({**spec, "research_model": pick}, {}, settings) == (pick, "task")
 
 
 def test_the_authors_turn_shows_in_the_implementers_turn(tmp_path):
@@ -271,7 +317,7 @@ def test_no_count_of_author_answers_stops_the_task(task):
         specs.update("proj", sid, escalations=[], fault=None)
         with patch("main.query.config", side_effect=unreadable), patch.object(handoff, "ask") as ask:
             assert specs._check(repo, Run(), block("escalation", ESCALATION)) is None
-        assert not ask.called and "기록돼 있지 않다" in specs.load("proj", sid)["fault"]
+        assert not ask.called and "명세 모델을 확인할 수 없습니다" in specs.load("proj", sid)["fault"]
     # An unfinished oneshot approved before its approval kept the author asks the spec model its run pinned, and
     # only from a turn its stage's check owns: never a person's turn, never one at an owner gate.
     fixed, approved = {"model": "fable", "effort": "high"}, {"stage": "build", "design_head": "abc"}
@@ -290,7 +336,7 @@ def test_no_count_of_author_answers_stops_the_task(task):
             assert ask.call_args[0][1] == fixed and then is not None
         else:
             assert then is None and not send.called
-        assert asked != "person" or "기록돼 있지 않다" in specs.load("proj", sid)["fault"]
+        assert asked != "person" or "명세 모델을 확인할 수 없습니다" in specs.load("proj", sid)["fault"]
     # A repair at the measurement is a build turn (plan 13): it goes up, and the guidance is sent as a build turn.
     specs.update("proj", sid, oneshot={**approved, "stage": "measure", "fix": "measure", "working": "build",
                                        "models": {"spec": fixed}}, escalations=[], fault=None)
@@ -488,14 +534,17 @@ def test_a_repeated_guidance_is_a_new_answer_owed_to_the_loop(task):
 def test_a_review_loop_takes_the_authors_revision_and_sends_its_turn_itself(task):
     """Held for the person, the author's revision never took effect while a review loop ran."""
     repo, sid = task
-    specs.update("proj", sid, state="고치는 중 R1")
+    original = specs.update("proj", sid, state="고치는 중 R1")["author"]
+    pick = {"model": "sonnet", "effort": "high"}
+    query.chosen("proj", "next", pick)
     update = {"rev": 1, "reason": "r", "goal": "Another goal", "out": [], "done": ["x"]}
     saves, save = [], specs.save
-    with patch.object(handoff, "ask", return_value=block("spec-update", update)), \
+    with patch.object(handoff, "ask", return_value=block("spec-update", update)) as ask, \
          patch("main.loop.asked") as asked, patch.object(specs, "again") as again, \
          patch.object(specs, "save", side_effect=lambda s: saves.append(dict(s)) or save(s)):
         assert specs._check(repo, Run(), block("escalation", ESCALATION))() is None
         spec = specs.load("proj", sid)
+        assert ask.call_args.args[1] == pick and spec["author"] == original
         assert (spec["rev"], spec["goal"], spec["state"]) == (2, "Another goal", "고치는 중 R1") and not asked.called
         assert spec["handoff_owed"] == {"kind": "spec-update", "rev": 2, "report_at": None,   # `loop.handed` sends it
                                         "at": spec["escalations"][-1]["ts"]}

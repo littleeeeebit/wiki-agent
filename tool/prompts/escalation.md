@@ -1,4 +1,4 @@
-Task: you wrote the task spec below for an implementer, usually a lighter model. It met one of the spec's
+Task: you are responsible for the task spec below. The implementer met one of the spec's
 stop conditions and handed the decision back to you instead of redesigning on its own. Settle it.
 
 Preserve the approved outcomes. Never silently drop a requirement or replace
