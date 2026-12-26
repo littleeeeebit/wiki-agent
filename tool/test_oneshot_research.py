@@ -265,13 +265,15 @@ def test_sliced_auto_research_uses_active_slice_worktree_and_resumes_slice_lane(
          patch.object(oneshot_build, "send", lambda repo, stage, text: sent.append((oneshot_slice.lane(), repo, stage, text))):
         with oneshot_slice.at("S2"):
             oneshot_escalate.stuck("budget", oneshot_spec.store("budget"), "check", "build", "bad plan", "gate")
-        oneshot._workers["research:budget"].join(timeout=10)
+        oneshot._workers[oneshot_research.worker_key("budget", auto=True, lane="S2")].join(timeout=10)
     assert seen_where[0][0] == "design" and "s2 work" in seen_where[0][2] and "s2 error" in seen_where[0][2]
     assert seen_where[1][1] == s2 and seen_where[2][1] == s2
     assert sent and sent[0][:3] == ("S2", "budget", "build") and "fix S2" in sent[0][3]
     raw = oneshot_spec.raw("budget")["oneshot"]
     assert raw.get("stopped") is None and raw["slices"][1]["working"] == "build"
     assert "bad plan" in (raw["slices"][1].get("escalated") or []) and not raw.get("escalated")
+    assert raw["slices"][1]["auto_research"]["state"] == "done"
+    assert raw.get("research") is None
 
 
 def test_sliced_auto_research_failure_stops_slice_and_recovered_heals_split_brain(building, tmp_path):
@@ -280,7 +282,7 @@ def test_sliced_auto_research_failure_stops_slice_and_recovered_heals_split_brai
     with patch.object(oneshot, "ask", side_effect=RuntimeError("boom")):
         with oneshot_slice.at("S2"):
             oneshot_escalate.stuck("budget", oneshot_spec.store("budget"), "check", "build", "bad plan", "gate")
-        oneshot._workers["research:budget"].join(timeout=10)
+        oneshot._workers[oneshot_research.worker_key("budget", auto=True, lane="S2")].join(timeout=10)
     raw = oneshot_spec.raw("budget")["oneshot"]
     assert raw.get("stopped") is None
     assert raw["slices"][1]["working"] is None and raw["slices"][1]["stopped"]["reason"] == "gate"
@@ -288,7 +290,9 @@ def test_sliced_auto_research_failure_stops_slice_and_recovered_heals_split_brai
     # Simulate legacy split-brain corruption: root has `stopped`, slice S2 still has `working="research"` and no stop.
     raw["slices"][1]["working"] = "research"
     raw["slices"][1]["stopped"] = None
-    oneshot_spec.saved("budget", oneshot={"slices": raw["slices"], "stopped": {"reason": "gate", "detail": "stale", "state": "build"}})
+    legacy_auto = dict(raw["slices"][1].pop("auto_research"))
+    oneshot_spec.saved("budget", oneshot={"slices": raw["slices"], "research": legacy_auto,
+                                          "stopped": {"reason": "gate", "detail": "stale", "state": "build"}})
     oneshot_research.recovered("budget", oneshot_spec.raw("budget")["oneshot"])
     healed = oneshot_spec.raw("budget")["oneshot"]
     assert healed.get("stopped") is None
@@ -298,3 +302,88 @@ def test_sliced_auto_research_failure_stops_slice_and_recovered_heals_split_brai
     with patch.object(oneshot_build, "resume", lambda repo, **kw: resumed.append((oneshot_slice.lane(), repo))):
         oneshot_spec.resume("budget")
     assert resumed == [("S2", "budget")] and s2.is_dir()
+
+
+@pytest.mark.parametrize("owner_state", ["running", "done", "stopped", "failed"])
+def test_auto_research_never_collides_with_or_overwrites_owner_research(building, tmp_path, owner_state):
+    import threading
+    from main import oneshot_build, oneshot_discard, oneshot_escalate, oneshot_switch
+
+    s2, oneshot_slice = _sliced_with_deleted_s1(tmp_path)
+    owner_dir = oneshot_research.store("budget").folder
+    owner_dir.mkdir(parents=True, exist_ok=True)
+    (owner_dir / "dossier.md").write_text("# owner dossier\n", encoding="utf-8")
+    (owner_dir / "round-1.md").write_text("owner findings\n", encoding="utf-8")
+    owner_record = {
+        "direction": "owner deep search", "ts": 100.0,
+        "state": "research" if owner_state == "running" else owner_state,
+        "lane": "S2", "rounds": [{"n": 1, "word": "owner answer", "verdict": {"converged": True, "items": []}}],
+        "error": "owner err" if owner_state == "failed" else None,
+    }
+    oneshot_spec.saved("budget", oneshot={"research": owner_record})
+    gate = threading.Event()
+    if owner_state == "running":
+        blocker = threading.Thread(target=gate.wait, daemon=True)
+        blocker.start()
+        oneshot._workers["research:budget"] = blocker
+
+    sent = []
+
+    def ask(store, role, system, text, where=None, images=(), tools=oneshot.TOOLS, hide=None, halt=None):
+        final = {"design": "# auto dossier", "research": word("auto fix")}.get(role)
+        if role == "design" and "Research round" in text:
+            final = verdict(True)
+        return final, {"streamed": final, "asked": {"model": role, "effort": ""}}, False
+
+    try:
+        with patch.object(oneshot, "ask", ask), \
+             patch.object(oneshot_build, "send", lambda repo, stage, text: sent.append((oneshot_slice.lane(), stage, text))):
+            with oneshot_slice.at("S2"):
+                assert oneshot_escalate.stuck("budget", oneshot_spec.store("budget"), "check", "build", "auto fail", "gate")
+            auto_key = oneshot_research.worker_key("budget", auto=True, lane="S2")
+            assert auto_key in oneshot_discard.worker_keys("rid", tmp_path, "budget")
+            oneshot._workers[auto_key].join(timeout=10)
+    finally:
+        gate.set()
+        if owner_state == "running":
+            blocker.join(timeout=5)
+
+    raw = oneshot_spec.raw("budget")["oneshot"]
+    assert raw["research"] == owner_record
+    assert (owner_dir / "dossier.md").read_text(encoding="utf-8") == "# owner dossier\n"
+    assert (owner_dir / "round-1.md").read_text(encoding="utf-8") == "owner findings\n"
+    assert raw["slices"][1]["auto_research"]["state"] == "done"
+    assert sent and sent[0][:2] == ("S2", "build") and "auto fix" in sent[0][2]
+
+    # Live auto_research worker is visible to `oneshot_switch.ending`.
+    auto_gate = threading.Event()
+    auto_thread = threading.Thread(target=auto_gate.wait, daemon=True)
+    auto_thread.start()
+    auto_key = oneshot_research.worker_key("budget", auto=True, lane="S2")
+    oneshot._workers[auto_key] = auto_thread
+    try:
+        assert oneshot_switch.ending("spec:budget", {"repo": "budget"})
+        # Owner POST /research is NOT blocked by running auto_research.
+        requested("another owner request")
+        # Independent round inspection and resume check.
+        assert oneshot_research.round_text("budget", 1, raw["slices"][1]["auto_research"]["ts"], auto=True)["dossier"] == "# auto dossier\n"
+    finally:
+        auto_gate.set()
+        auto_thread.join(timeout=5)
+        oneshot._workers.pop(auto_key, None)
+
+
+def test_recovered_stops_running_slice_auto_research_without_touching_owner_research(building, tmp_path):
+    _, oneshot_slice = _sliced_with_deleted_s1(tmp_path)
+    owner = {"direction": "owner", "ts": 1.0, "state": "done", "rounds": []}
+    auto = {"direction": "auto", "ts": 2.0, "state": "research", "lane": "S2", "rounds": [],
+            "auto": {"kind": "check", "stage": "build", "why": "boom", "stop": "gate", "lane": "S2"}}
+    with oneshot_slice.at("S2"):
+        oneshot_spec.saved("budget", oneshot={"working": "research", "stopped": None, "auto_research": auto})
+    oneshot_spec.saved("budget", oneshot={"research": owner})
+    oneshot_research.recovered("budget", oneshot_spec.raw("budget")["oneshot"])
+    raw = oneshot_spec.raw("budget")["oneshot"]
+    assert raw["research"] == owner
+    assert raw["slices"][1]["auto_research"]["state"] == "stopped"
+    assert raw["slices"][1]["stopped"]["reason"] == "gate"
+    assert raw["slices"][1]["working"] is None

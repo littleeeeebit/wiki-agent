@@ -254,3 +254,195 @@ def test_retry_checks_the_entire_repair(api, first, oneshot_base, tmp_path, monk
     proof["owns_touched"] = [second]
     with pytest.raises(ValueError, match="owns_touched"):
         build.diagnosis_fields(spec, fenced("oneshot-diagnosis", proof), tree)
+
+
+def test_diagnosis_ignores_hook_and_managed_files_and_catches_staged_hook(api, oneshot_base, tmp_path, monkeypatch):  # noqa: F811
+    import apply
+    from common import indexes
+    from main.oneshot_contract import ProtocolRefusal
+
+    _, folder, spec, plan = api
+    build = measure.oneshot_build
+    base, identity = oneshot_base
+    tree = shutil.copytree(base, tmp_path / "hook-tree")
+    for name, value in identity.items():
+        monkeypatch.setenv(name, value)
+    monkeypatch.setattr(measure, "planned", lambda *a: plan)
+    (folder / "serve.log").write_text("sample", encoding="utf8")
+
+    # Seed tracked .wiki/.sync and .wiki/corpus.json before built_head.
+    write(tree, ".wiki/.sync", "1700000001")
+    write(tree, ".wiki/corpus.json", '{"docs": []}\n')
+    git(tree, "add", "-f", ".wiki/.sync", ".wiki/corpus.json")
+    git(tree, "commit", "-qm", "seed wiki files")
+    built_head = build.head(tree)
+    write(tree, "parse/file.py", "fixed\n")
+    git(tree, "add", "parse/file.py")
+    git(tree, "commit", "-qm", "real fix")
+
+    # Simulate Stop-hook metadata, harvested record, and wiki-managed .claude/settings.json.
+    write(tree, ".wiki/.sync", "1799999999")
+    write(tree, ".wiki/.gitignore", "trajectory.jsonl\n")
+    rebuilt = '{"docs": ["rebuilt"]}\n'
+    write(tree, ".wiki/corpus.json", rebuilt)
+    indexes.record(tree, {".wiki/corpus.json": rebuilt}, build.head(tree))
+    write(tree, ".wiki/decisions/2026-12-26-001-note.md", "# harvested\n")
+    rules = sorted(apply.declared()[0])
+    write(tree, ".claude/settings.json", json.dumps({"permissions": {"deny": rules}}) + "\n")
+
+    spec["worktree"] = str(tree)
+    o = spec["oneshot"]
+    o.update(fix="measure", built_head=built_head, tests_head=built_head)
+    o["measures"][-1].update(head=built_head, owner={"approve": False})
+
+    proof = dict(
+        root_cause="parse",
+        checked_upstream=[dict(node="parse", evidence="serve.log sample", verdict="fault")],
+        why="분리 단계에서 누락",
+        owns_touched=["parse/file.py"],
+        ambiguous=False,
+    )
+    assert build.diagnosis_fields(spec, fenced("oneshot-diagnosis", proof), tree)["last_diagnosis"] == proof
+
+    # Staged .wiki/.sync is real user/agent work and MUST be flagged with actionable diff details.
+    git(tree, "add", "-f", ".wiki/.sync")
+    with pytest.raises(ProtocolRefusal) as exc_info:
+        build.diagnosis_fields(spec, fenced("oneshot-diagnosis", proof), tree)
+    msg = str(exc_info.value)
+    assert "owns_touched" in msg and built_head[:12] in msg and "누락:" in msg and ".wiki/.sync" in msg
+
+
+def test_ambiguity_allows_hook_and_managed_files(api, oneshot_base, tmp_path, monkeypatch):  # noqa: F811
+    import apply
+    _, folder, spec, plan = api
+    build = measure.oneshot_build
+    base, identity = oneshot_base
+    tree = shutil.copytree(base, tmp_path / "ambig-tree")
+    for name, value in identity.items():
+        monkeypatch.setenv(name, value)
+    monkeypatch.setattr(measure, "planned", lambda *a: plan)
+    (folder / "serve.log").write_text("sample", encoding="utf8")
+
+    write(tree, ".wiki/.sync", "1700000001")
+    git(tree, "add", "-f", ".wiki/.sync")
+    git(tree, "commit", "-qm", "seed sync")
+    built_head = build.head(tree)
+    # Hook rewrites .wiki/.sync and creates managed .claude/settings.json without any product edit.
+    write(tree, ".wiki/.sync", "1799999999")
+    rules = sorted(apply.declared()[0])
+    write(tree, ".claude/settings.json", json.dumps({"permissions": {"deny": rules}}) + "\n")
+
+    spec["worktree"] = str(tree)
+    o = spec["oneshot"]
+    o.update(fix="measure", built_head=built_head, tests_head=built_head)
+    o["measures"][-1].update(head=built_head, owner={"approve": False})
+
+    proof = dict(
+        root_cause="parse",
+        checked_upstream=[
+            dict(node="parse", evidence="serve.log sample", verdict="ok"),
+            dict(node="summarize", evidence="serve.log sample", verdict="fault"),
+        ],
+        why="경합",
+        owns_touched=[],
+        ambiguous=True,
+    )
+    choices = dict(question="어디인가요?", options=[dict(label="parse"), dict(label="summarize")])
+    final = fenced("oneshot-diagnosis", proof) + fenced("choices", choices)
+    saved_calls = []
+    monkeypatch.setattr(build.oneshot_spec, "saved", lambda repo, oneshot: saved_calls.append(oneshot) or spec)
+    assert build.ambiguity("build", final, spec, tree, "") == ""
+    assert saved_calls and saved_calls[-1]["last_diagnosis"]["ambiguous"] is True
+
+
+def test_repair_anchor_skips_design_head_after_built_head(api, oneshot_base, tmp_path, monkeypatch):  # noqa: F811
+    _, folder, spec, plan = api
+    build = measure.oneshot_build
+    base, identity = oneshot_base
+    tree = shutil.copytree(base, tmp_path / "anchor-tree")
+    for name, value in identity.items():
+        monkeypatch.setenv(name, value)
+    monkeypatch.setattr(measure, "planned", lambda *a: plan)
+    (folder / "serve.log").write_text("sample", encoding="utf8")
+
+    built_head = build.head(tree)
+    write(tree, "docs/design/core.md", "updated design\n")
+    git(tree, "add", "docs/design/core.md")
+    git(tree, "commit", "-qm", "retell design")
+    design_head = build.head(tree)
+    write(tree, "parse/file.py", "repair\n")
+    git(tree, "add", "parse/file.py")
+    git(tree, "commit", "-qm", "repair commit")
+
+    spec["worktree"] = str(tree)
+    o = spec["oneshot"]
+    o.update(fix="measure", built_head=built_head, design_head=design_head, tests_head=built_head)
+    o["measures"][-1].update(head=built_head, owner={"approve": False})
+
+    assert build.repair_anchor(o, tree) == design_head
+    proof = dict(
+        root_cause="parse",
+        checked_upstream=[dict(node="parse", evidence="serve.log sample", verdict="fault")],
+        why="분리 단계에서 누락",
+        owns_touched=["parse/file.py"],
+        ambiguous=False,
+    )
+    assert build.diagnosis_fields(spec, fenced("oneshot-diagnosis", proof), tree)["last_diagnosis"] == proof
+
+
+def test_checked_rows_parent_child_ownership_and_actionable_errors():
+    from main.oneshot_contract import ProtocolRefusal
+
+    rows = {
+        "parent-stage": {"id": "parent-stage", "depends_on": []},
+        "child-stage": {"id": "child-stage", "parent": "parent-stage", "depends_on": []},
+        "sibling-stage": {"id": "sibling-stage", "depends_on": []},
+        "downstream-stage": {"id": "downstream-stage", "depends_on": ["child-stage"]},
+    }
+    files = {
+        "intermediate/parent_out.json": "parent-stage",
+        "intermediate/sibling_out.json": "sibling-stage",
+        "serve.log": None,
+    }
+    # Child node may cite its parent's retained intermediate artifact.
+    seen = triage.checked_rows(
+        {"checked_upstream": [{"node": "child-stage", "evidence": "intermediate/parent_out.json ok", "verdict": "ok"}]},
+        rows, files,
+    )
+    assert seen == {"child-stage": "ok"}
+
+    # Child node may NOT cite an unrelated sibling's artifact; error lists allowed path hints.
+    with pytest.raises(ProtocolRefusal) as bad_path:
+        triage.checked_rows(
+            {"checked_upstream": [{"node": "child-stage", "evidence": "intermediate/sibling_out.json", "verdict": "ok"}]},
+            rows, files,
+        )
+    assert "경로" in str(bad_path.value) and "intermediate/parent_out.json" in str(bad_path.value)
+
+    # Missing upstream names the missing node.
+    with pytest.raises(ProtocolRefusal) as missing_up:
+        triage.checked_rows(
+            {"checked_upstream": [{"node": "downstream-stage", "evidence": "serve.log", "verdict": "fault"}]},
+            rows, files,
+        )
+    assert "상류" in str(missing_up.value) and "child-stage" in str(missing_up.value)
+
+    # Downstream of a faulted upstream explains not to include downstream nodes.
+    with pytest.raises(ProtocolRefusal) as fault_down:
+        triage.checked_rows(
+            {"checked_upstream": [
+                {"node": "child-stage", "evidence": "intermediate/parent_out.json", "verdict": "fault"},
+                {"node": "downstream-stage", "evidence": "serve.log", "verdict": "fault"},
+            ]},
+            rows, files,
+        )
+    assert "fault" in str(fault_down.value) and "child-stage" in str(fault_down.value)
+
+    # owns_touched mismatch includes both missing and extra paths.
+    with pytest.raises(ProtocolRefusal) as mismatch:
+        triage.verify_scope(
+            {"ambiguous": False}, "child-stage", rows, {"child-stage": "fault"},
+            ["bogus.py"], ["real.py"], "", anchor="1234567890abcdef",
+        )
+    msg = str(mismatch.value)
+    assert "1234567890ab..HEAD" in msg and "누락: real.py" in msg and "실제 변경 아님: bogus.py" in msg

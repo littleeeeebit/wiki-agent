@@ -59,8 +59,8 @@ def research_safety(repo: str, store, stage: str, why: str, analysis: dict) -> b
     return bool(stuck(repo, store, "safety_filter", stage, why, "gate", safety_analysis=analysis))
 
 
-def _clear_research_folder(research_mod, repo: str) -> None:
-    folder = research_mod.store(repo).folder
+def _clear_research_folder(research_mod, repo: str, *, auto: bool = True, lane: str = "") -> None:
+    folder = research_mod.store(repo, auto=auto, lane=lane).folder
     for old in folder.glob("*.md") if folder.is_dir() else ():
         old.unlink()
 
@@ -83,11 +83,11 @@ def stuck(repo: str, store, kind: str, stage: str, why: str, stop: str,
         auto = {"kind": kind, "stage": stage, "why": why, "stop": stop, "lane": lane}
 
     def fresh(o: dict) -> None:
-        _clear_research_folder(oneshot_research, repo)
+        _clear_research_folder(oneshot_research, repo, auto=True, lane=lane)
         extra = {} if safety_analysis is not None else {"escalated": [*(o.get("escalated") or []), k]}
         oneshot_spec.saved(repo, oneshot={"working": "research", **extra,
-                                          "research": {"direction": direction, "ts": time.time(), "state": "dossier",
-                                                       "lane": lane, "rounds": [], "error": None, "auto": auto}})
+                                          "auto_research": {"direction": direction, "ts": time.time(), "state": "dossier",
+                                                            "lane": lane, "rounds": [], "error": None, "auto": auto}})
 
     try:
         with oneshot_spec.worker_handoff(store, defer_to_turn=True) as o:
@@ -97,9 +97,9 @@ def stuck(repo: str, store, kind: str, stage: str, why: str, stop: str,
                 from . import oneshot_stuck
                 oneshot_stuck.reconsider(repo, store, stop, f"딥서칭 뒤에도 같은 이유로 막혔습니다. {why}", k)
                 return True
-            oneshot_research.begin(repo, fresh)
+            oneshot_research.begin(repo, fresh, auto=True)
         return True
-    except HTTPException as exc:   # one the owner asked for is running: their answer comes first, then they decide
+    except HTTPException as exc:   # another auto-research on this same slot is running
         if safety_analysis is None:
             store.stop(stop, f"{why} — 자동 딥서칭을 시작하지 못했다: {exc.detail}")
         return False
@@ -119,19 +119,38 @@ def _resume_safety(repo: str, current: dict, r: dict, auto: dict, build_mod) -> 
     return "build", oneshot_gate_failure.format_safety_prompt(mitigation) + "\n\n" + build_mod.build_text(spec)
 
 
-def resumed(repo: str) -> None:
+def _pick_auto_record(raw_spec: dict, raw_o: dict, effective_lane: str) -> dict:
+    if effective_lane and effective_lane != oneshot_slice.SCREEN:
+        return (oneshot_slice.find(raw_spec, effective_lane) or {}).get("auto_research") or {}
+    r = raw_o.get("auto_research") or {}
+    if not r.get("auto") and raw_o.get("active_slice"):
+        return (oneshot_slice.current(raw_spec) or {}).get("auto_research") or r
+    return r
+
+
+def _resolve_auto_research(repo: str, lane: str | None) -> tuple[dict, str]:
+    raw_spec = oneshot_spec.raw(repo)
+    raw_o = raw_spec["oneshot"]
+    effective_lane = lane if lane is not None else oneshot_slice.lane()
+    r = _pick_auto_record(raw_spec, raw_o, effective_lane)
+    if not r.get("auto") and (raw_o.get("research") or {}).get("auto"):
+        r = raw_o["research"]
+    auto = r.get("auto") or {}
+    resolved = auto.get("lane") or r.get("lane") or effective_lane
+    if not resolved and raw_o.get("slices") and not raw_o.get("screen"):
+        resolved = raw_o.get("active_slice") or ""
+    return r, resolved
+
+
+def resumed(repo: str, *, lane: str | None = None) -> None:
     """When an `auto` deep search ends: the build sent on with its answer, or, if it did not finish, the owner's
     stop with why."""
 
     from . import oneshot_build, oneshot_measure, oneshot_owner_data   # they import this module's neighbours
-    raw_o = oneshot_spec.raw(repo)["oneshot"]
-    r = raw_o.get("research") or {}
+    r, resolved_lane = _resolve_auto_research(repo, lane)
     if not (auto := r.get("auto")):
         return
-    lane = auto.get("lane") or r.get("lane") or oneshot_slice.lane()
-    if not lane and raw_o.get("slices") and not raw_o.get("screen"):
-        lane = raw_o.get("active_slice") or ""
-    with oneshot_slice.at(lane):
+    with oneshot_slice.at(resolved_lane):
         store = oneshot_spec.store(repo)
         if r.get("state") != "done" or not r.get("rounds"):
             store.stop(detail=f"{auto['why']} — 자동 딥서칭이 끝나지 않았다: {r.get('error') or r.get('state')}",

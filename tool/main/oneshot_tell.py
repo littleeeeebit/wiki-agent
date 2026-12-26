@@ -873,7 +873,7 @@ def rewritten(repo: str) -> tuple[str, str] | None:
         tree = Path(spec["worktree"])
         base = oneshot_build.head(tree)
         if base:
-            work_before = oneshot_build.fixture_work(tree, oneshot_build.changed(tree, base), o.get("contract") or [])
+            work_before = oneshot_build.fixture_work(tree, oneshot_build._real_changed(tree, base), o.get("contract") or [])
     _retire_orphan_work(spec, store.folder, stage, moved, pending, entry)
     # One save: the design, its requirements and head, the queue and the stage stand or fall together. Only the words
     # taken in leave the queue; one said during the turn, or kept for the frontend build, waits. A result that

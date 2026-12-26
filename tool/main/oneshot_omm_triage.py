@@ -7,6 +7,7 @@ from common.answer_blocks import question_block
 
 from . import oneshot_chapter_engine as engine
 from .oneshot_chapter_engine import outstanding as defects
+from .oneshot_refusal import ProtocolRefusal
 
 # Registered by the measurement service, which owns the plan and active lane.
 context_for = None
@@ -14,8 +15,9 @@ context_for = None
 INSTRUCTIONS = """
 Inspect retained evidence upstream first. Compare the input and output at each boundary.
 Focus on the first faulty node and any shared or dependent code needed to fix the cause cleanly.
-List every changed path in owns_touched. For an unattributed symptom return one fenced
-oneshot-diagnosis JSON block before done-report:
+Stop checked_upstream at the first faulty boundary (omit nodes that depend on a "fault" node).
+List every committed changed path since the repair anchor (excluding hook/ignored metadata) in owns_touched.
+For an unattributed symptom return one fenced oneshot-diagnosis JSON block before done-report:
 {"root_cause":"node-id","checked_upstream":[{"node":"node-id","evidence":"relative path and observation",
 "verdict":"ok or fault"}],"why":"Korean explanation of the boundary","owns_touched":["relative file"],"ambiguous":false}
 Cite an actual retained intermediate file or log by relative path for every check. Check dependencies first.
@@ -128,21 +130,59 @@ def prompt(spec):
     return pipeline_context(spec) + (json.dumps(cases, ensure_ascii=False) if cases else "") + INSTRUCTIONS
 
 
+def _allowed_owners(node, rows):
+    owners = {None, node}
+    cur = node
+    visited = {node}
+    while isinstance(rows.get(cur), dict):
+        parent = rows[cur].get("parent")
+        if not isinstance(parent, str) or parent in visited:
+            break
+        owners.add(parent)
+        visited.add(parent)
+        cur = parent
+    return owners
+
+
+def _sample_paths(items, limit=8):
+    shown = ", ".join(items[:limit])
+    return f"{shown} 외 {len(items) - limit}개" if len(items) > limit else shown
+
+
+def _check_upstream_item(item, rows, files, seen):
+    node = item.get("node") if isinstance(item, dict) else None
+    verdict = item.get("verdict") if isinstance(item, dict) else None
+    if not isinstance(node, str) or node not in rows:
+        raise ProtocolRefusal(f"checked_upstream의 노드와 판정을 확인하세요. (알 수 없는 노드: {node!r})")
+    if node in seen:
+        raise ProtocolRefusal(f"checked_upstream의 노드와 판정을 확인하세요. (중복 노드: {node})")
+    if verdict not in ("ok", "fault"):
+        raise ProtocolRefusal(f"checked_upstream의 노드와 판정을 확인하세요. ({node}: {verdict!r})")
+    owners = _allowed_owners(node, rows)
+    proof = item.get("evidence")
+    if not isinstance(proof, str) or not any(k in proof and owner in owners for k, owner in files.items()):
+        allowed = sorted(k for k, owner in files.items() if owner in owners)
+        hint = f" (허용 경로 예: {_sample_paths(allowed)})" if allowed else ""
+        raise ProtocolRefusal(f"{node} 단계에서 확인한 실제 산출물이나 로그 경로를 적어 주세요.{hint}")
+    deps = rows[node]["depends_on"]
+    if missing := [k for k in deps if k not in seen]:
+        raise ProtocolRefusal(f"{node} 단계의 상류를 먼저 확인하세요. 누락된 상류: {', '.join(missing)}")
+    if faulted := [k for k in deps if seen.get(k) == "fault"]:
+        raise ProtocolRefusal(
+            f"{node} 단계의 상류를 먼저 확인하세요. 이미 결함(fault)으로 판정된 상류({', '.join(faulted)})의 "
+            "하류 노드는 checked_upstream에 넣지 마세요."
+        )
+    return node, verdict
+
+
 def checked_rows(value, rows, files):
     checks = value.get("checked_upstream")
     if not isinstance(checks, list) or not checks:
-        raise ValueError("checked_upstream에 실제 단계와 확인한 파일이 필요합니다.")
+        raise ProtocolRefusal("checked_upstream에 실제 단계와 확인한 파일이 필요합니다.")
     seen = {}
     for item in checks:
-        node = item.get("node") if isinstance(item, dict) else None
-        if not isinstance(node, str) or node not in rows or node in seen or item.get("verdict") not in ("ok", "fault"):
-            raise ValueError("checked_upstream의 노드와 판정을 확인하세요.")
-        proof = item.get("evidence")
-        if not isinstance(proof, str) or not any(k in proof and owner in (None, node) for k, owner in files.items()):
-            raise ValueError(f"{node} 단계에서 확인한 실제 산출물이나 로그 경로를 적어 주세요.")
-        if not all(seen.get(k) == "ok" for k in rows[node]["depends_on"]):
-            raise ValueError(f"{node} 단계의 상류를 먼저 확인하세요.")
-        seen[node] = item["verdict"]
+        node, verdict = _check_upstream_item(item, rows, files, seen)
+        seen[node] = verdict
     return seen
 
 
@@ -156,32 +196,38 @@ def target_episodes(o):
     return {e["id"] for e in last.get("episodes") or [] if e.get("id")}
 
 
-def validate(value, rows, files, final, changed, episodes=None):
+def _missing_final_nodes(rows, seen, episodes):
+    return sorted(
+        k for k, row in rows.items()
+        if seen.get(k) != "ok" and (not episodes or not row.get("episode") or row["episode"] in episodes)
+    )
+
+
+def validate(value, rows, files, final, changed, episodes=None, *, anchor=""):
     if not isinstance(value, dict) or not isinstance(value.get("ambiguous"), bool):
-        raise ValueError("oneshot-diagnosis 블록과 ambiguous 판정이 필요합니다.")
+        raise ProtocolRefusal("oneshot-diagnosis 블록과 ambiguous 판정이 필요합니다.")
     root = value.get("root_cause")
     if not isinstance(root, str) or root not in {*rows, engine.FINAL}:
-        raise ValueError("root_cause에 현재 파이프라인의 노드 ID를 지정하세요.")
+        raise ProtocolRefusal("root_cause에 현재 파이프라인의 노드 ID를 지정하세요.")
     if not isinstance(value.get("why"), str) or not re.search("[가-힣]", value["why"]):
-        raise ValueError("why에 증상이 생긴 경계를 한국어로 설명하세요.")
+        raise ProtocolRefusal("why에 증상이 생긴 경계를 한국어로 설명하세요.")
     seen = checked_rows(value, rows, files)
     touched = value.get("owns_touched")
     if not isinstance(touched, list) or not all(map(engine.relative, touched)):
-        raise ValueError("owns_touched에 변경한 파일의 상대 경로를 적어 주세요.")
-    if root == engine.FINAL and any(seen.get(k) != "ok" for k, row in rows.items()
-                                    if not episodes or not row.get("episode") or row["episode"] in episodes):
-        raise ValueError("final-verify 전에 모든 상류 단계를 확인하세요.")
-    verify_scope(value, root, rows, seen, touched, changed, final)
+        raise ProtocolRefusal("owns_touched에 변경한 파일의 상대 경로를 적어 주세요.")
+    if root == engine.FINAL and (missing := _missing_final_nodes(rows, seen, episodes)):
+        raise ProtocolRefusal(f"final-verify 전에 모든 상류 단계를 확인하세요. (미확인: {_sample_paths(missing)})")
+    verify_scope(value, root, rows, seen, touched, changed, final, anchor=anchor)
     return value
 
 
-def check(spec, final, value, touched):
+def check(spec, final, value, touched, *, anchor=""):
     o = spec["oneshot"]
     if not value:
-        raise ValueError("단계 미지정 증상에 oneshot-diagnosis 블록이 필요합니다.")
+        raise ProtocolRefusal("단계 미지정 증상에 oneshot-diagnosis 블록이 필요합니다.")
     rows = {r["id"]: r for r in nodes(spec, o["built_head"])}
     _, files = evidence(spec)
-    validate(value, rows, files, final, touched, target_episodes(o))
+    validate(value, rows, files, final, touched, target_episodes(o), anchor=anchor)
     fields = {"last_diagnosis": value}
     last = latest(o)
     for key in ("measures", "cut_measures", "told"):
@@ -191,14 +237,30 @@ def check(spec, final, value, touched):
     return fields
 
 
-def verify_scope(value, root, rows, seen, touched, changed, final):
+def verify_scope(value, root, rows, seen, touched, changed, final, *, anchor=""):
     if value["ambiguous"]:
         question = question_block(final)
         candidates = [node for node in seen if re.search(r"(?<![\w-])" + re.escape(node) + r"(?![\w-])", question)]
-        if changed or touched or len(candidates) < 2 or "done-report" in final:
-            raise ValueError("경합하는 두 후보와 근거를 제시하고 변경 없이 choices로 질문하세요.")
+        reasons = []
+        if changed or touched:
+            reasons.append(f"변경 파일 있음: {_sample_paths(sorted(set(changed) | set(touched)))}")
+        if len(candidates) < 2:
+            reasons.append(f"후보 2개 미만 ({len(candidates)}개)")
+        if "done-report" in final:
+            reasons.append("done-report 포함됨")
+        if reasons:
+            raise ProtocolRefusal(f"경합하는 두 후보와 근거를 제시하고 변경 없이 choices로 질문하세요. ({'; '.join(reasons)})")
     elif set(changed) != set(touched):
-        raise ValueError("owns_touched에 실제 변경 파일을 기록하세요.")
+        parts = []
+        if anchor:
+            parts.append(f"기준 {anchor[:12]}..HEAD")
+        missing = sorted(set(changed) - set(touched))
+        extra = sorted(set(touched) - set(changed))
+        if missing:
+            parts.append(f"누락: {_sample_paths(missing, limit=10)}")
+        if extra:
+            parts.append(f"실제 변경 아님: {_sample_paths(extra, limit=10)}")
+        raise ProtocolRefusal(f"owns_touched에 실제 변경 파일을 기록하세요. ({'; '.join(parts)})")
     elif root != engine.FINAL:
         if seen.get(root) != "fault":
-            raise ValueError("원인 단계의 결함 근거가 필요합니다.")
+            raise ProtocolRefusal(f"원인 단계({root})의 결함 근거가 필요합니다.")

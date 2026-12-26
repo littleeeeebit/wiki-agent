@@ -1301,11 +1301,11 @@ def test_a_failure_at_the_round_cap_goes_to_the_build_agent_when_the_owner_start
     assert o()["measure_fails"] == 1 and len(o()["measure_fails_seen"]) == 1
     oneshot_spec.saved("budget", oneshot={"measure_fails": oneshot_review.cap() - 1, "fix": None, "working": None})
     begun = []
-    with patch.object(oneshot_research, "begin", lambda repo, check: begun.append(check(o()))):
+    with patch.object(oneshot_research, "begin", lambda repo, check, **kw: begun.append(check(o()))):
         measure.measure("budget", "owner")   # the same failure at the cap: its cause researched, never parked
     assert begun and o()["working"] == "research" and not o().get("stopped")
-    assert o()["research"]["auto"]["kind"] == "measure" and "total_ok" in o()["research"]["direction"]
-    oneshot_spec.saved("budget", oneshot={"research": {**o()["research"], "state": "done", "rounds": [
+    assert o()["auto_research"]["auto"]["kind"] == "measure" and "total_ok" in o()["auto_research"]["direction"]
+    oneshot_spec.saved("budget", oneshot={"auto_research": {**o()["auto_research"], "state": "done", "rounds": [
         {"n": 1, "word": "원인: 주소가 방송이 아니다"}]}})
     with patch.object(measure.oneshot_build, "send", lambda *a: sent.append(a)):
         oneshot_escalate.resumed("budget")   # the answer goes to the build, the count started again

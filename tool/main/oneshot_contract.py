@@ -7,6 +7,9 @@ from .oneshot_measurement_evidence import deferred, deferred_of, owned_tests
 from .oneshot_names import named   # re-exported: callers of the contract still ask `oneshot_contract.named`
 
 
+from .oneshot_refusal import ProtocolRefusal, ProtocolWhy  # noqa: F401 — re-exported for callers
+
+
 class Remeasure(str):
     """The accepted candidate has changed since the owner approved its measurement."""
 
@@ -16,8 +19,9 @@ def reported(spec: dict, final: str) -> str:
     from . import specs
     report = next((b for b in specs.blocks(final)[1] if b["name"] == "done-report"), None)
     if report is None or "error" in report or not specs.valid(report.get("value")):
-        return "완료 보고(`done-report`)가 없거나 형식이 틀렸다 — 항목마다 item 과 pass 를 적는다"
-    return specs.shortfall(report["value"], spec) or ""
+        return ProtocolWhy("완료 보고(`done-report`)가 없거나 형식이 틀렸다 — 항목마다 item 과 pass 를 적는다")
+    shortfall = specs.shortfall(report["value"], spec)
+    return ProtocolWhy(shortfall) if shortfall else ""
 
 
 def candidate_changed(path, measured: str, candidate: str) -> bool:
