@@ -428,7 +428,7 @@ def escalated(repo: Path, path: Path, run, spec: dict, final: str):
         if refused := oneshot_owner_data.after_author(path, run, spec, final):
             return refused[0]
         entry["preflight"] = check
-        specs.note(run, f"명세 변경 전 고정 검사 {check['cases']}개 실행 · 실패한 항목 {check['failed']}")
+        specs.note(run, oneshot_preflight.summary(check))
         if run.halt.is_set():
             return stopped(spec, run, [*past, {**entry, "answer": {"kind": "stopped"}}])
         if why := oneshot_preflight.redirect(check, value):

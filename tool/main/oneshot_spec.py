@@ -117,8 +117,11 @@ def lane_view(spec: dict, sid: str) -> dict:
     """Project the slice's branch and worktree together for build turns and server checks."""
 
     view = oneshot_slice.view(spec, sid)
-    return {**spec, "worktree": view.get("worktree") or spec.get("worktree"),
-            "branch": view.get("branch") or spec.get("branch"), "base": "main", "oneshot": view}
+    scoped = {**spec, "worktree": view.get("worktree") or spec.get("worktree"),
+              "branch": view.get("branch") or spec.get("branch"), "base": "main", "oneshot": view}
+    if (done := oneshot_slice.report_items(spec, view)) is not None:
+        scoped["done"] = done
+    return scoped
 
 
 def raw(repo: str) -> dict:
@@ -143,6 +146,9 @@ def saved(repo: str, **fields) -> dict:
         is_slice = bool(sid and sid != oneshot_slice.SCREEN and oneshot_slice.find(spec, sid))
         rest = changes
         if is_slice:
+            # Only the first pin initializes product conditions. A parallel lane may have read an empty list.
+            if spec.get("done"):
+                fields.pop("done", None)
             mine, rest = oneshot_slice.split(changes)
             if "built_head" in mine:
                 mine["head"] = mine.pop("built_head")

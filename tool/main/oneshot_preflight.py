@@ -27,6 +27,12 @@ def future_modules(o):
             for key in (m["id"], m.get("name")) if key}
 
 
+def summary(check):
+    pending = sorted(set(check.get("after_measure", {})) - set(check["failed"]))
+    return (f"명세 변경 전 고정 검사 {check['cases']}개 확인 · 실패한 항목 {check['failed']}"
+            + (f" · 실측 후 검사 {', '.join(pending)}" if pending else ""))
+
+
 def misplaced(check, ids):
     if not check.get("allocation") or check.get("slice") not in check["allocation"]:
         return []
@@ -47,12 +53,17 @@ def redirect(check, escalation):
     if later := {key: future[key] for key in re.findall(r"\w+", target) if key in future}:
         return (f"These project modules belong to other slices: {later}. Keep their contracts and tests with "
                 "their owners. Remove the premature call from this path and verify the current slice independently.")
-    if later := misplaced(check, targets):
+    # Episode pins require evidence here without transferring ownership of the test definition.
+    if later := misplaced(check, set(targets) - set(check.get("after_measure", {}))):
         return f"These checks belong outside this slice: {later}. Follow the server allocation {check['allocation']}."
     if set(targets).intersection(check.get("unavailable", [])):
         return ("The live dependency is unavailable. Reuse an installed runtime or declare just the missing input "
                 "in setup-manifest.json, start its service, then verify the same operation. Keep the assertions.")
     if targets and check and not set(targets).intersection(check["failed"]):
+        pending = {t: episode for t, episode in check.get("after_measure", {}).items() if t in targets}
+        if pending:
+            return (f"These pinned checks await real episode evidence in this slice: {pending}. "
+                    "The ordinary runner skipped them as required. Keep their assertions and timing.")
         return "The server reran the targeted cases successfully. Continue from that result."
     return ""
 

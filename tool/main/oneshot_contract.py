@@ -17,10 +17,22 @@ class Remeasure(str):
 def reported(spec: dict, final: str) -> str:
     """Empty when the answer's `done-report` meets every item of the spec's `done`, or why not."""
     from . import specs
-    report = next((b for b in specs.blocks(final)[1] if b["name"] == "done-report"), None)
+    reports = [b for b in specs.blocks(final)[1] if b["name"] == "done-report"]
+    done = oneshot_slice.report_items(spec, oneshot_slice.current(spec))
+    if done == []:
+        return ProtocolWhy("현재 조각의 게이트 또는 담당 요구사항을 확인할 수 없어 완료 보고를 판정하지 않는다")
+    report = reports[0] if reports else None
     if report is None or "error" in report or not specs.valid(report.get("value")):
         return ProtocolWhy("완료 보고(`done-report`)가 없거나 형식이 틀렸다 — 항목마다 item 과 pass 를 적는다")
-    shortfall = specs.shortfall(report["value"], spec)
+    items = report["value"]
+    if done is not None:
+        if len(reports) > 1:
+            return ProtocolWhy("현재 조각의 완료 보고는 한 번만 제출한다")
+        spec = {**spec, "done": done}
+        if sorted(i["item"].strip() for i in items) != sorted(d.strip() for d in done):
+            return ProtocolWhy("현재 조각의 게이트와 담당 완료 조건만 한 번씩 그대로 보고한다. 필요한 항목:\n"
+                               + "\n".join(done))
+    shortfall = specs.shortfall(items, spec)
     return ProtocolWhy(shortfall) if shortfall else ""
 
 

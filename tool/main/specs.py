@@ -1338,6 +1338,8 @@ def system(path: Path) -> str:
     spec = owner(path)
     if spec is None:
         return ""
+    if (done := oneshot_slice.report_items(spec, oneshot_slice.by_tree(spec, path))) is not None:
+        spec = {**spec, "done": done}
     # The task, the documents' order and the stop conditions come before every rule (`handoff`).
     return handoff.text(path, spec) + SPEC_PROMPT.rstrip() + "\n\n" + brief(spec) + spec_note(spec) + refactor_run.prompt(spec)
 
