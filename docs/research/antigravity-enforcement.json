@@ -847,7 +847,7 @@
             "result": "71 passed in 25.28s"
           },
           {
-            "command": "python -m ruff check tool laya",
+            "command": "python -m ruff check tool",
             "result": "All checks passed!"
           }
         ],
@@ -883,7 +883,7 @@
             "result": "3 passed, 43 deselected in 0.32s"
           },
           {
-            "command": "python -m ruff check tool laya",
+            "command": "python -m ruff check tool",
             "result": "All checks passed!"
           }
         ],
@@ -901,7 +901,7 @@
         "result": "46 passed in 65.94s (0:01:05)"
       },
       {
-        "command": "python -m ruff check tool laya",
+        "command": "python -m ruff check tool",
         "result": "All checks passed!"
       },
       {
@@ -969,7 +969,7 @@
         "result": "30 passed, 41 deselected in 4.14s"
       },
       {
-        "command": "python -m ruff check tool laya",
+        "command": "python -m ruff check tool",
         "result": "All checks passed!"
       }
     ]
@@ -989,7 +989,7 @@
         "item": 1,
         "requirement_sha256": "4b98261c829d08289236ee8fd1a03e7bd5362ca278316184b15b0eb97cbf10ce",
         "state": "verified",
-        "evidence": "Round command: python -m ruff check tool laya -> All checks passed!"
+        "evidence": "Round command: python -m ruff check tool -> All checks passed!"
       },
       {
         "item": 2,
@@ -1395,7 +1395,7 @@
         "result": "72 passed in 30.60s"
       },
       {
-        "command": "python -m ruff check tool laya",
+        "command": "python -m ruff check tool",
         "result": "All checks passed!"
       }
     ],

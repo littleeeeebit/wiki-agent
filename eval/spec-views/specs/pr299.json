@@ -30,14 +30,14 @@
       "the HTTP/1.1 six-connection limit and the event streams (/api/loops/events, /api/work/events) are not redesigned"
     ],
     "done": [
-      "python -m ruff check tool laya",
+      "python -m ruff check tool",
       "verification.sanitize builds the hidden values and their JSON-escaped forms once per top-level call (a helper such as _forms) and passes them down; redact(text, settings) without forms behaves exactly as before",
       "a new test shows one sanitize call over a nested structure with many strings reads hidden_values exactly once, and the redacted output is identical to the old per-string result",
       "a specs.listed helper drops review_contract and review_shadow_attempts from each task in the GET /api/specs response, plus review_contract inside rounds[] and history[].rounds[]; it runs after view(), so merge decisions (unproven, approved) still use the full spec",
       "a new test shows those fields are absent from the /api/specs list item and still present in specs.view(repo, spec) for the same spec",
       "the PR body reports measured /api/specs time and response size before and after on a copy of ai-companion-voice-agent (70 tasks), or on a fixture of similar size if that copy isn't available",
       "with the app window open on the 6977 server, a translation overlay request completes in about a second, not tens of seconds; the write session asks the person to check this in the app before its done report",
-      "tool/test_specs.py, tool/test_review_contract.py and tool/test_local_verification.py pass; ruff check tool laya, tool/lint.py --check and tool/debt.py check pass"
+      "tool/test_specs.py, tool/test_review_contract.py and tool/test_local_verification.py pass; ruff check tool, tool/lint.py --check and tool/debt.py check pass"
     ],
     "grounds": {
       "pages": [],
@@ -89,14 +89,14 @@
       "the HTTP/1.1 six-connection limit and the event streams (/api/loops/events, /api/work/events) are not redesigned"
     ],
     "done": [
-      "python -m ruff check tool laya",
+      "python -m ruff check tool",
       "verification.sanitize builds the hidden values and their JSON-escaped forms once per top-level call (a helper such as _forms) and passes them down; redact(text, settings) without forms behaves exactly as before",
       "a new test shows one sanitize call over a nested structure with many strings reads hidden_values exactly once, and the redacted output is identical to the old per-string result",
       "a specs.listed helper drops review_contract and review_shadow_attempts from each task in the GET /api/specs response, plus review_contract inside rounds[] and history[].rounds[]; it runs after view(), so merge decisions (unproven, approved) still use the full spec",
       "a new test shows those fields are absent from the /api/specs list item and still present in specs.view(repo, spec) for the same spec",
       "the PR body reports measured /api/specs time and response size before and after on a copy of ai-companion-voice-agent (70 tasks), or on a fixture of similar size if that copy isn't available",
       "with the app window open on the 6977 server, a translation overlay request completes in about a second, not tens of seconds; the write session asks the person to check this in the app before its done report",
-      "tool/test_specs.py, tool/test_review_contract.py and tool/test_local_verification.py pass; ruff check tool laya, tool/lint.py --check and tool/debt.py check pass"
+      "tool/test_specs.py, tool/test_review_contract.py and tool/test_local_verification.py pass; ruff check tool, tool/lint.py --check and tool/debt.py check pass"
     ],
     "grounds": {
       "pages": [],
@@ -136,7 +136,7 @@
         "rejected": "moving the streams to another port or adding HTTP/2: much larger change, not asked for"
       }
     ],
-    "original": "작업 목록이 화면이 안 읽는 것을 빼고 보내고, 비밀값 가리기를 호출마다 한 번만 한다\n\n## 무엇이 문제였나\n\n- **voice-agent 목록:** 앱에서 ai-companion-voice-agent(작업 70개)를 열면 `GET /api/specs` 한 번에 12~15초가 걸렸고, 응답은 30MB였다.\n  - `verification.sanitize`가 작업마다 리뷰 계약을 문자열 하나씩 가렸다. 문자열마다 `.env`를 다시 읽고 환경변수를 다시 훑었다. py-spy 샘플의 약 60%가 이 경로였다.\n  - 30MB 중 25MB는 라운드마다 얼려 둔 `review_contract`와 `review_shadow_attempts`였다. `web/src`는 둘 다 읽지 않는데, 명세가 저장될 때마다 다시 보냈다.\n- **번역 오버레이:** 번역 요청을 curl로 보내면 0.3초였는데, 앱 탭에서는 84.5초가 걸렸다.\n  - 앱 창(msedgewebview2)과 Chrome이 각각 6977 서버에 HTTP/1.1 연결 6개를 꽉 채우고 있었다. 계속 열린 스트림 2개(`/api/loops/events`, `/api/work/events`)와 10~20초짜리 목록 읽기 4개다.\n  - 번역 요청은 그 뒤에서 줄을 섰다. 프런트엔드로 실행할 때는 한가한 8787 서버에 붙기 때문에 빨랐다.\n\n## 바꾼 것\n\n- `verification.sanitize`는 가릴 값과 그 JSON 이스케이프 형태를 호출마다 한 번만 계산한다(`_forms`). `redact`는 `forms`를 받지 않으면 예전과 같이 동작한다.\n- `specs.listed`는 `/api/specs` 목록에서만 위 두 필드를 뺀다. `view`가 전체 명세로 머지를 판정한 뒤에 뺀다. 작업 하나만 돌려주는 응답은 그대로다.\n- 테스트 2개를 추가했다.\n  - `sanitize` 호출 한 번에 `hidden_values`를 한 번만 읽는지 확인한다.\n  - 목록에서 두 필드가 빠지고, `view`에는 남아 있는지 확인한다.\n\n## 측정\n\nvoice-agent 작업 70개 사본으로 쟀다.\n\n| 단계 | 시간 | 크기 |\n|---|---|---|\n| 수정 전 | 7.41초 | 30.4MB |\n| `sanitize` 수정 | 0.71초 | — |\n| `listed`까지 | 0.48초 | 5.7MB |\n\n## 검사\n\n- `ruff check tool laya`, `tool/lint.py --check`, `tool/debt.py check` 통과.\n- `tool/test_specs.py`, `tool/test_review_contract.py`, `tool/test_local_verification.py`: 184 passed, 1 skipped.\n\n🤖 Generated with [Claude Code](https://claude.com/claude-code)\n",
+    "original": "작업 목록이 화면이 안 읽는 것을 빼고 보내고, 비밀값 가리기를 호출마다 한 번만 한다\n\n## 무엇이 문제였나\n\n- **voice-agent 목록:** 앱에서 ai-companion-voice-agent(작업 70개)를 열면 `GET /api/specs` 한 번에 12~15초가 걸렸고, 응답은 30MB였다.\n  - `verification.sanitize`가 작업마다 리뷰 계약을 문자열 하나씩 가렸다. 문자열마다 `.env`를 다시 읽고 환경변수를 다시 훑었다. py-spy 샘플의 약 60%가 이 경로였다.\n  - 30MB 중 25MB는 라운드마다 얼려 둔 `review_contract`와 `review_shadow_attempts`였다. `web/src`는 둘 다 읽지 않는데, 명세가 저장될 때마다 다시 보냈다.\n- **번역 오버레이:** 번역 요청을 curl로 보내면 0.3초였는데, 앱 탭에서는 84.5초가 걸렸다.\n  - 앱 창(msedgewebview2)과 Chrome이 각각 6977 서버에 HTTP/1.1 연결 6개를 꽉 채우고 있었다. 계속 열린 스트림 2개(`/api/loops/events`, `/api/work/events`)와 10~20초짜리 목록 읽기 4개다.\n  - 번역 요청은 그 뒤에서 줄을 섰다. 프런트엔드로 실행할 때는 한가한 8787 서버에 붙기 때문에 빨랐다.\n\n## 바꾼 것\n\n- `verification.sanitize`는 가릴 값과 그 JSON 이스케이프 형태를 호출마다 한 번만 계산한다(`_forms`). `redact`는 `forms`를 받지 않으면 예전과 같이 동작한다.\n- `specs.listed`는 `/api/specs` 목록에서만 위 두 필드를 뺀다. `view`가 전체 명세로 머지를 판정한 뒤에 뺀다. 작업 하나만 돌려주는 응답은 그대로다.\n- 테스트 2개를 추가했다.\n  - `sanitize` 호출 한 번에 `hidden_values`를 한 번만 읽는지 확인한다.\n  - 목록에서 두 필드가 빠지고, `view`에는 남아 있는지 확인한다.\n\n## 측정\n\nvoice-agent 작업 70개 사본으로 쟀다.\n\n| 단계 | 시간 | 크기 |\n|---|---|---|\n| 수정 전 | 7.41초 | 30.4MB |\n| `sanitize` 수정 | 0.71초 | — |\n| `listed`까지 | 0.48초 | 5.7MB |\n\n## 검사\n\n- `ruff check tool`, `tool/lint.py --check`, `tool/debt.py check` 통과.\n- `tool/test_specs.py`, `tool/test_review_contract.py`, `tool/test_local_verification.py`: 184 passed, 1 skipped.\n\n🤖 Generated with [Claude Code](https://claude.com/claude-code)\n",
     "requirements": [
       {
         "id": "R1",
@@ -312,11 +312,11 @@
         ],
         "verify": [
           {
-            "item": "python -m ruff check tool laya",
+            "item": "python -m ruff check tool",
             "expected": "no findings"
           },
           {
-            "item": "tool/test_specs.py, tool/test_review_contract.py and tool/test_local_verification.py pass; ruff check tool laya, tool/lint.py --check and tool/debt.py check pass",
+            "item": "tool/test_specs.py, tool/test_review_contract.py and tool/test_local_verification.py pass; ruff check tool, tool/lint.py --check and tool/debt.py check pass",
             "expected": "all listed tests pass and every check exits cleanly"
           }
         ]

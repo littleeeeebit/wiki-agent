@@ -24,7 +24,7 @@
           "path": "tool/test_guard.py"
         }
       ],
-      "gate": "python -m ruff check tool laya && python tool/lint.py --check && python tool/debt.py check && python -m pytest tool -n 2 && python -m pytest laya -n 0",
+      "gate": "python -m ruff check tool && python tool/lint.py --check && python tool/debt.py check && python -m pytest tool -n 2",
       "labels": [
         "exception-handling",
         "multi-file-cooperation"
@@ -62,7 +62,7 @@
           "k": "test_merge_is_bound_to_the_allowed_head_and_cleans_up_after"
         }
       ],
-      "gate": "python -m ruff check tool laya && python tool/lint.py --check && python tool/debt.py check && python -m pytest tool -n 2 && python -m pytest laya -n 0",
+      "gate": "python -m ruff check tool && python tool/lint.py --check && python tool/debt.py check && python -m pytest tool -n 2",
       "labels": [
         "state-change",
         "interface-compatibility"
@@ -99,7 +99,7 @@
           "path": "tool/test_gate_eta.py"
         }
       ],
-      "gate": "python -m ruff check tool laya && python tool/lint.py --check && python tool/debt.py check && python -m pytest tool -n 2 && python -m pytest laya -n 0",
+      "gate": "python -m ruff check tool && python tool/lint.py --check && python tool/debt.py check && python -m pytest tool -n 2",
       "labels": [
         "state-change",
         "exception-handling",

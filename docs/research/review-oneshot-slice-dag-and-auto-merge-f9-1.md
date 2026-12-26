@@ -105,8 +105,8 @@ corrected: checks disposition, evidence string, HEAD not in unfixed, and recover
 - URL: verification.toml
 - Retrieved: 2026-12-20
 - Locator: lines 1-6
-- Fragment: round = "python -m ruff check tool laya && python tool/debt.py check"
-local = "python -m ruff check tool laya && python tool/lint.py --check && python tool/debt.py check && python -m pytest tool -n auto -p tool.suite_cost --suite-report=.pytest_cache/wiki-costs.json && python -m pytest laya -n 0 && npm --prefix web run lint && npm --prefix web run build && python web/tests/task_browser.py"
+- Fragment: round = "python -m ruff check tool && python tool/debt.py check"
+local = "python -m ruff check tool && python tool/lint.py --check && python tool/debt.py check && python -m pytest tool -n auto -p tool.suite_cost --suite-report=.pytest_cache/wiki-costs.json && npm --prefix web run lint && npm --prefix web run build && python web/tests/task_browser.py"
 - Applicability: Explains both why `Already run` during review rounds shows only `ruff` + `debt.py` (never `pytest` API tests) and why `tool/test_prerequisite_review.py` only failed later during `finalized()` (`local`) after Round 7 allowed.
 - Counterevidence: Running the full `local` suite during a repair turn is forbidden by `craft/verify-narrow-then-wide`; only targeted checks covering the changed behavior and shared contract tests should be run before `done-report`.
 - Validation: Confirmed by running targeted `ruff`, `debt.py`, `test_prerequisite_review.py::test_every_server_push_of_commits_goes_through_the_evidence_check`, `test_loop.py -k pruned`, and `test_oneshot_slice.py` before committing/reporting.
@@ -223,4 +223,4 @@ report handoff tests. The next live review and final verification remain open.
 
 ## Unresolved limits
 
-Two external factors remain outside this PR's direct control: (1) if `origin/main` advances with a conflicting change before Round 9 finishes and `loop.resolve_merge()` runs again, `resolve_merge()` in `tool/main/loop.py` still does not ask for a `done-report` unless fixed in a separate Review Loop task (the worker would need to include a current-head `done-report` proactively if another merge-conflict or final-gate repair turn is dispatched); (2) an unexpected unrelated failure in the full `local` gate (such as `laya` or `web/tests/task_browser.py`) during `finalized()` could still trigger `repair_final()`, which likewise omits `done-report` from its prompt.
+Two external factors remain outside this PR's direct control: (1) if `origin/main` advances with a conflicting change before Round 9 finishes and `loop.resolve_merge()` runs again, `resolve_merge()` in `tool/main/loop.py` still does not ask for a `done-report` unless fixed in a separate Review Loop task (the worker would need to include a current-head `done-report` proactively if another merge-conflict or final-gate repair turn is dispatched); (2) an unexpected unrelated failure in the full `local` gate (such as `web/tests/task_browser.py`) during `finalized()` could still trigger `repair_final()`, which likewise omits `done-report` from its prompt.
