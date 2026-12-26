@@ -145,6 +145,52 @@ applies to automatic fallback and recovery. The server supplies task context
 and strips marked profile blocks before clipping history for a handoff.
 An effort change within the same provider and profile can resume the thread.
 
+## Reasoning tiers and leaf turns
+
+`tool/main/subagent_tiers.py` separates T0 deterministic code and checks,
+T1 narrow work at reduced effort or on a fast model, and T2 coordination
+and deeper analysis. Each main role has its own closed set of assignments.
+
+| Main role | T1 | T2 |
+| --- | --- | --- |
+| Spec | `scout`, `intake_extract` | `deep_researcher` |
+| Build | `mechanical_finisher` | `fresh_debugger` |
+| Review | `facet_screener` | `domain_auditor` |
+| UI | `fast` | `main` |
+| Refactor | `local` (L0, L1) | `structural` (L2, L3) |
+
+Code alone starts a leaf. The work queue gives a separate test cleanup
+request and each PR summary request to the build finisher. A second
+consecutive failure of the same gate command or registered check, with
+the same failing test IDs when available, starts one debugger. It receives
+the spec and a bounded failure diagnostic in a
+fresh conversation on the same checkout. A different failure or a pass
+breaks the streak. A third identical failure stays with the coordinator.
+The ordinary gate, approval and publication checks still apply.
+
+The coordinator retains its session and model selection. Each leaf opens
+its own `ChatSession` with the normal model overlay, shares cancellation
+with its owner and closes at the end of one turn, including on error.
+The budget permits one turn of at most 600 seconds or the caller's shorter
+deadline. A leaf cannot start another leaf. Refactor proposals use the
+worker model with effort selected by level. If no lower effort is available,
+the configured effort stands. `ui_roles.tier_for` describes the resolved
+slot, including the existing fallback to main when fast is unset.
+
+The server reserves a build leaf's session ID before announcing its turn. The
+change feed, the running turn in the work log and all events through the
+gate use that ID. Approval replies go only to the active child. The
+work log keeps the coordinator's ID for its session rules.
+
+Codex leaves disable native delegation even with write access. If Codex
+reports delegation as permanently enabled, a leaf can start only when
+the isolated command supports a separate switch to prevent delegation.
+
+Spec and review assignments describe available choices only. The
+[shadow router](jev-maintenance.md#subagent-shadow-observations) records
+predictions separately from execution. It never changes a session's
+tools, the model picker, UI actions or guards.
+
 ## Processes and state
 
 | Process | Started by | State it owns |

@@ -198,7 +198,7 @@ def prepare(repo: Path, scope: str, name: str, step: dict, role: dict, limits: d
         "commands": {"propose": host, "critic": host,
                      "evaluate": [sys.executable, str(HERE / "improvement_evaluate.py"), "--tasks", str(manifest)]},
         "controller_files": [str(spec), str(manifest), str(HERE / "refactor_profile.py"), str(HERE / "debt.py"),
-                             str(HERE / "debt_ast.py"), str(HERE / "main/gate_tail.py"),
+                             str(HERE / "debt_ast.py"), str(HERE / "main/gate_tail.py"), str(HERE / "main/subagent_tiers.py"),
                              *(str(repo / t) for t in step["tests"])],
     }
     path = folder / "experiment.json"

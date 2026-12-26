@@ -23,6 +23,7 @@ class Journal:
         self.file.parent.mkdir(parents=True, exist_ok=True)
         self.stream = self.file.open("x", encoding="utf-8", newline="\n")
         self.synced = time.monotonic()
+        self.leaf = fields.get("leaf")
         self.resume = None
         try:
             self.write({"log": log.name, "path": str(path), "turn": turn, "started_at": time.time(), **fields}, True)
@@ -46,11 +47,14 @@ class Journal:
         if kind == "approval" and Veil.question(meta):
             keep.add("input")
         if kind == "done":
-            keep.update(("model", "actual_model", "session_id", "tokens", "cost_usd", "ms", "error"))
+            keep.update(("model", "actual_model", "tokens", "cost_usd", "ms", "error"))
+            if not self.leaf:
+                keep.add("session_id")
         row = {"kind": kind, "text": payload.get("text", ""), "ts": payload["ts"],
                "meta": {k: v for k, v in meta.items() if k in keep}}
         # The event's session_id belongs to the UI. Only the provider's thread can resume a cut first turn.
-        thread = None if getattr(chat, "isolated", False) else getattr(chat, "session_id", None)
+        # A leaf's progress survives a restart, but its disposable thread must never replace the coordinator.
+        thread = None if self.leaf or getattr(chat, "isolated", False) else getattr(chat, "session_id", None)
         model = getattr(chat, "model", None) or deepseek.CLAUDE_DEFAULT
         if kind == "done" or (thread, model) != self.resume:
             self.resume = thread, model

@@ -17,6 +17,7 @@ execution. Nothing here changes that.
 | Enough evidence, or which repair | `Flow.repaired` | `REPAIR_ORDER`, rounds (`retrieval.MAX_ROUNDS`), the call reserve |
 | Explicit claim-verification checks | `Grounding` in the same file, `tool/decision/claims.py` | Span checks, accepted claims; callers opt in with `verify_claims=True` |
 | Agent actions (`work.start`, `specs.check`, `loop.fix`, …) | `tool/main/decisions.py` | `OPERATIONS`, authorization, staleness keys |
+| `subagent.depth` and `subagent.leaf` | `tool/main/subagent_router.py` | Shadow only. Code owns all tier and leaf dispatch. |
 
 `GET /api/jev` reports the live settings and `decisions.coverage()`: every
 decision point with its owner (Jev, code, a generative role or the host), the
@@ -31,6 +32,38 @@ passes the proposal as `prepare(cause=...)`: the route request leaves out
 "retrieve or not", still asks sources, analysis and the question's parts, and
 the transition's reason is `retrieval_required_by_action`. An answer's return
 to retrieval (`require=True`) skips the same question.
+
+## Subagent shadow observations
+
+At ordinary work start and on a person's follow-up, `main.decisions`
+offers the task goal or prompt to the observer. It skips oneshot tasks
+and server-directed follow-ups. Even in active mode these two points
+only log predictions. No host fallback, execution proposal or change to
+the live prompt, tools or selected model follows a prediction.
+
+With Jev enabled and a Gemini key available, one `gemini-decision-2`
+request asks about T1 versus T2 and a single assignment from the current
+[role catalog](architecture.md#reasoning-tiers-and-leaf-turns) or none.
+Each question binds its rubrics to neutral IDs starting at `opt_a`.
+Bindings rotate by turn and are recorded with each answer for replay.
+The observer masks secrets, normalizes up to 4,000 characters and shares
+a deadline of at most 15 seconds across preparation and transport.
+Stopping the turn cancels the observation. The work thread joins it
+after releasing the checkout.
+
+`raw/actions/<repo>/<spec>.jsonl` holds the two predictions, bindings,
+confidence, usage, policy and failure status. Their call ID is shared.
+The task summary attributes the request to both points and counts it once
+in decision and joined totals. The prompt digest covers both questions
+and every role's rubrics. Only `eval/jev/subagent-policy.json` binds this
+digest and model. An empty fit reports `subagent_policy_unfitted`.
+Missing or mismatched policies stay provisional with a problem in
+`/api/jev` and the records. Calibrate against labelled shadow observations
+before considering activation. A fitted policy alone cannot enable dispatch.
+
+To stop these requests, turn Jev off for new turns or remove the Gemini
+key. The former also stops other Jev requests and the latter affects other
+Gemini decisions. The deterministic tier rules continue in either case.
 
 ## Answer publication
 

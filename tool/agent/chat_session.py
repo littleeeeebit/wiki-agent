@@ -208,6 +208,7 @@ class ChatSession(AntigravitySession, DeepSeekSession):
     READ_PROFILE = read_tools.PROFILE
     VERIFICATION_PROFILE = "cloud-verification-v1"
     VERIFICATION_TOOLS = "Bash,Read,Glob,Grep,Edit,Write"
+    _CODEX_DELEGATION = ("multi_agent", "multi_agent_v2")
 
     def __init__(self, repo: Path, tools: str = READ_TOOLS,
                  system: str = "", model: str | None = deepseek.CLAUDE_DEFAULT,
@@ -253,6 +254,7 @@ class ChatSession(AntigravitySession, DeepSeekSession):
         self.tools = self.VERIFICATION_TOOLS if self.verification is not None else WRITE_TOOLS if write else tools
         self.id = uuid.uuid4().hex
         self.parent_id = parent_id
+        self.leaf_depth = 0
         # The CLI's login is whatever its environment points at (`CODEX_HOME`,
         # Claude's config). Held from here, so a restart or a `--resume` goes
         # on as the same account even if the server's environment changed.
@@ -528,10 +530,19 @@ class ChatSession(AntigravitySession, DeepSeekSession):
         cmd += self._claude_options()
         return cmd
 
-    def _codex_command(self) -> list[str]:
-        cli = cli_command("codex")
+    def _codex_capabilities(self, cli: list[str]) -> codex_cli.Capabilities:
         caps = codex_cli.capabilities(cli)
         self._cached_caps = caps.cached
+        # Only exec can enforce the limit independently of the feature switches.
+        if self.leaf_depth and (self.app or "--no-subagents" not in caps.flags):
+            for feature in self._CODEX_DELEGATION:
+                if caps.catalogue.get(feature) == ("removed", True):
+                    raise ValueError(f"Codex 기능을 끌 수 없다: {feature}")
+        return caps
+
+    def _codex_command(self) -> list[str]:
+        cli = cli_command("codex")
+        caps = self._codex_capabilities(cli)
         self.model_name = self.model.removeprefix("codex:")
         if not self.app:
             cmd = [*cli, "exec", "--model", self.model_name,
@@ -548,8 +559,8 @@ class ChatSession(AntigravitySession, DeepSeekSession):
 
         # Approval, sandbox and tier are set on both thread/start and thread/resume.
         cmd = [*cli, "app-server", *caps.features("--disable", "default_mode_request_user_input")]
-        if not self.write:
-            cmd += caps.features("--disable", "multi_agent", "multi_agent_v2")
+        if not self.write or self.leaf_depth:
+            cmd += caps.features("--disable", *self._CODEX_DELEGATION)
         if self.source_only or self.verification is not None:
             cmd += caps.features("--disable", "apps", "plugins", "memories")
             if self.source_only:

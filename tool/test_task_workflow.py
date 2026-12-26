@@ -246,7 +246,8 @@ def test_spec_update_without_done_report_asks_for_one_then_stops_with_a_fault(re
         started(web, sid)
         saved = until(lambda: (s := specs.load(repo.name, sid)).get("pr") and s)
         assert saved["rev"] == 2 and saved["pr"]["number"] == 7 and not saved["report_asked"]
-        assert "revision 2" in work._sessions[str(repo)].heard[-2]   # then the PR text's turn
+        assert "revision 2" in work._sessions[str(repo)].heard[-1]
+        assert Worker.made[-1].parent_id == work._sessions[str(repo)].id
         Worker.replies = ["```spec-update\n" + json.dumps({**change, "rev": 2}) + "\n```", "Still working"]
         specs.update(repo.name, sid, state="작업 중")
         settled(str(repo))

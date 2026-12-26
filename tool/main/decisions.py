@@ -35,12 +35,13 @@ from typing import Callable
 
 import decision
 import verify
+from common import errorlog
 from common.budget import ACTION, Budget
 from common.paths import RAW
 from session_state import run as git
 from wiki import adapter_path
 
-from . import knowledge, memory, omm_header, skill_tool_router, tracing
+from . import knowledge, memory, omm_header, skill_tool_router, subagent_router, subagent_tiers, tracing
 from .query import ROOT
 
 PROPOSAL = "action-proposal/1"
@@ -113,6 +114,11 @@ POINTS = {
                    "operations": ["select", "skip"], "baseline": "no optional tools appended",
                    "note": "closed optional tool/check/action catalog narrowed by local search, scored in one "
                            "bounded Noul call; never mutates top-level tools= or deterministic guards/buttons"},
+    "subagent.depth": {"entry": "main.decisions.start_turn / mid_session_context -> main.subagent_router.observe",
+                       "operations": list(subagent_router.DEPTH_OPTIONS), "baseline": "coordinator", "mode": "shadow"},
+    "subagent.leaf": {"entry": "main.decisions.start_turn / mid_session_context -> main.subagent_router.observe",
+                      "operations": [*sorted({k for leaves in subagent_tiers.CATALOG.values() for k in leaves}), "none"],
+                      "baseline": "none", "mode": "shadow"},
     "specs.check": {"entry": "main.work.run_turn -> main.specs.check -> main.specs._check",
                     "operations": ["summarize_result", "run_registered_check"], "baseline": "summarize_result"},
     "loop.fix": {"entry": "main.loop.step -> main.loop.told",
@@ -129,6 +135,9 @@ HOST = ("Tool selection inside a Claude or Codex session is the host's own plann
 # Jev question kinds it rests on — a point with none is not Jev's — and `policy` names which policy holds them.
 ADMITTED = "code: `admit` checks repository, spec revision, HEAD, session, expiry, the candidate and idempotency"
 OWNERS = [
+    *({"point": p, "owner": "code", "allowed_operations": [], "kinds": ("action",), "policy": "subagent",
+       "authority": "Gemini Decisions observes only. Code owns all tier and leaf dispatch."}
+      for p in subagent_router.PROMPTS),
     *({"point": p, "owner": "jev", "allowed_operations": [], "kinds": ("action",), "policy": "review-inspection-5",
        "authority": ("an explicit full required catalog is selected by code; optional choices remain Jev-owned; "
                      "code validates current-head registered flows; no uncertain optional fallback" if p == "review.selection"
@@ -224,7 +233,8 @@ def coverage(cfg: decision.Config | None = None) -> dict:
     from . import file_filter  # it imports this module
     held = {**made["policies"], "action": knowledge.fitted(policy(cfg), ("action",)),
             "files": knowledge.fitted(file_filter.policy(cfg), ("relevance",)),
-            "routing": knowledge.fitted(skill_tool_router.policy(cfg), ("relevance",))}
+            "routing": knowledge.fitted(skill_tool_router.policy(cfg), ("relevance",)),
+            "subagent": knowledge.fitted(subagent_router.policy(), ("action",))}
     items = []
     for o in OWNERS:
         pol = held.get(o["policy"]) or {}
@@ -233,7 +243,8 @@ def coverage(cfg: decision.Config | None = None) -> dict:
                       "authority": o["authority"], "policy_version": pol.get("version"), "decisions": kinds,
                       "provisional": "provisional" in kinds.values(), "covered": o.get("covered", True)})
     return {"prompt_version": VERSION, "operations": list(OPERATIONS), "points": POINTS, "outside": HOST,
-            "items": items, "manifest": {**made, "actions": VERSION}}
+            "items": items, "manifest": {**made, "actions": VERSION, "subagent": subagent_router.VERSION,
+                                         "policies": {**made["policies"], "subagent": held["subagent"]}}}
 
 
 def candidate(cid: str, operation: str, about: str, **args) -> dict:
@@ -514,15 +525,19 @@ def task_summary(log: tuple[str, str]) -> dict:
     return tracing.summarize_task(_rows(log))
 
 
+_summaries = threading.Lock()
+
+
 def write_summary(log: tuple[str, str]) -> dict:
     """Persist `raw/actions/<repo>/<spec>.summary.json` atomically without touching `specs.json`."""
 
-    summary = task_summary(log)
-    target = summary_file(log)
-    target.parent.mkdir(parents=True, exist_ok=True)
-    tmp = target.with_suffix(".summary.tmp")
-    tmp.write_text(json.dumps(summary, ensure_ascii=False, indent=1) + "\n", encoding="utf-8")
-    tmp.replace(target)
+    with _summaries:
+        summary = task_summary(log)
+        target = summary_file(log)
+        target.parent.mkdir(parents=True, exist_ok=True)
+        tmp = target.with_suffix(".summary.tmp")
+        tmp.write_text(json.dumps(summary, ensure_ascii=False, indent=1) + "\n", encoding="utf-8")
+        tmp.replace(target)
     return summary
 
 
@@ -573,6 +588,20 @@ def _gate_of(spec: dict | None) -> str:
     return str(done[0]) if done else ""
 
 
+def _observe(spec, run, cfg, prompt):
+    if spec.get("oneshot") or not prompt.strip():
+        return
+    log = (spec["repo"], spec["id"])
+    role = "refactor" if spec.get("refactor") else "build"
+
+    def append(row):
+        keep(log, row)
+        if row["point"] == subagent_router.LEAF:
+            write_summary(log)
+
+    subagent_router.observe(run, cfg, role, prompt, revision(spec), append)
+
+
 def mid_session_context(spec: dict | None, repo: Path | None, run, text: str) -> str:
     """Cache-safe mid-session skill/tool routing appended to user message text; never mutates `tools=` or `system=`."""
 
@@ -587,6 +616,8 @@ def mid_session_context(spec: dict | None, repo: Path | None, run, text: str) ->
         phase="mid-session", state_revision=revision(spec), keep=keep, note=note, run=run,
         normalize=normalized, transport=transport,
     )
+    if getattr(run, "person", False):
+        _observe(spec, run, cfg, text)
     return f"{text}{routed}"
 
 
@@ -624,7 +655,7 @@ def replay(record: dict) -> dict:
         decision.final({"answers": {"action": jev["answer"]}, "fallback": jev.get("fallback")}, "action")
     if jev["status"] in ("decided", "uncertain") and answer is not None \
             and decision.verdict(pol, "action", answer) == "yes":
-        picked = answer["choice"]
+        picked = record.get("bindings", {}).get(answer["choice"], answer["choice"])
     return {"predicted": picked, "matches": picked == record["predicted"]}
 
 
@@ -770,6 +801,7 @@ def start_turn(path: Path, run, text: str) -> tuple[str | None, str, str]:
         keep=keep, note=note, run=run, normalize=normalized, transport=transport,
     )
     text += routed
+    _observe(spec, run, pick.cfg, spec["goal"])
     if pick.operation == "retrieve_evidence":
         note(run, f"Jev · 근거를 먼저 모은다 ({how})")
         found, ids = gathered(pick, spec["goal"], repo,
@@ -848,6 +880,15 @@ def changed(path: Path, spec: dict) -> list[str]:
     return list(dict.fromkeys(line for line in out.splitlines() if line.strip()))[:MAX_FILES]
 
 
+def _check_record(spec, check, tail, moved):
+    if moved:
+        check["attempts"] = 0
+    elif not check["ok"]:
+        check["tail"] = errorlog.redact(tail)[-2000:]
+        check["attempts"] = subagent_tiers.attempts((spec.get("checks") or [None])[0], check)
+    return check
+
+
 def extra_check(repo: Path, path: Path, run, spec: dict) -> tuple[bool, str]:
     """After the gate passed: one more registered check when the choice picks
     one. `(go on, why not)`: a failed check, a stop or an occasion already
@@ -889,8 +930,8 @@ def extra_check(repo: Path, path: Path, run, spec: dict) -> tuple[bool, str]:
                       else "작업트리가 바뀌었다")
     ok = code == 0 and not moved
     pick.done("executed" if ok else "failed", check=name, code=code, cut=cut, moved=moved, tail=tail[-2000:])
-    specs.update(spec["repo"], spec["id"],
-                 checks=[{"name": name, "cmd": cmd, "ok": ok, "code": code, "head": gated, "ts": time.time()}])
+    check = {"name": name, "cmd": cmd, "ok": ok, "code": code, "head": gated, "ts": time.time()}
+    specs.update(spec["repo"], spec["id"], checks=[_check_record(spec, check, tail, moved)])
     if moved:
         return False, f"추가 확인 `{name}` 이 게이트가 본 것을 바꿨다 — {moved}. PR 을 올리지 않는다"
     if code != 0:

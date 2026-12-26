@@ -1,0 +1,10 @@
+created: 2026-12-26T21:39:03.171Z
+updated: 2026-12-26T21:39:03.496Z
+update_count: 2
+last_field: constraint
+kind: nested-class
+title: shadow-router
+children: []
+parentPath:
+  - workflows
+  - execution

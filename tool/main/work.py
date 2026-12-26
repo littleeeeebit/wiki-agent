@@ -36,7 +36,7 @@ from workspace import checkout, remove, worktrees
 
 # One lock with the wiki query's. A project switch reads every hold and
 # changes the project under it, so a hold can never land in between.
-from . import chat_attachments, decisions, memory, omm_header, query, runtime, work_journal
+from . import chat_attachments, decisions, memory, omm_header, query, runtime, subagent_tiers, work_journal
 from .query import (NO_MODEL, _lock, checked_cell, current_repo, hold, keep, project, remember_model, resumable,
                     sse, streaming, work_model)
 
@@ -781,6 +781,7 @@ class Run:
         self.diff_base: str | None = None
         self.report_at: dict | None = None
         self.routed = False
+        self.shadow: threading.Thread | None = None
         self.journal: work_journal.Journal | None = None
 
     def reply(self, text):
@@ -811,6 +812,49 @@ class Run:
             failed = any(e["kind"] == "error" or (e["kind"] == "done" and (e.get("meta") or {}).get("error")) for e in self.events)
             notice("에이전트 실행 실패" if failed else "에이전트 실행 완료",
                    Path(getattr(self.chat, "repo", getattr(self.chat, "path", "wiki-agent"))).name)
+
+
+class LeafRun(Run):
+    """A server follow-up borrows the checkout, never the coordinator's native conversation."""
+
+    def __init__(self, parent: Run, path: Path, name: str, system: str, *, write: bool):
+        super().__init__(parent.chat, task=True)
+        # The feed and reconnecting screens can see the turn before its thread opens the child.
+        self.parent_id, self.session_id = parent.chat.id, uuid.uuid4().hex
+        self.path, self.leaf, self.system, self.write = path, name, system, write
+        self.halt = parent.halt
+        self.routed = True
+
+    def put(self, payload: dict) -> None:
+        # Server errors and gate notes still belong to this stream after the coordinator returns.
+        if payload.get("session_id") == self.parent_id:
+            payload = {**payload, "session_id": self.session_id, "parent_id": self.parent_id}
+        super().put(payload)
+
+    def _open(self, leaf):
+        main = self.chat
+        role = {"model": getattr(main, "intended_model", None) or main.model,
+                "effort": getattr(main, "intended_effort", main.effort)}
+        options = {"env": main._spec_env} if getattr(main, "_spec_env", None) else {}
+        effort = subagent_tiers.effort(leaf, role, query.channels.known_efforts)
+        child = ChatSession(self.path, model=role["model"], effort=effort,
+                            write=self.write, bypass=self.write and main.bypass, parent_id=main.id,
+                            system=self.system, read_roots=main.read_roots, local_reads=main.local_reads, **options)
+        child.id = self.session_id
+        child.hide = getattr(main, "hide", None)
+        child.fast = getattr(main, "fast", False)
+        child.settled = SETTLING.search
+        return child
+
+    def reply(self, text):
+        main = self.chat
+        with subagent_tiers.turn("build", self.leaf, self._open, text, self.halt, parent=main) as (child, events):
+            # Stop, steer and approvals target the active provider. Only the owner handles its result.
+            self.chat = child
+            try:
+                yield from events
+            finally:
+                self.chat = main
 
 
 class Feed:
@@ -927,11 +971,21 @@ def _record_turn_usage(specs_mod, path: Path, run: Run, meta: dict, provider: st
         errorlog.record("turn-usage", exc, turn=run.turn, path=str(path))
 
 
-def _recorded_meta(meta: dict, chat, failed: str) -> dict:
+def _recorded_meta(meta: dict, run: Run, failed: str) -> dict:
+    if isinstance(run, LeafRun):
+        # A restart must resume the coordinator, never the last disposable thread.
+        return {**{k: v for k, v in meta.items() if k != "session_id"}, "leaf": run.leaf}
+    chat = run.chat
     session_id = getattr(chat, "session_id", None)
     if not meta.get("session_id") and session_id and not getattr(chat, "isolated", False) and not REFUSED.search(failed):
         return {"model": getattr(chat, "model", None), **meta, "session_id": session_id}
     return meta
+
+
+def _refused(path, run, failed, chat):
+    if REFUSED.search(failed) and not isinstance(run, LeafRun):
+        remember(path, "context", "안전 거절 — 다음 턴은 새 대화로 시작한다",
+                 handoff=handoff(recall(path), deepseek.of(chat)), provider=deepseek.of(chat))
 
 
 def shown(row: dict) -> dict:
@@ -944,8 +998,8 @@ def shown(row: dict) -> dict:
     return row
 
 
-def _outgoing_text(chat, path: Path, text: str, events, decide: bool) -> str:
-    return omm_header.attach_due(chat, path, text) if events is None and not decide else text
+def _outgoing_text(chat, path: Path, text: str, events, decide: bool, *, leaf=False) -> str:
+    return omm_header.attach_due(chat, path, text) if events is None and not decide and not leaf else text
 
 
 def _record_answer(path: Path, run: Run, final: str, failed: str, veil: Veil, meta: dict) -> None:
@@ -1011,7 +1065,7 @@ def run_turn(path: Path, run: Run, text: str, release, decide: bool = False, rep
                 remember(path, "user", text, turn=run.turn, provider=deepseek.of(chat))
         else:
             text = _prepare_mid_session(specs, path, run, text)
-        text = _outgoing_text(chat, path, text, events, decide)
+        text = _outgoing_text(chat, path, text, events, decide, leaf=isinstance(run, LeafRun))
         for ev in run.reply(text) if events is None else events:
             if ev.kind == "compaction" and ev.meta.get("phase") == "completed":
                 restate(path, run)
@@ -1045,12 +1099,10 @@ def run_turn(path: Path, run: Run, text: str, release, decide: bool = False, rep
         run.put({"kind": "error", "text": failed, "meta": {}, "session_id": chat.id, "parent_id": None})
     finally:
         try:
-            meta = _recorded_meta(meta, chat, failed)
-            _record_answer(path, run, final, failed, veil, meta)
-            _record_turn_usage(specs, path, run, meta, deepseek.of(chat), failed, replay)
-            if REFUSED.search(failed):
-                remember(path, "context", "안전 거절 — 다음 턴은 새 대화로 시작한다",
-                         handoff=handoff(recall(path), deepseek.of(chat)), provider=deepseek.of(chat))
+            recorded = _recorded_meta(meta, run, failed)
+            _record_answer(path, run, final, failed, veil, recorded)
+            _record_turn_usage(specs, path, run, meta | recorded, deepseek.of(chat), failed, replay)
+            _refused(path, run, failed, chat)
         except Exception as exc:
             # Transcript publication is not the execution boundary. A lost
             # record must not skip an already accepted review/plan handoff.
@@ -1209,14 +1261,17 @@ def begin(path: Path, chat: ChatSession, text: str, release, run: Run | None = N
         try:
             run_turn(path, run, text, release, decide, replay)
         finally:
+            if run.shadow is not None:
+                run.shadow.join()
             with _lock:
                 _turns.pop(threading.current_thread(), None)
 
     thread = None
     try:
         thread = threading.Thread(target=execute, daemon=True)
+        leaf = {"leaf": run.leaf} if isinstance(run, LeafRun) else {}
         run.journal = work_journal.Journal(record(path), path, run.turn, cell=chat.id, provider=deepseek.of(chat),
-                                           diff_base=run.diff_base)
+                                           diff_base=run.diff_base, **leaf)
         if not decide and replay is None:
             remember(path, "user", text, turn=run.turn, provider=deepseek.of(chat), **({"person": True} if run.person else {}))
         with _lock:
@@ -1238,7 +1293,7 @@ def begin(path: Path, chat: ChatSession, text: str, release, run: Run | None = N
         raise
     # A turn the server started — the plan row's, a loop's — reaches a screen
     # that already shows this worktree only through here.
-    feed.put({"kind": "turn", "path": str(path), "turn": run.turn, "session_id": chat.id})
+    feed.put({"kind": "turn", "path": str(path), "turn": run.turn, "session_id": run.session_id})
     return run
 
 
@@ -1363,10 +1418,13 @@ def answer(body: Answer) -> dict:
     selected now, and cost a `git status` per worktree per click.
     """
 
-    chat = _sessions.get(body.path)
+    run = _runs.get(body.path)
+    if isinstance(run, LeafRun) and not run.done:
+        chat = run.chat if run.session_id == body.session_id else None
+    else:
+        chat = _sessions.get(body.path)
     if chat is None or chat.id != body.session_id:
         raise HTTPException(409, "그 승인을 물은 세션이 이제 없다")
-    run = _runs.get(body.path)
     run = run if run is not None and run.chat is chat else None
     # Under the run's lock, so the answer is in the buffer before anything the
     # CLI does with it — the record is read from there.

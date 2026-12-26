@@ -52,6 +52,8 @@ def running(surveyed, tmp_path, monkeypatch):
         data = json.loads(config.read_text(encoding="utf-8"))
         assert scope == "project" and config.parent.name == name and not halt.is_set()
         assert data["limits"] is None and data["candidates"] == 2 and data["model"] == ROLES["worker"]["model"]
+        command = data["commands"]["propose"]
+        assert command[command.index("--effort") + 1] == "low" and ROLES["worker"]["effort"] == "high"
         base = _git(path, "rev-parse", "HEAD")
         assert "place(1)" in _git(path, "show", "HEAD:tests/test_orders.py")
         (path / "src/orders.py").write_text("def place(order):\n    result = order\n    return result\n", encoding="utf-8")
