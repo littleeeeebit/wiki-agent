@@ -111,7 +111,11 @@ def trace_empty(trace, method, url, response):
             trace.append(entry)
 
 
-def install(page, origin, route_mocks=(), *, trace=None):
+def uses_fixture(script: str | None) -> bool:
+    return bool(script and ("$ui.fixture" in script or FIXTURE in script))
+
+
+def install(page, origin, route_mocks=(), *, trace=None, fixture: bool = True):
     origin = origin.rstrip("/")
     current = _current.get()
     if current is None or urlsplit(origin).hostname not in LOCAL:
@@ -123,6 +127,9 @@ def install(page, origin, route_mocks=(), *, trace=None):
             page.route_web_socket(lambda url, pattern=item["ws"]: matches(url, pattern), lambda ws: None)
         else:
             http.append(item)
+    # Even a route that never matches disables Chromium's HTTP cache.
+    if not http and not fixture:
+        return api_url
 
     def respond(route):
         req = route.request

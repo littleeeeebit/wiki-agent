@@ -270,6 +270,8 @@ function Report({ worker, run, korean, working, onAct, onFresh, onOpen, oneshot,
   const moving = run.state === 'running' || live1?.state === 'starting' || (!!c?.adopted && MOVING.test(task))
   const back = run.state === 'done' && c?.focus != null && !c.adopted
   const resumable = run.state === 'stopped' && run.phase in PHASE && run.phase !== 'confirm' && run.phase !== 'done'
+  const canRepick = !oneshot && !run.oneshot && run.state === 'stopped' && ['shoot', 'critique'].includes(run.phase)
+    && !items.length && !!(run.proposed ?? run.profile)
   const fault = run.phase === 'confirm' && !!run.previews?.fault
   // A first build says what it answers: another composition than the one before, or the two it mixes.
   const first = building && !building.rounds?.length
@@ -305,6 +307,8 @@ function Report({ worker, run, korean, working, onAct, onFresh, onOpen, oneshot,
         onClick={() => setEditing(!editing)}>모델 바꾸기</Btn>}
       {open && <Btn tone="ghost" disabled={working} onClick={() => void onAct(`/api/ui/runs/${run.id}/cancel`)}>멈추기</Btn>}
       {resumable && <Btn disabled={working} onClick={() => void onAct(`/api/ui/runs/${run.id}/resume`)}>재개</Btn>}
+      {canRepick && <Btn tone="ghost" disabled={working}
+        onClick={() => void onAct(`/api/ui/runs/${run.id}/back`, { to: 'confirm' })}>← 화면·설정으로 돌아가기</Btn>}
       {back && !live1 && <Btn tone="ghost" disabled={working}
         onClick={() => void onAct(`/api/ui/runs/${run.id}/candidates/focus`, { id: null }, 'PUT')}>← 후보 비교</Btn>}
       {live1 && <Btn tone="ghost" onClick={() => onLive('/api/ui/live/stop')}>실시간 끄기</Btn>}
@@ -422,7 +426,8 @@ function Pick({ run, proposed, previews, t, working, onConfirm, onShoot }: {
   const [setup, setSetup] = useState(proposed.setup ?? '')
   // A ready script travels by its tag on the line, `준비 N`: a rename keeps it, a deleted line drops it, and the
   // person may move it; nothing is matched by name or path.
-  const scripts = proposed.routes.flatMap((r) => r.ready ? [r.ready] : [])
+  const scripts = [...new Set(proposed.routes.flatMap((r) => r.ready ? [r.ready] : []))]
+  const [scriptEdits, setScriptEdits] = useState(scripts)
   const fixtures = proposed.routes.flatMap((r) => r.mocks ? [r.mocks] : [])
   const tagged = (r: Route) => (r.ready ? ` | 준비 ${scripts.indexOf(r.ready) + 1}` : '')
     + (r.mocks ? ` | 픽스처 ${fixtures.indexOf(r.mocks) + 1}` : '')
@@ -436,7 +441,7 @@ function Pick({ run, proposed, previews, t, working, onConfirm, onShoot }: {
       const n = /^준비 (\d+)$/.exec(x)?.[1], s = /^(\d+)x(\d+)$/.exec(x)
       const f = /^픽스처 (\d+)$/.exec(x)?.[1]
       if (f && fixtures[Number(f) - 1]) mocks = fixtures[Number(f) - 1]
-      else if (n && scripts[Number(n) - 1]) ready = scripts[Number(n) - 1]
+      else if (n && scripts[Number(n) - 1]) ready = scriptEdits[Number(n) - 1].trim()
       else if (s) size = [Number(s[1]), Number(s[2])]
       else tag = x
     }
@@ -554,11 +559,13 @@ function Pick({ run, proposed, previews, t, working, onConfirm, onShoot }: {
       <label className="mt-3 block">앱 초기화 <span className="text-faint">· 앱 시작 시 한 번 실행할 JavaScript입니다. 비우면 건너뜁니다.</span>
         <textarea value={setup} onChange={(e) => setSetup(e.target.value)} disabled={working} rows={setup ? 6 : 2}
           spellCheck={false} className="mt-1 w-full resize-y rounded-md border border-input bg-background p-2 font-mono text-[12.5px]" /></label>
-      {scripts.map((s, i) => <div key={s} className="mt-2">
-        <div className="text-faint">준비 {i + 1} — 찍기 전에 페이지에서 실행한다
-          {!parsed.some((r) => r.ready === s) && ' (지금은 어느 화면에도 붙어 있지 않다)'}</div>
-        <pre className="mt-1 max-h-40 overflow-auto rounded-md bg-secondary p-2 font-mono text-[11.5px]">{s}</pre>
-      </div>)}
+      {scriptEdits.map((s, i) => <label key={i} className="mt-3 block">
+        준비 {i + 1} <span className="text-faint">· 촬영 전에 실행할 JavaScript입니다. 비우면 건너뜁니다.
+          {s.trim() && !parsed.some((r) => r.ready === s.trim()) && ' (지금은 어느 화면에도 붙어 있지 않다)'}</span>
+        <textarea value={s} disabled={working} rows={5} spellCheck={false}
+          onChange={(e) => setScriptEdits(scriptEdits.map((value, j) => j === i ? e.target.value : value))}
+          className="mt-1 w-full resize-y rounded-md border border-input bg-background p-2 font-mono text-[12.5px]" />
+      </label>)}
       <p className="mt-2 text-faint">{proposed.seed
         ? <>앱이 뜰 때마다 <code>{proposed.seed}</code> 로 데이터를 채운다</> : '별도 데이터 파일 없이 앱을 실행한다'}</p>
       {proposed.note && <p className="mt-2 text-wait">{t(proposed.note)}</p>}

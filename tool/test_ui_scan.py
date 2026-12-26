@@ -122,6 +122,90 @@ def test_profile_reuse_requires_same_origin_base_and_success(survey):
         assert ask.call_count == 4
 
 
+@pytest.mark.parametrize("failure", [
+    {"stopped": {"reason": "ready"}}, {"stopped": {"reason": "app"}},
+    {"diagnosis": {"Home": {"375": {"done": True}, "1440": {"fault": "failed"}}}},
+])
+def test_profile_reuse_skips_failed_diagnoses(survey, failure):
+    w, current = survey
+    good = {**current, "id": "older", "preview_base": current["base"],
+            "previews": {"screens": [{"pictures": {"1920": "picture.png"}}]}}
+    bad = {**good, "id": "newer", "phase": "shoot", "state": "stopped", **failure}
+    with patch.object(ui, "listing", side_effect=[[bad, good], [bad]]), \
+         patch.object(ui, "asked", return_value=current["proposed"]) as ask:
+        assert ui.profiled(w, current)["reused_profile"] == good["id"]
+        ask.assert_not_called()
+        ui.profiled(w, current)
+        ask.assert_called_once()
+
+
+@pytest.mark.parametrize("reason", ["app", "ready", "broken"])
+def test_cancelled_resume_cannot_reuse_failed_shoot(survey, monkeypatch, reason):
+    w, record = survey
+    monkeypatch.setattr(ui, "current_repo", lambda: w.repo)
+    monkeypatch.setattr(ui, "checkout", lambda *_: w.repo)
+    monkeypatch.setattr(ui, "launched", lambda *_: contextlib.nullcontext((Mock(), "http://local")))
+    monkeypatch.setattr(ui, "removed", Mock())
+    w.note(state="running", phase="shoot", profile=record["proposed"], preview_base=record["base"],
+           previews={"screens": [{"pictures": {"1920": "picture.png"}}]})
+    # Launch failures have no checkpoint. A capture fault is persisted before shot catches it.
+    with patch.object(ui, "captured" if reason == "broken" else "opened", side_effect=refactor.Stop(reason, "failed")):
+        refactor.drive(w)
+    failed = ui.load(w.repo.name, w.rid)
+    assert failed["stopped"]["reason"] == reason and failed["diagnosis_failed"]
+
+    # A legacy failure must survive launch clearing stopped and taken replacing the faulty part.
+    w.note(diagnosis_failed=None)
+    started = threading.Event()
+
+    def interrupted(*args, halt):
+        started.set()
+        halt.wait(5)
+        raise refactor.Stop("cancelled")
+
+    monkeypatch.setattr(ui, "captured", interrupted)
+    ui.resume(w.rid)
+    assert started.wait(5)
+    worker = ui._workers[w.repo.name, w.rid]
+    ui.cancel(w.rid)
+    worker.thread.join(5)
+    assert not worker.thread.is_alive()
+    saved = ui.load(w.repo.name, w.rid)
+    assert saved["stopped"]["reason"] == "cancelled" and saved["diagnosis_failed"]
+    assert not ui.diagnosis_failed({**saved, "diagnosis_failed": None})
+    current = {**record, "id": "survey-02", "created": 1}
+    ui.improvement.atomic(ui.file_of(w.repo.name, current["id"]), current)
+    with patch.object(ui, "asked", return_value=current["proposed"]) as ask:
+        ui.profiled(ui.Worker(w.repo, current), current)
+        ask.assert_called_once()
+
+
+def test_back_preserves_failure_until_edited_and_previewed(survey, monkeypatch):
+    w, record = survey
+    profile = record["proposed"]
+    previews = {"screens": [{"pictures": {"1920": "picture.png"}}]}
+    w.note(phase="shoot", state="stopped", stopped={"reason": "ready"}, preview_base=record["base"], previews=previews)
+    monkeypatch.setattr(ui_steps, "current_repo", lambda: w.repo)
+    monkeypatch.setattr(ui, "launch", Mock())
+    back = ui_steps.back(w.rid, ui_steps.Back(to="confirm"))
+    assert back["diagnosis_failed"] and back["stopped"] is None and back["diagnosis"] is None
+    current = {**record, "id": "survey-02", "created": 1}
+    ui.improvement.atomic(ui.file_of(w.repo.name, current["id"]), current)
+    worker = ui.Worker(w.repo, current)
+    with patch.object(ui, "asked", return_value=profile) as ask:
+        ui.profiled(worker, current)
+        ask.assert_called_once()
+        assert ui_steps.repreview(w.rid, ui.Profile(**profile))["diagnosis_failed"]
+        w.note(phase="confirm", state="waiting", preview_base=record["base"], previews=previews)
+        ui.profiled(worker, current)
+        assert ask.call_count == 2
+        edited = {**profile, "routes": [{**profile["routes"][0], "ready": "await $ui.imagesReady()"}]}
+        assert ui_steps.repreview(w.rid, ui.Profile(**edited))["diagnosis_failed"] is None
+        w.note(phase="confirm", state="waiting", preview_base=record["base"], previews=previews)
+        assert ui.profiled(worker, current)["reused_profile"] == w.rid
+        assert ask.call_count == 2
+
+
 def test_only_a_matching_intact_web_build_is_reused(tmp_path):
     command = "$env:WIKI_DATA_HOME=$env:APP_DATA_DIR;npm.cmd --prefix web run build;if($LASTEXITCODE){exit 1};start"
     web = tmp_path / "web"
@@ -206,16 +290,18 @@ def test_diagnosis_resume_reuses_only_complete_unchanged_pairs(survey, monkeypat
         yield {"text": [route["name"]]}, [], width == 320
 
     monkeypatch.setattr(ui, "captured", capture)
-    run = w.note(profile=record["proposed"], phase="shoot")
+    run = w.note(profile=record["proposed"], phase="shoot", diagnosis_failed=True)
     with patch.object(ui, "detected", side_effect=[[], [], [], refactor.Stop("detect", "timeout")]):
         with pytest.raises(refactor.Stop):
             ui.shot(w, run)
     run = ui.load(w.repo.name, w.rid)
+    assert run["diagnosis_failed"]
     assert run["phase"] == "shoot" and run["diagnosis"]["Dialog"]["1280"]["fault"] == "timeout"
     assert run["diagnosis"]["Home"]["320"]["done"]
     monkeypatch.setattr(ui, "detected", lambda *a, **kw: [])
     calls.clear()
     result = ui.shot(w, run)
+    assert result["diagnosis_failed"] is None
     assert calls == [("Dialog", 1280)]
     assert result["phase"] == "critique" and result["screens"][0]["findings"][0]["widths"] == [320]
     folder = ui.folder_of(w.repo.name, w.rid)
