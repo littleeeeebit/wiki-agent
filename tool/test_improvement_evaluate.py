@@ -7,6 +7,10 @@ import sys
 
 import pytest
 
+import agent
+import improvement_replay as replay
+from improvement import git
+
 from improvement_evaluate import evaluate
 from improvement import Refused, execute
 
@@ -135,3 +139,86 @@ def test_exact_budget_or_violation_never_starts_another_trial(tmp_path, monkeypa
     assert result["usage"] == {"calls": actual, "tokens": actual}
     assert ("cannot cover" if actual == 1 else "violated") in result["error"]
     assert len(list((tmp_path / "cache").glob("*/*"))) == 1
+
+
+def test_replay_grades_in_fresh_checkouts_and_charges_each_turn(tmp_path, monkeypatch):
+    # Synthetic history also runs on shallow clones without the two historical PR objects.
+    repo = tmp_path / "origin"
+    (repo / "tool").mkdir(parents=True)
+    for name in ("pytest.ini", "conftest.py", "verification.toml"):
+        (repo / name).touch()
+    git(repo, "init", "-q")
+    git(repo, "config", "user.email", "fixture@example.test")
+    git(repo, "config", "user.name", "fixture")
+    source = repo / "tool/calc.py"
+    source.write_text("def double(n): return n\n", encoding="utf-8")
+    git(repo, "add", ".")
+    git(repo, "commit", "-qm", "base")
+    base = git(repo, "rev-parse", "HEAD")
+    source.write_text("def double(n): return n * 2\n", encoding="utf-8")
+    (repo / "tool/test_calc.py").write_text(
+        "from calc import double\ndef test_double(): assert double(2) == 4\n", encoding="utf-8")
+    git(repo, "add", ".")
+    git(repo, "commit", "-qm", "merge")
+    task = {"merge_base": base, "merge_commit": git(repo, "rev-parse", "HEAD"), "source": "tool/calc.py",
+            "focus": "double", "request": "Double n", "hidden": [{"path": "tool/test_calc.py", "tests": ["test_double"]}],
+            "stress": ["def test_negative(): assert double(-3) == -6"]}
+    monkeypatch.setattr(replay.ablation, "ROOT", repo)
+    monkeypatch.setattr(replay.ablation, "PLAN", {"baseline": base, "contracts": [], "tasks": [
+        {**task, "id": "pr198"}, {**task, "id": "pr166", "request": "sealed"}]})
+    monkeypatch.setattr(replay, "RESULTS", tmp_path / "results")
+    monkeypatch.setenv("WIKI_IMPROVEMENT_CACHE", str(tmp_path / "cache"))
+    folders = []
+    workspace = replay.ablation.workspace
+
+    def isolated(task, condition, root, env):
+        workspace(task, condition, root, env)
+        assert not git(root, "remote") and git(root, "rev-list", "--count", "HEAD") == "1"
+        assert not (root / "tool/test_calc.py").exists()
+        folders.append(root)
+
+    class Policy:
+        def __init__(self, folder, **options):
+            assert options["isolated"] and options["model"] == "codex:policy" and not options["tools"]
+            assert folder != repo and not list(folder.iterdir())
+
+        def say(self, text, halt):
+            assert "test_negative" not in text and "sealed" not in text and "test_calc" not in text
+            data = json.loads(text)
+            assert data["guidance"] == {"guide.md": "check signs"} and "n * 2" not in data["source"]
+            after = "return 4" if len(folders) == 1 else "return n * 2"
+            result = {"replacements": [{"before": "return n", "after": after}]}
+            yield agent.Event("done", json.dumps(result), {"tokens": {"in": 12, "out": 3}})
+
+        def close(self):
+            pass
+
+    monkeypatch.setattr(agent, "ChatSession", Policy)
+    monkeypatch.setattr(replay.ablation, "workspace", isolated)
+    req = {**request(tmp_path), "profile": "cli", "soft_cap": True, "model": "codex:policy", "ids": ["pr198"],
+           "scope": "hub", "repo_key": "abc", "files": {"guide.md": "check signs"},
+           "limits": {"seconds": 90, "calls": 2, "tokens": 20}}
+    manifest = replay.benchmark()
+    with pytest.raises(ValueError, match="split"):
+        replay.evaluate({**req, "ids": ["pr166"]}, manifest)
+    result = replay.evaluate(req, manifest)
+    assert result["usage"] == {"calls": 2, "tokens": 30}
+    assert [(r["reward"], r["checks"]) for r in result["trials"]] == [(0, [True, False]), (1, [True, True])]
+    assert len(set(folders)) == 2 and all(not root.exists() for root in folders)
+    assert next(replay.RESULTS.rglob("report.json")).is_file()
+    assert not git(repo, "status", "--porcelain")
+
+
+def test_replay_stops_before_another_turn_when_allowance_crossed(tmp_path, monkeypatch):
+    monkeypatch.setenv("WIKI_IMPROVEMENT_CACHE", str(tmp_path))
+    monkeypatch.setattr(replay, "RESULTS", tmp_path)
+    calls = []
+
+    def trial(*args):
+        calls.append(args)
+        return {"reward": 1, "checks": [True, True], "usage": {"calls": 1, "tokens": 1001}}
+
+    monkeypatch.setattr(replay, "trial", trial)
+    req = {**request(tmp_path), "ids": ["pr198"], "profile": "cli", "soft_cap": True, "scope": "hub", "repo_key": "abc"}
+    result = replay.evaluate(req, replay.benchmark())
+    assert len(calls) == 1 and result["usage"]["tokens"] == 1001 and "error" in result

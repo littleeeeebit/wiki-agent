@@ -7,6 +7,8 @@ from types import SimpleNamespace
 
 import pytest
 
+import agent
+import improvement_host
 import improvement as engine
 from improvement import Experiment, Refused, admissible, atomic, contract, git, score
 
@@ -339,22 +341,6 @@ def test_cli_status_is_read_only(world):
         improve.Experiment = original
 
 
-@pytest.mark.parametrize("stage", ["propose", "critic"])
-def test_uncapped_native_roles_are_refused_without_opening_any_session(monkeypatch, tmp_path, stage):
-    import agent
-    import improvement_host
-
-    def unexpected_session(*args, **kwargs):
-        pytest.fail("Unsupported native hosts must not load ambient instructions or persist a session")
-
-    monkeypatch.setattr(agent, "ChatSession", unexpected_session)
-    result = improvement_host.run({"stage": stage, "root": str(tmp_path),
-                                   "limits": {"seconds": 1, "calls": 1, "tokens": 1}}, "fixed-role-v1", "high")
-    assert "cannot enforce hard call/token ceilings" in result["error"]
-    assert result["usage"] == {"calls": 0, "tokens": 0}
-    assert list(tmp_path.iterdir()) == []
-
-
 def test_insufficient_remaining_tokens_refuse_before_proposal_and_survive_restart(world):
     exp = world.make(limits={"seconds": 60, "calls": 10, "tokens": 45})
     baseline = json.loads((exp.root / "records/baseline-request.json").read_text(encoding="utf-8"))
@@ -377,3 +363,105 @@ def test_adapter_cap_violation_is_recorded_and_permanently_stops_search(world):
     assert not (exp.root / "records/r0-c0-critic-request.json").exists()
     with pytest.raises(Refused, match="violated its hard usage ceiling"):
         exp.round()
+
+
+@pytest.fixture
+def native_cli(world, monkeypatch):
+    cache = world.tmp / "turns"
+    monkeypatch.setenv("WIKI_IMPROVEMENT_CACHE", str(cache))
+    script = Path(improvement_host.__file__)
+    host = [sys.executable, str(script), "--profile", "cli", "--model", "codex:test", "--effort", "high"]
+    grade = script.with_name("improvement_evaluate.py")
+    tasks = world.tmp / "offline.json"
+    check = {"argv": [sys.executable, "-c", "import pathlib; assert float(pathlib.Path('setting.txt').read_text()) > .5"],
+             "inference": False, "seconds": 10}
+    atomic(tasks, {"schema": "wiki-improvement-tasks/1", "tasks": {"a": check, "sealed": check},
+                   "guards": {s: {"integrity": []} for s in ("evolve", "held_out")}})
+    settings = dict(profile="cli", soft_caps=["propose", "critic"], candidates=1, trials=1,
+                    tasks={"evolve": ["a"], "held_out": ["sealed"]},
+                    commands={"propose": host, "critic": host, "evaluate": [sys.executable, str(grade), "--tasks", str(tasks)]},
+                    caps={**world.config["caps"], "evaluate": {"calls": 0, "tokens": 0}})
+    calls, closed = [], []
+    counts = [{"in": 10, "out": 4}, {"in": 8, "out": 2}]
+    execute = engine.execute
+
+    class Session:
+        def __init__(self, folder, **options):
+            assert folder.parent == cache and not list(folder.iterdir())
+            assert options["isolated"] and options["tools"] == "" and not options.get("write")
+            assert options["env"]["OPENAI_API_KEY"] is None
+            self.folder = folder
+
+        def say(self, text, halt):
+            assert "sealed" not in text and "eval/rubric.txt" not in text
+            payload = json.loads(text)
+            calls.append(payload)
+            if "directives" in payload:
+                assert payload["files"] == {"setting.txt": "0.5\n"}
+                response = {"edits": [{"component": "context_mgmt", "paths": ["setting.txt"], "hypothesis": "simplify"}],
+                            "patch": "--- a/setting.txt\n+++ b/setting.txt\n@@ -1 +1 @@\n-0.5\n+0.8\n"}
+            else:
+                assert set(payload) == {"edits", "patch", "evolve_ids"} and payload["evolve_ids"] == ["a"]
+                response = {"verdict": "accept", "reasons": ["general"]}
+            yield agent.Event("done", json.dumps(response), {"tokens": counts.pop(0)})
+
+        def close(self):
+            closed.append(self.folder)
+
+    def dispatch(argv, path, data, seconds, env):
+        if argv[1] == str(grade):
+            return execute(argv, path, data, seconds, env)
+        result = improvement_host.run(json.loads(data), "codex:test", "high", "cli")
+        return int("error" in result), json.dumps(result).encode(), ""
+
+    monkeypatch.setattr(agent, "ChatSession", Session)
+    monkeypatch.setattr(engine, "execute", dispatch)
+    return SimpleNamespace(make=lambda **changes: world.make("hub", **{**settings, **changes}),
+                           counts=counts, calls=calls, closed=closed)
+
+
+def test_cli_competes_and_hands_off_using_real_turn_counts(native_cli):
+    exp = native_cli.make()
+    state = exp.round()
+    assert state["spent"]["tokens"] == 24 and state["spent"]["calls"] == 2
+    assert len(set(native_cli.closed)) == len(native_cli.calls) == 2
+    assert state["overruns"] == [{"stage": "propose", "artifact": "r0-c0-propose",
+                                   "usage": {"calls": 1, "tokens": 14}, "cap": {"calls": 1, "tokens": 10}}]
+    assert exp.handoff()["commit"] == state["incumbent"]["commit"]
+
+
+@pytest.mark.parametrize("unknown", [True, False])
+def test_cli_stops_before_next_role_on_missing_usage_or_total_overrun(native_cli, unknown):
+    if unknown:
+        native_cli.counts[0] = {"in": 9}
+    exp = native_cli.make(limits={"seconds": 60, "calls": 4, "tokens": 12})
+    with pytest.raises(Refused, match="usage" if unknown else "exceeded"):
+        exp.round()
+    state = exp.read()
+    assert state["stopped"] and len(native_cli.calls) == 1
+    if not unknown:
+        assert state["spent"]["tokens"] == state["overruns"][0]["usage"]["tokens"] == 14
+    with pytest.raises(Refused):
+        exp.round()
+    assert len(native_cli.calls) == 1
+
+
+@pytest.mark.parametrize("changes", [{"limits": None}, {"caps": None}, {"soft_caps": []},
+                                      {"soft_caps": ["propose", "critic", "other"]}])
+def test_cli_cannot_start_unbounded(native_cli, changes):
+    with pytest.raises(Refused):
+        native_cli.make(**changes)
+    assert not native_cli.calls
+
+
+def test_cli_never_includes_evaluator_context(native_cli):
+    with pytest.raises(Refused, match="Protected inputs"):
+        native_cli.make(context_files=["eval/rubric.txt"])
+    assert not native_cli.calls
+
+
+def test_cli_screens_leakage_before_criticism(native_cli):
+    exp = native_cli.make(leakage_patterns=[r"\+0\.8"])
+    state = exp.round()
+    assert "leakage" in state["history"][0]["reason"] and len(native_cli.calls) == 1
+    assert state["base"] == state["incumbent"]["commit"]

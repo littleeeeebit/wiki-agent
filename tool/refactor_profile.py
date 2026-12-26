@@ -192,7 +192,7 @@ def prepare(repo: Path, scope: str, name: str, step: dict, role: dict, limits: d
         "delta": 0, "beta0": 0, "beta1": 0, "w_score": 1, "w_cost": 1, "w_novelty": 0,
         "limits": None,
         "tasks": {"evolve": ["preserve", "shrink"], "held_out": ["gate"]},
-        "components": {"step": scope_paths}, "guards": ["preserved"],
+        "components": {"step": step.get("editable", scope_paths)}, "guards": ["preserved"],
         "protected": step["tests"],
         "commands": {"propose": host, "critic": host,
                      "evaluate": [sys.executable, str(HERE / "improvement_evaluate.py"), "--tasks", str(manifest)]},
@@ -219,7 +219,10 @@ def drive(repo: Path, scope: str, name: str, config: Path, store: Path = improve
     if state["incumbent"]["commit"] == base:
         return {"state": "split", "reasons": [c["reason"] for c in state["history"]],
                 "summary": improvement.summary(state)}
-    return {"state": "adopted", **experiment.handoff()}
+    report = experiment.handoff()
+    frozen = json.loads((config.parent / "frozen.json").read_text(encoding="utf-8"))
+    after = debt_of(Path(state["incumbent"]["checkout"]), frozen["scope"])
+    return {"state": "adopted", **report, "before": frozen["baseline"], "after": after}
 
 
 # -- The tasks the evaluator runs, in the candidate checkout ----------------------

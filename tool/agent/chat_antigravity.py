@@ -24,6 +24,11 @@ from .turn_activity import JobActivityMonitor, agy_brain_dir
 MAX_IMAGE_ROUNDS = 16
 
 
+def initial_usage(isolated):
+    # An isolated evaluator must distinguish a missing count from a measured zero.
+    return {} if isolated else {"in": 0, "out": 0, "cache_read": 0, "cache_write": 0, "reasoning": 0}
+
+
 def update_usage(used, usage):
     fields = {"in": "inputTokens", "out": "outputTokens", "cache_read": "cachedReadTokens",
               "cache_write": "cachedWriteTokens", "reasoning": "thoughtTokens"}
@@ -535,7 +540,7 @@ class AntigravitySession:
             def drain_agy():
                 nonlocal completed
                 current = ""
-                used = {"in": 0, "out": 0, "cache_read": 0, "cache_write": 0, "reasoning": 0}
+                used = initial_usage(self.isolated)
                 has_usage = False
                 while True:
                     if self._turn_stopped(halt):
@@ -576,7 +581,7 @@ class AntigravitySession:
                         u = result.get("usage") or {}
                         has_usage = update_usage(used, u) or has_usage
                         if has_usage:
-                            self.usage = {"input_tokens": used["in"], "output_tokens": used["out"], "scope": "turn"}
+                            self.usage = {"input_tokens": used.get("in"), "output_tokens": used.get("out"), "scope": "turn"}
                         if stop_reason == "cancelled" or (halt is not None and halt.is_set()):
                             yield Event("error", "멈췄다.")
                             return

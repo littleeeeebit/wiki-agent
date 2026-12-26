@@ -29,15 +29,17 @@ from pathlib import Path
 from fastapi import HTTPException
 
 import debt
+import improvement
 import refactor_profile
 
 from . import refactor, refactor_imports, refactor_survey, review_contract, specs
 from .query import ROOT, config
 
 RUN = (ROOT / "tool/prompts/refactor-run.md").read_text(encoding="utf-8").strip()
-FROZEN = ("The characterization tests are frozen at `{head}`: {tests}. Now make the refactoring this spec "
-          "describes, keep those tests passing, run the test cleanup pass within the test contract, and end with "
-          "the `test-cleanup` and `done-report` blocks.")
+FROZEN = ("The characterization tests are frozen at {head}. The competition winner {commit} is already "
+          "on this task branch. Measured debt fell from {before} to {after}. Inspect git diff {head} {commit}. "
+          "Keep the selected implementation, verify the spec and run the test cleanup pass within the test "
+          "contract. End with the test-cleanup and done-report blocks. Stop if the winner misses the spec.")
 DONE = object()   # `characterized`: nothing to freeze, go on with the ordinary check
 
 
@@ -170,24 +172,54 @@ def characterized(repo: Path, path: Path, run, spec: dict, final: str):
         return specs.failed(run, spec, f"동작 고정 턴이 테스트 밖을 바꿨다: {', '.join(outside[:10])}")
     if missing := [t for t in tests if not (path / t).is_file()]:
         return specs.failed(run, spec, f"고정할 테스트 파일이 없다: {', '.join(missing)}")
-    done = refactor_profile.sh(argv, path, halt=run.halt)
-    if done.returncode:
-        return specs.failed(run, spec, "멈췄다" if done.returncode == refactor_profile.CUT else
-                            "동작 고정 테스트가 바꾸기 전 코드에서 실패한다\n" + done.stdout[-1500:])
     head = specs.sh(["git", "rev-parse", "HEAD"], path).stdout.strip()
     if problem := regressed(repo, path, run, spec, head):
         return specs.failed(run, spec, problem)
-    file = refactor_profile.STORE / refactor.scope_of(repo) / spec["id"] / "frozen.json"
-    file.parent.mkdir(parents=True, exist_ok=True)
-    # `refactor_profile.py preserve` reruns `test_argv` and the ratchet; `head` is where the tests were fixed
-    # (a legacy file's `baseline` is a debt count, so the name differs).
-    file.write_text(json.dumps({"goal": spec["goal"], "files": spec["refactor"]["files"], "tests": tests,
-                                "test_argv": argv, "head": head}, ensure_ascii=False, indent=2),
-                    encoding="utf-8", newline="\n")
-    spec = specs.update(spec["repo"], spec["id"],
-                        refactor_frozen={"tests": tests, "test_argv": argv, "head": head, "file": str(file)})
+    try:
+        return compete(repo, path, run, spec, tests, argv, head)
+    except (OSError, ValueError, subprocess.SubprocessError) as exc:
+        return specs.failed(run, spec, f"리팩터링 후보 비교 중단 — {exc}")
+
+
+def compete(repo: Path, path: Path, run, spec: dict, tests: list[str], argv: list[str], head: str):
+    r = spec["refactor"]
+    scope = refactor.scope_of(repo)
+    creates = r["detail"].get("creates", [])
+    step = {"goal": spec["goal"] + "\nKeep: " + json.dumps(spec["out"], ensure_ascii=False),
+            "tier": "L2" if creates else "L1", "files": [*r["files"], *creates],
+            "tests": tests, "test_argv": argv}
+    if creates:
+        step["editable"] = step["files"]
+    role = r["roles"]["worker"]
+    gate = specs.gate_of(repo, path)
+    # Stable across cancellation, distinct across owners, revisions and characterization commits.
+    name = improvement.digest([improvement.identity(path)[1], spec["id"], spec["rev"], head, step, role, gate])[:16]
+    config = refactor_profile.STORE / scope / name / "experiment.json"
+    if not config.exists():
+        config = refactor_profile.prepare(path, scope, name, step, role, halt=run.halt, gate=gate)
+    if specs.dirty(path) or improvement.git(path, "rev-parse", "HEAD") != head:
+        raise ValueError("동작 고정 검사 중 작업트리나 HEAD가 바뀌었다")
     specs.note(run, f"동작 고정 테스트 {len(tests)}개를 `{head[:12]}` 에 고정했다")
-    return lambda: specs.again(path, run.chat, FROZEN.format(head=head, tests=", ".join(tests)), spec)
+    result = refactor_profile.drive(path, scope, name, config, halt=run.halt)
+    if result["state"] == "split":
+        return specs.failed(run, spec, "두 라운드 모두 실패했다. 다음 파일의 변경을 더 작은 명세로 나눠라: "
+                            + ", ".join(step["files"]) + "\n" + "\n".join(result["reasons"]))
+    if run.halt.is_set():
+        raise ValueError("멈췄다")
+    if result["base"] != head or specs.dirty(path) or improvement.git(path, "rev-parse", "HEAD") != head \
+            or improvement.git(path, "branch", "--show-current") != spec["id"]:
+        raise ValueError("후보를 비교하는 사이 작업트리나 HEAD가 바뀌었다")
+    commit = result["commit"]
+    diff = improvement.git(path, "diff", head, commit)
+    # A later approved refreeze must leave the competition's evidence immutable.
+    file = config.parent / "review" / "frozen.json"
+    frozen = json.loads((config.parent / "frozen.json").read_text(encoding="utf-8"))
+    improvement.atomic(file, {**frozen, "head": head})
+    improvement.git(path, "merge", "--ff-only", commit)
+    spec = specs.update(spec["repo"], spec["id"], refactor_frozen={
+        "tests": tests, "test_argv": argv, "head": head, "file": str(file), "winner": result})
+    specs.note(run, f"선정 후보 `{commit[:12]}` · 부채 {result['before']} → {result['after']}\n{diff}")
+    return lambda: specs.again(path, run.chat, FROZEN.format(head=head, **result), spec)
 
 
 def regressed(repo: Path, path: Path, run, spec: dict, head: str) -> str:
@@ -1098,6 +1130,8 @@ def section(spec: dict) -> list[str]:
              f"- 조사 뒤 바뀐 파일 {len(c.get('changed') or [])}개 — 대상·근거 파일은 바뀌지 않았다"]
     if frozen := spec.get("refactor_frozen"):
         lines.append(f"- 동작 고정 테스트 `{'`, `'.join(frozen['tests'])}` — 바꾸기 전 코드에서 통과, `{frozen['head'][:12]}` 에 고정")
+        if winner := frozen.get("winner"):
+            lines.append(f"- 선정 후보 `{winner['commit'][:12]}` · 부채 {winner['before']} → {winner['after']}")
         for r_ in frozen.get("refrozen", []):
             lines.append(f"  - 사람이 승인해 다시 고정 `{r_['from'][:12]}` → `{r_['to'][:12]}`: 바뀐 고정 테스트 "
                          f"`{'`, `'.join(r_['files'])}` — 바꾸기 전 코드에서 통과")

@@ -98,6 +98,7 @@ def test_frozen_tests_reject_and_the_debt_drop_selects(tmp_path):
     result = refactor_profile.drive(repo, "project", "dedupe", config, store=tmp_path / "runs")
 
     assert result["state"] == "adopted" and result["review_required"], result
+    assert (result["before"], result["after"]) == (12, 0)
     state = improvement.Experiment(repo, "project", "dedupe", store=tmp_path / "runs").read()
     verdicts = {(c["round"], c["candidate"]): c for c in state["history"]}
     assert not verdicts[0, 0]["evaluation"]["guards"]["preserved"], "a behaviour change fails the frozen test"
@@ -263,7 +264,7 @@ def test_a_step_is_frozen_only_when_its_tests_pass_today(tmp_path):
                                  store=tmp_path / "frozen")
 
 
-def test_only_the_refactor_profile_may_soften_a_ceiling(tmp_path):
+def test_default_profile_may_not_soften_a_ceiling(tmp_path):
     with pytest.raises(improvement.Refused, match="Only the refactor profile"):
         improvement.contract({"schema": "wiki-improvement/1", "model": "m", "rounds": 1, "candidates": 1,
                               "trials": 1, "edits_min": 1, "edits_max": 1, "stall_window": 1, "prune_window": 1,
