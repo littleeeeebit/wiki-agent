@@ -72,6 +72,8 @@
   "overall-architecture/server/suite",
   "overall-architecture/workflows",
   "overall-architecture/workflows/execution",
+  "overall-architecture/workflows/execution/leaf-turns",
+  "overall-architecture/workflows/execution/shadow-router",
   "overall-architecture/workflows/git",
   "overall-architecture/workflows/oneshot",
   "overall-architecture/workflows/oneshot/authorization",

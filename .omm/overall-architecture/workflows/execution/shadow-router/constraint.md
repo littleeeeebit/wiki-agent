@@ -1,0 +1,1 @@
+Shadow observations never modify live prompts, tools, model selection, UI actions or guards, even when Jev is in active mode. Code owns all tier and leaf dispatch.

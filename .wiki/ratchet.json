@@ -510,10 +510,10 @@
       "cc": 27
     },
     "tool/main/oneshot_build.py::Turn.closing": {
-      "cc": 25
+      "cc": 24
     },
     "tool/main/oneshot_build.py::declared": {
-      "cc": 24
+      "cc": 23
     },
     "tool/main/oneshot_build.py::judged_turn": {
       "cc": 27
@@ -769,7 +769,7 @@
       "cc": 24
     },
     "tool/main/oneshot_tell.py::rewritten": {
-      "cc": 67
+      "cc": 66
     },
     "tool/main/oneshot_tell.py::take": {
       "cc": 41
@@ -1006,7 +1006,7 @@
       "cc": 33
     },
     "tool/main/work.py::run_turn": {
-      "cc": 40
+      "cc": 37
     },
     "tool/main/work.py::steps": {
       "cc": 21
@@ -2248,8 +2248,6 @@
     "tool/main/handoff.py::applied -> tool/main/oneshot_stuck.py": 1,
     "tool/main/handoff.py::applied -> tool/main/specs.py": 1,
     "tool/main/handoff.py::ask -> tool/main/agent_session.py": 1,
-    "tool/main/handoff.py::configured -> tool/main/channels.py": 1,
-    "tool/main/handoff.py::configured -> tool/main/query.py": 1,
     "tool/main/handoff.py::ended -> tool/main/oneshot_spec.py": 1,
     "tool/main/handoff.py::ended -> tool/main/specs.py": 1,
     "tool/main/handoff.py::escalated -> tool/main/chat_attachments.py": 1,
