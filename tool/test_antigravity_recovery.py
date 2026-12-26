@@ -313,10 +313,10 @@ def test_oneshot_turn_settle_closes_agy_worker_once_and_keeps_session_id():
 
 
 def test_loop_cleared_forgets_session_even_when_worktree_already_deleted(tmp_path):
-    from main import loop, specs, work
+    from main import loop, work
 
     repo = tmp_path / "repo"
-    repo.mkdir()
+    subprocess.run(["git", "init", "-q", str(repo)], check=True)
     gone_tree = tmp_path / "repo-worktrees" / "gone-task"
     closed = []
     with work._lock:
@@ -325,9 +325,7 @@ def test_loop_cleared_forgets_session_even_when_worktree_already_deleted(tmp_pat
         loop._cells[("repo", 77)] = SimpleNamespace(repo=gone_tree, verification=None,
                                                     close=lambda: closed.append("cell"))
     try:
-        fake_list = subprocess.CompletedProcess([], 0, f"worktree {repo}\0", "")
-        with patch.object(specs, "sh", lambda *a, **k: fake_list):
-            msg = loop.cleared(repo, gone_tree)
+        msg = loop.cleared(repo, gone_tree)
         assert msg == "작업트리는 이미 없다"
         assert closed == ["work", "cell"]
         assert str(gone_tree) not in work._sessions
