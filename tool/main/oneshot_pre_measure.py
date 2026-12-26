@@ -65,11 +65,11 @@ def environment(spec, plan, entry):
 @router.post("/start")
 @in_lane
 def start(repo: str, body: Start) -> dict:
-    verification = checked_queue_stop(repo)
+    verification = checked_queue_stop(repo, pre_measure=True)
     with oneshot._lock:
         spec, plan, _ = measuring(repo)
         o = spec["oneshot"]
-        require_checked_queue(o, **verification)
+        require_checked_queue(o, pre_measure=True, **verification)
         if not body.head or body.head != o.get("built_head") or o.get("fix"):
             raise HTTPException(409, "현재 빌드를 확인한 뒤 다시 시작하세요.")
         entry = next((e for e in plan.get("pre_measure", []) if e["id"] == body.id), None)

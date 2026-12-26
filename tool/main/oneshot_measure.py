@@ -982,19 +982,29 @@ class Start(BaseModel):
     n: int = 0   # the measurement whose result the owner saw: a repair it sends is of that one, never a later one
 
 
-def checked_queue_stop(repo: str) -> dict:
+def _queue_stop(o, pre_measure):
+    stop = o.get("stopped") or {}
+    if stop.get("source") == "gpu_queue":
+        return stop
+    if pre_measure:
+        # A pre-measurement preserves an unrelated owner stop. Its own failure stays in the attempt.
+        last = (o.get("pre_measures") or [{}])[-1]
+        if last.get("status") == "stopped" and last.get("source") == "gpu_queue":
+            return last
+    return None
+
+
+def checked_queue_stop(repo: str, *, pre_measure=False) -> dict:
     """Probe outside the run lock. Only the same stop may be retried under it."""
     spec = oneshot_spec.spec_of(repo)
-    stop = spec["oneshot"].get("stopped") or {}
-    if stop.get("source") == "gpu_queue":
+    if stop := _queue_stop(spec["oneshot"], pre_measure):
         oneshot_spec.verify_queue(spec)
         return {"checked_stop": stop}
     return {}
 
 
-def require_checked_queue(o, *, checked_stop=None):
-    stop = o.get("stopped") or {}
-    if stop.get("source") == "gpu_queue" and stop != checked_stop:
+def require_checked_queue(o, *, checked_stop=None, pre_measure=False):
+    if _queue_stop(o, pre_measure) != checked_stop:
         raise HTTPException(409, "GPU 큐 중지 상태가 바뀌었습니다. 다시 확인하세요.")
 
 
