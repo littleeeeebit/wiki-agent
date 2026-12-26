@@ -65,6 +65,50 @@ def test_old_plan_classifies_before_writing_tests_without_weakening_tests_first(
     assert not contract.unclassified(spec()) and o()["design_head"] == git(tree, "rev-parse", "HEAD")
 
 
+@pytest.mark.parametrize("changed", ["unfinished", "pin"])
+def test_skipped_upgrade_hands_the_reserved_tree_to_one_build(built_world, changed):  # noqa: F811
+    tree, _ = built_world
+    design = o()["design"]
+    for t in design["tests"]:
+        t.pop("execution")
+    write(tree, "test_budget.py", TESTS)
+    write(tree, ".wiki/adapter.toml", build.connect.adapter_text({"gate_cmd": GATE}, ""))
+    git(tree, "add", "test_budget.py", ".wiki/adapter.toml")
+    git(tree, "commit", "-m", "pin contract")
+    pin = git(tree, "rev-parse", "HEAD")
+    oneshot_spec.saved("budget", oneshot={"version": 3, "stage": "build", "working": "build", "design": design,
+                                         "tests_head": pin, "contract": ["test_budget.py"], "runner": RUNNER,
+                                         "gate": GATE, "cases": [["test_budget", "test_a_month_lists_its_spendings", ""]]})
+    if changed == "unfinished":
+        write(tree, "app.py", APP)
+    else:
+        write(tree, "test_budget.py", TESTS.replace("== 3000", "== 4000"))
+        git(tree, "commit", "-am", "drifted contract")
+        assert build.pinned(tree, o())
+    before = git(tree, "rev-parse", "HEAD")
+    build.resume("budget")
+    assert o()["working"] == "retell"
+    chat = SimpleNamespace(id="c", parent_id=None, repo=str(tree))
+    with patch.object(build, "send", SEND), patch.object(work, "session", return_value=chat), \
+            patch.object(work, "remember"), patch.object(work, "begin") as begin, \
+            patch("main.query.config", return_value={"model": "window", "effort": "e"}), \
+            patch.object(oneshot_tell.oneshot, "turned") as ask:
+        oneshot_tell.retell("budget", True)
+        ask.assert_not_called()
+        begin.assert_called_once()
+        path, _, _, release, turn = begin.call_args.args
+        try:
+            assert path == tree and turn.stage == o()["working"] == "build"
+            assert o()["inflight"]["turn"] == turn.token and str(tree) in work._busy
+        finally:
+            release()
+            turn.unsent()
+    assert str(tree) not in work._busy and o()["tests_head"] == pin
+    assert git(tree, "rev-parse", "HEAD") == before
+    if changed == "unfinished":
+        assert (tree / "app.py").read_text(encoding="utf-8") == APP
+
+
 def test_legacy_resume_preserves_implementation_and_refusal_through_repin(built_world):  # noqa: F811
     tree, sent = built_world
     design = o()["design"]
@@ -85,12 +129,6 @@ def test_legacy_resume_preserves_implementation_and_refusal_through_repin(built_
     with patch.object(oneshot_tell, "start") as start:
         review.to_build("budget", original, [rejected], rejected)()
         assert start.call_args.kwargs["upgrade"]
-    write(tree, "work_in_progress.py", "unfinished = True\n")
-    with patch.object(oneshot_tell.oneshot, "turned") as ask:
-        assert oneshot_tell._upgrade_or_rewrite("budget", oneshot_spec.store("budget"))[0] == "build"
-        ask.assert_not_called()
-    assert (tree / "work_in_progress.py").read_text(encoding="utf-8").strip() == "unfinished = True"
-    (tree / "work_in_progress.py").unlink()
     build.resume("budget")
     assert o()["working"] == "retell"
     choices = {t["id"]: "review" if t["test_name"] in QUICK else "full" for t in original["design"]["tests"]}

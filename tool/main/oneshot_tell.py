@@ -636,6 +636,13 @@ def upgrade_review(spec: dict) -> bool:
     return True
 
 
+def _clear_retell(store):
+    """Release this worker's state without giving up its tree reservation."""
+    with oneshot._lock:
+        if store.get().get("working") == "retell":
+            store.put(working=None)
+
+
 def _upgrade(spec, store, cut):
     repo, o, tree = spec["repo"], spec["oneshot"], Path(spec["worktree"])
     missing = unclassified(spec)
@@ -645,6 +652,7 @@ def _upgrade(spec, store, cut):
     first = o["stage"] == "tests"
     if not missing or not before or oneshot_build.uncommitted(tree) or (not first and oneshot_build.pinned(tree, o)):
         # Unfinished edits belong to the interrupted build. Never retire or repin them.
+        _clear_retell(store)  # otherwise send mistakes this handoff for a concurrent rewrite
         return o["stage"], oneshot_build.tests_text(spec) if first else next_build(spec)
     system = ("Classify the existing contract tests by inspecting the real implementation and fixtures. "
               "Return only a fenced oneshot-execution JSON object mapping each supplied test ID to review "
@@ -850,9 +858,7 @@ def rewritten(repo: str) -> tuple[str, str] | None:
             pending = taken(o)
             store, kind = oneshot_spec.store(repo), oneshot_spec.kinds_of(o)
             if not pending:   # nothing to take in: only this worker's own mark is let go
-                with oneshot._lock:
-                    if store.get().get("working") == "retell":
-                        store.put(working=None)
+                _clear_retell(store)
                 return None
             words, said = [w["text"] for w in pending], [spoken(w) for w in pending]
             if all(w.get("fixtures_only") or w.get("binding") or w.get("plan_only") for w in pending):
