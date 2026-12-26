@@ -462,6 +462,17 @@ def test_a_failing_picked_check_holds_the_pr_and_an_unregistered_name_is_never_r
     spec = specs.load("proj", sid)
     assert not remote.created() and spec["fault"].startswith("추가 확인 `bad` 실패")
     assert spec["gate"]["ok"], "the gate's own verdict stands"
+    assert spec["checks"][0]["attempts"] == 1
+    with patch.object(work, "ChatSession", Worker), patch.object(specs, "sh", remote):
+        Worker.replies = [report(True, True), report(True, True)]
+        response = client().post("/api/work/say", json={"path": spec["worktree"], "model": "claude:default",
+                                                         "text": "Check the repair"})
+        assert response.is_success
+        until(lambda: not work._turns)
+    debugger = Worker.made[-1]
+    assert debugger.parent_id == Worker.made[0].id and not debugger.alive
+    assert '"name": "bad"' in debugger.heard[0] and specs.load("proj", sid)["checks"][0]["attempts"] == 3
+    assert not remote.created()
 
     assert [c["id"] for c in decisions.check_offer(repo, "gate")] == ["none", "check:bad"]
     (repo / ".wiki/adapter.toml").write_text('[slots]\ngate_cmd = "x"\n[checks]\n"../x" = "rm -rf ."\n',

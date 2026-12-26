@@ -5,7 +5,7 @@ import time
 from fastapi import HTTPException
 from pydantic import BaseModel
 
-from . import channels
+from . import channels, subagent_tiers
 from .channels import Role as Role
 
 provider_ready = None
@@ -31,6 +31,10 @@ def slot_for(stage: str, *, deep=False, take=False, targets=1, fault=False, atte
     if stage == "preview:repair":
         return "main" if fault or attempts else "fast"
     return "fast" if stage in FAST or stage.startswith("variant ") else "main"
+
+
+def tier_for(slot: str) -> str:
+    return subagent_tiers.CATALOG["ui"][slot].tier
 
 
 def resolve(run: dict, slot: str) -> tuple[str, dict]:

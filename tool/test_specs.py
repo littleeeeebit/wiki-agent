@@ -279,11 +279,13 @@ class Worker:
     summaries: list = []
     made: list = []
 
-    def __init__(self, path, model="", effort="", write=False, system="", bypass=False, read_roots=(), local_reads=False):
+    def __init__(self, path, model="", effort="", write=False, system="", bypass=False, read_roots=(), local_reads=False,
+                 parent_id=None):
+        self.write = write
         self.local_reads = local_reads
         self.read_roots = read_roots
         self.path, self.system, self.model, self.effort = Path(path), system, model or None, effort or None   # as `ChatSession` keeps them
-        self.id, self.session_id, self.alive, self.parent_id = uuid.uuid4().hex, None, True, None
+        self.id, self.session_id, self.alive, self.parent_id = uuid.uuid4().hex, None, True, parent_id
         self.is_codex, self.rules, self.heard, self.bypass = False, [], [], bypass
         Worker.made.append(self)
 
@@ -722,7 +724,12 @@ def test_a_code_task_is_asked_once_for_its_test_cleanup_then_stopped(repo):
         path = started(web, sid)
         until(lambda: specs.load("proj", sid)["state"].startswith("PR #"))
         settled(path)
-        assert Worker.made[-1].heard[-2] == sweep.PROMPT and Worker.made[-1].heard[-1].startswith(WRITE_ASKS)
+        main, cleanup, summary = Worker.made
+        assert len(cleanup.heard) == 1 and cleanup.heard[0].startswith(sweep.PROMPT)
+        assert json.loads(cleanup.heard[0].splitlines()[-1])[0]["pass"] and summary.heard[0].startswith(WRITE_ASKS)
+        assert cleanup.write and not summary.write
+        assert all(w.parent_id == main.id and w.effort == "low" and not w.alive for w in (cleanup, summary))
+        assert work._sessions[path] is main and main.alive
         assert specs.load("proj", sid)["test_cleanup"] == removed
         assert "test_a.py::test_v1" in remote.body and "v1 route is gone" in remote.body
 
@@ -894,7 +901,7 @@ def test_a_passing_gate_opens_the_pr_and_the_plan_row_follows(repo):
         assert remote.pushes() == 1, "행을 고치지 않은 턴은 push 도, 닫기도 하지 않는다"
         create = next(c for c in remote.calls if c[:3] == ["gh", "pr", "create"])
         assert create[create.index("--head") + 1] == sid and create[create.index("--title") + 1] == spec["goal"]
-        asked = Worker.made[-1].heard[-1]
+        asked = work._sessions[path].heard[-1]
         assert "`docs/plans/p.md`" in asked and "`2`" in asked and "`완료 — PR #7`" in asked
 
         parse(web.post("/api/work/say", json={"model": "claude:default", "path": path, "text": "행을 고쳐라"}).text)
@@ -1305,7 +1312,8 @@ def test_the_pr_goes_up_as_the_worker_wrote_it_for_a_reader_new_to_the_code(repo
         until(lambda: specs.load("proj", sid)["state"].startswith("PR #") or specs.load("proj", sid)["fault"])
     saved = specs.load("proj", sid)
     assert not saved["fault"] and not saved["writing"] and not Worker.summaries
-    heard = Worker.made[-1].heard
+    heard = [text for w in Worker.made if w.parent_id for text in w.heard]
+    assert len(heard) == 2 and not any(w.alive for w in Worker.made if w.parent_id)
     assert heard[-2].startswith(pr_text.WRITE[:60]), "the guide"
     assert "## Form: feature-with-behaviour-change" in heard[-2] and "## Form: fix" not in heard[-2], \
         "the one form code reads off a one-file code change, with its example"

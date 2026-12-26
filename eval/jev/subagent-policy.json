@@ -1,0 +1,6 @@
+{
+  "model": "gemini-decision-2",
+  "prompt_version": "95d2465585e91bce",
+  "problem": "subagent_policy_unfitted",
+  "rules": {}
+}

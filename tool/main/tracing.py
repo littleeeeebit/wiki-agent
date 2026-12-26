@@ -291,6 +291,8 @@ def totals(calls: list[dict]) -> dict:
 
 def _collect_decision_calls(row: dict) -> list[dict]:
     found = []
+    if isinstance(row.get("normalization_call"), dict):
+        found.append(row["normalization_call"])
     jev = row.get("jev")
     if isinstance(jev, dict):
         for key in ("call", "second_call", "fallback_call"):
@@ -324,6 +326,8 @@ def summarize_task(rows: list[dict]) -> dict:
             by_point.setdefault(point, []).extend(calls)
         elif isinstance(row.get("outcome"), dict):
             decision_calls.extend(c for c in row["outcome"].get("calls") or () if isinstance(c, dict))
+    # Multiple points can share one request. Attribute it to both, charge it once.
+    decision_calls = list({c.get("call_id") or id(c): c for c in decision_calls}.values())
     joined = [*decision_calls, *host_calls]
     by_provider: dict[str, dict[str, int]] = {}
     for rec in joined:

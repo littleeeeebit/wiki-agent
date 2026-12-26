@@ -208,12 +208,19 @@ def runnable(label: str, role: Role) -> Role:
 def fallback_seen(model: str, effort: str) -> bool:
     """Turn admission stays cancellable even while the provider refreshes its model list."""
     if model.startswith("codex:"):
-        models, _, _ = codex_models_seen()
-        return any(m["id"] == model and any(e["id"] == effort for e in m["efforts"]) for m in models)
+        return effort in known_efforts(model)
     if model.startswith("agy:"):
         models, _, _ = agy_catalog.read()
         return not effort and any(m["id"] == model for m in models or [])
     return fallback_available(model, effort)
+
+
+def known_efforts(model: str) -> set[str]:
+    """A server follow-up cannot wait for a fresh provider catalog."""
+    if model.startswith("codex:"):
+        models, _, _ = codex_models_seen()
+        return {e["id"] for m in models if m["id"] == model for e in m["efforts"]}
+    return efforts_of(model)
 
 
 def fallback_available(model: str, effort: str) -> bool:

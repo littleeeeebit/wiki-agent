@@ -22,7 +22,9 @@ HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
 
 import agent  # noqa: E402
+from common.budget import Cancelled, Exhausted  # noqa: E402
 from common.process import background_options  # noqa: E402
+from main import channels, subagent_tiers  # noqa: E402
 
 TIERS = {
     "L0": "Mechanical only: delete dead code, rename locals, tidy formatting. Move nothing between files.",
@@ -91,21 +93,25 @@ def turn(chat, text: str, seconds: float | None) -> tuple[str, int | None, str]:
         timer = threading.Timer(seconds, expire)
         timer.daemon = True
         timer.start()
-    final, tokens, failed = "", {}, ""
     try:
-        for ev in chat.say(text, halt):
-            if ev.meta.get("fallback_from"):
-                failed = "The pinned model changed"
-                break
-            if ev.kind in ("done", "error"):
-                final = ev.text
-                tokens = {} if ev.meta.get("usage_unknown") else ev.meta.get("tokens") or {}
-            if ev.kind == "error" or (ev.kind == "done" and ev.meta.get("error")):
-                failed = ev.text or "host error"
+        return result_of(chat.say(text, halt))
     finally:
         if timer:
             timer.cancel()
         chat.close()
+
+
+def result_of(events) -> tuple[str, int | None, str]:
+    final, tokens, failed = "", {}, ""
+    for ev in events:
+        if ev.meta.get("fallback_from"):
+            failed = "The pinned model changed"
+            break
+        if ev.kind in ("done", "error"):
+            final = ev.text
+            tokens = {} if ev.meta.get("usage_unknown") else ev.meta.get("tokens") or {}
+        if ev.kind == "error" or (ev.kind == "done" and ev.meta.get("error")):
+            failed = ev.text or "host error"
     known = isinstance(tokens, dict) and all(type(tokens.get(k)) is int and tokens[k] >= 0 for k in ("in", "out"))
     return final, tokens["in"] + tokens["out"] if known else None, failed
 
@@ -177,9 +183,16 @@ def propose(request: dict, spec: dict, model: str, effort: str) -> dict:
     root = Path(request["root"])
     start = git(root, "rev-parse", "HEAD").strip()
     check_model(model)
-    chat = agent.ChatSession(root, write=True, bypass=True, isolated=True, system=SYSTEM, model=model,
-                             effort=effort or None)
-    final, tokens, failed = turn(chat, prompt(request, spec), request["limits"]["seconds"])
+
+    def create(leaf):
+        chosen = subagent_tiers.effort(leaf, {"model": model, "effort": effort}, channels.efforts_of)
+        return agent.ChatSession(root, write=True, bypass=True, isolated=True, system=SYSTEM, model=model,
+                                 effort=chosen or None)
+
+    name = subagent_tiers.REFACTOR[spec["tier"]]
+    with subagent_tiers.turn("refactor", name, create, prompt(request, spec), threading.Event(),
+                              seconds=request["limits"]["seconds"]) as (_, events):
+        final, tokens, failed = result_of(events)
     patch, paths = captured(root, start)
     if failed:
         return {"error": failed, "usage": {"calls": 1, "tokens": tokens}}
@@ -226,7 +239,7 @@ def main() -> int:
     try:
         spec = json.loads(args.spec.read_text(encoding="utf-8")) if args.spec else None
         result = run(json.load(sys.stdin), args.model, args.effort, args.profile, spec)
-    except (ValueError, KeyError, TypeError, OSError) as exc:
+    except (ValueError, KeyError, TypeError, OSError, Cancelled, Exhausted) as exc:
         result = {"error": str(exc)}
     print(json.dumps(result, ensure_ascii=False, allow_nan=False))
     return 1 if "error" in result else 0

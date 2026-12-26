@@ -32,7 +32,7 @@ import debt
 import improvement
 import refactor_profile
 
-from . import gate_tail, refactor, refactor_imports, refactor_survey, review_contract, specs
+from . import gate_tail, refactor, refactor_imports, refactor_survey, review_contract, specs, subagent_tiers
 from .query import ROOT, config
 
 RUN = (ROOT / "tool/prompts/refactor-run.md").read_text(encoding="utf-8").strip()
@@ -190,7 +190,9 @@ def compete(repo: Path, path: Path, run, spec: dict, tests: list[str], argv: lis
             "tests": tests, "test_argv": argv}
     if creates:
         step["editable"] = step["files"]
-    role = r["roles"]["worker"]
+    worker = r["roles"]["worker"]
+    leaf = subagent_tiers.CATALOG["refactor"][subagent_tiers.REFACTOR[step["tier"]]]
+    role = {**worker, "effort": subagent_tiers.effort(leaf, worker, specs.channels.known_efforts)}
     baseline = baseline_of(spec)
     if baseline["code"]:
         # Only the command measured by the survey can inherit its known failures.
