@@ -68,6 +68,34 @@ def planned(spec: dict) -> list[dict]:
             for t in design.get("tests") or []]
 
 
+def unclassified(spec: dict) -> list[dict]:
+    """Only the active part of an old plan. A sliced run can straddle both formats."""
+    o = spec["oneshot"]
+    if (o.get("version", 1) >= 4 or not o.get("design") or o.get("fix") not in (None, "", "review")
+            or any(o.get(k) for k in ("review_cases", "review_head", "fix_merge", "resume_slice", "fake_fix",
+                                      "defects_pending", "owner_note", "tell_pending", "retell_to", "review_upgrade"))):
+        return []
+    if o.get("stage") == "tests":
+        if o.get("tests_head") or o.get("rescue") or not o.get("design_head"):
+            return []
+    elif o.get("stage") != "build" or not all(o.get(k) for k in ("runner", "tests_head", "contract", "cases", "gate")):
+        return []
+    missing = [t for t in planned(spec) if "execution" not in t]
+    return missing if any("after_measure" not in t for t in missing) else []
+
+
+def classified(design: dict, missing: list[dict], choices: dict) -> dict:
+    """The model supplies timing only. Existing assertions and episode bindings stay server-owned."""
+    if not isinstance(choices, dict) or set(choices) != {t["id"] for t in missing}:
+        raise ValueError("실행 방식이 없는 계획 검사의 ID를 빠짐없이 한 번씩 지정하세요")
+    for t in missing:
+        value = choices[t["id"]]
+        if value not in ("review", "full") or ("after_measure" in t and value != "full"):
+            raise ValueError(f'{t["id"]}의 실행 방식은 review 또는 full이며 실측 후 검사는 full이어야 합니다')
+    return {**design, "tests": [{**t, "execution": choices[t["id"]]} if t["id"] in choices else t
+                                for t in design["tests"]]}
+
+
 def checked_binding(binding, where: str) -> dict:
     if not isinstance(binding, dict) or set(binding) != {"episode", "classname", "file"} or not all(
             isinstance(v, str) and v.strip() == v and v for v in binding.values()

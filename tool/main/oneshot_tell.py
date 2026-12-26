@@ -26,7 +26,7 @@ from common import errorlog
 from . import oneshot_omm_triage as triage
 from .oneshot_slice import current_defects, design_cutoff  # noqa: F401
 from . import oneshot, oneshot_build, oneshot_sheet as sheet, oneshot_slice, oneshot_spec, oneshot_stop_policy, runtime, work
-from .oneshot_contract import proposed_binding
+from .oneshot_contract import classified, proposed_binding, unclassified
 from .oneshot_profile import STAGE_ORDER
 from .oneshot_ui_text import SCREEN_SCOPE
 from .oneshot_tell_prompt import (
@@ -300,7 +300,7 @@ def due(o: dict) -> bool:
 _claimed: dict[str, dict] = {}   # repo -> the rewrite's tree and the hold `start` took for it, from its start to its end
 
 
-def start(store: oneshot.Store, held=None) -> None:
+def start(store: oneshot.Store, held=None, *, upgrade=False) -> None:
     """`retell` started under `oneshot._lock`, holding the worktree from this moment: no release, queued order or
     other turn takes it between the start and the worker (`retell` takes over the hold). `held` is a hold the
     caller hands on (`oneshot_build.send`). A rewrite already running is left as it is. A tree another turn holds,
@@ -326,7 +326,10 @@ def start(store: oneshot.Store, held=None) -> None:
         store.stop("block", "다른 턴이 작업트리를 쓰고 있어 주인의 말을 아직 반영하지 못했다 — 그 턴이 끝나면 [지금 반영]")
         return
     try:
-        oneshot_spec.start(repo, "retell")
+        if upgrade:
+            oneshot_spec.start(repo, "retell", True)
+        else:
+            oneshot_spec.start(repo, "retell")
     except BaseException as exc:
         if (claim := _claimed.pop(repo, None)) and claim["held"]:
             claim["held"]()
@@ -624,7 +627,72 @@ def authored(store: oneshot.Store) -> oneshot.Store:
         store.folder, store.active)
 
 
-def retell(repo: str) -> None:
+def upgrade_review(spec: dict) -> bool:
+    """Use the design worker's normal tree reservation, without inventing a message from the owner."""
+    if not unclassified(spec):
+        return False
+    with oneshot._lock:
+        start(oneshot_spec.store(spec["repo"]), upgrade=True)
+    return True
+
+
+def _clear_retell(store):
+    """Release this worker's state without giving up its tree reservation."""
+    with oneshot._lock:
+        if store.get().get("working") == "retell":
+            store.put(working=None)
+
+
+def _upgrade(spec, store, cut):
+    repo, o, tree = spec["repo"], spec["oneshot"], Path(spec["worktree"])
+    missing = unclassified(spec)
+    before = oneshot_build.head(tree)
+    if due(o):
+        return oneshot.CUT
+    first = o["stage"] == "tests"
+    if not missing or not before or oneshot_build.uncommitted(tree) or (not first and oneshot_build.pinned(tree, o)):
+        # Unfinished edits belong to the interrupted build. Never retire or repin them.
+        _clear_retell(store)  # otherwise send mistakes this handoff for a concurrent rewrite
+        return o["stage"], oneshot_build.tests_text(spec) if first else next_build(spec)
+    system = ("Classify the existing contract tests by inspecting the real implementation and fixtures. "
+              "Return only a fenced oneshot-execution JSON object mapping each supplied test ID to review "
+              "or full. Choose review for fast deterministic local checks of production logic. Use full "
+              "for after_measure, live services, GPU work, rendering, packaging and uncertain cases. "
+              "Do not modify files or run the suite.")
+    text = json.dumps({"head": before, "tests": missing, "contract": o.get("contract") or []}, ensure_ascii=False)
+    design = oneshot.turned(authored(store), "design", system, text,
+                            "oneshot-execution", lambda value: classified(o["design"], missing, value),
+                            tree, halt=cut)
+    if design is None or design is oneshot.CUT:
+        return design
+    if before != oneshot_build.head(tree) or oneshot_build.uncommitted(tree):
+        store.stop("block", "실행 방식을 확인하는 동안 작업트리가 바뀌었습니다. 변경을 확인하고 재개하세요.")
+        return None
+    if cut.is_set() or due(store.get()):
+        return oneshot.CUT
+    # The worker holds this tree. A word arriving during commit is taken by send before the next turn.
+    candidate = {**spec, "oneshot": {**o, "design": design}}
+    head = oneshot_spec.design_committed(repo, "Classify existing contract tests for review and full verification", candidate)
+    if not head:
+        return None
+    repin = not first and oneshot_build._needs_review_runner(candidate)
+    stage = "tests" if repin else o["stage"]
+    saved = oneshot_spec.saved(repo, oneshot={"design": design, "design_head": head, "stage": stage,
+                                             "review_upgrade": head if repin else None, "working": None})
+    return stage, oneshot_build.tests_text(saved) if stage == "tests" else next_build(saved)
+
+
+def _upgrade_or_rewrite(repo, store):
+    cut = _cuts[repo] = threading.Event()
+    try:
+        result = _upgrade(oneshot_spec.spec_of(repo), store, cut)
+    finally:
+        if _cuts.get(repo) is cut:
+            del _cuts[repo]
+    return rewritten(repo) if result is oneshot.CUT else result
+
+
+def retell(repo: str, upgrade=False) -> None:
     """The design rewritten from the owner's words by the model that wrote it, and the build carried on. The worktree
     is held through the design turn, its commit and the save, as a work turn holds it, so no other turn writes it."""
 
@@ -643,7 +711,7 @@ def retell(repo: str) -> None:
                     store.stop("block", "다른 턴이 작업트리를 쓰고 있어 주인의 말을 아직 반영하지 못했다 — 그 턴이 끝나면 [지금 반영]")
             return
         try:
-            sent = rewritten(repo)
+            sent = _upgrade_or_rewrite(repo, store) if upgrade else rewritten(repo)
             if oneshot_spec.pause_worker(store):
                 sent = None
         except BaseException:
@@ -790,9 +858,7 @@ def rewritten(repo: str) -> tuple[str, str] | None:
             pending = taken(o)
             store, kind = oneshot_spec.store(repo), oneshot_spec.kinds_of(o)
             if not pending:   # nothing to take in: only this worker's own mark is let go
-                with oneshot._lock:
-                    if store.get().get("working") == "retell":
-                        store.put(working=None)
+                _clear_retell(store)
                 return None
             words, said = [w["text"] for w in pending], [spoken(w) for w in pending]
             if all(w.get("fixtures_only") or w.get("binding") or w.get("plan_only") for w in pending):
@@ -849,7 +915,7 @@ def rewritten(repo: str) -> tuple[str, str] | None:
                       tell_pending=[w for w in current["tell_pending"] if w not in pending],
                       retold=[*(current.get("retold") or []), entry])
         return None
-    again, changes = {"attempts": 0, "fix": None, "dev_ui_repair": None, "measure_fails": 0, "working": None,
+    again, changes = {"attempts": 0, "fix": None, "review_upgrade": None, "dev_ui_repair": None, "measure_fails": 0, "working": None,
                       "req_confirm": None, "req_confirm_grant": None}, {}
     if moved:   # committed before the run's record holds it: a failed commit leaves the record as the files are
         again["evidence_return"] = None   # a new design needs the usual split and owner approvals

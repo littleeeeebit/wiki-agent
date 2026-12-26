@@ -6,14 +6,155 @@ from unittest.mock import patch
 import pytest
 
 from main import oneshot_build as build, oneshot_contract as contract, oneshot_fix, oneshot_merge, oneshot_review as review, \
-    oneshot_sheet as sheet, oneshot_slice, oneshot_spec, work
+    oneshot_sheet as sheet, oneshot_slice, oneshot_spec, oneshot_tell, work
 from oneshot_fixtures import git, o, spec, write
 from test_main import no_machine_settings  # noqa: F401
 from test_oneshot_build import APP, GATE, RUNNER, SEND, TESTS, Turn, built_world, check, elsewhere, report, told  # noqa: F401
 from test_oneshot_review import P1, answers, reviewed, verdict  # noqa: F401
-from test_oneshot_spec import world  # noqa: F401
+from test_oneshot_spec import fenced, world  # noqa: F401
 
 QUICK = RUNNER + " -k test_spending_adds_to_the_total"
+
+
+def test_legacy_execution_is_scoped_and_cannot_move_measurement_tests():
+    local = {"id": "T8", "test_name": "test_plan"}
+    live = {"id": "T9", "test_name": "test_video", "after_measure": {"episode": "film"}}
+    prior = {"id": "T3", "test_name": "test_old", "execution": "review"}
+    plan = {"tests": [prior, local, live]}
+    for bad in (None, {}, {"T8": "review"}, {"T8": "review", "T9": "review"},
+                {"T8": "skip", "T9": "full"}, {"T3": "full", "T8": "review", "T9": "full"}):
+        with pytest.raises(ValueError):
+            contract.classified(plan, [local, live], bad)
+    made = contract.classified(plan, [local, live], {"T8": "review", "T9": "full"})
+    assert made["tests"] == [prior, {**local, "execution": "review"}, {**live, "execution": "full"}]
+    assert "execution" not in live and "execution" not in local
+
+
+def test_legacy_slice_upgrades_only_its_own_unassigned_checks():
+    from test_oneshot_slice import SLICE_DESIGN, SLICES
+    design = sheet.parsed(SLICE_DESIGN)
+    for t in design["tests"]:
+        t.pop("execution", None)
+    slices = [dict(row) for row in SLICES["slices"]]
+    slices[0].update(status="merged", stage="merged")
+    slices[1].update(stage="build", status="active", runner=RUNNER, gate=GATE, tests_head="pin", contract=["test_budget.py"],
+                     cases=[["test_budget", "test_a_month_lists_its_spendings", ""]])
+    s = {"oneshot": {"version": 3, "design": design, "slices": slices, "active_slice": "S2"}}
+    lane = oneshot_spec.lane_view(s, "S2")
+    assert [t["id"] for t in contract.unclassified(lane)] == ["T2"]
+    for change in ({"fix": "measure"}, {"fix": "verify"}, {"stage": "measure"}, {"version": 4},
+                   {"owner_note": "fix first"}, {"tell_pending": [{"stage": "build"}]}, {"review_cases": [["a", "b", ""]]}):
+        assert not contract.unclassified({"oneshot": {**lane["oneshot"], **change}})
+    first = {**lane["oneshot"], "stage": "tests", "design_head": "plan", "tests_head": ""}
+    assert [t["id"] for t in contract.unclassified({"oneshot": first})] == ["T2"]
+    fields, shared = oneshot_slice.split({"review_upgrade": "head"})
+    assert fields == {"review_upgrade": "head"} and not shared
+
+
+def test_old_plan_classifies_before_writing_tests_without_weakening_tests_first(built_world):  # noqa: F811
+    tree, _ = built_world
+    design = o()["design"]
+    for t in design["tests"]:
+        t.pop("execution")
+    oneshot_spec.saved("budget", oneshot={"version": 3, "design": design, "working": "retell"})
+    choices = {t["id"]: "review" for t in design["tests"]}
+    with patch.object(oneshot_tell.oneshot, "ask", return_value=(fenced("oneshot-execution", choices), {}, False)):
+        stage, text = oneshot_tell._upgrade_or_rewrite("budget", oneshot_spec.store("budget"))
+    assert stage == "tests" and "review_command" in text
+    assert not build.repinning(o()) and not o().get("review_upgrade")
+    assert not contract.unclassified(spec()) and o()["design_head"] == git(tree, "rev-parse", "HEAD")
+
+
+@pytest.mark.parametrize("changed", ["unfinished", "pin"])
+def test_skipped_upgrade_hands_the_reserved_tree_to_one_build(built_world, changed):  # noqa: F811
+    tree, _ = built_world
+    design = o()["design"]
+    for t in design["tests"]:
+        t.pop("execution")
+    write(tree, "test_budget.py", TESTS)
+    write(tree, ".wiki/adapter.toml", build.connect.adapter_text({"gate_cmd": GATE}, ""))
+    git(tree, "add", "test_budget.py", ".wiki/adapter.toml")
+    git(tree, "commit", "-m", "pin contract")
+    pin = git(tree, "rev-parse", "HEAD")
+    oneshot_spec.saved("budget", oneshot={"version": 3, "stage": "build", "working": "build", "design": design,
+                                         "tests_head": pin, "contract": ["test_budget.py"], "runner": RUNNER,
+                                         "gate": GATE, "cases": [["test_budget", "test_a_month_lists_its_spendings", ""]]})
+    if changed == "unfinished":
+        write(tree, "app.py", APP)
+    else:
+        write(tree, "test_budget.py", TESTS.replace("== 3000", "== 4000"))
+        git(tree, "commit", "-am", "drifted contract")
+        assert build.pinned(tree, o())
+    before = git(tree, "rev-parse", "HEAD")
+    build.resume("budget")
+    assert o()["working"] == "retell"
+    chat = SimpleNamespace(id="c", parent_id=None, repo=str(tree))
+    with patch.object(build, "send", SEND), patch.object(work, "session", return_value=chat), \
+            patch.object(work, "remember"), patch.object(work, "begin") as begin, \
+            patch("main.query.config", return_value={"model": "window", "effort": "e"}), \
+            patch.object(oneshot_tell.oneshot, "turned") as ask:
+        oneshot_tell.retell("budget", True)
+        ask.assert_not_called()
+        begin.assert_called_once()
+        path, _, _, release, turn = begin.call_args.args
+        try:
+            assert path == tree and turn.stage == o()["working"] == "build"
+            assert o()["inflight"]["turn"] == turn.token and str(tree) in work._busy
+        finally:
+            release()
+            turn.unsent()
+    assert str(tree) not in work._busy and o()["tests_head"] == pin
+    assert git(tree, "rev-parse", "HEAD") == before
+    if changed == "unfinished":
+        assert (tree / "app.py").read_text(encoding="utf-8") == APP
+
+
+def test_legacy_resume_preserves_implementation_and_refusal_through_repin(built_world):  # noqa: F811
+    tree, sent = built_world
+    design = o()["design"]
+    for t in design["tests"]:
+        t.pop("execution")
+    oneshot_spec.saved("budget", oneshot={"version": 3, "design": design})
+    write(tree, "test_budget.py", TESTS)
+    check(tree)()
+    write(tree, "app.py", APP)
+    git(tree, "add", "app.py")
+    git(tree, "commit", "-m", "existing implementation")
+    old = git(tree, "rev-parse", "HEAD")
+    rejected = {"head": old, "verdict": "refuse", "findings": [P1]}
+    oneshot_spec.saved("budget", oneshot={"version": 3, "stage": "build", "working": "build", "fix": "review",
+                                         "built_head": old, "reviews": [rejected]})
+    original = o()
+    assert contract.unclassified(spec()) == contract.planned(spec())
+    with patch.object(oneshot_tell, "start") as start:
+        review.to_build("budget", original, [rejected], rejected)()
+        assert start.call_args.kwargs["upgrade"]
+    build.resume("budget")
+    assert o()["working"] == "retell"
+    choices = {t["id"]: "review" if t["test_name"] in QUICK else "full" for t in original["design"]["tests"]}
+    answer = fenced("oneshot-execution", choices)
+    with patch.object(oneshot_tell.oneshot, "ask", return_value=(answer, {"cost_usd": 0.1}, False)), \
+            patch.object(build, "send", side_effect=lambda *args, held: held()) as follow:
+        oneshot_tell.retell("budget", True)
+        _, stage, prompt = follow.call_args.args
+    assert stage == "tests" and "review_command" in prompt
+    assert o()["tests_head"] == original["tests_head"] and o()["review_upgrade"]
+    with patch.object(build, "junit") as execute, pytest.raises(ValueError, match="전체 명령"):
+        build.tested(tree, Turn(), spec(), told(command=QUICK, review_command=RUNNER))
+    execute.assert_not_called()
+    write(tree, "app.py", APP + "# edit\n")
+    with pytest.raises(ValueError, match="기존 소스"):
+        build.tested(tree, Turn(), spec(), told(config=["app.py"], review_command=QUICK))
+    write(tree, "app.py", APP)
+    check(tree, told(review_command=QUICK))()
+    assert o()["stage"] == "build" and o()["fix"] == "review" and not o().get("review_upgrade")
+    assert o()["cases"] == original["cases"] and o()["gate"] == original["gate"]
+    assert o()["review_runner"] == QUICK and len(o()["review_cases"]) == 1
+    assert review.standing(o()) == rejected and QUICK in sent[-1][2]
+    assert git(tree, "diff", old, "HEAD", "--", "app.py", "test_budget.py") == ""
+    with patch.object(oneshot_tell, "start") as start:
+        build.resume("budget")
+        start.assert_not_called()
 
 
 def test_execution_is_checked_and_legacy_plans_remain_full():
