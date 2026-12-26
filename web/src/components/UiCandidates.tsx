@@ -50,7 +50,7 @@ export type StudioProgress = {
 export type Item = Design & { id: number; preset: string; brief: string; concept?: Concept; studio?: StudioProgress
   state: 'queued' | 'built' | 'repair' | 'revise' | 'restore' | 'rebuild' | 'variants' | 'done' | 'dropped' | 'sync_system'
   repairs: number; commit?: string; branch?: string; summary?: string; label?: string; aim?: string
-  answers?: number[]; problems?: string[]; mockups?: Record<string, string>
+  answers?: number[]; problems?: string[]; mockups?: Record<string, string>; visual_review?: boolean
   shots?: Record<string, string>; findings?: Finding[]; files?: string[]; structural?: string[]; reverted?: string[]
   request?: Request; rounds?: Round[]; since?: number; variants?: Variants | null; views?: Record<string, View>
   mix?: number[] }   // `mix`: built from these two candidates

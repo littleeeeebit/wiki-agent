@@ -23,7 +23,7 @@ from fastapi import HTTPException
 from pydantic import BaseModel, StrictBool
 
 import improvement
-from . import refactor, release_repair, specs, ui_candidates, ui_consistency, ui_improve, ui_live, ui_sessions
+from . import refactor, release_repair, specs, ui_candidates, ui_consistency, ui_improve, ui_live, ui_sessions, ui_visual
 from .chat_attachments import adopted_dir as adopted_dir
 from .query import checked_cell, current_repo, remember_model
 
@@ -193,8 +193,9 @@ def adopt(rid: str, cid: int, body: Adoption = Adoption()) -> dict:
         raise HTTPException(409, "원샷 시안은 원샷에서 프런트엔드로 만들 수 있습니다.")
     if item.get("variants"):
         raise HTTPException(409, "변형 하나를 채택하거나 그만둔 뒤에 적용한다")
-    ui_live.stop(rid, cid)   # its worktree holds the branch the task replaces
     screens = ui_candidates.screens_of(run)
+    ui_visual.require_review(item, screens)
+    ui_live.stop(rid, cid)   # its worktree holds the branch the task replaces
     paths = [s["path"] for s in screens]
     source = {"focus": "ui", "run": rid, "candidate": cid, "screen": paths[0], "screens": paths, "plan": None}
     name = specs.slugged(f"ui-{screens[0]['name']}-{ui_candidates.took(item)}") or f"ui-{item['preset']}"

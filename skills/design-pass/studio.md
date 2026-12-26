@@ -30,7 +30,11 @@ each candidate. Stay within the tools provided for this turn.
    with coherent perspective, light and a deliberate crop at both sizes.
    Size the focal element to hold its place in the composition on both
    desktop and phone. At phone width check that the distinctive detail
-   still reads clearly. Carry its visual language into small details on quieter screens. Reserve
+   still reads clearly. Carry its visual language into small details on quieter screens. Keep
+   the strongest detail in every proposal, including the simplest one.
+   Derive the desktop composition and the phone composition separately
+   from the same task. A change in available space can change the grouping.
+   Preserve the order of importance, the artwork and the visual identity. Reserve
    strong accent contrast for the next action. Respect the selected depth.
 5. Polish the render. Compare the wide and narrow captures. Trace the first
    task, then inspect edges, awkward gaps, clipping, color contrast, visual

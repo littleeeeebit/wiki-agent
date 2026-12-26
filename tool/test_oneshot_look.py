@@ -198,6 +198,20 @@ def test_adopted_fields_cannot_be_replaced_by_read_only_values(browser, tmp_path
     assert full("<span>0.6</span>", None) == []
 
 
+def test_ported_global_feature_is_not_repeated_but_rows_can_repeat(browser, tmp_path):
+    reference = tmp_path / "S1.html"
+    reference.write_text("<main>Files</main>", encoding="utf-8")
+    screen = {"id": "S1", "route": "/", "features": ["add"]}
+    for tag, count in (("div", 1), ("article", 0)):
+        page = browser.new_page()
+        page.set_content("".join(f'<{tag}><button id="u{i}" data-feature="add">Add</button></{tag}>' for i in range(2)))
+        with patch.object(look, "opened", lambda *a: page):
+            findings = look.shot(browser, "", screen, "desktop", "full", re.compile("$^"), tmp_path, {}, mock=reference)
+        assert len(findings) == count
+        if count:
+            assert findings[0]["severity"] == "high" and "add" in findings[0]["what"]
+
+
 def shot_of(browser, html, folder, hide, ready=None):
     page = browser.new_page(offline=True)
     page.set_content(html)

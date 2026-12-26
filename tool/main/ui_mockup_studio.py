@@ -19,7 +19,7 @@ def select_keystone(screens):
     pool = [s for s in screens if ui_consistency.shared_shell(s)] or screens
     bases = [s for s in pool if not s.get("state_of")] or pool
     states = Counter(s["state_of"] for s in pool if s.get("state_of"))
-    return max(bases, key=lambda s: (states[s.get("name")], s.get("surface") != "passive",
+    return max(bases, key=lambda s: (bool(s.get("primary")), states[s.get("name")], s.get("surface") != "passive",
                                      len(ui_actions.of(s)) if s.get("kept") else 0, s.get("path") == "/",
                                      len(s.get("findings") or []) + len(ui_actions.of(s))))
 
@@ -111,6 +111,9 @@ class Studio:
         routes = "\n".join(f"{s['name']} {s['path']}" for s in self.screens
                            if ui_consistency.shared_shell(s) and not s.get("state_of"))
         prompt = ("Design one unmistakable visual identity. Make the first useful action obvious at a glance. "
+                  "Start from the visitor's task at each size. On desktop, keep the controls grouped with their "
+                  "subject. Use wide space for real content or a substantial visual, not oversized commands. "
+                  "Build the concept into the actual work surface and the primary interaction. "
                   "Finish this screen and its reusable components. Keep only genuine top-level destinations, "
                   "once each. Other app screens for context, never a menu checklist:\n" + routes)
         if directions:
@@ -157,7 +160,9 @@ class Studio:
                   "is only a color or a tiny icon, develop the concept in the main content itself. Use the "
                   "product's subject matter, a purposeful visual composition or crafted artwork at a legible scale. "
                   "Keep dense tools and passive content functional. Remove filler.\n"
-                  "3. Check full-size alignment, type, detail and crop. Preserve the strongest visual feature "
+                  "3. Review the desktop separately. Does it look like a stretched phone? Compare the sizes of "
+                  "actions to their labels. Regroup disconnected controls and secondary information around the task. "
+                  "Keep the phone's best details intact. Check full-size alignment, type, detail and crop. Preserve the strongest visual feature "
                   "across both widths and keep this direction through repairs.\n"
                   + directions + "\nAudit: " + json.dumps(state["draft_audit"], ensure_ascii=False))
         images = pictures(state["draft_shots"]) + original + self.refs[:2] + anchors[:1]
@@ -184,7 +189,8 @@ class Studio:
                            + Path(base).read_text(encoding="utf-8"))
             if repair:
                 view, issues = failing[name]
-                prompt += ("\nRepair only these defects. Keep signature art, hierarchy and scope. Do not invent "
+                prompt += ("\nRepair only these defects. Keep signature art and scope. Correct the hierarchy "
+                           "where the review calls for it. Preserve unaffected breakpoints. Do not invent "
                            "controls or content. The failing render is attached first.\n"
                            + json.dumps(issues, ensure_ascii=False))
                 html, meta = self.turn("gate-repair", screen, prompt, pictures(view["shots"]) + anchor,

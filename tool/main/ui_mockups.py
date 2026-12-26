@@ -12,7 +12,7 @@ from fastapi import HTTPException
 from fastapi.responses import HTMLResponse, Response
 
 from common import worktree_home as worktree_home
-from . import refactor, ui_actions, ui_capture, ui_consistency, ui_fonts, ui_improve, ui_mockup_audit, ui_refine, ui_roles, work
+from . import refactor, ui_actions, ui_capture, ui_consistency, ui_fonts, ui_improve, ui_mockup_audit, ui_refine, ui_roles, ui_visual, work
 from .query import current_repo
 
 LEGACY_BUILDER = ("Improve the existing app source in this candidate's worktree. Use read and edit tools without "
@@ -376,6 +376,12 @@ def shoot_mockups(w, run: dict, item: dict, folder: Path, screens: list[dict] | 
     ui_browser.run(capture)
     if draft:
         return each[screens[0]["name"]]
+    if audit and item.get("visual_review"):
+        child = w.child(run)
+        try:
+            ui_visual.review(child, run, item, screens, each, folder)
+        finally:
+            w.collect(child)
     top = each[all_screens[0]["name"]]
     anchor = item.get("sync_anchor") or (item.get("consistency") or {}).get("anchor")
     return {"consistency": ui_consistency.audit(all_screens, each, anchor, reference_view,
@@ -398,7 +404,7 @@ def write_mockups(run: dict, html: dict[str, str], folder: Path) -> dict[str, st
 
 def remaining_problems(done):
     problems = [f"{name} · {f.get('rule', 'floor')} · {f['what']}" for name, view in done["views"].items()
-                for f in view["findings"] if f["tier"] == "floor"]
+                for f in view["findings"] if f["tier"] == "floor" or f.get("rule") == "stretched-commands"]
     problems.extend(f"{i['screen']} · {i['kind']} · {i['detail']}" for i in done["consistency"]["issues"]
                     if i["severity"] == "critical")
     return problems
@@ -437,6 +443,13 @@ def built(w, run: dict) -> dict:
     if not pending:
         return w.note(phase="done", state="done")
 
+    def resume_capture(child, latest, item):
+        names = item.get("mockup_screens") or item["mockups"]
+        targets = [s for s in c.screens_of(latest) if s["name"] in names]
+        save_round(child, latest, item, read_mockups(item), targets)
+        if (item.get("request") or {}).get("element"):
+            ui_variants.clear_mockup_variants(w.repo, w.rid, item["id"])
+
     def build(item):
         if item["state"] == "sync_system":
             return ui_compose.build_sync_system(w, run, item)
@@ -447,8 +460,7 @@ def built(w, run: dict) -> dict:
         try:
             latest = ui_improve.load(w.repo.name, w.rid)
             if item["state"] == "built" and item.get("mockups"):
-                targets = [s for s in c.screens_of(latest) if s["name"] in (item.get("mockup_screens") or item["mockups"])]
-                save_round(child, latest, item, read_mockups(item), targets)
+                resume_capture(child, latest, item)
                 return
             path.mkdir(parents=True, exist_ok=True)
             if item["state"] == "variants":

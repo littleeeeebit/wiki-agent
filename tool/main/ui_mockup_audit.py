@@ -64,7 +64,11 @@ def responsive_checks(page, screen, records=None, marks=None):
             continue
         vw, vh = ui_improve.viewport(screen, width)
         page.set_viewport_size(dict(width=vw, height=vh))
-        if before := (records or {}).get(str(width)):
+        before = (records or {}).get(str(width))
+        for problem in ui_page_audit.repeated_features(page, screen):
+            issues.append(dict(rule="duplicate-action", tier="floor", source="audit", widths=[width],
+                               where=screen["name"], what=problem))
+        if before or screen.get("features"):
             check_actions({"floor": issues}, screen, width, visible or None, page.evaluate(ui_improve.KEPT), before)
         wide, cut = page.evaluate("""() => {
           const wide = document.documentElement.scrollWidth > innerWidth + 1

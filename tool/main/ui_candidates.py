@@ -792,7 +792,7 @@ def confirmed(rid: str, body: Marks | None = None) -> dict:
         if body is not None and body.marks is not None:
             c = {**c, "marks": validated_marks(run, body.marks)}
         items = [{"id": n, "preset": "concept", "concept": concept, "brief": concept["line"], "aim": concept["label"],
-                  "state": "queued", "repairs": 0} for n, concept in enumerate(c["concepts"], 1)]
+                  "state": "queued", "repairs": 0, "visual_review": True} for n, concept in enumerate(c["concepts"], 1)]
         run = ui_improve.update(repo.name, rid, state="stopped", phase="build", stopped=None,
                                 candidates={**c, "items": items})
     ui_improve.launch(repo, run)
@@ -809,7 +809,8 @@ def more(rid: str) -> dict:
         c = run.get("candidates")
         if not c or not c["items"]:
             raise HTTPException(409, "먼저 후보를 만든다")
-        item = {"id": len(c["items"]) + 1, "preset": "concept", "brief": "", "state": "queued", "repairs": 0}
+        item = {"id": len(c["items"]) + 1, "preset": "concept", "brief": "", "state": "queued", "repairs": 0,
+                "visual_review": True}
         run = ui_improve.update(repo.name, rid, state="stopped", phase="build", stopped=None,   # back to comparing
                                 candidates={**c, "focus": None, "items": [*c["items"], item]})
     ui_improve.launch(repo, run)

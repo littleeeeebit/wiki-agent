@@ -32,6 +32,7 @@ from . import (
     ui_adopt,
     ui_candidates,
     ui_improve,
+    ui_visual,
 )
 
 router = APIRouter()
@@ -347,6 +348,7 @@ def adopt_ui(repo: str, body: AdoptUi) -> dict:
             raise HTTPException(409, "다 만들어진 후보만 채택할 수 있다")
         if item.get("variants"):
             raise HTTPException(409, "변형 하나를 채택하거나 그만둔 뒤에 적용한다")
+        ui_visual.require_review(item, ui_candidates.screens_of(run))
         oneshot_review.approval(repo, "R2 승인", lambda store, sp, tree: record_ui(repo, store, sp, tree, repo_path, run, item))
     after = oneshot_spec.spec_of(repo)["oneshot"]
     if after["stage"] == "build-front" and not after.get("stopped"):

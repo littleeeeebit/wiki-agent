@@ -227,7 +227,9 @@ export function Refine({ worker, run, item, screens, t, open, working, live, onL
               if (ok) { setPins([]); setTargets([]) }
               return ok
             }} />}
-          {oneshotAdopt ? (
+          {item.visual_review && !!item.problems?.length ? (
+            <p className="text-sm text-wait">위 문제를 수정한 뒤 다시 검증한 시안을 적용할 수 있습니다.</p>
+          ) : oneshotAdopt ? (
             <Btn tone="primary" className="w-full justify-center" disabled={working || variantBusy}
               onClick={() => void oneshotAdopt()}>이 디자인으로 프런트엔드 만들기 →</Btn>
           ) : <>

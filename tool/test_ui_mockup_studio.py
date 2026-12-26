@@ -1,5 +1,7 @@
 """Exercise studio turns with controlled replies and real browser captures."""
+import json
 import threading
+from pathlib import Path
 from contextlib import nullcontext
 from unittest.mock import patch
 
@@ -7,7 +9,7 @@ import pytest
 from fastapi import HTTPException
 
 from main import refactor, ui_browser, ui_candidates, ui_fonts, ui_improve, ui_mockup_audit as audit
-from main import ui_consistency, ui_mockup_studio as studio, ui_mockups as mock
+from main import ui_consistency, ui_mockup_studio as studio, ui_mockups as mock, ui_visual
 import test_ui_candidates
 
 mockup_run = test_ui_candidates.mockup_run
@@ -110,6 +112,20 @@ def test_independent_surfaces_and_responsive_warnings():
             issues = audit.responsive_checks(page, screen, {"768": before}, {"1": "hide", "2": "keep"})
             assert [x["rule"] for x in issues] == ["unexpected-navigation", "missing-keep-actions"]
             assert "3개" in issues[0]["what"] and "Change" in issues[1]["what"]
+            page.set_content("""<style>@media(width:768px){main button{display:none}}
+                nav button{display:none}
+                @media(width:1024px){nav button{display:block}}</style>
+                <nav><button data-feature="open">Start</button></nav>
+                <main><button data-feature="open">Open</button></main>
+                <article><button data-feature="open">Open row</button></article>""")
+            fresh = dict(name="Desk", features=["open"], composition=dict(actions=[
+                dict(id=1, do="Open", keys=["feature:open"])]))
+            issues = audit.responsive_checks(page, fresh, {}, {"1": "keep"})
+            assert [(i["rule"], i["widths"]) for i in issues] == [("duplicate-action", [1024])]
+            page.locator("article").evaluate("el=>el.remove()")
+            issues = audit.responsive_checks(page, fresh, {}, {"1": "keep"})
+            assert [(i["rule"], i["widths"]) for i in issues] == [
+                ("missing-keep-actions", [768]), ("duplicate-action", [1024])]
         finally:
             page.close()
     ui_browser.run(check)
@@ -189,6 +205,105 @@ def setup_studio(fixture, count, candidates=1):
     group = run["candidates"]
     group.update(screens=[s["name"] for s in screens], items=group["items"][:candidates])
     return w, ui_improve.update(repo.name, w.rid, screens=screens, candidates=group)
+
+
+@pytest.mark.parametrize("rejected", [False, True])
+def test_rendered_review_repairs_and_guards_adoption(mockup_run, rejected):
+    w, run = setup_studio(mockup_run, 1)
+    run["candidates"]["items"][0]["visual_review"] = True
+    run["screens"][0]["shots"] = {}
+    phases = []
+
+    def turn(child, run, text, system, where, images, **opts):
+        phases.append(child.phase)
+        if child.phase == "studio:visual":
+            assert opts["role_slot"] == "main" and not opts["write"] and not opts["tools"]
+            assert len(images) == 2 and all(p.is_file() for p in images)
+            assert "Clear grouping" not in text and "Order history" not in text
+            assert [r["image"] for r in json.loads(text)["images"]] == [1, 2]
+            bad = rejected or phases.count("studio:visual") == 1
+            rows = [dict(image=i, first="주문 내역", keep="제목", fix="큰 버튼" if bad and i == 1 else "")
+                    for i in (1, 2)]
+            return "```ui-visual\n" + json.dumps(rows) + "\n```"
+        if child.phase == "studio:gate-repair":
+            assert "큰 버튼" in text and "visual-review" in text
+            return mockup_reply(["Home"], GOOD.replace("30vh", "28vh"))
+        return mockup_reply(["Home"], GOOD)
+
+    with patch.object(refactor, "turn", side_effect=turn), patch.object(audit, "optional_impeccable_detect", return_value=[]):
+        item = mock.built(w, run)["candidates"]["items"][0]
+    assert phases[-3:] == ["studio:visual", "studio:gate-repair", "studio:visual"]
+    assert item["visual_review"] and bool(item["problems"]) == rejected
+    screens = ui_candidates.screens_of(run)
+    if rejected:
+        with pytest.raises(HTTPException, match="수정"):
+            ui_visual.require_review(item, screens)
+    else:
+        ui_visual.require_review(item, screens)
+    item["problems"] = []
+    Path(item["shots"]["375"]).write_bytes(b"changed")
+    with pytest.raises(HTTPException, match="검증"):
+        ui_visual.require_review(item, screens)
+
+
+def test_visual_review_cannot_skip_a_width_or_return_an_implicit_pass():
+    row = dict(image=1, first="Content", keep="Type", fix="")
+    for response in [[row], [row, row], [row, {**row, "image": 2, "fix": None}]]:
+        with pytest.raises(ValueError):
+            ui_visual.verdicts(response, [1, 2])
+    assert studio.select_keystone([dict(name="Other", path="/"), dict(name="Work", primary=True)])["name"] == "Work"
+
+
+def test_wide_command_rows_use_rendered_content_and_keep_real_media():
+    def check(browser):
+        page = browser.new_page(viewport={"width": 1440, "height": 900})
+        try:
+            def measure(inner, size=False):
+                source = '<style>button{width:40vw;height:7em;font:inherit}</style>' + inner
+                page.set_content(GOOD.replace("</main>", source + "</main>"))
+                screen = dict(name="Options", size=[1440, 900] if size else None)
+                issues = audit.audit_page(page, screen, 1440)["craft"]
+                return any(f["rule"] == "stretched-commands" for f in issues)
+
+            actions = "<button>Browse</button><button>Import</button>"
+            assert measure(actions)
+            assert not measure(actions, size=True)
+            assert not measure(actions.replace("Import", "<svg width='350' height='80'></svg>Import"))
+            assert not measure("<button>Browse</button>")
+        finally:
+            page.close()
+    ui_browser.run(check)
+
+
+def test_reviewed_variant_uses_resumable_worker_and_rechecks_only_the_edit(mockup_run):
+    from main import ui_variants
+
+    w, run = setup_studio(mockup_run, 2)
+    item = dict(run["candidates"]["items"][0], summary="before", label="old", answers=[], folded=[], visual_review=True)
+    turns = []
+
+    def turn(child, run, prompt, system, where, images, **options):
+        assert child.phase == "studio:visual"
+        turns.append([entry["screen"] for entry in json.loads(prompt)["images"]])
+        return "```ui-visual\n" + json.dumps([dict(image=k, first="Next", keep="Type", fix="")
+                                            for k in range(1, len(images)+1)]) + "\n```"
+
+    with patch.object(refactor, "turn", side_effect=turn):
+        _, item = mock.save_round(w, run, item, {"Home": GOOD, "Settings": GOOD})
+        file = Path(item["mockups"]["Home"]).parent / "choice.html"
+        file.write_bytes(GOOD.replace("Order history", "Current orders").encode())
+        choices = [dict(k=i, mockup=str(file), mockups={**item["mockups"], "Home": str(file)},
+                        label="choice", answers=[], summary="new", folded=[]) for i in range(1,4)]
+        run = ui_improve.update(w.repo.name, w.rid, state="done")
+        ui_variants.changed(w.repo, w.rid, run, dict(item, variants=dict(items=choices, screen="Home",
+                            move="bolder", text="", element=dict(tag="h1", selector="h1"))))
+        pending = ui_variants.accept(w.rid, 1, 1)
+        assert pending["candidates"]["items"][0]["state"] == "built" and len(turns) == 1
+        done = mock.built(w, pending)["candidates"]["items"][0]
+    assert turns == [["Home", "Home", "Settings", "Settings"], ["Home", "Home"]]
+    assert "Current orders" in mock.read_mockups(done)["Home"]
+    assert done["views"]["Settings"]["reviewed"] == item["views"]["Settings"]["reviewed"]
+    ui_visual.require_review(done, ui_candidates.screens_of(run))
 
 
 def test_additional_concept_is_chosen_once_and_states_reuse_locked_html(mockup_run):

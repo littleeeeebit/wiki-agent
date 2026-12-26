@@ -16,7 +16,7 @@ from common import paths as app_paths
 from . import chat_attachments, oneshot_screens, specs, ui_actions, ui_adopt, ui_capture, ui_consistency, ui_improve, ui_page_audit, verification
 
 PROBE_SIZE = (360, 90)
-REPORT_VERSION = 2  # Previous reports did not verify pixels or require a frame after each completed click.
+REPORT_VERSION = 3  # Recheck rendered command proportions and type on approved routes.
 
 # Walk common disclosure controls, including unannotated openers. Avoid submitting forms
 # and leaving the isolated application. Rediscover controls after each transition.
@@ -307,10 +307,10 @@ def capture_view(session, folder, stem, target, width, manifest, system, queried
                                 ui_capture.diagnostic(", ".join(hidden))[:500])
             landmarks = page.evaluate("Array.from(document.querySelectorAll('[data-ui-shell]'), e=>e.dataset.uiShell)")
             findings.extend(compare(target, width, system, actual, landmarks))
-            if route.get("surface") in ("passive", "standalone"):
-                audit = ui_page_audit.audit_page(page, route, width)
-                findings.extend(f["what"] for f in audit["floor"] if f["rule"] in (
-                    "passive-controls", "unexpected-navigation", "blank-canvas"))
+            audit = ui_page_audit.audit_page(page, route, width)
+            findings.extend(f["what"] for f in audit["floor"] + audit["craft"] if f["rule"] in (
+                "passive-controls", "unexpected-navigation", "stretched-commands", "undersized-ui-text")
+                or f["rule"] == "blank-canvas" and route.get("surface") in ("passive", "standalone"))
         view["clicks"], reached = walk(page, load, session.w.halt, folder, stem, findings, images)
         return reached
 

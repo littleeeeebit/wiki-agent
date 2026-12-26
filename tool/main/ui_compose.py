@@ -52,7 +52,7 @@ def compose(rid: str, body: ComposeRequest) -> dict:
         brief = f"System from candidate {body.system}. Layouts: " + ", ".join(
             f"{name} (PC {cid}, phone {phones[name]})" if name in phones else f"{name} ({cid})"
             for name, cid in body.screens.items())
-        item = dict(id=len(items) + 1, preset="compose", state="queued", repairs=0, auto_focus=True,
+        item = dict(id=len(items) + 1, preset="compose", state="queued", repairs=0, auto_focus=True, visual_review=True,
                     composition=dict(screens=body.screens, phones=phones, system=body.system, notes=notes), brief=brief, aim=brief)
         run = ui_improve.update(repo.name, rid, state="stopped", phase="build", stopped=None,
                                 candidates={**candidates, "focus": None, "items": [*items.values(), item]})
@@ -128,7 +128,8 @@ def _repairs(done, targets, syncing):
     for name in targets:
         issues.extend(dict(f, screen=name, severity="critical") for f in done["views"][name]["findings"]
                       if f.get("rule") in ("duplicate-action", "passive-controls", "unexpected-navigation",
-                                           "missing-keep-actions", "horizontal-overflow"))
+                                           "missing-keep-actions", "horizontal-overflow", "visual-review",
+                                           "stretched-commands"))
     targets = sorted({i["screen"] for i in issues
                       if (i["severity"] == "critical" or i["kind"] == "nav_items")
                       and (syncing or i.get("kind") not in ("state_layout", "state_type"))})

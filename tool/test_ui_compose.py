@@ -19,6 +19,8 @@ B = '<html><body style="background:black">' + ' ' * 21000 + 'END-LAYOUT</body></
 def setup_run(tmp_path, monkeypatch, names=("Home", "Other")):
     repo, run, worker, screens, items = _multi_screen_run(tmp_path, monkeypatch, names, "compose-01", 2)
     monkeypatch.setattr(compose, "current_repo", lambda: repo)
+    # These tests count composition turns. The independent rendered review has its own worker tests.
+    monkeypatch.setattr(ui_mockups.ui_visual, "review", lambda *args: None)
     for i, html in zip(items, (A, B)):
         i["mockups"] = ui_mockups.write_mockups(run, dict.fromkeys(names, html), tmp_path / str(i["id"]))
         i["views"] = {n: {"shots": {str(width): f"{i['id']}-{n}-{width}.png" for width in ui_improve.SEEN}} for n in names}

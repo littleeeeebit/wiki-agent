@@ -32,6 +32,7 @@ from .ui_deps import copy_node_modules
 from .ui_scan import settled as settled
 from .ui_verification import Shots as Shots
 from .ui_worker import Worker as Worker
+from .ui_visual import SEEN as SEEN
 
 RUNS = ui_runs()
 CARGO = RAW / "ui" / "cargo"   # one Cargo build folder per project and workspace, shared by its worktrees
@@ -39,7 +40,6 @@ REQUEST = refactor.REQUEST
 WIDTHS = (320, 375, 414, 768, 1024, 1280, 1440, 1920)   # Hallmark's `sloplint-render.mjs`
 HEIGHT = 1080
 PHONE_HEIGHT = 812
-SEEN = (1920, 375)   # the widths the critic sees: a desktop page and a phone
 KEPT_AT = 1280       # the width whose record the screen counts
 MAX_IMAGES = 24
 
@@ -558,7 +558,7 @@ def _diagnosis(w: Worker, run: dict, path: Path, take=None) -> tuple[list, dict]
     (folder / "shots").mkdir(parents=True, exist_ok=True)
     screens, kept = [], {}
     focus = picked(run)   # the screens picked at the profile: only they are shot
-    inputs = ["app-audit-v3", str(w.repo.resolve()), run["base"], profile, focus, WIDTHS, HEIGHT, PHONE_HEIGHT, IMPECCABLE]
+    inputs = ["app-audit-v4", str(w.repo.resolve()), run["base"], profile, focus, WIDTHS, HEIGHT, PHONE_HEIGHT, IMPECCABLE]
     inputs.append(ui_scan.build_stamp(path, profile["command"]))
     stamp = hashlib.sha256(json.dumps(inputs, sort_keys=True).encode()).hexdigest()
     progress = (run.get("diagnosis") or {}) if run.get("diagnosis_base") == stamp else {}

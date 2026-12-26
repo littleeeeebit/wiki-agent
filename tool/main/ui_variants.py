@@ -247,7 +247,7 @@ def ask(rid: str, cid: int, body: Ask) -> dict:
             raise HTTPException(400, "고른 화면 위의 요소만 바꾼다")
         variants = {"element": body.element.model_dump(), "move": body.move, "text": body.text.strip(), "items": [],
                     "shown": None, "screen": body.screen or ui_candidates.screens_of(run)[0]["name"], "deep": body.deep}
-        item = {**item, "state": "variants", "variants": variants, "problems": []}
+        item = {**item, "state": "variants", "variants": variants}
         c = run["candidates"]
         run = ui_improve.update(repo.name, rid, state="stopped", phase="build", stopped=None, candidates={
             **c, "items": [item if i["id"] == cid else i for i in c["items"]]})
@@ -304,7 +304,7 @@ def accept(rid: str, cid: int, k: int) -> dict:
     with ui_improve._files:
         run, item, path = picked(repo, rid, cid)
         one, v = chosen(item, k), item["variants"]
-        if item.get("mockups"):
+        if item.get("mockups") and not item.get("visual_review"):
             from . import ui_mockups
 
             screens = ui_candidates.screens_of(run)
@@ -312,12 +312,17 @@ def accept(rid: str, cid: int, k: int) -> dict:
             html = ui_mockups.read_mockups(one)
             expected = len(item.get("rounds", [])), one.get("mockup")
         else:
-            refactor.git(path, "checkout", "-q", ui_candidates.branch_of(rid, item))
-            refactor.git(path, "merge", "-q", "--ff-only", one["commit"])
+            if item.get("mockups"):
+                # Reuse the resumable capture worker. A model turn must not run in the accept request.
+                item = {**item, "mockups": one["mockups"], "mockup_screens": [v["screen"]]}
+            else:
+                refactor.git(path, "checkout", "-q", ui_candidates.branch_of(rid, item))
+                refactor.git(path, "merge", "-q", "--ff-only", one["commit"])
+                item = {**item, "from": item["commit"], "commit": one["commit"]}
             where = f"`<{v['element']['tag']}>` {v['element']['selector']}"
             request = {"text": f"{v['move']}{': ' + v['text'] if v['text'] else ''} — {where}", "pins": [],
                        "element": v["element"]}
-            item = {**item, "state": "built", "from": item["commit"], "commit": one["commit"], "summary": one["summary"],
+            item = {**item, "state": "built", "summary": one["summary"],
                     "label": one.get("label", ""), "answers": one["answers"], "request": request, "variants": None, "problems": []}
             if "folded" in one:   # the variant's screen's folded actions, as it left them; the other screens' stay
                 screen = next((s for s in ui_candidates.screens_of(run) if s["name"] == v.get("screen")),
@@ -326,8 +331,10 @@ def accept(rid: str, cid: int, k: int) -> dict:
             c = run["candidates"]
             run = ui_improve.update(repo.name, rid, state="stopped", phase="build", stopped=None, candidates={
                 **c, "items": [item if i["id"] == cid else i for i in c["items"]]})
-    if item.get("mockups"):
+    if item.get("mockups") and not item.get("visual_review"):
         return accept_mockup(repo, run, item, one, screen, html, expected)
+    if item.get("visual_review"):
+        ui_sessions.invalidate(repo.name, rid, cid)
     ui_improve.launch(repo, run)
     return ui_improve.load(repo.name, rid)
 
