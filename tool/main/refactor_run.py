@@ -32,7 +32,7 @@ import debt
 import improvement
 import refactor_profile
 
-from . import refactor, refactor_imports, refactor_survey, review_contract, specs
+from . import gate_tail, refactor, refactor_imports, refactor_survey, review_contract, specs
 from .query import ROOT, config
 
 RUN = (ROOT / "tool/prompts/refactor-run.md").read_text(encoding="utf-8").strip()
@@ -191,7 +191,13 @@ def compete(repo: Path, path: Path, run, spec: dict, tests: list[str], argv: lis
     if creates:
         step["editable"] = step["files"]
     role = r["roles"]["worker"]
-    gate = specs.gate_of(repo, path)
+    baseline = baseline_of(spec)
+    if baseline["code"]:
+        # Only the command measured by the survey can inherit its known failures.
+        gate = baseline["cmd"]
+        step["survey_gate"] = {**baseline, "tree": str(refactor_survey.place(repo, r["survey"]))}
+    else:
+        gate = specs.gate_of(repo, path)
     # Stable across cancellation, distinct across owners, revisions and characterization commits.
     name = improvement.digest([improvement.identity(path)[1], spec["id"], spec["rev"], head, step, role, gate])[:16]
     config = refactor_profile.STORE / scope / name / "experiment.json"
@@ -243,28 +249,8 @@ def baseline_of(spec: dict) -> dict:
 
 
 def compared(repo: Path, path: Path, spec: dict, ok: bool, code: int, tail: str, what: str) -> tuple[str, dict]:
-    """One gate run against the survey's baseline: why it fails something the baseline did not, or empty, and
-    the comparison to keep. The freeze and the final command judge the same output alike; `what` names the
-    run (a noun ending in `명령`)."""
-
-    baseline = baseline_of(spec)
-    check = {"baseline": {"cmd": baseline["cmd"], "code": baseline["code"], "failures": baseline["failures"]}}
-    now = [] if ok else refactor_survey.failures({"code": code, "tail": tail})
-    if now is None or not ok and not baseline["parsed"]:
-        return f"{what}이 실패했고, 실패한 검사를 이름으로 가리지 못해 시작 전부터 있던 실패인지 알 수 없다", \
-            {**check, "unparsed": True}
-    new, old = sorted(set(now) - set(baseline["failures"])), sorted(set(now) & set(baseline["failures"]))
-    check.update(new=new, pre_existing=old, code=code)
-    if new:
-        return f"새 실패: {', '.join(new[:10])}", check
-    if not ok and code != baseline["code"]:
-        # Named old failures excuse only the same failing run: another exit code means something else failed too.
-        return f"{what}이 {code} 로 끝났다 — 기준 게이트는 {baseline['code']} 였다", check
     trees = (path, refactor_survey.place(repo, spec["refactor"]["survey"]))
-    if not ok and (odd := refactor_survey.unexplained(tail, baseline.get("tail") or "", trees)):
-        # A name extracted is not a run explained: a wrapper's own error beside an old failing test is new.
-        return f"{what}의 실패 줄이 기준 게이트 출력에 없다: " + " · ".join(odd[:5]), {**check, "unexplained": odd[:10]}
-    return "", check
+    return gate_tail.compared(baseline_of(spec), trees, ok, code, tail, what)
 
 
 # -- A frozen characterization a person approves again (`preserve`) -----------------------

@@ -79,6 +79,8 @@ def trial(request: dict, task: dict, log: Path, deadline: float) -> dict:
             return {"usage": result["usage"], "reward": 0.0, "checks": []}
         try:
             checks = ablation.probe(task, task["merge_base"], log, candidate, timeout=deadline - time.monotonic())
+        except ablation.CandidateError:
+            pass
         except (RuntimeError, OSError, subprocess.SubprocessError, ValueError) as exc:
             return {"usage": result["usage"], "error": f"Replay grading failed: {exc}"}
     return {"usage": result["usage"], "reward": float(bool(checks) and all(checks)), "checks": checks}

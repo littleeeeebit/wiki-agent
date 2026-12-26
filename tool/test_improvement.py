@@ -381,7 +381,7 @@ def native_cli(world, monkeypatch):
                     tasks={"evolve": ["a"], "held_out": ["sealed"]},
                     commands={"propose": host, "critic": host, "evaluate": [sys.executable, str(grade), "--tasks", str(tasks)]},
                     caps={**world.config["caps"], "evaluate": {"calls": 0, "tokens": 0}})
-    calls, closed = [], []
+    calls, closed, malformed = [], [], []
     counts = [{"in": 10, "out": 4}, {"in": 8, "out": 2}]
     execute = engine.execute
 
@@ -400,6 +400,8 @@ def native_cli(world, monkeypatch):
                 assert payload["files"] == {"setting.txt": "0.5\n"}
                 response = {"edits": [{"component": "context_mgmt", "paths": ["setting.txt"], "hypothesis": "simplify"}],
                             "patch": "--- a/setting.txt\n+++ b/setting.txt\n@@ -1 +1 @@\n-0.5\n+0.8\n"}
+                if malformed:
+                    response["edits"] = malformed.pop(0)
             else:
                 assert set(payload) == {"edits", "patch", "evolve_ids"} and payload["evolve_ids"] == ["a"]
                 response = {"verdict": "accept", "reasons": ["general"]}
@@ -417,7 +419,17 @@ def native_cli(world, monkeypatch):
     monkeypatch.setattr(agent, "ChatSession", Session)
     monkeypatch.setattr(engine, "execute", dispatch)
     return SimpleNamespace(make=lambda **changes: world.make("hub", **{**settings, **changes}),
-                           counts=counts, calls=calls, closed=closed)
+                           counts=counts, calls=calls, closed=closed, malformed=malformed)
+
+
+def test_malformed_edits_reject_only_the_candidate(native_cli):
+    native_cli.malformed.extend([1, True, {"item": 1}, "item", [None], [{"component": []}]])
+    n = len(native_cli.malformed)
+    native_cli.counts[:0] = [{"in": 1, "out": 1}] * n
+    state = native_cli.make(candidates=n + 1).round()
+    assert not state.get("stopped")
+    assert [c["verdict"] for c in state["history"]] == ["rejected"] * n + ["accepted"]
+    assert state["spent"]["tokens"] == 2 * n + 24 and state["spent"]["calls"] == n + 2
 
 
 def test_cli_competes_and_hands_off_using_real_turn_counts(native_cli):

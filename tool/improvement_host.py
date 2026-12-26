@@ -145,10 +145,11 @@ def native(system: str, payload: dict, model: str, effort: str, seconds: float) 
         return {"error": failed or "CLI turn usage is unavailable", "usage": usage}
     try:
         result = json.loads(final.strip().removeprefix("```json").removesuffix("```"))
-        if not isinstance(result, dict):
+        if not isinstance(result, dict) or "error" in result:
             raise ValueError
     except ValueError:
-        return {"error": "Expected one JSON object from the CLI turn", "usage": usage}
+        # A completed, metered turn can still give an unusable answer.
+        result = {}
     return {**result, "usage": usage}
 
 
@@ -164,7 +165,8 @@ def cli(request: dict, model: str, effort: str) -> dict:
     if "error" in result:
         return result
     if proposing:
-        return {"usage": result["usage"], "edits": result.get("edits") or [], "patch": result.get("patch")}
+        edits = result.get("edits")
+        return {"usage": result["usage"], "edits": edits if isinstance(edits, list) else [], "patch": result.get("patch")}
     reasons = result.get("reasons")
     if not isinstance(reasons, list) or not all(isinstance(r, str) for r in reasons):
         return {"usage": result["usage"], "verdict": "reject", "reasons": ["Malformed critic response"]}

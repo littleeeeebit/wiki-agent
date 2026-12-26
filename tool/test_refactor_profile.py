@@ -7,13 +7,15 @@ import subprocess
 import sys
 import threading
 import time
+from functools import partial
 from pathlib import Path
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 import pytest
 
 import improvement
 import refactor_profile
+from main import refactor_run
 
 
 @pytest.fixture
@@ -81,6 +83,62 @@ def _repo(root: Path) -> Path:
 STEP = {"goal": "Remove the duplicated accumulation", "tier": "L1", "files": ["src/calc.py"],
         "tests": ["src/check_calc.py"], "test_argv": [sys.executable, "src/check_calc.py"]}
 LIMITS = {"seconds": 900, "calls": 8, "tokens": 40000}
+
+
+def test_compete_hands_off_despite_known_survey_failures(tmp_path, monkeypatch):
+    repo = _repo(tmp_path / "repo")
+    (repo / "gate.py").write_text("print('FAILED sample.py::test_one')\nraise SystemExit(1)\n", encoding="utf-8")
+    _git(repo, "add", "gate.py")
+    _git(repo, "commit", "-qm", "existing failure")
+    gate = f'"{sys.executable}" gate.py'
+    baseline = {"cmd": gate, "code": 1, "parsed": True, "failures": ["sample.py::test_one"],
+                "tail": "FAILED sample.py::test_one"}
+    spec = {"id": "main", "rev": 1, "repo": repo.name, "goal": STEP["goal"], "out": [],
+            "refactor": {"survey": "s", "files": STEP["files"], "detail": {}, "roles": {"worker": {}}}}
+    monkeypatch.setattr(refactor_run, "baseline_of", lambda spec: baseline)
+    monkeypatch.setattr(refactor_run.specs, "gate_of", lambda *args: gate)
+    monkeypatch.setattr(refactor_run.specs, "note", Mock())
+    update = Mock()
+    monkeypatch.setattr(refactor_run.specs, "update", update)
+    monkeypatch.setattr(refactor_profile, "STORE", tmp_path / "frozen")
+    monkeypatch.setattr(refactor_profile, "drive", partial(refactor_profile.drive, store=tmp_path / "runs"))
+    fake = tmp_path / "proposer.py"
+    fake.write_text(PROPOSER, encoding="utf-8")
+    execute = improvement.execute
+
+    def scripted(argv, *args, **kwargs):
+        if Path(argv[1]).name == "improvement_host.py" and json.loads(args[1])["stage"] == "propose":
+            argv = [sys.executable, str(fake), str(Path(refactor_profile.__file__).parent)]
+        return execute(argv, *args, **kwargs)
+
+    monkeypatch.setattr(improvement, "execute", scripted)
+    head = improvement.git(repo, "rev-parse", "HEAD")
+    refactor_run.compete(repo, repo, Mock(halt=threading.Event()), spec, STEP["tests"],
+                         [sys.executable, "-B", "src/check_calc.py"], head)
+    record = update.call_args.kwargs["refactor_frozen"]
+    winner = record["winner"]
+    assert winner["commit"] == improvement.git(repo, "rev-parse", "HEAD") != head
+    evidence = Path(winner["evidence"])
+    frozen = json.loads(Path(record["file"]).read_text(encoding="utf-8"))
+    assert frozen["gate"] == gate and frozen["survey_gate"]["failures"] == baseline["failures"]
+    held = json.loads(evidence.read_text(encoding="utf-8"))["held_out"]
+    assert held["phase"] == "passed" and all(held[k]["guards"]["preserved"] for k in ("base", "champion"))
+
+
+@pytest.mark.parametrize("code, output, problems", [
+    (1, "FAILED sample.py::test_two", []),
+    (1, "unidentified", []),
+    (2, "FAILED sample.py::test_one", []),
+    (1, "FAILED sample.py::test_one\nFATAL additional failure", []),
+    (1, "FAILED sample.py::test_one", ["debt increased"]),
+    (0, "", ["debt increased"]),
+])
+def test_handoff_rejects_new_or_unexplained_failures_and_debt(tmp_path, monkeypatch, code, output, problems):
+    baseline = {"cmd": "check", "code": 1, "parsed": True, "failures": ["sample.py::test_one"],
+                "tail": "FAILED sample.py::test_one", "tree": str(tmp_path)}
+    monkeypatch.setattr(refactor_profile, "sh", Mock(return_value=subprocess.CompletedProcess([], code, output, "")))
+    monkeypatch.setattr(refactor_profile.debt, "check", Mock(return_value=(problems, "")))
+    assert refactor_profile.task("gate", {"gate": "check", "survey_gate": baseline}, tmp_path) != 0
 
 
 def test_frozen_tests_reject_and_the_debt_drop_selects(tmp_path):

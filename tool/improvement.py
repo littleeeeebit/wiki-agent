@@ -324,6 +324,14 @@ def admissible(candidate: dict, incumbent: dict, best: float, config: dict, nove
     return ok, "admissible" if ok else "performance gain does not justify cost and complexity"
 
 
+def proposal_edits(proposal: dict) -> list[dict]:
+    edits = proposal.get("edits")
+    if not isinstance(edits, list) or not all(isinstance(e, dict) and isinstance(e.get("component"), str)
+                                               for e in edits):
+        raise Refused("Expected a list of edits with component names")
+    return edits
+
+
 class Experiment:
     def __init__(self, repo: Path, scope: str, name: str, *, hub: Path = HUB, store: Path = STORE,
                  halt: threading.Event | None = None):
@@ -636,8 +644,8 @@ class Experiment:
 
     def apply(self, state: dict, path: Path, proposal: dict, directives: dict, reserved: bool) -> list[dict]:
         cfg = state["contract"]
-        edits, patch = proposal.get("edits"), proposal.get("patch")
-        if not isinstance(edits, list) or not 1 <= len(edits) <= directives["edit_budget"] or not isinstance(patch, str):
+        edits, patch = proposal_edits(proposal), proposal.get("patch")
+        if not 1 <= len(edits) <= directives["edit_budget"] or not isinstance(patch, str):
             raise Refused("The proposal is empty or exceeds its independent-edit budget")
         declared = set()
         for edit in edits:
@@ -719,8 +727,7 @@ class Experiment:
                                             "directives": {**directives, "exploration_required": reserved}}, f"{label}-propose")
                     self.clean(path, incumbent["commit"])
                     try:
-                        item["edits"] = [e for e in proposal.get("edits", []) if isinstance(e, dict)
-                                         and e.get("component") in cfg["components"]
+                        item["edits"] = [e for e in proposal_edits(proposal) if e["component"] in cfg["components"]
                                          and isinstance(e.get("hypothesis"), str) and e["hypothesis"].strip()]
                         item["edits"] = self.apply(state, path, proposal, directives, reserved)
                         staged = git(path, "diff", "--cached", "--binary")

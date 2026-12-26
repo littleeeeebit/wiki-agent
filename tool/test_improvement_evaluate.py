@@ -157,7 +157,8 @@ def test_replay_grades_in_fresh_checkouts_and_charges_each_turn(tmp_path, monkey
     base = git(repo, "rev-parse", "HEAD")
     source.write_text("def double(n): return n * 2\n", encoding="utf-8")
     (repo / "tool/test_calc.py").write_text(
-        "from calc import double\ndef test_double(): assert double(2) == 4\n", encoding="utf-8")
+        "from calc import double\nimport pytest\n@pytest.fixture\ndef sample(): return double(2)\n"
+        "def test_double(sample): assert sample == 4\n", encoding="utf-8")
     git(repo, "add", ".")
     git(repo, "commit", "-qm", "merge")
     task = {"merge_base": base, "merge_commit": git(repo, "rev-parse", "HEAD"), "source": "tool/calc.py",
@@ -177,6 +178,14 @@ def test_replay_grades_in_fresh_checkouts_and_charges_each_turn(tmp_path, monkey
         assert not (root / "tool/test_calc.py").exists()
         folders.append(root)
 
+    def solution(after):
+        return json.dumps({"replacements": [{"before": "return n", "after": after}]})
+
+    replies = [solution("return 4"), solution("return n\nunknown_name"),
+               solution("return n\nfrom missing_example import value"), solution("raise ValueError()"),
+               "plain text", "```\n{}\n```", solution("return n * 2")]
+    n = len(replies)
+
     class Policy:
         def __init__(self, folder, **options):
             assert options["isolated"] and options["model"] == "codex:policy" and not options["tools"]
@@ -186,9 +195,7 @@ def test_replay_grades_in_fresh_checkouts_and_charges_each_turn(tmp_path, monkey
             assert "test_negative" not in text and "sealed" not in text and "test_calc" not in text
             data = json.loads(text)
             assert data["guidance"] == {"guide.md": "check signs"} and "n * 2" not in data["source"]
-            after = "return 4" if len(folders) == 1 else "return n * 2"
-            result = {"replacements": [{"before": "return n", "after": after}]}
-            yield agent.Event("done", json.dumps(result), {"tokens": {"in": 12, "out": 3}})
+            yield agent.Event("done", replies[len(folders) - 1], {"tokens": {"in": 12, "out": 3}})
 
         def close(self):
             pass
@@ -197,16 +204,40 @@ def test_replay_grades_in_fresh_checkouts_and_charges_each_turn(tmp_path, monkey
     monkeypatch.setattr(replay.ablation, "workspace", isolated)
     req = {**request(tmp_path), "profile": "cli", "soft_cap": True, "model": "codex:policy", "ids": ["pr198"],
            "scope": "hub", "repo_key": "abc", "files": {"guide.md": "check signs"},
-           "limits": {"seconds": 90, "calls": 2, "tokens": 20}}
+           "trials": n, "limits": {"seconds": 150, "calls": n, "tokens": 15 * n - 1}}
     manifest = replay.benchmark()
     with pytest.raises(ValueError, match="split"):
         replay.evaluate({**req, "ids": ["pr166"]}, manifest)
     result = replay.evaluate(req, manifest)
-    assert result["usage"] == {"calls": 2, "tokens": 30}
-    assert [(r["reward"], r["checks"]) for r in result["trials"]] == [(0, [True, False]), (1, [True, True])]
-    assert len(set(folders)) == 2 and all(not root.exists() for root in folders)
+    assert result["usage"] == {"calls": n, "tokens": 15 * n}, result
+    rows = result["trials"]
+    assert [(r["reward"], r["tokens"]) for r in rows] == [(0, 15)] * (n - 1) + [(1, 15)]
+    assert rows[0]["checks"] == [True, False] and rows[-1]["checks"] == [True, True]
+    assert len(set(folders)) == n and all(not root.exists() for root in folders)
     assert next(replay.RESULTS.rglob("report.json")).is_file()
     assert not git(repo, "status", "--porcelain")
+
+
+def test_replay_grader_failure_keeps_usage_and_stops(tmp_path, monkeypatch):
+    def workspace(task, condition, root, env):
+        source = root / task["source"]
+        source.parent.mkdir(parents=True, exist_ok=True)
+        source.write_text("n = 1", encoding="utf-8")
+
+    def unavailable(*args, **kwargs):
+        raise RuntimeError("missing report")
+
+    usage = {"calls": 1, "tokens": 15}
+    reply = {"usage": usage, "replacements": [{"before": "1", "after": "2"}]}
+    monkeypatch.setattr(replay.ablation, "workspace", workspace)
+    monkeypatch.setattr(replay.ablation, "probe", unavailable)
+    monkeypatch.setattr(replay.improvement_host, "native", lambda *args: reply)
+    monkeypatch.setenv("WIKI_IMPROVEMENT_CACHE", str(tmp_path))
+    monkeypatch.setattr(replay, "RESULTS", tmp_path)
+    req = {**request(tmp_path), "ids": ["pr198"], "profile": "cli", "soft_cap": True, "scope": "hub",
+           "repo_key": "abc", "files": {}}
+    result = replay.evaluate(req, replay.benchmark())
+    assert "missing report" in result["error"] and result["usage"] == usage and not result["trials"]
 
 
 def test_replay_stops_before_another_turn_when_allowance_crossed(tmp_path, monkeypatch):
