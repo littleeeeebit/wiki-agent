@@ -8,6 +8,7 @@ Nothing here pushes or opens a pull request.
 
 from __future__ import annotations
 
+import contextvars
 import hashlib
 import json
 import os
@@ -28,25 +29,26 @@ from xml.etree import ElementTree
 
 import requirement_fidelity as fidelity
 
-from common import errorlog, indexes, masked, worktree_home
+from common import errorlog, masked, worktree_home
 from common.powershell_syntax import syntax
 from fastapi import HTTPException
 from workspace import create
 
 from . import oneshot_omm_triage as triage
 from . import omm_header, oneshot_dev_session
-from . import (connect, oneshot, oneshot_android, oneshot_calls, oneshot_escalate, oneshot_gate_failure,
+from . import (connect, oneshot, oneshot_android, oneshot_calls, oneshot_escalate, oneshot_fake, oneshot_gate_failure,
                oneshot_logs, oneshot_lost, oneshot_fix, oneshot_merge, oneshot_needs, oneshot_owner_data,
-               oneshot_pins, oneshot_slice, oneshot_spec, oneshot_switch, oneshot_worktree_env as provision,
-               runtime, specs, work)
+               oneshot_pins, oneshot_slice, oneshot_spec, oneshot_stop_policy, oneshot_switch,
+               oneshot_worktree_env as provision, runtime, specs, work)
 from . import oneshot_measure_plan as measure_plan
 from . import oneshot_measure_scope
 from . import oneshot_preflight
 from .oneshot_evidence_files import plain
 from .oneshot_measurement_evidence import measured, missing_evidence, zero_diff
 from .oneshot_ui_text import MOCK_SCOPE, SCREEN_SCOPE
-from .oneshot_contract import (Remeasure, candidate_changed, cases, deferred, evidence_contract, green,
-                               named as named, planned, red, reported)
+from .oneshot_contract import (Remeasure, candidate_changed, cases, deferred,
+                               evidence_contract, green, named as named, planned, red, reported)
+from .oneshot_refusal import ProtocolRefusal, ProtocolWhy
 from .oneshot_pins import pinned as pinned
 from .oneshot_owner_data import floor_stopped, unless_stopped
 from .oneshot_profile import charged, environment, held as kind_held, kinds_of, shape, tool_key, tooled, turn_stage
@@ -339,12 +341,22 @@ def scoped_turn(stage: str, o: dict, text: str, spec: dict | None = None, *,
                 chat=None, already_has_omm: bool = False) -> str:
     slice_obj = oneshot_slice.current(spec) if spec else None
     if o.get("resume_slice"):
-        measure_prefix = _fix_measure_prompt(spec, o)
-        text = (measure_prefix or (
-            f"Targeted fix for {o['slice']}. Change only its modules {o['modules']} and regression tests. "
-            f"Include the slice ID in new test filenames (e.g. test_{o['slice'].lower()}_regression). "
-            f"Leave pinned contracts intact. Defect: {o['implicated_by']}\n\n"
-        )) + text
+        if stage == "tests" and o.get("unlocked_contracts"):
+            unlocked = ", ".join(f"`{p}`" for p in o["unlocked_contracts"])
+            kept = ", ".join(f"`{p}`" for p in o.get("contract") or [])
+            text = (
+                f"Targeted contract-fake fix for merged slice {o['slice']}. "
+                f"Edit ONLY the unlocked contract test file(s): {unlocked}. "
+                f"Keep the `oneshot-runner` block's `contract` + `config` exact ({kept}). "
+                "Leave all other pinned contracts and unrelated production code intact.\n\n"
+            ) + text
+        else:
+            measure_prefix = _fix_measure_prompt(spec, o)
+            text = (measure_prefix or (
+                f"Targeted fix for {o['slice']}. Change only its modules {o['modules']} and regression tests. "
+                f"Include the slice ID in new test filenames (e.g. test_{o['slice'].lower()}_regression). "
+                f"Leave pinned contracts intact. Defect: {o['implicated_by']}\n\n"
+            )) + text
     elif stage in ("tests", "build") and slice_obj:
         text = (f"Current slice {slice_obj['id']}. Modules {slice_obj.get('modules')}, requirements {slice_obj.get('requirements')}, "
                 f"verification {slice_obj.get('verify')}. Keep earlier contracts as regression tests. "
@@ -648,6 +660,11 @@ def _rescue_tests_guidance(spec: dict, s: dict) -> str:
     elif not s.get("tests_head") and repinning(spec["oneshot"]):
         parts.append("\nThe rescued core already includes implementation. Re-pin its checkpoint tests and config. "
                      "Planned tests may already pass. Keep their assertions and report every planned case.")
+    parts.append("\nHistorical tests at that commit may contain stand-ins or local fake servers for normal "
+                 "external calls. Do NOT copy fakes for normal happy-path flows; rewrite normal flows to call "
+                 "the real services. Keep a local fault-injection harness only when verifying an explicit "
+                 "error/edge response (e.g., HTTP 429, empty HTTP 200, CAPTCHA, timeout) that cannot be forced "
+                 "on a live server.")
     return "".join(parts)
 
 
@@ -656,6 +673,8 @@ def tests_text(spec: dict) -> str:
     text = oneshot.prompt("tests", kind).replace("{tests}", json.dumps(planned(spec), ensure_ascii=False, indent=2)) \
         .replace("{profile}", environment(spec["oneshot"])).replace("{tools}", tools_text(spec["oneshot"])) \
         .replace("{needs}", oneshot_needs.told(spec))
+    if fake_fix := spec["oneshot"].get("fake_fix"):
+        text = oneshot_fake.tests_prompt(fake_fix) + text
     if handoff := spec.get("maintenance_handoff"):
         text += "\n\nMaintenance handoff for this tests turn:\n" + handoff
     if spec["oneshot"].get("rescue") and (s := oneshot_slice.current(spec)):
@@ -736,17 +755,26 @@ def changed(path: Path, since: str) -> list[str]:
     return sorted(names)
 
 
-def _real_changed(path: Path, since: str) -> list[str]:
-    """`changed`, excluding working-tree-only Stop-hook index/sync rebuilds (`common.indexes`) and harvested records."""
+def committed_changed(path: Path, since: str, head_ref: str = "HEAD") -> list[str]:
+    """Committed paths differing between `since` and `head_ref`."""
 
-    out = []
-    for name in changed(path, since):
-        if specs.harvested(name) and specs.sh(["git", "ls-files", "--error-unmatch", "--", name], path).returncode:
-            continue
-        if indexes.hook_file(path, name) and not specs.sh(["git", "diff", "--quiet", since, "HEAD", "--", name], path).returncode:
-            continue
-        out.append(name)
-    return out
+    done = specs.sh(["git", "-c", "core.quotepath=off", "diff", "--name-only", "--no-renames", "-z", since, head_ref], path)
+    if done.returncode:
+        raise ValueError(f"git diff 실패 — {(done.stderr or '').strip()[-200:]}")
+    return sorted(n for n in done.stdout.split("\0") if n)
+
+
+def _real_changed(path: Path, since: str) -> list[str]:
+    """`changed`, excluding unstaged/untracked working-tree-only files ignored by `specs.status`."""
+
+    all_paths = changed(path, since)
+    ignored = specs.ignored_working_files(path)
+    overlap = ignored.intersection(all_paths)
+    if not overlap:
+        return all_paths
+    committed = set(committed_changed(path, since))
+    drop = overlap - committed
+    return [name for name in all_paths if name not in drop]
 
 
 def _claimed_complete(stage: str, final: str) -> bool:
@@ -777,29 +805,29 @@ def declared(path: Path, final: str, kind: str = "webapp", declared_tools: list[
 
     value = oneshot.block(final, RUNNER)
     if not isinstance(value, dict):
-        raise ValueError(f"`{RUNNER}` 블록은 command, contract, config 를 담은 객체다")
+        raise ProtocolRefusal(f"`{RUNNER}` 블록은 command, contract, config 를 담은 객체다")
     command, contract, config = value.get("command"), value.get("contract"), value.get("config", [])
     folder = value.get("root", "")
     if not isinstance(command, str) or command.count("{report}") != 1:
-        raise ValueError("`command` 는 JUnit 보고서 경로 자리 `{report}` 를 한 번 담은 명령이다")
+        raise ProtocolRefusal("`command` 는 JUnit 보고서 경로 자리 `{report}` 를 한 번 담은 명령이다")
     # The published gate appends ` && …` to this command: anything that ends the shell here would skip the rest.
     if not chained(command.replace("{report}", REPORT)):
-        raise ValueError(f"`command` 는 {CHAIN}")
+        raise ProtocolRefusal(f"`command` 는 {CHAIN}")
     after = []
     for key in ("lint", "apk") if kind == "android" else ():
         if not isinstance(value.get(key), str) or "{report}" in value[key] or not chained(value[key]):
-            raise ValueError(f"`{key}` 는 스택의 {'린트' if key == 'lint' else '디버그 APK 빌드'} 명령이고, {CHAIN}")
+            raise ProtocolRefusal(f"`{key}` 는 스택의 {'린트' if key == 'lint' else '디버그 APK 빌드'} 명령이고, {CHAIN}")
         after.append(value[key].strip())
     if declared_tools is not None and (bad := undeclared(path, " && ".join([command, *after]), declared_tools)):
         raise ValueError(f"S2 에서 확정한 도구도 작업트리 안의 파일도 아닌 프로그램을 부른다: {', '.join(bad)} — 확정한 도구는 "
                          f"{', '.join(t['name'] for t in declared_tools) or '없음'} 이다. 다른 도구가 필요하면 그 도구로 바꿔 쓴다")
     if not _valid_runner_lists(contract, config, allow_empty_contract):
-        raise ValueError("`contract` 는 비지 않은 파일 목록, `config` 는 파일 목록이다")
+        raise ProtocolRefusal("`contract` 는 비지 않은 파일 목록, `config` 는 파일 목록이다")
     root = path.resolve()
     if bad := [f for f in contract + config if not (path / f).resolve().is_relative_to(root) or not (path / f).is_file()]:
         raise ValueError("`" + RUNNER + "` 가 적은 파일이 작업트리에 없다 — " + ", ".join(bad[:10]))
     if not isinstance(folder, str) or not (path / folder).resolve().is_relative_to(root) or not (path / folder).is_dir():
-        raise ValueError(f"`root` 는 보고서의 `file` 경로가 기준으로 삼는 작업트리 안의 폴더다 — {folder}")
+        raise ProtocolRefusal(f"`root` 는 보고서의 `file` 경로가 기준으로 삼는 작업트리 안의 폴더다 — {folder}")
     folder = (path / folder).resolve().relative_to(root).as_posix()
     return {"command": command.strip(), "contract": sorted(set(contract)), "config": sorted(set(config) - set(contract)),
             "root": "" if folder == "." else folder, "after": after}
@@ -826,13 +854,109 @@ def unavailable_cases(root, unavailable: set) -> None:
                 unavailable.add(case.get("name", ""))
 
 
+ASSERTION_RE = re.compile(
+    r"(?:Assertion(?:Failed)?Error|org\.junit\.jupiter\.api\.Assertion|org\.opentest4j\.Assertion|"
+    r"assertion.*failed|\bexpected:\s*<|\bassert(?:Equal|True|False|Null|NotNull|Equals)?\b)",
+    re.I,
+)
+
+
+def _tests_gate_env(path: Path, spec: dict) -> dict | None:
+    try:
+        plan = measure_plan.planned(path, spec, "HEAD")
+    except (ValueError, OSError):
+        return toolchain(spec)
+    return build_gate_env(spec, plan)
+
+
+def _is_assertion_failure(failures: list[dict], text: str) -> bool:
+    if failures:
+        return any(ASSERTION_RE.search(f"{f.get('message', '')}\n{f.get('detail', '')}") for f in failures)
+    return bool(ASSERTION_RE.search(text or ""))
+
+
+def _external_tests_action(analysis: dict, failures: list[dict], text: str, *, again: bool, parsed: bool) -> bool:
+    cat = analysis.get("category")
+    if cat not in ("external_account", "external_transient"):
+        return False
+    if parsed and not again:
+        return False
+    if parsed and again and _is_assertion_failure(failures, text):
+        return False
+    return True
+
+
+def _raise_tests_external(analysis: dict) -> None:
+    if analysis.get("category") == "external_account":
+        raise OwnerAction(oneshot_gate_failure.format_for_owner(
+            analysis, title="외부 API 키·잔액·계정 제한으로 계약 테스트를 실행할 수 없어 멈췄습니다.",
+            guidance="API 키 유효성·잔액(한도)·계정의 모델 사용 승인 상태를 확인한 뒤 `[재개]`를 눌러 주세요."))
+    raise OwnerAction(oneshot_gate_failure.format_for_owner(
+        analysis, title="외부 API 일시 장애가 재시도 뒤에도 이어져 계약 테스트를 멈췄습니다.",
+        guidance="잠시 뒤 외부 서비스 상태를 확인한 다음 `[재개]`를 눌러 주세요."))
+
+
+def _run_junit_once(path: Path, run, spec: dict, command: str, report: Path, env: dict, hide: dict):
+    code, text, cut = specs.gate(
+        run_as(command.replace("{report}", literal(report.as_posix())), spec["oneshot"], path),
+        path, run.halt, env=env, timeout=RUN_SECONDS, hide=hide, extend_on_activity=True,
+    )
+    return code, text, cut
+
+
+def _execute_junit_with_retry(path: Path, run, spec: dict, command: str, report: Path, env: dict, hide: dict,
+                             *, evidence: dict | None, classify_external: bool, again: bool):
+    retried_transient = False
+    while True:
+        code, text, cut = _run_junit_once(path, run, spec, command, report, env, hide)
+        root, parse_err = _parse_junit_report(report, evidence)
+        if classify_external and (code != 0 or cut or parse_err is not None):
+            failures = oneshot_gate_failure.extract_junit([report], hide) if root is not None else []
+            analysis = oneshot_gate_failure.classify(failures, text, cut or "")
+            if _external_tests_action(analysis, failures, text, again=again, parsed=root is not None):
+                if analysis["category"] == "external_transient" and not retried_transient and not run.halt.wait(TRANSIENT_RETRY_WAIT):
+                    retried_transient = True
+                    report.unlink(missing_ok=True)
+                    continue
+                _raise_tests_external(analysis)
+        return code, text, cut, root, parse_err
+
+
+def _parse_junit_report(report: Path, evidence: dict | None):
+    try:
+        if evidence and not plain(report):
+            raise ValueError("실측 후 계약 검사의 JUnit 파일이 없거나 올바르지 않다")
+        return ElementTree.parse(report).getroot(), None
+    except (OSError, ElementTree.ParseError) as exc:
+        return None, exc
+
+
+_TESTS_JUNIT: contextvars.ContextVar[dict | None] = contextvars.ContextVar("oneshot_tests_junit", default=None)
+
+
+def _tests_junit_opts(env_override: dict | None, classify_external: bool, again: bool) -> tuple[dict | None, bool, bool]:
+    opts = _TESTS_JUNIT.get() or {}
+    if env_override is None and "env_override" in opts:
+        env_override = opts["env_override"]
+    return env_override, classify_external or bool(opts.get("classify_external")), again or bool(opts.get("again"))
+
+
+def _run_tests_junit(path: Path, run, spec: dict, command: str, *, again: bool) -> list[tuple[str, str, str, str]]:
+    token = _TESTS_JUNIT.set({"env_override": _tests_gate_env(path, spec), "classify_external": True, "again": again})
+    try:
+        return junit(path, run, spec, command)
+    finally:
+        _TESTS_JUNIT.reset(token)
+
+
 def junit(path: Path, run, spec: dict, command: str, evidence: dict | None = None,
           *, gate_evidence: dict | None = None, unavailable=None,
-          env_override: dict | None = None) -> list[tuple[str, str, str, str]]:
+          env_override: dict | None = None, classify_external: bool = False, again: bool = False) -> list[tuple[str, str, str, str]]:
     """One run of `command`: every testcase of its JUnit report as `(classname, name, file, outcome)`, where
     `file` is empty when the report carries none and the outcome is `passed`, `failure`, `error` or `skipped`.
     The report goes to the run's folder, outside the tree."""
 
+    env_override, classify_external, again = _tests_junit_opts(env_override, classify_external, again)
     folder = oneshot_spec.store(spec["repo"]).folder / "junit"
     folder.mkdir(parents=True, exist_ok=True)
     report = folder / f"run-{time.time_ns()}.xml"
@@ -841,19 +965,15 @@ def junit(path: Path, run, spec: dict, command: str, evidence: dict | None = Non
     env = test_env(path, base_env, gate_evidence, evidence, gate_adapter_env)
     hide = oneshot_needs.hidden(spec, env)
     try:   # the report may quote a secret in a failure: read once and never kept
-        code, text, cut = specs.gate(run_as(command.replace("{report}", literal(report.as_posix())), spec["oneshot"], path),
-                                  path, run.halt, env=env, timeout=RUN_SECONDS, hide=hide,
-                                  extend_on_activity=True)
+        code, text, cut, root, parse_err = _execute_junit_with_retry(
+            path, run, spec, command, report, env, hide,
+            evidence=evidence, classify_external=classify_external, again=again,
+        )
         if evidence and code != 0 and not cut:
             raise ValueError(f"실측 후 계약 검사 실패 (종료 코드 {code}) — {text.strip()[-800:]}")
         if cut:
             raise ValueError(f"계약 테스트 실행이 끊겼다 ({cut}) — {text.strip()[-800:]}")
-        try:
-            if evidence:
-                if not plain(report):
-                    raise ValueError("실측 후 계약 검사의 JUnit 파일이 없거나 올바르지 않다")
-            root = ElementTree.parse(report).getroot()
-        except (OSError, ElementTree.ParseError):
+        if parse_err is not None or root is None:
             raise ValueError(f"테스트 명령이 `{{report}}` 에 JUnit 보고서를 쓰지 않았다 — {text.strip()[-800:]}") from None
     finally:
         report.unlink(missing_ok=True)
@@ -1079,11 +1199,14 @@ class SafetyResearchStarted(Exception):
 
 
 def repair_anchor(o, path):
-    built, tests = o["built_head"], o.get("tests_head")
-    # A retell can commit a new contract after the last build, before the first repair.
-    if tests and tests != built and not specs.sh(["git", "merge-base", "--is-ancestor", built, tests], path).returncode:
-        return tests
-    return built
+    anchor = o["built_head"]
+    # Server-authored design/contract commits after the last build (on this branch) precede the builder's repair.
+    for cand in (o.get("design_head"), o.get("tests_head")):
+        if (cand and cand != anchor
+                and not specs.sh(["git", "merge-base", "--is-ancestor", anchor, cand], path).returncode
+                and not specs.sh(["git", "merge-base", "--is-ancestor", cand, "HEAD"], path).returncode):
+            anchor = cand
+    return anchor
 
 
 def diagnosis_fields(spec, final, path):
@@ -1091,7 +1214,8 @@ def diagnosis_fields(spec, final, path):
         return {}
     o = spec["oneshot"]
     value = oneshot_spec.blocks(final).get("oneshot-diagnosis")
-    return triage.check(spec, final, value, changed(path, repair_anchor(o, path)))
+    anchor = repair_anchor(o, path)
+    return triage.check(spec, final, value, _real_changed(path, anchor), anchor=anchor)
 
 
 def ambiguity(stage, final, spec, path, why):
@@ -1101,8 +1225,10 @@ def ambiguity(stage, final, spec, path, why):
         try:
             if fields := diagnosis_fields(spec, final, path):
                 if not fields["last_diagnosis"]["ambiguous"] or specs.dirty(path) or head(path) != repair_anchor(spec["oneshot"], path):
-                    return "원인이 모호한 상태에서는 코드를 바꾸지 마세요."
+                    return ProtocolWhy("원인이 모호한 상태에서는 코드를 바꾸지 마세요.")
                 oneshot_spec.saved(spec["repo"], oneshot=fields)
+        except ProtocolRefusal as exc:
+            return ProtocolWhy(str(exc))
         except (OSError, ValueError) as exc:
             return str(exc)
     return ""
@@ -1138,6 +1264,45 @@ def _run_stage_check(path, run, spec, stage, final, hide, why, check):
         if following := failed_check_fix(spec, stage, why, hide):
             return why, following
     return why, None
+
+
+def _retry_key(was: dict, now, why, more: str) -> list:
+    return [now, "\n".join(oneshot_escalate.key(line) for line in (why + more).splitlines()),
+            (was.get("switched") or {}).get("ts"), (was.get("told") or [{}])[-1].get("ts")]
+
+
+def _refuse_and_retry(repo: str, run, spec: dict, stage: str, why, stop: str, now, hide, sent):
+    specs.note(run, why)
+    run.stop_detail = why   # a count or stop that cannot be saved: the turn's end stops the run with it
+    is_again = isinstance(why, sent.Again)
+    is_protocol = isinstance(why, ProtocolWhy)
+    was, store = spec["oneshot"], oneshot_spec.store(repo)   # a backend build turn without a commit is not counted
+    should_count = not is_again and (is_protocol or stage != "build" or was.get("turn_head") != now)
+    count = oneshot_escalate.counted(was, "attempts", why) if should_count else {"attempts": int(was.get("attempts") or 0)}
+    attempts = count["attempts"]   # a reason new since the count started is progress, counted from 1 again
+    store.put(**count)   # `working` stays until the turn goes: a restart in between is recovered
+    stop_reason = "fix-merge" if was.get("fix_merge") else stop
+    if run.halt.is_set():
+        store.stop(stop_reason, why)
+        return None
+    if attempts >= MAX_ATTEMPTS:   # protocol refusals stop cleanly; product failures escalate to research
+        if is_protocol:
+            store.stop(stop_reason, f"{why} — 형식·절차 검사에서 반복 거절되어 멈췄다")
+        else:
+            _stuck_or_fix_merge(repo, store, was, stage, why, stop)
+        return None
+    due, more = sent.carried(was, run)   # the refusal this turn was sent, bound now while it holds the tree
+    suffix = f" (attempt {attempts + 1} of {MAX_ATTEMPTS})." if not is_again else "."
+    text = sent.composed(masked(   # as composed: a value can span the words; the machine's section again, as a
+        f"The server refused this {stage} turn: {why}\n\nFix it and finish the turn again" + suffix,
+        hide) + more + oneshot_owner_data.resources_text(spec), due)   # noqa: E501 — new chat
+    if stage == "build" and now and now != "unread" and not is_again and not is_protocol:
+        retry = _retry_key(was, now, why, more)
+        if was.get("last_build_retry") == retry:
+            _stuck_or_fix_merge(repo, store, was, stage, why, stop)
+            return None
+        text.retry = retry
+    return unless_stopped(run, repo, lambda: send(repo, stage, text))
 
 
 def judged_turn(path: Path, run, spec: dict, final: str, stage: str, hide, why: str):
@@ -1176,6 +1341,8 @@ def judged_turn(path: Path, run, spec: dict, final: str, stage: str, hide, why: 
         if not floor_stopped(repo, run):
             oneshot_spec.store(repo).stop("block", masked(detail, hide))
         return None
+    except ProtocolRefusal as exc:
+        why = ProtocolWhy(str(exc))
     except (ValueError, OSError, subprocess.SubprocessError) as exc:
         why = str(exc)
     except Exception as exc:   # an unforeseen failure still stops with a reason, never leaves the stage running
@@ -1187,7 +1354,7 @@ def judged_turn(path: Path, run, spec: dict, final: str, stage: str, hide, why: 
             raise RuntimeError(why) from None
         raise
     try:   # a countable refusal's head, read inside the watch's window; unread, it is counted and the refusal stands
-        now = type(why) is str and why and stage == "build" and head(path)
+        now = type(why) in (str, ProtocolWhy) and why and stage == "build" and head(path)
     except Exception:  # noqa: BLE001
         now = "unread"
     why = oneshot_owner_data.joined(repo, run, why)   # a refusal says it too; a pass is told it in the log
@@ -1203,32 +1370,8 @@ def judged_turn(path: Path, run, spec: dict, final: str, stage: str, hide, why: 
         run.passed = True   # what follows moves the run on: the turn's end scan (`oneshot_needs.settle`) gates it
         held = kind_held(oneshot_spec.spec_of(repo)["oneshot"])   # the pass left the run at its kind's stop: no next
         return None if held else unless_stopped(run, repo, lambda: after(repo))
-    specs.note(run, why)
-    run.stop_detail = why   # a count or stop that cannot be saved: the turn's end stops the run with it
-    was, store = spec["oneshot"], oneshot_spec.store(repo)   # a backend build turn without a commit is not counted
-    count = oneshot_escalate.counted(was, "attempts", why) if type(why) is str and (
-        stage != "build" or was.get("turn_head") != now) else {"attempts": int(was.get("attempts") or 0)}
-    attempts = count["attempts"]   # a reason new since the count started is progress, counted from 1 again
-    store.put(**count)   # `working` stays until the turn goes: a restart in between is recovered
-    if run.halt.is_set():
-        store.stop("fix-merge" if was.get("fix_merge") else stop, why)
-        return None
-    if attempts >= MAX_ATTEMPTS:   # the same reason: its cause researched and the build sent on, never parked
-        _stuck_or_fix_merge(repo, store, was, stage, why, stop)
-        return None
     from . import oneshot_answers as sent   # it imports this module
-    due, more = sent.carried(was, run)   # the refusal this turn was sent, bound now while it holds the tree
-    text = sent.composed(masked(   # as composed: a value can span the words; the machine's section again, as a
-        f"The server refused this {stage} turn: {why}\n\nFix it and finish the turn again"   # resend can open a
-        + (f" (attempt {attempts + 1} of {MAX_ATTEMPTS})." if type(why) is str else "."), hide) + more + oneshot_owner_data.resources_text(spec), due)   # noqa: E501 — new chat
-    if stage == "build" and now and now != "unread" and type(why) is str:
-        retry = [now, "\n".join(oneshot_escalate.key(line) for line in (why + more).splitlines()),
-                 (was.get("switched") or {}).get("ts"), (was.get("told") or [{}])[-1].get("ts")]
-        if was.get("last_build_retry") == retry:
-            _stuck_or_fix_merge(repo, store, was, stage, why, stop)
-            return None
-        text.retry = retry
-    return unless_stopped(run, repo, lambda: send(repo, stage, text))
+    return _refuse_and_retry(repo, run, spec, stage, why, stop, now, hide, sent)
 
 
 def _design_head_for_slice(path: Path, spec: dict, o: dict) -> str:
@@ -1353,6 +1496,27 @@ def _contract_commit_message(repin: bool, again: bool) -> str:
     return "Restore the contract tests for the slice" if again else "Write the contract tests before the backend"
 
 
+def _fake_fix_after_fields(o: dict) -> dict:
+    fake_fix = o.get("fake_fix") or {}
+    extra: dict = {"fake_fix": None, "unlocked_contracts": None}
+    if fake_fix.get("other_indices") and fake_fix.get("head"):
+        extra.update(fix="review", pending_review_findings={
+            "head": fake_fix["head"], "indices": list(fake_fix["other_indices"]),
+        })
+    return extra
+
+
+def _save_tested_contract(spec: dict, o: dict, runner: dict, gate: str, tests_head: str, pins: list) -> None:
+    scenarios = [f"{r['id']}: {r['text']}" for r in spec.get("requirements") or [] if r.get("postconditions")]
+    oneshot_spec.saved(spec["repo"], done=spec.get("done") if o.get("retell_to") == "build-front" else [gate, *scenarios],   # R2's screens stay
+                       # the record is version 2's now, whatever version the run started at
+                       oneshot={"version": max(o.get("version", 1), 2), "stage": o.get("retell_to") or "build",
+                                "retell_to": None, "fixture_from": None, "fixture_work": None, "tests_head": tests_head,
+                                "contract": runner["contract"] + runner["config"], "runner_config": runner["config"],
+                                "runner": runner["command"], "runner_root": runner["root"], "gate": gate, "cases": pins,
+                                "attempts": 0, "working": None, **_fake_fix_after_fields(o)})
+
+
 def tested(path: Path, run, spec: dict, final: str = "") -> str:
     """The turn names its test command and files, and every planned test fails in that command's JUnit report
     because the application is not there yet: then the server writes the command into the adapter as the gate,
@@ -1385,7 +1549,7 @@ def tested(path: Path, run, spec: dict, final: str = "") -> str:
     if loose := [f for f in moved if f not in declared_files and mentions(f)]:
         return "계획 테스트 이름이 든 파일은 `contract` 에 적는다 — " + ", ".join(loose[:10])
     before = (snapshot(path, moved), head(path), moved)
-    found = junit(path, run, spec, runner["command"])
+    found = _run_tests_junit(path, run, spec, runner["command"], again=again)
     if why := red(spec, found, again):
         return why
     # A file the report names for a planned case is the case's file: one left out of `contract` is not pinned.
@@ -1411,13 +1575,7 @@ def tested(path: Path, run, spec: dict, final: str = "") -> str:
     tests_head, pins = head(path), cases(spec, found)   # the last server command, before the watch is read
     if seen := oneshot_owner_data.read(spec["repo"]):   # after every server command: before the save
         return seen   # a retold turn finds the commit made and keeps it as the tests' commit
-    scenarios = [f"{r['id']}: {r['text']}" for r in spec.get("requirements") or [] if r.get("postconditions")]
-    oneshot_spec.saved(spec["repo"], done=spec.get("done") if o.get("retell_to") == "build-front" else [gate, *scenarios],   # R2's screens stay
-                       # the record is version 2's now, whatever version the run started at
-                       oneshot={"version": max(o.get("version", 1), 2), "stage": o.get("retell_to") or "build",
-                                "retell_to": None, "fixture_from": None, "fixture_work": None, "tests_head": tests_head,
-                                "contract": runner["contract"] + runner["config"], "runner_config": runner["config"],
-                                "runner": runner["command"], "runner_root": runner["root"], "gate": gate, "cases": pins, "attempts": 0, "working": None})
+    _save_tested_contract(spec, o, runner, gate, tests_head, pins)
     specs.note(run, f"계약 테스트 커밋 {tests_head[:12]} · 파일 {len(runner['contract'])}개 · 테스트 {len(pins)}개 고정")
     return ""
 
@@ -1571,7 +1729,7 @@ def uncommitted(path: Path) -> str:
     if not before.stdout.strip():
         return ""
     reason = "커밋 안 된 변경" if not before.returncode else before.stdout.strip()[3:]
-    return f"게이트 실패 — {reason}\n{before.stdout.strip()}"
+    return ProtocolWhy(f"게이트 실패 — {reason}\n{before.stdout.strip()}")
 
 
 def _budget_redesign_update(o: dict) -> dict:
@@ -1605,12 +1763,14 @@ def built(path: Path, run, spec: dict, final: str) -> str:
     if why := sent.unchanged(path, o, getattr(run, "token", None)) or reported(spec, final) or pinned(path, o):
         return why
     try:
-        diagnosis = diagnosis_fields(spec, final, path)
         answers = sent.answered(path, spec, final, getattr(run, "token", None))
         gate = run_as(o["gate"], o, path)   # the worktree as it is now: a file the build moved out is refused
         if why := uncommitted(path):
             return why
+        diagnosis = diagnosis_fields(spec, final, path)
         plan = oneshot_measure.planned(path, spec, "HEAD")   # committed, as the screen reads it: never an ignored file
+    except ProtocolRefusal as e:
+        return ProtocolWhy(str(e))
     except ValueError as e:
         return str(e)
     verdict, gate_env, withheld_calls, why = _run_build_gate(path, run, spec, gate, plan, final, again_cls=sent.Again)
@@ -1625,7 +1785,8 @@ def built(path: Path, run, spec: dict, final: str) -> str:
     extra = _build_save_extra(spec, o, verdict, plan)
     # `working` names PR #1's push before its worker starts: a server that dies in between leaves it for `recover`.
     oneshot_spec.saved(spec["repo"], oneshot={"stage": "measure", "built_head": verdict["head"], "attempts": 0,
-                                              "working": "publish", "fix": None, "dev_ui": bool(plan.get("dev_ui")),
+                                              "working": "publish", "fix": None, "pending_review_findings": None,
+                                              "dev_ui": bool(plan.get("dev_ui")),
                                               **diagnosis, **recorded, **extra})
     if oneshot_spec.PIPELINE:
         oneshot_spec.PIPELINE.ensure(spec, verdict["head"], plan)
@@ -1825,13 +1986,14 @@ def start_fix(repo: str, sid: str) -> bool:
                 raise ValueError(why)
             if oneshot_fix.checkout(specs.sh, root, s) != s["base"]:
                 raise ValueError(f"{s['branch']} HEAD ≠ {s['base']}")
-            spec = oneshot_spec.saved(repo, oneshot={"working": "build"})
-            text = build_text(spec)
+            target_stage = "tests" if s.get("stage") == "tests" else "build"
+            spec = oneshot_spec.saved(repo, oneshot={"working": target_stage})
+            text = tests_text(spec) if target_stage == "tests" else build_text(spec)
         except (OSError, ValueError, subprocess.SubprocessError) as exc:
             oneshot_spec.store(repo).stop("fix-cut", str(exc))
             return True
     with oneshot_slice.at(sid):
-        send(repo, "build", text)
+        send(repo, target_stage, text)
     return True
 
 
@@ -1906,7 +2068,8 @@ def fix_turn(path, run, spec, stage, final):
         run.checked = True
         return pending
     if s.get("resume_slice"):
-        check_scope(path, spec, paths)
+        anchor = s["tests_head"] if stage == "build" and s.get("tests_head") else s["slice_base"]
+        check_scope(path, spec, paths if anchor == s["slice_base"] else _real_changed(path, anchor))
         return None
     # Only exclusive upstream contract files can implicate a merged slice from changed paths alone;
     # editing shared application entrypoints (e.g., server lib.rs/main.rs) or shared runner config is active-slice work.
@@ -1959,6 +2122,8 @@ def owner_fix(repo, text, details=None):
     s = oneshot_slice.current(raw)
     if not s or s.get("resume_slice") or not oneshot_slice.merged(raw):
         return None
+    if oneshot_stop_policy.is_decision_required(s.get("stopped")):
+        raise ValueError(oneshot_stop_policy.block_message(s.get("stopped")))
     with oneshot_slice.at(s["id"]):
         if s.get("paused") or s.get("stage") == "merging":
             raise ValueError(f"{s['id']} 병합 상태를 먼저 확인하세요")

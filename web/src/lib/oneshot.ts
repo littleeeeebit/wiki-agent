@@ -289,11 +289,32 @@ export type BudgetApplyPayload = {
   plan_fingerprint: string; budgets: Record<string, number>; hints: string[]; note: string
 }
 
+export type StopPolicy = {
+  reason: string
+  can_resume: boolean
+  can_tell_design: boolean
+  can_tell_defect: boolean
+  can_research: boolean
+  decision_required: boolean
+  notice: string
+}
+export type FakeReviewItem = {
+  file: string; location: string; fake: string; reason: string; evidence: string
+  area: string; breaks: string[]; target_files: string[]; helper_file?: string; owner_slice?: string
+}
+export type FakeReviewView = {
+  head: string; round: number; kind: 'repeat' | 'upstream'
+  auto_attempted: boolean; owner_slice?: string | null
+  items: FakeReviewItem[]; other_indices: number[]
+  has_other_findings: boolean; other_count: number; trapped_defects_count: number
+}
 export type Inspection = { open: boolean; attached_to_measurement: boolean; head: string | null; url: string | null }
 export type SpecView = SpecSummary & {
   dev_lock?: { required: boolean; configured: boolean }
   design_review?: string | null
   req_confirm?: ReqConfirmView | null
+  stop_policy?: StopPolicy | null
+  fake_review?: FakeReviewView | null
   budget?: BudgetView | null
   /** Where the run's work turns go: the screen follows them as maintenance does. */
   worktree?: string
@@ -339,6 +360,8 @@ export type SpecView = SpecSummary & {
     defects_pending?: { text: string; ts: number }[]
     /** The owner's deep search (`oneshot_research`): researched and rebutted until it converges or four rounds. */
     research?: Research | null
+    /** The server's automatic deep search (`oneshot_escalate`), isolated from the owner's manual `research`. */
+    auto_research?: Research | null
     spend?: Spend
     /** The gate runs that reached each outside call (`oneshot_calls.reached`), by call id. */
     calls?: Record<string, number>; design?: { slices?: SlicePlan[]; outside?: { id: string; target: string }[] }
@@ -474,11 +497,12 @@ export const api = {
     .then(r => json<Pick<SpecView, 'proposal'>>(r, '제안 수정')),
   // A deep search (`oneshot_research`): asked, resumed after a stop, and its answer put into the design.
   research: (repo: string, text: string) => post(`${base(repo)}/research`, { text }).then(answer),
-  researchResume: (repo: string) => post(`${base(repo)}/research/resume`, {}).then(answer),
+  researchResume: (repo: string, auto = false) => post(`${base(repo)}/research/resume`, auto ? { auto: true } : {}).then(answer),
   // `ts`: the research the screen shows (`research.ts`); the server refuses another window's newer one.
   researchApply: (repo: string, ts: number) => post(`${base(repo)}/research/apply`, { ts }).then(answer),
-  researchRound: (repo: string, n: number, ts: number) => get(`${base(repo)}/research/round/${n}?ts=${ts}`)
-    .then((r) => json<{ research: string; rebut: string; dossier: string }>(r, '딥서칭 회차')),
+  researchRound: (repo: string, n: number, ts: number, auto = false) =>
+    get(`${base(repo)}/research/round/${n}?ts=${ts}${auto ? '&auto=true' : ''}`)
+      .then((r) => json<{ research: string; rebut: string; dossier: string }>(r, '딥서칭 회차')),
   // A PC app's build part, confirmed exactly as offered (`oneshot_spec.confirm_build`).
   confirmBuild: (repo: string, part: string, choice: string, tools: Tool[]) =>
     post(`${base(repo)}/build`, { part, choice, tools }).then(answer),
@@ -486,6 +510,8 @@ export const api = {
     post(`${base(repo)}/resume`, options ?? {}, 'POST', repo).then(answer),
   confirmRequirements: (repo: string, asked: string, approved_ids: string[]) =>
     post(`${base(repo)}/confirm-requirements`, { asked, approved_ids }, 'POST', repo).then(answer),
+  fakeDecision: (repo: string, body: { action: 'rewrite' | 'keep' | 'keep_active' | 'fix_upstream'; head: string; note?: string }) =>
+    post(`${base(repo)}/fake-decision`, body, 'POST', repo).then(answer),
   designReview: (repo: string, key: string, keep = false) =>
     post(`${base(repo)}/design-review`, { key, keep }).then(answer),
   // A stopped run's models (plan 21a): the next turn of each changed role starts from the server's handoff.

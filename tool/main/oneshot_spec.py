@@ -19,10 +19,10 @@ import requirement_fidelity as fidelity
 from fastapi import APIRouter, HTTPException, Request
 from pydantic import BaseModel, StrictBool
 
-from common import indexes, within as within
+from common import within as within
 
 from . import oneshot_dev_lock
-from . import oneshot, oneshot_brief as brief, oneshot_owner_files, oneshot_sheet as sheet, oneshot_slice, specs, work
+from . import oneshot, oneshot_brief as brief, oneshot_owner_files, oneshot_sheet as sheet, oneshot_slice, oneshot_stop_policy, specs, work
 from .oneshot_contract import design_prompt
 from .oneshot_profile import (STAGE_ORDER, current, environment, held, kind_of, kinds_of, supported, stacked, tooled,
                               turn_stage, unsettled)
@@ -31,7 +31,7 @@ RUNNING = {"spec": "talk", "design": "design", "r1": "redesign"}   # a later sta
 SHEETS = {"r1"}   # a stage whose sheet stands when its edit turn stopped
 TURNS = {"tests", "build"}   # a stage run as a work turn (`oneshot_build.STAGES`), resumed by sending it again
 PIPELINE = None   # The chapter router registers the background service at startup.
-VIEWS: list = []   # a later stage's fields for the screen, `fn(spec) -> dict`
+VIEWS: list = [oneshot_stop_policy.view_fields]   # a later stage's fields for the screen, `fn(spec) -> dict`
 SUMMARIES: list = []   # a later stage's summary overlay, `fn(spec, out) -> dict`
 RECOVERS: list = []   # a later stage's start-up repair of a run an earlier version left, `fn(repo, o)`
 # A later stage's continuation of a ready review, `fn(repo, *, idle_only=True) -> bool`: the measurement stage's
@@ -667,9 +667,7 @@ def _orphan_paths(tree: Path) -> tuple[list[str], list[str]]:
         old = tokens[i] if (xy[0] in "RC" or xy[1] in "RC") and i < len(tokens) else ""
         if old:
             i += 1
-        if xy == "??" and specs.harvested(rel):
-            continue
-        if xy[0] in " ?" and indexes.hook_file(tree, rel):
+        if specs._is_ignored_status(tree, xy, rel):
             continue
         if xy == "??":
             untracked.append(rel)
@@ -1266,6 +1264,19 @@ def _check_direct_resume(repo: str, o: dict) -> None:
         raise HTTPException(409, "지금은 이 단계를 재개할 수 없습니다.")
 
 
+def _resume_review_fields(o: dict, fields: dict, review_mod) -> tuple[bool, dict]:
+    if o.get("defects_pending"):
+        last = review_mod.standing(o)
+        fields.update(stage="build", fix="review" if last else None)
+        if review_mod.capped(o):
+            fields["refused"] = 0
+        return False, {**o, **fields}
+    if not review_mod.capped(o):
+        return True, o
+    fields.update(stage="build", refused=0, fix="review")
+    return False, {**o, **fields}
+
+
 def resume_run(repo: str, body: Resume | None, spec: dict, *, expected: dict | None = None) -> dict:
     """For direct application, spec includes the proposed approval and expected is the unchanged record.
     A stopped slice is resumed in its own lane through its slice store; a stopped run, the screen lane as today."""
@@ -1295,9 +1306,8 @@ def resume_run(repo: str, body: Resume | None, spec: dict, *, expected: dict | N
             raise HTTPException(409, "같은 빌드 지시가 반복됩니다. 제안을 적용하거나 수정 지시를 입력하세요.")
         if expected is None:
             o = waiting(repo, o)
-        # The kind's next stage is not in this version, or the owner kept a requirement the kind cannot meet.
-        if o["stopped"]["reason"] in ("kind", "rekind", "fake", "confirm_requirements"):
-            raise HTTPException(409, o["stopped"]["detail"])
+        if not oneshot_stop_policy.can_resume(o["stopped"]):
+            raise HTTPException(409, oneshot_stop_policy.block_message(o["stopped"]))
         thread = oneshot._workers.get(store(repo).key)
         if (settle := brief.orphaned(o)) and not (thread and thread.is_alive()):   # no turn left to charge it
             o = saved(repo, oneshot=settle)["oneshot"]
@@ -1330,14 +1340,12 @@ def resume_run(repo: str, body: Resume | None, spec: dict, *, expected: dict | N
             return view(spec_of(repo))
         if o["stage"] == "review":   # a worker, started under the lock like the stages above
             from . import oneshot_review   # it imports this module
-            if not oneshot_review.capped(o):
+            rerun, o = _resume_review_fields(o, fields, oneshot_review)
+            if rerun:
                 if fields:
                     saved(repo, oneshot=fields)
                 oneshot_review.resume(repo)
                 return view(spec_of(repo))
-            # The cap stopped it on a refused HEAD: the findings go to the build, the refusals counted afresh.
-            fields.update(stage="build", refused=0, fix="review")
-            o = {**o, **fields}
         saved(repo, oneshot={**fields, "working": turn_stage(o), "stopped": None})   # a second resume meanwhile is refused
     oneshot_build.resume(repo, **({"maintenance": maintenance} if maintenance else {}))
     return view(spec_of(repo))

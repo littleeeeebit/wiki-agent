@@ -759,10 +759,53 @@ def managed_claude_settings(path: Path, name: str) -> bool:
     return set(rules) <= allowed
 
 
+if managed_claude_settings not in indexes.EXTRA_UNTRACKED_IGNORED:
+    indexes.EXTRA_UNTRACKED_IGNORED.append(managed_claude_settings)
+
+
+def _is_ignored_status(path: Path, xy: str, rel: str) -> bool:
+    """SSOT for unstaged/untracked working-tree entries ignored by server checks."""
+    if xy == " M":
+        return indexes.hook_file(path, rel)
+    if xy == "??":
+        return indexes.hook_file(path, rel) or harvested(rel) or managed_claude_settings(path, rel)
+    return False
+
+
 def _ignored_row(path: Path, line: str) -> bool:
+    if len(line) > 3 and line[2] == " " and _is_ignored_status(path, line[:2], line[3:].strip('"')):
+        return True
     if indexes.ignored_row(path, line):
         return True
     return line.startswith("?? ") and managed_claude_settings(path, line[3:].strip('"'))
+
+
+def status_entries(path: Path, *flags: str) -> list[tuple[str, str, str]] | None:
+    """Parsed NUL-delimited porcelain status rows as `(xy, rel, old)`, or `None` on git error."""
+    done = sh(["git", "-c", "core.quotepath=off", "status", "--porcelain", "--untracked-files=all", "-z", *flags], path)
+    if done.returncode:
+        return None
+    tokens = done.stdout.split("\0")
+    rows, i = [], 0
+    while i < len(tokens):
+        row = tokens[i]
+        i += 1
+        if len(row) < 4:
+            continue
+        xy, rel = row[:2], row[3:]
+        old = tokens[i] if (xy[0] in "RC" or xy[1] in "RC") and i < len(tokens) else ""
+        if old:
+            i += 1
+        rows.append((xy, rel, old))
+    return rows
+
+
+def ignored_working_files(path: Path) -> set[str]:
+    """Working-tree-only ignored files from `status_entries`; empty on git error (fail closed)."""
+    entries = status_entries(path)
+    if entries is None:
+        return set()
+    return {rel for xy, rel, _ in entries if _is_ignored_status(path, xy, rel)}
 
 
 def status(path: Path, *flags: str) -> subprocess.CompletedProcess:

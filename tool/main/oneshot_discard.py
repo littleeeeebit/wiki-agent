@@ -181,7 +181,7 @@ def worker_keys(rid: str, root, name: str) -> list:
     keys = [rid]
     if root:
         keys.extend([f"spec:{name}", f"research:{name}"])
-        keys.extend(k for k in oneshot._workers if k.startswith(f"spec:{name}:"))
+        keys.extend(k for k in oneshot._workers if k.startswith((f"spec:{name}:", f"research:{name}:")))
     return keys
 
 

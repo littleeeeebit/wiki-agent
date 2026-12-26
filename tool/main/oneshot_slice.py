@@ -33,12 +33,13 @@ SCREEN_STAGES = ("split", "board", "frontend", "r2", "build-front", "critique", 
 # The stage machine's fields a slice owns: written into its record while a slice's lane runs, never the run's.
 SLICE_FIELDS = frozenset({
     "stage", "working", "stopped", "inflight", "attempts", "attempts_seen", "escalated", "owner_note", "owner_watch", "turn_head", "sent_refusal",
-    "last_diagnosis", "last_gate_failure", "safety_mitigation", "dev_ui", "last_build_retry", "defects_pending", "tests_head", "built_head", "contract", "cases", "runner", "runner_root", "runner_config",
+    "last_diagnosis", "last_gate_failure", "safety_mitigation", "auto_research", "dev_ui", "last_build_retry", "defects_pending", "tests_head", "built_head", "contract", "cases", "runner", "runner_root", "runner_config",
     "gate", "smoke", "regression", "verify", "reviews", "review", "answers", "rulings", "conflicts", "refused", "replacing",
     "replaced", "later", "owed", "fix", "run_cases", "pre_measures", "measures", "stage_tests", "cut_measures", "dev_ui_repair",
     "measure", "measure_fails", "measure_fails_seen",
     "measure_restart_after", "episode_from", "evidence_return", "fixture_from", "fixture_work", "retell_to", "defect", "review_key",
     "tell_pending", "req_confirm", "req_confirm_grant", "pr", "merge", "head", "slice_base", "base", "branch", "worktree", "paused", "fix_merge", "budget",
+    "fake_fix", "fake_attempts", "pending_review_findings", "unlocked_contracts",
 })
 # A slice's stage as its status names it (`queued` → `active` → `measure` → `review` → `merging` → `merged`).
 STATUS = {"tests": "active", "build": "active", "measure": "measure", "review": "review", "conflict": "review",

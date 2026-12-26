@@ -1615,3 +1615,32 @@ def test_prepare_template_ignores_prior_s1_mutations_and_normalizes_remote_calls
     prepare(project)
     s1_again = oneshot_slice.find(spec(), "S1")
     assert s1_again == s1 and project.remote.calls == []
+
+
+def test_orphan_unapproved_fix_dirty_and_rescue_snapshot_ignore_hook_and_managed_files(project):
+    import apply
+    from main import oneshot_fix, oneshot_pr, oneshot_rescue
+
+    ns = project
+    write(ns.repo, ".wiki/.sync", "1700000001")
+    git(ns.repo, "add", "-f", ".wiki/.sync")
+    approved = commit(ns.repo, "seed sync")
+
+    rules = sorted(apply.declared()[0])
+    write(ns.repo, ".wiki/.sync", "1799999999")
+    write(ns.repo, ".claude/settings.json", json.dumps({"permissions": {"deny": rules}}) + "\n")
+
+    assert oneshot_spec._orphan_paths(ns.repo) == ([], [])
+    assert oneshot_fix._dirty_lines(specs.sh, ns.repo) == []
+    assert oneshot_rescue.dirty_snapshot(ns.repo)[0] == []
+    pr_spec = {"desktop_build": {"head": approved}, "intent": {"kind": "desktop", "kinds": ["desktop"]}}
+    assert oneshot_pr.unapproved(ns.repo, pr_spec, approved, {}) == []
+
+    # Real user edit and user-modified .claude/settings.json remain visible to all four checks.
+    write(ns.repo, "real_edit.txt", "keep\n")
+    assert oneshot_spec._orphan_paths(ns.repo) == ([], ["real_edit.txt"])
+    assert oneshot_fix._dirty_lines(specs.sh, ns.repo) == ["?? real_edit.txt"]
+    assert oneshot_rescue.dirty_snapshot(ns.repo)[0] == ["?? real_edit.txt"]
+    assert oneshot_pr.unapproved(ns.repo, pr_spec, approved, {}) == ["real_edit.txt"]
+    write(ns.repo, ".claude/settings.json", json.dumps({"permissions": {"deny": [*rules, "Bash(custom*)"]}}) + "\n")
+    assert oneshot_pr.unapproved(ns.repo, pr_spec, approved, {}) == [".claude/settings.json", "real_edit.txt"]

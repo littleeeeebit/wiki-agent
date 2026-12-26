@@ -99,7 +99,9 @@ def ending(key: str, spec: dict | None = None) -> bool:
     `work.chat`). Only its end clears it, so the screen reads again while it lasts."""
 
     from . import work   # it imports this module's neighbours
-    keys = (key, *([f"research:{spec['repo']}"] if spec else []))
+    prefix = f"research:{spec['repo']}:" if spec else None
+    keys = (key, *([f"research:{spec['repo']}"] if spec else []),
+            *([k for k in oneshot._workers if k.startswith(prefix)] if prefix else []))
     if any((t := oneshot._workers.get(k)) is not None and t.is_alive() for k in keys):
         return True
     if not (spec and spec.get("worktree")):
