@@ -2205,8 +2205,11 @@ def _check_fix_merge(path, run, spec, s, stage, final):
         raise ValueError(f"수정 조각 `{paused.get('paused')}` 의 병합 기록을 확인할 수 없습니다")
     root = Path(specs.channels.repo_for(repo))
     fields = oneshot_fix.integrate(specs.sh, root, paused, fix)
-    oneshot_spec.saved(repo, oneshot={**fields, "working": stage})
+    oneshot_spec.saved(repo, oneshot=fields)
     specs.note(run, f"충돌 병합 완료 · {fields['head'][:12]} (기반 {fields['base'][:12]})")
+    if fields.get("stopped"):
+        run.checked = True
+        return lambda: True
     return None
 
 
@@ -2386,6 +2389,8 @@ def resume_paused(repo, sid, *, resolve=False):
         with oneshot._lock, oneshot_slice.at(sid):
             if merge_info is None:
                 spec = oneshot_spec.saved(repo, oneshot={**fields, "active_slice": sid})
+                if fields.get("stopped"):
+                    return
                 stage = fields["stage"]
                 prompt = STAGES[stage][2](spec)
             else:

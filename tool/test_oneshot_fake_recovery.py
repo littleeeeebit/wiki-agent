@@ -79,6 +79,118 @@ def _seed_slice_world(tmp_path: Path, reviewed_fixture) -> tuple[Path, str]:
     return tree, head
 
 
+def _cross_slice_review(tmp_path, fixture, *, empty=True):
+    tree, head = _seed_slice_world(tmp_path, fixture)
+    spec = oneshot_spec.raw("budget")
+    o = spec["oneshot"]
+    prior, active = o["slices"]
+    prior.update(modules=["P1"], tests=["T7", "T8"], runner_root="tests", cases=[
+        ["suite", "test_s1[case]", "test_s1.py"], ["suite", "unrelated", "test_s1.py"]])
+    active.update(modules=["P2"], tests=["T3"], working="review")
+    if empty:
+        active.update(tests=[], cases=[], contract=[])
+    template = o["design"]["tests"][0]
+    o["design"]["tests"] = [
+        dict(template, id="T7", test_name="test_s1", depends_on=["P1", "P2"], given="approved simulation"),
+        dict(template, id="T8", test_name="unrelated", depends_on=["P1", "R1"]),
+        dict(template, id="T3", test_name="test_budget", depends_on=["P2"]),
+    ]
+    specs.save(spec)
+    return tree, head, {**FAKE, "file": "tests/test_s1.py", "location": "tests/test_s1.py:1", "breaks": ["T7", "P2"]}
+
+
+def test_review_without_local_tests_accepts_a_related_merged_case(tmp_path, reviewed):  # noqa: F811
+    _, head, finding = _cross_slice_review(tmp_path, reviewed)
+    sibling = _sibling_p1(area=finding["area"])
+    heard, ask = answers(verdict(head, "refuse", finding, sibling))
+    with oneshot_slice.at("S2"), ask:
+        oneshot_review.review("budget")
+        lane = oneshot_spec.spec_of("budget")["oneshot"]
+        assert lane["stopped"]["reason"] == "fake", lane.get("stopped")
+        card = lane["stopped"]["fake_review"]
+        assert (card["owner_slice"], card["other_indices"]) == ("S1", [1])
+        assert not lane["contract"] and not lane["tests"] and lane["measures"] == [approved(head)]
+        assert len(heard) == 1
+        text = heard[0][1]
+        assert "T7" in text and "approved simulation" in text and "tests/test_s1.py" in text
+        assert "T8" not in text and "unrelated" not in text
+        oneshot_fake_api.fake_decision("budget", oneshot_fake_api.FakeDecision(action="keep_active", head=head))
+        sent = reviewed[2]
+        assert len(sent) == 1 and sent[0][1] == "build" and _sibling_p1()["reason"] in sent[0][2]
+
+
+def test_explicit_design_conflict_requires_a_decision_before_rewriting(reviewed):  # noqa: F811
+    tree, _, sent = reviewed
+    head = committed(tree, "test_budget.py")
+    _, ask = answers(verdict(head, "refuse", {**FAKE, "design_conflict": True}, P1))
+    with ask:
+        oneshot_review.review("budget")
+    card = o()["stopped"]["fake_review"]
+    assert not sent and not card["auto_attempted"] and card["other_indices"] == [1]
+    assert card["items"][0]["design_conflict"]
+
+
+def test_merged_ids_are_bound_to_their_case_and_never_expand_normal_anchors(tmp_path, reviewed):  # noqa: F811
+    tree, head, finding = _cross_slice_review(tmp_path, reviewed, empty=False)
+    with oneshot_slice.at("S2"):
+        spec = oneshot_spec.spec_of("budget")
+        rules = oneshot_review.ruled(spec, tree, head)
+        assert rules["tests"] == {"T3"} and "T7" not in rules["anchors"]
+        rules.update(spec=spec, seen=tree, contract=spec["oneshot"]["contract"])
+
+        def validate(f):
+            return oneshot_review.verdict_of({"verdict": "refuse", "head": head, "findings": [f]}, head, rules=rules)
+
+        assert validate({**finding, "file": "./tests/test_s1.py"})["findings"][0]["owner_slice"] == "S1"
+        for bad in ({**finding, "breaks": ["T3"]}, {**finding, "breaks": ["T7", "T8"]},
+                    {**finding, "file": "test_budget.py"}, {**finding, "file": "tests/support_relay.py"},
+                    {**finding, "file": "budget_app.py"}, {**P1, "breaks": ["T7"]}):
+            with pytest.raises(ValueError, match="breaks"):
+                validate(bad)
+        with pytest.raises(ValueError, match="T7"):
+            validate({**finding, "breaks": ["R1"]})
+        assert validate({**FAKE, "breaks": ["T3"]})["findings"][0]["pinned"]
+
+
+def test_two_invalid_reviews_keep_both_reasons(tmp_path, reviewed):  # noqa: F811
+    _, head, finding = _cross_slice_review(tmp_path, reviewed)
+    heard, ask = answers(*(verdict(head, "refuse", {**finding, "breaks": ids}) for ids in (["T8"], ["P2"])))
+    with oneshot_slice.at("S2"), ask:
+        oneshot_review.review("budget")
+        stop = oneshot_spec.spec_of("budget")["oneshot"]["stopped"]
+        assert len(heard) == 2 and stop["reason"] == "block"
+        assert "T8" in stop["detail"] and "T7" in stop["detail"]
+
+
+def test_each_owner_gets_a_separate_decision_and_ordinary_findings_survive(reviewed):  # noqa: F811
+    _, head, sent = reviewed
+    upstream = [{**FAKE, "area": sid, "file": f"{sid}.py", "owner_slice": sid, "owner_is_case_file": True}
+                for sid in ("S1", "S5")]
+    local = {**FAKE, "pinned": True}
+    builder = {**FAKE, "area": "own test", "file": "own.py", "pinned": False}
+    found = {"head": head, "verdict": "refuse", "findings": [local, *upstream, P1, builder]}
+    action = oneshot_fake.plan_review_action(oneshot_spec.spec_of("budget"), [found], found)
+    card = action["fake_review"]
+    assert card["owner_slice"] == "S1" and card["other_indices"] == [3, 4]
+    oneshot_spec.store("budget").put(reviews=[found], working=None, stopped={
+        "reason": "fake", "state": "review", "detail": action["detail"], "fake_review": card})
+
+    def decide(owner):
+        return oneshot_fake_api.fake_decision("budget", oneshot_fake_api.FakeDecision(
+            action="keep_active" if owner else "keep", head=head, owner_slice=owner))
+
+    view = decide("S1")["fake_review"]
+    assert view["owner_slice"] == "S5" and view["remaining_count"] == 1
+    with pytest.raises(HTTPException, match="바뀌었습니다"):
+        decide("S1")
+    view = decide("S5")["fake_review"]
+    assert view["kind"] == "repeat" and view["items"][0]["file"] == local["file"]
+    assert not sent
+    decide(None)
+    assert len(sent) == 1 and sent[0][1] == "build"
+    assert P1["reason"] in sent[0][2] and "own.py" in sent[0][2]
+
+
 def test_auto_fake_recovery_preserves_sibling_findings_through_build_turn(reviewed):  # noqa: F811
     tree, _, sent = reviewed
     head = committed(tree, "test_budget.py")
@@ -171,18 +283,15 @@ def test_fake_decision_keep_with_sibling_sends_build(reviewed):  # noqa: F811
 
 
 def test_merged_helper_resolves_to_active_test_and_case_file_stops_upstream(reviewed, tmp_path):  # noqa: F811
-    tree, head = _seed_slice_world(tmp_path, reviewed)
-    helper_fake = {**FAKE, "location": "tests/support_relay.py:1", "file": "tests/support_relay.py"}
+    tree, head, case_fake = _cross_slice_review(tmp_path, reviewed, empty=False)
+    helper_fake = {**FAKE, "location": "tests/support_relay.py:1", "file": "tests/support_relay.py", "breaks": ["T3"]}
     with oneshot_slice.at("S2"):
-        # Make sure planned() maps T1 -> test_budget
         spec = oneshot_spec.spec_of("budget")
-        spec["oneshot"]["design"]["tests"] = [{
-            "id": "T1", "test_name": "test_budget", "given": "g", "when": "w", "then": "t", "depends_on": ["R1"],
-        }]
-        specs.save(spec)
+        rules = oneshot_review.ruled(spec, tree, head)
+        rules.update(seen=tree, spec=spec, contract=spec["oneshot"]["contract"])
         found = oneshot_review.verdict_of(
             {"verdict": "refuse", "head": head, "findings": [helper_fake]},
-            head, rules={"anchors": {"T1"}, "tests": {"T1"}, "seen": tree, "spec": oneshot_spec.spec_of("budget"), "contract": ["test_budget.py"]},
+            head, rules=rules,
         )
         assert found["findings"][0]["owner_slice"] == "S1"
         assert found["findings"][0]["owner_is_case_file"] is False
@@ -194,10 +303,9 @@ def test_merged_helper_resolves_to_active_test_and_case_file_stops_upstream(revi
         assert "Do NOT modify earlier merged slices' helper file(s)" in oneshot_fake.tests_prompt(ff)
 
         # Now flag S1's own case file: must stop with kind="upstream" and support keep_active / fix_upstream.
-        case_fake = {**FAKE, "location": "tests/test_s1.py:1", "file": "tests/test_s1.py"}
         found_up = oneshot_review.verdict_of(
             {"verdict": "refuse", "head": head, "findings": [case_fake, _sibling_p1()]},
-            head, rules={"anchors": {"T1", "R1"}, "tests": {"T1"}, "seen": tree, "spec": oneshot_spec.spec_of("budget"), "contract": ["test_budget.py"]},
+            head, rules=rules,
         )
         assert found_up["findings"][0]["owner_is_case_file"] is True
         action_up = oneshot_fake.plan_review_action(oneshot_spec.spec_of("budget"), [found, found_up], found_up)
@@ -221,7 +329,7 @@ def test_merged_helper_resolves_to_active_test_and_case_file_stops_upstream(revi
         raw_after = oneshot_spec.raw("budget")["oneshot"]
         fix = raw_after["fixes"][-1]
         assert fix["stage"] == "tests" and fix["unlocked_contracts"] == ["tests/test_s1.py"]
-        assert fix["tests"] == ["T1"]
+        assert fix["tests"] == ["T7", "T8"]
         s2_after = oneshot_slice.find(oneshot_spec.raw("budget"), "S2")
         assert s2_after["pending_review_findings"]["indices"] == [1]
         assert s2_after["fix"] == "review"

@@ -448,7 +448,7 @@ export function OneshotSpec({ repo, onView }: { repo: string; onView?: (view: Sp
   ) : null
   const stopCard = view.stopped && (
     view.stopped.reason === 'fake' && view.fake_review ? (
-      <OneshotFakeCard key={`${view.fake_review.head}-${view.fake_review.round}`}
+      <OneshotFakeCard key={`${view.fake_review.head}-${view.fake_review.round}-${view.fake_review.owner_slice}`}
         repo={repo} fakeReview={view.fake_review} busy={busy} act={act}>
         {switching}
       </OneshotFakeCard>
