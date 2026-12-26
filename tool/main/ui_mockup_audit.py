@@ -59,11 +59,12 @@ def responsive_checks(page, screen, records=None, marks=None):
     issues = []
     # Skip reachability until a full capture, retaining shared keys to distinguish contextual actions.
     visible = {key: "drop" if mark == "hide" else mark for key, mark in (marks or {}).items()}
-    for width in ui_improve.WIDTHS:
-        if width in ui_improve.SEEN:
-            continue
-        vw, vh = ui_improve.viewport(screen, width)
-        page.set_viewport_size(dict(width=vw, height=vh))
+    sizes = [ui_improve.viewport(screen, w) for w in ui_improve.WIDTHS if w not in ui_improve.SEEN]
+    # A shorter laptop can use different controls at the same CSS width.
+    laptop = ui_improve.KEPT_AT
+    sizes.append((laptop, round(laptop * ui_improve.HEIGHT / ui_improve.SEEN[0])))
+    for width, height in sizes:
+        page.set_viewport_size(dict(width=width, height=height))
         before = (records or {}).get(str(width))
         for problem in ui_page_audit.repeated_features(page, screen):
             issues.append(dict(rule="duplicate-action", tier="floor", source="audit", widths=[width],

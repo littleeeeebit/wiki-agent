@@ -305,11 +305,22 @@ def measure_reference(w, run, screen, path, widths):
     return ui_browser.run(measure)
 
 
+def _screenshots(page, picture, long_page, view, width, review):
+    # Stitched pages displace fixed controls and hide the first viewport's hierarchy.
+    if review:
+        first = picture.with_name(f"first-{width}.png") if long_page else picture
+        if long_page:
+            page.screenshot(path=str(first))
+        view.setdefault("first_shots", {})[str(width)] = str(first)
+    page.screenshot(path=str(picture), full_page=long_page)
+
+
 def shoot_mockups(w, run: dict, item: dict, folder: Path, screens: list[dict] | None = None,
                   reference_view: dict | None = None, *, draft: str = "", audit: bool = False) -> dict:
     from . import ui_browser, ui_candidates as c
 
     all_screens = c.screens_of(run)
+    review = audit and not draft and item.get("visual_review")
     screens = all_screens if screens is None else screens
     baseline = _baseline(w)
     each = dict(item.get("views") or {})
@@ -327,6 +338,7 @@ def shoot_mockups(w, run: dict, item: dict, folder: Path, screens: list[dict] | 
                 sub.mkdir(parents=True, exist_ok=True)
                 html_file = Path(item["mockups"][name])
                 shots, records, findings, fingerprints = {}, {}, [], {}
+                view = {}
                 ids = {a["id"] for a in ui_actions.of(screen)}
                 openers = [f["opener"] for f in item.get("folded") or [] if f["action"] in ids]
                 audits = {}
@@ -341,7 +353,7 @@ def shoot_mockups(w, run: dict, item: dict, folder: Path, screens: list[dict] | 
                         scroll_h = page.evaluate("document.documentElement.scrollHeight")
                         wide = page.evaluate("document.documentElement.scrollWidth") > vw
                         picture = sub / f"{draft}{width}.png"
-                        page.screenshot(path=str(picture), full_page=not screen.get("size") and scroll_h > vh)
+                        _screenshots(page, picture, not screen.get("size") and scroll_h > vh, view, width, review)
                         fingerprints[str(width)] = ui_consistency.fingerprint(page, html)
                         if audit:
                             result = ui_mockup_audit.audit_page(page, screen, width, html=html, page_errors=page._ui_errors)
@@ -366,8 +378,8 @@ def shoot_mockups(w, run: dict, item: dict, folder: Path, screens: list[dict] | 
                             findings.append({"source": "page", "tier": "floor", "what": "가로로 넘친다", "widths": [width]})
                 if screen.get("size"):
                     records["375"], shots["375"] = records["1920"], shots["1920"]
-                view = {"fingerprint": fingerprints, "mockup": str(html_file), "shots": shots, "findings": findings,
-                        "kept": ui_improve.counts(records["1920"])}
+                view.update(fingerprint=fingerprints, mockup=str(html_file), shots=shots, findings=findings,
+                            kept=ui_improve.counts(records["1920"]))
                 if audit:
                     view.update(audits=audits, findings=ui_improve.merged(findings))
                 if "marks" in run["candidates"]:
@@ -376,7 +388,7 @@ def shoot_mockups(w, run: dict, item: dict, folder: Path, screens: list[dict] | 
     ui_browser.run(capture)
     if draft:
         return each[screens[0]["name"]]
-    if audit and item.get("visual_review"):
+    if review:
         child = w.child(run)
         try:
             ui_visual.review(child, run, item, screens, each, folder)
@@ -402,9 +414,13 @@ def write_mockups(run: dict, html: dict[str, str], folder: Path) -> dict[str, st
     return paths
 
 
+def blocking(finding):
+    return finding["tier"] == "floor" or finding.get("rule") == "stretched-commands"
+
+
 def remaining_problems(done):
     problems = [f"{name} · {f.get('rule', 'floor')} · {f['what']}" for name, view in done["views"].items()
-                for f in view["findings"] if f["tier"] == "floor" or f.get("rule") == "stretched-commands"]
+                for f in view["findings"] if blocking(f)]
     problems.extend(f"{i['screen']} · {i['kind']} · {i['detail']}" for i in done["consistency"]["issues"]
                     if i["severity"] == "critical")
     return problems

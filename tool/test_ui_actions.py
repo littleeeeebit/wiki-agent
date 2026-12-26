@@ -85,6 +85,31 @@ def test_actions_name_known_controls_and_every_action_takes_one_mark():
         ui_actions.folded_shape([{"action": 2, "opener": "label:Menu"}], {"2": "keep"})
 
 
+def test_folded_actions_share_one_explicit_panel_opener(monkeypatch):
+    from main import ui_browser
+
+    def check(browser):
+        page = browser.new_page(viewport={"width": 375, "height": 812})
+        try:
+            page.set_content("""<button type="button" aria-controls="tools" aria-expanded="false"
+                onclick="this.ariaExpanded='true';document.querySelector('aside').hidden=false">Tools</button>
+                <aside id="tools" hidden><details><summary id="more">More</summary>
+                <button id="edit">Edit</button><button id="copy">Copy</button></details></aside>""")
+            reach = ui_actions.reacher(["id:more", "id:more"], ui_improve.KEPT, lambda p: None)
+            shown = reach(page, lambda: pytest.fail("same menu was opened twice"))["id:more"]
+            assert {"id:edit", "id:copy"} <= set(shown)
+            page.locator("aside").evaluate("el => el.hidden = true")
+            page.locator("[aria-controls]").evaluate("""el => {
+              el.ariaExpanded='false'; el.type='submit'
+            }""")
+            monkeypatch.setattr(ui_actions, "CLICK_MS", 200)
+            assert reach(page, lambda: None)["id:more"] is None
+            assert page.locator("aside").is_hidden()
+        finally:
+            page.close()
+    ui_browser.run(check)
+
+
 def test_a_folded_action_is_reached_through_its_opener_and_the_rest_by_their_marks(tmp_path):
     """The page as a candidate left it: sign out folded behind the menu, save hidden with no opener, the search
     field in place. The app and the browser are real."""

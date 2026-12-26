@@ -16,8 +16,10 @@ Judge each width independently, then check that related views belong together. C
 original when provided. Respect the requested depth and screen purpose. Reject concrete defects:
 a confusing first move, duplicate shortcuts, distracting filler, a stretched desktop or shrunken phone,
 unrelated full-width bands, badly scaled type or controls, or generic styling that undermines the
-product. Check the composition and craft of the core content, including quiet tools. Never demand
-decorative art, extra controls or panels to fill space. State a specific visible reason and a scoped fix
+product. Check the composition and craft of the core content, including quiet tools. Check if the
+primary action looks like a second active navigation item, or if status and instructions dominate
+the work. These are initial viewports. Allow normal scrolling and judge fixed controls accordingly.
+Never demand decorative art, extra controls or panels to fill space. State a visible reason and scoped fix
 for every rejection. Keep the strongest visual detail intact. Give no credit for explanatory text
 outside the render. A pass requires both a convincing composition and an obvious intended use.
 Return only a fenced `ui-visual` JSON array, one entry per candidate image in the given order.
@@ -41,9 +43,25 @@ def widths(screen):
     return SEEN[:1] if screen.get("size") else SEEN
 
 
-def digest(html, shots, screen):
-    paths = [html, *(shots[str(w)] for w in widths(screen))]
+def digest(html, view, screen):
+    paths = [html, *(view["shots"][str(w)] for w in widths(screen))]
+    if "first_shots" in view:
+        paths.extend(view["first_shots"][str(w)] for w in widths(screen))
     return [hashlib.sha256(Path(path).read_bytes()).hexdigest() for path in paths]
+
+
+def references(views, current, images, limit):
+    """Keep unchanged siblings in sight during a partial repair without regrading them."""
+    related = []
+    for name, view in views.items():
+        if name in current:
+            continue
+        for path in dict.fromkeys(view.get("first_shots", view["shots"]).values()):
+            if len(images) >= limit:
+                return related
+            images.append(Path(path))
+            related.append(dict(screen=name, image=len(images)))
+    return related
 
 
 def review(w, run, item, screens, views, folder):
@@ -57,9 +75,9 @@ def review(w, run, item, screens, views, folder):
         for screen in screens[start:start + batch]:
             name = screen["name"]
             view = views[name]
-            hashes[name] = digest(item["mockups"][name], view["shots"], screen)
+            hashes[name] = digest(item["mockups"][name], view, screen)
             for width in widths(screen):
-                images.append(Path(view["shots"][str(width)]))
+                images.append(Path(view.get("first_shots", view["shots"])[str(width)]))
                 targets[len(images)] = name, width
                 row = dict(image=len(images), screen=name, size=ui.viewport(screen, width),
                            purpose=purposes.get(name, ""), surface=screen.get("surface", "app"))
@@ -68,7 +86,10 @@ def review(w, run, item, screens, views, folder):
                     images.append(Path(original))
                     row["original"] = len(images)
                 manifest.append(row)
-        task = json.dumps(dict(depth=group["depth"], images=manifest), ensure_ascii=False)
+        request = dict(depth=group["depth"], images=manifest)
+        if related := references(views, hashes, images, ui.MAX_IMAGES):
+            request["related_reference_images_do_not_grade"] = related
+        task = json.dumps(request, ensure_ascii=False)
         results = ui.asked(w, run, "studio:visual", task, "ui-visual", lambda v: verdicts(v, targets),
                            tuple(images), where=folder, system=REVIEW, write=False, tools="", isolate=True, git_check=False)
         for (name, width), row in zip(targets.values(), results):
@@ -89,9 +110,10 @@ def require_review(item, screens):
         name = screen["name"]
         try:
             view = item["views"][name]
-            if (view["reviewed"] == digest(item["mockups"][name], view["shots"], screen)
-                    and all(view["visual"][str(k)]["fix"] == "" for k in widths(screen))):
+            rows = [dict(view["visual"][str(k)], image=k) for k in widths(screen)]
+            if (view["reviewed"] == digest(item["mockups"][name], view, screen)
+                    and not any(row["fix"] for row in verdicts(rows, widths(screen)))):
                 continue
-        except (KeyError, TypeError, OSError):
+        except (KeyError, TypeError, ValueError, OSError):
             pass
         raise HTTPException(409, f"{name}의 화면 검증이 없거나 시안이 변경됐습니다. 다시 검증하세요.")

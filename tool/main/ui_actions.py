@@ -275,9 +275,12 @@ def marked_text(screens: list[dict], marks: dict[str, str]) -> str:
             "a contextual action with its own key. Present each intent once per target. "
             "`hide`: may fold behind a control (a menu, a disclosure, a tab); when you fold one, add it to "
             'the `ui-candidate` block as `"folded": [{"action": <number>, "opener": "<one key of the control that '
-            'opens it>"}]` — the check clicks that control and looks for the action there (only actions marked `hide` '
+            'opens it>"}]` — one click must expose the action. If a compact layout puts the opener inside '
+            'a collapsed panel, give its outer button type="button", aria-controls and aria-expanded. '
+            'The exact key must be on the control. text: means its entire whitespace-normalized text, '
+            'including nested captions. Keep explanations alongside it using aria-describedby. Only actions marked `hide` '
             'may appear in `folded`; never list `keep` or `drop` actions, and use `"folded": []` when no action on '
-            'this screen is marked `hide`). `drop`: may go. '
+            'this screen is marked `hide`. `drop`: may go. '
             "Whatever the mark, keep every `data-testid`, every control the project's tests or scripts name, and the terms and consent links. Keys read `kind:value`, the kind one of "
             + ", ".join((*ATTRS, "text")) + ".")
 
@@ -317,11 +320,29 @@ def queried(path: Path, records: dict) -> set[str]:
     return {k for v in set(found.stdout.splitlines()) for k in values.get(v, ())}
 
 
-def locate(page, key: str):
+def open_control(page, key: str):
     kind, _, value = key.partition(":")
     found = page.get_by_text(value, exact=True) if kind == "text" else \
         page.locator(f"[{ATTRS[kind]}={json.dumps(value, ensure_ascii=False)}]")
-    return found.filter(visible=True).first
+    # A responsive inspector can be offscreen yet still count as visible to Playwright.
+    # Follow only an explicit, unambiguous disclosure. Never guess links or form actions.
+    trigger = 'button[type="button"][aria-expanded="false"][aria-controls]'
+    panel = found.evaluate_all("""(matches, trigger) => {
+      const shown = el => {
+        const r = el.getBoundingClientRect()
+        return el.checkVisibility({opacityProperty:true,visibilityProperty:true}) &&
+          r.width && r.height && r.bottom > 0 && r.top < innerHeight && r.right > 0 && r.left < innerWidth
+      }
+      if (!matches.length || matches.some(shown)) return null
+      const owners = [...document.querySelectorAll(trigger)].filter(button => {
+        const panel = document.getElementById(button.getAttribute('aria-controls'))
+        return panel && shown(button) && !panel.contains(button) && matches.some(el => panel.contains(el))
+      })
+      return owners.length === 1 ? owners[0].getAttribute('aria-controls') : null
+    }""", trigger)
+    if panel:
+        page.locator(f"{trigger}[aria-controls={json.dumps(panel, ensure_ascii=False)}]:visible").click(timeout=CLICK_MS)
+    found.filter(visible=True).first.click(timeout=CLICK_MS)
 
 
 def reacher(openers: list[str], read: str, settle) -> callable:
@@ -330,11 +351,11 @@ def reacher(openers: list[str], read: str, settle) -> callable:
 
     def reach(page, load) -> dict:
         out = {}
-        for n, key in enumerate(openers):
+        for n, key in enumerate(dict.fromkeys(openers)):
             if n:
                 load()
             try:
-                locate(page, key).click(timeout=CLICK_MS)
+                open_control(page, key)
             except Exception:   # not on the page at this width, or never clickable  # noqa: BLE001
                 out[key] = None
                 continue
@@ -396,7 +417,8 @@ def extra_navigation(before, after, actions):
     extra = {href for href in after.get("nav_links", []) if href and not href.startswith("#")} - known
     if not extra:
         return []
-    return [f"원본에 없는 메뉴 링크 {len(extra)}개 · 접힌 메뉴도 확인하고 빈 메뉴와 여는 버튼을 함께 제거하세요. "
+    targets = ", ".join(sorted(extra)[:5])[:300]
+    return [f"원본에 없는 메뉴 링크 {len(extra)}개 ({targets}) · 접힌 메뉴도 확인하고 빈 메뉴와 여는 버튼을 함께 제거하세요. "
             "현재 화면으로 가는 링크만 남으면 제목이나 로고로 옮겨 유지하고 불필요한 메뉴 바를 없애세요."]
 
 

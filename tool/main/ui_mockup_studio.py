@@ -12,7 +12,7 @@ from . import ui_mockup_audit, ui_mockups as mock
 
 FANOUT_WORKERS = 3
 MAX_POLISH_PASSES = 1
-MAX_GATE_REPAIRS = 1
+MAX_GATE_REPAIRS = 2
 
 
 def select_keystone(screens):
@@ -191,15 +191,19 @@ class Studio:
                 view, issues = failing[name]
                 prompt += ("\nRepair only these defects. Keep signature art and scope. Correct the hierarchy "
                            "where the review calls for it. Preserve unaffected breakpoints. Do not invent "
-                           "controls or content. The failing render is attached first.\n"
+                           "controls or content. For missing actions, check every affected width from a fresh "
+                           "load. Use a single, reachable opener and preserve the exact control keys including "
+                           "the full text of text: keys. Avoid interactions that immediately close on scroll "
+                           "or focus. The failing render is attached first.\n"
                            + json.dumps(issues, ensure_ascii=False))
-                html, meta = self.turn("gate-repair", screen, prompt, pictures(view["shots"]) + anchor,
+                html, meta = self.turn("gate-repair", screen, prompt, pictures(view.get("first_shots", view["shots"])) + anchor,
                                        Path(view["mockup"]))
             else:
                 prompt += "\nImages show locked anchor first, then the original screen and references."
                 images = anchor + pictures(screen["shots"], screen.get("size")) + self.refs[:2]
                 html, meta = self.turn("fanout", screen, prompt, images)
-            path = self.draft / ("repairs" if repair else "screens") / f"{self.screens.index(screen)+1}.html"
+            suffix = "-retry" if name in state.get("repaired_screens", []) else ""
+            path = self.draft / ("repairs" if repair else "screens") / f"{self.screens.index(screen)+1}{suffix}.html"
             path.parent.mkdir(exist_ok=True)
             path.write_bytes(html.encode())
             with ui._files:
@@ -207,6 +211,8 @@ class Studio:
                     meta["answers"] = sorted(set(meta["answers"] + state["screen_meta"][name]["answers"]))
                     if name == self.name:
                         state["keystone_meta"] = meta
+                    if view.get("reviewed"):
+                        state.setdefault("repair_inputs", {})[name] = view["reviewed"][0]
                     state.setdefault("repaired_screens", []).append(name)
                 state["completed_screens"][name] = str(path)
                 state["screen_meta"][name] = meta
@@ -246,6 +252,22 @@ class Studio:
                 "mockups": mock.write_mockups(self.run, html, self.folder)}
         return dict(mock.shoot_mockups(self.w, self.run, item, self.folder, targets, audit=True), folded=folded)
 
+    def repairs(self, done, attempt):
+        failing = {}
+        for name, view in done["views"].items():
+            if self.state.get("repaired_screens", []).count(name) != attempt:
+                continue
+            issues = [i for i in done["consistency"]["issues"] if i["severity"] == "critical" and i["screen"] == name]
+            if attempt:
+                # Only retry a blocker on a changed render. Repeating an unchanged draft spends another turn for nothing.
+                previous = self.state.get("repair_inputs", {}).get(name)
+                if not previous or previous == view["reviewed"][0]:
+                    continue
+            issues.extend(f for f in view["findings"] if not attempt or mock.blocking(f))
+            if issues:
+                failing[name] = view, issues
+        return failing
+
     def finish(self):
         state = self.state
         missing = [s for s in self.screens if not Path(state["completed_screens"].get(s["name"], "")).is_file()]
@@ -254,17 +276,13 @@ class Studio:
             self.spread(missing)
         self.save("gate")
         done = self.capture()
-        failing = {}
-        for name, view in done["views"].items():
-            issues = [i for i in done["consistency"]["issues"] if i["severity"] == "critical" and i["screen"] == name]
-            issues.extend(view["findings"])
-            if issues and name not in state.get("repaired_screens", []):
-                failing[name] = view, issues
-        if failing and not state.get("gate_repaired") and MAX_GATE_REPAIRS:
+        for attempt in range(MAX_GATE_REPAIRS):
+            if state.get("gate_repaired") or not (failing := self.repairs(done, attempt)):
+                continue
             self.save("repair")
             targets = [s for s in self.screens if s["name"] in failing]
             self.spread(targets, failing)
-            self.save("gate", gate_repaired=True)
+            self.save("gate")
             done = self.capture(done["views"], targets)
         repaired = bool(state.get("repaired_screens"))
         if repaired:

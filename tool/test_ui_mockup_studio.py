@@ -111,7 +111,7 @@ def test_independent_surfaces_and_responsive_warnings():
                 [["href:/work", "text:Work"], True], [["href:/work", "text:Change"], True]]}
             issues = audit.responsive_checks(page, screen, {"768": before}, {"1": "hide", "2": "keep"})
             assert [x["rule"] for x in issues] == ["unexpected-navigation", "missing-keep-actions"]
-            assert "3개" in issues[0]["what"] and "Change" in issues[1]["what"]
+            assert "3개" in issues[0]["what"] and "/phone" in issues[0]["what"] and "Change" in issues[1]["what"]
             page.set_content("""<style>@media(width:768px){main button{display:none}}
                 nav button{display:none}
                 @media(width:1024px){nav button{display:block}}</style>
@@ -126,6 +126,10 @@ def test_independent_surfaces_and_responsive_warnings():
             issues = audit.responsive_checks(page, fresh, {}, {"1": "keep"})
             assert [(i["rule"], i["widths"]) for i in issues] == [
                 ("missing-keep-actions", [768]), ("duplicate-action", [1024])]
+            page.set_content("""<style>@media(min-width:1100px) and (max-height:750px) {
+                main {min-width:2000px} }</style><main>Work</main>""")
+            issue, = audit.responsive_checks(page, screen)
+            assert issue["rule"] == "horizontal-overflow" and issue["widths"] == [ui_improve.KEPT_AT]
         finally:
             page.close()
     ui_browser.run(check)
@@ -213,12 +217,14 @@ def test_rendered_review_repairs_and_guards_adoption(mockup_run, rejected):
     run["candidates"]["items"][0]["visual_review"] = True
     run["screens"][0]["shots"] = {}
     phases = []
+    long_page = GOOD.replace("<main ", '<main style="min-height:200vh" ')
 
     def turn(child, run, text, system, where, images, **opts):
         phases.append(child.phase)
         if child.phase == "studio:visual":
             assert opts["role_slot"] == "main" and not opts["write"] and not opts["tools"]
             assert len(images) == 2 and all(p.is_file() for p in images)
+            assert [p.name for p in images] == ["first-1920.png", "first-375.png"]
             assert "Clear grouping" not in text and "Order history" not in text
             assert [r["image"] for r in json.loads(text)["images"]] == [1, 2]
             bad = rejected or phases.count("studio:visual") == 1
@@ -227,12 +233,13 @@ def test_rendered_review_repairs_and_guards_adoption(mockup_run, rejected):
             return "```ui-visual\n" + json.dumps(rows) + "\n```"
         if child.phase == "studio:gate-repair":
             assert "큰 버튼" in text and "visual-review" in text
-            return mockup_reply(["Home"], GOOD.replace("30vh", "28vh"))
-        return mockup_reply(["Home"], GOOD)
+            return mockup_reply(["Home"], long_page.replace("30vh", "28vh"))
+        return mockup_reply(["Home"], long_page)
 
     with patch.object(refactor, "turn", side_effect=turn), patch.object(audit, "optional_impeccable_detect", return_value=[]):
         item = mock.built(w, run)["candidates"]["items"][0]
     assert phases[-3:] == ["studio:visual", "studio:gate-repair", "studio:visual"]
+    assert phases.count("studio:gate-repair") == (2 if rejected else 1)
     assert item["visual_review"] and bool(item["problems"]) == rejected
     screens = ui_candidates.screens_of(run)
     if rejected:
@@ -240,6 +247,18 @@ def test_rendered_review_repairs_and_guards_adoption(mockup_run, rejected):
             ui_visual.require_review(item, screens)
     else:
         ui_visual.require_review(item, screens)
+        view = item["views"]["Home"]
+        first = Path(view["first_shots"]["375"])
+        assert first.read_bytes() != Path(view["shots"]["375"]).read_bytes()
+        verdict = view["visual"]["375"].pop("first")
+        with pytest.raises(HTTPException, match="검증"):
+            ui_visual.require_review(item, screens)
+        view["visual"]["375"]["first"] = verdict
+        original = first.read_bytes()
+        first.write_bytes(b"changed")
+        with pytest.raises(HTTPException, match="검증"):
+            ui_visual.require_review(item, screens)
+        first.write_bytes(original)
     item["problems"] = []
     Path(item["shots"]["375"]).write_bytes(b"changed")
     with pytest.raises(HTTPException, match="검증"):
@@ -284,9 +303,12 @@ def test_reviewed_variant_uses_resumable_worker_and_rechecks_only_the_edit(mocku
 
     def turn(child, run, prompt, system, where, images, **options):
         assert child.phase == "studio:visual"
-        turns.append([entry["screen"] for entry in json.loads(prompt)["images"]])
-        return "```ui-visual\n" + json.dumps([dict(image=k, first="Next", keep="Type", fix="")
-                                            for k in range(1, len(images)+1)]) + "\n```"
+        request = json.loads(prompt)
+        turns.append([entry["screen"] for entry in request["images"]])
+        if len(turns) == 2:
+            assert [r["screen"] for r in request["related_reference_images_do_not_grade"]] == ["Settings"] * 2
+        return "```ui-visual\n" + json.dumps([dict(image=r["image"], first="Next", keep="Type", fix="")
+                                            for r in request["images"]]) + "\n```"
 
     with patch.object(refactor, "turn", side_effect=turn):
         _, item = mock.save_round(w, run, item, {"Home": GOOD, "Settings": GOOD})
