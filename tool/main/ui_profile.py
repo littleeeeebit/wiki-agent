@@ -60,6 +60,21 @@ def _profile_mocks(obj: dict, mock_lists: list, errors: list[str], prefix: str =
     return {"mocks": items}
 
 
+def _surface(r, prefix, errors):
+    surface = r.get("surface")
+    if surface is not None and surface not in ("app", "standalone", "passive"):
+        errors.append(f"{prefix}`surface` 는 app, standalone, passive 중 하나다")
+    base = r.get("state_of")
+    if base is not None and (not isinstance(base, str) or not base.strip()):
+        errors.append(f"{prefix}`state_of` 는 기본 화면 이름이다")
+    result = {}
+    if surface:
+        result["surface"] = surface
+    if isinstance(base, str) and base.strip():
+        result["state_of"] = base.strip()
+    return result
+
+
 def _profile_route(n: int, r, field, mock_lists: list, seen: set, errors: list[str]) -> dict | None:
     if not isinstance(r, dict):
         errors.append(f"{n}번째 화면은 `name` 과 `path` 를 가진 객체다")
@@ -79,15 +94,8 @@ def _profile_route(n: int, r, field, mock_lists: list, seen: set, errors: list[s
     size = r.get("size")
     if size is not None and not _valid_size(size):
         errors.append(f"{prefix}`size` 는 {SIZE_RANGE} 범위의 정수 두 개다")
-    surface = r.get("surface")
-    if surface is not None and surface not in ("app", "standalone", "passive"):
-        errors.append(f"{prefix}`surface` 는 app, standalone, passive 중 하나다")
-    base = r.get("state_of")
-    if base is not None and (not isinstance(base, str) or not base.strip()):
-        errors.append(f"{prefix}`state_of` 는 기본 화면 이름이다")
     return {"name": name, "path": path, **({"ready": ready} if ready else {}),
-            **({"surface": surface} if surface else {}),
-            **({"state_of": base.strip()} if isinstance(base, str) and base.strip() else {}),
+            **_surface(r, prefix, errors),
             **({"size": size} if size else {}), **_profile_mocks(r, mock_lists, errors, prefix)}
 
 
@@ -167,6 +175,16 @@ def _escapes_worktree(command: str) -> str | None:
     return None
 
 
+def _validate_states(out, errors):
+    named = {r["name"]: r for r in out}
+    for route in out:
+        if parent := route.get("state_of"):
+            base = named.get(parent)
+            if not base or base.get("state_of") or base.get("size") != route.get("size") or (
+                    base.get("surface", "app") != route.get("surface", "app")):
+                errors.append(f"`{route['name']}.state_of` 는 같은 유형과 크기의 기본 화면을 가리켜야 한다")
+
+
 def profile_shape(value) -> dict:
     if not isinstance(value, dict):
         raise ValueError("화면 프로필은 객체다")
@@ -216,13 +234,7 @@ def profile_shape(value) -> dict:
         parsed = _profile_route(n, r, field, mock_lists, seen, errors)
         if parsed is not None:
             out.append(parsed)
-    named = {r["name"]: r for r in out}
-    for route in out:
-        if parent := route.get("state_of"):
-            base = named.get(parent)
-            if not base or base.get("state_of") or base.get("size") != route.get("size") or (
-                    base.get("surface", "app") != route.get("surface", "app")):
-                errors.append(f"`{route['name']}.state_of` 는 같은 유형과 크기의 기본 화면을 가리켜야 한다")
+    _validate_states(out, errors)
     seed = value.get("seed") or ""
     if not _valid_seed(seed):
         errors.append("`seed` 는 저장소 안의 `.json` 파일 경로이거나 비어 있다")

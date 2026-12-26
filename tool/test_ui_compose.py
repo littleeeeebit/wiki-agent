@@ -292,6 +292,22 @@ def test_related_states_compare_layout_type_and_navigation_order_only_within_app
     assert {f["kind"] for f in findings} == {"state_layout", "state_type", "nav_items"}
 
 
+@pytest.mark.parametrize("surface", ["standalone", "passive"])
+def test_independent_screens_share_tokens_without_copying_app_chrome(surface):
+    screens = [dict(name="Reader", surface=surface), dict(name="Home")]
+    def view(bg, layout):
+        return {"fingerprint": {"1920": dict(body=dict(bg=bg), shell=dict(nav_layout=layout),
+                                              tokens={"--ui-accent": "#abc", "--ui-font-sans": "Inter"})}}
+    views = {"Home": view("rgb(255,255,255)", "top-bar"), "Reader": view("rgba(0,0,0,0)", "none")}
+    report = ui_consistency.audit(screens, views)
+    assert report["ok"] and report["shell_screens"] == ["Home"]
+    assert set(report["checked_screens"]) == {"Reader", "Home"}
+    views["Reader"]["fingerprint"]["1920"]["tokens"] = {"--ui-accent": "#fff"}
+    issue, = ui_consistency.audit(screens, views)["issues"]
+    assert issue["kind"] == "tokens" and issue["screen"] == "Reader" and issue["severity"] == "critical"
+    assert "--ui-accent" in issue["detail"] and "--ui-font-sans" in issue["detail"]
+
+
 def test_core_tokens_ignore_case_but_detect_missing_keys():
     screens = [{"name": "Home"}, {"name": "Other"}]
     tokens = {"--ui-bg": "#fff", "--ui-accent": "#abc"}

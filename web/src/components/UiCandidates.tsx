@@ -29,7 +29,7 @@ export const asked = (r: Request, t?: (s: string) => string, showScreen = true) 
 export type Fates = { dropped: string[]; folded: string[]; lines: number }
 type View = { shots: Record<string, string>; findings: Finding[]; fates?: Fates; mockup?: string }
 export type Composition = { system: number; screens: Record<string, number>; phones?: Record<string, number>; notes?: Record<string, string> }
-type Design = { composition?: Composition; consistency?: { anchor: string; repaired?: boolean; checked_screens?: string[]
+type Design = { composition?: Composition; consistency?: { anchor: string; repaired?: boolean; shell_screens?: string[]
   issues: { severity: 'warning' | 'critical'; screen: string; width: number; kind: string; detail: string }[] } }
 export type Round = Design & { n: number; commit?: string; mockups?: Record<string, string>; summary: string; label?: string; answers: number[]; request: Request | null
   shots: Record<string, string>; findings: Finding[]; files: string[]; structural: string[]; views?: Record<string, View>; problems?: string[] }

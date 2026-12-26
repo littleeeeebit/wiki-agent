@@ -22,12 +22,16 @@ def surface_rule(screen):
     return rule
 
 
-def screen_roles(screens):
-    """Use the recorded roles. For older captures infer only from the original controls, in capture order."""
+def _has_shared_menu(screens):
     links = Counter(k for s in screens for k in {
         key for a in (s.get("composition") or {}).get("actions") or [] for key in a.get("keys", [])
         if key.startswith("href:") and not key.startswith("href:#")})
-    has_menu = sum(count > 1 for count in links.values()) >= 2
+    return sum(count > 1 for count in links.values()) >= 2
+
+
+def screen_roles(screens):
+    """Use the recorded roles. For older captures infer only from the original controls, in capture order."""
+    has_menu = _has_shared_menu(screens)
     bases = {}
     for screen in screens:
         actions = (screen.get("composition") or {}).get("actions")
@@ -207,26 +211,10 @@ def _mode_menus(modes, at):
             for width, labels in widths.items() if (width, labels) in best}
 
 
-def audit(screens: list[dict], views: dict[str, dict], anchor_screen: str | None = None,
-          reference_view: dict | None = None, *, folder: Path | None = None) -> dict:
-    regular = [s["name"] for s in screens if shared_shell(s)]
-    fixed = [s["name"] for s in screens if s.get("size") and s.get("surface", "app") == "app"]
-    anchor = anchor_screen or next(iter(regular + fixed), screens[0]["name"] if screens else "")
-    shell_anchor = anchor if anchor in regular else next(iter(regular), "")
-    issues = []
+def _compare_states(screens, views, anchor, at, issues):
+    def issue(kind, left, right):
+        issues.append(dict(screen=name, width=width, severity="critical", kind=kind, detail=f"{left} → {right}"))
 
-    def at(name, width):
-        return views.get(name, {}).get("fingerprint", {}).get(str(width), {})
-
-    def reference(name, width):
-        if reference_view is not None and name == anchor:
-            return reference_view["fingerprint"][str(width)]
-        return at(name, width)
-
-    def issue(kind, left, right, severity="critical"):
-        issues.append(dict(screen=name, width=width, severity=severity, kind=kind, detail=f"{left} → {right}"))
-
-    menus = _mode_menus(navigation_modes(screens, shell_anchor, folder), at)
     for screen in screens:
         name, base = screen["name"], screen.get("state_of")
         if not base or base not in views:
@@ -242,10 +230,68 @@ def audit(screens: list[dict], views: dict[str, dict], anchor_screen: str | None
                 for key in ("font_size", "weight", "line_height"):
                     if left.get(key) != right.get(key):
                         issue("state_type", f"{part} {key} {right.get(key)}", f"{base} {left.get(key)}")
-    for name in regular + fixed:
+
+
+def _compare_shell(reference, rendered, width, menu, issue):
+    for role in ("body", "heading"):
+        a = reference.get(role) or {}
+        b = rendered.get(role) or {}
+        changed = [k for k in ("font_size", "weight", "line_height") if k in a and k in b and a[k] != b[k]]
+        if changed:
+            issue("typography", role + " " + ", ".join(f"{k} {b[k]}" for k in changed),
+                  ", ".join(a[k] for k in changed), "warning")
+    left, right = reference.get("shell"), rendered.get("shell")
+    if left and right:
+        key = "nav_layout"
+        if width == 375 and left.get(key) == right.get(key):
+            key = "has_bottom_nav"
+        if left.get(key) != right.get(key):
+            issue("shell", f"{key} {right.get(key)}", left.get(key))
+        left = menu or left
+        expected, actual = (s.get("nav_items", []) for s in (left, right))
+        if expected != actual:
+            issue("nav_items", actual, expected, "warning")
+
+
+def _compare_tokens(a, b, anchor, issue):
+    keys = ("--ui-bg", "--ui-surface", "--ui-ink", "--ui-accent", "--ui-font-sans")
+    ta, tb = a.get("tokens", {}), b.get("tokens", {})
+    changed = [k for k in keys if (k in ta) != (k in tb)
+               or k in ta and ta[k].strip().casefold() != tb[k].strip().casefold()]
+    if changed or (a.get("has_token_block") is True and b.get("has_token_block") is False):
+        issue("tokens", ", ".join(changed) or "#ui-design-tokens", anchor)
+
+
+def audit(screens: list[dict], views: dict[str, dict], anchor_screen: str | None = None,
+          reference_view: dict | None = None, *, folder: Path | None = None) -> dict:
+    regular = [s["name"] for s in screens if shared_shell(s)]
+    fixed = [s["name"] for s in screens if s.get("size") and s.get("surface", "app") == "app"]
+    independent = [s["name"] for s in screens if s.get("surface", "app") != "app"]
+    checked = regular + fixed + independent
+    anchor = anchor_screen or next(iter(checked), "")
+    shell_anchor = anchor if anchor in regular else next(iter(regular), "")
+    issues = []
+
+    def at(name, width):
+        return views.get(name, {}).get("fingerprint", {}).get(str(width), {})
+
+    def reference(name, width):
+        if reference_view is not None and name == anchor:
+            return reference_view["fingerprint"][str(width)]
+        return at(name, width)
+
+    def issue(kind, left, right, severity="critical"):
+        issues.append(dict(screen=name, width=width, severity=severity, kind=kind, detail=f"{left} → {right}"))
+
+    menus = _mode_menus(navigation_modes(screens, shell_anchor, folder), at)
+    _compare_states(screens, views, anchor, at, issues)
+    for name in checked:
         width = 1920
         a, b = reference(anchor, width), at(name, width)
         if (name != anchor or reference_view is not None) and a and b:
+            _compare_tokens(a, b, anchor, issue)
+            if name in independent or anchor in independent:
+                continue
             x, y = a.get("body", {}), b.get("body", {})
             bg = _different(x.get("bg"), y.get("bg"))
             font = _family(x) != _family(y)
@@ -253,13 +299,6 @@ def audit(screens: list[dict], views: dict[str, dict], anchor_screen: str | None
                 issue("background", y["bg"], x["bg"])
             if font:
                 issue("font", _family(y), _family(x))
-            keys = ("--ui-bg", "--ui-surface", "--ui-ink", "--ui-accent", "--ui-font-sans")
-            ta, tb = a.get("tokens", {}), b.get("tokens", {})
-            changed = [k for k in keys if (k in ta) != (k in tb)
-                       or k in ta and ta[k].strip().casefold() != tb[k].strip().casefold()]
-            if changed or (a.get("has_token_block") != b.get("has_token_block") and
-                           (font or bg or _different(x.get("color"), y.get("color")))):
-                issue("tokens", ", ".join(changed) or "#ui-design-tokens", anchor)
             if name in regular and anchor in regular:
                 for key in ("button_radius", "card_radius"):
                     if a.get(key) is not None and b.get(key) is not None and abs(a[key] - b[key]) > 6:
@@ -269,24 +308,7 @@ def audit(screens: list[dict], views: dict[str, dict], anchor_screen: str | None
         if name not in regular or (name == shell_anchor and reference_view is None):
             continue
         for width in (1920, 375):
-            for role in ("body", "heading"):
-                a = reference(shell_anchor, width).get(role) or {}
-                b = at(name, width).get(role) or {}
-                changed = [k for k in ("font_size", "weight", "line_height") if k in a and k in b and a[k] != b[k]]
-                if changed:
-                    issue("typography", role + " " + ", ".join(f"{k} {b[k]}" for k in changed),
-                          ", ".join(a[k] for k in changed), "warning")
-            left, right = reference(shell_anchor, width).get("shell"), at(name, width).get("shell")
-            if left and right:
-                key = "nav_layout"
-                if width == 375 and left.get(key) == right.get(key):
-                    key = "has_bottom_nav"
-                if left.get(key) != right.get(key):
-                    issue("shell", f"{key} {right.get(key)}", left.get(key))
-                left = menus.get((name, width), left)
-                expected, actual = (s.get("nav_items", []) for s in (left, right))
-                if expected != actual:
-                    issue("nav_items", actual, expected, "warning")
+            _compare_shell(reference(shell_anchor, width), at(name, width), width, menus.get((name, width)), issue)
     critical = sum(i["severity"] == "critical" for i in issues)
     return dict(ok=not issues, critical_count=critical, warning_count=len(issues) - critical, anchor=anchor,
-                checked_screens=regular + fixed, skipped_fixed=fixed, issues=issues)
+                checked_screens=checked, shell_screens=regular, skipped_fixed=fixed, issues=issues)

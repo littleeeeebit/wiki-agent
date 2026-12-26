@@ -375,6 +375,12 @@ def duplicates(before, after):
             if n > max(1, original[target, label])]
 
 
+def _control_keys(record):
+    elements = record.get("elements", [])
+    return ({k for keys, _ in elements for k in keys},
+            {k for keys, visible in elements if visible for k in keys})
+
+
 def missed(actions: list[dict], marks: dict[str, str], folded: list[dict], before: dict, after: dict,
            kept: set[str]) -> list[str]:
     """What `after`, one width's record, lost against `before`, the same width's as the screen was: a `keep`
@@ -382,10 +388,8 @@ def missed(actions: list[dict], marks: dict[str, str], folded: list[dict], befor
     does not bring it out — and a key that stays whatever the marks. A `hide` action already hidden in `before` and
     still in the page is as it was."""
 
-    keys = {k for ks, _ in after.get("elements", []) for k in ks}
-    had = {k for ks, _ in before.get("elements", []) for k in ks}
-    shown = {k for ks, s in after.get("elements", []) if s for k in ks}
-    was = {k for ks, s in before.get("elements", []) if s for k in ks}
+    keys, shown = _control_keys(after)
+    had, was = _control_keys(before)
     out = []
     for a in actions:
         own, mark = action_keys(a, actions), marks[str(a["id"])]

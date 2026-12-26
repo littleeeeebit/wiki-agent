@@ -107,6 +107,17 @@ class Studio:
         target = {**self.item, **meta, "mockups": {self.name: str(path)}}
         return mock.shoot_mockups(self.w, self.run, target, self.draft, [self.key], draft=prefix, audit=True)
 
+    def design_brief(self, directions):
+        routes = "\n".join(f"{s['name']} {s['path']}" for s in self.screens
+                           if ui_consistency.shared_shell(s) and not s.get("state_of"))
+        prompt = ("Design one unmistakable visual identity. Make the first useful action obvious at a glance. "
+                  "Finish this screen and its reusable components. Keep only genuine top-level destinations, "
+                  "once each. Other app screens for context, never a menu checklist:\n" + routes)
+        if directions:
+            prompt += ("\nEarlier locked designs attached last. Diverge in layout topology, hierarchy, "
+                       "surface tone and navigation within the chosen depth.\n" + directions)
+        return prompt
+
     def lock(self, earlier):
         state = self.state
         if state.get("polished") and Path(state["keystone_html"]).is_file():
@@ -120,14 +131,7 @@ class Studio:
         directions = "\n".join(f"Candidate {e['id']} ({e['name']}): {e['summary']}" for e in earlier)
         if not state.get("draft_html") or not Path(state["draft_html"]).is_file():
             self.save("keystone")
-            routes = "\n".join(f"{s['name']} {s['path']}" for s in self.screens
-                               if ui_consistency.shared_shell(s) and not s.get("state_of"))
-            prompt = ("Design one unmistakable visual identity. Make the first useful action obvious at a glance. "
-                      "Finish this screen and its reusable components. Keep only genuine top-level destinations, "
-                      "once each. Other app screens for context, never a menu checklist:\n" + routes)
-            if earlier:
-                prompt += ("\nEarlier locked designs attached last. Diverge in layout topology, hierarchy, "
-                           "surface tone and navigation within the chosen depth.\n" + directions)
+            prompt = self.design_brief(directions)
             html, meta = self.turn("keystone", self.key, prompt, original + self.refs[:4] + anchors)
             path = self.draft / "keystone-a.html"
             path.write_bytes(html.encode())

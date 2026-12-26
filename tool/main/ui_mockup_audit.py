@@ -7,6 +7,11 @@ from . import refactor, ui_actions, ui_consistency, ui_fonts, ui_improve, ui_pag
 
 
 def check_actions(result, screen, width, marks, record, before=None):
+    if repeated := ui_actions.duplicates(before or {}, record):
+        result["floor"].append(dict(rule="duplicate-action", tier="floor", source="audit",
+                                    what=", ".join(repeated), where=screen["name"], widths=[width]))
+    if marks is None:
+        return
     actions = [a for a in ui_actions.of(screen) if str(a["id"]) in marks]
     if not before:
         before = {"elements": [(a["keys"], True) for a in actions]}
@@ -34,6 +39,16 @@ def audit_page(page, screen, width, *, mode="mockup", html="", page_errors=(), m
         result["craft"].append(dict(rule="fallback-system-font", tier="reflex", source="audit",
                                     what=f"기본 글꼴로 표시되는지 확인하세요 · {family}", where=screen["name"], widths=[width]))
     return result
+
+
+def probe_widths(page, screen, width, result):
+    if screen.get("size") or width != ui_improve.SEEN[-1]:
+        return
+    vw, vh = ui_improve.viewport(screen, width)
+    try:
+        result["responsive"] = responsive_checks(page, screen)
+    finally:
+        page.set_viewport_size(dict(width=vw, height=vh))
 
 
 def responsive_checks(page, screen):

@@ -79,7 +79,7 @@ export function Refine({ worker, run, item, screens, t, open, working, live, onL
   const fates = view?.fates
   const widths = broken(view?.findings)
   const shared = screens.filter((s) => !s.size && (!s.surface || s.surface === 'app') &&
-    (shown.consistency?.checked_screens?.includes(s.name) ?? true))
+    (shown.consistency?.shell_screens?.includes(s.name) ?? true))
   const since = item.since ?? 0   // rounds before it stand on an older base and are kept to read only
   const others = (run.candidates?.items ?? []).filter((i) => i.state === 'done' && i.id !== item.id)
   const label = (x: { n: number; request: { back?: number } | null }) => x.n === 0 ? '만듦'

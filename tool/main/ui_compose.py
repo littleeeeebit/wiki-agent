@@ -123,6 +123,18 @@ def _navigation(screen, modes):
             f"Original menus by width: {json.dumps(menus, ensure_ascii=False)}\n")
 
 
+def _repairs(done, targets, syncing):
+    issues = list(done["consistency"]["issues"])
+    for name in targets:
+        issues.extend(dict(f, screen=name, severity="critical") for f in done["views"][name]["findings"]
+                      if f.get("rule") in ("duplicate-action", "passive-controls", "unexpected-navigation",
+                                           "missing-keep-actions", "horizontal-overflow"))
+    targets = sorted({i["screen"] for i in issues
+                      if (i["severity"] == "critical" or i["kind"] == "nav_items")
+                      and (syncing or i.get("kind") not in ("state_layout", "state_type"))})
+    return issues, targets
+
+
 def _render(w, run, item, system, anchor, sources, targets, notes):
     ordered = c.screens_of(run)
     screens = {s["name"]: s for s in ordered}
@@ -215,14 +227,7 @@ def _render(w, run, item, system, anchor, sources, targets, notes):
         item.update(done)
         if attempt:
             item["consistency"]["repaired"] = True
-        issues = list(done["consistency"]["issues"])
-        for name in targets:
-            issues.extend(dict(f, screen=name, severity="critical") for f in done["views"][name]["findings"]
-                          if f.get("rule") in ("duplicate-action", "passive-controls", "unexpected-navigation",
-                                               "missing-keep-actions", "horizontal-overflow"))
-        targets = sorted({i["screen"] for i in issues
-                          if (i["severity"] == "critical" or i["kind"] == "nav_items")
-                          and (item["state"] == "sync_system" or i.get("kind") not in ("state_layout", "state_type"))})
+        issues, targets = _repairs(done, targets, item["state"] == "sync_system")
         if not targets:
             break
     item.pop("sync_anchor")
