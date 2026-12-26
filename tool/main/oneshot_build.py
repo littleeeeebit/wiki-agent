@@ -393,6 +393,8 @@ def _begin_turn(path, store, spec, o, text, lead, turn, release):
     if turn.verify_head:
         work.begin(path, chat, f"사전 리뷰 통과 · 전체 게이트 검사 {turn.verify_head[:12]}", release, turn, replay="")
         return
+    if o.get("fix") == "verify":
+        store.put(fix=None, review_head=None)
     scoped = scoped_turn(turn.stage, o, text, spec, chat=chat, already_has_omm=omm_header.has_header(lead))
     omm_header.clear_if_present(chat, lead, scoped)
     work.begin(path, chat, lead + scoped, release, turn)
@@ -752,6 +754,14 @@ def begin(repo: str) -> None:
         send(repo, "tests", tests_text(oneshot_spec.spec_of(repo)))
 
 
+def _verification_pending(spec: dict) -> str:
+    o = spec["oneshot"]
+    if o.get("stage") != "build" or o.get("fix") != "verify" or not o.get("review_head"):
+        return ""
+    tree = Path(spec["worktree"])
+    return o["review_head"] if tree.is_dir() and head(tree) == o["review_head"] and not specs.dirty(tree) else ""
+
+
 def resume(repo: str, *, maintenance: str = "") -> None:
     if stopped_for_kind(repo):
         return
@@ -766,6 +776,8 @@ def resume(repo: str, *, maintenance: str = "") -> None:
     if spec.get("worktree") and Path(spec["worktree"]).is_dir():
         spec = _reconcile_slice_base(repo, Path(spec["worktree"]), spec)
     stage = turn_stage(spec["oneshot"])
+    if not maintenance and (candidate := _verification_pending(spec)):
+        return send(repo, stage, "", verify_head=candidate)
     if maintenance:
         # Keep this handoff local to the turn and preserve any review refusal attached to its text.
         spec = {**spec, "maintenance_handoff": maintenance}
@@ -889,10 +901,10 @@ def test_env(path: Path, env: dict | None, gate_evidence, evidence, adapter_env)
 
 def review_env(path: Path, spec: dict, plan: dict) -> dict:
     base = oneshot_android.build_env() if shape(spec["oneshot"]) == "android" else os.environ
-    env = test_env(path, base, None, None, lambda _: oneshot_needs.runtime_env(spec))
     drop = {n["env"].upper() for _, n in oneshot_needs.secret_needs(spec)}
     drop |= oneshot_needs.server_only(drop, plan.get("inputs", []))
-    return {k: v for k, v in env.items() if k.upper() not in drop and not oneshot_needs.gate_only(k.upper())}
+    env = {k: v for k, v in base.items() if k.upper() not in drop and not oneshot_needs.gate_only(k.upper())}
+    return test_env(path, env, None, None, lambda _: oneshot_needs.runtime_env(spec))
 
 
 def unavailable_cases(root, unavailable: set) -> None:
@@ -1340,6 +1352,8 @@ def _refuse_and_retry(repo: str, run, spec: dict, stage: str, why, stop: str, no
     should_count = not is_again and (is_protocol or stage != "build" or was.get("turn_head") != now)
     count = oneshot_escalate.counted(was, "attempts", why) if should_count else {"attempts": int(was.get("attempts") or 0)}
     attempts = count["attempts"]   # a reason new since the count started is progress, counted from 1 again
+    if getattr(run, "verify_head", "") and not run.halt.is_set():
+        count.update(fix=None, review_head=None)
     store.put(**count)   # `working` stays until the turn goes: a restart in between is recovered
     stop_reason = "fix-merge" if was.get("fix_merge") else stop
     if run.halt.is_set():
@@ -1477,15 +1491,19 @@ def _tested_anchor(path: Path, spec: dict, o: dict) -> tuple[str, str]:
     return anchor, _check_ancestor(path, anchor, f"HEAD 가 {label} {anchor[:12]} 위에 있지 않다")
 
 
-def repinning(o):
+def _repin_core(o):
     rescue = o.get("rescue") or {}
-    return bool(o.get("tests_head") or (rescue.get("adopt_drift") and o.get("active_slice") == rescue["core"]))
+    return (rescue.get("adopt_drift") or rescue.get("repin_runner")) and o.get("active_slice") == rescue["core"]
+
+
+def repinning(o):
+    return bool(o.get("tests_head") or _repin_core(o))
 
 
 def checkpoint_sheets(path, o):
     # The approved sheet lists the planned names. Only the unchanged checkpoint copy is exempt.
     rescue = o.get("rescue")
-    if not rescue or not rescue.get("adopt_drift") or o.get("active_slice") != rescue["core"]:
+    if not _repin_core(o):
         return set()
     return {f for f in oneshot_spec.design_files(o) if f.endswith(".md")} - set(changed(path, rescue["from_head"]))
 
@@ -1577,7 +1595,7 @@ def _save_tested_contract(spec: dict, o: dict, runner: dict, gate: str, tests_he
                                 "contract": runner["contract"] + runner["config"], "runner_config": runner["config"],
                                 "runner": runner["command"], "runner_root": runner["root"], "gate": gate, "cases": pins,
                                 "review_runner": runner["review_command"], "review_cases": review_cases(spec, pins),
-                                "review_head": None,
+                                "review_head": None, **({"fix": None} if o.get("fix") == "verify" else {}),
                                 "attempts": 0, "working": None, **_fake_fix_after_fields(o)})
 
 
@@ -2528,16 +2546,7 @@ def _materialize(s: dict, repo_path: Path, branch: str, worktree: Path, base: st
 def _inherited_runner(spec: dict, tree: Path) -> dict | None:
     if not (tree / ".wiki" / "adapter.toml").is_file():
         return None
-    parts = sorted(oneshot_slice.merged(spec),
-                   key=lambda row: float((row.get("merge") or {}).get("at") or 0), reverse=True)
-    for m in parts:
-        runner = str(m.get("runner") or "")
-        gate = m.get("gate")
-        cmd = gate.get("command", "") if isinstance(gate, dict) else str(gate or "")
-        if runner and cmd:
-            return {"runner": runner, "runner_root": str(m.get("runner_root") or ""), "gate": cmd,
-                    "review_runner": m.get("review_runner") or "", "runner_config": m.get("runner_config") or []}
-    return None
+    return oneshot_slice.merged_runner(spec)
 
 
 def begin_slice(repo: str, sid: str = "") -> bool:

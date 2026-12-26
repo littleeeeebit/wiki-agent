@@ -719,7 +719,7 @@ def _verify_candidate(repo, store, candidate, head):
     if head != candidate:
         return rebuild(repo, store, "사전 리뷰 결과의 커밋이 바뀌었다")
     # Preliminary approval requests the server gate. It never enters the history of final approvals.
-    oneshot_spec.saved(repo, oneshot={"stage": "build", "working": "build", "attempts": 0, "fix": None})
+    oneshot_spec.saved(repo, oneshot={"stage": "build", "working": "build", "attempts": 0, "fix": "verify"})
     return lambda: oneshot_build.send(repo, "build", "", verify_head=head)
 
 

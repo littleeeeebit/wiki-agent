@@ -5,7 +5,7 @@ from unittest.mock import patch
 
 import pytest
 
-from main import oneshot_build as build, oneshot_contract as contract, oneshot_merge, oneshot_review as review, \
+from main import oneshot_build as build, oneshot_contract as contract, oneshot_fix, oneshot_merge, oneshot_review as review, \
     oneshot_sheet as sheet, oneshot_slice, oneshot_spec, work
 from oneshot_fixtures import git, o, spec, write
 from test_main import no_machine_settings  # noqa: F401
@@ -58,11 +58,27 @@ def test_review_report_binds_parameter_cases_and_merged_regressions():
 
 
 def test_review_env_does_not_use_owner_or_measurement_credentials(tmp_path, monkeypatch):
-    for key in ("OPENAI_API_KEY", "PRIVATE_KEY", "MEASURE_KEY", "ONESHOT_EVIDENCE_DIR"):
+    for key in ("OPENAI_API_KEY", "PRIVATE_KEY", "MEASURE_KEY", "ONESHOT_EVIDENCE_DIR", "ONESHOT_RUNTIME_TOOLS"):
         monkeypatch.setenv(key, "restricted")
-    with patch.object(build.oneshot_needs, "secret_needs", return_value=[("N1", {"env": "PRIVATE_KEY"})]):
+    runtime = {"ONESHOT_RUNTIME_TOOLS": "resolved", "ONESHOT_RUNTIME_PATHS": "local"}
+    with patch.object(build.oneshot_needs, "secret_needs", return_value=[("N1", {"env": "PRIVATE_KEY"})]), \
+            patch.object(build.oneshot_needs, "runtime_env", return_value=runtime):
         env = build.review_env(tmp_path, {"oneshot": {}}, {"inputs": [{"kind": "secret", "env": "MEASURE_KEY"}]})
-    assert "restricted" not in env.values()
+    assert "restricted" not in env.values() and runtime.items() <= env.items()
+
+
+def test_fix_uses_the_landed_suite_with_the_targets_cases(tmp_path):
+    a, b = ["A", "test_a", "a.py"], ["B", "test_b", "b.py"]
+    first = {"id": "S1", "title": "one", "status": "merged", "merge": {"at": 1}, "contract": ["a.py"],
+             "gate": {"command": "first"}, "runner": "old", "review_runner": "only-a", "cases": [a], "review_cases": [a]}
+    second = {**first, "id": "S2", "merge": {"at": 2}, "cases": [b], "review_cases": [b], "contract": ["b.py"],
+              "runner": "all", "gate": {"command": "full"}, "review_runner": "a-and-b", "runner_config": ["runner.py"]}
+    s = {"oneshot": {"active_slice": "S3", "slices": [first, second, {"id": "S3"}]}}
+    fix = oneshot_fix.record(s, tmp_path, "main", first, "build", "", [], "paused")["fixes"][0]
+    assert fix["review_runner"] == "a-and-b" and fix["runner"] == "all" and fix["gate"]["command"] == "full"
+    assert fix["review_cases"] == [a] and fix["contract"] == ["a.py", "runner.py"]
+    assert first["contract"] == ["a.py"]
+    assert not contract.review_problem(s, fix["cases"], fix["review_cases"], [(*a, "passed"), (*b, "passed")])
 
 
 @pytest.mark.parametrize("exit_code", [0, 101])
@@ -145,7 +161,13 @@ def test_preliminary_review_reads_the_candidate_without_claiming_old_measurement
         send.assert_called_once_with("budget", "build", "", verify_head=head)
     assert "Preliminary" in heard[0][1] and head in heard[0][1]
     assert not o().get("review") and not o().get("reviews") and o()["built_head"] == old
+    with patch.object(build, "send") as resume:
+        build.resume("budget")
+        resume.assert_called_once_with("budget", "build", "", verify_head=head)
     run = Turn()
     run.verify_head = head
     git(tree, "commit", "--allow-empty", "-m", "moved")
+    assert not build._verification_pending(spec())
     assert "바뀌었다" in build.built(tree, run, spec(), "")
+    build.judged_turn(tree, run, spec(), "", "build", {}, "gate failure")
+    assert not o().get("review_head") and not o().get("fix")

@@ -366,7 +366,8 @@ def preview(spec, root, options):
         errors.append(str(exc))
     # Closing a turn charges spend, clears grants and changes its stop. Bind the split and its inputs.
     inputs = {k: o.get(k) for k in ("run", "stage", "design", "design_head", "tests_head", "built_head", "cases",
-                                    "contract", "runner", "runner_root", "gate", "pr1")}
+                                    "contract", "runner", "runner_root", "runner_config", "review_runner", "review_cases",
+                                    "gate", "pr1")}
     structure = {k: v for k, v in result.items() if k not in ("active_turn", "warnings", "blockers")}
     payload = [spec["repo"], spec["worktree"], spec.get("start_head"), spec.get("requirements"), inputs, structure]
     result["digest"] = digest(payload) + "." + dirty
@@ -452,15 +453,12 @@ def save_checkpoint(spec, plan, tree, head, body):
                  slice_base=plan["base"], stage="build", status="active", working="build",
                  cases=plan["core"]["cases"], runner=o["runner"], runner_root=o.get("runner_root", ""),
                  gate={"command": o["gate"], "passed": False})
-    if o.get("review_runner") and not body.adopt_drift:
-        selected = [case for case in o["review_cases"] if case in first["cases"]]
-        first.update(review_cases=selected, review_runner=o["review_runner"] if selected else "",
-                     runner_config=[f for f in o.get("runner_config") or [] if f in first["contract"]])
-    if body.adopt_drift:
+    # A monolithic selector may name files moved to a later slice. Revalidate both commands in the core.
+    if body.adopt_drift or o.get("review_runner"):
         first.update(stage="tests", working="tests", tests_head="", cases=[])
     choice = {"run": o["run"], "rescue": True, "at": time.time()}
     rescue = {"at": choice["at"], "from_head": plan["checkpoint"], "from_tests_head": o["tests_head"],
-              "close_pr1": body.close_pr1, "adopt_drift": body.adopt_drift,
+              "close_pr1": body.close_pr1, "adopt_drift": body.adopt_drift, "repin_runner": bool(o.get("review_runner")),
               "design_head": o["design_head"], "core": first["id"], "follow_ups": [s["id"] for s in slices[1:]],
               "monolith": {"branch": oneshot.BRANCH, "head": plan["head"], "pr1": o.get("pr1")},
               "preserved": {k: len(source.get(k) or []) for source, k in

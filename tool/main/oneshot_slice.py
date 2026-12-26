@@ -390,6 +390,20 @@ def merged_parts(spec: dict) -> list[dict]:
     return [*merged(spec), *fixes]
 
 
+def merged_runner(spec: dict) -> dict | None:
+    """Use the commands and configuration validated together on the latest landed suite."""
+    parts = sorted(reversed(merged_parts(spec)), key=lambda m: float((m.get("merge") or {}).get("at") or 0), reverse=True)
+    for latest in parts:
+        gate = latest.get("gate")
+        command = gate.get("command") if isinstance(gate, dict) else gate
+        if latest.get("runner") and command:
+            return {"runner": latest["runner"], "gate": command, "runner_root": latest.get("runner_root") or "",
+                    "review_runner": latest.get("review_runner") or "", "runner_config": latest.get("runner_config") or []}
+        if latest.get("review_cases"):
+            break   # an older selector cannot guarantee coverage of these cases
+    return None
+
+
 def _union(parts: list[dict], key: str) -> list[str]:
     out: list[str] = []
     for s in parts:

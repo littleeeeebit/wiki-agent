@@ -786,6 +786,30 @@ def test_rescue_config_shared_placement_and_smoke_paths(project):
     assert not changed["blockers"] and config not in changed["files"] and shared in changed["files"]
 
 
+def test_rescue_repins_monolithic_selectors_on_the_extracted_core(project, monkeypatch):
+    ns = project
+    legacy = monolith(ns)["oneshot"]
+    for t in legacy["design"]["tests"][:2]:
+        t["execution"] = "review"
+    oneshot_spec.saved(REPO, oneshot={"design": legacy["design"], "review_cases": legacy["cases"][:2],
+                                    "review_runner": "old selector {report}"})
+    digest = ns.client.get(RESCUE).json()["digest"]
+    oneshot_spec.saved(REPO, oneshot={"review_runner": "other selector {report}"})
+    plan = ns.client.get(RESCUE).json()
+    assert plan["digest"] != digest and not plan["blockers"]
+    result = ns.client.post(RESCUE, json={"digest": plan["digest"]})
+    assert result.status_code == 200 and ns.sent == [("S1", "tests")], result.text
+    core = active()
+    assert not core.get("review_runner") and not core["tests_head"]
+    found = [(*case, "passed") for case in legacy["cases"][::3]]
+    monkeypatch.setattr(build, "junit", lambda *args, **kw: found[:1] if kw.get("review") else found)
+    with oneshot_slice.at("S1"):
+        runner = "pytest -k core --junitxml={report}"
+        assert not build.tested(Path(core["worktree"]), Turn(), oneshot_spec.spec_of(REPO),
+                                told(core["contract"], review_command=runner))
+        assert active()["review_runner"] == runner and active()["review_cases"] == legacy["cases"][:1]
+
+
 def test_adopt_drift_repins_core_from_the_checkpoint(project, monkeypatch):
     ns = project
     legacy = monolith(ns)["oneshot"]

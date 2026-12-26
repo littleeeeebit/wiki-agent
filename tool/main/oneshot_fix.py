@@ -322,9 +322,15 @@ def record(spec, repo_path, main, target, source, evidence, locations, paused_he
                tests_head=main, stage="build", working="cut", status="active",
                implicated_by={"worker": source, "locations": locations, "text": evidence},
                gate={"command": target["gate"]["command"], "passed": False})
-    for key in ("contract", "cases", "runner", "review_runner", "review_cases", "runner_config", "runner_root", "tests"):
+    for key in ("contract", "cases", "runner", "review_cases", "runner_config", "runner_root", "tests"):
         if key in target:
             fix[key] = target[key]
+    # The target owns its cases. Its old selector can predate regressions already on main.
+    suite = oneshot_slice.merged_runner(spec)
+    if suite and suite["review_runner"]:
+        gate = suite.pop("gate")
+        fix.update(suite, gate={"command": gate, "passed": False})
+        fix["contract"] = list(dict.fromkeys([*fix["contract"], *suite["runner_config"]]))
     fields = {"paused": fix["id"], "head": paused_head, "working": None, "review": None,
               "active_slice": fix["id"], "fixes": [*(o.get("fixes") or []), fix]}
     if source == "owner":
