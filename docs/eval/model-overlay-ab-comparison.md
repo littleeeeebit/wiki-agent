@@ -1,6 +1,17 @@
 # Model overlay comparison
 
-The offline reference check separated all 12 historical bases from their merges on both probes. No live comparison has run yet. There is no adoption verdict.
+**The live experiment stopped without an adoption verdict.** At revision `a8f421e82f2b554ef5397fcc072dc5d3bc27af40`, Helium High reached its 180-second turn limit on the first treatment attempt for PR 299. The host returned a failure after 180.986 seconds with no token count. The ledger identifies a host fault. It does not establish whether provider capacity or machine load caused the delay.
+
+| Model | Turns attempted | Valid A / B | Complete pairs | Tasks with three pairs | Infra faults A / B |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Gemini Helium High | 10/72 | 5 / 4 | 4/36 | 0/12 | 0 / 1 |
+| GPT-6.2 Sol High | 0/72 | 0 / 0 | 0/36 | 0/12 | 0 / 0 |
+| GPT-6.1 Terra Medium | 0/72 | 0 / 0 | 0/36 | 0/12 | 0 / 0 |
+| GPT-6 Luna Medium | 0/72 | 0 / 0 | 0/36 | 0/12 | 0 / 0 |
+
+The first pass paired PRs 301, 473, 689 and 114. PR 299 had only a valid control. Nine turns reported 355,638 tokens in total, a lower bound on cost. Eight exceeded the soft turn cap by a combined 70,371 tokens. The [bounded experiment rules](../self-improvement.md#native-cli-experiments) require stopping on missing counts. No retry or Codex turn ran.
+
+No task completed three repetitions. Task-level scores, pass@1, pass³, intervals, hypothesis tests, adjusted q-values and posterior probabilities are therefore unavailable. Neither rollout path was evaluated. Defaults remain unchanged. The offline reference check separated all 12 historical bases from their merges on both probes.
 
 ## Frozen design
 
@@ -58,7 +69,7 @@ python tool/eval/model_overlay_ab.py reference
 python tool/eval/model_overlay_ab.py run --help
 ```
 
-These four commands spend subscription quota. Run each once in order and stop on the first failure. Helium's high effort is part of the model ID, so its separate effort argument is empty.
+The following is the preregistered order of quota-consuming commands. Only the first ran. The stopped run is closed and cannot be redrawn with a fresh allowance. Helium's high effort is part of the model ID, so its separate effort argument is empty.
 
 ```powershell
 python tool/eval/model_overlay_ab.py run --profile cli --model agy:gemini-helium-high --effort= --seconds 14400 --turn-seconds 180 --tokens 1500000 --turn-tokens 32000 --probability 0.90 --cost-ceiling 1.10
