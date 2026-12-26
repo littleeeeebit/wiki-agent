@@ -8,9 +8,7 @@ import uuid
 from contextlib import contextmanager, suppress
 from pathlib import Path
 
-import desktop_session
-import native_process
-from common import process
+from common import process, process_identity
 from common.build_cache import linked
 from common.tree_cleanup import remove_tree
 
@@ -21,7 +19,7 @@ START = time.time()
 
 def stamp_owner(folder: Path, kind: str):
     pid = os.getpid()
-    owner = native_process.identity(pid) if os.name == "nt" else {"pid": pid, "created": START}
+    owner = process_identity.identity(pid) if os.name == "nt" else {"pid": pid, "created": START}
     record = dict(pid=pid, owner=owner, created_at=time.time(), kind=kind)
     with (folder / OWNER).open("x", encoding="utf-8") as marker:
         json.dump(record, marker)
@@ -37,7 +35,7 @@ def exited(record):
     if os.name == "nt":
         if type(owner["created"]) is not int or not isinstance(owner.get("exe"), str) or not owner["exe"]:
             return False
-        return desktop_session.exited(owner) is True
+        return process_identity.exited(owner) is True
     try:
         os.kill(pid, 0)
     except ProcessLookupError:

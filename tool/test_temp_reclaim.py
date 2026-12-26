@@ -1,11 +1,17 @@
 """Process identity, gate lifetime and private coding cache ownership."""
 
+import json
 import os
+import subprocess
+import sys
 import tempfile
 from contextlib import ExitStack
 from pathlib import Path
 
 import pytest
+
+import desktop_session
+import native_process
 
 from agent import antigravity_coding as coding
 from common import temp_reclaim as scratch
@@ -17,7 +23,7 @@ def test_only_proven_exit_reclaims(tmp_path, monkeypatch, dead):
     folder.mkdir()
     scratch.stamp_owner(folder, "gate")
     if os.name == "nt":
-        monkeypatch.setattr(scratch.desktop_session, "exited", lambda owner: dead)
+        monkeypatch.setattr(scratch.process_identity, "exited", lambda owner: dead)
     else:
         def probe(*args):
             if dead:
@@ -92,3 +98,22 @@ def test_history_replacement_does_not_copy_owner(tmp_path, monkeypatch):
     assert not (tmp_path / "two" / scratch.OWNER).exists()
     assert (tmp_path / "two/HEAD").read_text() == head
     coding._history[2].cleanup()
+
+@pytest.mark.skipif(os.name != "nt", reason="Windows process handles")
+def test_native_identity_and_desktop_exit_still_protect_live_gate(tmp_path):
+    folder = tmp_path / "run-child"
+    folder.mkdir()
+    command = ("import os,sys; from pathlib import Path; from common.temp_reclaim import stamp_owner; "
+               "stamp_owner(Path(sys.argv[1]), 'gate'); print(os.getpid(), flush=True); sys.stdin.readline()")
+    with subprocess.Popen([sys.executable, "-c", command, str(folder)], cwd=Path(__file__).parent,
+                          stdin=subprocess.PIPE, stdout=subprocess.PIPE) as child:
+        try:
+            assert int(child.stdout.readline()) == child.pid
+            owner = json.loads((folder / scratch.OWNER).read_text(encoding="utf-8"))["owner"]
+            assert native_process.same(owner, native_process.identity(child.pid))
+            assert desktop_session.exited(owner) is False
+            assert scratch.reclaim_stale(tmp_path, ("run-",)) == 0
+        finally:
+            child.communicate(timeout=10)
+    assert desktop_session.exited(owner) is True
+    assert scratch.reclaim_stale(tmp_path, ("run-",)) == 1
