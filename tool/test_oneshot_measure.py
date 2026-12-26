@@ -309,6 +309,21 @@ except urllib.error.HTTPError:
         assert all(calls[a][2] != calls[b][2] for a, b in [(0, 1), (1, 2), (3, 4), (5, 7)])
 
 
+def test_queue_failure_during_measurement_requires_a_probe_before_relaunch(at_measure):
+    given()
+    with patch.object(measure.gpu_queue, "launched", side_effect=measure.gpu_queue.QueueError(f"denied {KEY}")):
+        measure.measure("budget")
+    stop = o()["stopped"]
+    assert stop["source"] == "gpu_queue" and stop["reason"] == "measure" and KEY not in stop["detail"]
+    with patch.object(measure.gpu_queue, "check_storage", side_effect=PermissionError()), \
+            patch.object(measure, "launch") as launch:
+        with pytest.raises(HTTPException, match="GPU"):
+            measure.start("budget", measure.Start(head=o()["built_head"]))
+        with pytest.raises(HTTPException, match="GPU"):
+            oneshot_spec.resume("budget")
+        assert o()["stopped"] == stop and not launch.called
+
+
 def test_rotation_in_the_queue_honours_a_manual_stop_before_relaunch(at_measure):
     given(WRONG)
     halt = measure.HALTS["budget"] = measure.Halted()

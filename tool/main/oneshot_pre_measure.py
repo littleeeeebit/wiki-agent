@@ -18,12 +18,12 @@ import gate_resources
 import gpu_queue
 import gpu_profile
 import owner_data
-from common import masked
+from common import errorlog, masked
 
 from . import (oneshot, oneshot_budget_view, oneshot_build, oneshot_needs, oneshot_owner_data, oneshot_review,
                oneshot_runtime, oneshot_slice, oneshot_spec, release, specs)
 from .oneshot_kept import cleaned, plain, removed, spelled, strict, written
-from .oneshot_measure import Halted, changes, continue_review, in_lane, measuring, reads
+from .oneshot_measure import Halted, changes, checked_queue_stop, continue_review, in_lane, measuring, reads, require_checked_queue
 from .oneshot_measure_plan import RUNTIME_ENV
 from .oneshot_measurement_evidence import preserved_file
 
@@ -65,9 +65,11 @@ def environment(spec, plan, entry):
 @router.post("/start")
 @in_lane
 def start(repo: str, body: Start) -> dict:
+    verification = checked_queue_stop(repo, pre_measure=True)
     with oneshot._lock:
         spec, plan, _ = measuring(repo)
         o = spec["oneshot"]
+        require_checked_queue(o, pre_measure=True, **verification)
         if not body.head or body.head != o.get("built_head") or o.get("fix"):
             raise HTTPException(409, "현재 빌드를 확인한 뒤 다시 시작하세요.")
         entry = next((e for e in plan.get("pre_measure", []) if e["id"] == body.id), None)
@@ -352,6 +354,7 @@ def evaluate(repo, store, halt, entry, record, env, hide, previous):
     guards = {}
     exit_code = 0
     profiles = []
+    queue_error = None
 
     def run(_, spec, tree):
         nonlocal exit_code
@@ -371,6 +374,8 @@ def evaluate(repo, store, halt, entry, record, env, hide, previous):
             oneshot_review.holding(repo, "사전 측정 평가", run, again=moved)
             if not errors:
                 errors.append("작업트리를 사용할 수 없습니다.")
+        except gpu_queue.QueueError as exc:
+            queue_error = shared(masked(str(exc), hide))
         except Exception as exc:
             errors.append(f"평가 실행 오류 ({type(exc).__name__})")
         finally:
@@ -378,18 +383,25 @@ def evaluate(repo, store, halt, entry, record, env, hide, previous):
             errors.append(evidence_error)
         with oneshot._lock:
             o = store.get()
+            stopped = o.get("stopped") or previous
             if halt.superseded():
                 record.update(status="stale", error="비밀 값이 바뀌었습니다.")
             elif halt.is_set() and not guards:
                 record.update(status="stopped", error="평가를 중단했습니다.")
+            elif queue_error is not None and not guards:
+                record.update(status="stopped", error=queue_error, source="gpu_queue")
+                if not stopped:
+                    stopped = dict(reason="measure", state=o["stage"], source="gpu_queue", detail=queue_error,
+                                   pre_measure=True)
             else:
+                errors.append(queue_error)
                 settle(record, guards, errors, exit_code, unverified, hide)
             try:
                 written(out / "manifest.json", encoded(record))
             except OSError:
                 record.update(status="failed", error="manifest.json 보관 실패")
             runs = [record if r["n"] == record["n"] else r for r in o["pre_measures"]]
-            store.put(pre_measures=runs, working=None, stopped=o.get("stopped") or previous)
+            store.put(pre_measures=runs, working=None, stopped=stopped)
     finally:
         RUNNING.pop(store.key, None)
         gate_resources.PRE_LIVE.pop(store.key, None)
@@ -397,10 +409,18 @@ def evaluate(repo, store, halt, entry, record, env, hide, previous):
         with oneshot._lock:
             if HALTS.get(store.key) is halt:
                 del HALTS[store.key]
-    for prof in profiles:   # only a passed evaluation measured the workload it declares
-        if record["status"] == "passed":
-            prof.confirm()
-        else:
-            prof.drop()
+    _finish_profiles(profiles, record, repo, hide)
     if record["status"] == "passed":
         continue_review(repo)
+
+
+def _finish_profiles(profiles, record, repo, hide):
+    for prof in profiles:   # only a passed evaluation measured the workload it declares
+        if record["status"] == "passed":
+            try:
+                prof.confirm()
+            except gpu_queue.QueueError as exc:
+                # The evidence already passed. A missing cached profile leaves the next request exclusive.
+                errorlog.record("pre-measure-profile", gpu_queue.QueueError(masked(str(exc), hide)), repo=repo)
+        else:
+            prof.drop()

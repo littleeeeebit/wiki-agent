@@ -35,6 +35,8 @@ import gpu_job
 import gpu_queue
 import machine
 import native_process
+from common import swap
+from common.file_lock import shared_reader
 from common.paths import RAW
 
 ROOT = RAW / "profiles"          # never `artifacts/`: a profile is a host observation, not a run's output
@@ -74,13 +76,17 @@ def save(record: dict) -> None:
     """Write one profile atomically; a changed fingerprint invalidates the older profile of that workload."""
 
     target = path(record["repo"], record["phase"], record["fingerprint"])
-    target.parent.mkdir(parents=True, exist_ok=True)
-    part = target.with_suffix(f".{os.getpid()}.{threading.get_ident()}.part")
-    part.write_text(json.dumps(record, ensure_ascii=False, allow_nan=False), encoding="utf-8")
-    os.replace(part, target)
-    for other in target.parent.glob("*.json"):
-        if other != target:
-            other.unlink(missing_ok=True)
+    try:
+        target.parent.mkdir(parents=True, exist_ok=True)
+        if record["compute"] == "unknown":
+            # A reader can deny both replacement and deletion. Revoke overlap before touching that file.
+            target.with_suffix(".revoked").touch()
+        part = target.with_suffix(f".{os.getpid()}.{threading.get_ident()}.part")
+        part.write_text(json.dumps(record, ensure_ascii=False, allow_nan=False), encoding="utf-8")
+        swap(part, target)
+    except OSError as error:
+        raise gpu_queue.QueueError(f"GPU 자원 기록 갱신 실패 ({error})") from error
+    prune(record["repo"], record["phase"], record["fingerprint"])
 
 
 def prune(repo: str, phase: str, fingerprint: str) -> None:
@@ -91,6 +97,7 @@ def prune(repo: str, phase: str, fingerprint: str) -> None:
         for other in keep.parent.glob("*.json"):
             if other != keep:
                 other.unlink(missing_ok=True)
+                other.with_suffix(".revoked").unlink(missing_ok=True)
     except OSError:
         pass
 
@@ -100,7 +107,10 @@ def load(repo: str, phase: str, fingerprint: str) -> dict | None:
     a profile that cannot be trusted grants nothing."""
 
     try:
-        data = json.loads(path(repo, phase, fingerprint).read_text(encoding="utf-8"))
+        target = path(repo, phase, fingerprint)
+        with open(target, encoding="utf-8", opener=shared_reader) as stream:
+            data = json.load(stream)
+        revoked = target.with_suffix(".revoked").exists()
     except (OSError, ValueError):
         return None
     if not isinstance(data, dict) or (data.get("repo"), data.get("phase"), data.get("fingerprint")) != (
@@ -110,6 +120,8 @@ def load(repo: str, phase: str, fingerprint: str) -> dict | None:
         value = data.get(name)
         if type(value) not in (int, float) or not math.isfinite(value) or value < 0:
             return None
+    if revoked:
+        data["compute"] = "unknown"
     return data
 
 
@@ -352,6 +364,7 @@ class Watch:
         self.incomplete = False
         self.unread_vram = False
         self.downgraded = False
+        self.storage_error = None
         self.deferred = False   # the caller confirms the run (`confirm`) before its profile is saved
         self.pending: dict | None = None
         self._stop = threading.Event()
@@ -423,16 +436,21 @@ class Watch:
             self.downgraded = True
             observed = {"ram_gb": round(self.peak_ram / 2 ** 30, 3), "vram_gb": round(self.peak_vram / 2 ** 30, 3),
                         "samples": self.samples}
-        mismatch(self.repo, self.phase, self.fingerprint, reason, observed)
         self.profile = None
         holder = self.holder
-        if holder is not None and hasattr(holder, "require_exclusive"):
-            holder.require_exclusive()
+        try:
+            if holder is not None and hasattr(holder, "require_exclusive"):
+                holder.require_exclusive()
+        finally:
+            mismatch(self.repo, self.phase, self.fingerprint, reason, observed)
 
     def _loop(self) -> None:
         while not self._stop.is_set():
             try:
                 self._sample()
+            except (gpu_queue.QueueError, gpu_queue.Refused) as error:
+                self.storage_error = error
+                return
             except Exception:  # noqa: BLE001 -- a sampler that fails never ends the workload
                 pass
             self._stop.wait(self.interval)
@@ -453,8 +471,12 @@ class Watch:
         self._stop.set()
         if self._thread is not None:
             self._thread.join(timeout=10)
+        if self.storage_error:
+            raise self.storage_error
         try:
             self._sample()
+        except (gpu_queue.QueueError, gpu_queue.Refused):
+            raise
         except Exception:  # noqa: BLE001 -- an unreadable last sample is never a promotion
             self.incomplete = True
         self.ended = time.monotonic()
