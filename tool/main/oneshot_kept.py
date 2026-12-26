@@ -21,6 +21,7 @@ import gate_resources
 from common import errorlog, masked
 
 from .oneshot_chapter_engine import newest
+from .oneshot_storage import RUNNING
 from .oneshot_eval_view import SMOKE_DONE, SMOKE_KEYS, evaluation_view
 from .oneshot_evidence_files import committed as committed
 from .oneshot_evidence_files import MAX_CLIP, MAX_CLIPS, plain, staged, strict, written
@@ -397,8 +398,6 @@ SCRIPT_LOG = "oneshot-script-{}.log"   # an episode's measuring-script output in
 
 
 # -- The screen -------------------------------------------------------------------------------------------
-
-RUNNING: dict[str, dict] = {}   # by repository, the record of the measurement its worker launched last
 
 
 def next_step(o: dict, plan=None) -> str:

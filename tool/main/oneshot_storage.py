@@ -2,6 +2,7 @@
 
 import hashlib
 import os
+import re
 import subprocess
 from pathlib import Path
 
@@ -54,7 +55,7 @@ def remove_checkout(specs, repo, tree, row):
     return f"조각 작업트리를 지우지 못했다 — {specs.said(done)}"
 
 
-def pending(specs, repo, rows):
+def pending(specs, repo, rows, folder):
     merged = [s for s in rows if s.get("status") == "merged" and not s.get("working")]
     if not merged:
         return
@@ -68,7 +69,7 @@ def pending(specs, repo, rows):
         except (TypeError, ValueError, OSError, subprocess.SubprocessError):
             pass
     for row in merged:
-        if (row.get("cleanup") or row.get("worktree") and Path(row["worktree"]).exists()
+        if (row.get("cleanup") or scratch(folder, repo, row) or row.get("worktree") and Path(row["worktree"]).exists()
                 or row.get("head") and refs.get("refs/heads/" + str(row.get("branch"))) == row["head"]):
             yield row
 
@@ -139,3 +140,31 @@ def handoff(specs, repo, tree, *, returning=False):
         elif kept.is_dir():
             transfer(kept, target, False)
     return True
+
+
+RUNNING: dict[str, dict] = {}   # last measurement per repository, shared with oneshot_kept
+SCRATCH = ("smoke", "stage-cache", "measure-app/app", "measure-app/agent", "measure-app/looks", "measure-app/data")
+
+
+def scratch(folder, repo, row):
+    sid = row.get("id")
+    if not isinstance(sid, str) or not re.fullmatch(r"[a-zA-Z0-9_-]+", sid) or Path(repo).name != repo:
+        return []
+    root = folder(f"spec-{repo}-{sid}", read_only=True)
+    if not root.is_dir() or linked(root) or root.resolve() != root.absolute():
+        return []
+    return [root / name for name in SCRATCH if (root / name).is_dir() and not linked(root / name)
+            and (root / name).resolve() == root / name]
+
+
+def reclaim(folder, repo, row, sessions, measurements):
+    targets = scratch(folder, repo, row)
+    if not targets:
+        return []
+    running = measurements.get(repo)
+    if repo in sessions or running is not None and not running.get("ended"):
+        return ["측정이나 개발자 점검이 끝날 때까지 조각 파일 정리 대기"]
+    for path in targets:
+        if not linked(path) and path.resolve() == path:
+            remove_tree(path)
+    return []

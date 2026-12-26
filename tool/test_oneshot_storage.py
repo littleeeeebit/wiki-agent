@@ -8,7 +8,9 @@ from contextlib import ExitStack
 import pytest
 
 from common import build_cache, worktree_home
-from main import loop, oneshot_build as build, oneshot_spec, oneshot_storage as storage, specs
+from common.file_lock import locked
+from main import oneshot_worktree_env as provision
+from main import loop, oneshot_build as build, oneshot_measure, oneshot_spec, oneshot_storage as storage, specs
 from oneshot_fixtures import git, write
 from test_worktrees import create, repo  # noqa: F401
 
@@ -45,10 +47,20 @@ def test_retry_merged_once(repo, monkeypatch, key):  # noqa: F811
     monkeypatch.setattr(oneshot_spec, "saved", lambda name, oneshot: data.update(oneshot=oneshot))
     monkeypatch.setattr(specs.channels, "repo_for", lambda name: repo)
     monkeypatch.setattr(build, "_forward", lambda *a: calls.append(a) or [])
-    build.reconcile(repo.name)
-    build.reconcile(repo.name)
+    monkeypatch.setattr(build.oneshot, "WORK", None)
+    monkeypatch.setattr(build.oneshot, "RUNS", repo.parent / "runs")
+    root = build.oneshot.folder("spec-alias-s")
+    write(root, "measure-app/data/input", "private")
+    assert oneshot_measure.RUNNING is storage.RUNNING
+    monkeypatch.setitem(storage.RUNNING, "alias", {"ended": False})
+    build.reconcile("alias")
+    assert (root / "measure-app/data/input").exists()
+    storage.RUNNING["alias"]["ended"] = True
+    build.reconcile("alias")
+    build.reconcile("alias")
+    assert not (root / "measure-app/data").exists()
     assert not tree.exists() and not git(repo, "branch", "--list", "slice")
-    assert not data["oneshot"][key][0]["cleanup"] and len(calls) == 1
+    assert not data["oneshot"][key][0]["cleanup"] and len(calls) == 2
 
 
 def test_unregistered_shell_settles_without_deleting_other_files(repo):  # noqa: F811
@@ -120,3 +132,44 @@ def test_cargo_superseded_and_secondary_artifacts(tmp_path, monkeypatch):
     assert (main / ".fingerprint/unit-bbbbbbbb/record").exists()
     assert (main / "deps/libunit-bbbbbbbb.rlib").exists()
     assert all((main / name).exists() for name in ("app.exe", "app.dll", "app.pdb", "app.d", "deps/fresh-cccccccc.dll"))
+
+
+def test_merged_slice_keeps_audit_evidence_and_active_data(tmp_path):
+    def folder(name, read_only):
+        assert read_only
+        return tmp_path / name
+
+    row = {"id": "s1", "status": "merged"}
+    root = tmp_path / "spec-demo-s1"
+    evidence = ["measure/1/report.json", "measure/1/chapters.json", "measure/1/clips/a", "measure/1/watch/a",
+                "measure/1/listen/a", "measure/1/program-logs/out", "answer-1.txt", "refused-1.txt", "review-1.diff"]
+    for name in evidence:
+        write(root, name, "keep")
+    for name in storage.SCRATCH:
+        write(root / name, "payload", "large")
+    assert storage.reclaim(folder, "demo", row, {"demo": {}}, {})
+    assert storage.reclaim(folder, "demo", row, {}, {"demo": {"ended": False}})
+    assert all((root / name).is_dir() for name in storage.SCRATCH)
+    assert not storage.reclaim(folder, "demo", row, {}, {"demo": {"ended": True}})
+    assert not storage.scratch(folder, "demo", row)
+    assert all((root / name).read_text() == "keep" for name in evidence)
+
+
+def test_uv_cache_only_removes_old_unlocked_orphans(tmp_path, monkeypatch):
+    cache = tmp_path / "cache"
+    monkeypatch.setenv("UV_CACHE_DIR", str(cache))
+    for leaf in (".tmp-expired", "archive-v0", "wheels-v1"):
+        write(cache, leaf, "old")
+        os.utime(cache / leaf, (1, 1))
+    write(cache, ".tmp-recent/item", "new")
+    with locked(cache / ".lock"):
+        provision.clean_uv(cache)
+        assert (cache / ".tmp-expired").exists()
+    settings = {}
+    provision.uv_settings(tmp_path / ".venv", settings)
+    assert settings["UV_LINK_MODE"] == "hardlink"
+    settings["UV_LINK_MODE"] = "copy"
+    provision.uv_settings(tmp_path / ".venv", settings)
+    assert settings["UV_LINK_MODE"] == "copy"
+    assert not (cache / ".tmp-expired").exists()
+    assert all((cache / leaf).exists() for leaf in ("archive-v0", "wheels-v1", ".tmp-recent/item"))

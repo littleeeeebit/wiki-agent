@@ -2930,7 +2930,7 @@ def _cleanup(repo: str, s: dict, commit: str) -> list[str]:
     except Exception as exc:   # noqa: BLE001 — the cleanup note names it; nothing forced
         return [f"저장소 자리를 찾지 못했다 — {type(exc).__name__}: {exc}"]
     notes: list[str] = []
-    for step in (lambda: _forward(repo_path, "main"), lambda: _drop_worktree(repo_path, s),
+    for step in (lambda: _forward(repo_path, "main"), lambda: _drop_worktree(repo_path, s, repo),
                  lambda: _drop_branch(repo_path, s, commit)):
         try:
             notes += step()
@@ -2973,7 +2973,7 @@ def _forward(repo_path: Path, base: str) -> list[str]:
     return [] if not done.returncode else [f"로컬 `{base}` 를 앞으로 옮기지 못했다 — {specs.said(done)}"]
 
 
-def _drop_worktree(repo_path: Path, s: dict) -> list[str]:
+def _drop_worktree(repo_path: Path, s: dict, repo: str = "") -> list[str]:
     worktree, notes = s.get("worktree") or "", []
     if worktree:
         try:
@@ -2990,6 +2990,8 @@ def _drop_worktree(repo_path: Path, s: dict) -> list[str]:
         finally:
             release()
     specs.sh(["git", "worktree", "prune"], repo_path, 60)
+    if repo and not notes and (not worktree or not Path(worktree).exists()):
+        notes += oneshot_storage.reclaim(oneshot.folder, repo, s, oneshot_dev_session.sessions, oneshot_storage.RUNNING)
     return notes
 
 
@@ -3084,7 +3086,7 @@ def reconcile(repo: str) -> None:
         raw = oneshot_spec.raw(repo)
     except HTTPException:
         return
-    for s in oneshot_storage.pending(specs, repo, oneshot_slice.lanes(raw.get("oneshot") or {})):
+    for s in oneshot_storage.pending(specs, repo, oneshot_slice.lanes(raw.get("oneshot") or {}), oneshot.folder):
         if not _merge_live(repo, s["id"]):
             _retry_cleanup(repo, s)
     for s in _waiting(raw, repo):
