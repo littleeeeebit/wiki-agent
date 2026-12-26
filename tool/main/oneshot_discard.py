@@ -12,7 +12,7 @@ from pydantic import BaseModel
 from common import worktree_home
 from workspace import TASK
 from . import (channels, connect, credential_store, loop, oneshot, oneshot_dev_session, oneshot_front_build,
-               oneshot_kept, oneshot_logs, oneshot_needs, oneshot_slice, specs, ui_improve, work)
+               oneshot_kept, oneshot_logs, oneshot_needs, oneshot_slice, oneshot_storage, specs, ui_improve, work)
 from .request_origin import local
 
 router = APIRouter()
@@ -239,7 +239,7 @@ def spec_state(run: dict, name: str, home: Path) -> None:
         for key in credential_store.names(prefix, strict=True):
             credential_store.secret_delete(prefix + key)
     oneshot_front_build.MASKS.pop(name, None)
-    for path in (oneshot_logs.root(name), ui_improve.RUNS / name, ui_improve.CARGO / name,
+    for path in (oneshot_storage.CARGO / name, oneshot_logs.root(name), ui_improve.RUNS / name, ui_improve.CARGO / name,
                  loop.REVIEW / name, work.LOGS / name, work.LOGS / home.name,
                  oneshot.RAW / "chat-attachments" / name / "work"):
         remove(path)

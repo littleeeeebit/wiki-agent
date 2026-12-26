@@ -1985,6 +1985,7 @@ def start_fix(repo: str, sid: str) -> bool:
                 raise ValueError(why)
             if oneshot_fix.checkout(specs.sh, root, s) != s["base"]:
                 raise ValueError(f"{s['branch']} HEAD ≠ {s['base']}")
+            oneshot_storage.handoff(specs, root, Path(s["worktree"]))
             target_stage = "tests" if s.get("stage") == "tests" else "build"
             spec = oneshot_spec.saved(repo, oneshot={"working": target_stage})
             text = tests_text(spec) if target_stage == "tests" else build_text(spec)
@@ -2352,17 +2353,18 @@ def cut_slice(repo: str, spec: dict, sid: str) -> str:
                                               for x in spec["oneshot"].get("slices") or []]})
     if why := _materialize(s, repo_path, branch, worktree, base):
         return why
-    why = _hydrate_new(worktree)
+    why = _hydrate_new(repo_path, worktree)
     if why and not s.get("stage"):
         # The branch exists now. Resume retries provisioning in the slice's first tests turn.
         oneshot_spec.slice_store(repo, sid).put(stage="tests")
     return why
 
 
-def _hydrate_new(tree: Path) -> str:
+def _hydrate_new(repo_path: Path, tree: Path) -> str:
     try:
         release = hold(work._busy, work_lock, str(tree), "작업트리를 다른 턴이 쓰고 있다", kind="turn")
         try:
+            oneshot_storage.handoff(specs, repo_path, tree)
             provision.hydrate(tree)
         finally:
             release()
@@ -2489,7 +2491,7 @@ def unlock_screen(repo: str, spec: dict, main: str) -> bool:
             return _screen_stop(repo, o, f"화면 브랜치를 만들지 못했다 — {exc}")
     screen = oneshot_slice.screen_record(spec)
     screen.update(branch=branch, base=main, head=main, synced=main)
-    why = _hydrate_new(tree)
+    why = _hydrate_new(repo_path, tree)
     stop = {"reason": "block", "state": "split", "detail": why} if why else None
     oneshot_spec.saved(repo, worktree=str(tree), branch=branch, oneshot={
         "screen": screen, "stage": "split", "active_slice": "", "working": None if stop else "split", "stopped": stop})

@@ -1,10 +1,12 @@
 """Storage operations for retired oneshot worktrees, under the caller's work lock."""
 
+import hashlib
 import os
 import subprocess
 from pathlib import Path
 
-from common import worktree_home
+from common import build_cache, worktree_home
+from common.paths import RAW
 from common.build_cache import linked
 from common.tree_cleanup import remove_tree
 
@@ -33,6 +35,10 @@ def remove_checkout(specs, repo, tree, row):
         return child(repo, tree) and os.path.samestat(pinned, tree.stat())
 
     args = ["git", "worktree", "remove"]
+    if not same():
+        return "조각 작업트리 위치가 바뀌었다"
+    if not handoff(specs, repo, tree, returning=True):
+        return "Cargo 빌드가 사용 중이어서 작업트리를 남긴다"
     if not same():
         return "조각 작업트리 위치가 바뀌었다"
     done = specs.sh([*args, str(tree)], repo, 120)
@@ -86,8 +92,50 @@ def retire_caches(specs, repo, tree):
         if folder == tree or not {".cargo-lock", "pyvenv.cfg", ".package-lock.json"}.intersection(files):
             continue
         try:
-            if disposable(specs, tree, folder):
+            if disposable(specs, tree, folder) and build_cache.idle(folder):
                 dirs.clear()
                 remove_tree(folder)
         except (OSError, subprocess.SubprocessError):
             continue
+
+CARGO = RAW / "oneshot-cargo"
+
+
+def cargo_roots(specs, tree):
+    listed = specs.sh(["git", "ls-files", "-z", "--", "Cargo.lock", "*/Cargo.lock"], tree, 60)
+    if listed.returncode:
+        return []
+    return [Path(p).parent for p in listed.stdout.split("\0") if p]
+
+
+def transfer(src, dst, returning):
+    if not src.is_dir() or linked(src) or src.resolve() != src.absolute() or dst.resolve() != dst.absolute():
+        return True
+    if not build_cache.idle(src):
+        return False
+    if not dst.exists() and not linked(dst):
+        dst.parent.mkdir(parents=True, exist_ok=True)
+        if returning:
+            build_cache.pruned(src)
+        try:
+            src.rename(dst)
+        except OSError:
+            pass  # Different volume, open handle or another owner won the rename.
+    return True
+
+
+def handoff(specs, repo, tree, *, returning=False):
+    if not child(repo, tree):
+        return False
+    for rel in cargo_roots(specs, tree):
+        target = tree / rel / "target"
+        key = hashlib.sha256(rel.as_posix().encode()).hexdigest()
+        kept = CARGO / repo.name / key
+        if not disposable(specs, tree, target):
+            continue
+        if returning:
+            if not transfer(target, kept, True):
+                return False
+        elif kept.is_dir():
+            transfer(kept, target, False)
+    return True

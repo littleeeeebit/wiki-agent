@@ -275,7 +275,7 @@ def test_drop_worktree_closes_sessions_and_cells_before_git_remove(tmp_path):
         assert notes == []
         assert events[:2] == ["close-work", "close-cell"]
         assert events[2][1][:2] == ["git", "-c"]
-        assert events[3] == ("git", ["git", "worktree", "remove"])
+        assert ("git", ["git", "worktree", "remove"]) in events[3:]
         assert str(tree) not in work._sessions
         assert ("repo", 99) not in loop._cells
     finally:

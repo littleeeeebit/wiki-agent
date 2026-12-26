@@ -1,10 +1,13 @@
 """Disk lifecycle regressions using disposable local Git worktrees."""
 
+import os
 import subprocess
+import time
+from contextlib import ExitStack
 
 import pytest
 
-from common import worktree_home
+from common import build_cache, worktree_home
 from main import loop, oneshot_build as build, oneshot_spec, oneshot_storage as storage, specs
 from oneshot_fixtures import git, write
 from test_worktrees import create, repo  # noqa: F401
@@ -69,3 +72,51 @@ def test_rescue_only_ignored_caches(repo):  # noqa: F811
     storage.retire_caches(specs, repo, tree)
     assert not (tree / "cache").exists()
     assert (tree / "source/pyvenv.cfg").exists() and (tree / "other/source.py").exists()
+
+def test_cargo_handoff_is_exclusive_and_ignores_busy_targets(repo, monkeypatch):  # noqa: F811
+    monkeypatch.setattr(storage, "CARGO", repo.parent / "pool")
+    write(repo, "pkg/Cargo.lock", "")
+    write(repo, ".gitignore", "target/\n")
+    git(repo, "add", ".")
+    git(repo, "commit", "-qm", "lock")
+    first, second, third = (create(repo, name) for name in ("first", "second", "third"))
+    profile = first / "pkg/target/debug"
+    write(profile, ".cargo-lock", "")
+    write(profile, "fresh.exe", "kept")
+    with ExitStack() as stack:
+        assert build_cache.held(stack, profile)
+        assert build._drop_worktree(repo, {"worktree": str(first)})
+        assert profile.is_dir()
+    assert not build._drop_worktree(repo, {"worktree": str(first)})
+    storage.handoff(specs, repo, second)
+    storage.handoff(specs, repo, third)
+    assert (second / "pkg/target/debug/fresh.exe").read_text() == "kept"
+    assert not (third / "pkg/target").exists() and not git(second, "status", "--porcelain")
+
+
+@pytest.mark.skipif(os.name != "nt", reason="Cargo pruning requires Windows handle pins")
+def test_cargo_superseded_and_secondary_artifacts(tmp_path, monkeypatch):
+    monkeypatch.setenv("WIKI_CARGO_DEPS_CAP", "1")
+    main = tmp_path / "target/debug"
+    nested = main / "more/debug"
+    write(nested, "CACHEDIR.TAG", "")
+    for profile in (main, nested):
+        write(profile, ".cargo-lock", "")
+        for key, age in (("aaaaaaaa", 9000), ("bbbbbbbb", 8000)):
+            stamp = time.time() - age
+            for name in (f"deps/libunit-{key}.rlib", f".fingerprint/unit-{key}/record", f"build/unit-{key}/out"):
+                write(profile, name, "cache")
+                os.utime(profile / name, (stamp, stamp))
+    for leaf in ("app.exe", "app.dll", "app.pdb", "app.d", "deps/fresh-cccccccc.dll"):
+        write(main, leaf, "current")
+    with ExitStack() as stack:
+        assert build_cache.held(stack, nested)
+        build_cache.pruned(tmp_path)
+        assert (nested / "deps/libunit-aaaaaaaa.rlib").exists()
+    build_cache.pruned(tmp_path)
+    assert not (nested / "deps/libunit-bbbbbbbb.rlib").exists()
+    assert not (main / "deps/libunit-aaaaaaaa.rlib").exists()
+    assert not (main / "build/unit-aaaaaaaa").exists()
+    assert (main / ".fingerprint/unit-bbbbbbbb/record").exists()
+    assert (main / "deps/libunit-bbbbbbbb.rlib").exists()
+    assert all((main / name).exists() for name in ("app.exe", "app.dll", "app.pdb", "app.d", "deps/fresh-cccccccc.dll"))
