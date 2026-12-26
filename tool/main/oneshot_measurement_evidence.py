@@ -8,7 +8,8 @@ from pathlib import Path
 from common import process
 
 from .oneshot_evidence_files import committed, plain, strict
-from . import oneshot_slice   # pure: the slice view of the design, no records
+from . import oneshot_measure_scope, oneshot_slice
+from .oneshot_slice import is_no_change_merge as is_no_change_merge
 
 
 def _is_non_production(path: str, contract: set[str], runner_config: set[str]) -> bool:
@@ -57,6 +58,18 @@ def zero_diff(tree: Path, base: str, head: str) -> bool:
     except (OSError, subprocess.SubprocessError):
         return False
     return ahead.returncode == 0 and ahead.stdout.strip() == "0" and diff.returncode == 0
+
+
+def zero_diff_fix(spec: dict, tree: Path | None = None, head: str = "") -> bool:
+    s = oneshot_slice.current(spec)
+    if not s.get("resume_slice") or (s.get("pr") or {}).get("number"):
+        return False
+    path = tree or s.get("worktree") or spec.get("worktree")
+    return bool(path and zero_diff(Path(path), s.get("slice_base") or "", head or s.get("head") or ""))
+
+
+def zero_diff_fix_skips_measure(spec: dict, tree: Path | None = None, head: str = "") -> bool:
+    return zero_diff_fix(spec, tree, head) and not oneshot_measure_scope.is_measurement_fix(spec)
 
 
 def owned_tests(o: dict, tests: list[dict]) -> list[dict]:
@@ -240,9 +253,11 @@ def reusable_measurement(spec: dict, tree: Path, head: str) -> tuple[dict, dict,
 
 def _reusable_pre_measure(spec: dict, tree: Path | None, head: str, folder: Path, entry: dict) -> bool:
     s = oneshot_slice.current(spec)
-    if not (s and tree and tree.is_dir() and not s.get("resume_slice")):
+    if not (s and tree and tree.is_dir()):
         return False
-    for m in reversed(oneshot_slice.merged(spec)):
+    if s.get("resume_slice") and not zero_diff_fix(spec, tree, head):
+        return False
+    for m in reversed(oneshot_slice.merged_parts(spec)):
         commit = str((m.get("merge") or {}).get("commit") or "")
         mhead = str(m.get("head") or "")
         if not (commit and mhead and _is_ancestor(tree, commit, head)):

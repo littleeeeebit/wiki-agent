@@ -9,6 +9,8 @@ from pathlib import Path, PurePosixPath
 from common import indexes, worktree_home
 
 from . import oneshot_measure_scope, oneshot_slice
+from .oneshot_measurement_evidence import is_no_change_merge
+from .oneshot_refusal import blocking_indices
 
 
 class MergeConflictError(ValueError):
@@ -106,7 +108,7 @@ def _add_fix_owners(sh, tree, spec, owners):
     for fix in o.get("fixes") or []:
         commit = isinstance(fix, dict) and fix.get("status") == "merged" and (fix.get("merge") or {}).get("commit")
         target = commit and fix.get("slice")
-        if not target:
+        if not target or is_no_change_merge(fix):
             continue
         target_row = oneshot_slice.find(spec, target)
         own = _module_tokens(design, target_row)
@@ -220,13 +222,21 @@ def _text_mentions(text, name):
     return name in text and bool(re.search(r"(?<![\w./-])" + re.escape(name) + r"(?![\w/-])", text))
 
 
+def _diagnosis_ids(text):
+    transport = re.compile(r"\b(?:HTTP\s*0|connection (?:refused|reset)|ECONNREFUSED|timed out|"
+                           r"unreachable(?!\s+(?:code|statement|branch|pattern|arm|expression))|"
+                           r"failed to connect|dns error|WebException)\b", re.I)
+    return {key for line in text.splitlines() if not transport.search(line)
+            for key in re.findall(r"(?<![a-zA-Z0-9_])[RMP][1-9]\d*(?![a-zA-Z0-9_])", line)}
+
+
 def implicated(spec, owners, text, changed, *, local_edits=()):
     """Exact references only. A requirement also served by this slice is not an upstream diagnosis.
     Files modified by the active slice itself (`local_edits`) cannot implicate an already-merged slice."""
     active = oneshot_slice.current(spec)
     active_contracts = set(active.get("contract") or [])
     local = set(local_edits or ()) - active_contracts
-    ids = set(re.findall(r"(?<![a-zA-Z0-9_])[RMP][1-9]\d*(?![a-zA-Z0-9_])", text))
+    ids = _diagnosis_ids(text)
     ids -= set(active.get("requirements") or []) | set(active.get("modules") or [])
     hits = {s["id"]: sorted(matched) for s in oneshot_slice.merged(spec)
             if (matched := ids.intersection(s["requirements"] + s["modules"]))}
@@ -487,6 +497,28 @@ def prepare_conflict_merge(sh, repo_path, paused, fix):
     return main, landed, paths
 
 
+def _resume_repair(paused, before, now):
+    if pending := paused.get("pending_review_findings"):
+        return "review", pending
+    reason = paused.get("fix")
+    if reason == "review":
+        last = next((r for r in reversed(paused.get("reviews") or []) if r.get("verdict") == "refuse"), None)
+        if last and before == last.get("head"):
+            indices = blocking_indices(paused, last)
+            if not indices:
+                return None, None
+            if now != before:
+                return "review", {"head": before, "indices": indices}
+            return "review", None
+    elif now == before:
+        if reason in ("plan", "moved"):
+            return reason, None
+        latest = (paused.get("measures") or [paused.get("measure") or {}])[-1]
+        if reason == "measure" and isinstance(latest, dict) and before == latest.get("head"):
+            return reason, None
+    return None, None
+
+
 def integrate(sh, repo_path, paused, fix):
     """Preflight in the object database. Recognize a completed merge if the server died before saving it."""
     path = Path(paused["worktree"])
@@ -517,7 +549,8 @@ def integrate(sh, repo_path, paused, fix):
     if paused.get("tests_head"):
         git(sh, path, "merge-base", "--is-ancestor", paused["tests_head"], now)
     stage = "build" if paused.get("tests_head") else "tests"
-    keep_fix = "review" if paused.get("pending_review_findings") else None
+    keep_fix, pending = _resume_repair(paused, before, now)
     return {"stage": stage, "head": now, "base": main, "slice_base": main, "paused": None, "fix_merge": None,
             "working": stage, "stopped": None, "review": None, "smoke": None, "regression": None,
-            "fix": keep_fix, "episode_from": None, "gate": (paused.get("gate") or {}).get("command", "")}
+            "fix": keep_fix, "pending_review_findings": pending, "episode_from": None,
+            "gate": (paused.get("gate") or {}).get("command", "")}
