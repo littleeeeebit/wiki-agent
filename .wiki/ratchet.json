@@ -62,9 +62,6 @@
     "tool/agent/chat_session.py::ChatSession._say_cli": {
       "cc": 23
     },
-    "tool/agent/chat_session.py::ChatSession._spawn": {
-      "cc": 41
-    },
     "tool/agent/deepseek_relay.py::Relay._serve": {
       "cc": 21
     },
@@ -316,22 +313,19 @@
       "cc": 32
     },
     "tool/improvement.py::Experiment.apply": {
-      "cc": 39
-    },
-    "tool/improvement.py::Experiment.invoke": {
-      "cc": 32
-    },
-    "tool/improvement.py::Experiment.round": {
       "cc": 38
     },
+    "tool/improvement.py::Experiment.invoke": {
+      "cc": 24
+    },
+    "tool/improvement.py::Experiment.round": {
+      "cc": 37
+    },
     "tool/improvement.py::contract": {
-      "cc": 67
+      "cc": 64
     },
     "tool/improvement_evaluate.py::evaluate": {
       "cc": 61
-    },
-    "tool/improvement_host.py::propose": {
-      "cc": 21
     },
     "tool/intersect.py::main": {
       "cc": 21
@@ -842,7 +836,7 @@
       "cc": 23
     },
     "tool/main/refactor_run.py::characterized": {
-      "cc": 30
+      "cc": 29
     },
     "tool/main/refactor_run.py::dev_only": {
       "cc": 22

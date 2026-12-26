@@ -21,6 +21,7 @@ import subprocess
 import sys
 import tempfile
 import zipfile
+from xml.etree import ElementTree
 
 ROOT = Path(__file__).resolve().parents[2]
 DIR = ROOT / "eval/agent-text"
@@ -52,6 +53,10 @@ def archive(commit, root, *paths):
         z.extractall(root)
 
 
+class CandidateError(RuntimeError):
+    """A candidate broke collection or a test fixture in a validated probe."""
+
+
 def probe(task, revision, log, candidate=None, timeout=900):
     hidden, = task["hidden"]
     path = hidden["path"]
@@ -69,11 +74,16 @@ def probe(task, revision, log, candidate=None, timeout=900):
                                 env=env, cwd=root, timeout=timeout, stdout=subprocess.PIPE,
                                 stderr=subprocess.STDOUT)
         log.write_bytes(result.stdout)
+        report = root / "checks.xml"
+        try:
+            cases = ElementTree.parse(report).findall(".//testcase") if report.is_file() else []
+        except ElementTree.ParseError as exc:
+            raise RuntimeError(f"Invalid pytest report, see {log}") from exc
+        # Selecting specific nodes can turn a collection error into pytest exit 4.
+        if candidate is not None and result.returncode in (1, 2, 4) and any(c.find("error") is not None for c in cases):
+            raise CandidateError(f"Candidate failed during collection or fixture setup, see {log}")
         if result.returncode not in (0, 1):
             raise RuntimeError(result.stdout.decode(errors="replace")[-1600:])
-        from xml.etree import ElementTree
-
-        cases = ElementTree.parse(root / "checks.xml").findall(".//testcase")
         passed = []
         for name in names:
             rows = [c for c in cases if c.attrib["name"].split("[")[0] == name]

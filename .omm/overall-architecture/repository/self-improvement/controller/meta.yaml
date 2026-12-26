@@ -1,0 +1,10 @@
+created: 2026-12-26T05:21:26.798Z
+updated: 2026-12-26T05:21:26.799Z
+update_count: 1
+last_field: description
+kind: nested-class
+title: controller
+children: []
+parentPath:
+  - repository
+  - self-improvement

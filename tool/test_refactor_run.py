@@ -47,6 +47,20 @@ def running(surveyed, tmp_path, monkeypatch):
     _git(surveyed, "push", "-q", "-u", "origin", "main")
     _git(surveyed, "remote", "set-head", "origin", "main")
     monkeypatch.setattr(refactor_profile, "STORE", tmp_path / "frozen")
+
+    def drive(path, scope, name, config, halt):
+        data = json.loads(config.read_text(encoding="utf-8"))
+        assert scope == "project" and config.parent.name == name and not halt.is_set()
+        assert data["limits"] is None and data["candidates"] == 2 and data["model"] == ROLES["worker"]["model"]
+        base = _git(path, "rev-parse", "HEAD")
+        assert "place(1)" in _git(path, "show", "HEAD:tests/test_orders.py")
+        (path / "src/orders.py").write_text("def place(order):\n    result = order\n    return result\n", encoding="utf-8")
+        _git(path, "add", "src/orders.py")
+        commit = _git(path, "commit-tree", _git(path, "write-tree"), "-p", base, "-m", "winner")
+        _git(path, "restore", "--staged", "--worktree", "src/orders.py")
+        return {"state": "adopted", "commit": commit, "base": base, "before": 12, "after": 0}
+
+    monkeypatch.setattr(refactor_profile, "drive", drive)
     remote = Remote()
     with patch.object(work, "ChatSession", Worker), patch.object(specs, "sh", remote):
         yield surveyed, remote
@@ -281,7 +295,7 @@ def test_preserve_freezes_its_characterization_before_the_refactoring(running):
     repo, remote = running
     first, = surveyed_in("preserve", spec("orders-split", "all"))["specs"]
     Worker.replies = [characterize("tests/test_orders.py"),
-                      edited("src/orders.py", "def place(order):\n    result = order\n    return result\n")]
+                      report(True, True)]
     started(client(), first)
     until(lambda: specs.load("proj", first)["state"] != "작업 중" or specs.load("proj", first)["fault"])
     card = specs.load("proj", first)
@@ -291,7 +305,28 @@ def test_preserve_freezes_its_characterization_before_the_refactoring(running):
     assert card["state"] == "PR #7", (card["fault"], card["gate"])
     assert "frozen.json" in card["validation"]["final"]["command"], "the frozen tests run in the final command"
     assert "동작 고정 테스트 `tests/test_orders.py`" in remote.body
-    assert any("frozen at" in h for w in Worker.made for h in w.heard), "the refactoring turn was asked after"
+    winner = frozen["winner"]["commit"]
+    assert _git(Path(card["worktree"]), "rev-parse", "HEAD") == winner
+    assert "부채 12 → 0" in remote.body and winner[:12] in remote.body
+    assert any("frozen at" in h and f"git diff {frozen['head']} {winner}" in h
+               for w in Worker.made for h in w.heard)
+
+
+def test_second_failed_round_stops_preserve_with_split_proposal(running, monkeypatch):
+    _, remote = running
+    first, = surveyed_in("preserve", spec("orders-split", "all", creates=["src/items.py"]))["specs"]
+
+    def split(path, scope, name, config, halt):
+        data = json.loads(config.read_text(encoding="utf-8"))
+        assert data["candidates"] == 3 and data["components"]["step"] == ["src/orders.py", "src/items.py"]
+        return {"state": "split", "reasons": ["failed tests", "no debt reduction"]}
+
+    monkeypatch.setattr(refactor_profile, "drive", split)
+    Worker.replies = [characterize("tests/test_orders.py")]
+    started(client(), first)
+    card = landed(first)
+    assert all(s in card["fault"] for s in ("나눠라", "src/items.py", "failed tests", "no debt reduction"))
+    assert not remote.created() and not card.get("refactor_frozen")
 
 
 def test_a_characterization_that_touches_code_is_refused(running):
@@ -310,7 +345,7 @@ def test_a_characterization_beside_a_spec_update_is_still_frozen(running):
     change = {"rev": card["rev"], "reason": "Name the live limits", **{k: card[k] for k in ("goal", "out", "done")}}
     pin = characterize("tests/test_orders.py")
     Worker.replies = [lambda path, halt: pin(path, halt) + "\n\n```spec-update\n" + json.dumps(change) + "\n```",
-                      edited("src/orders.py", "def place(order):\n    result = order\n    return result\n")]
+                      report(True, True)]
     started(client(), first)
     until(lambda: specs.load("proj", first)["state"] != "작업 중" or specs.load("proj", first)["fault"])
     card = specs.load("proj", first)
@@ -387,7 +422,7 @@ def test_a_characterization_with_a_test_dependency_is_frozen(running):
         (path / "web/package.json").write_text(json.dumps(DEV), encoding="utf-8")
         (path / "web/package-lock.json").write_text(json.dumps(DEV_LOCK), encoding="utf-8")
         return pin(path, halt)
-    Worker.replies = [turn, edited("src/orders.py", "def place(order):\n    result = order\n    return result\n")]
+    Worker.replies = [turn, report(True, True)]
     started(client(), first)
     until(lambda: specs.load("proj", first)["state"] != "작업 중" or specs.load("proj", first)["fault"])
     card = specs.load("proj", first)
@@ -435,7 +470,7 @@ def test_a_characterization_that_breaks_a_repository_rule_is_not_frozen(running,
 def frozen_at_pr() -> tuple[str, Path]:
     first, = surveyed_in("preserve", spec("orders-split", "all"))["specs"]
     Worker.replies = [characterize("tests/test_orders.py"),
-                      edited("src/orders.py", "def place(order):\n    result = order\n    return result\n")]
+                      report(True, True)]
     started(client(), first)
     card = landed(first)
     assert card["state"] == "PR #7", card["fault"]

@@ -1,0 +1,14 @@
+created: 2026-12-26T05:21:25.527Z
+updated: 2026-12-26T05:21:26.527Z
+update_count: 5
+last_field: note
+kind: nested-class
+title: self-improvement
+children:
+  - controller
+  - evaluator
+  - native-host
+  - refactor-profile
+  - replay
+parentPath:
+  - repository

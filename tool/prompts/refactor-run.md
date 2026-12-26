@@ -45,7 +45,9 @@ existing or new], "test_argv": [the command that runs exactly those tests
 from the repository root, as an argument list]}`. Do not emit `done-report`
 in that answer. The server checks that only test files changed, that the
 tests pass on the unchanged code and that the repository's gate fails nothing
-it did not fail before, freezes them, and then asks you for the refactoring.
+it did not fail before, freezes them and runs a candidate competition. The winning commit is already
+on your branch when you are asked to verify and report it. If both rounds fail,
+the server stops with a proposal to split the spec.
 A frozen test file may not change afterwards, not even by one line, so new
 tests follow the repository's own rules for test files from the start. Those
 frozen tests run again in the final command. If a frozen test still has to

@@ -28,7 +28,7 @@ STORE = RAW / "improvement"
 NAME = re.compile(r"[a-z0-9][a-z0-9-]{0,47}")
 STRUCTURAL = {"client_tool", "skill", "memory", "subagent"}
 SUPERVISOR = ("tool/improvement.py", "tool/improve.py", "tool/improvement_host.py",
-              "tool/improvement_evaluate.py", "tool/main/improvements.py",
+              "tool/improvement_evaluate.py", "tool/improvement_replay.py", "tool/main/improvements.py",
               "eval/", "tool/eval/", "tool/test_", "tool/conftest.py")
 
 
@@ -167,6 +167,40 @@ def finite(value: object, *, positive: bool = False) -> bool:
     return type(value) in (int, float) and math.isfinite(value) and (value > 0 if positive else value >= 0)
 
 
+def validate_caps(config: dict, caps: dict | None) -> None:
+    soft = config.get("soft_caps", [])
+    if not isinstance(soft, list) or not all(isinstance(s, str) for s in soft):
+        raise Refused("soft_caps must list role names")
+    if config.get("profile") == "cli":
+        if not {"propose", "critic"} <= set(soft) <= set(caps):
+            raise Refused("CLI proposal and criticism require soft_caps")
+        if any(not all(caps[stage].values()) for stage in soft):
+            raise Refused("Native CLI turns require positive call and token caps")
+    elif soft and (config.get("profile") != "refactor" or set(soft) - {"propose"}):
+        raise Refused("Only the refactor profile or CLI roles may soften a ceiling")
+
+
+def cli_commands(config: dict, commands: dict, files: dict) -> None:
+    for stage in ("propose", "critic"):
+        args = commands[stage]
+        if len(args) < 4 or Path(args[1]) != HUB / "tool/improvement_host.py" \
+                or ("--profile", "cli") not in zip(args, args[1:]):
+            raise Refused("CLI roles must use improvement_host.py --profile cli")
+    _, *args = commands["evaluate"]
+    if len(args) != 3 or args[1] != "--tasks":
+        raise Refused("Supply an evaluator and --tasks manifest")
+    script, manifest = Path(args[0]), Path(args[2])
+    data = json.loads(manifest.read_text(encoding="utf-8"))
+    if script == HUB / "tool/improvement_replay.py":
+        if "evaluate" not in config["soft_caps"] or data.get("splits") != config["tasks"]:
+            raise Refused("CLI replay needs a soft evaluate cap and matching frozen splits")
+        for name in ("tool/eval/agent_text_ablation.py", "eval/agent-text/ablation.json"):
+            files[str(HUB / name)] = file_hash(HUB / name)
+    elif script != HUB / "tool/improvement_evaluate.py" or any(
+            task.get("inference") is not False for task in data["tasks"].values()):
+        raise Refused("CLI evaluation requires native replay or explicitly offline tasks")
+
+
 def contract(config: dict, source: Path) -> dict:
     """Freeze the owner-supplied experiment, including external adapter inputs."""
     if not isinstance(config, dict) or config.get("schema") != "wiki-improvement/1":
@@ -188,16 +222,12 @@ def contract(config: dict, source: Path) -> dict:
         raise Refused("Submit positive finite time, call and token limits")
     caps = config.get("caps")
     if not unlimited and (not isinstance(caps, dict) or set(caps) != {"propose", "critic", "evaluate"}):
-        raise Refused("Declare hard usage caps for propose, critic and evaluate")
+        raise Refused("Declare usage caps for propose, critic and evaluate")
     for value in (caps or {}).values():
         cap = usage_ceiling(value)
         if not unlimited and any(cap[k] > limits[k] for k in cap):
             raise Refused("An operation's usage ceiling exceeds the total allowance")
-    # A native host reports a turn's usage only after it ends, so its ceiling is
-    # kept between turns: the refactor profile alone may accept that for proposals.
-    soft = config.get("soft_caps", [])
-    if soft and (config.get("profile") != "refactor" or not isinstance(soft, list) or set(soft) - {"propose"}):
-        raise Refused("Only the refactor profile may declare a soft proposal ceiling")
+    validate_caps(config, caps)
     tasks = config.get("tasks", {})
     for split in ("evolve", "held_out"):
         ids = tasks.get(split)
@@ -243,6 +273,8 @@ def contract(config: dict, source: Path) -> dict:
                 files[arg] = file_hash(path)
             normalized.append(arg)
         commands[stage] = normalized
+    if config.get("profile") == "cli":
+        cli_commands(config, commands, files)
     declared = config.get("controller_files")
     if not isinstance(declared, list) or not declared:
         raise Refused("Declare evaluator dependencies and immutable task snapshots in controller_files")
@@ -290,6 +322,14 @@ def admissible(candidate: dict, incumbent: dict, best: float, config: dict, nove
     else:
         ok = config["w_score"] * gain - config["w_cost"] * cost + config["w_novelty"] * novelty > 0
     return ok, "admissible" if ok else "performance gain does not justify cost and complexity"
+
+
+def proposal_edits(proposal: dict) -> list[dict]:
+    edits = proposal.get("edits")
+    if not isinstance(edits, list) or not all(isinstance(e, dict) and isinstance(e.get("component"), str)
+                                               for e in edits):
+        raise Refused("Expected a list of edits with component names")
+    return edits
 
 
 class Experiment:
@@ -415,10 +455,64 @@ class Experiment:
             git(self.repo, "worktree", "add", "--detach", str(path), commit)
         return path
 
+    def protected(self, cfg: dict, target: str) -> bool:
+        protected = [".wiki/adapter.toml", ".wiki/improvement.json", *cfg["protected"]]
+        if self.scope == "hub":
+            protected += list(SUPERVISOR)
+        for name in cfg["files"]:
+            try:
+                protected.append(Path(name).relative_to(self.repo).as_posix())
+            except ValueError:
+                pass
+        return any(matches(target, p) or (p == "tool/test_" and target.casefold().startswith(p))
+                   for p in protected)
+
+    def cli_inputs(self, cfg: dict, stage: str, path: Path, request: dict) -> dict:
+        inputs = {"soft_cap": stage in cfg["soft_caps"]}
+        if stage == "critic":
+            return inputs
+        if stage == "propose":
+            inputs["history"] = [{k: v for k, v in item.items() if k != "checkout"} for item in request["history"]]
+        prefixes = [p for paths in cfg["components"].values() for p in paths]
+        files = {}
+        for name in git(path, "--literal-pathspecs", "ls-files", "-z", "--", *prefixes).split("\0"):
+            if not name or self.protected(cfg, name) or not any(matches(name, p) for p in prefixes):
+                continue
+            file = path / name
+            if file.is_symlink() or not file.resolve().is_relative_to(path.resolve()):
+                raise Refused("CLI input traverses a symbolic link")
+            files[name] = file.read_text(encoding="utf-8")
+        if not files:
+            raise Refused("No editable tracked harness files")
+        return {**inputs, "files": files}
+
+    @staticmethod
+    def charge(state: dict, result: dict, stage: str, cap: dict, artifact: str, unlimited: bool) -> None:
+        cfg, used = state["contract"], state["spent"]
+        usage = result.get("usage", {})
+        if not isinstance(usage, dict):
+            raise Refused("Adapter usage is missing or malformed")
+        if any((type(usage.get(k)) is not int or usage[k] < 0)
+               and not (unlimited and k == "tokens" and usage.get(k) is None) for k in ("calls", "tokens")):
+            raise Refused("Adapter usage is missing or malformed; it is never charged as zero")
+        used["calls"] += usage["calls"]
+        if usage.get("tokens") is None:
+            used["unknown"] = True
+        else:
+            used["tokens"] += usage["tokens"]
+        if any(usage[k] > cap[k] for k in cap):
+            if stage not in cfg.get("soft_caps", []):
+                raise Refused("Adapter violated its hard usage ceiling; retain evidence and replace the adapter")
+            # Crossed, not kept: recorded; the total allowance still stops the next operation.
+            state.setdefault("overruns", []).append({"stage": stage, "artifact": artifact, "usage": usage,
+                                                     "cap": cap})
+
     def invoke(self, state: dict, stage: str, path: Path, request: dict, artifact: str) -> dict:
         self.check(state)
-        self.tick(state)
         cfg, used = state["contract"], state["spent"]
+        if cfg.get("profile") == "cli":
+            request = {**request, **self.cli_inputs(cfg, stage, path, request)}
+        self.tick(state)
         if state.get("recovery"):
             artifact += f"-resume-{state['recovery']}"
         unlimited = cfg["limits"] is None
@@ -447,23 +541,9 @@ class Experiment:
             atomic(self.root / "records" / f"{artifact}-process.json", {"exit_code": code, "stderr": errors})
             result = json.loads(raw.decode("utf-8"))
             atomic(self.root / "records" / f"{artifact}-result.json", result)
-            usage = result.get("usage", {})
-            if any((type(usage.get(k)) is not int or usage[k] < 0)
-                   and not (unlimited and k == "tokens" and usage.get(k) is None) for k in ("calls", "tokens")):
-                raise Refused("Adapter usage is missing or malformed; it is never charged as zero")
-            used["calls"] += usage["calls"]
-            if usage.get("tokens") is None:
-                used["unknown"] = True
-            else:
-                used["tokens"] += usage["tokens"]
+            self.charge(state, result, stage, cap, artifact, unlimited)
             reported = True
-            if any(usage[k] > cap[k] for k in cap):
-                if stage not in cfg.get("soft_caps", []):
-                    raise Refused("Adapter violated its hard usage ceiling; retain evidence and replace the adapter")
-                # Crossed, not kept: recorded; the total allowance still stops the next operation.
-                state.setdefault("overruns", []).append({"stage": stage, "artifact": artifact, "usage": usage,
-                                                         "cap": cap})
-            if code:
+            if code or "error" in result:
                 raise Refused(f"{stage} adapter failed; its process record was retained")
             if unlimited and result.get("scope_change"):
                 state["scope_change"] = result["scope_change"]
@@ -514,6 +594,8 @@ class Experiment:
                 source = (self.repo / name).resolve()
                 if not source.is_relative_to(self.repo):
                     raise Refused("Context must belong to this repository")
+                if cfg.get("profile") == "cli" and self.protected(cfg, source.relative_to(self.repo).as_posix()):
+                    raise Refused("Protected inputs cannot be sent as CLI proposal context")
                 context[name] = source.read_text(encoding="utf-8")
                 cfg["files"][str(source)] = file_hash(source)
             if sum(len(text) for text in context.values()) > 60_000:
@@ -562,8 +644,8 @@ class Experiment:
 
     def apply(self, state: dict, path: Path, proposal: dict, directives: dict, reserved: bool) -> list[dict]:
         cfg = state["contract"]
-        edits, patch = proposal.get("edits"), proposal.get("patch")
-        if not isinstance(edits, list) or not 1 <= len(edits) <= directives["edit_budget"] or not isinstance(patch, str):
+        edits, patch = proposal_edits(proposal), proposal.get("patch")
+        if not 1 <= len(edits) <= directives["edit_budget"] or not isinstance(patch, str):
             raise Refused("The proposal is empty or exceeds its independent-edit budget")
         declared = set()
         for edit in edits:
@@ -584,19 +666,15 @@ class Experiment:
                 raise Refused("This hypothesis was already rejected; formulate a different experiment")
         if reserved and not any(e["component"] in directives["untried"] for e in edits):
             raise Refused("A stalled run reserved this candidate for an untried component")
-        protected = [".wiki/adapter.toml", ".wiki/improvement.json", *cfg["protected"]]
-        if self.scope == "hub":
-            protected += list(SUPERVISOR)
-        for name in cfg["files"]:
-            try:
-                protected.append(Path(name).relative_to(self.repo).as_posix())
-            except ValueError:
-                pass
-        if any(any(matches(name, p) or (p == "tool/test_" and name.startswith(p)) for p in protected)
-               for name in declared):
+        if any(self.protected(cfg, name) for name in declared):
             raise Refused("A candidate cannot edit its supervisor, evaluator, task data or gate contract")
         if any(re.search(pattern, patch) for pattern in cfg.get("leakage_patterns", [])):
             raise Refused("A deterministic leakage screen rejected the patch")
+        if cfg.get("profile") == "cli":
+            changes = git(path, "apply", "--numstat", "-z", "-", data=patch)
+            paths = {row.split("\t", 2)[-1] for row in changes.split("\0") if row}
+            if paths != declared or not all((path / name).is_file() for name in paths):
+                raise Refused("Only declared tracked harness files may change")
         git(path, "apply", "--check", "--whitespace=error", "-", data=patch)
         git(path, "apply", "--whitespace=error", "-", data=patch)
         git(path, "add", "--all")
@@ -649,8 +727,7 @@ class Experiment:
                                             "directives": {**directives, "exploration_required": reserved}}, f"{label}-propose")
                     self.clean(path, incumbent["commit"])
                     try:
-                        item["edits"] = [e for e in proposal.get("edits", []) if isinstance(e, dict)
-                                         and e.get("component") in cfg["components"]
+                        item["edits"] = [e for e in proposal_edits(proposal) if e["component"] in cfg["components"]
                                          and isinstance(e.get("hypothesis"), str) and e["hypothesis"].strip()]
                         item["edits"] = self.apply(state, path, proposal, directives, reserved)
                         staged = git(path, "diff", "--cached", "--binary")
