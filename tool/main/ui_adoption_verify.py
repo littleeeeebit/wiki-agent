@@ -1,8 +1,10 @@
 """Current-head evidence for an approved HTML mockup, owned by the review round."""
 
+import base64
 import json
 import re
 import secrets
+import time
 from pathlib import Path
 
 from fastapi import HTTPException
@@ -76,6 +78,56 @@ def check(halt):
         raise ValueError("UI review cancelled")
 
 
+def _screenshot(page, path, halt):
+    """Retry a missing compositor frame once, without replaying a click or extending the timeout."""
+    from playwright.sync_api import Error
+
+    check(halt)
+    timeout_ms = 5000
+    deadline = time.monotonic() + timeout_ms / 1000
+    try:
+        page.screenshot(path=path, timeout=timeout_ms)
+    except Error as exc:
+        if "Page.captureScreenshot" not in str(exc) or "Unable to capture screenshot" not in str(exc):
+            raise
+        check(halt)
+        remaining = int((deadline - time.monotonic()) * 1000)
+        if remaining <= 0:
+            raise
+        page.wait_for_function("() => new Promise(done => requestAnimationFrame(() => done(true)))",
+                               timeout=remaining)
+        check(halt)
+        remaining = int((deadline - time.monotonic()) * 1000)
+        if remaining <= 0:
+            raise
+        page.screenshot(path=path, timeout=remaining)
+
+
+def _vision_probe(browser, path):
+    # The challenge needs pixels only. Keep the digits off app pages and out of the compositor capture path.
+    code = f"{secrets.randbelow(100000000):08}"
+    page = browser.new_page()
+    try:
+        encoded = page.evaluate("""digits => {
+          const canvas = document.createElement('canvas')
+          canvas.width = 360
+          canvas.height = 90
+          const ctx = canvas.getContext('2d')
+          ctx.fillStyle = 'white'
+          ctx.fillRect(0, 0, canvas.width, canvas.height)
+          ctx.fillStyle = 'black'
+          ctx.font = 'bold 60px monospace'
+          ctx.textAlign = 'center'
+          ctx.textBaseline = 'middle'
+          ctx.fillText(digits, canvas.width / 2, canvas.height / 2, canvas.width - 20)
+          return canvas.toDataURL('image/png').split(',')[1]
+        }""", code)
+        path.write_bytes(base64.b64decode(encoded, validate=True))
+    finally:
+        page.close()
+    return code
+
+
 def skin(path, base, head):
     diff = specs.sh(["git", "-c", "core.quotepath=false", "diff", "--no-ext-diff", "-U0", base, head], path)
     if diff.returncode:
@@ -127,7 +179,7 @@ def walk(page, load, halt, folder, stem, findings):
                 check(halt)
                 page.wait_for_load_state("domcontentloaded", timeout=5000)
                 shot = f"{stem}-click-{len(clicks)+1}.png"
-                page.screenshot(path=folder / shot, timeout=5000)
+                _screenshot(page, folder / shot, halt)
                 clicks.append(dict(label=label, image=shot, depth=depth))
                 reached.update(visible(page.evaluate(ui_capture.KEPT)))
                 if page.evaluate("document.documentElement.scrollWidth > innerWidth"):
@@ -197,7 +249,7 @@ def capture_view(session, folder, stem, target, width, manifest, system, queried
     findings = view["findings"]
 
     def inspect(page, load):
-        page.screenshot(path=folder / view["live"], timeout=5000)
+        _screenshot(page, folder / view["live"], session.w.halt)
         actual = view["fingerprint"] = ui_consistency.fingerprint(page, "")
         if view["mockup"]:
             hidden = page.evaluate("""() => Array.from(document.querySelectorAll('body *'))
@@ -266,15 +318,8 @@ def capture(repo: Path, path: Path, spec, head, base, paths, halt):
                 check(halt)
                 views.append(capture_view(session, folder, f"{prefix}-{i}-{width}", target, width,
                                           manifest, system, queried))
-        # A fresh image-only challenge exercises the actual review transport, including
-        # model changes on retry. Never put the answer in the prompt or on disk as text.
-        code = f"{secrets.randbelow(100000000):08}"
-        page = session.browser.new_page(viewport={"width": 360, "height": 90})
-        try:
-            page.set_content(f"<body style='font: bold 60px monospace;text-align:center'>{code}</body>")
-            page.screenshot(path=folder / report["probe"])
-        finally:
-            page.close()
+        check(halt)
+        code = _vision_probe(session.browser, folder / report["probe"])
     check(halt)
     if problem := verification.checkout_proven(path, head):
         raise ValueError(problem)
