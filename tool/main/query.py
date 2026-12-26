@@ -205,13 +205,18 @@ def picked(name: str, cid: str, pick: dict | None = None) -> dict:
     return {"model": model, "effort": effort}
 
 
-def chosen(name: str, cid: str = "", pick: dict | None = None) -> dict:
+def chosen(name: str, cid: str = "", pick: dict | None = None, *, strict=False) -> dict:
     """Read the project's choices, atomically updating one first if supplied."""
     file = LOGS / "focus-model" / f"{name}.json"
     try:
         saved = json.loads(file.read_text(encoding="utf-8"))
-        saved = saved if isinstance(saved, dict) else {}
+        if not isinstance(saved, dict):
+            raise ValueError("모델 설정 파일 형식이 잘못되었습니다")
+    except FileNotFoundError:
+        saved = {}
     except (OSError, ValueError):
+        if strict:
+            raise
         saved = {}
     if pick is not None:   # an empty one takes the focus's pick away
         if pick:
@@ -325,7 +330,7 @@ WAIT_ANSWER = ("답을 기다린다 — 같은 답에서 물은 결정을 명세
 
 
 def author(cfg: dict, meta: dict) -> dict:
-    """Who answers a card's escalations (`handoff`): the model the turn ran on, the CLI's default named."""
+    """Record who wrote the card, even if a different model handles later escalations."""
     return {"model": cfg["model"] or str(meta.get("model") or ""), "effort": cfg["effort"]}
 
 

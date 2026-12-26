@@ -9,11 +9,11 @@ document, or which lines of it, govern and which are legacy or background) and `
 hand back). `text` puts them at the very top of the write session's prompt.
 
 When the implementer hits a stop condition it ends its answer with an `escalation` block. The server sends
-the conflict to the spec's `author` model in a read-only turn, which keeps the spec with guidance or revises it.
+the conflict to the current spec model in a read-only turn, which keeps the spec with guidance or revises it.
 Work that has to land first is an earlier done item of a revision, in this task's own branch: a prerequisite
 task split off mid-way left the task it held waiting for good (realtime-screen-translator, revision 7's
-`reopen-kept-chapter-fast`). No count of answers hands the task to the person; only a spec with no author
-model on record, or an answer that cannot be applied, does. The implementer never redesigns on its own: its own `spec-update` may not move the goal or the scope
+`reopen-kept-chapter-fast`). No count of answers hands the task to the person. An unavailable spec model
+or an answer that cannot be applied does. The implementer's own `spec-update` may not move the goal or the scope
 (`narrowed`).
 """
 
@@ -27,8 +27,9 @@ import time
 from pathlib import Path
 
 import requirement_fidelity as fidelity
+from common import errorlog
 
-from . import omm_header, oneshot_preflight
+from . import channels, omm_header, oneshot_preflight, query
 
 KINDS = ("fix", "change", "feature", "refactor", "docs")
 ROLES = {"current": "the contract for this task",
@@ -223,6 +224,29 @@ def author_of(spec: dict) -> dict:
     return {}
 
 
+def assigned(spec: dict, *, validate=True) -> tuple[dict, str] | None:
+    """Resolve a new handoff or inherited research turn without changing authorship.
+
+    Only an explicit project pick supersedes a regular card's author. The conversation's implicit
+    default (including the fallback for a delisted model) must never redirect a handoff.
+    """
+    if (spec.get("source") or {}).get("focus") == "next" and not (
+            spec.get("oneshot") or spec.get("refactor") or spec.get("planning")):
+        try:
+            saved = query.chosen(spec["repo"], strict=True)
+            if "next" in saved:
+                role = channels.Role.model_validate(saved["next"])
+                if validate:
+                    query.requested(role.model, role.effort)
+                return role.model_dump(), "project_settings"
+        except Exception as exc:  # an unreadable or unavailable selection must not spend the old model's quota
+            errorlog.record("handoff.assigned", exc)
+            return {}, "project_settings"
+    if author := author_of(spec):
+        return author, "spec_author"
+    return None
+
+
 def configured(spec: dict) -> dict:
     """A task card older than the author's record: the spec model the project's settings pick now answers.
     The person had no cell to answer in, only the card's fault (video-translate-overlay-2
@@ -230,9 +254,6 @@ def configured(spec: dict) -> dict:
 
     if spec.get("oneshot"):
         return {}
-    from common import errorlog
-
-    from . import channels, query
     focus = (spec.get("source") or {}).get("focus")   # an adopted PR's "pr" or a release repair's is no channel
     try:
         cfg = query.config(focus if focus in channels.BY_ID else "next", spec["repo"])
@@ -415,7 +436,7 @@ def escalated(repo: Path, path: Path, run, spec: dict, final: str):
     value = blocks[0].get("value")
     if len(blocks) != 1 or "error" in blocks[0] or not shaped(value):
         return ended(spec, run, "`escalation` 블록은 conflict·where·question 을 담은 JSON 객체 하나여야 한다")
-    author, past = author_of(spec) or configured(spec), spec.get("escalations") or []
+    past = spec.get("escalations") or []
     entry = {"ts": time.time(), "rev": spec["rev"], "escalation": value}
     try:
         check = oneshot_build.probe(path, run, spec)
@@ -441,14 +462,17 @@ def escalated(repo: Path, path: Path, run, spec: dict, final: str):
         return response
     # No count of the author's answers stops the task: a cap of two per revision and four in a row kept
     # handing working tasks to the person (realtime-screen-translator).
+    author, source = assigned(spec) or (configured(spec), "project_settings")
     if not (author.get("model") or "").strip():
         return person(spec, run, [*past, {**entry, "answer": {"kind": "person"}}],
-                      f"상위 판단 필요 — 명세를 쓴 모델이 기록돼 있지 않다. 구현 모델의 충돌: {value['conflict']} / "
+                      "상위 판단 필요 — 명세 모델을 확인할 수 없습니다. 모델 설정을 확인하세요. "
+                      f"구현 모델의 충돌: {value['conflict']} / "
                       f"질문: {value['question']}")
 
     # Run here, still holding the worktree as the gate does: the author reads the tree the implementer left,
     # and its lines land in this turn's record.
-    specs.note(run, f"충돌을 명세를 쓴 모델 `{author['model']}` 에게 넘긴다 "
+    entry.update(responder=author, responder_source=source)
+    specs.note(run, f"충돌을 명세 모델 `{author['model']}` 에게 넘긴다 "
                     f"(명세 {spec['rev']}판)")
     hide = getattr(getattr(run, "chat", None), "hide", None)   # a oneshot's secrets: never saved or sent on
 
@@ -500,9 +524,9 @@ def turn_for(path: Path, spec: dict, owed: dict) -> str:
 
     from . import specs
     if owed.get("kind") == "guidance" and owed.get("rev") == spec["rev"]:
-        return (f"The spec stands at revision {spec['rev']}. Its author answered your escalation:\n\n"
+        return (f"The spec stands at revision {spec['rev']}. The spec model answered your escalation:\n\n"
                 f"{owed['text'].strip()}\n\nCarry on under that answer.")
-    return (f"The spec's author revised it to revision {spec['rev']} in answer to your escalation. It "
+    return (f"The spec model revised it to revision {spec['rev']} in answer to your escalation. It "
             f"replaces the spec in your instructions:\n\n{text(path, spec)}{specs.brief(spec)}\n"
             "Continue the task under this revision.")
 
