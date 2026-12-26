@@ -63,6 +63,28 @@ def test_active_cargo_units_survive_while_superseded_hashes_and_sibling_caches_g
     assert not old.exists() and not other.exists()
 
 
+def test_stray_fingerprint_file_does_not_block_pruning_or_displace_active_unit(tmp_path, monkeypatch):
+    monkeypatch.setenv("WIKI_CARGO_DEPS_CAP", "1")
+    profile = tmp_path / "target/debug"
+    fingerprints = profile / ".fingerprint"
+    (profile / "deps").mkdir(parents=True)
+    (profile / ".cargo-lock").touch()
+    stale, active = "aaaaaaaa", "bbbbbbbb"
+    for key, age in ((stale, 9000), (active, 8000)):
+        folder = fingerprints / f"pkg-{key}"
+        folder.mkdir(parents=True)
+        stamp = time.time() - age
+        for path in (folder / "lib-pkg", profile / "deps" / f"libpkg-{key}.rlib"):
+            path.write_bytes(b"old")
+            os.utime(path, (stamp, stamp))
+    (fingerprints / "pkg-cccccccc").touch()
+    assert build_cache.pruned(tmp_path) > 0
+    assert (fingerprints / f"pkg-{active}/lib-pkg").is_file()
+    assert (profile / "deps" / f"libpkg-{active}.rlib").is_file()
+    assert not (fingerprints / f"pkg-{stale}").exists()
+    assert not (profile / "deps" / f"libpkg-{stale}.rlib").exists()
+
+
 def test_one_locked_artifact_does_not_lose_freed_bytes_or_block_later_removals(tmp_path, monkeypatch):
     monkeypatch.setenv("WIKI_CARGO_DEPS_CAP", "1")
     profile = tmp_path / "target/debug"

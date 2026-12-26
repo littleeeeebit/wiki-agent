@@ -475,7 +475,7 @@ def prune_profile(profile, cap, cutoff, secondary):
         newest, times, units = {}, {}, {}
         for crate, key, path, _, stamp, ident in rows:
             times[key] = max(times.get(key, 0), stamp)
-            if path.parent.name == ".fingerprint":
+            if path.parent.name == ".fingerprint" and stat.S_ISDIR(ident.st_mode):
                 target = crate, unit(path, ident)
                 units[key] = target, stamp
                 newest[target] = max(newest.get(target, 0), stamp)
