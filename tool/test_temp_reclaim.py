@@ -1,0 +1,94 @@
+"""Process identity, gate lifetime and private coding cache ownership."""
+
+import os
+import tempfile
+from contextlib import ExitStack
+from pathlib import Path
+
+import pytest
+
+from agent import antigravity_coding as coding
+from common import temp_reclaim as scratch
+
+
+@pytest.mark.parametrize("dead", [False, None, True])
+def test_only_proven_exit_reclaims(tmp_path, monkeypatch, dead):
+    folder = tmp_path / "run-123"
+    folder.mkdir()
+    scratch.stamp_owner(folder, "gate")
+    if os.name == "nt":
+        monkeypatch.setattr(scratch.desktop_session, "exited", lambda owner: dead)
+    else:
+        def probe(*args):
+            if dead:
+                raise ProcessLookupError
+            if dead is None:
+                raise PermissionError
+        monkeypatch.setattr(os, "kill", probe)
+    assert scratch.reclaim_stale(tmp_path, ("run-",)) == int(dead is True)
+    assert folder.exists() == (dead is not True)
+
+
+def test_legacy_grace_and_unreadable_marker(tmp_path):
+    for name in ("wiki-agy-tools-old", "wiki-agy-tools-active", "wiki-agy-tools-unknown", "other"):
+        folder = tmp_path / name
+        folder.mkdir()
+        if name.endswith("active"):
+            (folder / "recent").touch()
+        if name.endswith("unknown"):
+            (folder / scratch.OWNER).write_text("{", encoding="utf-8")
+        os.utime(folder, (1, 1))
+    assert scratch.reclaim_stale(tmp_path, ("wiki-agy-tools-", "other")) == 1
+    assert not (tmp_path / "wiki-agy-tools-old").exists()
+
+
+def test_gate_cleanup_on_error_and_service_shutdown(tmp_path, monkeypatch):
+    env = {"TEMP": str(tmp_path)}
+    with pytest.raises(RuntimeError), scratch.gate(env, None):
+        first = Path(env["TEMP"])
+        assert (first / scratch.OWNER).is_file()
+        raise RuntimeError
+    assert not first.exists()
+    jobs = scratch.GateJobs()
+    env["TEMP"] = str(tmp_path)
+    with scratch.gate(env, jobs):
+        jobs.append(7)
+        second = Path(env["TEMP"])
+    assert first != second and second.is_dir()
+    stopped = []
+    monkeypatch.setattr(scratch.process, "terminated", lambda job: stopped.append((job, second.is_dir())))
+    jobs.close()
+    assert not second.exists() and stopped == [(7, True)]
+
+
+def test_toolchain_readers_survive_replacement(tmp_path, monkeypatch):
+    monkeypatch.setattr(coding, "_prepared", None)
+    old = tempfile.TemporaryDirectory(dir=tmp_path)
+    with tempfile.TemporaryDirectory(dir=tmp_path) as name, ExitStack() as other:
+        with ExitStack() as reader:
+            coding._replace_tools(("old", old), reader)
+            coding._replace_tools(("new", name), other)
+            assert Path(old.name).exists()
+        assert not Path(old.name).exists()
+
+
+def test_history_replacement_does_not_copy_owner(tmp_path, monkeypatch):
+    monkeypatch.setattr(coding, "_history", None)
+    monkeypatch.setenv("LOCALAPPDATA", str(tmp_path))
+    (tmp_path / "Temp").mkdir()
+    head = "1"
+
+    def invoke(args):
+        if args[0] == "clone":
+            Path(args[-1]).mkdir()
+            (Path(args[-1]) / "HEAD").write_text(head, encoding="utf-8")
+        return head
+
+    coding._copy_history(tmp_path, tmp_path / "one", invoke)
+    old = coding._history[2]
+    head = "2"
+    coding._copy_history(tmp_path, tmp_path / "two", invoke)
+    assert not Path(old.name).exists()
+    assert not (tmp_path / "two" / scratch.OWNER).exists()
+    assert (tmp_path / "two/HEAD").read_text() == head
+    coding._history[2].cleanup()

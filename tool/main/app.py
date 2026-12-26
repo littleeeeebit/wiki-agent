@@ -36,7 +36,7 @@ from fastapi.exceptions import RequestValidationError
 
 import translate
 import agent
-from common import errorlog, process
+from common import errorlog, process, temp_reclaim
 from common import settings as settings_file
 
 from . import architecture, channels, connect, improvements, loop, mobile, oneshot, oneshot_android, oneshot_critique, oneshot_front, oneshot_needs, oneshot_pc, oneshot_phone, oneshot_research, oneshot_spec, oneshot_stuck, oneshot_switch, planning, powershell, query, recovery, refactor, refactor_api, release_api, runtime, specs, suite, survey, update, verification, wiring, work
@@ -76,6 +76,7 @@ async def lifespan(application: FastAPI):
         from agent import recover_antigravity_acls
         if failure := recover_antigravity_acls():
             errorlog.record("antigravity-acl-recovery", RuntimeError(failure))
+        temp_reclaim.startup()
         onboarding.desktop_migrate.resume_import(onboarding.DATA)
         runtime.stopping.clear()
         work.feed.done = False

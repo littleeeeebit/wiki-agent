@@ -17,7 +17,7 @@ import time
 import uuid
 import zipfile
 
-from common import shell
+from common import shell, temp_reclaim
 from common.process import background_options
 from . import antigravity_workspace as workspace
 from . import antigravity_git
@@ -33,6 +33,33 @@ _tools_capability = "wikiAgentCommandTools" + uuid.uuid4().hex
 _preparing = threading.Lock()
 _prepared = None
 _history = None
+_copying = threading.Lock()
+_readers = {}
+
+
+def _release_tools(temp):
+    with _preparing:
+        _readers[temp] -= 1
+        if not _readers[temp]:
+            del _readers[temp]
+            if not _prepared or temp is not _prepared[1]:
+                temp.cleanup()
+
+
+def _borrow(pins):
+    temp = _prepared[1]
+    _readers[temp] = _readers.get(temp, 0) + 1
+    pins.callback(_release_tools, temp)
+    return _prepared
+
+
+def _replace_tools(prepared, pins):
+    global _prepared
+    previous, _prepared = _prepared, prepared
+    if previous and previous[1] not in _readers:
+        previous[1].cleanup()
+    return _borrow(pins)
+
 
 
 @contextmanager
@@ -130,7 +157,6 @@ def python_runtime(tools, source, distributions, win, project_env):
 
 
 def toolchain(win, reader, tree, repo, command, pins):
-    global _prepared
     home = shell_home()
     source = python_source()
     prefixes = []
@@ -150,16 +176,17 @@ def toolchain(win, reader, tree, repo, command, pins):
     key = (reader, home, (home / "pwsh.exe").stat().st_mtime_ns, source, Path(sys.executable).stat().st_mtime_ns, versions)
     with _preparing:
         if _prepared and _prepared[0] == key:
-            return _prepared
-        temp = tempfile.TemporaryDirectory(prefix="wiki-agy-tools-", dir=Path(os.environ["LOCALAPPDATA"]) / "Temp")
+            return _borrow(pins)
+        temp = tempfile.TemporaryDirectory(prefix="wiki-agy-tools-", ignore_cleanup_errors=True, dir=Path(os.environ["LOCALAPPDATA"]) / "Temp")
+        temp_reclaim.stamp_owner(Path(temp.name), "tools")
         tools = Path(temp.name) / "runtime"
         try:
             with win.security(launch_sid=reader, access=0x1200a9, descendants=True) as attributes:
                 win.check(win.k.CreateDirectoryW(str(tools), c.byref(attributes)))
             shutil.copytree(home, tools, dirs_exist_ok=True, ignore=shutil.ignore_patterns(
                 "Appx*", "Assets", "Microsoft.System.Package.Metadata"))
-            _prepared = key, temp, tools, python_runtime(tools, source, distributions, win, project_env)
-            return _prepared
+            python = python_runtime(tools, source, distributions, win, project_env)
+            return _replace_tools((key, temp, tools, python), pins)
         except BaseException:
             temp.cleanup()
             raise
@@ -182,6 +209,11 @@ def validate_git_marker(repo):
 
 def _copy_history(repo, metadata, invoke):
     """Keep one host-only bare clone. Every command still gets private files and a fresh index."""
+    with _copying:
+        _snapshot_history(repo, metadata, invoke)
+
+
+def _snapshot_history(repo, metadata, invoke):
     global _history
     def refs():
         return invoke(["ls-remote", "--symref", "--", str(repo)])
@@ -192,12 +224,24 @@ def _copy_history(repo, metadata, invoke):
         bare = cached[2]
     else:
         temp = Path(os.environ["LOCALAPPDATA"]) / "Temp" if os.name == "nt" else None
-        bare = tempfile.TemporaryDirectory(prefix="wiki-agy-history-", dir=temp)
-        # --no-local excludes hardlinks and unreachable objects from the original repository.
-        invoke(["clone", "--bare", "--no-local", "--no-hardlinks", "--", str(repo), bare.name])
-        if current and not (Path(bare.name) / "shallow").exists() and refs() == current:
-            _history = repo, current, bare
-    shutil.copytree(bare.name, metadata, dirs_exist_ok=True, copy_function=shutil.copyfile)
+        bare = tempfile.TemporaryDirectory(prefix="wiki-agy-history-", ignore_cleanup_errors=True, dir=temp)
+        try:
+            temp_reclaim.stamp_owner(Path(bare.name), "history")
+            # Keep owner metadata outside the Git view, which must start empty.
+            where = Path(bare.name) / "bare"
+            invoke(["clone", "--bare", "--no-local", "--no-hardlinks", "--", str(repo), str(where)])
+            if current and not (where / "shallow").exists() and refs() == current:
+                _history = repo, current, bare
+                if cached:
+                    cached[2].cleanup()
+        except BaseException:
+            bare.cleanup()
+            raise
+    try:
+        shutil.copytree(Path(bare.name) / "bare", metadata, dirs_exist_ok=True, copy_function=shutil.copyfile)
+    finally:
+        if not _history or _history[2] is not bare:
+            bare.cleanup()
 
 
 _SAFE_EOL_CONFIG = {

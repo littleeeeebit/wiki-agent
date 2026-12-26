@@ -26,7 +26,7 @@ import native_verification
 import native_webview
 
 from common.settings import unquote
-from common import indexes, process, shell
+from common import indexes, shell, temp_reclaim
 from common.budget import Budget, Cancelled, Exhausted
 from . import query, runtime, specs
 from .runtime import prepare
@@ -615,7 +615,7 @@ def _execute(repo: Path, spec: dict, path: Path, head: str, base_oid: str, halt:
            "WIKI_VERIFICATION_ARTIFACTS": str(artifact), "TMPDIR": str(scratch)}
     total = runtime.verification_budget.get()
     reserve = min(runtime.CLEANUP_SECONDS, total.left() / 2)
-    budget, owned_jobs = Budget(seconds=max(0, total.left() - reserve), calls=None, candidates=0), []
+    budget, owned_jobs = Budget(seconds=max(0, total.left() - reserve), calls=None, candidates=0), temp_reclaim.GateJobs()
     try:
         if halt.is_set():
             return keep(spec, state="interrupted", outcome="interrupted", reason="로컬 검증이 중단되었다")
@@ -744,8 +744,7 @@ def _execute(repo: Path, spec: dict, path: Path, head: str, base_oid: str, halt:
                     keep(spec, state="waiting_environment", reason="테스트 정리 실패: " + redact(cut or out[-4000:], settings))
                     raise ValueError("테스트 데이터·서버 정리를 확인해야 한다")
         finally:
-            for job in owned_jobs:
-                process.terminated(job)
+            owned_jobs.close()
     failed = [i for r in rows if not r["ok"] for i in r.get("failures") or [f"{r['id']}/runtime"]]
     if failed:
         return return_to_cloud(repo, spec, head, "주요 사용자 흐름 검증 실패", failed)

@@ -36,7 +36,7 @@ import verify
 import debt
 import external_apps
 import gate_resources
-from common import errorlog, indexes, masked, process, python_environment, shell, swap, worktree_home
+from common import errorlog, indexes, masked, process, python_environment, shell, swap, temp_reclaim, worktree_home
 from common.answer_blocks import asks, blocks, shape as _shape
 from common.paths import RAW
 from session_state import active_page, decisions, plans, steps_block
@@ -1380,18 +1380,12 @@ def gate(cmd: str, cwd: Path, halt: threading.Event, env: dict | None = None, *,
     Check cancellation and the deadline during and after it. The output shows no `hide` value; `log` keeps it."""
 
     env = python_environment(gate_resources.ACTIVE_ENV.get() if env is None else env)
-    if os.name == "nt":
-        # The Codex sandbox runs pytest as another Windows account with the same user
-        # name, so it shares `%TEMP%\pytest-of-<user>` and leaves links this account
-        # cannot read; pytest's cleanup then fails a gate whose tests all passed (rfg_rag #64).
-        scratch = Path(env.get("TEMP") or tempfile.gettempdir()) / "wiki-agent-gate"
-        scratch.mkdir(exist_ok=True)
-        env["TMPDIR"] = env["TEMP"] = env["TMP"] = str(scratch)
     direct = {k: v for k, v in dict(argv=argv, idle=idle, hide=hide, log=log, stalled=stalled, service=service,
                                     diagnostics=diagnostics, holder=holder).items() if v is not None}
     if extend_on_activity:
         direct["extend_on_activity"] = True
-    return runtime.gate(cmd, cwd, halt, env, GATE_SECONDS if timeout is None else timeout, owned_jobs, kill, **direct)
+    with temp_reclaim.gate(env, owned_jobs):
+        return runtime.gate(cmd, cwd, halt, env, GATE_SECONDS if timeout is None else timeout, owned_jobs, kill, **direct)
 
 
 def _judge_options(argv: list[str] | None, timeout: float | None, extend_on_activity: bool | None) -> dict:

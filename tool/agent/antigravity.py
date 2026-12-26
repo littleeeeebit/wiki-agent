@@ -22,6 +22,8 @@ import time
 from typing import Callable
 import uuid
 
+from common import temp_reclaim
+
 from . import antigravity_commands, antigravity_edits, read_tools
 from .chat_events import Event
 
@@ -162,6 +164,7 @@ class Policy:
         private_temp = Path(os.environ["LOCALAPPDATA"]) / "Temp" if (runtime or build) and os.name == "nt" else None
         self.folder = tempfile.TemporaryDirectory(prefix="wiki-agy-policy-", dir=private_temp, ignore_cleanup_errors=True)
         self.path = Path(self.folder.name) / "policy.json"
+        temp_reclaim.stamp_owner(self.path.parent, "policy")
         self.server = "wiki_reads_" + uuid.uuid4().hex[:12]
         self.data = {"profile": PROFILE, "repo": str(self.repo), "tools": tools.split(",") if tools else [],
                      "write": write, "bypass": bool(write and bypass),
@@ -642,6 +645,7 @@ class Policy:
             job.thread.join()
         if proc is not None:
             proc.close()
+        temp_reclaim.cleanup(self.path.parent)
         self.folder.cleanup()
 
     def __enter__(self):
