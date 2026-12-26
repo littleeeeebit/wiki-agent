@@ -45,6 +45,7 @@ from workspace import TASK, create, folder_for
 
 from . import channels, gate_eta, handoff, oneshot_slice, orphan_links, pr_text, prerequisite_review, query, repo_tools, review_contract, runtime, sweep, work
 from .chat_attachments import attachment_dir, refined, relocate, snapshot as attachment_snapshot, spec_note
+from .gate_tail import TAIL, error_excerpt
 from .pr_text import body_of
 from .decisions import extra_check, recommend, registered
 from .query import ROOT, _lock, current_repo, hold, project
@@ -53,7 +54,6 @@ SPECS = RAW / "specs"
 SPEC_PROMPT = (ROOT / "tool/prompts/work-spec.md").read_text(encoding="utf-8")
 
 GATE_SECONDS = verify.FINAL_SECONDS   # a ceiling only: a stuck gate is cut by silence (`runtime.IDLE_SECONDS`)
-TAIL = 80          # lines of the gate's output kept on the spec
 MAX_PLANS = 3      # materials for the candidates
 MAX_ROWS = 10
 MAX_PRS = 10
@@ -1395,39 +1395,10 @@ def _judge_options(argv: list[str] | None, timeout: float | None, extend_on_acti
     return extra
 
 
-_ERROR_ANCHOR = re.compile(
-    r"(?:^---- .+ stdout ----$|panicked at|^FAILED |^ERROR |^error(?:\[E\d+\])?:|"
-    r"Traceback \(most recent call last\)|AssertionError|fatal exception|HTTP\s*[45]\d\d)",
-    re.I,
-)
-
-
-def _error_excerpt(lines: list[str], tail_lines: int) -> list[str]:
-    cutoff = len(lines) - tail_lines
-    anchors = [i for i in range(cutoff) if _ERROR_ANCHOR.search(lines[i])]
-    if not anchors:
-        return lines[-tail_lines:]
-    picked: list[str] = []
-    seen: set[int] = set()
-    budget = max(20, tail_lines // 2)
-    for idx in anchors:
-        start, end = max(0, idx - 1), min(cutoff, idx + 4)
-        for pos in range(start, end):
-            if pos not in seen:
-                seen.add(pos)
-                picked.append(lines[pos])
-                if len(picked) >= budget:
-                    break
-        if len(picked) >= budget:
-            break
-    keep_tail = max(20, tail_lines - len(picked))
-    return [*picked, "...", *lines[-keep_tail:]]
-
-
 def _judge_tail(out: str, cut: str, diag: dict, *, ok: bool = True) -> str:
     lines = out.splitlines()
     if len(lines) > TAIL:
-        lines = lines[-TAIL:] if ok else _error_excerpt(lines, TAIL)
+        lines = lines[-TAIL:] if ok else error_excerpt(lines, TAIL)
     if cut == runtime.STUCK and diag.get("processes"):
         lines.append("멈춘 시점 활성 프로세스(CPU/I/O 무진전): " + ", ".join(diag["processes"]))
     return "\n".join(lines)

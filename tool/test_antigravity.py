@@ -1774,6 +1774,8 @@ def test_chat_session_agy_streaming_resume_fallback_and_provider_switch(tmp_path
                 on_update({"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": "Part 1"}})
                 on_update({"sessionUpdate": "tool_call", "title": "repo_read", "kind": "read"})
                 on_update({"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": reply}})
+            if text.endswith("partial usage"):
+                return {"stopReason": "end_turn", "usage": {"inputTokens": 40}}
             return {"stopReason": "end_turn", "usage": {"inputTokens": 40, "outputTokens": 15}}
 
         def cancel(self):
@@ -1814,6 +1816,12 @@ def test_chat_session_agy_streaming_resume_fallback_and_provider_switch(tmp_path
     roots = () if local_reads else (tmp_path / "approved", tmp_path / "live")
     for root in roots:
         root.mkdir()
+    isolated = ChatSession(repo, tools="", isolated=True, model="agy:gemini-4-neon-high")
+    try:
+        partial = list(isolated.say("partial usage"))[-1]
+        assert partial.meta["tokens"] == {"in": 40}
+    finally:
+        isolated.close()
     chat = ChatSession(repo, tools="Read", model="agy:gemini-4-neon-high", resume="missing-session",
                        read_roots=roots, local_reads=local_reads)
     try:

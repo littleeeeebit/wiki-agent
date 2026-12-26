@@ -33,6 +33,7 @@ sys.path.insert(0, str(HERE))
 import debt  # noqa: E402
 import improvement  # noqa: E402
 from common.process import SUSPENDED, background_options, contained, resumed, terminated  # noqa: E402
+from main import gate_tail  # noqa: E402
 from wiki import slots_for  # noqa: E402
 
 from common.paths import RAW  # noqa: E402
@@ -167,7 +168,7 @@ def prepare(repo: Path, scope: str, name: str, step: dict, role: dict, limits: d
     folder.mkdir(parents=True)
     frozen = {"goal": step["goal"], "tier": step["tier"], "files": step["files"], "tests": step["tests"],
               "test_argv": step["test_argv"], "scope": scope_paths, "baseline": debt_of(repo, scope_paths),
-              "gate": f"{gate} && {debt.command()}"}
+              "gate": gate, "survey_gate": step.get("survey_gate")}
     spec = folder / "frozen.json"
     spec.write_text(json.dumps(frozen, ensure_ascii=False, indent=2), encoding="utf-8", newline="\n")
     me = [sys.executable, str(HERE / "refactor_profile.py")]
@@ -192,12 +193,12 @@ def prepare(repo: Path, scope: str, name: str, step: dict, role: dict, limits: d
         "delta": 0, "beta0": 0, "beta1": 0, "w_score": 1, "w_cost": 1, "w_novelty": 0,
         "limits": None,
         "tasks": {"evolve": ["preserve", "shrink"], "held_out": ["gate"]},
-        "components": {"step": scope_paths}, "guards": ["preserved"],
+        "components": {"step": step.get("editable", scope_paths)}, "guards": ["preserved"],
         "protected": step["tests"],
         "commands": {"propose": host, "critic": host,
                      "evaluate": [sys.executable, str(HERE / "improvement_evaluate.py"), "--tasks", str(manifest)]},
         "controller_files": [str(spec), str(manifest), str(HERE / "refactor_profile.py"), str(HERE / "debt.py"),
-                             str(HERE / "debt_ast.py"),
+                             str(HERE / "debt_ast.py"), str(HERE / "main/gate_tail.py"),
                              *(str(repo / t) for t in step["tests"])],
     }
     path = folder / "experiment.json"
@@ -219,7 +220,10 @@ def drive(repo: Path, scope: str, name: str, config: Path, store: Path = improve
     if state["incumbent"]["commit"] == base:
         return {"state": "split", "reasons": [c["reason"] for c in state["history"]],
                 "summary": improvement.summary(state)}
-    return {"state": "adopted", **experiment.handoff()}
+    report = experiment.handoff()
+    frozen = json.loads((config.parent / "frozen.json").read_text(encoding="utf-8"))
+    after = debt_of(Path(state["incumbent"]["checkout"]), frozen["scope"])
+    return {"state": "adopted", **report, "before": frozen["baseline"], "after": after}
 
 
 # -- The tasks the evaluator runs, in the candidate checkout ----------------------
@@ -233,20 +237,24 @@ def task(action: str, spec: dict, root: Path) -> int:
             min(1.0, max(0.0, (spec["baseline"] - now) / spec["baseline"]))
         print(json.dumps({"reward": reward, "debt": now}))
         return 0
-    if action == "preserve":
-        done = sh(spec["test_argv"], root, process_group=process_group)
-        if done.returncode:
+    gate = action == "gate"
+    done = sh([spec["gate"]] if gate else spec["test_argv"], root, shell=gate, process_group=process_group)
+    if done.returncode:
+        baseline = spec.get("survey_gate") if gate else None
+        if not baseline or baseline["cmd"] != spec["gate"]:
             sys.stderr.write((done.stdout + done.stderr)[-TAIL:])
             return 1
-        problems, _ = debt.check(root)
-        if problems:
-            sys.stderr.write("ratchet:\n" + "\n".join(problems))
+        tail = "\n".join(gate_tail.error_excerpt(done.stdout.splitlines(), gate_tail.TAIL))
+        problem, _ = gate_tail.compared(baseline, (root, Path(baseline["tree"])), False,
+                                        done.returncode, tail, "Gate")
+        if problem:
+            sys.stderr.write(problem)
             return 1
-        return 0
-    done = sh([spec["gate"]], root, shell=True, process_group=process_group)
-    if done.returncode:
-        sys.stderr.write((done.stdout + done.stderr)[-TAIL:])
-    return done.returncode
+    problems, _ = debt.check(root)
+    if problems:
+        sys.stderr.write("ratchet:\n" + "\n".join(problems))
+        return 1
+    return 0
 
 
 def main() -> int:
