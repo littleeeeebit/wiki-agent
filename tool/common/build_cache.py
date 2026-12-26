@@ -375,7 +375,8 @@ def trimmed(tree: Path, cap: int, started=None) -> int:
             except OSError as exc:
                 errorlog.record("build-cache", exc, path=str(build))
                 partial = True
-        incs = pin_incrementals(stack, profiles)
+        incs, missed = pin_incrementals(stack, profiles)
+        partial |= missed
         artifacts = prune_profiles(profiles, started)
         # One count, then the oldest go until what is left of it fits. Only counted files a removal itself freed come
         # off, wherever their last link was: a cache that will not go, or moved away meanwhile, stays counted. What is
@@ -408,14 +409,15 @@ def trimmed(tree: Path, cap: int, started=None) -> int:
 
 
 def pin_incrementals(stack, profiles):
-    incs = []
+    incs, missed = [], False
     for build in profiles:
         if (build / "incremental").is_dir():
             try:
                 incs.append(pinned(stack, build))
             except OSError as exc:
+                missed = True
                 errorlog.record("build-cache", exc, path=str(build))
-    return incs
+    return incs, missed
 
 
 def idle(tree):
@@ -452,19 +454,32 @@ def entries(stack, profile):
                 yield match[1], match[2], path, size, stamp, ident
 
 
+def unit(path, ident):
+    """Cargo writes a target marker and its JSON beside dep-* and invoked.timestamp."""
+    with ExitStack() as stack:
+        stack.callback(os.close, pin(path))
+        if linked(path) or not os.path.samestat(ident, path.stat()):
+            raise OSError(f"replaced fingerprint: {path}")
+        markers = {e.name.removesuffix(".json") for e in os.scandir(path)
+                   if e.name not in (PIN, "invoked.timestamp") and not e.name.startswith("dep-")
+                   and e.is_file(follow_symlinks=False)}
+    return frozenset(markers) or path.name
+
+
 def prune_profile(profile, cap, cutoff, secondary):
     with ExitStack() as stack:
         rows = list(entries(stack, profile))
         total = sum(row[3] for row in rows)
         if total <= cap:
             return 0
-        newest, times = {}, {}
-        for crate, key, path, _, stamp, _ in rows:
+        newest, times, units = {}, {}, {}
+        for crate, key, path, _, stamp, ident in rows:
             times[key] = max(times.get(key, 0), stamp)
             if path.parent.name == ".fingerprint":
-                newest[crate] = max(newest.get(crate, 0), stamp)
-        protected = {key for crate, key, path, _, stamp, _ in rows
-                     if path.parent.name == ".fingerprint" and stamp == newest[crate]}
+                target = crate, unit(path, ident)
+                units[key] = target, stamp
+                newest[target] = max(newest.get(target, 0), stamp)
+        protected = {key for key, (target, stamp) in units.items() if stamp == newest[target]}
         if secondary and max(times.values(), default=0) < cutoff:
             protected.clear()
         freed = 0
@@ -473,7 +488,10 @@ def prune_profile(profile, cap, cutoff, secondary):
                 break
             if key in protected or times[key] >= cutoff or linked(path):
                 continue
-            freed += remove_artifact(path, ident, size)
+            try:
+                freed += remove_artifact(path, ident, size)
+            except OSError as exc:
+                errorlog.record("build-cache", exc, path=str(path))
         return freed
 
 
@@ -499,9 +517,11 @@ def prune_profiles(profiles, started):
     for profile in profiles:
         try:
             primary = next((p for p in profiles if p in profile.parents), None)
+            if primary is None and (profile.parent / "CACHEDIR.TAG").is_file():
+                primary = next((p for p in profiles if p.parent == profile.parent.parent and p != profile.parent), None)
             secondary = primary and any((p / "CACHEDIR.TAG").is_file() for p in (profile, profile.parent)
                                         if p != primary)
-            before = min(cutoff, newest_output(primary)) if secondary else cutoff
+            before = min(cutoff, newest_output(primary) or cutoff) if secondary else cutoff
             freed += prune_profile(profile, cap, before, secondary)
         except OSError as exc:
             errorlog.record("build-cache", exc, path=str(profile))
