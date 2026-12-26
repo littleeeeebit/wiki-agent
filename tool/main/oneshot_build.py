@@ -1587,8 +1587,8 @@ def _fake_fix_after_fields(o: dict) -> dict:
 
 
 def _save_tested_contract(spec: dict, o: dict, runner: dict, gate: str, tests_head: str, pins: list) -> None:
-    scenarios = [f"{r['id']}: {r['text']}" for r in spec.get("requirements") or [] if r.get("postconditions")]
-    oneshot_spec.saved(spec["repo"], done=spec.get("done") if o.get("retell_to") == "build-front" else [gate, *scenarios],   # R2's screens stay
+    keep_screens = o.get("retell_to") == "build-front" or o.get("screen")
+    oneshot_spec.saved(spec["repo"], **({} if keep_screens else {"done": oneshot_slice.build_done(spec, gate)}),
                        # the record is version 2's now, whatever version the run started at
                        oneshot={"version": max(o.get("version", 1), 2), "stage": o.get("retell_to") or "build",
                                 "retell_to": None, "fixture_from": None, "fixture_work": None, "tests_head": tests_head,
@@ -3428,9 +3428,13 @@ def probe(path: Path, run, spec: dict) -> dict:
     unavailable = set()
     found = junit(path, run, spec, o["runner"], unavailable=unavailable)
     due = deferred(o)
+    after_measure = {}
     failed, missing = [], []
     for test in planned(spec):
         pins = [case for case in o["cases"] if named(test["test_name"], case[1])]
+        for pin in pins:
+            if tuple(pin) in due:
+                after_measure[test["id"]] = due[tuple(pin)]
         if not pins or green(pins, found, due):
             failed.append(test["id"])
             if any(case[1] in unavailable for case in pins):
@@ -3443,6 +3447,6 @@ def probe(path: Path, run, spec: dict) -> dict:
     dirty = bool(specs.dirty(path))
     return {"head": head(path), "pin": o["tests_head"], "slice": o.get("active_slice"),
             "cases": len(o["cases"]), "failed": failed, "unavailable": missing, "measurement_ready": plan,
-            "dirty": dirty,
+            "dirty": dirty, "after_measure": after_measure,
             "allocation": allocation(o["design"], o.get("slices") or []),
             "future_modules": oneshot_preflight.future_modules(o)}

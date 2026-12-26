@@ -66,6 +66,11 @@ kind's own build comes later.
 <!-- for: all -->
 ## Completion
 
+For a slice build or repair, the spec's `done` lists the gate and the
+scenarios assigned to this slice. Report each once, using its exact text.
+Leave other slices out. Describe pending server checks separately. This
+handoff does not certify a measurement or the entire product.
+
 <!-- for: webapp desktop kinds -->
 Report every `done` item with passing evidence. After your `done-report`
 the server runs `{gate}` on a clean, committed HEAD.

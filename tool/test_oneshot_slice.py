@@ -751,6 +751,64 @@ def unlock_screen_lane(ns, number):
 
 # -- Slice-scoped planning, lanes and resume --------------------------------------------------------------
 
+def test_slice_report_matches_the_worktree_prompt_and_handoff_without_changing_the_spec(sliced):
+    from main import handoff, oneshot_switch
+    from main.oneshot_refusal import ProtocolWhy
+
+    global_done = ["previous gate", *(f"{r['id']}: {r['text']}" for r in REQS)]
+    oneshot_spec.saved("budget", done=global_done)
+    save_slice("budget", "S1", stage="build", gate="run current")
+    expected = ["run current", global_done[1]]
+    with oneshot_slice.at("S1"):
+        current = oneshot_spec.spec_of("budget")
+        handover = oneshot_switch.document(oneshot_spec.store("budget"), include_omm=False)
+        assert [line.removeprefix("- Done when: ") for line in handover.splitlines()
+                if line.startswith("- Done when: ")] == expected
+        assert global_done[2] not in handoff.question(current, {"target": "build"})
+    # A session can be recreated outside the worker's lane.
+    prompt = specs.system(sliced.tree)
+    assert all(item in prompt for item in expected) and global_done[2] not in prompt
+    assert spec()["done"] == global_done
+
+    def submit(items):
+        return oneshot_build.reported(current, fenced("done-report", items))
+
+    gate, owned = [{"item": item, "pass": True} for item in expected]
+    other = {"item": global_done[2], "pass": True}
+    assert not submit([gate, owned])
+    assert oneshot_build.reported(current, fenced("done-report", [gate, owned]) * 2)
+    for invalid in ([gate], [gate, gate], [gate, other], [gate, owned, other],
+                    [gate, {**owned, "pass": False}], [dict(gate, item="previous gate"), owned]):
+        assert isinstance(submit(invalid), ProtocolWhy)
+    assert spec()["done"] == global_done
+
+
+def test_fix_and_measurement_repairs_use_their_own_gate_and_shared_requirements():
+    raw = {"done": ["screen"], "rev": 1, "requirements": REQS,
+           "oneshot": {"stage": "build-front", "active_slice": "S2", "slices": [
+               dict(id="S2", stage="measure", fix="measure", gate="repair", requirements=["R2"])],
+               "fixes": [dict(id="F8", stage="build", slice="S3", resume_slice="S2", gate="fix",
+                              requirements=["R2"])]}}
+    for sid, gate in (("S2", "repair"), ("F8", "fix")):
+        view = oneshot_spec.lane_view(raw, sid)
+        assert view["done"] == [gate, f"R2: {REQS[1]['text']}"]
+    assert raw["done"] == ["screen"]
+    changed = {**raw, "requirements": [REQS[0], {**REQS[1], "text": "updated"}]}
+    assert oneshot_spec.lane_view(changed, "S2")["done"] == ["repair", "R2: updated"]
+    missing = oneshot_spec.lane_view({**raw, "requirements": REQS[:1]}, "S2")
+    assert oneshot_build.reported(missing, fenced("done-report", [{"item": "repair", "pass": True}]))
+
+
+def test_repinning_a_slice_preserves_the_screen_report(sliced):
+    oneshot_spec.saved("budget", done=["screen"], oneshot={"stage": "build-front", "screen": {"branch": "ui"}})
+    runner = dict(contract=[], config=[], command="run", root=".", review_command="")
+    with oneshot_slice.at("S1"):
+        lane = oneshot_spec.spec_of("budget")
+        oneshot_build._save_tested_contract(lane, lane["oneshot"], runner, "new gate", "pin", [])
+        assert oneshot_spec.spec_of("budget")["done"] == ["new gate", f"R1: {REQS[0]['text']}"]
+    assert spec()["done"] == ["screen"]
+
+
 def test_the_measurement_plan_is_judged_for_the_active_slice(sliced):
     """The `.wiki/measure.json` check reads the active slice's scope: its requirements, its `verify`, and an empty
     `metrics` list only for a slice whose `verify.measure` is empty (`26-pipeline-pr-slices.md`)."""
@@ -787,8 +845,8 @@ def test_shared_modules_do_not_pull_future_contracts_into_the_skeleton_or_parall
                          dict(id="T2", test_name="audio", depends_on=["M1", "M2"]),
                          dict(id="T3", test_name="mix", depends_on=["M2", "M3"])])
 
-    def assigned(s):
-        o = dict(design=design, slices=slices, active_slice=s["id"])
+    def assigned(s, fixes=()):
+        o = dict(design=design, slices=slices, active_slice=s["id"], fixes=fixes)
         for stage in ("tests", "build"):
             prompt = oneshot_build.scoped_turn(stage, o, "retry", dict(oneshot=o))
             assert f"Current slice {s['id']}" in prompt and str(s["modules"]) in prompt
@@ -798,7 +856,10 @@ def test_shared_modules_do_not_pull_future_contracts_into_the_skeleton_or_parall
         return tests
 
     assert list(map(assigned, slices)) == [{"T1"}, {"T2"}, set(), {"T3"}]
+    fix = dict(slices[0], id="F1", slice="S1", resume_slice="S2")
+    assert assigned(fix, [fix]) == {"T1"}
     slices[0]["cases"] = [["contract", "audio[0]", "test.rs"]]
+    assert assigned(fix, [fix]) == {"T1", "T2"}
     assert list(map(assigned, slices)) == [{"T1", "T2"}, set(), set(), {"T3"}]
     raw = dict(oneshot=dict(design=design, slices=slices))
     oneshot_build.check_design(raw, design)
@@ -811,6 +872,34 @@ def test_shared_modules_do_not_pull_future_contracts_into_the_skeleton_or_parall
     assert preflight.problem(raw, dict(changes=[dict(id="T2", after="change input")]), check)
     with pytest.raises(ValueError, match="T3"):
         oneshot_build.check_design(dict(oneshot=dict(slices=slices[:3])), design)
+
+
+def test_preflight_distinguishes_pinned_measurement_from_a_pass_or_future_assignment(sliced, monkeypatch):
+    from main import oneshot_preflight as preflight
+    from test_oneshot_build import Turn
+
+    pin = ["suite", "compare", "tests.py"]
+    binding = dict(episode="compare_runs", classname=pin[0], file=pin[2])
+    design = dict(modules=[dict(id="M1"), dict(id="M2")], tests=[
+        dict(id="T1", test_name="compare", depends_on=["M1", "M2"], after_measure=binding),
+        dict(id="T2", test_name="future", depends_on=["M2"])])
+    rows = [dict(id="S1", modules=["M1"], cases=[pin], stage="build", tests_head="pin", runner="run"),
+            dict(id="S2", modules=["M2"], depends_on=["S1"])]
+    current = oneshot_spec.lane_view(dict(oneshot=dict(design=design, slices=rows)), "S1")
+    monkeypatch.setattr(oneshot_build, "pinned", lambda *a: "")
+    monkeypatch.setattr(oneshot_build.provision, "requested", lambda *a: None)
+    monkeypatch.setattr(oneshot_measure_plan, "planned", lambda *a: {})
+    monkeypatch.setattr(oneshot_build, "junit", lambda *a, **kw: [(*pin, "skipped")])
+    check = oneshot_build.probe(sliced.tree, Turn(), current)
+    assert check["allocation"]["S2"] == ["T1", "T2"]
+    assert check["failed"] == [] and check["after_measure"] == {"T1": "compare_runs"}
+    assert "실측 후 검사 T1" in preflight.summary(check)
+    assert "compare_runs" in preflight.redirect(check, {"target": "T1"})
+    assert "outside this slice" in preflight.redirect(check, {"target": "T1 T2"})
+    assert "another slice" in preflight.problem(current, {"changes": [{"id": "T1"}]}, check)
+    monkeypatch.setattr(oneshot_build, "junit", lambda *a, **kw: [])
+    failed = oneshot_build.probe(sliced.tree, Turn(), current)
+    assert failed["failed"] == ["T1"] and not preflight.redirect(failed, {"target": "T1"})
 
 
 def test_check_design_preserves_unchanged_active_slice_tests_and_rejects_new_violations():
