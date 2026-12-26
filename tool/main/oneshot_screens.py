@@ -308,7 +308,7 @@ def picture(data: bytes, largest: tuple[int, int]) -> tuple[tuple[int, int], byt
             return None
         chunks.append((name, body))
         at += 12 + n
-    if not chunks or chunks[0][0] != b"IHDR" or len(chunks[0][1]) != 13:
+    if not chunks or chunks[0][0] != b"IHDR" or len(chunks[0][1]) != 13 or at != len(data) or chunks[-1] != (b"IEND", b""):
         return None
     width, height, depth, colour, method, filtering, interlace = struct.unpack(">IIBBBBB", chunks[0][1])
     if depth not in DEPTHS.get(colour, ()) or not 0 < width <= largest[0] or not 0 < height <= largest[1] \
@@ -317,21 +317,27 @@ def picture(data: bytes, largest: tuple[int, int]) -> tuple[tuple[int, int], byt
     if b"tRNS" in names and (names.count(b"tRNS") > 1 or names.index(b"tRNS") > names.index(b"IDAT")
                              or len(chunks[names.index(b"tRNS")][1]) != TRNS.get(colour)):
         return None
-    lines = scanlines(width, height, CHANNELS[colour] * depth, interlace)
-    try:   # bounded: a picture that inflates past its own size is not one
-        pixels = zlib.decompressobj().decompress(b"".join(b for name, b in chunks if name == b"IDAT"), sum(lines) + 1)
-    except zlib.error:
+    if not _valid_pixels(chunks, scanlines(width, height, CHANNELS[colour] * depth, interlace)):
         return None
-    if len(pixels) != sum(lines):
-        return None
-    at = 0
-    for n in lines:
-        if pixels[at] > 4:
-            return None
-        at += n
     kept = b"".join(struct.pack(">I", len(body)) + name + body + struct.pack(">I", zlib.crc32(name + body))
                     for name, body in chunks if name in (b"IHDR", b"tRNS", b"IDAT", b"IEND"))
     return (width, height), data[:8] + kept
+
+
+def _valid_pixels(chunks, lines):
+    try:   # bounded: a picture that inflates past its own size is not one
+        decoder = zlib.decompressobj()
+        pixels = decoder.decompress(b"".join(b for name, b in chunks if name == b"IDAT"), sum(lines) + 1)
+    except zlib.error:
+        return False
+    if len(pixels) != sum(lines) or not decoder.eof or decoder.unused_data:
+        return False
+    at = 0
+    for n in lines:
+        if pixels[at] > 4:
+            return False
+        at += n
+    return True
 
 
 def largest(device: dict) -> tuple[int, int]:

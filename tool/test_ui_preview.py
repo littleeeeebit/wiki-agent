@@ -176,8 +176,9 @@ def test_stops_without_progress_or_permission(preview, case, monkeypatch):
 
 @pytest.mark.parametrize("ready", ["await new Promise(() => {})", "document.querySelector('#missing').click()"])
 def test_bundle_boot_failure_stops_after_two_screens_and_reports_masked_log(tmp_path, monkeypatch, ready):
+    # The fixture only needs the standard library. Avoid site hooks and DNS lookups inside the boot budget.
     (tmp_path / "server.py").write_text("""
-import http.server, os, sys
+import http.server, os, socketserver, sys
 class Handler(http.server.BaseHTTPRequestHandler):
     def do_GET(self):
         script = self.path.startswith('/assets/app.js')
@@ -188,11 +189,11 @@ class Handler(http.server.BaseHTTPRequestHandler):
             print('bundle unavailable token=private-value', file=sys.stderr, flush=True)
         else:
             self.wfile.write(b'<script src="/assets/app.js?key=secret"></script>')
-http.server.ThreadingHTTPServer(('127.0.0.1', int(os.environ['PORT'])), Handler).serve_forever()
+socketserver.ThreadingTCPServer(('127.0.0.1', int(os.environ['PORT'])), Handler).serve_forever()
 """, encoding="utf-8")
     routes = [{"name": f"page{i}", "path": f"/{i}", "size": [800, 600],
                "ready": ready} for i in range(5)]
-    run = {"id": "bundle-test", "spent": {}, "proposed": {"command": f"{PYTHON} server.py", "routes": routes}}
+    run = {"id": "bundle-test", "spent": {}, "proposed": {"command": f"{PYTHON} -S server.py", "routes": routes}}
     worker = ui.Worker(tmp_path, run)
     worker.note = Mock()
     monkeypatch.setattr(ui, "checkout", lambda *_: tmp_path)
@@ -201,6 +202,8 @@ http.server.ThreadingHTTPServer(('127.0.0.1', int(os.environ['PORT'])), Handler)
     previews = ui_steps._preview(worker, run)
     assert len(previews["screens"]) == 2 and previews["kind"] == "bundle", previews
     assert time.monotonic() - began < 25, previews
+    assert all("초 안에 끝나지 않았다" not in part["fault"]
+               for card in previews["screens"] for part in card["parts"].values())
     assert "/assets/app.js (500)" in previews["fault"] and "bundle unavailable" in previews["fault"]
     assert "private-value" not in str(previews) and "key=secret" not in str(previews)
     assert not ui_scan.app_log()
