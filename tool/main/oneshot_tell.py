@@ -716,10 +716,12 @@ def by_change(spec: dict, found: dict, kind) -> dict:
         if both := sorted(set(new) & set(gone)):
             raise ValueError(f"`{block}`: 바꾸면서 지웠다 — {', '.join(both)}")
         for item in old:
-            if "after_measure" in item and item["id"] in new:
+            if ("after_measure" in item or "execution" in item) and item["id"] in new:
                 replacement = dict(new[item["id"]])
-                replacement.setdefault("after_measure", item["after_measure"])
-                if replacement["after_measure"] is None:
+                for key in ("execution", "after_measure"):
+                    if key in item:
+                        replacement.setdefault(key, item[key])
+                if "after_measure" in replacement and replacement["after_measure"] is None:
                     del replacement["after_measure"]
                 new[item["id"]] = replacement
         return [new.pop(i["id"], i) for i in old if i["id"] not in gone] + list(new.values())

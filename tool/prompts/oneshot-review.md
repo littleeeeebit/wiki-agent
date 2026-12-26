@@ -51,6 +51,9 @@ diff from the base commit to the HEAD under review.
 
 ## What to look for
 
+- Review checks exercise deterministic production logic. Verify that their
+  selector excludes expensive work and that the full command still runs
+  them together with real integrations and happy paths.
 - A requirement or scenario the code does not meet, or meets only for the
   contract tests' inputs.
 <!-- for: webapp -->

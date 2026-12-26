@@ -103,7 +103,7 @@ the fence info string (for example ```` ```oneshot-modules ````, not
 <!-- for: all -->
 - `oneshot-assumptions`: `[{"id": "A1", "what": "…", "why": "…", "rejected": "…", "depends_on": ["R2"]}]`
 <!-- for: webapp -->
-- `oneshot-tests`: `[{"id": "T1", "test_name": "test_…", "given": "…", "when": "…", "then": "…", "depends_on": ["R1", "P1"]}]`
+- `oneshot-tests`: `[{"id": "T1", "execution": "review", "test_name": "test_…", "given": "…", "when": "…", "then": "…", "depends_on": ["R1", "P1"]}]`
 - `oneshot-outside`: `[{"id": "X1", "target": "…", "does": "…", "failure": "…", "depends_on": ["R3", "P2"], "needs": [{"id": "N1", "what": "…", "kind": "secret", "env": "SERVICE_API_KEY"}]}]`
 
 An outside call (`X`) is anything the server sends out of the app: an API, a
@@ -112,7 +112,7 @@ fails or is slow, and its `depends_on` names the requirement it serves and
 the endpoint that makes it. An app whose server never leaves it returns
 `oneshot-outside` as `[]`.
 <!-- for: android desktop kinds -->
-- `oneshot-tests`: `[{"id": "T1", "test_name": "test_…", "given": "…", "when": "…", "then": "…", "depends_on": ["R1", "M1"]}]`
+- `oneshot-tests`: `[{"id": "T1", "execution": "review", "test_name": "test_…", "given": "…", "when": "…", "then": "…", "depends_on": ["R1", "M1"]}]`
 <!-- for: kinds -->
 - Only when `webapp` is among the kinds, `oneshot-api`, the web app's server:
   `[{"id": "P1", "method": "GET", "path": "/…", "does": "…", "request": {"field": "type"}, "response": {"field": "type"}, "errors": ["404"], "depends_on": ["R1", "M1"]}]`

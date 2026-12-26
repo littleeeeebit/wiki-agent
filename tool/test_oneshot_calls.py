@@ -29,6 +29,8 @@ def test_a_test_reaches_the_call_its_endpoint_or_any_module_on_the_way_makes():
                          {"test_name": "test_alone", "depends_on": ["R1", "M3"]},
                          {"test_name": "test_call", "depends_on": ["X1"]}]}
     assert calls.reaching(modules) == {"X1": ["test_top", "test_call"]}
+    modules["tests"][0]["execution"] = "review"
+    assert calls.reaching(modules) == {"X1": ["test_call"]}
 
 
 def test_each_report_counts_once_toward_the_calls_its_tests_ran_and_never_for_a_skip(world, tmp_path):  # noqa: F811

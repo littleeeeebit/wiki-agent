@@ -70,6 +70,8 @@ def gated(s: dict, head: str, facts: dict) -> str:
     """The scoped gate passed on that head with the slice's pinned cases and the main regression checks, the
     slice's smoke stages ran there, and — when the slice measures — the owner approved a measurement of that head."""
 
+    if s.get("review_head"):
+        return "리뷰용 검사 뒤 전체 게이트를 통과해야 한다"
     gate = s.get("gate") if isinstance(s.get("gate"), dict) else {}
     if gate.get("head") != head or not gate.get("passed"):
         return "이 HEAD 의 게이트 통과 기록이 없다"

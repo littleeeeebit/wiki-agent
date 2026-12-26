@@ -138,6 +138,14 @@ def blocks(kind: str | list[str] = "webapp") -> str:
 EMPTY = {"outside"}   # a product that never leaves the device has no outside calls
 
 
+def _test_execution(item, where):
+    if item["execution"] not in ("review", "full"):
+        raise ValueError(f"{where}: execution은 review 또는 full이다")
+    if item["execution"] == "review" and "after_measure" in item:
+        raise ValueError(f"{where}: 실측 후 검사는 execution을 full로 지정한다")
+    return item["execution"]
+
+
 def _items(name: str, value, kinds: dict = KINDS) -> list[dict]:
     block, rid, keys = kinds[name]
     if not isinstance(value, list) or not value and name not in EMPTY:
@@ -155,6 +163,8 @@ def _items(name: str, value, kinds: dict = KINDS) -> list[dict]:
             raise ValueError(f"{where}: `depends_on` 은 id 목록이어야 한다")
         made = {"id": item["id"], "depends_on": list(dict.fromkeys(deps))}
         made.update({key: item.get(key) for key in keys})
+        if name == "tests" and "execution" in item:
+            made["execution"] = _test_execution(item, where)
         if name == "tests" and "after_measure" in item:
             made["after_measure"] = checked_binding(item["after_measure"], where)
         out.append(_kind(name, made, where))

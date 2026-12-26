@@ -179,7 +179,7 @@ def _case_files(s: dict) -> set[str]:
 def _shared_runner_files(s: dict) -> set[str]:
     """Runner/config files declared on a merged slice that later slices share when wiring new tests."""
     out = {str(n) for n in s.get("runner_config") or [] if n}
-    runner = str(s.get("runner") or "")
+    runner = f"{s.get('runner') or ''} {s.get('review_runner') or ''}"
     mapped = _case_files(s)
     for name in s.get("contract") or []:
         if name and ((runner and name in runner) or (name not in mapped and oneshot_slice.is_build_config(name))):
@@ -322,7 +322,7 @@ def record(spec, repo_path, main, target, source, evidence, locations, paused_he
                tests_head=main, stage="build", working="cut", status="active",
                implicated_by={"worker": source, "locations": locations, "text": evidence},
                gate={"command": target["gate"]["command"], "passed": False})
-    for key in ("contract", "cases", "runner", "runner_root", "tests"):
+    for key in ("contract", "cases", "runner", "review_runner", "review_cases", "runner_config", "runner_root", "tests"):
         if key in target:
             fix[key] = target[key]
     fields = {"paused": fix["id"], "head": paused_head, "working": None, "review": None,

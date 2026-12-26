@@ -39,7 +39,11 @@ def design_prompt(kinds: list[str]) -> str:
 
     from . import oneshot
     return (oneshot.prompt("design-kinds") if len(kinds) > 1 else oneshot.prompt("design", kinds[0])) + (
-        "\nOnly when a test requires evidence produced by a real measurement episode, declare after_measure "
+        "\nSet execution on every planned test. Use review for fast deterministic checks of real production "
+        "logic, run both during review repairs and in the full gate. Plan these alongside full integration "
+        "coverage wherever possible. Use full for live services, GPU jobs, rendering, packaging and other "
+        "expensive checks. Split mixed tests. Never replace a real happy path with a fake. "
+        "Only when a full test requires evidence produced by a real measurement episode, declare after_measure "
         "on that test with the exact episode ID, JUnit classname and file (keys: episode, classname, file). "
         "Keep its test_name exact. All other planned cases run in the workspace.")
 
@@ -48,7 +52,7 @@ def planned(spec: dict) -> list[dict]:
     """The planned tests of the active slice (its own part of the design), or every test of an unsliced run."""
 
     design = oneshot_slice.part(spec)[0] if oneshot_slice.current(spec) else spec["oneshot"]["design"]
-    return [{k: t[k] for k in ("id", "test_name", "given", "when", "then", "depends_on", "after_measure") if k in t}
+    return [{k: t[k] for k in ("id", "test_name", "given", "when", "then", "depends_on", "execution", "after_measure") if k in t}
             for t in design.get("tests") or []]
 
 
@@ -62,6 +66,8 @@ def checked_binding(binding, where: str) -> dict:
 
 def binding_label(test: dict) -> str:
     b = test.get("after_measure")
+    if test.get("execution") == "review":
+        return " · 리뷰 및 전체 검사"
     return f" · 실측 후 검사: {b['episode']} / {b['classname']} / {b['file']}" if b else ""
 
 
@@ -75,6 +81,8 @@ def proposed_binding(spec: dict, timing: dict) -> tuple[str, dict]:
         raise ValueError("실측 시점 변경에 test와 episode를 적어 주세요")
     o = spec["oneshot"]
     test = next((t for t in o["design"]["tests"] if t["id"] == timing["test"]), None)
+    if test and test.get("execution") == "review":
+        raise ValueError("리뷰 검사를 실측 뒤로 옮기려면 먼저 실행 계약을 full로 변경하세요")
     pins = [p for p in o.get("cases") or [] if test and p[1] == test["test_name"]]
     if len(pins) != 1:
         raise ValueError(f"{timing['test']}와 일치하는 고정 검사 {len(pins)}개 — 검사 이름과 파일을 확인하세요")
@@ -175,6 +183,37 @@ def cases(spec: dict, found: list[tuple[str, str, str, str]]) -> list[list[str]]
 
     names = [t["test_name"] for t in planned(spec)]
     return sorted({c[:3] for c in found if any(named(n, c[1]) for n in names)})
+
+
+def review_cases(spec: dict, pins: list) -> list:
+    names = [t["test_name"] for t in planned(spec) if t.get("execution") == "review"]
+    return [p for p in pins if any(named(n, p[1]) for n in names)]
+
+
+def review_regression(spec: dict) -> list:
+    return oneshot_slice._union_cases(oneshot_slice.merged_parts(spec), "review_cases")
+
+
+def review_problem(spec: dict, pins: list, selected: list, found: list, *, initial=None) -> str:
+    """The quick report must run exactly the selected pins, including earlier slices, once each."""
+    required = {tuple(p) for p in selected + review_regression(spec)}
+    if not required:
+        return "리뷰용으로 고정한 검사가 없다"
+    full = {tuple(p) for p in pins + oneshot_slice._union_cases(oneshot_slice.merged_parts(spec))} - required
+    if extra := [c[1] for c in found if c[:3] in full and c[3] != "skipped"]:
+        return "리뷰 명령이 전체 전용 검사를 실행했다 — " + ", ".join(extra)
+    if initial is None:
+        return green(sorted(required), found)
+    # Before implementation, compare red with red. A repin may already be green.
+    def outcome(c):
+        return "red" if c[3] in ("failure", "error") else c[3]
+
+    for key in sorted(required):
+        expected = [outcome(c) for c in initial if c[:3] == key]
+        actual = [outcome(c) for c in found if c[:3] == key]
+        if len(expected) != 1 or expected == ["skipped"] or actual != expected:
+            return f"전체 검사와 리뷰 검사의 사례 또는 결과가 다르다 — {key}: {expected} / {actual}"
+    return ""
 
 
 def green(pins: list[list[str]], found: list[tuple[str, str, str, str]], deferred_cases=()) -> str:

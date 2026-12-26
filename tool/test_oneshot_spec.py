@@ -43,9 +43,9 @@ DESIGN = {
                                                               "api": "P1"}], "depends_on": ["P1"]}],
     "oneshot-assumptions": [{"id": "A1", "what": "달은 달력 기준으로 나눈다", "why": "주인이 월급날을 말하지 않았다",
                              "rejected": "월급날 기준", "depends_on": ["R2"]}],
-    "oneshot-tests": [{"id": "T1", "test_name": "test_spending_adds_to_the_total", "given": "빈 가계부",
+    "oneshot-tests": [{"id": "T1", "execution": "full", "test_name": "test_spending_adds_to_the_total", "given": "빈 가계부",
                        "when": "지출 3000원을 적으면", "then": "합계가 3000원이다", "depends_on": ["R1", "P1"]},
-                      {"id": "T2", "test_name": "test_a_month_lists_its_spendings", "given": "두 달의 지출",
+                      {"id": "T2", "execution": "full", "test_name": "test_a_month_lists_its_spendings", "given": "두 달의 지출",
                        "when": "지난 달을 고르면", "then": "그 달 지출만 보인다", "depends_on": ["R2", "P2"]}],
     "oneshot-outside": [],
 }

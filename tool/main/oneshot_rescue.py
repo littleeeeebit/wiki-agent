@@ -452,6 +452,10 @@ def save_checkpoint(spec, plan, tree, head, body):
                  slice_base=plan["base"], stage="build", status="active", working="build",
                  cases=plan["core"]["cases"], runner=o["runner"], runner_root=o.get("runner_root", ""),
                  gate={"command": o["gate"], "passed": False})
+    if o.get("review_runner") and not body.adopt_drift:
+        selected = [case for case in o["review_cases"] if case in first["cases"]]
+        first.update(review_cases=selected, review_runner=o["review_runner"] if selected else "",
+                     runner_config=[f for f in o.get("runner_config") or [] if f in first["contract"]])
     if body.adopt_drift:
         first.update(stage="tests", working="tests", tests_head="", cases=[])
     choice = {"run": o["run"], "rescue": True, "at": time.time()}

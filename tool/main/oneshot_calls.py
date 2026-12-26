@@ -32,7 +32,8 @@ def reaching(design: dict) -> dict[str, list[str]]:
         makers = {x["id"], *(d for d in x.get("depends_on") or [] if d in api)}
         while more := {m["id"] for m in modules if set(m.get("calls") or []) & makers} - makers:
             makers |= more   # a module calling one that makes the call reaches it too
-        out[x["id"]] = [t["test_name"] for t in design.get("tests") or [] if set(t.get("depends_on") or []) & makers]
+        out[x["id"]] = [t["test_name"] for t in design.get("tests") or []
+                        if t.get("execution") != "review" and set(t.get("depends_on") or []) & makers]
     return out
 
 

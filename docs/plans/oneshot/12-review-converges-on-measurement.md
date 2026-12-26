@@ -62,6 +62,17 @@ from a worktree recheck, and no live run holds one (owner, 2026-11-24).
 
 ## Design
 
+For repairs following a review refusal, a pinned review runner first checks
+the current slice and its merged review regressions. A failed or incomplete
+quick report goes back to the builder. A passing report sets `review_head`
+for a preliminary code review. It leaves `built_head`, the PR and the
+measurement record untouched. A refusal follows the usual repair and
+conflict rules. Approval requests full server verification of that clean
+commit without another model turn. Publication, required measurement,
+final review and merge still require the full build path. First builds,
+measurement repairs and rebuttals with new test evidence use that path
+directly.
+
 ### The builder's answers reach the review
 
 A build turn sent back by a refusal answers the findings it does not change

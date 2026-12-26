@@ -33,7 +33,7 @@ KINDS_DESIGN = {
                          "inputs": {}, "outputs": {"rows": "List<Row>"}, "errors": [], "state": "", "stores": "",
                          "calls": ["M2"], "depends_on": ["R3"]}],
     "oneshot-tests": [*DESIGN["oneshot-tests"],
-                      {"id": "T2", "test_name": "test_history_is_in_time_order", "given": "번역 두 개",
+                      {"id": "T2", "execution": "full", "test_name": "test_history_is_in_time_order", "given": "번역 두 개",
                        "when": "기록을 부르면", "then": "먼저 번역한 것이 먼저 온다", "depends_on": ["R3", "M3"]}],
     "oneshot-api": [{"id": "P1", "method": "GET", "path": "/history", "does": "번역 기록을 돌려준다", "request": {},
                      "response": {"rows": "list"}, "errors": [], "depends_on": ["R3", "M3"]}],

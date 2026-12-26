@@ -43,7 +43,7 @@ PROFILES = RUNS / "profiles"
 # there read its branch, commits and wiki as the product's own (a manga translator came back as Tauri desktop).
 WORK = ONESHOT_WORK
 _stay: set = set()   # names whose move failed in this process; a store may hold the old path, so it stays
-VERSION = 3   # 2: the tests turn declares its runner; 3: the owner picks the stack in S2, not on the card
+VERSION = 4   # 2: declared runner, 3: stack in S2, 4: explicit execution for each planned test
 BRANCH = "oneshot-initial"   # also the spec id: a valid task name, so the branch and the spec share it
 INTENT_PROMPT = (ROOT / "tool/prompts/oneshot-intent.md").read_text(encoding="utf-8")
 PROFILE_PROMPT = (ROOT / "tool/prompts/oneshot-profile.md").read_text(encoding="utf-8")
