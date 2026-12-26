@@ -406,23 +406,37 @@ def sparse_content(card):
     return any(f.get("rule") in ("blank-canvas", "sparse-content") for f in card.get("findings", []))
 
 
-def profiled(w: Worker, run: dict) -> dict:
+def diagnosis_failed(run: dict) -> bool:
+    if run.get("diagnosis_failed") or (run.get("stopped") or {}).get("reason") in ("ready", "app"):
+        return True
+    return any(isinstance(part, dict) and part.get("fault")
+               for parts in (run.get("diagnosis") or {}).values() if isinstance(parts, dict)
+               for part in parts.values())
+
+
+def _reusable_profile(old: dict, rid: str, origin: str, base: str) -> dict | None:
     # A command is executable. Never borrow it from another checkout with the same basename or a different base.
+    if old["id"] == rid or old.get("origin") != origin or old.get("preview_base") != base:
+        return None
+    if diagnosis_failed(old):
+        return None
+    previews = old.get("previews") or {}
+    cards = previews.get("screens", [])
+    if previews.get("fault") or not cards or any(
+            s.get("fault") or not s.get("pictures") or sparse_content(s) for s in cards):
+        return None
+    try:
+        return profile_shape(old.get("proposed"))
+    except ValueError:
+        return None
+
+
+def profiled(w: Worker, run: dict) -> dict:
     if not run.get("rediscover"):
+        origin = str(w.repo.resolve())
         for old in listing(w.repo.name):
-            if (old["id"] == w.rid or old.get("origin") != str(w.repo.resolve())
-                    or old.get("preview_base") != run["base"]):
-                continue
-            previews = old.get("previews") or {}
-            cards = previews.get("screens", [])
-            if previews.get("fault") or not cards or any(
-                    s.get("fault") or not s.get("pictures") or sparse_content(s) for s in cards):
-                continue
-            try:
-                profile = profile_shape(old.get("proposed"))
-            except ValueError:
-                continue
-            return w.note(proposed=profile, reused_profile=old["id"], phase="preview")
+            if profile := _reusable_profile(old, w.rid, origin, run["base"]):
+                return w.note(proposed=profile, reused_profile=old["id"], phase="preview")
     value = asked(w, run, "profile", PROFILE_PROMPT, "ui-profile", profile_shape)
     return w.note(proposed=value, phase="preview")
 
@@ -571,7 +585,7 @@ def shot(w: Worker, run: dict) -> dict:
     with opened(w, path, profile) as take:
         screens, kept = _diagnosis(w, run, path, take)
     improvement.atomic(folder_of(w.repo.name, w.rid) / "kept.json", kept)
-    return w.note(screens=screens, phase="critique")
+    return w.note(screens=screens, phase="critique", diagnosis_failed=None)
 
 
 def critique_evidence(w: Worker, run: dict) -> tuple[list, dict]:

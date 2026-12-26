@@ -88,6 +88,33 @@ def model_choices(page, load, records, posted):
     print("PASS: role filtering, editor reset, stopped/waiting/done changes and live effort")
 
 
+def recover_shoot(page, load, records, posted):
+    profile = {"command": "start", "routes": [
+        {"name": "Home", "path": "/", "ready": "openView()"},
+        {"name": "Detail", "path": "/detail", "ready": "openView()"},
+        {"name": "Help", "path": "/help", "ready": "openHelp()"}]}
+    records[:] = [dict(id="recover-run", state="stopped", phase="shoot", profile=profile,
+                      stopped={"reason": "ready"}, candidates={"items": [], "screens": ["Home"]})]
+    load()
+    expect(page.get_by_role("button", name="재개", exact=True)).to_be_visible()
+    with page.expect_response("**/recover-run/back"):
+        page.get_by_role("button", name="← 화면·설정으로 돌아가기").click()
+    assert posted[-1] == {"to": "confirm"}
+    page.get_by_text("실행 명령과 앱 초기화, 화면 목록 고치기", exact=True).click()
+    ready = page.get_by_role("textbox", name="준비 1")
+    expect(ready).to_have_value("openView()")
+    expect(page.get_by_role("textbox", name="준비 3")).to_have_count(0)
+    edited = "openView();\nawait $ui.imagesReady()"
+    ready.fill(edited)
+    page.get_by_role("textbox", name="준비 2").fill("  ")
+    expect(page.get_by_text("수정한 설정으로 다시 찍어 주세요.", exact=True)).to_be_visible()
+    with page.expect_response("**/recover-run/preview"):
+        page.get_by_role("button", name="이 설정으로 다시 찍기").click()
+    routes = posted[-1]["routes"]
+    assert [r["ready"] for r in routes[:2]] == [edited, edited] and "ready" not in routes[2]
+    print("PASS: stopped shoot returns to settings, edits shared ready scripts and clears blank scripts")
+
+
 def mockup_preview(page, run, candidates, load, requests, pictures):
     shot = page.context.browser.new_page(viewport={"width": 1920, "height": 1080})
     shot.goto(page.url.split("#", 1)[0].rstrip("/") + "/api/ui/runs/repair-fixture/candidates/1/mockup")
@@ -357,6 +384,15 @@ def main():
         if path == "channels":
             rows = fixture(path, request.method)
             return [{**rows[0], "id": "ui", "label": "화면 개선"}, *rows]
+        if path in ("ui/runs/recover-run/back", "ui/runs/recover-run/preview"):
+            assert request.method == "POST"
+            posted.append(await request.json())
+            record = records[0]
+            if path.endswith("/back"):
+                record.update(phase="confirm", state="waiting", proposed=record["profile"], stopped=None, candidates=None)
+            else:
+                record.update(phase="preview", state="running", proposed=posted[-1])
+            return record
         if path == "ui/runs" and request.method == "POST":
             body = await request.json()
             posted.append(body)
@@ -392,6 +428,7 @@ def main():
             expect(page.get_by_role("region", name="화면 개선", exact=True)).to_be_visible()
 
         model_choices(page, load, records, posted)
+        recover_shoot(page, load, records, posted)
         records[:] = [run]
         load()
         comparison(page, problems)

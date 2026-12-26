@@ -561,6 +561,41 @@ def test_the_pick_shoots_again_on_request_and_a_question_steps_back_until_a_cand
         assert web.post("/api/ui/runs/run-0001/back", json={"to": "depth"}).status_code == 409   # a candidate was built
 
 
+def test_stopped_diagnosis_returns_to_editable_pick(tmp_path, monkeypatch):
+    repo = _repo(tmp_path)
+    web = client()
+    monkeypatch.setattr(ui_improve, "RUNS", tmp_path / "runs")
+    monkeypatch.setattr(ui_steps, "current_repo", lambda: repo)
+    monkeypatch.setattr(main_app.query, "current_repo", lambda: repo)
+    monkeypatch.setattr(ui_improve, "launch", Mock())
+    rid = "run-0001"
+    url = f"/api/ui/runs/{rid}"
+    profile = {"command": "start", "routes": [{"name": "Home", "path": "/"}]}
+    previews = {"screens": [{"name": "Home", "pictures": {"375": "home.png"}}]}
+    run = dict(id=rid, phase="shoot", state="stopped", stopped={"reason": "ready"}, profile=profile,
+               previews=previews, diagnosis={"Home": {"375": {"fault": "failed"}}}, diagnosis_base="old",
+               screens=[{"name": "Home"}], candidates={"items": []})
+
+    def back(**changes):
+        ui_improve.improvement.atomic(ui_improve.file_of(repo.name, rid), {**run, **changes})
+        return web.post(url + "/back", json={"to": "confirm"})
+
+    with patch.dict(ui_improve._workers, {(repo.name, rid): Mock()}):
+        assert back().status_code == 409
+    assert back(oneshot={"id": "run"}).status_code == 409
+    assert back(candidates={"items": [{"id": 1}]}).status_code == 409
+    assert back(profile=None).status_code == 409
+    assert back(state="running").status_code == 409
+    for phase in ("shoot", "critique"):
+        proposed = None if phase == "shoot" else {**profile, "command": "other"}
+        result = back(phase=phase, proposed=proposed).json()
+        assert result["phase"] == "confirm" and result["state"] == "waiting"
+        assert result["proposed"] == (proposed or profile) and result["previews"] == previews
+        assert all(result[key] is None for key in ("stopped", "screens", "candidates", "diagnosis", "diagnosis_base"))
+        edited = {**profile, "routes": [{**profile["routes"][0], "ready": "await $ui.imagesReady()"}]}
+        assert web.post(url + "/preview", json=edited).json()["proposed"]["routes"] == edited["routes"]
+
+
 def test_each_proposed_screen_is_shot_at_pc_and_phone_and_one_its_host_sizes_once(tmp_path, monkeypatch):
     import contextlib
 

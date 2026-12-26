@@ -359,7 +359,7 @@ addEventListener('DOMContentLoaded', async () => {
   window.name = ''
   try {
     %s
-    await (async () => { switch (view) { %s } })()
+    await guardedReady(async () => { switch (view) { %s } })
   } catch { parent.postMessage({type:'ui-ready-failed'}, '*') }
 }, {once:true})
 """ % (ui_capture.HELPERS, "\n".join(cases))

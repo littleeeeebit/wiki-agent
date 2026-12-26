@@ -120,12 +120,37 @@ def served(w, path: Path, command: str, data: Path, profile=None):
         yield url
 
 
+IMAGE_WAIT = """
+const hasSource = i => i.currentSrc || i.getAttribute('src') || i.getAttribute('srcset');
+const inViewport = (i, r = i.getBoundingClientRect()) =>
+  i.getClientRects().length > 0 && r.bottom > 0 && r.top < innerHeight && r.right > 0 && r.left < innerWidth;
+const loaded = (i, signal) => new Promise(resolve => {
+  function finish() {
+    clearInterval(poll);
+    i.removeEventListener('load', finish);
+    i.removeEventListener('error', finish);
+    signal?.removeEventListener('abort', finish);
+    resolve();
+  }
+  const poll = setInterval(() => { if (i.complete || !i.isConnected) finish(); }, 100);
+  i.addEventListener('load', finish);
+  i.addEventListener('error', finish);
+  signal?.addEventListener('abort', finish);
+  if (i.complete || !i.isConnected || signal?.aborted) finish();
+});
+"""
+
+
 def settled(page) -> None:
     # Bound the wait in the driver. The app's event feed may never close.
-    page.evaluate("""() => {
+    page.evaluate("""() => {""" + IMAGE_WAIT + """
       window.__uiPainted = false;
-      const images = [...document.images].filter(i => i.loading !== 'lazy' || i.getBoundingClientRect().top < innerHeight);
-      Promise.allSettled([document.fonts.ready, ...images.map(i => i.decode())]).then(() => {
+      const images = [...document.images].filter(i => hasSource(i) && (i.loading !== 'lazy' || inViewport(i)));
+      async function waitImage(i) {
+        await loaded(i, AbortSignal.timeout(10000));
+        if (i.isConnected && i.complete && i.naturalWidth > 0) await i.decode().catch(() => {});
+      }
+      Promise.allSettled([document.fonts.ready, ...images.map(waitImage)]).then(() => {
         let previous, stable = 0;
         function frame() {
           const b = document.body;

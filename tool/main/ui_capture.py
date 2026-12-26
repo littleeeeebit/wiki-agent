@@ -7,6 +7,7 @@ from pathlib import Path
 from urllib.parse import urlsplit
 
 from .ui_profile import diagnostic
+from .ui_scan import IMAGE_WAIT
 from . import oneshot_look, refactor, ui_mocks, ui_page_audit
 
 DRAWN = {"image": "그림", "stylesheet": "스타일", "script": "스크립트", "font": "글꼴"}   # what a page needs to look right
@@ -113,7 +114,25 @@ def _boot_failed(page, scripts, pending):
 
 
 SETUP_MS = 60_000
-HELPERS = """
+HELPERS = IMAGE_WAIT + """
+async function guardedReady(run) {
+  const controller = new AbortController();
+  const proto = HTMLImageElement.prototype;
+  const orig = proto.decode;
+  function decode() {
+    if (this.loading !== 'lazy' || this.complete || !this.isConnected || !hasSource(this))
+      return orig.call(this);
+    return loaded(this, controller.signal).then(() => orig.call(this));
+  }
+  proto.decode = decode;
+  try {
+    return await run();
+  } finally {
+    proto.decode = orig;
+    controller.abort();
+  }
+}
+
 globalThis.$ui = Object.freeze({
   fixture: path => fetch('/__ui_fixture__/' + encodeURIComponent(path === '..' || path === '.' ? '' : path)),
   sleep: ms => new Promise(resolve => setTimeout(resolve, ms)),
@@ -130,6 +149,31 @@ globalThis.$ui = Object.freeze({
       }
       throw timeout;
     } finally { clearTimeout(timer); }
+  },
+  async imagesReady(selector = 'img', ms = 15000) {
+    const images = [...document.querySelectorAll(selector)].filter(i => {
+      if (!(i instanceof HTMLImageElement) || !hasSource(i)) return false;
+      if (i.loading !== 'lazy') return true;
+      const r = i.getBoundingClientRect();
+      return r.width > 0 && r.height > 0 && inViewport(i, r);
+    });
+    const controller = new AbortController();
+    let timer;
+    try {
+      const deadline = new Promise((_, reject) => {
+        timer = setTimeout(() => reject(new Error('$ui.imagesReady timed out after ' + ms + ' ms')), ms);
+      });
+      await Promise.race([deadline, Promise.all(images.map(async img => {
+        await loaded(img, controller.signal);
+        if (!img.isConnected || controller.signal.aborted) return;
+        if (!img.naturalWidth)
+          throw new Error('Image failed to load: ' + (img.getAttribute('src') || img.currentSrc || selector));
+        await img.decode();
+      }))]);
+    } finally {
+      clearTimeout(timer);
+      controller.abort();
+    }
   },
   async json(url, opts) {
     const response = await fetch(url, opts);
@@ -207,7 +251,8 @@ def setup_app(browser, url: str, script: str, halt=None):
         try:
             errors = []
             scripts = []
-            pending, failures = _watch(page, url, errors, ui_mocks.install(page, url), scripts)
+            api = ui_mocks.install(page, url, fixture=ui_mocks.uses_fixture(script))
+            pending, failures = _watch(page, url, errors, api, scripts)
             opened = page.goto(url.rstrip("/") + "/", wait_until="domcontentloaded", timeout=oneshot_look.PAGE_MS)
             if opened is not None and opened.status >= 400:
                 raise oneshot_look.LaunchFailed("setup", f"앱 초기화 주소가 응답하지 않았다 ({opened.status})")
@@ -227,6 +272,31 @@ def _pending_data(pending):
     return any(request.resource_type in ("fetch", "xhr") for request in pending or ())
 
 
+def _unfinished_images(page):
+    # A non-yielding ready script can also block evaluate. Keep this probe bounded.
+    try:
+        images = page.wait_for_function("""() => [...document.images]
+          .filter(i => (!i.complete || !i.naturalWidth) && (i.currentSrc || i.getAttribute('src') || i.getAttribute('srcset')))
+          .slice(0, 3).map(i => {
+            const r = i.getBoundingClientRect();
+            const pos = !i.getClientRects().length ? 'hidden' :
+              r.bottom > 0 && r.top < innerHeight && r.right > 0 && r.left < innerWidth ? 'in-view' : 'offscreen';
+            return [i.getAttribute('src') || i.currentSrc || i.getAttribute('srcset'), i.loading,
+                    String(i.complete), i.naturalWidth, i.naturalHeight, pos];
+          })""", timeout=500).json_value()
+        return [f"이미지 미완료 · {diagnostic(src)[:160]} (loading={loading}, complete={complete}, {nw}x{nh}, {pos})"
+                for src, loading, complete, nw, nh, pos in images]
+    except Exception:  # Navigation can destroy the execution context.
+        return []
+
+
+def _release_ready(page, outcome):
+    # The driver can stop waiting before the script settles. Release the guard on a live page.
+    if outcome is not True and not page.is_closed():
+        with contextlib.suppress(Exception):
+            page.wait_for_function("() => { window.__uiStopReady?.(); return true }", timeout=300)
+
+
 def readied(page, route: dict, errors=(), start: int = 0, pending=None, failures=(), halt=None, *,
             timeout=None, early_alert: bool = True, scripts=()) -> None:
     """Keep the deadline outside the page so even a script that never yields can be stopped."""
@@ -242,17 +312,22 @@ def readied(page, route: dict, errors=(), start: int = 0, pending=None, failures
         if failures:
             why = f"{failures[-1]} · {why}"
         details = [*failures[:-1], *errors[start:]]
-        context = "\n".join(oneshot_look.excerpt(diagnostic(e), 400) for e in list(dict.fromkeys(details))[:5])
+        details = list(dict.fromkeys(details))[:5] + _unfinished_images(page)
+        context = "\n".join(oneshot_look.excerpt(diagnostic(e), 400) for e in dict.fromkeys(details))
         message = f"화면 `{diagnostic(route['name'])}` 의 준비 단계가 실패했다 — {diagnostic(why)[:300]}"
         exc = refactor.Stop("ready", message + ("\n" + context if context else ""))
         if boot and scripts:
             exc.fatal_scripts = list(dict.fromkeys(path for _, path in scripts))[:5]
         return exc
 
+    outcome = None
     try:
-        page.evaluate(f"""() => {{ window.__uiReady = null; {HELPERS} setTimeout(() => (async () => {{\n{route['ready']}\n}})()
-            .then(() => {{ window.__uiReady = true }}, (e) => {{ window.__uiReady = String(e && e.message || e) }}),
-            0) }}""")
+        page.evaluate(f"""() => {{ window.__uiReady = null; {HELPERS}
+          const stopped = new Promise(resolve => {{ window.__uiStopReady = resolve }});
+          setTimeout(() => guardedReady(() => Promise.race([stopped, (async () => {{\n{route['ready']}\n}})()]))
+            .then(() => {{ window.__uiReady = true }}, e => {{ window.__uiReady = String(e && e.message || e) }})
+            .finally(() => {{ delete window.__uiStopReady }}), 0);
+        }}""")
         # Only an outstanding data request earns more time. Never wait for network silence.
         began = time.monotonic()
         limit = timeout or READY_MS
@@ -287,6 +362,8 @@ def readied(page, route: dict, errors=(), start: int = 0, pending=None, failures
         raise
     except Exception as exc:   # noqa: BLE001 — Playwright raises its own Error, a script that does not parse too
         raise failed(str(exc).partition("\n")[0]) from None
+    finally:
+        _release_ready(page, outcome)
     if outcome is not True:   # an error's message is a string, whatever it says
         raise failed(str(outcome), boot=bool(scripts and _is_blank(page)))
 
@@ -310,7 +387,8 @@ def captured(browser, url: str, route: dict, width: int, picture: Path | None, r
     page = browser.new_page(viewport={"width": width, "height": height})
     try:
         trace = []
-        api = ui_mocks.install(page, url, route.get("mocks", ()), trace=trace)
+        api = ui_mocks.install(page, url, route.get("mocks", ()), trace=trace,
+                               fixture=ui_mocks.uses_fixture(route.get("ready")))
         scripts = []
         pending, failures = _watch(page, url, errors, api, scripts)
 

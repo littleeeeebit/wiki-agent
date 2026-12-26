@@ -258,6 +258,7 @@ def repreview(rid: str, body: ui_improve.Profile) -> dict:
         retry = unchanged and any(s.get("fault") and s.get("parts") for s in previous.get("screens", []))
         run = ui_improve.update(repo.name, rid, proposed=proposed, manual_profile=True, previews=previous if retry else None,
                                 reused_profile=run.get("reused_profile") if unchanged else None,
+                                diagnosis_failed=run.get("diagnosis_failed") if unchanged else None,
                                 preview_base=None, phase="preview", state="stopped")
     ui_improve.launch(repo, run)
     return ui_improve.load(repo.name, rid)
@@ -269,17 +270,22 @@ class Back(BaseModel):
 
 @ui_improve.router.post("/api/ui/runs/{rid}/back")
 def back(rid: str, body: Back) -> dict:
-    """One question back, before any candidate is built: from the depth to the screens' pick, whose pictures stay,
-    or from the direction to the depth, whose concepts go."""
+    """Keep previews when revisiting the pick, but discard the previous diagnosis."""
 
     repo = current_repo()
-    with ui_improve._files:
+    with ui_improve._files, ui_improve._lock:
         run = ui_improve.mine(repo, rid)
         c = run.get("candidates") or {}
-        allowed = {"confirm": "depth", "depth": "presets"}
-        if run.get("oneshot") or run["state"] != "waiting" or allowed.get(body.to) != run["phase"] or c.get("items"):
+        if (repo.name, rid) in ui_improve._workers or run.get("oneshot") or c.get("items"):
             raise HTTPException(409, "지금은 그 단계로 돌아갈 수 없다")
-        if body.to == "confirm":
-            return ui_improve.update(repo.name, rid, phase="confirm", screens=None, candidates=None, diagnosis=None)
+        waiting = run["state"] == "waiting"
+        proposed = run.get("proposed") or run.get("profile")
+        stopped = run["state"] == "stopped" and run["phase"] in ("shoot", "critique") and bool(proposed)
+        if body.to == "confirm" and (stopped or (waiting and run["phase"] == "depth")):
+            return ui_improve.update(repo.name, rid, phase="confirm", state="waiting", stopped=None,
+                                     proposed=proposed, screens=None, candidates=None, diagnosis=None, diagnosis_base=None,
+                                     diagnosis_failed=True if ui_improve.diagnosis_failed(run) else None)
+        if body.to != "depth" or not waiting or run["phase"] != "presets":
+            raise HTTPException(409, "지금은 그 단계로 돌아갈 수 없다")
         return ui_improve.update(repo.name, rid, phase="depth", candidates={
             "screens": c.get("screens") or [], "depth": "", "identity": "", "items": []})
