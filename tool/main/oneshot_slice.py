@@ -373,11 +373,16 @@ def screen_record(spec: dict) -> dict:
             "gate": gate.get("command", "") if isinstance(gate, dict) else (gate or "")}
 
 
+def is_no_change_merge(row: dict) -> bool:
+    return isinstance(row, dict) and (row.get("merge") or {}).get("how") == "no_change"
+
+
 def merged_parts(spec: dict) -> list[dict]:
-    """Every merged slice and merged fix of the run, in merge order."""
+    """Merged slices and fixes that contributed files to main."""
 
     o = spec.get("oneshot") or {}
-    fixes = [f for f in o.get("fixes") or [] if isinstance(f, dict) and f.get("status") == "merged"]
+    fixes = [f for f in o.get("fixes") or []
+             if isinstance(f, dict) and f.get("status") == "merged" and not is_no_change_merge(f)]
     return [*merged(spec), *fixes]
 
 

@@ -25,7 +25,7 @@ from fastapi import HTTPException
 
 from . import oneshot, oneshot_budget_view, oneshot_slice, oneshot_spec, prerequisite_review, specs, work
 from .oneshot_measurement_evidence import (measured, owner_approval, pre_passes, pre_problem,
-                                           reusable_measurement, zero_diff)
+                                           reusable_measurement, zero_diff, zero_diff_fix, zero_diff_fix_skips_measure)
 
 TITLE_LIMIT = 80       # the draft pull request's title, Korean, never the raw goal cut wherever it lands
 MAX_IDS = 240          # characters of requirement ids on one line: the body stays bounded however many there are
@@ -477,14 +477,20 @@ def _try_reuse_measurement(repo: str, spec: dict, tree: Path, head: str) -> bool
 
 
 def _publish_label(s: dict, pr: dict | None) -> str:
+    if not pr and s.get("resume_slice"):
+        return f"수정 조각 {s['id']} · 변경 없음"
     return f"PR #{pr['number']} 초안" if pr else f"조각 {s['id']} · 변경 없음(이미 본선 반영)"
 
 
 def _already_landed(spec: dict) -> bool:
     s = oneshot_slice.current(spec)
+    if not s or not (s.get("worktree") or spec.get("worktree")):
+        return False
     head = oneshot_slice.reading(spec).get("built_head") or ""
     tree = Path(s.get("worktree") or spec["worktree"])
-    return bool(s and not s.get("resume_slice") and zero_diff(tree, s.get("slice_base") or "", head))
+    if s.get("resume_slice"):
+        return zero_diff_fix(spec, tree, head)
+    return zero_diff(tree, s.get("slice_base") or "", head)
 
 
 def publish(repo: str) -> None:
@@ -507,12 +513,13 @@ def publish(repo: str) -> None:
             return
         spec = oneshot_spec.saved(repo, oneshot={"working": None})
     label = _publish_label(s, pr)
-    if not oneshot_slice.verifying(spec) or _try_reuse_measurement(repo, spec, tree, head):
+    if (not oneshot_slice.verifying(spec) or zero_diff_fix_skips_measure(spec, tree, head)
+            or _try_reuse_measurement(repo, spec, tree, head)):
         oneshot_spec.saved(repo, oneshot={"stage": "review", "working": None, "stopped": None})
         oneshot_spec.ENTRIES.get("review", lambda r: None)(repo)   # `oneshot_review.begin`, registered there
         work.notice(f"{label} · 리뷰를 시작한다", f"{repo} · 게이트와 스모크 또는 기존 승인 기록으로 확인한다")
         return
-    if pr is None:
+    if pr is None and not zero_diff_fix(spec, tree, head):
         oneshot_spec.store(repo).stop("measure", "실측이 필요한데 변경 사항이 없어 PR 을 만들 수 없다")
         return
     from . import oneshot_measure   # it imports this module
@@ -539,7 +546,7 @@ def commented(spec: dict, record: dict) -> str:
     s = oneshot_slice.current(spec)
     pr = (s.get("pr") if s else spec["oneshot"].get("pr1")) or None
     if not pr:
-        return "PR #1 이 없다"
+        return "" if _already_landed(spec) else "PR #1 이 없다"
     if pr.get("head") != record["head"] or oneshot_slice.reading(spec).get("built_head") != record["head"]:
         return f"PR #1 이 승인한 HEAD `{record['head'][:12]}` 를 보이지 않는다 — 실측 기록은 원샷 화면에만 있다"
     rows = [f"| {m['what']} | {m['value']}{m['unit']} | {m['pass']['op']} {m['pass']['value']} | {'통과' if m['ok'] else '실패'} |"

@@ -152,7 +152,8 @@ def fix_measure_context(spec: dict, plan: dict | None = None) -> dict:
     imp = fix.get("implicated_by") or {}
     worker = str(imp.get("worker") or "")
     failed = parse_failed_metrics(str(imp.get("text") or ""))
-    owner_scoped = worker == "owner" and bool(imp.get("episode_id") or imp.get("chapter_id"))
+    owner_scoped = worker == "owner" and bool(
+        imp.get("source") == "measure" or imp.get("episode_id") or imp.get("chapter_id"))
     if not (worker == "measure" or failed or owner_scoped):
         return {**_empty_context(), "worker": worker}
     design = (spec.get("oneshot") or {}).get("design") or {}

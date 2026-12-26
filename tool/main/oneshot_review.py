@@ -35,7 +35,8 @@ from . import oneshot, oneshot_answers, oneshot_build, oneshot_desktop, oneshot_
 from .oneshot_profile import environment, kinds_of, shape
 from .query import ROOT, _lock as work_lock, hold
 from .oneshot_kept import measured_text
-from .oneshot_measurement_evidence import pre_problem
+from .oneshot_refusal import area_of, blocking_indices, ruled_out, waits
+from .oneshot_measurement_evidence import pre_problem, zero_diff_fix_skips_measure
 from .oneshot_contract import evidence_return, owing as owing
 
 SEVERITIES = ("P0", "P1", "P2")
@@ -209,12 +210,11 @@ def review_text(spec: dict, head: str, how: str, rules: dict | None = None) -> s
     design, reqs, fix_ctx = _review_part(spec)
     slice_ = oneshot_slice.current(spec)
     built = "core" if "modules" in o["design"] else "backend"
-    fix_note = (
-        f"This is a targeted measurement fix for metrics {fix_ctx['metric_ids']} "
-        f"(chapters: {fix_ctx['chapter_ids']}, implicated modules: {fix_ctx['modules']}). "
-        "Relevant implicated module designs are included below.\n\n"
-        if fix_ctx.get("is_measure_fix") else ""
-    )
+    fix_note = ""
+    if fix_ctx.get("is_measure_fix"):
+        details = [f"{label} {fix_ctx[key]}" for key, label in (
+            ("metric_ids", "metrics"), ("chapter_ids", "chapters"), ("modules", "implicated modules")) if fix_ctx[key]]
+        fix_note = "This is a targeted measurement fix" + (" for " + ", ".join(details) if details else "") + ".\n\n"
     scope = (f"The active slice: `{slice_['id']}` — {' '.join(str(slice_.get('title') or '').split())}. Only its "
              "part of the approved design is below; the whole design stays in the committed design files: "
              f"{', '.join(oneshot_spec.design_files(o))}.\n\n" + fix_note if slice_ else "")
@@ -226,6 +226,14 @@ def review_text(spec: dict, head: str, how: str, rules: dict | None = None) -> s
         "the existing code at HEAD genuinely satisfies every requirement of this slice."
         if slice_ and head == oneshot_slice.base(spec) else ""
     )
+    if empty_diff_note and slice_.get("resume_slice"):
+        empty_diff_note = (
+            "\n\nThis targeted fix has zero changes. Treat the original report as evidence only:\n"
+            f"{json.dumps(slice_.get('implicated_by'), ensure_ascii=False)}\n"
+            "Inspect the checkout and verification results. Approve only if the environment blocker is resolved "
+            "or the defect is already fixed on `main`. If the defect remains, refuse with a concrete P1 finding "
+            "so the builder must commit a fix."
+        )
     return (f"Review HEAD `{head}` of this repository's {built} build.\n\n" + scope +
             f"The approved design:\n\n{json.dumps(design, ensure_ascii=False)}\n\nThe requirements:\n\n"
             f"{json.dumps(reqs, ensure_ascii=False)}\n\nThe environment profile and the stack:\n\n"
@@ -272,13 +280,6 @@ def anchors(spec: dict) -> set[str]:
     # item of the design does. Only a kind with platform permissions has one.
     platform = {"CAP"} if set(kinds_of(spec["oneshot"])) & set(DEVICE_KINDS) else set()
     return {str(it["id"]) for it in items if it.get("id")} | reached | platform
-
-
-def waits(f: dict) -> bool:
-    """A P0 or P1 finding that blocks nothing now: one only a device can show (`device`), or one whose fix lives
-    in a kind's own later build (`later`)."""
-
-    return "device" in f or "later" in f
 
 
 def blocking(found: dict) -> list[dict]:
@@ -431,10 +432,6 @@ def rules_text(rules: dict) -> str:
 
 
 STUCK = 3   # refusals of one area after which the build replaces its mechanism instead of patching the next case
-
-
-def area_of(f: dict) -> str:
-    return " ".join(str(f.get("area") or "").split()).casefold()
 
 
 def refusals(reviews: list[dict]) -> list[dict]:
@@ -594,8 +591,9 @@ def held(f: dict, rules: dict) -> None:
 def review(repo: str) -> None:
     def body(store, spec, tree):
         seen = oneshot_slice.reading(spec)
-        why = pre_problem(spec, store.folder)
-        if why or (oneshot_slice.verifying(spec) and not measured_text(seen, seen.get("built_head"))):
+        skip = zero_diff_fix_skips_measure(spec, tree, seen.get("built_head") or "")
+        why = "" if skip else pre_problem(spec, store.folder)
+        if why or (not skip and oneshot_slice.verifying(spec) and not measured_text(seen, seen.get("built_head"))):
             # Owner approval survives repairs, but every repaired HEAD needs fresh evidence.
             # An empty verify.measure waives episodes only. Explicit evaluations still apply.
             oneshot_spec.saved(repo, oneshot={"stage": "measure", "attempts": 0})
@@ -785,12 +783,12 @@ def replacing(repo: str, o: dict, found: dict) -> dict:
     """The areas the build turn for `found`, the last of `o`'s reviews, is told to replace, on either path (under
     the cap, or `[재개]` after it), replaced once a build passes; returned: the refusal that turn's text carries."""
 
-    serious = [f for f in blocking(found) if not ruled_out(o, f)]
+    sent = blocking_indices(o, found)
+    serious = [found["findings"][i] for i in sent]
     new = stuck_areas((o.get("reviews") or [])[:-1], serious, o.get("replaced") or [])
     if new != (o.get("replacing") or []):
         oneshot_spec.saved(repo, oneshot={"replacing": new or None})
-    return {"head": found["head"], "areas": sorted({area_of(f) for f in serious}),
-            "sent": [n for n, f in enumerate(found["findings"]) if f in serious]}   # each finding sent, by its index
+    return {"head": found["head"], "areas": sorted({area_of(f) for f in serious}), "sent": sent}
 
 
 def later_of(o: dict, found: dict) -> list[dict]:
@@ -815,12 +813,6 @@ def later_text(o: dict, kinds: list[str] | None = None) -> str:
     return ("\n\n## Left to this build by the backend review\n\nThe backend review found that these belong to a "
             "kind's own build rather than the core. Build each one, and say in your answer where:\n\n"
             + "\n".join(f"- ({x['kind']}, `{x['location']}`) {x['what']} — {x['reason']}" for x in items) + "\n")
-
-
-def ruled_out(o: dict, f: dict) -> bool:
-    """`f` is a P1 in an area the owner ruled for the builder: nothing is left to fix there. A P0 still is."""
-
-    return f["severity"] == "P1" and (o.get("rulings") or {}).get(area_of(f), {}).get("keep") == "build"
 
 
 def conflicted(o: dict, found: dict) -> list[dict]:

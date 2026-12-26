@@ -42,7 +42,7 @@ from . import oneshot_omm_triage as triage
 from . import oneshot_dev_session
 from . import (oneshot, oneshot_budget_view, oneshot_build, oneshot_escalate, oneshot_measure_app as product,
                oneshot_measure_episodes, oneshot_measure_scope, oneshot_needs, oneshot_owner_data, oneshot_logs,
-               oneshot_publish, oneshot_runtime, oneshot_spec, release, oneshot_tell, runtime, specs, work)
+               oneshot_publish, oneshot_runtime, oneshot_slice, oneshot_spec, release, oneshot_tell, runtime, specs, work)
 from . import oneshot_ear as ear_   # plan 23: the ear
 from . import oneshot_watch as watch_
 from . import oneshot_chapter_engine as chapters, oneshot_pipeline_map as pipeline_map, oneshot_stage_cache as stages
@@ -274,7 +274,7 @@ def _scoped_episodes(spec: dict, plan: dict) -> list[dict]:
 def _maybe_inherit_fix_approval(repo: str, store, o: dict, record: dict, runs: list[dict]):
     spec = oneshot_spec.spec_of(repo)
     plan = None
-    tree_raw = oneshot_spec.oneshot_slice.current(spec).get("worktree") or spec.get("worktree") or ""
+    tree_raw = oneshot_slice.current(spec).get("worktree") or spec.get("worktree") or ""
     if tree_raw and Path(tree_raw).is_dir() and record.get("head"):
         try:
             plan = historical(spec, record, planned)
@@ -322,6 +322,13 @@ def _measure_request(plan: dict, sequence: list[dict], repo: str, head: str, tre
                              cpu=cpu, keys=keys)
 
 
+def _ensure_published(repo: str, spec: dict) -> None:
+    s, o = oneshot_slice.current(spec), spec["oneshot"]
+    pr = s.get("pr") if s else o.get("pr1")
+    if (pr or {}).get("head") != o["built_head"] and not oneshot_publish._already_landed(spec):
+        oneshot_publish.published(repo)
+
+
 def measure(repo: str, mode: str | None = None, chapter_id: str | None = None) -> None:
     """One measurement of the built HEAD: `auto` by the server, `owner` on the owner's screen, the one the record
     calls for when the worker reads it (`next_mode`). Manual isolated tests always use automatic mode."""
@@ -337,8 +344,7 @@ def measure(repo: str, mode: str | None = None, chapter_id: str | None = None) -
             plan = planned(tree, spec, o["built_head"])   # the built HEAD's, as Start checked it: never the tree's
             if missing := [x["id"] for x in plan["inputs"] if not has(spec, x)]:
                 raise ValueError(f"아직 넣지 않은 입력이 있다: {', '.join(missing)}")
-            if (o.get("pr1") or {}).get("head") != o["built_head"]:
-                oneshot_publish.published(repo)   # the HEAD measured is the one pull request #1 shows
+            _ensure_published(repo, spec)
         except ValueError as exc:
             store.stop("measure", str(exc))
             return None
@@ -1128,7 +1134,8 @@ def decide(repo: str, body: Decision) -> dict:
 
 def declined(repo, spec, runs):
     try:
-        then = oneshot_build.cross_slice(spec, "owner", runs[-1]["owner"]["note"], measures=runs)
+        then = oneshot_build.cross_slice(spec, "owner", runs[-1]["owner"]["note"],
+                                         details=lambda: {"source": "measure"}, measures=runs)
     except (ValueError, OSError, subprocess.SubprocessError) as exc:
         raise HTTPException(409, str(exc)) from exc
     return then or repair(repo, {"measures": runs})
