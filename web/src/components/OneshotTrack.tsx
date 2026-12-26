@@ -67,7 +67,8 @@ export function Track({ view, halt, post, apply, act, busy = false }: {
   apply?: () => Promise<boolean>
 }) {
   const o = view.oneshot
-  const canTell = TELLS.includes(view.stage) && !['result_kept', 'maintenance'].includes(view.stopped?.reason ?? '')
+  const decisionBlocked = view.stop_policy ? view.stop_policy.decision_required : HARD.includes(view.stopped?.reason ?? '')
+  const canTell = TELLS.includes(view.stage) && !decisionBlocked
   const [sending, setSending] = useState(false)
   const [fault, setFault] = useState('')
   const answer = async (text: string, asked?: Answered[]) => {
@@ -93,14 +94,20 @@ export function Track({ view, halt, post, apply, act, busy = false }: {
         {fault && <p role="alert" className="text-destructive">{fault}</p>}
         {view.proposal && act && <Proposal key={view.repo + view.proposal.ts} repo={view.repo} proposal={view.proposal} act={act} busy={busy} />}
         {view.stopped && canTell && !!o.defects_pending?.length &&
-          (['build', 'build-front'].includes(view.stage) || (view.stage === 'measure' && o.fix)) &&
+          (['build', 'build-front', 'review'].includes(view.stage) || (view.stage === 'measure' && o.fix)) &&
           <p role="status">결함 보고를 저장했습니다. [재개]를 누르면 다음 빌드에서 처리합니다.</p>}
         {o.inflight && <Now repo={view.repo} inflight={o.inflight} kinds={kinds} />}
         {/* As the box sends, so the pane follows the answer; with its questions, since the design model never saw them. */}
         <Log path={view.worktree ?? ''} asking={view.stopped?.reason === 'asked' ? view.stopped.turn : undefined}
           onSend={canTell ? (text, asked, turn) => void (post ?? ((t: string, a?: Answered[], n?: string) =>
             api.tell(view.repo, t, a, n)))(text, asked, turn) : undefined} />
-        {canTell && <Tell view={view} post={post} apply={apply} />}
+        {canTell ? <Tell view={view} post={post} apply={apply} /> : (
+          TELLS.includes(view.stage) && decisionBlocked && view.stop_policy?.notice && (
+            <p role="status" className="rounded-md border border-border bg-card px-4 py-3 text-[13px] text-muted-foreground">
+              {view.stop_policy.notice}
+            </p>
+          )
+        )}
       </div>
     </Split>
   )
@@ -113,7 +120,7 @@ export const TELLS = ['tests', 'build', 'measure', 'review', 'conflict', 'split'
 const WAITS = ['split', 'board', 'frontend', 'r2']
 const PARKED = ['measure', 'conflict', 'phone', 'pc', 'r3']
 const FRONT = ['build-front', 'critique', 'phone', 'pc', 'r3', 'pr', 'done']
-const HARD = ['kind', 'rekind', 'fake', 'maintenance']
+const HARD = ['kind', 'rekind', 'fake', 'maintenance', 'result_kept', 'budget', 'confirm_requirements']
 
 /** The owner's words to the build agent, any time it builds: said into the turn that runs, and the design rewritten
  *  from them before the next step, which carries on from the code as it is. `post` sends them; an idle screen

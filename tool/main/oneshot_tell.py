@@ -25,7 +25,7 @@ from common import errorlog
 
 from . import oneshot_omm_triage as triage
 from .oneshot_slice import current_defects, design_cutoff  # noqa: F401
-from . import oneshot, oneshot_build, oneshot_sheet as sheet, oneshot_slice, oneshot_spec, runtime, work
+from . import oneshot, oneshot_build, oneshot_sheet as sheet, oneshot_slice, oneshot_spec, oneshot_stop_policy, runtime, work
 from .oneshot_contract import proposed_binding
 from .oneshot_profile import STAGE_ORDER
 from .oneshot_ui_text import SCREEN_SCOPE
@@ -47,8 +47,8 @@ WAIT = STAGE_ORDER[STAGE_ORDER.index("split"):STAGE_ORDER.index("build-front")]
 FRONT = STAGE_ORDER[STAGE_ORDER.index("build-front"):]
 # Stages a run rests at with no worker, waiting for the owner: the measurement, the conflicts, the rounds, R3.
 PARKED = ("measure", "conflict", "phone", "pc", "r3")
-HARD = ("kind", "rekind", "fake", "maintenance")
-MAINTENANCE = "유지보수 대기 중입니다. 환경 조치를 확인하고 빌드를 재개한 뒤 보내 주세요."
+HARD = tuple(sorted(oneshot_stop_policy.HARD_STOPS))
+MAINTENANCE = oneshot_stop_policy.GUIDANCE["maintenance"]
 STEERED = ("The owner says this to you now, while you work, in their own words:\n\n{text}\n\nAct on it in this "
            "turn. Where it changes a requirement or the design (a behaviour, a component, the model a part runs), "
            "build toward what they said rather than the design you were given: when this turn ends the server "
@@ -127,6 +127,8 @@ def next_build(spec: dict) -> str:
     if spec["oneshot"]["stage"] == "build-front":
         from . import oneshot_front_build   # it imports `oneshot_build`, which imports this module late
         return oneshot_front_build.build_front_text(spec)   # told of the owner there, as every frontend build is
+    if spec["oneshot"]["stage"] == "build" and spec["oneshot"].get("fix") == "review":
+        return oneshot_build.review_module().build_turn(spec)
     return oneshot_build.build_text(spec)
 
 
@@ -196,10 +198,10 @@ def take(repo: str, text: str, asked: list[dict] = (), turn: str = "", contract:
         if (o.get("stopped") or {}).get("reason") == "maintenance":
             from . import oneshot_stuck
             if not fixtures_only or text != oneshot_stuck.approved_fixture_transition(spec):
-                raise HTTPException(409, MAINTENANCE)
+                raise HTTPException(409, oneshot_stop_policy.block_message(o.get("stopped")))
             transition = {"stopped": {**o["stopped"], "reason": "restart"}}
-        if (o.get("stopped") or {}).get("reason") == "result_kept":
-            raise HTTPException(409, "현재 결과로 종료한 실행입니다.")
+        elif not oneshot_stop_policy.can_tell_design(o.get("stopped")):
+            raise HTTPException(409, oneshot_stop_policy.block_message(o.get("stopped")))
         if o.get("stage") not in OPEN:
             raise HTTPException(409, "설계를 승인한 뒤부터 주인 화면 회차(R3)까지 구현 에이전트에게 말할 수 있다")
         stage = o["stage"]
@@ -279,7 +281,7 @@ def parked(spec: dict) -> str:
     if o.get("working") or o.get("inflight") or any(Path(k) == Path(spec["worktree"]) for k in list(work._busy)):
         return "구현 에이전트가 일하는 중이다 — 다음 단계가 시작될 때 반영된다"
     if (o.get("stopped") or {}).get("reason") in HARD:
-        return o["stopped"]["detail"]
+        return oneshot_stop_policy.block_message(o.get("stopped"))
     return "" if o.get("stopped") or o.get("stage") in PARKED else "다음 단계가 시작될 때 반영된다"
 
 
@@ -491,12 +493,10 @@ def defects(repo: str, change, background=None) -> dict:
     with oneshot._lock:
         spec = oneshot_spec.spec_of(repo)
         oneshot_spec.supported(spec["oneshot"])
-        if (spec["oneshot"].get("stopped") or {}).get("reason") == "maintenance":
-            raise HTTPException(409, MAINTENANCE)
+        if not oneshot_stop_policy.can_tell_defect(spec["oneshot"].get("stopped")):
+            raise HTTPException(409, oneshot_stop_policy.block_message(spec["oneshot"].get("stopped")))
         if spec["oneshot"].get("stage") not in OPEN:
             raise HTTPException(409, "설계를 승인한 뒤부터 주인 화면 회차(R3)까지 구현 에이전트에게 말할 수 있다")
-        if (spec["oneshot"].get("stopped") or {}).get("reason") in ("result_kept", "design_input"):
-            raise HTTPException(409, "이 결과에서는 구현 결함 보고를 시작할 수 없습니다.")
         then = change(spec)
     if background is not None:
         if then:
@@ -509,10 +509,36 @@ def defects(repo: str, change, background=None) -> dict:
 
 
 def repaired(repo: str, spec: dict):
-    """A run resting at the measurement repairs the defects at once (`mend`); anywhere else the next build turn
-    carries them."""
+    """A run resting at the measurement or on an ordinary stop repairs the defects at once; anywhere else the next
+    build turn carries them."""
 
-    return mend(repo) if spec["oneshot"].get("stage") == "measure" and not parked(spec) else None
+    o = spec["oneshot"]
+    if o.get("stage") == "measure" and not parked(spec):
+        return mend(repo)
+    if o.get("stopped") and not parked(spec) and o.get("stage") in ("build", "review", "build-front"):
+        return mend_stopped(repo, spec)
+    return None
+
+
+def mend_stopped(repo: str, spec: dict):
+    """Under `oneshot._lock`: transition an ordinary stopped run (`build`, `review`, `build-front`) directly into
+    a repair turn carrying both the reported defects and any standing review findings."""
+
+    review = oneshot_build.review_module()
+    o, stage = spec["oneshot"], spec["oneshot"]["stage"]
+    if stage == "build-front":
+        oneshot_spec.saved(repo, oneshot={"working": "build-front", "stopped": None, "attempts": 0})
+        return lambda: oneshot_build.send(repo, "build-front", next_build(oneshot_spec.spec_of(repo)))
+    if stage == "build":
+        oneshot_spec.saved(repo, oneshot={"working": "build", "stopped": None, "attempts": 0})
+        return lambda: oneshot_build.send(repo, "build", review.build_turn(oneshot_spec.spec_of(repo)))
+    last = review.standing(o)
+    fields: dict = {"stage": "build", "working": "build", "stopped": None, "attempts": 0,
+                    "fix": "review" if last else None}
+    if review.capped(o):
+        fields["refused"] = 0
+    oneshot_spec.saved(repo, oneshot=fields)
+    return lambda: oneshot_build.send(repo, "build", review.build_turn(oneshot_spec.spec_of(repo)))
 
 
 def mend(repo: str):
@@ -558,6 +584,8 @@ def diverted(store: oneshot.Store, what: str) -> bool:
 
     if what == "retell" or not store.key.startswith("spec:"):
         return False
+    then = None
+    lane_id = getattr(store, "lane", "") or oneshot_slice.lane()
     with oneshot._lock:   # the check and the start as one step
         o = store.get()
         if o.get("fix_merge"):
@@ -568,9 +596,19 @@ def diverted(store: oneshot.Store, what: str) -> bool:
             return True
         if o.get("working") == "retell":   # a rewrite took the run: it sends the next step itself
             return True
-        if not due(o):
+        if due(o):
+            start(store)
+            return True
+        if what == "review" and o.get("defects_pending") and o.get("working") in (None, "", "review") \
+                and not oneshot_stop_policy.is_decision_required(o.get("stopped")):
+            repo = store.key.removeprefix("spec:").split(":", 1)[0]
+            with oneshot_slice.at(lane_id):
+                then = mend_stopped(repo, oneshot_spec.spec_of(repo))
+        else:
             return False
-        start(store)
+    if callable(then):
+        with oneshot_slice.at(lane_id):
+            then()
     return True
 
 

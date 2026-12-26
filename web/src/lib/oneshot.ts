@@ -289,11 +289,32 @@ export type BudgetApplyPayload = {
   plan_fingerprint: string; budgets: Record<string, number>; hints: string[]; note: string
 }
 
+export type StopPolicy = {
+  reason: string
+  can_resume: boolean
+  can_tell_design: boolean
+  can_tell_defect: boolean
+  can_research: boolean
+  decision_required: boolean
+  notice: string
+}
+export type FakeReviewItem = {
+  file: string; location: string; fake: string; reason: string; evidence: string
+  area: string; breaks: string[]; target_files: string[]; helper_file?: string; owner_slice?: string
+}
+export type FakeReviewView = {
+  head: string; round: number; kind: 'repeat' | 'upstream'
+  auto_attempted: boolean; owner_slice?: string | null
+  items: FakeReviewItem[]; other_indices: number[]
+  has_other_findings: boolean; other_count: number; trapped_defects_count: number
+}
 export type Inspection = { open: boolean; attached_to_measurement: boolean; head: string | null; url: string | null }
 export type SpecView = SpecSummary & {
   dev_lock?: { required: boolean; configured: boolean }
   design_review?: string | null
   req_confirm?: ReqConfirmView | null
+  stop_policy?: StopPolicy | null
+  fake_review?: FakeReviewView | null
   budget?: BudgetView | null
   /** Where the run's work turns go: the screen follows them as maintenance does. */
   worktree?: string
@@ -489,6 +510,8 @@ export const api = {
     post(`${base(repo)}/resume`, options ?? {}, 'POST', repo).then(answer),
   confirmRequirements: (repo: string, asked: string, approved_ids: string[]) =>
     post(`${base(repo)}/confirm-requirements`, { asked, approved_ids }, 'POST', repo).then(answer),
+  fakeDecision: (repo: string, body: { action: 'rewrite' | 'keep' | 'keep_active' | 'fix_upstream'; head: string; note?: string }) =>
+    post(`${base(repo)}/fake-decision`, body, 'POST', repo).then(answer),
   designReview: (repo: string, key: string, keep = false) =>
     post(`${base(repo)}/design-review`, { key, keep }).then(answer),
   // A stopped run's models (plan 21a): the next turn of each changed role starts from the server's handoff.

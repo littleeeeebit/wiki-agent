@@ -27,6 +27,14 @@ the following dependencies provide:
 
 {needs}
 
+Normal happy-path flows must call the real external services without fakes,
+mocks, stubs or stand-ins. A local test HTTP server or fault-injection harness
+is allowed only to verify explicit failure or edge-handling contracts that
+cannot be forced on demand against a live external service (such as HTTP 429
+with `Retry-After`, an empty HTTP 200 body, CAPTCHA or auth challenges,
+malformed upstream payloads, or timeouts), and must never replace normal
+happy-path flows.
+
 A test reads a secret from its environment variable, which the server sets
 whenever it runs the tests on this PC. When the variable is absent, as in CI,
 the test skips with the need's id in its reason, such as `N1`.

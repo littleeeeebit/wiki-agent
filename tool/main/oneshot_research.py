@@ -18,7 +18,7 @@ from pydantic import BaseModel
 
 from common import errorlog
 
-from . import channels, loop, oneshot, oneshot_escalate, oneshot_spec, oneshot_tell, runtime, specs
+from . import channels, loop, oneshot, oneshot_escalate, oneshot_spec, oneshot_stop_policy, oneshot_tell, runtime, specs
 from .oneshot_spec import oneshot_slice
 
 router = APIRouter()
@@ -301,6 +301,8 @@ def ask(repo: str, body: Ask) -> dict:
         raise HTTPException(400, f"딥서칭 요청은 1–{MAX_TEXT}자로 적는다")
 
     def fresh(o: dict) -> None:   # a new request starts from a new dossier
+        if not oneshot_stop_policy.can_research(o.get("stopped")):
+            raise HTTPException(409, oneshot_stop_policy.block_message(o.get("stopped")))
         if o.get("stage") not in oneshot_tell.OPEN:
             raise HTTPException(409, "설계를 승인한 뒤부터 주인 화면 회차(R3)까지 딥서칭을 요청할 수 있다")
         folder = store(repo).folder
