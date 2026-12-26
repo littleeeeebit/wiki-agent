@@ -260,26 +260,47 @@ def test_fake_decision_rewrite_and_keep_with_legacy_reconstruction_and_trapped_d
         ))
     assert begin_review.called
     assert o()["defects_pending"] == []
-    assert o()["rulings"]["faked translation"]["keep"] == "build"
-    assert o()["rulings"]["faked translation"]["note"] == "오류 주입 하네스입니다"
+    assert o()["fake_rulings"][FAKE["area"]][FAKE["file"]]["note"] == "오류 주입 하네스입니다"
+    assert oneshot_review.ruled_out(o(), FAKE)
+    assert not oneshot_review.ruled_out(o(), {**FAKE, "file": "another.py"})
+    assert not oneshot_review.ruled_out(o(), {**FAKE, "severity": "P0"})
 
-    # A future P1 in the ruled area is rejected by `held()`.
+    # A future fake P1 on that file is rejected by `held()`.
     with pytest.raises(ValueError, match="주인이"):
-        oneshot_review.held(FAKE, {"ruled": {"faked translation"}, "anchors": {"T1"}, "tests": {"T1"}})
+        oneshot_review.held(FAKE, oneshot_review.ruled(oneshot_spec.spec_of("budget"), tree, head))
 
 
-def test_fake_decision_keep_with_sibling_sends_build(reviewed):  # noqa: F811
+@pytest.mark.parametrize("already_replaced", [False, True])
+def test_keep_preserves_same_area_implementation_conflict(reviewed, already_replaced):  # noqa: F811
     tree, _, sent = reviewed
     head = committed(tree, "test_budget.py")
-    sibling = _sibling_p1()
+    sibling = _sibling_p1(area=FAKE["area"])
     oneshot_spec.saved("budget", oneshot={
         "stage": "review", "working": None,
+        "replaced": [sibling["area"]] if already_replaced else [],
         "reviews": [{"verdict": "refuse", "head": head, "ts": 100.0, "findings": [{**FAKE, "pinned": True}, sibling]}],
         "stopped": {"reason": "fake", "state": "review", "detail": "legacy fake"},
     })
     oneshot_fake_api.fake_decision("budget", oneshot_fake_api.FakeDecision(action="keep", head=head, note="예외 허용"))
+    if already_replaced:
+        assert not sent and o()["stage"] == "conflict"
+        assert [f["reason"] for f in o()["conflicts"][0]["findings"]] == [sibling["reason"]]
+        return
     assert o()["stage"] == "build" and o()["working"] == "build"
     assert sent and sent[-1][1] == "build" and "HTTP 429 재시도 누락" in sent[-1][2]
+
+    # Refusing the replacement still needs the owner's ruling on the implementation.
+    refused = {"head": head, "verdict": "refuse", "findings": [sibling]}
+    state = {**o(), "replaced": [sibling["area"]]}
+    conflicts = oneshot_review.conflicted(state, refused)
+    assert len(conflicts) == 1 and conflicts[0]["why"] == "replaced"
+    oneshot_spec.saved("budget", oneshot={"stage": "conflict", "working": None, "conflicts": conflicts,
+                                          "reviews": [*state["reviews"], refused]})
+    oneshot_review.rule("budget", oneshot_review.Rulings(head=head, rulings={sibling["area"]: {"keep": "review"}}))
+    assert not oneshot_review.conflicted(o(), refused)
+    assert not oneshot_review.ruled_out(o(), sibling)
+    assert oneshot_review.ruled_out(o(), FAKE)
+    assert "예외 허용" in sent[-1][2]
 
 
 def test_merged_helper_resolves_to_active_test_and_case_file_stops_upstream(reviewed, tmp_path):  # noqa: F811

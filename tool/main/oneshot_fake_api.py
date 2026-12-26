@@ -36,41 +36,40 @@ def _apply_rewrite(repo: str, o: dict, shown: dict, note: str, remaining_defects
 
 
 def _apply_keep(repo: str, o: dict, shown: dict, note: str, remaining_defects: list[dict]):
-    rulings = dict(o.get("rulings") or {})
+    rulings = dict(o.get("fake_rulings") or {})
     default_note = "소유자가 이 검사 코드를 유지하기로 결정했습니다."
     for it in shown["items"]:
         key, label = oneshot_fake.ruling_key(it)
-        files = (rulings.get(key) or {}).get("fake_files", [])
-        rulings[key] = {"area": label, "keep": "build", "note": note or default_note, "round": shown["round"],
-                        "fake_files": sorted({*files, it["file"]})}
+        decision = {"area": label, "note": note or default_note, "round": shown["round"]}
+        rulings[key] = {**rulings.get(key, {}), it["file"]: decision}
+    fields = {"fake_rulings": rulings, "defects_pending": remaining_defects, "stopped": None}
     if stop := oneshot_fake.next_stop(shown, o["stage"]):
-        oneshot_spec.saved(repo, oneshot={"stopped": stop, "rulings": rulings, "defects_pending": remaining_defects})
+        oneshot_spec.saved(repo, oneshot={**fields, "stopped": stop})
         return None
     if o["stage"] == "build":  # Continue the interrupted build after integrating a previous group's repair.
-        spec = oneshot_spec.saved(repo, oneshot={"stopped": None, "working": "build", "rulings": rulings,
-                                               "defects_pending": remaining_defects})
+        spec = oneshot_spec.saved(repo, oneshot={**fields, "working": "build"})
         return lambda: oneshot_build.send(repo, "build", oneshot_review.build_turn(spec))
     reviews = o.get("reviews") or []
     last = next((r for r in reversed(reviews) if r.get("head") == shown["head"]), None)
-    updated_o = {**o, "rulings": rulings}
+    updated_o = {**o, **fields}
     other = [
         last["findings"][i] for i in shown.get("other_indices") or []
         if last and 0 <= i < len(last.get("findings") or [])
         and not oneshot_review.ruled_out(updated_o, last["findings"][i])
     ]
     if other and last is not None:
-        return oneshot_review.to_build(
-            repo, updated_o, reviews, last, rulings=rulings, stopped=None, defects_pending=remaining_defects,
-        )
+        if conflicts := oneshot_review.conflicted(updated_o, last):
+            oneshot_spec.saved(repo, oneshot={**fields, "stage": "conflict", "conflicts": conflicts,
+                                              "working": None, "attempts": 0})
+            return None
+        return oneshot_review.to_build(repo, updated_o, reviews, last, **fields)
     if remaining_defects:
         oneshot_spec.saved(repo, oneshot={
-            "stage": "build", "working": "build", "stopped": None, "attempts": 0, "fix": None,
-            "rulings": rulings, "defects_pending": remaining_defects,
+            **fields, "stage": "build", "working": "build", "attempts": 0, "fix": None,
         })
         return lambda: oneshot_build.send(repo, "build", oneshot_build.build_text(oneshot_spec.spec_of(repo)))
     oneshot_spec.saved(repo, oneshot={
-        "stage": "review", "working": "review", "stopped": None, "attempts": 0,
-        "rulings": rulings, "defects_pending": remaining_defects,
+        **fields, "stage": "review", "working": "review", "attempts": 0,
     })
     return lambda: oneshot_review.begin(repo)
 

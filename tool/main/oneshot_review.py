@@ -260,12 +260,13 @@ def answers_text(o: dict) -> str:
 
 
 def rulings_text(o: dict) -> str:
-    if not (rulings := o.get("rulings")):
-        return ""
     lines = [f"- `{r.get('area') or a}`: {KEEPS[r['keep']]}"
-             + (f" (only `fake` findings in {', '.join(r['fake_files'])})" if r.get("fake_files") else "")
              + (f" — {r['note']}" if r.get("note") else "")
-             for a, r in rulings.items()]
+             for a, r in (o.get("rulings") or {}).items()]
+    lines.extend(f"- `{r['area']}`: keep only the `fake` in `{path}` — {r['note']}"
+                 for files in (o.get("fake_rulings") or {}).values() for path, r in files.items())
+    if not lines:
+        return ""
     return ("\nThe owner ruled on these areas, where the builder and the review could not both be met. The "
             "ruling is part of the approved design:\n\n" + "\n".join(lines) + "\n")
 
@@ -289,8 +290,8 @@ def anchors(spec: dict) -> set[str]:
     return {str(it["id"]) for it in items if it.get("id")} | reached | platform
 
 
-def blocking(found: dict) -> list[dict]:
-    return [f for f in found["findings"] if f["severity"] != "P2" and not waits(f)]
+def blocking(found: dict, o: dict | None = None) -> list[dict]:
+    return [found["findings"][i] for i in blocking_indices(o or {}, found)]
 
 
 def narrowing(reviews: list[dict]) -> bool:
@@ -414,11 +415,10 @@ def ruled(spec: dict, tree: Path, head: str) -> dict:
     changed = changed_lines(tree, reviews[-1]["head"], head) if narrowing(reviews) else None
     # The answers to the last refusal: each is met by a rebuttal, or its finding is left out.
     answered = {area_of(a) for a in o.get("answers") or [] if a.get("round") == len(reviews)} - {""}
-    rulings = o.get("rulings") or {}
-    ruled = {a for a, r in rulings.items() if r.get("keep") == "build" and not r.get("fake_files")}
+    ruled = {a for a, r in (o.get("rulings") or {}).items() if r.get("keep") == "build"}
     return {"anchors": anchors(spec), "known": set(rounds), "repeated": {a for a, n in rounds.items() if len(n) >= 2},
             "changed": changed, "since": reviews[-1]["head"] if changed is not None else None,
-            "answered": answered, "ruled": ruled, "rulings": rulings, "kinds": set(kinds_of(spec["oneshot"])),
+            "answered": answered, "ruled": ruled, "fake_rulings": o.get("fake_rulings"), "kinds": set(kinds_of(spec["oneshot"])),
             "tests": {str(t["id"]) for t in tests}, "fake_cases": oneshot_fake.review_cases(spec, tests, ctx)}
 
 
@@ -847,7 +847,8 @@ def conflicted(o: dict, found: dict) -> list[dict]:
 
     replaced, answers, rulings = set(o.get("replaced") or []), o.get("answers") or [], o.get("rulings") or {}
     out: list[dict] = []
-    for f in blocking(found):
+    unresolved = blocking(found, o)
+    for f in unresolved:
         a = area_of(f)
         if not a or a in rulings or any(c["key"] == a for c in out):
             continue
@@ -856,7 +857,7 @@ def conflicted(o: dict, found: dict) -> list[dict]:
         if why:
             out.append({"key": a, "area": f["area"], "why": why,
                         "findings": [{k: g[k] for k in ("location", "severity", "reason", "evidence", "breaks") if k in g}
-                                     for g in blocking(found) if area_of(g) == a],
+                                     for g in unresolved if area_of(g) == a],
                         "answers": [x for x in answers if area_of(x) == a][-3:]})
     return out
 
@@ -903,7 +904,7 @@ def rebuild(repo: str, store, why: str, build: str = "build") -> None:
 def fixing(spec: dict, found: dict) -> str:
     o = spec["oneshot"]
     # Those waiting for a device or a later build, and those the owner ruled for the builder, ask nothing now.
-    serious = [f for f in blocking(found) if not ruled_out(o, f)]
+    serious = blocking(found, o)
     return (f"An independent read-only review refused HEAD `{found['head']}`. Fix every finding below "
             "where it points, without changing the pinned contract tests. A finding you disagree with gets an "
             "entry in your `oneshot-answers` block instead of a change, naming the test you commit to pin the "
@@ -955,7 +956,7 @@ def _pending_review_turn(spec: dict, o: dict) -> str | None:
     if not ref or not sent:
         return None
     scoped_ref = {**ref, "findings": [ref["findings"][i] for i in sent]}
-    serious = [f for f in blocking(scoped_ref) if not ruled_out(o, f)]
+    serious = blocking(scoped_ref, o)
     new = stuck_areas((o.get("reviews") or [])[:-1], serious, o.get("replaced") or [])
     if new != (o.get("replacing") or []):
         oneshot_spec.saved(spec["repo"], oneshot={"replacing": new or None})
@@ -1054,7 +1055,7 @@ def _rule(repo: str, body: Rulings) -> dict:
             rulings[c["key"]] = {"area": c["area"], "keep": keep, "note": note, "round": len(reviews)}
         # One write: the rulings, the cleared board and the next stage, so no stop in between leaves an empty board.
         o, last = {**o, "rulings": rulings}, reviews[-1]
-        left = [f for f in blocking(last) if not ruled_out(o, f)]
+        left = blocking(last, o)
         if left:
             then = to_build(repo, o, reviews, last, rulings=rulings, conflicts=None)
         else:   # every finding ruled for the builder: the rulings are new input, so the same HEAD is read again
