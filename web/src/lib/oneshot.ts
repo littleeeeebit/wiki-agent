@@ -300,11 +300,11 @@ export type StopPolicy = {
 }
 export type FakeReviewItem = {
   file: string; location: string; fake: string; reason: string; evidence: string
-  area: string; breaks: string[]; target_files: string[]; helper_file?: string; owner_slice?: string
+  area: string; breaks: string[]; target_files: string[]; helper_file?: string; owner_slice?: string; design_conflict?: boolean
 }
 export type FakeReviewView = {
   head: string; round: number; kind: 'repeat' | 'upstream'
-  auto_attempted: boolean; owner_slice?: string | null
+  auto_attempted: boolean; owner_slice?: string | null; remaining_count?: number
   items: FakeReviewItem[]; other_indices: number[]
   has_other_findings: boolean; other_count: number; trapped_defects_count: number
 }
@@ -510,7 +510,7 @@ export const api = {
     post(`${base(repo)}/resume`, options ?? {}, 'POST', repo).then(answer),
   confirmRequirements: (repo: string, asked: string, approved_ids: string[]) =>
     post(`${base(repo)}/confirm-requirements`, { asked, approved_ids }, 'POST', repo).then(answer),
-  fakeDecision: (repo: string, body: { action: 'rewrite' | 'keep' | 'keep_active' | 'fix_upstream'; head: string; note?: string }) =>
+  fakeDecision: (repo: string, body: { action: 'rewrite' | 'keep' | 'keep_active' | 'fix_upstream'; head: string; owner_slice?: string | null; note?: string }) =>
     post(`${base(repo)}/fake-decision`, body, 'POST', repo).then(answer),
   designReview: (repo: string, key: string, keep = false) =>
     post(`${base(repo)}/design-review`, { key, keep }).then(answer),

@@ -7,11 +7,13 @@ share one source of truth with zero circular or lazy imports.
 
 from __future__ import annotations
 
+import json
 import os
 import posixpath
 from pathlib import Path
 
 from . import oneshot_fix, oneshot_names, oneshot_slice
+from .oneshot_refusal import area_of, ruled_out, waits
 
 MAX_AUTO_FAKE_FIX = 1
 MAX_NOTE = 2_000
@@ -44,7 +46,7 @@ def _same_in_checkout(root: Path, target: Path, candidates: list[str]) -> bool:
     return False
 
 
-def annotate_fakes(spec: dict, seen: Path, findings: list[dict]) -> None:
+def annotate_fakes(spec: dict, seen: Path, findings: list[dict], cases=None) -> None:
     """Tag unpinned `fake` findings owned by already-merged slices while `seen` is still mounted."""
 
     merged = oneshot_slice.merged(spec)
@@ -55,6 +57,11 @@ def annotate_fakes(spec: dict, seen: Path, findings: list[dict]) -> None:
             continue
         target = _resolve_in_root(seen, f["file"])
         if target is None:
+            continue
+        if match := _case_at(cases or {}, seen, f["file"]):
+            path, case = match
+            if case["owner"]:
+                f.update(file=path, owner_slice=case["owner"], owner_is_case_file=True)
             continue
         for m in merged:
             shared = oneshot_fix._shared_runner_files(m)
@@ -77,36 +84,107 @@ def _case_rel_path(tree: Path, file_path: str, runner_root: str) -> str:
         return canon(p.as_posix())
 
 
-def _planned_test_names(spec: dict, wanted: set[str]) -> list[str]:
-    design = oneshot_slice.part(spec)[0] if oneshot_slice.current(spec) else (spec.get("oneshot") or {}).get("design") or {}
-    return [str(t["test_name"]) for t in design.get("tests") or []
-            if isinstance(t, dict) and str(t.get("id")) in wanted and t.get("test_name")]
+def _case_tests(row, tests, tree):
+    contracts = {canon(p): p for p in row.get("contract") or []}
+    files = {}
+    for case in row.get("cases") or []:
+        if not (isinstance(case, (list, tuple)) and len(case) >= 3 and case[2]):
+            continue
+        path = _case_rel_path(tree, str(case[2]), row.get("runner_root") or "")
+        if path in contracts:
+            files.setdefault(contracts[path], {}).update(
+                (t["id"], t) for t in tests if t.get("test_name") and oneshot_names.named(t["test_name"], str(case[1])))
+    return files
 
 
-def _case_matches(case, names: list[str], tree: Path, root: str, contracts: dict[str, str]) -> str:
-    if not (isinstance(case, list) and len(case) >= 3 and case[2]):
+def _related_tests(design, current, ctx):
+    modules = set(current.get("modules") or []) | set(ctx.get("modules") or [])
+    requirements = set(current.get("requirements") or []) | set(ctx.get("requirements") or [])
+    all_modules = {m["id"] for m in design.get("modules") or design.get("api") or []}
+    related = []
+    for test in design.get("tests") or []:
+        deps = set(test.get("depends_on") or [])
+        if deps & modules or (not deps & all_modules and deps & requirements):
+            related.append(test)
+    return related
+
+
+def review_cases(spec: dict, active: list[dict], ctx: dict) -> dict:
+    """Only a pinned case directly testing this slice can extend a fake's references."""
+    o = spec["oneshot"]
+    current = oneshot_slice.current(spec)
+    related = _related_tests(o.get("design") or {}, current, ctx)
+    index = {}
+    # A merged repair supersedes the original file's cases, without acquiring its slice.
+    for row in oneshot_slice.merged_parts(spec) if current else ():
+        owner = row.get("slice") or row["id"]
+        if owner == current.get("slice"):
+            continue
+        tests = [t for t in related if "tests" not in row or t["id"] in row["tests"]]
+        files = _case_tests(row, tests, Path(row.get("worktree") or "."))
+        for path in row.get("contract") or []:
+            if path in files or path in index:
+                index[path] = {"owner": owner, "tests": files.get(path, {})}
+    row = current or o
+    for path in row.get("contract") or []:
+        index.pop(path, None)
+    tree = Path(row.get("worktree") or spec.get("worktree") or ".")
+    for path, hits in _case_tests(row, active, tree).items():
+        index[path] = {"owner": "", "tests": hits}
+    return index
+
+
+def _case_at(cases, seen, file):
+    if seen is None or not (target := _resolve_in_root(seen, file)):
+        return None
+    for path, case in cases.items():
+        if _same_in_checkout(seen, target, [path]):
+            return path, case
+    return None
+
+
+def case_rules_text(rules: dict) -> str:
+    if "fake_cases" not in rules:
         return ""
-    if not any(oneshot_names.named(name, str(case[1])) for name in names):
-        return ""
-    rel = _case_rel_path(tree, str(case[2]), root)
-    return contracts.get(rel, "")
+    rows = [{"file": path, "owner": case["owner"] or "active",
+             "tests": list(case["tests"].values()) if case["owner"] else list(case["tests"])}
+            for path, case in rules["fake_cases"].items() if case["tests"]]
+    text = ("\nFor a `fake` finding on a listed case use only the design test IDs bound to its file below. "
+            "Earlier slices' IDs are additional permissions only for that file's `fake` finding. "
+            "Their files remain locked. Report conflicts with approved test scenarios for owner decision.\n"
+            + json.dumps(rows, ensure_ascii=False) + "\n") if rows else ""
+    if not rules["tests"]:
+        text += ("No active design tests. Only the earlier cases listed here can be tagged `fake`. "
+                 "For other files report concrete behavior or coverage gaps against an allowed module or "
+                 "requirement as ordinary findings, without `fake`. Never invent a test ID.\n")
+    return text
+
+
+def check_breaks(f: dict, rules: dict) -> None:
+    if "design_conflict" in f and not (f.get("fake") and isinstance(f["design_conflict"], bool)):
+        raise ValueError("`design_conflict` 는 `fake` 발견이 승인 설계와 충돌하는지 나타내는 참·거짓 값이다")
+    allowed, breaks = rules.get("anchors") or set(), f.get("breaks")
+    tests = rules.get("tests", set())
+    if f.get("fake") and (match := _case_at(rules.get("fake_cases", {}), rules.get("seen"), f.get("file"))):
+        tests = set(match[1]["tests"])
+        allowed = (allowed - rules["tests"]) | tests
+        if not tests:
+            raise ValueError("이 파일에 연결된 검토 대상 테스트가 없다. 확인한 동작 결함은 허용된 항목으로 일반 지적한다")
+    if breaks is not None and not (isinstance(breaks, list) and all(isinstance(b, str) and b in allowed for b in breaks)):
+        raise ValueError(f"`breaks` 는 입력에 적힌 설계 항목·요구 번호의 목록이다 — 받은 값 {breaks}")
+    if f.get("fake") and not set(breaks or ()) & tests:
+        raise ValueError("`fake` 발견의 `breaks` 에는 그 가짜가 대신 서는 설계 테스트 번호(T…)를 적는다 — "
+                         + (", ".join(sorted(tests)) or "연결된 테스트가 없으면 동작 결함을 일반 지적으로 보고한다"))
 
 
 def _active_case_files_for_breaks(spec: dict, breaks: list[str]) -> list[str]:
     wanted = {str(b) for b in breaks if b}
     if not wanted:
         return []
-    names = _planned_test_names(spec, wanted)
-    if not names:
-        return []
-    o = spec["oneshot"]
-    contracts = {canon(p): str(p) for p in o.get("contract") or [] if p}
-    root = str(o.get("runner_root") or "")
-    tree = Path(spec["worktree"]) if spec.get("worktree") else Path.cwd()
-    return sorted({
-        hit for case in o.get("cases") or []
-        if (hit := _case_matches(case, names, tree, root, contracts))
-    })
+    row = oneshot_slice.current(spec) or spec["oneshot"]
+    tree = Path(row.get("worktree") or spec.get("worktree") or ".")
+    tests = oneshot_slice.part(spec)[0].get("tests") or []
+    return sorted(path for path, hits in _case_tests(row, tests, tree).items() if wanted.intersection(hits))
 
 
 def _normalize_item(f: dict, target_files: list[str], *, helper_file: str = "", owner_slice: str = "") -> dict:
@@ -121,23 +199,12 @@ def _normalize_item(f: dict, target_files: list[str], *, helper_file: str = "", 
         "target_files": sorted(set(target_files)),
         "helper_file": helper_file,
         "owner_slice": owner_slice,
+        "design_conflict": f.get("design_conflict") is True,
     }
 
 
-def _area_of(f: dict) -> str:
-    return " ".join(str(f.get("area") or "").split()).casefold()
-
-
-def _waits(f: dict) -> bool:
-    return "device" in f or "later" in f
-
-
 def _blocking(found: dict) -> list[dict]:
-    return [f for f in found.get("findings") or [] if f.get("severity") != "P2" and not _waits(f)]
-
-
-def _ruled_out(o: dict, f: dict) -> bool:
-    return f.get("severity") == "P1" and (o.get("rulings") or {}).get(_area_of(f), {}).get("keep") == "build"
+    return [f for f in found.get("findings") or [] if f.get("severity") != "P2" and not waits(f)]
 
 
 def classify_fakes(spec: dict, found: dict) -> tuple[list[dict], list[dict]]:
@@ -147,7 +214,7 @@ def classify_fakes(spec: dict, found: dict) -> tuple[list[dict], list[dict]]:
     active: list[dict] = []
     upstream: list[dict] = []
     for f in _blocking(found):
-        if not f.get("fake") or _ruled_out(o, f):
+        if not f.get("fake") or ruled_out(o, f):
             continue
         file_path = canon(str(f.get("file") or ""))
         if f.get("pinned"):
@@ -171,7 +238,8 @@ def other_blocking_indices(o: dict, found: dict) -> list[int]:
     blocking_ids = {id(f) for f in _blocking(found)}
     return [
         idx for idx, f in enumerate(found.get("findings") or [])
-        if id(f) in blocking_ids and not f.get("fake") and not _ruled_out(o, f)
+        if id(f) in blocking_ids and not ruled_out(o, f)
+        and not (f.get("fake") and (f.get("pinned") or f.get("owner_slice")))
     ]
 
 
@@ -200,6 +268,25 @@ def bump_attempts(current: dict | None, items: list[dict], *, minimum: int = 0) 
     return attempts
 
 
+def _groups(upstream, active):
+    by_owner = {}
+    for item in upstream:
+        by_owner.setdefault(item["owner_slice"], []).append(item)
+    if active:
+        by_owner[None] = active
+    return [{"kind": "upstream" if owner else "repeat", "owner_slice": owner, "items": items}
+            for owner, items in by_owner.items()]
+
+
+def next_stop(shown: dict, stage: str) -> dict | None:
+    if not shown.get("remaining"):
+        return None
+    group, *rest = shown["remaining"]
+    card = {**group, "remaining": rest, "auto_attempted": False,
+            "head": shown["head"], "round": shown["round"], "other_indices": shown["other_indices"]}
+    return {"reason": "fake", "state": stage, "detail": detail_text(group["items"]), "fake_review": card}
+
+
 def plan_review_action(spec: dict, reviews: list[dict], found: dict) -> dict | None:
     """Decide whether blocking `fake` findings auto-return to `tests` or stop with a decision card."""
 
@@ -209,24 +296,23 @@ def plan_review_action(spec: dict, reviews: list[dict], found: dict) -> dict | N
     o = spec["oneshot"]
     others = other_blocking_indices(o, found)
     attempts = dict(o.get("fake_attempts") or {})
-    if not upstream_items and all(int(attempts.get(attempt_key(it), 0)) < MAX_AUTO_FAKE_FIX for it in active_items):
+    attempted = any(int(attempts.get(attempt_key(it), 0)) >= MAX_AUTO_FAKE_FIX for it in active_items)
+    if not upstream_items and not attempted and not any(it["design_conflict"] for it in active_items):
         return {
             "mode": "auto_rewrite",
             "fake_fix": build_fake_fix(found["head"], len(reviews), active_items, others),
             "fake_attempts": bump_attempts(attempts, active_items),
         }
-    items = upstream_items or active_items
-    slices = sorted({it["owner_slice"] for it in upstream_items if it.get("owner_slice")})
+    first, *remaining = _groups(upstream_items, active_items)
     return {
         "mode": "stop",
-        "detail": detail_text(items),
+        "detail": detail_text(first["items"]),
         "fake_review": {
+            **first,
+            "remaining": remaining,
             "head": found["head"],
             "round": len(reviews),
-            "kind": "upstream" if upstream_items else "repeat",
-            "auto_attempted": bool(not upstream_items),
-            "owner_slice": slices[0] if len(slices) == 1 else None,
-            "items": items,
+            "auto_attempted": attempted and not upstream_items,
             "other_indices": others,
         },
     }
@@ -276,9 +362,13 @@ def view_of(spec: dict) -> dict | None:
     data = dict(raw) if isinstance(raw, dict) else reconstruct_legacy(o)
     if not data:
         return None
+    if data["kind"] == "upstream" and not data.get("owner_slice") and data.get("items"):
+        first, *remaining = _groups(data["items"], [])
+        data.update(first, remaining=remaining)
     other = list(data.get("other_indices") or [])
     return {
         **data,
+        "remaining_count": len(data.get("remaining") or []),
         "other_indices": other,
         "has_other_findings": bool(other),
         "other_count": len(other),
@@ -287,7 +377,7 @@ def view_of(spec: dict) -> dict | None:
 
 
 def ruling_key(item: dict) -> tuple[str, str]:
-    area = _area_of(item)
+    area = area_of(item)
     if area:
         return area, str(item.get("area") or area)
     fallback = f"{canon(str(item.get('file') or ''))} {' '.join(sorted(item.get('breaks') or []))}".strip().casefold()
@@ -301,7 +391,9 @@ def tests_prompt(fake_fix: dict) -> str:
     helpers = [str(p) for p in fake_fix.get("helper_files") or [] if p]
     lines = [
         "## Review finding: remove prohibited fake from pinned contract test(s)\n",
-        f"Edit these contract test file(s) so normal happy-path flows call the real external services: {targets or '(see items below)'}.",
+        f"Edit these contract test file(s) so normal happy-path flows use real service evidence: {targets or '(see items below)'}.",
+        "Never initiate a real transaction merely to satisfy a test. If approved evidence or authorization is "
+        "missing, report the contract conflict and ask the owner before proceeding.",
         "Keep a local fault-injection HTTP server only when testing an explicit error or edge response "
         "(such as HTTP 429, empty HTTP 200, CAPTCHA, malformed payload, or timeout) that cannot be forced on a live server.",
     ]

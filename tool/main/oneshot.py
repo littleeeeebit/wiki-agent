@@ -456,6 +456,7 @@ def turned(rid: str | Store, role: str, system: str, text: str, name: str, check
 
     store = rid if isinstance(rid, Store) else run_store(rid)
     retry, where_kept, before, fixing = "", "", "", None
+    refusals = []
     from . import oneshot_switch   # it imports this module
     lead = oneshot_switch.lead(store, role, include_omm=not omm_header.has_header(text))   # the record a model taking over starts from, once (plan 21a)
     if role in KEPT_ROLES:   # a refused spec or design answer is never thrown away: checked again first, with no call
@@ -530,6 +531,7 @@ def turned(rid: str | Store, role: str, system: str, text: str, name: str, check
         ok, got, reason, exc = _checked_answer_detail(final, meta.get("streamed", ""), name, check,
                                                       1 if role in KEPT_ROLES else attempt, schema)
         if not ok:
+            refusals.append(reason)
             where_kept, files = answer_kept(store.folder, f"{owner_cut_name(halt)}refused-{role}-{attempt + 1}",
                                             final, meta.get("streamed", ""), hide)
             if owner_cut_name(halt):   # refused as the owner spoke
@@ -552,7 +554,8 @@ def turned(rid: str | Store, role: str, system: str, text: str, name: str, check
                                  role: {"model": cfg["model"] or str(meta.get("model") or ""), "effort": cfg["effort"]}})
         oneshot_switch.taken(store, role)
         return got
-    store.stop("block", masked(f"`{name}` 블록이 두 번 거부됐다 — {reason}", hide) + where_kept)
+    detail = " → ".join(dict.fromkeys(refusals))
+    store.stop("block", masked(f"`{name}` 블록이 두 번 거부됐다 — {detail}", hide) + where_kept)
     return None
 
 
