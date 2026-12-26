@@ -1396,6 +1396,10 @@ def test_guarded_setup_rechecks_settings_and_binds_one_round(world, monkeypatch)
         assert start(first).status_code == 409 and specs.load("proj", "guarded") == spec
     save(review_model="opus")
     assert first["research"]["source"] == "spec_author" and not Reviewer.made
+    before_switch = setup()
+    chat.chosen("proj", "next", {"model": "sonnet", "effort": "low"})
+    assert start(before_switch).status_code == 409 and specs.load("proj", "guarded") == spec
+    assert setup()["research"]["source"] == "project_settings"
     for change in (dict(review_model="sonnet"), dict(review_model="sonnet", review_effort="low"),
                    dict(research_model={"model": "sonnet", "effort": "high"})):
         old = setup()

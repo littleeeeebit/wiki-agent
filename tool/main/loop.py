@@ -3382,13 +3382,13 @@ def eligible_review(spec):
         raise HTTPException(409, "계획 행 커밋이 아직이다")
 
 
-def research_choice(spec, active, settings, *, locked=False):
+def research_choice(spec, active, settings, *, locked=False, validate=True):
     if chosen := spec.get("research_model"):
         source = "task"
     elif chosen := settings["research_models"].get(spec["repo"]):
         source = "project"
-    elif chosen := handoff.author_of(spec):
-        source = "spec_author"
+    elif assigned := handoff.assigned(spec, validate=validate):
+        return assigned
     elif chosen := ((spec.get("planning") or {}).get("roles") or {}).get("planner"):
         source = "planner"
     elif active.get("researcher_source") not in ("task", "project") and (chosen := active.get("researcher")):
@@ -3406,7 +3406,8 @@ def research_choice(spec, active, settings, *, locked=False):
 def research_basis(spec, config, locked=False):
     active = next((s["active"] for s in (spec.get("recovery") or {}).values()
                    if s.get("active") and s.get("phase") in ("required", "researching")), {})
-    return research_choice(spec, active, config, locked=locked)
+    # Setup validates the selection once, then compares local inputs under the lock.
+    return research_choice(spec, active, config, locked=locked, validate=False)
 
 
 def setup_inputs(spec, config, research):
