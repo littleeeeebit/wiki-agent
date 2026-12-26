@@ -16,9 +16,18 @@ import disk_guard
 import netcap
 from common.build_cache import linked
 from common.file_lock import locked, Pending
+from common.paths import shared_runtime_dir
 
 from . import oneshot_slice
 from .oneshot_design_needs import owed
+
+
+def shared_env(repo):
+    if not repo:
+        return {}
+    folder = shared_runtime_dir(repo)
+    folder.mkdir(parents=True, exist_ok=True)
+    return {"ONESHOT_SHARED_RUNTIME": str(folder)}
 
 
 @contextmanager

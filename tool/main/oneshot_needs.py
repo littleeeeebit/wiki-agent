@@ -241,7 +241,7 @@ def _scoped_spec(spec: dict, path: Path | None = None) -> dict:
     return lane_view(spec, s["id"]) if s else spec
 
 
-def runtime_env(spec: dict, path: Path | None = None) -> dict[str, str]:
+def runtime_env(spec: dict, path: Path | None = None, role: str | None = None) -> dict[str, str]:
     """Resolve executable candidates each launch. Models, services and login still need real checks."""
     spec = _scoped_spec(spec, path)
     o = spec["oneshot"]
@@ -265,6 +265,8 @@ def runtime_env(spec: dict, path: Path | None = None) -> dict[str, str]:
                 paths.append(match)  # Keep venv symlinks intact.
         found[nid] = list(dict.fromkeys(paths))
     result = {"ONESHOT_RUNTIME_TOOLS": json.dumps(found, ensure_ascii=False)} if found else {}
+    if role == "build":
+        result.update(oneshot_runtime.shared_env(spec.get("repo")))
     if spec.get("worktree") and found:
         if paths := oneshot_runtime.paths(tree, o):
             result["ONESHOT_RUNTIME_PATHS"] = json.dumps(paths, ensure_ascii=False)

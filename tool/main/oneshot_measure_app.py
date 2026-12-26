@@ -31,7 +31,7 @@ from urllib.parse import urlsplit
 from common import Veil, masked, process, shell
 from common.host import PROXY
 
-from . import oneshot_build, oneshot_desktop, oneshot_needs, oneshot_spec, oneshot_state
+from . import oneshot_build, oneshot_desktop, oneshot_needs, oneshot_runtime, oneshot_spec, oneshot_state
 from .oneshot_kept import DEV_ENV, spelled, tail
 
 MODE = "ONESHOT_MEASURE"   # `auto`: the server's measurement, no person; `owner`: the owner's, on their screen
@@ -345,7 +345,7 @@ def environment(spec: dict, plan: dict, launch_env: dict, env: dict, mode: str) 
         raise ValueError("개발자 점검 환경 변수는 서버에서 지정합니다.")
     runtime = {k: v for k, v in env.items() if k.upper() in RUNTIME | PROXY}
     merged: dict = {}
-    for part in (runtime, launch_env, {k: v for k, v in env.items() if k.upper() in named}, {MODE: mode}):
+    for part in (runtime, launch_env, {k: v for k, v in env.items() if k.upper() in named}, {MODE: mode, **oneshot_runtime.shared_env(spec.get("repo"))}):
         for name, value in part.items():
             for old in [k for k in merged if k.upper() == name.upper()]:
                 del merged[old]
@@ -429,8 +429,9 @@ def desktop_command(spec, plan, build, root, data_dir, env, mode):
     data = data_dir or root / "data"
     data.mkdir(parents=True, exist_ok=True)
     launch, copy = build["launch"], Path(build["folder"])
-    argv = [str(copy / launch["program"]), *(a.replace(oneshot_desktop.DATA, str(data)) for a in launch["args"])]
-    extra = environment(spec, plan, {k: v.replace(oneshot_desktop.DATA, str(data)) for k, v in launch["env"].items()},
+    shared = oneshot_runtime.shared_env(spec.get("repo"))
+    argv = [str(copy / launch["program"]), *(oneshot_desktop.expand(a, data, shared) for a in launch["args"])]
+    extra = environment(spec, plan, {k: oneshot_desktop.expand(v, data, shared) for k, v in launch["env"].items()},
                         env, mode)
     return data, argv, copy / launch["cwd"], extra
 

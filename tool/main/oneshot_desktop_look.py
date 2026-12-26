@@ -18,7 +18,7 @@ from types import SimpleNamespace
 
 from common import masked
 
-from . import oneshot_desktop, oneshot_look, oneshot_needs, oneshot_spec
+from . import oneshot_desktop, oneshot_look, oneshot_needs, oneshot_runtime, oneshot_spec
 from .oneshot_device import MAX_TAPS, STATES
 
 VIEW = "window"
@@ -173,10 +173,10 @@ class Launches:
         key = f"app{self.n}"
         launch, folder = self.build["launch"], Path(self.build["folder"])
         self.data = data = str(self.look.reserve(f"data{self.n}"))   # this start's `{data}`, for `then` to read
-        argv = [str(folder / launch["program"]), *(a.replace("{data}", data) for a in launch["args"])]
+        argv = [str(folder / launch["program"]), *(oneshot_desktop.expand(a, data, self.given) for a in launch["args"])]
         # The owner's secrets over any spelling of their names the build's launch settings carry.
         secret = {k.upper() for k in self.given}
-        extra = {**{k: v.replace("{data}", data) for k, v in launch["env"].items()
+        extra = {**{k: oneshot_desktop.expand(v, data, self.given) for k, v in launch["env"].items()
                     if k.upper() not in oneshot_desktop.LOOK_ENV and k.upper() not in secret},
                  **self.given, "ONESHOT_SCREEN": sid, "ONESHOT_STATE": state}
         # A step's `baseline`, a report file under `{data}`, is read by the driver just before that step acts.
@@ -245,6 +245,7 @@ def _look(spec: dict, build: dict, folder: Path, stopped, given: dict, hide: dic
         # A look whose app carried secrets keeps only the checked shots it copied: its raw evidence goes with it.
         with desktop_session.look(looks, f"look-{build['identity'][:12]}-{uuid.uuid4().hex[:8]}",
                                   disposable=bool(hide), own=True) as session:
+            given = {**given, **oneshot_runtime.shared_env(spec["repo"])}
             runs = Launches(session, build, size(spec["oneshot"]["profile"]), stopped, given=given)
             found = inspect(runs, spec, folder, session.folder / "evidence", hide) + checks(runs, spec, build)
     except desktop_session.Refused as exc:

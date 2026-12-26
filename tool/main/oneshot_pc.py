@@ -29,7 +29,7 @@ from pydantic import BaseModel
 from common import masked
 
 from . import oneshot, oneshot_desktop, oneshot_desktop_look as desktop_look, oneshot_front_build as front_build, \
-    oneshot_look, oneshot_needs, oneshot_review as review, oneshot_spec, runtime, specs
+    oneshot_look, oneshot_needs, oneshot_review as review, oneshot_runtime, oneshot_spec, runtime, specs
 from .oneshot_profile import kinds_of
 from .query import ROOT
 
@@ -487,6 +487,7 @@ def observe(repo: str, o: dict, stopped, carry: dict | None = None, hide: dict[s
         with desktop_session.look(looks, f"round-{uuid.uuid4().hex[:12]}", disposable=bool(hide)) as session:
             # The last stop check and the resume run under the lock a stop is accepted under: one accepted first
             # always keeps the app from running.
+            carry = {**(carry or {}), **oneshot_runtime.shared_env(repo)}
             runs = desktop_look.Launches(session, build, desktop_look.size(o["profile"]), stopped, shoot=False,
                                          ready=standing, gate=oneshot._lock, given=carry)
             for n, x in enumerate(oneshot_desktop.owner_scripted(o), 1):

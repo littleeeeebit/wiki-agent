@@ -37,7 +37,7 @@ from . import oneshot_omm_triage as triage
 from . import omm_header, oneshot_dev_session
 from . import (connect, oneshot, oneshot_android, oneshot_calls, oneshot_escalate, oneshot_fake, oneshot_gate_failure,
                oneshot_logs, oneshot_lost, oneshot_fix, oneshot_merge, oneshot_needs, oneshot_owner_data,
-               oneshot_pins, oneshot_slice, oneshot_spec, oneshot_storage, oneshot_stop_policy, oneshot_switch,
+               oneshot_pins, oneshot_runtime, oneshot_slice, oneshot_spec, oneshot_storage, oneshot_stop_policy, oneshot_switch,
                oneshot_worktree_env as provision, runtime, specs, work)
 from . import oneshot_measure_plan as measure_plan
 from . import oneshot_measure_scope
@@ -600,7 +600,8 @@ def built_env(spec: dict) -> dict | None:
     kinds, since several kinds' gate builds the Android app on the core; else the server's own. Either has the
     owner's secrets for the outside calls."""
 
-    return oneshot_needs.gate_env(spec, oneshot_android.build_env() if "android" in kinds_of(spec["oneshot"]) else None)
+    env = oneshot_needs.gate_env(spec, oneshot_android.build_env() if "android" in kinds_of(spec["oneshot"]) else None)
+    return {**(os.environ if env is None else env), **oneshot_runtime.shared_env(spec.get("repo"))}
 
 
 def smoke_input_changed(spec: dict, escalation: dict) -> bool:

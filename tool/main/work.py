@@ -636,7 +636,7 @@ def session(path: Path, model: str, effort: str, fast: bool = False, role: str |
     # A oneshot's session carries the owner's secrets, and starts again when they change (`oneshot_needs.agent`).
     secrets, hide = oneshot_needs.agent(spec, path)
     oneshot = (spec or {}).get("oneshot")
-    programs = oneshot_needs.runtime_env(spec, path) if oneshot else {}
+    programs = oneshot_needs.runtime_env(spec, path, role) if oneshot else {}
     env = {**release_repair.unshared(spec).get("env", {}), **programs, **secrets}
     if hide:
         env[SECRETS_HELD] = "1"

@@ -4,12 +4,27 @@ import json
 import os
 from pathlib import Path
 
+from common import is_junction
+
 RESOURCES = Path(__file__).resolve().parents[2]
 PACKAGED = (RESOURCES / "release.json").is_file()
 DATA = Path(os.environ.get("WIKI_DATA_HOME") or (
     Path(os.environ["LOCALAPPDATA"]) / "wiki-agent-data" if PACKAGED else RESOURCES
 )).expanduser().resolve()
 RAW = DATA / "raw"
+ONESHOT_WORK = (Path(os.environ.get("LOCALAPPDATA") or Path.home() / ".local/share") / "wiki-agent-data/oneshot"
+                if DATA == RESOURCES else None)
+
+
+def shared_runtime_dir(repo: str) -> Path:
+    """One repo-scoped slot shared by the server and the standalone build guard."""
+    if not repo or repo in (".", "..") or Path(repo).name != repo:
+        raise ValueError("Invalid shared runtime repository")
+    root = Path(os.environ.get("ONESHOT_RUNTIME_ROOT") or (ONESHOT_WORK or RAW / "oneshot") / "runtime")
+    slot = root.expanduser().absolute() / repo
+    if slot.resolve() != slot or slot.is_symlink() or is_junction(slot):
+        raise ValueError(f"Invalid shared runtime path: {slot}")
+    return slot
 
 
 def release() -> dict:

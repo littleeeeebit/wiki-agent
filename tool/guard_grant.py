@@ -24,7 +24,7 @@ import tempfile
 
 from common import is_junction, layout  # noqa: F401 -- `guard_git.common_dir` reads `layout` from here
 from guard import contained, real_path
-from common.paths import RAW
+from common.paths import RAW, shared_runtime_dir
 
 
 @dataclass
@@ -260,6 +260,7 @@ def grant(cwd: Path, payload: dict) -> Grant | None:
     spec = task_spec(top, gitdir, main)
     roots = [plan_root(top, spec) or top, *temps()]
     if spec.get("oneshot") and os.environ.get("WIKI_AGENT_ROLE") == "build":
+        roots.append(shared_runtime_dir(main.name))
         roots.append(run_folder(main.name) / "measure-app" / "agent")   # where its own launches keep their data
     if payload.get("transcript_path"):
         roots.append(Path(str(payload["transcript_path"])).parent / "memory")

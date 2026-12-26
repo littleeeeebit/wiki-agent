@@ -21,7 +21,7 @@ import owner_data
 from common import masked
 
 from . import (oneshot, oneshot_budget_view, oneshot_build, oneshot_needs, oneshot_owner_data, oneshot_review,
-               oneshot_slice, oneshot_spec, release, specs)
+               oneshot_runtime, oneshot_slice, oneshot_spec, release, specs)
 from .oneshot_kept import cleaned, plain, removed, spelled, strict, written
 from .oneshot_measure import Halted, changes, continue_review, in_lane, measuring, reads
 from .oneshot_measure_plan import RUNTIME_ENV
@@ -143,6 +143,7 @@ def execute(tree, o, raw, entry, halt, env, hide, guards, repo="", profiles=None
         guards["disk"] = why
         halt.flag()
 
+    env = {**env, **oneshot_runtime.shared_env(repo)}
     command = oneshot_build.run_as(entry["command"].replace("{out}", oneshot_build.literal(raw.as_posix())), o, tree)
     caches = disk_guard.shared_cache_roots()
     disk = disk_guard.DiskWatch([tree, raw, *caches], tree, caches, on_trip=tripped)

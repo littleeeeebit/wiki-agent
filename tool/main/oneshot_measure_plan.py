@@ -563,7 +563,7 @@ def checked(value, spec: dict, path: Path) -> dict:
                            if n["env"].upper() in (*DEV_ENV, "ONESHOT_DEV_LOCK_HASH", product.MODE, product.EPISODE, "ONESHOT_EVIDENCE_DIR",
                                                    "ONESHOT_EVIDENCE_HEAD", "ONESHOT_INSPECTION", "ONESHOT_FOCUS_CASES",
                                                    "ONESHOT_CHAPTER_ID", "ONESHOT_STAGE_IN", "ONESHOT_STAGE_OUT",
-                                                   "ONESHOT_STAGE_CACHE_DIR")}):
+                                                   "ONESHOT_STAGE_CACHE_DIR", "ONESHOT_SHARED_RUNTIME")}):
         raise ValueError(f"디자인의 비밀 값 이름 `{reserved[0]}` 는 실측이 스크립트와 프로그램에 넘기는 이름이다 — 디자인에서 "
                          "그 비밀 값의 이름을 바꾼다")
     if desktop and (clash := sorted(({x["env"].upper() for x in inputs} | {n["env"].upper() for _, n in

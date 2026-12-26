@@ -7,9 +7,12 @@ from contextlib import ExitStack
 
 import pytest
 
+import guard_grant
+import owner_data
+
 from common import build_cache, worktree_home
 from common.file_lock import locked
-from main import oneshot_worktree_env as provision
+from main import oneshot_desktop, oneshot_measure_app as product, oneshot_runtime, oneshot_worktree_env as provision
 from main import loop, oneshot_build as build, oneshot_measure, oneshot_spec, oneshot_storage as storage, specs
 from oneshot_fixtures import git, write
 from test_worktrees import create, repo  # noqa: F401
@@ -173,3 +176,40 @@ def test_uv_cache_only_removes_old_unlocked_orphans(tmp_path, monkeypatch):
     assert settings["UV_LINK_MODE"] == "copy"
     assert not (cache / ".tmp-expired").exists()
     assert all((cache / leaf).exists() for leaf in ("archive-v0", "wheels-v1", ".tmp-recent/item"))
+
+def test_shared_runtime_is_repo_scoped_and_separate_from_data(tmp_path, monkeypatch):
+    monkeypatch.setenv("ONESHOT_RUNTIME_ROOT", str(tmp_path / "runtime"))
+    spec = {"repo": "demo", "oneshot": {}}
+    slot = oneshot_runtime.shared_runtime_dir("demo")
+    assert slot == tmp_path / "runtime/demo"
+    old = {"folder": "dist", "program": "app.exe", "args": ["{data}"]}
+    assert oneshot_desktop.run_of(old, "run")["args"] == ["{data}"]
+    launch = oneshot_desktop.run_of(dict(old, args=["{data}", "{runtime}/lib"], env={"LIB": "{runtime}"}), "run")
+    for bad in ("{runtime}/../outside", "{runtime}//outside", "{runtime}/nul", "{runtime}:/evil"):
+        with pytest.raises(ValueError):
+            oneshot_desktop.run_of(dict(old, args=["{data}", bad]), "run")
+    frozen = dict(launch=launch, folder=tmp_path / "dist")
+    for lane in ("first", "second"):
+        data, argv, _, env = product.desktop_command(spec, {"inputs": []}, frozen, tmp_path / lane, None, {}, "auto")
+        assert data == tmp_path / lane / "data"
+        assert argv[1:] == [str(data), str(slot) + "/lib"]
+        assert env["LIB"] == env["ONESHOT_SHARED_RUNTIME"] == str(slot)
+    assert slot.is_dir()
+    assert build.built_env(spec)["ONESHOT_SHARED_RUNTIME"] == str(slot)
+    assert build.oneshot_needs.runtime_env(spec, role="build")["ONESHOT_SHARED_RUNTIME"] == str(slot)
+
+
+def test_shared_runtime_granted_only_for_build(repo, monkeypatch):  # noqa: F811
+    monkeypatch.setenv("ONESHOT_RUNTIME_ROOT", str(repo.parent / "runtime"))
+    write(repo, ".wiki/adapter.toml", "")
+    monkeypatch.setattr(guard_grant, "task_spec", lambda *args: {"oneshot": {"stage": "build"}})
+    slot = str(oneshot_runtime.shared_runtime_dir(repo.name))
+    agent = str(guard_grant.run_folder(repo.name) / "measure-app/agent")
+    data = repo.parent / "runtime" / "private"
+    assert not owner_data.named(f"run {slot}", [repo.parent / repo.name], agent)
+    assert owner_data.named(f"run {slot} {data}", [data], agent)
+    for role in ("review", "build"):
+        monkeypatch.setenv("WIKI_AGENT_ROLE", role)
+        roots = guard_grant.grant(repo, {}).roots
+        assert (slot in roots) == (role == "build")
+        assert str(guard_grant.run_folder(repo.name) / "measure-app/data") not in roots
