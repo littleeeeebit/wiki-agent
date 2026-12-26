@@ -21,6 +21,7 @@ import gate_resources
 from common import errorlog, masked
 
 from .oneshot_chapter_engine import newest
+from .oneshot_storage import RUNNING
 from .oneshot_eval_view import SMOKE_DONE, SMOKE_KEYS, evaluation_view
 from .oneshot_evidence_files import committed as committed
 from .oneshot_evidence_files import MAX_CLIP, MAX_CLIPS, plain, staged, strict, written
@@ -88,7 +89,7 @@ LAUNCHER = frozenset({*DEV_ENV, "ONESHOT_DEV_LOCK_HASH", "ONESHOT_RUNTIME_TOOLS"
     "ONESHOT_LISTEN_RUN", "ONESHOT_LISTEN_HEAD", "ONESHOT_LISTEN_CONTEXT", "ONESHOT_LISTEN_CONTEXT_FILE", "ONESHOT_AGENT_DIR",
     "ONESHOT_LISTEN_PYTHON", "ONESHOT_LISTEN_CONSUMER_MODULE", "ONESHOT_INSPECTION", "ONESHOT_FOCUS_CASES",
     "ONESHOT_CHAPTER_ID", "ONESHOT_STAGE_IN", "ONESHOT_STAGE_OUT", "ONESHOT_STAGE_CACHE_DIR",
-    "ONESHOT_EVIDENCE_DIR", "ONESHOT_EVIDENCE_HEAD", "ONESHOT_EPISODE", "ONESHOT_MEASURE"})
+    "ONESHOT_SHARED_RUNTIME", "ONESHOT_EVIDENCE_DIR", "ONESHOT_EVIDENCE_HEAD", "ONESHOT_EPISODE", "ONESHOT_MEASURE"})
 
 
 def launched(name: str) -> bool:
@@ -397,8 +398,6 @@ SCRIPT_LOG = "oneshot-script-{}.log"   # an episode's measuring-script output in
 
 
 # -- The screen -------------------------------------------------------------------------------------------
-
-RUNNING: dict[str, dict] = {}   # by repository, the record of the measurement its worker launched last
 
 
 def next_step(o: dict, plan=None) -> str:

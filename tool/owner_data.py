@@ -23,6 +23,9 @@ import stat
 import struct
 import subprocess
 import threading
+from contextlib import suppress
+
+from common.paths import shared_runtime_dir
 from ctypes import wintypes as w
 from pathlib import Path
 
@@ -235,6 +238,12 @@ def named(text: str, found: list[Path], agent: str = "") -> list[Path]:
     paths is refused too: a build has no business in AppData."""
 
     lines = [_without_agent(line, agent, found) for line in _bare(text).splitlines()]
+    # The server's approved runtime may also sit under LocalAppData and end in the product name.
+    stage = Path(agent).parent.parent.name
+    if stage.startswith("spec-") and stage[5:]:
+        with suppress(ValueError, OSError):
+            slot = shared_runtime_dir(stage[5:])
+            lines = [_without_agent(line, str(slot), found) for line in lines]
     out = []
     for root in found:
         name = re.compile(_word(root.name))

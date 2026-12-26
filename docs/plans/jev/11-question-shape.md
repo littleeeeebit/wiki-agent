@@ -12,8 +12,7 @@ new on the same labelled cases before anything changes in production (owner,
 Jev's model page
 ([jev-1.13 jaggedness](https://docs.typesafe.ai/model-jaggedness/jev-1.13),
 reviewed 2026-10-02) lists nine failure modes, each with a fix. Read against
-our questions (`tool/main/knowledge.py` `PROMPTS`, `ASK`, `ANALYSIS`;
-`.wiki/laya-insight-jev-usage.md`):
+our questions (`tool/main/knowledge.py` `PROMPTS`, `ASK`, `ANALYSIS`):
 
 | Weak spot (the page's fix) | Our questions |
 | --- | --- |
@@ -29,7 +28,7 @@ it costs:
 - conflict: 49 of 151 negatives uncertain, 2 of 8 positives said no.
 - source: 113 of 192 uncertain.
 - route, useful, coverage, redirect: almost all right. On the labelled
-  coverage gate states (Laya stage 6), Jev scored 0.967, finding 10 of 10
+  coverage gate states, Jev scored 0.967, finding 10 of 10
   covered and 192 of 199 not covered.
 
 ## Changes, one arm each
@@ -51,8 +50,7 @@ reused.
 
 - Paired, old against new, on the same cases, one arm at a time:
   - the labelled calibration split (`eval/jev/calibration.json`, 89 cases);
-  - the labelled coverage gate states (`laya/data/coverage/gate.jsonl`),
-    one state per reserved unit: the 180 questions Laya stage 6 evaluates.
+  - the 180 labelled coverage questions, one state per reserved unit.
     There coverage is asked alone, so B's gate numbers carry part of A's
     change and are a diagnostic;
   - for conflict and source, their labelled cases in the calibration split;

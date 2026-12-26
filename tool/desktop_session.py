@@ -17,6 +17,7 @@ from pathlib import Path
 import native_process
 import owned_job
 from common import is_junction, read_record, write_record
+from common.process_identity import exited
 
 RECORD = "desktop-session.json"
 Refused = owned_job.Refused
@@ -134,23 +135,6 @@ def logon_ended(recorded: dict) -> bool | None:
     if status:
         return None
     return logged_on != recorded["time"]
-
-
-def exited(recorded: dict) -> bool | None:
-    """The process `recorded` names has exited: its handle is signalled, its pid opens nothing, or it opens a
-    process created at another time. `None` when Windows gives no answer, such as access denied."""
-
-    k, _ = native_process._kernel()
-    handle = k.OpenProcess(native_process.QUERY | native_process.SYNCHRONIZE, False, recorded["pid"])
-    if not handle:
-        return True if ctypes.get_last_error() == INVALID_PARAMETER else None
-    try:
-        if k.WaitForSingleObject(handle, 0) == 0:
-            return True
-        now = native_process.identity(recorded["pid"], handle)
-        return None if now is None else not native_process.same(recorded, now)
-    finally:
-        k.CloseHandle(handle)
 
 
 def load(folder: Path) -> dict | None:

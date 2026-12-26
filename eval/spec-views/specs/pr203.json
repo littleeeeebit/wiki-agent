@@ -29,7 +29,7 @@
       "Changing how the rail looks or how its rows are ordered"
     ],
     "done": [
-      "python -m ruff check tool laya",
+      "python -m ruff check tool",
       "A: In web/src/App.tsx, when a task was selected by its `spec:<repo>/<id>` key before /api/worktrees answered, and the worktree list then shows a worktree for that spec, the selection moves to that worktree's path. The screen stays on the task and does not fall back to \"작업 선택\".",
       "A: web/tests/task_browser.py forces /api/specs to answer before /api/worktrees after the reload (for example by holding the worktrees response), clicks the task, and the `머지 ▸` flow at lines 747-773 still passes. With the App.tsx change reverted, that forced ordering makes the test fail.",
       "A: `python web/tests/task_browser.py` passes 3 times in a row",
@@ -88,7 +88,7 @@
       "Changing how the rail looks or how its rows are ordered"
     ],
     "done": [
-      "python -m ruff check tool laya",
+      "python -m ruff check tool",
       "A: In web/src/App.tsx, when a task was selected by its `spec:<repo>/<id>` key before /api/worktrees answered, and the worktree list then shows a worktree for that spec, the selection moves to that worktree's path. The screen stays on the task and does not fall back to \"작업 선택\".",
       "A: web/tests/task_browser.py forces /api/specs to answer before /api/worktrees after the reload (for example by holding the worktrees response), clicks the task, and the `머지 ▸` flow at lines 747-773 still passes. With the App.tsx change reverted, that forced ordering makes the test fail.",
       "A: `python web/tests/task_browser.py` passes 3 times in a row",
@@ -308,7 +308,7 @@
         "status": "confirmed",
         "verify": [
           {
-            "item": "python -m ruff check tool laya",
+            "item": "python -m ruff check tool",
             "expected": "No findings"
           },
           {

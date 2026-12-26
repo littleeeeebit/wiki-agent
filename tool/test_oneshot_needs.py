@@ -399,7 +399,9 @@ def test_every_gate_the_run_runs_has_each_given_secret_and_the_prompts_name_only
     value = f"key-{uuid.uuid4().hex}"
     give("N1", value=value)
     give("N4", value=str(sample))
-    assert build.toolchain(spec()) == {**base, ENV: value} == build.built_env(spec())
+    monkeypatch.setenv("ONESHOT_RUNTIME_ROOT", str(tmp_path / "runtime"))
+    assert build.toolchain(spec()) == {**base, ENV: value}
+    assert build.built_env(spec()) == {**base, ENV: value, "ONESHOT_SHARED_RUNTIME": str(tmp_path / "runtime/budget")}
     server = needs.gate_env(spec(), None)   # the server's own environment, with the secret on top
     assert server[ENV] == value and server.get("PATH") == os.environ.get("PATH")
     oneshot_spec.saved("budget", oneshot={"tests_head": "a" * 40, "gate": "pytest", "contract": ["tests/test_x.py"]})

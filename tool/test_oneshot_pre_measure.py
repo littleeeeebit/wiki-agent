@@ -55,7 +55,9 @@ def declared():
 
 
 @pytest.fixture
-def candidate(world, monkeypatch):  # noqa: F811
+def candidate(world, monkeypatch, tmp_path):  # noqa: F811
+    monkeypatch.setenv("ONESHOT_RUNTIME_ROOT", str(tmp_path / "runtime"))
+    monkeypatch.setenv("ONESHOT_SHARED_RUNTIME", "host-only")
     keys = {needs.name("budget", k): v for k, v in dict(KEYS, OTHER_KEY="unused-project-secret").items()}
     monkeypatch.setattr(pre.release, "secret_read", keys.get)
     monkeypatch.setattr(pre.release, "secret_write", keys.__setitem__)
@@ -419,9 +421,10 @@ def test_report_failure_keeps_exit_and_unverified_files_separate(candidate, monk
 
 @pytest.mark.parametrize("failure", ["false", "missing", "link", "json", "jsonl", "utf8", "exit", "timeout", "exception",
                                      "input_error"])
-def test_failed_runs_keep_partial_masked_evidence(candidate, monkeypatch, failure):
+def test_failed_runs_keep_partial_masked_evidence(candidate, monkeypatch, failure, tmp_path):
     def gate(cmd, tree, halt, *, log, env, idle, **kw):
-        assert idle == 120 and env.keys() - pre.RUNTIME_ENV == KEYS.keys()
+        assert idle == 120 and env.keys() - pre.RUNTIME_ENV == KEYS.keys() | {"ONESHOT_SHARED_RUNTIME"}
+        assert env["ONESHOT_SHARED_RUNTIME"] == str(tmp_path / "runtime/budget")
         secret = env["GEMINI_API_KEY"]
         log.write_text(secret, encoding="utf-8")
         raw = log.parent

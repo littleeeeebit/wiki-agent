@@ -20,7 +20,7 @@ import improvement
 from common import process, within, worktree_home
 from common.paths import RAW
 
-from . import ui_capture, oneshot_look, refactor, refactor_survey, specs, ui_roles, ui_scan, ui_sessions
+from . import oneshot_storage, ui_capture, oneshot_look, refactor, refactor_survey, specs, ui_roles, ui_scan, ui_sessions
 from . import runtime as runtime
 from .chat_attachments import ui_runs
 from .query import ROOT, _lock, current_repo
@@ -275,9 +275,8 @@ def installed(repo: Path, path: Path) -> None:
         if src and dst:
             copy_node_modules(src, dst, repo_root=repo, worktree_root=path)
     for target, kept in targets(repo, path):
-        if not target.exists():
-            with contextlib.suppress(OSError):   # absent, or another worktree holds it: this one builds from scratch
-                kept.rename(target)
+        with contextlib.suppress(OSError):
+            oneshot_storage.transfer(kept, target, False, tree=path, pool=CARGO)
 
 
 def targets(repo: Path, path: Path) -> list[tuple[Path, Path]]:
@@ -295,8 +294,7 @@ def cargo_roots(path: Path) -> list[Path]:
     """The folders of the worktree `path`, relative to it, that hold a tracked `Cargo.lock`; none when the list cannot
     be read."""
 
-    listed = specs.sh(["git", "ls-files", "-z", "--", "Cargo.lock", "*/Cargo.lock"], path, 60)
-    return [Path(p).parent for p in listed.stdout.split("\0") if p] if listed.returncode == 0 else []
+    return oneshot_storage.cargo_roots(specs, path)
 
 
 def kept_out(root: Path) -> str:
@@ -324,10 +322,8 @@ def dropped(repo: Path, path: Path) -> None:
     except (OSError, UnicodeError):
         return
     for target, kept in targets(repo, path) if owned else []:
-        if target.is_dir() and not target.is_symlink() and not kept.exists():
-            kept.parent.mkdir(parents=True, exist_ok=True)
-            with contextlib.suppress(OSError):   # a file still held, or another drive: it goes with the worktree
-                target.rename(kept)
+        if not oneshot_storage.transfer(target, kept, True, tree=path, pool=CARGO):
+            return
     refactor.remove_worktree(repo, path)
 
 

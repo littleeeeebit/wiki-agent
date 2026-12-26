@@ -114,8 +114,8 @@ Trigger: recurrence, rounds 1, 2, 6, 8, 9.
 - URL: verification.toml
 - Retrieved: 2026-12-20
 - Locator: lines 1-6
-- Fragment: round = "python -m ruff check tool laya && python tool/debt.py check"
-local = "python -m ruff check tool laya && python tool/lint.py --check && python tool/debt.py check && python -m pytest tool -n auto -p tool.suite_cost --suite-report=.pytest_cache/wiki-costs.json && python -m pytest laya -n 0 && npm --prefix web run lint && npm --prefix web run build && python web/tests/task_browser.py"
+- Fragment: round = "python -m ruff check tool && python tool/debt.py check"
+local = "python -m ruff check tool && python tool/lint.py --check && python tool/debt.py check && python -m pytest tool -n auto -p tool.suite_cost --suite-report=.pytest_cache/wiki-costs.json && npm --prefix web run lint && npm --prefix web run build && python web/tests/task_browser.py"
 - Applicability: Explains why `tool/lint.py --check` and `pytest` failures only surface after review approval during `finalized()`, where a failure triggers `repair_final()` without `done-report`.
 - Counterevidence: Running the full `local` command during a repair turn is disallowed by `craft/verify-narrow-then-wide`; targeted pre-checks of `ruff`, `tool/lint.py --check`, `tool/debt.py check`, and affected test modules are sufficient to prevent foreseeable `finalized()` failures.
 - Validation: Confirmed when targeted pre-checks pass before committing `## Result` and `finalized()` passes after Round 10 allows without triggering `repair_final()`.
@@ -214,4 +214,4 @@ The next live review and final verification remain unobserved.
 
 ## Unresolved limits
 
-Because this is cycle 2 of 2 (`recovery.py:224-228`), a third F9 recurrence would halt the loop as `exhausted` and require owner intervention. Two external race risks remain outside this PR's worktree control until `tool/main/loop.py` is updated in a separate Review Loop task on `main`: (1) if another PR merges into `origin/main` with a textual conflict against this branch during the short window between the fix turn's `merge-tree` check and `loop.stepped()`/`loop.allowed()`, the running server's `resolve_merge()` will still create a merge commit without requesting `done-report`; and (2) an unrelated failure outside the targeted `oneshot_*`/`loop`/`lint`/`debt` checks during `finalized()` (such as `laya` or `web/tests/task_browser.py`) could still trigger the running server's `repair_final()` without requesting `done-report`.
+Because this is cycle 2 of 2 (`recovery.py:224-228`), a third F9 recurrence would halt the loop as `exhausted` and require owner intervention. Two external race risks remain outside this PR's worktree control until `tool/main/loop.py` is updated in a separate Review Loop task on `main`: (1) if another PR merges into `origin/main` with a textual conflict against this branch during the short window between the fix turn's `merge-tree` check and `loop.stepped()`/`loop.allowed()`, the running server's `resolve_merge()` will still create a merge commit without requesting `done-report`; and (2) an unrelated failure outside the targeted `oneshot_*`/`loop`/`lint`/`debt` checks during `finalized()` (such as `web/tests/task_browser.py`) could still trigger the running server's `repair_final()` without requesting `done-report`.

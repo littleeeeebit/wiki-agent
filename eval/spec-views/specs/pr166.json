@@ -26,12 +26,12 @@
     "out": [
       "Product timeouts and verification criteria: CI failures are fixed in test expectations and fixtures, not by loosening limits",
       "Turning the hook into a security boundary that parses nested shells (bash -c \"...\", eval, subshells) in full",
-      "Changing the already-approved code of #160 (Laya), #162 (PR recovery) and #163 (work rail)",
-      "Real Laya labelling or retraining, restarting the live app, and a local full pytest run",
+      "Changing the already-approved code of #160, #162 (PR recovery) and #163 (work rail)",
+      "Real labelling or retraining, restarting the live app, and a local full pytest run",
       "Rewriting or replacing the #165 final CI evidence"
     ],
     "done": [
-      "python -m ruff check tool laya",
+      "python -m ruff check tool",
       "In a repository with no verify policy, a spec without `base` whose `pr.base` is `dev` gets a `local_required` command whose debt check targets `dev`. An explicit `spec.base` still wins over `pr.base`, and a spec with neither keeps today's default. Each case has a regression test in tool/test_specs.py or tool/test_debt.py that fails before the fix",
       "pytest_output.held_back returns '' for `echo pytest | tail`, `printf 'pytest\\n' | head`, `python script.py pytest | tail`, `command -v pytest | head` and `command -V pytest | tail`",
       "pytest_output.held_back still names the stage for `pytest -q | tail`, `python -m pytest | head`, `py -3 -m pytest | grep x`, `time pytest | tail`, `env A=1 pytest | tail`, `env -i pytest | head`, `timeout 60 pytest | tail`, `timeout -k 5 60 python -m pytest | tail` and `.venv/Scripts/pytest.exe | tail`. `| tee log` and `pip install pytest | tail` are still allowed",
@@ -40,7 +40,7 @@
       "A test with a cancelled question checks at the entry of `run.finish` that the hold key is already free. It fails before the fix every time and passes after. Normal and failed completions still save the transcript, write the summary and send the notice, using the captured run id and repository",
       "Lifecycle and transition tests for query holds pass, as do the normal and failed completion tests",
       "Changed files pass ruff and the debt check, `git diff --check` is clean, and changed files are UTF-8 without BOM",
-      "Full CI (static checks, Laya, web lint/build/browser, Windows pytest) passes on the final commit. Any earlier failed run is kept and linked in the PR, never re-run on the same commit. The PR says which failed paths from earlier runs now pass in that run's JUnit"
+      "Full CI (static checks, web lint/build/browser, Windows pytest) passes on the final commit. Any earlier failed run is kept and linked in the PR, never re-run on the same commit. The PR says which failed paths from earlier runs now pass in that run's JUnit"
     ],
     "grounds": {
       "pages": [
@@ -102,12 +102,12 @@
     "out": [
       "Product timeouts and verification criteria: CI failures are fixed in test expectations and fixtures, not by loosening limits",
       "Turning the hook into a security boundary that parses nested shells (bash -c \"...\", eval, subshells) in full",
-      "Changing the already-approved code of #160 (Laya), #162 (PR recovery) and #163 (work rail)",
-      "Real Laya labelling or retraining, restarting the live app, and a local full pytest run",
+      "Changing the already-approved code of #160, #162 (PR recovery) and #163 (work rail)",
+      "Real labelling or retraining, restarting the live app, and a local full pytest run",
       "Rewriting or replacing the #165 final CI evidence"
     ],
     "done": [
-      "python -m ruff check tool laya",
+      "python -m ruff check tool",
       "In a repository with no verify policy, a spec without `base` whose `pr.base` is `dev` gets a `local_required` command whose debt check targets `dev`. An explicit `spec.base` still wins over `pr.base`, and a spec with neither keeps today's default. Each case has a regression test in tool/test_specs.py or tool/test_debt.py that fails before the fix",
       "pytest_output.held_back returns '' for `echo pytest | tail`, `printf 'pytest\\n' | head`, `python script.py pytest | tail`, `command -v pytest | head` and `command -V pytest | tail`",
       "pytest_output.held_back still names the stage for `pytest -q | tail`, `python -m pytest | head`, `py -3 -m pytest | grep x`, `time pytest | tail`, `env A=1 pytest | tail`, `env -i pytest | head`, `timeout 60 pytest | tail`, `timeout -k 5 60 python -m pytest | tail` and `.venv/Scripts/pytest.exe | tail`. `| tee log` and `pip install pytest | tail` are still allowed",
@@ -116,7 +116,7 @@
       "A test with a cancelled question checks at the entry of `run.finish` that the hold key is already free. It fails before the fix every time and passes after. Normal and failed completions still save the transcript, write the summary and send the notice, using the captured run id and repository",
       "Lifecycle and transition tests for query holds pass, as do the normal and failed completion tests",
       "Changed files pass ruff and the debt check, `git diff --check` is clean, and changed files are UTF-8 without BOM",
-      "Full CI (static checks, Laya, web lint/build/browser, Windows pytest) passes on the final commit. Any earlier failed run is kept and linked in the PR, never re-run on the same commit. The PR says which failed paths from earlier runs now pass in that run's JUnit"
+      "Full CI (static checks, web lint/build/browser, Windows pytest) passes on the final commit. Any earlier failed run is kept and linked in the PR, never re-run on the same commit. The PR says which failed paths from earlier runs now pass in that run's JUnit"
     ],
     "grounds": {
       "pages": [
@@ -170,7 +170,7 @@
         "rejected": "Re-running CI on the old commit until it passes"
       }
     ],
-    "original": "사후 검증 보완: PR base·pytest 훅·취소 완료 경쟁 수정\n\n## 변경 요약\n\nCI 정책이 없는 저장소에서 명세에 base가 없고 연결된 PR만 dev를 가리키면, 최종 debt 검사가 기본 브랜치로 비교하던 누락을 고쳤습니다. 이제 명시적 명세 base, 연결된 PR base 순서를 최종 debt 검사에도 적용합니다.\n\npytest 출력 훅은 실행 파일과 Python의 -m 인자를 확인합니다. echo/printf나 Python 스크립트에 pytest가 인자로 나타나는 경우는 허용하고, 실제 pytest 실행을 tail/head로 보내는 경우는 계속 차단합니다.\n\ntime/env/timeout 옵션 뒤의 실행도 감지하며 command -v/-V 조회는 허용합니다. CI에서 드러난 공용 final 명령 기대값과 번역·TLS fixture도 보완했습니다. 제품 timeout과 검증 기준은 유지했습니다.\n\n취소된 질문의 완료 스트림이 작업 점유 해제보다 먼저 끝나 다음 질문이 잠시 거부될 수 있는 경쟁도 수정했습니다. 대화 기록 저장 시도 후 점유를 먼저 해제하고, 캡처된 실행·저장소 정보로 summary와 완료를 통지합니다.\n\n## 변경 이유\n\n- 이미 머지된 #160~164의 사후 독립 리뷰에서 발견한 base 전달 누락과 훅 오탐을 해결합니다.\n- 기존 #165 최종 CI는 이전 통합 코드의 증거로 보존하고, 이번 변경의 성공 증거와 구분합니다.\n- #160 Laya, #162 PR 복구, #163 작업 레일은 소스와 기존 통합 CI 증거로 승인됐습니다. #161과 #164의 발견 사항은 이 PR에서 해결했습니다. 과거 각 PR이 머지 당시 전체 검증을 통과했다는 의미는 아닙니다.\n\n## 검증\n\n- 수정 전 회귀 검사: base 전달 누락 1건과 문자열 명령 오탐 3건 재현.\n- 수정 후 집중 검사 19개 통과.\n- Claude/Codex 훅·설치 연결, base 선택, 정책 유무 검증을 포함한 관련 검사 66개 통과(20.44초).\n- 변경 파일 ruff, debt 검사, git diff --check 통과. UTF-8 without BOM 확인.\n- 최종 훅 집중 검사 27개 통과. GPT-5.6-Sol 독립 리뷰 6차: 224d136에서 머지 허용, 열린 P0/P1/P2 지적 없음.\n- 최초 최종 CI 39074977983: 정적 검사·Laya·웹 통과, Windows 2005개 통과·8개 실패·14개 건너뜀. 실패 기록을 보존했고 같은 커밋을 재시도하지 않았습니다.\n- 실패 경로 수정 후 집중 검사 12개 통과(48.24초). TLS에 전체 timeout을 다시 주는 변이는 검사에서 거부됐고, 번역 charge에 0.45초 지연을 주입해도 응답 오류 분류 검사가 통과했습니다.\n- 두 번째 최종 CI 39076749110: 정적 검사·Laya·웹 통과, Windows 2012개 통과·1개 실패·14개 건너뜀. 앞선 실패 8건은 모두 통과했고, 취소 완료와 점유 해제 순서의 경쟁 1건이 발견됐습니다.\n- 취소 경쟁은 finish 입구의 점유 여부를 직접 확인해 수정 전 매번 재현했고, 수정 후 수명·전환 검사 38개와 정상/실패 완료 검사 3개가 통과했습니다. 실패한 커밋을 그대로 재시도한 적은 없습니다.\n- 최종 CI: https://github.com/littleeeeebit/wiki-agent/actions/runs/39078172056 — 승인 커밋 224d136, attempt 1에서 전체 통과. Windows 2013개 통과·14개 건너뜀(923.606초), Laya 67개 통과·1개 건너뜀, 정적 검사·웹 lint·빌드·브라우저 통과.\n- 앞선 CI 두 번에서 실패한 9개 경로가 이번 JUnit에서 모두 실제 통과했음을 대조했습니다. 읽기 전용 status도 동일한 최종 증거를 재사용했고 새 검사나 CI를 시작하지 않았습니다.\n\n## 한계\n\n훅은 직접 실행과 일반 래퍼를 대상으로 하며 중첩 셸 전체를 해석하는 보안 경계는 아닙니다. 실제 Laya 라벨링·재학습, 운영 앱 재시작, 로컬 전체 pytest는 수행하지 않았습니다.\n",
+    "original": "사후 검증 보완: PR base·pytest 훅·취소 완료 경쟁 수정\n\n## 변경 요약\n\nCI 정책이 없는 저장소에서 명세에 base가 없고 연결된 PR만 dev를 가리키면, 최종 debt 검사가 기본 브랜치로 비교하던 누락을 고쳤습니다. 이제 명시적 명세 base, 연결된 PR base 순서를 최종 debt 검사에도 적용합니다.\n\npytest 출력 훅은 실행 파일과 Python의 -m 인자를 확인합니다. echo/printf나 Python 스크립트에 pytest가 인자로 나타나는 경우는 허용하고, 실제 pytest 실행을 tail/head로 보내는 경우는 계속 차단합니다.\n\ntime/env/timeout 옵션 뒤의 실행도 감지하며 command -v/-V 조회는 허용합니다. CI에서 드러난 공용 final 명령 기대값과 번역·TLS fixture도 보완했습니다. 제품 timeout과 검증 기준은 유지했습니다.\n\n취소된 질문의 완료 스트림이 작업 점유 해제보다 먼저 끝나 다음 질문이 잠시 거부될 수 있는 경쟁도 수정했습니다. 대화 기록 저장 시도 후 점유를 먼저 해제하고, 캡처된 실행·저장소 정보로 summary와 완료를 통지합니다.\n\n## 변경 이유\n\n- 이미 머지된 #160~164의 사후 독립 리뷰에서 발견한 base 전달 누락과 훅 오탐을 해결합니다.\n- 기존 #165 최종 CI는 이전 통합 코드의 증거로 보존하고, 이번 변경의 성공 증거와 구분합니다.\n- #160, #162 PR 복구, #163 작업 레일은 소스와 기존 통합 CI 증거로 승인됐습니다. #161과 #164의 발견 사항은 이 PR에서 해결했습니다. 과거 각 PR이 머지 당시 전체 검증을 통과했다는 의미는 아닙니다.\n\n## 검증\n\n- 수정 전 회귀 검사: base 전달 누락 1건과 문자열 명령 오탐 3건 재현.\n- 수정 후 집중 검사 19개 통과.\n- Claude/Codex 훅·설치 연결, base 선택, 정책 유무 검증을 포함한 관련 검사 66개 통과(20.44초).\n- 변경 파일 ruff, debt 검사, git diff --check 통과. UTF-8 without BOM 확인.\n- 최종 훅 집중 검사 27개 통과. GPT-5.6-Sol 독립 리뷰 6차: 224d136에서 머지 허용, 열린 P0/P1/P2 지적 없음.\n- 최초 최종 CI 39074977983: 정적 검사·웹 통과, Windows 2005개 통과·8개 실패·14개 건너뜀. 실패 기록을 보존했고 같은 커밋을 재시도하지 않았습니다.\n- 실패 경로 수정 후 집중 검사 12개 통과(48.24초). TLS에 전체 timeout을 다시 주는 변이는 검사에서 거부됐고, 번역 charge에 0.45초 지연을 주입해도 응답 오류 분류 검사가 통과했습니다.\n- 두 번째 최종 CI 39076749110: 정적 검사·웹 통과, Windows 2012개 통과·1개 실패·14개 건너뜀. 앞선 실패 8건은 모두 통과했고, 취소 완료와 점유 해제 순서의 경쟁 1건이 발견됐습니다.\n- 취소 경쟁은 finish 입구의 점유 여부를 직접 확인해 수정 전 매번 재현했고, 수정 후 수명·전환 검사 38개와 정상/실패 완료 검사 3개가 통과했습니다. 실패한 커밋을 그대로 재시도한 적은 없습니다.\n- 최종 CI: https://github.com/littleeeeebit/wiki-agent/actions/runs/39078172056 — 승인 커밋 224d136, attempt 1에서 전체 통과. Windows 2013개 통과·14개 건너뜀(923.606초), 정적 검사·웹 lint·빌드·브라우저 통과.\n- 앞선 CI 두 번에서 실패한 9개 경로가 이번 JUnit에서 모두 실제 통과했음을 대조했습니다. 읽기 전용 status도 동일한 최종 증거를 재사용했고 새 검사나 CI를 시작하지 않았습니다.\n\n## 한계\n\n훅은 직접 실행과 일반 래퍼를 대상으로 하며 중첩 셸 전체를 해석하는 보안 경계는 아닙니다. 실제 라벨링·재학습, 운영 앱 재시작, 로컬 전체 pytest는 수행하지 않았습니다.\n",
     "requirements": [
       {
         "id": "R1",
@@ -319,7 +319,7 @@
         "status": "confirmed",
         "verify": [
           {
-            "item": "python -m ruff check tool laya",
+            "item": "python -m ruff check tool",
             "expected": "No findings"
           },
           {
@@ -348,21 +348,21 @@
         ],
         "verify": [
           {
-            "item": "Full CI (static checks, Laya, web lint/build/browser, Windows pytest) passes on the final commit. Any earlier failed run is kept and linked in the PR, never re-run on the same commit. The PR says which failed paths from earlier runs now pass in that run's JUnit",
+            "item": "Full CI (static checks, web lint/build/browser, Windows pytest) passes on the final commit. Any earlier failed run is kept and linked in the PR, never re-run on the same commit. The PR says which failed paths from earlier runs now pass in that run's JUnit",
             "expected": "Final-commit CI is green on every job; the PR links earlier failed runs and lists the paths that now pass"
           }
         ]
       },
       {
         "id": "R8",
-        "text": "The already-approved code of #160 (Laya), #162 (PR recovery) and #163 (work rail) stays as it is. This task changes only what fixes the #161 and #164 findings and the CI failures.",
+        "text": "The already-approved code of #160, #162 (PR recovery) and #163 (work rail) stays as it is. This task changes only what fixes the #161 and #164 findings and the CI failures.",
         "source": {
           "kind": "original",
           "locator": "Reasons section: #160, #162 and #163 approved; #161 and #164 findings fixed here"
         },
         "status": "assumed",
         "invariants": [
-          "No behaviour change in the Laya, PR recovery or work rail code paths"
+          "No behaviour change in the PR recovery or work rail code paths"
         ]
       }
     ],

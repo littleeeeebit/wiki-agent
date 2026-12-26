@@ -2540,9 +2540,8 @@ def cleared(repo: Path, path: Path) -> str:
             paths = [Path(line[9:]).resolve() for line in trees.stdout.split("\0") if line.startswith("worktree ")]
             if not trees.returncode and paths and path.resolve() not in paths and not path.exists():
                 return "작업트리는 이미 없다"
-            return "작업트리 등록 확인·정리 대기"
         return remove(repo, path, keep_branch=True)
-    except (ValueError, RuntimeError) as exc:
+    except (ValueError, RuntimeError, OSError) as exc:
         return f"작업트리를 지우지 못했다 — {exc}"
     finally:
         release()

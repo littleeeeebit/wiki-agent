@@ -33,6 +33,7 @@ from . import oneshot
 from .oneshot_screens import DEVICE_NAMES, MOCK_PATH
 
 BLOCK = "oneshot-desktop"
+RUNTIME = "{runtime}"
 DATA = "{data}"   # where a look puts the app's data: a fresh folder it owns, per attempt
 INSTALLERS = (".exe", ".msi", ".msix", ".msixbundle")
 ELEVATED = ("requireAdministrator", "highestAvailable")   # a manifest's levels above the caller's own rights
@@ -52,7 +53,7 @@ MAX_SHOWS = 500   # characters in the sentence the critic judges a capture again
 #   hides a second field after it;
 # - a value of letters, digits, spaces and `_-.,;=:+/` alone (no `%`, `\`, `$`, `~`, `@`, `#`, `?`, quote, brace or
 #   control character: nothing expands, escapes, decodes, names a response file or ends a string), naming the
-#   copy by a path relative to `run.cwd`, or `{data}`: no file URI, no drive, no path from a root, no `//`, no `..`
+#   copy by a path relative to `run.cwd`, `{data}` or `{runtime}`: no file URI, no drive, no path from a root, no `//`, no `..`
 #   anywhere and no Windows device name.
 # A URL holds no `,`, `;` or `\`: a browser reads `\` as `/`, so the host it sees may not be the one checked.
 REMOTE = re.compile(r"(?i)(?:[a-z0-9_.-]+=)?((?:https?|wss?)://[!-+\--:<-\[\]-~]+)")
@@ -61,7 +62,7 @@ FORBIDDEN_HOST = re.compile(r"[\x00-\x20#%/:<>?@\[\\\]^|\x7f]")
 PLAIN = set(" _-.,;=:+/")
 # A `:` before anything but a space opens a namespace (`file:`, `shell:`, a drive), and a drive alone is one too.
 OUTSIDE = re.compile(r"(?i):(?=\S)|(?<![a-z0-9])[a-z]:|(?:^|[\s;,=:])/|//|\.\.")
-OWNED_ENV = {"APPDATA", "LOCALAPPDATA", "TEMP", "TMP"}   # the look sets these to its own folders, whatever run says
+OWNED_ENV = {"ONESHOT_SHARED_RUNTIME", "APPDATA", "LOCALAPPDATA", "TEMP", "TMP"}   # the look sets these to its own folders, whatever run says
 LOOK_ENV = {"ONESHOT_SCREEN", "ONESHOT_STATE"}   # the look names the screen and state to open, in any case
 
 
@@ -123,16 +124,22 @@ def _relative(value, where: str) -> str:
 
 
 def _reaches_out(setting: str, name: str = "") -> bool:
-    """Whether a setting may name a place on this PC other than the copy and `{data}` (`OUTSIDE`). `name` is the
+    """Whether a setting may name a place on this PC other than the copy, `{data}` and `{runtime}` (`OUTSIDE`). `name` is the
     variable a value is for, if any: `RUST_LOG`'s may name modules with `::`."""
 
+    if re.search(r"(?<=[^\s=:,;])\{(?:data|runtime)\}|\{(?:data|runtime)\}(?=[^/\s,;])", setting):
+        return True
     if _remote(setting):
-        return False
-    s = setting.replace(DATA, "data")
+        return RUNTIME in setting
+    s = setting.replace(DATA, "data").replace(RUNTIME, "runtime")
     if name.upper() == LOG_FILTER:   # a combining mark continues a Rust identifier and names no path
         s = RUST_PATH.sub("__", "".join(c for c in s if not unicodedata.category(c).startswith("M")))
     return not all(c.isalnum() or c in PLAIN for c in s) or bool(OUTSIDE.search(s)) \
         or any(part.split(".")[0].upper() in DEVICE_NAMES for part in PARTS.split(s))
+
+
+def expand(value, data, env):
+    return value.replace(DATA, str(data)).replace(RUNTIME, env.get("ONESHOT_SHARED_RUNTIME", RUNTIME))
 
 
 def run_of(run, label: str) -> dict:
@@ -168,8 +175,8 @@ def run_of(run, label: str) -> dict:
     named = [*(("", a) for a in out["args"]), *out["env"].items()]
     if outside := [s for name, s in named if _reaches_out(s, name)]:
         raise ValueError(f"`{label}` 의 run 설정 `{outside[0]}` 은 사본 밖을 가리킬 수 있다 — 실행은 얼린 사본과 "
-                         f"`{DATA}` 만 읽는다. 드라이브·UNC·파일 URI·루트부터의 경로·`..`·`%변수%` 없이, run.cwd 기준 "
-                         f"상대 경로나 `{DATA}` 나 원격 URL 로 적는다")
+                         f"`{DATA}`, `{RUNTIME}` 만 읽는다. 드라이브·UNC·파일 URI·루트부터의 경로·`..`·`%변수%` 없이, run.cwd 기준 "
+                         f"상대 경로, `{DATA}`, `{RUNTIME}` 또는 원격 URL 로 적는다")
     return out
 
 

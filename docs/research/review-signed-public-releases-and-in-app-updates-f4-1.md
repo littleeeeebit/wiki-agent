@@ -64,7 +64,7 @@ Trigger: recurrence, rounds 1, 2, 3, 5.
 - URL: verification.toml
 - Retrieved: 2026-12-02
 - Locator: [verification], lines 2–6
-- Fragment: round = "python -m ruff check tool laya"
+- Fragment: round = "python -m ruff check tool"
 - Applicability: Explains the narrow result shown in the reviews' Already run section.
 - Counterevidence: The separate final command covers more checks and does not supply the required native observations.
 - Validation: Read the actual current-head gate entry and check its executed command before crediting it.
@@ -145,7 +145,7 @@ Trigger: recurrence, rounds 1, 2, 3, 5.
 - C2 (interpretation; S2, S11): The browser evidence should pair captured actions with assertion output and identify the actual web/dist served by the test.
 - C3 (source; S3, S4): Local and external review assesses supplied evidence without running registered flows. Cloud requires registered execution and receipts. The runtime evidence obligations remain mandatory.
 - C4 (interpretation; S3, S4, S8): A matching completion report enables inspection. It does not authenticate a result or establish that the artifact under test came from that checkout.
-- C5 (source; S5): The configured round command runs Ruff on tool and laya.
+- C5 (source; S5): The configured round command runs Ruff on tool.
 - C6 (interpretation; S6, S7): The first two files improve specificity and record an impact argument but leave review dependent on implementation-authored reports for the claimed executions.
 - C7 (interpretation; S8, S9): The tracked index improves visibility but binds the focused runs to e0a5b31 and the legacy rehearsal to 217e498c. Its stated comparison does not establish applicability to 70c022e.
 - C8 (interpretation; S4, S9, S11, S12): The simulated browser IPC and older Windows receipt address different parts of acceptance. The waiver removes the specified installer and fresh-install steps while leaving in-scope native behavior to be evidenced.

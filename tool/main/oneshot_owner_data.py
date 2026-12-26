@@ -19,7 +19,7 @@ import owner_data
 import disk_guard
 from common import errorlog, masked, overlaps
 
-from . import oneshot_slice, oneshot_spec, specs
+from . import oneshot_runtime, oneshot_slice, oneshot_spec, specs
 from .query import ROOT
 
 LEFTOVER = "주인 데이터 폴더를 감시하지 못한 구간이 있다 — 확인 후 재개"
@@ -67,8 +67,7 @@ def begin(repo: str, tree: Path, store, token: str, text: str, note: str | None,
     found = owner_data.roots(tree)
     store.put(owner_watch={"turn": token, "started": time.time()})
     watch = owner_data.Watch(found, tree)
-    hf = disk_guard.shared_cache_roots()
-    disk = disk_guard.DiskWatch([tree, store.folder / "measure-app" / "agent", *hf], tree, hf)
+    disk = oneshot_runtime.disk_watch(repo, tree, [store.folder / "measure-app" / "agent"])
     entry = (token, watch, tree, chat, [], disk, run)
 
     def tripped(kind, why):

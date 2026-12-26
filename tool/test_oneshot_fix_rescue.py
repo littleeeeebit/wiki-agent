@@ -12,6 +12,7 @@ from types import SimpleNamespace
 from unittest.mock import patch
 
 import pytest
+from common import worktree_home
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
@@ -1354,14 +1355,14 @@ def test_stale_main_with_hook_sync_and_harvested_decisions_fast_forwards_and_cle
 
     # _drop_worktree removes a merged slice worktree containing only untracked harvested decisions,
     # while still preserving one with real untracked work.
-    wt = ns.repo.parent / "wt-harvest-only"
+    wt = worktree_home(ns.repo) / "wt-harvest-only"
     git(ns.repo, "worktree", "add", "-q", "-b", "oneshot-initial-s2-clean", str(wt), advanced)
     write(wt, ".wiki/decisions/2026-12-23-002-s2.md", decision_body)
     write(wt, ".wiki/.sync", "1798070000")
     assert build._drop_worktree(ns.repo, {"worktree": str(wt)}) == []
     assert not wt.exists()
 
-    wt_dirty = ns.repo.parent / "wt-real-dirty"
+    wt_dirty = worktree_home(ns.repo) / "wt-real-dirty"
     git(ns.repo, "worktree", "add", "-q", "-b", "oneshot-initial-s2-dirty", str(wt_dirty), advanced)
     write(wt_dirty, "uncommitted.py", "keep = 1\n")
     notes = build._drop_worktree(ns.repo, {"worktree": str(wt_dirty)})

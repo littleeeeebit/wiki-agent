@@ -137,7 +137,7 @@ After the fix these pass:
 - The property test above.
 - `test_ordinary_writes_beside_protected_files_stay_allowed`, which covers `rsync a.txt safe/`, `curl -O …/x.txt` at the root, `git checkout -b` followed by a commit, `gh pr checkout`, and `-OutFile safe/out.bin`.
 
-Corpus verdicts under a synthetic grant, compared between `1b4df77` and the fix in a scratch worktree: no entry went from allowed to denied because of this rule. One entry that was already denied (`mv $W/.wiki/laya*.md .wiki/`) gained the protected-file reason. The corpus does not measure one cost: `wget URL`, `split` and `patch` with no target are now refused at the checkout root. They still work from a subdirectory.
+Corpus verdicts under a synthetic grant, compared between `1b4df77` and the fix in a scratch worktree: no entry went from allowed to denied because of this rule. One entry that was already denied (`mv $W/.wiki/sample*.md .wiki/`) gained the protected-file reason. The corpus does not measure one cost: `wget URL`, `split` and `patch` with no target are now refused at the checkout root. They still work from a subdirectory.
 
 ## Unresolved limits
 

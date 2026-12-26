@@ -17,7 +17,7 @@ from pathlib import Path, PurePosixPath
 from common import masked
 from .oneshot_cache_keys import SKIPPED, digest
 
-from . import oneshot_build, oneshot_measure_app as product, oneshot_measure_scope, oneshot_spec, specs
+from . import oneshot_build, oneshot_measure_app as product, oneshot_measure_scope, oneshot_runtime, oneshot_spec, specs
 from .oneshot_eval_view import SMOKE_DONE as DONE, SMOKE_KEYS as LAST_KEYS
 
 import gpu_queue
@@ -170,9 +170,12 @@ def step(path: Path, run, o: dict, env: dict, hide: dict, halt, name: str, comma
     shutil.rmtree(out, ignore_errors=True)
     out.mkdir(parents=True)
     repo, phase, head, resources = scope
+    env = {**env, **oneshot_runtime.shared_env(repo)}
     resources = resources or {}
     fingerprint = gpu_profile.fingerprint(command=command, head=head, cwd=str(path), tree=str(path), env=env,
                                           tools=gpu_profile.tools(o))
+    if repo:
+        places = {"{runtime}": Path(env["ONESHOT_SHARED_RUNTIME"]), **places}
     for place, where in {"{out}": out, **places}.items():
         command = command.replace(place, oneshot_build.literal(where.as_posix()))
     specs.note(run, f"스모크 {name}: 실행한다")

@@ -26,7 +26,7 @@ from pydantic import BaseModel
 from agent import deepseek
 from .agent_session import ChatSession
 from common import masked, swap, worktree_home
-from common.paths import DATA, RAW, RESOURCES
+from common.paths import ONESHOT_WORK, RAW
 from workspace import TASK, create
 
 from . import channels, connect, omm_header, oneshot_android, oneshot_lost, oneshot_slice, prerequisite_review, runtime, specs
@@ -41,8 +41,7 @@ RUNS = RAW / "oneshot"
 PROFILES = RUNS / "profiles"
 # Stage folders, where every turn runs: an unpackaged install keeps `raw/` in the hub checkout, and a turn
 # there read its branch, commits and wiki as the product's own (a manga translator came back as Tauri desktop).
-WORK = (Path(os.environ.get("LOCALAPPDATA") or Path.home() / ".local/share") / "wiki-agent-data/oneshot"
-        if DATA == RESOURCES else None)
+WORK = ONESHOT_WORK
 _stay: set = set()   # names whose move failed in this process; a store may hold the old path, so it stays
 VERSION = 3   # 2: the tests turn declares its runner; 3: the owner picks the stack in S2, not on the card
 BRANCH = "oneshot-initial"   # also the spec id: a valid task name, so the branch and the spec share it
