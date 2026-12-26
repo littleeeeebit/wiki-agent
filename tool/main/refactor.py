@@ -316,16 +316,20 @@ def remove_worktree(repo: Path, path: Path) -> None:
         return   # An open Windows handle or ACL release failure leaves the directory intact for safe retry.
 
 
+def _turn_role(run: dict, role: dict | None, effort: str | None) -> tuple[dict, str]:
+    role = run["role"] if role is None else role
+    return role, (role.get("effort") if effort is None else effort) or ""
+
+
 def turn(w: Worker, run: dict, text: str, system: str, where: Path, images: tuple = (), write: bool = False,
          tools: str = "Read,Glob,Grep", effort: str | None = None, isolated: bool = False,
          git_check: bool = True, session_key: tuple | None = None, role: dict | None = None,
          role_slot: str = "") -> str:
-    role = run["role"] if role is None else role
-    effort = (role.get("effort") if effort is None else effort) or ""
     if session_key is None:
         return _turn(w, run, text, system, where, images, write, tools, effort, isolated, git_check, None, role, role_slot)
     from . import ui_sessions
 
+    role, effort = _turn_role(run, role, effort)
     key = (*session_key, role["model"], effort, hashlib.sha256(system.encode()).hexdigest())
     def factory():
         chat = ChatSession(where, write=False, bypass=False, system=system, model=role["model"] or None,
@@ -350,11 +354,11 @@ def turn(w: Worker, run: dict, text: str, system: str, where: Path, images: tupl
 
 
 def _chat_for_turn(pooled_chat, where: Path, *, write: bool, system: str, role: dict,
-                   effort: str | None, tools: str, isolated: bool):
+                   effort: str, tools: str, isolated: bool):
     if pooled_chat is not None:
         return pooled_chat
     chat = ChatSession(where, write=write, bypass=False, system=system, model=role["model"] or None,
-                       effort=(role["effort"] if effort is None else effort) or None, tools=tools, isolated=isolated)
+                       effort=effort or None, tools=tools, isolated=isolated)
     omm_header.mark_due(chat)
     return chat
 
@@ -375,8 +379,8 @@ def _turn(w: Worker, run: dict, text: str, system: str, where: Path, images: tup
         w.budget.call()
     except Cancelled as exc:
         raise Stop("cancelled") from exc
-    role = run["role"] if role is None else role
-    usage = w.by_role.get(role_slot, {"calls": 0, "tokens": 0})
+    role, effort = _turn_role(run, role, effort)
+    usage = getattr(w, "by_role", {}).get(role_slot, {"calls": 0, "tokens": 0})
     usage["calls"] += 1
 
     def state() -> tuple[str, str]:

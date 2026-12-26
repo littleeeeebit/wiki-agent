@@ -133,7 +133,7 @@ def _escapes_worktree(command: str) -> str | None:
             mode, depth, pnpm = "command", cwd, False
             continue
         if mode == "command" and name in ("cd", "set-location", "sl", "chdir", "push-location", "pushd"):
-            if name.startswith("push"):
+            if name in ("push-location", "pushd"):
                 stack.append(cwd)
             mode = "cd"
             continue
