@@ -349,20 +349,18 @@ def result_picker(run):
     cases = []
     for index, screen in enumerate(ui_candidates.screens_of(run)):
         if script := routes.get(screen["name"], screen).get("ready"):
-            cases.append(f"case 'ui-result-{index}': return (async () => {{\n{script}\n}})();")
+            cases.append(f"case 'ui-result-{index}': window.name = ''; return (async () => {{\n{script}\n}})();")
     if not cases:
         return PICK
     prepare = """
 addEventListener('DOMContentLoaded', async () => {
-  const view = window.name
-  if (!view.startsWith('ui-result-')) return
-  window.name = ''
+  if (!window.name.startsWith('ui-result-')) return
   try {
     %s
-    await guardedReady(async () => { switch (view) { %s } })
+    await guardedReady(async () => { switch (window.name) { %s default: window.name = '' } }, %d)
   } catch { parent.postMessage({type:'ui-ready-failed'}, '*') }
 }, {once:true})
-""" % (ui_capture.HELPERS, "\n".join(cases))
+""" % (ui_capture.HELPERS, "\n".join(cases), ui_improve.READY_MS)
     return PICK + prepare.encode("utf-8")
 
 

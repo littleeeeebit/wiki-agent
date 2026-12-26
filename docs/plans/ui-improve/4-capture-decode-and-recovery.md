@@ -66,7 +66,7 @@
 
 1. 대기 대상 필터:
    - 소스가 없는 이미지(`!i.currentSrc && !i.getAttribute('src') && !i.getAttribute('srcset')`)는 제외한다.
-   - `i.loading === 'lazy'`인 이미지는 레이아웃 박스가 있고 뷰포트와 교차할 때만 포함한다(`i.getClientRects().length > 0 && r.bottom > 0 && r.top < innerHeight && r.right > 0 && r.left < innerWidth`). `display:none`이나 뷰포트 밖 `lazy` 이미지를 기다려 `PAGE_MS` 타임아웃이 나는 사고를 막는다.
+   - `i.loading === 'lazy'`인 이미지는 레이아웃 박스가 있고 뷰포트와 교차할 때만 포함한다(`i.getClientRects().length > 0 && (r.top >= 0 ? r.top < innerHeight : r.bottom > 0) && (r.left >= 0 ? r.left < innerWidth : r.right > 0)`). `display:none`이나 뷰포트 밖 `lazy` 이미지를 기다려 `PAGE_MS` 타임아웃이 나는 사고를 막는다.
    - `i.loading !== 'lazy'`(eager)는 소스가 있으면 기존처럼 포함한다.
 2. 개별 이미지 대기 `waitImage(i)`:
    - `load`·`error` 리스너를 먼저 등록한 뒤 `if (i.complete) finish()`로 확인해 리스너 등록 직전 완료 레이스를 없앤다.
@@ -76,11 +76,12 @@
 ### 4.3 `$ui.imagesReady`, 비파괴적 `decode()` 가드, `PROFILE_PROMPT` (`ui_capture.py`, `ui_live.py`, `ui_profile.py`)
 
 1. <code>$ui.imagesReady(selector = 'img', ms = 15000)</code> (`ui_capture.HELPERS`):
-   - `selector`에 매칭된 이미지 중 소스가 있고 eager이거나 뷰포트 근처(`rect.width > 0 && rect.height > 0 && rect.bottom > 0 && rect.top < innerHeight`)인 이미지를 대상으로, 각 이미지가 `complete`가 될 때까지(`load`/`error` + `isConnected` 감시, 전체 `ms` 데드라인 적용) 기다린다.
+   - `selector`에 매칭된 이미지 중 소스가 없는 요소는 제외한다. eager 이미지와 4.2절의 `inViewport(i)` 조건을 만족하는 lazy 이미지가 `complete`가 될 때까지(`load`/`error` + `isConnected` 감시, 전체 `ms` 데드라인 적용) 기다린다.
    - 완료 후 `naturalWidth === 0`이면 `new Error('Image failed to load: ' + (img.getAttribute('src') || img.currentSrc || selector))`로 명시적 실패를 던진다(깨진 이미지 은폐 금지).
    - `naturalWidth > 0`인 이미지마다 `await img.decode()`를 실행한다.
 2. `ready` 실행 구간 한정 비파괴적 `HTMLImageElement.prototype.decode` 가드 (`ui_capture.py` 공유 JS 헬퍼, `ui_capture.readied()`와 `ui_live.result_picker()` 양쪽에서 사용):
-   - 실행 방식: `ready` 본문 실행 직전 `orig = HTMLImageElement.prototype.decode`를 감싸고 `try { ... } finally { HTMLImageElement.prototype.decode = orig; }`로 반드시 원복한다(단, `ui_live.result_picker()`도 동일 패턴 사용).
+   - 첫 호출이 `HTMLImageElement.prototype.decode`를 감싸고 마지막 호출의 `finally`가 원본을 복원한다. 각 호출은 종료 시 자신의 대기 타이머와 리스너를 정리한다.
+   - `ui_live.result_picker()`는 `ui_improve.READY_MS` 안에 준비가 끝나지 않으면 가드를 정리한 뒤 부모에 `ui-ready-failed`를 보낸다.
    - 동작 조건:
      - `this.loading !== 'lazy' || this.complete || !this.isConnected || (!this.currentSrc && !this.getAttribute('src') && !this.getAttribute('srcset'))`이면 **즉시 `orig.call(this)`로 위임**한다.
      - 오직 `loading="lazy"`이면서 아직 로드 미완료(`!this.complete`)이고 DOM에 연결된 소스 보유 이미지일 때만, `load` 또는 `error` 이벤트(또는 `this.complete || !this.isConnected` 폴링 안전망)까지 기다린 뒤 **반드시 `orig.call(this)`를 호출해 반환**한다.
@@ -95,6 +96,7 @@
 ### 4.4 실패 시 이미지 진단 첨부 (`tool/main/ui_capture.py`)
 
 - `readied()`의 `failed()`에서 예외가 발생했을 때(타임아웃 포함) 페이지가 살아 있으면 최대 3개의 미완료·깨진 `<img>`(`!i.complete || i.naturalWidth === 0`이면서 소스가 있는 요소)를 읽기 전용으로 조회한다(`try/except Exception`으로 네비게이션 파괴 방어).
+- 뷰포트 안에서 깨진 이미지, 뷰포트 안에서 로딩 중인 이미지, 그 밖의 깨진 이미지, 나머지 순서로 상위 3개를 고른다.
 - 형식: `f"이미지 미완료 · {diagnostic(src)[:160]} (loading={loading}, complete={complete}, {nw}x{nh}, {pos})"` (`pos`는 `in-view` / `offscreen` / `hidden`).
 - 기존 `details` 목록 뒤에 중복 제거 후 합쳐 `context`에 붙인다. 미완료 이미지가 없는 일반 실패에는 아무 문구도 추가하지 않아 기존 테스트·로그 계약을 유지한다.
 
@@ -104,6 +106,7 @@
 - 기존 조건(`id`, `origin`, `preview_base`, `previews.fault`, `cards`, `pictures`, `sparse_content`, `profile_shape`)에 더해 아래 중 하나라도 해당하면 재사용하지 않는다:
   1. `(old.get("stopped") or {}).get("reason") in ("ready", "app")`
   2. `old.get("diagnosis")` 안의 어떤 화면·폭 `part`라도 `isinstance(part, dict) and part.get("fault")`가 참인 경우.
+  3. `diagnosis_failed`가 참인 경우. 촬영 실패 시 이 값을 기록하고 이전 버전의 실패 기록도 재개 전에 보존한다. 취소하거나 설정으로 돌아가도 유지하고, 프로필을 수정해 다시 미리 보거나 촬영에 성공하면 해제한다.
 - 최신 런이 `shoot`에서 멈췄더라도 같은 `base`의 이전 정상 완료 런이 있으면 그 런으로 폴백하고, 모두 불합격이면 새로 `profile`을 탐색한다.
 
 ### 4.6 `shoot` / `critique` 중단 시 `confirm` 복귀 및 `ready` 수정 UX (`tool/main/ui_steps.py`, `web/src/components/UiImprove.tsx`)
@@ -126,9 +129,9 @@
 ## 5. 일괄 구현 시 주의할 함정 가이드
 
 1. `ui_mocks.install()` 기본값 유지: `fixture: bool = True` 기본값을 생략하면 `test_ui_preview.py`의 직접 호출 테스트가 깨진다. `setup_app()`과 `captured()`에서만 명시적으로 `fixture=ui_mocks.uses_fixture(...)`를 넘긴다.
-2. `settled()`의 `display:none` `lazy` 이미지 교착 방지: `getBoundingClientRect().top < innerHeight`만 검사하면 `display:none` 요소(`top === 0`)가 통과해 `load` 이벤트를 영원히 기다린다. 반드시 `getClientRects().length > 0` 및 `bottom > 0 && right > 0` 교차 검사를 넣는다.
+2. `settled()`의 `display:none` `lazy` 이미지 교착 방지: `getBoundingClientRect().top < innerHeight`만 검사하면 `display:none` 요소(`top === 0`)가 통과해 `load` 이벤트를 영원히 기다린다. 4.2절의 두 축 교차 검사를 사용한다. 아직 크기가 0인 이미지도 뷰포트 상단이나 왼쪽 경계에 있으면 기다린다.
 3. `decode()` 가드와 깨진 이미지 회귀 방지: 가드는 반드시 `load`/`error` 후 `orig.call(this)`를 호출해야 하며 에러를 절대 `catch`해 삼키지 않는다. 404/손상 바이트/빈 200 이미지에 대한 실브라우저 회귀 테스트로 이를 증명한다.
-4. `decode()` 가드 원복 및 동시 호출: `ready` 종료 시 `finally`에서 반드시 `HTMLImageElement.prototype.decode = orig`로 복원한다. 가드 함수 내부는 `this` 기준으로 동작해 `Promise.all(imgs.map(i => i.decode()))` 병렬 호출에도 안전해야 한다.
+4. `decode()` 가드 원복 및 동시 호출: 마지막 `ready` 종료 시 `finally`에서 반드시 `HTMLImageElement.prototype.decode = orig`로 복원한다. 가드 함수 내부는 `this` 기준으로 동작해 `Promise.all(imgs.map(i => i.decode()))` 병렬 호출에도 안전해야 한다.
 5. `back()` 상태 정합성: `shoot`/`critique`(`stopped`) → `confirm` 복귀 시 `state="waiting"`, `stopped=None`, `diagnosis_base=None` 중 하나라도 빠지면 `Pick` 버튼이 비활성화되거나 `repreview`/`confirm`이 409를 반환하거나 낡은 체크포인트가 오재사용된다.
 6. `ui_improve.py` 복잡도 및 순환 import: `taken()`을 건드리지 않고, `profiled()`는 `_reusable_profile()`로 추출한다. `ui_mocks.py`는 하위 리프 모듈을 유지한다.
 7. `web` 빌드·브라우저 테스트 동기화: `UiImprove.tsx` 수정 후 `npm --prefix web run lint`, `npm --prefix web run build`를 실행한 뒤 `web/tests/ui_repair_browser.py`를 돌린다(빌드 전에는 브라우저 테스트가 구 `dist`를 본다).

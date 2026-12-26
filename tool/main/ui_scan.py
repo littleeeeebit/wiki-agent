@@ -123,7 +123,8 @@ def served(w, path: Path, command: str, data: Path, profile=None):
 IMAGE_WAIT = """
 const hasSource = i => i.currentSrc || i.getAttribute('src') || i.getAttribute('srcset');
 const inViewport = (i, r = i.getBoundingClientRect()) =>
-  i.getClientRects().length > 0 && r.bottom > 0 && r.top < innerHeight && r.right > 0 && r.left < innerWidth;
+  i.getClientRects().length > 0 && (r.top >= 0 ? r.top < innerHeight : r.bottom > 0) &&
+  (r.left >= 0 ? r.left < innerWidth : r.right > 0);
 const loaded = (i, signal) => new Promise(resolve => {
   function finish() {
     clearInterval(poll);

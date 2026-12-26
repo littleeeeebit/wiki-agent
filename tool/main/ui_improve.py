@@ -581,10 +581,16 @@ def _diagnosis(w: Worker, run: dict, path: Path, take=None) -> tuple[list, dict]
 
 def shot(w: Worker, run: dict) -> dict:
     """Bind reuse to the build that actually started, including any rebuild during launch."""
-    path, profile = checkout(w, run), run["profile"]
-    with opened(w, path, profile) as take:
-        screens, kept = _diagnosis(w, run, path, take)
-    improvement.atomic(folder_of(w.repo.name, w.rid) / "kept.json", kept)
+    try:
+        path, profile = checkout(w, run), run["profile"]
+        with opened(w, path, profile) as take:
+            screens, kept = _diagnosis(w, run, path, take)
+        improvement.atomic(folder_of(w.repo.name, w.rid) / "kept.json", kept)
+    except Exception as exc:
+        failed = isinstance(exc, refactor.Stop) and exc.reason in ("ready", "app")
+        if not w.halt.is_set() and (failed or diagnosis_failed(load(w.repo.name, w.rid) or run)):
+            w.note(diagnosis_failed=True)
+        raise
     return w.note(screens=screens, phase="critique", diagnosis_failed=None)
 
 
@@ -818,8 +824,10 @@ def resume(rid: str) -> dict:
         run = mine(repo, rid)
         if run["state"] == "stopped" and run["phase"] in ASKED:   # no worker: the question again
             return update(repo.name, rid, state="waiting", stopped=None)
-    if run["state"] != "stopped" or run["phase"] not in PHASES:
-        raise HTTPException(409, "멈춘 진단만 잇는다")
+        if run["state"] != "stopped" or run["phase"] not in PHASES:
+            raise HTTPException(409, "멈춘 진단만 잇는다")
+        if run["phase"] == "shoot" and not run.get("diagnosis_failed") and diagnosis_failed(run):
+            run = update(repo.name, rid, diagnosis_failed=True)
     launch(repo, run)
     return load(repo.name, rid)
 

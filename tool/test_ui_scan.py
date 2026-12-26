@@ -139,6 +139,47 @@ def test_profile_reuse_skips_failed_diagnoses(survey, failure):
         ask.assert_called_once()
 
 
+@pytest.mark.parametrize("reason", ["app", "ready", "broken"])
+def test_cancelled_resume_cannot_reuse_failed_shoot(survey, monkeypatch, reason):
+    w, record = survey
+    monkeypatch.setattr(ui, "current_repo", lambda: w.repo)
+    monkeypatch.setattr(ui, "checkout", lambda *_: w.repo)
+    monkeypatch.setattr(ui, "launched", lambda *_: contextlib.nullcontext((Mock(), "http://local")))
+    monkeypatch.setattr(ui, "removed", Mock())
+    w.note(state="running", phase="shoot", profile=record["proposed"], preview_base=record["base"],
+           previews={"screens": [{"pictures": {"1920": "picture.png"}}]})
+    # Launch failures have no checkpoint. A capture fault is persisted before shot catches it.
+    with patch.object(ui, "captured" if reason == "broken" else "opened", side_effect=refactor.Stop(reason, "failed")):
+        refactor.drive(w)
+    failed = ui.load(w.repo.name, w.rid)
+    assert failed["stopped"]["reason"] == reason and failed["diagnosis_failed"]
+
+    # A legacy failure must survive launch clearing stopped and taken replacing the faulty part.
+    w.note(diagnosis_failed=None)
+    started = threading.Event()
+
+    def interrupted(*args, halt):
+        started.set()
+        halt.wait(5)
+        raise refactor.Stop("cancelled")
+
+    monkeypatch.setattr(ui, "captured", interrupted)
+    ui.resume(w.rid)
+    assert started.wait(5)
+    worker = ui._workers[w.repo.name, w.rid]
+    ui.cancel(w.rid)
+    worker.thread.join(5)
+    assert not worker.thread.is_alive()
+    saved = ui.load(w.repo.name, w.rid)
+    assert saved["stopped"]["reason"] == "cancelled" and saved["diagnosis_failed"]
+    assert not ui.diagnosis_failed({**saved, "diagnosis_failed": None})
+    current = {**record, "id": "survey-02", "created": 1}
+    ui.improvement.atomic(ui.file_of(w.repo.name, current["id"]), current)
+    with patch.object(ui, "asked", return_value=current["proposed"]) as ask:
+        ui.profiled(ui.Worker(w.repo, current), current)
+        ask.assert_called_once()
+
+
 def test_back_preserves_failure_until_edited_and_previewed(survey, monkeypatch):
     w, record = survey
     profile = record["proposed"]

@@ -114,23 +114,21 @@ def _boot_failed(page, scripts, pending):
 
 
 SETUP_MS = 60_000
-HELPERS = IMAGE_WAIT + """
-async function guardedReady(run) {
-  const controller = new AbortController();
-  const proto = HTMLImageElement.prototype;
+HELPERS = """const guardedReady = (() => {""" + IMAGE_WAIT + """
+// Separate injections in one frame must share the outermost patch.
+const guard = Symbol.for('ui.capture.decode');
+function install(proto) {
   const orig = proto.decode;
+  const controllers = new Set();
   function decode() {
-    if (this.loading !== 'lazy' || this.complete || !this.isConnected || !hasSource(this))
+    if (!controllers.size || this.loading !== 'lazy' || this.complete || !this.isConnected || !hasSource(this))
       return orig.call(this);
-    return loaded(this, controller.signal).then(() => orig.call(this));
+    const current = [...controllers].at(-1);
+    return loaded(this, current.signal).then(() => orig.call(this));
   }
+  decode[guard] = {orig, controllers};
   proto.decode = decode;
-  try {
-    return await run();
-  } finally {
-    proto.decode = orig;
-    controller.abort();
-  }
+  return decode[guard];
 }
 
 globalThis.$ui = Object.freeze({
@@ -151,12 +149,8 @@ globalThis.$ui = Object.freeze({
     } finally { clearTimeout(timer); }
   },
   async imagesReady(selector = 'img', ms = 15000) {
-    const images = [...document.querySelectorAll(selector)].filter(i => {
-      if (!(i instanceof HTMLImageElement) || !hasSource(i)) return false;
-      if (i.loading !== 'lazy') return true;
-      const r = i.getBoundingClientRect();
-      return r.width > 0 && r.height > 0 && inViewport(i, r);
-    });
+    const images = [...document.querySelectorAll(selector)].filter(i =>
+      i instanceof HTMLImageElement && hasSource(i) && (i.loading !== 'lazy' || inViewport(i)));
     const controller = new AbortController();
     let timer;
     try {
@@ -192,6 +186,27 @@ globalThis.$ui = Object.freeze({
     for (const type of ['input', 'change']) el.dispatchEvent(new Event(type, {bubbles: true}));
   }
 });
+
+return async (run, ms) => {
+  const proto = HTMLImageElement.prototype;
+  const {orig, controllers} = proto.decode[guard] || install(proto);
+  const controller = new AbortController();
+  controllers.add(controller);
+  let timer;
+  try {
+    if (ms === undefined) return await run();
+    const deadline = new Promise((_, reject) => {
+      timer = setTimeout(() => reject(new Error('ready timed out')), ms);
+    });
+    return await Promise.race([run(), deadline]);
+  } finally {
+    clearTimeout(timer);
+    controllers.delete(controller);
+    if (!controllers.size) proto.decode = orig;
+    controller.abort();
+  }
+};
+})();
 """
 
 
@@ -275,15 +290,14 @@ def _pending_data(pending):
 def _unfinished_images(page):
     # A non-yielding ready script can also block evaluate. Keep this probe bounded.
     try:
-        images = page.wait_for_function("""() => [...document.images]
-          .filter(i => (!i.complete || !i.naturalWidth) && (i.currentSrc || i.getAttribute('src') || i.getAttribute('srcset')))
-          .slice(0, 3).map(i => {
-            const r = i.getBoundingClientRect();
-            const pos = !i.getClientRects().length ? 'hidden' :
-              r.bottom > 0 && r.top < innerHeight && r.right > 0 && r.left < innerWidth ? 'in-view' : 'offscreen';
-            return [i.getAttribute('src') || i.currentSrc || i.getAttribute('srcset'), i.loading,
-                    String(i.complete), i.naturalWidth, i.naturalHeight, pos];
-          })""", timeout=500).json_value()
+        images = page.wait_for_function("""() => {""" + IMAGE_WAIT + """
+          return [...document.images].filter(i => hasSource(i) && (!i.complete || !i.naturalWidth)).map(i => {
+            const pos = !i.getClientRects().length ? 'hidden' : inViewport(i) ? 'in-view' : 'offscreen';
+            const rank = (pos === 'in-view' ? 0 : 2) + (i.complete ? 0 : 1);
+            const src = i.getAttribute('src') || i.currentSrc || i.getAttribute('srcset');
+            return {rank, data: [src, i.loading, String(i.complete), i.naturalWidth, i.naturalHeight, pos]};
+          }).sort((a, b) => a.rank - b.rank).slice(0, 3).map(item => item.data);
+        }""", timeout=500).json_value()
         return [f"이미지 미완료 · {diagnostic(src)[:160]} (loading={loading}, complete={complete}, {nw}x{nh}, {pos})"
                 for src, loading, complete, nw, nh, pos in images]
     except Exception:  # Navigation can destroy the execution context.
@@ -323,10 +337,12 @@ def readied(page, route: dict, errors=(), start: int = 0, pending=None, failures
     outcome = None
     try:
         page.evaluate(f"""() => {{ window.__uiReady = null; {HELPERS}
-          const stopped = new Promise(resolve => {{ window.__uiStopReady = resolve }});
-          setTimeout(() => guardedReady(() => Promise.race([stopped, (async () => {{\n{route['ready']}\n}})()]))
-            .then(() => {{ window.__uiReady = true }}, e => {{ window.__uiReady = String(e && e.message || e) }})
-            .finally(() => {{ delete window.__uiStopReady }}), 0);
+          (run => {{
+            const stopped = new Promise(resolve => {{ window.__uiStopReady = resolve }});
+            setTimeout(() => guardedReady(() => Promise.race([stopped, run()]))
+              .then(() => {{ window.__uiReady = true }}, e => {{ window.__uiReady = String(e && e.message || e) }})
+              .finally(() => {{ delete window.__uiStopReady }}), 0);
+          }})(async () => {{\n{route['ready']}\n}});
         }}""")
         # Only an outstanding data request earns more time. Never wait for network silence.
         began = time.monotonic()

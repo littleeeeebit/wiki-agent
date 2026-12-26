@@ -297,6 +297,67 @@ def test_settled_waits_for_visible_lazy_images(image_page, monkeypatch):
     assert not page.evaluate("document.images[2].complete")
 
 
+@pytest.mark.parametrize("style", ["width:100%;height:auto", ""])
+def test_images_ready_includes_unsized_lazy_images(image_page, style):
+    page = image_page
+    script = f"""
+        document.body.innerHTML = '<img style="{style}" loading="lazy" src="/ok">';
+        await $ui.imagesReady();
+        if (!document.images[0].complete || !document.images[0].naturalWidth) throw Error('returned early');
+    """
+    ui_capture.readied(page, {**HOME, "ready": script})
+    with pytest.raises(refactor.Stop) as stop:
+        ui_capture.readied(page, {**HOME, "ready": script.replace("/ok", "/404")})
+    assert stop.value.reason == "ready" and "Image failed to load: /404" in stop.value.detail
+
+
+def test_zero_size_lazy_image_at_viewport_origin(image_page):
+    page = image_page
+    mount = """
+        document.body.style.margin = '0';
+        document.body.innerHTML = '<img loading="lazy" src="/ok">';
+        const {top, left, bottom, right} = document.images[0].getBoundingClientRect();
+        if (top || left || bottom || right) throw Error('expected a zero-size image at the origin');
+    """
+    page.evaluate("() => {" + mount + "}")
+    ui_scan.settled(page)
+    assert page.evaluate("document.images[0].complete && document.images[0].naturalWidth === 32")
+    script = mount.replace("/ok", "/ok?again") + """
+        await $ui.imagesReady();
+        if (!document.images[0].complete || !document.images[0].naturalWidth) throw Error('returned early');
+    """
+    ui_capture.readied(page, {**HOME, "ready": script})
+
+
+def test_ready_helpers_are_private_and_overlapping_guards_restore_once(image_page):
+    page = image_page
+    script = """
+        loaded = 1; stopped = true; hasSource = 2; inViewport = 3;
+        window.patched = HTMLImageElement.prototype.decode;
+        window.innerDone = guardedReady(() => new Promise(resolve => { window.finishInner = resolve }));
+    """
+    ui_capture.readied(page, {**HOME, "ready": script})
+    assert page.evaluate("[loaded, stopped, hasSource, inViewport]") == [1, True, 2, 3]
+    assert page.evaluate("patched !== originalDecode && HTMLImageElement.prototype.decode === patched")
+    page.evaluate("() => { finishInner(); return innerDone }")
+    assert page.evaluate("HTMLImageElement.prototype.decode === originalDecode")
+
+
+def test_visible_broken_image_outranks_deferred_images(image_page):
+    script = """
+        document.body.innerHTML =
+          '<img loading="lazy" style="display:none" src="/hidden">'.repeat(2) +
+          '<img loading="lazy" style="position:absolute;top:50000px" src="/far">'.repeat(2) +
+          '<img loading="lazy" id="visible" src="/404?token=private">';
+        await $ui.imagesReady('#visible');
+    """
+    with pytest.raises(refactor.Stop) as stop:
+        ui_capture.readied(image_page, {**HOME, "ready": script})
+    images = ui_capture._unfinished_images(image_page)
+    assert len(images) == 3 and "/404 (loading=lazy, complete=true, 0x0, in-view)" in images[0]
+    assert images[0] in stop.value.detail and "private" not in stop.value.detail
+
+
 def test_ready_guards_parallel_decode_and_images_ready(image_page):
     page = image_page
     script = IMAGES + "await Promise.all([...document.images].slice(0,2).map(i => i.decode()))"
@@ -331,17 +392,19 @@ def test_images_ready_bounds_decode_and_ignores_detached_images(image_page):
     assert stop.value.reason == "ready" and "imagesReady timed out" in stop.value.detail
 
 
+OFFSCREEN_DECODE = IMAGES + """
+    const offscreen = document.images[2];
+    const remove = offscreen.removeEventListener.bind(offscreen);
+    window.removed = [];
+    offscreen.removeEventListener = (type, fn) => { removed.push(type); remove(type, fn) };
+    await offscreen.decode();
+"""
+
+
 def test_ready_timeout_restores_decode_and_reports_unfinished_images(image_page):
     page = image_page
-    script = IMAGES + """
-        const offscreen = document.images[2];
-        const remove = offscreen.removeEventListener.bind(offscreen);
-        window.removed = [];
-        offscreen.removeEventListener = (type, fn) => { removed.push(type); remove(type, fn) };
-        await offscreen.decode();
-    """
     with pytest.raises(refactor.Stop) as stop:
-        ui_capture.readied(page, {**HOME, "ready": script}, timeout=600)
+        ui_capture.readied(page, {**HOME, "ready": OFFSCREEN_DECODE}, timeout=600)
     assert page.evaluate("window.removed") == ["load", "error"]
     assert "/far (loading=lazy, complete=false, 0x0, offscreen)" in stop.value.detail
     assert "/hidden (loading=lazy, complete=false, 0x0, hidden)" in stop.value.detail
@@ -362,16 +425,27 @@ def test_decode_rejects_broken_lazy_images_with_masked_diagnostics(image_page):
             assert page.evaluate("HTMLImageElement.prototype.decode === originalDecode")
 
 
-def test_live_picker_guards_lazy_decode(image_page):
-    page = image_page
-    route = {**HOME, "ready": IMAGES + "await document.images[0].decode(); window.prepared = true"}
+def _load_picker(page, script):
+    route = {**HOME, "ready": script}
     picker = ui_live.result_picker({"profile": {"routes": [route]}, "screens": [HOME], "candidates": {"screens": ["Home"]}})
     page.add_init_script("""window.name = 'ui-result-0';
         addEventListener('message', e => { if (e.data.type === 'ui-ready-failed') window.failed = true });
     """ + picker.decode())
     page.reload()
     page.wait_for_function("window.prepared || window.failed", timeout=3000)
+
+
+def test_live_picker_guards_lazy_decode(image_page):
+    page = image_page
+    _load_picker(page, IMAGES + "await document.images[0].decode(); window.prepared = true")
     assert page.evaluate("window.prepared && !window.failed && HTMLImageElement.prototype.decode === originalDecode")
+
+
+def test_live_picker_releases_offscreen_decode_on_timeout(image_page, monkeypatch):
+    monkeypatch.setattr(ui, "READY_MS", 300)
+    _load_picker(image_page, OFFSCREEN_DECODE)
+    assert image_page.evaluate("window.failed && HTMLImageElement.prototype.decode === originalDecode")
+    assert image_page.evaluate("window.removed") == ["load", "error"]
 
 
 def test_external_script_failure_is_not_a_bundle_failure():
