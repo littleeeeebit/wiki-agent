@@ -120,7 +120,7 @@ def _discover(command) -> Capabilities:
 def is_option_error(detail: str) -> bool:
     return bool(re.search(r"^\s*(?:error:\s*)?(?:unknown configuration field|unknown feature flag|"
                           r"unexpected argument|unrecognized (?:option|argument)|unknown (?:option|argument)|"
-                          r"invalid value for ['\x60]--)", detail, re.I | re.M))
+                          r"invalid value\s+(?:['\x60][^'\x60\n]*['\x60]\s+)?for\s+['\x60]--)", detail, re.I | re.M))
 
 
 def invalidate():

@@ -40,7 +40,7 @@ Currently, `setup_agents.probe` runs by imitating `hook.py claude session_state.
 
 1. The server creates a one-time value (`nonce`) and launches the CLI with the environment variable `WIKI_PROBE=<nonce>` attached
    - Claude — `claude -p --model haiku "Reply OK"`, in the target repository
-   - Codex — `codex exec --model <가장 싼 모델> -c model_reasoning_effort="low" "Reply OK"`, in the target repository
+   - Codex — `codex exec --model <가장 싼 모델> --effort low "Reply OK"`, in the target repository
 2. `hook.py` leaves `{host, event, injected, chars}` in `raw/connect/probe/<nonce>.json` if `WIKI_PROBE` exists. The hook is a child of the CLI and inherits the environment. When there is no value, it does nothing
 3. When the CLI ends, read that file. If `injected` of `SessionStart` is true, that host passes
 4. Leave the result in `probe` of `raw/connect/<repo>.json` with the time

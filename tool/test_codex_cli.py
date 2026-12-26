@@ -161,6 +161,8 @@ def test_reprobe_after_auto_update(binary):
     ("error: unrecognized option '--effort'", True),
     ("Error: Unknown feature flag: shell_tool", True),
     ("error: unexpected argument '--effort' found", True),
+    ("error: invalid value 'bogus' for '--web-search <MODE>'", True),
+    ("HTTP 400: invalid value 'bogus' for '--web-search'", False),
     ("HTTP 429: unexpected argument in response", False),
     ("Request timed out", False),
 ])
