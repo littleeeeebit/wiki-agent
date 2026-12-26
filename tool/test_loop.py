@@ -3813,6 +3813,10 @@ def test_codex_review_migrates_old_tools_but_resumes_the_readonly_profile(world)
         kept.write_text(json.dumps({"provider": "codex", "session_id": "old-shell-thread"}), encoding="utf-8")
         assert loop.cell(spec, Path(spec["worktree"])).session_id is None
         loop.close_cell("proj", 7)
+        kept.write_text(json.dumps({"provider": "codex", "session_id": "other-profile",
+                                    "tools_profile": loop.READ_PROFILE, "overlay_id": "codex-gpt6"}), encoding="utf-8")
+        assert loop.cell(spec, Path(spec["worktree"])).session_id is None
+        loop.close_cell("proj", 7)
         kept.write_text(json.dumps({"provider": "codex", "session_id": "safe-thread",
                                     "tools_profile": loop.READ_PROFILE}), encoding="utf-8")
         assert loop.cell(spec, Path(spec["worktree"])).session_id == "safe-thread"
@@ -3841,6 +3845,7 @@ def test_cloud_review_refreshes_changed_environment_but_keeps_the_conversation(w
         assert loop.cell(spec, Path(spec["worktree"])) is first
         saved = loop.folder("proj", 7) / "session.json"
         saved.write_text(json.dumps({"provider": "codex" if first.is_codex else "claude",
+                                     "overlay_id": first.overlay_id,
                                      "session_id": "same-review-thread", "tools_profile": loop.CLOUD_PROFILE}),
                          encoding="utf-8")
         context[field] = "updated-context"

@@ -27,7 +27,7 @@ from fastapi import APIRouter, HTTPException
 from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, PrivateAttr
 
-from agent import OUTPUT_LIMIT, antigravity_cli, claude_usage, codex_usage, deepseek, output_of
+from agent import OUTPUT_LIMIT, antigravity_cli, claude_usage, codex_usage, deepseek, model_profiles, output_of
 from .agent_session import ChatSession
 from common.process import Halt, background_options
 from common.paths import RAW
@@ -321,13 +321,13 @@ def handoff(rows: list[dict], provider: str) -> str:
         if said is not None and said != provider:
             lines = []   # another provider's turns, and what was asked of it: never carried across
             continue
-        text = str(row.get("text") or "").strip()
+        text = model_profiles.neutral(str(row.get("text") or "")).strip()
         if row.get("role") == "user" and text:
             lines.append("- Asked: " + text.splitlines()[0][:300])
         elif row.get("role") == "assistant":
             # A turn whose text is its failure is provider text: only the answer the parser kept apart goes on.
             if row.get("error") and row.get("error") == row.get("text"):
-                text = str(row.get("answer") or "").strip()
+                text = model_profiles.neutral(str(row.get("answer") or "")).strip()
             lines.append("- Answered: " + (text[-600:].replace("\n", " ") if text else "(no answer)"))
     # Never the refusal itself: a classifier that reads the whole context flags talk of an earlier flag.
     return ("## Why this conversation is new\n"
@@ -349,7 +349,7 @@ def started_from(rows: list[dict], provider: str) -> str:
 
     last = next((r for r in reversed(rows) if r.get("role") == "context"), None)
     mine = last and last.get("handoff") and last.get("provider", "claude") == provider
-    return "\n\n" + last["handoff"] if mine else ""
+    return "\n\n" + model_profiles.neutral(last["handoff"]) if mine else ""
 
 
 # -- Worktrees --------------------------------------------------------------
@@ -624,7 +624,7 @@ def pinned(model: str, effort: str, fast: bool, spec) -> tuple[str, str, bool]:
 
 def session(path: Path, model: str, effort: str, fast: bool = False, role: str | None = None,
             repo: Path | None = None) -> ChatSession:
-    """Resume on the same CLI. Changed roles, prompts or reference roots require a new process."""
+    """Resume compatible threads. Changed roles, prompts or reference roots require a new process."""
     from . import oneshot_listening, oneshot_needs, release_repair, specs  # they import this module
 
     spec = specs.owner(path)
@@ -671,7 +671,7 @@ def session(path: Path, model: str, effort: str, fast: bool = False, role: str |
             chat.settled = SETTLING.search
             if (digest := oneshot_needs.rotated(spec, secrets, recall(path, 0))) is not None:   # ends the old one
                 remember(path, "context", "비밀 값이 바뀌었다 — 새 대화로 시작한다", secrets=digest)
-            chat.session_id = resumable(recall(path), deepseek.provider(model))
+            chat.session_id = resumable(recall(path), deepseek.provider(model), model)
             omm_header.mark_due(chat)
             _sessions[key] = chat
         else:
@@ -935,7 +935,7 @@ def _record_turn_usage(specs_mod, path: Path, run: Run, meta: dict, provider: st
 def _recorded_meta(meta: dict, chat, failed: str) -> dict:
     session_id = getattr(chat, "session_id", None)
     if not meta.get("session_id") and session_id and not getattr(chat, "isolated", False) and not REFUSED.search(failed):
-        return {**meta, "session_id": session_id}
+        return {"model": getattr(chat, "model", None), **meta, "session_id": session_id}
     return meta
 
 

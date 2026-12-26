@@ -26,9 +26,12 @@ import threading
 import time
 import urllib.parse
 
-import h11
-
 from common import errorlog, settings
+
+try:
+    import h11
+except ModuleNotFoundError:  # Standalone hooks import agent.model_profiles without the chat dependencies.
+    h11 = None
 
 # Request headers the relay passes on. Everything else (any credential, cookie or custom header a policy adds) stays.
 FORWARD = {"content-type", "accept", "anthropic-version", "anthropic-beta", "user-agent"}
@@ -311,6 +314,8 @@ def error_kind(body: bytes, key: str) -> str:
 
 class Relay:
     def __init__(self, upstream: str, env: Path):
+        if h11 is None:
+            raise ModuleNotFoundError("DeepSeek relay requires h11 from requirements-chat.txt")
         # No pool, no cookie jar: each request opens its own connection, so nothing one turn leaves reaches the next.
         parts = urllib.parse.urlsplit(upstream)
         self.tls = ssl.create_default_context() if parts.scheme == "https" else None

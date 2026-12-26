@@ -151,6 +151,8 @@ class Session:
             system_prompt = vendor.get("systemPrompt") if isinstance(vendor, dict) else None
             if isinstance(system_prompt, dict) and system_prompt.get("append") is True:
                 params["_meta"] = {"antigravity": {"systemPrompt": {"append": instructions}}}
+            elif "<!-- wiki:model-profile:" in instructions:
+                raise ValueError("Gemini ACP에서 모델 지침을 적용하려면 systemPrompt.append 지원이 필요합니다")
             else:
                 self._pending_instructions = instructions
         if resume:

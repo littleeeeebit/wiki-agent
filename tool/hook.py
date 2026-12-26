@@ -153,7 +153,7 @@ def main(argv: list[str]) -> int:
     if script in PROJECT:
         extra += ["--project", str(project)]
     if script == "session_state.py":
-        extra += ["--checkout", str(top)]
+        extra += ["--checkout", str(top), "--host", host]
     if script == "inject.py":
         # The host decides the ceiling the injection is fitted to, and without
         # one the injection deduplicates nothing — `inject.recall`. It also

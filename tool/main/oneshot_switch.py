@@ -16,7 +16,7 @@ from types import SimpleNamespace
 from fastapi import APIRouter, HTTPException
 
 import setup_chat
-from agent import deepseek
+from agent import deepseek, model_profiles
 from common import errorlog
 
 from . import channels, handoff, omm_header, oneshot, oneshot_screens, oneshot_sheet, oneshot_spec, specs
@@ -307,6 +307,7 @@ def cut(text: str) -> str:
 
 
 def clip(text: str, most: int) -> str:
+    text = model_profiles.neutral(text)
     return text if len(text) <= most else text[:most] + "…"
 
 
@@ -385,7 +386,7 @@ def document(store: oneshot.Store, *, include_omm: bool = True) -> str:
     if rounds := (o.get("research") or {}).get("rounds"):
         out += ["", "## The last deep search's answer", cut(rounds[-1].get("word"))]
     omm_header.append_doc(out, spec, include_omm=include_omm)
-    return "\n".join(out)
+    return model_profiles.neutral("\n".join(out))
 
 
 oneshot_spec.VIEWS.append(lambda spec: state(spec["oneshot"], f"spec:{spec['repo']}", spec))

@@ -38,7 +38,7 @@ sys.stdin.read()
 FAKE_DSH = '''import json, os, pathlib, sys
 checked = ("ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "CLAUDE_CODE_OAUTH_TOKEN", "DEEPSEEK_API_KEY",
            "DEEPSEEK_BASE_URL", "DEEPSEEK_SEARCH_BASE_URL", "WIKI_DSH_POLICY", "DSH_PERMISSION_MODE", "DSH_TELEMETRY_DISABLED",
-           "WIKI_DSH_IDLE_MS")
+           "WIKI_DSH_IDLE_MS", "WIKI_AGENT_MODEL", "WIKI_AGENT_MANAGED")
 env = {k: os.environ[k] for k in checked if k in os.environ}
 argv = sys.argv[2:]
 patch_text = ""
@@ -176,6 +176,9 @@ def test_deepseek_routes_through_dsh_acp_with_relay_token_and_purge_overlay(tree
     assert not patch_file.parent.exists()
     assert run["env"]["DEEPSEEK_SEARCH_BASE_URL"] == deepseek._relay.url + "/v1"
     assert "WIKI_DSH_CREDENTIALS" in run["patch"] and "wiki-dsh-guard" in run["patch"]
+    assert run["env"]["WIKI_AGENT_MODEL"] == "deepseek-flash" and run["env"]["WIKI_AGENT_MANAGED"] == "1"
+    assert run["patch"].count("<!-- wiki:model-profile:deepseek-flash -->") == 1
+    assert "wiki:model-profile" not in str(run["prompts"])
     assert float(run["env"]["WIKI_DSH_IDLE_MS"]) == chat_session.TURN_TIMEOUT * 1000
     assert ("WIKI_DSH_SESSIONS" in run["patch"]) is isolated
     assert ("WIKI_DSH_PRIVATE" in run["patch"]) is isolated

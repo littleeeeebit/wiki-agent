@@ -20,8 +20,9 @@ from pathlib import Path
 
 import trajectory
 import translate
+from agent import model_profiles
 from wiki import (
-    LIMIT, REPO_BUDGET, RULE_BUDGET, budget, compose, label, match_pages, pages,
+    LIMIT, REPO_BUDGET, RULE_BUDGET, applies_to_model, budget, compose, label, match_pages, pages,
     remembered, repeatable, sent_whole, tag,
 )
 
@@ -181,14 +182,14 @@ def main() -> int:
     parser.add_argument("--adapter", default=None, help="adapters/<이름>.toml")
     parser.add_argument("--project", default=None, help="대상 저장소. `.wiki/` 를 읽는다")
     parser.add_argument("--host", default=None,
-                        help="claude|codex. 없으면 세션 내 중복 제거를 안 한다")
+                        help="claude|codex|agy|deepseek. 없으면 세션 내 중복 제거를 안 한다")
     args = parser.parse_args()
 
     try:
         payload = json.load(sys.stdin)
     except Exception:
         return 0
-    prompt = str(payload.get("prompt") or payload.get("user_prompt") or "")
+    prompt = model_profiles.neutral(str(payload.get("prompt") or payload.get("user_prompt") or ""))
     if not prompt:
         return 0
     session = str(payload.get("session_id") or "")
@@ -203,7 +204,9 @@ def main() -> int:
     # and the rendering behind it got zero seconds and was dropped. The block
     # the person checks goes first; the pages take what is left.
     deadline = time.monotonic() + BUDGET
-    available = pages(args.adapter, args.project)
+    model = model_profiles.hook_model(args.host, payload)
+    available = [(meta, model_profiles.neutral(body), path)
+                 for meta, body, path in pages(args.adapter, args.project) if applies_to_model(meta, model)]
     matched = match_pages(prompt, available)
     limits = tuple(budget(args.adapter, b, args.project) for b in (RULE_BUDGET, REPO_BUDGET))
     # The deadline's answer if translation or `recall` stall: untranslated, not deduplicated,

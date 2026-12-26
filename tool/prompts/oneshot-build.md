@@ -122,21 +122,15 @@ Use bare names for declared host tools. The server resolves their paths.
   `done-report`. No `test-cleanup` block is needed in this stage.
 - Do not push or open a pull request. Decide within the approved design; ask
   the owner only a decision that is theirs, as the end of this message says.
-<!-- for: webapp -->
-- Running the gate command or the tests in this repository is fine.
 <!-- for: android -->
-- Running the gate command or the tests in this repository is fine. Do not
-  start an emulator or address a device.
+- Do not start an emulator or address a device.
 <!-- for: desktop -->
-- Running the gate command or the tests in this repository is fine. Do not
-  start the program or open a window.
+- Do not start the program or open a window.
 <!-- for: kinds -->
-- Running the gate command or the tests in this repository is fine. Do not
-  start an emulator, address a device or open a window.
+- Do not start an emulator, address a device or open a window.
 <!-- for: all -->
-- Build and test with the gate command's own package selection, features and profile
-  each time: every other flag set builds its own copy of the dependencies, and
-  the next build starts from that copy instead of what was just built. Never
+- Local builds and tests use the gate command's package selection, features and
+  profile so they reuse its dependencies. Never
   clean the build cache (`cargo clean`, deleting `target`, `gradle clean`):
   a warm cache rebuilds only the modules a fix changed (on Windows the server bounds Cargo's incremental cache).
 <!-- for: webapp -->

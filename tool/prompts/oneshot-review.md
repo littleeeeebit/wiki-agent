@@ -261,8 +261,7 @@ review; only the approving review's are kept.
 <!-- for: webapp android kinds -->
 Give every P0 or P1 finding an `area`: a few English words naming the
 mechanism it is about (`scroll tracking`, `overlay in the capture`), not the
-file or the case. When the input lists earlier refusals, the builder has tried
-to fix each since: check those first, leave out one the code now fixes, and
+file or the case. When the input lists earlier refusals, omit fixed findings and
 give one that still holds, or that a fix moved to another case of the same
 mechanism, that earlier finding's `area` word for word; one listed without
 an `area` gets a new one, the same for every finding of its mechanism. A
@@ -271,8 +270,7 @@ replaces it instead of patching the next case.
 <!-- for: desktop -->
 Give every P0 or P1 finding an `area`: a few English words naming the
 mechanism it is about (`window capture`, `overlay composition`), not the file
-or the case. When the input lists earlier refusals, the builder has tried to
-fix each since: check those first, leave out one the code now fixes, and give
+or the case. When the input lists earlier refusals, omit fixed findings and give
 one that still holds, or that a fix moved to another case of the same
 mechanism, that earlier finding's `area` word for word; one listed without an
 `area` gets a new one, the same for every finding of its mechanism. A

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from fnmatch import fnmatchcase
 import os
 import re
 from pathlib import Path
@@ -84,6 +85,24 @@ def repeat_errors(meta: dict, body: str) -> list[str]:
 VALID_SEVERITIES = ("landmine", "contract", "preference")
 
 
+def model_errors(meta: dict) -> list[str]:
+    errors = []
+    for field in ("models", "exclude_models"):
+        patterns = meta.get(field, [])
+        if not isinstance(patterns, list) or any(not isinstance(p, str) or not p.strip() for p in patterns):
+            errors.append(f"{field} 는 비어 있지 않은 모델 패턴 문자열 목록이어야 한다")
+    return errors
+
+
+def applies_to_model(meta: dict, model: str) -> bool:
+    if model_errors(meta):
+        return False
+    include = meta.get("models")
+    if include and not (model and any(fnmatchcase(model, p) for p in include)):
+        return False
+    return not any(fnmatchcase(model, p) for p in meta.get("exclude_models", []))
+
+
 def metadata_errors(path: Path) -> list[str]:
     """A hook passes a failure; the health check surfaces the page it lost."""
     try:
@@ -93,7 +112,7 @@ def metadata_errors(path: Path) -> list[str]:
     triggers = meta.get("triggers", [])
     if not isinstance(triggers, list):
         return ["triggers는 목록이어야 한다"]
-    errors = repeat_errors(meta, body)
+    errors = repeat_errors(meta, body) + model_errors(meta)
     if path.parent.name in SCOPES:
         if meta.get("scope") != path.parent.name:
             errors.append(f"scope 는 `{path.parent.name}` 이어야 한다: {meta.get('scope')!r}")

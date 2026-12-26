@@ -14,6 +14,8 @@ import hook_deadline
 # Then the stack from before whatever time limit kills this.
 import hook_diagnostics  # noqa: F401
 import argparse
+import json
+import os
 import re
 import subprocess
 import sys
@@ -24,6 +26,7 @@ HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
 
 import translate  # noqa: E402
+from agent import model_profiles  # noqa: E402
 from wiki import front_matter  # noqa: E402
 
 MAX_PLANS = 2       # How many plan documents to look at
@@ -326,17 +329,22 @@ def main() -> int:
     # A worktree of the project. Its branch is the one the session is on;
     # the knowledge still comes from `--project`.
     parser.add_argument("--checkout", type=Path, default=None)
+    parser.add_argument("--host")
     args = parser.parse_args()
 
     try:
-        sys.stdin.read()  # the input is unused, but the pipe gets drained
-    except Exception:
-        pass
+        payload = json.load(sys.stdin)
+    except (OSError, ValueError):
+        payload = {}
 
     repo = args.project.expanduser()
     if not (repo / ".git").exists():
         return 0
-    text = report(repo, args.checkout)
+    text = model_profiles.neutral(report(repo, args.checkout))
+    if os.environ.get("WIKI_AGENT_MANAGED") != "1":
+        model = model_profiles.hook_model(args.host, payload if isinstance(payload, dict) else {})
+        if overlay := model_profiles.resolve(model).text:
+            text = overlay + "\n\n" + text
     if text.count("\n") < 4:
         return 0  # one branch line on its own is not worth injecting
 

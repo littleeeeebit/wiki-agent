@@ -104,6 +104,7 @@ def ask(key: str, parts: list, schema: dict | None = None) -> dict:
     or the request is refused, or no answer comes."""
 
     body = json.dumps({"contents": [{"role": "user", "parts": parts}], "safetySettings": SAFETY_OFF,
+                       **oneshot_media.gemini_instructions(MODEL),
                        "generationConfig": {"temperature": 0, "responseMimeType": "application/json",
                                             **({"responseJsonSchema": schema} if schema is not None else {}),
                                             "thinkingConfig": {"thinkingLevel": "medium"}}}).encode()

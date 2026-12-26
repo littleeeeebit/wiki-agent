@@ -1,0 +1,202 @@
+"""Exercise provider instruction boundaries without sending a model request."""
+
+import io
+import json
+from pathlib import Path
+import subprocess
+from unittest.mock import Mock
+
+import pytest
+
+from agent import ChatSession, Event, chat_session, model_profiles
+from main import oneshot_ear, oneshot_watch, query, work
+
+
+@pytest.mark.parametrize("model,expected", [
+    ("codex:gpt-6.3-astra", "codex-gpt6"), ("codex:gpt-6.1-sol", "codex-gpt6"),
+    ("codex:gpt-5.6-sol", "codex-gpt56"), ("codex:gpt-5.6-luna", "codex-gpt56"),
+    ("agy:gemini-4-neon-high", "gemini4-deep"), ("agy:gemini-4-carbon", "gemini4-deep"),
+    ("agy:gemini-4-argon-low", "gemini4-deep"), ("agy:gemini-4-hydrogen", "gemini4-hydrogen"),
+    ("gemini:gemini-4-hydrogen-preview", "gemini4-hydrogen"), ("deepseek-flash", "deepseek-flash"),
+    *((name, "claude") for name in ("opus", "sonnet", "haiku", "fable", "claude:default", "opus[1m]")),
+    ("gemini:gemini-4-neon", ""), ("codex:gpt-5.60-sol", ""), ("codex:gpt-60", ""), ("unknown", ""), (None, ""),
+])
+def test_ordered_profiles(model, expected):
+    profile = model_profiles.resolve(model)
+    assert profile.id == expected
+    assert bool(profile.text) == bool(expected)
+
+
+def test_hook_model_fallbacks_and_managed_override(tmp_path, monkeypatch):
+    monkeypatch.delenv("WIKI_AGENT_MODEL", raising=False)
+    monkeypatch.delenv("WIKI_AGENT_MANAGED", raising=False)
+    monkeypatch.setenv("CODEX_HOME", str(tmp_path))
+    config = tmp_path / "config.toml"
+    config.write_text('model = "gpt-6.2-sol"', encoding="utf-8")
+    assert model_profiles.hook_model("codex", {}) == "codex:gpt-6.2-sol"
+    assert model_profiles.hook_model("claude", {}) == "claude:default"
+    config.write_text("model =", encoding="utf-8")
+    assert model_profiles.hook_model("codex", {}) == ""
+    monkeypatch.setenv("WIKI_AGENT_MODEL", "codex:gpt-5.6-luna")
+    event = {"model": "gpt-6.2-sol"}
+    assert model_profiles.hook_model("codex", event) == "codex:gpt-6.2-sol"
+    monkeypatch.setenv("WIKI_AGENT_MANAGED", "1")
+    assert model_profiles.hook_model("codex", event) == "codex:gpt-5.6-luna"
+
+
+@pytest.mark.parametrize("isolated", [True, False])
+def test_claude_prompt_file_is_fresh_and_private_to_each_spawn(tmp_path, monkeypatch, isolated):
+    session = ChatSession(tmp_path, model="opus", isolated=isolated, system="Universal")
+    before = session.system
+    seen = []
+
+    def capture(cmd, **options):
+        flag = "--system-prompt-file" if isolated else "--append-system-prompt-file"
+        path = Path(cmd[cmd.index(flag) + 1])
+        seen.append((path, path.read_text(encoding="utf-8"), options["env"]["WIKI_AGENT_MODEL"]))
+        raise OSError("captured")
+
+    monkeypatch.setattr(chat_session, "cli_command", lambda name: [name])
+    monkeypatch.setattr(chat_session.subprocess, "Popen", capture)
+    for model in ("opus", "custom"):
+        session.reconfigure(model, None)
+        with pytest.raises(OSError, match="captured"):
+            session._spawn()
+        path, instructions, active = seen[-1]
+        assert not path.exists() and active == model
+        assert session.system == before and "wiki:model-profile" not in before
+        assert instructions.startswith(before)
+    assert model_profiles.resolve("opus").text in seen[0][1] and seen[1][1] == before
+
+
+@pytest.mark.parametrize("tools", ["Read,Glob,Grep", "Bash,Read"])
+def test_codex_start_resume_and_profile_switch(tmp_path, tools):
+    session = ChatSession(tmp_path, model="codex:gpt-6.2-sol", system="Universal", choices=True, tools=tools)
+    session._send = Mock()
+    session._call = Mock(return_value={"config": {}, "thread": {"id": "thread"}})
+    for model, effort, method in (("codex:gpt-6.2-sol", "", "thread/start"),
+                                  ("codex:gpt-6.2-sol", "high", "thread/resume"),
+                                  ("codex:gpt-5.6-sol", "high", "thread/start")):
+        session.reconfigure(model, effort)
+        session._resume = session.session_id
+        session._open_thread()
+        call, params = session._call.call_args.args
+        assert call == method
+        assert params.get("threadId") == ("thread" if method == "thread/resume" else None)
+        instructions = params["developerInstructions"]
+        assert instructions.startswith(session.system + "\n\n" + model_profiles.resolve(model).text + session.asking)
+        assert instructions.count("<!-- wiki:model-profile:") == 1
+        assert ("Use repo_read" in instructions) == session.source_only
+        assert params["sandbox"] == "read-only" and params["approvalPolicy"] == "never"
+
+
+def test_codex_exec_keeps_isolation_and_passes_developer_instructions(tmp_path, monkeypatch):
+    monkeypatch.setattr(chat_session, "cli_command", lambda name: [name])
+    session = ChatSession(tmp_path, model="codex:gpt-5.6-sol", system="Universal", isolated=True)
+    cmd = session._codex_command()
+    assert "--ephemeral" in cmd and "--ignore-user-config" in cmd and "read-only" in cmd
+    text = next(arg for arg in cmd if arg.startswith("developer_instructions="))
+    assert json.loads(text.split("=", 1)[1]) == "Universal\n\n" + model_profiles.resolve(session.model).text
+
+
+@pytest.mark.parametrize("new", ["codex:gpt-5.6-sol", "agy:gemini-4-carbon", "sonnet", "codex:unknown"])
+def test_only_clean_history_crosses_a_switch(tmp_path, new):
+    old = model_profiles.resolve("codex:gpt-6.2-sol").text
+    session = ChatSession(tmp_path, model="codex:gpt-6.2-sol", resume="old", system="Universal " + old)
+    original = session.system
+    assert original.startswith("Universal") and "wiki:model-profile" not in original
+    session._say = Mock(side_effect=[[Event("done", "first " + old + " result")],
+                                     [Event("done", "second")], [Event("done", "third")]])
+    list(session.say("task " + old + "x" * 5950 + "<!-- wiki:model-profile:orphan -->"))
+    session._omm_due = False
+    session.close = Mock()
+    session.reconfigure(new, "high")
+    session.close.assert_called_once()
+    assert session._resume is session.session_id is None and session._omm_due
+    assert session.system == original and session.overlay_id == model_profiles.resolve(new).id
+    assert old not in session.resolved_instructions()
+    list(session.say("next"))
+    prompt = session._say.call_args.args[0]
+    assert all(fact in prompt for fact in ("task", "first", "result", "next"))
+    assert "wiki:model-profile" not in prompt and "Batch independent reads" not in prompt
+    list(session.say("more"))
+    assert session._say.call_args.args[0] == "more"
+
+
+def test_antigravity_worker_and_hook_identity_follow_the_profile(tmp_path):
+    (tmp_path / ".git").mkdir()
+    chat = ChatSession(tmp_path, model="agy:gemini-4-neon-high", system="Universal", resume="old")
+    chat._agy_hook = Mock(return_value=(None, ""))
+    for model in (chat.model, "agy:gemini-4-hydrogen"):
+        chat.reconfigure(model, None)
+        text = chat._agy_instructions("granted")
+        assert "Managed Execution Boundary" in text and chat.system in text
+        assert text.endswith(model_profiles.resolve(model).text) and text.count("<!-- wiki:model-profile:") == 1
+        chat._agy_hook_prefixes("request")
+        start, submit, _ = chat._agy_hook.call_args_list[-3:]
+        assert start.args[0] == "SessionStart" and submit.args[1] == "inject.py"
+        assert submit.args[2][-2:] == ["--host", "agy"] and submit.args[3]["model"] == model
+    assert chat.session_id is chat._resume is None
+
+
+def test_acp_without_system_append_never_replays_the_profile_as_user_text(tmp_path):
+    from agent.antigravity_acp import Session
+
+    init = {"jsonrpc": "2.0", "id": 1, "result": {"protocolVersion": 1, "agentCapabilities": {}}}
+    writer = io.BytesIO()
+    session = Session([writer, io.BytesIO(json.dumps(init).encode() + b"\n"), io.BytesIO()])
+    with pytest.raises(ValueError, match="systemPrompt.append"):
+        session.open(tmp_path, None, "gemini-4-carbon", instructions=model_profiles.resolve("agy:gemini-4-carbon").text)
+    assert json.loads(writer.getvalue())["method"] == "initialize"
+
+
+def test_work_session_reuses_the_worker_but_discards_an_incompatible_thread(tmp_path, monkeypatch):
+    from main import specs
+
+    subprocess.run(["git", "init", "-q", tmp_path], check=True)
+    monkeypatch.setattr(work, "_sessions", {})
+    monkeypatch.setattr(work, "LOGS", tmp_path / "logs")
+    monkeypatch.setattr(specs, "owner", lambda path: None)
+    monkeypatch.setattr(specs, "system", lambda path: "Task")
+    first = work.session(tmp_path, "codex:gpt-6.2-sol", "")
+    first.session_id = "thread"
+    first._omm_due = False
+    assert work.session(tmp_path, first.model, "high") is first and first.session_id == "thread"
+    assert work.session(tmp_path, "codex:gpt-5.6-luna", "high") is first
+    assert first.session_id is None and first._omm_due and first.overlay_id == "codex-gpt56"
+    first._say = Mock(return_value=[Event("done", "ok")])
+    list(first.say("continue work"))
+    text = first._say.call_args.args[0]
+    assert "current task" in text and text.endswith("continue work") and "wiki:model-profile" not in text
+
+
+def test_saved_model_and_refusal_history_use_the_actual_profile():
+    rows = [{"role": "assistant", "provider": "codex", "session_id": "old", "model": "gpt-6.1-sol"}]
+    assert query.resumable(rows, "codex", "codex:gpt-6.2-sol") == "old"
+    assert query.resumable(rows, "codex", "codex:gpt-5.6-luna") is None
+    rows[0].update(actual_model="opus", text="progress " + model_profiles.resolve("opus").text)
+    assert query.resumable(rows, "codex", "codex:gpt-6.3-astra") is None
+    assert query.resumable(rows, "claude", "sonnet") == "old"
+    history = work.handoff(rows, "codex")
+    assert "progress" in history and "task.what" not in history and "wiki:model-profile" not in history
+
+
+@pytest.mark.parametrize("model", [None, "gemini-4-hydrogen-preview", "other"])
+def test_native_gemini_instructions_are_outside_the_verdict_and_media(monkeypatch, model):
+    request = Mock(return_value=io.BytesIO(b"{}"))
+    monkeypatch.setattr(oneshot_ear.urllib.request, "urlopen", request)
+    parts = [{"text": "Return JSON"}]
+    if model is None:
+        schema = oneshot_ear.SCHEMA
+        oneshot_ear.ask("test", parts, schema)
+    else:
+        schema = oneshot_watch.verdict_schema({})
+        oneshot_watch.ask("test", model, "low", parts, schema)
+    body = json.loads(request.call_args.args[0].data)
+    assert body["contents"] == [{"role": "user", "parts": parts}]
+    assert body["generationConfig"]["responseJsonSchema"] == schema
+    assert body["generationConfig"]["responseMimeType"] == "application/json"
+    if model == "other":
+        assert "systemInstruction" not in body
+    else:
+        assert body["systemInstruction"]["parts"] == [{"text": model_profiles.resolve("gemini:gemini-4-hydrogen").text}]

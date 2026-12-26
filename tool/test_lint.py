@@ -60,6 +60,12 @@ CLEAN = {
 }
 
 
+@pytest.mark.parametrize("field,patterns", [("models", '"codex:*"'), ("exclude_models", '[1, ""]')])
+def test_model_filters_require_a_list_of_nonempty_patterns(tmp_path, field, patterns):
+    build(tmp_path, {**CLEAN, "operator/a": {**CLEAN["operator/a"], "extra_fm": f"{field}: {patterns}\n"}})
+    assert any(field in message and "operator/a" in message for _, message in check(tmp_path)[2])
+
+
 def _tool(root: Path, name: str, source: str) -> None:
     """Plant one tool in the throwaway wiki. The encoding check looks in `tool/`."""
     path = root / "tool" / name

@@ -5,6 +5,7 @@ import tempfile
 import threading
 from pathlib import Path
 
+from agent import model_profiles
 from common import masked
 
 from . import oneshot
@@ -18,6 +19,11 @@ class Unavailable(Exception):
 TEXT = {"type": "string"}
 ERROR_RULE = (" Set error to null on success. Only for missing or unreadable attachments, put the reason "
               "in error and use empty strings, empty arrays, false and minimum scores as placeholders.")
+
+
+def gemini_instructions(model: str) -> dict:
+    overlay = model_profiles.resolve(f"gemini:{model}").text
+    return {"systemInstruction": {"parts": [{"text": overlay}]}} if overlay else {}
 
 
 def obj(**fields):

@@ -9,7 +9,7 @@ from pathlib import Path
 from urllib.parse import unquote, urlsplit
 
 import markdown_emphasis
-from wiki import SLOT, front_matter
+from wiki import SLOT, front_matter, metadata_errors
 
 KEBAB_DIR = re.compile(r"[a-z][a-z0-9-]*")
 OMM_FILES = frozenset({
@@ -336,8 +336,11 @@ def omm_structure(wiki: Path) -> list[tuple[str, str]]:
 
 def check(wiki: Path, loaded: dict, names: set[str]) -> tuple[set[frozenset[str]], list[tuple[str, str]]]:
     declared, conflicts = checked_conflicts(loaded, names)
+    metadata = [("페이지 형식 오류", f"`{name}`: {error}") for name, (_, _, path) in loaded.items()
+                for error in metadata_errors(path)]
     return declared, (
-        undeclared_slots(loaded)
+        metadata
+        + undeclared_slots(loaded)
         + conflicts
         + document_links(wiki, loaded)
         + cmd_ascii_only(wiki)

@@ -103,6 +103,30 @@ def test_the_injector_is_told_which_host_it_runs_on():
     assert args[args.index("--host") + 1] == "codex", args
 
 
+def test_hooks_can_load_model_profiles_without_chat_dependencies():
+    script = "import sys; sys.modules['h11'] = None; import inject, session_state"
+    subprocess.run([sys.executable, "-c", script], cwd=HERE, check=True)
+
+
+@pytest.mark.parametrize("host,model,profile", [("claude", "claude-sonnet-4-6", "claude"),
+                                                ("codex", "gpt-6.2-sol", "codex-gpt6")])
+def test_session_start_supplies_a_profile_only_outside_managed_sessions(tmp_path, host, model, profile):
+    main, tree = attached_repo(tmp_path)
+    (main / ".wiki/plan-active.md").write_text(
+        "Project overview\n<!-- wiki:model-profile:old -->stale guidance<!-- /wiki:model-profile -->", encoding="utf-8")
+    env = {**os.environ, "GEMINI_API_KEY": "", "TRANSLATE_ENV": str(tmp_path / "none"), "WIKI_AGENT_MODEL": ""}
+    for managed in ("0", "1"):
+        result = subprocess.run(
+            [sys.executable, str(HERE / "hook.py"), host, "session_state.py"],
+            input=json.dumps({"cwd": str(tree), "model": model}, ensure_ascii=False),
+            env={**env, "WIKI_AGENT_MANAGED": managed}, capture_output=True, encoding="utf-8", check=True)
+        output = json.loads(result.stdout)["hookSpecificOutput"]
+        text = output["additionalContext"]
+        assert output["hookEventName"] == "SessionStart" and "Project overview" in text and "stale guidance" not in text
+        markers = [line for line in text.splitlines() if line.startswith("<!-- wiki:model-profile:")]
+        assert markers == ([f"<!-- wiki:model-profile:{profile} -->"] if managed == "0" else [])
+
+
 def test_unattached_directory_passes_silently():
     with tempfile.TemporaryDirectory() as raw:
         done = subprocess.run(
