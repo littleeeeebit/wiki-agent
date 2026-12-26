@@ -1760,6 +1760,29 @@ def test_cut_stream_preserves_masked_progress_approval_and_partial_utf8(tmp_path
     assert not work.recall(path)
 
 
+@pytest.mark.parametrize("finished", [False, True])
+def test_restart_after_provider_switch_resumes_only_the_actual_thread(tmp_path, finished):
+    path = tmp_path / "repo" / "tree"
+    agent = Agent(path, model="codex:gpt-6.3-astra", write=True)
+    run = work.Run(agent)
+    run.journal = work.work_journal.Journal(work.record(path), path, run.turn, provider="codex")
+    # Even identical thread IDs across providers refer to different conversations.
+    agent.session_id = "thread"
+    run.put({"kind": "tool", "text": "시작", "meta": {}})
+    agent.model, agent.is_codex = "sonnet", False
+    run.put({"kind": "delta", "text": "답변", "meta": {"actual_model": agent.model}})
+    if finished:
+        run.put({"kind": "done", "text": "답변",
+                 "meta": {"session_id": agent.session_id, "actual_model": agent.model}})
+        run.put({"kind": "tool", "text": "검증", "meta": {}})
+    run.journal.close()
+    work.recover()
+    answer, = work.recall(path)
+    assert answer["provider"] == "claude"
+    assert work.resumable([answer], "claude", agent.model) == agent.session_id
+    assert work.resumable([answer], "codex") is None
+
+
 def test_restart_during_queue_dispatch_keeps_the_instruction_once(tmp_path):
     path = tmp_path / "repo" / "tree"
     log = work.record(path)

@@ -5,6 +5,7 @@ import os
 import time
 from pathlib import Path
 
+from agent import deepseek
 from common import Veil, errorlog, within
 from . import memory
 
@@ -22,7 +23,7 @@ class Journal:
         self.file.parent.mkdir(parents=True, exist_ok=True)
         self.stream = self.file.open("x", encoding="utf-8", newline="\n")
         self.synced = time.monotonic()
-        self.session_id = None
+        self.resume = None
         try:
             self.write({"log": log.name, "path": str(path), "turn": turn, "started_at": time.time(), **fields}, True)
         except Exception:
@@ -50,10 +51,11 @@ class Journal:
                "meta": {k: v for k, v in meta.items() if k in keep}}
         # The event's session_id belongs to the UI. Only the provider's thread can resume a cut first turn.
         thread = None if getattr(chat, "isolated", False) else getattr(chat, "session_id", None)
-        if thread != self.session_id:
-            self.session_id = thread
+        model = getattr(chat, "model", None) or deepseek.CLAUDE_DEFAULT
+        if kind == "done" or (thread, model) != self.resume:
+            self.resume = thread, model
             row["resume"] = Veil(getattr(chat, "hide", None)).meta(
-                {"session_id": thread, "model": getattr(chat, "model", None)})
+                {"session_id": thread, "model": model, "provider": deepseek.provider(model)})
         try:
             self.write(row, kind in ("done", "answered", "said"))
         except (OSError, ValueError, TypeError) as exc:
@@ -92,8 +94,11 @@ def _needed(log: Path, header: dict, events: list[dict]) -> bool:
 def _reason(header: dict, events: list[dict], done: dict | None) -> str:
     if "queued" in header:
         return f"서버가 종료되어 대기하던 지시를 보내지 못했습니다.\n지시: {header.pop('queued')}"
+    # A fallback can change providers after the header was written. Freeze the answer's identity before checks.
+    resume = done.get("resume", {}) if done else next((e["resume"] for e in reversed(events) if "resume" in e), {})
+    if resume.get("provider"):
+        header["provider"] = resume["provider"]
     if done is None:
-        resume = next((e["resume"] for e in reversed(events) if "resume" in e), {})
         if resume.get("session_id") and not any(e["kind"] == "error" for e in events):
             header.update(session_id=resume["session_id"], model=resume["model"])
         return "서버가 종료되어 작업이 중단됐습니다. 다시 요청하기 전에 실행 결과를 확인하세요."
