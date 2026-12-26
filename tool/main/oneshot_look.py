@@ -22,7 +22,8 @@ import time
 import urllib.error
 import urllib.parse
 import urllib.request
-from contextlib import contextmanager
+from collections.abc import Callable
+from contextlib import ExitStack, contextmanager, suppress
 from pathlib import Path
 
 from common import masked, process, shell, within
@@ -245,22 +246,33 @@ def owned(apps: Tree, port: int) -> bool | None:
     return apps.owns(found)
 
 
-def _ipv6_only(port: int, ipv6_since: float | None, log) -> float | None:
+def _ipv6_only(port: int, ipv6_since: float | None, read_log) -> float | None:
     try:
         with socket.create_connection(("::1", port), timeout=0.5):
             ipv6_since = ipv6_since or time.monotonic()
     except OSError:
         return None
     if ipv6_since and time.monotonic() - ipv6_since >= 3:
-        log.seek(0)
         raise LaunchFailed("bind", f"[::1]:{port} 만 응답합니다. --host 127.0.0.1 을 지정하세요.\n"
-                           + excerpt(log.read())) from None
+                           + read_log()) from None
     return ipv6_since
+
+
+def _remove_log(path):
+    # Windows job termination is asynchronous. Children can briefly retain inherited handles.
+    for delay in (0.02, 0.05, 0.1, 0.2, 0.5, 1):
+        try:
+            path.unlink(missing_ok=True)
+            return
+        except OSError:
+            time.sleep(delay)
+    with suppress(OSError):
+        path.unlink(missing_ok=True)
 
 
 @contextmanager
 def served(tree: Path, cmd: str, data: Path, stopped=never, base: dict | None = None, *,
-           port=None, ready_path="/"):
+           port=None, ready_path="/", on_log: Callable[[Callable[[], str]], None] | None = None):
     """The app running from `cmd` in `tree` on a free port with its data in `data`: its URL.
     Every process it started is killed on the way out; a tree it cannot own is never started, and
     a port another program took meanwhile is refused before a request goes to it. `base` is the environment it
@@ -270,14 +282,25 @@ def served(tree: Path, cmd: str, data: Path, stopped=never, base: dict | None = 
     ipv6_since = None
     env = {**(os.environ if base is None else base), "PORT": str(port), "APP_DATA_DIR": str(data), "PYTHONUNBUFFERED": "1"}
     argv, use_shell = shell.launch("gate", command=cmd)
-    log = tempfile.TemporaryFile("w+", encoding="utf-8", errors="replace")
-    proc = subprocess.Popen(argv, shell=use_shell, cwd=tree, env=env, stdin=subprocess.DEVNULL, stdout=log,
-                            stderr=subprocess.STDOUT, start_new_session=os.name != "nt",
-                            **{**process.background_options(), "creationflags":
-                               process.background_options().get("creationflags", 0) | process.SUSPENDED})
-    job = process.contained(proc)
-    apps = Tree(proc, job)
-    try:
+    with ExitStack() as stack:
+        log = tempfile.NamedTemporaryFile("w+", encoding="utf-8", errors="replace", delete=False)
+        path = Path(log.name)
+        stack.callback(_remove_log, path)
+        stack.enter_context(log)
+
+        def read_log():
+            # Seeking the inherited handle would also move the writer's file offset.
+            return excerpt(path.read_text(encoding="utf-8", errors="replace"))
+
+        if on_log:
+            on_log(read_log)
+        proc = subprocess.Popen(argv, shell=use_shell, cwd=tree, env=env, stdin=subprocess.DEVNULL, stdout=log,
+                                stderr=subprocess.STDOUT, start_new_session=os.name != "nt",
+                                **{**process.background_options(), "creationflags":
+                                   process.background_options().get("creationflags", 0) | process.SUSPENDED})
+        job = process.contained(proc)
+        apps = Tree(proc, job)
+        stack.callback(apps.reap)
         if not job:   # its children would outlive the kill, holding the port and the data folder
             proc.kill()
             proc.wait()
@@ -295,24 +318,20 @@ def served(tree: Path, cmd: str, data: Path, stopped=never, base: dict | None = 
                         if answer.status == 200 and proc.poll() is None:
                             break
                 except (urllib.error.URLError, OSError) as exc:
-                    ipv6_since = (_ipv6_only(port, ipv6_since, log)
+                    ipv6_since = (_ipv6_only(port, ipv6_since, read_log)
                                   if isinstance(getattr(exc, "reason", exc), ConnectionRefusedError) else None)
                 else:
                     ipv6_since = None
             else:
                 ipv6_since = None
             if proc.poll() is not None or time.monotonic() > deadline:
-                log.seek(0)
                 code = proc.poll()   # None: still running at the deadline, a first build for instance
                 why = f"{READY_SECONDS}초 안에 응답하지 않았다 — 명령은 아직 실행 중이었다 (첫 빌드가 길 수 있다)" \
                     if code is None else f"명령이 먼저 끝났다 (종료 코드 {code})"
                 raise LaunchFailed("timeout" if code is None else "exited",
-                                   f"`live_cmd` 가 {url}{ready_path} 에 앱을 띄우지 못했다 — {why}\n\n{excerpt(log.read())}")
+                                   f"`live_cmd` 가 {url}{ready_path} 에 앱을 띄우지 못했다 — {why}\n\n{read_log()}")
             time.sleep(0.5)
         yield url
-    finally:
-        apps.reap()
-        log.close()
 
 
 def seeded(tree: Path, url: str, seed: str = SEED) -> None:

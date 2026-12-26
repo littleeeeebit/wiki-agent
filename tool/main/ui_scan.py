@@ -6,12 +6,21 @@ import os
 import re
 import shutil
 from contextlib import ExitStack, contextmanager
+from contextvars import ContextVar
 from functools import lru_cache
 from pathlib import Path
 
 from common import is_junction
 
 from . import oneshot_look, refactor, ui_mocks
+from .ui_profile import diagnostic
+
+_current_logs = ContextVar("ui_app_logs", default=())
+
+
+def app_log() -> str:
+    logs = [diagnostic(read()) for read in _current_logs.get()]
+    return oneshot_look.excerpt("\n".join(logs), 2000)
 
 
 # Only elide a standalone, fail-checked Vite build. All other shell commands run verbatim.
@@ -79,16 +88,19 @@ def application(path: Path, command: str, data: Path, stopped, profile=None):
 @contextmanager
 def _servers(path, command, data, stopped, env, profile):
     with ExitStack() as stack:
+        logs = []
+        stack.callback(_current_logs.reset, _current_logs.set(logs))
         api_url = None
         if backend := profile.get("backend"):
             port = oneshot_look.free_port()
             env["API_PORT"] = str(port)
             try:
                 api_url = stack.enter_context(oneshot_look.served(
-                    path, backend["command"], data, stopped, env, port=port, ready_path=backend.get("ready", "/")))
+                    path, backend["command"], data, stopped, env, port=port, on_log=logs.append,
+                    ready_path=backend.get("ready", "/")))
             except oneshot_look.LaunchFailed as exc:
                 raise oneshot_look.LaunchFailed(exc.kind, f"backend · {exc}") from exc
-        with oneshot_look.served(path, command, data, stopped, env) as url, \
+        with oneshot_look.served(path, command, data, stopped, env, on_log=logs.append) as url, \
                 ui_mocks.session(path, profile.get("mocks", ()), api_url):
             yield url
 

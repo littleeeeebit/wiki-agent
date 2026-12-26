@@ -4,7 +4,7 @@ import os
 import re
 from pathlib import PureWindowsPath
 
-from common import shell
+from common import errorlog, shell
 
 from . import ui_mocks
 
@@ -83,6 +83,82 @@ def _profile_route(n: int, r, field, mock_lists: list, seen: set, errors: list[s
             **({"size": size} if size else {}), **_profile_mocks(r, mock_lists, errors, prefix)}
 
 
+def diagnostic(text: str) -> str:
+    """Keep paths and statuses even when the page echoes a credentialed URL."""
+    text = re.sub(r"(//)[^/\s?#]*@", r"\1", text)
+    text = re.sub(r"""\?[^\s<>]*""", "", text)
+    text = re.sub(r"(?i)(\bBasic\s+)[a-z0-9+/]+=*", r"\1[redacted]", text)
+    text = re.sub(r"""(?i)(\btoken["']?\s*[:=]\s*)("[^"]*"|'[^']*'|[^\s,}]+)""", r"\1[redacted]", text)
+    return errorlog.redact(text)
+
+
+def _depth(value, depth):
+    path = PureWindowsPath(value)
+    if path.anchor or "$" in value:
+        depth = 0
+    for part in path.parts:
+        if part != path.anchor and "$" not in part:
+            depth += -1 if part == ".." else 1
+            if depth < 0:
+                return -1
+    return 0 if path.anchor or "$" in value else depth
+
+
+def _argument_depth(value, depth):
+    # An assignment may carry another option, e.g. NODE_OPTIONS="--require=...".
+    for part in value.split("="):
+        after = _depth(part, depth)
+        if after < 0:
+            return after
+    return after
+
+
+def _is_prefix(key, pnpm):
+    return key.lower() == "--prefix" or pnpm and key in ("--dir", "-C")
+
+
+def _escapes_worktree(command: str) -> str | None:
+    # A package prefix lasts for one command. Shell directory changes persist.
+    tokens = re.findall(r'''(?:[^\s;&|'"<>(){}]+|"[^"]*"|'[^']*')+|[;&|(){}]''', command)
+    stack = []
+    cwd = depth = 0
+    mode = "command"
+    pnpm = False
+    for raw in tokens:
+        token = raw.replace('"', "").replace("'", "")
+        token = re.sub(r"^(-(?:literal)?path):", r"\1=", token, flags=re.I)
+        key, sep, value = token.partition("=")
+        name = key.lower()
+        if token in (";", "&", "|", "(", ")", "{", "}"):
+            mode, depth, pnpm = "command", cwd, False
+            continue
+        if mode == "command" and name in ("cd", "set-location", "sl", "chdir", "push-location", "pushd"):
+            if name in ("push-location", "pushd"):
+                stack.append(cwd)
+            mode = "cd"
+            continue
+        if mode == "command" and name in ("pop-location", "popd"):
+            depth = cwd = stack.pop() if stack else 0
+            continue
+        if mode == "command":
+            pnpm = PureWindowsPath(name).stem == "pnpm"
+        prefix = _is_prefix(key, pnpm)
+        if prefix and not sep:
+            mode = "prefix"
+            continue
+        if mode == "cd" and not sep and name in ("-path", "-literalpath"):
+            continue
+        after = _argument_depth(value if sep else token, depth)
+        if after < 0:
+            return raw
+        if mode == "cd":
+            cwd = depth = after
+        elif mode == "prefix" or prefix:
+            depth = after
+        mode = "arg"
+    return None
+
+
 def profile_shape(value) -> dict:
     if not isinstance(value, dict):
         raise ValueError("화면 프로필은 객체다")
@@ -100,9 +176,16 @@ def profile_shape(value) -> dict:
             errors.append(f"{prefix}`{key}` 는 {len(raw)}자다 ({limit}자 이하로 줄여라)")
         if not optional and not raw.strip():
             errors.append(f"{prefix}`{key}` 는 비울 수 없다")
-        if key == "command" and re.search(r"[\r\n]", raw):
+        if key != "command":
+            return raw.strip()
+        if re.search(r"[\r\n]", raw):
             errors.append(f"{prefix}`command` 는 개행 없는 한 줄이어야 한다")
-        elif key == "command" and os.name == "nt" and raw.strip() and len(raw) <= limit:
+            return raw.strip()
+        if len(raw) > limit or not raw.strip():
+            return raw.strip()
+        if token := _escapes_worktree(raw):
+            errors.append(f"{prefix}`command` 는 워크트리 밖 경로(`{token}`)를 참조할 수 없다. 현재 워크트리 안의 파일과 패키지를 사용하라.")
+        if os.name == "nt":
             try:
                 shell.resolve("gate", command=raw.strip())
             except shell.Refusal as exc:
@@ -149,10 +232,12 @@ PROFILE_PROMPT = (
     "Propose how this repository's web frontend is started for screenshots, and which screens it has. Read the "
     "package manifests, the dev or preview scripts, the router and the README; do not run anything.\n\n"
     f"Use a single line without newlines for `command` (maximum {PROFILE_LIMITS['command']} characters). "
-    "The server runs `command` from the repository root in PowerShell on Windows. It must start the app so that it "
-    "binds to 127.0.0.1 on the port given in the environment variable `PORT` (`$env:PORT`) and answers `GET /` with 200, "
-    "for example Vite's dev script given the flags --host 127.0.0.1 --port $env:PORT --strictPort. Install steps do not belong in "
-    "it: the worktree takes the checkout's installed node_modules.\n\n"
+    "The server runs `command` from the worktree root in PowerShell on Windows. Prefer the repository's integrated "
+    "launcher and seed over a mock-only dev server if it accepts PORT and APP_DATA_DIR and answers GET / at "
+    "http://127.0.0.1:$env:PORT/ with 200. Both 0.0.0.0 and 127.0.0.1 listeners are valid. For a configurable "
+    "frontend dev server use --host 127.0.0.1 --port $env:PORT --strictPort to avoid IPv6-only [::1]. "
+    "Keep commands, packages and configuration inside the current worktree. Never reach outside the worktree "
+    "to the original checkout via ../../ paths. Skip installs because node_modules are copied in.\n\n"
     f"{LITERAL} For separate servers add optional `backend` with a single-line `command` under the same rules "
     'and optional `ready` path (default "/", leading /, no whitespace, GET must return 200). Start the backend '
     "on 127.0.0.1:$env:API_PORT. Both processes receive API_PORT. Configure the frontend proxy or API base "

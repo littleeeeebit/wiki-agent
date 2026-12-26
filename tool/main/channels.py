@@ -7,6 +7,8 @@ screen, so they stay Korean.
 
 from __future__ import annotations
 
+from contextlib import contextmanager
+from contextvars import ContextVar
 from dataclasses import dataclass
 from pathlib import Path
 import json
@@ -102,6 +104,31 @@ def agy_models():
         raise HTTPException(503, "공식 Antigravity CLI 모델 목록 조회 실패 · PC 준비에서 계정을 확인하세요") from exc
 
 
+_catalogs = ContextVar("model_catalogs", default=None)
+
+
+@contextmanager
+def shared_catalogs():
+    """Use one snapshot per provider across all checks of a single request."""
+    token = _catalogs.set({})
+    try:
+        yield
+    finally:
+        _catalogs.reset(token)
+
+
+def catalog_for(model: str) -> list[dict]:
+    if not model.startswith(("agy:", "codex:")):
+        return MODELS
+    fetch = agy_models if model.startswith("agy:") else codex_models
+    catalogs = _catalogs.get()
+    if catalogs is None:
+        return fetch()
+    if fetch not in catalogs:
+        catalogs[fetch] = fetch()
+    return catalogs[fetch]
+
+
 def checked_agy(model: str, effort: str) -> bool:
     if not model.startswith("agy:"):
         return False
@@ -110,7 +137,7 @@ def checked_agy(model: str, effort: str) -> bool:
         raise HTTPException(400, "PC 준비에서 Gemini를 선택하세요")
     if effort:
         raise HTTPException(400, "Gemini 추론 강도는 목록의 모델 ID에서 선택하세요")
-    if not any(m["id"] == model for m in agy_models()):
+    if not any(m["id"] == model for m in catalog_for(model)):
         raise HTTPException(400, "현재 Gemini 계정 목록에 없는 모델입니다")
     return True
 
@@ -133,6 +160,7 @@ def _fetch_codex_models() -> list[dict]:
                 models.append({
                     "id": "codex:" + model["model"], "label": model["displayName"], "note": "Codex",
                     "default_effort": default,
+                    **({"supports_images": "image" in model["inputModalities"]} if model.get("inputModalities") else {}),
                     "is_default": model.get("isDefault", False),
                     "supports_fast": any(tier.get("id") in {"fast", "priority"} for tier in model.get("serviceTiers", []))
                     or bool({"fast", "priority"} & set(model.get("additionalSpeedTiers", []))),
@@ -203,9 +231,9 @@ def efforts_of(model: str) -> set[str]:
 
     if model.startswith("agy:"):
         from . import onboarding
-        return {""} if onboarding.agy_selected() and any(m["id"] == model for m in agy_models()) else set()
+        return {""} if onboarding.agy_selected() and any(m["id"] == model for m in catalog_for(model)) else set()
     if model.startswith("codex:"):
-        found = next((m for m in codex_models() if m["id"] == model), None)
+        found = next((m for m in catalog_for(model) if m["id"] == model), None)
         return {e["id"] for e in found["efforts"]} if found else set()
     return {e["id"] for e in (deepseek.EFFORTS if model == deepseek.MODEL else EFFORTS)}
 

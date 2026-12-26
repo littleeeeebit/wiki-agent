@@ -625,14 +625,14 @@ def pinned(model: str, effort: str, fast: bool, spec) -> tuple[str, str, bool]:
 def session(path: Path, model: str, effort: str, fast: bool = False, role: str | None = None,
             repo: Path | None = None) -> ChatSession:
     """Resume on the same CLI. Changed roles, prompts or reference roots require a new process."""
-    from . import oneshot_listening, oneshot_needs, release_repair, specs, ui_adopt  # they import this module
+    from . import oneshot_listening, oneshot_needs, release_repair, specs  # they import this module
 
     spec = specs.owner(path)
     if not (model := (model or "").strip()):
         raise ValueError(NO_MODEL)
     model, effort, fast = pinned(model, effort, fast, spec)
     gemini = deepseek.provider(model) == "agy"
-    read_roots = _session_roots(path, repo, spec, gemini, ui_adopt.adopted_dir(spec), specs.attachment_dir(spec))
+    read_roots = _session_roots(path, repo, spec, gemini, chat_attachments.adopted_dir(spec), specs.attachment_dir(spec))
     # A oneshot's session carries the owner's secrets, and starts again when they change (`oneshot_needs.agent`).
     secrets, hide = oneshot_needs.agent(spec, path)
     oneshot = (spec or {}).get("oneshot")

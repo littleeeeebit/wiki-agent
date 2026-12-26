@@ -95,7 +95,7 @@ export type Choice = { id: string; label: string; note: string }
 export type Options = {
   packaged?: boolean
   projects: Project[]
-  models: (Choice & { efforts?: Choice[]; is_default?: boolean; supports_fast?: boolean })[]
+  models: (Choice & { efforts?: Choice[]; is_default?: boolean; supports_fast?: boolean; supports_images?: boolean })[]
   efforts: Choice[]
   codex_error: string
   /** The Codex model list is being fetched in the background (the list here may be an older one); read again. */

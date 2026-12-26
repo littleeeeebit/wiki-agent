@@ -10,6 +10,7 @@ from contextlib import nullcontext
 from types import SimpleNamespace
 from unittest.mock import Mock
 from urllib.parse import urlsplit
+from urllib.request import urlopen
 
 import pytest
 from playwright.sync_api import sync_playwright
@@ -105,6 +106,7 @@ def test_repair_progress_from_capture_failure_to_sparse_content(preview, monkeyp
     def card(part):
         return {"fault": "", "screens": [{"name": "Home", "parts": {"1920": part}}]}
 
+    run["roles"] = {"main": run["role"], "fast": {"model": "agy:helper", "effort": ""}}
     failed = card({"fault": "timeout"})
     sparse = card({"picture": "shot.png", "findings": [{"rule": "blank-canvas"}]})
     for previous in (1, [1, 1], (1, 1)):
@@ -114,6 +116,7 @@ def test_repair_progress_from_capture_failure_to_sparse_content(preview, monkeyp
     result = ui_steps.previewed(w, run)
     assert asked.call_count == 2 and result["proposed"]["command"] == "third"
     assert "For blank-canvas screens" in asked.call_args.args[3]
+    assert [(c.kwargs["slot"], c.kwargs["effort"]) for c in asked.call_args_list] == [("fast", ""), ("main", "low")]
 
 
 def test_empty_trace_accepts_only_small_successful_utf8_json():
@@ -169,6 +172,123 @@ def test_stops_without_progress_or_permission(preview, case, monkeypatch):
         assert "GET /data 500" in asked.call_args.args[3]
 
 
+@pytest.mark.parametrize("ready", ["await new Promise(() => {})", "document.querySelector('#missing').click()"])
+def test_bundle_boot_failure_stops_after_two_screens_and_reports_masked_log(tmp_path, monkeypatch, ready):
+    (tmp_path / "server.py").write_text("""
+import http.server, os, sys
+class Handler(http.server.BaseHTTPRequestHandler):
+    def do_GET(self):
+        script = self.path.startswith('/assets/app.js')
+        self.send_response(500 if script else 200)
+        self.send_header('Content-Type', 'text/javascript' if script else 'text/html')
+        self.end_headers()
+        if script:
+            print('bundle unavailable token=private-value', file=sys.stderr, flush=True)
+        else:
+            self.wfile.write(b'<script src="/assets/app.js?key=secret"></script>')
+http.server.ThreadingHTTPServer(('127.0.0.1', int(os.environ['PORT'])), Handler).serve_forever()
+""", encoding="utf-8")
+    routes = [{"name": f"page{i}", "path": f"/{i}", "size": [800, 600],
+               "ready": ready} for i in range(5)]
+    run = {"id": "bundle-test", "spent": {}, "proposed": {"command": f"{PYTHON} server.py", "routes": routes}}
+    worker = ui.Worker(tmp_path, run)
+    worker.note = Mock()
+    monkeypatch.setattr(ui, "checkout", lambda *_: tmp_path)
+    monkeypatch.setattr(ui, "folder_of", lambda *_: tmp_path)
+    began = time.monotonic()
+    previews = ui_steps._preview(worker, run)
+    assert len(previews["screens"]) == 2 and previews["kind"] == "bundle", previews
+    assert time.monotonic() - began < 25, previews
+    assert "/assets/app.js (500)" in previews["fault"] and "bundle unavailable" in previews["fault"]
+    assert "private-value" not in str(previews) and "key=secret" not in str(previews)
+    assert not ui_scan.app_log()
+    failure, report = ui_steps._preview_failure(previews, "exited")
+    assert isinstance(failure, str) and 0 < len(report["server_log"]) <= 2000
+    assert ui_steps._preview_failure(previews, failure) == (None, None)
+    run.update(preview_repairs=1, preview_failure="exited")
+    monkeypatch.setattr(ui_steps, "_preview", lambda *_: previews)
+    monkeypatch.setattr(ui, "asked", Mock(return_value=run["proposed"]))
+    ui_steps.previewed(worker, run)
+    assert ui.asked.call_args.kwargs["slot"] == "main"
+    prompt = ui.asked.call_args.args[3]
+    assert '"server_log"' in prompt and "bundle unavailable" in prompt and "private-value" not in prompt
+
+
+@pytest.mark.parametrize("fields", [{}, {"kind": None}])
+def test_legacy_preview_fault_without_kind(fields):
+    previews = {"fault": "broken", **fields}
+    failure, report = ui_steps._preview_failure(previews, None)
+    assert report == {"kind": "", "app": "broken"}
+    assert ui_steps._preview_failure(previews, failure) == (None, None)
+
+
+def test_bundle_fault_without_server_log(preview, monkeypatch):
+    w, run, launch, _ = preview
+    run["proposed"]["routes"] = [dict(HOME, name=str(n), size=[800, 600]) for n in range(2)]
+    launch.return_value = nullcontext((Mock(), "http://local"))
+    monkeypatch.setattr(ui_scan, "port", lambda _: 1234)
+    monkeypatch.setattr(ui_scan, "app_log", lambda: "")
+    bad = refactor.Stop("ready", "broken")
+    bad.fatal_scripts = ["/app.js (500)"]
+    monkeypatch.setattr(ui, "captured", Mock(side_effect=bad))
+    assert ui_steps._preview(w, run)["fault"].endswith("/app.js (500)")
+
+
+def test_external_script_failure_is_not_a_bundle_failure():
+    origin = "http://app.test"
+    html = '<script src="https://analytics.invalid/tag.js"></script>'
+    with sync_playwright() as p, p.chromium.launch() as browser:
+        page = browser.new_page()
+        page.route("**/*", lambda r: r.fulfill(status=500) if r.request.resource_type == "script"
+                   else r.fulfill(content_type="text/html", body=html))
+        scripts, errors = [], []
+        pending, failures = ui_capture._watch(page, origin, errors, scripts=scripts)
+        page.goto(origin)
+        assert errors and not scripts and not failures and not pending
+        assert not ui_capture._boot_failed(page, scripts, pending)
+        with pytest.raises(refactor.Stop) as stopped:
+            ui_capture.readied(page, {**HOME, "ready": "throw Error('missing')"}, scripts=scripts)
+        assert not hasattr(stopped.value, "fatal_scripts")
+
+
+def test_local_script_in_flight_delays_boot_failure():
+    events = {}
+    page = Mock()
+    page.on.side_effect = lambda name, handler: events.setdefault(name, handler)
+    scripts = [(time.monotonic() - 5, "/broken.js (500)")]
+    pending, failures = ui_capture._watch(page, "http://app.test", [], scripts=scripts)
+    request = Mock(resource_type="script", url="http://app.test/slow.js", method="GET")
+    events["request"](request)
+    assert request in pending and not ui_capture._boot_failed(page, scripts, pending)
+    events["requestfinished"](request)
+    assert not failures and ui_capture._boot_failed(page, scripts, pending)
+
+
+def test_setup_fails_early_on_broken_script(tmp_path):
+    mocks = [{"url": "/", "body": '<script src="/app.js"></script>', "content_type": "text/html"},
+             {"url": "/app.js", "body": "broken", "status": 500, "content_type": "application/javascript"}]
+    with sync_playwright() as p, ui_mocks.session(tmp_path, mocks):
+        with p.chromium.launch() as browser:
+            started = time.monotonic()
+            with pytest.raises(look.LaunchFailed, match=r"/app.js \(500\)") as error:
+                ui_capture.setup_app(browser, "http://127.0.0.1:32101", "await new Promise(() => {})")
+            assert error.value.kind == "setup" and time.monotonic() - started < 12
+
+
+def test_one_success_keeps_remaining_screens(preview, monkeypatch):
+    w, run, launch, _ = preview
+    run["proposed"]["routes"] = [dict(HOME, name=str(n), size=[800, 600]) for n in range(5)]
+    launch.return_value = nullcontext((Mock(), "http://local"))
+    monkeypatch.setattr(ui_scan, "port", lambda _: 1234)
+    monkeypatch.setattr(ui, "detected", lambda *a, **kw: [])
+    bad = refactor.Stop("ready", "broken")
+    bad.fatal_scripts = ["/app.js (500)"]
+    good = nullcontext(({}, [], False))
+    monkeypatch.setattr(ui, "captured", Mock(side_effect=[bad, good, bad, bad, good]))
+    previews = ui_steps._preview(w, run)
+    assert not previews["fault"] and len(previews["screens"]) == 5
+
+
 def test_two_owned_servers(tmp_path):
     (tmp_path / "serve.py").write_text("""
 from http.server import HTTPServer, BaseHTTPRequestHandler
@@ -189,6 +309,11 @@ HTTPServer(('127.0.0.1', port), Handler).serve_forever()
 """, encoding="utf8")
     profile = {"backend": {"command": PYTHON + " serve.py backend", "ready": "/health"}}
     with ui_scan.application(tmp_path, PYTHON + " serve.py front", tmp_path, look.never, profile) as url:
+        first = ui_scan.app_log()
+        assert "/health" in first and "GET / HTTP" in first
+        with urlopen(url + "/another") as response:
+            assert response.status == 200
+        assert first in ui_scan.app_log() and "/another" in ui_scan.app_log()
         ports = [urlsplit(url).port, int((tmp_path / "api").read_text())]
         assert all(look.listeners(p) for p in ports)
     deadline = time.monotonic() + 10

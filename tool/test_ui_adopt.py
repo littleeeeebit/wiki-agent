@@ -276,7 +276,7 @@ def test_a_candidate_goes_back_a_round_is_dropped_or_moves_onto_the_latest_base(
     committed(repo, "index.html", PAGE, "page")
     calls = []
 
-    def turn(w, run, text, system, where, images=(), write=False, tools=""):
+    def turn(w, run, text, system, where, images=(), write=False, tools="", **options):
         calls.append((where.name, text.split(" ", 2)[:2]))
         if "ui-concepts" in text:
             return concepts(text)
