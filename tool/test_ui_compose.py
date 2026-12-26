@@ -154,11 +154,11 @@ def test_sync_repairs_navigation_within_original_mode(tmp_path, monkeypatch):
     extra = dev.replace("</nav>", '<button class="more">Extra</button></nav>'
                                 '<style>@media(max-width:600px){.more{display:none}}</style>')
     def reply(child, run, task, *args, **kwargs):
-        name = "Tools" if "content of Tools." in task else "Logs"
-        assert "separate navigation" in task
+        name = "Tools" if "Return ui-mockup:Tools " in task else "Logs"
+        assert "separate navigation" in task and "align typography" in task
         if "consistency-repair" in task:
             assert name == "Tools" and '"width": 1920' in task and '"width": 375' not in task
-            assert "extra" in task and "→ ['logs', 'tools']" in task
+            assert "extra" in task and "→ ['tools', 'logs']" in task
             return mockup_reply([name], dev)
         return mockup_reply([name], extra if name == "Tools" else dev)
     with patch.object(refactor, "turn", side_effect=reply) as turns:
@@ -278,6 +278,18 @@ def test_phone_missing_top_navigation():
              for name, layout in (("Home", "top-bar"), ("Other", "none"))}
     issue, = ui_consistency.audit([{"name": n} for n in views], views)["issues"]
     assert issue["kind"] == "shell" and issue["severity"] == "critical" and issue["width"] == 375
+
+
+def test_related_states_compare_layout_type_and_navigation_order_only_within_app():
+    screens = [dict(name="A"), dict(name="B", state_of="A"), dict(name="Reader", surface="standalone")]
+    def view(x, size, menu):
+        return {"fingerprint": {"375": dict(parts={"search": dict(rect=[x, 10, 200, 40], font_size=size)},
+                                            shell=dict(nav_items=menu))}}
+    views = {"A": view(20, "16px", ["one", "two"]), "B": view(120, "12px", ["two", "one"]),
+             "Reader": view(90, "13px", [])}
+    findings = ui_consistency.audit(screens, views)["issues"]
+    assert {f["screen"] for f in findings} == {"B"}
+    assert {f["kind"] for f in findings} == {"state_layout", "state_type", "nav_items"}
 
 
 def test_core_tokens_ignore_case_but_detect_missing_keys():

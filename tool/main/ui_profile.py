@@ -79,7 +79,15 @@ def _profile_route(n: int, r, field, mock_lists: list, seen: set, errors: list[s
     size = r.get("size")
     if size is not None and not _valid_size(size):
         errors.append(f"{prefix}`size` 는 {SIZE_RANGE} 범위의 정수 두 개다")
+    surface = r.get("surface")
+    if surface is not None and surface not in ("app", "standalone", "passive"):
+        errors.append(f"{prefix}`surface` 는 app, standalone, passive 중 하나다")
+    base = r.get("state_of")
+    if base is not None and (not isinstance(base, str) or not base.strip()):
+        errors.append(f"{prefix}`state_of` 는 기본 화면 이름이다")
     return {"name": name, "path": path, **({"ready": ready} if ready else {}),
+            **({"surface": surface} if surface else {}),
+            **({"state_of": base.strip()} if isinstance(base, str) and base.strip() else {}),
             **({"size": size} if size else {}), **_profile_mocks(r, mock_lists, errors, prefix)}
 
 
@@ -208,6 +216,13 @@ def profile_shape(value) -> dict:
         parsed = _profile_route(n, r, field, mock_lists, seen, errors)
         if parsed is not None:
             out.append(parsed)
+    named = {r["name"]: r for r in out}
+    for route in out:
+        if parent := route.get("state_of"):
+            base = named.get(parent)
+            if not base or base.get("state_of") or base.get("size") != route.get("size") or (
+                    base.get("surface", "app") != route.get("surface", "app")):
+                errors.append(f"`{route['name']}.state_of` 는 같은 유형과 크기의 기본 화면을 가리켜야 한다")
     seed = value.get("seed") or ""
     if not _valid_seed(seed):
         errors.append("`seed` 는 저장소 안의 `.json` 파일 경로이거나 비어 있다")
@@ -285,6 +300,12 @@ PROFILE_PROMPT = (
     "img.decode() directly on loading=\"lazy\" or offscreen images.\n\n"
     "Each shot opens a fresh page in any order. Keep `ready` short and repeatable, only navigating, opening "
     "panels, supplying host state and waiting for content. "
+    "For each route set `surface` from the actual host and source: `app` for shared navigation, "
+    "`standalone` for an independent window or focused viewer without app navigation, `passive` for a "
+    "display-only layer with no controls, such as a click-through overlay. Size is independent of surface. "
+    "For additional states of one screen (selection, editing, disclosure, confirmation), set `state_of` "
+    "to its base screen's exact name. Use the same surface and size and one consistent data fixture. "
+    "Distinct workflows may share a path. Omit state_of for independent screens. "
     "A window whose host gives it "
     "a fixed size (a subtitle band, a popup) takes `size`, `[width, height]` in CSS pixels as the host sets it, read "
     "from the host's code or the test sample; any other screen leaves it out and is shot at several widths.\n\n"
@@ -293,7 +314,8 @@ PROFILE_PROMPT = (
     "only what is still unsettled for a person (a screen left out and why), in at most three short sentences.\n\n"
     "End with a fenced block labelled `ui-profile`:\n\n"
     '```ui-profile\n{"command": "...", "seed": "path/to/seed.json or empty", "setup": "", "routes": [{"name": "...", "path": '
-    '"/"}, {"name": "...", "path": "/", "ready": "document.querySelector(\'[aria-label=Summary]\').click()"}, '
-    '{"name": "...", "path": "/band.html", "ready": "window.report({...})", "size": [800, 64]}], '
+    '"/", "surface": "app"}, {"name": "Summary", "path": "/", "surface": "app", "state_of": "...", '
+    '"ready": "document.querySelector(\'[aria-label=Summary]\').click()"}, '
+    '{"name": "Band", "path": "/band.html", "surface": "passive", "ready": "window.report({...})", "size": [800, 64]}], '
     '"note": "what is still unsettled, or empty"}\n```'
 )

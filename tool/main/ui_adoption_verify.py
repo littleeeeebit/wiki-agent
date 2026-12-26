@@ -11,7 +11,7 @@ import improvement
 from agent import read_tools
 from common import paths as app_paths
 
-from . import chat_attachments, specs, ui_actions, ui_adopt, ui_capture, ui_consistency, ui_improve, verification
+from . import chat_attachments, specs, ui_actions, ui_adopt, ui_capture, ui_consistency, ui_improve, ui_page_audit, verification
 
 # Walk common disclosure controls, including unannotated openers. Avoid submitting forms
 # and leaving the isolated application. Rediscover controls after each transition.
@@ -164,7 +164,7 @@ def compare(target, width, system, actual, landmarks):
             observed = (actual.get(field) or {}).get(key)
             if observed != value:
                 issues.append(f"{field}.{key}: expected {value}, observed {observed}")
-    if not target["route"].get("size"):
+    if ui_consistency.shared_shell(target["route"]):
         for key in ("nav_layout", "has_header", "has_bottom_nav", "nav_items"):
             if expected["shell"].get(key) != actual["shell"].get(key):
                 issues.append(f"Shell differs: {key}")
@@ -175,14 +175,16 @@ def compare(target, width, system, actual, landmarks):
 
 
 def actions(target, marks, before, after, reached, queried):
+    issues = ui_actions.duplicates(before, after)
     if marks is None:
-        return ui_capture.lost(before, after)
+        return issues + ui_capture.lost(before, after)
     keys = {k for group, _ in after["elements"] for k in group}
-    issues = [f"Missing protected selector: {k}" for k in sorted(ui_actions.always(before, queried) - keys)]
+    issues.extend(f"Missing protected selector: {k}" for k in sorted(ui_actions.always(before, queried) - keys))
     shown = visible(after)
     for action in target["actions"]:
         mark = marks[str(action["id"])]
-        if mark != "drop" and not set(action["keys"]) & (shown if mark == "keep" else shown | reached):
+        own = ui_actions.action_keys(action, target["actions"])
+        if mark != "drop" and not own & (shown if mark == "keep" else shown | reached):
             issues.append(f"{mark} action not observed: {action['do']}")
     return issues
 
@@ -208,6 +210,10 @@ def capture_view(session, folder, stem, target, width, manifest, system, queried
                                 ui_capture.diagnostic(", ".join(hidden))[:500])
             landmarks = page.evaluate("Array.from(document.querySelectorAll('[data-ui-shell]'), e=>e.dataset.uiShell)")
             findings.extend(compare(target, width, system, actual, landmarks))
+            if route.get("surface") in ("passive", "standalone"):
+                audit = ui_page_audit.audit_page(page, route, width)
+                findings.extend(f["what"] for f in audit["floor"] if f["rule"] in (
+                    "passive-controls", "unexpected-navigation", "blank-canvas"))
         view["clicks"], reached = walk(page, load, session.w.halt, folder, stem, findings)
         return reached
 

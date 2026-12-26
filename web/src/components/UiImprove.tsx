@@ -18,7 +18,8 @@ type Tier = 'floor' | 'reflex' | 'finish'
 type Finding = { source: 'audit' | 'detect' | 'page' | 'critic'; tier: Tier; what: string; widths: number[]
   rule?: string; name?: string; where?: string; fix?: string; screen?: string; label?: string }
 type Mocks = Record<string, unknown>[]
-type Route = { mocks?: Mocks; name: string; path: string; ready?: string; size?: [number, number] }
+type Route = { mocks?: Mocks; name: string; path: string; ready?: string; size?: [number, number]
+  surface?: 'app' | 'standalone' | 'passive'; state_of?: string }
 type Capture = { done?: boolean; fault?: string; picture?: string }
 /** Each proposed screen shot before the pick, at PC and phone: its pictures and what the detector found there, or
  * the error its script or page met. */
@@ -430,12 +431,15 @@ function Pick({ run, proposed, previews, t, working, onConfirm, onShoot }: {
   const [scriptEdits, setScriptEdits] = useState(scripts)
   const fixtures = proposed.routes.flatMap((r) => r.mocks ? [r.mocks] : [])
   const tagged = (r: Route) => (r.ready ? ` | 준비 ${scripts.indexOf(r.ready) + 1}` : '')
+    + (r.surface ? ` | ${r.surface}` : '')
+    + (r.state_of ? ` | 기준 ${r.state_of}` : '')
     + (r.mocks ? ` | 픽스처 ${fixtures.indexOf(r.mocks) + 1}` : '')
     + (r.size ? ` | ${r.size[0]}x${r.size[1]}` : '')
   const [routes, setRoutes] = useState(proposed.routes.map((r) => `${r.name} | ${r.path}${tagged(r)}`).join('\n'))
   const parsed: (Route & { tag?: string })[] = routes.split('\n').map((l) => l.trim()).filter(Boolean).map((l) => {
     const [name = '', path = '', ...tags] = l.split('|').map((p) => p.trim())
     let mocks: Mocks | undefined
+    let surface: Route['surface'], state_of: string | undefined
     let ready: string | undefined, size: [number, number] | undefined, tag = ''
     for (const x of tags.filter(Boolean)) {
       const n = /^준비 (\d+)$/.exec(x)?.[1], s = /^(\d+)x(\d+)$/.exec(x)
@@ -443,9 +447,11 @@ function Pick({ run, proposed, previews, t, working, onConfirm, onShoot }: {
       if (f && fixtures[Number(f) - 1]) mocks = fixtures[Number(f) - 1]
       else if (n && scripts[Number(n) - 1]) ready = scriptEdits[Number(n) - 1].trim()
       else if (s) size = [Number(s[1]), Number(s[2])]
+      else if (x === 'app' || x === 'standalone' || x === 'passive') surface = x
+      else if (x.startsWith('기준 ')) state_of = x.slice(3).trim()
       else tag = x
     }
-    return { name, path, ...(mocks ? { mocks } : {}), ...(ready ? { ready } : {}), ...(size ? { size } : {}), ...(tag ? { tag } : {}) }
+    return { name, path, surface, state_of, ...(mocks ? { mocks } : {}), ...(ready ? { ready } : {}), ...(size ? { size } : {}), ...(tag ? { tag } : {}) }
   })
   const [width, setWidth] = useState(PC)
   const [fixing, setFixing] = useState(!!previews?.fault)
@@ -466,7 +472,7 @@ function Pick({ run, proposed, previews, t, working, onConfirm, onShoot }: {
     parsed.some((r, i) => {
       const old = proposed.routes[i]
       return r.mocks !== old.mocks || r.name !== old.name || r.path !== old.path ||
-        r.ready !== old.ready || String(r.size) !== String(old.size)
+        r.ready !== old.ready || r.surface !== old.surface || r.state_of !== old.state_of || String(r.size) !== String(old.size)
     })
   const blocked = screens.some((n) => {
     const card = shown(n)
@@ -551,7 +557,8 @@ function Pick({ run, proposed, previews, t, working, onConfirm, onShoot }: {
         <input value={backendReady} onChange={(e) => setBackendReady(e.target.value)} disabled={working} placeholder="/"
           className="mt-1 w-full rounded-md border border-input bg-background p-2 font-mono text-[12.5px]" /></label>}
       <label className="mt-3 block">화면 <span className="text-faint">· 한 줄에 하나, <code>이름 | 경로</code>, 준비 단계가 있으면
-        <code>| 준비 N</code>, 픽스처가 있으면 <code>| 픽스처 N</code></span>
+        <code>| 준비 N</code>, 픽스처가 있으면 <code>| 픽스처 N</code>.
+        공통 메뉴는 app, 독립 화면은 standalone, 표시 전용은 passive. 같은 화면의 다른 상태에는 <code>| 기준 화면명</code>을 붙입니다.</span>
         <textarea value={routes} onChange={(e) => setRoutes(e.target.value)} disabled={working} rows={Math.max(3, parsed.length + 1)}
           className="mt-1 w-full resize-y rounded-md border border-input bg-background p-2 font-mono text-[12.5px]" /></label>
       {parsed.filter((r) => r.tag).map((r) => <p key={r.name} role="alert" className="mt-2 text-destructive">

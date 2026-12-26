@@ -7,7 +7,7 @@ import pytest
 from fastapi import HTTPException
 
 from main import refactor, ui_browser, ui_candidates, ui_fonts, ui_improve, ui_mockup_audit as audit
-from main import ui_mockup_studio as studio, ui_mockups as mock
+from main import ui_consistency, ui_mockup_studio as studio, ui_mockups as mock
 import test_ui_candidates
 
 mockup_run = test_ui_candidates.mockup_run
@@ -52,6 +52,46 @@ def test_select_keystone():
     root = dict(path="/")
     assert studio.select_keystone([b, root, fixed]) is root
     assert studio.select_keystone([fixed]) is fixed
+
+
+def test_legacy_roles_prefer_a_shared_workflow_over_the_landing_page():
+    base = dict(name="Orders", path="/orders", kept=dict(links=3),
+                composition=dict(actions=[dict(keys=["href:/", "href:/orders", "feature:filter"])]))
+    layer = dict(name="Layer", path="/layer", kept=dict(links=0, fields=0, buttons=0),
+                 composition=dict(actions=[]))
+    screens = list(ui_consistency.screen_roles([
+        dict(name="Landing", path="/"), base, dict(base, name="Edit", ready="edit()"),
+        dict(base, name="Other", composition=dict(actions=[dict(keys=["feature:other"])])),
+        layer, dict(layer, name="Reader", kept=dict(links=0, fields=0, buttons=2))]))
+    assert studio.select_keystone(screens) is base
+    assert screens[2]["state_of"] == "Orders" and "state_of" not in screens[3]
+    assert [s["surface"] for s in screens[4:]] == ["passive", "standalone"]
+    assert "surface" not in layer
+
+
+def test_independent_surfaces_and_responsive_warnings():
+    def check(browser):
+        page = browser.new_page(viewport={"width": 1920, "height": 1080})
+        try:
+            surface = dict(name="Layer", surface="passive")
+            layer = GOOD.split('<style id="ui-shell-styles">')[0] + """</head><body>
+                <h2 style="position:absolute;clip:rect(0,0,0,0);width:1px;overflow:hidden">Screen reader</h2>
+                <div style="clip-path:inset(50%)"><div style="width:1px;overflow:hidden">Hidden title</div></div>
+                <main><canvas width="1400" height="850"></canvas><p>Current caption</p></main>"""
+            page.set_content(layer)
+            assert not audit.audit_page(page, surface, 1920)["floor"]
+            page.set_content(layer.replace("Current caption", ""))
+            assert "blank-canvas" in {f["rule"] for f in audit.audit_page(page, surface, 1920)["floor"]}
+            page.set_content(layer + '<nav data-ui-shell="nav"><button>Tools</button></nav>')
+            assert {f["rule"] for f in audit.audit_page(page, surface, 1920)["floor"]} == {
+                "passive-controls", "unexpected-navigation"}
+            page.set_content("""<style>@media(width:768px){button{margin-left:850px}}</style>
+                <div style="overflow:auto"><button>Actions</button></div>""")
+            issue, = audit.responsive_checks(page, surface)
+            assert issue["rule"] == "scroll-hidden-control" and issue["widths"] == [768]
+        finally:
+            page.close()
+    ui_browser.run(check)
 
 
 def test_offline_fonts_and_preview(mockup_run, tmp_path, monkeypatch):
@@ -122,6 +162,38 @@ def setup_studio(fixture, count, candidates=1):
     group = run["candidates"]
     group.update(screens=[s["name"] for s in screens], items=group["items"][:candidates])
     return w, ui_improve.update(repo.name, w.rid, screens=screens, candidates=group)
+
+
+def test_additional_concept_is_chosen_once_and_states_reuse_locked_html(mockup_run):
+    w, run = setup_studio(mockup_run, 2)
+    group = run["candidates"]
+    group["items"][0]["preset"] = "concept"
+    run["screens"][1].update(state_of="Home", surface="app")
+    run = ui_improve.update(w.repo.name, w.rid, screens=run["screens"], candidates=group)
+    shortcut = '<button style="height:44px" aria-controls="filters">Filters</button>'
+
+    def turn(child, run, text, system, where, images, **opts):
+        assert "design-pass for the screen studio" in system
+        assert ("Explore a new spatial metaphor" in text) == (child.phase == "studio:keystone")
+        if child.phase != "studio:keystone":
+            assert "Locked visual direction: illuminated map" in text
+        if child.phase == "studio:fanout":
+            assert "State of Home" in text and GOOD in text
+            return mockup_reply(["Settings"], GOOD.replace("</main>", shortcut * 2 + "</main>"))
+        if child.phase == "studio:gate-repair":
+            assert "duplicate-action" in text and "State of Home" in text
+            return mockup_reply(["Settings"], GOOD.replace("</main>", shortcut + "</main>"))
+        result = mockup_reply(["Home"], GOOD)
+        if child.phase == "studio:keystone":
+            return result.replace('"answers":[]', '"answers":[],"direction":"illuminated map"')
+        return result
+
+    with patch.object(refactor, "turn", side_effect=turn), patch.object(audit, "optional_impeccable_detect", return_value=[]):
+        item = mock.built(w, run)["candidates"]["items"][0]
+    assert item["studio"]["direction"] == "illuminated map"
+    assert "illuminated map" in ui_candidates.aim(item)
+    assert item["studio"]["repaired"] and not item["problems"]
+    assert mock.read_mockups(item)["Settings"].count(shortcut) == 1
 
 
 @pytest.mark.parametrize("count,candidates,expected", [(1, 1, 2), (3, 2, 10)])

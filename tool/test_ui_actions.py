@@ -129,6 +129,24 @@ def test_a_folded_action_is_reached_through_its_opener_and_the_rest_by_their_mar
         "`testid:go` 이(가) 사라졌다 (표시와 상관없이 남는다)"]
 
 
+def test_duplicates_keep_contextual_links_and_repeated_row_actions():
+    nav = [["href:/prefs", "text:Preferences"], True]
+    edit = [["href:/prefs", "text:Change"], True]
+    row = [["text:Remove"], True]
+    before = {"elements": [nav, edit, row, row]}
+    after = {"elements": [nav, edit, [nav[0], False], row, row, row]}
+    assert not ui_actions.duplicates(before, after)
+    after["elements"].append(nav)
+    assert ui_actions.duplicates(before, after) == ["중복 조작 preferences (href:/prefs) · 2개"]
+    assert not ui_actions.duplicates(after, after)
+    toggles = [[[f"id:{key}", "controls:filters", "label:Filter"], True] for key in ("top", "bottom")]
+    assert ui_actions.duplicates({}, {"elements": toggles}) == ["중복 조작 filter (controls:filters) · 2개"]
+    actions = [dict(id=1, do="Preferences", keys=["href:/prefs"]), dict(id=2, do="Change", keys=edit[0])]
+    after = {"elements": [nav, [edit[0], False]]}
+    missing, = ui_actions.missed(actions, {"1": "keep", "2": "keep"}, [], before, after, set())
+    assert "Change" in missing and "보이지 않는다" in missing
+
+
 @pytest.mark.parametrize("width", [375, 1920])
 def test_responsive_actions_are_checked_only_where_the_before_page_had_them(width):
     mobile = {"id": 1, "do": "Collapse", "keys": ["label:Collapse"]}

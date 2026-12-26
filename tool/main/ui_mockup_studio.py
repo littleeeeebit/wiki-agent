@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import json
 import threading
+from collections import Counter
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from pathlib import Path
 
@@ -15,11 +16,12 @@ MAX_GATE_REPAIRS = 1
 
 
 def select_keystone(screens):
-    pool = [s for s in screens if not s.get("size")] or screens
-    for screen in pool:
-        if screen.get("path") == "/":
-            return screen
-    return max(pool, key=lambda s: len(s.get("findings") or []) + len(ui_actions.of(s)))
+    pool = [s for s in screens if ui_consistency.shared_shell(s)] or screens
+    bases = [s for s in pool if not s.get("state_of")] or pool
+    states = Counter(s["state_of"] for s in pool if s.get("state_of"))
+    return max(bases, key=lambda s: (states[s.get("name")], s.get("surface") != "passive",
+                                     len(ui_actions.of(s)) if s.get("kept") else 0, s.get("path") == "/",
+                                     len(s.get("findings") or []) + len(ui_actions.of(s))))
 
 
 def numbered_for(screens, targets):
@@ -33,7 +35,7 @@ def pictures(shots, single=False):
 
 
 def contract_text(contract, screen):
-    if screen.get("size"):
+    if not ui_consistency.shared_shell(screen):
         return "Copy these tokens verbatim. Use no app shell.\n" + contract["tokens"]
     return "\n".join(["Copy tokens and shell styles verbatim. Reuse the shell, changing active state and main content.",
                       contract["tokens"], contract["shell_styles"], *contract["shell"].values()])
@@ -43,14 +45,17 @@ class Studio:
     def __init__(self, w, run, item):
         self.w, self.run, self.item = w, run, item
         self.screens = c.screens_of(run)
-        self.key = select_keystone(self.screens)
+        self.state = dict(item.get("studio") or {})
+        previous = self.state.get("keystone")
+        self.key = next((s for s in self.screens if s["name"] == previous), None) or select_keystone(self.screens)
         self.name = self.key["name"]
         root = ui.folder_of(w.repo.name, w.rid)
         self.folder = root / "candidates" / str(item["id"]) / "0"
         self.draft = self.folder.parent / "draft"
         self.path = mock.worktree_home(w.repo) / f"ui-mock-{w.rid}-{item['id']}"
         self.kept = mock._baseline(w)
-        self.state = dict(item.get("studio") or {})
+        if meta := self.state.get("keystone_meta"):
+            self.state.setdefault("direction", meta.get("direction") or meta["summary"])
         refs = (item.get("concept") or {}).get("references") or []
         self.refs = [Path(r["shots"][k]) for k in ("1920", "375") for r in refs
                      if (r.get("shots") or {}).get(k) and Path(r["shots"][k]).is_file()]
@@ -70,11 +75,12 @@ class Studio:
         kept = {name: self.kept.get(name, {}).get(str(ui.KEPT_AT), {})}
         purpose = next((p["purpose"] for p in group.get("purposes", []) if p["screen"] == name), "")
         oneshot_extra = oneshot_ui_text.studio_context(meta, screen) + "\n" if (meta := self.run.get("oneshot")) else ""
+        goal = c.aim({**self.item, "studio": self.state}, True)
         task = (f"Candidate {self.item['id']}. Design only {name} at {screen['path']} "
                 f"({screen.get('size') or 'desktop and phone'}). Purpose: {purpose}\n"
                 f"{oneshot_extra}"
                 f"Identity: {group['identity']}\nDepth {depth}: {c.DEPTHS[depth]}\n"
-                f"{c.theme_contract([{**screen, 'theme': theme}], depth)}{c.aim(self.item, True)}\n"
+                f"{c.theme_contract([{**screen, 'theme': theme}], depth)}{goal}\n"
                 f"Verdict: {c.verdicts([screen])}\nFindings: {numbered_for(self.screens, [screen])}\n"
                 f"{c.held_each(kept, self.run, [screen])}\n{prompt}\n")
         target = self.item
@@ -84,6 +90,9 @@ class Studio:
         else:
             task += "Return "
         task += f"ui-mockup:{name} only, then ui-candidate metadata. " + c.BLOCK
+        if phase == "keystone":
+            task += (' Add "direction" to that JSON (up to 800 characters). Record the chosen motif, artwork, '
+                     'type scale, spacing, materials, palette and first-use hierarchy for every subsequent view.')
         child = self.w.child(self.run)
         try:
             tools = "" if (previous or self.run.get("oneshot")) else "Read,Glob,Grep"
@@ -111,10 +120,11 @@ class Studio:
         directions = "\n".join(f"Candidate {e['id']} ({e['name']}): {e['summary']}" for e in earlier)
         if not state.get("draft_html") or not Path(state["draft_html"]).is_file():
             self.save("keystone")
-            routes = "\n".join(f"{s['name']} {s['path']} {s.get('size') or 'app'}" for s in self.screens)
-            prompt = ("As lead product designer, finish the shared design system, custom controls, buttons, tabs, "
-                      "cards, badges, sidebar and this one keystone. Include every app route in shared desktop "
-                      "and bottom navigation. Exclude fixed windows from the shell.\n" + routes)
+            routes = "\n".join(f"{s['name']} {s['path']}" for s in self.screens
+                               if ui_consistency.shared_shell(s) and not s.get("state_of"))
+            prompt = ("Design one unmistakable visual identity. Make the first useful action obvious at a glance. "
+                      "Finish this screen and its reusable components. Keep only genuine top-level destinations, "
+                      "once each. Other app screens for context, never a menu checklist:\n" + routes)
             if earlier:
                 prompt += ("\nEarlier locked designs attached last. Diverge in layout topology, hierarchy, "
                            "surface tone and navigation within the chosen depth.\n" + directions)
@@ -126,7 +136,8 @@ class Studio:
             audit["impeccable"] = ui_mockup_audit.optional_impeccable_detect(
                 self.path, path, self.key, ui.SEEN[:1] if self.key.get("size") else ui.SEEN, self.w.halt,
                 color_scheme=mock._scheme(self.run, self.key, self.kept), status=audit)
-            self.save("polish", draft_html=str(path), draft_shots=view["shots"], draft_audit=audit, keystone_meta=meta)
+            self.save("polish", draft_html=str(path), draft_shots=view["shots"], draft_audit=audit, keystone_meta=meta,
+                      direction=meta.get("direction") or meta["summary"])
         shots = pictures(state.get("draft_shots") or {})
         if not shots or not all(p.is_file() for p in shots):
             view = self.render(Path(state["draft_html"]), state["keystone_meta"], "keystone-")
@@ -134,7 +145,8 @@ class Studio:
         prompt = (f"Perform {MAX_POLISH_PASSES} visual critique and polish pass on the draft (first images). Compare the original, references "
                   "and earlier design. Fix every floor finding. Replace default form styling, balance whitespace "
                   "with real domain context, clarify title/body/metadata hierarchy, surface layers and hover, focus "
-                  "and active states. Finish reusable token and shell blocks. Preserve differentiation.\n"
+                  "and active states. Inspect both sizes. Refine the most memorable detail, illustration and crop. "
+                  "Remove competing actions, repeated links and filler. Keep this direction through repairs.\n"
                   + directions + "\nAudit: " + json.dumps(state["draft_audit"], ensure_ascii=False))
         images = pictures(state["draft_shots"]) + original + self.refs[:2] + anchors[:1]
         html, meta = self.turn("polish", self.key, prompt, images, Path(state["draft_html"]))
@@ -154,9 +166,14 @@ class Studio:
             name = screen["name"]
             anchor = [] if name == self.name else pictures(state["keystone_shots"], screen.get("size"))
             prompt = contract_text(state["contract"], screen)
+            base = state.get("completed_screens", {}).get(screen.get("state_of"))
+            if base:
+                prompt += ("\nReuse the following base HTML and its data-ui-part names for unchanged regions:\n"
+                           + Path(base).read_text(encoding="utf-8"))
             if repair:
                 view, issues = failing[name]
-                prompt += ("\nRepair only these defects. The failing render is attached first.\n"
+                prompt += ("\nRepair only these defects. Keep signature art, hierarchy and scope. Do not invent "
+                           "controls or content. The failing render is attached first.\n"
                            + json.dumps(issues, ensure_ascii=False))
                 html, meta = self.turn("gate-repair", screen, prompt, pictures(view["shots"]) + anchor,
                                        Path(view["mockup"]))
@@ -192,10 +209,10 @@ class Studio:
         futures = []
         with ThreadPoolExecutor(max_workers=FANOUT_WORKERS) as pool:
             try:
-                for screen in targets:
-                    futures.append(pool.submit(guarded, screen))
-                for future in as_completed(futures):
-                    future.result()
+                for is_state in (False, True):
+                    futures = [pool.submit(guarded, s) for s in targets if bool(s.get("state_of")) == is_state]
+                    for future in as_completed(futures):
+                        future.result()
             except BaseException:
                 self.w.cancel()
                 for future in futures:
@@ -238,7 +255,7 @@ class Studio:
         summaries = [meta["summary"], *(state["screen_meta"][s["name"]]["summary"] for s in self.screens)]
         done.update(label=meta["label"], summary="\n".join(dict.fromkeys(summaries))[:1200],
                     answers=sorted({n for m in state["screen_meta"].values() for n in m["answers"]}))
-        studio = dict(stage="done", keystone=self.name, polished=True, repaired=repaired,
+        studio = dict(stage="done", keystone=self.name, polished=True, repaired=repaired, direction=state["direction"],
                       screens_done=len(self.screens), screens_total=len(self.screens))
         status = state.get("draft_audit", {}).get("impeccable_status")
         if status:

@@ -346,6 +346,10 @@ def shoot_mockups(w, run: dict, item: dict, folder: Path, screens: list[dict] | 
                             audits[str(width)] = result
                         if not draft:
                             ui_refine.boxed(page, picture)
+                            if audit and not screen.get("size") and width == ui_improve.SEEN[-1]:
+                                result["responsive"] = ui_mockup_audit.responsive_checks(page, screen)
+                                findings.extend(result["responsive"])
+                                page.set_viewport_size(dict(width=vw, height=vh))
                         ids = {a["id"] for a in ui_actions.of(screen)}
                         openers = [f["opener"] for f in item.get("folded") or [] if f["action"] in ids]
                         if openers:
@@ -353,11 +357,15 @@ def shoot_mockups(w, run: dict, item: dict, folder: Path, screens: list[dict] | 
                                                                   lambda p: p.wait_for_timeout(50))(page, load)
                         records[str(width)], shots[str(width)] = record, str(picture)
                         if audit:
+                            if repeated := ui_actions.duplicates(before[str(width)], record):
+                                result["floor"].append(dict(rule="duplicate-action", tier="floor", source="audit",
+                                                            what=", ".join(repeated), where=name, widths=[width]))
                             if (marks := run["candidates"].get("marks")) is not None:
                                 ui_mockup_audit.check_actions(result, screen, width, marks,
                                                              {**record, "folded": item.get("folded", [])},
                                                              before[str(width)])
                             findings.extend(result["floor"])
+                            findings.extend(result["craft"])
                         elif wide:
                             findings.append({"source": "page", "tier": "floor", "what": "가로로 넘친다", "widths": [width]})
                 if screen.get("size"):

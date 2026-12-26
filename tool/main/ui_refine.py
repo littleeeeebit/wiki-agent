@@ -172,7 +172,7 @@ def fates(actions: list[dict], folded: list[dict], before: dict, after: dict) ->
     shown = [{k for ks, s in r.get("elements", []) if s for k in ks} for r in records]
     dropped, hidden = [], []
     for a in actions:
-        own = set(a["keys"])
+        own = ui_actions.action_keys(a, actions)
         if not any(own & k for k in keys):
             dropped.append(a["do"])
         elif a["id"] in tucked or not all(own & s for s in shown):

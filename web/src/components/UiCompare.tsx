@@ -25,6 +25,15 @@ export function diffTitle(diff: Measurement) {
 export const broken = (findings: Finding[] = []) =>
   [...new Set(findings.filter((f) => f.tier === 'floor').flatMap((f) => f.widths))].sort((a, b) => a - b)
 
+export function CraftNotes({ findings = [] }: { findings?: Finding[] }) {
+  const notes = findings.filter((f) => f.tier !== 'floor')
+  return notes.length ? <details className="text-wait">
+    <summary className="cursor-pointer">디자인 검토 {notes.length}건</summary>
+    <ul className="mt-1 space-y-1 text-left [overflow-wrap:anywhere]">{notes.map((f, i) =>
+      <li key={i}>{f.widths.join(' · ')}px · {f.label || f.what}</li>)}</ul>
+  </details> : null
+}
+
 /** The actions the person kept or let hide, and how many of them a candidate's screens still reach and hid: a
  * dropped one is not reached, a folded one is reached behind its opener. A screen not yet checked (no `fates`)
  * counts nothing, `all` 0, rather than every action reached. */
@@ -124,7 +133,8 @@ export function Compare({ run, screens, open, working, go, drop, more, mix, comp
   const nowBroken = broken(screen.findings)
   const cell = (label: string, value: ReactNode) => <div className="flex flex-wrap items-baseline gap-x-3 gap-y-0.5 border-t border-border py-2">
     <span className="shrink-0 text-muted-foreground">{label}</span><div className="ml-auto min-w-0 text-right">{value}</div></div>
-  const widthLink = (w: number, index: number, shots: Record<string, string>) => <ShotButton key={w} width={w} index={index}
+  const widthLink = (w: number, index: number, shots: Record<string, string>) => !shots[w] ? <span key={w}>{w}px</span>
+    : <ShotButton key={w} width={w} index={index}
     group={group.map((g, k) => k === index ? { ...g, shots } : g)} link={`${w}px`} className="text-destructive" />
   // Each column a subgrid over the same ten rows (four heading rows, five figures, the buttons), so a long line in
   // one column pushes that row down in all of them.
@@ -164,6 +174,7 @@ export function Compare({ run, screens, open, working, go, drop, more, mix, comp
         const references = i.concept?.references ?? []
         const done = i.state === 'done'
         const widths = broken(view?.findings)
+        const review = i.problems?.length || i.consistency?.issues.length || view?.findings?.length
         const r = reach(run, screens, (name) => viewOf(i, name, screens[0].name)?.fates)
         const fates = view?.fates
         const listed = (names: string[], extra = '') => names.length || extra
@@ -171,7 +182,8 @@ export function Compare({ run, screens, open, working, go, drop, more, mix, comp
         return column(String(i.id), open && done && picked?.id === i.id, <>
           <div className="flex min-w-0 items-start gap-2"><h3 className={cn(heading, 'min-w-0 flex-1 break-words [overflow-wrap:anywhere]')}>후보 {letter(i.id)} · {t(named(i))}</h3>
             {done ? widths.length ? <span className="rounded bg-destructive/15 px-1.5 text-[11.5px] text-destructive">{widths[0]}px 주의</span>
-              : <span className="rounded bg-added/15 px-1.5 text-[11.5px] text-added">완료</span>
+              : review ? <span className="rounded bg-wait/15 px-1.5 text-[11.5px] text-wait">검토 필요</span>
+              : <span className="rounded bg-added/15 px-1.5 text-[11.5px] text-added">생성 완료</span>
               : <span className="flex items-center gap-1.5 text-[11.5px] text-muted-foreground"><Spinner />만드는 중</span>}</div>
           <div className="min-w-0"><Said line={t(i.label || i.concept?.label || '')} more={[i.summary ? t(i.summary) : '']} /></div>
           <div className="min-w-0"><div className="truncate text-muted-foreground">{references.length
@@ -190,8 +202,10 @@ export function Compare({ run, screens, open, working, go, drop, more, mix, comp
               <span className="block h-full bg-primary" style={{ width: `${shares[k] && shares[k] !== 'error' ? shares[k].structural : 0}%` }} /></span>{measured(shares[k])}</span>)}
             {cell(ROWS[1], fates ? listed(fates.dropped, fates.lines ? `설명 ${fates.lines}줄` : '') : '—')}
             {cell(ROWS[2], fates ? listed(fates.folded) : '—')}
-            {cell(ROWS[3], widths.length ? <span className="text-destructive">✗ {widths.map((w) => widthLink(w, k + shotOffset, view?.shots ?? {}))
-              .flatMap((l, n) => n ? [' · ', l] : [l])}</span> : <span className="text-added">{hasMockups(i) ? '✓ 1920 · 375 통과' : '✓ 8개 폭 통과'}</span>)}
+            {cell(ROWS[3], <>{widths.length ? <span className="text-destructive">✗ {widths.map((w) => widthLink(w, k + shotOffset, view?.shots ?? {}))
+              .flatMap((l, n) => n ? [' · ', l] : [l])}</span> : <span className="text-added">{screen.size ? '고정 크기 검사 완료'
+                : hasMockups(i) ? '1920 · 375 기본 검사 완료' : '✓ 8개 폭 통과'}</span>}
+              <CraftNotes findings={view?.findings} /></>)}
             {cell(ROWS[4], r.all ? <span className={r.reached === r.all ? 'text-added' : 'text-destructive'}>
               {r.reached === r.all ? '✓' : '✗'} {r.reached}/{r.all} 닿음{r.hidden ? ` (숨김 ${r.hidden} 확인)` : ''}</span> : '—')}
           </> : rows.map((label) => <div key={label}>{cell(label, <span className="text-faint">—</span>)}</div>)}
@@ -200,7 +214,7 @@ export function Compare({ run, screens, open, working, go, drop, more, mix, comp
               <summary className="cursor-pointer text-wait">⚠ 불일치 {i.consistency.issues.length}건</summary>
               <ul className="mt-2 space-y-1 text-left [overflow-wrap:anywhere]">{i.consistency.issues.map((x, index) =>
                 <li key={index}>{t(x.screen)} · {x.width}px · {x.kind} · {x.detail}</li>)}</ul>
-            </details> : <span className="text-added">✓ 토큰·셸 일치</span>)}
+            </details> : <span className="text-muted-foreground">확인된 불일치 없음</span>)}
           <div className="flex flex-wrap items-center gap-2 pt-3">{open && done && <>
             {picked?.id === i.id ? <span className="rounded-md border border-primary bg-primary/10 px-2.5 py-1 font-medium text-primary">{many ? '이 화면 선택됨' : '선택됨'}</span>
               : <Btn disabled={working} onClick={() => select(i.id)}>{letter(i.id)} 선택</Btn>}

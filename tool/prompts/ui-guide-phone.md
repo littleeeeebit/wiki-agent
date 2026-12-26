@@ -8,8 +8,7 @@ Design it for that, not as the PC layout squeezed narrow.
 - One column. Panes that sit side by side on a PC become steps here: a list
   opens its detail as the next screen or as a sheet from the bottom.
 - Thumb reach. The main action sits in the lower half or in a bar at the
-  bottom; navigation between the app's main places is a bottom tab bar that
-  never covers content.
+  bottom. Where the app has shared navigation, reserve space for bottom tabs.
 - Targets are at least 44 px high, with room between them. No hover: every
   action is visible or one tap away, never revealed by pointing.
 - Show less at once. Lead with the one thing the visit is for; fold the rest

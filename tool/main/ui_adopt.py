@@ -77,7 +77,8 @@ def write_manifest(folder, screens, run, item, baseline, artifacts):
     for i, screen in enumerate(screens, 1):
         name = screen["name"]
         route = next((r for r in run.get("profile", {}).get("routes", []) if r["name"] == name), screen)
-        targets.append(dict(route={k: route[k] for k in ("name", "path", "ready", "size", "mocks") if k in route},
+        route = {**route, **{k: screen[k] for k in ("surface", "state_of") if k in screen}}
+        targets.append(dict(route={k: route[k] for k in ("name", "path", "ready", "size", "mocks", "surface", "state_of") if k in route},
                             actions=(screen.get("composition") or {}).get("actions", []),
                             fingerprint=(item.get("views") or {}).get(name, {}).get("fingerprint", {}),
                             shots={str(w): f"{i}-{w}.png" for w in ui_improve.SEEN}))
@@ -97,7 +98,9 @@ def landing_mockup(repo: Path, run: dict, item: dict, artifacts: list[str], *, b
     write_manifest(kept_file.parent / "adopted", screens, run, item, baseline, artifacts)
     block.update(review_profile="ui_adoption", review={"criteria": [], "evidence": ["browser"]}, done=[
         "Build and run the app using adopted/manifest.json. Compare Playwright captures of every target with "
-        "the approved PNGs at 1920×1080 and 375×812 for layout, tokens, fonts and landmarks.",
+        "the approved PNGs at 1920×1080 and 375×812 for layout, tokens, fonts and landmarks. "
+        "Keep shared controls in place across states, with one visible entry per intent and target. "
+        "Check narrow and tablet widths for unreachable actions.",
         "Click through tabs, navigation, menus, drawers and modals at both widths before and after removing "
         "replaced markup and CSS. Verify kept actions, routes, guards, live API data, console and overflow. "
         "Confirm no override sheet or display: none rule hides replaced UI.",
@@ -153,7 +156,7 @@ def adopted_mockups(repo: Path, run: dict, item: dict) -> list[str]:
             shutil.copyfile(src, dst)
             out.append(str(dst))
     report = item.get("consistency") or {}
-    eligible = [s["name"] for s in screens if not s.get("size")] or [s["name"] for s in screens]
+    eligible = [s["name"] for s in screens if ui_consistency.shared_shell(s)] or [s["name"] for s in screens]
     anchor = report.get("anchor") if report.get("anchor") in eligible else eligible[0]
     html = (item.get("mockups") or {}).get(anchor) or views[anchor]["mockup"]
     contract = ui_consistency.extract_system_contract(Path(html).read_text(encoding="utf-8"))

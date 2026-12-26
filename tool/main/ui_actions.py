@@ -16,6 +16,7 @@ import json
 import math
 import re
 import subprocess
+from collections import Counter
 from pathlib import Path
 
 from .ui_improve import ATTRS, Validation, _text
@@ -270,8 +271,9 @@ def marked_text(screens: list[dict], marks: dict[str, str]) -> str:
              + ", ".join(a["keys"]) for s in screens for a in of(s)]
     return ("What a person can do on these screens, each found by any one of its keys, with its mark:\n\n"
             + ("\n".join(lines) or "(none)")
-            + "\n\n`keep`: stays on the page at every width; its wording may change while another of its keys still "
-            "finds it. `hide`: may fold behind a control (a menu, a disclosure, a tab); when you fold one, add it to "
+            + "\n\n`keep`: stays visible wherever originally visible. A shared destination alone cannot identify "
+            "a contextual action with its own key. Present each intent once per target. "
+            "`hide`: may fold behind a control (a menu, a disclosure, a tab); when you fold one, add it to "
             'the `ui-candidate` block as `"folded": [{"action": <number>, "opener": "<one key of the control that '
             'opens it>"}]` — the check clicks that control and looks for the action there (only actions marked `hide` '
             'may appear in `folded`; never list `keep` or `drop` actions, and use `"folded": []` when no action on '
@@ -343,6 +345,36 @@ def reacher(openers: list[str], read: str, settle) -> callable:
     return reach
 
 
+def action_keys(action, actions):
+    """Keep a contextual link distinct from a navigation link to the same destination."""
+    own = set(action["keys"])
+    shared = {key for other in actions if other["id"] != action["id"]
+              for key in other["keys"] if key.startswith("href:")}
+    return own - shared or own
+
+
+def duplicates(before, after):
+    """Only count extra visible copies with the same destination and label or stable control identity."""
+    def counts(record):
+        result = Counter()
+        for keys, shown in record.get("elements", []):
+            if not shown:
+                continue
+            target = next((k for k in keys if k.startswith("href:")), None)
+            label = next((k for k in keys if k.startswith(("label:", "text:"))), "")
+            if target and (target == "href:#" or not label):
+                continue
+            target = target or next((k for k in keys if k.startswith(("controls:", "part:"))), None)
+            target = target or next((k for k in keys if k.startswith(("id:", "testid:"))), None)
+            if target:
+                result[target, label.partition(":")[2].strip().casefold()] += 1
+        return result
+
+    original = counts(before)
+    return [f"중복 조작 {label} ({target}) · {n}개" for (target, label), n in counts(after).items()
+            if n > max(1, original[target, label])]
+
+
 def missed(actions: list[dict], marks: dict[str, str], folded: list[dict], before: dict, after: dict,
            kept: set[str]) -> list[str]:
     """What `after`, one width's record, lost against `before`, the same width's as the screen was: a `keep`
@@ -354,17 +386,18 @@ def missed(actions: list[dict], marks: dict[str, str], folded: list[dict], befor
     had = {k for ks, _ in before.get("elements", []) for k in ks}
     shown = {k for ks, s in after.get("elements", []) if s for k in ks}
     was = {k for ks, s in before.get("elements", []) if s for k in ks}
-    opener = {f["action"]: f["opener"] for f in folded}
     out = []
     for a in actions:
-        own, mark = set(a["keys"]), marks[str(a["id"])]
+        own, mark = action_keys(a, actions), marks[str(a["id"])]
         if not own & had:
             continue
         if mark == "keep" and not own & keys:
             out.append(f"남길 일 「{a['do']}」 이(가) 페이지에 없다")
-        elif mark == "hide" and not own & shown and a["id"] in opener:
-            if not own & set((after.get("reached") or {}).get(opener[a["id"]]) or ()):
-                out.append(f"접은 일 「{a['do']}」 이(가) `{opener[a['id']]}` 를 눌러도 나오지 않는다")
+        elif mark == "keep" and own & was and not own & shown:
+            out.append(f"남길 일 「{a['do']}」 이(가) 보이지 않는다")
+        elif mark == "hide" and not own & shown and (openers := [f["opener"] for f in folded if f["action"] == a["id"]]):
+            if not any(own.intersection((after.get("reached") or {}).get(key) or ()) for key in openers):
+                out.append(f"접은 일 「{a['do']}」 이(가) `{', '.join(openers)}` 를 눌러도 나오지 않는다")
         elif mark == "hide" and not own & shown and (own & was or not own & keys):
             out.append(f"숨겨도 되는 일 「{a['do']}」 에 닿을 수 없다 — 접었다면 여는 컨트롤을 `folded` 에 적는다")
     out += [f"`{k}` 이(가) 사라졌다 (표시와 상관없이 남는다)" for k in sorted(kept - keys)]

@@ -99,7 +99,10 @@ def critique_text(screens: list[dict], shown: list[tuple[str, int, Path]], contr
     return ("Judge these screens of an existing app from their screenshots, attached in this order:\n\n"
             + "\n".join(f"{i}. screen `{name}` at {width}px" for i, (name, width, _) in enumerate(shown, 1))
             + "\n\nThe screens and their paths: "
-            + json.dumps([{"name": s["name"], "path": s["path"]} for s in screens], ensure_ascii=False)
+            + json.dumps([{k: s[k] for k in ("name", "path", "surface", "state_of") if k in s}
+                          for s in screens], ensure_ascii=False)
+            + "\nTrace the first task. Flag duplicate entry points for the same intent and target, visual drift "
+            "between related states and weak art direction. Preserve useful empty space on passive surfaces."
             + "\n\nWhat the detector and the page checks already found (settled; do not repeat them):\n\n"
             + json.dumps(mechanical, ensure_ascii=False)
             + "\n\nList what a person can do on each screen — save a key, sign out, open a video — each tied to the "

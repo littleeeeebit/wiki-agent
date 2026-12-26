@@ -14,7 +14,8 @@ Keep desktop sidebar/top bar, phone header/bottom tabs and shared buttons, input
 <style id="ui-shell-styles">. Reuse both blocks across screens. Mark the corresponding
 landmarks with data-ui-shell="nav", data-ui-shell="header", data-ui-shell="bottom-nav"
 and data-ui-shell="main". Put screen-specific sections and layout in <style id="ui-page-styles">.
-Fixed-size host windows (route.size) have tokens and page styles only. Never add an app shell there.
+Fixed-size host windows, standalone screens and passive layers have tokens and page styles only.
+Never add an app shell there. Keep passive layers free of controls, navigation and inspectors.
 For local revisions (scope=current), preserve tokens and shell styles unless the person explicitly
 requests changes to colors, typography or navigation.
 Use Grid/Flexbox, custom properties, clear typographic hierarchy, concentric radii and surface depth.
@@ -27,9 +28,8 @@ Set --ui-font-sans to 'IBM Plex Sans KR', 'Pretendard', 'Noto Sans KR', 'Apple S
 'Segoe UI Variable', 'Segoe UI', system-ui, sans-serif and --ui-font-mono to 'IBM Plex Mono',
 'JetBrains Mono', 'Cascadia Mono', ui-monospace, monospace. Scale page titles to at least 1.5x body
 size. Tune line height and tracking, and use font-variant-numeric: tabular-nums for aligned numbers.
-Balance panels, sidebar and workspace at 1920px. Avoid a phone column leaving 70% of desktop empty.
-Layer --ui-bg, --ui-surface and --ui-surface-2 with 1px hairlines. For empty states, frame the first
-action with source-confirmed features, domain terms and context panels. Never invent statistics.
+Use the available width for real content. An empty state needs a clear next step when one exists.
+Never invent statistics. Keep one consistent visual language through all states of this candidate.
 Meet AA contrast on every surface (4.5:1 text, 3:1 large type and control boundaries). Avoid faint
 gray on color. At 375px use at least 44px target height, 16px inputs and no horizontal scrolling.
 
@@ -37,13 +37,17 @@ There are zero external network dependencies: no CDN scripts/styles, external im
 Render deterministically offline in under 50ms, with populated UI states based on real domain copy.
 Do not invent product copy, brands or legal text. Keep terms/consent wording and links unchanged.
 
-Craft two layouts: 1920 × 1080 (16:9) desktop with panes, pointer/hover affordances and min-height:100vh;
-375 × 812 phone with @media(max-width:767px), one column, thumb reach, 44px targets and sheets/disclosures.
+Craft a 1920 × 1080 (16:9) desktop with pointer/hover affordances and min-height:100vh.
+At 375 × 812 use one column, thumb reach, 44px targets and sheets/disclosures.
+Check the transition between them, especially tablet and narrow window widths. Keep primary and row
+actions in reach when a table needs to scroll. Size breakpoints to fit real labels.
 A screen with a fixed host window uses its specified [width,height] instead.
 Respect depth: polish holds palette, type scale, components and composition; recompose holds only palette;
 fresh holds only the purpose line. Follow the concept and the PC/phone guides.
 
-Keep actions remain visible at both widths, preserving data-testid and key attributes. Hide actions remain
+Actions marked keep remain visible where originally shown, preserving data-testid and key attributes.
+The same action in the navigation already counts. Use a stable data-ui-part name for each shared
+toolbar, search, filters and primary action across states. Hide actions remain
 reachable through an interactive opener such as details/summary or a button toggle and are reported in folded.
 Omit drop actions. The approved result will later be ported to production with real state and API wiring.
 

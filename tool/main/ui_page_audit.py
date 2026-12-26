@@ -59,13 +59,20 @@ MEASURE = r"""phone => {
   let emptyArea=0, largeCanvas=false, busy=false
   const words=[]
   let left=innerWidth, top=innerHeight, right=0, bottom=0, samples=0, heading=0
+  const clipped = new Set()
   for (const el of [body,...body.querySelectorAll('*')]) {
+    const s = getComputedStyle(el)
+    if (clipped.has(el.parentElement) || s.clip === 'rect(0px, 0px, 0px, 0px)' ||
+        /^inset\(50%(?: 50%){0,3}\)$/.test(s.clipPath)) {
+      clipped.add(el)
+      continue
+    }
     const r = el.getBoundingClientRect()
     if (!r.width || !r.height) continue
-    const s = getComputedStyle(el)
     if (s.visibility !== 'visible' || !el.checkVisibility({opacityProperty:true})) continue
     const input = el.matches('input,select,textarea,[contenteditable]:not([contenteditable=false])')
-    const control = input || el.matches('button,a,[role=button],[role=tab]')
+    const control = input || el.matches('button,a[href],summary,[role=button],[role=tab],[role=link],[role=menuitem],[role=switch],[role=checkbox]')
+    if (el.matches('[data-ui-shell="nav"],[data-ui-shell="bottom-nav"]')) m.app_nav=true
     const nodes = [...el.childNodes].filter(n => n.nodeType===3 && n.textContent.trim())
     const text = nodes[0]
     if (['hidden','clip'].includes(s.overflowX) && s.textOverflow!=='ellipsis' &&
@@ -86,9 +93,11 @@ MEASURE = r"""phone => {
         if (input) m.main_inputs++
         words.push(...nodes.map(n=>n.textContent.trim()))
         m.main_area_ratio+=ratio
+        if (el.naturalWidth || el.videoWidth || el.matches('svg') && el.childElementCount) m.media=true
         if (el.matches('canvas') && ratio>.15) {
           largeCanvas=true
           if (blankCanvas(el)) emptyArea+=ratio
+          else m.media=true
         }
       }
     }
@@ -132,6 +141,8 @@ MEASURE = r"""phone => {
 
 
 def incomplete(m, screen, width):
+    if screen.get("surface") in ("passive", "standalone"):
+        return m["loading_or_empty"] or (not m.get("media") and m["main_text_chars"] < 3)
     if screen.get("size"):
         return m["text_chars"] < 3
     compact_form = m["main_inputs"] >= 1 and m["main_controls"] >= 2 and m["main_text_chars"] >= 80
@@ -154,6 +165,10 @@ def audit_page(page, screen, width, *, page_errors=()):
         issue("horizontal-overflow", f"Horizontal overflow: {m['scroll_width'] - m['inner_width']}px")
     if page_errors:
         issue("page-error", ", ".join(map(str, page_errors))[:500])
+    if screen.get("surface") == "passive" and m["controls"]:
+        issue("passive-controls", "Remove interactive controls from the passive display")
+    if screen.get("surface") in ("standalone", "passive") and m.get("app_nav"):
+        issue("unexpected-navigation", "Remove the global app menu from this independent view")
     if incomplete(m, screen, width):
         issue("blank-canvas", f"{m['main_text_chars']} main characters, {m['main_leaves']} leaves, "
               f"{m['main_bbox_coverage']:.1%} viewport coverage")
@@ -161,10 +176,11 @@ def audit_page(page, screen, width, *, page_errors=()):
         issue("low-contrast", f"{m['low_contrast_count']} low contrast samples including {m['example']}")
     if m.get("clipped"):
         issue("text-overflow", m["clipped"])
-    for key, rule in (("native_controls", "native-form-control"), ("undersized_targets", "undersized-touch-target"),
-                      ("undersized_text", "undersized-ui-text")):
+    for key, rule, label in (("native_controls", "native-form-control", "브라우저 기본 모양이 남은 입력 요소"),
+                             ("undersized_targets", "undersized-touch-target", "터치 영역이 좁은 곳"),
+                             ("undersized_text", "undersized-ui-text", "글자가 너무 작은 곳")):
         if m[key]:
-            issue(rule, f"{rule}: {m[key]}", "craft")
+            issue(rule, f"{label} {m[key]}개", "craft")
     if m["heading_ratio"] is not None and m["heading_ratio"] < 1.35:
-        issue("flat-type-hierarchy", f"Heading/body ratio {m['heading_ratio']:.2f}", "craft")
+        issue("flat-type-hierarchy", f"제목과 본문의 크기 차이가 작습니다 · 본문의 {m['heading_ratio']:.2f}배", "craft")
     return result
