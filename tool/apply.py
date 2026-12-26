@@ -259,7 +259,7 @@ def hook_entry(python: str, adapter: str | None, project: str = "", host: str = 
     }
 
 
-def session_entry(python: str, project: str) -> dict:
+def session_entry(python: str, project: str, host: str = "") -> dict:
     return {
         "hooks": [
             {
@@ -267,6 +267,7 @@ def session_entry(python: str, project: str) -> dict:
                 "command": (
                     f'"{python}" "{(HERE / "session_state.py").as_posix()}"'
                     + (f' --project "{project}"' if project else "")
+                    + (f" --host {host}" if host else "")
                 ),
                 # Was 15. `report()` translates decisions, plans and document
                 # titles in one batch. Even batched, the first session is the
@@ -468,8 +469,8 @@ def configure(settings: dict, project: Path | None, adapter: str | None, python:
     fidelity = script_entry(python, FIDELITY_MARK, "요구사항 이탈 확인")
     if agent == "codex":
         entries = [
-            ("UserPromptSubmit", HOOK_MARK, hook_entry(python, adapter, where)),
-            ("SessionStart", SESSION_MARK, session_entry(python, where)),
+            ("UserPromptSubmit", HOOK_MARK, hook_entry(python, adapter, where, host)),
+            ("SessionStart", SESSION_MARK, session_entry(python, where, host)),
             ("PreToolUse", "codex_pretool.py",
              script_entry(python, "codex_pretool.py", "위키: 도구 실행 검사")),
             ("Stop", SYNC_MARK, sync_entry(python, where)),
@@ -501,7 +502,7 @@ def configure(settings: dict, project: Path | None, adapter: str | None, python:
             list(denies) if project else [],
             wrap(hook_entry(python, adapter, where, host)),
             pre,
-            wrap(session_entry(python, where)),
+            wrap(session_entry(python, where, host)),
             wrap(sync_entry(python, where)),
             wrap(continuation_entry(python)),
         ) + (retire_denies(settings, denies) if project else [])

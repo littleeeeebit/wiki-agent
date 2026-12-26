@@ -1620,6 +1620,13 @@ def test_acp_direct_bypass_approves_permissions_and_skips_sandbox(tmp_path, monk
         assert captured["env"]["ONESHOT_RUNTIME_TOOLS"] == '{"N3":[]}'
         assert "GEMINI_API_KEY" not in captured["env"]
         assert "WIKI_AGENT_MANAGED" not in captured["env"]
+        assert captured["env"]["WIKI_AGENT_MODEL"] == chat.model
+        sent = [json.loads(line) for line in chat._proc.stdin.getvalue().splitlines()]
+        opened = next(m for m in sent if m.get("method") == "session/new")["params"]
+        instructions = opened["_meta"]["antigravity"]["systemPrompt"]["append"]
+        assert instructions.count("<!-- wiki:model-profile:gemini4-deep -->") == 1
+        assert chat.asking in instructions and "wiki:model-profile" not in chat.system
+        assert all("wiki:model-profile" not in str(m) for m in sent if m.get("method") == "session/prompt")
     finally:
         chat.close()
     assert not chat._agy_direct and not chat.alive

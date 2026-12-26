@@ -122,6 +122,29 @@ regression evidence are in [prerequisite review handoff](research/prerequisite-r
 Observed causes, regression scope and real host-event evidence are recorded in
 [native host boundary and PR recovery](research/native-host-boundary.md).
 
+## Three instruction layers
+
+The layers describe prompt composition. The five enforcement mechanisms in
+[ENFORCEMENT.md](../ENFORCEMENT.md) still govern how rules take effect.
+
+1. The workflow owns the task, permissions and response schema. Shared
+   instructions live in `ChatSession.system` and stay independent of the model.
+2. The active model selects one short behavioral overlay. The first matching
+   pattern in `agent.model_profiles` names a file in `tool/prompts/models/`.
+   Unknown models get empty text. At process or thread start and resume,
+   `resolved_instructions()` combines the shared text, overlay and current
+   question protocol for the provider's system or developer channel. Direct
+   Gemini ear and eye requests carry the overlay in `systemInstruction`.
+3. The user turn carries changing inputs, evidence and compatible wiki rules.
+   Managed hooks receive `WIKI_AGENT_MODEL` and leave Layer 2 to the session.
+   [Standalone hooks](hooks-setup.md) supply it once at SessionStart.
+
+Changing the provider or overlay ID closes the process, drops the native
+session and resume IDs and schedules a fresh architecture header. This also
+applies to automatic fallback and recovery. The server supplies task context
+and strips marked profile blocks before clipping history for a handoff.
+An effort change within the same provider and profile can resume the thread.
+
 ## Processes and state
 
 | Process | Started by | State it owns |

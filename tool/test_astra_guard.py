@@ -172,8 +172,9 @@ def test_antigravity_fallback_uses_onboarding_path_without_path_lookup(tmp_path,
     assert not ChatSession.fallback_available("agy:unlisted", "")
 
 
-def test_watch_and_restore_after_capacity(tmp_path, monkeypatch):
-    guard.save(dict(mode="fallback", fallback_model="sonnet", fallback_effort="medium"))
+@pytest.mark.parametrize("fallback,profile", [("sonnet", "claude"), ("codex:gpt-5.6-sol", "codex-gpt56")])
+def test_watch_and_restore_after_capacity(tmp_path, monkeypatch, fallback, profile):
+    guard.save(dict(mode="fallback", fallback_model=fallback, fallback_effort="medium"))
     clock = Mock(return_value=1000)
     monkeypatch.setattr(ag.time, "time", clock)
     ag._probe.side_effect = [None, RuntimeError("Audio input is not supported"), None]
@@ -185,9 +186,10 @@ def test_watch_and_restore_after_capacity(tmp_path, monkeypatch):
     chat.session_id = "astra-thread"
     events = list(chat.say("two"))
     assert not any(e.meta.get("tool") == "busy" for e in events)
-    assert events[-1].meta == dict(actual_model="sonnet", fallback_from=ag.ASTRA)
+    assert events[-1].meta == dict(actual_model=fallback, fallback_from=ag.ASTRA)
     assert chat.session_id is None and chat.effort == "medium"
-    assert loop.reviewer(chat)["model"] == loop.reviewer(chat)["actual_model"] == "sonnet"
+    assert chat.overlay_id == profile and "wiki:model-profile:codex-gpt6" not in chat.resolved_instructions()
+    assert loop.reviewer(chat)["model"] == loop.reviewer(chat)["actual_model"] == fallback
     assert "alpha" in chat._say.call_args.args[0] and chat._say.call_args.args[0].endswith("two")
     assert guard.status()["watcher_pid"] == 33
     clock.return_value += 180
@@ -196,6 +198,7 @@ def test_watch_and_restore_after_capacity(tmp_path, monkeypatch):
     chat.reconfigure(ag.ASTRA, "high")
     events = list(chat.say("three"))
     assert (chat.model, chat.effort, chat.session_id) == (ag.ASTRA, "high", None)
+    assert chat.overlay_id == "codex-gpt6" and f"wiki:model-profile:{profile}" not in chat.resolved_instructions()
     assert "beta" in chat._say.call_args.args[0] and "자동 복귀" in events[0].text
     assert "actual_model" not in events[-1].meta and guard.status()["watcher_pid"] == 0
 
@@ -382,7 +385,7 @@ def test_hook_leaves_managed_codex_to_session_only(tmp_path, monkeypatch):
         with pytest.raises(OSError):
             chat._spawn()
         child = spawn.call_args.kwargs["env"]
-        assert child.get("WIKI_AGENT_MODEL") == (model if chat.is_codex else None)
+        assert child["WIKI_AGENT_MODEL"] == model
     monkeypatch.setenv("WIKI_AGENT_MANAGED", child["WIKI_AGENT_MANAGED"])
     monkeypatch.setenv("WIKI_AGENT_MODEL", child["WIKI_AGENT_MODEL"])
     ag._probe.side_effect = RuntimeError("unsupported audio")

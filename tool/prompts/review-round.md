@@ -59,8 +59,7 @@ Then one block per finding. A finding starts on its own line:
 [P0|P1|P2] path:line — what / when / why
 ```
 
-followed by as many lines as it needs: the trigger, the defect, the impact,
-and evidence someone else can reproduce.
+Include the trigger, defect, impact and reproducible evidence.
 
 Write findings in plain engineering terms: the property the code breaks, the
 class of input that breaks it, and the test or code path that shows it. Where
@@ -93,7 +92,7 @@ finding, `ordinal` counting the findings from 1 in the order written:
 
 - Do not invent findings without grounds. With nothing wrong, write the one
   line `새 발견 없음`.
-- Read the disposition of the earlier findings first. A finding the other side
+- Use the earlier findings' dispositions. A finding the other side
   answered with evidence is not raised again unless you have new grounds; say
   why the evidence does not hold if it does not.
 - A P2 listed under `Deferred P2` is not reported again without new grounds or

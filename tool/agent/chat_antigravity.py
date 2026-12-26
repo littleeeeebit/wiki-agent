@@ -111,14 +111,14 @@ class AntigravitySession:
         return (tool_note + read_tools.hub_note(self.hub_root, self.local_reads)).strip()
 
     def _agy_instructions(self, server: str = "") -> str:
-        return "\n\n".join(p for p in (self._agy_boundary(server), self.system, self.asking) if p).strip()
+        return "\n\n".join((self._agy_boundary(server), self.resolved_instructions())).strip()
 
     def _agy_direct_bypass(self) -> bool:
         """Full-access implementation sessions run `agy acp` directly on the host checkout like Claude/Codex bypass."""
         return bool(self.bypass and self.write and self.verification is None)
 
     def _agy_direct_instructions(self) -> str:
-        parts = [p for p in (self.system, self.asking) if p]
+        parts = [self.resolved_instructions()]
         if self.read_roots:
             parts.append("Read-only reference folders: " + ", ".join(str(p) for p in self.read_roots)
                          + ". Do not modify files inside these reference folders.")
@@ -147,6 +147,7 @@ class AntigravitySession:
         env["PYTHONUTF8"] = "1"
         env["PYTHONIOENCODING"] = "utf-8"
         env["WIKI_AGENT_JOB"] = JOB_PREFIX + job_uuid
+        env["WIKI_AGENT_MODEL"] = self.model
         env["WIKI_AGY_BYPASS_GUARD"] = "1"
         opts = background_options()
         opts["creationflags"] = opts.get("creationflags", 0) | SUSPENDED
@@ -238,6 +239,7 @@ class AntigravitySession:
                         self._agy_policy = self._agy_stop = self._agy_runtime = self._agy_monitor = None
             stack.callback(release_policy)
             env.update(policy.env)
+            env["WIKI_AGENT_MODEL"] = self.model
             endpoint = policy.listen()
             guard_argv = [str(guard), str(urlsplit(endpoint["url"]).port)]
             hook_file = runtime / antigravity.FILE
@@ -364,6 +366,7 @@ class AntigravitySession:
                 [sys.executable, str(script_path), *args],
                 input=json.dumps(payload, ensure_ascii=False) if payload is not None else "",
                 cwd=str(self.repo), capture_output=True, text=True, encoding="utf-8", errors="replace",
+                env={**os.environ, "WIKI_AGENT_MANAGED": "1", "WIKI_AGENT_MODEL": self.model},
                 timeout=timeout, **background_options(),
             )
         except (OSError, subprocess.SubprocessError):
@@ -413,16 +416,16 @@ class AntigravitySession:
         events, prefixes = [], []
         if self.isolated or not (self.repo / ".git").exists():
             return events, prefixes
-        if not self._agy_started:
-            self._agy_started = True
-            hook_ev, ctx = self._agy_hook("SessionStart", "session_state.py",
-                                          ["--project", str(self.repo)], timeout=25)
+        args = ["--project", str(self.repo), "--host", deepseek.provider(self.model)]
+        payload = {"cwd": str(self.repo), "model": self.model}
+        if not self._hooks_started:
+            self._hooks_started = True
+            hook_ev, ctx = self._agy_hook("SessionStart", "session_state.py", args, payload, timeout=25)
             if hook_ev:
                 events.append(hook_ev)
             if ctx.strip():
                 prefixes.append(ctx.strip())
-        hook_ev, ctx = self._agy_hook("UserPromptSubmit", "inject.py", ["--project", str(self.repo)],
-                                      {"prompt": text, "cwd": str(self.repo)}, timeout=15)
+        hook_ev, ctx = self._agy_hook("UserPromptSubmit", "inject.py", args, {**payload, "prompt": text}, timeout=15)
         if hook_ev:
             events.append(hook_ev)
         if ctx.strip():

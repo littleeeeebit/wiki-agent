@@ -25,7 +25,7 @@ from fastapi import APIRouter, HTTPException
 from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, Field
 
-from agent import deepseek, explain
+from agent import deepseek, explain, model_profiles
 from .agent_session import ChatSession
 from common import errorlog
 from common.paths import PACKAGED, RAW
@@ -301,8 +301,8 @@ def session(cid: str) -> ChatSession:
                                system=system + channels.local_read_note(repo),
                                effort=cfg["effort"], choices=cid in ("next", "refactor"))
             # Restarting the server is not clearing the conversation either.
-            # Only the same CLI, after an explicit reset, is resumed.
-            chat.session_id = resumable(recall(cid, include_context=True), deepseek.provider(cfg["model"]))
+            # A context boundary or an incompatible instruction profile starts a new thread.
+            chat.session_id = resumable(recall(cid, include_context=True), deepseek.provider(cfg["model"]), cfg["model"])
             omm_header.mark_due(chat)
             _sessions[key] = chat
         # ponytail: swept when someone asks, after all that can fail here, not on a timer (an unasked server keeps them).
@@ -359,14 +359,20 @@ def asked_first(cid: str, found: list[dict], model: str) -> list[dict]:
     return held + [{"name": "spec", "error": ASK_FIRST}]
 
 
-def resumable(rows: list[dict], provider: str) -> str | None:
-    """The CLI session id the last conversation left, if it was this provider's."""
+def resumable(rows: list[dict], provider: str, model: str | None = None) -> str | None:
+    """A saved thread can only resume with its original provider and profile."""
 
     for row in reversed(rows):
         if row.get("role") == "context":
             return None
         if row.get("session_id"):
             left = deepseek.row_provider(row) or ("claude" if str(row.get("model", "")).startswith("claude-") else "codex")
+            previous = row.get("actual_model") or row.get("model") or ""
+            if row.get("actual_model"):
+                left = deepseek.provider(previous)
+            saved = model_profiles.qualified(left, previous)
+            if model and model_profiles.resolve(saved).id != model_profiles.resolve(model).id:
+                return None
             return row["session_id"] if left == provider else None
     return None
 
@@ -844,9 +850,11 @@ def _configure(cid: str, body: Config) -> dict:
             # This request moved the project itself; the rest of it works in
             # the new one. Its screen follows from the answer.
             claimed.set(body.repo)
-        moved = want is not None and deepseek.provider(want["model"]) != deepseek.provider(cfg["model"])
+        previous = cfg["model"]
         if want is not None:
             cfg.update(want)
+        moved = deepseek.provider(previous) != deepseek.provider(cfg["model"])
+        kept = not moved and model_profiles.resolve(previous).id == model_profiles.resolve(cfg["model"]).id
         if mode is not None:
             cfg.update(refactor_mode=mode, refactor_generation=generation)
             if renewed:
@@ -862,7 +870,7 @@ def _configure(cid: str, body: Config) -> dict:
             chat.reconfigure(cfg["model"], cfg["effort"])
     from main import work
     work.feed.put({"kind": "sync"})
-    return {"kept": not moved, "switched": switched, **cfg}
+    return {"kept": kept, "switched": switched, **cfg}
 
 
 @router.get("/api/log/{cid}")

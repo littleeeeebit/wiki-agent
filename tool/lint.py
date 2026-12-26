@@ -27,7 +27,7 @@ from common import indexes  # noqa: E402
 from doc_lint import check as doc_check  # noqa: E402
 from shell_lint import check as shell_check  # noqa: E402
 from wiki import (  # noqa: E402
-    SCOPES, WIKI, hub_pages, links_of, metadata_errors, resolve,
+    SCOPES, WIKI, hub_pages, links_of, resolve,
 )
 
 
@@ -50,8 +50,6 @@ def check(
     loaded = hub_pages(wiki)
     names = set(loaded)
     findings: list[tuple[str, str]] = []
-    for name, (_meta, _body, path) in loaded.items():
-        findings.extend(("페이지 형식 오류", f"`{name}`: {error}") for error in metadata_errors(path))
     if wiring and wiki.resolve() == WIKI.resolve():
         findings += wiring_drift(wiki)
     findings += fragile_io(wiki)

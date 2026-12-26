@@ -290,14 +290,42 @@ SessionStart hook once from each `--project` (or the current folder):
 python tool/setup_agents.py --global --check
 ```
 
+### Model instructions and rule filters
+
+The [three instruction layers](architecture.md#three-instruction-layers) are
+shared workflow instructions, model guidance and the current request with
+its matching rules. In a standalone session, SessionStart adds Layer 2 to
+the project context. The hook uses the event's model or `WIKI_AGENT_MODEL`,
+falling back to the Codex home’s configured model or `claude:default`.
+An unknown model receives no overlay. Set `WIKI_AGENT_MODEL` for a launch
+if the host omits the model and you override its default.
+
+Managed sessions (`WIKI_AGENT_MANAGED=1`) supply the active model and put its
+overlay in system or developer instructions. UserPromptSubmit never adds
+that overlay. A change in provider or overlay ID starts a fresh managed
+thread with a neutral handoff. An effort change alone can resume. Start a
+new standalone session when changing profiles so SessionStart runs again.
+
+Optional front matter on a rule limits which models receive it. Use lists of
+case-sensitive patterns against the model name, including its provider prefix
+where applicable. Exclusions win. Without a model identity, rules requiring
+a positive match stay out.
+
+```yaml
+models: ["codex:gpt-6.*", "agy:gemini-4-*"]
+exclude_models: ["agy:gemini-4-hydrogen*"]
+```
+
 ## 4. Confirm on the real host
 
 A successful `--check` is a settings-wiring check. That is different from the
 automatic events actually succeeding. Open a new Claude Code session and a new
 Codex session, and confirm the following.
 
-- That the project documents and current state are delivered at session start
-- That a question about a rule delivers that rule
+- That SessionStart delivers project state and the selected standalone
+  `wiki:model-profile` block once for a supported model
+- That UserPromptSubmit delivers a triggered compatible rule, omits excluded
+  rules and adds no second profile block
 - That the permissions and block rules needed for editing and checking behave
   as intended
 - That the options question tool is actually offered on this host, in this mode

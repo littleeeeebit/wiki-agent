@@ -128,7 +128,7 @@ class DeepSeekSession:
 
         dsh_cmd = cli_cmd("dsh")
         self.job_uuid = uuid.uuid4().hex
-        named = {**self._env, "WIKI_AGENT_JOB": JOB_PREFIX + self.job_uuid}
+        named = self._cli_environment()
         self._dsh_token = uuid.uuid4().hex
         run_env = deepseek_dsh.dsh_environment(named, held.url, self._dsh_token, self._dsh_permission_mode())
         deepseek_dsh.ensure_purge_profile(dsh_cmd, run_env)
@@ -140,7 +140,7 @@ class DeepSeekSession:
         self._dsh_private = private
         # Windows ACL confinement only grants the workspace, and requires temp outside it.
         workspace = self.verification or self.repo
-        system = self.system + self.asking
+        system = self.resolved_instructions()
         if self.verification:
             system += f"\nReview source at {self.repo.resolve()}. Write verification artifacts under {workspace}."
             for name in ("TEMP", "TMP", "TMPDIR"):
@@ -249,26 +249,7 @@ class DeepSeekSession:
         return Event("approval", title, {**meta, "id": approval, "request": key, "session": False})
 
     def _dsh_pre_hooks(self, text: str) -> tuple[list[Event], str]:
-        if self.isolated or not (self.repo / ".git").exists():
-            return [], text
-        hook_events: list[Event] = []
-        prefixes: list[str] = []
-        if not self._dsh_started:
-            self._dsh_started = True
-            ev, ctx = self._agy_hook("SessionStart", "session_state.py", ["--project", str(self.repo)], timeout=25)
-            if ev:
-                hook_events.append(ev)
-            if ctx.strip():
-                prefixes.append(ctx.strip())
-        ev, ctx = self._agy_hook("UserPromptSubmit", "inject.py", ["--project", str(self.repo)],
-                                 {"prompt": text, "cwd": str(self.repo)}, timeout=15)
-        if ev:
-            hook_events.append(ev)
-        if ctx.strip():
-            prefixes.append(ctx.strip())
-        _, load_ctx = self._agy_hook("UserPromptSubmit", "gpu_job.py", ["--load-line"], timeout=5)
-        if load_ctx.strip():
-            prefixes.append(load_ctx.strip())
+        hook_events, prefixes = self._agy_hook_prefixes(text)
         return hook_events, "\n\n".join([*prefixes, text]) if prefixes else text
 
     def _dsh_usage(self, tokens):

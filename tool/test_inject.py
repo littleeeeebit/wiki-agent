@@ -566,6 +566,29 @@ def assert_full_page(context: str) -> None:
     assert not is_repeated(context)
 
 
+def test_model_filters_apply_before_rendering_and_recording(tmp_path, monkeypatch):
+    import trajectory
+    from agent import model_profiles
+
+    stage(tmp_path)
+    monkeypatch.setenv("WIKI_AGENT_MANAGED", "1")
+    monkeypatch.setenv("WIKI_AGENT_MODEL", "codex:gpt-6.2-sol")
+    rule = tmp_path / "wiki/craft/plain.md"
+    rule.write_text(PLAIN.replace("scope:", 'models: ["codex:*"]\nexclude_models: ["codex:gpt-6.*"]\nscope:'),
+                    encoding="utf-8")
+    repo = tmp_path / "project/.wiki"
+    (repo / "local.md").write_text(PLAIN.replace("scope:", 'models: ["codex:gpt-6.*"]\nscope:')
+                                   + model_profiles.resolve("opus").text, encoding="utf-8")
+    context = turn(tmp_path)
+    assert_full_page(context)
+    assert ".wiki/local" in context and "craft/plain" not in context and "wiki:model-profile" not in context
+    assert "task.what" not in context
+    assert set(trajectory.rows(repo)[0]["injected"]) == {"operator/rep", ".wiki/local"}
+    monkeypatch.setenv("WIKI_AGENT_MODEL", "codex:gpt-5.6-sol")
+    other = turn(tmp_path, session="other")
+    assert "craft/plain" in other and ".wiki/local" not in other
+
+
 def test_the_second_turn_carries_the_rule_paragraph_whole_instead_of_the_page(tmp_path):
     root = stage(tmp_path)
     first, second = turn(root), turn(root)

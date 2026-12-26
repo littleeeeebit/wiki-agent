@@ -8,6 +8,7 @@ from pathlib import Path
 
 import pytest
 import yaml
+from agent import model_profiles
 from main import channels, oneshot, oneshot_front_build, oneshot_pr, review_contract
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -254,6 +255,18 @@ def test_each_example_needs_its_own_closing_fence(missing):
         del lines[next(i for i in range(start + 1, len(lines)) if lines[i].strip() == "```")]
     with pytest.raises(AssertionError):
         _check_fences("\n".join(lines), name, PROMPT_FENCES[name])
+
+
+def test_model_overlays_are_static_and_leave_output_protocols_to_the_workflow():
+    files = {path.stem: path for path in (PROMPTS / "models").glob("*.md")}
+    cues = {"codex-gpt6": "Batch independent reads", "codex-gpt56": "one focused probe",
+            "gemini4-deep": "function and its callers", "gemini4-hydrogen": "two failed checks",
+            "claude": "task.what", "deepseek-flash": "exact closing-block schema"}
+    assert set(files) == {profile.id for profile in model_profiles.PROFILES} == set(cues)
+    for name, path in files.items():
+        body = path.read_text(encoding="utf-8")
+        assert cues[name] in body and not body.startswith("\ufeff"), name
+        assert not PLACEHOLDER.search(body) and "```" not in body and "<!--" not in body, name
 
 
 def test_critical_protocol_markers_and_placeholders_intact():

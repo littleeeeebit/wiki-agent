@@ -1,0 +1,76 @@
+"""Static behavioral guidance selected by the model actually running the turn."""
+
+from dataclasses import dataclass
+from fnmatch import fnmatchcase
+import os
+from pathlib import Path
+import re
+import tomllib
+
+DIRECTORY = Path(__file__).resolve().parents[1] / "prompts" / "models"
+
+
+@dataclass(frozen=True)
+class Profile:
+    id: str
+    patterns: tuple[str, ...]
+
+    @property
+    def text(self) -> str:
+        if not self.id:
+            return ""
+        body = (DIRECTORY / f"{self.id}.md").read_text(encoding="utf-8").strip()
+        return f"<!-- wiki:model-profile:{self.id} -->\n{body}\n<!-- /wiki:model-profile -->"
+
+
+PROFILES = (
+    Profile("codex-gpt6", ("codex:gpt-6.*",)),
+    Profile("codex-gpt56", ("codex:gpt-5.6-*",)),
+    Profile("gemini4-deep", ("agy:gemini-4-neon*", "agy:gemini-4-carbon*", "agy:gemini-4-argon*")),
+    Profile("gemini4-hydrogen", ("agy:gemini-4-hydrogen*", "gemini:gemini-4-hydrogen*")),
+    Profile("claude", ("claude:default", "opus", "fable", "sonnet", "haiku", "claude-*")),
+    Profile("deepseek-flash", ("deepseek-flash",)),
+)
+NEUTRAL = Profile("", ())
+
+
+def resolve(model: str | None) -> Profile:
+    name = (model or "").strip().removesuffix("[1m]")
+    for profile in PROFILES:
+        if any(fnmatchcase(name, pattern) for pattern in profile.patterns):
+            return profile
+    return NEUTRAL
+
+
+def qualified(host: str | None, model: str) -> str:
+    """Native events and saved replies may omit the provider prefix or the Claude default."""
+    if not model and host == "claude":
+        return "claude:default"
+    if model and ":" not in model and host in ("codex", "agy", "gemini"):
+        return f"{host}:{model}"
+    return model
+
+
+def hook_model(host: str | None, payload: dict) -> str:
+    selected = os.environ.get("WIKI_AGENT_MODEL", "")
+    if os.environ.get("WIKI_AGENT_MANAGED") == "1" and selected:
+        return selected
+    model = payload.get("model") or selected
+    if not model and host == "codex":
+        home = Path(os.environ.get("CODEX_HOME") or Path.home() / ".codex")
+        try:
+            model = tomllib.loads((home / "config.toml").read_text(encoding="utf-8")).get("model")
+        except (OSError, ValueError):
+            return ""
+    return qualified(host, model.strip()) if isinstance(model, str) else ""
+
+
+_BLOCK = re.compile(r"<!--\s*wiki:model-profile:[^>]*-->.*?<!--\s*/wiki:model-profile(?::[^>]*)?\s*-->", re.S)
+_MARKER = re.compile(r"<!--\s*/?wiki:model-profile(?::[^>]*)?\s*-->")
+
+
+def neutral(text: str) -> str:
+    """Drop echoed profiles before clipping any history or handoff."""
+    if "wiki:model-profile" not in text:
+        return text
+    return _MARKER.sub("", _BLOCK.sub("", text))

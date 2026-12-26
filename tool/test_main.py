@@ -343,6 +343,7 @@ def test_provider_switch_and_config_validation(tmp_path):
     web = client()
     models = [{"id": "codex:test-model", "default_effort": "low",
                "efforts": [{"id": e} for e in ("", "low", "high", "max")]},
+              {"id": "codex:gpt-5.6-sol", "default_effort": "high", "efforts": [{"id": "high"}]},
               {"id": "codex:another-model", "default_effort": "high",
                "efforts": [{"id": e} for e in ("", "low", "high")]}]
     with patch.object(chat_channels, "repo_for", return_value=tmp_path), \
@@ -364,6 +365,8 @@ def test_provider_switch_and_config_validation(tmp_path):
         assert response.status_code == 200 and not response.json()["kept"] and not response.json()["switched"]
         response = web.post("/api/config/wiki", json={"repo": "sample", "model": "codex:another-model"})
         assert response.json()["kept"] and response.json()["effort"] == "high"
+        response = web.post("/api/config/wiki", json={"repo": "sample", "model": "codex:gpt-5.6-sol", "effort": "high"})
+        assert response.status_code == 200 and not response.json()["kept"]
         # A Claude name typed by hand goes through; a shell-shaped one does not.
         assert web.post("/api/config/wiki", json={"repo": "sample", "model": "claude-opus-5-5"}).status_code == 200
         assert web.post("/api/config/wiki", json={"repo": "sample", "model": "opus; rm -rf"}).status_code == 400

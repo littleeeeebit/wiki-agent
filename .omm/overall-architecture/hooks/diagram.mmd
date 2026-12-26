@@ -6,7 +6,7 @@ injection["Prompt rule injection\ntool/inject.py"]
 guards["Pre-tool enforcement\ntool/codex_pretool.py"]
 sync["Stop reconciliation\ntool/sync.py"]
 install -->|"Generated native event settings invoke the shared dispatcher"| dispatch
-dispatch -->|"SessionStart passes project and checkout identity"| context
+dispatch -->|"SessionStart passes project, checkout and host"| context
 dispatch -->|"UserPromptSubmit passes original utterance and host identity"| injection
 dispatch -->|"PreToolUse passes tool name and submitted arguments"| guards
 dispatch -->|"Stop passes the repository to derived-record reconciliation"| sync

@@ -17,7 +17,7 @@ from .match import (
     rule_index, sent_whole, slots_for, source_map, tag,
 )
 from .wikilib import (
-    SCOPES, WIKI, front_matter, hub_pages, links_of, metadata_errors,
+    SCOPES, WIKI, applies_to_model, front_matter, hub_pages, links_of, metadata_errors,
     project_pages, resolve, rule_paragraph,
 )
 
@@ -30,5 +30,5 @@ __all__ = (
     # reading the page format
     "WIKI", "SCOPES", "front_matter", "metadata_errors", "links_of", "resolve",
     "hub_pages", "project_pages", "INJECTABLE", "SLOT", "adapter_path", "slots_for",
-    "rule_paragraph",
+    "rule_paragraph", "applies_to_model",
 )

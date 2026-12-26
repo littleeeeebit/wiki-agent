@@ -44,7 +44,7 @@ from .session_names import JOB_PREFIX
 
 from .chat_events import Event, _claude_hook, _hook, _patch_meta, _result_meta, _tool_brief, _tool_meta, _user, merged
 from .chat_local import claude_usage, cli_command, codex_usage, end_servers, quota_windows, reopen_servers
-from . import antigravity, antigravity_cli, chat_busy, deepseek, read_tools
+from . import antigravity, antigravity_cli, chat_busy, deepseek, model_profiles, read_tools
 from .turn_activity import JobActivityMonitor, recover_stalls
 
 # Something opened in a browser that edits files is not a chat, it is a remote
@@ -270,7 +270,7 @@ class ChatSession(AntigravitySession, DeepSeekSession):
         # sent it as the opening turn and that one turn took two minutes — the
         # model reads the introduction and starts going through files. A
         # system prompt costs no turn and applies from the first utterance.
-        self.system = system.strip()
+        self.system = model_profiles.neutral(system).strip()
         if not isolated:
             self.system += "\n" + INSTRUCTIONS
         # A focus whose answers the server reads for `choices` blocks; a write
@@ -278,6 +278,7 @@ class ChatSession(AntigravitySession, DeepSeekSession):
         self.choices = choices
         # Changing model or effort restarts the process and resumes a compatible conversation.
         self.model = _normalized_model(model)
+        self.overlay_id = model_profiles.resolve(self.model).id
         self.intended_model = self.model
         self._fallback_active = False
         self._history = deque(maxlen=6)
@@ -299,13 +300,12 @@ class ChatSession(AntigravitySession, DeepSeekSession):
         self._agy_session = None
         self._agy_runtime: Path | None = None
         self._agy_direct: bool = False
-        self._agy_started = False
+        self._hooks_started = False
         self._agy_monitor: JobActivityMonitor | None = None
         self._dsh_client = None
         self._dsh_private = None
         self._dsh_followups = DshFollowups()
         self._dsh_token = uuid.uuid4().hex
-        self._dsh_started = False
         self._dsh_stop: threading.Event | None = None
         self._dsh_approvals: dict[str, tuple] = {}
         self._dsh_monitor: JobActivityMonitor | None = None
@@ -426,6 +426,10 @@ class ChatSession(AntigravitySession, DeepSeekSession):
             return CODEX_ASKS if self.write or self.choices else ""
         return CLAUDE_ASKS if self.write else ""
 
+    def resolved_instructions(self) -> str:
+        overlay = model_profiles.resolve(self.model).text
+        return "\n\n".join(filter(None, (self.system, overlay))) + self.asking
+
     @property
     def source_only(self) -> bool:
         """Sources through the server's read tools only: no shell, connectors or
@@ -484,9 +488,7 @@ class ChatSession(AntigravitySession, DeepSeekSession):
         return False
 
     def _cli_environment(self):
-        named = {**self._env, "WIKI_AGENT_JOB": JOB_PREFIX + self.job_uuid}
-        if self.is_codex:
-            named["WIKI_AGENT_MODEL"] = self.model
+        named = {**self._env, "WIKI_AGENT_JOB": JOB_PREFIX + self.job_uuid, "WIKI_AGENT_MODEL": self.model or ""}
         return deepseek.environment(self.model, named)
 
     def _claude_args(self) -> list[str]:
@@ -535,7 +537,7 @@ class ChatSession(AntigravitySession, DeepSeekSession):
             cmd = [*cli, "exec", "--model", self.model_name,
                    "--json", "--sandbox", "danger-full-access" if self.bypass else "read-only",
                    "-c", 'approval_policy="never"',
-                   "-c", "developer_instructions=" + json.dumps(self.system, ensure_ascii=False),
+                   "-c", "developer_instructions=" + json.dumps(self.resolved_instructions(), ensure_ascii=False),
                    "--ephemeral", "--skip-git-repo-check", "--ignore-user-config",
                    "-c", "project_doc_max_bytes=0"]
             if not self.bypass:
@@ -584,12 +586,12 @@ class ChatSession(AntigravitySession, DeepSeekSession):
                 else:
                     # Claude injects StructuredOutput even with --tools "" (2.1.339).
                     cmd += ["--json-schema", json.dumps(self.output_schema, separators=(",", ":"))]
-            if (self.system or self.asking) and not self.is_codex:
+            if not self.is_codex and (instructions := self.resolved_instructions()):
                 # A spec-sized prompt passes Windows' 32,767-character command line (WinError 206).
                 # One owner-only file per process (`mkstemp`): a shared /tmp hides the spec.
                 fd, prompt = tempfile.mkstemp(prefix="wiki-agent-prompt-", suffix=".md")
                 with os.fdopen(fd, "w", encoding="utf-8") as file:
-                    file.write(self.system + self.asking)
+                    file.write(instructions)
                 cmd += ["--system-prompt-file" if self.isolated else "--append-system-prompt-file", prompt]
             if not self.is_codex:
                 cmd = [*cli_command("claude"), *cmd]
@@ -729,8 +731,8 @@ class ChatSession(AntigravitySession, DeepSeekSession):
                   else "danger-full-access" if self.bypass else "read-only",
                   "approvalPolicy": "on-request" if self.write and not self.bypass else "never",
                   "model": self.model_name, "serviceTier": "priority" if self.fast else "default"}
-        if self.system or self.asking:
-            params["developerInstructions"] = self.system + self.asking
+        if instructions := self.resolved_instructions():
+            params["developerInstructions"] = instructions
         if self.source_only or self.verification is not None:
             # Do not inherit connector tools from global or project settings.
             # Read the effective names only; never expose config/credentials to the model.
@@ -742,7 +744,7 @@ class ChatSession(AntigravitySession, DeepSeekSession):
                                 for name in config.get("mcp_servers", {})}
             if self.source_only and self.tools:
                 hub = read_tools.hub_note(self.hub_root, self.local_reads)
-                params["developerInstructions"] = self.system + hub + read_tools.reference_note(self.read_roots) + (
+                params["developerInstructions"] = instructions + hub + read_tools.reference_note(self.read_roots) + (
                     "\nUse repo_read, repo_glob and repo_grep for source inspection, and pr_diff for the whole "
                     "PR diff when the instruction shortened a file's. Shell, connectors and "
                     "permission requests are unavailable. The server supplies the diff and executes checks; "
@@ -988,12 +990,9 @@ class ChatSession(AntigravitySession, DeepSeekSession):
         return None
 
     def reconfigure(self, model: str | None, effort: str | None, fast: bool | None = None) -> None:
-        """Restart next turn, resuming only on the same provider. New providers poll their own limits."""
+        """Only a compatible provider and instruction profile can resume a thread."""
 
         model = _normalized_model(model)
-        if model != self.intended_model:
-            self._history.clear()
-            self._handoff = ""
         self.intended_model, self.intended_effort = model, effort or None
         if self._fallback_active and model == ASTRA:
             return
@@ -1003,17 +1002,26 @@ class ChatSession(AntigravitySession, DeepSeekSession):
     def _configure(self, model, effort, fast):
         if model == self.model and (effort or None) == self.effort and fast == self.fast:
             return
-        if deepseek.provider(model) != deepseek.provider(self.model):
-            self.session_id, self.quota, self._quota_error = None, [], ""
+        self.close()
+        overlay_id = model_profiles.resolve(model).id
+        moved = deepseek.provider(model) != deepseek.provider(self.model)
+        if moved:
+            self.quota, self._quota_error = [], ""
             self._quota_at = self._quota_poll_at = _NEVER_POLLED
-            self.usage, self._resume, self._lost = {}, None, None
+        if moved or overlay_id != self.overlay_id:
+            self._handoff = model_profiles.neutral("".join(self._history))
+            if not self._handoff and (self.session_id or self._resume):
+                self._handoff = "The previous thread ended. Continue from the current task and workspace state."
+            self.session_id = self._resume = self._lost = None
+            self.usage = {}
+            self._hooks_started = False
         if model != self.model:
             self._omm_due = True
+        self.overlay_id = overlay_id
         self.model = model
         self.model_name = self.model or ""
         self.effort = effort or None
         self.fast = fast
-        self.close()
 
     def stop(self, halt: threading.Event) -> None:
         """End the turn whose stop is `halt`, from another thread. Its `_drain`
@@ -1160,9 +1168,7 @@ class ChatSession(AntigravitySession, DeepSeekSession):
                     continue
             if model != self.model or (effort or None) != self.effort:
                 self._configure(model, effort, self.fast)
-                self.session_id = self._resume = self._lost = None
                 self._fallback_active = model != ASTRA
-                self._handoff = "".join(self._history)
                 message = (f"GPT-6.3 Astra 이상 감지 — 설정된 대체 모델({model})로 전환해 계속 진행한다"
                            if self._fallback_active else "GPT-6.3 Astra 정상 복구 확인 — 6.3 Astra로 자동 복귀한다")
                 yield Event("tool", message, {"tool": "astra_guard"})
@@ -1184,7 +1190,7 @@ class ChatSession(AntigravitySession, DeepSeekSession):
         except InterruptedError:
             yield Event("error", "멈췄다.", {"unsent": True})
             return
-        if over():
+        if (self.intended_model == ASTRA or self.is_codex) and over():
             yield Event("error", "멈췄다.", {"unsent": True})
             return
         text = request()
@@ -1200,7 +1206,9 @@ class ChatSession(AntigravitySession, DeepSeekSession):
         if event.kind != "done" or event.meta.get("error"):
             return
         self._handoff = ""
-        self._history.append(f"User: {text[-5980:]}\nAssistant: {event.text[-5980:]}\n")
+        user = model_profiles.neutral(text)[-5980:]
+        answer = model_profiles.neutral(event.text)[-5980:]
+        self._history.append(f"User: {user}\nAssistant: {answer}\n")
         while sum(map(len, self._history)) > 12000:
             self._history.popleft()
         if (self.model == ASTRA and cliff(self.effort, event.meta.get("tokens") or {})
@@ -1236,17 +1244,13 @@ class ChatSession(AntigravitySession, DeepSeekSession):
                 self._recovering_stall = recovering
                 self._stall_fallback = stall_fallback
                 try:
-                    options = {"followups": pending} if self.is_deepseek else {}
-                    if self.intended_model == ASTRA or self.is_codex:
-                        while True:
-                            try:
-                                yield from self._guarded(request, halt, again and not self.isolated, images, audio, over,
-                                                         pending)
-                                return
-                            except _RouteExpired:
-                                continue
-                    else:
-                        yield from self._say(request(), halt, again and not self.isolated, images, audio, **options)
+                    while True:
+                        try:
+                            yield from self._guarded(request, halt, again and not self.isolated, images, audio, over,
+                                                     pending)
+                            return
+                        except _RouteExpired:
+                            continue
                 except Exception as exc:
                     if not (self.is_deepseek and pending):
                         raise
@@ -1259,8 +1263,7 @@ class ChatSession(AntigravitySession, DeepSeekSession):
 
         for event in recover_stalls(run_attempt, text, write=self.write, isolated=self.isolated, over=over, mark=mark,
                                     has_session=lambda: bool(self.session_id or self._resume)):
-            if self.intended_model == ASTRA:
-                self._remember(sent, event, over)
+            self._remember(sent, event, over)
             if self.is_deepseek and event.kind in ("done", "error"):
                 self._dsh_usage(event.meta.get("tokens"))
                 if pending:

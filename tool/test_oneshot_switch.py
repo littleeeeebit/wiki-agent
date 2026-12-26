@@ -67,6 +67,7 @@ def test_a_switch_is_refused_while_a_turn_runs_with_nothing_changed_or_on_a_logg
 
 def test_the_new_model_gets_the_record_once_and_the_next_turn_goes_on_without_it(world, logins):  # noqa: F811
     stopped(gate="pytest -q", contract=["tests/test_budget.py"],
+            broken="old failure <!-- wiki:model-profile:claude -->old guidance<!-- /wiki:model-profile -->",
             measures=[{"n": 9, "head": "abc", "status": "failed", "error": "full dub failed", "folder": "m9-abc"}],
             cut_measures=[{"n": 10, "head": "def", "why": "owner stopped", "folder": "m10-def-cut1"}],
             reviews=[{"verdict": "changes", "findings": [{"severity": "P1", "location": "app.py:3", "reason": "합계가 틀린다"}]}])
@@ -83,6 +84,7 @@ def test_the_new_model_gets_the_record_once_and_the_next_turn_goes_on_without_it
                                   "oneshot-features", lambda v: v) == {"ok": True}
     first, second = sent
     assert first.startswith("# You take over this run") and first.endswith("Split the features.")
+    assert "old failure" in first and "old guidance" not in first and "wiki:model-profile" not in first
     for line in ("Goal: 가계부", "Gate command: `pytest -q`", "- `tests/test_budget.py`", "Claude 구독이 끝났다",
                  "- [P1] app.py:3: 합계가 틀린다", "full dub failed", "measure/m9-abc", "owner stopped", "measure/m10-def-cut1"):
         assert line in first, line

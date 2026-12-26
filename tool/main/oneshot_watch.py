@@ -280,6 +280,7 @@ def hidden(value, hide: dict):
 
 def ask(key: str, model: str, effort: str, parts: list, schema: dict | None = None) -> dict:
     body = json.dumps({"contents": [{"role": "user", "parts": parts}],
+                       **oneshot_media.gemini_instructions(model),
                        "safetySettings": oneshot_ear.SAFETY_OFF,
                        "generationConfig": {"temperature": 0, "responseMimeType": "application/json",
                                             **({"responseJsonSchema": schema} if schema is not None else {}),
