@@ -21,7 +21,7 @@ from main import (oneshot, oneshot_build as build, oneshot_contract, oneshot_fix
 from oneshot_fixtures import git, o, spec, write
 from test_main import no_machine_settings  # noqa: F401
 from test_oneshot_build import Turn, measure_plan, report, told
-from test_oneshot_slice import _squash_merge_slice1, save_slice, slice_checkout, sliced  # noqa: F401
+from test_oneshot_slice import Remote, _squash_merge_slice1, save_slice, slice_checkout, sliced  # noqa: F401
 from test_oneshot_switch import AFTER, BEFORE, logins  # noqa: F401
 from test_oneshot_worktree_env import sent_build
 
@@ -71,6 +71,8 @@ def project(sliced, monkeypatch):  # noqa: F811
         app.include_router(module.router)
     with TestClient(app) as client:
         ns.client = client
+        if ("base",) not in _TEMPLATES:
+            _save_template(("base",), ns)
         yield ns
 
 
@@ -145,9 +147,10 @@ def _save_template(key: tuple, ns, *, extra=None) -> None:
     }
 
 
-def _restore_template(key: tuple, ns):
+def _restore_template(key: tuple, ns, *, dst_root: Path | None = None, spec_dir: Path | None = None):
     tpl = _TEMPLATES[key]
-    dst_root = ns.repo.parent
+    dst_root = dst_root or ns.repo.parent
+    spec_dir = spec_dir or specs.SPECS
     for name in ("origin.git", REPO, f"{REPO}-worktrees"):
         dst = dst_root / name
         _rmtree(dst)
@@ -155,7 +158,7 @@ def _restore_template(key: tuple, ns):
         if src.exists():
             shutil.copytree(src, dst)
     _rewrite_git_links(dst_root, tpl["root"], dst_root)
-    raw_dst = specs.SPECS.parent / "oneshot" / f"spec-{REPO}"
+    raw_dst = spec_dir.parent / "oneshot" / f"spec-{REPO}"
     _rmtree(raw_dst)
     if tpl["has_raw"]:
         shutil.copytree(tpl["top"] / "raw-oneshot", raw_dst)
@@ -165,19 +168,41 @@ def _restore_template(key: tuple, ns):
     ns.base = tpl["base"]
     ns.prs.clear()
     ns.prs.update(copy.deepcopy(tpl["prs"]))
+    if hasattr(ns, "remote") and hasattr(ns.remote, "calls"):
+        ns.remote.calls.clear()
     return tpl["extra"]
 
 
-def monolith(ns, adapter='gate_cmd = "cargo nextest run"'):
-    tpl_key = ("monolith", adapter)
-    if tpl_key in _TEMPLATES:
-        _restore_template(tpl_key, ns)
-        return spec()
+def _ensure_template(key: tuple, ns, builder) -> None:
+    if key in _TEMPLATES:
+        return
+    assert ("base",) in _TEMPLATES, "base template must be captured from a pristine project fixture"
+    build_root = Path(tempfile.mkdtemp(prefix="rescue-build-"))
+    try:
+        build_specs = build_root / "specs"
+        build_runs = build_root / "oneshot"
+        build_repo = build_root / REPO
+        build_origin = build_root / "origin.git"
+        build_tree = build_root / f"{REPO}-worktrees" / oneshot.BRANCH
+        build_ns = SimpleNamespace(repo=build_repo, origin=build_origin, tree=build_tree, base="", prs={})
+        build_ns.remote = Remote(build_ns)
+        with patch.object(specs, "SPECS", build_specs), \
+             patch.object(specs.channels, "repo_for", lambda name: build_repo), \
+             patch.object(oneshot, "RUNS", build_runs), \
+             patch.object(specs, "sh", build_ns.remote):
+            _restore_template(("base",), build_ns, dst_root=build_root, spec_dir=build_specs)
+            extra = builder(build_ns)
+            _save_template(key, build_ns, extra=extra)
+    finally:
+        _rmtree(build_root)
+
+
+def _build_monolith(ns, adapter: str) -> None:
     tree = ns.tree
     original = spec()
     record = original["oneshot"]
-    for key in ("slices", "auto_merge", "active_slice"):
-        record.pop(key)
+    for k in ("slices", "auto_merge", "active_slice"):
+        record.pop(k)
     design = record["design"]
     design.pop("slices")
     original["requirements"].append({"id": "R99", "text": "Shared prerequisite", "depends_on": []})
@@ -215,8 +240,12 @@ def monolith(ns, adapter='gate_cmd = "cargo nextest run"'):
     raw = specs.SPECS.parent / "oneshot" / "spec-budget"
     for name in ("measure/47/report.json", "measure-app/data/ledger.json", "review-47.diff", "answer-design-1"):
         write(raw, name, f"retained {name}")
-    ns.history = {p: p.read_bytes() for p in raw.rglob("*") if p.is_file()}
-    _save_template(tpl_key, ns)
+
+
+def monolith(ns, adapter='gate_cmd = "cargo nextest run"'):
+    tpl_key = ("monolith", adapter)
+    _ensure_template(tpl_key, ns, lambda build_ns: _build_monolith(build_ns, adapter))
+    _restore_template(tpl_key, ns)
     return spec()
 
 
@@ -807,11 +836,7 @@ def reject(ns, digest, item):
     assert not ns.remote.calls
 
 
-def prepare(ns, conflict=False):
-    key = ("prepare", bool(conflict))
-    if key in _TEMPLATES:
-        extra = _restore_template(key, ns)
-        return Path(active()["worktree"]), extra["before"], extra["squash"]
+def _build_prepare(ns, conflict: bool) -> dict:
     plan = measure_plan(8123)
     plan["metrics"][0]["cost_tier"] = "free_local"
     plan["smoke"]["stages"][0]["owns"] = ["app_s1.py"]
@@ -828,18 +853,17 @@ def prepare(ns, conflict=False):
                cases=[["tests", "test_second", "test_second.py"]], contract=["test_second.py"],
                gate="pytest", runner="pytest", verify={"smoke": [], "measure": []})
     specs.update(REPO, oneshot.BRANCH, done=["pytest"])
-    _save_template(key, ns, extra={"before": before, "squash": first.squash})
-    return tree, before, first.squash
+    return {"before": before, "squash": first.squash}
 
 
-@pytest.fixture
-def dependent(project):
-    """Two committed owners without smoke globs, with a third slice working on their combined result."""
-    ns = project
-    tpl_key = ("dependent",)
-    if tpl_key in _TEMPLATES:
-        _restore_template(tpl_key, ns)
-        return ns
+def prepare(ns, conflict=False):
+    tpl_key = ("prepare", bool(conflict))
+    _ensure_template(tpl_key, ns, lambda build_ns: _build_prepare(build_ns, bool(conflict)))
+    extra = _restore_template(tpl_key, ns)
+    return Path(active()["worktree"]), extra["before"], extra["squash"]
+
+
+def _build_dependent(ns) -> None:
     raw = spec()
     state = raw["oneshot"]
     state.update(stage="build", active_slice="S3")
@@ -856,7 +880,15 @@ def dependent(project):
     state["slices"][2].update(stage="build", status="active", requirements=["R3"], worktree=str(ns.tree),
                               branch=oneshot.BRANCH, head=head, slice_base=head, base=head, tests_head=head)
     specs.save(raw)
-    _save_template(tpl_key, ns)
+
+
+@pytest.fixture
+def dependent(project):
+    """Two committed owners without smoke globs, with a third slice working on their combined result."""
+    ns = project
+    tpl_key = ("dependent",)
+    _ensure_template(tpl_key, ns, _build_dependent)
+    _restore_template(tpl_key, ns)
     return ns
 
 
@@ -1570,3 +1602,16 @@ def test_resume_paused_surfaces_synced_main_error_and_blocking_filename(project)
         build.resume_paused(REPO, "S2")
     assert git(ns.repo, "rev-parse", "main") == landed
     assert oneshot_slice.find(spec(), "S2")["stopped"] is None
+
+
+def test_prepare_template_ignores_prior_s1_mutations_and_normalizes_remote_calls(project):
+    _TEMPLATES.pop(("prepare", False), None)
+    save_slice(REPO, "S1", reviews=[{"head": "stale"}], conflicts=[{"key": "sum"}])
+    prepare(project)
+    s1 = oneshot_slice.find(spec(), "S1")
+    assert not s1.get("reviews") and not s1.get("conflicts")
+    assert project.remote.calls == []
+    save_slice(REPO, "S1", reviews=[{"head": "other"}], conflicts=[{"key": "diff"}])
+    prepare(project)
+    s1_again = oneshot_slice.find(spec(), "S1")
+    assert s1_again == s1 and project.remote.calls == []
