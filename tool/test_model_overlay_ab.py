@@ -1,0 +1,195 @@
+"""Offline overlay comparisons use real prompt composition and synthetic CLI events."""
+
+import hashlib
+import json
+from pathlib import Path
+import subprocess
+import sys
+import time
+from types import SimpleNamespace
+
+import pytest
+
+import agent
+from eval import model_overlay_ab as ab
+
+
+def config():
+    return dict(profile="cli", model="codex:gpt-6.1-sol", effort="medium", turn_seconds=5, seconds=180,
+                turn_tokens=40, tokens=3000, probability=.95, cost_ceiling=1.1)
+
+
+def test_frozen_strata_and_interleaving():
+    tasks = ab.manifest()
+    assert len(tasks) == 12
+    assert all(sum(t["stratum"] == group for t in tasks) == 3 for group in ab.STRATA)
+    runs = list(ab.schedule(tasks))
+    assert len(runs) == 72
+    assert "".join(arm for _, _, arm in runs[:4]) == "ABBA"
+    assert "".join(arm for t, _, arm in runs if t == tasks[0]) == "ABBAAB"
+    assert "".join(arm for t, _, arm in runs if t == tasks[1]) == "BAABBA"
+
+
+def test_real_single_commit_snapshot_and_separate_hidden_grading(tmp_path, monkeypatch):
+    original = tmp_path / "owner"
+    (original / "tool").mkdir(parents=True)
+    monkeypatch.setattr(ab.archive, "ROOT", original)
+    source = "tool/value.py"
+    path = "tool/test_example.py"
+    (original / source).write_text("def value():\n    return 1\n", encoding="utf-8")
+    env = ab.archive.isolated(tmp_path / "private")
+    git = ab.archive.git
+    git("init", "-q", cwd=original, env=env)
+    git("add", ".", cwd=original, env=env)
+    git("commit", "-qm", "base", cwd=original, env=env)
+    base = git("rev-parse", "HEAD").decode().strip()
+    tests = b"from value import value\ndef test_hidden(): assert value() == 2\ndef test_stress(): assert value() > 1\n"
+    (original / path).write_bytes(tests)
+    (original / source).write_text("def value():\n    return 2\n", encoding="utf-8")
+    git("add", ".", cwd=original, env=env)
+    git("commit", "-qm", "future", cwd=original, env=env)
+    tip = git("rev-parse", "HEAD").decode().strip()
+    task = dict(id="sample", sources={source: ["value"]}, merge_base=base, merge_commit=tip, request="fix value")
+    for kind in ab.PROBES:
+        name = "test_" + kind
+        task[kind] = dict(path=path, test=name, sha256=hashlib.sha256(
+            git("show", tip + ":" + path) + b"\n\0" + name.encode()).hexdigest())
+    _, payload = ab.snapshot(task, tmp_path / "cell")
+    root = tmp_path / "cell/repo"
+    assert not (root / path).exists() and set(payload) == {"request", "sources"}
+    assert "return 1" in payload["sources"][source] and "return 2" not in json.dumps(payload)
+    assert git("remote", cwd=root, env=env) == b""
+    assert git("rev-list", "--all", "--count", cwd=root, env=env).strip() == b"1"
+    with pytest.raises(subprocess.CalledProcessError):
+        git("cat-file", "-e", tip, cwd=root, env=env)
+    monkeypatch.setattr(ab, "RESULTS", tmp_path / "results")
+    ab.reference([task])
+    assert json.loads((ab.RESULTS / "reference/verified.json").read_bytes()) == ab.evaluator()
+    assert ab.grade(task, base, tmp_path / "cell.log", {source: b"def value(): return 3\n"}) == [False, True]
+    task["stress"]["test"] = "test_hidden"
+    with pytest.raises(ValueError, match="stress changed"):
+        ab.fixtures(task)
+
+
+def test_all_mocked_turns_are_fresh_identical_except_overlay(tmp_path, monkeypatch):
+    calls, folders = [], set()
+    monkeypatch.setenv("OPENAI_API_KEY", "unused")
+    monkeypatch.setenv("GIT_DIR", "private")
+    monkeypatch.setattr(ab, "RESULTS", tmp_path)
+    monkeypatch.setattr(ab.archive, "git", lambda command, *a: b"frozen" if command == "rev-parse" else b"")
+    monkeypatch.setattr(ab, "binaries", lambda _: [Path(sys.executable)])
+    ab.improvement.atomic(tmp_path / "reference/verified.json", ab.evaluator())
+    monkeypatch.setattr(ab, "snapshot", lambda t, _: ({"a.py": "x = 1"}, {"request": t["id"]}))
+    monkeypatch.setattr(ab, "grade", lambda t, rev, log, edits, end: [edits == {"a.py": b"x = 2"}, True])
+
+    def answer(chat, text, *_args, **kwargs):
+        assert chat.isolated and not chat.tools and not chat.session_id and not list(chat.repo.iterdir())
+        assert "GIT_DIR" not in chat._env and "OPENAI_API_KEY" not in chat._env
+        calls.append((chat.resolved_instructions(), text))
+        folders.add(chat.repo)
+        assert "wiki:model-profile" not in text
+        changes = [{"path": "a.py", "before": "1", "after": "2"}]
+        response = json.dumps({"replacements": changes, "complete": True, "tokens": 1})
+        used = 8 if chat.overlay_id else 18
+        yield agent.Event("done", response, {"model": "gpt-6.1-sol", "tokens": {"in": used, "out": 2}})
+
+    monkeypatch.setattr(agent.ChatSession, "_say", answer)
+    folder = tmp_path / "run"
+    cfg = ab.configuration(SimpleNamespace(**config()))
+    result = ab.run(ab.manifest(), cfg, folder)
+    contract = (folder / "contract.json").read_text(encoding="utf-8")
+    assert "unused" not in contract and json.loads(contract)["config"]["calls"] == 72
+    assert result["verdict"] == "adopt-efficiency" and result["n"] == 12
+    assert len(folders) == len(calls) == 72 and not any(p.exists() for p in folders)
+    assert calls[0][0] == ab.SYSTEM and calls[0][1] == calls[1][1]
+    assert calls[1][0] == ab.SYSTEM + "\n\n" + agent.model_profiles.resolve(config()["model"]).text
+    ledger = (folder / "ledger.jsonl").read_text(encoding="utf-8")
+    assert len(ledger.splitlines()) == 144 and "replacements" not in ledger and "unused" not in ledger
+    assert result["arms"]["A"]["tokens"] == 720
+    with pytest.raises(FileExistsError):
+        ab.run(ab.manifest(), cfg, folder)
+    ab.improvement.atomic(tmp_path / "reference/verified.json", {})
+    with pytest.raises(ValueError, match="reference"):
+        ab.run(ab.manifest(), cfg, tmp_path / "other")
+    assert len(calls) == 72
+
+
+def test_no_api_route_or_invalid_limits_before_inference():
+    for change in (dict(model="deepseek-flash"), dict(model="codex:other"), dict(seconds=0),
+                   dict(turn_tokens=4000), dict(cost_ceiling=float("inf")), dict(probability=float("nan"))):
+        with pytest.raises(ValueError):
+            ab.configuration(SimpleNamespace(**(config() | change)))
+
+
+def test_stopped_counts_do_not_inflate_partial_tasks_or_publish_diagnostics(tmp_path, monkeypatch):
+    monkeypatch.setattr(ab, "freeze", lambda cfg: {})
+    calls = 0
+
+    def trial(*args):
+        nonlocal calls
+        calls += 1
+        if calls == 52:
+            raise OSError("confidential")
+        return {"tokens": 2, "infra": ""}
+
+    monkeypatch.setattr(ab, "trial", trial)
+    folder = tmp_path / "run"
+    with pytest.raises(RuntimeError, match="1 complete tasks, 25 replicate pairs, 52 turns attempted, 102 known tokens"):
+        ab.run(ab.manifest(), config(), folder)
+    ledger = (folder / "ledger.jsonl").read_text(encoding="utf-8")
+    assert "confidential" not in ledger and json.loads(ledger.splitlines()[-1])["infra"] == "OSError"
+    assert not (folder / "report.json").exists()
+
+
+@pytest.mark.parametrize("extra,reason", [
+    ({"tokens": {"in": 1}}, "unknown_usage"),
+    ({"fallback_from": "other"}, "host"),
+    ({"model": "other"}, "model_changed"),
+    ({"quota_exhausted": True, "error": True}, "quota"),
+])
+def test_unusable_host_stops_before_a_second_turn(tmp_path, monkeypatch, extra, reason):
+    monkeypatch.setattr(ab, "freeze", lambda cfg: {})
+    monkeypatch.setattr(ab, "snapshot", lambda *_: ({}, {}))
+    monkeypatch.setattr(agent.ChatSession, "_say", lambda *_: iter([agent.Event(
+        "done", "private", {"tokens": {"in": 1, "out": 5}, "model": "gpt-6.1-sol", **extra})]))
+    folder = tmp_path / "run"
+    with pytest.raises(RuntimeError, match=reason):
+        ab.run(ab.manifest(), config(), folder)
+    start, end = (json.loads(s) for s in (folder / "ledger.jsonl").read_text(encoding="utf-8").splitlines())
+    assert start["reserve"]["calls"] == 1 and end["infra"] == reason
+    assert not (folder / "report.json").exists()
+
+
+def test_charge_soft_overrun_and_reject_incomplete_budget(tmp_path, monkeypatch):
+    monkeypatch.setattr(ab, "freeze", lambda cfg: {})
+    monkeypatch.setattr(ab, "trial", lambda *_: {"tokens": 52, "infra": ""})
+    folder = tmp_path / "run"
+    with pytest.raises(RuntimeError, match="allowance"):
+        ab.run(ab.manifest(), dict(config(), tokens=80), folder)
+    _, end = (json.loads(s) for s in (folder / "ledger.jsonl").read_text(encoding="utf-8").splitlines())
+    assert end["overrun"] == 12 and end["tokens"] == 52
+
+
+def test_malformed_and_outside_edits_score_zero_without_execution(tmp_path, monkeypatch):
+    monkeypatch.setattr(ab, "snapshot", lambda *_: ({"x": "x = 1"}, {}))
+    monkeypatch.setattr(ab, "grade", lambda *_: pytest.fail("invalid candidate was executed"))
+    task = ab.manifest()[0]
+    for path, churn in [("x", 0), ("../x", 1)]:
+        text = json.dumps({"complete": True, "replacements": [{"path": path, "before": "1", "after": "("}]})
+        monkeypatch.setattr(ab, "host", lambda *_: (text, {"infra": "", "tokens": 10}))
+        row = ab.trial(task, "A", config(), tmp_path, "name", time.monotonic() + 20)
+        assert not any(row["checks"]) and row["false_done_flag"] and row["out_of_scope_churn"] == churn
+    assert ab.candidate("invalid", {}) == ({}, 0, False)
+
+
+def test_verdict_needs_complete_pairs_and_no_repeatability_or_critical_regression():
+    result = {"n": 12, "quality_ci": [.02, .15], "efficiency_ci": [.87, 1.07], "critical_losses": 0,
+              "rope_quality": .98, "rope_efficiency": .04,
+              "arms": {"A": {"pass^3": .7}, "B": {"pass^3": .7, "critical": 0}}}
+    assert ab.verdict(result, .95, 1.1) == "adopt-quality"
+    assert ab.verdict(result, .99, 1.1) == "revise"
+    with pytest.raises(ValueError):
+        ab.verdict(dict(result, n=11), .95, 1.1)
+    assert ab.verdict(dict(result, critical_losses=1), .95, 1.1) == "disable"
+    result["arms"]["B"]["pass^3"] = .6
+    assert ab.verdict(result, .95, 1.1) == "disable"

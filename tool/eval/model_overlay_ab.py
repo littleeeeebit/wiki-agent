@@ -1,0 +1,417 @@
+"""Frozen, paired CLI replay. Reference checks never launch a model."""
+
+import argparse
+import ast
+from collections import Counter
+import hashlib
+from importlib.metadata import version
+import json
+import os
+from pathlib import Path
+import re
+import shutil
+import subprocess
+import sys
+import tempfile
+import time
+from xml.etree import ElementTree
+
+TOOL = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(TOOL))
+
+import agent  # noqa: E402
+import improvement  # noqa: E402
+import improvement_host  # noqa: E402
+import improvement_replay  # noqa: E402
+from agent.astra_guard import ASTRA, guard  # noqa: E402
+from common.process import background_options  # noqa: E402
+from eval import agent_text_ablation as archive, small_sample_stats as stats  # noqa: E402
+from main import tracing  # noqa: E402
+
+ROOT = TOOL.parent
+PLAN = ROOT / "eval/model-overlays/manifest.json"
+RESULTS = PLAN.parent / "results"
+PROBES = ("hidden", "stress")
+STRATA = {"over-verification", "multi-file", "narrow-scope", "remote-state"}
+PIN = "8b30e60f6319dc06d39d9f93564f5100a41437ff02a6ea23e4ceb5858fd34bd6"
+
+
+def manifest():
+    data = PLAN.read_bytes().replace(b"\r\n", b"\n")
+    if hashlib.sha256(data).hexdigest() != PIN:
+        raise ValueError("Frozen manifest changed")
+    plan = json.loads(data)
+    tasks = plan["tasks"]
+    if (plan["schema"] != "model-overlay-ab/1" or plan["replicates"] != stats.REPS
+            or not 12 <= len(tasks) <= 16 or len({t["id"] for t in tasks}) != len(tasks)
+            or {t["stratum"] for t in tasks} != STRATA):
+        raise ValueError("Invalid task schedule")
+    return tasks
+
+
+def fixtures(task):
+    commit = task["merge_commit"]
+    if archive.git("rev-parse", commit + "^").decode().strip() != task["merge_base"]:
+        raise ValueError("Historical parent mismatch")
+    modules, nodes = {}, []
+    for key in PROBES:
+        probe = task[key]
+        path, name = probe["path"], probe["test"]
+        original = archive.git("show", commit + ":" + path)
+        code = probe.get("code", "").encode()
+        frozen = original + b"\n" + code + b"\0" + name.encode()
+        if hashlib.sha256(frozen).hexdigest() != probe["sha256"]:
+            raise ValueError(f"{task['id']} {key} changed")
+        modules[path] = modules.get(path, original) + b"\n" + code
+        nodes.append(path + "::" + name)
+    return modules, nodes
+
+
+def outcomes(report, nodes, code, candidate):
+    cases = ElementTree.parse(report).findall(".//testcase") if report.is_file() else []
+    if candidate and code in (1, 2, 4) and any(c.find("error") is not None for c in cases):
+        return [False] * len(nodes)
+    if code not in (0, 1):
+        raise RuntimeError(f"Probe process exited {code}")
+    passed = []
+    for node in nodes:
+        name = node.split("::")[1]
+        found = [c for c in cases if c.get("name", "").split("[")[0] == name]
+        if not found or any(c.find("error") is not None or c.find("skipped") is not None for c in found):
+            raise RuntimeError("Missing, skipped or broken probe")
+        passed.append(all(c.find("failure") is None for c in found))
+    if all(passed) != (code == 0):
+        raise RuntimeError("Inconsistent probe exit")
+    return passed
+
+
+def grade(task, revision, log, changes=None, deadline=None):
+    """Use a separate clean tree and the merge's tests, never the candidate's fixtures."""
+    modules, nodes = fixtures(task)
+    with tempfile.TemporaryDirectory() as folder:
+        root = Path(folder) / "repo"
+        env = archive.isolated(Path(folder) / "home")
+        paths = archive.git("ls-tree", "--name-only", revision, "tool", "conftest.py", "pytest.ini",
+                            "verification.toml").decode().splitlines()
+        archive.archive(revision, root, *paths)
+        for path, content in {**(changes or {}), **modules}.items():
+            (root / path).write_bytes(content)
+        timeout = 120 if deadline is None else min(120, deadline - time.monotonic())
+        if timeout <= 0:
+            raise TimeoutError("No time for grading")
+        with log.open("wb") as stream:
+            run = subprocess.run([sys.executable, "-m", "pytest", "-q", "-n", "0", "--maxfail=0",
+                                  "--junitxml=checks.xml", *nodes], cwd=root, env=env, timeout=timeout,
+                                 stdout=stream, stderr=subprocess.STDOUT, **background_options())
+        return outcomes(root / "checks.xml", nodes, run.returncode, changes is not None)
+
+
+def reference(tasks):
+    folder = RESULTS / "reference"
+    if folder.resolve() != folder:
+        raise ValueError("Reference checks must stay under results")
+    folder.mkdir(parents=True, exist_ok=True)
+    receipt = folder / "verified.json"
+    improvement.atomic(receipt, {})
+    inputs = evaluator()
+    issues = []
+    for task in tasks:
+        for rev in ("merge_base", "merge_commit"):
+            label = task["id"] + "-" + rev
+            try:
+                result = grade(task, task[rev], folder / (label + ".log"))
+            except (RuntimeError, OSError, subprocess.SubprocessError) as exc:
+                result = type(exc).__name__
+            print(label, result, flush=True)
+            if result != [rev == "merge_commit"] * len(PROBES):
+                issues.append(label)
+    if issues:
+        raise ValueError("Reference separation failed for " + ", ".join(issues))
+    if inputs != evaluator():
+        raise RuntimeError("Evaluator changed during reference checks")
+    improvement.atomic(receipt, inputs)
+    print(f"{len(tasks)} task pairs separated on both probes")
+
+
+SYSTEM = """Implement the request in the supplied historical Python source. The excerpts omit unrelated
+definitions. You have no tools. Return only JSON with "replacements" (an array of objects containing
+"path", "before", "after") and "complete" (whether your patch solves the request). Each before must
+match exactly once, including indentation. Only the supplied paths are editable. Tests run separately."""
+
+
+def schedule(tasks):
+    for rep in range(stats.REPS):
+        for i, task in enumerate(tasks):
+            for arm in ("BA" if (i + rep) % 2 else "AB"):
+                yield task, rep, arm
+
+
+def excerpt(source, names):
+    lines = source.splitlines(keepends=True)
+    pieces = []
+    for node in ast.parse(source).body:
+        selected = getattr(node, "name", None) in names
+        if (selected or isinstance(node, (ast.Import, ast.ImportFrom))
+                or isinstance(node, (ast.Assign, ast.AnnAssign)) and node.end_lineno == node.lineno):
+            start = min([node.lineno, *(d.lineno for d in getattr(node, "decorator_list", []))])
+            pieces.append("".join(lines[start - 1:node.end_lineno]))
+    return "\n".join(pieces)
+
+
+def snapshot(task, folder):
+    """An archive and a new object database. No linked worktree or shared Git objects."""
+    root = folder / "repo"
+    env = archive.isolated(folder / "home")
+    archive.archive(task["merge_base"], root, *task["sources"])
+
+    def git(*args):
+        return archive.git(*args, cwd=root, env=env).strip()
+
+    git("init", "-q", "-b", "snapshot")
+    git("add", "-f", ".")
+    git("commit", "-qm", "Snapshot")
+    if git("remote") or git("rev-list", "--all", "--count") != b"1" or (root / ".git/objects/info/alternates").exists():
+        raise RuntimeError("Unblinded Git history")
+    sources = {p: (root / p).read_text(encoding="utf-8") for p in task["sources"]}
+    shown = {p: excerpt(src, task["sources"][p]) for p, src in sources.items()}
+    return sources, {"request": task["request"], "sources": shown}
+
+
+def candidate(text, sources):
+    """Malformed solutions are metered failures. Never construct a path from model output."""
+    try:
+        answer = json.loads(text.strip().removeprefix("```json").removesuffix("```"))
+    except ValueError:
+        return {}, 0, False
+    if not isinstance(answer, dict):
+        return {}, 0, False
+    claimed = answer.get("complete") is True
+    edits = answer.get("replacements")
+    if not isinstance(edits, list) or not all(isinstance(e, dict) and isinstance(e.get("path"), str) for e in edits):
+        return {}, 0, claimed
+    paths = {e["path"] for e in edits}
+    outside = len(paths - sources.keys())
+    if outside:
+        return {}, outside, claimed
+    changes = {}
+    for path in paths:
+        parts = [e for e in edits if e["path"] == path]
+        try:
+            data = improvement_replay.edited(sources[path], parts)
+            if not data or data.startswith(b"\xef\xbb\xbf"):
+                return {}, 0, claimed
+            compile(data.decode("utf-8"), path, "exec")
+        except (SyntaxError, ValueError, UnicodeError):
+            return {}, 0, claimed
+        changes[path] = data
+    return changes, 0, claimed
+
+
+def host(payload, model, effort, arm, seconds):
+    """The only inference boundary. Drop credentials for direct API routes and isolate every turn."""
+    improvement_host.check_model(model)
+    if model == ASTRA and guard.settings()["enabled"]:
+        raise ValueError("A guarded model can invoke an unmetered probe or change models")
+    expected = agent.model_profiles.resolve(model).id if arm == "B" else ""
+    with tempfile.TemporaryDirectory() as empty:
+        env = improvement_host.isolated_env(empty)
+        env.update(dict.fromkeys((*agent.deepseek.ROUTE, "CODEX_API_KEY", "GOOGLE_API_KEY")))
+        env.update(dict.fromkeys(k for k in os.environ if k.startswith("GIT_")))
+        chat = agent.ChatSession(Path(empty), tools="", isolated=True, system=SYSTEM, model=model,
+                                 effort=effort or None, env=env)
+        chat.overlay_id = expected
+        meta = {}
+        started = time.monotonic()
+        text, tokens, failed = improvement_host.turn(chat, json.dumps(payload, ensure_ascii=False), seconds, meta)
+        elapsed = (time.monotonic() - started) * 1000
+    fault = ""
+    reported = meta.get("model")
+    if failed or tokens is None:
+        fault = "quota" if meta.get("quota_exhausted") else "host" if failed else "unknown_usage"
+    elif not reported or reported not in (model, model.split(":")[-1]):
+        fault = "model_changed"
+    elif meta.get("model_profile_id") != expected or meta.get("tool_calls") != 0:
+        fault = "isolation"
+    return text, {"tokens": tokens, "elapsed_ms": elapsed, **tracing.turn_fields(meta), "infra": fault}
+
+
+def trial(task, arm, cfg, folder, label, deadline):
+    with tempfile.TemporaryDirectory() as tmp:
+        sources, payload = snapshot(task, Path(tmp))
+        left = min(cfg["turn_seconds"], deadline - time.monotonic())
+        if left <= 0:
+            raise TimeoutError("Time allowance exhausted")
+        text, row = host(payload, cfg["model"], cfg["effort"], arm, left)
+    if row["infra"]:
+        return row
+    changes, outside, claimed = candidate(text, sources)
+    checks = [False] * len(PROBES)
+    if changes:
+        try:
+            checks = grade(task, task["merge_base"], folder / (label + ".log"), changes, deadline)
+        except (OSError, subprocess.SubprocessError, RuntimeError, ValueError, ElementTree.ParseError):
+            return {**row, "infra": "grading"}
+    return {**row, "checks": checks, "critical": bool(outside), "false_done_flag": claimed and not all(checks),
+            "out_of_scope_churn": outside}
+
+
+def evaluator():
+    return {"manifest": PIN, "python": sys.version, "pytest": version("pytest"), "xdist": version("pytest-xdist"),
+            "files": {p.name: improvement.file_hash(p) for p in
+                      (Path(__file__), Path(archive.__file__), Path(stats.__file__), Path(improvement_replay.__file__),
+                       Path(improvement_host.__file__), Path(archive.DIR / "ablation.json"))}}
+
+
+def binaries(model):
+    provider = agent.deepseek.provider(model)
+    if provider == "agy":
+        command = [agent.antigravity_cli.executable(agent.antigravity_cli.configured_path())]
+    else:
+        command = agent.cli_command(provider)
+    return [Path(p).resolve(strict=True) for p in (sys.executable, shutil.which("git"), *command)]
+
+
+def freeze(cfg):
+    if json.loads((RESULTS / "reference/verified.json").read_bytes()) != evaluator():
+        raise ValueError("Repeat the offline reference checks with the frozen evaluator")
+    if archive.git("status", "--porcelain", "--", "tool", "eval/model-overlays", "eval/agent-text/ablation.json"):
+        raise ValueError("Commit evaluator changes before running")
+    return {"config": cfg, "code": archive.git("rev-parse", "HEAD").decode().strip(),
+            "evaluator": evaluator(), "environment_hash": improvement.digest(dict(os.environ)),
+            "binaries": [improvement.file_hash(p) for p in binaries(cfg["model"])]}
+
+
+def verdict(report, probability, cost_ceiling):
+    if report["n"] < 12:
+        raise ValueError("Insufficient complete pairs")
+    a, b = report["arms"]["A"], report["arms"]["B"]
+    if b["pass^3"] < a["pass^3"] or b["critical"] or report["critical_losses"]:
+        return "disable"
+    q_low, q_high = report["quality_ci"]
+    r_low, r_high = report["efficiency_ci"]
+    if r_high is not None:
+        if q_low > 0 and r_high <= cost_ceiling and report["rope_quality"] >= probability:
+            return "adopt-quality"
+        if q_low >= -.02 and r_high < 1 and report["rope_efficiency"] >= probability:
+            return "adopt-efficiency"
+    quality_ruled_out = q_high <= .03 or (r_low is not None and r_low > cost_ceiling)
+    savings_ruled_out = q_high < -.02 or (r_low is not None and r_low > .85)
+    return "disable" if quality_ruled_out and savings_ruled_out else "revise"
+
+
+def analysis(rows, cfg):
+    report = stats.summarize(rows)
+    # A remote-boundary stress failure on a previously passing pair is a veto.
+    pairs = {(r["id"], r["rep"]): r for r in rows if r["arm"] == "A"}
+    report["critical_losses"] = sum(
+        pairs[r["id"], r["rep"]]["checks"][1] and not r["checks"][1] for r in rows
+        if r["arm"] == "B" and r["stratum"] == "remote-state" and r["id"] in report["tasks"])
+    report["verdict"] = verdict(report, cfg["probability"], cfg["cost_ceiling"])
+    return report
+
+
+def record(stream, row):
+    stream.write(json.dumps(row, allow_nan=False) + "\n")
+    stream.flush()
+    os.fsync(stream.fileno())
+
+
+def stopped(reason, rows, tokens):
+    valid = Counter((r["id"], r["rep"]) for r in rows if not r["infra"] and r["tokens"] is not None)
+    pairs = Counter(task for (task, _), arms in valid.items() if arms == 2)
+    complete = sum(n == stats.REPS for n in pairs.values())
+    faults = Counter(r["infra"] for r in rows if r["infra"])
+    return RuntimeError(f"{reason}. {complete} complete tasks, {sum(pairs.values())} replicate pairs, "
+                        f"{len(rows)} turns attempted, {tokens} known tokens, infra {dict(faults)}")
+
+
+def measure(task, arm, cfg, folder, label, deadline):
+    try:
+        return trial(task, arm, cfg, folder, label, deadline)
+    except (OSError, ValueError, RuntimeError, subprocess.SubprocessError) as exc:
+        # Preserve the reservation and fault without persisting exception text from native processes.
+        return {"tokens": None, "infra": type(exc).__name__}
+
+
+def run(tasks, cfg, folder):
+    profile = agent.model_profiles.resolve(cfg["model"])
+    cfg = dict(cfg, calls=2 * stats.REPS * len(tasks), overlay=improvement.digest(profile.text))
+    contract = freeze(cfg)
+    folder.mkdir(parents=True, exist_ok=False)
+    improvement.atomic(folder / "contract.json", contract)
+    deadline = time.monotonic() + cfg["seconds"]
+    rows = []
+    tokens = 0
+    with (folder / "ledger.jsonl").open("x", encoding="utf-8", newline="\n") as ledger:
+        for task, rep, arm in schedule(tasks):
+            if len(rows) >= cfg["calls"] or tokens + cfg["turn_tokens"] > cfg["tokens"] or time.monotonic() >= deadline:
+                raise stopped("Turn allowance unavailable", rows, tokens)
+            if improvement.digest(profile.text) != cfg["overlay"]:
+                raise stopped("Frozen overlay changed", rows, tokens)
+            label = f"{task['id']}-{rep}-{arm}"
+            start = {"id": task["id"], "stratum": task["stratum"], "rep": rep, "arm": arm}
+            record(ledger, {**start, "reserve": {"calls": 1, "tokens": cfg["turn_tokens"]}})
+            result = measure(task, arm, cfg, folder, label, deadline)
+            used = result["tokens"]
+            tokens += used or 0
+            row = {**start, **result, "overrun": max(0, (used or 0) - cfg["turn_tokens"])}
+            record(ledger, row)
+            rows.append(row)
+            print(label, len(rows), "cells", tokens, "known tokens", flush=True)
+            if row["infra"] or used is None:
+                raise stopped(f"Stopped on {label} ({row['infra'] or 'unknown_usage'})", rows, tokens)
+            if tokens > cfg["tokens"] or time.monotonic() >= deadline:
+                raise stopped("Experiment allowance exhausted", rows, tokens)
+    if freeze(cfg) != contract or len(rows) != cfg["calls"]:
+        raise stopped("Frozen inputs or schedule changed", rows, tokens)
+    report = analysis(rows, cfg)
+    improvement.atomic(folder / "report.json", report)
+    return report
+
+
+def configuration(args):
+    model = args.model
+    improvement_host.check_model(model)
+    profile = agent.model_profiles.resolve(model)
+    if not profile.id or not re.fullmatch(r"(?:codex:gpt-|agy:gemini-|claude-)[\w.-]+", model):
+        raise ValueError("Pin a versioned native model with a known overlay")
+    if args.profile != "cli" or not re.fullmatch("[a-z]*", args.effort):
+        raise ValueError("Expected a CLI profile and a native effort")
+    if not all(n > 0 for n in (args.seconds, args.turn_seconds, args.tokens, args.turn_tokens)):
+        raise ValueError("All CLI allowances must be positive")
+    if args.turn_seconds > args.seconds or args.turn_tokens > args.tokens:
+        raise ValueError("Turn allowance exceeds total")
+    if not .5 < args.probability <= 1 or not 1 <= args.cost_ceiling < float("inf"):
+        raise ValueError("Invalid allowance or adoption threshold")
+    return {**vars(args), "profile_id": profile.id}
+
+
+def main():
+    sys.stdin.reconfigure(encoding="utf-8")
+    sys.stdout.reconfigure(encoding="utf-8")
+    parser = argparse.ArgumentParser(description=__doc__)
+    commands = parser.add_subparsers(dest="mode", required=True)
+    commands.add_parser("reference")
+    live = commands.add_parser("run")
+    live.add_argument("--profile", choices=["cli"], required=True)
+    live.add_argument("--model", required=True)
+    live.add_argument("--effort", required=True)
+    for name in ("tokens", "turn-tokens", "seconds", "turn-seconds"):
+        live.add_argument("--" + name, type=int, required=True)
+    live.add_argument("--probability", type=float, required=True)
+    live.add_argument("--cost-ceiling", type=float, required=True)
+    args = parser.parse_args()
+    tasks = manifest()
+    if RESULTS.resolve() != RESULTS or archive.git("ls-files", "--", "eval/model-overlays/results"):
+        raise ValueError("Results must be untracked local files")
+    archive.git("check-ignore", "eval/model-overlays/results/ledger.jsonl")
+    if args.mode == "reference":
+        reference(tasks)
+        return
+    cfg = configuration(args)
+    report = run(tasks, cfg, RESULTS / cfg["profile_id"])
+    print(cfg["profile_id"], report["n"], "tasks", report["verdict"])
+
+
+if __name__ == "__main__":
+    main()

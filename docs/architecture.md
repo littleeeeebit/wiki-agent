@@ -191,6 +191,20 @@ Spec and review assignments describe available choices only. The
 predictions separately from execution. It never changes a session's
 tools, the model picker, UI actions or guards.
 
+`ChatSession.say` counts tool starts within a turn. A repeated verification
+command counts as redundant until an observed edit resets the comparison.
+This estimate uses the host's displayed command, which can be truncated.
+The work queue adds rejected completion claims and the number of changed
+paths outside the declared refactor scope after the gate runs. Unconstrained
+writes have unknown churn. The grounding inventory never limits edits.
+
+`main.tracing.turn_fields` keeps only known profile IDs, catalog leaf names
+and their tiers, counts, a ratio and a flag. The coordinator is T2 and has
+no leaf name. Task usage is recorded once at exit, including failures with
+unknown usage. Replaying a prior answer incurs no new call. The
+[paired comparison](eval/model-overlay-ab-comparison.md) uses a separate
+local ledger and scores completion claims with frozen tests.
+
 ## Processes and state
 
 | Process | Started by | State it owns |
