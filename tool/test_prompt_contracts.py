@@ -8,7 +8,7 @@ from pathlib import Path
 
 import pytest
 import yaml
-from main import review_contract
+from main import channels, oneshot, oneshot_front_build, oneshot_pr, review_contract
 
 ROOT = Path(__file__).resolve().parents[1]
 PROMPTS = ROOT / "tool" / "prompts"
@@ -207,10 +207,29 @@ PROMPT_FENCES = {
 }
 
 
+def _prompt(name):
+    if name == "next-task.md":
+        return channels.get("next").preamble
+    if name == "oneshot-readme-release.md":
+        return oneshot_pr.RELEASE_PROMPT
+    if name == "oneshot-readme-release-desktop.md":
+        return oneshot_pr.DESKTOP_RELEASE_PROMPT
+    if name.startswith("oneshot-"):
+        return oneshot.prompt(Path(name).stem.removeprefix("oneshot-"))
+    return (PROMPTS / name).read_text(encoding="utf-8")
+
+
 @pytest.mark.parametrize("name,expected", PROMPT_FENCES.items(), ids=PROMPT_FENCES.keys())
 def test_prompt_output_block_fences_remain_intact(name: str, expected: list[str]):
-    text = (PROMPTS / name).read_text(encoding="utf-8")
-    _check_fences(text, name, expected)
+    _check_fences(_prompt(name), name, expected)
+
+
+def test_refactor_extends_the_same_planning_protocol_once():
+    planning = channels.get("next").preamble
+    refactor = channels.get("refactor").preamble
+    assert refactor.startswith(planning + "\n\n")
+    for label in PROMPT_FENCES["next-task.md"]:
+        assert refactor.count(f"```{label}\n") == 1
 
 
 def _check_fences(text, name, expected):
@@ -252,38 +271,62 @@ def test_critical_protocol_markers_and_placeholders_intact():
     for key in ("title", "context", "changes", "behavior", "why", "verify"):
         assert f"`{key}`" in pr_write
 
-    placeholder_templates = {
-        "oneshot-build.md": {"tests_head", "gate", "contract", "needs"},
-        "oneshot-build-android.md": {"tests_head", "gate", "contract", "needs", "toolchain"},
-        "oneshot-build-desktop.md": {"tests_head", "gate", "contract", "needs", "tools"},
-        "oneshot-build-kinds.md": {"tests_head", "gate", "contract", "needs", "tools"},
-        "oneshot-build-front.md": {"contract", "design", "gate", "profile", "tests_head", "viewports"},
-        "oneshot-build-front-android.md": {
-            "contract", "design", "device", "fixture", "gate", "owed", "permissions", "profile",
-            "scenarios", "suffix", "tests_head", "toolchain"},
-        "oneshot-build-front-desktop.md": {
-            "contract", "data", "design", "desktop_owed", "gate", "profile", "tests_head", "tools", "window"},
-        "oneshot-build-front-kinds.md": {
-            "checked_blocks", "contract", "design", "desktop_block", "desktop_conventions", "desktop_freeze",
-            "desktop_look", "device", "end_blocks", "fixture", "gate", "kinds", "owed", "permissions",
-            "profile", "scenarios", "suffix", "tests_head", "toolchain", "tools", "viewports", "window"},
-        "oneshot-readme.md": {"android", "gate", "os", "workflow"},
-        "oneshot-readme-release.md": {"package"},
-        "oneshot-readme-release-desktop.md": {"head", "installer", "source", "version", "where"},
-        "oneshot-measure-contract.md": {"data", "in", "out"},
-        "oneshot-tests.md": {"tests", "profile", "report", "needs"},
-        "oneshot-tests-android.md": {"tests", "profile", "report", "needs", "toolchain"},
-        "oneshot-tests-desktop.md": {"tests", "profile", "report", "needs", "tools"},
-        "oneshot-tests-kinds.md": {"tests", "profile", "report", "needs", "tools"},
-        "oneshot-resources.md": {"machine", "roots", "agent"},
-        "oneshot-review-rounds.md": {"kinds"},
-    }
-    for name, expected_keys in placeholder_templates.items():
-        text = (PROMPTS / name).read_text(encoding="utf-8")
-        found = set(re.findall(r"(?<!\{)\{([a-z_][a-z0-9_]*)\}(?!\})", text))
+    for name, expected_keys in PLACEHOLDERS.items():
+        text = _prompt(name)
+        found = set(PLACEHOLDER.findall(text))
         assert found == expected_keys, f"{name}: expected {expected_keys}, got {found}"
         if name.startswith("oneshot-tests"):
             runner = json.loads(text.split("```oneshot-runner\n", 1)[1].split("```", 1)[0])
             extra = {"lint", "apk"} if name == "oneshot-tests-android.md" else set()
             assert set(runner) == {"command", "contract", "config", "root"} | extra
             assert "{report}" in runner["command"]
+
+
+PLACEHOLDER = re.compile(r"(?<!\{)\{([a-z_][a-z0-9_]*)\}(?!\})")
+PLACEHOLDERS = {
+    "oneshot-build.md": {"tests_head", "gate", "contract", "needs"},
+    "oneshot-build-android.md": {"tests_head", "gate", "contract", "needs", "toolchain"},
+    "oneshot-build-desktop.md": {"tests_head", "gate", "contract", "needs", "tools"},
+    "oneshot-build-kinds.md": {"tests_head", "gate", "contract", "needs", "tools"},
+    "oneshot-build-front.md": {"contract", "design", "gate", "profile", "tests_head", "viewports"},
+    "oneshot-build-front-android.md": {
+        "contract", "design", "device", "fixture", "gate", "owed", "permissions", "profile",
+        "scenarios", "suffix", "tests_head", "toolchain"},
+    "oneshot-build-front-desktop.md": {
+        "contract", "data", "design", "desktop_owed", "gate", "profile", "tests_head", "tools", "window"},
+    "oneshot-build-front-kinds.md": {
+        "checked_blocks", "contract", "design", "desktop_block", "desktop_conventions", "desktop_freeze",
+        "desktop_look", "device", "end_blocks", "fixture", "gate", "kinds", "owed", "permissions",
+        "profile", "scenarios", "suffix", "tests_head", "toolchain", "tools", "viewports", "window"},
+    "oneshot-readme.md": {"android", "gate", "os", "workflow"},
+    "oneshot-readme-release.md": {"package"},
+    "oneshot-readme-release-desktop.md": {"head", "installer", "source", "version", "where"},
+    "oneshot-measure-contract.md": {"data", "in", "out"},
+    "oneshot-tests.md": {"tests", "profile", "report", "needs"},
+    "oneshot-tests-android.md": {"tests", "profile", "report", "needs", "toolchain"},
+    "oneshot-tests-desktop.md": {"tests", "profile", "report", "needs", "tools"},
+    "oneshot-tests-kinds.md": {"tests", "profile", "report", "needs", "tools"},
+    "oneshot-resources.md": {"machine", "roots", "agent"},
+    "oneshot-review-rounds.md": {"kinds"},
+}
+
+
+@pytest.mark.parametrize("stage", ["spec", "design", "tests", "build", "review", "split", "frontend", "build-front"])
+@pytest.mark.parametrize("kind", ["webapp", "android", "desktop", "kinds"])
+def test_oneshot_stage_renders_for_each_target(stage, kind):
+    name = f"oneshot-{stage}{'' if kind == 'webapp' else '-' + kind}.md"
+    text = oneshot.prompt(stage, kind)
+    assert text.strip() and text == _prompt(name)
+    assert ("ONESHOT_DEV_LOCK_HASH" in text) == (stage in {"split", "frontend", "build-front"} and kind != "android")
+    keys = PLACEHOLDERS.get(name, set())
+    if stage == "build-front":
+        text = oneshot_front_build.SHARED.sub(r"\2", text)
+        if kind == "kinds":
+            text = oneshot_front_build.for_kinds(text, ["webapp", "android", "desktop"])
+            assert not re.search(r"\{(?:kinds|checked_blocks|end_blocks|desktop_(?:conventions|block|freeze|look))\}", text)
+            keys = keys | {"data", "desktop_owed"}
+    # Include the literal runner and launch tokens ({report}, {data}) supplied at execution.
+    for key in keys:
+        text = text.replace("{" + key + "}", "sample")
+    assert not PLACEHOLDER.findall(text)
+    assert "<!--" not in text

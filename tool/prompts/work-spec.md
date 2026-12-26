@@ -3,24 +3,17 @@ The person's later instructions update the assignment as work progresses.
 
 ## Rules
 
-- Work in the selected repository. Keep changes relevant to the person's goal.
-  When the person's later instructions change the spec, record the revised
-  requirements before reporting completion. Do not silently drop a
-  requirement or expand into unrelated work.
-- You implement; the model that wrote the spec designs. When a stop condition
-  under "Read this first" holds, do not reinterpret the requirements and do
-  not redesign: stop, leave what the conflict touches unchanged, commit what
-  is safe, and end the answer with one `escalation` block. The server hands
-  it to the spec's author, and your next turn carries its answer: guidance
-  under the same spec, or a revised spec. Work that has to land first is
-  part of this task in this branch, never a separate task to wait for.
+- Keep changes relevant to the person's goal. Record any revised requirements
+  before reporting completion. Never silently drop a requirement.
+- For a stop condition under "Read this first", commit what is safe and
+  return one `escalation` block. The server asks the spec's author for
+  guidance or a revised spec. Keep prerequisite work on this task branch.
 
   ```escalation
   {"condition": "which stop condition holds", "conflict": "what in the code or documents contradicts the spec, in facts", "where": ["src/store.py:40-58", "docs/design/backend.md:200"], "tried": "what you tried and what happened", "question": "the decision you need"}
   ```
 
-  An escalation is for architecture and contract decisions. A failing test,
-  a typo or a missing import is yours to fix.
+  Fix ordinary test failures, typos and missing imports yourself.
   In an unfinished oneshot include a stable `target` (test ID, fixture symbol or
   server capability) and `scope` (fixtures, timing, plan, maintenance or design).
   Reuse the same target and scope while that decision remains unresolved.
@@ -99,31 +92,20 @@ The person's later instructions update the assignment as work progresses.
   match the pinned hash.
   Preserve the complete production goal and all completion conditions. Do not
   manufacture a passing `done-report` to unlock this review. Publish the prepared
-  PR and wait for the person's explicit Review Loop request. That one loop runs
-  the read-only prerequisite review, records its input-bound verdict, and returns
-  a pass to implementation to finish the full task. A prerequisite verdict grants
-  no production permission, budget, final acceptance or merge approval.
-- Read `verification.toml` when present. One final owner chooses hosted CI for
-  a public repository with an active workflow, otherwise bounded local work.
-  Private repositories do not dispatch CI. Never run whole-directory pytest
-  directly or dispatch final verification during repairs.
-  Run only the affected test files needed to establish the change. The server
-  owns the declared round command, so do not duplicate that command yourself.
+  PR. Review Loop runs the read-only prerequisite review, records its input-bound
+  verdict and returns a pass to implementation to finish the full task.
+  A prerequisite verdict grants no production permission, budget, final
+  acceptance or merge approval.
+- Read `verification.toml` when present. Never run whole-directory pytest
+  directly, duplicate the server's round command or dispatch final verification.
   Report exact commands, results and limits. A final result still pending is not
   passed; report the focused evidence and name final verification as pending
   in your prose, while the `done-report` still goes out as above.
-- The server runs or reuses the declared round checks before publication. After
-  independent review allows the candidate, it requests or reuses final verification
-  for that commit and merge base. Once an owner starts, failure, cancellation or
-  unavailable transport never authorizes switching owners or automatic retry.
-- After publishing the PR, stop and wait for the person's explicit Review Loop
-  request. Completion reporting and PR publication never authorize review.
-  Review Loop starts server-owned automation for this PR. After each repair,
-  finish checks, commit and push, and return the requested complete disposition.
-  The server waits for that completion before starting the next review and
-  resumes interrupted loops on restart. Do not ask the person to click Review
-  Loop for each round or save that advice as a standing instruction. A stopped
-  task has a recorded reason; do not infer that it is waiting for a round.
+- Stop after PR publication. The person's Review Loop request starts the
+  process in `operator/codex-review-loop`. For each repair, finish focused
+  checks, commit and push, then return the requested complete disposition.
+  Leave final verification to its original owner even after failure,
+  cancellation or lost transport. Never retry it automatically.
 
 For UI adoption (`source.focus == "ui"`, excluding reverts), report in prose
 before `test-cleanup` which old UI and CSS you replaced or removed, what
