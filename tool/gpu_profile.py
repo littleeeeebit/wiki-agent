@@ -35,6 +35,7 @@ import gpu_job
 import gpu_queue
 import machine
 import native_process
+from common import retry_permission, swap
 from common.paths import RAW
 
 ROOT = RAW / "profiles"          # never `artifacts/`: a profile is a host observation, not a run's output
@@ -74,13 +75,20 @@ def save(record: dict) -> None:
     """Write one profile atomically; a changed fingerprint invalidates the older profile of that workload."""
 
     target = path(record["repo"], record["phase"], record["fingerprint"])
-    target.parent.mkdir(parents=True, exist_ok=True)
-    part = target.with_suffix(f".{os.getpid()}.{threading.get_ident()}.part")
-    part.write_text(json.dumps(record, ensure_ascii=False, allow_nan=False), encoding="utf-8")
-    os.replace(part, target)
-    for other in target.parent.glob("*.json"):
-        if other != target:
-            other.unlink(missing_ok=True)
+    try:
+        target.parent.mkdir(parents=True, exist_ok=True)
+        part = target.with_suffix(f".{os.getpid()}.{threading.get_ident()}.part")
+        part.write_text(json.dumps(record, ensure_ascii=False, allow_nan=False), encoding="utf-8")
+        swap(part, target)
+    except OSError as error:
+        if record["compute"] == "unknown":
+            # Never reuse a contradicted permission to overlap when its downgrade cannot be published.
+            try:
+                retry_permission(lambda: target.unlink(missing_ok=True))
+            except OSError as cleanup:
+                raise gpu_queue.QueueError(f"GPU 자원 기록 갱신 실패 ({error}), 이전 기록 제거 실패 ({cleanup})") from error
+        raise gpu_queue.QueueError(f"GPU 자원 기록 갱신 실패 ({error})") from error
+    prune(record["repo"], record["phase"], record["fingerprint"])
 
 
 def prune(repo: str, phase: str, fingerprint: str) -> None:
@@ -352,6 +360,7 @@ class Watch:
         self.incomplete = False
         self.unread_vram = False
         self.downgraded = False
+        self.storage_error = None
         self.deferred = False   # the caller confirms the run (`confirm`) before its profile is saved
         self.pending: dict | None = None
         self._stop = threading.Event()
@@ -423,16 +432,21 @@ class Watch:
             self.downgraded = True
             observed = {"ram_gb": round(self.peak_ram / 2 ** 30, 3), "vram_gb": round(self.peak_vram / 2 ** 30, 3),
                         "samples": self.samples}
-        mismatch(self.repo, self.phase, self.fingerprint, reason, observed)
         self.profile = None
         holder = self.holder
-        if holder is not None and hasattr(holder, "require_exclusive"):
-            holder.require_exclusive()
+        try:
+            if holder is not None and hasattr(holder, "require_exclusive"):
+                holder.require_exclusive()
+        finally:
+            mismatch(self.repo, self.phase, self.fingerprint, reason, observed)
 
     def _loop(self) -> None:
         while not self._stop.is_set():
             try:
                 self._sample()
+            except gpu_queue.QueueError as error:
+                self.storage_error = error
+                return
             except Exception:  # noqa: BLE001 -- a sampler that fails never ends the workload
                 pass
             self._stop.wait(self.interval)
@@ -453,8 +467,12 @@ class Watch:
         self._stop.set()
         if self._thread is not None:
             self._thread.join(timeout=10)
+        if self.storage_error:
+            raise self.storage_error
         try:
             self._sample()
+        except gpu_queue.QueueError:
+            raise
         except Exception:  # noqa: BLE001 -- an unreadable last sample is never a promotion
             self.incomplete = True
         self.ended = time.monotonic()

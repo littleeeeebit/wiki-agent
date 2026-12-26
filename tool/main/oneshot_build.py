@@ -26,6 +26,7 @@ from pathlib import Path
 from types import SimpleNamespace
 from xml.etree import ElementTree
 
+import gpu_queue
 import requirement_fidelity as fidelity
 
 from common import errorlog, masked, worktree_home
@@ -1390,6 +1391,13 @@ def _refuse_and_retry(repo: str, run, spec: dict, stage: str, why, stop: str, no
     return unless_stopped(run, repo, lambda: send(repo, stage, text))
 
 
+def _block_stage(repo, run, error, hide):
+    detail = oneshot_owner_data.joined(repo, run, str(error))
+    if not floor_stopped(repo, run):
+        source = {"source": "gpu_queue"} if isinstance(error, gpu_queue.QueueError) else {}
+        oneshot_spec.store(repo).stop("block", masked(detail, hide), **source)
+
+
 def judged_turn(path: Path, run, spec: dict, final: str, stage: str, hide, why: str):
     from . import oneshot_reference_result as terminal, oneshot_repair_diagnostic as diagnostic
     repo = spec["repo"]
@@ -1421,10 +1429,8 @@ def judged_turn(path: Path, run, spec: dict, final: str, stage: str, hide, why: 
             return following
     except SafetyResearchStarted:
         return None
-    except (diagnostic.MissingHistory, OwnerAction) as exc:
-        detail = oneshot_owner_data.joined(repo, run, str(exc))
-        if not floor_stopped(repo, run):
-            oneshot_spec.store(repo).stop("block", masked(detail, hide))
+    except (diagnostic.MissingHistory, OwnerAction, gpu_queue.QueueError) as exc:
+        _block_stage(repo, run, exc, hide)
         return None
     except ProtocolRefusal as exc:
         why = ProtocolWhy(str(exc))

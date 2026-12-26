@@ -17,6 +17,8 @@ from typing import Literal
 from fastapi import APIRouter, HTTPException
 from pydantic import BaseModel
 
+import gpu_queue
+
 from . import oneshot, oneshot_build, oneshot_contract, oneshot_preflight, oneshot_proposal_edit, oneshot_spec, oneshot_tell, work
 from . import oneshot_convergence as convergence
 
@@ -182,8 +184,19 @@ def server_transition(spec: dict) -> bool:
         return True
 
 
+def _verify_queue(spec: dict) -> str:
+    try:
+        gpu_queue.check_storage()
+    except (gpu_queue.Refused, OSError, ValueError) as error:
+        raise HTTPException(409, f"GPU 큐의 실행 기록을 교체하거나 정리하지 못했습니다. {error}") from error
+    return "Queue storage checked. Rerun the current stage's checks on the current HEAD before claiming success."
+
+
 def readiness_check(spec: dict):
     """Select without running a probe during view rendering or under the run lock."""
+    stop = spec["oneshot"].get("stopped") or {}
+    if (stop.get("target") or "").partition(".")[0] == "gpu_queue":
+        return _verify_queue
     return None
 
 
@@ -298,6 +311,8 @@ def maintenance_handoff(spec: dict, confirm_ready: bool = False) -> str:
     o = spec["oneshot"]
     stop = o["stopped"]
     if stop["reason"] != "maintenance":
+        if stop.get("source") == "gpu_queue":
+            _verify_queue(spec)
         return ""
     if confirm_ready and server_transition(spec):
         raise HTTPException(409, "이 유지보수 전환은 서버 변경을 적용한 뒤 일반 재개로 진행하세요.")

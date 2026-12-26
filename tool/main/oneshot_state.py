@@ -27,6 +27,8 @@ import os
 import time
 from pathlib import Path
 
+from common.file_lock import shared_reader
+
 STATE = "oneshot-state.json"
 STATES = ("running", "done", "failed")
 QUIET_SECONDS = 5 * 60   # nothing at all happening this long is a stop, however long the work may take
@@ -39,7 +41,8 @@ def read(data: Path) -> tuple[dict | None, str]:
     """The state file as the schema says, or why not, in the owner's words."""
 
     try:
-        value = json.loads((data / STATE).read_text(encoding="utf-8"))
+        with open(data / STATE, encoding="utf-8", opener=shared_reader) as stream:
+            value = json.load(stream)
     except FileNotFoundError:
         return None, f"PC 프로그램이 `{{data}}/{STATE}` 를 쓰지 않았다 — 하고 있는 작업과 준비 상태를 그 파일에 적는다"
     except (OSError, ValueError) as exc:

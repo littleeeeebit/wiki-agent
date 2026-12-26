@@ -311,6 +311,24 @@ def test_confirming_maintenance_keeps_the_current_stage_and_confirmation(world, 
     assert o()["maintenance_confirmations"][-1]["target"] == "service"
 
 
+def test_queue_handoff_requires_storage_check_even_after_an_unrelated_update(world):  # noqa: F811
+    from main import update
+    at("build", tests_head="b" * 40, gate="pytest", contract=["test_budget.py"],
+       stopped={"reason": "maintenance", "target": "gpu_queue.publish", "detail": "host",
+                "kind": "server", "server": "old"})
+    with patch.object(update, "STARTED", "new"), patch.object(oneshot_stuck.gpu_queue, "check_storage") as probe, \
+            patch.object(oneshot_build, "send") as send:
+        assert oneshot_stuck.maintenance_state(oneshot_spec.spec_of("budget"))["can_check"]
+        probe.assert_not_called()
+        probe.side_effect = PermissionError("denied")
+        with pytest.raises(HTTPException, match="GPU"):
+            oneshot_spec.resume("budget")
+        assert o()["stopped"]["reason"] == "maintenance" and not send.called
+        probe.side_effect = None
+        oneshot_spec.resume("budget")
+        assert probe.call_count == 2 and not o()["stopped"] and send.call_args.args[1] == "build"
+
+
 def test_empty_server_revision_preserves_normal_resume_and_server_warning_is_explicit(world):  # noqa: F811
     from main import update
     at("build", stopped={"reason": "maintenance", "server": "same", "kind": "server", "detail": "host"})

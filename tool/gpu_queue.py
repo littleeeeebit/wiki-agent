@@ -17,6 +17,7 @@ import json
 import math
 import os
 import re
+import tempfile
 import threading
 import time
 from contextlib import contextmanager
@@ -27,6 +28,8 @@ from pathlib import Path
 
 import machine
 import native_process
+from common import retry_permission, swap
+from common.file_lock import shared_reader
 
 HUB = Path(__file__).resolve().parent.parent
 POLL = 0.5   # seconds between looks at the queue and at a note's processes: a pace, never a limit
@@ -61,6 +64,10 @@ class Stopped(Exception):
 
 class Refused(Exception):
     """This process may not take part: another account, or the queue could not be prepared."""
+
+
+class QueueError(RuntimeError):
+    """Host queue failure. A product build cannot repair it."""
 
 
 def _k32():
@@ -168,20 +175,48 @@ def home() -> Path:
     return _local_appdata() / "wiki-agent-data" / "gpu"
 
 
+@contextmanager
+def _queue_lock(name, wait=None):
+    """Only the admitting worker watches for cancellation. Readers and cleanup own no worker handles."""
+    if os.name != "nt":
+        yield
+        return
+    mutex = K.CreateMutexW(None, False, name)
+    if not mutex:
+        raise Refused(f"cannot open the queue mutex: Windows error {ctypes.get_last_error()}")
+    try:
+        if wait is None:
+            result = K.WaitForMultipleObjects(1, (w.HANDLE * 1)(mutex), False, INFINITE)
+            if result not in (0, 0x80):
+                raise Refused(f"cannot wait for the queue mutex: Windows error {ctypes.get_last_error()}")
+        else:
+            while wait([mutex], None) is None:
+                pass
+        try:
+            yield
+        finally:
+            K.ReleaseMutex(mutex)
+    finally:
+        K.CloseHandle(mutex)
+
+
+def grant_records(folder: Path | None = None) -> list[dict]:
+    """Close all status readers under the publication mutex before returning to a caller."""
+    folder = folder or home()
+    records = []
+    with _queue_lock(names(folder)[1]):
+        for path in sorted((folder / "grants").glob("*.json")):
+            try:
+                records.append(_read(path))
+            except (OSError, ValueError):
+                continue
+    return records
+
+
 def active_gpu_grant(folder: Path | None = None) -> bool:
     """Return True when any readable active grant in the queue requests exclusive/unknown compute."""
 
-    grants_dir = (folder or home()) / "grants"
-    if not grants_dir.is_dir():
-        return False
-    for path in grants_dir.glob("*.json"):
-        try:
-            data = json.loads(path.read_text(encoding="utf-8"))
-        except (OSError, ValueError):
-            continue
-        if isinstance(data, dict) and ((data.get("request") or {}).get("compute") or "unknown") != "none":
-            return True
-    return False
+    return any((data.get("request") or {}).get("compute") != "none" for data in grant_records(folder))
 
 
 def wrapped(job_uuid: str) -> Path:
@@ -438,7 +473,29 @@ def _scan(waiters, grants, found, reserved, cores):
 def _save(path, record):
     part = path.with_suffix(path.suffix + ".part")
     part.write_text(json.dumps(record), encoding="utf-8")
-    os.replace(part, path)
+    swap(part, path)
+
+
+def _remove(path):
+    retry_permission(lambda: path.unlink(missing_ok=True))
+
+
+def check_storage() -> None:
+    """Exercise publication and cleanup without allocating a ticket or touching another job's grant."""
+    if why := joinable():
+        raise Refused(why)
+    grants = home() / "grants"
+    grants.mkdir(parents=True, exist_ok=True)
+    with tempfile.NamedTemporaryFile(dir=grants, suffix=".probe", delete=False) as probe_file:
+        path = Path(probe_file.name)
+    try:
+        record = {"version": PROTOCOL}
+        _save(path, record)
+        if _read(path) != record:
+            raise Refused("queue storage readback failed")
+    finally:
+        _remove(path)
+        _remove(path.with_suffix(".probe.part"))
 
 
 def _identity(process):
@@ -468,7 +525,8 @@ def _ticket(record, n):
 
 
 def _read(path):
-    data = json.loads(path.read_text(encoding="utf-8"))
+    with open(path, encoding="utf-8", opener=shared_reader) as stream:
+        data = json.load(stream)
     if not isinstance(data, dict):
         raise ValueError
     return data
@@ -486,14 +544,14 @@ def _places(folder, own=PROTOCOL):
     queue = folder / "queue"
     for path in sorted(queue.iterdir(), key=lambda p: int(p.name) if p.name.isdigit() else 0):
         if path.suffix == ".who" and not path.with_suffix("").exists():
-            path.unlink(missing_ok=True)
+            _retire(folder, path)
         if not path.name.isdigit():
             continue
         state = probe(path)
         who = path.with_suffix(".who")
         if state in ("free", "gone"):
-            path.unlink(missing_ok=True)
-            who.unlink(missing_ok=True)
+            _remove(path)
+            _retire(folder, who)
         elif state == "live":
             n, record = int(path.name), _read(who)
             version = _version(record)
@@ -504,6 +562,36 @@ def _places(folder, own=PROTOCOL):
         else:
             raise ValueError(f"{path} ({state})")
     return tickets
+
+
+def _retire(folder, who):
+    """A denied deletion left the exact, already settled grant in its orphaned ticket."""
+    note = folder / "grants" / who.with_suffix(".json").name
+    if who.is_file() and note.is_file():
+        released = _read(who).get("released")
+        if released and released == _note(note) and not released["inconclusive"]:
+            _remove(note)
+    _remove(who)
+
+
+def _match_ticket(folder, ticket, grant):
+    """Finish an interrupted promotion under the mutex. No other mismatch is recoverable."""
+    if not ticket:
+        raise ValueError
+    recorded = {k: grant[k] for k in ticket}
+    if ticket == recorded:
+        return
+    a, b = ticket["request"], grant["request"]
+    if ("unknown" not in (a["compute"], b["compute"]) or
+            {**ticket, "request": {**a, "compute": b["compute"]}} != recorded):
+        raise ValueError
+    n = grant["ticket"]
+    if a["compute"] == "unknown":
+        grant["request"] = a
+        _save(folder / "grants" / f"{n}.json", grant)
+    else:
+        ticket["request"] = b
+        _save(folder / "queue" / f"{n}.who", ticket)
 
 
 def _note(path, legacy=False):
@@ -617,15 +705,19 @@ class Holder:
         self._active_holders: list[dict] = []
         self.folder = home()
         self.lease_name, self.queue_name, self.stop_prefix = names(self.folder)
-        (self.folder / "queue").mkdir(parents=True, exist_ok=True)
         self.grants = self.folder / "grants"
-        self.grants.mkdir(exist_ok=True)
+        try:
+            (self.folder / "queue").mkdir(parents=True, exist_ok=True)
+            self.grants.mkdir(exist_ok=True)
+        except OSError as error:
+            raise Refused(str(error)) from error
         self.marker = self.folder / "holder"
         self.last_decision = None
         self.counter = self.place = self.lease = self.stop_handle = None
         self.noted = False
         self.root_identity, self.proof, self.members = None, None, []
         self.unwritten = False
+        self.promotion_error = None
         self._record_lock = threading.Lock()   # one writer of this holder's record, from any of its threads
         self.me = native_process.identity(os.getpid())
         if not _valid(self.me):
@@ -677,23 +769,11 @@ class Holder:
         """`step()` under the queue mutex, taken by this thread and released after."""
 
         self._check_worker()
-        mutex = K.CreateMutexW(None, False, self.queue_name)
-        if not mutex:
-            raise Refused(f"cannot open the queue mutex: Windows error {ctypes.get_last_error()}")
-        try:
-            if cleanup:   # a stop ends the job, but its place still has to be cleared
-                result = K.WaitForMultipleObjects(1, (w.HANDLE * 1)(mutex), False, INFINITE)
-                if result not in (0, 0x80):
-                    raise Refused(f"cannot wait for the queue mutex: Windows error {ctypes.get_last_error()}")
-            else:
-                while self._wait([mutex], None) is None:
-                    pass
+        with _queue_lock(self.queue_name, None if cleanup else self._wait):
             try:
                 return step()
-            finally:
-                K.ReleaseMutex(mutex)
-        finally:
-            K.CloseHandle(mutex)
+            except OSError as error:
+                raise Refused(f"{self.label} (ticket {self.counter}): {error}") from error
 
     def take(self) -> int:
         """A place: the counter raised, then its stop event and `.who`, then the place file created with no
@@ -715,7 +795,7 @@ class Holder:
                                    if p.name.split(".")[0].isdigit())]) + 1
             part = counter_file.with_suffix(f".{os.getpid()}.part")
             part.write_text(str(counter), encoding="utf-8")
-            os.replace(part, counter_file)
+            swap(part, counter_file)
             path = self.folder / "queue" / str(counter)
             event = K.CreateEventW(None, True, False, stop_event(counter, self.folder))
             if not event:
@@ -728,7 +808,7 @@ class Holder:
             # GENERIC_READ | DELETE, no sharing, CREATE_NEW, deleted on close: held only while this process is.
             handle = K.CreateFileW(str(path), 0x80000000 | 0x00010000, 0, None, 1, 0x80 | 0x04000000, None)
             if handle == BAD or not handle:
-                who.unlink(missing_ok=True)
+                _remove(who)
                 raise Refused(f"cannot create the place `{path}`: Windows error {ctypes.get_last_error()}")
             return counter, handle
 
@@ -764,9 +844,10 @@ class Holder:
                         continue
                     grant = _note(path)
                     n = grant["ticket"]
-                    if path.name != f"{n}.json" or n in tickets and (
-                            not tickets[n] or tickets[n] != {k: grant[k] for k in tickets[n]}):
+                    if path.name != f"{n}.json":
                         raise ValueError
+                    if n in tickets:
+                        _match_ticket(self.folder, tickets[n], grant)
                     grants[n] = grant
                     holders[n] = version
             return tickets, grants, legacy, (self.folder / "next").read_bytes(), holders, foreign
@@ -783,11 +864,11 @@ class Holder:
                 pending[n] = line
             else:
                 path = foreign[n][0] if n in foreign else self.grants / f"{n}.json"
-                path.unlink(missing_ok=True)
+                _remove(path)
                 grants.pop(n, None)
                 foreign.pop(n, None)
         if legacy == MARKER and not grants and not foreign:
-            self.marker.unlink(missing_ok=True)
+            _remove(self.marker)
         return pending
 
     def _select(self, tickets, grants, pending, found, reserved, cores, holders):
@@ -849,7 +930,7 @@ class Holder:
             if legacy and legacy != MARKER:
                 if legacy_wait:
                     return legacy_wait, "legacy holder", 0
-                self.marker.unlink(missing_ok=True)
+                _remove(self.marker)
             self._wait([], 0)
             return self._select(tickets, grants, pending, found, reserved, cores, holders)
         finally:
@@ -953,45 +1034,37 @@ class Holder:
         admits no new grant beside it, and the live record says so. Called from a sampler's thread: it touches no
         Windows wait handle, only the record, under the queue mutex."""
 
-        with self._record_lock:
-            if not self.ticket or self.ticket["request"].get("compute") == "unknown":
-                return
-            self.ticket = {**self.ticket, "request": {**self.ticket["request"], "compute": "unknown"}}
-            self.request = Request(**self.ticket["request"])
-            if not self.noted:
-                return
-        self._locked_any(self._promote_ticket)
+        try:
+            self._locked_any(self._promote_ticket)
+        except (Refused, OSError, ValueError) as error:
+            # The sampler is best-effort, but a failed reservation change must reach the worker.
+            self.promotion_error = Refused(f"cannot reserve exclusive compute (ticket {self.counter}): {error}")
+            raise self.promotion_error from error
 
     def _promote_ticket(self) -> None:
         """Rewrite both records the queue compares: the ticket anyone may read and the grant the next holder reads."""
 
-        for path in (self.folder / "queue" / f"{self.counter}.who", self.note):
-            with self._record_lock:
-                try:
-                    record = _read(path)
-                except (OSError, ValueError):
-                    continue
-                record["request"] = {**record.get("request", {}), "compute": "unknown"}
-                _save(path, record)
+        with self._record_lock:
+            if not self.noted or self.ticket["request"]["compute"] == "unknown":
+                return
+            grant = _note(self.note)
+            if any(grant[key] != value for key, value in self.ticket.items()):
+                raise Refused("grant no longer matches its ticket")
+            self.ticket = {**self.ticket, "request": {**self.ticket["request"], "compute": "unknown"}}
+            self.request = Request(**self.ticket["request"])
+            try:
+                _save(self.note, {**grant, "request": self.ticket["request"]})
+            finally:
+                # Either durable copy is enough for the next snapshot to enforce exclusivity.
+                _save(self.folder / "queue" / f"{self.counter}.who", self.ticket)
 
     def _locked_any(self, step) -> None:
         """`step` under the queue mutex on any thread of this holder: the clock and records are shared, but no
         Windows handle of the owning worker is taken or released here. A wait that failed runs nothing and
         releases nothing, so no record is written outside the mutex."""
 
-        mutex = K.CreateMutexW(None, False, self.queue_name)
-        if not mutex:
-            raise Refused(f"cannot open the queue mutex: Windows error {ctypes.get_last_error()}")
-        try:
-            result = K.WaitForMultipleObjects(1, (w.HANDLE * 1)(mutex), False, INFINITE)
-            if result not in (0, 0x80):
-                raise Refused(f"cannot wait for the queue mutex: Windows error {ctypes.get_last_error()}")
-            try:
-                step()
-            finally:
-                K.ReleaseMutex(mutex)
-        finally:
-            K.CloseHandle(mutex)
+        with _queue_lock(self.queue_name):
+            step()
 
     def _record_gap(self, gap: list[str]) -> None:
         """One line in `gpu\\gaps.jsonl` for an end released with a gap: what it was and the proof's numbers. A tail
@@ -1088,15 +1161,21 @@ class Holder:
         self._check_worker()
 
         def dropped():
+            who = self.folder / "queue" / f"{self.counter}.who"
             if self.noted and not self.unwritten:
-                self.note.unlink(missing_ok=True)
+                try:
+                    _remove(self.note)
+                except PermissionError:
+                    # A live long-running host must not keep a proven exit reserved indefinitely.
+                    _save(who, {"released": _note(self.note)})
+                    raise
                 self.noted = False
                 if not any(self.grants.glob("*.json")) and _note(self.marker, legacy=True) == MARKER:
-                    self.marker.unlink(missing_ok=True)
+                    _remove(self.marker)
             K.CloseHandle(self.place)   # deleted on close
             self.place = None
             try:
-                (self.folder / "queue" / f"{self.counter}.who").unlink(missing_ok=True)
+                _remove(who)
             except OSError:
                 pass
 
@@ -1138,6 +1217,8 @@ def held(label: str, halt=None, floor: bool = True, say=print, ahead=None, who: 
         holder.lead()
         holder.take_lease()
         yield holder
+        if holder.promotion_error:
+            raise holder.promotion_error
     finally:
         holder.finish()
 
@@ -1161,7 +1242,7 @@ def launched(label: str, halt, floor: bool = True, ahead=None, say=lambda line: 
     except Stopped:
         raise ValueError("사람이 멈췄다") from None
     except Refused as error:
-        raise RuntimeError(f"GPU 줄에 서지 못했다 — {error}") from None
+        raise QueueError(f"호스트 GPU 큐에서 작업을 처리하지 못했습니다. {error}") from error
 
 
 def stop(counter: int, session: dict | None, say=print) -> int:
@@ -1175,7 +1256,7 @@ def stop(counter: int, session: dict | None, say=print) -> int:
     folder = home()
     place, who = folder / "queue" / str(counter), folder / "queue" / f"{counter}.who"
     try:   # written before its place appears (`Holder.take`): a live place whose session cannot be read is refused
-        named = json.loads(who.read_text(encoding="utf-8")).get("session")
+        named = _read(who).get("session")
     except (OSError, ValueError):
         named = None
     if not native_process.same(named, session):
@@ -1202,14 +1283,9 @@ def stop(counter: int, session: dict | None, say=print) -> int:
         if state == "gone":
             break
         if state == "free":   # no holder: removed under the queue mutex, as any scan would
-            mutex = K.CreateMutexW(None, False, queue)
-            K.WaitForMultipleObjects(1, (w.HANDLE * 1)(mutex), False, INFINITE)
-            try:
-                place.unlink(missing_ok=True)
-                who.unlink(missing_ok=True)
-            finally:
-                K.ReleaseMutex(mutex)
-                K.CloseHandle(mutex)
+            with _queue_lock(queue):
+                _remove(place)
+                _retire(folder, who)
             break
         time.sleep(POLL)
     say(f"place {counter} is gone; the runner's own last line in its session says whether its command started")

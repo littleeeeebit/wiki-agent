@@ -197,16 +197,10 @@ def _own_protected_pids() -> set[int]:
                 protected.add(child.pid)
         except (psutil.Error, OSError):
             pass
-    grants = gpu_queue.home() / "grants"
-    if grants.is_dir():
-        for path in grants.glob("*.json"):
-            try:
-                data = json.loads(path.read_text(encoding="utf-8"))
-            except (OSError, ValueError):
-                continue
-            for item in [data.get("holder"), data.get("root"), *(data.get("processes") or [])]:
-                if isinstance(item, dict) and type(item.get("pid")) is int:
-                    protected.add(item["pid"])
+    for data in gpu_queue.grant_records():
+        for item in [data.get("holder"), data.get("root"), *(data.get("processes") or [])]:
+            if isinstance(item, dict) and type(item.get("pid")) is int:
+                protected.add(item["pid"])
     return protected
 
 

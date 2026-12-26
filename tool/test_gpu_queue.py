@@ -244,6 +244,101 @@ def test_a_foreign_grant_this_version_cannot_read_holds_the_queue_with_its_path(
     assert order == ["owner"] and not errors
 
 
+def test_queue_storage_check_leaves_the_holder_and_earlier_failures_untouched(queue):
+    with gpu_queue.held("smoke") as holder:
+        old = holder.grants / "previous.json.part"
+        old.write_bytes(b"evidence")
+        before = {p: p.read_bytes() for p in holder.grants.iterdir()}
+        gpu_queue.check_storage()
+        assert {p: p.read_bytes() for p in holder.grants.iterdir()} == before
+
+
+def test_status_reader_closes_under_the_publication_mutex(queue):
+    with gpu_queue.held("smoke") as holder:
+        reading, release = threading.Event(), threading.Event()
+        read = gpu_queue._read
+
+        def pause(path):
+            reading.set()
+            assert release.wait(5)
+            return read(path)
+
+        with patch.object(gpu_queue, "_read", pause):
+            worker = threading.Thread(target=gpu_queue.active_gpu_grant, args=(queue,))
+            worker.start()
+            assert reading.wait(5)
+            mutex = gpu_queue.K.CreateMutexW(None, False, holder.queue_name)
+            try:
+                assert holder._wait([mutex], 0) is None
+            finally:
+                gpu_queue.K.CloseHandle(mutex)
+                release.set()
+                worker.join(5)
+        holder.root(holder.me)
+        assert gpu_queue.grant_records(queue)[0]["root"] == holder.me
+        holder.ended({"clean": True})
+
+
+@pytest.mark.parametrize("blocked", [False, True])
+def test_suspended_root_waits_for_publication_or_rolls_back(queue, tmp_path, blocked):
+    import owned_job
+
+    ran = tmp_path / "ran"
+    job = owned_job.Job()
+    try:
+        with gpu_queue.launched("serve_check", threading.Event()) as holder:
+            with holder.note.open("rb") as reader, open(os.devnull, "wb") as output:
+                if not blocked:
+                    threading.Timer(0.1, reader.close).start()
+                try:
+                    root = job.start([sys.executable, "-B", "-S", "-c", "open('ran', 'wb').close()"],
+                                     tmp_path, dict(os.environ), None, output, before_resume=holder.root)
+                    assert not blocked and gpu_queue._read(holder.note)["root"] == root
+                    assert job.code(root, wait_ms=10000) == 0
+                finally:
+                    proof = job.end(5)
+                    holder.ended(proof)
+    except gpu_queue.QueueError as error:
+        assert blocked and "ticket" in str(error)
+        assert gpu_queue._read(holder.note.with_suffix(".json.part"))["root"] == holder.root_identity
+    finally:
+        job.close()
+    assert proof["clean"] and not proof["active"] and not proof["strays"]
+    assert ran.exists() != blocked
+    assert not holder.note.exists() and not holder.marker.exists()
+
+
+def test_long_reader_during_cleanup_does_not_pin_a_finished_job_to_the_live_host(queue):
+    with pytest.raises(gpu_queue.QueueError), gpu_queue.launched("smoke", threading.Event()) as holder:
+        reader = holder.note.open("rb")
+        holder.ended({"clean": True})
+    reader.close()
+    assert holder.note.exists() and holder.marker.exists()
+    with gpu_queue.held("next"):
+        assert not holder.note.exists()
+    assert not holder.marker.exists() and not list((queue / "queue").iterdir())
+
+
+@pytest.mark.parametrize("denied", [".who", ".json"])
+def test_either_half_of_interrupted_promotion_is_repaired_only_towards_exclusive(queue, denied):
+    with pytest.raises(gpu_queue.Refused, match="exclusive compute"), \
+            gpu_queue.held("smoke", request=gpu_queue.Request(compute="none")) as holder:
+        save = gpu_queue._save
+
+        def fail(path, record):
+            if path.suffix == denied:
+                raise PermissionError("denied")
+            save(path, record)
+
+        with patch.object(gpu_queue, "_save", fail), pytest.raises(gpu_queue.Refused):
+            holder.require_exclusive()
+        tickets, grants, *_ = holder._locked(holder._snapshot)
+        assert tickets[holder.counter]["request"] == grants[holder.counter]["request"]
+        assert grants[holder.counter]["request"]["compute"] == "unknown"
+        for path in (holder.note, queue / "queue" / f"{holder.counter}.who"):
+            assert gpu_queue._read(path)["request"]["compute"] == "unknown"
+
+
 def test_a_downgraded_grant_admits_no_new_conflicting_grant(queue):
     with gpu_queue.held("verified", request=gpu_queue.Request(compute="none", cpu=0), say=Lines()) as holder:
         order = []
