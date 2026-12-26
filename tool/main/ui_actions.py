@@ -387,6 +387,19 @@ def duplicates(before, after):
     return issues
 
 
+def extra_navigation(before, after, actions):
+    """Check even closed menus against the original screen and its actions at other widths."""
+    if "links" not in before:
+        return []
+    known = {href for href, _ in before["links"]}
+    known.update(k[5:] for a in actions for k in a["keys"] if k.startswith("href:"))
+    extra = {href for href in after.get("nav_links", []) if href and not href.startswith("#")} - known
+    if not extra:
+        return []
+    return [f"원본에 없는 메뉴 링크 {len(extra)}개 · 접힌 메뉴도 확인하고 빈 메뉴와 여는 버튼을 함께 제거하세요. "
+            "현재 화면으로 가는 링크만 남으면 제목이나 로고로 옮겨 유지하고 불필요한 메뉴 바를 없애세요."]
+
+
 def _control_keys(record):
     elements = record.get("elements", [])
     return ({k for keys, _ in elements for k in keys},

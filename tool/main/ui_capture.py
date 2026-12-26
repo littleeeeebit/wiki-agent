@@ -65,6 +65,8 @@ KEPT = """() => {
   return {
     theme,
     links: all('a[href]').map(a => [a.getAttribute('href'), !!said(a)]),
+    nav_links: all('nav a[href],[role=navigation] a[href],[role=menu] a[href],[role=menubar] a[href]')
+      .map(a => a.getAttribute('href')),
     fields: all('input, select, textarea').map((e, i) => [key(e, i, e.name), !!e.value]),
     buttons: all('button, [role=button], input[type=submit]').map((e, i) =>
       [key(e, i, e.getAttribute('data-testid'), e.name), !!said(e)]),

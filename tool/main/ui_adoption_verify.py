@@ -272,6 +272,7 @@ def compare(target, width, system, actual, landmarks):
 
 def actions(target, marks, before, after, reached, queried):
     issues = ui_actions.duplicates(before, after)
+    issues.extend(ui_actions.extra_navigation(before, after, target.get("actions", [])))
     if marks is None:
         return issues + ui_capture.lost(before, after)
     keys = {k for group, _ in after["elements"] for k in group}

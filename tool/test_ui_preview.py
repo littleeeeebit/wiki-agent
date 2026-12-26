@@ -196,6 +196,8 @@ socketserver.ThreadingTCPServer(('127.0.0.1', int(os.environ['PORT'])), Handler)
     run = {"id": "bundle-test", "spent": {}, "proposed": {"command": f"{PYTHON} -S server.py", "routes": routes}}
     worker = ui.Worker(tmp_path, run)
     worker.note = Mock()
+    # Bundle failure precedes the CLI audit. Use real headless Chromium without the desktop DevTools profile.
+    monkeypatch.setattr(ui_scan, "browser", lambda chromium: chromium.launch())
     monkeypatch.setattr(ui, "checkout", lambda *_: tmp_path)
     monkeypatch.setattr(ui, "folder_of", lambda *_: tmp_path)
     began = time.monotonic()

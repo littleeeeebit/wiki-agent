@@ -10,6 +10,9 @@ def check_actions(result, screen, width, marks, record, before=None):
     if repeated := ui_actions.duplicates(before or {}, record):
         result["floor"].append(dict(rule="duplicate-action", tier="floor", source="audit",
                                     what=", ".join(repeated), where=screen["name"], widths=[width]))
+    if extra := ui_actions.extra_navigation(before or {}, record, ui_actions.of(screen)):
+        result["floor"].append(dict(rule="unexpected-navigation", tier="floor", source="audit",
+                                    what=", ".join(extra), where=screen["name"], widths=[width]))
     if marks is None:
         return
     actions = [a for a in ui_actions.of(screen) if str(a["id"]) in marks]
@@ -54,8 +57,8 @@ def probe_widths(page, screen, width, result, records, marks):
 def responsive_checks(page, screen, records=None, marks=None):
     """Probe the same breakpoints as diagnosis without extra screenshot files or page loads."""
     issues = []
-    # Disclosure openers are exercised on the two full captures. Only test visible actions here.
-    visible = {key: mark for key, mark in (marks or {}).items() if mark == "keep"}
+    # Skip reachability until a full capture, retaining shared keys to distinguish contextual actions.
+    visible = {key: "drop" if mark == "hide" else mark for key, mark in (marks or {}).items()}
     for width in ui_improve.WIDTHS:
         if width in ui_improve.SEEN:
             continue

@@ -98,6 +98,15 @@ def test_independent_surfaces_and_responsive_warnings():
             issues = audit.responsive_checks(page, screen, {str(w): before for w in ui_improve.WIDTHS}, {"1": "keep"})
             assert [(x["rule"], x["widths"]) for x in issues] == [
                 ("duplicate-action", [768]), ("missing-keep-actions", [768]), ("duplicate-action", [1024])]
+            page.set_content("""<nav><a href="/work">Work</a></nav>
+              <dialog><nav><a href="/detail?id=4">Example</a><a href="#top">Top</a></nav></dialog>""")
+            screen["composition"]["actions"] = [dict(id=1, do="Work", keys=["href:/work"]),
+                                                dict(id=2, do="Change", keys=["href:/work", "text:Change"])]
+            before = {"links": [["/work", True]], "elements": [
+                [["href:/work", "text:Work"], True], [["href:/work", "text:Change"], True]]}
+            issues = audit.responsive_checks(page, screen, {"768": before}, {"1": "hide", "2": "keep"})
+            assert [x["rule"] for x in issues] == ["unexpected-navigation", "missing-keep-actions"]
+            assert "1개" in issues[0]["what"] and "Change" in issues[1]["what"]
         finally:
             page.close()
     ui_browser.run(check)
