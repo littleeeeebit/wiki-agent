@@ -16,7 +16,6 @@ import posixpath
 import re
 import shlex
 import shutil
-import stat
 import subprocess
 import threading
 import time
@@ -38,7 +37,7 @@ from . import oneshot_omm_triage as triage
 from . import omm_header, oneshot_dev_session
 from . import (connect, oneshot, oneshot_android, oneshot_calls, oneshot_escalate, oneshot_fake, oneshot_gate_failure,
                oneshot_logs, oneshot_lost, oneshot_fix, oneshot_merge, oneshot_needs, oneshot_owner_data,
-               oneshot_pins, oneshot_slice, oneshot_spec, oneshot_stop_policy, oneshot_switch,
+               oneshot_pins, oneshot_slice, oneshot_spec, oneshot_storage, oneshot_stop_policy, oneshot_switch,
                oneshot_worktree_env as provision, runtime, specs, work)
 from . import oneshot_measure_plan as measure_plan
 from . import oneshot_measure_scope
@@ -2972,41 +2971,9 @@ def _forward(repo_path: Path, base: str) -> list[str]:
     return [] if not done.returncode else [f"로컬 `{base}` 를 앞으로 옮기지 못했다 — {specs.said(done)}"]
 
 
-def _remove_long_path_tree(repo_path: Path, worktree: str) -> bool:
-    if os.name != "nt":
-        return False
-    resolved = Path(worktree).resolve()
-    if not resolved.is_dir() or resolved.parent != worktree_home(repo_path).resolve():
-        return False
-    st = specs.status(resolved)
-    if st.returncode != 0 or st.stdout.strip():
-        return False
-
-    def _clear_ro(func, target, _exc):
-        os.chmod(target, stat.S_IWRITE)
-        func(target)
-
-    shutil.rmtree("\\\\?\\" + str(resolved), onexc=_clear_ro)
-    return not Path(worktree).exists()
-
-
-def _try_git_remove(repo_path: Path, worktree: str) -> str:
-    gone = specs.sh(["git", "worktree", "remove", worktree], repo_path, 120)
-    if gone.returncode and Path(worktree).is_dir() and "contains modified or untracked files" in (gone.stderr or ""):
-        st = specs.status(Path(worktree))
-        if st.returncode == 0 and not st.stdout.strip():
-            gone = specs.sh(["git", "worktree", "remove", "--force", worktree], repo_path, 120)
-    if not (gone.returncode and Path(worktree).is_dir()):
-        return ""
-    said = (gone.stderr or "") + (gone.stdout or "")
-    if ("Filename too long" in said or "failed to delete" in said) and _remove_long_path_tree(repo_path, worktree):
-        return ""
-    return f"조각 작업트리를 지우지 못했다 — {specs.said(gone)}"
-
-
 def _drop_worktree(repo_path: Path, s: dict) -> list[str]:
     worktree, notes = s.get("worktree") or "", []
-    if worktree and Path(worktree).is_dir():
+    if worktree:
         try:
             release = hold(work._busy, work_lock, worktree, "작업트리를 다른 턴이 쓰고 있다", kind="turn")
         except HTTPException as exc:
@@ -3016,15 +2983,10 @@ def _drop_worktree(repo_path: Path, s: dict) -> list[str]:
                 work.drop_sessions(Path(worktree))
             except (OSError, RuntimeError) as exc:
                 return [f"조각 작업트리 세션을 정리하지 못해 작업트리를 남긴다 — {exc}"]
-            if note := _try_git_remove(repo_path, worktree):
+            if Path(worktree).exists() and (note := oneshot_storage.remove_checkout(specs, repo_path, Path(worktree), s)):
                 notes.append(note)
         finally:
             release()
-    elif worktree:
-        try:
-            work.drop_sessions(Path(worktree))
-        except (OSError, RuntimeError) as exc:
-            notes.append(f"사라진 조각 작업트리 세션을 정리하지 못했다 — {exc}")
     specs.sh(["git", "worktree", "prune"], repo_path, 60)
     return notes
 
@@ -3038,7 +3000,7 @@ def _drop_branch(repo_path: Path, s: dict, commit: str) -> list[str]:
     head = specs.sh(["git", "rev-parse", "--verify", "--quiet", f"refs/heads/{branch}"], repo_path, 30)
     if head.returncode:
         return []
-    if head.stdout.strip() != (s.get("head") or head.stdout.strip()):
+    if head.stdout.strip() != s.get("head"):
         return [f"조각 브랜치 `{branch}` 에 새 커밋 — 남긴다"]
     done = specs.sh(["git", "update-ref", "-d", f"refs/heads/{branch}", head.stdout.strip()], repo_path, 60)
     notes = [] if not done.returncode else [f"조각 브랜치 `{branch}` 를 지우지 못했다 — {specs.said(done)}"]
@@ -3120,8 +3082,22 @@ def reconcile(repo: str) -> None:
         raw = oneshot_spec.raw(repo)
     except HTTPException:
         return
+    for s in oneshot_storage.pending(specs, repo, oneshot_slice.lanes(raw.get("oneshot") or {})):
+        if not _merge_live(repo, s["id"]):
+            _retry_cleanup(repo, s)
     for s in _waiting(raw, repo):
         _settle_slice(repo, raw, s)
+
+
+def _retry_cleanup(repo, row):
+    key = "fixes" if row.get("resume_slice") else "slices"
+    notes = _cleanup(repo, row, (row.get("merge") or {}).get("commit", ""))
+    if notes == (row.get("cleanup") or []):
+        return
+    with oneshot._lock, oneshot_slice.at(""):
+        rows = oneshot_spec.raw(repo)["oneshot"].get(key) or []
+        if row in rows:
+            oneshot_spec.saved(repo, oneshot={key: [{**s, "cleanup": notes} if s == row else s for s in rows]})
 
 
 def recover_fix(repo, s):

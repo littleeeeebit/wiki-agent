@@ -13,6 +13,8 @@ from pathlib import Path
 
 from common import indexes, worktree_home
 
+from common.build_cache import linked
+
 from .sessions import checkout
 
 # A task name is both a branch and a directory. Lowercase ASCII only: a Korean
@@ -274,6 +276,34 @@ def _remove_tree(repo: Path, path: Path, force: bool):
     return done
 
 
+def _settled(repo, path):
+    home = worktree_home(repo)
+    if path.parent != home or linked(home) or linked(path):
+        return False
+    if _git(repo, "worktree", "prune").returncode:
+        return False
+    trees = _git(repo, "worktree", "list", "--porcelain", "-z")
+    paths = [Path(line[9:]).resolve() for line in trees.stdout.split("\0") if line.startswith("worktree ")]
+    if trees.returncode or repo not in paths or path.resolve() in paths:
+        return False
+    if path.exists():
+        if not path.is_dir() or any(path.iterdir()):
+            return False
+        path.rmdir()
+    return True
+
+
+def _registered(repo, path):
+    if linked(path) or linked(worktree_home(repo)):
+        raise ValueError(f"연결된 작업트리다: {path}")
+    row = next((r for r in worktrees(repo) if r["path"] == Path(path).resolve()), None)
+    if (row is None or not Path(path).exists()) and _settled(repo, Path(path)):
+        return None
+    if row is None:
+        raise ValueError(f"{worktree_home(repo)} 아래 작업트리가 아니다: {path}")
+    return row
+
+
 def remove(repo: Path, path: Path, force: bool = False, *, keep_branch: bool = False) -> str:
     """Remove one worktree made here, then its branch. Returns what happened.
 
@@ -287,9 +317,9 @@ def remove(repo: Path, path: Path, force: bool = False, *, keep_branch: bool = F
     if Path(path).resolve() == Path(repo).resolve():
         raise ValueError("원본 저장소는 삭제하지 않는다. 작업 브랜치는 Git에서 관리해라")
     repo = _main(repo)
-    row = next((r for r in worktrees(repo) if r["path"] == Path(path).resolve()), None)
+    row = _registered(repo, Path(path))
     if row is None:
-        raise ValueError(f"{worktree_home(repo)} 아래 작업트리가 아니다: {path}")
+        return "작업트리는 이미 없다"
     if row["dirty"] and not force:
         raise ValueError(f"커밋하지 않은 변경이 있다: {path}")
     done = _remove_tree(repo, row["path"], force)

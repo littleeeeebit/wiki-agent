@@ -255,6 +255,7 @@ def test_drop_worktree_closes_sessions_and_cells_before_git_remove(tmp_path):
     tree = tmp_path / "repo-worktrees" / "oneshot-fix-s1-1"
     repo.mkdir()
     tree.mkdir(parents=True)
+    (tree / ".git").touch()
 
     events = []
     fake_work_chat = SimpleNamespace(close=lambda: events.append("close-work"))
@@ -272,7 +273,9 @@ def test_drop_worktree_closes_sessions_and_cells_before_git_remove(tmp_path):
         with patch.object(specs, "sh", fake_sh):
             notes = oneshot_build._drop_worktree(repo, {"worktree": str(tree)})
         assert notes == []
-        assert events[:3] == ["close-work", "close-cell", ("git", ["git", "worktree", "remove"])]
+        assert events[:2] == ["close-work", "close-cell"]
+        assert events[2][1][:2] == ["git", "-c"]
+        assert events[3] == ("git", ["git", "worktree", "remove"])
         assert str(tree) not in work._sessions
         assert ("repo", 99) not in loop._cells
     finally:
