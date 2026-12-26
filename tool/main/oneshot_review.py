@@ -91,9 +91,9 @@ class MovedError(ValueError):
 
 def tree_of(spec: dict, passed: str = "built_head") -> Path:
     """The checkout a backend stage reads and holds: the active slice's own worktree when the run has one, else the
-    run's own. The screen lane (`passed` other than `built_head`, or no active slice) always reads the run's."""
+    run's own. The screen lane always reads the run's."""
 
-    s = oneshot_slice.current(spec) if passed == "built_head" else {}
+    s = oneshot_slice.current(spec) if passed in ("built_head", "review_head") else {}
     return Path(s.get("worktree") or spec["worktree"])
 
 
@@ -108,7 +108,8 @@ def head_of(spec: dict) -> str:
     """The HEAD the build passed: the active slice's `head`, or the run's own `built_head`. Empty when no build has
     passed yet, so the review stops with its reason instead of reading a missing or another lane's commit."""
 
-    return oneshot_slice.reading(spec).get("built_head") or ""
+    seen = oneshot_slice.reading(spec)
+    return seen.get("review_head") or seen.get("built_head") or ""
 
 
 @contextmanager
@@ -139,7 +140,7 @@ def frozen(spec: dict, seen: Path) -> tuple[str, str, int | None]:
     if not head:
         raise ValueError("빌드를 통과한 HEAD 가 없다 — 빌드 검사 뒤에 리뷰한다")
     base = oneshot_slice.base(spec)
-    if why := moved(spec, tree):
+    if why := moved(spec, tree, "review_head" if oneshot_slice.reading(spec).get("review_head") else "built_head"):
         raise MovedError(why)
     done = specs.sh(["git", "diff", "--no-color", base, head], tree, 120)
     if done.returncode:
@@ -234,12 +235,16 @@ def review_text(spec: dict, head: str, how: str, rules: dict | None = None) -> s
             "or the defect is already fixed on `main`. If the defect remains, refuse with a concrete P1 finding "
             "so the builder must commit a fix."
         )
+    evidence = ("\nPreliminary code review after a repair. Only the quick local contract passed. "
+                "Inspect the code and test selection. Approval requests the full gate, measurement and a "
+                "fresh final review. Do not infer runtime success or refuse for pending measurements.\n"
+                if seen.get("review_head") else measured_text(seen, head))
     return (f"Review HEAD `{head}` of this repository's {built} build.\n\n" + scope +
             f"The approved design:\n\n{json.dumps(design, ensure_ascii=False)}\n\nThe requirements:\n\n"
             f"{json.dumps(reqs, ensure_ascii=False)}\n\nThe environment profile and the stack:\n\n"
             f"{environment(o)}\n\nThe pinned contract tests, unchanged since "
             f"`{seen.get('tests_head', '')}`: {', '.join(seen.get('contract') or [])}.\n\nThe whole diff from {where} "
-            f"`{oneshot_slice.base(spec)}` to HEAD: {how}.\n" + measured_text(seen, head) + empty_diff_note
+            f"`{oneshot_slice.base(spec)}` to HEAD: {how}.\n" + evidence + empty_diff_note
             + earlier_text(seen.get("reviews") or []) + answers_text(seen) + rulings_text(seen) + "\n"
             + ROUNDS_PROMPT.replace("{kinds}", ", ".join(kinds_of(o))) + rules_text(rules or {}))
 
@@ -591,7 +596,7 @@ def held(f: dict, rules: dict) -> None:
 def review(repo: str) -> None:
     def body(store, spec, tree):
         seen = oneshot_slice.reading(spec)
-        skip = zero_diff_fix_skips_measure(spec, tree, seen.get("built_head") or "")
+        skip = seen.get("review_head") or zero_diff_fix_skips_measure(spec, tree, seen.get("built_head") or "")
         why = "" if skip else pre_problem(spec, store.folder)
         if why or (not skip and oneshot_slice.verifying(spec) and not measured_text(seen, seen.get("built_head"))):
             # Owner approval survives repairs, but every repaired HEAD needs fresh evidence.
@@ -603,7 +608,8 @@ def review(repo: str) -> None:
         found = verdict(store, spec, tree)
         return None if found is None else lambda: decided(repo, store, spec, found)
 
-    holding(repo, "백엔드 리뷰", body)
+    quick = oneshot_slice.reading(oneshot_spec.spec_of(repo)).get("review_head")
+    holding(repo, "백엔드 리뷰", body, passed="review_head" if quick else "built_head")
 
 
 def holding(repo: str, what: str, body, passed: str = "built_head", build: str = "build", again=None) -> None:
@@ -707,6 +713,16 @@ def _in_lane(sid: str, fn):
     return run
 
 
+def _verify_candidate(repo, store, candidate, head):
+    if then := oneshot_build.pending_fix(repo):
+        return then
+    if head != candidate:
+        return rebuild(repo, store, "사전 리뷰 결과의 커밋이 바뀌었다")
+    # Preliminary approval requests the server gate. It never enters the history of final approvals.
+    oneshot_spec.saved(repo, oneshot={"stage": "build", "working": "build", "attempts": 0, "fix": "verify"})
+    return lambda: oneshot_build.send(repo, "build", "", verify_head=head)
+
+
 def decided(repo: str, store, spec: dict, found: dict):
     """The verdict applied; what follows once the tree is free: the split's worker, or the refusal's build turn.
     A sliced record's verdict lands on its active slice's record and follows up in that slice's lane."""
@@ -717,6 +733,8 @@ def decided(repo: str, store, spec: dict, found: dict):
             then = decided(repo, store, oneshot_spec.spec_of(repo), found)
         return _in_lane(s["id"], then) if callable(then) else then
     o = spec["oneshot"]
+    if o.get("review_head") and found["verdict"] == "approve":
+        return _verify_candidate(repo, store, o["review_head"], found["head"])
     reviews = [*(o.get("reviews") or []), {**found, "ts": time.time()}]
     if then := oneshot_build.pending_fix(repo):
         oneshot_spec.saved(repo, oneshot={"reviews": reviews})
@@ -961,7 +979,7 @@ def standing(o: dict) -> dict | None:
     """The last review, while it is a refusal of the built HEAD."""
 
     last = (o.get("reviews") or [None])[-1]
-    return last if last and last["verdict"] == "refuse" and last["head"] == o.get("built_head") else None
+    return last if last and last["verdict"] == "refuse" and last["head"] == (o.get("review_head") or o.get("built_head")) else None
 
 
 def capped(o: dict) -> bool:

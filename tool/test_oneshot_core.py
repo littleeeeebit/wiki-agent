@@ -40,7 +40,7 @@ DESIGN = {
                          "failure": "실패하면 원문을 그대로 두고 다음 화면에서 다시 시도한다", "depends_on": ["R1"]}],
     "oneshot-assumptions": [{"id": "A1", "what": "세로 스크롤과 페이지 넘김을 화면 이동량으로 가른다",
                              "why": "주인이 두 방식을 다 읽는다", "rejected": "앱마다 따로 설정", "depends_on": ["R1"]}],
-    "oneshot-tests": [{"id": "T1", "test_name": "test_a_box_already_translated_is_skipped", "given": "번역한 상자 하나",
+    "oneshot-tests": [{"id": "T1", "execution": "full", "test_name": "test_a_box_already_translated_is_skipped", "given": "번역한 상자 하나",
                        "when": "같은 상자가 다시 보이면", "then": "번역을 부르지 않는다", "depends_on": ["R1", "M2"]}],
 }
 

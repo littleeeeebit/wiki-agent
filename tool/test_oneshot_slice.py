@@ -582,6 +582,20 @@ def test_publishing_a_verifying_slice_starts_its_measurement_on_its_head(sliced)
     assert not oneshot_slice.find(spec(), "S2").get("working")
 
 
+def test_preliminary_approval_cannot_ready_an_existing_slice_pr(sliced):
+    m = mergeable(sliced, review=None)
+    sliced.prs[m.number]["draft"] = True
+    save_slice("budget", m.sid, review_head=m.head)
+    with oneshot_slice.at(m.sid), patch.object(oneshot_build, "send") as send:
+        oneshot_review.decided("budget", oneshot_spec.store("budget"), oneshot_spec.spec_of("budget"),
+                               {"head": m.head, "verdict": "approve", "findings": []})()
+        send.assert_called_once_with("budget", "build", "", verify_head=m.head)
+        oneshot_build.merge_allowed("budget")
+    s = oneshot_slice.find(spec(), m.sid)
+    assert s["stage"] == "build" and not s["review"] and sliced.prs[m.number]["draft"]
+    assert not any(c[:3] in (["gh", "pr", "merge"], ["gh", "pr", "ready"]) for c in sliced.remote.calls)
+
+
 def test_the_review_allow_makes_a_draft_slice_pr_ready_before_a_human_merge(sliced):
     ns = sliced
     m = mergeable(ns, "S2", 95)

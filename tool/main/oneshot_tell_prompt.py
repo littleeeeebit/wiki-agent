@@ -30,6 +30,8 @@ def _compact_index(spec: dict) -> str:
             label = item.get("test_name") or item.get("name") or item.get("path") or item.get("what") or ""
             bound = item.get("after_measure")
             suffix = f" [after_measure={bound.get('episode')}]" if isinstance(bound, dict) else ""
+            if item.get("execution"):
+                suffix += f" [execution={item['execution']}]"
             lines.append(f"- [{sec}] {item['id']}: {_clip_line(label)}{suffix}")
     if terms := [g["term"] for g in o.get("glossary") or [] if isinstance(g, dict) and g.get("term")]:
         lines.append("Glossary terms: " + ", ".join(terms))

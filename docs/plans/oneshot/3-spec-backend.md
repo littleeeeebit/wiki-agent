@@ -273,6 +273,13 @@ recorded leaves the stage stopped and resumable.
 
 ### Tests first
 
+Starting with run version 4, each planned test declares `execution`. A
+`review` case checks deterministic production logic locally and also runs
+in the full suite. A `full` case can exercise real services, render output
+or require measurement evidence through `after_measure`. Split a scenario
+that needs both kinds of evidence into separate cases. Existing pins keep
+their original full gate until the contract is revised.
+
 After R1's approval, a write session receives the planned tests
 (`oneshot-tests.md`), reads the committed design, and writes the tests in the
 project's own test tool. It ends with an `oneshot-runner` block: the one-line
@@ -302,6 +309,14 @@ as `oneshot.runner`, the gate as `oneshot.gate`, and each planned case as
 commit, is what later changes are compared against. The spec's `done` becomes
 the gate and one line per scenario (`R1: <text>`), and the build turn
 follows.
+
+When this slice or a merged slice has review cases, the block also needs
+a distinct `review_command` with one `{report}` placeholder. Pin the
+selectors and configuration for both commands. The server checks the
+review report against the full report at the tests commit and records
+`review_runner` and `review_cases`. Selected identities must agree and
+run exactly once. Full-only cases may be absent or explicitly skipped.
+Only the full command goes into the adapter.
 
 ### Implementation
 

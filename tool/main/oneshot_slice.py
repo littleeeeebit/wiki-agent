@@ -32,6 +32,7 @@ SCREEN = "screen"   # the lane's word for the screen lane, whose view shows the 
 SCREEN_STAGES = ("split", "board", "frontend", "r2", "build-front", "critique", "phone", "pc", "r3", "pr", "done")
 # The stage machine's fields a slice owns: written into its record while a slice's lane runs, never the run's.
 SLICE_FIELDS = frozenset({
+    "review_runner", "review_cases", "review_head",
     "stage", "working", "stopped", "inflight", "attempts", "attempts_seen", "escalated", "owner_note", "owner_watch", "turn_head", "sent_refusal",
     "last_diagnosis", "last_gate_failure", "safety_mitigation", "auto_research", "dev_ui", "last_build_retry", "defects_pending", "tests_head", "built_head", "contract", "cases", "runner", "runner_root", "runner_config",
     "gate", "smoke", "regression", "verify", "reviews", "review", "answers", "rulings", "conflicts", "refused", "replacing",
@@ -203,6 +204,7 @@ def reading(spec: dict) -> dict:
     if not s:
         return o
     return {**o, "dev_ui_repair": s.get("dev_ui_repair"), "tests_head": s.get("tests_head") or "", "built_head": s.get("head") or "",
+            "review_head": s.get("review_head"),
             "contract": [str(f) for f in s.get("contract") or []], "cases": list(s.get("cases") or []),
             "reviews": list(s.get("reviews") or []), "answers": list(s.get("answers") or []),
             "pre_measures": list(s.get("pre_measures") or []),
@@ -246,7 +248,8 @@ def screen_view(spec: dict) -> dict:
     return {**o, "active_slice": "", "tests_head": scr.get("tests_head", ""), "built_head": scr.get("head", ""),
             "screen_head": scr.get("head", ""), "contract": list(scr.get("contract") or []),
             "cases": list(scr.get("cases") or []), "pins": list(scr.get("pins") or []),
-            "runner": scr.get("runner", ""), "gate": scr.get("gate", ""),
+            "runner": scr.get("runner", ""), "gate": scr.get("gate", ""), "review_head": None,
+            "review_runner": scr.get("review_runner", ""), "review_cases": list(scr.get("review_cases") or []),
             "measures": [m for s in merged(spec) for m in s.get("measures") or [] if isinstance(m, dict)],
             "verify": {}}
 
@@ -370,6 +373,7 @@ def screen_record(spec: dict) -> dict:
     return {"branch": "oneshot-initial", "base": "", "head": "", "synced": "",
             "tests_head": _newest_field(parts, "tests_head"), "contract": _union(parts, "contract"),
             "cases": _union_cases(parts), "pins": _pins(parts), "runner": _newest_field(parts, "runner"),
+            "review_cases": _union_cases(parts, "review_cases"), "review_runner": _newest_field(parts, "review_runner"),
             "gate": gate.get("command", "") if isinstance(gate, dict) else (gate or "")}
 
 
@@ -386,6 +390,20 @@ def merged_parts(spec: dict) -> list[dict]:
     return [*merged(spec), *fixes]
 
 
+def merged_runner(spec: dict) -> dict | None:
+    """Use the commands and configuration validated together on the latest landed suite."""
+    parts = sorted(reversed(merged_parts(spec)), key=lambda m: float((m.get("merge") or {}).get("at") or 0), reverse=True)
+    for latest in parts:
+        gate = latest.get("gate")
+        command = gate.get("command") if isinstance(gate, dict) else gate
+        if latest.get("runner") and command:
+            return {"runner": latest["runner"], "gate": command, "runner_root": latest.get("runner_root") or "",
+                    "review_runner": latest.get("review_runner") or "", "runner_config": latest.get("runner_config") or []}
+        if latest.get("review_cases"):
+            break   # an older selector cannot guarantee coverage of these cases
+    return None
+
+
 def _union(parts: list[dict], key: str) -> list[str]:
     out: list[str] = []
     for s in parts:
@@ -395,10 +413,10 @@ def _union(parts: list[dict], key: str) -> list[str]:
     return out
 
 
-def _union_cases(parts: list[dict]) -> list[list]:
+def _union_cases(parts: list[dict], key: str = "cases") -> list[list]:
     out: list = []
     for s in parts:
-        for c in s.get("cases") or []:
+        for c in s.get(key) or []:
             if isinstance(c, list) and c not in out:
                 out.append(list(c))
     return out
