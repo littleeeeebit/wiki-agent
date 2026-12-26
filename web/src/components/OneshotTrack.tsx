@@ -32,7 +32,7 @@ export function sliceProgress(view: SpecView, resume: ReactNode) {
       <span className="font-mono text-[12px]">{s.id}</span>
       <span className="min-w-0 flex-1 basis-40">{s.title}</span>
       <span className={cn('font-medium', s.stopped ? 'text-wait' : s.status === 'queued' || s.status === 'merged' ? 'text-muted-foreground' : 'text-progress')}>
-        {s.status === 'review' && !auto && s.review?.verdict === 'approve' ? '직접 머지 대기' : sliceStatus[s.status]}
+        {s.status === 'review' && !auto && !!s.pr && s.review?.verdict === 'approve' ? '직접 머지 대기' : sliceStatus[s.status]}
       </span>
       {s.pr?.url && <a href={s.pr.url} target="_blank" rel="noreferrer" className="underline underline-offset-4">PR #{s.pr.number}</a>}
       {s.stopped && <>

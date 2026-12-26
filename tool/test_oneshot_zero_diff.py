@@ -7,13 +7,13 @@ from unittest.mock import patch
 
 import pytest
 
-from main import (oneshot, oneshot_answers, oneshot_build as build, oneshot_fix, oneshot_measure as measure,
-                  oneshot_measurement_evidence as evidence, oneshot_publish as publish, oneshot_review as review,
-                  oneshot_slice as slices, oneshot_spec, specs)
+from main import (oneshot, oneshot_answers, oneshot_build as build, oneshot_fix, oneshot_measure as measure, oneshot_measure_plan,
+                  oneshot_measure_scope as scope, oneshot_measurement_evidence as evidence, oneshot_publish as publish,
+                  oneshot_review as review, oneshot_slice as slices, oneshot_smoke, oneshot_spec, specs)
 from oneshot_fixtures import git, o, spec, write
 from test_main import no_machine_settings  # noqa: F401
 from test_oneshot_build import Turn
-from test_oneshot_fix_rescue import REPO, active, commit, prepare, project, start_owner_fix  # noqa: F401
+from test_oneshot_fix_rescue import REPO, active, commit, dependent, prepare, project, start_owner_fix  # noqa: F401
 from test_oneshot_slice import save_slice, slice_checkout, sliced  # noqa: F401
 
 
@@ -57,6 +57,23 @@ def test_transport_and_external_errors_do_not_create_fixes(project):  # noqa: F8
         assert oneshot_fix.implicated(current, owners, f"{why} in {name}", ())
         assert oneshot_fix.implicated(current, owners, why, [name])
         assert oneshot_fix.implicated(current, owners, why + f"\n{req} assertion failed", ())
+
+
+def test_transport_clauses_stay_with_their_failure_line(dependent):  # noqa: F811
+    current = spec()
+    first, second = slices.merged(current)
+    req, other = first["requirements"][0], second["requirements"][0]
+
+    def hits(text):
+        return oneshot_fix.implicated(current, {}, oneshot_fix.failures(text), ())
+
+    for text in (f"{req} failed, connection refused", f"{req} failed; timed out",
+                 f"{req} check failed, ECONNREFUSED", f"{req} verification failed. Endpoint is unreachable."):
+        assert hits(text) == {}
+        assert hits(f"{text}\n{other} assertion failed") == {second["id"]: [other]}
+    assert hits(f"{req} passed, {other} failed") == {second["id"]: [other]}
+    assert hits(f"{req} failed: unreachable code") == {first["id"]: [req]}
+    assert hits(f"{req} failed, connection refused test passed") == {first["id"]: [req]}
 
 
 def _inline(store, work, fn, args, fields):
@@ -110,6 +127,13 @@ def test_zero_diff_approval_cleans_orphan_and_resumes(built_fix, project, retry)
         oneshot_fix._add_fix_owners(specs.sh, project.repo, spec(), {})
 
 
+def test_no_change_gate_propagates_scope_error(built_fix):
+    fix = built_fix
+    save_slice(REPO, fix["id"], stage="review", working=None, review={"head": fix["head"], "verdict": "approve"})
+    with patch.object(build, "check_scope", side_effect=ValueError("scope error")):
+        assert build._gate(REPO, oneshot_spec.spec_of(REPO), active(), Path(fix["worktree"])) == "scope error"
+
+
 def test_refusal_requires_commit_then_publishes_real_fix(built_fix, project, monkeypatch):  # noqa: F811
     fix = built_fix
     tree = Path(fix["worktree"])
@@ -129,6 +153,54 @@ def test_refusal_requires_commit_then_publishes_real_fix(built_fix, project, mon
     assert pr["base"] == "main" and project.prs[pr["number"]]["head"] == head
     with patch.object(publish, "published", side_effect=AssertionError):
         measure._ensure_published(REPO, oneshot_spec.spec_of(REPO))
+
+
+def _decline_measurement(ns, *, measurable):
+    prepare(ns)
+    target = slices.merged(spec())[0]
+    if measurable:
+        save_slice(REPO, target["id"], verify={**target["verify"], "measure": target["requirements"]})
+    note = f"{target['requirements'][0]} failed"
+    run = {"n": 1, "head": active()["head"], "status": "owner", "owner": {"approve": False, "note": note}}
+    with slices.at(active()["id"]):
+        current = oneshot_spec.saved(REPO, oneshot={"stage": "measure"})
+        measure.declined(REPO, current, [run])()
+    fix = active()
+    assert fix["implicated_by"]["source"] == o()["told"][-1]["source"] == "measure"
+    return fix
+
+
+def test_owner_decline_keeps_gate_and_smoke_only_plan_valid(project):  # noqa: F811
+    fix = _decline_measurement(project, measurable=False)
+    assert fix["verify"]["measure"] == []
+    assert not oneshot_measure_plan.unnamed([], fix)
+    with slices.at(fix["id"]), patch.object(measure, "build_check", return_value="") as check:
+        current = oneshot_spec.spec_of(REPO)
+        assert not slices.verifying(current)
+        assert oneshot_smoke.smoked(Path(fix["worktree"]), Turn(), current) == ""
+        check.assert_called_once()
+
+
+def test_owner_measurement_decline_requires_fresh_approval(project, monkeypatch):  # noqa: F811
+    fix = _decline_measurement(project, measurable=True)
+    assert fix["verify"]["measure"] == fix["requirements"]
+    monkeypatch.setattr(publish.oneshot_budget_view, "problem", lambda *a: "")
+    with slices.at(fix["id"]):
+        head = fix["slice_base"]
+        current = oneshot_spec.saved(REPO, oneshot={"stage": "measure", "working": "publish", "head": head})
+        assert scope.is_measurement_fix(current) and not evidence.zero_diff_fix_skips_measure(current)
+        assert scope.fix_measure_context(current)["needs_owner"]
+        episodes = [{"id": "check"}]
+        assert scope.slice_episodes(current, {"episodes": episodes}) == episodes
+        prompt = review.review_text(current, head, "empty")
+        assert "targeted measurement fix." in prompt and "metrics []" not in prompt
+        with patch.object(publish, "published", side_effect=AssertionError), patch.object(measure, "start") as start:
+            publish.publish(REPO)
+            start.assert_called_once_with(REPO, measure.Start(head=head))
+        save_slice(REPO, fix["id"], stage="review", measures=[{"n": 1, "mode": "auto", "status": "passed", "head": head}])
+        with patch.object(review, "verdict", side_effect=AssertionError):
+            review.review(REPO)
+        assert active()["stopped"]["reason"] == "measure" and not active()["merge"]
 
 
 def test_measurement_fix_without_pr_needs_evidence_before_approval(built_fix, monkeypatch):

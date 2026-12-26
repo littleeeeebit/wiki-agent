@@ -17,7 +17,7 @@ from pathlib import Path, PurePosixPath
 from common import masked
 from .oneshot_cache_keys import SKIPPED, digest
 
-from . import oneshot_build, oneshot_measure_app as product, oneshot_measure_scope, oneshot_spec, specs
+from . import oneshot_build, oneshot_measure_app as product, oneshot_measure_scope, oneshot_slice, oneshot_spec, specs
 from .oneshot_eval_view import SMOKE_DONE as DONE, SMOKE_KEYS as LAST_KEYS
 
 import gpu_queue
@@ -88,7 +88,8 @@ def smoked(path: Path, run, spec: dict) -> str:
     from . import oneshot_measure
 
     o = spec["oneshot"]
-    if (o["stage"] == "measure" and o.get("fix") == "measure") or oneshot_measure_scope.is_measurement_fix(spec):
+    if (o["stage"] == "measure" and o.get("fix") == "measure") or (
+            oneshot_slice.verifying(spec) and oneshot_measure_scope.is_measurement_fix(spec)):
         specs.note(run, "실측 수리 후에는 스모크를 건너뛰고 실제 에피소드를 다시 실행합니다.")
         return ""
     return oneshot_measure.build_check(path, run, spec, stages)

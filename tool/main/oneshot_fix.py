@@ -201,14 +201,23 @@ def contract_owners(spec, *, shared=()):
     return owners
 
 
+_TRANSPORT = re.compile(r"\b(?:HTTP\s*0|connection (?:refused|reset)|ECONNREFUSED|timed out|"
+                        r"unreachable(?!\s+(?:code|statement|branch|pattern|arm|expression))|"
+                        r"failed to connect|dns error|WebException)\b", re.I)
+
+
 def failures(text):
     """Keep diagnoses and failed case lines, excluding passing tests and dependency descriptions."""
     signal = re.compile(r"\b(?:fail(?:s|ed|ing|ures?)?|errors?|broken|defects?|regressed|bug|crash(?:ed|es)?)\b"
                         r"|실패|오류|결함|깨졌", re.I)
     green = re.compile(r"\b(?:pass(?:ed|ing|es)?|skipped|ok|(?:no|zero|0)\s+(?:fail\w*|errors?|defects?))\b"
                        r"|통과|성공", re.I)
-    return "\n".join(part for part in re.split(r"[\n;,]|[.!?]\s+", text)
-                     if signal.search(part) and not green.search(part))
+    kept = []
+    for line in text.splitlines():
+        clauses = [part.strip() for part in re.split(r"[;,]|[.!?]\s+", line) if not green.search(part)]
+        if any(signal.search(part) for part in clauses):
+            kept.append("; ".join(part for part in clauses if signal.search(part) or _TRANSPORT.search(part)))
+    return "\n".join(kept)
 
 
 def _drop_locally_touched(hits, owners, local, changed_slices):
@@ -223,10 +232,7 @@ def _text_mentions(text, name):
 
 
 def _diagnosis_ids(text):
-    transport = re.compile(r"\b(?:HTTP\s*0|connection (?:refused|reset)|ECONNREFUSED|timed out|"
-                           r"unreachable(?!\s+(?:code|statement|branch|pattern|arm|expression))|"
-                           r"failed to connect|dns error|WebException)\b", re.I)
-    return {key for line in text.splitlines() if not transport.search(line)
+    return {key for line in text.splitlines() if not _TRANSPORT.search(line)
             for key in re.findall(r"(?<![a-zA-Z0-9_])[RMP][1-9]\d*(?![a-zA-Z0-9_])", line)}
 
 

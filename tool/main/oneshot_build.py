@@ -2713,10 +2713,13 @@ def _gate(repo: str, spec: dict, s: dict, tree: Path) -> str:
 
     n, head = (s.get("pr") or {}).get("number"), s.get("head") or ""
     already_landed = _is_already_landed(s, tree)
+    if s.get("resume_slice"):
+        try:
+            check_scope(tree, spec, _real_changed(tree, s["slice_base"]))
+        except ValueError as exc:
+            return str(exc)
     gh, draft = {}, False
     try:
-        if s.get("resume_slice"):
-            check_scope(tree, spec, _real_changed(tree, s["slice_base"]))
         if not already_landed:
             gh = _gh_view(tree, n, "headRefOid,baseRefName")
             draft = bool(_gh_view(tree, n, "isDraft").get("isDraft"))

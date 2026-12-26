@@ -1134,7 +1134,8 @@ def decide(repo: str, body: Decision) -> dict:
 
 def declined(repo, spec, runs):
     try:
-        then = oneshot_build.cross_slice(spec, "owner", runs[-1]["owner"]["note"], measures=runs)
+        then = oneshot_build.cross_slice(spec, "owner", runs[-1]["owner"]["note"],
+                                         details=lambda: {"source": "measure"}, measures=runs)
     except (ValueError, OSError, subprocess.SubprocessError) as exc:
         raise HTTPException(409, str(exc)) from exc
     return then or repair(repo, {"measures": runs})

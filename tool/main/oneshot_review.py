@@ -210,12 +210,11 @@ def review_text(spec: dict, head: str, how: str, rules: dict | None = None) -> s
     design, reqs, fix_ctx = _review_part(spec)
     slice_ = oneshot_slice.current(spec)
     built = "core" if "modules" in o["design"] else "backend"
-    fix_note = (
-        f"This is a targeted measurement fix for metrics {fix_ctx['metric_ids']} "
-        f"(chapters: {fix_ctx['chapter_ids']}, implicated modules: {fix_ctx['modules']}). "
-        "Relevant implicated module designs are included below.\n\n"
-        if fix_ctx.get("is_measure_fix") else ""
-    )
+    fix_note = ""
+    if fix_ctx.get("is_measure_fix"):
+        details = [f"{label} {fix_ctx[key]}" for key, label in (
+            ("metric_ids", "metrics"), ("chapter_ids", "chapters"), ("modules", "implicated modules")) if fix_ctx[key]]
+        fix_note = "This is a targeted measurement fix" + (" for " + ", ".join(details) if details else "") + ".\n\n"
     scope = (f"The active slice: `{slice_['id']}` — {' '.join(str(slice_.get('title') or '').split())}. Only its "
              "part of the approved design is below; the whole design stays in the committed design files: "
              f"{', '.join(oneshot_spec.design_files(o))}.\n\n" + fix_note if slice_ else "")
