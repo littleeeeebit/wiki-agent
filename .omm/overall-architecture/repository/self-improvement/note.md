@@ -1,0 +1,1 @@
+Experiment state and artifacts live under RAW/improvement/<scope>/<repo_key>/<name>/; replay manifests and per-run trial reports write under the git-ignored eval/improvement/results/ directory.

@@ -1,0 +1,10 @@
+created: 2026-12-26T05:21:27.539Z
+updated: 2026-12-26T05:21:27.540Z
+update_count: 1
+last_field: description
+kind: nested-class
+title: evaluator
+children: []
+parentPath:
+  - repository
+  - self-improvement
