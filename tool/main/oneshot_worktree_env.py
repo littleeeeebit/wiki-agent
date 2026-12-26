@@ -13,6 +13,7 @@ import netcap
 from common import errorlog, process
 from common.build_cache import linked
 from common.file_lock import Pending, locked
+from common.paths import uv_cache
 from common.temp_reclaim import old
 from common.tree_cleanup import remove_tree
 from . import oneshot_runtime as runtime
@@ -158,12 +159,6 @@ def matching_npm(env):
             and (env.parent / name / "package.json").is_file() for name in expected)
     except (OSError, KeyError, TypeError, ValueError):
         return False
-
-
-def uv_cache():
-    default = Path(os.environ["LOCALAPPDATA"]) / "uv/cache" if os.name == "nt" and os.getenv("LOCALAPPDATA") \
-        else Path.home() / ".cache/uv"
-    return Path(os.environ.get("UV_CACHE_DIR") or default).expanduser()
 
 
 def clean_uv(cache):

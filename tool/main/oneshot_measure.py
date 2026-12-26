@@ -380,9 +380,8 @@ def measure(repo: str, mode: str | None = None, chapter_id: str | None = None) -
             halt.disk_trip = (kind, why)
             halt.flag()
 
-        hf = disk_guard.shared_cache_roots()
-        disk = disk_guard.DiskWatch([tree, store.folder / "measure-app", raw, *hf], tree, hf, on_trip=disk_trip,
-                                    extra_roots=lambda: raw.parent.glob(f"{raw.stem}-*.raw"))
+        disk = oneshot_runtime.disk_watch(repo, tree, [store.folder / "measure-app", raw], on_trip=disk_trip,
+                                          extra_roots=lambda: raw.parent.glob(f"{raw.stem}-*.raw"))
         try:
             disk.start()
         except BaseException:

@@ -145,8 +145,7 @@ def execute(tree, o, raw, entry, halt, env, hide, guards, repo="", profiles=None
 
     env = {**env, **oneshot_runtime.shared_env(repo)}
     command = oneshot_build.run_as(entry["command"].replace("{out}", oneshot_build.literal(raw.as_posix())), o, tree)
-    caches = disk_guard.shared_cache_roots()
-    disk = disk_guard.DiskWatch([tree, raw, *caches], tree, caches, on_trip=tripped)
+    disk = oneshot_runtime.disk_watch(repo, tree, [raw], on_trip=tripped)
     watch = oneshot_owner_data.measured(tree)
     resources = entry.get("resources", {})
     profiles = profiles if profiles is not None else []

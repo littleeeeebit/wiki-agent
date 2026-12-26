@@ -16,6 +16,12 @@ ONESHOT_WORK = (Path(os.environ.get("LOCALAPPDATA") or Path.home() / ".local/sha
                 if DATA == RESOURCES else None)
 
 
+def uv_cache():
+    default = Path(os.environ["LOCALAPPDATA"]) / "uv/cache" if os.name == "nt" and os.getenv("LOCALAPPDATA") \
+        else Path.home() / ".cache/uv"
+    return Path(os.environ.get("UV_CACHE_DIR") or default).expanduser()
+
+
 def shared_runtime_dir(repo: str) -> Path:
     """One repo-scoped slot shared by the server and the standalone build guard."""
     if not repo or repo in (".", "..") or Path(repo).name != repo:
