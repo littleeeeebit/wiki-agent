@@ -1167,6 +1167,19 @@ def test_the_draft_title_is_concise_korean_and_names_the_slice_or_area():
     assert oneshot_publish.title({"goal": "가계부", "oneshot": {}}) == "원샷 백엔드 · 가계부"
 
 
+def test_draft_reports_file_exceptions_alongside_area_rulings():
+    state = sliced_oneshot("a" * 40)
+    decision = {"area": "service", "note": "승인한 샌드박스", "round": 1}
+    state["slices"][0]["fake_rulings"] = {"service": {"other.py": decision}}
+    current = state["slices"][1]
+    current["fake_rulings"] = {"service": {"tests/test_service.py": decision}}
+    spec = {"oneshot": state}
+    lines = oneshot_publish.blocked_lines(spec)
+    assert len(lines) == 1 and "tests/test_service.py" in lines[0] and "승인한 샌드박스" in lines[0]
+    current["rulings"] = {"service": {"keep": "review", "note": "구현 수정"}}
+    assert oneshot_publish.blocked_lines(spec) == ["- 주인 결정 `service`: 리뷰어 쪽 — 구현 수정", *lines]
+
+
 def test_the_draft_body_has_four_sections_and_no_requirement_dump():
     head = "a" * 40
     reqs = [*REQS, *[{"id": f"R{i}", "text": f"긴 요구 {i} " + "가" * 100} for i in range(3, 40)]]
