@@ -153,7 +153,7 @@ DOCUMENTED = (
     'codex --version',
     'codex app-server',
     'codex exec',
-    'codex exec --model <가장 싼 모델> -c model_reasoning_effort="low" "Reply OK"',
+    'codex exec --model <가장 싼 모델> --effort low "Reply OK"',
     'gh --hostname "$H"',
     'gh --hostname "$H" api user',
     'gh -R "$R"',

@@ -26,11 +26,12 @@ def test_native_fast_mode_is_explicit_and_reconfiguration_preserves_the_session(
         with pytest.raises(OSError):
             session.ensure()
     if model.startswith("codex:"):
-        assert f'service_tier="{"fast" if fast else "default"}"' in commands[0]
+        assert not any(arg.startswith("service_tier=") for arg in commands[0])
         calls = []
         session._call = lambda method, params: calls.append((method, params)) or {"thread": {"id": "existing-thread"}}
         session._send = lambda request: True
         session._open_thread()
+        assert calls[-1][0] == "thread/resume"
         assert calls[-1][1]["serviceTier"] == ("priority" if fast else "default")
     else:
         command = commands[0]

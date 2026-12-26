@@ -329,6 +329,11 @@ for event in [
         isolated = commands[-1]
         assert isolated[:2] == ["codex", "exec"]
         assert "--ignore-user-config" in isolated and "--ephemeral" in isolated
+        assert isolated[isolated.index("--effort") + 1] == "low"
+        assert isolated[isolated.index("--web-search") + 1] == "disabled"
+        assert isolated[isolated.index("--service-tier") + 1] == "default"
+        assert {"--no-subagents", "--no-read-memories", "multi_agent", "multi_agent_v2"} <= set(isolated)
+        assert not any(arg.startswith(("model_reasoning_effort=", "web_search=", "service_tier=")) for arg in isolated)
         assert "resume" not in isolated and "shell_tool" in isolated
         assert "Task: answer from verifiable" not in " ".join(isolated)
         assert isolated[isolated.index("--model") + 1] == "test-model"

@@ -33,7 +33,7 @@ from collections.abc import Callable
 from contextlib import ExitStack
 from pathlib import Path
 
-from common import errorlog, question_list, worktree_home
+from common import codex_cli, errorlog, question_list, worktree_home
 from common.answer_blocks import BLOCK, question_block
 from common.host import INSTRUCTIONS, environment, skill_config
 from common.process import SUSPENDED, contained, killed, resumed, terminated
@@ -320,6 +320,8 @@ class ChatSession(AntigravitySession, DeepSeekSession):
         self._turn = threading.Lock()
         self._start = threading.Lock()
         self._stderr: deque[str] = deque(maxlen=20)
+        self._stderr_reader = None
+        self._cached_caps = False
         # Approvals the CLI is waiting on: id -> (the process that asked, the
         # reply for `allow`). The reply goes to that process only.
         self._pending: dict[str, tuple] = {}
@@ -487,13 +489,9 @@ class ChatSession(AntigravitySession, DeepSeekSession):
             named["WIKI_AGENT_MODEL"] = self.model
         return deepseek.environment(self.model, named)
 
-    def _spawn(self) -> None:
-        if not self.model:
-            raise ValueError("모델을 먼저 선택하세요")
-        if self._spawn_acp():
-            return
+    def _claude_args(self) -> list[str]:
         cmd = [
-            "claude", "-p",
+            "-p",
             "--input-format", "stream-json",
             "--output-format", "stream-json",
             "--include-partial-messages",
@@ -526,50 +524,53 @@ class ChatSession(AntigravitySession, DeepSeekSession):
             cmd += ["--disable-slash-commands"]
             cmd += ["--settings", json.dumps(deepseek.flags(self.model, {"fastMode": self.fast}))]
         cmd += self._claude_options()
-        if self.app:
-            # `request_user_input` is Plan mode's only unless this experiment is on
-            # (CLI 0.156.0). Off everywhere: Codex asks with a `choices` block.
-            cmd = ["codex", "app-server", "--disable", "default_mode_request_user_input"] + (
-                [] if self.write else ["--disable", "multi_agent"])
-            if self.bypass:
-                cmd += ["-c", 'approval_policy="never"', "-c", 'sandbox_mode="danger-full-access"']
-            if self.source_only or self.verification is not None:
-                for feature in ("apps", "plugins", "computer_use", "request_permissions_tool", "memories"):
-                    cmd += ["--disable", feature]
-                if self.source_only:
-                    cmd += ["--disable", "shell_tool", "--disable", "unified_exec", "--disable", "browser_use",
-                            "-c", f'web_search="{"live" if self.searching else "disabled"}"',
-                            "-c", "tools.view_image=false"]
-                else:
-                    cmd += ["--enable", "shell_tool", "--enable", "unified_exec"]
-                    if os.name == "nt":
-                        # Session-local documented fallback; no account config
-                        # edits or dedicated sandbox-user setup for verification.
-                        cmd += ["-c", 'windows.sandbox="unelevated"']
-                # Dynamic function calls use this host in current Codex. It
-                # exposes only the tools above, not a native shell or filesystem.
-                cmd += ["--enable", "code_mode_host"]
-            elif self.searching:
-                cmd += ["-c", 'web_search="live"']
-            self.model_name = self.model.removeprefix("codex:")
-            skills = skill_config(self.repo, self._env) if self.tools else ""
-            if skills:
-                cmd += ["-c", skills]
-            cmd += ["-c", 'service_tier="fast"' if self.fast else 'service_tier="default"']
-        elif self.is_codex:
-            cmd = ["codex", "exec", "--model", self.model.removeprefix("codex:"),
+        return cmd
+
+    def _codex_command(self) -> list[str]:
+        cli = cli_command("codex")
+        caps = codex_cli.capabilities(cli)
+        self._cached_caps = caps.cached
+        self.model_name = self.model.removeprefix("codex:")
+        if not self.app:
+            cmd = [*cli, "exec", "--model", self.model_name,
                    "--json", "--sandbox", "danger-full-access" if self.bypass else "read-only",
-                   "-c", 'approval_policy="never"', "--disable", "multi_agent",
+                   "-c", 'approval_policy="never"',
                    "-c", "developer_instructions=" + json.dumps(self.system, ensure_ascii=False),
                    "--ephemeral", "--skip-git-repo-check", "--ignore-user-config",
-                   "-c", "project_doc_max_bytes=0", "-c", 'web_search="disabled"',
-                   *(() if self.bypass else ("--disable", "shell_tool")),
-                   "--disable", "apps", "--disable", "plugins", "--disable", "memories"]
-            if self.effort:
-                cmd += ["-c", "model_reasoning_effort=" + json.dumps(self.effort)]
-            cmd += ["-c", 'service_tier="fast"' if self.fast else 'service_tier="default"']
-            cmd.append("-")
-            self.model_name = self.model.removeprefix("codex:")
+                   "-c", "project_doc_max_bytes=0"]
+            if not self.bypass:
+                cmd += caps.restricted_tools()
+            cmd += caps.features("--disable", "apps", "plugins")
+            cmd += caps.exec_options(self.effort, "fast" if self.fast else "default")
+            return [*cmd, "-"]
+
+        # Approval, sandbox and tier are set on both thread/start and thread/resume.
+        cmd = [*cli, "app-server", *caps.features("--disable", "default_mode_request_user_input")]
+        if not self.write:
+            cmd += caps.features("--disable", "multi_agent", "multi_agent_v2")
+        if self.source_only or self.verification is not None:
+            cmd += caps.features("--disable", "apps", "plugins", "memories")
+            if self.source_only:
+                cmd += caps.restricted_tools()
+            else:
+                cmd += caps.features("--disable", "computer_use", "request_permissions_tool")
+                cmd += caps.features("--enable", "shell_tool", "unified_exec")
+                if os.name == "nt":
+                    cmd += ["-c", 'windows.sandbox="unelevated"']
+            # The host carries dynamic tool calls even with shell execution off.
+            cmd += caps.features("--enable", "code_mode_host")
+        if self.source_only or self.searching:
+            cmd += ["-c", 'web_search="live"' if self.searching else 'web_search="disabled"']
+        if self.tools and (skills := skill_config(self.repo, self._env)):
+            cmd += ["-c", skills]
+        return cmd
+
+    def _spawn(self) -> None:
+        if not self.model:
+            raise ValueError("모델을 먼저 선택하세요")
+        if self._spawn_acp():
+            return
+        cmd = self._codex_command() if self.is_codex else self._claude_args()
         self._stderr = deque(maxlen=20)
         prompt = None
         try:
@@ -590,7 +591,8 @@ class ChatSession(AntigravitySession, DeepSeekSession):
                 with os.fdopen(fd, "w", encoding="utf-8") as file:
                     file.write(self.system + self.asking)
                 cmd += ["--system-prompt-file" if self.isolated else "--append-system-prompt-file", prompt]
-            cmd = [*cli_command(cmd[0]), *cmd[1:]]
+            if not self.is_codex:
+                cmd = [*cli_command("claude"), *cmd]
             # The job is named so the pretool hook inside it can read the session's own processes and mark a GPU
             # job it queued (`gpu_job`); a fresh name per process, so a closed one's mark is never this one's.
             self.job_uuid = uuid.uuid4().hex
@@ -631,7 +633,8 @@ class ChatSession(AntigravitySession, DeepSeekSession):
         if self._halt is not None and self._halt.is_set():
             self._proc.kill()
         threading.Thread(target=self._pump, args=(self._proc, self._events), daemon=True).start()
-        threading.Thread(target=self._pump_stderr, args=(self._proc, self._stderr), daemon=True).start()
+        self._stderr_reader = threading.Thread(target=self._stderr.extend, args=(self._proc.stderr,), daemon=True)
+        self._stderr_reader.start()
 
     def _pump(self, proc, events) -> None:
         # The previous process's exit notice must not land in the next
@@ -649,11 +652,20 @@ class ChatSession(AntigravitySession, DeepSeekSession):
         # door for them.
         events.put({"type": "__closed__"})
 
-    @staticmethod
-    def _pump_stderr(proc, errors) -> None:
-        if proc.stderr:
-            for line in proc.stderr:
-                errors.append(line)
+    def _option_error(self, detail: str = "") -> bool:
+        if self._turn_stopped(self._halt):
+            return False
+        # stdout EOF can arrive before the last startup diagnostic on stderr.
+        if self._stderr_reader:
+            self._stderr_reader.join(timeout=1)
+        if codex_cli.is_option_error(detail) or codex_cli.is_option_error("".join(self._stderr)):
+            codex_cli.invalidate()
+            return True
+        return False
+
+    def _check_exec_options(self, first_event: bool) -> None:
+        if first_event and self.is_codex and not self.app:
+            self._option_error()
 
     @property
     def alive(self) -> bool:
@@ -675,16 +687,24 @@ class ChatSession(AntigravitySession, DeepSeekSession):
                 # With a session to reconnect to, start again carrying its id. Without
                 # one, or isolated (never persisted), this is a new conversation.
                 self._resume = None if self.isolated else self.session_id
-                self._events = queue.Queue()
                 self._boot_at = time.monotonic()
                 self.connection_ms = None
-                self._spawn()
-                if self.app:
+                for attempt in range(2):
+                    self._events = queue.Queue()
+                    self._spawn()
+                    if not self.app:
+                        return
+                    self._initialized = False
                     try:
                         self._open_thread()
                         self.connection_ms = round((time.monotonic() - self._boot_at) * 1000)
-                    except Exception:
+                        return
+                    except Exception as exc:
                         self.close()
+                        if (not self._initialized and isinstance(exc, RuntimeError)
+                                and not isinstance(exc.__cause__, queue.Empty) and self._option_error(str(exc))
+                                and self._cached_caps and attempt == 0):
+                            continue
                         raise
 
     def _open_thread(self) -> None:
@@ -703,6 +723,7 @@ class ChatSession(AntigravitySession, DeepSeekSession):
 
         self._call("initialize", {"clientInfo": {"name": "wiki-agent", "version": "0.1.0"},
                                   **({"capabilities": {"experimentalApi": True}} if self.source_only else {})})
+        self._initialized = True
         self._send({"method": "initialized"})
         params = {"cwd": str(self.repo), "sandbox": "workspace-write" if self.verification is not None
                   else "danger-full-access" if self.bypass else "read-only",
@@ -762,6 +783,8 @@ class ChatSession(AntigravitySession, DeepSeekSession):
             except queue.Empty as exc:
                 raise RuntimeError(f"Codex 응답 시간 초과: {method}") from exc
             if reply.get("type") == "__closed__":
+                if self._stderr_reader:
+                    self._stderr_reader.join(timeout=1)
                 raise RuntimeError(f"Codex 가 닫혔다: {method}. {''.join(self._stderr)[-400:]}".strip())
             if reply.get("id") == message["id"] and "method" not in reply:
                 if "error" in reply:
@@ -1327,6 +1350,7 @@ class ChatSession(AntigravitySession, DeepSeekSession):
                 sent = self._send(_user(text, images))
             if not sent:
                 self.close()
+                self._check_exec_options(first_event=True)
                 yield Event("error", "프로세스가 죽었다. 다시 보내면 새로 띄운다.")
                 return
             with self._steering:
@@ -1398,6 +1422,7 @@ class ChatSession(AntigravitySession, DeepSeekSession):
         notified = set()
         followups = 0
         foreground_result_seen = False
+        first_event = True
         web_calls = set()
         replay_human, held, expired = None, None, False   # held: an answer kept back for follow-ups
         # The CLI continues past a response its safeguards stopped and ends the
@@ -1445,10 +1470,12 @@ class ChatSession(AntigravitySession, DeepSeekSession):
             if kind == "user" and ev.get("isReplay"):
                 replay_human = not ev.get("isSynthetic")
             if kind == "__closed__":
+                self._check_exec_options(first_event)
                 err = "".join(self._stderr)[-800:]
                 self.close()
                 yield Event("error", f"프로세스가 닫혔다. {err}".strip())
                 return
+            first_event = False
 
             if (self.app and ev.get("method") == "item/completed") or (
                     self.is_codex and not self.app and kind == "item.completed"):

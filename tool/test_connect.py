@@ -319,6 +319,20 @@ def hook_runner(event: str = "SessionStart"):
     return run
 
 
+def test_codex_session_probe_uses_supported_options_and_keeps_skill_overrides(tmp_path, monkeypatch):
+    monkeypatch.setattr(connect, "cli_command", lambda name: [name])
+    monkeypatch.setattr(connect, "cheapest", lambda: "mini")
+    monkeypatch.setattr(connect, "skill_config", lambda path, env: "skills.config=[]")
+    with patch.object(connect, "spawn", return_value=subprocess.CompletedProcess([], 0, "OK", "")) as spawn:
+        connect.probe(tmp_path, "codex")
+    args = spawn.call_args.args[0]
+    assert args[:4] == ["codex", "exec", "--model", "mini"]
+    assert args[args.index("--effort") + 1] == "low"
+    assert args[args.index("--web-search") + 1] == "disabled"
+    assert {"--no-subagents", "--no-read-memories"} <= set(args)
+    assert args[-3:] == ["-c", "skills.config=[]", "Reply OK"]
+
+
 def test_a_host_passes_only_when_its_own_session_start_injected(tmp_path):
     repo = _repo(tmp_path)
     connected(repo)

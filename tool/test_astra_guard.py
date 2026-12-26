@@ -75,7 +75,7 @@ def test_probe_drops_parent_hooks_and_waits_before_cleanup(monkeypatch):
         {"id": 3, "result": {"turn": {"status": "inProgress"}}},
         {"method": "item/agentMessage/delta", "params": {"delta": "ok"}},
     ]
-    child = Mock(stdout=io.StringIO("".join(json.dumps(m) + "\n" for m in messages)))
+    child = Mock(stdout=io.StringIO("".join(json.dumps(m) + "\n" for m in messages)), stderr=io.StringIO())
     spawn = Mock(return_value=child)
     monkeypatch.setattr(chat_local.subprocess, "Popen", spawn)
 
@@ -87,7 +87,7 @@ def test_probe_drops_parent_hooks_and_waits_before_cleanup(monkeypatch):
     child.wait.side_effect = wait
     real_probe(lambda: False)
     child.wait.assert_called_once()
-    assert spawn.call_args.args[0] == ["codex", "app-server", "-c", "features.hooks=false"]
+    assert spawn.call_args.args[0] == ["codex", "app-server", "--disable", "hooks"]
     env = spawn.call_args.kwargs["env"]
     assert env["WIKI_ASTRA_PROBE"] == "1" and not any(k.upper().startswith("ORCA_") for k in env)
     assert os.environ["ORCA_TERMINAL_HANDLE"] == "parent"
