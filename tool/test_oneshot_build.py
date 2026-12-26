@@ -151,7 +151,8 @@ def check(tree, final=None):
 
 
 def report() -> str:
-    return fenced("done-report", [{"item": item, "pass": True, "evidence": "pytest"} for item in spec()["done"]])
+    done = oneshot_spec.spec_of("budget")["done"]
+    return fenced("done-report", [{"item": item, "pass": True, "evidence": "pytest"} for item in done])
 
 
 def to_build(tree, sent):

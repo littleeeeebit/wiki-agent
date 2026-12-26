@@ -17,10 +17,22 @@ class Remeasure(str):
 def reported(spec: dict, final: str) -> str:
     """Empty when the answer's `done-report` meets every item of the spec's `done`, or why not."""
     from . import specs
-    report = next((b for b in specs.blocks(final)[1] if b["name"] == "done-report"), None)
+    reports = [b for b in specs.blocks(final)[1] if b["name"] == "done-report"]
+    done = oneshot_slice.report_items(spec, oneshot_slice.current(spec))
+    if done == []:
+        return ProtocolWhy("현재 조각의 게이트 또는 담당 요구사항을 확인할 수 없어 완료 보고를 판정하지 않는다")
+    report = reports[0] if reports else None
     if report is None or "error" in report or not specs.valid(report.get("value")):
         return ProtocolWhy("완료 보고(`done-report`)가 없거나 형식이 틀렸다 — 항목마다 item 과 pass 를 적는다")
-    shortfall = specs.shortfall(report["value"], spec)
+    items = report["value"]
+    if done is not None:
+        if len(reports) > 1:
+            return ProtocolWhy("현재 조각의 완료 보고는 한 번만 제출한다")
+        spec = {**spec, "done": done}
+        if sorted(i["item"].strip() for i in items) != sorted(d.strip() for d in done):
+            return ProtocolWhy("현재 조각의 게이트와 담당 완료 조건만 한 번씩 그대로 보고한다. 필요한 항목:\n"
+                               + "\n".join(done))
+    shortfall = specs.shortfall(items, spec)
     return ProtocolWhy(shortfall) if shortfall else ""
 
 
@@ -54,6 +66,34 @@ def planned(spec: dict) -> list[dict]:
     design = oneshot_slice.part(spec)[0] if oneshot_slice.current(spec) else spec["oneshot"]["design"]
     return [{k: t[k] for k in ("id", "test_name", "given", "when", "then", "depends_on", "execution", "after_measure") if k in t}
             for t in design.get("tests") or []]
+
+
+def unclassified(spec: dict) -> list[dict]:
+    """Only the active part of an old plan. A sliced run can straddle both formats."""
+    o = spec["oneshot"]
+    if (o.get("version", 1) >= 4 or not o.get("design") or o.get("fix") not in (None, "", "review")
+            or any(o.get(k) for k in ("review_cases", "review_head", "fix_merge", "resume_slice", "fake_fix",
+                                      "defects_pending", "owner_note", "tell_pending", "retell_to", "review_upgrade"))):
+        return []
+    if o.get("stage") == "tests":
+        if o.get("tests_head") or o.get("rescue") or not o.get("design_head"):
+            return []
+    elif o.get("stage") != "build" or not all(o.get(k) for k in ("runner", "tests_head", "contract", "cases", "gate")):
+        return []
+    missing = [t for t in planned(spec) if "execution" not in t]
+    return missing if any("after_measure" not in t for t in missing) else []
+
+
+def classified(design: dict, missing: list[dict], choices: dict) -> dict:
+    """The model supplies timing only. Existing assertions and episode bindings stay server-owned."""
+    if not isinstance(choices, dict) or set(choices) != {t["id"] for t in missing}:
+        raise ValueError("실행 방식이 없는 계획 검사의 ID를 빠짐없이 한 번씩 지정하세요")
+    for t in missing:
+        value = choices[t["id"]]
+        if value not in ("review", "full") or ("after_measure" in t and value != "full"):
+            raise ValueError(f'{t["id"]}의 실행 방식은 review 또는 full이며 실측 후 검사는 full이어야 합니다')
+    return {**design, "tests": [{**t, "execution": choices[t["id"]]} if t["id"] in choices else t
+                                for t in design["tests"]]}
 
 
 def checked_binding(binding, where: str) -> dict:

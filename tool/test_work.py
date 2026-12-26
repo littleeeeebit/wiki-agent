@@ -3,6 +3,7 @@
 import asyncio
 import json
 from pathlib import Path
+import shutil
 import threading
 from unittest.mock import Mock
 
@@ -121,6 +122,40 @@ def test_live_leaf_attachment_keeps_the_asking_session(repo, monkeypatch, name, 
     assert [e["kind"] for e in rest] == ["answered", "done", "tool"]
     assert {(e["session_id"], e["parent_id"]) for e in first + rest} == {(owner, main.id)}
     assert run.chat is main and web.post("/api/work/answer", json=body).status_code == 409
+
+
+def test_restart_during_leaf_keeps_progress_but_resumes_only_the_coordinator(repo, tmp_path, monkeypatch):  # noqa: F811
+    main = work.ChatSession(repo, model="opus", write=True)
+    main.session_id = "coordinator-thread"
+    work.remember(repo, "assistant", "Starting", session_id=main.session_id, model=main.model, provider="claude")
+    run = work.LeafRun(work.Run(main), repo, "fresh_debugger", "debug", write=True)
+
+    def provider(self, *_):
+        self.session_id = "disposable-thread"
+        yield Event("delta", "Working")
+        shutil.copytree(work.LOGS, tmp_path / "stream")
+        yield Event("done", "Finished", {"session_id": self.session_id, "tokens": {"in": 7}})
+
+    def check(path, run, text):
+        specs.note(run, "Checked")
+        shutil.copytree(work.LOGS, tmp_path / "gate")
+
+    monkeypatch.setattr(work.ChatSession, "_guarded", provider)
+    monkeypatch.setattr(specs, "check", check)
+    work.begin(repo, main, "start", lambda: None, run)
+    until(lambda: not work._turns)
+    assert run.done and not run.journal.file.exists()
+    for stage, text in (("stream", "Working"), ("gate", "Finished")):
+        monkeypatch.setattr(work, "LOGS", tmp_path / stage)
+        assert b"disposable-thread" not in next(work.LOGS.glob("*/*.pending")).read_bytes()
+        work.recover()
+        rows = work.recall(repo)
+        answer = rows[-1]
+        assert answer["interrupted"] and answer["text"] == text and answer["turn"] == run.turn
+        assert work.resumable(rows, "claude", main.model) == main.session_id
+        assert answer["leaf"] == run.leaf and "session_id" not in answer
+        if stage == "gate":
+            assert answer["tokens"] == {"in": 7} and answer["steps"][answer["answered"]]["text"] == "Checked"
 
 
 def test_stop_reaches_active_leaf_and_coordinator_is_restored(tmp_path, monkeypatch):

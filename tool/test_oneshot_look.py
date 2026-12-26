@@ -486,8 +486,10 @@ def test_a_child_the_watcher_finds_while_the_look_ends_is_still_killed():
     k32 = type("K32", (), {"OpenProcess": staticmethod(lambda access, inherit, pid: 10000 + pid),
                            "TerminateProcess": staticmethod(lambda h, code: killed.append(h)),
                            "CloseHandle": staticmethod(closed.append)})
-    proc = type("Proc", (), {"pid": 100, "poll": lambda self: 0})()
-    with patch.object(look, "parents", parents), patch.object(look, "_k32", k32), \
+    proc = type("Proc", (), {"pid": 100, "_handle": 10100, "poll": lambda self: 0})()
+    with patch.object(look.process_identity, "created", return_value=10), \
+         patch.object(look.process_identity, "identity", return_value={"parent": 100, "created": 20}), \
+         patch.object(look, "parents", parents), patch.object(look, "_k32", k32), \
          patch.object(look.process, "terminated", lambda job: None):
         tree = look.Tree(proc, None)
         assert entered.wait(5)
@@ -499,6 +501,25 @@ def test_a_child_the_watcher_finds_while_the_look_ends_is_still_killed():
         watcher[0].join(5)
     assert not reaping.is_alive() and not watcher[0].is_alive()
     assert tree.held == {} and killed == [10200] and closed == [10200]
+
+
+def test_watch_rejects_reused_parent_and_changed_child_pid(monkeypatch):
+    from types import SimpleNamespace
+
+    closed = []
+    # 2 predates the launcher, 4 predates its immediate parent, 5 changed parent after the snapshot.
+    snapshot = {2: 1, 3: 1, 4: 3, 5: 1, 6: 2, 7: 3, 8: 1}
+    times = {1: 10, 2: 5, 3: 20, 4: 15, 5: 20, 6: 30, 7: 30}
+    monkeypatch.setattr(look, "parents", lambda: snapshot)
+    monkeypatch.setattr(look, "_k32", SimpleNamespace(OpenProcess=lambda access, inherit, pid: pid,
+                                                     CloseHandle=closed.append), raising=False)
+    monkeypatch.setattr(look.process_identity, "created", times.get)
+    monkeypatch.setattr(look.process_identity, "identity", lambda pid, h: None if pid == 8 else
+                        {"parent": 9 if pid == 5 else snapshot[pid], "created": times[h]})
+    tree = SimpleNamespace(proc=SimpleNamespace(pid=1, _handle=1), held={}, lock=threading.Lock())
+    look.Tree.watch(tree)
+    assert set(tree.held) == {3, 7}
+    assert 6 not in closed and set(closed) == {2, 4, 5, 8}
 
 
 def test_a_stop_ends_the_wait_for_the_app(tmp_path):

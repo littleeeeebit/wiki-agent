@@ -20,6 +20,7 @@ import contextvars
 from pathlib import Path
 
 from .oneshot_names import named
+from .oneshot_profile import turn_stage
 
 # The design's item kinds that rest on a slice's own items: a flow uses its endpoints, a planned test names the
 # endpoint or module it checks, an outside call is made by its endpoint, an assumption explains a requirement. A
@@ -32,7 +33,7 @@ SCREEN = "screen"   # the lane's word for the screen lane, whose view shows the 
 SCREEN_STAGES = ("split", "board", "frontend", "r2", "build-front", "critique", "phone", "pc", "r3", "pr", "done")
 # The stage machine's fields a slice owns: written into its record while a slice's lane runs, never the run's.
 SLICE_FIELDS = frozenset({
-    "review_runner", "review_cases", "review_head",
+    "review_runner", "review_cases", "review_head", "review_upgrade",
     "stage", "working", "stopped", "inflight", "attempts", "attempts_seen", "escalated", "owner_note", "owner_watch", "turn_head", "sent_refusal",
     "last_diagnosis", "last_gate_failure", "safety_mitigation", "auto_research", "dev_ui", "last_build_retry", "defects_pending", "tests_head", "built_head", "contract", "cases", "runner", "runner_root", "runner_config",
     "gate", "smoke", "regression", "verify", "reviews", "review", "answers", "rulings", "conflicts", "refused", "replacing",
@@ -91,6 +92,25 @@ def current(spec: dict) -> dict:
     if not sid:
         return {}
     return find(spec, sid)
+
+
+def build_done(spec: dict, gate: str, assigned: set[str] | None = None) -> list[str]:
+    """Only direct assignments are build obligations. The design closure also includes dependencies."""
+    return [gate, *(f"{r['id']}: {r['text']}" for r in spec.get("requirements") or []
+                    if r.get("postconditions") and (assigned is None or r["id"] in assigned))]
+
+
+def report_items(spec: dict, row: dict) -> list[str] | None:
+    """None outside a slice build; an incomplete assignment cannot fall back to the product report."""
+    if turn_stage(row) != "build":
+        return None
+    gate = row.get("gate")
+    if isinstance(gate, dict):
+        gate = gate.get("command")
+    assigned = set(row.get("requirements") or [])
+    if not gate or not assigned or assigned - {r["id"] for r in spec.get("requirements") or []}:
+        return []
+    return build_done(spec, gate, assigned)
 
 
 def find(spec: dict, sid: str) -> dict:
@@ -495,7 +515,7 @@ def available_modules(slices):
     return available
 
 
-def _core_tests(design, slices, s, resting):
+def _core_tests(design, slices, sid, resting):
     """A shared module alone cannot own every downstream test. Keep existing pins as regressions."""
 
     available = available_modules(slices)
@@ -511,7 +531,7 @@ def _core_tests(design, slices, s, resting):
             if not owner:
                 continue  # Legacy plans without dependency edges keep their existing coverage.
             owners.add(owner)
-        if s["id"] in owners:
+        if sid in owners:
             resting.add(test["id"])
         else:
             resting.discard(test["id"])
@@ -550,8 +570,9 @@ def _closure(design: dict, by_id: dict, under: dict, s: dict, slices: list[dict]
     if "tests" in s:
         resting -= {t["id"] for t in design.get("tests", [])}
         resting.update(s["tests"])
-    elif "modules" in design and len(slices) > 1 and not s.get("resume_slice"):
-        _core_tests(design, slices, s, resting)
+    elif "modules" in design and len(slices) > 1:
+        # A fix inherits its target's tests, including pins that predate the current plan.
+        _core_tests(design, slices, s.get("slice") or s["id"], resting)
     if "modules" in design:
         resting.update(_core_calls(design, by_id, s, items | resting))
     return items, needs, resting

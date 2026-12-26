@@ -87,6 +87,7 @@ async def lifespan(application: FastAPI):
             update.rebuild_screen()
         # Recovery must run only after exclusive ownership is acquired: a
         # second server must never mark the first server's live loops stopped.
+        work.recover()
         resume = loop.recover()
         planning.recover()
         oneshot.recover()
@@ -849,10 +850,12 @@ def main() -> int:
             with os.fdopen(pipe, "rb") as parent:
                 while parent.read(4096):
                     pass
+            print(f"Desktop pipe closed at {time.time()}", flush=True)
             server.should_exit = True
 
         threading.Thread(target=watch, daemon=True).start()
 
     print(f"http://{args.host}:{args.port}/  — 끄려면 Ctrl+C", flush=True)
     server.run()
+    print(f"Server stopped at {time.time()}", flush=True)
     return 0

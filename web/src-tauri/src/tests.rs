@@ -79,3 +79,17 @@ fn prepared_version_reads_preserve_the_native_cache_offline() {
     std::fs::remove_file(data.join("raw")).unwrap();
     std::fs::remove_dir(data).unwrap();
 }
+
+#[test]
+fn sidecar_logs_survive_relaunch_and_rotate() {
+    let dir = std::env::temp_dir().join(format!("wiki-log-test-{}", std::process::id()));
+    std::fs::create_dir(&dir).unwrap();
+    let path = dir.join("main.err.log");
+    server_log(&path).unwrap().write_all(b"before").unwrap();
+    server_log(&path).unwrap().write_all(b" after").unwrap();
+    assert_eq!(std::fs::read(&path).unwrap(), b"before after");
+    server_log(&path).unwrap().write_all(&vec![0; 2_000_000]).unwrap();
+    assert_eq!(server_log(&path).unwrap().metadata().unwrap().len(), 0);
+    assert_eq!(std::fs::metadata(dir.join("main.err.log.1")).unwrap().len(), 2_000_012);
+    std::fs::remove_dir_all(dir).unwrap();
+}

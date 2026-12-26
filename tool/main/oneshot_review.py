@@ -794,7 +794,13 @@ def to_build(repo: str, o: dict, reviews: list[dict], found: dict, **fields):
     spec = oneshot_spec.saved(repo, oneshot={"stage": "build", "reviews": reviews, "attempts": 0, "working": "build",
                                              "fix": "review", "later": later_of(o, found), **fields})
     text = oneshot_answers.composed(fixing(spec, found), replacing(repo, spec["oneshot"], found))
-    return lambda: oneshot_build.send(repo, "build", text)
+
+    def repair():
+        if oneshot_build.owner().upgrade_review(spec):
+            return True  # the design worker has reserved the tree
+        return oneshot_build.send(repo, "build", text)
+
+    return repair
 
 
 def replacing(repo: str, o: dict, found: dict) -> dict:

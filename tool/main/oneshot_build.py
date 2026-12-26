@@ -702,8 +702,15 @@ def tests_text(spec: dict) -> str:
                  "the complete suite including every review case. Select only the execution=review cases and "
                  "merged review regressions for review_command with identical JUnit classname, name and file. "
                  "Run real local production logic without live calls, secrets, GPU jobs, packaging or staging. "
+                 "Drive selection from per-test declarations or a pinned manifest. Reject missing, conflicting "
+                 "or duplicate entries. Do not hard-code a case count, ID list or machine path in the runner. "
                  "Pin the selectors, scripts and configuration for both commands in config. Merged review cases: "
                  + json.dumps(review_regression(spec), ensure_ascii=False))
+    if (o := spec["oneshot"]).get("review_upgrade"):
+        text += ("\nThis is an existing implementation. Add only the review selector. Keep all contract tests, "
+                 "case identities, root and the entire full gate unchanged. Only edit runner configuration or "
+                 "add new config files. Do not change product code or commit. Existing runner and pins: "
+                 + json.dumps({k: o.get(k) for k in ("runner", "runner_root", "gate", "contract", "runner_config")}, ensure_ascii=False))
     if fake_fix := spec["oneshot"].get("fake_fix"):
         text = oneshot_fake.tests_prompt(fake_fix) + text
     if handoff := spec.get("maintenance_handoff"):
@@ -751,7 +758,9 @@ def begin(repo: str) -> None:
     """After R1's approval: the tests-first turn."""
 
     if not stopped_for_kind(repo):
-        send(repo, "tests", tests_text(oneshot_spec.spec_of(repo)))
+        spec = oneshot_spec.spec_of(repo)
+        if not owner().upgrade_review(spec):
+            send(repo, "tests", tests_text(spec))
 
 
 def _verification_pending(spec: dict) -> str:
@@ -778,6 +787,8 @@ def resume(repo: str, *, maintenance: str = "") -> None:
     stage = turn_stage(spec["oneshot"])
     if not maintenance and (candidate := _verification_pending(spec)):
         return send(repo, stage, "", verify_head=candidate)
+    if not maintenance and owner().upgrade_review(spec):
+        return
     if maintenance:
         # Keep this handoff local to the turn and preserve any review refusal attached to its text.
         spec = {**spec, "maintenance_handoff": maintenance}
@@ -1587,15 +1598,15 @@ def _fake_fix_after_fields(o: dict) -> dict:
 
 
 def _save_tested_contract(spec: dict, o: dict, runner: dict, gate: str, tests_head: str, pins: list) -> None:
-    scenarios = [f"{r['id']}: {r['text']}" for r in spec.get("requirements") or [] if r.get("postconditions")]
-    oneshot_spec.saved(spec["repo"], done=spec.get("done") if o.get("retell_to") == "build-front" else [gate, *scenarios],   # R2's screens stay
+    keep_screens = o.get("retell_to") == "build-front" or o.get("screen")
+    oneshot_spec.saved(spec["repo"], **({} if keep_screens else {"done": oneshot_slice.build_done(spec, gate)}),
                        # the record is version 2's now, whatever version the run started at
                        oneshot={"version": max(o.get("version", 1), 2), "stage": o.get("retell_to") or "build",
                                 "retell_to": None, "fixture_from": None, "fixture_work": None, "tests_head": tests_head,
                                 "contract": runner["contract"] + runner["config"], "runner_config": runner["config"],
                                 "runner": runner["command"], "runner_root": runner["root"], "gate": gate, "cases": pins,
                                 "review_runner": runner["review_command"], "review_cases": review_cases(spec, pins),
-                                "review_head": None, **({"fix": None} if o.get("fix") == "verify" else {}),
+                                "review_head": None, "review_upgrade": None, **({"fix": None} if o.get("fix") == "verify" else {}),
                                 "attempts": 0, "working": None, **_fake_fix_after_fields(o)})
 
 
@@ -1613,6 +1624,23 @@ def _test_reports(path, run, spec, runner, again):
     return pins, ""
 
 
+def _check_upgrade(path, o, runner, gate, moved):
+    if not o.get("review_upgrade"):
+        return
+    base = o["review_upgrade"]
+    config = set(o.get("runner_config") or [])
+    if (runner["command"] != o["runner"] or gate != o["gate"] or runner["root"] != o.get("runner_root", "")
+            or set(runner["contract"]) != set(o["contract"]) - config or not config <= set(runner["config"])):
+        raise ProtocolRefusal("리뷰 검사 추가 시 기존 전체 명령, 기준 경로와 계약 파일을 유지하세요")
+    if set(moved) - set(runner["config"]):
+        raise ProtocolRefusal("기존 실행 설정과 새 리뷰 실행 설정만 변경할 수 있습니다")
+    # A product source file cannot become editable by adding its path to config.
+    if new := set(moved) - config:
+        existing = specs.sh(["git", "--literal-pathspecs", "ls-tree", "-rz", "--name-only", base, "--", *sorted(new)], path)
+        if existing.returncode or existing.stdout:
+            raise ProtocolRefusal("기존 소스 파일을 새 리뷰 실행 설정으로 바꿀 수 없습니다")
+
+
 def tested(path: Path, run, spec: dict, final: str = "") -> str:
     """The turn names its test command and files, and every planned test fails in that command's JUnit report
     because the application is not there yet: then the server writes the command into the adapter as the gate,
@@ -1625,7 +1653,7 @@ def tested(path: Path, run, spec: dict, final: str = "") -> str:
         return why
     from . import oneshot_stuck
     fixture_from = o.get("fixture_from") or oneshot_stuck.approved_fixture_transition(spec, replay=True)
-    base = fixture_from or anchor
+    base = fixture_from or o.get("review_upgrade") or anchor
     names = moved = _real_changed(path, base)
     if fixture_from:
         names, runner = fixture_runner(path, spec, o, base, moved)
@@ -1634,6 +1662,8 @@ def tested(path: Path, run, spec: dict, final: str = "") -> str:
     else:
         runner = declared(path, final, shape(o), tools(o), allow_empty_contract=not planned(spec))
     check_assignment(spec, runner)
+    gate = o["gate"] if fixture_from else " && ".join([runner["command"].replace("{report}", REPORT), *runner["after"]])
+    _check_upgrade(path, o, runner, gate, moved)
     again = repin or _restored_premerged_base(path, spec, anchor, moved, runner)
     if repin:   # only the contract is committed here: the build's own changes stay for the build turn after
         names = [n for n in names if n in runner["contract"] + runner["config"]]
@@ -1652,11 +1682,10 @@ def tested(path: Path, run, spec: dict, final: str = "") -> str:
     if outside := sorted({source(path, c[2], runner["root"]) for c in pins if c[2]}
                          - set(runner["contract"])):
         return "계획 테스트 사례가 `contract` 에 없는 파일에서 나왔다 — " + ", ".join(outside[:10])
-    if fixture_from and set(pins) != {tuple(c) for c in o["cases"]}:
-        return "픽스처 교정 뒤 고정 검사 목록이 달라졌습니다"
+    if (fixture_from or o.get("review_upgrade")) and set(pins) != {tuple(c) for c in o["cases"]}:
+        return "픽스처 교정 뒤 고정 검사 목록이 달라졌습니다" if fixture_from else "리뷰 검사 추가 뒤 고정 검사 목록이 달라졌습니다"
     if (snapshot(path, moved), head(path), _real_changed(path, base)) != before:
         return "계획 테스트를 돌리는 동안 작업트리가 바뀌었다"
-    gate = o["gate"] if fixture_from else " && ".join([runner["command"].replace("{report}", REPORT), *runner["after"]])
     adapter = path / ".wiki" / "adapter.toml"
     try:   # every table but `[slots]` is kept as written; one that is there but unreadable is never replaced
         old = adapter.read_bytes().decode("utf-8") if adapter.exists() else ""   # its line endings as they are
@@ -3428,9 +3457,13 @@ def probe(path: Path, run, spec: dict) -> dict:
     unavailable = set()
     found = junit(path, run, spec, o["runner"], unavailable=unavailable)
     due = deferred(o)
+    after_measure = {}
     failed, missing = [], []
     for test in planned(spec):
         pins = [case for case in o["cases"] if named(test["test_name"], case[1])]
+        for pin in pins:
+            if tuple(pin) in due:
+                after_measure[test["id"]] = due[tuple(pin)]
         if not pins or green(pins, found, due):
             failed.append(test["id"])
             if any(case[1] in unavailable for case in pins):
@@ -3443,6 +3476,6 @@ def probe(path: Path, run, spec: dict) -> dict:
     dirty = bool(specs.dirty(path))
     return {"head": head(path), "pin": o["tests_head"], "slice": o.get("active_slice"),
             "cases": len(o["cases"]), "failed": failed, "unavailable": missing, "measurement_ready": plan,
-            "dirty": dirty,
+            "dirty": dirty, "after_measure": after_measure,
             "allocation": allocation(o["design"], o.get("slices") or []),
             "future_modules": oneshot_preflight.future_modules(o)}
