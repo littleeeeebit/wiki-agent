@@ -799,14 +799,28 @@ def test_fix_and_measurement_repairs_use_their_own_gate_and_shared_requirements(
     assert oneshot_build.reported(missing, fenced("done-report", [{"item": "repair", "pass": True}]))
 
 
-def test_repinning_a_slice_preserves_the_screen_report(sliced):
-    oneshot_spec.saved("budget", done=["screen"], oneshot={"stage": "build-front", "screen": {"branch": "ui"}})
+@pytest.mark.parametrize("screen", [False, True])
+def test_pinning_and_repinning_a_slice_preserve_existing_done(sliced, screen):
+    state = {"stage": "build-front", "screen": {"branch": "ui"}} if screen else {}
+    oneshot_spec.saved("budget", done=["approved"], oneshot=state)
     runner = dict(contract=[], config=[], command="run", root=".", review_command="")
     with oneshot_slice.at("S1"):
-        lane = oneshot_spec.spec_of("budget")
-        oneshot_build._save_tested_contract(lane, lane["oneshot"], runner, "new gate", "pin", [])
-        assert oneshot_spec.spec_of("budget")["done"] == ["new gate", f"R1: {REQS[0]['text']}"]
-    assert spec()["done"] == ["screen"]
+        for gate in ("first gate", "new gate"):
+            lane = oneshot_spec.saved("budget", oneshot={"stage": "tests"})
+            oneshot_build._save_tested_contract(lane, lane["oneshot"], runner, gate, "pin", [])
+            assert oneshot_spec.spec_of("budget")["done"] == [gate, f"R1: {REQS[0]['text']}"]
+            assert spec()["done"] == ["approved"]
+
+
+def test_parallel_slice_pins_initialize_the_product_conditions_only_once(sliced):
+    runner = dict(contract=[], config=[], command="run", root=".", review_command="")
+    lanes = [oneshot_spec.lane_view(spec(), sid) for sid in ("S2", "S3")]
+    for lane in lanes:
+        o = lane["oneshot"]
+        with oneshot_slice.at(o["active_slice"]) as sid:
+            oneshot_build._save_tested_contract(lane, o, runner, f"run {sid}", "pin", [])
+            assert oneshot_spec.spec_of("budget")["done"] == [f"run {sid}", f"R2: {REQS[1]['text']}"]
+    assert spec()["done"] == ["run S2", *(f"{r['id']}: {r['text']}" for r in REQS)]
 
 
 def test_the_measurement_plan_is_judged_for_the_active_slice(sliced):

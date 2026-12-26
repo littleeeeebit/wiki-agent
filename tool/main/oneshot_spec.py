@@ -146,6 +146,9 @@ def saved(repo: str, **fields) -> dict:
         is_slice = bool(sid and sid != oneshot_slice.SCREEN and oneshot_slice.find(spec, sid))
         rest = changes
         if is_slice:
+            # Only the first pin initializes product conditions. A parallel lane may have read an empty list.
+            if spec.get("done"):
+                fields.pop("done", None)
             mine, rest = oneshot_slice.split(changes)
             if "built_head" in mine:
                 mine["head"] = mine.pop("built_head")
