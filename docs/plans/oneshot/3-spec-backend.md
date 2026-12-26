@@ -318,6 +318,20 @@ review report against the full report at the tests commit and records
 run exactly once. Full-only cases may be absent or explicitly skipped.
 Only the full command goes into the adapter.
 
+For a legacy run with pinned tests, resuming a clean backend build or
+starting a review repair lets the design model classify the active slice's
+unassigned tests. The model can return only test IDs and execution modes.
+Measurement-bound tests stay full. Existing edits, queued owner instructions
+and measurement repairs take precedence. The run keeps its original version
+because other slices can still have older contracts. A later slice classifies
+its own tests before its first tests turn.
+
+When the classification requires a review command, the tests turn can
+change runner configuration and add selector files. It must preserve the
+full gate, existing test files and all pinned case identities. The server
+compares both reports before accepting the selector. The build then resumes
+with any outstanding review refusal.
+
 ### Implementation
 
 The build turn (`oneshot-build.md`) names the pinned files and the checks.
