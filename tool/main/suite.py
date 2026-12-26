@@ -19,7 +19,7 @@ def records(file: Path, root: Path) -> list[dict]:
     if file.is_symlink() or not file.resolve().is_relative_to(root.resolve()):
         return []
     try:
-        with file.open(encoding="utf-8") as stream:
+        with file.open("rb") as stream:
             lines = deque(stream, maxlen=work.MAX_REPLAY)
     except OSError:
         return []
@@ -40,6 +40,8 @@ def entry(kind: str, target: str, row: dict, ordinal: int, prompt: dict | None =
         f"{kind}:{target}:{ordinal}:{row.get('ts')}:{row.get('text')}".encode("utf-8")).hexdigest()
     stopped = row.get("cancelled") or row.get("error") in ("사람이 멈춤", "멈췄다")
     status = "stopped" if stopped else "failed" if row.get("error") else "completed"
+    if row.get("interrupted"):
+        status = "interrupted"
     return {"id": str(key), "kind": kind, "target": target, "task": spec["id"] if spec else None,
             "path": spec.get("worktree") if spec else row.get("path"),
             "pr": (spec.get("pr") or {}).get("number") if spec else None,

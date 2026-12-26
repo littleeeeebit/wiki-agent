@@ -12,7 +12,6 @@ reloaded window reattaches and a closed tab stops nothing.
 
 from __future__ import annotations
 
-import json
 import re
 import subprocess
 import tempfile
@@ -37,7 +36,7 @@ from workspace import checkout, remove, worktrees
 
 # One lock with the wiki query's. A project switch reads every hold and
 # changes the project under it, so a hold can never land in between.
-from . import chat_attachments, decisions, memory, omm_header, query, runtime
+from . import chat_attachments, decisions, memory, omm_header, query, runtime, work_journal
 from .query import (NO_MODEL, _lock, checked_cell, current_repo, hold, keep, project, remember_model, resumable,
                     sse, streaming, work_model)
 
@@ -297,16 +296,7 @@ def recall(path: Path, limit: int = MAX_REPLAY) -> list[dict]:
     them). Rows of a removed worktree that had the same name are left out by path."""
 
     file = record(path)
-    if not file.exists():
-        return []
-    rows = []
-    for line in file.read_text(encoding="utf-8").splitlines():
-        try:
-            row = json.loads(line)
-        except json.JSONDecodeError:
-            continue
-        if row.get("path") == str(path):
-            rows.append(row)
+    rows = [row for row in memory.rows(file) if row.get("path") == str(path)]
     return memory.since_clear(rows)[-limit:]
 
 
@@ -404,7 +394,7 @@ def halt_all(path: str, repo: Path) -> None:
     from . import loop, specs  # both import this module
 
     with _lock:
-        _queued.pop(path, None)
+        _drop_order(path)
     spec = specs.owner(Path(path))
     if spec and loop.LOOPING.fullmatch(spec["state"]):
         loop.halt_loop(repo.name, spec["id"])
@@ -518,7 +508,7 @@ def forget(path: Path) -> None:
         for key in [k for k in _runs if _same_or_under(k, path)]:
             _runs.pop(key, None)
         for key in [k for k in _queued if _same_or_under(k, path)]:
-            _queued.pop(key, None)
+            _drop_order(key)
     first_error = None
     for chat in chats:
         try:
@@ -545,6 +535,7 @@ def drop_sessions(path: Path, *, include_query: bool = False) -> None:
 
 class Order(BaseModel):
     _repo: Path | None = PrivateAttr(default=None)
+    _journal: work_journal.Journal | None = PrivateAttr(default=None)
     path: str
     text: str = ""
     model: str = ""
@@ -746,7 +737,7 @@ def reset(body: Clearing) -> dict:
         with _lock:
             chat = _sessions.pop(body.path, None)
             _runs.pop(body.path, None)
-            _queued.pop(body.path, None)
+            _drop_order(body.path)
         chat_attachments.clear_work(repo, path)
         rows = memory.clear(record(path), lambda r: r.get("path") == str(path),
                             {"ts": time.time(), "role": "context", "text": memory.CLEARED, "path": str(path)},
@@ -790,6 +781,7 @@ class Run:
         self.diff_base: str | None = None
         self.report_at: dict | None = None
         self.routed = False
+        self.journal: work_journal.Journal | None = None
 
     def reply(self, text):
         return self.chat.say(text, self.halt)
@@ -802,7 +794,10 @@ class Run:
         if payload.get("kind") == "error" or (payload.get("meta") or {}).get("error"):
             errorlog.record("agent", payload.get("text", "Failed turn"), turn=self.turn, session=self.session_id)
         with self.wake:
-            self.events.append({**payload, "seq": len(self.events), "turn": self.turn, "ts": time.time()})
+            event = {**payload, "seq": len(self.events), "turn": self.turn, "ts": time.time()}
+            if self.journal:
+                self.journal.event(event, self.chat)
+            self.events.append(event)
             self.wake.notify_all()
         meta = payload.get("meta") or {}
         if payload["kind"] == "approval" and not meta.get("by"):
@@ -953,6 +948,33 @@ def _outgoing_text(chat, path: Path, text: str, events, decide: bool) -> str:
     return omm_header.attach_due(chat, path, text) if events is None and not decide else text
 
 
+def _record_answer(path: Path, run: Run, final: str, failed: str, veil: Veil, meta: dict) -> None:
+    # A partial answer is for display only. It must never drive a handoff or a check.
+    interrupted = runtime.stopping.is_set() and run.halt.is_set()
+    if interrupted:
+        failed = "서버가 종료되어 작업이 중단됐습니다. 이어가기 전에 실행 결과를 확인하세요."
+    with run.wake:
+        if not final and failed:
+            final = work_journal.partial(run.events)
+        details = _details(run.events)
+    remember(path, "assistant", masked(final, veil.hide), error=masked(failed, veil.hide), **details,
+             turn=run.turn, cell=run.chat.id, started_at=run.started_at, cancelled=run.halt.is_set() and not interrupted,
+             **({"interrupted": True} if interrupted else {}),
+             provider=deepseek.of(run.chat), diff_base=run.diff_base, **veil.meta(meta))
+    if run.journal:
+        run.journal.discard()
+
+
+def _details(events: list[dict]) -> dict:
+    # The gate's steps belong after the answer, including on restart.
+    at = next((i for i, e in enumerate(events) if e["kind"] == "done"), None)
+    return {"steps": steps(events), **({"answered": len(steps(events[:at + 1]))} if at is not None else {})}
+
+
+def recover() -> None:
+    work_journal.recover(LOGS, _details)
+
+
 def run_turn(path: Path, run: Run, text: str, release, decide: bool = False, replay: str | None = None) -> None:
     """One turn, to its end, whoever is watching. The hold and the record are
     let go here, so a turn nobody watched is still on record.
@@ -986,7 +1008,7 @@ def run_turn(path: Path, run: Run, text: str, release, decide: bool = False, rep
                 events = ()
             else:
                 text = sent
-                remember(path, "user", text, provider=deepseek.of(chat))
+                remember(path, "user", text, turn=run.turn, provider=deepseek.of(chat))
         else:
             text = _prepare_mid_session(specs, path, run, text)
         text = _outgoing_text(chat, path, text, events, decide)
@@ -1023,16 +1045,8 @@ def run_turn(path: Path, run: Run, text: str, release, decide: bool = False, rep
         run.put({"kind": "error", "text": failed, "meta": {}, "session_id": chat.id, "parent_id": None})
     finally:
         try:
-            with run.wake:
-                made = steps(run.events)
-                # Where the answer stood among the steps: what came after it —
-                # the gate — is shown after it, in the record too.
-                at = next((i for i, e in enumerate(run.events) if e["kind"] == "done"), None)
-                answered = {} if at is None else {"answered": len(steps(run.events[:at + 1]))}
             meta = _recorded_meta(meta, chat, failed)
-            remember(path, "assistant", masked(final, hide), error=masked(failed, hide), steps=made,
-                     turn=run.turn, cell=chat.id, started_at=run.started_at, cancelled=run.halt.is_set(),
-                     provider=deepseek.of(chat), diff_base=run.diff_base, **answered, **veil.meta(meta))
+            _record_answer(path, run, final, failed, veil, meta)
             _record_turn_usage(specs, path, run, meta, deepseek.of(chat), failed, replay)
             if REFUSED.search(failed):
                 remember(path, "context", "안전 거절 — 다음 턴은 새 대화로 시작한다",
@@ -1040,6 +1054,8 @@ def run_turn(path: Path, run: Run, text: str, release, decide: bool = False, rep
         except Exception as exc:
             # Transcript publication is not the execution boundary. A lost
             # record must not skip an already accepted review/plan handoff.
+            if run.journal:
+                run.journal.close()
             errorlog.record("work-record", exc, turn=run.turn, path=str(path))
         finally:
             from . import oneshot_needs   # a failed, stopped or person's turn: its history checked while it holds the tree
@@ -1080,34 +1096,49 @@ def restate(path: Path, run: Run) -> None:
         omm_header.mark_due(run.chat)
 
 
+def _drop_order(key: str) -> Order | None:
+    order = _queued.pop(key, None)
+    if order and order._journal:
+        order._journal.discard()
+    return order
+
+
 def dispatch(path: Path, ended: Run) -> None:
     """The instruction that waited for this worktree, once `ended` let it go
     and after any turn the server started then — the plan row's. Taken
     meanwhile — that turn, a person's — it waits for that turn's end. A
     stopped run drops it: a stop is not "go on"."""
 
+    if runtime.stopping.is_set():
+        return
     taken = any([released(path) for released in RELEASED])   # a hook that took the tree's next turn: the queue waits
     key = str(path)
     with _lock:   # the tree's latest turn stopped: the order drops, whichever turn's dispatcher gets here
         stopped = ended.halt.is_set() or ((latest := _runs.get(key)) is not None and latest.halt.is_set())
         if key not in _queued or (not stopped and (taken or key in _busy or any(wait(path) for wait in WAITS))):
             return
+        if stopped:
+            _drop_order(key)
+            return
         order = _queued.pop(key)
-        if not stopped:
-            release = hold(_busy, _lock, key, "", kind="turn")
-    if stopped:
-        return
+        release = hold(_busy, _lock, key, "", kind="turn")
     try:
         chat = session(path, order.model, order.effort, order.fast, None, order._repo)
-        begin(path, chat, order.text, release, Run(chat, person=True))   # a queued order is a person's
+        run = Run(chat, person=True)
+        if order._journal:
+            run.turn = order._journal.file.stem
+        begin(path, chat, order.text, release, run)
     except Exception as exc:
         # Nobody's request is waiting on this thread: the failure and the
         # instruction itself go on record, and screens read it again.
         release()
         errorlog.record("work-queue", exc, path=key, turn=ended.turn)
         remember(path, "assistant", "", error=f"기다리던 지시를 보내지 못했다 — {type(exc).__name__}: {exc}"
-                                                f"\n지시: {order.text}", provider=deepseek.provider(order.model))
+                                                f"\n지시: {order.text}", provider=deepseek.provider(order.model),
+                 **({"turn": order._journal.file.stem} if order._journal else {}))
         feed.put({"kind": "turn", "path": key, "turn": "", "session_id": ""})
+    if order._journal:
+        order._journal.discard()
 
 
 def attached(path: str) -> Run:
@@ -1184,6 +1215,8 @@ def begin(path: Path, chat: ChatSession, text: str, release, run: Run | None = N
     thread = None
     try:
         thread = threading.Thread(target=execute, daemon=True)
+        run.journal = work_journal.Journal(record(path), path, run.turn, cell=chat.id, provider=deepseek.of(chat),
+                                           diff_base=run.diff_base)
         if not decide and replay is None:
             remember(path, "user", text, turn=run.turn, provider=deepseek.of(chat), **({"person": True} if run.person else {}))
         with _lock:
@@ -1199,6 +1232,8 @@ def begin(path: Path, chat: ChatSession, text: str, release, run: Run | None = N
         # and a screen that attaches never sees its stream close.
         run.put({"kind": "error", "text": f"턴을 시작하지 못했다 — {type(exc).__name__}: {exc}", "meta": {},
                  "session_id": chat.id, "parent_id": None})
+        if run.journal:
+            run.journal.close()
         run.finish()
         raise
     # A turn the server started — the plan row's, a loop's — reaches a screen
@@ -1236,6 +1271,9 @@ def stop(body: Stop) -> dict:
         raise HTTPException(409, "지금 도는 턴이 아니다")
     if not run.done:
         run.halt.set()   # first: no process, save or follow-up turn starts after this
+        with _lock:
+            if _runs.get(body.path) is run:
+                _drop_order(body.path)
         with run.saving:   # and a save already past its stop check lands before the Stop answers
             run.chat.stop(run.halt)   # only this turn's process, not the next one's
     return {"ok": True}
@@ -1279,6 +1317,8 @@ def queue(body: Queued) -> dict:
     run = attached(body.path)
     body._repo = repo
     body.text = text
+    path = Path(body.path)
+    log = run.journal.log if run.journal else record(path)
     # Under the run's lock: `finish` takes it too, so an instruction taken
     # here is one `dispatch`, after the finish, finds.
     with run.wake:
@@ -1289,6 +1329,9 @@ def queue(body: Queued) -> dict:
                 raise HTTPException(409, "기다리는 지시가 이미 있다. 그것을 취소하고 다시 보내라")
             stopped = run.halt.is_set() or runtime.stopping.is_set() or _runs.get(body.path) is not run
             if not stopped:
+                body._journal = work_journal.Journal(log, path, uuid.uuid4().hex,
+                                                     queued=masked(text, getattr(run.chat, "hide", None)))
+                body._journal.close()
                 _queued[body.path] = body
         if stopped:
             raise HTTPException(409, "턴이 멈췄습니다")
@@ -1302,7 +1345,7 @@ def unqueue(body: Where) -> dict:
     yes would hide a turn that is running."""
 
     with _lock:
-        order = _queued.pop(body.path, None)
+        order = _drop_order(body.path)
     if order is None:
         raise HTTPException(409, "기다리는 지시가 없다 — 이미 보냈거나 멈춤으로 버려졌다")
     feed.put({"kind": "work-state", "path": body.path})

@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import itertools
 import json
+import os
 import re
 import threading
 import time
@@ -45,10 +46,33 @@ def since_clear(rows: list[dict]) -> list[dict]:
     return rows[last + 1:]
 
 
+def rows(file: Path):
+    """A torn UTF-8 line does not make the rest of a transcript unreadable."""
+    if not file.exists():
+        return
+    with file.open("rb") as stream:
+        for line in stream:
+            try:
+                row = json.loads(line)
+            except ValueError:
+                continue
+            if isinstance(row, dict):
+                yield row
+
+
 def append(file: Path, row: dict) -> None:
     file.parent.mkdir(parents=True, exist_ok=True)
-    with _writing, file.open("a", encoding="utf-8", newline="\n") as fh:
-        fh.write(json.dumps(row, ensure_ascii=False) + "\n")
+    data = (json.dumps(row, ensure_ascii=False) + "\n").encode("utf-8")
+    with _writing, file.open("ab+") as fh:
+        # A cut final write must not swallow the next valid row on replay.
+        if fh.tell():
+            fh.seek(-1, os.SEEK_END)
+            if fh.read(1) != b"\n":
+                data = b"\n" + data
+        fh.write(data)
+        if row.get("turn"):
+            fh.flush()
+            os.fsync(fh.fileno())
 
 
 def clear(file: Path, owns: Callable[[dict], bool], marker: dict, delete: bool) -> list[dict]:
@@ -59,12 +83,12 @@ def clear(file: Path, owns: Callable[[dict], bool], marker: dict, delete: bool) 
     another conversation or an earlier one stays."""
 
     with _writing:
-        lines = file.read_text(encoding="utf-8").splitlines() if file.exists() else []
+        lines = file.read_bytes().splitlines() if file.exists() else []
         mine = []
         for i, line in enumerate(lines):
             try:
                 row = json.loads(line)
-            except json.JSONDecodeError:
+            except ValueError:
                 continue
             if isinstance(row, dict) and owns(row):
                 if cleared(row):
@@ -73,10 +97,10 @@ def clear(file: Path, owns: Callable[[dict], bool], marker: dict, delete: bool) 
                     mine.append((i, row))
         doomed = {i for i, _ in mine} if delete else set()
         kept = [line for i, line in enumerate(lines) if i not in doomed]
-        kept.append(json.dumps(marker, ensure_ascii=False))
+        kept.append(json.dumps(marker, ensure_ascii=False).encode("utf-8"))
         file.parent.mkdir(parents=True, exist_ok=True)
         temporary = file.with_suffix(".tmp")
-        temporary.write_text("".join(f"{line}\n" for line in kept), encoding="utf-8", newline="\n")
+        temporary.write_bytes(b"\n".join(kept) + b"\n")
         swap(temporary, file)
     return [row for _, row in mine]
 

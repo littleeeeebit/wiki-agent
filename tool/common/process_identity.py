@@ -46,15 +46,23 @@ def parents() -> dict[int, int]:
     return found
 
 
-def _described(k, w, handle, pid: int, tree: dict[int, int] | None = None) -> dict | None:
+def created(handle) -> int | None:
+    """Creation time of a pinned process, even after the launcher has exited."""
+    k, w = _kernel()
     times = [w.FILETIME() for _ in range(4)]
+    if k.GetProcessTimes(int(handle), *[ctypes.byref(t) for t in times]):
+        return times[0].dwHighDateTime << 32 | times[0].dwLowDateTime
+    return None
+
+
+def _described(k, w, handle, pid: int, tree: dict[int, int] | None = None) -> dict | None:
+    born = created(handle)
     image, size, code = ctypes.create_unicode_buffer(32768), w.DWORD(32768), w.DWORD()
-    if not k.GetProcessTimes(handle, *[ctypes.byref(t) for t in times]) \
+    if born is None \
             or not k.QueryFullProcessImageNameW(handle, 0, image, ctypes.byref(size)) \
             or not k.GetExitCodeProcess(handle, ctypes.byref(code)) or code.value != 259:   # STILL_ACTIVE
         return None
-    created = times[0].dwHighDateTime << 32 | times[0].dwLowDateTime
-    return {"pid": pid, "created": created, "exe": os.path.normcase(image.value),
+    return {"pid": pid, "created": born, "exe": os.path.normcase(image.value),
             "parent": (parents() if tree is None else tree).get(pid, 0)}
 
 

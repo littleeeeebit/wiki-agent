@@ -403,11 +403,7 @@ def recall(cid: str, legacy: bool = False, include_context: bool = False, whole:
     if not path.exists():
         return []
     rows, owner = [], str(repo or current_repo())   # once: resolved per row, it was most of a read of a long log
-    for line in path.read_text(encoding="utf-8").splitlines():
-        try:
-            row = json.loads(line)
-        except json.JSONDecodeError:
-            continue
+    for row in memory.rows(path):
         if (not row.get("repo")) if legacy else row.get("repo") == owner:
             rows.append(row)
     rows = memory.since_clear(rows)
