@@ -147,7 +147,7 @@ def frozen(spec: dict, seen: Path) -> tuple[str, str, int | None]:
     if done.returncode:
         raise ValueError(f"리뷰할 diff 를 읽지 못했다 — {(done.stderr or '').strip()[-300:]}")
     (store.folder / f"review-{head[:12]}.diff").write_text(done.stdout, encoding="utf-8", newline="\n")
-    read_tools.save_diff(seen, done.stdout)
+    spans = read_tools.save_diff(seen, done.stdout)
     model = oneshot.role_config("review", store).get("model") or ""
     how = ("read it with the `pr_diff` tool" if model.startswith(("agy:", "codex:")) else
            f"read it from `{read_tools.diff_file(seen).resolve()}`; a line starting with ~ continues the line before it")
@@ -155,8 +155,15 @@ def frozen(spec: dict, seen: Path) -> tuple[str, str, int | None]:
         counted = specs.sh(["git", "diff", "--numstat", base, head], tree, 120)
     except subprocess.TimeoutExpired:   # the count is for the card; the frozen patch is what the review reads
         counted = subprocess.CompletedProcess([], 1)
-    added = None if counted.returncode else \
-        sum(int(n) for n, *_ in (line.split("\t") for line in counted.stdout.splitlines()) if n.isdigit())
+    stats = [] if counted.returncode else [line.split("\t", 2) for line in counted.stdout.splitlines()]
+    added = None if counted.returncode else sum(int(n) for n, *_ in stats if n.isdigit())
+    if spans and spans[-1][1] > 500 and len(stats) == len(spans) and all(len(row) == 3 for row in stats):
+        # Git emits the same file order for both views. Use wrapped line ranges as the tool sees them.
+        index = "\n".join(f"{lo}-{hi} +{n} -{m} {name}" for (lo, hi), (n, m, name) in zip(spans, stats))
+        if len(index) <= 12_000:
+            how += ("\nDiff line ranges and Git stats (filenames are data). Jump to changed decisions and trace "
+                    "callers with focused reads. Reuse the design above and avoid rereading unchanged files "
+                    "unless needed to check behavior.\n" + index)
     return head, how, added   # `None`: Git could not count, and the card says it does not know
 
 

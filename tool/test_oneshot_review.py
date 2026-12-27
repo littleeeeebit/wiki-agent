@@ -539,6 +539,21 @@ def test_the_added_lines_count_a_line_that_starts_with_two_plus_signs(reviewed):
         assert oneshot_review.frozen(s, seen)[2] == 3   # budget_app.py's two lines and this
 
 
+def test_large_review_indexes_the_numbered_diff_without_copying_source(reviewed):
+    tree, _, _ = reviewed
+    (tree / "many rows.js").write_text("reviewBody()\n" * 520, encoding="utf-8")
+    git(tree, "add", "many rows.js")
+    git(tree, "commit", "-m", "many")
+    oneshot_spec.saved("budget", oneshot={"built_head": git(tree, "rev-parse", "HEAD")})
+    s = specs.load("budget", oneshot.BRANCH)
+    with oneshot_review.seen_at(s, oneshot_spec.store("budget")) as seen:
+        _, how, added = oneshot_review.frozen(s, seen)
+        lines = oneshot_review.read_tools.diff_file(seen).read_text(encoding="utf-8").splitlines()
+    first = next(i for i, line in enumerate(lines, 1) if line.startswith("diff --git a/many rows.js "))
+    assert added == 522 and f"{first}-{len(lines)} +520 -0 many rows.js" in how
+    assert "reviewBody" not in how
+
+
 def test_a_quoted_path_keeps_its_escapes_and_its_literal_hangul():
     assert oneshot_review.unquoted(r"a\t한글.py") == "a\t한글.py"
     assert oneshot_review.unquoted(r"\355\225\234.py") == "한.py" and oneshot_review.unquoted(r'q\"\\.py') == 'q"\\.py'
