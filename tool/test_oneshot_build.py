@@ -520,6 +520,22 @@ def test_each_case_is_pinned_by_its_class_through_inheritance_and_any_parameter_
     assert check(tree, "만들었다.\n" + report()) is not None and o()["stage"] == "measure"
 
 
+def test_existing_local_plan_gets_schema_on_demand_but_keeps_the_measurement_rules(tmp_path):
+    spec = {"worktree": str(tmp_path), "oneshot": {}}
+    chat = SimpleNamespace(is_codex=True, bypass=True)
+    def prompt():
+        return oneshot_build.scoped_turn("build", {}, oneshot_build.MEASURE_CONTRACT, spec, chat=chat)
+    original = prompt()
+    plan = tmp_path / ".wiki/measure.json"
+    plan.parent.mkdir()
+    plan.write_text("{}", encoding="utf-8")
+    compact = prompt()
+    assert len(compact) < len(original) / 2 and str(oneshot_build.MEASURE_GUIDE) in compact
+    assert all(x in compact for x in ("Never run pre_measure", "ONESHOT_MEASURE", "smoke", "oneshot-answers"))
+    chat.bypass = False
+    assert prompt() == original
+
+
 def test_automatic_restart_only_resumes_an_unchanged_interrupted_trial_once(built_world):
     tree, sent = built_world
     run = SimpleNamespace(stage="tests", experiment=oneshot_build.rrsi.plan(o(), "tests", "base", 3),

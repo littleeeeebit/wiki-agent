@@ -9,12 +9,12 @@ jobs set `WIKI_AGENT_GPU_RAM_GB` in the wrapper's parent environment. An inline
 assignment inside the wrapped command takes effect too late. Never kill existing
 processes to free memory.
 
-After the gate passes, the server opens the run's first pull request as a
-draft. Then it runs the product on the owner's PC against the real services,
-with the real accounts and addresses the owner gives. The review reads that
+The server controls publication. An imported revision stays local until
+verification, owner approval and final review. The server runs the product
+on the owner's PC with the real services, accounts and addresses provided. The review reads that
 measurement. A smoke test, a fake service or a recorded answer is not a
 measurement; nothing stands in for a real call. Commit `.wiki/measure.json`
-with these seven parts, and the code each part names.
+and the code each applicable part names.
 
 The measurement is the real product on the real input, whole: the whole
 video the owner's address names, never its first minutes, and a live
@@ -72,6 +72,8 @@ Only release packaging embeds ONESHOT_DEV_LOCK_HASH. Verify the owner's PIN befo
 For upstream diagnosis, check dependencies in order against retained evidence. Ask about ambiguous
 candidates before editing. Fix the first fault, including shared or dependent files as needed,
 and list every changed path in owns_touched.
+
+### Measurement plan fields
 
 1. `serve`, or `app` in a `desktop` run (never both).
    - `serve`: `{"command": "…", "health": "http://127.0.0.1:<port>/<path>",
@@ -363,16 +365,10 @@ and list every changed path in owns_touched.
 
 ### Optional server-run evaluations before review
 
-Use top-level `pre_measure` for a separate evaluation the owner explicitly
-starts on the built HEAD, for example a paid evaluation against a golden
-dataset. Omit it when none is required.
-
-```json
-{"pre_measure":[{"id":"score","what":"검색 품질 평가","command":"python score.py {out}",
- "env":["OPENAI_API_KEY","GEMINI_API_KEY"],"calls":["X10"],"requirements":["R29"],"minutes":15,
- "artifacts":[{"id":"golden-dataset","path":"data/golden.jsonl","kind":"jsonl","required":true},
-              {"id":"eval-report","path":"scores.json","kind":"json"}]}]}
-```
+Use `pre_measure` only for separately requested evaluations that the owner
+starts on the built HEAD. Omit this array otherwise. Use the approved
+project's IDs, commands and evidence. Never infer a scoring dataset,
+provider, credential or acceptance target from a template.
 
 Give each evaluation and each of its files a unique id starting with an ASCII
 letter, then letters, digits, underscores or hyphens (64 characters total at
@@ -380,20 +376,20 @@ most). Supply a Korean `what`, a checked command with one `{out}` in its final
 step, and an idle limit of 1–240 `minutes`. The same tool and optional
 `resources.ram_gb` rules apply as for episodes. The optional `calls` and
 `requirements` identify approved design calls and requirements. Evaluation
-calls provide no episode coverage. Keep a separately evaluated call such as
-X10 in `excluded_calls` with its approved basis when excluded from episodes.
+calls provide no episode coverage. A call excluded from episodes needs an
+approved basis in `excluded_calls`.
 Every other call still needs a metric.
 
 List exactly the required project secret names in `env` (use [] for none).
 Each must be a design need or plan input of kind `secret`. The server reads
 these names from project Credential Manager alongside a minimal toolchain
-environment. Missing values block launch. Never load .env or use another
-Google key as fallback. No product, episode or developer session starts.
+environment. Missing values block launch. Never load .env or fall back to
+an undeclared credential. No product, episode or developer session starts.
 Never run a `pre_measure` command in the build shell or add it to the
 contract gate, smoke or measurement command.
 
-Write UTF-8 `{out}/report.json` with `{"ok":true,"dataset_version":"v1",
-"summary":"평가 완료","metrics":{"accuracy":0.9}}`. Report failures with
+Write UTF-8 `{out}/report.json` with the actual boolean `ok`, `dataset_version`,
+Korean `summary` and observed `metrics`. Report failures with
 `ok: false` and `error` or `input_error`. Declare at least one artifact.
 Use safe slash-separated paths relative to `{out}`, plain UTF-8 files only,
 kind `json`, `jsonl` (one JSON value per line), `md`, `txt` or `csv`.

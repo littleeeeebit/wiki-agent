@@ -390,6 +390,10 @@ def _fix_measure_prompt(spec: dict | None, o: dict) -> str:
 def scoped_turn(stage: str, o: dict, text: str, spec: dict | None = None, *,
                 chat=None, already_has_omm: bool = False) -> str:
     slice_obj = oneshot_slice.current(spec) if spec else None
+    # A local writer maintaining an existing plan can read the field reference on demand.
+    if (stage == "build" and getattr(chat, "is_codex", False) and getattr(chat, "bypass", False)
+            and spec and spec.get("worktree") and (Path(spec["worktree"]) / measure_plan.PLAN).is_file()):
+        text = text.replace(_PLAN_FIELDS, _PLAN_REFERENCE, 1)
     if revision := o.get("revision"):
         text = (f"Owner-requested revision of delivered slices {revision['slices']}. The entire local draft "
                 f"on top of {revision['base']} is an unverified input. Inspect the whole diff and the owner's "
@@ -820,7 +824,16 @@ def tests_text(spec: dict) -> str:
 
 
 # Every build turn ends on the real measurement it must be ready for (`oneshot_measure`).
-MEASURE_CONTRACT = (ROOT / "tool/prompts/oneshot-measure-contract.md").read_text(encoding="utf-8")
+MEASURE_GUIDE = ROOT / "tool/prompts/oneshot-measure-contract.md"
+MEASURE_CONTRACT = MEASURE_GUIDE.read_text(encoding="utf-8")
+_PLAN_FIELDS = MEASURE_CONTRACT[MEASURE_CONTRACT.index("### Measurement plan fields"):
+                                MEASURE_CONTRACT.index("### Resource declarations")]
+_PLAN_REFERENCE = (
+    f"Use the existing `{measure_plan.PLAN}` as the starting point. Before editing a field, read its "
+    f"section in the server's read-only reference `{MEASURE_GUIDE}` under 'Measurement plan fields' "
+    "or 'Optional server-run evaluations'. Keep all approved calls, scenarios and thresholds. "
+    "Never run pre_measure or real measurement in the build shell. Leave credentials with the server.\n\n"
+)
 
 
 def build_text(spec: dict) -> str:
