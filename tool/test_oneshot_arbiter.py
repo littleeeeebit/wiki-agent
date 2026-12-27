@@ -102,8 +102,17 @@ def test_technical_conflict_auto_arbitrates_feeds_rrsi_and_escalates_on_recurren
     assert "별도 Refund 엔트리 타입으로 분리" in ctx
     assert sent  # build turn automatically dispatched without any manual click
 
-    # If the SAME area is refused AGAIN after the arbiter ruling, it hits the cap and opens the human conflict board.
+    # A single post-arbiter refusal (e.g. an implementation bug in the new architecture) gets one normal repair
+    # turn without interrupting the owner; a 2nd refusal on the SAME area hits the cap and opens the human board.
     started.clear()
+    sent.clear()
+    oneshot_spec.saved("budget", oneshot={"stage": "review", "working": "review", "built_head": head})
+    _, asking = answers(verdict(head, "refuse", P1))
+    with asking, patch.object(oneshot_arbiter, "begin", lambda repo: started.append(repo)), \
+         patch.object(loop, "settings", lambda: {"rounds": 10, "review_effort": "high"}):
+        oneshot_review.review("budget")
+    assert started == [] and o()["stage"] == "build" and not o().get("conflicts") and sent
+
     oneshot_spec.saved("budget", oneshot={"stage": "review", "working": "review", "built_head": head})
     _, asking = answers(verdict(head, "refuse", P1))
     with asking, patch.object(oneshot_arbiter, "begin", lambda repo: started.append(repo)), \

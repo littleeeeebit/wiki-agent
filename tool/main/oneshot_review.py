@@ -970,10 +970,8 @@ def conflicted(o: dict, found: dict) -> list[dict]:
                 continue
             since = int(ruling.get("round") or 0)
             after_rounds = {x["round"] for x in past if area_of(x) == a and x["round"] > since}
-            if ruling.get("by") == "arbiter":
-                why = "replaced"
-            elif len(after_rounds) >= 1:  # this refusal is the 2nd refusal after the ruling -> stalled oscillation
-                why = "stalled"
+            if len(after_rounds) >= 1:  # this refusal is the 2nd refusal after the ruling -> stalled/recurred
+                why = "replaced" if ruling.get("by") == "arbiter" else "stalled"
             else:
                 continue
         else:
