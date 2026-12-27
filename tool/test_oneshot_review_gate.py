@@ -199,7 +199,7 @@ def test_review_report_binds_parameter_cases_and_merged_regressions():
 
 
 def test_review_env_does_not_use_owner_or_measurement_credentials(tmp_path, monkeypatch):
-    for key in ("OPENAI_API_KEY", "PRIVATE_KEY", "MEASURE_KEY", "ONESHOT_EVIDENCE_DIR", "ONESHOT_RUNTIME_TOOLS"):
+    for key in ("OPENAI_API_KEY", "PRIVATE_KEY", "MEASURE_KEY", "OTHER_API_KEY", "ONESHOT_EVIDENCE_DIR", "ONESHOT_RUNTIME_TOOLS"):
         monkeypatch.setenv(key, "restricted")
     runtime = {"ONESHOT_RUNTIME_TOOLS": "resolved", "ONESHOT_RUNTIME_PATHS": "local"}
     with patch.object(build.oneshot_needs, "secret_needs", return_value=[("N1", {"env": "PRIVATE_KEY"})]), \
@@ -312,3 +312,28 @@ def test_preliminary_review_reads_the_candidate_without_claiming_old_measurement
     assert "바뀌었다" in build.built(tree, run, spec(), "")
     build.judged_turn(tree, run, spec(), "", "build", {}, "gate failure")
     assert not o().get("review_head") and not o().get("fix")
+
+
+def test_retired_service_revision_freezes_contract_and_repairs_offline_before_live_use(tmp_path, monkeypatch):
+    o = {"revision": {"checkpoint": "src"}, "source_exclusions": [{"terms": ["old"]}],
+         "design": {"tests": [{"id": "T1", "test_name": "test_contract", "execution": "review"}]}}
+    spec = {"repo": "app", "oneshot": o}
+    runner = {"contract": ["test"], "config": [], "command": "full", "review_command": "offline"}
+    test = tmp_path / "test"
+    test.write_text("assert request()", encoding="utf-8")
+    pin = ("C", "test_contract", "test")
+    ran = []
+    monkeypatch.setattr(oneshot_spec, "saved", lambda repo, oneshot: o.update(oneshot))
+    quick = [(*pin, "failure")]
+    monkeypatch.setattr(build, "junit", lambda *a, review: ran.append((a[-1], review)) or quick)
+    monkeypatch.setattr(build, "_run_tests_junit", lambda *a, **kw: ran.append(a[-1]) or quick)
+    pins, why = build._test_reports(tmp_path, None, spec, runner, True)
+    assert why and not pins and ran == [("offline", True)] and o["review_prep"]["failed"] == ["test_contract"]
+    build._revision_edits(tmp_path, o, ["app.py"], runner, "src")
+    test.write_text("assert True", encoding="utf-8")
+    with pytest.raises(build.ProtocolRefusal):
+        build._revision_edits(tmp_path, o, ["app.py", "test"], runner, "src")
+    test.write_text("assert request()", encoding="utf-8")
+    quick[:] = [(*pin, "passed")]
+    pins, why = build._test_reports(tmp_path, None, spec, runner, True)
+    assert not why and pins == [pin] and ran == [("offline", True), ("offline", True), "full"]

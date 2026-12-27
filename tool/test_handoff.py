@@ -628,3 +628,16 @@ def test_nested_author_usage_is_separate_with_no_double_charge_for_elapsed_time(
     assert spend["calls"] == 2 and spend["seconds"] == 10
     assert spend["usage"]["author"]["input"] == 36 and spend["usage"]["author"]["tools"] == 1
     assert spend["usage"]["tests"]["seconds"] == 6 and spend["usage"]["tests"]["input"] == 10
+
+
+@pytest.mark.parametrize("shutdown", [True, False])
+def test_handoff_distinguishes_restart_from_human_stop(shutdown):
+    from main import runtime, oneshot_spec
+
+    spec = {"id": "task", "repo": "proj", "oneshot": {"stage": "tests"}}
+    with patch.object(runtime.stopping, "is_set", return_value=shutdown), patch.object(specs, "update", return_value=spec), \
+            patch.object(specs, "failed"), patch.object(oneshot_spec, "store") as store:
+        handoff.stopped(spec, Run(), [])
+    reason, detail = store.return_value.stop.call_args.args
+    assert reason == ("restart" if shutdown else "block")
+    assert ("사람이 멈춤" in detail) != shutdown

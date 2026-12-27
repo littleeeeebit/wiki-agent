@@ -147,6 +147,12 @@ def saved(repo: str, **fields) -> dict:
         sid = oneshot_slice.lane()
         is_slice = bool(sid and sid != oneshot_slice.SCREEN and oneshot_slice.find(spec, sid))
         rest = changes
+        if changes.get("reviews") or changes.get("measures"):
+            from . import oneshot_rrsi
+            current = lane_view(spec, sid) if is_slice else spec
+            if current["oneshot"].get("rrsi"):
+                changes = {**changes, **oneshot_rrsi.update(current, changes)}
+                rest = changes
         if is_slice:
             # Only the first pin initializes product conditions. A parallel lane may have read an empty list.
             if spec.get("done"):

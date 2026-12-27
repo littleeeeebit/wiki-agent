@@ -1,0 +1,214 @@
+"""OneShot's outer search. A candidate is one work turn, never a tool call.
+
+Keep the developer's workspace intact. Checkpoints are immutable Git references;
+a rejected working copy is repairable, never evidence for a newer head.
+"""
+from __future__ import annotations
+
+import time
+
+from improvement import Experiment, digest
+
+from . import oneshot_gate_failure, oneshot_slice
+from .tracing import usage
+
+# A sorted priority order is intentional. Only one challenger runs at a time in a lane.
+METHODS = {
+    "reuse": "Trace the unmet outcome to the existing shared implementation and repair it there.",
+    "boundary": "Test a different hypothesis at the first failing interface. Inspect its producer and actual input.",
+    "simplify": "Measure a smaller solution. Remove a redundant path or replace it with an existing facility.",
+    "alternative": "Use a different implementation or decomposition, preserving the public contract.",
+}
+STAGES = {"tests", "build", "build-front"}
+
+
+def scope(o, stage):
+    return digest([o.get("active_slice"), stage, o.get("design_head"), o.get("front_head"),
+                   None if stage == "tests" else o.get("tests_head"), o.get("source_exclusions"),
+                   (o.get("revision") or {}).get("checkpoint"), (o.get("told") or [None])[-1]])[:20]
+
+
+def _criteria(o, stage):
+    # Tests and metric names come from the server, never from a proposed achievement score.
+    failed = (o.get("review_prep") or {}).get("failed") or (o.get("last_gate_failure") or {}).get("failed_tests") or []
+    for record in reversed(o.get("measures") or []):
+        if record.get("manual") or record.get("status") in ("stale", "input"):
+            continue
+        if record.get("status") == "failed" and record.get("head") == o.get("built_head"):
+            failed = [*failed, *(m["id"] for m in record.get("metrics") or [] if m.get("ok") is False)]
+        break
+    row = oneshot_slice.current({"oneshot": o}) or o
+    if failed:
+        tests = [t for t in (o.get("design") or {}).get("tests", []) if t.get("id") and t.get("test_name")]
+        return list(dict.fromkeys(next((t["id"] for t in tests if t["test_name"] in name), name)
+                                  for name in failed if isinstance(name, str)))
+    if stage == "tests":
+        return []
+    return list(dict.fromkeys([*(row.get("modules") or []), *(row.get("requirements") or [])]))
+
+
+def plan(o, stage, base, cap):
+    """Adapt the existing RRSI edit schedule to the stage's remaining attempts."""
+    if stage not in STAGES:
+        return {}
+    key = scope(o, stage)
+    state = o.get("rrsi") or {}
+    history = [r for r in state.get("history", []) if r["scope"] == key and r.get("evaluation")]
+    # A pass before a later measurement/review refusal is a milestone, not a product win.
+    n = len(history)
+    cfg = {"rounds": max(1, n, cap - 1), "edits_min": 1, "edits_max": cap, "components": list(METHODS),
+           "stall_window": 1, "prune_window": cap, "delta": 0}
+    directions = Experiment.directives(
+        {"history": history, "contract": cfg, "trajectory": [0, *(r["evaluation"]["level"] for r in history)]},
+        n)
+    # Select from actual past outcomes. Equivalent evidence is ordered by known cost, never
+    # by novelty, number of edits, number of tests or a model's self-reported confidence.
+    choices = list(METHODS)
+    recent = [r["method"] for r in history[-(len(choices) - 1):] if r["verdict"] != "accepted"]
+    untried = [m for m in choices if m in directions["untried"]]
+    stalled = directions["stalled"] or bool(history and history[-1]["verdict"] == "rejected")
+    if stalled:
+        choices = untried or [m for m in choices if m not in recent]
+    previous = [r for r in history if r["verdict"] == "accepted"]
+    best = min(previous, key=_rank, default=None)
+    method = best["method"] if best and best["method"] in choices else choices[0]
+    targets = _criteria(o, stage)
+    budget = directions["edit_budget"]
+    if stalled and len(targets) > budget and not (o.get("review_prep") or o.get("last_gate_failure")):
+        tried = {t for r in history for t in r["targets"]}
+        targets.sort(key=lambda t: t in tried)
+    return {"scope": key, "stage": stage, "round": n + 1, "base": base, "budget": budget, "method": method,
+            "targets": targets[:budget], "explore": stalled, "incumbent": best["head"] if best else "",
+            "prune": sorted(item["component"] for item in directions["prune"])}
+
+
+def _rank(item):
+    # Only compare cost after evidence. Unknown token counts must not be imputed as zero.
+    return (-item["evaluation"]["level"], item["tokens"] is None,
+            item["tokens"] if item["tokens"] is not None else float("inf"), item["seconds"])
+
+
+def context(o, decision):
+    if not decision:
+        return ""
+    prev = [r for r in (o.get("rrsi") or {}).get("history", []) if r["scope"] == decision["scope"]]
+    recent = [f"{r['method']} {r['head'][:10]} {r['verdict']} {r.get('issue', '')} "
+              f"{r['seconds']}s {r['tokens'] if r['tokens'] is not None else '?'} tokens" for r in prev[-4:]]
+    return ("\nOneShot experiment. " + METHODS[decision["method"]]
+            + f" Priorities {decision['targets']}. At most {decision['budget']} independent changes in this "
+              "candidate. Group dependent files together. All assigned requirements and checks still apply. "
+            + (f"Compare to verified {decision['incumbent']}. " if decision["incumbent"] else "")
+            + ("Test a different cause. Do not repeat failed experiments. " if decision["explore"] else "")
+            + (f"Test removal of superseded work from {decision['prune']}. " if decision["prune"] else "")
+            + "Keep the trial falsifiable. Use actual results, not edits or extra checks, to judge progress."
+            + (" Recent trials: " + " | ".join(recent) if recent else "") + "\n\n")
+
+
+def complete(o, run, done, seconds):
+    decision = (o.get("inflight") or {}).get("experiment")
+    if not decision:
+        return {}
+    state = o.get("rrsi") or {}
+    reports = [done.get("meta") or {}, *(m for _, _, m in run.author_calls)]
+    costs = [usage(report.get("tokens")) or {} for report in reports]
+    totals = [c["input"] + c["output"] for c in costs if c.get("input", -1) >= 0 and c.get("output", -1) >= 0]
+    tokens = sum(totals) if len(totals) == len(costs) and all(totals) else None
+    stage = decision["stage"]
+    accepted = bool(getattr(run, "passed", False)) and not o.get("review_head")
+    why = getattr(run, "stop_detail", "") or ""
+    head = (o.get("tests_head") if stage == "tests" else o.get("built_head")) if accepted else getattr(run, "trial_head", "")
+    accepted = bool(accepted and head and decision["scope"] == scope(o, stage))
+    result = "accepted" if accepted else "rejected" if why else "pending"
+    if run.halt.is_set():
+        result = "interrupted"
+    decided = result in ("accepted", "rejected")
+    level = int(result == "accepted")
+    previous = next((r for r in reversed(state.get("history", []))
+                     if r["scope"] == decision["scope"] and r.get("evaluation")), None)
+    if not head:
+        head = o.get("review_head") or getattr(run, "trial_head", "")
+    if stage == "build" or stage == "tests" and accepted:
+        state = {**state, "selected": ""}
+    item = {**decision, "head": head or "", "ts": time.time(), "verdict": result,
+            "tokens": tokens, "seconds": round(seconds, 1), "edits": [{"component": decision["method"]}],
+            "issue": digest(oneshot_gate_failure.escalation_key(str(why)))[:12] if why else "",
+            "evaluation": {"level": level, "evidence": stage, "failed": [] if accepted else (
+                (o.get("review_prep") or {}).get("failed") or
+                (o.get("last_gate_failure") or {}).get("failed_tests") or [])} if decided else None,
+            "gain": level - (previous["evaluation"]["level"] if previous else 0)}
+    return {"rrsi": {**state, "history": [*state.get("history", []), item]}}
+
+def update(spec, fields):
+    """Enrich the same candidate with downstream evidence, inside the existing atomic save."""
+    o = spec["oneshot"]
+    state = o.get("rrsi") or {}
+    key = scope(o, "build")
+    history = list(state.get("history", []))
+    head = o.get("built_head")
+    if not history or not head or o.get("review_head"):
+        return {}
+    index = next((i for i in reversed(range(len(history))) if history[i]["scope"] == key
+                  and history[i]["head"] == head and history[i].get("evaluation")), None)
+    if index is None:
+        return {}
+    item = dict(history[index])
+    result = dict(item["evaluation"])
+    if measures := fields.get("measures"):
+        m = measures[-1]
+        if (m.get("manual") or m.get("head") != head or m.get("status") not in ("passed", "failed", "owner")
+                or m.get("tests_head") and m["tests_head"] != o.get("tests_head")):
+            return {}
+        metrics = [r for r in m.get("metrics", []) if r.get("id")]
+        result.update(evidence="measure", failed=[r["id"] for r in metrics if r.get("ok") is False],
+                      verified=[r["id"] for r in metrics if r.get("ok") is True])
+        declined = (m.get("owner") or {}).get("approve") is False
+        if m["status"] == "failed" or result["failed"] or declined:
+            item["issue"] = digest([m.get("episode"), result["failed"], declined])[:12]
+            item["verdict"], result["level"] = "rejected", 1
+        elif m["status"] == "passed":
+            item["verdict"], result["level"] = "accepted", 2
+        else:
+            item["verdict"] = "pending"
+        state = {**state, "selected": ""}
+    elif reviews := fields.get("reviews"):
+        review = reviews[-1]
+        if review.get("head") != head:
+            return {}
+        result["evidence"] = "review"
+        if review.get("verdict") == "approve":
+            from . import oneshot_merge, oneshot_measurement_evidence as evidence
+            row = oneshot_slice.current(spec)
+            measured = evidence.measured(o, head)
+            if row:
+                why = oneshot_merge.gated(row, head, {"verifying": oneshot_slice.verifying(spec),
+                                                       "measured": bool(measured)})
+            else:
+                why = not measured
+            if why or result.get("failed") or item["verdict"] != "accepted":
+                return {}
+            item["verdict"], result["level"] = "accepted", 3
+            state = {**state, "selected": head}
+        else:
+            item["issue"] = digest([(f.get("severity"), f.get("location")) for f in review.get("findings", [])])[:12]
+            item["verdict"] = "rejected"
+            state = {**state, "selected": ""}
+    else:
+        return {}
+    item["evaluation"] = result
+    item["gain"] = result["level"] - next((r["evaluation"]["level"] for r in reversed(history[:index])
+                                            if r["scope"] == key and r.get("evaluation")), 0)
+    history[index] = item
+    return {"rrsi": {**state, "history": history}}
+
+
+def evaluation_prompt(spec):
+    """Give the independent reviewer the current task's criteria without revealing a preferred winner."""
+    row = oneshot_slice.current(spec)
+    ids = row.get("requirements") if row else [r["id"] for r in spec.get("requirements", [])]
+    return ("\nGround the review in the owner's outcomes " + ", ".join(ids or []) +
+            ". Derive observable success and failure cases from each relevant postcondition. Use the diff and "
+            "current runtime evidence independently of the worker's claims. Look for a counterexample outside "
+            "the examples shown, including changed inputs, repeated use and adverse conditions where relevant. "
+            "Inspect for leakage, canned answers, narrowed coverage or proxies hiding a regression. Do not "
+            "average a hard failure away. For subjective qualities cite concrete user-visible evidence, "
+            "uncertainty and tradeoffs. Keep the existing review format.\n")

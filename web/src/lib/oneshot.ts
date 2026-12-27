@@ -264,7 +264,17 @@ export type Keep = 'review' | 'build' | 'owner'
 /** The turn running now (`oneshot.turned`, `oneshot_build.send`): a work turn carries `turn`. */
 /** A model call's progress (`oneshot.ask`): when it last moved, what it last did, how much answer it wrote, and
  * the provider's capacity wait while the host holds the call ("" once the model moves again). */
+type Experiment = {
+  round: number; stage: string; method: 'reuse' | 'boundary' | 'simplify' | 'alternative'
+  budget: number; targets: string[]; incumbent: string; explore: boolean
+}
+type Evidence = Experiment & {
+  ts: number; head: string; seconds: number; tokens: number | null
+  verdict: 'accepted' | 'rejected' | 'interrupted' | 'pending'
+  evaluation?: { level: number; evidence: string; failed?: string[] } | null
+}
 export type Inflight = {
+  experiment?: Experiment
   /** `model`: the id the turn was sent to, whatever its provider; older runs may omit it. */
   role: string; model?: string; effort?: string; sent: number; seen?: number; turn?: string
   moved?: number; doing?: string; wrote?: number; waiting?: string
@@ -360,6 +370,7 @@ export type SpecView = SpecSummary & {
     critique_base?: number
     /** Several kinds: where a kind's own count restarted after its cap stop. */
     critique_bases?: Record<string, number>
+    rrsi?: { selected?: string; history: Evidence[] }
     inflight?: Inflight | null; reviews?: Review[]; refused?: number; cases?: string[][]
     /** The owner's words mid-build: waiting for the design, and each set the design was rewritten from. */
     tell_pending?: { text: string; stage: string; answers?: boolean; review_key?: string }[]

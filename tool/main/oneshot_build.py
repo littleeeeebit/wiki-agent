@@ -35,7 +35,7 @@ from common.powershell_syntax import syntax
 from fastapi import HTTPException
 from workspace import create
 
-from . import oneshot_omm_triage as triage, oneshot_exclusions as exclusions
+from . import oneshot_omm_triage as triage, oneshot_exclusions as exclusions, oneshot_rrsi as rrsi
 from . import omm_header, oneshot_dev_session
 from . import (connect, oneshot, oneshot_android, oneshot_calls, oneshot_escalate, oneshot_fake, oneshot_gate_failure,
                oneshot_logs, oneshot_lost, oneshot_fix, oneshot_merge, oneshot_needs, oneshot_owner_data,
@@ -177,7 +177,8 @@ class Turn(work.Run):
                 self.rescue_paused = mine and self.checked and current.get("pause_for_rescue") and (
                     current.get("working") not in ("research", "retell") and not current.get("slices"))
                 stop = self.end_fields(current, error) if mine else {}
-                store.put(**({"inflight": None} if mine else {}), **stop, **self._charge(current, done))
+                trial = rrsi.complete(current, self, done, time.time() - self.started_at) if mine else {}
+                store.put(**({"inflight": None} if mine else {}), **stop, **self._charge(current, done), **trial)
                 if mine and not self.rescue_paused:
                     owner().answered(store)
             if mine and self.checked and self.stage == "build":   # the log copies its note named are read (plan 15b)
@@ -369,10 +370,20 @@ def scoped_turn(stage: str, o: dict, text: str, spec: dict | None = None, *,
                 "current decisions. Keep existing behaviour and every unrelated regression. Reuse working code "
                 "and existing libraries. No expected-answer shortcuts, prompt matching or fixture-specific branches. "
                 "Do not publish, push, merge or edit the original checkout.\n\n") + text
-        if stage == "tests":
+        if stage == "tests" and (prep := o.get("review_prep")):
+            text = ("The contract and its runner are now frozen. The server authorized production repair "
+                    "for these offline failures in this revision: " + ", ".join(prep["failed"]) + ". "
+                    "This replaces the tests-only restriction. Fix the product, preserving every frozen "
+                    "test and configuration. Do not run live services or alter the measurement plan. "
+                    "Use the offline review command and return the same oneshot-runner.\n\n" + text)
+        elif stage == "tests":
             text = ("The server requires removal of all owner-excluded sources BEFORE any test execution. "
                     "Clean those imported references even in production and auxiliary tests, leaving these "
-                    "edits uncommitted until build. Advice to defer that cleanup cannot override the exclusion. "
+                    "edits uncommitted until build. A model name replacement alone is insufficient. Migrate "
+                    "the affected request protocol, options and fallback behaviour in those files to the "
+                    "approved design. Do not defer this migration. Leave other failures for the server. "
+                    "Use only the offline review command if configured. Return oneshot-runner even when "
+                    "assertions fail. This is already authorized. No approval needed for red tests. "
                     "Preserve every unrelated check. Pin only this revision's test IDs: "
                     + ", ".join(o.get("tests") or []) + ".\n\n" + text)
     elif o.get("resume_slice"):
@@ -427,7 +438,7 @@ def _begin_turn(path, store, spec, o, text, lead, turn, release):
         store.put(fix=None, review_head=None)
     scoped = scoped_turn(turn.stage, o, text, spec, chat=chat, already_has_omm=omm_header.has_header(lead))
     omm_header.clear_if_present(chat, lead, scoped)
-    work.begin(path, chat, lead + scoped, release, turn)
+    work.begin(path, chat, lead + rrsi.context(o, turn.experiment) + scoped, release, turn)
     oneshot_switch.taken(store, "build")
 
 
@@ -490,11 +501,14 @@ def send(repo: str, stage: str, text: str, held=None, *, verify_head: str = "") 
         chat = work.session(path, cfg["model"], cfg["effort"], False, "build")   # a build session, marked (plan 15a)
         turn = Turn(chat, repo, stage, codex)
         turn.verify_head = verify_head
+        base = head(path)
+        turn.experiment = {} if verify_head else rrsi.plan(o, stage, base, MAX_ATTEMPTS)
         lead = oneshot_switch.lead(store, "build")   # read while the stop it names is still saved (plan 21a)
         with oneshot._lock:   # one step against `unstuck`, which reads and clears an ended turn's marks under it
             store.put(answering={**(store.get().get("answering") or {}), "build": {"model": cfg["model"], "effort": cfg["effort"]}},
-                      working=stage, stopped=None, turn_head=head(path),   # the HEAD the turn starts on, for `checked`
-                      inflight={"role": stage, "codex": codex, "sent": time.time(), "turn": turn.token, **oneshot.flying("build", store)},
+                      working=stage, stopped=None, turn_head=base,   # the HEAD the turn starts on, for `checked`
+                      inflight={"role": stage, "codex": codex, "sent": time.time(), "turn": turn.token,
+                                **({"experiment": turn.experiment} if turn.experiment else {}), **oneshot.flying("build", store)},
                       sent_refusal=due and {**due, "turn": turn.token}, owner_note=None,
                       last_build_retry=getattr(text, "retry", None),
                       **({"defects_pending": []} if stage in ("build", "build-front") else {}))   # carried (`told`)
@@ -750,7 +764,10 @@ def tests_text(spec: dict) -> str:
         text = oneshot_fake.tests_prompt(fake_fix) + text
     if handoff := spec.get("maintenance_handoff"):
         text += "\n\nMaintenance handoff for this tests turn:\n" + handoff
-    if spec["oneshot"].get("revision"):
+    if prep := o.get("review_prep"):
+        text += ("\nThe server has frozen these files and commands. Repair production causes only. "
+                 "Return this same runner: " + json.dumps(prep["runner"], ensure_ascii=False))
+    elif o.get("revision"):
         text += ("\nValidate the supplied implementation against the changed design and every assigned test ID. "
                  "This draft can be incomplete. Do not restore withdrawn services or historic contract files. "
                  "Re-pin all assigned contracts and configuration, including their support files. Preserve the "
@@ -759,8 +776,9 @@ def tests_text(spec: dict) -> str:
                  "references, including production. This is the only exception to tests-only edits. Leave those "
                  "repairs uncommitted for the build. No other production changes until build. "
                  "Leave measurement plan updates for build. Do not launch measurement or pre-measurement here. "
-                 "Expected assertion failures against the draft are valid red tests. Compile and report every "
-                 "case. A known gap already covered by the new design is not a decision for the author. "
+                 "Expected assertion failures against the draft are valid red tests. A known gap already "
+                 "covered by the new design is not a decision for the author. Return the runner now. "
+                 "The server runs any full suite after offline review and grants production repair on red. "
                  f"Existing full command: {spec['oneshot']['runner']}.")
     elif spec["oneshot"].get("rescue") and (s := oneshot_slice.current(spec)):
         text += _rescue_tests_guidance(spec, s)
@@ -978,10 +996,13 @@ def test_env(path: Path, env: dict | None, gate_evidence, evidence, adapter_env)
 
 
 def review_env(path: Path, spec: dict, plan: dict) -> dict:
+    from .oneshot_measure import CREDENTIAL
+
     base = oneshot_android.build_env() if shape(spec["oneshot"]) == "android" else os.environ
     drop = {n["env"].upper() for _, n in oneshot_needs.secret_needs(spec)}
     drop |= oneshot_needs.server_only(drop, plan.get("inputs", [])) | exclusions.dropped(spec, base)
-    env = {k: v for k, v in base.items() if k.upper() not in drop and not oneshot_needs.gate_only(k.upper())}
+    env = {k: v for k, v in base.items() if k.upper() not in drop and not oneshot_needs.gate_only(k.upper())
+           and not CREDENTIAL.search(k)}
     return test_env(path, env, None, None, lambda _: oneshot_needs.runtime_env(spec))
 
 
@@ -1428,6 +1449,7 @@ def _retry_key(was: dict, now, why, more: str) -> list:
 def _refuse_and_retry(repo: str, run, spec: dict, stage: str, why, stop: str, now, hide, sent):
     specs.note(run, why)
     run.stop_detail = why   # a count or stop that cannot be saved: the turn's end stops the run with it
+    run.trial_head = now if now and now != "unread" else getattr(run, "trial_head", "")
     is_again = isinstance(why, sent.Again)
     is_protocol = isinstance(why, ProtocolWhy)
     was, store = spec["oneshot"], oneshot_spec.store(repo)   # a backend build turn without a commit is not counted
@@ -1502,7 +1524,7 @@ def judged_turn(path: Path, run, spec: dict, final: str, stage: str, hide, why: 
     except (diagnostic.MissingHistory, OwnerAction, gpu_queue.QueueError) as exc:
         _block_stage(repo, run, exc, hide)
         return None
-    except ProtocolRefusal as exc:
+    except (ProtocolRefusal, exclusions.ExcludedFiles) as exc:
         why = ProtocolWhy(str(exc))
     except (ValueError, OSError, subprocess.SubprocessError) as exc:
         why = str(exc)
@@ -1682,19 +1704,52 @@ def _save_tested_contract(spec: dict, o: dict, runner: dict, gate: str, tests_he
                                 "contract": runner["contract"] + runner["config"], "runner_config": runner["config"],
                                 "runner": runner["command"], "runner_root": runner["root"], "gate": gate, "cases": pins,
                                 "review_runner": runner["review_command"], "review_cases": review_cases(spec, pins),
-                                "review_head": None, "review_upgrade": None, **({"fix": None} if o.get("fix") == "verify" else {}),
+                                "review_head": None, "review_upgrade": None, "review_prep": None, **({"fix": None} if o.get("fix") == "verify" else {}),
                                 "attempts": 0, "working": None, **_fake_fix_after_fields(o)})
+
+
+def _offline_revision(path, run, spec, runner):
+    """Freeze the declared tests before allowing the draft to reach live services."""
+    o = spec["oneshot"]
+    if not (o.get("revision") and o.get("source_exclusions") and runner["review_command"]):
+        return None, ""
+    files = runner["contract"] + runner["config"]
+    snapshot = fixture_work(path, files, [])
+    quick = junit(path, run, spec, runner["review_command"], review=True)
+    if fixture_work(path, files, []) != snapshot:
+        return None, "오프라인 검사 중 계약이나 실행 설정이 변경됐습니다."
+    pins = cases(spec, quick)
+    selected = review_cases(spec, pins)
+    missing = [t["id"] for t in planned(spec) if t.get("execution") == "review"
+               and not any(named(t["test_name"], case[1]) for case in selected)]
+    if missing:
+        return None, "오프라인 보고서에 없는 리뷰 검사 — " + ", ".join(missing)
+    if why := review_problem(spec, pins, selected, quick, initial=quick):
+        return None, "오프라인 리뷰 검사 구성 오류 — " + why
+    failed = sorted({c[1] for c in quick if c[3] in ("failure", "error")})
+    if not failed:
+        return quick, ""
+    # An inherited design gap is ordinary implementation work. No owner decision or live retry.
+    prep = {"runner": runner, "files": snapshot, "failed": failed, "design": o.get("design_head")}
+    oneshot_spec.saved(spec["repo"], oneshot={"review_prep": prep})
+    return None, ("외부 호출 전 오프라인 검사 실패 — " + ", ".join(failed)
+                  + ". The server froze the contract and runner. Fix these production failures now, then "
+                    "return the same oneshot-runner. Do not change tests or run the live suite.")
 
 
 def _test_reports(path, run, spec, runner, again):
     if bool(runner["review_command"]) != _needs_review_runner(spec):
         raise ProtocolRefusal("리뷰용 계획 검사나 머지된 리뷰 회귀 검사가 있을 때만 review_command를 반드시 선언한다")
+    quick, why = _offline_revision(path, run, spec, runner)
+    if why:
+        return [], why
     found = _run_tests_junit(path, run, spec, runner["command"], again=again)
     if why := red(spec, found, again):
         return [], why
     pins = cases(spec, found)
     if runner["review_command"]:
-        quick = junit(path, run, spec, runner["review_command"], review=True)
+        if quick is None:
+            quick = junit(path, run, spec, runner["review_command"], review=True)
         if why := review_problem(spec, pins, review_cases(spec, pins), quick, initial=found):
             return [], f"리뷰용 계약 검사 실패 — {why}"
     return pins, ""
@@ -1753,6 +1808,7 @@ def tested(path: Path, run, spec: dict, final: str = "") -> str:
     if loose := [f for f in moved if f not in declared_files and mentions(f)]:
         return "계획 테스트 이름이 든 파일은 `contract` 에 적는다 — " + ", ".join(loose[:10])
     before = (snapshot(path, moved), head(path), moved)
+    run.trial_head = before[1]
     pins, why = _test_reports(path, run, spec, runner, again)
     if why:
         return why
@@ -1807,6 +1863,11 @@ def cleanup_evidence(path: Path, spec: dict, escalation: dict) -> list[str]:
 
 
 def _revision_edits(path, o, moved, runner, base):
+    if prep := o.get("review_prep"):
+        if (prep["design"] != o.get("design_head") or prep["runner"] != runner or
+                fixture_work(path, list(prep["files"]), []) != prep["files"]):
+            raise ProtocolRefusal("오프라인 검사에서 고정한 계약과 실행 설정을 유지하세요.")
+        return
     # A retired source in the imported production code would prevent even the first contract run.
     # Allow only those files to be cleaned first. tested() commits only the pins, never this repair.
     for name in set(moved) - set(runner["contract"] + runner["config"]):

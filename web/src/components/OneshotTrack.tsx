@@ -300,11 +300,17 @@ function Proposal({ repo, proposal, act, busy }: { repo: string; proposal: NonNu
   )
 }
 
+const STRATEGY = {
+  reuse: '기존 구현 활용', boundary: '입출력 경계 점검', simplify: '중복 제거', alternative: '다른 접근법 탐색',
+}
+const VERDICT = { accepted: '단계 통과', rejected: '미통과', interrupted: '중단', pending: '판정 대기' }
+
 /** What runs now. A work turn streams below; a model call answers once, into the record beside. */
 function Now({ repo, inflight, kinds }: { repo: string; inflight: Inflight; kinds: readonly string[] }) {
   const s = useSince(inflight.sent * 1000)
   const still = useSince((inflight.moved ?? inflight.sent) * 1000)
   const work = !!inflight.turn
+  const trial = inflight.experiment
   const [stopping, setStopping] = useState(false)
   const [fault, setFault] = useState('')
   return (
@@ -327,6 +333,11 @@ function Now({ repo, inflight, kinds }: { repo: string; inflight: Inflight; kind
         )}
       </p>
       {fault && <p role="alert" className="text-[12.5px] text-destructive">{fault}</p>}
+      {trial && <p className="text-[13px] leading-relaxed [overflow-wrap:anywhere]">
+        RRSI {trial.round}회차 · {STRATEGY[trial.method]}{trial.explore && ' · 접근법 전환'}
+        {trial.targets.length > 0 && <> · {trial.targets.join(', ')}</>}
+        {trial.incumbent && <> · 비교 기준 <code>{trial.incumbent.slice(0, 10)}</code></>}
+      </p>}
       <p className="text-muted-foreground">
         {work ? '에이전트가 작업트리에서 하는 일이 아래 작업 기록에 그대로 흐른다.'
           : '답이 한 번에 온다. 오면 그 결과가 기록에 남고 다음 단계가 열린다.'}
@@ -474,6 +485,16 @@ function Record({ view }: { view: SpecView }) {
           <dd key={`${k}-d`} className="font-mono tabular-nums">{v}</dd>,
         ])}
       </dl>
+      {!!o.rrsi?.history.length && <details className="mt-4 text-[13px]">
+        <summary className="cursor-pointer">RRSI 실험 {o.rrsi.history.length}건 · {o.rrsi.selected
+          ? `채택 ${o.rrsi.selected.slice(0, 10)}` : '최종 채택 전'}</summary>
+        {o.rrsi.history.slice().reverse().map((t) => <div key={t.ts} className="border-t border-border py-2 tabular-nums [overflow-wrap:anywhere]">
+          <p><strong>{roleLabel(t.stage, o.intent?.kinds ?? [])} {t.round}회차</strong> · {STRATEGY[t.method]}</p>
+          <p>{t.head && <code>{t.head.slice(0, 10)} · </code>}{VERDICT[t.verdict]} · {clock(t.seconds)} · {t.tokens == null
+            ? '토큰 미보고' : `${t.tokens.toLocaleString()} 토큰`}</p>
+          {!!t.evaluation?.failed?.length && <p className="text-muted-foreground">실패 항목 {t.evaluation.failed.join(', ')}</p>}
+        </div>)}
+      </details>}
       {usage.length > 0 && <details className="mt-4 text-[13px]">
         <summary className="cursor-pointer">토큰과 도구 사용량 · 토큰 보고 {reported}/{spent.calls}턴</summary>
         <p className="my-2 text-muted-foreground">보고된 값만 합산합니다. 제공자에 따라 입력에 캐시가 포함됩니다. 검색은 도구에 직접 표시된 횟수입니다.</p>

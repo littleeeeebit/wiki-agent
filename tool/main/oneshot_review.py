@@ -207,6 +207,8 @@ def review_text(spec: dict, head: str, how: str, rules: dict | None = None) -> s
     refusals with their answers and rulings, and the measurement of this head — never another slice's. Everything
     of the whole design for an unsliced run, as before."""
 
+    from . import oneshot_rrsi
+
     o, seen = spec["oneshot"], oneshot_slice.reading(spec)
     design, reqs, fix_ctx = _review_part(spec)
     slice_ = oneshot_slice.current(spec)
@@ -246,7 +248,8 @@ def review_text(spec: dict, head: str, how: str, rules: dict | None = None) -> s
             f"`{seen.get('tests_head', '')}`: {', '.join(seen.get('contract') or [])}.\n\nThe whole diff from {where} "
             f"`{oneshot_slice.base(spec)}` to HEAD: {how}.\n" + evidence + empty_diff_note
             + earlier_text(seen.get("reviews") or []) + answers_text(seen) + rulings_text(seen) + "\n"
-            + ROUNDS_PROMPT.replace("{kinds}", ", ".join(kinds_of(o))) + rules_text(rules or {}))
+            + ROUNDS_PROMPT.replace("{kinds}", ", ".join(kinds_of(o))) + rules_text(rules or {})
+            + oneshot_rrsi.evaluation_prompt(spec))
 
 
 def answers_text(o: dict) -> str:

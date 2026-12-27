@@ -622,7 +622,8 @@ class Experiment:
         self.save(state)
         return state
 
-    def directives(self, state: dict, n: int) -> dict:
+    @staticmethod
+    def directives(state: dict, n: int) -> dict:
         cfg = state["contract"]
         budget = math.ceil(round(cfg["edits_min"] + (cfg["edits_max"] - cfg["edits_min"])
                                 * (1 + math.cos(math.pi * n / cfg["rounds"])) / 2, 9))

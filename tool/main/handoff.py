@@ -138,8 +138,9 @@ def text(path: Path, spec: dict) -> str:
         # A draft that does not implement the new design is the reason for this revision.
         conditions = ("The current requirements or approved documents contradict each other. Differences "
                       "between the draft and the requested design are implementation work. In tests, pin "
-                      "the expected behaviour even when the draft fails it; defer production fixes to build "
-                      "except the explicitly permitted cleanup of retired sources.", *DEFAULT_ESCALATE[1:])
+                      "the expected behaviour even when the draft fails it. Submit the runner for red "
+                      "assertions. Repair only retired integrations and server-authorized offline failures "
+                      "before build.", *DEFAULT_ESCALATE[1:])
     out = ["## Read this first", "", f"**Task ({spec['task']['kind']}):** {spec['task']['what']}",
            "**Done when:** every `done` item of the spec below holds. Do this one task; anything else is out.",
            "", "**Which documents govern this task, in order.** When two disagree, the earlier one wins.", ""]
@@ -579,7 +580,7 @@ def safe(run, reason: str) -> str:
     return masked(reason, getattr(getattr(run, "chat", None), "hide", None))
 
 
-def ended(spec: dict, run, reason: str):
+def ended(spec: dict, run, reason: str, *, stop="block"):
     """The task stops with `reason`. An unfinished oneshot's stage stops with it, where `[재개]` picks it up,
     and its finalizer records no stop of its own over it."""
 
@@ -587,14 +588,16 @@ def ended(spec: dict, run, reason: str):
 
     reason = safe(run, reason)
     if (spec.get("oneshot") or {}).get("stage") not in (None, "done"):
-        oneshot_spec.store(spec["repo"]).stop("block", reason)
+        oneshot_spec.store(spec["repo"]).stop(stop, reason)
         run.checked = True
     return specs.failed(run, spec, reason)
 
 
 def stopped(spec: dict, run, history: list[dict]):
-    from . import specs
+    from . import runtime, specs
     spec = specs.update(spec["repo"], spec["id"], escalations=history) or spec
+    if runtime.stopping.is_set():
+        return ended(spec, run, "서버 재시작으로 설계 검토가 중단됐습니다. 답은 적용하지 않았습니다.", stop="restart")
     return ended(spec, run, "사람이 멈춤 — 상위 모델의 답을 적용하지 않았다")
 
 
