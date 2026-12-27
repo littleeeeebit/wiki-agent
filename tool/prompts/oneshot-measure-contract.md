@@ -229,7 +229,10 @@ and list every changed path in owns_touched.
    "owns": ["worker/runners/dbs/**"], "command": "… {in} {out} {data}",
    "minutes": 15}]}`. `input.command` makes the input once into `{out}`: a
    short cut of the measurement's own real input (for a video, its first
-   60–120 s), never an invented one. Each stage runs the program's own code
+   60–120 s), never an invented one. List tracked input generators, fixtures
+   and samples under `input.owns` as path patterns. Changes to those files
+   refresh the input and all consumers. With no `input.owns`, only the command
+   identifies the cached input. Each stage runs the program's own code
    for that stage, its watch and its real models included, never a test
    double. It reads the stage before it (or the input) in `{in}`, writes
    into `{out}`, and finds the program's prepared runtime in `{data}`, the

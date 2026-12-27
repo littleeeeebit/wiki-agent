@@ -20,7 +20,25 @@ FILES = {"worker/ingest.py": "a1", "worker/runners/dbs/run.py": "b1", "worker/ru
 
 
 def keyed(files: dict) -> list[str]:
-    return smoke.keys(files, smoke.declared(PLAN), ["tests/contract.rs"])
+    return smoke.keys(files, smoke.declared(PLAN), ["tests/contract.rs"])[1]
+
+
+def test_input_sources_refresh_the_short_input_and_every_consumer_only_when_needed():
+    plan = smoke.declared({**PLAN, "input": {**PLAN["input"], "owns": ["fixtures/**"]}})
+    files = {**FILES, "fixtures/story.json": "v1"}
+    initial, stages = smoke.keys(files, plan, [])
+    for changed in (FILES, {**files, "fixtures/story.json": "v2"}, {**files, "fixtures/ref.jpg": "new"}):
+        updated, after = smoke.keys(changed, plan, [])
+        assert initial != updated
+        assert all(a != b for a, b in zip(stages, after, strict=True))
+    assert smoke.keys({**files, "worker/ingest.py": "a2"}, plan, [])[0] == initial
+    assert smoke.keys(files, smoke.declared(PLAN), [])[0] == smoke.digest(PLAN["input"]["command"])
+
+
+def test_input_cannot_share_ownership_with_a_stage():
+    plan = smoke.declared({**PLAN, "input": {**PLAN["input"], "owns": ["worker/**"]}})
+    with pytest.raises(ValueError, match="smoke.input, receive"):
+        smoke.keys(FILES, plan, [])
 
 
 def test_a_changed_stage_reruns_from_itself_and_keeps_the_stages_before_it():
@@ -47,10 +65,10 @@ def test_a_shared_file_reruns_every_stage_and_docs_tests_and_the_plan_rerun_none
 def test_a_stage_command_or_the_input_command_changes_its_key():
     before = keyed(FILES)
     moved = smoke.declared({**PLAN, "stages": [STAGES[0], {**STAGES[1], "command": "s2 {in} {out} {data}"}, STAGES[2]]})
-    after = smoke.keys(FILES, moved, ["tests/contract.rs"])
+    _, after = smoke.keys(FILES, moved, ["tests/contract.rs"])
     assert [a == b for a, b in zip(after, before, strict=True)] == [True, False, False]
     other = smoke.declared({**PLAN, "input": {"command": "cut longer {out}"}})
-    changed = smoke.keys(FILES, other, ["tests/contract.rs"])
+    _, changed = smoke.keys(FILES, other, ["tests/contract.rs"])
     assert all(a != b for a, b in zip(changed, before, strict=True))
 
 
@@ -63,6 +81,7 @@ def test_a_file_two_stages_own_is_refused():
 @pytest.mark.parametrize("value, said", [
     (None, "input 과 stages"),
     ({"input": {"command": "cut"}, "stages": STAGES}, "smoke.input.command"),
+    ({**PLAN, "input": {**PLAN["input"], "owns": [" "]}}, "smoke.input"),
     ({**PLAN, "stages": []}, "smoke.stages"),
     ({**PLAN, "stages": [{**STAGES[0], "id": "Bad"}]}, "`id`"),
     ({**PLAN, "stages": [{**STAGES[0], "owns": []}]}, "`owns`"),
@@ -151,14 +170,15 @@ def test_smoke_stages_hold_their_queue_grant_while_they_profile(tmp_path, monkey
     monkeypatch.setattr(smoke.gpu_profile, "watch", watch)
     monkeypatch.setattr(smoke.specs, "gate", lambda *a, **k: (0, "", ""))
     monkeypatch.setattr(smoke.specs, "note", lambda *a, **k: None)
-    monkeypatch.setattr(smoke.specs, "tracked_blobs", lambda path, head: {})
+    files = {"input.py": "v1", "stage.py": "v1"}
+    monkeypatch.setattr(smoke.specs, "tracked_blobs", lambda path, head: files)
     monkeypatch.setattr(smoke.specs, "dirty", lambda path: False)
     monkeypatch.setattr(smoke.oneshot_build, "head", lambda path: "head")
     monkeypatch.setattr(smoke.oneshot_build, "run_as", lambda command, o, path: command)
     monkeypatch.setattr(smoke.oneshot_spec, "store", lambda repo: SimpleNamespace(folder=tmp_path / "store"))
     monkeypatch.setattr(smoke.product, "folder", lambda spec: tmp_path / "data")
-    monkeypatch.setattr(smoke, "keys", lambda blobs, declared, contract: ["k1"])
-    plan = {"smoke": {"input": {"command": "cut {out}"}, "stages": [{"id": "a", "command": "run", "minutes": 1}]}}
+    plan = {"smoke": smoke.declared({"input": {"command": "cut {out}", "owns": ["input.py"]},
+                                     "stages": [{**STAGES[0], "owns": ["stage.py"]}]})}
     # Uncached input and stage each acquire a grant, bind grant_scope, and profile under that grant.
     assert smoke.stages(tmp_path, None, {"repo": "budget", "oneshot": {}}, plan, {}, {}, threading.Event()) == ""
     assert len(launched) == 2 and scoped == [holder, holder]
@@ -169,3 +189,10 @@ def test_smoke_stages_hold_their_queue_grant_while_they_profile(tmp_path, monkey
     watched.clear()
     assert smoke.stages(tmp_path, None, {"repo": "budget", "oneshot": {}}, plan, {}, {}, threading.Event()) == ""
     assert launched == [] and scoped == [] and watched == []
+    files["stage.py"] = "v2"
+    assert smoke.stages(tmp_path, None, {"repo": "budget", "oneshot": {}}, plan, {}, {}, threading.Event()) == ""
+    assert len(launched) == 1
+    launched.clear()
+    files["input.py"] = "v2"
+    assert smoke.stages(tmp_path, None, {"repo": "budget", "oneshot": {}}, plan, {}, {}, threading.Event()) == ""
+    assert len(launched) == 2
