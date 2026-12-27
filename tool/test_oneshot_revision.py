@@ -104,6 +104,17 @@ def test_binding_preserves_existing_and_edited_test_files_but_never_grants_produ
     assert runner == {"contract": sorted(paths[:2]), "config": [paths[-1]]}
 
 
+def test_whole_revision_measures_its_own_candidate_not_the_superseded_slice():
+    from main.oneshot_measurement_evidence import plan_revision
+    fix = {"id": "F1", "slice": "S1", "resume_slice": "S2"}
+    spec = {"oneshot": {"active_slice": "F1", "fixes": [fix],
+                        "slices": [{"id": "S1", "merge": {"commit": "old"}}]}}
+    assert plan_revision(spec, "candidate") == "old"
+    fix["revision"] = {"checkpoint": "draft"}
+    assert plan_revision(spec, "candidate") == "candidate"
+    assert plan_revision(spec, None) is None
+
+
 def test_revision_does_not_reuse_owner_approval_or_publish_before_review(tmp_path, monkeypatch):
     from main import oneshot_build as build, oneshot_measure as measure
     from main.oneshot_measurement_evidence import owner_approval

@@ -144,7 +144,7 @@ def next_mode(o: dict) -> str:
 
 def plan_revision(spec, head):
     active = oneshot_slice.current(spec)
-    if active.get("resume_slice"):
+    if active.get("resume_slice") and not active.get("revision"):
         return oneshot_slice.find(spec, active["slice"])["merge"]["commit"]
     return head
 
