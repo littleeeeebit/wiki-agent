@@ -28,6 +28,20 @@ def test_ordered_profiles(model, expected):
     assert bool(profile.text) == bool(expected)
 
 
+@pytest.mark.parametrize("model,profile", [
+    ("codex:gpt-6.2-sol", "codex-gpt6"), ("codex:gpt-6.1-terra", "codex-gpt6"),
+    ("codex:gpt-6-luna", "codex-gpt6"), ("agy:gemini-helium-high", "gemini4-deep"),
+])
+def test_unadopted_overlays_require_explicit_treatment(tmp_path, model, profile):
+    assert model_profiles.resolve(model + "[1m]") == model_profiles.NEUTRAL
+    session = ChatSession(tmp_path, model=model, isolated=True, system="Universal")
+    assert not session.overlay_id and session.resolved_instructions() == "Universal"
+    treatment = model_profiles.candidate(model)
+    assert treatment.id == profile
+    session.overlay_id = treatment.id
+    assert session.resolved_instructions() == "Universal\n\n" + treatment.text
+
+
 def test_turn_metrics_ignore_output_and_reset_on_edits_and_new_turns(tmp_path):
     session = ChatSession(tmp_path, model="opus")
     check = Event("tool", "pytest private_case", {"tool": "Bash"})
@@ -87,11 +101,11 @@ def test_claude_prompt_file_is_fresh_and_private_to_each_spawn(tmp_path, monkeyp
 
 @pytest.mark.parametrize("tools", ["Read,Glob,Grep", "Bash,Read"])
 def test_codex_start_resume_and_profile_switch(tmp_path, tools):
-    session = ChatSession(tmp_path, model="codex:gpt-6.2-sol", system="Universal", choices=True, tools=tools)
+    session = ChatSession(tmp_path, model="codex:gpt-6.1-sol", system="Universal", choices=True, tools=tools)
     session._send = Mock()
     session._call = Mock(return_value={"config": {}, "thread": {"id": "thread"}})
-    for model, effort, method in (("codex:gpt-6.2-sol", "", "thread/start"),
-                                  ("codex:gpt-6.2-sol", "high", "thread/resume"),
+    for model, effort, method in (("codex:gpt-6.1-sol", "", "thread/start"),
+                                  ("codex:gpt-6.1-sol", "high", "thread/resume"),
                                   ("codex:gpt-5.6-sol", "high", "thread/start")):
         session.reconfigure(model, effort)
         session._resume = session.session_id
@@ -117,8 +131,8 @@ def test_codex_exec_keeps_isolation_and_passes_developer_instructions(tmp_path, 
 
 @pytest.mark.parametrize("new", ["codex:gpt-5.6-sol", "agy:gemini-4-carbon", "sonnet", "codex:unknown"])
 def test_only_clean_history_crosses_a_switch(tmp_path, new):
-    old = model_profiles.resolve("codex:gpt-6.2-sol").text
-    session = ChatSession(tmp_path, model="codex:gpt-6.2-sol", resume="old", system="Universal " + old)
+    old = model_profiles.resolve("codex:gpt-6.1-sol").text
+    session = ChatSession(tmp_path, model="codex:gpt-6.1-sol", resume="old", system="Universal " + old)
     original = session.system
     assert original.startswith("Universal") and "wiki:model-profile" not in original
     session._say = Mock(side_effect=[[Event("done", "first " + old + " result")],
@@ -191,12 +205,13 @@ def test_provider_only_records_do_not_bypass_profile_checks():
     assert query.resumable(rows, "claude", "sonnet") == "legacy"
     assert query.resumable(rows, "claude", "custom") is None
     rows[0]["provider"] = "codex"
-    assert query.resumable(rows, "codex", "codex:gpt-6.2-sol") is None
+    assert query.resumable(rows, "codex", "codex:gpt-6.1-sol") is None
 
 
 def test_saved_model_and_refusal_history_use_the_actual_profile():
     rows = [{"role": "assistant", "provider": "codex", "session_id": "old", "model": "gpt-6.1-sol"}]
-    assert query.resumable(rows, "codex", "codex:gpt-6.2-sol") == "old"
+    assert query.resumable(rows, "codex", "codex:gpt-6.3-astra") == "old"
+    assert query.resumable(rows, "codex", "codex:gpt-6.2-sol") is None
     assert query.resumable(rows, "codex", "codex:gpt-5.6-luna") is None
     rows[0].update(actual_model="opus", text="progress " + model_profiles.resolve("opus").text)
     assert query.resumable(rows, "codex", "codex:gpt-6.3-astra") is None

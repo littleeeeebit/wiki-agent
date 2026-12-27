@@ -59,12 +59,13 @@ def test_fresh_configuration_rejects_unapproved_spending_and_changed_treatment(m
         ab.configuration(codex())
 
 
-def test_real_single_commit_snapshot_and_separate_hidden_grading(tmp_path, monkeypatch):
+def historical_task(tmp_path, monkeypatch, conftest=""):
     original = tmp_path / "owner"
     (original / "tool").mkdir(parents=True)
     monkeypatch.setattr(ab.archive, "ROOT", original)
     source = "tool/value.py"
     path = "tool/test_example.py"
+    (original / "conftest.py").write_text(conftest, encoding="utf-8")
     (original / source).write_text("def value():\n    return 1\n", encoding="utf-8")
     env = ab.archive.isolated(tmp_path / "private")
     git = ab.archive.git
@@ -78,11 +79,19 @@ def test_real_single_commit_snapshot_and_separate_hidden_grading(tmp_path, monke
     git("add", ".", cwd=original, env=env)
     git("commit", "-qm", "future", cwd=original, env=env)
     tip = git("rev-parse", "HEAD").decode().strip()
-    task = dict(id="sample", sources={source: ["value"]}, merge_base=base, merge_commit=tip, request="fix value")
+    task = dict(id="sample", stratum="narrow-scope", sources={source: ["value"]}, merge_base=base,
+                merge_commit=tip, request="fix value")
     for kind in ab.PROBES:
         name = "test_" + kind
         task[kind] = dict(path=path, test=name, sha256=hashlib.sha256(
             git("show", tip + ":" + path) + b"\n\0" + name.encode()).hexdigest())
+    return task
+
+
+def test_real_single_commit_snapshot_and_separate_hidden_grading(tmp_path, monkeypatch):
+    task = historical_task(tmp_path, monkeypatch)
+    source, path = "tool/value.py", task["hidden"]["path"]
+    git, env = ab.archive.git, ab.archive.isolated(tmp_path / "private")
     _, payload = ab.snapshot(task, tmp_path / "cell")
     root = tmp_path / "cell/repo"
     assert not (root / path).exists() and set(payload) == {"request", "sources"}
@@ -90,20 +99,43 @@ def test_real_single_commit_snapshot_and_separate_hidden_grading(tmp_path, monke
     assert git("remote", cwd=root, env=env) == b""
     assert git("rev-list", "--all", "--count", cwd=root, env=env).strip() == b"1"
     with pytest.raises(subprocess.CalledProcessError):
-        git("cat-file", "-e", tip, cwd=root, env=env)
+        git("cat-file", "-e", task["merge_commit"], cwd=root, env=env)
     monkeypatch.setattr(ab, "RESULTS", tmp_path / "results")
     ab.reference([task])
     assert json.loads((ab.RESULTS / "reference/verified.json").read_bytes()) == ab.evaluator()
-    assert ab.grade(task, base, tmp_path / "cell.log", {source: b"def value(): return 3\n"}) == [False, True]
+    assert ab.grade(task, task["merge_base"], tmp_path / "cell.log", {source: b"def value(): return 3\n"}) == [False, True]
     task["stress"]["test"] = "test_hidden"
     with pytest.raises(ValueError, match="stress changed"):
         ab.fixtures(task)
 
 
+@pytest.mark.parametrize("failure", ["dependency", "export", "harness"])
+def test_root_conftest_startup_attributes_only_candidate_imports(tmp_path, monkeypatch, ledger_dir, failure):
+    conftest = "import missing_harness_plugin\n" if failure == "harness" else "from tool.value import value\n"
+    task = historical_task(tmp_path, monkeypatch, conftest)
+    replacement = "def renamed():" if failure == "export" else "import missing_candidate_dep\ndef value():"
+    answer = json.dumps({"complete": True, "replacements": [
+        {"path": "tool/value.py", "before": "def value():", "after": replacement}]})
+    monkeypatch.setattr(ab, "host", lambda *_: (answer, {"tokens": 17, "infra": "", "tool_calls": 0}))
+    if failure == "harness":
+        monkeypatch.setattr(ab, "freeze", lambda cfg: {})
+        with pytest.raises(RuntimeError, match="grading"):
+            ab.run([task], config())
+        start, end = (json.loads(s) for s in (ledger_dir / "ledger.jsonl").read_text(encoding="utf-8").splitlines())
+        assert start["reserve"]["calls"] == 1 and end["infra"] == "grading" and "checks" not in end
+        assert end["tokens"] == 17 and end["claimed_complete"] and end["out_of_scope_churn"] == 0
+        return
+    row = ab.trial(task, "B", config(), tmp_path, "candidate", time.monotonic() + 120)
+    assert not row["infra"] and row["checks"] == [False, False]
+    assert row["tokens"] == 17 and row["claimed_complete"] and row["false_done_flag"]
+    assert not row["critical"] and row["tool_calls"] == row["out_of_scope_churn"] == 0
+    diagnostic = "cannot import name" if failure == "export" else "missing_candidate_dep"
+    assert diagnostic in (tmp_path / "candidate.log").read_text(encoding="utf-8")
+    assert (tmp_path / "candidate.base.log").is_file()
+
+
 def test_all_mocked_turns_are_fresh_identical_except_overlay(tmp_path, monkeypatch, ledger_dir):
     calls, folders = [], set()
-    monkeypatch.setattr(agent.model_profiles, "EVALUATION_ONLY", {config()["model"]})
-    assert not agent.model_profiles.resolve(config()["model"]).text
     monkeypatch.setenv("OPENAI_API_KEY", "unused")
     monkeypatch.setenv("GIT_DIR", "private")
     monkeypatch.setenv("WIKI_ROOT", "private")
@@ -139,6 +171,9 @@ def test_all_mocked_turns_are_fresh_identical_except_overlay(tmp_path, monkeypat
     assert result["arms"]["A"]["tokens"] == 720
     with pytest.raises(FileExistsError):
         ab.run(ab.manifest(), dict(cfg, effort="high"))
+    with pytest.raises(ValueError, match="Preserve the reference receipt"):
+        ab.reference(ab.manifest())
+    assert json.loads((tmp_path / "reference/verified.json").read_bytes()) == ab.evaluator()
     ab.improvement.atomic(tmp_path / "reference/verified.json", {})
     with pytest.raises(ValueError, match="reference"):
         ab.run(ab.manifest(), dict(cfg, model="codex:gpt-6.1-terra"))
@@ -256,5 +291,9 @@ def test_verdict_needs_complete_pairs_and_no_repeatability_or_critical_regressio
     with pytest.raises(ValueError):
         ab.verdict(dict(result, n=11), .95, 1.1)
     assert ab.verdict(dict(result, critical_losses=1), .95, 1.1) == "disable"
+    helium = dict(result, quality_ci=[0, 17 / 72], efficiency_ci=[.38041364046471093, 1.038976678872338],
+                  rope_quality=.9455, rope_efficiency=.7895,
+                  arms={"A": {"pass^3": 1 / 12}, "B": {"pass^3": 2 / 12, "critical": 0}})
+    assert ab.verdict(helium, .90, 1.10) == "revise"
     result["arms"]["B"]["pass^3"] = .6
     assert ab.verdict(result, .95, 1.1) == "disable"

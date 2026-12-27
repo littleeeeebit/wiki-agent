@@ -63,6 +63,21 @@ def test_whole_tasks_move_together_and_bayesian_weights_are_paired():
     assert result == stats.summarize(reversed(rows), draws=4000, seed=512)
 
 
+def test_helium_quality_percentile_preserves_exact_zero():
+    # Passed probes out of six, in the published fresh-01 task order.
+    scores = [(4, 2), (4, 4), (0, 0), (0, 2), (6, 6), (1, 3),
+              (0, 2), (0, 0), (3, 4), (4, 6), (0, 0), (0, 2)]
+
+    def reps(count):
+        return [min(2, max(0, count - 2 * i)) for i in range(3)]
+
+    rows = [r for i, (a, b) in enumerate(scores) for r in cells(f"{i:02}", reps(a), reps(b))]
+    result = stats.summarize(rows)
+    assert result["delta_quality"] == result["permutation_p"] == 1 / 8
+    assert result["quality_ci"] == [0, 17 / 72]
+    assert result["rope_quality"] == .9455
+
+
 def test_efficiency_requires_known_cost_and_success_on_both_arms():
     rows = list(cells("tie", [2] * 3, [2] * 3))
     result = stats.summarize(rows, draws=50)

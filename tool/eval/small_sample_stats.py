@@ -1,6 +1,7 @@
 """Paired, two-sided tests. One independent unit is one PR with all three repetitions."""
 
 from collections import Counter, defaultdict
+from fractions import Fraction
 from itertools import combinations_with_replacement, product
 from math import comb, exp, fsum, inf, isfinite, log
 from random import Random
@@ -63,7 +64,8 @@ def _arm(rows):
     if not checks[0] or any(type(v) is not bool for c in checks for v in c):
         raise ValueError("Missing or invalid graded probes")
     passed = [all(c) and not r["critical"] for r, c in zip(rows, checks)]
-    return {"quality": fmean(map(fmean, checks)), "pass@1": fmean(passed), "pass^3": int(all(passed)),
+    quality = Fraction(sum(map(sum, checks)), sum(map(len, checks)))
+    return {"quality": quality, "pass@1": fmean(passed), "pass^3": int(all(passed)),
             "passes": sum(passed), "critical": sum(row["critical"] for row in rows),
             **_metrics(rows)}
 
@@ -94,7 +96,13 @@ def paired(rows):
 
 def _point(pairs, weights):
     """Token cost per verified pass charges all attempts. No observed success cannot prove savings."""
-    delta = fsum(w * (p["B"]["quality"] - p["A"]["quality"]) for p, w in zip(pairs, weights)) / fsum(weights)
+    # Unit weights keep both cancellation and division exact through the bootstrap percentile.
+    contrasts = (p["B"]["quality"] - p["A"]["quality"] for p in pairs)
+    if weights is None:
+        delta = float(sum(contrasts) / len(pairs))
+        weights = [1] * len(pairs)
+    else:
+        delta = fsum(w * float(d) for w, d in zip(weights, contrasts)) / fsum(weights)
     costs = []
     for arm in ARMS:
         tokens = fsum(w * p[arm]["tokens"] for p, w in zip(pairs, weights))
@@ -114,12 +122,12 @@ def resample(pairs, draws=10000, seed=42):
     """Paired task bootstrap and Bayesian bootstrap with a shared Dirichlet(1,...,1) draw per contrast."""
     rng = Random(seed)
     n = len(pairs)
-    delta, ratio = _point(pairs, [1] * n)
+    delta, ratio = _point(pairs, None)
     quality, cost = [], []
     better = efficient = 0
     for _ in range(draws):
         sample = rng.choices(pairs, k=n)
-        d, r = _point(sample, [1] * n)
+        d, r = _point(sample, None)
         quality.append(d)
         cost.append(r)
         d, r = _point(pairs, [rng.expovariate(1) for _ in pairs])
@@ -153,5 +161,9 @@ def summarize(rows, **sampling):
         return counts
     totals = {a: {k: (sum if k in (*RATIOS, "critical", "passes") else fmean)(p[a][k] for p in pairs)
                   for k in pairs[0][a]} for a in ARMS}
-    return {**counts, "arms": totals, **resample(pairs, **sampling), **_secondary(pairs),
-            "permutation_p": sign_flip([p["B"]["quality"] - p["A"]["quality"] for p in pairs])}
+    estimates = resample(pairs, **sampling)
+    permutation = sign_flip([p["B"]["quality"] - p["A"]["quality"] for p in pairs])
+    for pair in pairs:
+        for arm in ARMS:
+            pair[arm]["quality"] = float(pair[arm]["quality"])
+    return {**counts, "arms": totals, **estimates, **_secondary(pairs), "permutation_p": permutation}

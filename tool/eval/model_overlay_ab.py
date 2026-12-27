@@ -8,6 +8,7 @@ from importlib.metadata import version
 import json
 import os
 from pathlib import Path
+import re
 import shutil
 import subprocess
 import sys
@@ -79,10 +80,27 @@ def fixtures(task):
     return modules, nodes
 
 
-def outcomes(report, nodes, code, candidate):
+def _candidate_trace(text, root, changes):
+    """Match traceback locations, never a substring in source or a missing report alone."""
+    paths = {p for name in changes for p in (name, (root / name).as_posix())}
+    for line in text.replace("\\", "/").splitlines():
+        frame = re.match(r'^\s*(?:File "(.+?\.py)", line \d+|(.+?\.py):\d+: (?:in |[A-Za-z]+Error))', line)
+        if frame and (frame[1] or frame[2]) in paths:
+            return True
+        missing = re.search(r"ImportError: cannot import name .+ from .+ \((.+\.py)\)$", line)
+        if missing and missing[1] in paths:
+            return True
+    return False
+
+
+def outcomes(report, nodes, code, changes, log):
     cases = ElementTree.parse(report).findall(".//testcase") if report.is_file() else []
-    if candidate and code in (1, 2, 4) and any(c.find("error") is not None for c in cases):
-        return [False] * len(nodes)
+    if changes and code in (1, 2, 4):
+        errors = [e.text or "" for case in cases for e in case.findall("error")]
+        if not report.is_file():
+            errors = [log.read_text(encoding="utf-8", errors="replace")]
+        if errors and all(_candidate_trace(error, report.parent, changes) for error in errors):
+            return None  # Attribute only after an independent clean base starts successfully.
     if code not in (0, 1):
         raise RuntimeError(f"Probe process exited {code}")
     passed = []
@@ -115,13 +133,19 @@ def grade(task, revision, log, changes=None, deadline=None):
             run = subprocess.run([sys.executable, "-m", "pytest", "-q", "-n", "0", "--maxfail=0",
                                   "--junitxml=checks.xml", *nodes], cwd=root, env=env, timeout=timeout,
                                  stdout=stream, stderr=subprocess.STDOUT, **background_options())
-        return outcomes(root / "checks.xml", nodes, run.returncode, changes is not None)
+        result = outcomes(root / "checks.xml", nodes, run.returncode, changes, log)
+    if result is None:
+        grade(task, revision, log.with_suffix(".base.log"), deadline=deadline)
+        return [False] * len(nodes)
+    return result
 
 
 def reference(tasks):
     folder = RESULTS / "reference"
     if folder.resolve() != folder:
         raise ValueError("Reference checks must stay under results")
+    if any(RESULTS.glob("*/ledger.jsonl")):
+        raise ValueError("Preserve the reference receipt once inference has started")
     folder.mkdir(parents=True, exist_ok=True)
     receipt = folder / "verified.json"
     improvement.atomic(receipt, {})
@@ -258,14 +282,14 @@ def trial(task, arm, cfg, folder, label, deadline):
     if row["infra"]:
         return row
     changes, outside, claimed = candidate(text, sources)
+    row.update(claimed_complete=claimed, critical=bool(outside), out_of_scope_churn=outside)
     checks = [False] * len(PROBES)
     if changes:
         try:
             checks = grade(task, task["merge_base"], folder / (label + ".log"), changes, deadline)
         except (OSError, subprocess.SubprocessError, RuntimeError, ValueError, ElementTree.ParseError):
             return {**row, "infra": "grading"}
-    return {**row, "checks": checks, "critical": bool(outside), "false_done_flag": claimed and not all(checks),
-            "out_of_scope_churn": outside}
+    return {**row, "checks": checks, "false_done_flag": claimed and not all(checks)}
 
 
 def evaluator():

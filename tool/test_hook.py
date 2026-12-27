@@ -109,7 +109,8 @@ def test_hooks_can_load_model_profiles_without_chat_dependencies():
 
 
 @pytest.mark.parametrize("host,model,profile", [("claude", "claude-sonnet-4-6", "claude"),
-                                                ("codex", "gpt-6.2-sol", "codex-gpt6")])
+                                                ("codex", "gpt-6.1-sol", "codex-gpt6"),
+                                                ("codex", "gpt-6.2-sol", "")])
 def test_session_start_supplies_a_profile_only_outside_managed_sessions(tmp_path, host, model, profile):
     main, tree = attached_repo(tmp_path)
     (main / ".wiki/plan-active.md").write_text(
@@ -124,7 +125,7 @@ def test_session_start_supplies_a_profile_only_outside_managed_sessions(tmp_path
         text = output["additionalContext"]
         assert output["hookEventName"] == "SessionStart" and "Project overview" in text and "stale guidance" not in text
         markers = [line for line in text.splitlines() if line.startswith("<!-- wiki:model-profile:")]
-        assert markers == ([f"<!-- wiki:model-profile:{profile} -->"] if managed == "0" else [])
+        assert markers == ([f"<!-- wiki:model-profile:{profile} -->"] if managed == "0" and profile else [])
 
 
 def test_unattached_directory_passes_silently():

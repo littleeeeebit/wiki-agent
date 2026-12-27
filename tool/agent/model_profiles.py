@@ -33,7 +33,7 @@ PROFILES = (
     Profile("deepseek-flash", ("deepseek-flash",)),
 )
 NEUTRAL = Profile("", ())
-EVALUATION_ONLY = {"codex:gpt-6-luna", "agy:gemini-helium-high"}
+EVALUATION_ONLY = {"codex:gpt-6.2-sol", "codex:gpt-6.1-terra", "codex:gpt-6-luna", "agy:gemini-helium-high"}
 
 
 def candidate(name: str) -> Profile:
