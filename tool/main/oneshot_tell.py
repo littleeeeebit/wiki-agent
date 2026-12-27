@@ -91,7 +91,8 @@ def told(o: dict, text: str) -> str:
     carries is no defect of this one."""
 
     words = []
-    recent = [r for r in o.get("retold") or [] if r.get("scope") != "maintenance"][-3:]
+    recent = [r for r in o.get("retold") or [] if r.get("scope") != "maintenance"
+              and oneshot_spec.exclusions.current(o, r)][-3:]
     for r in reversed(recent):
         previous = r.get("said") or r.get("words") or []
         if len(json.dumps([*previous, *words], ensure_ascii=False, indent=2)) > MAX_HISTORY:

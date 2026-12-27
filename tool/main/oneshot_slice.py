@@ -102,7 +102,7 @@ def build_done(spec: dict, gate: str, assigned: set[str] | None = None) -> list[
 
 def report_items(spec: dict, row: dict) -> list[str] | None:
     """None outside a slice build; an incomplete assignment cannot fall back to the product report."""
-    if turn_stage(row) != "build":
+    if turn_stage(row) != "build" and not (turn_stage(row) == "tests" and row.get("revision")):
         return None
     gate = row.get("gate")
     if isinstance(gate, dict):

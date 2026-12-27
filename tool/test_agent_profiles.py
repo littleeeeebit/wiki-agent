@@ -98,3 +98,12 @@ def test_the_saved_pr_diff_reads_back_whole_lines_deleted_files_and_carriage_ret
     assert "6: -removed\r" in out and f"7: -{'z' * 1999}" in out and f"9: ~{'z' * 502}" in out
     assert "10: diff --git a/a.py b/a.py" in out and "(전체 15줄; 다음 offset=11)" in out
     assert "wiki-review" not in read_tools.call(tree, "repo_glob", {"pattern": "*"})   # never in the source tree
+
+
+def test_numbered_does_not_send_readers_past_eof_or_leave_a_gap_when_clipped():
+    assert "offset=" not in read_tools.numbered(["one"], {})
+    assert "offset=" not in read_tools.numbered([], {"offset": 20})
+    content = ["a" * 30000, "b" * 30000]
+    page = read_tools.numbered(content, {})
+    assert "1: a" in page and "2: b" not in page and "offset=2" in page
+    assert "2: b" in read_tools.numbered(content, {"offset": 2})

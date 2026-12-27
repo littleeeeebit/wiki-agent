@@ -81,6 +81,7 @@ class Turn(work.Run):
     def __init__(self, chat, repo: str, stage: str, codex: bool) -> None:
         super().__init__(chat, task=True)
         self.repo, self.stage, self.codex, self.checked = repo, stage, codex, False
+        self.author_calls = []
         self.lane = oneshot_slice.lane()   # pinned at send time: work and heartbeat threads start in an empty lane
         self.token = uuid.uuid4().hex   # names this turn's `inflight`, so a late end clears only its own
         Turn.alive.add(self.token)   # before `send` writes it: a token on record no live turn holds is stale
@@ -146,8 +147,15 @@ class Turn(work.Run):
             if event["kind"] == "tool":
                 count_tool(counts, event.get("meta") or {})
         meta = done.get("meta") or {}
-        return {"spend": charged(current.get("spend"), self.stage, self.codex,
-                                 meta.get("cost_usd"), time.time() - self.started_at,
+        seconds = time.time() - self.started_at
+        spend = current.get("spend")
+        # The design consultation happens inside this work turn, with its own provider.
+        for codex, elapsed, report in self.author_calls:
+            seconds -= elapsed
+            spend = charged(spend, "author", codex, report.get("cost_usd"), elapsed,
+                            partial=bool(report.get("cost_partial")), meta=report)
+        return {"spend": charged(spend, self.stage, self.codex,
+                                 meta.get("cost_usd"), max(0, seconds),
                                  meta={**meta, "tool_counts": counts, "prompt_chars": self.prompt_chars})}
 
     def closing(self) -> None:
@@ -361,6 +369,12 @@ def scoped_turn(stage: str, o: dict, text: str, spec: dict | None = None, *,
                 "current decisions. Keep existing behaviour and every unrelated regression. Reuse working code "
                 "and existing libraries. No expected-answer shortcuts, prompt matching or fixture-specific branches. "
                 "Do not publish, push, merge or edit the original checkout.\n\n") + text
+        if stage == "tests":
+            text = ("The server requires removal of all owner-excluded sources BEFORE any test execution. "
+                    "Clean those imported references even in production and auxiliary tests, leaving these "
+                    "edits uncommitted until build. Advice to defer that cleanup cannot override the exclusion. "
+                    "Preserve every unrelated check. Pin only this revision's test IDs: "
+                    + ", ".join(o.get("tests") or []) + ".\n\n" + text)
     elif o.get("resume_slice"):
         if stage == "tests" and o.get("unlocked_contracts"):
             unlocked = ", ".join(f"`{p}`" for p in o["unlocked_contracts"])
@@ -738,12 +752,15 @@ def tests_text(spec: dict) -> str:
         text += "\n\nMaintenance handoff for this tests turn:\n" + handoff
     if spec["oneshot"].get("revision"):
         text += ("\nValidate the supplied implementation against the changed design and every assigned test ID. "
-                 "It is already implemented. Do not restore withdrawn services or historic contract files. "
+                 "This draft can be incomplete. Do not restore withdrawn services or historic contract files. "
                  "Re-pin all assigned contracts and configuration, including their support files. Preserve the "
                  "full command and all unaffected tests. Before executing ANY command that runs the project, "
                  "remove prohibited sources and retired model choices also from imported files containing those "
                  "references, including production. This is the only exception to tests-only edits. Leave those "
-                 "repairs uncommitted for the build. No other production changes until build. Tests may already pass. "
+                 "repairs uncommitted for the build. No other production changes until build. "
+                 "Leave measurement plan updates for build. Do not launch measurement or pre-measurement here. "
+                 "Expected assertion failures against the draft are valid red tests. Compile and report every "
+                 "case. A known gap already covered by the new design is not a decision for the author. "
                  f"Existing full command: {spec['oneshot']['runner']}.")
     elif spec["oneshot"].get("rescue") and (s := oneshot_slice.current(spec)):
         text += _rescue_tests_guidance(spec, s)
@@ -1765,12 +1782,35 @@ def tested(path: Path, run, spec: dict, final: str = "") -> str:
     return ""
 
 
+def _inherited_exclusion(path, o, base, name):
+    old = specs.sh(["git", "show", f"{base}:{name}"], path, 30)
+    return not old.returncode and exclusions.hit(exclusions.restricted(o), name + "\n" + old.stdout)
+
+
+def cleanup_evidence(path: Path, spec: dict, escalation: dict) -> list[str]:
+    """A draft's existing exclusion is a local obligation, already decided by the owner."""
+    o = spec.get("oneshot") or {}
+    if (o.get("stage") != "tests" or not o.get("revision") or not o.get("source_exclusions")
+            or escalation.get("scope") not in ("plan", "maintenance")):
+        return []
+    try:
+        exclusions.verify(path, spec)
+    except exclusions.ExcludedFiles as problem:
+        paths = {p.split(":")[0] for p in escalation.get("where", []) if isinstance(p, str)}
+        if paths.intersection(problem.paths):
+            base = o["revision"]["checkpoint"]
+            inherited = [p for p in problem.paths if _inherited_exclusion(path, o, base, p)]
+            return inherited if paths.intersection(inherited) else []
+    except ValueError:
+        pass  # Other validation or access failures keep their own recovery route.
+    return []
+
+
 def _revision_edits(path, o, moved, runner, base):
     # A retired source in the imported production code would prevent even the first contract run.
     # Allow only those files to be cleaned first. tested() commits only the pins, never this repair.
     for name in set(moved) - set(runner["contract"] + runner["config"]):
-        old = specs.sh(["git", "show", f"{base}:{name}"], path, 30)
-        if old.returncode or not exclusions.hit(exclusions.restricted(o), name + "\n" + old.stdout):
+        if not _inherited_exclusion(path, o, base, name):
             raise ProtocolRefusal("검사 단계에서는 계약과 기존 제외 대상만 고칠 수 있습니다 — " + name)
 
 

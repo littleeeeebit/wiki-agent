@@ -563,7 +563,8 @@ class AntigravitySession:
                         continue
                     if kind == "__agy_update__":
                         current, has_usage, out = _agy_update_events(
-                            ev.get("update") or {}, current, used, has_usage, results=self.results)
+                            ev.get("update") or {}, current, used, has_usage, results=self.results,
+                            managed=policy is not None)
                         yield from out
                         continue
                     if kind in ("__agy_error__", "__agy_done__") and policy is not None and policy.wiring_fault:
@@ -658,7 +659,7 @@ def _tool_results(update: dict, results: list[str]) -> None:
 
 
 def _agy_update_events(update: dict, current: str, used: dict, has_usage: bool,
-                       *, results: list[str] | None = None) -> tuple[str, bool, list[Event]]:
+                       *, results: list[str] | None = None, managed=False) -> tuple[str, bool, list[Event]]:
     u_kind = update.get("sessionUpdate")
     out: list[Event] = []
     if u_kind == "agent_message_chunk":
@@ -672,7 +673,10 @@ def _agy_update_events(update: dict, current: str, used: dict, has_usage: bool,
             out.append(Event("progress", current))
             current = ""
         title = str(update.get("title") or update.get("kind") or "tool")
-        out.append(Event("tool", title[:120], {"tool": str(update.get("kind") or "tool")}))
+        # A managed ACP "execute" is the envelope. Its executor reports the actual
+        # read, web request, command or edit below. Keep direct providers and all failures.
+        if not (managed and update.get("kind") == "execute"):
+            out.append(Event("tool", title[:120], {"tool": str(update.get("kind") or "tool")}))
     elif u_kind == "tool_call_update":
         if results is not None:
             _tool_results(update, results)

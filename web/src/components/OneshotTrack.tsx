@@ -216,7 +216,7 @@ export function Tell({ view, post, apply }: {
 }
 
 // The roles `inflight` names that are not a stage of their own.
-const ROLE_LABEL: Record<string, string> = { critic: '화면 비평', talk: '요구 대화', intake: '하고 싶은 것', profile: '환경 카드' }
+const ROLE_LABEL: Record<string, string> = { author: '설계 충돌 검토', critic: '화면 비평', talk: '요구 대화', intake: '하고 싶은 것', profile: '환경 카드' }
 const roleLabel = (role: string, kinds: readonly string[]) => ROLE_LABEL[role] ?? stageLabel(role, kinds)
 
 function clock(s: number) {

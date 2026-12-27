@@ -204,3 +204,22 @@ def test_safe_execution_still_reaches_the_server_once_and_strips_the_key(world):
                               {"LEGACY_ACCESS_KEY": "ambient", "KEEP": "ok"}, {})
         gate.assert_called_once()
         assert gate.call_args.kwargs["env"] == {"KEEP": "ok"}
+
+
+def test_only_cited_inherited_exclusions_get_local_revision_guidance(tmp_path):
+    from main.oneshot_rescue import git
+
+    git(tmp_path, "init", "-b", "main")
+    for f in ("client.py", "other.py"):
+        (tmp_path / f).write_text("host = 'legacy.example'", encoding="utf-8")
+    git(tmp_path, "add", ".")
+    git(tmp_path, "-c", "user.name=Test", "-c", "user.email=me@example.org", "commit", "-m", "draft")
+    spec = restricted(tmp_path)
+    spec["oneshot"].update(stage="tests", revision={"checkpoint": git(tmp_path, "rev-parse", "HEAD").strip()})
+    (tmp_path / "new.py").write_text("legacy.example", encoding="utf-8")
+    issue = {"scope": "plan", "where": ["client.py:10"]}
+    assert build.cleanup_evidence(tmp_path, spec, issue) == ["client.py", "other.py"]
+    for change in ({"scope": "design"}, {"where": ["irrelevant.py"]}, {"where": ["new.py"]}):
+        assert not build.cleanup_evidence(tmp_path, spec, {**issue, **change})
+    with pytest.raises(rules.ExcludedFiles, match=r"client.py.+new.py.+other.py"):
+        rules.verify(tmp_path, spec)

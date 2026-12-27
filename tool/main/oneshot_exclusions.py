@@ -165,9 +165,18 @@ def check_files(path: Path, names: list[str], committed: bool = False) -> None:
     scan(path, names, files.stdout, committed)
 
 
+class ExcludedFiles(ValueError):
+    """The files that must be repaired together before the next run."""
+    def __init__(self, hits):
+        self.paths = tuple(sorted(hits))
+        summary = ", ".join(f"{path}에서 ‘{hits[path]}’ 발견" for path in self.paths[:12])
+        super().__init__("프로젝트 전체 제외 규칙 위반 — " + summary)
+
+
 def scan(path: Path, names: list[str], listing: str, committed: bool = False) -> None:
     """Also used from the build-session pre-tool hook, without importing the running server."""
     root = path.resolve()
+    hits = {}
     for rel in filter(None, listing.split("\0")):
         file = root / rel
         if file.is_symlink() or not file.resolve().is_relative_to(root):
@@ -175,7 +184,8 @@ def scan(path: Path, names: list[str], listing: str, committed: bool = False) ->
         if not committed and not file.exists():
             continue
         if name := hit(names, rel):
-            raise ValueError(f"프로젝트 전체 제외 규칙 위반 — {rel}에서 ‘{name}’ 발견")
+            hits[rel] = name
+            continue
         with file.open("rb") as stream:
             start = stream.read(8192)
             if b"\0" in start and rel != ".wiki/blocked-hosts.json":
@@ -189,7 +199,9 @@ def scan(path: Path, names: list[str], listing: str, committed: bool = False) ->
                 continue
             raise ValueError("차단 호스트 파일에는 주인이 제외한 도메인만 적을 수 있습니다.")
         if name := hit(names, text):
-            raise ValueError(f"프로젝트 전체 제외 규칙 위반 — {rel}에서 ‘{name}’ 발견")
+            hits[rel] = name
+    if hits:
+        raise ExcludedFiles(hits)
 
 
 def verify(path: Path, spec: dict, *, committed: bool = False) -> None:

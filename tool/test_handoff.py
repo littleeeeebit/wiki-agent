@@ -600,3 +600,31 @@ def test_a_role_that_is_no_word_is_a_validation_error(repo):
 def test_a_card_on_the_cli_default_names_the_model_it_ran_on():
     from main import query
     assert query.author({"model": "", "effort": ""}, {"model": "claude-sonnet-4-6"})["model"] == "claude-sonnet-4-6"
+
+
+def test_approved_draft_gaps_are_work_and_obsolete_decisions_do_not_return(task):
+    path, sid = task
+    spec = specs.load("proj", sid)
+    spec.update(oneshot={"stage": "tests", "revision": {"checkpoint": "old"},
+                         "source_exclusions": [{"terms": ["retired"], "ts": 10}]},
+                escalations=[{"ts": 8, "answer": {"value": "buy large quota"}}])
+    question = handoff.question(spec, ESCALATION)
+    assert "buy large quota" not in question and "retired" in question
+    assert "draft fails" in question and handoff.DEFAULT_ESCALATE[0] not in question
+    assert handoff.DEFAULT_ESCALATE[1] in question
+
+
+def test_nested_author_usage_is_separate_with_no_double_charge_for_elapsed_time(monkeypatch):
+    from main import oneshot_build
+
+    report = {"tool_counts": {}}
+    events = [SimpleNamespace(kind="tool", text="read", meta={"tool": "Read"}),
+              SimpleNamespace(kind="done", text="guidance", meta={"tokens": {"in": 36, "out": 2}})]
+    assert handoff.relay(events, lambda *args: None, "model", None, False, report) == ("guidance", "")
+    monkeypatch.setattr(oneshot_build.time, "time", lambda: 15)
+    run = SimpleNamespace(verify_head="", author_calls=[(True, 4, report)], started_at=5, events=[],
+                          stage="tests", prompt_chars=30, codex=True)
+    spend = oneshot_build.Turn._charge(run, {}, {"meta": {"tokens": {"in": 10, "out": 7}}})["spend"]
+    assert spend["calls"] == 2 and spend["seconds"] == 10
+    assert spend["usage"]["author"]["input"] == 36 and spend["usage"]["author"]["tools"] == 1
+    assert spend["usage"]["tests"]["seconds"] == 6 and spend["usage"]["tests"]["input"] == 10

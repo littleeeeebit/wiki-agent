@@ -252,3 +252,17 @@ def test_a_spec_switch_gives_no_route_to_a_finished_task_that_had_none(world, lo
     oneshot_spec.saved("budget", stopped={"reason": "review", "detail": "리뷰어가 멈췄다"})
     oneshot_switch.switch(oneshot_spec.store("budget"), oneshot.Models(**AFTER), "budget")
     assert handoff.author_of(specs.load("budget", oneshot.BRANCH)) == {}   # the owner still decides
+
+
+def test_handoff_uses_the_new_test_contract_and_leaves_superseded_research_in_history(world):
+    stopped(stage="tests")
+    oneshot_spec.saved("budget", requirements=[{"id": "R1", "text": "new requirement", "postconditions": ["ok"]}],
+                       done=["gate", "R1: stale requirement"], oneshot={
+                           "active_slice": "F2", "source_exclusions": [{"terms": ["retired"], "ts": 10}],
+                           "research": {"rounds": [{"word": "stale research", "ts": 5}]},
+                           "fixes": [{"id": "F2", "stage": "tests", "resume_slice": "S1",
+                                      "revision": {"checkpoint": "v"}, "requirements": ["R1"], "gate": {"command": "gate"}}]})
+    with oneshot_spec.oneshot_slice.at("F2"):
+        text = oneshot_switch.document(oneshot_spec.store("budget"))
+    assert "new requirement" in text and "stale" not in text
+    assert oneshot_spec.raw("budget")["oneshot"]["research"]["rounds"][0]["word"] == "stale research"

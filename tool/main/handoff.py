@@ -130,6 +130,16 @@ def text(path: Path, spec: dict) -> str:
 
     if not spec.get("task"):
         return ""
+    from . import oneshot_slice
+
+    row = oneshot_slice.by_tree(spec, path)
+    conditions = DEFAULT_ESCALATE
+    if (row or spec.get("oneshot") or {}).get("revision"):
+        # A draft that does not implement the new design is the reason for this revision.
+        conditions = ("The current requirements or approved documents contradict each other. Differences "
+                      "between the draft and the requested design are implementation work. In tests, pin "
+                      "the expected behaviour even when the draft fails it; defer production fixes to build "
+                      "except the explicitly permitted cleanup of retired sources.", *DEFAULT_ESCALATE[1:])
     out = ["## Read this first", "", f"**Task ({spec['task']['kind']}):** {spec['task']['what']}",
            "**Done when:** every `done` item of the spec below holds. Do this one task; anything else is out.",
            "", "**Which documents govern this task, in order.** When two disagree, the earlier one wins.", ""]
@@ -146,7 +156,7 @@ def text(path: Path, spec: dict) -> str:
             "all of it, or all of the lines named above. A document not listed never outranks one that is; "
             "where it disagrees with a listed one, escalate.", "",
             "**Stop and hand back, do not redesign, when:**", "",
-            *[f"- {e}" for e in [*DEFAULT_ESCALATE, *spec.get("escalate", [])]], "",
+            *[f"- {e}" for e in [*conditions, *spec.get("escalate", [])]], "",
             "To hand back, end the answer with an `escalation` block as the rules below describe, and leave "
             "what the conflict touches unchanged.", "", ""]
     return "\n".join(out)
@@ -280,10 +290,11 @@ def question(spec: dict, escalation: dict) -> str:
     from . import specs
     instructions = ""
     if (spec.get("oneshot") or {}).get("stage") not in (None, "done"):
-        from . import oneshot_convergence
+        from . import oneshot_convergence, oneshot_exclusions as exclusions
         instructions = " This is an unfinished oneshot. Read the approved contract under docs/design."
+        instructions += "\n" + exclusions.prompt(spec["oneshot"])
         instructions += oneshot_convergence.context(spec)
-        if past := spec.get("escalations"):
+        if (past := spec.get("escalations")) and exclusions.current(spec["oneshot"], past[-1]):
             last = past[-1]
             prior = {"conflict": (last.get("escalation") or {}).get("conflict"),
                      "answer": last.get("answer")}
@@ -326,8 +337,10 @@ def ask(path: Path, author: dict, system: str, text_: str, run, read_roots=(), *
     # last lines: on a turn with values to hide they show by name only (`clipped`). A command's output comes in
     # chunks (`item_id`), which `Run.put`'s whole-value mask cannot cover: those never go.
     hide = getattr(run.chat, "hide", None)
+    started = time.monotonic()
+    usage = {"prompt_chars": len(text_), "tool_counts": {}}
     try:
-        final, failed = relay(chat.say(text_, run.halt), show, who, hide, hold_answer)
+        final, failed = relay(chat.say(text_, run.halt), show, who, hide, hold_answer, usage)
     except Exception as exc:   # the CLI did not start: shown, and still the person's to settle (`escalated`)
         show("said", f"{who}의 턴이 실패했다 — {clipped(str(exc), hide, type(exc).__name__)}")
         raise
@@ -336,18 +349,26 @@ def ask(path: Path, author: dict, system: str, text_: str, run, read_roots=(), *
             show("said", f"{who}의 턴이 실패했다 — {clipped(failed, hide, 'CLI 오류')}")
     finally:
         over.set()
+        if hasattr(run, "author_calls"):
+            run.author_calls.append((str(author.get("model") or "").startswith("codex:"),
+                                     time.monotonic() - started, usage))
         chat.close()
     if failed:
         raise RuntimeError(failed)
     return final
 
 
-def relay(events, show, who: str, hide, hold_answer: bool) -> tuple[str, str]:
+def relay(events, show, who: str, hide, hold_answer: bool, usage: dict) -> tuple[str, str]:
     """One author turn's events forwarded to the implementer's session, as its `(final answer, failure)`."""
 
     final, failed = "", ""
     for ev in events:
         meta = ev.meta or {}
+        if ev.kind == "tool":
+            from .oneshot_profile import count_tool
+            count_tool(usage["tool_counts"], meta)
+        elif ev.kind == "done":
+            usage.update({k: meta[k] for k in ("tokens", "cost_usd", "cost_partial") if k in meta})
         if ev.kind == "tool" and ev.text.strip() and not meta.get("item_id"):
             show("tool", f"{who} · {clipped(ev.text, hide, str(meta.get('tool') or '도구'))}")
         elif ev.kind == "progress" and ev.text.strip():
@@ -439,6 +460,16 @@ def escalated(repo: Path, path: Path, run, spec: dict, final: str):
     past = spec.get("escalations") or []
     entry = {"ts": time.time(), "rev": spec["rev"], "escalation": value}
     try:
+        if files := oneshot_build.cleanup_evidence(path, spec, value):
+            # Resolve only an actual, cited violation and only once per checkpoint/file set.
+            cleanup = {"checkpoint": spec["oneshot"]["revision"]["checkpoint"], "files": files}
+            if not any(e.get("cleanup") == cleanup for e in past):
+                entry["cleanup"] = cleanup
+                why = ("The server confirmed a retired source in the imported draft. Its removal is already "
+                       "authorized in tests, including these production/auxiliary files. Keep those edits for "
+                       "build. Pin the revised tests now, even if assertions fail. Defer other implementation "
+                       "gaps and the measurement plan to build.")
+                return applied(repo, path, run, spec, past, entry, oneshot_preflight.guidance(why, cleanup))
         check = oneshot_build.probe(path, run, spec)
     except (OSError, ValueError, subprocess.SubprocessError):
         if run.halt.is_set():
