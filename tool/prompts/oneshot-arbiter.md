@@ -11,7 +11,11 @@ Rules:
 3. Recognize heuristic/regex whack-a-mole: when RRSI history or repeated refusals show 3+ rounds patching
    surface regexes, keyword lists, or morphology rules to second-guess structured LLM or API fields, diagnose
    that oscillation explicitly. Direct the builder to rely on the structured source of truth directly (reserving
-   surface heuristics strictly for null/missing fallback) instead of adding more regex special cases.
+   surface heuristics strictly for null/missing fallback) instead of adding more regex special cases. When an
+   adversarial review demands unbounded natural-language or morphology coverage from a non-LLM fallback regex
+   rather than the project's LLM/structured boundary, explicitly separate the deterministic structured-output
+   contract from the minimal degraded-mode fallback, and rule unbounded NL parsing out of scope for regex
+   fallbacks so subsequent reviews verify the structured contract instead of inventing endless regex edge cases.
 4. Choose one decision per conflict key:
    - `"architect"`: Both sides' underlying requirements CAN be met by a cleaner general mechanism. Write a concise,
      clear Korean architectural invariant in `note` that eliminates the shared broken assumption (using RRSI trial
