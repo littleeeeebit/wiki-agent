@@ -448,6 +448,14 @@ def conflict_key(specs, path: Path, spec: dict, value: dict, update):
     return key
 
 
+def _is_stale_empty_preflight_rejection(entry: dict) -> bool:
+    if entry.get("preflight_rejected"):
+        return True
+    ans = entry.get("answer") or {}
+    return (ans.get("kind") == "guidance" and not entry.get("preflight")
+            and "Server evidence: {}" in str((ans.get("value") or {}).get("text") or ""))
+
+
 def prior_answer(past: list, value: dict, key: list, check: dict, o: dict, update):
     """The earlier answer to this same conflict when it still settles the new one, or None."""
 
@@ -455,10 +463,12 @@ def prior_answer(past: list, value: dict, key: list, check: dict, o: dict, updat
         cleared = max((c["ts"] for c in o.get("maintenance_confirmations") or []
                        if c["target"] == value["target"]), default=0)
         prior = next((e for e in reversed(past) if update.STARTED and e.get("ts", 0) > cleared
+                      and not _is_stale_empty_preflight_rejection(e)
                       and (old := e.get("conflict_key") or [])[:2] == key[:2] and old[3:] == key[3:]
                       and e.get("answer", {}).get("kind") in ("guidance", "person")), None)
     else:
         prior = next((e for e in reversed(past) if e.get("conflict_key") == key
+                      and not _is_stale_empty_preflight_rejection(e)
                       and e.get("answer", {}).get("kind") in ("guidance", "person")), None)
     if prior and prior.get("answer", {}).get("value") and (not check or prior.get("preflight") == check):
         return prior
@@ -705,6 +715,7 @@ def applied(repo: Path, path: Path, run, spec: dict, past: list[dict], entry: di
     if name == "spec-update" and (spec.get("oneshot") or {}).get("stage") not in (None, "done"):
         check = entry.get("preflight") or {}
         if why := oneshot_preflight.problem(spec, value, check):
+            entry["preflight_rejected"] = True
             specs.note(run, "검사 결과와 맞지 않는 변경 제안을 폐기하고 구현 단계에서 원인을 고칩니다.")
             return applied(repo, path, run, spec, past, entry, oneshot_preflight.guidance(why, check))
     history = [*past, {**entry, "answer": {"kind": name, "value": value}}]

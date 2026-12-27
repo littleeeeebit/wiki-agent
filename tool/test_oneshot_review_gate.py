@@ -486,3 +486,21 @@ def test_review_cited_non_planned_unit_test_unlocks_for_edit_only_and_keeps_plan
         }],
     }
     assert stuck.proposal(stale_spec) is None
+
+    # After the owner rejects a real-service measurement, preflight allows a fixtures proposal that updates
+    # pinned synthetic fixtures conflicting with the owner's stricter quality requirement even when probe() is empty.
+    rejected_o = {
+        "stage": "measure", "fix": "measure", "built_head": "h1", "tests_head": "t1",
+        "design": {"outside": [{"id": "X1"}], "tests": [{"id": "T32"}, {"id": "T29"}]},
+        "contract": ["tests/T32Test.kt"], "runner_config": [],
+        "measures": [{"head": "h1", "mode": "owner", "status": "owner", "owner": {"approve": False, "note": "verify publisher"}}],
+    }
+    fx_val = {
+        "scope": "fixtures",
+        "changes": [{"id": "T32", "before": "no publisher", "after": "verified publisher"}],
+        "impact": {"verification": "v", "next_stage": "n", "remaining_risks": "r"},
+    }
+    assert preflight.problem({"oneshot": rejected_o}, fx_val, {}) == ""
+    # Without owner rejection, an empty preflight still refuses a fixtures change when outside calls exist.
+    unrejected_o = {**rejected_o, "measures": [{"head": "h1", "mode": "auto", "status": "failed"}]}
+    assert "Reproduce the failure" in preflight.problem({"oneshot": unrejected_o}, fx_val, {})

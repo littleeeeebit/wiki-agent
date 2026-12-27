@@ -674,3 +674,17 @@ def test_oneshot_guidance_during_review_repair_preserves_blocking_findings(task)
         nxt()
     assert len(sent) == 1 and sent[0][1] == "build"
     assert "Keep strict grounding." in sent[0][2] and "FIX_P1_FINDINGS_HERE" in sent[0][2]
+
+
+def test_prior_answer_ignores_empty_preflight_rejection_guidance():
+    key = ["T32", "fixtures", "head1", "pin1", "design1", 1, {"model": "spec"}]
+    stale = {
+        "ts": 1.0, "conflict_key": key,
+        "answer": {"kind": "guidance", "value": {"text": "Reproduce the failure. Server evidence: {}"}},
+    }
+    valid = {
+        "ts": 2.0, "conflict_key": key, "preflight": {"cases": 1, "failed": []},
+        "answer": {"kind": "guidance", "value": {"text": "Keep the existing test."}},
+    }
+    assert handoff.prior_answer([stale], {"target": "T32", "scope": "fixtures"}, key, {}, {}, SimpleNamespace(STARTED=1)) is None
+    assert handoff.prior_answer([stale, valid], {"target": "T32", "scope": "fixtures"}, key, {}, {}, SimpleNamespace(STARTED=1)) is valid

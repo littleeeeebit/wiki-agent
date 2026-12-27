@@ -72,6 +72,15 @@ def redirect(check, escalation):
     return ""
 
 
+def owner_rejected_measure(o: dict | None) -> bool:
+    """True while repairing after the owner rejected a real-service measurement of the current build."""
+
+    if not o or o.get("stage") != "measure" or o.get("fix") != "measure":
+        return False
+    last = (o.get("measures") or [None])[-1]
+    return bool(last and last.get("head") == o.get("built_head") and (last.get("owner") or {}).get("approve") is False)
+
+
 def _review_fixture_allowed(o: dict | None, changes: list, failed: set[str]) -> bool:
     if not o or o.get("fix") != "review" or not changes:
         return False
@@ -92,16 +101,40 @@ def _review_fixture_allowed(o: dict | None, changes: list, failed: set[str]) -> 
     return True
 
 
+def _owner_measure_fixture_allowed(o: dict | None, ids: list, changes: list) -> bool:
+    if not owner_rejected_measure(o) or not changes:
+        return False
+    config = {str(p).replace("\\", "/").lstrip("./") for p in (o.get("runner_config") or [])}
+    editable = [str(p).replace("\\", "/").lstrip("./") for p in (o.get("contract") or [])
+                if str(p).replace("\\", "/").lstrip("./") not in config]
+    bases = {p.rsplit("/", 1)[-1]: p for p in editable}
+    planned_ids = {str(t.get("id")) for t in ((o.get("design") or {}).get("tests") or [])
+                   if isinstance(t, dict) and t.get("id")}
+    allowed_ids = planned_ids | {str(t) for t in (o.get("tests") or []) if t}
+    for change in changes:
+        cid = str(change.get("id") or "").replace("\\", "/").lstrip("./")
+        if not cid:
+            return False
+        if re.fullmatch(r"T\d+", cid) and (not allowed_ids or cid in allowed_ids):
+            continue
+        if cid in editable or any(cid == base or cid.startswith(base + ":") or cid.startswith(base + ".")
+                                  for base in bases):
+            continue
+        return False
+    return True
+
+
 def fixture_problem(value: dict, check: dict, ids: list, changes: list, *, o: dict | None = None) -> str:
     """Why a `fixtures` proposal does not match the preflight evidence, or empty."""
 
     if value.get("scope") != "fixtures":
         return ""
-    if _review_fixture_allowed(o, changes, set(check["failed"])):
+    failed = set((check or {}).get("failed") or ())
+    if _review_fixture_allowed(o, changes, failed) or _owner_measure_fixture_allowed(o, ids, changes):
         return ""
-    if not ids or len(ids) != len(changes) or not set(ids) <= set(check["failed"]):
+    if not ids or len(ids) != len(changes) or not set(ids) <= failed:
         return "A fixture correction needs a reproduced failure for each targeted test in the current slice."
-    if set(ids).intersection(check.get("unavailable", [])):
+    if set(ids).intersection((check or {}).get("unavailable") or ()):
         return "Restore the missing runtime or connection and rerun the affected checks with the real service."
     return ""
 
@@ -109,16 +142,18 @@ def fixture_problem(value: dict, check: dict, ids: list, changes: list, *, o: di
 def problem(spec, value, check):
     if not isinstance(value, dict):
         return ""
+    o = spec.get("oneshot") or {}
     raw = value.get("changes", [])
     changes = [c for c in raw if isinstance(c, dict)] if isinstance(raw, list) else []
-    if value.get("scope") == "fixtures" and not check and (spec["oneshot"].get("design") or {}).get("outside"):
+    owner_rejected = owner_rejected_measure(o)
+    if value.get("scope") == "fixtures" and not check and not owner_rejected and (o.get("design") or {}).get("outside"):
         return "Reproduce the failure against the real service before changing its contract tests."
-    if not check:
+    if not check and not (owner_rejected and value.get("scope") == "fixtures"):
         return ""
     ids = [c["id"] for c in changes if re.fullmatch(r"T\d+", str(c.get("id", "")))]
-    if later := misplaced(check, ids):
+    if check and (later := misplaced(check, ids)):
         return f"Do not rewrite checks from another slice: {later}."
-    if why := fixture_problem(value, check, ids, changes, o=spec.get("oneshot")):
+    if why := fixture_problem(value, check or {}, ids, changes, o=o):
         return why
     impact = value.get("impact")
     if not isinstance(impact, dict) or any(not isinstance(impact.get(k), str) or not impact[k].strip()
