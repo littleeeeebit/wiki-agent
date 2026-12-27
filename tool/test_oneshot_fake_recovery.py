@@ -85,14 +85,14 @@ def _cross_slice_review(tmp_path, fixture, *, empty=True):
     o = spec["oneshot"]
     prior, active = o["slices"]
     prior.update(modules=["P1"], tests=["T7", "T8"], runner_root="tests", cases=[
-        ["suite", "test_s1[case]", "test_s1.py"], ["suite", "unrelated", "test_s1.py"]])
+        ["suite", "test_s1[case]", "test_s1.py"], ["suite", "unrelated_s1_case", "test_s1.py"]])
     active.update(modules=["P2"], tests=["T3"], working="review")
     if empty:
         active.update(tests=[], cases=[], contract=[])
     template = o["design"]["tests"][0]
     o["design"]["tests"] = [
         dict(template, id="T7", test_name="test_s1", depends_on=["P1", "P2"], given="approved simulation"),
-        dict(template, id="T8", test_name="unrelated", depends_on=["P1", "R1"]),
+        dict(template, id="T8", test_name="unrelated_s1_case", depends_on=["P1", "R1"]),
         dict(template, id="T3", test_name="test_budget", depends_on=["P2"]),
     ]
     specs.save(spec)
@@ -113,7 +113,7 @@ def test_review_without_local_tests_accepts_a_related_merged_case(tmp_path, revi
         assert len(heard) == 1
         text = heard[0][1]
         assert "T7" in text and "approved simulation" in text and "tests/test_s1.py" in text
-        assert "T8" not in text and "unrelated" not in text
+        assert "T8" not in text and "unrelated_s1_case" not in text
         oneshot_fake_api.fake_decision("budget", oneshot_fake_api.FakeDecision(action="keep_active", head=head))
         sent = reviewed[2]
         assert len(sent) == 1 and sent[0][1] == "build" and _sibling_p1()["reason"] in sent[0][2]
