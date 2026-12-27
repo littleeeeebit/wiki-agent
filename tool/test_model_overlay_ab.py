@@ -19,6 +19,11 @@ def config():
                 turn_tokens=40, tokens=3000, probability=.95, cost_ceiling=1.1)
 
 
+def codex(model="gpt-6-luna", effort="medium"):
+    return SimpleNamespace(profile="cli", model="codex:" + model, effort=effort, turn_seconds=180, seconds=14400,
+                           turn_tokens=32000, tokens=1500000, probability=.90, cost_ceiling=1.1)
+
+
 @pytest.fixture
 def ledger_dir(tmp_path, monkeypatch):
     monkeypatch.setattr(ab, "RESULTS", tmp_path)
@@ -27,6 +32,11 @@ def ledger_dir(tmp_path, monkeypatch):
 
 def test_frozen_strata_and_interleaving():
     tasks = ab.manifest()
+    prior = (ab.DIRECTORY / "manifest.json").read_bytes().replace(b"\r\n", b"\n")
+    assert hashlib.sha256(prior).hexdigest() == "8b30e60f6319dc06d39d9f93564f5100a41437ff02a6ea23e4ceb5858fd34bd6"
+    assert {t["merge_commit"] for t in json.loads(prior)["tasks"]}.isdisjoint(t["merge_commit"] for t in tasks)
+    assert ab.RESULTS == ab.DIRECTORY / "results/fresh-01"
+    assert ab.evaluator()["experiment"] == "fresh-01"
     assert len(tasks) == 12
     assert all(sum(t["stratum"] == group for t in tasks) == 3 for group in ab.STRATA)
     runs = list(ab.schedule(tasks))
@@ -34,6 +44,19 @@ def test_frozen_strata_and_interleaving():
     assert "".join(arm for _, _, arm in runs[:4]) == "ABBA"
     assert "".join(arm for t, _, arm in runs if t == tasks[0]) == "ABBAAB"
     assert "".join(arm for t, _, arm in runs if t == tasks[1]) == "BAABBA"
+
+
+def test_fresh_configuration_rejects_unapproved_spending_and_changed_treatment(monkeypatch):
+    for key, value in (("model", "codex:gpt-6.3-astra"), ("effort", "high"), ("tokens", 1500001),
+                       ("turn_tokens", 64000), ("seconds", 43200), ("turn_seconds", 181),
+                       ("probability", .89), ("cost_ceiling", 1.11)):
+        args = codex()
+        setattr(args, key, value)
+        with pytest.raises(ValueError, match="Unapproved"):
+            ab.configuration(args)
+    monkeypatch.setattr(agent.model_profiles, "candidate", lambda _: SimpleNamespace(id="codex-gpt6", text="changed"))
+    with pytest.raises(ValueError, match="Frozen overlay"):
+        ab.configuration(codex())
 
 
 def test_real_single_commit_snapshot_and_separate_hidden_grading(tmp_path, monkeypatch):
@@ -102,7 +125,7 @@ def test_all_mocked_turns_are_fresh_identical_except_overlay(tmp_path, monkeypat
         yield agent.Event("done", response, {"model": "gpt-6-luna", "tokens": {"in": used, "out": 2}})
 
     monkeypatch.setattr(agent.ChatSession, "_say", answer)
-    cfg = ab.configuration(SimpleNamespace(**config()))
+    cfg = ab.configuration(codex())
     result = ab.run(ab.manifest(), cfg)
     contract = (ledger_dir / "contract.json").read_text(encoding="utf-8")
     assert "unused" not in contract and json.loads(contract)["config"]["calls"] == 72
@@ -124,7 +147,13 @@ def test_all_mocked_turns_are_fresh_identical_except_overlay(tmp_path, monkeypat
 
 def test_helium_high_uses_the_deep_treatment_only_in_arm_b(monkeypatch):
     model = "agy:gemini-helium-high"
-    cfg = ab.configuration(SimpleNamespace(**dict(config(), model=model, effort="")))
+    args = codex()
+    args.model, args.effort = model, ""
+    with pytest.raises(ValueError, match="Unapproved"):
+        ab.configuration(args)
+    cfg = ab.configuration(SimpleNamespace(profile="cli", model=model, effort="", seconds=43200,
+                                           turn_seconds=480, tokens=4608000, turn_tokens=64000,
+                                           probability=.90, cost_ceiling=1.1))
     prompts = []
 
     def answer(chat, *_args, **kwargs):
@@ -144,7 +173,7 @@ def test_models_with_the_same_overlay_have_independent_ledgers(tmp_path, monkeyp
     monkeypatch.setattr(ab, "freeze", lambda cfg: cfg)
     monkeypatch.setattr(ab, "trial", lambda *_: {"tokens": 3, "infra": "quota"})
     for model, effort in (("gpt-6.2-sol", "high"), ("gpt-6.1-terra", "medium")):
-        cfg = ab.configuration(SimpleNamespace(**dict(config(), model="codex:" + model, effort=effort)))
+        cfg = ab.configuration(codex(model, effort))
         assert cfg["profile_id"] == "codex-gpt6"
         with pytest.raises(RuntimeError, match="quota"):
             ab.run(ab.manifest(), cfg)

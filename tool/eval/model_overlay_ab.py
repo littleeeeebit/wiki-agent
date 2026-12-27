@@ -8,7 +8,6 @@ from importlib.metadata import version
 import json
 import os
 from pathlib import Path
-import re
 import shutil
 import subprocess
 import sys
@@ -29,11 +28,24 @@ from eval import agent_text_ablation as archive, small_sample_stats as stats  # 
 from main import tracing  # noqa: E402
 
 ROOT = TOOL.parent
-PLAN = ROOT / "eval/model-overlays/manifest.json"
-RESULTS = PLAN.parent / "results"
+EXPERIMENT = "fresh-01"
+DIRECTORY = ROOT / "eval/model-overlays"
+PLAN = DIRECTORY / EXPERIMENT / "manifest.json"
+RESULTS = DIRECTORY / "results" / EXPERIMENT
 PROBES = ("hidden", "stress")
 STRATA = {"over-verification", "multi-file", "narrow-scope", "remote-state"}
-PIN = "8b30e60f6319dc06d39d9f93564f5100a41437ff02a6ea23e4ceb5858fd34bd6"
+PIN = "16ab206e9e47daa612c6e572cb08a9a8763d66526a09dc54c4e807fbee8809a8"
+CODEX_LIMITS = (14400, 180, 1500000, 32000)
+APPROVED = {
+    "agy:gemini-helium-high": ("", 43200, 480, 4608000, 64000),
+    "codex:gpt-6.2-sol": ("high", *CODEX_LIMITS),
+    "codex:gpt-6.1-terra": ("medium", *CODEX_LIMITS),
+    "codex:gpt-6-luna": ("medium", *CODEX_LIMITS),
+}
+OVERLAYS = {
+    "gemini4-deep": "4b9342b1c1f550927254803d478628414f4e93eeade6fa31193becd3b4d7379c",
+    "codex-gpt6": "46753952fcdd4bbd7613d132cc6fed9191e2da7d14bdb3ee945182c4c43965ea",
+}
 
 
 def manifest():
@@ -257,7 +269,8 @@ def trial(task, arm, cfg, folder, label, deadline):
 
 
 def evaluator():
-    return {"manifest": PIN, "python": sys.version, "pytest": version("pytest"), "xdist": version("pytest-xdist"),
+    return {"experiment": EXPERIMENT, "manifest": PIN, "python": sys.version,
+            "pytest": version("pytest"), "xdist": version("pytest-xdist"),
             "files": {p.name: improvement.file_hash(p) for p in
                       (Path(__file__), Path(archive.__file__), Path(stats.__file__), Path(improvement_replay.__file__),
                        Path(improvement_host.__file__), Path(archive.DIR / "ablation.json"))}}
@@ -340,7 +353,7 @@ def run(tasks, cfg):
     if folder.resolve().parent != RESULTS:
         raise ValueError("Model ledger must stay under results")
     profile = agent.model_profiles.candidate(cfg["model"])
-    cfg = dict(cfg, calls=2 * stats.REPS * len(tasks), overlay=improvement.digest(profile.text))
+    cfg = dict(cfg, calls=2 * stats.REPS * len(tasks), overlay=OVERLAYS[profile.id])
     contract = freeze(cfg)
     folder.mkdir(parents=True, exist_ok=False)
     improvement.atomic(folder / "contract.json", contract)
@@ -378,16 +391,12 @@ def configuration(args):
     model = args.model
     improvement_host.check_model(model)
     profile = agent.model_profiles.candidate(model)
-    if not profile.id or not re.fullmatch(r"(?:codex:gpt-|agy:gemini-|claude-)[\w.-]+", model):
-        raise ValueError("Pin a versioned native model with a known overlay")
-    if args.profile != "cli" or not re.fullmatch("[a-z]*", args.effort):
-        raise ValueError("Expected a CLI profile and a native effort")
-    if not all(n > 0 for n in (args.seconds, args.turn_seconds, args.tokens, args.turn_tokens)):
-        raise ValueError("All CLI allowances must be positive")
-    if args.turn_seconds > args.seconds or args.turn_tokens > args.tokens:
-        raise ValueError("Turn allowance exceeds total")
-    if not .5 < args.probability <= 1 or not 1 <= args.cost_ceiling < float("inf"):
-        raise ValueError("Invalid allowance or adoption threshold")
+    limits = args.effort, args.seconds, args.turn_seconds, args.tokens, args.turn_tokens
+    if (args.profile != "cli" or APPROVED.get(model) != limits
+            or (args.probability, args.cost_ceiling) != (.90, 1.10)):
+        raise ValueError(f"Unapproved configuration for {EXPERIMENT}")
+    if OVERLAYS.get(profile.id) != improvement.digest(profile.text):
+        raise ValueError(f"Frozen overlay changed for {model}")
     return {**vars(args), "profile_id": profile.id}
 
 
@@ -409,7 +418,7 @@ def main():
     tasks = manifest()
     if RESULTS.resolve() != RESULTS or archive.git("ls-files", "--", "eval/model-overlays/results"):
         raise ValueError("Results must be untracked local files")
-    archive.git("check-ignore", "eval/model-overlays/results/ledger.jsonl")
+    archive.git("check-ignore", (RESULTS / "ledger.jsonl").relative_to(ROOT).as_posix())
     if args.mode == "reference":
         reference(tasks)
         return

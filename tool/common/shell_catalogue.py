@@ -333,6 +333,7 @@ DOCUMENTED = (
     'python tool/eval/dataset.py --check',
     'python tool/eval/model_overlay_ab.py reference',
     'python tool/eval/model_overlay_ab.py run --help',
+    'python tool/eval/model_overlay_ab.py run --profile cli --model agy:gemini-helium-high --effort= --seconds 43200 --turn-seconds 480 --tokens 4608000 --turn-tokens 64000 --probability 0.90 --cost-ceiling 1.10',
     'python tool/eval/model_overlay_ab.py run --profile cli --model agy:gemini-helium-high --effort= --seconds 14400 --turn-seconds 180 --tokens 1500000 --turn-tokens 32000 --probability 0.90 --cost-ceiling 1.10',
     'python tool/eval/model_overlay_ab.py run --profile cli --model codex:gpt-6.2-sol --effort=high --seconds 14400 --turn-seconds 180 --tokens 1500000 --turn-tokens 32000 --probability 0.90 --cost-ceiling 1.10',
     'python tool/eval/model_overlay_ab.py run --profile cli --model codex:gpt-6.1-terra --effort=medium --seconds 14400 --turn-seconds 180 --tokens 1500000 --turn-tokens 32000 --probability 0.90 --cost-ceiling 1.10',

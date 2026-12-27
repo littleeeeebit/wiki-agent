@@ -1,5 +1,51 @@
 # Model overlay comparison
 
+## Revision 3 preregistration · fresh-01
+
+The owner approved one separate comparison. The [fresh manifest](../../eval/model-overlays/fresh-01/manifest.json)
+has SHA-256 `16ab206e9e47daa612c6e572cb08a9a8763d66526a09dc54c4e807fbee8809a8`.
+The original experiment remains closed. None of its turns, pairs or receipts enter this comparison.
+
+| Stratum | Fresh merged PRs in schedule order |
+| --- | --- |
+| Over-verification | 215, 266, 692 |
+| Multi-file edge cases | 183, 234, 713 |
+| Narrow scope | 404, 419, 619 |
+| Remote state | 295, 481, 696 |
+
+Each model gets 18 AB and 18 BA pairs across three repetitions of all 12 tasks.
+The [scoring rules](#scoring-and-denominators) and [adoption thresholds](#decision-rule-before-inference)
+below apply unchanged. Report each model separately and wait for all four complete results before changing defaults.
+No retries, transfers between budgets or substitution of models are allowed.
+
+| Native model | Effort | Overlay | Turns | Seconds per turn / total | Tokens per turn / total |
+| --- | --- | --- | ---: | ---: | ---: |
+| `agy:gemini-helium-high` | high in ID | `gemini4-deep` | 72 | 480 / 43,200 | 64,000 / 4,608,000 |
+| `codex:gpt-6.2-sol` | high | `codex-gpt6` | 72 | 180 / 14,400 | 32,000 / 1,500,000 |
+| `codex:gpt-6.1-terra` | medium | `codex-gpt6` | 72 | 180 / 14,400 | 32,000 / 1,500,000 |
+| `codex:gpt-6-luna` | medium | `codex-gpt6` | 72 | 180 / 14,400 | 32,000 / 1,500,000 |
+
+The aggregate allowance is 288 turns, 86,400 seconds and 9,108,000 tokens. Grading counts against each
+model's total time. The turn token caps are soft. Charge the actual count and stop on unknown usage,
+an exhausted allowance, a changed input or an infrastructure fault. The nine metered original turns
+project 2,845,104 tokens over 72 Helium turns. This estimate excludes the original unmetered turn.
+
+The reference command is offline. The four live commands consume subscription quota in the listed order.
+Stop at the first unsuccessful command. The reference receipt, contracts, ledgers, grader logs and summaries
+belong exclusively under `eval/model-overlays/results/fresh-01/`. Each model directory is single-use.
+
+```powershell
+python tool/eval/model_overlay_ab.py reference
+python tool/eval/model_overlay_ab.py run --profile cli --model agy:gemini-helium-high --effort= --seconds 43200 --turn-seconds 480 --tokens 4608000 --turn-tokens 64000 --probability 0.90 --cost-ceiling 1.10
+python tool/eval/model_overlay_ab.py run --profile cli --model codex:gpt-6.2-sol --effort=high --seconds 14400 --turn-seconds 180 --tokens 1500000 --turn-tokens 32000 --probability 0.90 --cost-ceiling 1.10
+python tool/eval/model_overlay_ab.py run --profile cli --model codex:gpt-6.1-terra --effort=medium --seconds 14400 --turn-seconds 180 --tokens 1500000 --turn-tokens 32000 --probability 0.90 --cost-ceiling 1.10
+python tool/eval/model_overlay_ab.py run --profile cli --model codex:gpt-6-luna --effort=medium --seconds 14400 --turn-seconds 180 --tokens 1500000 --turn-tokens 32000 --probability 0.90 --cost-ceiling 1.10
+```
+
+## Original experiment · closed
+
+The commands in the original record describe revision `a8f421e8` only. The current runner targets `fresh-01`.
+
 **The live experiment stopped without an adoption verdict.** At revision `a8f421e82f2b554ef5397fcc072dc5d3bc27af40`, Helium High reached its 180-second turn limit on the first treatment attempt for PR 299. The host returned a failure after 180.986 seconds with no token count. The ledger identifies a host fault. It does not establish whether provider capacity or machine load caused the delay.
 
 | Model | Turns attempted | Valid A / B | Complete pairs | Tasks with three pairs | Infra faults A / B |
