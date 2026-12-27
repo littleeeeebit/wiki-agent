@@ -100,7 +100,7 @@ def folder(spec: dict) -> Path:
 
 def started(spec: dict, plan: dict, tree: Path, env: dict, halt, log: Path, hide: dict, mode: str,
             passed: dict | None = None, holder=None, root: Path | None = None, *, desktop, data_dir: Path | None = None,
-            quiet: bool | None = None):
+            quiet: bool | None = None, probe_hash: str | None = None):
     """What the measurement runs, started for the block, which gets the frozen build or `None`: the PC program in
     a run that builds one (`owner` starting the build the server's own measurement `passed`), else the backend.
     Only real PC episodes and owner rounds appear on the interactive desktop.
@@ -108,7 +108,8 @@ def started(spec: dict, plan: dict, tree: Path, env: dict, halt, log: Path, hide
 
     if "app" in plan:
         return running(desktop, spec, plan, tree, env, halt, log, hide, mode, passed, holder, root, data_dir=data_dir,
-                       **({"quiet": quiet} if quiet is not None else {}))
+                       **({"quiet": quiet} if quiet is not None else {}),
+                       **({"probe_hash": probe_hash} if probe_hash else {}))
     looks = (root or folder(spec)) / "looks" if os.name == "nt" and (mode == "auto" or quiet) else None
     return served(oneshot_build.run_as(plan["serve"]["command"], spec["oneshot"], tree), tree, env,
                   plan["serve"]["health"], plan["serve"]["seconds"], halt, log, hide, holder, looks)
@@ -425,7 +426,7 @@ def desktop_build(tree: Path, app: dict, root: Path, mode: str, passed: dict | N
     return oneshot_desktop.frozen(tree, target, into)
 
 
-def desktop_command(spec, plan, build, root, data_dir, env, mode):
+def desktop_command(spec, plan, build, root, data_dir, env, mode, *, probe_hash=None):
     data = data_dir or root / "data"
     data.mkdir(parents=True, exist_ok=True)
     launch, copy = build["launch"], Path(build["folder"])
@@ -433,13 +434,15 @@ def desktop_command(spec, plan, build, root, data_dir, env, mode):
     argv = [str(copy / launch["program"]), *(oneshot_desktop.expand(a, data, shared) for a in launch["args"])]
     extra = environment(spec, plan, {k: oneshot_desktop.expand(v, data, shared) for k, v in launch["env"].items()},
                         env, mode)
+    if mode == "dev" and probe_hash:
+        extra["ONESHOT_DEV_LOCK_HASH"] = probe_hash
     return data, argv, copy / launch["cwd"], extra
 
 
 @contextmanager
 def running(desktop, spec: dict, plan: dict, tree: Path, env: dict, halt, log: Path, hide: dict, mode: str,
             passed: dict | None = None, holder=None, root: Path | None = None, *, data_dir: Path | None = None,
-            quiet: bool | None = None):
+            quiet: bool | None = None, probe_hash: str | None = None):
     """The frozen program started with the measurement's environment and answering `health` with 200 from a
     socket its job holds, for the block, which gets the frozen build; `ValueError` with the end of its log when it
     exits or does not answer in time. `auto` freezes the built HEAD's copy anew; `owner` starts the copy the
@@ -460,7 +463,7 @@ def running(desktop, spec: dict, plan: dict, tree: Path, env: dict, halt, log: P
         raise ValueError(f"`{app['health']}` 에 이미 다른 프로그램이 답한다 — 그 프로그램을 끄거나 `app.health` 의 포트를 바꾼다")
     root = root or folder(spec)
     build = desktop_build(tree, app, root, mode, passed)
-    data, argv, cwd, extra = desktop_command(spec, plan, build, root, data_dir, env, mode)
+    data, argv, cwd, extra = desktop_command(spec, plan, build, root, data_dir, env, mode, probe_hash=probe_hash)
     (root / "looks").mkdir(exist_ok=True)
     output, look = Captured(hide), None   # the program's output stays in memory until it is masked
 

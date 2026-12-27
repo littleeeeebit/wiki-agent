@@ -1,6 +1,7 @@
-"""The build's two startup checks stay off the user's desktop, including the first-run setup."""
+"""The build's startup and workbench checks stay off the user's desktop."""
 
 import os
+import secrets
 import shutil
 import stat
 import tempfile
@@ -15,7 +16,7 @@ import gpu_queue
 import gpu_profile
 from common import masked
 
-from . import oneshot_state
+from . import oneshot_dev_lock, oneshot_state
 from .oneshot_evidence_files import plain
 
 SKELETON_WAIT = 30.0
@@ -28,9 +29,27 @@ def private_desktop(root: Path, name: str):
 
 
 def dev_url(plan):
-    if "serve" in plan:
-        return "http://" + urlsplit(plan["serve"]["health"]).netloc + plan.get("dev_ui", {}).get("route", "/")
-    return None
+    ui = plan.get("dev_ui") or {}
+    if "app" in plan and ui.get("mode") != "route":
+        return None
+    launch = plan.get("app") or plan.get("serve")
+    if not launch:
+        return None
+    origin = urlsplit(launch["health"])
+    return f"{origin.scheme}://{origin.netloc}" + ui.get("route", "/")
+
+
+def hidden_route(url, opener):
+    try:
+        with opener.open(url, timeout=5):
+            pass
+    except HTTPError as exc:
+        with exc:
+            if exc.code == 404:
+                return
+    except OSError as exc:
+        raise ValueError("일반 실행에서 개발자 화면의 차단 여부를 확인하지 못했습니다.") from exc
+    raise ValueError("일반 실행에서 dev_ui.route는 404로 응답해야 합니다.")
 
 
 class StaticMarkers(HTMLParser):
@@ -97,21 +116,24 @@ def desktop_skeleton(halt, required):
         time.sleep(min(0.2, max(0.0, deadline - time.monotonic())))
 
 
-def skeleton(plan, halt, opener=None):
+def skeleton(plan, halt, opener=None, *, locked=False):
     if not (ui := plan.get("dev_ui")):
         return
-    required = ui["skeleton"]
-    if "app" in plan:
+    required = {"lock": "dev-ui:lock"} if locked else ui["skeleton"]
+    if ui["mode"] == "embedded":
         missing = desktop_skeleton(halt, required)
-    elif opener and static_page(dev_url(plan), required, opener):
+    elif "serve" in plan and opener and static_page(dev_url(plan), required, opener):
         return
     else:
         from playwright.sync_api import Error, sync_playwright
         try:
             with sync_playwright() as pw:
                 browser = pw.chromium.launch()
-                page = browser.new_page()
+                page = browser.new_page(service_workers="block" if "app" in plan else "allow")
                 url = dev_url(plan)
+                if "app" in plan:
+                    origin = urlsplit(url)[:2]
+                    page.route("**/*", lambda r: r.continue_() if urlsplit(r.request.url)[:2] == origin else r.abort())
                 response = page.goto(url, timeout=15000)
                 if not response or response.status != 200 or route(page.url) != route(url):
                     raise ValueError("개발자 화면 경로가 200으로 응답하지 않았습니다.")
@@ -121,6 +143,9 @@ def skeleton(plan, halt, opener=None):
                 deadline = time.monotonic() + 5
                 while (missing := page.evaluate(visible, list(required.values()))) and time.monotonic() < deadline:
                     time.sleep(.1)
+                if locked and page.evaluate("""ids => Array.from(document.querySelectorAll('[data-dev-ui],[id]'))
+                        .some(el => ids.includes(el.id) || ids.includes(el.dataset.devUi))""", list(ui["skeleton"].values())):
+                    raise ValueError("PIN 잠금을 해제하기 전에 개발자 화면이 마운트됐습니다.")
                 browser.close()
         except Error as exc:
             raise ValueError("개발자 화면을 확인하지 못했습니다.") from exc
@@ -154,11 +179,13 @@ def head_of(specs, path, spec) -> str:
 
 
 def _check_mode(spec, plan, path, env, halt, log, hide, mode, *, phase, resources, fingerprint,
-                product, specs, run, quiet=False, check=None):
+                product, specs, run, quiet=False, check=None, probe_hash=None):
     data_dir = product.folder(spec) / "data" if "app" in plan and spec.get("repo") else None
     keys = gate_resources.plan_keys(plan, data_dir=data_dir, desktop=False)
     req = gpu_profile.request(resources, spec.get("repo", ""), phase, fingerprint, keys=keys)
     extra = {"quiet": True} if quiet else {}
+    if probe_hash:
+        extra["probe_hash"] = probe_hash
     with gpu_queue.launched("serve_check", halt, say=lambda line: specs.note(run, line), request=req) as holder, \
             gpu_profile.watch(spec.get("repo", ""), phase, fingerprint, holder=holder, resources=resources) as prof, \
             product.started(spec, plan, path, env, halt, log, hide, mode, holder=holder,
@@ -194,27 +221,37 @@ def serving(path, run, spec, plan, env, hide, halt, *, product, specs) -> str:
         fingerprint = gpu_profile.product(plan, head_of(specs, path, spec), tree=str(path), env=env,
                                           tools=gpu_profile.tools(spec.get("oneshot")))
         try:   # a server launch: its GPU place and lease first, the floor too, before its deadline starts
+            pc_route = "app" in plan and (plan.get("dev_ui") or {}).get("mode") == "route"
+
+            def verify_auto(again):
+                oneshot_state.settled(halt, again)
+                if pc_route:
+                    hidden_route(dev_url(plan), product.NO_REDIRECT)
+
             for again in (False, True):   # a PC program's first-run setup run to its end, then a start setting up nothing
                 _check_mode(spec, plan, path, {**auto_env, product.MODE: "auto"}, halt, log, hide, "auto",
                             phase="serve", resources=resources, fingerprint=fingerprint, product=product, specs=specs,
-                            run=run, check=lambda again=again: oneshot_state.settled(halt, again))
+                            run=run, check=lambda again=again: verify_auto(again))
                 if not getattr(halt, "members", None):
                     break   # a backend keeps no setup to do again
             # WebView caches written by the workbench must never count as repeated setup.
             if plan.get("dev_ui"):
-                if "app" in plan:
-                    reset_desktop_state(halt)
                 dev_env = {**auto_env, product.MODE: "dev", "ONESHOT_DEV_UI": "1"}
 
-                def verify_dev():
+                def verify_dev(locked):
                     if "app" in plan and not isinstance(getattr(halt, "data", None), Path):
                         raise ValueError("개발자 화면의 상태 폴더가 없습니다.")
                     oneshot_state.settled(halt, False)
-                    skeleton(plan, halt, getattr(product, "NO_REDIRECT", None))
+                    skeleton(plan, halt, getattr(product, "NO_REDIRECT", None), locked=locked)
 
-                _check_mode(spec, plan, path, dev_env, halt, log, hide, "dev",
-                            phase="serve.dev", resources=resources, fingerprint=fingerprint, product=product,
-                            specs=specs, run=run, quiet=True, check=verify_dev)
+                for locked in ((False, True) if pc_route else (False,)):
+                    if "app" in plan:
+                        reset_desktop_state(halt)
+                    # Exercise the release format without reading or forwarding anyone's PIN.
+                    probe = oneshot_dev_lock.encoded(secrets.token_hex(), secrets.token_bytes(16)) if locked else None
+                    _check_mode(spec, plan, path, dev_env, halt, log, {**hide, probe: "[PIN hash]"} if probe else hide,
+                                "dev", phase="serve.dev", resources=resources, fingerprint=fingerprint, product=product,
+                                specs=specs, run=run, quiet=True, probe_hash=probe, check=lambda locked=locked: verify_dev(locked))
         finally:
             _clean_serve_log(log)
     except ValueError as exc:

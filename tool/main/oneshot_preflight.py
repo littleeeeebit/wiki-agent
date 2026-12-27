@@ -29,8 +29,12 @@ def future_modules(o):
 
 def summary(check):
     pending = sorted(set(check.get("after_measure", {})) - set(check["failed"]))
-    return (f"명세 변경 전 고정 검사 {check['cases']}개 확인 · 실패한 항목 {check['failed']}"
-            + (f" · 실측 후 검사 {', '.join(pending)}" if pending else ""))
+    return (f"명세 변경 전 고정 검사 {check['cases']}개 확인"
+            + (f" · 통과 {', '.join(check['passed'])}" if check.get("passed") else "")
+            + (f" · 실패 {', '.join(check['failed'])}" if check["failed"] else "")
+            + (f" · 실측 후 검사 {', '.join(pending)}" if pending else "")
+            + (" · 계획 오류" if check.get("plan_valid") is False else "")
+            + " · 기동 검사 미실행")
 
 
 def misplaced(check, ids):

@@ -37,7 +37,7 @@ the server measures the HEAD the build check passed.
 Build a domain-specific developer workbench before S5–S7. In ONESHOT_MEASURE=auto
 and ONESHOT_MEASURE=owner the host never sets ONESHOT_DEV_UI=1 or feedback credentials.
 Never mount the workbench or report dev_ui in oneshot-state.json in either mode.
-Run the actual installed PC program for desktop, with the same local API the script drives.
+For desktop, run the current build's PC executable with the same local API the script drives.
 For a measured app with multiple smoke stages, multiple metrics in an episode, media
 (clips, listen or watch), or chapters, declare chapters and this dev_ui in .wiki/measure.json:
 ```json
@@ -48,10 +48,17 @@ The host runs serve_check in dev after automatic startup checks. POST /dev-ui/op
 (개발자 점검 창 열기) stops any running measurement first, waits for teardown and
 launches a standalone dev session without attaching to the measurement.
 Without an embedded ONESHOT_DEV_LOCK_HASH, open directly without a PIN.
-Serve the route on the health origin. Mount real, visible DOM controls with id or
-data-dev-ui matching dev-ui:stages, dev-ui:artifacts and dev-ui:feedback. On desktop
-(mode embedded), report dev_ui.ready=true and dev_ui.skeleton with stages, artifacts
-and feedback all true in oneshot-state.json only after mounting and wiring the controls.
+Mount real, visible controls with id or data-dev-ui matching the three declared markers.
+Choose dev_ui.mode from the screen this build actually provides.
+- For serve use route. For app with an HTTP workbench use route on the app.health origin.
+  Return 404 outside dev. Retain the PC ready/tasks state and omit dev_ui in oneshot-state.json.
+  The PC gate also runs dev with a temporary ONESHOT_DEV_LOCK_HASH. Show dev-ui:lock alone
+  until a correct PIN unlocks the view and its data. Verify the UTF-8 PIN using the format
+  pbkdf2_sha256$600000$base64-salt$base64-digest (16-byte salt, 32-byte PBKDF2-HMAC-SHA256
+  digest). Reject malformed verifiers. Test valid and invalid PINs.
+- For an app with an embedded workbench use embedded and omit route. Report dev_ui.ready=true
+  and dev_ui.skeleton with stages, artifacts and feedback all true in oneshot-state.json
+  only after mounting and wiring the controls inside the shell.
 Compare completed outputs in ONESHOT_LATEST_MEASURE_DIR and ONESHOT_STAGE_CACHE_DIR
 read-only. Show the actual data, such as synchronized audio tracks,
 a timeline, retrieval ranks or a JSON diff. Use interface-design and dashboard-design for dense
@@ -453,7 +460,7 @@ for a multi-stage flow. When emitting evidence, publish each file atomically, th
 When `ONESHOT_FOCUS_CASES` is set, read that JSON file's active `focus_cases`
 for this episode or all episodes. Use their `slice` (start_s/end_s, query or
 items) as extra diagnostic inputs. Always run the required episode and write
-the complete report. Never edit the workbench.
+the complete report. Treat the ONESHOT_FOCUS_CASES file as read-only.
 
 ## The guides the owner follows
 

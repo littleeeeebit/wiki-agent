@@ -923,6 +923,7 @@ def test_preflight_distinguishes_pinned_measurement_from_a_pass_or_future_assign
     check = oneshot_build.probe(sliced.tree, Turn(), current)
     assert check["allocation"]["S2"] == ["T1", "T2"]
     assert check["failed"] == [] and check["after_measure"] == {"T1": "compare_runs"}
+    assert check["passed"] == [] and check["serve_check"] == "not_run"
     assert "실측 후 검사 T1" in preflight.summary(check)
     assert "compare_runs" in preflight.redirect(check, {"target": "T1"})
     assert "outside this slice" in preflight.redirect(check, {"target": "T1 T2"})

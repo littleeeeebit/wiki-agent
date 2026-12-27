@@ -75,6 +75,18 @@ def test_a_bad_declaration_is_refused_in_the_owners_words(value, said):
         smoke.declared(value)
 
 
+def test_smoke_billing_failure_stops_instead_of_requesting_code_changes(tmp_path, monkeypatch):
+    from main import oneshot_measure
+
+    spec = {"oneshot": {"stage": "build"}}
+    failure = "HTTP 502 from local server, upstream HTTP 402 Payment Required"
+    monkeypatch.setattr(oneshot_measure, "build_check", lambda *args: failure)
+    with pytest.raises(smoke.oneshot_build.OwnerAction, match="HTTP 402"):
+        smoke.smoked(tmp_path, None, spec)
+    failure = "expected 200, got 502"
+    assert smoke.smoked(tmp_path, None, spec) == failure
+
+
 def test_the_smoke_grant_takes_the_largest_floor_of_the_steps_it_will_run(tmp_path):
     folder = tmp_path / "smoke"
     declared = {"resources": {"ram_gb": 2}, "input": {"resources": {"ram_gb": 5}},

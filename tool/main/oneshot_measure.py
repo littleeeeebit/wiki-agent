@@ -96,7 +96,8 @@ def env_of(spec: dict, plan: dict, base: dict | None = None) -> tuple[dict, dict
     """The measurement's environment: the gate's (or `base`), with design secrets, inputs, and host Colab runner."""
     env = measurement_base(spec, base)
     design = {n["env"].upper() for _, n in oneshot_needs.secret_needs(spec)}
-    if drop := oneshot_needs.server_only(design, plan["inputs"]):
+    excluded, _ = oneshot_needs.slice_excluded_secrets(spec, plan)
+    if drop := oneshot_needs.server_only(design, plan["inputs"]) | excluded:
         env = {k: v for k, v in env.items() if k.upper() not in drop}
     secrets, texts = {}, {}
     for x in plan["inputs"]:
@@ -556,7 +557,8 @@ def moved_repair(repo: str, store, why: str, _build: str = "build"):   # `holdin
 def reads(spec: dict, plan: dict) -> set[str]:
     """The secrets a measurement reads: the design's and the plan's secret inputs, by name."""
 
-    return {n["env"].upper() for _, n in oneshot_needs.secret_needs(spec)} | {
+    excluded, _ = oneshot_needs.slice_excluded_secrets(spec, plan)
+    return {n["env"].upper() for _, n in oneshot_needs.secret_needs(spec)} - excluded | {
         x["env"].upper() for x in plan["inputs"] if x["kind"] == "secret"}
 
 

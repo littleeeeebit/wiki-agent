@@ -27,7 +27,8 @@ MID = re.compile(r"[a-z][a-z0-9_]{0,40}")
 MAX_TEXT = 2_000   # an input's typed value and the owner's note
 OPS = {"<": operator.lt, "<=": operator.le, ">": operator.gt, ">=": operator.ge, "==": operator.eq}
 MAX_MINUTES, MAX_SERVE_SECONDS = 240, 600   # `MAX_MINUTES`: one episode's hang guard, never a pass bound
-HEALTH = re.compile(r"http://(127\.0\.0\.1|localhost)(:\d{1,5})?(/\S*)?")
+HEALTH = re.compile(r"http://(?:127\.0\.0\.1|localhost)(?::(?P<port>[0-9]{1,5}))?(/\S*)?")
+DEV_UI_MODES = {"app": ["route", "embedded"], "serve": ["route"]}
 
 
 def step_problem(s, where: str) -> str:
@@ -237,7 +238,7 @@ def requires_dev_workbench(value, spec):
             for source in [value, *value.get("episodes", [])] for k in ("clips", "listen", "watch")))
 
 
-def workbench(value, spec, chapters, desktop):
+def workbench(value, spec, chapters, part):
     required = requires_dev_workbench(value, spec)
     if not required and "dev_ui" not in value:
         return {}
@@ -245,9 +246,11 @@ def workbench(value, spec, chapters, desktop):
     rows = chapters.get("chapters", [])
     if required and len(rows) < (2 if multi_stage(value) else 1):
         raise ValueError("다단계 실측에는 chapters와 dev_ui가 필요합니다. 각 단계를 별도로 선언하세요.")
-    if not isinstance(ui, dict) or ui.get("mode") != ("embedded" if desktop else "route"):
-        raise ValueError("dev_ui.mode는 PC에서 embedded, 웹에서 route입니다.")
-    check_route(ui, desktop)
+    modes = DEV_UI_MODES[part]
+    if not isinstance(ui, dict) or ui.get("mode") not in modes:
+        raise ValueError(f"{part} 계획의 dev_ui.mode는 {' 또는 '.join(modes)}입니다.")
+    if ui["mode"] == "route":
+        check_route(ui)
     skeleton = ui.get("skeleton")
     keys = {"stages", "artifacts", "feedback"}
     if not isinstance(skeleton, dict) or set(skeleton) != keys or not all(
@@ -500,6 +503,11 @@ def metrics_of(value: dict, allowed_reqs: set, allowed_calls: set, slice_: dict)
     return metrics, covered
 
 
+def loopback_health(url) -> bool:
+    match = isinstance(url, str) and HEALTH.fullmatch(url)
+    return bool(match and 1 <= int(match["port"] or 80) <= 65535)
+
+
 def checked(value, spec: dict, path: Path) -> dict:
     """`.wiki/measure.json`, as the server runs it; `ValueError` says what is wrong, in the owner's words."""
 
@@ -507,7 +515,7 @@ def checked(value, spec: dict, path: Path) -> dict:
     if not isinstance(value, dict):
         raise ValueError(f"`{PLAN}` 는 serve(또는 app), measure, episodes, smoke, inputs, metrics 를 담은 객체다")
     defaults = merged(resources(value, "resources"))
-    desktop = "desktop" in oneshot_profile.kinds_of(o)   # the program the owner installs, never a headless server
+    desktop = "desktop" in oneshot_profile.kinds_of(o)
     part = "app" if desktop else "serve"
     if ("serve" if desktop else "app") in value:
         raise ValueError("PC 앱을 만드는 실행의 실측은 `app` 으로 그 프로그램을 띄운다 — `serve` 는 적지 않는다" if desktop
@@ -518,8 +526,8 @@ def checked(value, spec: dict, path: Path) -> dict:
     elif not isinstance(serve, dict) or not isinstance(serve.get("command"), str) \
             or not oneshot_build.chained(serve["command"]):
         raise ValueError(f"`serve.command` 는 백엔드를 화면 없이 띄우고 계속 도는 명령이고, {oneshot_build.CHAIN}")
-    if not isinstance(serve.get("health"), str) or not HEALTH.fullmatch(serve["health"]):
-        raise ValueError(f"`{part}.health` 는 떠 있는 {'프로그램' if desktop else '백엔드'}가 200 으로 답하는 "
+    if not loopback_health(serve.get("health")):
+        raise ValueError(f"`{part}.health` 는 실행한 {'프로그램이' if desktop else '백엔드가'} 200 으로 답하는 "
                          "http://127.0.0.1:포트/경로 주소다")
     seconds = serve.get("seconds", 120)
     if not isinstance(seconds, int) or isinstance(seconds, bool) or not 5 <= seconds <= MAX_SERVE_SECONDS:
@@ -530,9 +538,9 @@ def checked(value, spec: dict, path: Path) -> dict:
     started = measure["command"].replace("{out}", "x") if desktop else f"{serve['command']} && {measure['command'].replace('{out}', 'x')}"
     if (tools := oneshot_build.tools(o)) is not None and (bad := oneshot_build.undeclared(path, started, tools)):
         raise ValueError(f"확정한 도구도 작업트리 안의 파일도 아닌 프로그램을 부른다: {', '.join(bad)}")
-    for part in ("inputs", "during", "metrics"):
-        if not isinstance(value.get(part) or [], list):
-            raise ValueError(f"`{part}` 는 목록이다")
+    for field in ("inputs", "during", "metrics"):
+        if not isinstance(value.get(field) or [], list):
+            raise ValueError(f"`{field}` 는 목록이다")
     inputs = inputs_of(value, spec, o)
     during, serving = during_of(value)
     allowed_reqs, allowed_design, slice_design, slice_ = slice_scope(spec, o)
@@ -610,7 +618,7 @@ def checked(value, spec: dict, path: Path) -> dict:
         for e in episodes:
             if e["id"] in AD_SCENARIOS and not e.get("evaluation", {}).get("inspection"):
                 raise ValueError(f"{e['id']}: 실측 후 검사 전에 M10에 검수 결과를 반환하려면 evaluation.inspection=ad가 필요합니다")
-    return {**launch, **({"resources": defaults} if defaults else {}), **chapters, **workbench(value, spec, chapters, desktop), "measure": {"command": measure["command"].strip()}, "episodes": episodes, "smoke": smoke,
+    return {**launch, **({"resources": defaults} if defaults else {}), **chapters, **workbench(value, spec, chapters, part), "measure": {"command": measure["command"].strip()}, "episodes": episodes, "smoke": smoke,
             "inputs": inputs, "during": during, "metrics": metrics, "clips": bool(value.get("clips")),
             **pre_measure(value, allowed_design, inputs, allowed_calls, allowed_reqs, path, tools, defaults),
             **({"excluded_calls": excluded_calls} if excluded_calls else {}),
@@ -920,7 +928,7 @@ def report_of(out: Path, plan: dict, hide: dict[str, str], env: dict | None = No
     return {"metrics": rows, "notes": masked(str(value.get("notes") or ""), hide)[:MAX_TEXT]}
 
 
-def check_route(ui, desktop):
-    if not desktop and (not isinstance(ui.get("route"), str) or not re.fullmatch(r"/[\w/-]+", ui["route"])
-                        or "//" in ui["route"]):
+def check_route(ui):
+    path = ui.get("route")
+    if not isinstance(path, str) or not re.fullmatch(r"/[\w/-]+", path) or "//" in path:
         raise ValueError("dev_ui.route에 /dev 같은 로컬 경로를 적어 주세요.")
