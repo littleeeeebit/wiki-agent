@@ -177,7 +177,7 @@ type Spend = {
   usd?: number; seconds?: number; calls?: number; unknown?: number
   measured_usd?: number; estimated_usd?: number; subscription_calls?: number; legacy_usd?: number
   usage?: Record<string, { turns: number; seconds: number; tools: number; searches: number
-    reported?: number; input?: number; output?: number; cached?: number; prompt_chars: number }>
+    reported?: number; partial?: number; input?: number; output?: number; cached?: number; prompt_chars: number }>
 }
 export type Metric = {
   id: string; what: string; unit: string; requirements: string[]; calls: string[]
@@ -269,7 +269,7 @@ type Experiment = {
   budget: number; targets: string[]; incumbent: string; explore: boolean
 }
 type Evidence = Experiment & {
-  ts: number; head: string; seconds: number; tokens: number | null; probe?: string
+  ts: number; head: string; seconds: number; tokens: number | null; partial?: boolean; probe?: string
   verdict: 'accepted' | 'rejected' | 'interrupted' | 'pending'
   evaluation?: { level: number; evidence: string; failed?: string[] } | null
   checks?: { suite?: 'full' | 'review'; count?: number; skipped?: number; red?: number[] }

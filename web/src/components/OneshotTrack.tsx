@@ -491,7 +491,7 @@ function Record({ view }: { view: SpecView }) {
         {o.rrsi.history.slice().reverse().map((t) => <div key={t.ts} className="border-t border-border py-2 tabular-nums [overflow-wrap:anywhere]">
           <p><strong>{roleLabel(t.stage, o.intent?.kinds ?? [])} {t.round}회차</strong> · {STRATEGY[t.method]}</p>
           <p>{t.head && <code>{t.head.slice(0, 10)} · </code>}{VERDICT[t.verdict]} · {clock(t.seconds)} · {t.tokens == null
-            ? '토큰 미보고' : `${t.tokens.toLocaleString()} 토큰`}</p>
+            ? '토큰 미보고' : `${t.tokens.toLocaleString()} 토큰${t.partial ? ' 이상 (부분 집계)' : ''}`}</p>
           {!!t.checks?.count && <p>{t.checks.suite === 'review' ? '리뷰 검사' : '전체 검사'} {t.checks.count}건
             · 실패 {t.checks.red?.length ?? 0}건 · 건너뜀 {t.checks.skipped ?? 0}건</p>}
           {t.probe && <p className="text-muted-foreground">독립 리뷰에서 검토한 반례 · {t.probe}</p>}
@@ -503,7 +503,7 @@ function Record({ view }: { view: SpecView }) {
         <p className="my-2 text-muted-foreground">보고된 값만 합산합니다. 제공자에 따라 입력에 캐시가 포함됩니다. 검색은 도구에 직접 표시된 횟수입니다.</p>
         {usage.map(([role, u]) => <div key={role} className="border-t border-border py-2 tabular-nums">
           <strong>{roleLabel(role, o.intent?.kinds ?? [])}</strong> · {clock(u.seconds)} · 도구 {u.tools}회 · 검색 {u.searches}회
-          <p>{u.reported ? `입력 ${u.input?.toLocaleString()} · 출력 ${u.output?.toLocaleString()} · 캐시 읽기 ${u.cached?.toLocaleString()}` : '토큰 미보고'} ({u.reported ?? 0}/{u.turns}턴)</p>
+          <p>{u.reported ? `입력 ${u.input?.toLocaleString()} · 출력 ${u.output?.toLocaleString()} · 캐시 읽기 ${u.cached?.toLocaleString()}` : '토큰 미보고'} ({u.reported ?? 0}/{u.turns}턴{u.partial ? `, 부분 집계 ${u.partial}턴` : ''})</p>
         </div>)}
       </details>}
       {!!o.reviews?.length && <Reviews reviews={o.reviews} />}

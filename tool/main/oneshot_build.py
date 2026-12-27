@@ -165,7 +165,11 @@ class Turn(work.Run):
             self.unsent()
             return
         self.ended.set()
-        done = next((e for e in self.events if e["kind"] == "done"), None) or {}
+        done = next((e for e in self.events if e["kind"] == "done"), None)
+        if not done:
+            last = next((e["meta"] for e in reversed(self.events) if e["kind"] == "error" and
+                         (e.get("meta") or {}).get("tokens")), {})
+            done = {"meta": {**last, "tokens_partial": True}} if last else {}
         # A failed Claude result comes as `done` with `error` (a logged-out CLI's too); a refusal's carries an answer.
         error = next((e["text"] for e in reversed(self.events) if e["kind"] == "error" or e["kind"] == "done" and (
             e.get("meta") or {}).get("error") and not e["meta"].get("refused")), "") or "완료된 답이 없다"

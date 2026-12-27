@@ -1475,6 +1475,8 @@ class ChatSession(AntigravitySession, DeepSeekSession):
                     continue
                 else:
                     stall_meta = self._cli_stall_meta()
+                    if any(used.values()):
+                        stall_meta.update(tokens=used, tokens_partial=True)
                     self.close()
                     yield Event("error", f"{deadline:.0f}초 안에 답이 없다.", stall_meta)
                     return
@@ -1492,7 +1494,8 @@ class ChatSession(AntigravitySession, DeepSeekSession):
                 self._check_exec_options(first_event)
                 err = "".join(self._stderr)[-800:]
                 self.close()
-                yield Event("error", f"프로세스가 닫혔다. {err}".strip())
+                yield Event("error", f"프로세스가 닫혔다. {err}".strip(),
+                            {"tokens": used, "tokens_partial": True} if any(used.values()) else {})
                 return
             first_event = False
 

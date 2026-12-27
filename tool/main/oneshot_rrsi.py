@@ -119,7 +119,7 @@ def plan(o, stage, base, cap):
 
 def _rank(item):
     # Only compare cost after evidence. Unknown token counts must not be imputed as zero.
-    return (-item["evaluation"]["level"], item["tokens"] is None,
+    return (-item["evaluation"]["level"], item["tokens"] is None or bool(item.get("partial")),
             item["tokens"] if item["tokens"] is not None else float("inf"), item["seconds"])
 
 
@@ -184,7 +184,7 @@ def complete(o, run, done, seconds):
         state = {**state, "selected": ""}
     item = {**decision, "head": head or "", "ts": time.time(), "verdict": result,
             "tokens": tokens, "seconds": round(seconds, 1), "edits": [{"component": decision["method"]}],
-            "checks": getattr(run, "checks", {}),
+            "checks": getattr(run, "checks", {}), "partial": any(r.get("tokens_partial") for r in reports),
             "issue": digest(oneshot_gate_failure.escalation_key(str(why)))[:12] if why else "",
             "evaluation": {"level": level, "evidence": stage, "failed": getattr(run, "failed_cases", None) or (
                 [] if accepted else (o.get("review_prep") or {}).get("failed") or

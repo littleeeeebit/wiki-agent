@@ -1084,6 +1084,8 @@ def run_turn(path: Path, run: Run, text: str, release, decide: bool = False, rep
                 if meta.pop("error", False):
                     failed = final or "완료된 답이 없다"
             elif ev.kind == "error":
+                if ev.meta.get("tokens") and not meta.get("tokens"):
+                    meta.update(tokens=ev.meta["tokens"], tokens_partial=True)
                 failed = ev.text = stop_message(run) if run.halt.is_set() else ev.text
             key = ("delta",) if ev.kind == "delta" else ("tool", item) if (item := output_of(ev.kind, ev.meta)) else None
             for kind, held, m in veil.rest() if ev.kind in ("done", "error") else ():   # the texts ended: held tails first

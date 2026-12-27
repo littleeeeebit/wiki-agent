@@ -346,6 +346,8 @@ def charged(spend: dict, role: str, codex: bool, cost, seconds: float, partial: 
         if all(tokens.get(k, -1) >= 0 for k in ("input", "output")) and (tokens["input"] or tokens["output"]):
             fields.update(reported=1, input=tokens["input"], output=tokens["output"],
                           cached=max(0, tokens.get("cache_read_input_tokens", 0)))
+            if meta.get("tokens_partial"):
+                fields["partial"] = 1
         rows[role] = {**row, **{k: round(row.get(k, 0) + v, 1) for k, v in fields.items()}}
         spend["usage"] = rows
     if codex:

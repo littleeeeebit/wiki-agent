@@ -113,6 +113,12 @@ def test_provider_events_capture_usage_and_reset_without_ending_turn(tmp_path):
     assert list(codex._drain())[-1].kind == "done"
     assert codex.status()["quota"] == windows
     assert codex.usage["scope"] == "thread" and codex.usage["input_tokens"] == 100
+    codex._events.put({"method": "thread/tokenUsage/updated", "params": {"tokenUsage": {
+        "last": {"inputTokens": 20, "cachedInputTokens": 12, "outputTokens": 4}}}})
+    codex._events.put({"type": "__closed__"})
+    error = list(codex._drain())[-1]
+    assert error.kind == "error" and error.meta["tokens_partial"]
+    assert error.meta["tokens"] == {"in": 20, "cache_read": 12, "out": 4, "reasoning": 0}
 
 
 @pytest.mark.parametrize("model, reader, interval", [

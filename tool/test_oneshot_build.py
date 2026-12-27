@@ -990,11 +990,15 @@ def test_a_turn_that_ends_without_its_check_stops_the_stage_and_is_charged(built
     with patch.object(work, "notice", lambda *a: None):
         turn = oneshot_build.Turn(chat, "budget", "tests", False)
         oneshot_spec.saved("budget", oneshot={"inflight": {"role": "tests", "turn": turn.token}})   # as `send` writes it
-        turn.put({"kind": kind, "text": said, "meta": {"error": True} if kind == "done" else {}})
+        turn.put({"kind": kind, "text": said, "meta": {"error": True} if kind == "done" else
+                  {"tokens": {"in": 20, "out": 4, "cache_read": 12}}})
         real, saves = oneshot_spec.saved, []
         with patch.object(oneshot_spec, "saved", lambda repo, **f: saves.append(f) or real(repo, **f)):
             elsewhere(turn.finish)
     assert o()["stopped"] == {**o()["stopped"], **reason} and said in o()["stopped"]["detail"]
+    if kind == "error":
+        row = o()["spend"]["usage"]["tests"]
+        assert (row["input"], row["output"], row["cached"], row["partial"]) == (20, 4, 12, 1)
     assert o()["spend"]["calls"] == 1 and o()["spend"]["unknown"] == 1
     # its charge, its cleared mark and its stop in one save: a failure leaves all three or none
     assert [set(s["oneshot"]) >= {"spend", "inflight", "stopped", "working"} for s in saves if "spend" in s.get("oneshot", {})] == [True]
