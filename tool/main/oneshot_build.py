@@ -229,7 +229,8 @@ def restart_point(current, stop, run):
         stamp = revision_stamp(Path(run.chat.repo))
     except (OSError, ValueError, subprocess.SubprocessError):
         return None   # The ordinary resume button remains available.
-    return {**reason, "continue_scope": run.experiment["scope"], "continue_stamp": stamp}
+    decision = (current.get("inflight") or {}).get("experiment") or run.experiment
+    return {**reason, "continue_scope": decision["scope"], "continue_stamp": stamp}
 
 
 def revision_stamp(path: Path) -> str:
@@ -1773,6 +1774,8 @@ def _offline_revision(path, run, spec, runner):
     files = runner["contract"] + runner["config"]
     snapshot = fixture_work(path, files, [])
     quick = junit(path, run, spec, runner["review_command"], review=True)
+    if run is not None:
+        run.checks = rrsi.junit_result(quick, "review")
     if fixture_work(path, files, []) != snapshot:
         return None, "오프라인 검사 중 계약이나 실행 설정이 변경됐습니다."
     pins = cases(spec, quick)
@@ -1801,14 +1804,16 @@ def _test_reports(path, run, spec, runner, again):
     if why:
         return [], why
     found = _run_tests_junit(path, run, spec, runner["command"], again=again)
-    if quick is not None:
-        failed = [c[1] for c in found if c[3] in ("failure", "error")]
-        if run is not None:
-            run.failed_cases = failed
-        if failed:
-            prep = spec["oneshot"].get("review_prep")
-            if prep and prep["failed"] != failed:
-                oneshot_spec.saved(spec["repo"], oneshot={"review_prep": {**prep, "failed": failed}})
+    reviewed = {tuple(c[:3]) for c in quick or [] if c[3] == "passed"}
+    # Full/review divergence blocks pinning before ordinary implementation failures.
+    failed = [c[1] for c in sorted(found, key=lambda c: tuple(c[:3]) not in reviewed)
+              if c[3] in ("failure", "error")]
+    if run is not None:
+        run.checks = rrsi.junit_result(found, "full")
+        run.failed_cases = failed
+    prep = spec["oneshot"].get("review_prep")
+    if quick is not None and failed and prep and prep["failed"] != failed:
+        oneshot_spec.saved(spec["repo"], oneshot={"review_prep": {**prep, "failed": failed}})
     if why := red(spec, found, again):
         return [], why
     pins = cases(spec, found)
@@ -2289,9 +2294,11 @@ def judged(path: Path, run, spec: dict, commands: list[str], env: dict | None, *
             verdict["tail"] = oneshot_gate_failure.format_for_worker(verdict)
         if producer:
             verdict.update({k: producer[k] for k in ("gate_cases", "diagnostic", "diagnostic_sha256")})
-        elif verdict.get("ok") and commands and (review or _matches_runner(commands[0], spec, path)):
+        elif commands and (review or _matches_runner(commands[0], spec, path)):
             if (found := _read_gate_cases(reports[0], hide)) is not None:
-                verdict["gate_cases"] = found
+                run.checks = rrsi.junit_result(found, "review" if review else "full")
+                if verdict.get("ok"):
+                    verdict["gate_cases"] = found
         return verdict
     finally:
         for r in reports: r.unlink(missing_ok=True)  # noqa: E701
@@ -2333,6 +2340,8 @@ def held(path: Path, run, spec: dict, verdict: dict, also=lambda found: "",
             return Remeasure("실측 뒤 구현이나 입력이 바뀌었다 — 현재 후보를 다시 빌드하고 실측한 뒤 승인한다")
     found = verdict["gate_cases"] if "gate_cases" in verdict else junit(path, run, spec, o["runner"],
                                                                          env_override=env_override)
+    if run is not None and not getattr(run, "checks", None):
+        run.checks = rrsi.junit_result(found, "full")
     if why := green(o["cases"], found, deferred(o)) or also(found) or regression_ok(
             spec, found, skipped_calls=skipped_calls):
         return why

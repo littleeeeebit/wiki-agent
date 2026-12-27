@@ -23,12 +23,33 @@ STAGES = {"tests", "build", "build-front"}
 
 
 def scope(o, stage):
+    word = next((w for w in reversed(o.get("told") or [])
+                 if not w.get("slice") or w["slice"] == o.get("active_slice")), None)
     return digest([o.get("active_slice"), stage, o.get("design_head"), o.get("front_head"),
                    None if stage == "tests" else o.get("tests_head"), o.get("source_exclusions"),
-                   (o.get("revision") or {}).get("checkpoint"), (o.get("told") or [None])[-1]])[:20]
+                   (o.get("revision") or {}).get("checkpoint"), word])[:20]
 
 
-def _criteria(o, stage):
+def junit_result(cases, suite):
+    """Compare the same cases with the same skips. Keep no report contents or parameter values."""
+    if not cases:
+        return {}
+    rows = sorted((tuple(row[:3]), row[3]) for row in cases)
+    skipped = sum(outcome == "skipped" for _, outcome in rows)
+    return {"suite": suite, "count": len(rows), "skipped": skipped,
+            "cohort": digest([suite, [(key, outcome == "skipped") for key, outcome in rows]])[:20],
+            "red": [i for i, (_, outcome) in enumerate(rows) if outcome in ("failure", "error")]}
+
+
+def _improved(history):
+    if len(history) < 2:
+        return False
+    before, after = [h.get("checks") or {} for h in history[-2:]]
+    return (bool(after) and before.get("cohort") == after["cohort"] and bool(after["red"])
+            and set(after["red"]) < set(before["red"]))
+
+
+def _criteria(o, stage, history):
     # Tests and metric names come from the server, never from a proposed achievement score.
     failed = (o.get("review_prep") or {}).get("failed") or (o.get("last_gate_failure") or {}).get("failed_tests") or []
     for record in reversed(o.get("measures") or []):
@@ -38,10 +59,12 @@ def _criteria(o, stage):
             failed = [*failed, *(m["id"] for m in record.get("metrics") or [] if m.get("ok") is False)]
         break
     row = oneshot_slice.current({"oneshot": o}) or o
-    if not failed and stage == "build":
+    if not failed and stage == "build" and not history:
         pin = next((i for i in reversed((o.get("rrsi") or {}).get("history") or [])
                     if i["stage"] == "tests" and i["head"] == o.get("tests_head")), {})
         failed = (pin.get("evaluation") or {}).get("failed") or []
+    if not failed and history and history[-1]["verdict"] == "rejected":
+        failed = history[-1]["evaluation"].get("failed") or []
     if failed:
         tests = [t for t in (o.get("design") or {}).get("tests", []) if t.get("id") and t.get("test_name")]
         return list(dict.fromkeys(next((t["id"] for t in tests if t["test_name"] in name), name)
@@ -70,13 +93,21 @@ def plan(o, stage, base, cap):
     choices = list(METHODS)
     recent = [r["method"] for r in history[-(len(choices) - 1):] if r["verdict"] != "accepted"]
     untried = [m for m in choices if m in directions["untried"]]
-    stalled = directions["stalled"] or bool(history and history[-1]["verdict"] == "rejected")
+    improving = _improved(history)
+    stalled = not improving and (directions["stalled"] or bool(history and history[-1]["verdict"] == "rejected"))
     if stalled:
         choices = untried or [m for m in choices if m not in recent]
     previous = [r for r in history if r["verdict"] == "accepted"]
-    best = min(previous, key=_rank, default=None)
+    # An easier or different suite cannot displace a comparable result on cost.
+    best = None
+    for item in previous:
+        if (not best or item["evaluation"]["level"] > best["evaluation"]["level"] or
+                item.get("checks") == best.get("checks") and _rank(item) < _rank(best)):
+            best = item
     method = best["method"] if best and best["method"] in choices else choices[0]
-    targets = _criteria(o, stage)
+    if improving:
+        method = history[-1]["method"]
+    targets = _criteria(o, stage, history)
     budget = directions["edit_budget"]
     if stalled and len(targets) > budget and not (o.get("review_prep") or o.get("last_gate_failure")):
         tried = {t for r in history for t in r["targets"]}
@@ -96,8 +127,13 @@ def context(o, decision):
     if not decision:
         return ""
     prev = [r for r in (o.get("rrsi") or {}).get("history", []) if r["scope"] == decision["scope"]]
-    recent = [f"{r['method']} {r['head'][:10]} {r['verdict']} {r.get('issue', '')} "
-              f"{r['seconds']}s {r['tokens'] if r['tokens'] is not None else '?'} tokens" for r in prev[-4:]]
+    recent = []
+    for r in prev[-4:]:
+        checks = r.get("checks")
+        failures = f"{len(checks['red'])}/{checks['count']} failed" if checks else ""
+        cost = r["tokens"] if r["tokens"] is not None else "?"
+        recent.append(f"{r['method']} {r['head'][:10]} {r['verdict']} {r.get('issue', '')} "
+                      f"{str(r['targets'])[:180]} {failures} {r['seconds']}s {cost} tokens")
     return ("\nOneShot experiment. " + METHODS[decision["method"]]
             + f" Priorities {decision['targets']}. At most {decision['budget']} independent changes in this "
               "candidate. Group dependent files together. All assigned requirements and checks still apply. "
@@ -119,7 +155,7 @@ def complete(o, run, done, seconds):
                 and pending.get("scope") == scope(o, "build")):
             return {}
         accepted = bool(getattr(run, "passed", False) and o.get("built_head") == verified and not o.get("review_head"))
-        trial = {**pending, "seconds": round(pending["seconds"] + seconds, 1),
+        trial = {**pending, "checks": getattr(run, "checks", {}), "seconds": round(pending["seconds"] + seconds, 1),
                  "verdict": "interrupted" if run.halt.is_set() else "accepted" if accepted else "rejected",
                  "evaluation": {"level": int(accepted), "evidence": "gate"}, "gain": int(accepted)}
         return {"rrsi": {**state, "history": [*state["history"][:-1], trial], "selected": ""}}
@@ -148,6 +184,7 @@ def complete(o, run, done, seconds):
         state = {**state, "selected": ""}
     item = {**decision, "head": head or "", "ts": time.time(), "verdict": result,
             "tokens": tokens, "seconds": round(seconds, 1), "edits": [{"component": decision["method"]}],
+            "checks": getattr(run, "checks", {}),
             "issue": digest(oneshot_gate_failure.escalation_key(str(why)))[:12] if why else "",
             "evaluation": {"level": level, "evidence": stage, "failed": getattr(run, "failed_cases", None) or (
                 [] if accepted else (o.get("review_prep") or {}).get("failed") or

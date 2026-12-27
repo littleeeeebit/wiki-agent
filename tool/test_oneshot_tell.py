@@ -1035,6 +1035,18 @@ def test_a_measurement_the_owner_spoke_into_hands_on_only_once_the_tree_is_let_g
         assert handoff() is True and started == ["retell"]
 
 
+def test_only_delivered_feedback_advances_the_current_experiment(world):
+    from main import oneshot_rrsi
+    at("build", working="build")
+    flight = {"experiment": oneshot_rrsi.plan(o(), "build", "base", 3), "turn": "turn"}
+    oneshot_spec.saved("budget", oneshot={"inflight": flight})
+    for sent in (True, False):
+        with patch.object(oneshot_tell, "steered", return_value=sent):
+            oneshot_tell.reported("budget", f"오류 {sent}")
+        current = o()
+        assert (current["inflight"]["experiment"]["scope"] == oneshot_rrsi.scope(current, "build")) == sent
+
+
 def test_a_reported_defect_never_reaches_the_design_model_and_the_build_turn_carries_it(world):  # noqa: F811 — the imported fixture, requested by name
     # vtuber-ko-dub 2026-12-01: the owner's observed faults (voices left in the background, a wrong voice) started a
     # design rewrite. A defect changes no design: it goes to the build agent.

@@ -447,8 +447,17 @@ def reported(repo: str, text: str, *, case=None, save=None, background=None) -> 
         o = oneshot_spec.saved(repo, oneshot=fields)["oneshot"]
         if o.get("working") in BUILDS and steered(spec, text, defect=True):   # a build turn fixes it now
             try:
-                oneshot_spec.saved(repo, oneshot={"told": [*o["told"][:-1], {**said, "into_turn": True}],
-                                                  "defects_pending": o["defects_pending"][:-1]})
+                heard = {"told": [*o["told"][:-1], {**said, "into_turn": True}],
+                         "defects_pending": o["defects_pending"][:-1]}
+                flight = o.get("inflight") or {}
+                if trial := flight.get("experiment"):
+                    # Only successful steering binds this candidate to the new defect.
+                    from . import oneshot_rrsi
+                    stage = trial["stage"]
+                    if trial["scope"] == oneshot_rrsi.scope(spec["oneshot"], stage):
+                        updated = oneshot_rrsi.scope({**o, **heard}, stage)
+                        heard["inflight"] = {**flight, "experiment": {**trial, "scope": updated}}
+                oneshot_spec.saved(repo, oneshot=heard)
             except Exception as exc:   # heard either way: the next build turn only carries it once more
                 errorlog.record("tell-heard", exc, repo=repo)
         elif o.get("working") == "measure":   # the measurement stops and hands the run to the repair (`handoff`)

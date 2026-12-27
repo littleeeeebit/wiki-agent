@@ -6,12 +6,12 @@ from main import oneshot_rrsi as search, oneshot_slice
 from test_main import no_machine_settings  # noqa: F401
 
 
-def trial(o, head, ok=True, tokens=100, stage="build", review_only=False):
+def trial(o, head, ok=True, tokens=100, stage="build", review_only=False, checks=None):
     decision = search.plan(o, stage, o.get("built_head"), 3)
     o.update(inflight={"experiment": decision}, review_head=head if review_only else None)
     if ok:
         o["built_head"] = head
-    run = SimpleNamespace(passed=ok, author_calls=[], trial_head=head, halt=threading.Event(),
+    run = SimpleNamespace(passed=ok, author_calls=[], trial_head=head, checks=checks or {}, halt=threading.Event(),
                           stop_detail="" if ok else "same gate failure")
     o.update(search.complete(o, run, {"meta": {"tokens": {"in": tokens, "out": 2}}}, 1.0))
     return decision
@@ -25,6 +25,20 @@ def test_stalls_try_different_hypotheses_on_reduced_budgets_without_leaking_to_o
     assert not third["incumbent"] and "same gate failure" not in str(o["rrsi"])
     assert search.plan({**o, "active_slice": "S2"}, "build", "", 3)["round"] == 1
     assert oneshot_slice.split({"rrsi": o["rrsi"]})[1] == {}
+
+
+def test_continue_only_a_strict_improvement_on_the_same_cases():
+    def results(*outcomes):
+        return search.junit_result([("suite", str(i), "test", value) for i, value in enumerate(outcomes)], "full")
+    o = {}
+    trial(o, "a", False, checks=results("failure", "failure", "passed"))
+    retry = trial(o, "b", False, checks=results("passed", "failure", "passed"))
+    assert search.plan(o, "build", "", 3)["method"] == retry["method"]
+    trial(o, "c", False, checks=results("skipped", "failure", "passed"))
+    assert search.plan(o, "build", "", 3)["explore"]
+    trial(o, "d", checks=results("passed", "passed", "passed"))
+    trial(o, "less", tokens=1, checks=results("passed"))
+    assert search.plan(o, "build", "", 3)["incumbent"] == "d"
 
 
 def test_only_an_equally_verified_cheaper_candidate_displaces_a_checkpoint():

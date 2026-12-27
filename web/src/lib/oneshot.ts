@@ -272,6 +272,7 @@ type Evidence = Experiment & {
   ts: number; head: string; seconds: number; tokens: number | null
   verdict: 'accepted' | 'rejected' | 'interrupted' | 'pending'
   evaluation?: { level: number; evidence: string; failed?: string[] } | null
+  checks?: { suite?: 'full' | 'review'; count?: number; skipped?: number; red?: number[] }
 }
 export type Inflight = {
   experiment?: Experiment

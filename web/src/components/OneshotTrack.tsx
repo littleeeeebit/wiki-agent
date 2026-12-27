@@ -492,6 +492,8 @@ function Record({ view }: { view: SpecView }) {
           <p><strong>{roleLabel(t.stage, o.intent?.kinds ?? [])} {t.round}회차</strong> · {STRATEGY[t.method]}</p>
           <p>{t.head && <code>{t.head.slice(0, 10)} · </code>}{VERDICT[t.verdict]} · {clock(t.seconds)} · {t.tokens == null
             ? '토큰 미보고' : `${t.tokens.toLocaleString()} 토큰`}</p>
+          {!!t.checks?.count && <p>{t.checks.suite === 'review' ? '리뷰 검사' : '전체 검사'} {t.checks.count}건
+            · 실패 {t.checks.red?.length ?? 0}건 · 건너뜀 {t.checks.skipped ?? 0}건</p>}
           {!!t.evaluation?.failed?.length && <p className="text-muted-foreground">실패 항목 {t.evaluation.failed.join(', ')}</p>}
         </div>)}
       </details>}
