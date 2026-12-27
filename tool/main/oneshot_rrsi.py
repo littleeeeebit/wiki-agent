@@ -201,7 +201,8 @@ def complete(o, run, done, seconds):
     why = getattr(run, "stop_detail", "") or ""
     head = (o.get("tests_head") if stage == "tests" else o.get("built_head")) if accepted else getattr(run, "trial_head", "")
     accepted = bool(accepted and head and decision["scope"] == scope(o, stage))
-    result = "accepted" if accepted else "rejected" if why else "pending"
+    provisional = not accepted and not why and not o.get("stopped") and bool(o.get("review_head"))
+    result = "accepted" if accepted else "rejected" if why else "pending" if provisional else "blocked"
     if run.halt.is_set():
         result = "interrupted"
     elif why and (getattr(run, "protocol_only", False) or (
@@ -213,7 +214,7 @@ def complete(o, run, done, seconds):
     previous = next((r for r in reversed(state.get("history", []))
                      if r["scope"] == decision["scope"] and r.get("evaluation")), None)
     if not head:
-        head = o.get("review_head") or getattr(run, "trial_head", "")
+        head = (o.get("review_head") if provisional else "") or getattr(run, "trial_head", "")
     if stage == "build" or stage == "tests" and accepted:
         state = {**state, "selected": ""}
     summary = " ".join(str(getattr(run, "trial_summary", "") or "").split())[:100]

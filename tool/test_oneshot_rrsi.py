@@ -177,3 +177,14 @@ def test_rrsi_recent_trials_surface_hypothesis_summary_and_review_failure_anchor
     prompt = search.context(o, next_plan)
     assert "(Ground card summaries independently)" in prompt
     assert "failed=['R24', 'M9']" in prompt
+
+
+def test_escalation_stop_with_stale_review_head_records_blocked_not_pending():
+    o = {"tests_head": "pins", "review_head": "old_reviewed", "stopped": {"reason": "block", "detail": "pin"}}
+    decision = search.plan(o, "build", "old_reviewed", 3)
+    o["inflight"] = {"experiment": decision}
+    run = SimpleNamespace(passed=False, author_calls=[], trial_head="", checks={},
+                          halt=threading.Event(), stop_detail="")
+    o.update(search.complete(o, run, {"meta": {"tokens": {"in": 50, "out": 2}}}, 1.0))
+    item = o["rrsi"]["history"][-1]
+    assert item["verdict"] == "blocked" and item["head"] == ""
