@@ -804,12 +804,10 @@ def restarted_run(name: str, o: dict) -> None:
         waiting(name, specs.load(name, oneshot.BRANCH)["oneshot"])
 
 
-def recover() -> None:
-    """A stage running when the server stopped, and a first S2 turn the bootstrap's hand-over never
-    started, are both left stopped with `restart`, so `[재개]` takes them on. So is a stage an earlier
-    version stopped at for its kind and this version runs."""
-
+def recover() -> list[tuple[str, str]]:
+    """Recover holds first. Dispatch clean restart checkpoints after all subsystems have recovered."""
     from . import oneshot_build   # it imports this module
+    pending = []
     for folder in specs.SPECS.glob("*"):
         spec = specs.load(folder.name, oneshot.BRANCH) if folder.is_dir() else None
         o = (spec or {}).get("oneshot") or {}
@@ -835,6 +833,28 @@ def recover() -> None:
                 resume(folder.name, idle_only=True)
         if o and turn_stage(o) in TURNS and (o.get("stopped") or {}).get("reason") == "restart" and not held(o):
             oneshot_build.resolve_tools(folder.name, turn_stage(o))   # a PC app's tool gone meanwhile: `toolchain`
+        if o:
+            row = oneshot_slice.current({"oneshot": o}) or o
+            if (row.get("stopped") or {}).get("continue_scope"):
+                pending.append((folder.name, o.get("active_slice") or ""))
+    return pending
+
+
+def continue_interrupted(repo: str, sid: str) -> None:
+    from . import oneshot_build as build, oneshot_rrsi as rrsi
+    with oneshot_slice.at(sid):
+        spec = spec_of(repo)
+        o = spec["oneshot"]
+        stop = o.get("stopped") or {}
+        stage = turn_stage(o)
+        if (stop.get("reason") != "restart" or stage not in ("tests", "build")
+                or (raw(repo)["oneshot"].get("active_slice") or "") != sid
+                or o.get("working") or o.get("inflight") or o.get("owner_watch") or o.get("owner_note")
+                or o.get("paused") or o.get("fix_merge") or held(o)
+                or stop.get("continue_scope") != rrsi.scope(o, stage)
+                or stop.get("continue_stamp") != build.revision_stamp(Path(spec["worktree"]))):
+            return
+        resume_run(repo, None, spec, automatic=True)
 
 
 def _terminal_close(repo: str, spec: dict, terminal) -> dict | None:
@@ -1350,7 +1370,7 @@ def _check_handoff(spec, body, confirm):
             raise HTTPException(409, str(exc)) from None
 
 
-def resume_run(repo: str, body: Resume | None, spec: dict, *, expected: dict | None = None) -> dict:
+def resume_run(repo: str, body: Resume | None, spec: dict, *, expected: dict | None = None, automatic=False) -> dict:
     """For direct application, spec includes the proposed approval and expected is the unchanged record.
     A stopped slice is resumed in its own lane through its slice store; a stopped run, the screen lane as today."""
 
@@ -1422,5 +1442,8 @@ def resume_run(repo: str, body: Resume | None, spec: dict, *, expected: dict | N
                 oneshot_review.resume(repo)
                 return view(spec_of(repo))
         saved(repo, oneshot={**fields, "working": turn_stage(o), "stopped": None})   # a second resume meanwhile is refused
-    oneshot_build.resume(repo, **({"maintenance": maintenance} if maintenance else {}))
+    if automatic:
+        oneshot_build.resume(repo, automatic=True)
+    else:
+        oneshot_build.resume(repo, **({"maintenance": maintenance} if maintenance else {}))
     return view(spec_of(repo))

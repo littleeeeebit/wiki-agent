@@ -178,6 +178,10 @@ class Turn(work.Run):
                     current.get("working") not in ("research", "retell") and not current.get("slices"))
                 stop = self.end_fields(current, error) if mine else {}
                 trial = rrsi.complete(current, self, done, time.time() - self.started_at) if mine else {}
+                if mine and getattr(self, "server_cut", False):
+                    pending = restart_point(current, stop, self)
+                    if pending:
+                        stop["stopped"] = pending
                 store.put(**({"inflight": None} if mine else {}), **stop, **self._charge(current, done), **trial)
                 if mine and not self.rescue_paused:
                     owner().answered(store)
@@ -209,6 +213,28 @@ class Turn(work.Run):
         finally:
             self.over = True
             Turn.alive.discard(self.token)
+
+
+def restart_point(current, stop, run):
+    """Only a cleanly interrupted model turn can continue. Never replay a gate or a human decision."""
+    reason = stop.get("stopped") or current.get("stopped") or {}
+    history = (current.get("rrsi") or {}).get("history") or []
+    if (reason.get("reason") != "restart" or run.stage not in ("tests", "build")
+            or current.get("stage") != run.stage or not run.experiment or run.verify_head
+            or current.get("owner_watch") or current.get("owner_note") or current.get("pause_for_rescue")
+            or getattr(run, "disk_floor", None) or getattr(run, "stop_detail", None)
+            or (history and history[-1]["verdict"] == "interrupted")):
+        return None
+    try:
+        stamp = revision_stamp(Path(run.chat.repo))
+    except (OSError, ValueError, subprocess.SubprocessError):
+        return None   # The ordinary resume button remains available.
+    return {**reason, "continue_scope": run.experiment["scope"], "continue_stamp": stamp}
+
+
+def revision_stamp(path: Path) -> str:
+    tip = head(path)
+    return rrsi.digest([tip, fixture_work(path, _real_changed(path, tip), [])])
 
 
 def stopped_for_kind(repo: str) -> bool:
@@ -371,11 +397,12 @@ def scoped_turn(stage: str, o: dict, text: str, spec: dict | None = None, *,
                 "and existing libraries. No expected-answer shortcuts, prompt matching or fixture-specific branches. "
                 "Do not publish, push, merge or edit the original checkout.\n\n") + text
         if stage == "tests" and (prep := o.get("review_prep")):
-            text = ("The contract and its runner are now frozen. The server authorized production repair "
-                    "for these offline failures in this revision: " + ", ".join(prep["failed"]) + ". "
-                    "This replaces the tests-only restriction. Fix the product, preserving every frozen "
-                    "test and configuration. Do not run live services or alter the measurement plan. "
-                    "Use the offline review command and return the same oneshot-runner.\n\n" + text)
+            text = ("The contract and runner are frozen. The server authorized production repair "
+                    "for these failures: " + ", ".join(prep["failed"]) + ". "
+                    "This replaces the tests-only restriction. Keep all frozen tests and configuration. "
+                    "Do not run live services or alter the measurement plan. Use the offline command "
+                    + prep["runner"]["review_command"] + '. Close with oneshot-runner {"reuse":true}. '
+                    "The server loads and revalidates the frozen files and commands.\n\n" + text)
         elif stage == "tests":
             text = ("The server requires removal of all owner-excluded sources BEFORE any test execution. "
                     "Clean those imported references even in production and auxiliary tests, leaving these "
@@ -384,7 +411,9 @@ def scoped_turn(stage: str, o: dict, text: str, spec: dict | None = None, *,
                     "approved design. Do not defer this migration. Leave other failures for the server. "
                     "Use only the offline review command if configured. Return oneshot-runner even when "
                     "assertions fail. This is already authorized. No approval needed for red tests. "
-                    "Preserve every unrelated check. Pin only this revision's test IDs: "
+                    "The server inherits the existing pins and freezes edited test sources. Declare "
+                    "new tests, helpers and configuration. Keep supplementary regressions enabled even "
+                    "if only these IDs are required by the active revision: "
                     + ", ".join(o.get("tests") or []) + ".\n\n" + text)
     elif o.get("resume_slice"):
         if stage == "tests" and o.get("unlocked_contracts"):
@@ -764,9 +793,9 @@ def tests_text(spec: dict) -> str:
         text = oneshot_fake.tests_prompt(fake_fix) + text
     if handoff := spec.get("maintenance_handoff"):
         text += "\n\nMaintenance handoff for this tests turn:\n" + handoff
-    if prep := o.get("review_prep"):
-        text += ("\nThe server has frozen these files and commands. Repair production causes only. "
-                 "Return this same runner: " + json.dumps(prep["runner"], ensure_ascii=False))
+    if o.get("review_prep"):
+        text += ('\nThe server froze the tests and commands. Repair production causes only. '
+                 'Return oneshot-runner {"reuse":true}.')
     elif o.get("revision"):
         text += ("\nValidate the supplied implementation against the changed design and every assigned test ID. "
                  "This draft can be incomplete. Do not restore withdrawn services or historic contract files. "
@@ -856,17 +885,18 @@ def _verification_pending(spec: dict) -> str:
     return candidate if tree.is_dir() and head(tree) == candidate and not specs.dirty(tree) else ""
 
 
-def resume(repo: str, *, maintenance: str = "") -> None:
+def resume(repo: str, *, maintenance: str = "", automatic: bool = False) -> None:
     if stopped_for_kind(repo):
         return
-    oneshot_owner_data.cleared(repo)   # an unwatched window is the owner's to judge: their resume clears it
+    if not automatic:
+        oneshot_owner_data.cleared(repo)   # only an owner's resume clears an unwatched window
     if turn_stage(oneshot_spec.spec_of(repo)["oneshot"]) in ("build-front", "pr") and not screen_sync(repo):
         return
     o_now = oneshot_spec.spec_of(repo)["oneshot"]
     clear: dict = {"attempts": 0, "owner_watch": None, "last_gate_failure": None}
     if (o_now.get("safety_mitigation") or {}).get("status") == "exhausted":
         clear["safety_mitigation"] = None
-    spec = oneshot_spec.saved(repo, oneshot=clear)   # the attempts start afresh
+    spec = oneshot_spec.spec_of(repo) if automatic else oneshot_spec.saved(repo, oneshot=clear)
     if spec.get("worktree") and Path(spec["worktree"]).is_dir():
         spec = _reconcile_slice_base(repo, Path(spec["worktree"]), spec)
     stage = turn_stage(spec["oneshot"])
@@ -881,7 +911,11 @@ def resume(repo: str, *, maintenance: str = "") -> None:
         tree = Path(spec["worktree"])
         work.forget(tree)
         work.remember(tree, "context", "유지보수 재개 — 새 대화로 시작한다")
-    send(repo, stage, STAGES[stage][2](spec))
+    text = STAGES[stage][2](spec)
+    if automatic:
+        text = ("The server restarted. Continue from the current worktree and previous results. Check "
+                "partial edits and external effects before acting. Never repeat a completed effect.\n\n" + text)
+    send(repo, stage, text)
 
 
 # -- What the server checks ------------------------------------------------------------
@@ -949,13 +983,16 @@ def _runner_command(value, key):
 
 
 def declared(path: Path, final: str, kind: str = "webapp", declared_tools: list[dict] | None = None,
-             *, allow_empty_contract: bool = False) -> dict:
+             *, allow_empty_contract: bool = False, frozen=None) -> dict:
     """The tests turn's `oneshot-runner` block, checked: one command that runs every test and writes a JUnit
     report to `{report}`, the files holding the contract tests, and the files configuring the tool. An Android
     app's block also names its lint and its debug APK build, which the gate runs after the tests. With a PC app
     among the kinds, every program the command starts is a declared tool or a file in the worktree."""
 
     value = oneshot.block(final, RUNNER)
+    if frozen and value == {"reuse": True}:
+        saved = frozen["runner"]
+        value = {**saved, **dict(zip(("lint", "apk"), saved["after"]))}
     if not isinstance(value, dict):
         raise ProtocolRefusal(f"`{RUNNER}` 블록은 command, contract, config 를 담은 객체다")
     contract, config = value.get("contract"), value.get("config", [])
@@ -1079,6 +1116,8 @@ def _execute_junit_with_retry(path: Path, run, spec: dict, command: str, report:
         if classify_external and (code != 0 or cut or parse_err is not None):
             failures = oneshot_gate_failure.extract_junit([report], hide) if root is not None else []
             analysis = oneshot_gate_failure.classify(failures, text, cut or "")
+            if failures and (spec.get("oneshot") or {}).get("revision") and run is not None:
+                run.test_failures = failures
             if _external_tests_action(analysis, failures, text, again=again, parsed=root is not None):
                 if analysis["category"] == "external_transient" and not retried_transient and not run.halt.wait(TRANSIENT_RETRY_WAIT):
                     retried_transient = True
@@ -1744,6 +1783,14 @@ def _test_reports(path, run, spec, runner, again):
     if why:
         return [], why
     found = _run_tests_junit(path, run, spec, runner["command"], again=again)
+    if quick is not None:
+        failed = [c[1] for c in found if c[3] in ("failure", "error")]
+        if run is not None:
+            run.failed_cases = failed
+        if failed:
+            prep = spec["oneshot"].get("review_prep")
+            if prep and prep["failed"] != failed:
+                oneshot_spec.saved(spec["repo"], oneshot={"review_prep": {**prep, "failed": failed}})
     if why := red(spec, found, again):
         return [], why
     pins = cases(spec, found)
@@ -1751,7 +1798,8 @@ def _test_reports(path, run, spec, runner, again):
         if quick is None:
             quick = junit(path, run, spec, runner["review_command"], review=True)
         if why := review_problem(spec, pins, review_cases(spec, pins), quick, initial=found):
-            return [], f"리뷰용 계약 검사 실패 — {why}"
+            details = oneshot_gate_failure.format_for_worker({"failure_details": getattr(run, "test_failures", [])})
+            return [], f"리뷰용 계약 검사 실패 — {why}" + ("\n" + details if details else "")
     return pins, ""
 
 
@@ -1791,7 +1839,12 @@ def tested(path: Path, run, spec: dict, final: str = "") -> str:
         if names is None:
             return runner
     else:
-        runner = declared(path, final, shape(o), tools(o), allow_empty_contract=not planned(spec))
+        runner = declared(path, final, shape(o), tools(o), allow_empty_contract=not planned(spec),
+                          frozen=o.get("review_prep"))
+    if o.get("revision"):
+        run.trial_head = head(path)
+        if not o.get("review_prep"):
+            _inherit_revision_contract(path, o, moved, runner)
     check_assignment(spec, runner)
     if o.get("revision"):
         _revision_edits(path, o, moved, runner, base)
@@ -1807,7 +1860,7 @@ def tested(path: Path, run, spec: dict, final: str = "") -> str:
     declared_files = set(runner["contract"] + runner["config"]) | checkpoint_sheets(path, o)
     if loose := [f for f in moved if f not in declared_files and mentions(f)]:
         return "계획 테스트 이름이 든 파일은 `contract` 에 적는다 — " + ", ".join(loose[:10])
-    before = (snapshot(path, moved), head(path), moved)
+    before = (snapshot(path, moved), run.trial_head if o.get("revision") else head(path), moved)
     run.trial_head = before[1]
     pins, why = _test_reports(path, run, spec, runner, again)
     if why:
@@ -1862,6 +1915,23 @@ def cleanup_evidence(path: Path, spec: dict, escalation: dict) -> list[str]:
     return []
 
 
+def _inherit_revision_contract(path, o, moved, runner):
+    """Additive binding: a revision cannot drop unchanged regressions by forgetting a filename."""
+    root = path.resolve()
+    files = set(o.get("contract") or []) | {p for p in moved if oneshot_fix._is_test_path(p)}
+    pins = set(runner["config"] + runner["contract"])
+    config = set(o.get("runner_config") or [])
+    for name in sorted(files - pins):
+        source = path / name
+        if not source.is_file():
+            continue   # Replacements remain subject to the assigned IDs and full regression gate.
+        if not source.resolve().is_relative_to(root):
+            raise ProtocolRefusal("작업트리 밖의 계약 경로 — " + name)
+        runner["config" if name in config or oneshot_slice.is_build_config(name) else "contract"].append(name)
+    for key in ("contract", "config"):
+        runner[key].sort()
+
+
 def _revision_edits(path, o, moved, runner, base):
     if prep := o.get("review_prep"):
         if (prep["design"] != o.get("design_head") or prep["runner"] != runner or
@@ -1870,9 +1940,9 @@ def _revision_edits(path, o, moved, runner, base):
         return
     # A retired source in the imported production code would prevent even the first contract run.
     # Allow only those files to be cleaned first. tested() commits only the pins, never this repair.
-    for name in set(moved) - set(runner["contract"] + runner["config"]):
-        if not _inherited_exclusion(path, o, base, name):
-            raise ProtocolRefusal("검사 단계에서는 계약과 기존 제외 대상만 고칠 수 있습니다 — " + name)
+    outside = set(moved) - set(runner["contract"] + runner["config"])
+    if bad := [p for p in sorted(outside) if not _inherited_exclusion(path, o, base, p)]:
+        raise ProtocolRefusal("검사 단계에서는 계약과 기존 제외 대상만 고칠 수 있습니다 — " + ", ".join(bad))
 
 
 def check_assignment(spec, runner):
@@ -3008,9 +3078,20 @@ def merge_allowed(repo: str) -> None:
     s = oneshot_slice.current(spec)
     if not s or s.get("review_head"):
         return
+    if why := rrsi.release_problem(spec, s):
+        oneshot_spec.store(repo).stop("review", why)
+        return
     if _is_already_landed(s, Path(s.get("worktree") or spec["worktree"])):
         merge_begin(repo)
         return
+    if s.get("revision") and (s.get("pr") or {}).get("head") != s.get("head"):
+        try:
+            _publish_revision(repo, spec, s)
+        except (ValueError, OSError, subprocess.SubprocessError, HTTPException) as exc:
+            oneshot_spec.store(repo).stop("merge", "검토한 변경을 게시하지 못했습니다 — " + errorlog.redact(str(exc)))
+            return
+        spec = oneshot_spec.spec_of(repo)
+        s = oneshot_slice.current(spec)
     why = _ready_for_review(spec, s)
     if why:
         oneshot_spec.store(repo).stop("review", why)
@@ -3018,6 +3099,30 @@ def merge_allowed(repo: str) -> None:
     am = spec["oneshot"].get("auto_merge") or {}
     if am and am.get("run") == spec["oneshot"].get("run"):
         merge_begin(repo)
+
+
+def _publish_revision(repo, spec, row):
+    """Publish a revision only after owner evidence and final review agree on the same commit."""
+    from . import oneshot_measure
+
+    tree, tip = Path(row["worktree"]), row["head"]
+    release = hold(work._busy, work_lock, str(tree), "작업트리를 다른 턴이 쓰고 있습니다.", kind="turn")
+    try:
+        current = oneshot_spec.spec_of(repo)
+        if oneshot_slice.current(current) != row:
+            raise ValueError("리뷰한 이후 실행 상태가 달라졌습니다.")
+        record = measured(oneshot_slice.reading(spec), tip)
+        facts = {"verifying": oneshot_slice.verifying(spec), "measured": bool(record)}
+        if why := (oneshot_merge.reviewed(row, tip) or oneshot_merge.gated(row, tip, facts)
+                   or _tree_moved(spec, tree, tip) or pinned(tree, spec["oneshot"])):
+            raise ValueError(why)
+        oneshot_measure._ensure_published(repo, current)
+        if record and (record.get("owner") or {}).get("approve"):
+            fresh = oneshot_spec.spec_of(repo)
+            why = oneshot_measure.commented(fresh, record)
+            oneshot_measure.noted_comment(repo, errorlog.redact(why))
+    finally:
+        release()
 
 
 def _ready_for_review(spec: dict, s: dict) -> str:
@@ -3089,7 +3194,7 @@ def _gate(repo: str, spec: dict, s: dict, tree: Path) -> str:
              "verifying": oneshot_slice.verifying(spec) and not zero_diff_fix_skips_measure(spec, tree, head),
              "measured": bool(measured(oneshot_slice.reading(spec), head)),
              "base_now": specs.current_merge_base(tree, "main", head) if head else ""}
-    return oneshot_merge.ready(spec, s, facts)
+    return rrsi.release_problem(spec, s) or oneshot_merge.ready(spec, s, facts)
 
 
 def _merge_pr(repo: str, spec: dict, s: dict, tree: Path) -> dict | str:

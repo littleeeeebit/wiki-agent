@@ -91,11 +91,16 @@ async def lifespan(application: FastAPI):
         resume = loop.recover()
         planning.recover()
         oneshot.recover()
-        oneshot_spec.recover()
+        interrupted = oneshot_spec.recover()
         refactor.recover()
         ui_improve.recover()
         survey.recover()
         release_api.recover()
+        for repo, lane in interrupted or ():
+            try:
+                oneshot_spec.continue_interrupted(repo, lane)
+            except Exception as exc:
+                errorlog.record("oneshot-restart", exc, repo=repo, lane=lane)
         for repo, sid in resume:
             try:
                 loop.kick(repo, sid, automatic=True)

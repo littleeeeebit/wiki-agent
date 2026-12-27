@@ -520,6 +520,27 @@ def test_each_case_is_pinned_by_its_class_through_inheritance_and_any_parameter_
     assert check(tree, "만들었다.\n" + report()) is not None and o()["stage"] == "measure"
 
 
+def test_automatic_restart_only_resumes_an_unchanged_interrupted_trial_once(built_world):
+    tree, sent = built_world
+    run = SimpleNamespace(stage="tests", experiment=oneshot_build.rrsi.plan(o(), "tests", "base", 3),
+                          verify_head="", chat=SimpleNamespace(repo=tree))
+    stop = {"stopped": {"state": "tests", "reason": "restart", "detail": "restart"}}
+    assert not oneshot_build.restart_point(o(), {"stopped": {"reason": "block"}}, run)
+    assert not oneshot_build.restart_point({**o(), "owner_watch": {"turn": "x"}}, stop, run)
+    assert not oneshot_build.restart_point({**o(), "rrsi": {"history": [{"verdict": "interrupted"}]}}, stop, run)
+    write(tree, "app.py", APP)
+    checkpoint = oneshot_build.restart_point(o(), stop, run)
+    oneshot_spec.saved("budget", oneshot={"working": None, "stopped": checkpoint, "attempts": 2})
+    assert ("budget", "") in oneshot_spec.recover()
+    write(tree, "app.py", APP + "# changed")
+    oneshot_spec.continue_interrupted("budget", "")
+    assert not sent and o()["stopped"] == checkpoint
+    write(tree, "app.py", APP)
+    oneshot_spec.continue_interrupted("budget", "")
+    oneshot_spec.continue_interrupted("budget", "")
+    assert len(sent) == 1 and "server restarted" in sent[0][2] and o()["attempts"] == 2
+
+
 def test_a_restart_between_a_refusal_and_its_resend_leaves_the_stage_resumable(built_world):
     tree, sent = built_world
     oneshot_spec.saved("budget", oneshot={"working": "tests"})

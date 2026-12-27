@@ -521,7 +521,7 @@ def publish(repo: str) -> None:
         if oneshot_spec.pause_worker(oneshot_spec.store(repo)):
             return
         spec = oneshot_spec.saved(repo, oneshot={"working": None})
-    label = "로컬 변경 · 실측 승인 후 게시" if local else _publish_label(s, pr)
+    label = "로컬 변경 · 실측과 리뷰 승인 후 게시" if local else _publish_label(s, pr)
     if (not oneshot_slice.verifying(spec) or zero_diff_fix_skips_measure(spec, tree, head)
             or _try_reuse_measurement(repo, spec, tree, head)):
         oneshot_spec.saved(repo, oneshot={"stage": "review", "working": None, "stopped": None})

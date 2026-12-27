@@ -34,6 +34,7 @@ from agent import read_tools
 from . import oneshot, oneshot_answers, oneshot_build, oneshot_desktop, oneshot_fake, oneshot_fix, oneshot_front, oneshot_measure_scope, oneshot_slice, oneshot_spec, runtime, specs, work  # noqa: F401 — `oneshot_front` registers `split`
 from .oneshot_profile import environment, kinds_of, shape
 from .query import ROOT, _lock as work_lock, hold
+from .oneshot_fake import faked_file
 from .oneshot_kept import measured_text
 from .oneshot_refusal import area_of, blocking_indices, ruled_out, waits
 from .oneshot_measurement_evidence import pre_problem, zero_diff_fix_skips_measure
@@ -357,20 +358,6 @@ def unquoted(text: str) -> str:
 def touched(location: str, changed: dict[str, list[tuple[int, int]]]) -> bool:
     m = re.match(r"\s*`?(.+?):(\d+)", location)
     return bool(m) and any(a <= int(m[2]) <= b for a, b in changed.get(canonical(m[1]), []))
-
-
-def faked_file(root: Path, file) -> Path | None:
-    """The test file a `fake` finding names in `file`, its path in the checkout `root` exactly as written, no line
-    or column and nothing trimmed, or None when that is no file inside `root`. A path outside `root` is never
-    probed, and one the disk refuses to read is no file: either way the reviewer is asked again."""
-
-    if not (isinstance(file, str) and file) or not Path(os.path.normpath(root / file)).is_relative_to(os.path.normpath(root)):
-        return None
-    try:
-        path = Path(os.path.realpath(root / file))
-        return path if path.is_relative_to(os.path.realpath(root)) and path.is_file() else None
-    except (OSError, ValueError):
-        return None
 
 
 def pinned(root: Path, file: str, pins) -> bool:

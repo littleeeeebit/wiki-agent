@@ -763,6 +763,11 @@ class ChatSession(AntigravitySession, DeepSeekSession):
             elif self.verification is not None:
                 params["config"].update({"sandbox_workspace_write.writable_roots": [str(self.verification)],
                                          "sandbox_workspace_write.network_access": True})
+        elif self.write and self._coding_env.get("WIKI_AGENT_ROLE") == "build" and "ONESHOT_LISTEN_PYTHON" in self._coding_env:
+            # Constrain only the copy retained in this OneShot thread. Respect an explicit user limit.
+            config = self._call("config/read", {"cwd": str(self.repo), "includeLayers": False})["config"]
+            if config.get("tool_output_token_limit") is None:
+                params["config"] = {"tool_output_token_limit": 4096}
         result = None
         if self._resume:
             try:

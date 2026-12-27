@@ -447,7 +447,7 @@ function Result({ repo, run, busy, act, prePending, local }: { local: boolean; r
           </label>
           <div className="flex flex-wrap gap-2">
             {prePending && <span className="text-wait">사전 측정 평가를 통과하면 승인할 수 있습니다.</span>}
-            <Btn tone="wait" disabled={busy || prePending} onClick={() => void act(() => api.measureDecide(repo, run, true, note))}>{local ? '승인하고 PR 게시 후 리뷰' : '승인 — 리뷰로'}</Btn>
+            <Btn tone="wait" disabled={busy || prePending} onClick={() => void act(() => api.measureDecide(repo, run, true, note))}>{local ? '실측 승인 · 리뷰 통과 후 PR 게시' : '승인 — 리뷰로'}</Btn>
             <Btn tone="danger" disabled={busy || !note.trim()}
               onClick={() => void act(() => api.measureDecide(repo, run, false, note))}>거절 — 빌드가 고친다</Btn>
           </div>

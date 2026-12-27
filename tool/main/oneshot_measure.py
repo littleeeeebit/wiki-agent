@@ -1163,14 +1163,12 @@ def decide(repo: str, body: Decision) -> dict:
                 retire(spec, f"실측한 뒤 작업트리가 바뀌었다 — {why}")
                 then = repair(repo, {"moved": why}, "moved")
             elif body.approve:
-                if o.get("revision"):
-                    try:
-                        _ensure_published(repo, spec)
-                    except ValueError as exc:
-                        raise HTTPException(409, str(exc)) from exc
                 spec = to_review(repo, runs)
-                then = lambda: (noted_comment(repo, masked(commented(spec, runs[-1]), hide)),   # noqa: E731
-                                oneshot_review.begin(repo))
+                if o.get("revision"):
+                    then = lambda: oneshot_review.begin(repo)   # noqa: E731 — stays local through independent review
+                else:
+                    then = lambda: (noted_comment(repo, masked(commented(spec, runs[-1]), hide)),   # noqa: E731
+                                    oneshot_review.begin(repo))
             else:
                 then = declined(repo, spec, runs)
         finally:

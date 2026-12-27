@@ -59,3 +59,38 @@ def test_same_head_measurement_and_independent_review_are_both_required_for_sele
     o.update(search.update(spec, {"measures": [failed]}))
     assert not o["rrsi"]["selected"] and not search.update(spec, approved)
     assert search.plan(o, "build", "a", 3)["explore"]
+
+
+def test_provisional_review_and_server_replay_charge_one_candidate_and_only_approve_matching_evidence():
+    o = {"active_slice": "S1", "tests_head": "pins", "design": {"tests": []}, "built_head": "before",
+         "slices": [{"id": "S1", "tests_head": "pins", "gate": {"head": "a", "passed": True},
+                     "regression": {"head": "a", "ok": True}, "smoke": {"head": "a", "stages": []}}]}
+    row = o["slices"][0]
+    spec = {"oneshot": o}
+    trial(o, "a", review_only=True)
+    assert o["rrsi"]["history"][0]["verdict"] == "pending"
+    o.update(review_head=None, built_head="a", inflight={})
+    row["head"] = "a"
+    check = SimpleNamespace(verify_head="a", passed=True, halt=threading.Event())
+    o.update(search.complete(o, check, {}, 3))
+    item, = o["rrsi"]["history"]
+    assert item["seconds"] == 4 and item["tokens"] == 102 and item["verdict"] == "accepted"
+    record = {"n": 2, "head": "a", "status": "owner", "mode": "owner", "owner": {"approve": True}}
+    o.update(search.update(spec, {"measures": [record]}))
+    o["measures"] = [record]
+    row["rrsi"] = o["rrsi"]
+    assert search.release_problem(spec, row)
+    o.update(search.update(spec, {"reviews": [{"head": "a", "verdict": "approve"}]}))
+    row["rrsi"] = o["rrsi"]
+    assert not search.release_problem(spec, row)
+    assert not search.update(spec, {"measures": [{**record, "comment_error": "offline"}]})
+    o["design_head"] = "different"
+    assert search.release_problem(spec, row)
+
+
+def test_preliminary_rejection_is_evidence_for_exploration_not_a_final_winner():
+    o = {"tests_head": "pins"}
+    trial(o, "p", review_only=True)
+    o.update(search.update({"oneshot": o}, {"reviews": [{"head": "p", "verdict": "refuse"}]}))
+    assert o["rrsi"]["history"][-1]["verdict"] == "rejected"
+    assert search.plan(o, "build", "p", 3)["explore"]

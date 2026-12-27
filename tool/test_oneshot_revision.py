@@ -88,3 +88,43 @@ def test_revision_reassigns_a_future_case_with_its_unique_archived_file_only(tmp
     assert rows[0]["tests"] == ["T1"]
     rows[0]["tests_head"] = base
     assert oneshot_build.revised_slices(spec, proposed) == rows
+
+
+def test_binding_preserves_existing_and_edited_test_files_but_never_grants_production(tmp_path):
+    from main import oneshot_build as build
+
+    paths = ["tests/unchanged.py", "src/jvmTest/k/Extra.kt", "app.py", "build.gradle.kts"]
+    for rel in paths:
+        path = tmp_path / rel
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text("original", encoding="utf-8")
+    o = {"contract": [paths[0], paths[-1], "deleted"]}
+    runner = {"contract": [], "config": []}
+    build._inherit_revision_contract(tmp_path, o, paths[1:3], runner)
+    assert runner == {"contract": sorted(paths[:2]), "config": [paths[-1]]}
+
+
+def test_revision_does_not_reuse_owner_approval_or_publish_before_review(tmp_path, monkeypatch):
+    from main import oneshot_build as build, oneshot_measure as measure
+    from main.oneshot_measurement_evidence import owner_approval
+
+    row = {"id": "F1", "revision": {"checkpoint": "import"}, "head": "old", "worktree": str(tmp_path),
+           "gate": {"head": "old", "passed": True}, "smoke": {"head": "old", "stages": []},
+           "regression": {"head": "old", "ok": True}, "tests_head": "tests",
+           "measures": [{"head": "old", "n": 1, "status": "owner", "mode": "owner", "owner": {"approve": True}}]}
+    spec = {"repo": "app", "oneshot": {"fixes": [row], "active_slice": "F1", "design": {"tests": []}}}
+    spec = build.oneshot_spec.lane_view(spec, "F1")
+    assert owner_approval(spec["oneshot"])
+    assert not owner_approval({**spec["oneshot"], "built_head": "new"})
+    calls = []
+    monkeypatch.setattr(build.oneshot_spec, "spec_of", lambda _: spec)
+    monkeypatch.setattr(build, "_tree_moved", lambda *a: "")
+    monkeypatch.setattr(build, "pinned", lambda *a: "")
+    monkeypatch.setattr(measure, "_ensure_published", lambda *a: calls.append("publish"))
+    monkeypatch.setattr(measure, "commented", lambda *a: calls.append("comment") or "")
+    with pytest.raises(ValueError, match="리뷰"):
+        build._publish_revision("app", spec, row)
+    assert not calls
+    row["review"] = {"verdict": "approve", "head": "old"}
+    build._publish_revision("app", spec, row)
+    assert calls == ["publish", "comment"]

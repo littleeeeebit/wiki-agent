@@ -337,3 +337,27 @@ def test_retired_service_revision_freezes_contract_and_repairs_offline_before_li
     quick[:] = [(*pin, "passed")]
     pins, why = build._test_reports(tmp_path, None, spec, runner, True)
     assert not why and pins == [pin] and ran == [("offline", True), ("offline", True), "full"]
+
+
+def test_compact_frozen_runner_rechecks_the_original_paths_and_refreshes_the_failing_target(tmp_path, monkeypatch):
+    path = tmp_path / "test.py"
+    path.write_text("assert active()", encoding="utf-8")
+    runner = build.declared(tmp_path, told(contract=("test.py",), review_command=QUICK))
+    prep = {"runner": runner, "failed": ["test_old"], "files": build.fixture_work(tmp_path, ["test.py"], [])}
+    close = fenced("oneshot-runner", {"reuse": True})
+    assert build.declared(tmp_path, close, frozen=prep) == runner
+    with pytest.raises(build.ProtocolRefusal):
+        build.declared(tmp_path, close)
+    o = {"revision": {"checkpoint": "src"}, "source_exclusions": [{"terms": ["old"]}],
+         "design": {"tests": [{"id": "T2", "test_name": "test_live", "execution": "review"}]},
+         "review_prep": prep}
+    pin = ("C", "test_live", "test.py")
+    monkeypatch.setattr(oneshot_spec, "saved", lambda repo, oneshot: o.update(oneshot))
+    monkeypatch.setattr(build, "junit", lambda *a, review: [(*pin, "passed")])
+    monkeypatch.setattr(build, "_run_tests_junit", lambda *a, **kw: [(*pin, "failure")])
+    _, why = build._test_reports(tmp_path, SimpleNamespace(), {"oneshot": o, "repo": "app"}, runner, True)
+    assert why and o["review_prep"]["failed"] == ["test_live"]
+    assert build.rrsi.plan(o, "tests", "src", 3)["targets"] == ["T2"]
+    path.unlink()
+    with pytest.raises(ValueError):
+        build.declared(tmp_path, close, frozen=prep)

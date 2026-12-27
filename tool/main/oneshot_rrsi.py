@@ -38,6 +38,10 @@ def _criteria(o, stage):
             failed = [*failed, *(m["id"] for m in record.get("metrics") or [] if m.get("ok") is False)]
         break
     row = oneshot_slice.current({"oneshot": o}) or o
+    if not failed and stage == "build":
+        pin = next((i for i in reversed((o.get("rrsi") or {}).get("history") or [])
+                    if i["stage"] == "tests" and i["head"] == o.get("tests_head")), {})
+        failed = (pin.get("evaluation") or {}).get("failed") or []
     if failed:
         tests = [t for t in (o.get("design") or {}).get("tests", []) if t.get("id") and t.get("test_name")]
         return list(dict.fromkeys(next((t["id"] for t in tests if t["test_name"] in name), name)
@@ -100,15 +104,28 @@ def context(o, decision):
             + (f"Compare to verified {decision['incumbent']}. " if decision["incumbent"] else "")
             + ("Test a different cause. Do not repeat failed experiments. " if decision["explore"] else "")
             + (f"Test removal of superseded work from {decision['prune']}. " if decision["prune"] else "")
-            + "Keep the trial falsifiable. Use actual results, not edits or extra checks, to judge progress."
+            + "Use focused reads of relevant symbols and short test diagnostics. Reuse known evidence "
+              "for unchanged files. Read required documents fully, paging large ones. Search externally "
+              "only for missing evidence. Never repeat verified calls or unconditionally rerun the full gate."
             + (" Recent trials: " + " | ".join(recent) if recent else "") + "\n\n")
 
 
 def complete(o, run, done, seconds):
+    state = o.get("rrsi") or {}
+    if verified := getattr(run, "verify_head", ""):
+        # A quick review and the later server gate belong to one experiment. The gate has no model cost.
+        pending = (state.get("history") or [{}])[-1]
+        if not (pending.get("verdict") == "pending" and pending.get("head") == verified
+                and pending.get("scope") == scope(o, "build")):
+            return {}
+        accepted = bool(getattr(run, "passed", False) and o.get("built_head") == verified and not o.get("review_head"))
+        trial = {**pending, "seconds": round(pending["seconds"] + seconds, 1),
+                 "verdict": "interrupted" if run.halt.is_set() else "accepted" if accepted else "rejected",
+                 "evaluation": {"level": int(accepted), "evidence": "gate"}, "gain": int(accepted)}
+        return {"rrsi": {**state, "history": [*state["history"][:-1], trial], "selected": ""}}
     decision = (o.get("inflight") or {}).get("experiment")
     if not decision:
         return {}
-    state = o.get("rrsi") or {}
     reports = [done.get("meta") or {}, *(m for _, _, m in run.author_calls)]
     costs = [usage(report.get("tokens")) or {} for report in reports]
     totals = [c["input"] + c["output"] for c in costs if c.get("input", -1) >= 0 and c.get("output", -1) >= 0]
@@ -132,8 +149,8 @@ def complete(o, run, done, seconds):
     item = {**decision, "head": head or "", "ts": time.time(), "verdict": result,
             "tokens": tokens, "seconds": round(seconds, 1), "edits": [{"component": decision["method"]}],
             "issue": digest(oneshot_gate_failure.escalation_key(str(why)))[:12] if why else "",
-            "evaluation": {"level": level, "evidence": stage, "failed": [] if accepted else (
-                (o.get("review_prep") or {}).get("failed") or
+            "evaluation": {"level": level, "evidence": stage, "failed": getattr(run, "failed_cases", None) or (
+                [] if accepted else (o.get("review_prep") or {}).get("failed") or
                 (o.get("last_gate_failure") or {}).get("failed_tests") or [])} if decided else None,
             "gain": level - (previous["evaluation"]["level"] if previous else 0)}
     return {"rrsi": {**state, "history": [*state.get("history", []), item]}}
@@ -145,7 +162,17 @@ def update(spec, fields):
     key = scope(o, "build")
     history = list(state.get("history", []))
     head = o.get("built_head")
-    if not history or not head or o.get("review_head"):
+    if not history:
+        return {}
+    if quick := o.get("review_head"):
+        trial = history[-1]
+        review = (fields.get("reviews") or [{}])[-1]
+        if (review.get("head") == quick == trial["head"] and review.get("verdict") == "refuse"
+                and trial["verdict"] == "pending" and trial["scope"] == key):
+            history[-1] = {**trial, "verdict": "rejected", "evaluation": {"level": 0, "evidence": "review"}}
+            return {"rrsi": {**state, "history": history, "selected": ""}}
+        return {}
+    if not head:
         return {}
     index = next((i for i in reversed(range(len(history))) if history[i]["scope"] == key
                   and history[i]["head"] == head and history[i].get("evaluation")), None)
@@ -158,6 +185,11 @@ def update(spec, fields):
         if (m.get("manual") or m.get("head") != head or m.get("status") not in ("passed", "failed", "owner")
                 or m.get("tests_head") and m["tests_head"] != o.get("tests_head")):
             return {}
+        # Saving a comment error after review is not a new measurement.
+        prior = (o.get("measures") or [{}])[-1]
+        if result.get("level") == 3 and all(prior.get(k) == m.get(k) for k in (
+                "n", "ts", "head", "status", "metrics", "owner", "tests_head")):
+            return {}
         metrics = [r for r in m.get("metrics", []) if r.get("id")]
         result.update(evidence="measure", failed=[r["id"] for r in metrics if r.get("ok") is False],
                       verified=[r["id"] for r in metrics if r.get("ok") is True])
@@ -165,7 +197,7 @@ def update(spec, fields):
         if m["status"] == "failed" or result["failed"] or declined:
             item["issue"] = digest([m.get("episode"), result["failed"], declined])[:12]
             item["verdict"], result["level"] = "rejected", 1
-        elif m["status"] == "passed":
+        elif m["status"] == "passed" or (m.get("owner") or {}).get("approve") is True:
             item["verdict"], result["level"] = "accepted", 2
         else:
             item["verdict"] = "pending"
@@ -199,6 +231,21 @@ def update(spec, fields):
                                             if r["scope"] == key and r.get("evaluation")), 0)
     history[index] = item
     return {"rrsi": {**state, "history": history}}
+
+
+def release_problem(spec, row):
+    """Never let an unselected or superseded candidate use the winner's authority."""
+    history = (row.get("rrsi") or {}).get("history") or []
+    trials = [item for item in history if item["stage"] == "build"]
+    if not trials:
+        return ""   # A run started before the controller, or an unchanged inherited build.
+    head = row.get("head") or ""
+    key = scope(oneshot_slice.view(spec, row["id"]), "build")
+    if (not head or row["rrsi"].get("selected") != head or not any(
+            trial["scope"] == key and trial["head"] == head and trial["verdict"] == "accepted"
+            and (trial.get("evaluation") or {}).get("level") == 3 for trial in trials)):
+        return "현재 설계와 커밋을 함께 검증한 RRSI 채택 기록이 필요합니다."
+    return ""
 
 
 def evaluation_prompt(spec):

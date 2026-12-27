@@ -56,7 +56,7 @@ function Revision({ view, busy, act }: {
         <details><summary className="cursor-pointer">{plan.current} · {plan.base.slice(0, 8)} → {plan.head.slice(0, 8)} · 변경 파일 {plan.files.length}개 · 미커밋 {plan.pending.length}개</summary>
           <ul className="max-h-48 overflow-auto break-all">{plan.files.map(f => <li key={f}>{plan.pending.includes(f) && '미커밋 · '}{f}</li>)}</ul>
         </details>
-        <p>이미 구현한 조각({plan.slices.join(', ')})의 설계와 계약을 다시 확인하고 전체 실측을 진행합니다. 실측 승인 전에는 게시하지 않으며 자동 병합은 꺼집니다.</p>
+        <p>이미 구현한 조각({plan.slices.join(', ')})의 설계와 계약을 다시 확인하고 전체 실측을 진행합니다. 실측과 리뷰가 모두 승인된 뒤 게시합니다. 자동 병합은 꺼집니다.</p>
         <textarea aria-label="통합 목적과 요구사항" placeholder="유지할 동작과 변경할 요구사항을 적어 주세요." rows={4} maxLength={4000}
           disabled={busy} className="rounded-md border border-border bg-background px-3 py-2" value={text} onChange={e => setText(e.target.value)} />
         <Btn tone="primary" disabled={busy || !text.trim()} onClick={() => void act(() => api.integrate(view.repo, plan, text.trim()))}>새 조각으로 통합하고 원샷 시작</Btn>
@@ -501,7 +501,7 @@ export function OneshotSpec({ repo, onView }: { repo: string; onView?: (view: Sp
     {o.run && !working && view.stage !== 'done' && <SourceExclusions key={o.run} view={view} busy={busy}
       save={names => act(() => api.exclude(repo, o.run!, names))} />}
     {o.revision && <p className="shrink-0 px-10 pt-3 text-sm max-[1500px]:px-7 max-[560px]:px-4">
-      {o.revision.branch} · {o.revision.files.length}개 변경 · {o.revision.checkpoint.slice(0, 8)}에서 시작 · 실측 승인 후 게시 · 수동 병합
+      {o.revision.branch} · {o.revision.files.length}개 변경 · {o.revision.checkpoint.slice(0, 8)}에서 시작 · 실측과 리뷰 승인 후 게시 · 수동 병합
     </p>}
     {!!o.slices?.length && !o.screen && view.stopped && view.active_slice && !working && !view.stop_policy?.decision_required &&
       <Revision key={view.active_slice} view={view} busy={busy} act={act} />}

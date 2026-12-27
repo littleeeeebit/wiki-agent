@@ -209,3 +209,20 @@ def test_native_gemini_instructions_are_outside_the_verdict_and_media(monkeypatc
         assert "systemInstruction" not in body
     else:
         assert body["systemInstruction"]["parts"] == [{"text": model_profiles.resolve("gemini:gemini-4-hydrogen").text}]
+
+
+@pytest.mark.parametrize("given", [None, 2048])
+def test_oneshot_build_limits_only_default_codex_tool_history(tmp_path, given, monkeypatch):
+    monkeypatch.setattr(chat_session, "cli_command", lambda name: [name])
+    subprocess.run(["git", "init", "-q", str(tmp_path)], check=True)
+    session = ChatSession(tmp_path, write=True, model="codex:gpt-6.3-astra",
+                          env={"WIKI_AGENT_ROLE": "build", "ONESHOT_LISTEN_PYTHON": "python"})
+    session._send = Mock()
+    session._call = Mock(return_value={"config": {"tool_output_token_limit": given}, "thread": {"id": "new"}})
+    session._codex_command()
+    for resume in (None, "new"):
+        session._resume = resume
+        session._open_thread()
+        _, params = session._call.call_args.args
+        assert params.get("config", {}) == ({"tool_output_token_limit": 4096} if given is None else {})
+        assert params["model"] == "gpt-6.3-astra"

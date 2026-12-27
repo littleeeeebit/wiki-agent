@@ -78,6 +78,7 @@ def close_all(wait: bool = True) -> list[threading.Thread]:
         turns = list(_turns.items())
         _queued.clear()
     for _, run in turns:   # flagged, never waited on: a launch resuming ends with its turn's thread, joined after
+        run.server_cut = not run.halt.is_set() and not awaiting_approval(run)
         run.halt.flag()
         run.chat.stop(run.halt)
     for chat in alive:
@@ -481,8 +482,10 @@ def waiting(path: str) -> bool:
     outside the worktree — carries `by` and waits on nobody."""
 
     run = _runs.get(path)
-    if run is None or run.done:
-        return False
+    return bool(run and not run.done and awaiting_approval(run))
+
+
+def awaiting_approval(run) -> bool:
     with run.wake:
         asked = {e["meta"].get("id") for e in run.events if e["kind"] == "approval" and "by" not in e["meta"]}
         answered = {e["meta"].get("id") for e in run.events if e["kind"] == "answered"}
@@ -1002,6 +1005,10 @@ def _outgoing_text(chat, path: Path, text: str, events, decide: bool, *, leaf=Fa
     return omm_header.attach_due(chat, path, text) if events is None and not decide and not leaf else text
 
 
+def stop_message(run) -> str:
+    return "서버 재시작으로 작업이 중단됐습니다." if getattr(run, "server_cut", False) else "사람이 멈춤"
+
+
 def _record_answer(path: Path, run: Run, final: str, failed: str, veil: Veil, meta: dict) -> None:
     # A partial answer is for display only. It must never drive a handoff or a check.
     interrupted = runtime.stopping.is_set() and run.halt.is_set()
@@ -1054,7 +1061,7 @@ def run_turn(path: Path, run: Run, text: str, release, decide: bool = False, rep
         elif decide:
             sent, shown, kind = decisions.start_turn(path, run, text)
             if run.halt.is_set():
-                sent, shown, kind = None, "사람이 멈춤", "error"
+                sent, shown, kind = None, stop_message(run), "error"
             if sent is None:
                 # Nothing goes to the CLI: a question for the person, or why not.
                 final, failed = (shown, "") if kind == "done" else ("", shown)
@@ -1077,7 +1084,7 @@ def run_turn(path: Path, run: Run, text: str, release, decide: bool = False, rep
                 if meta.pop("error", False):
                     failed = final or "완료된 답이 없다"
             elif ev.kind == "error":
-                failed = ev.text = "사람이 멈춤" if run.halt.is_set() else ev.text
+                failed = ev.text = stop_message(run) if run.halt.is_set() else ev.text
             key = ("delta",) if ev.kind == "delta" else ("tool", item) if (item := output_of(ev.kind, ev.meta)) else None
             for kind, held, m in veil.rest() if ev.kind in ("done", "error") else ():   # the texts ended: held tails first
                 run.put({"kind": kind, "text": held, "meta": m, "session_id": ev.session_id, "parent_id": ev.parent_id})
@@ -1095,7 +1102,7 @@ def run_turn(path: Path, run: Run, text: str, release, decide: bool = False, rep
         errorlog.record("agent-exception", masked(f"{type(exc).__name__}: {exc}", hide) if hide else exc,
                         turn=run.turn, path=str(path))
         # A stop while the process started breaks the start, not the turn.
-        failed = "사람이 멈춤" if run.halt.is_set() else masked(f"{type(exc).__name__}: {exc}", hide)
+        failed = stop_message(run) if run.halt.is_set() else masked(f"{type(exc).__name__}: {exc}", hide)
         run.put({"kind": "error", "text": failed, "meta": {}, "session_id": chat.id, "parent_id": None})
     finally:
         try:
