@@ -323,6 +323,18 @@ def test_later_turns_are_told_the_stack_and_the_r1_sheet_shows_it_read_only(worl
     assert shown.index("## 스택") < shown.index("## 에이전트가 정한 가정")
 
 
+def test_a_later_explicit_exclusion_only_retires_the_excluded_owner_term(world):
+    terms = [*GLOSSARY, {"term": "옛서비스", "meaning": "이전 연동"}]
+    oneshot_spec.saved("budget", oneshot={"glossary": terms, "sentence": "옛서비스에 지출을 기록",
+                                           "source_exclusions": [{"terms": ["옛서비스"]}]})
+    spec = oneshot_spec.spec_of("budget")
+    for proposed in (terms, GLOSSARY):
+        _, actual = oneshot_spec.kept(spec, {"requirements": REQS, "glossary": proposed}, "S2")
+        assert actual == GLOSSARY
+    with pytest.raises(ValueError, match="지출"):
+        oneshot_spec.kept(spec, {"requirements": REQS, "glossary": terms[1:]}, "S2")
+
+
 def test_a_term_the_owner_used_cannot_be_renamed_and_four_questions_are_refused(world):
     oneshot_spec.saved("budget", oneshot={"glossary": GLOSSARY, "sentence": "지출을 적는 가계부"})
     renamed = fenced("oneshot-spec", {"requirements": REQS, "glossary": [{"term": "비용", "meaning": "쓴 돈"}]})

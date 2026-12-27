@@ -350,6 +350,35 @@ def test_a_refused_design_answer_is_never_asked_for_again_and_resume_checks_the_
     assert Path(saved["streamed"]).exists() and oneshot.load(rid)["answers_saved"] == [saved]   # still kept
 
 
+def test_excluded_design_rows_are_repaired_once_in_place_without_another_full_prompt(world):
+    from main import oneshot_exclusions
+
+    sent = []
+    other = {"id": "X1", "target": "unchanged"}
+    retired = {"id": "X2", "target": "legacy.example"}
+    replacement = {"id": "X2", "target": "approved.example"}
+
+    def script(text):
+        sent.append(text)
+        value = [other, retired] if len(sent) == 1 else [replacement]
+        yield SimpleNamespace(kind="done", text=fenced("oneshot-outside", value), meta={"cost_usd": 0.1})
+
+    def check(rows):
+        oneshot_exclusions.design({"source_exclusions": [{"terms": ["legacy.example"]}]},
+                                  [], {"outside": rows}, [])
+        return rows
+
+    chat, rid, store = scripted(script)
+    with patch.object(oneshot, "ChatSession", chat):
+        result = oneshot.turned(store, "design", "", "very long original", "oneshot-outside", check)
+    assert result == [other, replacement] and len(sent) == 2
+    assert "X2" in sent[-1] and "unchanged" not in sent[-1] and "very long original" not in sent[-1]
+    assert not oneshot.load(rid).get("pending_answer")
+    assert Path(oneshot.load(rid)["answers_saved"][-1]["streamed"]).is_file()
+    with pytest.raises(ValueError):
+        oneshot.RowCorrection("bad", "oneshot-outside", [retired]).apply("", fenced("oneshot-outside", [other]))
+
+
 def test_a_refused_or_failed_answer_is_kept_whole_and_masked_beside_the_run(world):
     """Through the real `ask`: what the model streamed is kept even when the final is only the CLI's notice."""
 

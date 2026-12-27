@@ -106,11 +106,21 @@ def design(o: dict, requirements: list, sheet: dict, glossary: list) -> None:
         if row.get("status") != "not_applicable":
             check(o, {k: v for k, v in row.items() if k != "source"}, row["id"])
     for field, rows in sheet.items():
+        bad = []
         for row in rows if isinstance(rows, list) else [rows]:
-            if isinstance(row, dict):
-                check(o, {k: v for k, v in row.items() if k != "rejected"}, f"{field} {row.get('id', '')}")
-            else:
+            if not isinstance(row, dict) or not row.get("id"):
                 check(o, row, field)
+            elif name := hit(restricted(o), json.dumps({k: v for k, v in row.items() if k != "rejected"},
+                                                       ensure_ascii=False)):
+                bad.append((row, name))
+        if bad:
+            from . import oneshot, oneshot_sheet
+
+            detail = ", ".join(f"{field} {r['id']}에서 ‘{n}’ 발견" for r, n in bad)
+            message = f"프로젝트 전체 제외 규칙 위반 — {detail}"
+            if section := {**oneshot_sheet.CORE, **oneshot_sheet.KINDS}.get(field):
+                raise oneshot.RowCorrection(message, section[0], [r for r, _ in bad])
+            raise ValueError(message)
     check(o, glossary, "용어집")
 
 

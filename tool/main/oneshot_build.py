@@ -3519,13 +3519,66 @@ def _unchanged_test_allocations(spec: dict, design: dict, rows: list[dict], plan
     }
 
 
+def revised_slices(spec, design):
+    """Reassign a revised, unstarted test only when its new dependencies require a later slice."""
+    from . import oneshot_rescue
+
+    o = spec["oneshot"]
+    slices = o.get("slices") or []
+    if not o.get("revision") or not slices or not design.get("modules"):
+        return slices
+    rows = {s["id"]: dict(s) for s in slices}
+    ready = oneshot_slice.available_modules(slices)
+    modules = {m["id"] for m in design["modules"]}
+    old = {t["id"]: t for t in o["design"]["tests"]}
+    order = list(rows)
+
+    def unstarted(row):
+        return row.get("status") == "queued" and "tests" in row and not any(
+            row.get(key) for key in ("head", "tests_head", "cases", "worktree", "branch"))
+
+    for test in design.get("tests", []):
+        tid = test["id"]
+        required = modules.intersection(test["depends_on"])
+        if tid not in old or not required or required == modules.intersection(old[tid]["depends_on"]):
+            continue
+        owners = [s for s in rows.values() if tid in s.get("tests", [])]
+        if len(owners) != 1 or not unstarted(owners[0]) or required <= ready[owners[0]["id"]]:
+            continue
+        source = owners[0]
+        target = rows.get(oneshot_rescue.destination(rows, required))
+        if (not target or not unstarted(target) or not required <= ready[target["id"]]
+                or order.index(target["id"]) <= order.index(source["id"])):
+            continue
+        # Rescue retained the file paths, but only the first slice has pinned cases. Resolve
+        # the original names from the immutable checkpoint. Never split an ambiguous/shared file.
+        if paths := source.get("contract"):
+            rev = (o.get("rescue") or {}).get("from_tests_head")
+            if not rev or not spec.get("worktree"):
+                continue
+            tree = Path(spec["worktree"])
+            blobs = oneshot_rescue.inventory(tree, rev)
+            index = oneshot_rescue.test_sources(tree, {p: blobs[p] for p in paths if p in blobs})
+            files = index.get(old[tid]["test_name"].lower(), [])
+            if len(files) != 1 or any(files[0] in loc for name, loc in index.items()
+                                      if name != old[tid]["test_name"].lower()):
+                continue
+            source["contract"] = [p for p in paths if p not in files]
+            target["contract"] = [*target.get("contract", []), *files]
+        source["tests"] = [v for v in source["tests"] if v != tid]
+        target["tests"] = [*target["tests"], tid]
+        target["requirements"] = sorted(set(target.get("requirements", []))
+                                        | {r for r in test["depends_on"] if r.startswith("R")})
+    return list(rows.values())
+
+
 def check_design(spec, design):
     """Every planned test of a slice waits for the modules it needs to be ready: `oneshot_spec.DESIGN_CHECKS`."""
 
     if spec["oneshot"].get("version", 1) >= 4:
         if missing := [t["id"] for t in design.get("tests", []) if "execution" not in t]:
             raise ValueError(f"계획 검사마다 execution을 review 또는 full로 지정한다 — {', '.join(missing)}")
-    rows = spec["oneshot"].get("slices") or design.get("slices")
+    rows = revised_slices(spec, design) or design.get("slices")
     if not rows or not design.get("modules"):
         return
     plan = allocation(design, rows)

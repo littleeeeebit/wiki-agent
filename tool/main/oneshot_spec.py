@@ -233,9 +233,14 @@ def kept(spec: dict, value, where: str) -> tuple[list[dict], list[dict]]:
     picked = kinds_of(o)   # an S2 turn and an R1 edit alike: a requirement names only the owner's kinds
     if beyond := [r["id"] for r in reqs if "kinds" in r and not (r["kinds"] and set(r["kinds"]) <= set(picked))]:
         raise ValueError(f"요구의 `kinds` 는 주인이 고른 종류({', '.join(picked)}) 가운데 하나 이상이다: {', '.join(beyond)}")
+    # A later explicit exclusion retires the term itself. A mention in a definition does not
+    # authorize removing the owner's unrelated term; its definition must still be corrected.
+    blocked = exclusions.restricted(o)
+    glossary = [g for g in glossary if not exclusions.hit(blocked, g["term"])]
     words = owner_words(o)
     if renamed := [g["term"] for g in o.get("glossary") or []
-                   if g["term"] in words and g["term"] not in {x["term"] for x in glossary}]:
+                   if g["term"] in words and not exclusions.hit(blocked, g["term"])
+                   and g["term"] not in {x["term"] for x in glossary}]:
         raise ValueError(f"주인이 쓴 용어를 바꾸거나 지웠다: {', '.join(renamed)}")
     return reqs, glossary
 

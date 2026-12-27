@@ -65,3 +65,26 @@ def test_owner_revision_is_complete_non_destructive_and_starts_with_all_contract
     assert len(oneshot_pins.regression(spec)) == 2
     state["design"]["tests"][1]["test_name"] = "replacement"
     assert oneshot_pins.regression(spec) == [["test", "check1", ""]]
+
+
+def test_revision_reassigns_a_future_case_with_its_unique_archived_file_only(tmp_path):
+    from main import oneshot_build
+
+    git(tmp_path, "init", "-b", "main")
+    (tmp_path / "suite.py").write_text("def test_previous(): pass", encoding="utf-8")
+    git(tmp_path, "add", "suite.py")
+    git(tmp_path, "-c", "user.name=Test", "-c", "user.email=test@example.org", "commit", "-m", "archive")
+    base = git(tmp_path, "rev-parse", "HEAD").strip()
+    original = {"id": "T1", "test_name": "test_previous", "depends_on": ["M1"]}
+    rows = [{"id": "S1", "modules": ["M1"], "status": "queued", "tests": ["T1"], "contract": ["suite.py"]},
+            {"id": "S2", "modules": ["M2"], "status": "queued", "tests": [], "depends_on": ["S1"]}]
+    spec = {"worktree": str(tmp_path), "oneshot": {"revision": {"checkpoint": base}, "slices": rows,
+            "rescue": {"from_tests_head": base}, "design": {"tests": [original]}}}
+    proposed = {"modules": [{"id": "M1"}, {"id": "M2"}],
+                "tests": [{**original, "test_name": "test_real", "depends_on": ["M1", "M2", "R3"]}]}
+    source, target = oneshot_build.revised_slices(spec, proposed)
+    assert source["contract"] == source["tests"] == []
+    assert target["tests"] == ["T1"] and target["contract"] == ["suite.py"] and target["requirements"] == ["R3"]
+    assert rows[0]["tests"] == ["T1"]
+    rows[0]["tests_head"] = base
+    assert oneshot_build.revised_slices(spec, proposed) == rows

@@ -784,6 +784,16 @@ def by_change(spec: dict, found: dict, kind) -> dict:
         if both := sorted(set(new) & set(gone)):
             raise ValueError(f"`{block}`: 바꾸면서 지웠다 — {', '.join(both)}")
         for item in old:
+            if block == "oneshot-tests" and o.get("revision") and item["id"] in new:
+                # Retain established coverage on a rewritten test. An entirely replaced case
+                # (same ID, new name) still needs an eligible owner in the remaining plan.
+                proposed = new[item["id"]]
+                deps = proposed.get("depends_on")
+                if proposed.get("test_name") == item.get("test_name") and isinstance(deps, list):
+                    modules = {m["id"] for m in o["design"].get("modules", [])}
+                    kept = [m for m in item.get("depends_on", []) if m in modules and m not in deps]
+                    if kept:
+                        new[item["id"]] = {**proposed, "depends_on": [*deps, *kept]}
             if ("after_measure" in item or "execution" in item) and item["id"] in new:
                 replacement = dict(new[item["id"]])
                 for key in ("execution", "after_measure"):
@@ -815,6 +825,21 @@ def rewrite_system(kind, o: dict) -> str:
         "\nFor each rewritten requirement include id, text, and status (confirmed, assumed, undecided, "
         "or not_applicable). Only mark confirmed when the owner said so. The server assigns source."
         "\nDo not output an oneshot-slices block during a mid-build rewrite; active slice boundaries stay fixed.")
+    if o.get("revision"):
+        # The supplied checkout is a draft. Its files can omit active obligations, including
+        # a withdrawn provider on a different slice. The server still owns the accepted design.
+        from . import oneshot_exclusions as exclusions
+
+        blocked = exclusions.restricted(o)
+        affected = [item["id"] for rows in o["design"].values() if isinstance(rows, list)
+                    for item in rows if isinstance(item, dict) and "id" in item
+                    and exclusions.hit(blocked, json.dumps({k: v for k, v in item.items() if k != "rejected"},
+                                                          ensure_ascii=False))]
+        system += ("\nThe checkout is an unverified draft, even its design files. The saved design still "
+                   f"references retired sources in {affected}. Update every affected row even if the draft "
+                   "already removed it. Retire excluded glossary terms; keep other owner terms. "
+                   "Keep each test's existing module dependencies unless the owner requests a reassignment. "
+                   "Do not paraphrase unaffected requirements or postconditions.")
     if o["stage"] in FRONT or o.get("retell_to") == "build-front":
         system += "\n" + SCREEN_SCOPE
     return system
@@ -925,6 +950,8 @@ def rewritten(repo: str) -> tuple[str, str] | None:
             return None   # stopped with `folder`; the words still wait
         again |= {"design": made, "glossary": glossary, "design_head": head}
         changes["requirements"] = new_reqs
+        if o.get("revision"):
+            again["slices"] = oneshot_build.revised_slices(spec, made)
     # Past the backend, the frontend build takes the words; the backend's is not walked again, nor is it left for a
     # frontend whose tests are being rewritten (`retell_to`). A changed design, or contract tests not committed yet,
     # has the tests turn first, which hands on to that build.
