@@ -18,9 +18,12 @@ def test_arbiter_eligibility_requires_configured_model_and_respects_caps():
     assert not oneshot_arbiter.eligible({}, c)
     o_eval = {"models": {"evaluator": {"model": "codex:gpt-6.3-astra", "effort": "high"}}}
     assert oneshot_arbiter.eligible(o_eval, c)
-    assert not oneshot_arbiter.eligible({**o_eval, "arbiter_rounds": {"routing": 1}}, c)
+    assert oneshot_arbiter.eligible({**o_eval, "arbiter_rounds": {"routing": 1}}, c)
     assert not oneshot_arbiter.eligible(
-        {**o_eval, "arbiter_rounds": {"other1": 1, "other2": 1}}, c
+        {**o_eval, "arbiter_rounds": {"routing": oneshot_arbiter.MAX_AREA_ARBITRATIONS}}, c
+    )
+    assert not oneshot_arbiter.eligible(
+        {**o_eval, "arbiter_rounds": {"other1": 4, "other2": 4}}, c
     )
 
 
@@ -102,8 +105,8 @@ def test_technical_conflict_auto_arbitrates_feeds_rrsi_and_escalates_on_recurren
     assert "별도 Refund 엔트리 타입으로 분리" in ctx
     assert sent  # build turn automatically dispatched without any manual click
 
-    # A single post-arbiter refusal (e.g. an implementation bug in the new architecture) gets one normal repair
-    # turn without interrupting the owner; a 2nd refusal on the SAME area hits the cap and opens the human board.
+    # A single post-arbiter refusal gets one normal repair turn; a 2nd refusal triggers RE-ARBITRATION (round 2/3)
+    # instead of interrupting the human after only 1 arbitration!
     started.clear()
     sent.clear()
     oneshot_spec.saved("budget", oneshot={"stage": "review", "working": "review", "built_head": head})
@@ -118,13 +121,56 @@ def test_technical_conflict_auto_arbitrates_feeds_rrsi_and_escalates_on_recurren
     with asking, patch.object(oneshot_arbiter, "begin", lambda repo: started.append(repo)), \
          patch.object(loop, "settings", lambda: {"rounds": 10, "review_effort": "high"}):
         oneshot_review.review("budget")
+    assert started == ["budget"] and o()["stage"] == "conflict" and o()["working"] == "arbiter"
+
+    # Round 2 re-arbitration includes RE-ARBITRATION guidance and surfaces RRSI alternatives even when explore=False.
+    heard2, asking2 = answers(_arbiter_block({"rulings": {"amount validation": {
+        "decision": "architect",
+        "note": "단일 LedgerEntry 구조체로 지출/환불 부호 규칙을 분리한다",
+        "verification": ["Expense(-1) 거부", "Refund(100) 허용"],
+        "alternatives": ["SignedAmount 값 객체 도입"],
+    }}}))
+    with asking2:
+        oneshot_arbiter.arbitrate("budget")
+    assert "RE-ARBITRATION" in heard2[0][1]
+    assert o()["arbiter_rounds"]["amount validation"] == 2
+    assert o()["rulings"]["amount validation"]["arbiter_round"] == 2
+    non_explore_plan = {"scope": "s", "stage": "build", "round": 3, "base": head, "budget": 1, "method": "reuse",
+                        "targets": ["R1"], "explore": False, "incumbent": "", "prune": []}
+    ctx2 = oneshot_rrsi.context(o(), non_explore_plan)
+    assert "SignedAmount 값 객체 도입" in ctx2 and "Re-arbitration round 2" in ctx2
+
+    # Once MAX_AREA_ARBITRATIONS (3) is exhausted, eligible() returns False until manually retried via conflict/arbitrate.
+    started.clear()
+    oneshot_spec.saved("budget", oneshot={
+        "stage": "review", "working": "review", "built_head": head,
+        "arbiter_rounds": {"amount validation": oneshot_arbiter.MAX_AREA_ARBITRATIONS},
+        "reviews": [*o()["reviews"], {"verdict": "refuse", "head": "h_post2", "findings": [P1]}],
+    })
+    _, asking = answers(verdict(head, "refuse", P1))
+    with asking, patch.object(oneshot_arbiter, "begin", lambda repo: started.append(repo)), \
+         patch.object(loop, "settings", lambda: {"rounds": 10, "review_effort": "high"}):
+        oneshot_review.review("budget")
     assert started == [] and o()["stage"] == "conflict" and o()["working"] is None and o()["conflicts"]
 
+    # Manual re-arbitrate button extends cap by 1 and dispatches arbiter again without manual side-picking.
+    retried = []
+    with patch.object(oneshot_arbiter, "begin", retried.append):
+        oneshot_arbiter.retry("budget")
+    assert retried == ["budget"] and o()["working"] == "arbiter"
+    assert o()["arbiter_rounds"]["amount validation"] == oneshot_arbiter.MAX_AREA_ARBITRATIONS - 1
 
-def test_arbiter_escalate_owner_opens_human_conflict_board_with_note(reviewed):  # noqa: F811
+
+def test_arbiter_escalate_owner_requires_product_options_and_passes_them_to_ui(reviewed):  # noqa: F811
     _, head, _ = reviewed
     conflict = {"key": "amount validation", "area": "amount validation", "why": "answered",
                 "findings": [P1], "answers": []}
+    # escalate_owner without at least 2 concrete product options is rejected by validation.
+    with pytest.raises(ValueError, match="2개 이상"):
+        oneshot_arbiter.verdict_of(
+            {"rulings": {"amount validation": {"decision": "escalate_owner", "note": "정책 충돌"}}},
+            [conflict], set(),
+        )
     oneshot_spec.saved("budget", oneshot={
         "stage": "conflict", "working": "arbiter", "built_head": head,
         "models": {"evaluator": {"model": "codex:gpt-6.3-astra", "effort": "high"}},
@@ -133,13 +179,19 @@ def test_arbiter_escalate_owner_opens_human_conflict_board_with_note(reviewed): 
     })
     reply = _arbiter_block({"rulings": {"amount validation": {
         "decision": "escalate_owner",
-        "note": "R1의 음수 금지와 환불 기록 요구가 제품 정책상 충돌합니다. 선택지: (1) 환불 별도 유형 (2) 음수 허용",
+        "note": "R1의 음수 금지와 환불 기록 요구가 제품 정책상 충돌합니다.",
+        "options": [
+            {"label": "환불을 별도 유형으로 기록 (권장)", "summary": "지출은 항상 양수로 유지하고 환불 타입을 추가", "keep": "owner", "note": "지출은 양수만 허용하고 환불은 별도 kind='refund'로 저장"},
+            {"label": "음수 금액 입력 허용", "summary": "기존 지출 모델에서 음수 입력을 환불로 처리", "keep": "build", "note": "음수 입력을 환불로 허용한다"},
+        ],
     }}})
     _, asking = answers(reply)
     with asking:
         oneshot_arbiter.arbitrate("budget")
     assert o()["stage"] == "conflict" and o()["working"] is None
     assert "제품 정책상 충돌" in o()["conflicts"][0]["arbiter_note"]
+    opts = o()["conflicts"][0]["arbiter_options"]
+    assert len(opts) == 2 and opts[0]["label"].startswith("환불을 별도 유형") and opts[1]["keep"] == "build"
 
 
 def test_arbiter_build_ruling_returns_to_review_and_interrupted_arbiter_auto_resumes(reviewed):  # noqa: F811

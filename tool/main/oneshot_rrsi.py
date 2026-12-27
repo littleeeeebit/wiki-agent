@@ -177,10 +177,15 @@ def context(o, decision):
             continue
         alts = r.get("alternatives") or []
         checks = r.get("verification") or []
+        ar = int(r.get("arbiter_round") or 0)
         if checks:
             arbiter_notes.append(f"Arbiter verification for `{r.get('area')}`: " + "; ".join(checks[:3]) + ".")
-        if decision["explore"] and alts:
+        if (decision["explore"] or ar >= 2) and alts:
             arbiter_notes.append(f"Arbiter alternative hypotheses for `{r.get('area')}`: " + " | ".join(alts[:2]) + ".")
+        if ar >= 2:
+            arbiter_notes.append(
+                f"Re-arbitration round {ar} for `{r.get('area')}`: prune previously failed patch patterns and switch cleanly to the structural rule."
+            )
     return ("\nOneShot experiment. " + guide + " " + integrity
             + f"Priorities {decision['targets']}. At most {decision['budget']} independent changes in this "
               "candidate. This is a limit, never a request to invent new work. If the candidate already "

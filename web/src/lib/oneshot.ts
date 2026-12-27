@@ -255,11 +255,12 @@ export type MeasureView = {
     live?: LivePhase | null; episode?: string; chapter_id?: string; approval?: ScenarioApproval } | null
 }
 /** An area the builder and the review could not both meet (`oneshot_review.conflicted`). */
+export type ArbiterOption = { label: string; summary: string; keep: Keep; note: string }
 export type Conflict = {
   key: string; area: string; why: 'replaced' | 'answered' | 'stalled'
   findings: { location: string; severity: string; reason: string; evidence?: string; breaks?: string[] }[]
   answers: { round: number; location: string; evidence: string; test: string; breaks: string[] }[]
-  arbiter_note?: string; arbiter_error?: string
+  arbiter_note?: string; arbiter_error?: string; arbiter_options?: ArbiterOption[]
 }
 export type Keep = 'review' | 'build' | 'owner'
 /** The turn running now (`oneshot.turned`, `oneshot_build.send`): a work turn carries `turn`. */
@@ -588,6 +589,8 @@ export const api = {
   clip: (repo: string, n: number, name: string) => `${base(repo)}/measure/${n}/clips/${encodeURIComponent(name)}`,
   rule: (repo: string, head: string, rulings: Record<string, { keep: Keep; note: string }>) =>
     post(`${base(repo)}/conflict`, { head, rulings }).then(answer),
+  arbitrate: (repo: string) =>
+    post(`${base(repo)}/conflict/arbitrate`, {}).then(answer),
   budgetApply: (repo: string, body: BudgetApplyPayload) =>
     post(`${base(repo)}/budget/apply`, body).then(answer),
 }
@@ -598,7 +601,7 @@ export const STAGES: { id: string; label: string; kind: 'talk' | 'gate' | 'auto'
   { id: 'r1', label: 'R1 백엔드 설계', kind: 'gate' }, { id: 'slices', label: '조각 머지', kind: 'auto' },
   { id: 'tests', label: '계약 테스트', kind: 'auto' },
   { id: 'build', label: '백엔드 빌드', kind: 'auto' }, { id: 'measure', label: '진짜 환경 실측', kind: 'gate' },
-  { id: 'review', label: '백엔드 리뷰', kind: 'auto' }, { id: 'conflict', label: '주인 결정', kind: 'gate' },
+  { id: 'review', label: '백엔드 리뷰', kind: 'auto' }, { id: 'conflict', label: '충돌 중재', kind: 'gate' },
   { id: 'split', label: '기능 나누기', kind: 'auto' }, { id: 'board', label: '기능 보드', kind: 'talk' },
   { id: 'frontend', label: '화면 설계', kind: 'auto' }, { id: 'r2', label: 'R2 화면 설계', kind: 'gate' },
   { id: 'build-front', label: '프런트엔드 빌드', kind: 'auto' }, { id: 'critique', label: '화면 비평', kind: 'auto' },

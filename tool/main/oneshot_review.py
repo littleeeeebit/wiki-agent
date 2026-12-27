@@ -1168,6 +1168,14 @@ def rule(repo: str, body: Rulings) -> dict:
         return _rule(repo, body)
 
 
+@router.post("/api/oneshot/spec/{repo}/conflict/arbitrate")
+def rearbitrate(repo: str) -> dict:
+    """Re-run the autonomous RRSI-aware conflict arbiter on an idle conflict board without manual side-picking."""
+    from . import oneshot_arbiter
+    with oneshot_spec.lane_of(oneshot_spec.raw(repo)):
+        return oneshot_arbiter.retry(repo)
+
+
 def _rule(repo: str, body: Rulings) -> dict:
     with oneshot._lock:
         spec = oneshot_spec.spec_of(repo)

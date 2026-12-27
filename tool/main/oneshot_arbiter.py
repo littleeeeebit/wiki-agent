@@ -21,8 +21,9 @@ from .query import ROOT
 ARBITER_PROMPT = (ROOT / "tool/prompts/oneshot-arbiter.md").read_text(encoding="utf-8")
 DECISIONS = ("review", "build", "architect", "escalate_owner")
 KEEP_MAP = {"review": "review", "build": "build", "architect": "owner"}
-MAX_AREA_ARBITRATIONS = 1
-MAX_SLICE_ARBITRATIONS = 2
+MAX_AREA_ARBITRATIONS = 3
+MAX_SLICE_ARBITRATIONS = 8
+MAX_OWNER_OPTIONS = 4
 ANCHOR_RE = re.compile(r"\b(?:R\d+|M\d+|A\d+|T\d+|X\d+|CAP)\b")
 
 
@@ -73,15 +74,31 @@ def _rrsi_summary(o: dict) -> list[dict]:
 
 def arbiter_text(spec: dict, conflicts: list[dict], seen: Path) -> str:
     o = spec["oneshot"]
+    reading = oneshot_slice.reading(spec)
     design, reqs, _ = oneshot_review._review_part(spec)
     locs = [str(f.get("location") or "") for c in conflicts for f in c.get("findings") or [] if f.get("location")]
     excerpts = handoff._cited_excerpts(seen, locs)
-    trials = _rrsi_summary(oneshot_slice.reading(spec))
+    trials = _rrsi_summary(reading)
+    counts = reading.get("arbiter_rounds") or {}
+    rounds_meta = {
+        c["key"]: {
+            "arbitration_round": int(counts.get(c["key"], 0)) + 1,
+            "max_area_arbitrations": MAX_AREA_ARBITRATIONS,
+        }
+        for c in conflicts
+    }
+    rearbitrating = any(m["arbitration_round"] >= 2 for m in rounds_meta.values())
     relevant_ids = {str(b) for c in conflicts for f in c.get("findings") or [] for b in f.get("breaks") or []}
     scoped_reqs = [r for r in reqs if str(r.get("id")) in relevant_ids] or reqs
     return (
         f"Arbitrate the unresolved review conflict(s) on HEAD `{oneshot_review.head_of(spec)}`.\n\n"
-        f"Contested areas and evidence:\n\n```json\n{json.dumps(conflicts, ensure_ascii=False, indent=2)}\n```\n\n"
+        f"Arbitration round status:\n```json\n{json.dumps(rounds_meta, ensure_ascii=False)}\n```\n"
+        + ("NOTE: One or more areas are in RE-ARBITRATION (round >= 2). Do NOT repeat the prior patch approach. "
+           "Explicitly prune the failed pattern in RRSI history, switch to a cleaner structural source of truth "
+           "(`architect`), OR if the reviewer is demanding unbounded edge cases outside the approved contract, "
+           "settle the boundary decisively with `build` citing exact anchors. Never punt a technical dispute to the human.\n\n"
+           if rearbitrating else "\n")
+        + f"Contested areas and evidence:\n\n```json\n{json.dumps(conflicts, ensure_ascii=False, indent=2)}\n```\n\n"
         f"Relevant requirements:\n\n```json\n{json.dumps(scoped_reqs, ensure_ascii=False)}\n```\n\n"
         f"Slice design modules and assumptions:\n\n```json\n"
         f"{json.dumps({k: design.get(k) for k in ('modules', 'assumptions', 'outside') if design.get(k)}, ensure_ascii=False)}"
@@ -89,11 +106,30 @@ def arbiter_text(spec: dict, conflicts: list[dict], seen: Path) -> str:
         f"Environment:\n{environment(o)}\n"
         + (f"\nRecent RRSI build trials (do not repeat rejected hypotheses):\n```json\n"
            f"{json.dumps(trials, ensure_ascii=False)}\n```\n" if trials else "")
-        + (f"\nEarlier rulings:\n{oneshot_review.rulings_text(oneshot_slice.reading(spec))}\n"
-           if oneshot_slice.reading(spec).get("rulings") else "")
+        + (f"\nEarlier rulings:\n{oneshot_review.rulings_text(reading)}\n"
+           if reading.get("rulings") else "")
         + excerpts
         + "\nInspect only what is needed to settle each conflict key objectively. Output one `oneshot-arbiter` block.\n"
     )
+
+
+def _clean_owner_options(raw_options, key: str) -> list[dict]:
+    if not isinstance(raw_options, list):
+        return []
+    out: list[dict] = []
+    for item in raw_options[:MAX_OWNER_OPTIONS]:
+        if not isinstance(item, dict):
+            continue
+        label = str(item.get("label") or "").strip()[:120]
+        summary = str(item.get("summary") or "").strip()[:320]
+        keep = str(item.get("keep") or "owner").strip()
+        note = str(item.get("note") or summary or label).strip()[:oneshot_review.MAX_NOTE]
+        if keep not in oneshot_review.KEEPS:
+            raise ValueError(f"`{key}` 의 선택지 keep 값은 review, build, owner 중 하나여야 한다")
+        if not label or not note:
+            continue
+        out.append({"label": label, "summary": summary or label, "keep": keep, "note": note})
+    return out
 
 
 def verdict_of(value, conflicts: list[dict], allowed_anchors: set[str]) -> dict:
@@ -116,10 +152,16 @@ def verdict_of(value, conflicts: list[dict], allowed_anchors: set[str]) -> dict:
             raise ValueError(f"`{key}` 의 note 는 {oneshot_review.MAX_NOTE}자까지다")
         verification = [str(v).strip() for v in (entry.get("verification") or []) if isinstance(v, str) and v.strip()][:5]
         alternatives = [str(v).strip() for v in (entry.get("alternatives") or []) if isinstance(v, str) and v.strip()][:3]
+        options = _clean_owner_options(entry.get("options"), key) if decision == "escalate_owner" else []
         if decision == "architect" and (not note or not verification):
             raise ValueError(f"`{key}` 의 architect 판정은 구체적인 설계 규칙(note)과 검증 조건(verification)이 필요하다")
-        if decision == "escalate_owner" and not note:
-            raise ValueError(f"`{key}` 의 escalate_owner 판정은 주인에게 넘기는 사유와 선택지(note)를 적어야 한다")
+        if decision == "escalate_owner":
+            if not note:
+                raise ValueError(f"`{key}` 의 escalate_owner 판정은 주인에게 넘기는 제품·정책 트레이드오프 사유(note)를 적어야 한다")
+            if len(options) < 2:
+                raise ValueError(
+                    f"`{key}` 의 escalate_owner 판정은 제품 관점의 구체 선택지(options)를 2개 이상 제시해야 한다"
+                )
         if decision == "build":
             if any(f.get("severity") == "P0" for f in conflict.get("findings") or []):
                 raise ValueError(f"`{key}` 에 P0 발견이 있어 `build` 로 기각할 수 없다")
@@ -128,7 +170,10 @@ def verdict_of(value, conflicts: list[dict], allowed_anchors: set[str]) -> dict:
                 raise ValueError(
                     f"`{key}` 의 `build` 판정은 승인된 요구·설계 번호(예: R1, M1)를 인용해 모순을 입증해야 한다"
                 )
-        cleaned[key] = {"decision": decision, "note": note, "verification": verification, "alternatives": alternatives}
+        cleaned[key] = {
+            "decision": decision, "note": note, "verification": verification,
+            "alternatives": alternatives, "options": options,
+        }
     return {"rulings": cleaned}
 
 
@@ -146,7 +191,11 @@ def apply_verdict(repo: str, store, spec: dict, conflicts: list[dict], verdict: 
         got = verdict["rulings"][key]
         counts[key] = int(counts.get(key, 0)) + 1
         if got["decision"] == "escalate_owner":
-            escalated.append({**c, "arbiter_note": got["note"]})
+            escalated.append({
+                **c,
+                "arbiter_note": got["note"],
+                **({"arbiter_options": got["options"]} if got.get("options") else {}),
+            })
             continue
         rulings[key] = {
             "area": c["area"],
@@ -154,6 +203,7 @@ def apply_verdict(repo: str, store, spec: dict, conflicts: list[dict], verdict: 
             "note": got["note"],
             "round": len(reviews),
             "by": "arbiter",
+            "arbiter_round": counts[key],
             **({"verification": got["verification"]} if got["verification"] else {}),
             **({"alternatives": got["alternatives"]} if got["alternatives"] else {}),
         }
@@ -175,6 +225,32 @@ def apply_verdict(repo: str, store, spec: dict, conflicts: list[dict], verdict: 
         "stage": "review", "attempts": 0, "working": "review",
     })
     return lambda: oneshot_review.begin(repo) or True
+
+
+def retry(repo: str) -> dict:
+    """Re-dispatch the autonomous arbiter on an idle conflict board (clearing errors and granting one more round)."""
+    with oneshot._lock:
+        spec = oneshot_spec.spec_of(repo)
+        o = spec["oneshot"]
+        oneshot_spec.idle(o, "conflict")
+        conflicts = o.get("conflicts") or []
+        if not conflicts:
+            raise HTTPException(409, "재중재할 충돌이 없다")
+        models = o.get("models") or {}
+        if not ((models.get("evaluator") or {}).get("model") or (models.get("spec") or {}).get("model")):
+            raise HTTPException(409, "자동 중재를 실행할 평가·명세 모델이 설정되어 있지 않다")
+        cleaned = [{k: v for k, v in c.items() if k not in ("arbiter_error", "arbiter_options")} for c in conflicts]
+        counts = dict(o.get("arbiter_rounds") or {})
+        for c in cleaned:
+            key = c["key"]
+            if int(counts.get(key, 0)) >= MAX_AREA_ARBITRATIONS:
+                counts[key] = MAX_AREA_ARBITRATIONS - 1
+        oneshot_spec.saved(repo, oneshot={
+            "stage": "conflict", "working": "arbiter", "stopped": None,
+            "conflicts": cleaned, "arbiter_rounds": counts,
+        })
+    begin(repo)
+    return oneshot_spec.view(oneshot_spec.spec_of(repo))
 
 
 def arbitrate(repo: str) -> None:

@@ -462,83 +462,146 @@ const WHY: Record<Conflict['why'], string> = {
   answered: '빌더가 두 회차 동안 증거와 고정 테스트로 답했는데도 리뷰가 또 거절했다.',
   stalled: '이전 결정 뒤에도 같은 영역이 반복 거절되어 수렴하지 않고 있다.',
 }
-const KEEP: { id: Keep; label: string; note: string }[] = [
-  { id: 'review', label: '리뷰어 쪽', note: '빌더가 지적대로 고친다' },
-  { id: 'build', label: '빌더 쪽', note: '지금 코드가 맞다 — 리뷰가 다시 막지 않는다' },
-  { id: 'owner', label: '직접 정함', note: '어떻게 할지 적는다' },
-]
-
-/** The areas only the owner can settle (`oneshot_review.rule`): each side's words, then one choice per area. */
+/** Autonomous conflict arbitration surface: technical disputes stay with the RRSI-aware arbiter; the owner only
+ *  picks product-policy options explicitly escalated by the arbiter (no inconsistent "reviewer vs builder" picking). */
 function Conflicts({ repo, view, busy, act }: { repo: string; view: SpecView; busy: boolean; act: Act }) {
   const conflicts = view.oneshot.conflicts ?? []
   const head = view.oneshot.reviews?.at(-1)?.head ?? ''
-  const [picked, setPicked] = useState<Record<string, { keep?: Keep; note: string }>>({})
-  const ready = conflicts.every((c) => picked[c.key]?.keep && (picked[c.key]?.keep !== 'owner' || picked[c.key]?.note.trim()))
-  const set = (key: string, part: { keep?: Keep; note?: string }) =>
-    setPicked((p) => ({ ...p, [key]: { note: p[key]?.note ?? '', keep: p[key]?.keep, ...part } }))
+  // choice: either an arbiter_options index (`0..3`) or `'custom'` (direct owner product instruction).
+  const [picked, setPicked] = useState<Record<string, { choice?: number | 'custom'; note: string }>>({})
   const arbitrating = view.working === 'arbiter'
+  const hasPolicyChoices = conflicts.length > 0 && conflicts.every((c) => (c.arbiter_options?.length ?? 0) >= 2)
+  const resolved = (c: Conflict): { keep: Keep; note: string } | null => {
+    const cur = picked[c.key]
+    if (!cur) return null
+    if (cur.choice === 'custom') {
+      const note = cur.note.trim()
+      return note ? { keep: 'owner', note } : null
+    }
+    if (typeof cur.choice === 'number') {
+      const opt = c.arbiter_options?.[cur.choice]
+      if (!opt) return null
+      const extra = cur.note.trim()
+      return { keep: opt.keep, note: extra ? `${opt.note}\n\n추가 지시: ${extra}` : opt.note }
+    }
+    return null
+  }
+  const ready = conflicts.length > 0 && conflicts.every((c) => resolved(c) !== null)
+  const set = (key: string, part: { choice?: number | 'custom'; note?: string }) =>
+    setPicked((p) => ({ ...p, [key]: { note: p[key]?.note ?? '', choice: p[key]?.choice, ...part } }))
   return (
     <div className={PAD}>
       <header className="flex flex-col gap-1">
-        <h1 className="text-xl font-semibold">{arbitrating ? '충돌 자동 중재 중' : '주인 결정'}</h1>
+        <h1 className="text-xl font-semibold">
+          {arbitrating ? '충돌 자동 중재 중' : hasPolicyChoices ? '제품 정책 선택' : '충돌 자동 중재 대기'}
+        </h1>
         <p className="text-muted-foreground">
           {arbitrating
-            ? '독립 중재 에이전트가 양쪽 근거·코드·RRSI 이력을 검토해 기술적 합의안을 찾고 있습니다. 제품 방향이나 요구사항 충돌만 주인에게 넘깁니다.'
-            : '빌더와 리뷰가 같은 곳에서 계속 맞선다. 양쪽 근거를 읽고 영역마다 하나를 고른다.'}
+            ? '독립 중재 에이전트가 양쪽 근거·코드·RRSI 이력을 검토해 기술적 결정을 내리고 있습니다. 제품 정책 선택만 주인에게 묻습니다.'
+            : hasPolicyChoices
+              ? '중재 에이전트가 제품·요구사항 방향 선택이 필요하다고 판단한 항목입니다. 아래 선택지 중 하나를 골라 주세요.'
+              : '기술 갈등은 사람이 리뷰어·빌더를 임의로 고르지 않고 중재 에이전트가 RRSI 이력을 바탕으로 일관되게 결정합니다.'}
         </p>
       </header>
-      {conflicts.map((c) => (
-        <article key={c.key} className={BOX}>
-          <h2 className="text-[15px] font-semibold">{c.area}</h2>
-          <p className="text-muted-foreground">{WHY[c.why]}</p>
-          {c.arbiter_note && (
-            <p className="rounded-md border border-border bg-secondary/40 px-3 py-2 text-sm">
-              <span className="font-medium">자동 중재 분석: </span>{c.arbiter_note}
-            </p>
+      {conflicts.map((c) => {
+        const opts = c.arbiter_options ?? []
+        const cur = picked[c.key]
+        return (
+          <article key={c.key} className={BOX}>
+            <h2 className="text-[15px] font-semibold">{c.area}</h2>
+            <p className="text-muted-foreground">{WHY[c.why]}</p>
+            {c.arbiter_note && (
+              <p className="rounded-md border border-border bg-secondary/40 px-3 py-2 text-sm">
+                <span className="font-medium">중재 에이전트 분석: </span>{c.arbiter_note}
+              </p>
+            )}
+            {c.arbiter_error && (
+              <p className="rounded-md border border-destructive/40 bg-destructive/10 px-3 py-2 text-sm text-destructive">
+                자동 중재 실행 오류: {c.arbiter_error}
+              </p>
+            )}
+            <details className="rounded-md border border-border/60 px-3 py-2">
+              <summary className="cursor-pointer text-sm font-medium text-muted-foreground">
+                기술 근거 보기 (리뷰어 {c.findings.length}건 · 빌더 답 {c.answers.length}건)
+              </summary>
+              <div className="mt-2 grid grid-cols-2 gap-3 max-[900px]:grid-cols-1">
+                <div className="flex flex-col gap-2">
+                  <h3 className="font-medium">리뷰어가 본 것</h3>
+                  {c.findings.map((f, i) => (
+                    <p key={i} className="rounded-md bg-secondary/40 px-3 py-2 text-sm">
+                      <span className="font-mono text-[13px]">[{f.severity}] {f.location}</span><br />{f.reason}
+                      {f.evidence && <><br /><span className="text-muted-foreground">근거: {f.evidence}</span></>}
+                    </p>
+                  ))}
+                </div>
+                <div className="flex flex-col gap-2">
+                  <h3 className="font-medium">빌더의 답</h3>
+                  {c.answers.length ? c.answers.map((a, i) => (
+                    <p key={i} className="rounded-md bg-secondary/40 px-3 py-2 text-sm">
+                      <span className="font-mono text-[13px]">{a.round}회차 · {a.location}</span><br />{a.evidence}
+                      <br /><span className="text-muted-foreground">고치면 깨지는 것: {a.breaks.join(', ')} · 고정 테스트 {a.test}</span>
+                    </p>
+                  )) : <p className="text-sm text-muted-foreground">답 없이 방식을 바꿨다.</p>}
+                </div>
+              </div>
+            </details>
+            {!arbitrating && opts.length >= 2 && (
+              <fieldset className="flex flex-col gap-2">
+                <legend className="text-sm font-medium">{c.area} 제품 방향 선택</legend>
+                {opts.map((opt, idx) => (
+                  <label key={idx} className="flex items-baseline gap-2 rounded-md border border-border/70 px-3 py-2">
+                    <input type="radio" name={`choice-${c.key}`} checked={cur?.choice === idx}
+                      onChange={() => set(c.key, { choice: idx })} />
+                    <span className="flex flex-col gap-0.5">
+                      <span className="font-medium">
+                        {opt.label}{idx === 0 && <span className="ml-1.5 rounded bg-secondary px-1.5 py-0.5 text-xs">권장</span>}
+                      </span>
+                      <span className="text-sm text-muted-foreground">{opt.summary}</span>
+                    </span>
+                  </label>
+                ))}
+                <label className="flex items-baseline gap-2 rounded-md border border-border/70 px-3 py-2">
+                  <input type="radio" name={`choice-${c.key}`} checked={cur?.choice === 'custom'}
+                    onChange={() => set(c.key, { choice: 'custom' })} />
+                  <span className="font-medium">직접 방향 지시</span>
+                  <span className="text-sm text-muted-foreground">위 선택지 외의 제품 정책을 직접 적습니다</span>
+                </label>
+                <textarea aria-label={`${c.area} 메모`} rows={2} maxLength={2000} value={cur?.note ?? ''}
+                  placeholder={cur?.choice === 'custom' ? '원하는 제품 방향을 적는다' : '덧붙일 조건 (없어도 된다)'}
+                  onChange={(e) => set(c.key, { note: e.target.value })}
+                  className="rounded-md border border-input bg-background px-2 py-1 text-foreground max-[560px]:text-base" />
+              </fieldset>
+            )}
+            {!arbitrating && opts.length < 2 && (
+              <details className="rounded-md border border-border/60 px-3 py-2">
+                <summary className="cursor-pointer text-sm text-muted-foreground">
+                  비상 수동 지시 (중재 에이전트 재실행 대신 직접 방향을 적을 때만 사용)
+                </summary>
+                <div className="mt-2 flex flex-col gap-2">
+                  <textarea aria-label={`${c.area} 비상 지시`} rows={2} maxLength={2000} value={cur?.note ?? ''}
+                    placeholder="직접 방향을 적으면 중재 에이전트 대신 이 지침으로 진행합니다"
+                    onChange={(e) => set(c.key, { choice: 'custom', note: e.target.value })}
+                    className="rounded-md border border-input bg-background px-2 py-1 text-foreground max-[560px]:text-base" />
+                </div>
+              </details>
+            )}
+          </article>
+        )
+      })}
+      {!arbitrating && (
+        <div className="flex flex-wrap items-center gap-2">
+          {!hasPolicyChoices && (
+            <Btn tone="wait" disabled={busy || !conflicts.length}
+              onClick={() => void act(() => api.arbitrate(repo))}>자동 중재 다시 실행</Btn>
           )}
-          {c.arbiter_error && (
-            <p className="rounded-md border border-destructive/40 bg-destructive/10 px-3 py-2 text-sm text-destructive">
-              자동 중재를 마치지 못해 주인 결정으로 넘겼습니다: {c.arbiter_error}
-            </p>
+          {(hasPolicyChoices || ready) && (
+            <Btn tone={hasPolicyChoices ? 'wait' : undefined} disabled={busy || !ready}
+              onClick={() => void act(() => api.rule(repo, head, Object.fromEntries(conflicts.map((c) => [c.key, resolved(c)!]))))}>
+              결정 보내기
+            </Btn>
           )}
-          <div className="grid grid-cols-2 gap-3 max-[900px]:grid-cols-1">
-            <div className="flex flex-col gap-2">
-              <h3 className="font-medium">리뷰어가 본 것</h3>
-              {c.findings.map((f, i) => (
-                <p key={i} className="rounded-md bg-secondary/40 px-3 py-2">
-                  <span className="font-mono text-[13px]">[{f.severity}] {f.location}</span><br />{f.reason}
-                  {f.evidence && <><br /><span className="text-muted-foreground">근거: {f.evidence}</span></>}
-                </p>
-              ))}
-            </div>
-            <div className="flex flex-col gap-2">
-              <h3 className="font-medium">빌더의 답</h3>
-              {c.answers.length ? c.answers.map((a, i) => (
-                <p key={i} className="rounded-md bg-secondary/40 px-3 py-2">
-                  <span className="font-mono text-[13px]">{a.round}회차 · {a.location}</span><br />{a.evidence}
-                  <br /><span className="text-muted-foreground">고치면 깨지는 것: {a.breaks.join(', ')} · 고정 테스트 {a.test}</span>
-                </p>
-              )) : <p className="text-muted-foreground">답 없이 방식을 바꿨다.</p>}
-            </div>
-          </div>
-          <fieldset className="flex flex-col gap-2">
-            <legend className="sr-only">{c.area} 결정</legend>
-            {KEEP.map((k) => (
-              <label key={k.id} className="flex items-baseline gap-2">
-                <input type="radio" name={`keep-${c.key}`} checked={picked[c.key]?.keep === k.id} onChange={() => set(c.key, { keep: k.id })} />
-                <span className="font-medium">{k.label}</span><span className="text-muted-foreground">{k.note}</span>
-              </label>
-            ))}
-            <textarea aria-label={`${c.area} 메모`} rows={2} maxLength={2000} value={picked[c.key]?.note ?? ''}
-              placeholder={picked[c.key]?.keep === 'owner' ? '어떻게 할지 적는다' : '덧붙일 말 (없어도 된다)'}
-              onChange={(e) => set(c.key, { note: e.target.value })}
-              className="rounded-md border border-input bg-background px-2 py-1 text-foreground max-[560px]:text-base" />
-          </fieldset>
-        </article>
-      ))}
-      <Btn tone="wait" className="self-start" disabled={busy || arbitrating || !ready || !conflicts.length}
-        onClick={() => void act(() => api.rule(repo, head, Object.fromEntries(conflicts.map((c) => [c.key, {
-          keep: picked[c.key]!.keep!, note: picked[c.key]?.note ?? '' }]))))}>결정 보내기</Btn>
+        </div>
+      )}
     </div>
   )
 }
