@@ -285,6 +285,52 @@ def written(spec: dict) -> dict:
     return pinned if pinned.get("model") else {}
 
 
+def _cited_excerpts(worktree: Path, where: list) -> str:
+    """Bounded read-only excerpts of `escalation["where"]` lines so the spec model starts with exact evidence."""
+    from agent import read_tools
+    if not where or not worktree.is_dir():
+        return ""
+    root = worktree.resolve()
+    parts: list[str] = []
+    budget = 6_000
+    seen: set[tuple[str, int, int]] = set()
+    for raw in where[:8]:
+        if not isinstance(raw, str) or budget <= 200:
+            break
+        m = re.match(r"^([^:\r\n]+?)(?::(\d+)(?:-(\d+))?)?$", raw.strip())
+        if not m:
+            continue
+        rel, start_s, end_s = m.group(1).replace("\\", "/").lstrip("./"), m.group(2), m.group(3)
+        if not rel or ".." in Path(rel).parts or read_tools.private(Path(rel)):
+            continue
+        target = (root / rel).resolve()
+        if root not in target.parents or not target.is_file():
+            continue
+        try:
+            lines = target.read_bytes().decode("utf-8", "replace").splitlines()
+        except OSError:
+            continue
+        if not lines:
+            continue
+        start = max(1, (int(start_s) - 3) if start_s else 1)
+        end = min(len(lines), (int(end_s) + 3) if end_s else (int(start_s) + 12 if start_s else 40))
+        if end - start + 1 > 60:
+            end = start + 59
+        key = (rel, start, end)
+        if key in seen:
+            continue
+        seen.add(key)
+        chunk = f"### {rel}:{start}-{end}\n" + "\n".join(f"{i}: {lines[i - 1]}" for i in range(start, end + 1))
+        if len(chunk) > budget:
+            chunk = chunk[:budget] + "\n...(truncated)"
+        parts.append(chunk)
+        budget -= len(chunk)
+    if not parts:
+        return ""
+    return ("\n\nCited excerpts (read only additional files directly needed to settle this specific conflict "
+            "instead of scanning the entire repository):\n\n" + "\n\n".join(parts))
+
+
 def question(spec: dict, escalation: dict) -> str:
     """The author's turn: the spec as the implementer has it, and what it ran into."""
 
@@ -292,7 +338,7 @@ def question(spec: dict, escalation: dict) -> str:
     instructions = ""
     if (spec.get("oneshot") or {}).get("stage") not in (None, "done"):
         from . import oneshot_convergence, oneshot_exclusions as exclusions
-        instructions = " This is an unfinished oneshot. Read the approved contract under docs/design."
+        instructions = " This is an unfinished oneshot. Read only the relevant approved contract section under docs/design."
         instructions += "\n" + exclusions.prompt(spec["oneshot"])
         instructions += oneshot_convergence.context(spec)
         if (past := spec.get("escalations")) and exclusions.current(spec["oneshot"], past[-1]):
@@ -303,10 +349,11 @@ def question(spec: dict, escalation: dict) -> str:
     touched = [str(w).split(":", 1)[0] for w in (escalation.get("where") or []) if isinstance(w, str)]
     omm = ("\n\n" + omm_header.summary_header(Path(spec["worktree"]), touched=touched)
            if spec.get("worktree") else "")
+    excerpts = _cited_excerpts(Path(spec["worktree"]), escalation.get("where") or []) if spec.get("worktree") else ""
     return (f"The task spec, revision {spec['rev']}:\n\n{text(Path(spec['worktree']), spec)}{specs.brief(spec)}\n"
             f"The implementer stopped and handed back:\n\n```json\n{json.dumps(escalation, ensure_ascii=False, indent=2)}"
             f"\n```\n\nRead the code and documents it cites in this checkout, then answer with exactly one of "
-            f"{', '.join(f'`{a}`' for a in ANSWERS)} as your instructions describe.{instructions}{omm}")
+            f"{', '.join(f'`{a}`' for a in ANSWERS)} as your instructions describe.{instructions}{excerpts}{omm}")
 
 
 def ask(path: Path, author: dict, system: str, text_: str, run, read_roots=(), *, hold_answer=False) -> str:
@@ -713,10 +760,14 @@ def applied(repo: Path, path: Path, run, spec: dict, past: list[dict], entry: di
         return lambda: None
     told = turn_for(path, spec, owed)
     if oneshot:   # a Stop pressed while this turn is recorded leaves the stage resumable instead
-        from . import oneshot_answers, oneshot_build
+        from . import oneshot_answers, oneshot_build, oneshot_review
         run.checked = True   # handled: the stage's finalizer records no unchecked turn
         due, more = oneshot_answers.carried(spec["oneshot"], run)   # what the escalating turn was sent, bound now
-        told = oneshot_answers.composed(told + more, due)
         stage = oneshot_build.turn_stage(spec["oneshot"])   # a repair at the measurement answers as a build turn
+        if stage == "build" and owed.get("kind") == "guidance" and spec["oneshot"].get("fix") == "review":
+            repair_prompt = oneshot_review.build_turn(spec)
+            due = getattr(repair_prompt, "refusal", None) or due
+            told = told + "\n\n" + str(repair_prompt)
+        told = oneshot_answers.composed(told + more, due)
         return oneshot_build.unless_stopped(run, spec["repo"], lambda: oneshot_build.send(spec["repo"], stage, told))
     return lambda: None if run.halt.is_set() else specs.again(path, run.chat, told, spec)

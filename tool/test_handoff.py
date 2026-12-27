@@ -641,3 +641,36 @@ def test_handoff_distinguishes_restart_from_human_stop(shutdown):
     reason, detail = store.return_value.stop.call_args.args
     assert reason == ("restart" if shutdown else "block")
     assert ("사람이 멈춤" in detail) != shutdown
+
+
+def test_question_inlines_cited_excerpts_and_skips_private_files(task):
+    repo, sid = task
+    spec = specs.load("proj", sid)
+    (repo / "src").mkdir(exist_ok=True)
+    (repo / "src" / "demo.py").write_text("\n".join(f"line_{i} = {i}" for i in range(1, 25)), encoding="utf-8")
+    (repo / ".env").write_text("SECRET=never_show\n", encoding="utf-8")
+    esc = {**ESCALATION, "where": ["src/demo.py:10-14", ".env:1-2", "../outside.txt:1"]}
+    q = handoff.question(spec, esc)
+    assert "### src/demo.py:" in q and "10: line_10 = 10" in q and "14: line_14 = 14" in q
+    assert "SECRET=never_show" not in q and "### .env" not in q and "### ../outside.txt" not in q
+
+
+def test_oneshot_guidance_during_review_repair_preserves_blocking_findings(task):
+    from main import oneshot_build, oneshot_review
+
+    repo, sid = task
+    spec = specs.load("proj", sid)
+    spec["oneshot"] = {"stage": "build", "fix": "review", "working": "build", "tests_head": "abc",
+                       "contract": [], "gate": "pytest", "reviews": []}
+    specs.save(spec)
+    sent = []
+    guidance_reply = '```guidance\n{"text": "Keep strict grounding."}\n```'
+    run = Run()
+    with patch.object(oneshot_review, "build_turn", return_value="FIX_P1_FINDINGS_HERE"), \
+            patch.object(oneshot_build, "send", side_effect=lambda r, st, txt: sent.append((r, st, txt))):
+        nxt = handoff.applied(repo, repo, run, spec, [], {"ts": 1.0, "rev": spec["rev"], "escalation": ESCALATION},
+                              guidance_reply)
+        assert callable(nxt)
+        nxt()
+    assert len(sent) == 1 and sent[0][1] == "build"
+    assert "Keep strict grounding." in sent[0][2] and "FIX_P1_FINDINGS_HERE" in sent[0][2]

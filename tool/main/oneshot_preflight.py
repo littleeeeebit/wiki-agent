@@ -72,10 +72,32 @@ def redirect(check, escalation):
     return ""
 
 
-def fixture_problem(value: dict, check: dict, ids: list, changes: list) -> str:
+def _review_fixture_allowed(o: dict | None, changes: list, failed: set[str]) -> bool:
+    if not o or o.get("fix") != "review" or not changes:
+        return False
+    config = {str(p).replace("\\", "/").lstrip("./") for p in (o.get("runner_config") or [])}
+    editable = [str(p).replace("\\", "/").lstrip("./") for p in (o.get("contract") or []) if str(p).replace("\\", "/").lstrip("./") not in config]
+    if not editable:
+        return False
+    bases = {p.rsplit("/", 1)[-1]: p for p in editable}
+    for change in changes:
+        cid = str(change.get("id") or "").replace("\\", "/").lstrip("./")
+        if not cid:
+            return False
+        if cid in failed or cid in editable:
+            continue
+        if any(cid == base or cid.startswith(base + ":") or cid.startswith(base + ".") for base in bases):
+            continue
+        return False
+    return True
+
+
+def fixture_problem(value: dict, check: dict, ids: list, changes: list, *, o: dict | None = None) -> str:
     """Why a `fixtures` proposal does not match the preflight evidence, or empty."""
 
     if value.get("scope") != "fixtures":
+        return ""
+    if _review_fixture_allowed(o, changes, set(check["failed"])):
         return ""
     if not ids or len(ids) != len(changes) or not set(ids) <= set(check["failed"]):
         return "A fixture correction needs a reproduced failure for each targeted test in the current slice."
@@ -96,7 +118,7 @@ def problem(spec, value, check):
     ids = [c["id"] for c in changes if re.fullmatch(r"T\d+", str(c.get("id", "")))]
     if later := misplaced(check, ids):
         return f"Do not rewrite checks from another slice: {later}."
-    if why := fixture_problem(value, check, ids, changes):
+    if why := fixture_problem(value, check, ids, changes, o=spec.get("oneshot")):
         return why
     impact = value.get("impact")
     if not isinstance(impact, dict) or any(not isinstance(impact.get(k), str) or not impact[k].strip()

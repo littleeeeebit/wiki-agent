@@ -17,6 +17,7 @@ import re
 import shlex
 import shutil
 import subprocess
+import tempfile
 import threading
 import time
 import tomllib
@@ -1836,6 +1837,49 @@ def _offline_revision(path, run, spec, runner):
                     'return oneshot-runner {"reuse":true}. Do not change tests or run the live suite.')
 
 
+_RECENT_FULL_JUNIT: dict[tuple, list] = {}
+
+
+def _working_tree_sha(path: Path) -> str:
+    """Exact Git tree SHA of `path` (clean or dirty) without touching `.git/index`."""
+    if not specs.dirty(path):
+        done = specs.sh(["git", "rev-parse", "HEAD^{tree}"], path)
+        return done.stdout.strip() if not done.returncode else ""
+    idx_res = specs.sh(["git", "rev-parse", "--git-path", "index"], path)
+    if idx_res.returncode:
+        return ""
+    src = Path(idx_res.stdout.strip())
+    src = src if src.is_absolute() else path / src
+    with tempfile.TemporaryDirectory(prefix="wiki-tree-") as tmp:
+        copy = Path(tmp) / "index"
+        if src.is_file():
+            shutil.copy2(src, copy)
+        env = {**os.environ, "GIT_INDEX_FILE": str(copy)}
+        add = subprocess.run(["git", "add", "-A"], cwd=path, env=env, capture_output=True, text=True,
+                             encoding="utf-8", errors="replace", timeout=30)
+        if add.returncode:
+            return ""
+        tree = subprocess.run(["git", "write-tree"], cwd=path, env=env, capture_output=True, text=True,
+                              encoding="utf-8", errors="replace", timeout=30)
+        return tree.stdout.strip() if not tree.returncode else ""
+
+
+def _probe_cache_key(path: Path, o: dict, runner_cmd: str, tree_sha: str) -> tuple:
+    return (str(path.resolve()), tree_sha, runner_cmd, o.get("design_head") or "",
+            (o.get("smoke_revision") or {}).get("ts"))
+
+
+def _remember_full_junit(path: Path, o: dict, runner_cmd: str, found: list) -> None:
+    if not found or any(c[3] in ("failure", "error") for c in found):
+        return
+    tree_sha = _working_tree_sha(path)
+    if not tree_sha:
+        return
+    if len(_RECENT_FULL_JUNIT) >= 8:
+        _RECENT_FULL_JUNIT.pop(next(iter(_RECENT_FULL_JUNIT)))
+    _RECENT_FULL_JUNIT[_probe_cache_key(path, o, runner_cmd, tree_sha)] = list(found)
+
+
 def _test_reports(path, run, spec, runner, again):
     if bool(runner["review_command"]) != _needs_review_runner(spec):
         raise ProtocolRefusal("리뷰용 계획 검사나 머지된 리뷰 회귀 검사가 있을 때만 review_command를 반드시 선언한다")
@@ -1862,6 +1906,7 @@ def _test_reports(path, run, spec, runner, again):
         if why := review_problem(spec, pins, review_cases(spec, pins), quick, initial=found):
             details = oneshot_gate_failure.format_for_worker({"failure_details": getattr(run, "test_failures", [])})
             return [], f"리뷰용 계약 검사 실패 — {why}" + ("\n" + details if details else "")
+    _remember_full_junit(path, spec["oneshot"], runner["command"], found)
     return pins, ""
 
 
@@ -3922,7 +3967,14 @@ def probe(path: Path, run, spec: dict) -> dict:
         raise ValueError(why)
     provision.requested(path, o)
     unavailable = set()
-    found = junit(path, run, spec, o["runner"], unavailable=unavailable)
+    dirty = bool(specs.dirty(path))
+    cached_found = None
+    if not dirty:
+        head_tree = specs.sh(["git", "rev-parse", "HEAD^{tree}"], path)
+        if not head_tree.returncode and head_tree.stdout.strip():
+            cached_found = _RECENT_FULL_JUNIT.pop(
+                _probe_cache_key(path, o, o["runner"], head_tree.stdout.strip()), None)
+    found = cached_found if cached_found is not None else junit(path, run, spec, o["runner"], unavailable=unavailable)
     due = deferred(o)
     after_measure = {}
     failed, missing, passed = [], [], []
@@ -3942,7 +3994,6 @@ def probe(path: Path, run, spec: dict) -> dict:
         validation = {"plan_valid": True, "dev_ui_mode": plan.get("dev_ui", {}).get("mode")}
     except ValueError:
         validation = {"plan_valid": False}
-    dirty = bool(specs.dirty(path))
     return {"head": head(path), "pin": o["tests_head"], "slice": o.get("active_slice"),
             "cases": len(o["cases"]), "passed": passed, "failed": failed, "unavailable": missing,
             **validation, "serve_check": "not_run", "dev_ui_modes": measure_plan.DEV_UI_MODES,

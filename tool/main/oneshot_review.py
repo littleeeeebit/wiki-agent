@@ -925,11 +925,19 @@ def rebuild(repo: str, store, why: str, build: str = "build") -> None:
 
 
 def fixing(spec: dict, found: dict) -> str:
+    from . import oneshot_pins
     o = spec["oneshot"]
     # Those waiting for a device or a later build, and those the owner ruled for the builder, ask nothing now.
     serious = blocking(found, o)
+    unlocked = sorted(oneshot_pins.review_cited_unit_tests(o))
+    unit_note = (
+        "The blocking review cites non-planned unit test file(s) relying on the defective behavior; "
+        "you may update only those file(s) to match the fixed contract without deleting them "
+        "(all planned contract tests remain frozen): " + ", ".join(f"`{p}`" for p in unlocked) + ". "
+    ) if unlocked else ""
     return (f"An independent read-only review refused HEAD `{found['head']}`. Fix every finding below "
-            "where it points, without changing the pinned contract tests. Reproduce the counterexample first. "
+            "where it points, without changing the pinned contract tests. " + unit_note
+            + "Reproduce the counterexample first. "
             "Exercise the real changed path with different inputs after the fix. Keep a small general regression "
             "for a logic error. Never encode the example, required answer, or target score in production. "
             "A finding you disagree with gets an "

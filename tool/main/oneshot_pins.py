@@ -6,6 +6,7 @@ live on `main` and run as ordinary regression checks there (`regression`), so a 
 of the slice being built — that route is the cross-slice one.
 """
 
+import re
 import subprocess
 import time
 from pathlib import Path
@@ -14,6 +15,81 @@ from common import errorlog
 
 from . import oneshot_slice, refactor_run, specs
 from .oneshot_profile import turn_stage
+
+
+def _norm_path(p: str) -> str:
+    return str(p or "").replace("\\", "/").lstrip("./")
+
+
+def _case_matches_file(case_file: str, contract_path: str, runner_root: str) -> bool:
+    cf = _norm_path(case_file)
+    cp = _norm_path(contract_path)
+    if not cf or not cp:
+        return False
+    if cf == cp:
+        return True
+    root = _norm_path(runner_root).rstrip("/")
+    if root and f"{root}/{cf}" == cp:
+        return True
+    return cp.endswith("/" + cf)
+
+
+def review_cited_unit_tests(o: dict) -> set[str]:
+    """Non-planned unit tests in `contract` explicitly cited by the active blocking independent review.
+
+    Never unlocks `runner_config`, files owning planned `cases`, or contracts belonging to merged slices.
+    """
+    if o.get("fix") != "review":
+        return set()
+    reviews = o.get("reviews") or []
+    findings: list[dict] = []
+    if (pending := o.get("pending_review_findings") or {}) and pending.get("head") and pending.get("indices"):
+        ref = next((r for r in reversed(reviews) if r.get("verdict") == "refuse" and r.get("head") == pending["head"]), None)
+        if ref:
+            raw = ref.get("findings") or []
+            findings = [raw[i] for i in pending["indices"] if 0 <= i < len(raw)]
+    else:
+        target = o.get("review_head") or o.get("built_head")
+        ref = next((r for r in reversed(reviews) if r.get("verdict") == "refuse" and r.get("head") == target), None)
+        if ref:
+            findings = [f for f in (ref.get("findings") or []) if f.get("severity") in ("P0", "P1")]
+    if not findings:
+        return set()
+    _, names = pinning(o)
+    if not names:
+        return set()
+    s = oneshot_slice.current({"oneshot": o}) or o
+    config = {_norm_path(p) for p in (s.get("runner_config") or o.get("runner_config") or [])}
+    cases = s.get("cases") or o.get("cases") or []
+    root = str(s.get("runner_root") or o.get("runner_root") or "")
+    merged_contracts = {
+        _norm_path(p)
+        for row in (o.get("slices") or [])
+        if row.get("stage") == "merged" or (row.get("merge") or {}).get("commit")
+        for p in (row.get("contract") or [])
+    }
+    text = "\n".join(
+        str(f.get(k) or "")
+        for f in findings
+        for k in ("location", "reason", "evidence", "repro")
+    )
+    if not text.strip():
+        return set()
+    base_counts: dict[str, int] = {}
+    for p in names:
+        b = Path(_norm_path(p)).name
+        base_counts[b] = base_counts.get(b, 0) + 1
+    unlocked: set[str] = set()
+    for p in names:
+        norm = _norm_path(p)
+        if norm in config or norm in merged_contracts:
+            continue
+        if any(_case_matches_file(str(c[2]), norm, root) for c in cases if len(c) > 2 and c[2]):
+            continue
+        base = Path(norm).name
+        if norm in text or (base_counts.get(base) == 1 and re.search(rf"(?<![\w/\\.-]){re.escape(base)}(?![\w.-])", text)):
+            unlocked.add(p)
+    return unlocked
 
 
 def pinning(o: dict) -> tuple[str, list[str]]:
@@ -66,6 +142,7 @@ def differences(path: Path, o: dict):
         if not old.returncode and not now.returncode:
             before_ids, after_ids = old.stdout.splitlines(), now.stdout.splitlines()
     batch = len(before_ids) == len(after_ids) == len(names)
+    unlocked = review_cited_unit_tests(o)
     for i, name in enumerate(names):
         if batch and before_ids[i] == after_ids[i]:
             continue
@@ -73,6 +150,8 @@ def differences(path: Path, o: dict):
             new = (path / name).read_bytes()
         except OSError:
             yield name, "", "", f"계약 테스트 `{name}` 가 없다 — 새 테스트는 새 파일에 쓴다"
+            continue
+        if name in unlocked:
             continue
         if batch:
             before, after = before_ids[i], after_ids[i]

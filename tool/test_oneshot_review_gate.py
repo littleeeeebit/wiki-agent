@@ -406,3 +406,61 @@ def test_compact_frozen_runner_rechecks_the_original_paths_and_refreshes_the_fai
     path.unlink()
     with pytest.raises(ValueError):
         build.declared(tmp_path, close, frozen=prep)
+
+
+def test_review_cited_non_planned_unit_test_unlocks_for_edit_only_and_keeps_planned_contracts_pinned(tmp_path):
+    from main import oneshot_pins as pins, oneshot_preflight as preflight, oneshot_review as review
+
+    git(tmp_path, "init", "-b", "main")
+    for rel, body in (
+        ("tests/T01ContractTest.py", "def test_t01(): pass\n"),
+        ("tests/UnitBoundaryTest.py", "def test_unit(): assert 'old'\n"),
+        ("tests/OtherUnitTest.py", "def test_other(): pass\n"),
+        ("tests/MergedTest.py", "def test_merged(): pass\n"),
+        ("build.toml", "cmd = 'pytest'\n"),
+    ):
+        write(tmp_path, rel, body)
+    git(tmp_path, "add", ".")
+    git(tmp_path, "-c", "user.name=Test", "-c", "user.email=test@example.org", "commit", "-m", "base")
+    base = git(tmp_path, "rev-parse", "HEAD").strip()
+
+    finding = {
+        "location": "app/recommender.py:42", "severity": "P1",
+        "reason": "summary grounding bypassed",
+        "evidence": "UnitBoundaryTest.py:1 relies on this bypass; T01ContractTest.py and MergedTest.py stay fixed",
+        "area": "grounding", "breaks": ["R1"],
+    }
+    o = {
+        "fix": "review", "tests_head": base, "built_head": base,
+        "contract": ["tests/T01ContractTest.py", "tests/UnitBoundaryTest.py",
+                     "tests/OtherUnitTest.py", "tests/MergedTest.py", "build.toml"],
+        "runner_config": ["build.toml"],
+        "cases": [["tests.T01ContractTest", "test_t01", "tests/T01ContractTest.py"]],
+        "slices": [{"id": "S1", "stage": "merged", "contract": ["tests/MergedTest.py"]}],
+        "reviews": [{"verdict": "refuse", "head": base, "findings": [finding]}],
+        "pending_review_findings": {"head": base, "indices": [0]},
+    }
+    assert pins.review_cited_unit_tests(o) == {"tests/UnitBoundaryTest.py"}
+    write(tmp_path, "tests/UnitBoundaryTest.py", "def test_unit(): assert 'grounded'\n")
+    assert pins.pinned(tmp_path, o) == ""
+    (tmp_path / "tests/UnitBoundaryTest.py").unlink()
+    assert "UnitBoundaryTest.py" in pins.pinned(tmp_path, o)
+    write(tmp_path, "tests/UnitBoundaryTest.py", "def test_unit(): assert 'grounded'\n")
+    for locked, altered in (
+        ("tests/T01ContractTest.py", "def test_t01(): assert False\n"),
+        ("tests/OtherUnitTest.py", "def test_other(): assert False\n"),
+        ("tests/MergedTest.py", "def test_merged(): assert False\n"),
+        ("build.toml", "cmd = 'other'\n"),
+    ):
+        orig = (tmp_path / locked).read_text(encoding="utf-8")
+        write(tmp_path, locked, altered)
+        assert locked in pins.pinned(tmp_path, o)
+        write(tmp_path, locked, orig)
+
+    # Preflight also accepts a review-stage fixtures proposal naming a pinned non-planned test.
+    val = {"scope": "fixtures", "changes": [{"id": "tests/UnitBoundaryTest.py", "before": "old", "after": "new"}],
+           "impact": {"verification": "v", "next_stage": "n", "remaining_risks": "r"}}
+    assert preflight.problem({"oneshot": o}, val, {"failed": [], "unavailable": [], "allocation": {}}) == ""
+    assert "UnitBoundaryTest.py" in review.fixing({"oneshot": {**o, "gate": "pytest", "design": {"tests": []},
+                                                                "shape": "python", "profile": {}},
+                                                   "repo": "app"}, o["reviews"][0])
