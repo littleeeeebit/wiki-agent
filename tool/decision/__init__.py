@@ -24,6 +24,7 @@ writes the key.
 from __future__ import annotations
 
 import functools
+import hashlib
 import http.client
 import json
 import math
@@ -64,6 +65,9 @@ RESOLVED_SECONDS = 300.0
 RESOLVED: dict = {"found": None, "at": 0.0, "lookup": None}
 GOOGLE_RESOLVED = RESOLVED.copy()
 _RESOLVING = threading.Lock()
+_SECOND_QUOTA_SECONDS = 600.0
+_SECOND_QUOTA_UNTIL: dict[str, float] = {}
+_SECOND_QUOTA_LOCK = threading.Lock()
 
 
 class JevError(Exception):
@@ -236,11 +240,16 @@ def config(project: str | Path | None = None) -> Config:
                   canary, file_mode=file_mode, gemini_key=gemini_key or "")
 
 
+def _second_quota_key(key: str) -> str:
+    return hashlib.sha256(key.encode("utf-8")).hexdigest()[:16]
+
+
 def second_opinion(cfg: Config, policy_for=None):
     """Bind the second transport without sending anything or invoking a host."""
     if cfg.mode == "off" or cfg.model != MODEL or not cfg.gemini_key or not cfg.key or cfg.problem:
         return None
     gemini = Config(cfg.mode, GEMINI, "configured", key=cfg.gemini_key)
+    quota_key = _second_quota_key(cfg.gemini_key)
 
     def ask(req, names, budget, trace, pol, cache):
         rule = policy_for(GEMINI) if policy_for else pol
@@ -248,7 +257,20 @@ def second_opinion(cfg: Config, policy_for=None):
                       allowed=req["allowed_candidate_ids"], model=GEMINI, prompt_version=req["prompt_version"],
                       policy_version=rule.version, normalization_version=req["normalization_version"],
                       budget=budget, trace_id=req["trace_id"])
+        with _SECOND_QUOTA_LOCK:
+            until = _SECOND_QUOTA_UNTIL.get(quota_key, 0.0)
+        if time.monotonic() < until:
+            from .contract import result as _contract_result
+            skipped = checked(sub, _contract_result(sub, "unavailable", "quota",
+                                                    call={"model": GEMINI, "sent": False}))
+            return {**skipped, "asked": names}
         result = checked(sub, decide(sub, functools.partial(evaluate, gemini), budget, trace, rule, cache))
+        if result["status"] == "unavailable" and result["reason_code"] == "quota":
+            with _SECOND_QUOTA_LOCK:
+                _SECOND_QUOTA_UNTIL[quota_key] = time.monotonic() + _SECOND_QUOTA_SECONDS
+        elif result["status"] in ("decided", "uncertain"):
+            with _SECOND_QUOTA_LOCK:
+                _SECOND_QUOTA_UNTIL.pop(quota_key, None)
         return {**result, "asked": names}
 
     return ask

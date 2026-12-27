@@ -1135,3 +1135,24 @@ def test_a_core_slices_part_follows_module_calls_and_requirement_anchored_items(
     design, reqs = oneshot_slice.part(spec_)
     shown = {it["id"] for items in design.values() for it in items}
     assert shown == {"M2", "X1", "A1", "T1", "P1"} and [r["id"] for r in reqs] == ["R1"]
+
+
+def test_earlier_text_compacts_superseded_and_older_reasons_while_keeping_latest_and_areas():
+    long_old = "A" * 500
+    long_resolved = "B" * 500
+    long_latest = "C" * 500
+    reviews = [
+        {"verdict": "refuse", "findings": [
+            {"severity": "P1", "area": "router-scope", "location": "a.py:1", "reason": long_old},
+            {"severity": "P1", "area": "card-prose", "location": "b.py:2", "reason": long_resolved},
+        ]},
+        {"verdict": "refuse", "findings": [
+            {"severity": "P1", "area": "router-scope", "location": "a.py:9", "reason": long_latest},
+        ]},
+    ]
+    text = oneshot_review.earlier_text(reviews)
+    payload = json.loads(text.split("```json\n")[1].split("\n```")[0])
+    assert len(payload) == 3
+    assert payload[0]["area"] == "router-scope" and len(payload[0]["reason"]) < 200
+    assert payload[1]["area"] == "card-prose" and len(payload[1]["reason"]) < 260
+    assert payload[2]["area"] == "router-scope" and payload[2]["reason"] == long_latest

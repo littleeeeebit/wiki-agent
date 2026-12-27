@@ -492,10 +492,37 @@ def refusals(reviews: list[dict]) -> list[dict]:
             for f in r["findings"] if f["severity"] != "P2" and not waits(f)]
 
 
+def _compact_earlier_refusals(past: list[dict]) -> list[dict]:
+    """Keep the newest finding per area in full and compress older superseded or resolved reasons."""
+
+    if len(past) <= 1:
+        return past
+    latest_round = max(f["round"] for f in past)
+    latest_by_area: dict[str, int] = {}
+    for f in past:
+        if area := area_of(f):
+            latest_by_area[area] = max(latest_by_area.get(area, 0), f["round"])
+    compact: list[dict] = []
+    for f in past:
+        area = area_of(f)
+        is_latest_round = f["round"] == latest_round
+        is_latest_for_area = not area or latest_by_area.get(area) == f["round"]
+        if is_latest_round:
+            compact.append(f)
+            continue
+        reason = str(f.get("reason") or "")
+        limit = 160 if not is_latest_for_area else 240
+        if len(reason) <= limit:
+            compact.append(f)
+        else:
+            compact.append({**f, "reason": reason[:limit].rstrip() + "…"})
+    return compact
+
+
 def earlier_text(reviews: list[dict]) -> str:
     """The reviewer's memory: each earlier refusal, so a fixed one is checked, not found again in new words."""
 
-    past = refusals(reviews)
+    past = _compact_earlier_refusals(refusals(reviews))
     return (f"\nEarlier refusals of this build, oldest first; the builder has tried to fix each since:\n\n```json\n"
             f"{json.dumps(past, ensure_ascii=False)}\n```\n\nCheck each against this HEAD first. Leave out one the "
             "code now fixes; one that still holds, or that a fix moved elsewhere in the same mechanism, keeps that "
