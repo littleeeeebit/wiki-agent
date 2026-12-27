@@ -1283,6 +1283,7 @@ def begin(path: Path, chat: ChatSession, text: str, release, run: Run | None = N
             remember(path, "user", text, turn=run.turn, provider=deepseek.of(chat), **({"person": True} if run.person else {}))
         with _lock:
             if runtime.stopping.is_set():
+                run.server_cut = not run.halt.is_set()
                 raise HTTPException(503, "서버가 종료 중이다. 다시 시작한 뒤 이어가라")
             _runs[str(path)] = run
             _turns[thread] = run

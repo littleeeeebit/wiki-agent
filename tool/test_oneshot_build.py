@@ -1047,11 +1047,12 @@ def test_a_turn_that_cannot_be_begun_leaves_nothing_in_flight_and_charges_nothin
 
     with patch.object(work, "notice", lambda *a: None), patch.object(work, "begin", refuse), \
          patch.object(work, "remember", lambda *a, **k: None), \
-         patch.object(work, "session", lambda *a: SimpleNamespace(id="c", parent_id=None, repo=str(tree))), \
+         patch.object(work, "session", lambda *a: SimpleNamespace(id="c", parent_id=None, repo=str(tree), is_codex=False)), \
          patch.object(oneshot, "role_config", lambda *a: {"model": "m", "effort": "e"}), \
          patch.object(oneshot, "codex_role", lambda *a: False):
         SEND("budget", "tests", "x")
     assert o()["inflight"] is None and "보내지 못했다" in o()["stopped"]["detail"]
+    assert bool(o()["stopped"].get("continue_stamp")) == (where == "inside")
     assert not (o().get("spend") or {}).get("calls")   # no model ran
     assert str(tree) not in work._busy   # the worktree is free for the resumed turn
 

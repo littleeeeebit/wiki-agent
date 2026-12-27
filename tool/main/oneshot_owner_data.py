@@ -254,15 +254,21 @@ def unsent(repo: str, store, path: Path, turn, release, error=None) -> None:
 
     from . import oneshot_build, runtime
 
+    watch_error = ""
     try:
         if turn is not None:
             turn.unsent()
-            close(repo, store, turn.token, turn)
+            watch_error = close(repo, store, turn.token, turn)
     finally:
         release()
-    if error is not None and (runtime.stopping.is_set() or not floor_stopped(repo, turn)):
-        store.stop("restart" if runtime.stopping.is_set() else "block",
-                   f"작업 턴을 보내지 못했다 — {getattr(error, 'detail', error)}")
+    if error is not None and not floor_stopped(repo, turn):
+        cut = getattr(turn, "server_cut", False)
+        reason = "restart" if cut or runtime.stopping.is_set() else "block"
+        detail = f"작업 턴을 보내지 못했다 — {getattr(error, 'detail', error)}"
+        checkpoint = None
+        if cut and not watch_error:
+            checkpoint = oneshot_build.restart_point(store.get(), {"stopped": {"reason": reason}}, turn)
+        store.stop(detail=watch_error or detail, **(checkpoint or {"reason": reason}))
     oneshot_build.idle(path)
 
 
