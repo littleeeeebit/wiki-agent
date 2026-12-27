@@ -90,7 +90,7 @@ def nodes(spec, head):
     return engine.derive_chapters(plan, spec)
 
 
-def pipeline_context(spec, head=None, max_bytes=24000):
+def pipeline_context(spec, head=None, max_bytes=12000):
     o = spec["oneshot"]
     head = head or o.get("built_head")
     if not head or not spec.get("worktree") or not spec.get("repo"):
@@ -115,8 +115,24 @@ def compact(data, budget):
         data["nodes"] = [{k: r[k] for k in ("id", "title", "owns", "depends_on") if k in r}
                          for r in data["nodes"]]
     if len(encoded()) > budget:
+        # Drop repetitive per-node `owns` paths before discarding citable evidence `files` or truncating nodes.
+        data["nodes"] = [{k: r[k] for k in ("id", "title", "depends_on") if k in r}
+                         for r in data["nodes"]]
+        data["owns_omitted"] = True
+    if len(encoded()) > budget:
+        data["nodes"] = [{k: r[k] for k in ("id", "depends_on") if k in r}
+                         for r in data["nodes"]]
+    if len(encoded()) > budget:
         data["truncated"] = True
-        data["files"] = {}
+        files = data.get("files") or {}
+        if files:
+            kept = {}
+            data["files"] = kept
+            for k, v in files.items():
+                kept[k] = v
+                if len(encoded()) > budget:
+                    del kept[k]
+                    break
     while len(encoded()) > budget and data["nodes"]:
         data["nodes"].pop()
     return encoded().decode() if len(encoded()) <= budget else "{}"

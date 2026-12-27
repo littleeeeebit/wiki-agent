@@ -446,3 +446,24 @@ def test_checked_rows_parent_child_ownership_and_actionable_errors():
         )
     msg = str(mismatch.value)
     assert "1234567890ab..HEAD" in msg and "누락: real.py" in msg and "실제 변경 아님: bogus.py" in msg
+
+
+def test_compact_drops_repetitive_owns_before_evidence_files_or_nodes():
+    files = {"report.json": None, "intermediate/stage1.json": "node-1", "app.log": None}
+    nodes = [
+        {
+            "id": f"node-{i}",
+            "title": f"단계 {i}",
+            "owns": [f"core/src/main/kotlin/pkg/VeryLongRepeatedModuleFileName{j}.kt" for j in range(6)],
+            "depends_on": [f"node-{i - 1}"] if i > 0 else [],
+        }
+        for i in range(40)
+    ]
+    data = {"head": "a" * 40, "evidence_head": "a" * 40, "directory": "/tmp/run", "files": dict(files), "nodes": nodes}
+    out = json.loads(triage.compact(data, 6000))
+    assert out["owns_omitted"] is True
+    assert not out.get("truncated")
+    assert out["files"] == files
+    assert len(out["nodes"]) == 40
+    assert all("owns" not in n and "id" in n and "depends_on" in n for n in out["nodes"])
+
