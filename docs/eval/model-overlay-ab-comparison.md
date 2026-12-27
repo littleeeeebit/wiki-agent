@@ -1,5 +1,106 @@
 # Model overlay comparison
 
+## Fresh-01 results · stopped
+
+No rollout is authorized. Helium completed all 36 replicate pairs. Sol stopped on its third
+turn when pytest could not load the submitted code. Terra and Luna did not start. The four-model
+requirement remains open and defaults are unchanged.
+
+The live run used commit `fc1f84e84367ce72a909e4948ff2711ad88a39ac` and the
+[preregistered commands](#revision-3-preregistration--fresh-01). The offline reference run separated
+all 12 bases from their merges on both probes. A is control and B is treatment.
+
+| Model | Attempts | Valid A / B | Pairs | Tasks with three pairs | Infra A / B | Reported tokens |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Gemini 4 Helium High | 72/72 | 36 / 36 | 36/36 | 12/12 | 0 / 0 | 3,311,606 |
+| GPT-6.2 Sol High | 3/72 | 1 / 1 | 1/36 | 0/12 | 0 / 1 | 56,745 |
+| GPT-6.1 Terra Medium | 0/72 | 0 / 0 | 0/36 | 0/12 | 0 / 0 | 0 |
+| GPT-6 Luna Medium | 0/72 | 0 / 0 | 0/36 | 0/12 | 0 / 0 | 0 |
+
+All 75 attempts reported usage, totaling 3,368,351 tokens with no soft overruns. The original
+experiment's usage is separate. No failed turn was retried.
+
+### Sol grading fault
+
+Both arms passed the two PR 215 probes in the first repetition. The next scheduled turn was
+`pr266-0-B`. It reported 15,644 tokens and 78.506 seconds of host time. During pytest startup,
+the historical root `conftest.py` imported `tool.verify`, whose submitted top-level import of
+`common.indexes` failed with `ModuleNotFoundError` for `common`. Pytest never wrote a JUnit report.
+The same pinned tests ran on the base, merge and restricted reference patch during preparation.
+
+The frozen grader recognizes candidate errors in JUnit cases. Without a report this failure took
+the `grading` infrastructure path. The runner excluded the affected task and closed the ledger,
+leaving at most 11 eligible tasks. This evidence does not identify a login, subscription or machine
+capacity problem. Sol has no task-level estimates or verdict. Neither unstarted model has evidence.
+
+### Helium results
+
+Treatment passed nine more probes and four more complete turns. It used more total tokens and host
+time. Tokens per full pass fell by 26.55%, with the upper 95% confidence bound still above parity.
+
+| Measure | Control | Treatment |
+| --- | ---: | ---: |
+| Graded quality | 22/72 (30.56%) | 31/72 (43.06%) |
+| Hidden / stress passes | 12/36 / 10/36 | 17/36 / 14/36 |
+| Pass@1 | 10/36 (27.78%) | 14/36 (38.89%) |
+| Pass³ | 1/12 (8.33%) | 2/12 (16.67%) |
+| False completion | 24/36 | 21/36 |
+| Out-of-scope paths | 0 | 0 |
+| Tool calls / redundant verification ratio | 0 / 0 | 0 / 0 |
+| Total tokens | 1,632,719 | 1,678,887 |
+| Tokens per full pass | 163,271.9 | 119,920.5 |
+| Mean host seconds per turn | 112.826 | 119.309 |
+
+The paired quality change was +0.125 with exact two-sided sign-flip p = 0.125.
+The task bootstrap 95% interval was [0, 0.236111] in exact probe units. The efficiency ratio
+was 0.734483 with a 95% interval of [0.380414, 1.038977]. The quality posterior probability
+was 0.9455 and the joint efficiency posterior probability was 0.7895. No treatment lost a
+previously passing paired remote-state stress probe. There were no critical edits.
+
+| Secondary comparison | Denominator | Hodges–Lehmann ratio | Two-sided p | BH q |
+| --- | --- | ---: | ---: | ---: |
+| Pass³, exact McNemar | 0 A-only, 1 B-only | — | 1 | 1 |
+| Tokens, signed rank | 12 positive pairs | 1.031823 | 0.06396484375 | 0.3837890625 |
+| Host time, signed rank | 12 positive pairs | 1.069166 | 0.12939453125 | 0.38818359375 |
+| Tool calls, signed rank | 0 positive pairs | undefined | undefined | excluded |
+| False completion, sign flip | 12 tasks | — | 0.453125 | 0.90625 |
+| Redundant verification, sign flip | 12 tasks | — | 1 | 1 |
+| Out-of-scope churn, sign flip | 12 tasks | — | 1 | 1 |
+
+The signed-rank token comparison uses total tokens per task. Efficiency divides each arm's
+total by its number of full passes. These measures answer different questions.
+
+### Helium decision boundary
+
+The frozen runner emitted `adopt-quality` because the floating-point lower confidence endpoint
+was `9.25185853854297e-18`. The same percentile is exactly zero when summed in whole probes.
+The strict positive lower bound therefore fails. The efficiency path also fails its upper
+ratio bound and 90% posterior requirement. The written rules imply `revise` on exact counts.
+The recorded output remains intact pending resolution of this discrepancy.
+
+To reproduce the boundary check, use the PR order below. In each of 10,000 draws with Python
+`Random(42)`, sample 12 B-minus-A probe counts with replacement using `choices`, sum as integers,
+then consume 12 `expovariate(1)` draws for the paired Bayesian weights as the frozen estimator does.
+Of the 10,000 sums, 152 were negative and 120 were zero. Sorted positions 250 and 9,749
+(zero-based) were 0 and 17. Divide by 72 to recover the interval.
+
+Each cell below gives A / B across three repetitions. Host time is rounded to milliseconds.
+
+| PR | Passed probes /6 | Full passes /3 | Tokens | Host ms | False completions /3 |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| 183 | 4 / 2 | 2 / 1 | 151906 / 151876 | 380866 / 377627 | 1 / 2 |
+| 215 | 4 / 4 | 2 / 2 | 135851 / 145526 | 275335 / 326451 | 1 / 1 |
+| 234 | 0 / 0 | 0 / 0 | 151979 / 145337 | 388340 / 352314 | 1 / 2 |
+| 266 | 0 / 2 | 0 / 1 | 138783 / 148028 | 414413 / 462979 | 3 / 2 |
+| 295 | 6 / 6 | 3 / 3 | 109006 / 118914 | 223016 / 281458 | 0 / 0 |
+| 404 | 1 / 3 | 0 / 0 | 152070 / 157749 | 404339 / 484187 | 3 / 3 |
+| 419 | 0 / 2 | 0 / 1 | 108773 / 118954 | 265027 / 305059 | 3 / 2 |
+| 481 | 0 / 0 | 0 / 0 | 109797 / 112367 | 246151 / 268598 | 3 / 3 |
+| 619 | 3 / 4 | 1 / 2 | 107625 / 107252 | 281952 / 284087 | 2 / 1 |
+| 692 | 4 / 6 | 2 / 3 | 136833 / 144022 | 302283 / 340229 | 1 / 0 |
+| 696 | 0 / 0 | 0 / 0 | 167760 / 161886 | 453815 / 390485 | 3 / 3 |
+| 713 | 0 / 2 | 0 / 1 | 162336 / 166976 | 426214 / 421652 | 3 / 2 |
+
 ## Revision 3 preregistration · fresh-01
 
 The owner approved one separate comparison. The [fresh manifest](../../eval/model-overlays/fresh-01/manifest.json)
