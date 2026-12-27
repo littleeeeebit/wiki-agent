@@ -2628,8 +2628,18 @@ def owner_fix(repo, text, details=None):
 def _fix_merge_prompt(spec: dict, paused: dict, fix: dict, main: str, paths: list[str], stage: str) -> str:
     listed = "\n".join(f"- `{p}`" for p in paths) if paths else "- (inspect git status)"
     follow = build_text(spec) if stage == "build" else tests_text(spec)
+    preserve = (
+        "The landed project revision is the current owner decision. Start with its design, measure plan, "
+        "adapter, contracts and runner. Port the paused slice's still-required behavior and coverage onto it. "
+        "Inspect all changes against the new main, including auto-merged files and additions unique to the "
+        "paused branch. Remove superseded integrations and obsolete fixtures before running any code. "
+        "Never restore withdrawn sources, credentials, actions or previous measurement assumptions."
+        if fix.get("revision") else
+        "Never drop either side's functionality, tests, or endpoints. Keep this slice's pinned contract files "
+        "unchanged and keep this slice's `.wiki/measure.json` and `.wiki/adapter.toml`."
+    )
     return (
-        f"Upstream targeted fix `{fix['id']}` (for slice `{fix.get('slice')}`) landed on `main` (`{main[:12]}`), "
+        f"Upstream fix `{fix['id']}` (for slice `{fix.get('slice')}`) landed on `main` (`{main[:12]}`), "
         f"and merging `main` into `{paused['branch']}` produced merge conflicts.\n"
         f"The server already started this exact no-commit merge of `{main}` in your worktree so `MERGE_HEAD` and "
         "the index stages (:1:, :2:, :3:) and conflict markers are ready.\n\n"
@@ -2637,8 +2647,7 @@ def _fix_merge_prompt(spec: dict, paused: dict, fix: dict, main: str, paths: lis
         "Resolve this merge cleanly in this turn:\n"
         "1. Inspect git status, git diff, or the conflicting files directly and combine BOTH "
         f"the landed `{fix['id']}` changes from `main` AND slice `{paused['id']}`'s implementation.\n"
-        "2. Never drop either side's functionality, tests, or endpoints; keep this slice's pinned contract files "
-        "unchanged and keep this slice's `.wiki/measure.json` and `.wiki/adapter.toml`.\n"
+        f"2. {preserve}\n"
         "3. Remove all conflict markers (`<<<<<<<`, `=======`, `>>>>>>>`), verify the build and tests pass "
         f"(including `{fix['id']}`'s regression tests and slice `{paused['id']}`'s contract tests).\n"
         "4. Stage the resolved files with git add and finish the merge with git commit -m. "
@@ -2687,13 +2696,20 @@ def resume_paused(repo, sid, *, resolve=False):
         else:
             try:
                 fields = oneshot_fix.integrate(specs.sh, root, paused, fix)
-            except oneshot_fix.MergeConflictError:
-                if not resolve:
+            except oneshot_fix.MergeConflictError as exc:
+                if not resolve and not (fix.get("revision") and exc.paths):
                     raise
                 merge_info = oneshot_fix.prepare_conflict_merge(specs.sh, root, paused, fix)
+        # A slice with no tests of its own inherits the revision's config and both selectors as one unit.
+        inherited = {}
+        if (fix.get("revision") and paused.get("tests_head") and not paused.get("tests")
+                and not paused.get("cases") and not paused.get("review_cases")
+                and set(paused.get("contract") or []) <= set(paused.get("runner_config") or [])):
+            base = merge_info[0] if merge_info else fields["base"]
+            inherited = _inherited_suite(raw, Path(tree), base)
         with oneshot._lock, oneshot_slice.at(sid):
             if merge_info is None:
-                spec = oneshot_spec.saved(repo, oneshot={**fields, "active_slice": sid})
+                spec = oneshot_spec.saved(repo, oneshot={**fields, **inherited, "active_slice": sid})
                 if fields.get("stopped"):
                     return
                 stage = fields["stage"]
@@ -2704,6 +2720,7 @@ def resume_paused(repo, sid, *, resolve=False):
                 spec = oneshot_spec.saved(repo, oneshot={
                     "active_slice": sid, "stage": stage, "working": stage, "stopped": None,
                     "attempts": 0, "last_build_retry": None,
+                    **inherited,
                     "fix_merge": {"fix": fix["id"], "main": main, "landed": landed, "paths": paths, "stage": stage}})
                 prompt = _fix_merge_prompt(spec, paused, fix, main, paths, stage)
     except (HTTPException, ValueError, OSError, subprocess.SubprocessError) as exc:
@@ -2888,6 +2905,14 @@ def _inherited_runner(spec: dict, tree: Path) -> dict | None:
     return oneshot_slice.merged_runner(spec)
 
 
+def _inherited_suite(spec: dict, tree: Path, base: str) -> dict:
+    runner = _inherited_runner(spec, tree)
+    if not runner:
+        return {}
+    return {"tests_head": base or head(tree), "contract": runner["runner_config"], "cases": [],
+            **runner, "review_cases": [], "review_head": None}
+
+
 def begin_slice(repo: str, sid: str = "") -> bool:
     """Cut slice `sid` (when it is not the run's own bootstrap branch) and start its tests turn, in its lane.
     `False` after stopping the slice with why."""
@@ -2905,11 +2930,10 @@ def begin_slice(repo: str, sid: str = "") -> bool:
                 return False
         lane_spec = oneshot_spec.spec_of(repo)
         tree = Path(lane_spec["worktree"])
-        if not planned(lane_spec) and (inherited := _inherited_runner(lane_spec, tree)):
-            base = oneshot_slice.current(lane_spec).get("slice_base") or head(tree)
+        base = oneshot_slice.current(lane_spec).get("slice_base")
+        if not planned(lane_spec) and (inherited := _inherited_suite(lane_spec, tree, base)):
             saved = oneshot_spec.saved(repo, oneshot={
-                "stage": "build", "tests_head": base, "contract": inherited["runner_config"], "cases": [],
-                **inherited, "review_cases": [], "review_head": None, "working": None, "stopped": None})
+                "stage": "build", **inherited, "working": None, "stopped": None})
             send(repo, "build", build_text(saved))
             return True
         oneshot_spec.saved(repo, oneshot={"stage": "tests", "working": None, "stopped": None})
@@ -3444,11 +3468,17 @@ def finish_fix(repo, fix, commit):
         if s.get("id") != fix["id"]:
             return
     notes = _cleanup(repo, fix, commit)
-    if notes:
-        with oneshot._lock:
-            oneshot_spec.saved(repo, oneshot={"fixes": [
-                {**f, "cleanup": notes} if f["id"] == fix["id"] else f
-                for f in oneshot_spec.raw(repo)["oneshot"]["fixes"]]})
+    if notes or fix.get("revision"):
+        with oneshot._lock, oneshot_slice.at(""):
+            raw = oneshot_spec.raw(repo)
+            changes = {}
+            if notes:
+                changes["fixes"] = [{**f, "cleanup": notes} if f["id"] == fix["id"] else f
+                                    for f in raw["oneshot"]["fixes"]]
+            if fix.get("revision") and (dh := _landed_design_head(repo, raw, fix, commit)):
+                changes["design_head"] = dh
+            if changes:
+                oneshot_spec.saved(repo, oneshot=changes)
     resume_paused(repo, fix["resume_slice"])
 
 

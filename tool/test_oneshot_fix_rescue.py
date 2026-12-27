@@ -1292,6 +1292,37 @@ def test_drop_worktree_forgets_session_under_busy_lock_before_removal(project, m
     assert not notes and not path.exists() and events == [("close", True)]
 
 
+def test_project_revision_resolves_conflict_without_reviving_older_plan(project, monkeypatch):
+    ns = project
+    tree, before, _ = prepare(ns, conflict=True)
+    raw = spec()
+    oneshot_slice.find(raw, "S2").update(tests=[], contract=[], cases=[])
+    specs.save(raw)
+    write(ns.repo, ".wiki/adapter.toml", '[slots]\ngate_cmd = "pytest"\n')
+    commit(ns.repo, "Current runner")
+    git(ns.repo, "push", "-q", "origin", "main")
+    path = start_owner_fix(ns)
+    write(path, "app_s1.py", "VALUE = 3\n")
+    commit(path, "Owner revision")
+    fixed = checked_candidate(ns, monkeypatch, "F1")
+    number = active()["pr"]["number"]
+    raw = spec()
+    oneshot_slice.find(raw, "F1").update(revision={"slices": ["S1"], "ts": 42})
+    specs.save(raw)
+    save_slice(REPO, "F1", stage="merging", working="merge",
+               runner="pytest", runner_config=[".wiki/adapter.toml"], review_runner="pytest -m offline")
+    ns.remote(["gh", "pr", "merge", str(number), "--squash", "--match-head-commit", fixed], path)
+
+    prompts = []
+    monkeypatch.setattr(build, "send", lambda repo, stage, text: prompts.append(text))
+    build.recover_slices(REPO, o())
+    assert len(prompts) == 1 and "current owner decision" in prompts[0] and "auto-merged files" in prompts[0]
+    assert "keep this slice's `.wiki/measure.json`" not in prompts[0]
+    assert oneshot_fix.merge_head(specs.sh, tree) == fixed and git(tree, "rev-parse", "HEAD") == before
+    assert active()["tests_head"] == fixed and active()["review_runner"] == "pytest -m offline"
+    assert active()["contract"] == [".wiki/adapter.toml"] and not active()["stopped"]
+
+
 def test_fix_merge_conflict_resume_prepares_host_merge_and_completes_without_f2_loop(project, monkeypatch):
     ns = project
     tree, before, _ = prepare(ns, conflict=True)
