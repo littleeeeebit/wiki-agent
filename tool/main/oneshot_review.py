@@ -888,19 +888,34 @@ def later_text(o: dict, kinds: list[str] | None = None) -> str:
 
 
 def conflicted(o: dict, found: dict) -> list[dict]:
-    """The areas of this refusal only the owner can settle: one refused again after the build replaced its
-    mechanism once, or one the builder answered in two rounds with a requirement a change would break. An
-    area the owner ruled on is never asked again."""
+    """The areas of this refusal needing arbitration or an owner decision: one refused again after the build
+    replaced its mechanism once, one the builder answered in two rounds with a requirement a change would break,
+    or one still refused repeatedly after a prior ruling (oscillation)."""
 
     replaced, answers, rulings = set(o.get("replaced") or []), o.get("answers") or [], o.get("rulings") or {}
+    past = refusals(o.get("reviews") or [])
     out: list[dict] = []
     unresolved = blocking(found, o)
     for f in unresolved:
         a = area_of(f)
-        if not a or (a in rulings and rulings[a].get("by") != "arbiter") or any(c["key"] == a for c in out):
+        if not a or any(c["key"] == a for c in out):
             continue
-        rounds = {x["round"] for x in answers if area_of(x) == a and x.get("breaks")}
-        why = "replaced" if a in replaced else "answered" if len(rounds) >= 2 else ""
+        why = ""
+        if a in rulings:
+            ruling = rulings[a]
+            if ruling.get("keep") == "build":
+                continue
+            since = int(ruling.get("round") or 0)
+            after_rounds = {x["round"] for x in past if area_of(x) == a and x["round"] > since}
+            if ruling.get("by") == "arbiter":
+                why = "replaced"
+            elif len(after_rounds) >= 1:  # this refusal is the 2nd refusal after the ruling -> stalled oscillation
+                why = "stalled"
+            else:
+                continue
+        else:
+            rounds = {x["round"] for x in answers if area_of(x) == a and x.get("breaks")}
+            why = "replaced" if a in replaced else "answered" if len(rounds) >= 2 else ""
         if why:
             out.append({"key": a, "area": f["area"], "why": why,
                         "findings": [{k: g[k] for k in ("location", "severity", "reason", "evidence", "breaks") if k in g}

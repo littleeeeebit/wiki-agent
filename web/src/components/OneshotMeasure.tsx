@@ -460,6 +460,7 @@ function Result({ repo, run, busy, act, prePending, local }: { local: boolean; r
 const WHY: Record<Conflict['why'], string> = {
   replaced: '빌더가 이 영역의 방식을 한 번 통째로 바꿨는데도 리뷰가 또 거절했다.',
   answered: '빌더가 두 회차 동안 증거와 고정 테스트로 답했는데도 리뷰가 또 거절했다.',
+  stalled: '이전 결정 뒤에도 같은 영역이 반복 거절되어 수렴하지 않고 있다.',
 }
 const KEEP: { id: Keep; label: string; note: string }[] = [
   { id: 'review', label: '리뷰어 쪽', note: '빌더가 지적대로 고친다' },

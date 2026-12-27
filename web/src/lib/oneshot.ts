@@ -256,7 +256,7 @@ export type MeasureView = {
 }
 /** An area the builder and the review could not both meet (`oneshot_review.conflicted`). */
 export type Conflict = {
-  key: string; area: string; why: 'replaced' | 'answered'
+  key: string; area: string; why: 'replaced' | 'answered' | 'stalled'
   findings: { location: string; severity: string; reason: string; evidence?: string; breaks?: string[] }[]
   answers: { round: number; location: string; evidence: string; test: string; breaks: string[] }[]
   arbiter_note?: string; arbiter_error?: string

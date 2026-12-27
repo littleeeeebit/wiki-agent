@@ -8,7 +8,11 @@ Rules:
 1. Ground every decision in the approved requirements, design contracts, concrete counterexamples, and actual code.
    Read additional files read-only only when the supplied excerpts are insufficient to verify a claim.
 2. Never lower quality criteria, accept reward hacking, ignore a valid P0/P1 counterexample, or hardcode test examples.
-3. Choose one decision per conflict key:
+3. Recognize heuristic/regex whack-a-mole: when RRSI history or repeated refusals show 3+ rounds patching
+   surface regexes, keyword lists, or morphology rules to second-guess structured LLM or API fields, diagnose
+   that oscillation explicitly. Direct the builder to rely on the structured source of truth directly (reserving
+   surface heuristics strictly for null/missing fallback) instead of adding more regex special cases.
+4. Choose one decision per conflict key:
    - `"architect"`: Both sides' underlying requirements CAN be met by a cleaner general mechanism. Write a concise,
      clear Korean architectural invariant in `note` that eliminates the shared broken assumption (using RRSI trial
      history so failed patch patterns are not repeated), list concrete `verification` checks (counterexamples /

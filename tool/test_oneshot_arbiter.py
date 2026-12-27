@@ -165,3 +165,19 @@ def test_arbiter_build_ruling_returns_to_review_and_interrupted_arbiter_auto_res
         oneshot_spec.continue_interrupted("budget", "")
     assert restarted == ["budget"]
     assert oneshot.role_config("arbiter", oneshot_spec.store("budget"))["model"] == "codex:gpt-6.3-astra"
+
+
+def test_repeated_refusal_after_owner_ruling_triggers_stalled_conflict_instead_of_looping(reviewed):  # noqa: F811
+    _, head, _ = reviewed
+    oneshot_spec.saved("budget", oneshot={
+        "models": {"evaluator": {"model": "codex:gpt-6.3-astra", "effort": "high"}},
+        "rulings": {"amount validation": {"area": "amount validation", "keep": "owner", "note": "rule", "round": 1, "by": "owner"}},
+        # Round 2 was the 1st refusal after the round-1 owner ruling; the next refusal (round 3) must surface `stalled`.
+        "reviews": [
+            {"verdict": "refuse", "head": "h1", "findings": [P1]},
+            {"verdict": "refuse", "head": "h2", "findings": [P1]},
+        ],
+    })
+    conflicts = oneshot_review.conflicted(o(), {"verdict": "refuse", "head": head, "findings": [P1]})
+    assert len(conflicts) == 1 and conflicts[0]["why"] == "stalled"
+    assert oneshot_arbiter.eligible(o(), conflicts)
