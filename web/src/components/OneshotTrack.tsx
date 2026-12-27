@@ -27,7 +27,12 @@ export function sliceProgress(view: SpecView, resume: ReactNode) {
   const merged = o.slices.filter(s => s.status === 'merged').length
   const auto = !!o.auto_merge && o.auto_merge.run === o.run
   const fixes = o.fixes?.filter(f => f.status !== 'merged')
-  const row = (s: Slice) => (
+  const row = (s: Slice) => s.superseded_by ? (
+    <details className="text-muted-foreground">
+      <summary className="cursor-pointer">{s.id} · {s.title} · {s.superseded_by}에서 이어받음</summary>
+      {s.stopped && <p>이전 중단 기록 · {s.stopped.detail}</p>}
+    </details>
+  ) : (
     <div className="flex flex-wrap items-baseline gap-x-3 gap-y-1">
       <span className="font-mono text-[12px]">{s.id}</span>
       <span className="min-w-0 flex-1 basis-40">{s.title}</span>
@@ -569,6 +574,7 @@ function Reviews({ reviews }: { reviews: Review[] }) {
               <li key={j} className="flex flex-col gap-0.5">
                 <span className="flex flex-wrap items-center gap-1.5"><Severity s={f.severity} /><code className="break-all text-[12px] text-muted-foreground">{f.location}</code></span>
                 <span className="break-keep">{f.reason}</span>
+                {f.repro && f.repro !== f.reason && <span className="whitespace-pre-wrap text-muted-foreground">재현 방법 · {f.repro}</span>}
               </li>
             ))}
           </ul>

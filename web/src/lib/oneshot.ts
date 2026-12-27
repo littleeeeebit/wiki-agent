@@ -58,7 +58,7 @@ export type SlicePlan = {
 }
 export type Slice = SlicePlan & {
   status: 'queued' | 'active' | 'measure' | 'review' | 'merging' | 'merged' | 'paused' | 'stopped'
-  stage: string; working?: string | null; stopped?: SpecSummary['stopped']
+  stage: string; working?: string | null; stopped?: SpecSummary['stopped']; superseded_by?: string
   pr?: { number: number; url: string } | null; review?: { verdict: string } | null
 }
 export type RescueOptions = {
@@ -116,7 +116,7 @@ export type Call = { id: string; target: string; runs: number; tests: string[] }
  * changed since the last one because the repairs did not converge (`oneshot_review.ruled`). */
 export type Review = {
   verdict: 'approve' | 'refuse'; head: string; ts?: number; added?: number; focus?: 'full' | 'narrow'
-  findings: { location: string; severity: string; reason: string; evidence?: string; area?: string; device?: unknown }[]
+  findings: { location: string; severity: string; reason: string; evidence?: string; area?: string; repro?: string; device?: unknown }[]
 }
 /** One look at the built screens (`oneshot_critique.judged`); `clean` has no high finding. */
 export type Critique = {
@@ -355,7 +355,7 @@ export type SpecView = SpecSummary & {
     fixes?: (Slice & { slice: string; resume_slice: string })[]
     auto_merge?: { run: string; r1_round?: number; rescue?: true }
     slice_merge?: { run: string; r1_round?: number; rescue?: true; auto_merge: false }
-    rescue?: { from_head: string; pr1_close_error?: string }; built_head?: string; tests_head?: string
+    rescue?: { from_head: string; pr1_close_error?: string }; built_head?: string; tests_head?: string; review_head?: string | null
     pause_for_rescue?: boolean
     ai_eval?: AiEvaluation
     sentence: string; models?: Partial<Models>; talk?: Talk[]; attempts?: number; critiques?: Critique[]
