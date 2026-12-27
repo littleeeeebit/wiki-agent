@@ -585,9 +585,21 @@ def test_followup_review_lists_only_files_changed_since_previous_reviewed_head(r
     s2 = specs.load("budget", oneshot.BRANCH)
     with oneshot_review.seen_at(s2, oneshot_spec.store("budget")) as seen:
         _, how2, _ = oneshot_review.frozen(s2, seen)
+        probe_diff = oneshot_review.read_tools.diff_file(seen).read_text(encoding="utf-8")
+    assert f"Incremental preliminary diff since the previously verified HEAD `{second_head[:12]}`" in how2
     assert f"Files changed since the previously verified HEAD `{second_head[:12]}`" in how2
     tail = how2.split("Files changed since the previously verified HEAD", 1)[1]
     assert "+1 -0 measure_fix.js" in tail and "followup.js" not in tail
+    assert "measure_fix.js" in probe_diff and "followup.js" not in probe_diff
+
+    # Final full review (no review_head) always inspects the full base..HEAD diff.
+    oneshot_spec.saved("budget", oneshot={"built_head": third_head, "review_head": None})
+    s3 = specs.load("budget", oneshot.BRANCH)
+    with oneshot_review.seen_at(s3, oneshot_spec.store("budget")) as seen:
+        _, how3, _ = oneshot_review.frozen(s3, seen)
+        full_diff = oneshot_review.read_tools.diff_file(seen).read_text(encoding="utf-8")
+    assert "Incremental preliminary diff" not in how3
+    assert "followup.js" in full_diff and "measure_fix.js" in full_diff
 
 
 def test_cleanly_interrupted_review_auto_resumes_on_restart(reviewed):

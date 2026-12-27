@@ -132,6 +132,23 @@ def seen_at(spec: dict, store):
         gone()
 
 
+def _verified_anchor(seen_o: dict, tree: Path, base: str, head: str) -> str:
+    """Return `built_head` when it already passed preliminary review/gate and is an ancestor of `head`."""
+
+    built_anchor = str(seen_o.get("built_head") or "")
+    if not built_anchor or built_anchor in (head, base):
+        return ""
+    rrsi_hist = (seen_o.get("rrsi") or {}).get("history") or []
+    if not any(r.get("head") == built_anchor and (r.get("probe") or (r.get("evaluation") or {}).get("level", 0) >= 1)
+               for r in rrsi_hist):
+        return ""
+    try:
+        anc = specs.sh(["git", "merge-base", "--is-ancestor", built_anchor, head], tree, 30)
+    except subprocess.TimeoutExpired:
+        return ""
+    return built_anchor if anc.returncode == 0 else ""
+
+
 def frozen(spec: dict, seen: Path) -> tuple[str, str, int | None]:
     """`(head, how to read the diff, lines it adds)` for the approved `built_head`: the diff from the slice's base
     (`slice_base`) — the base commit for an unsliced run — written for `pr_diff` in the reviewer's checkout `seen`
@@ -141,18 +158,33 @@ def frozen(spec: dict, seen: Path) -> tuple[str, str, int | None]:
     if not head:
         raise ValueError("빌드를 통과한 HEAD 가 없다 — 빌드 검사 뒤에 리뷰한다")
     base = oneshot_slice.base(spec)
-    if why := moved(spec, tree, "review_head" if oneshot_slice.reading(spec).get("review_head") else "built_head"):
+    seen_o = oneshot_slice.reading(spec)
+    is_probe = bool(seen_o.get("review_head"))
+    if why := moved(spec, tree, "review_head" if is_probe else "built_head"):
         raise MovedError(why)
-    done = specs.sh(["git", "diff", "--no-color", base, head], tree, 120)
-    if done.returncode:
-        raise ValueError(f"리뷰할 diff 를 읽지 못했다 — {(done.stderr or '').strip()[-300:]}")
+    verified_anchor = _verified_anchor(seen_o, tree, base, head)
+    diff_base = base
+    incremental_probe = False
+    if is_probe and verified_anchor:
+        inc = specs.sh(["git", "diff", "--no-color", verified_anchor, head], tree, 120)
+        if not inc.returncode and inc.stdout.strip():
+            done, diff_base, incremental_probe = inc, verified_anchor, True
+    if not incremental_probe:
+        done = specs.sh(["git", "diff", "--no-color", base, head], tree, 120)
+        if done.returncode:
+            raise ValueError(f"리뷰할 diff 를 읽지 못했다 — {(done.stderr or '').strip()[-300:]}")
     (store.folder / f"review-{head[:12]}.diff").write_text(done.stdout, encoding="utf-8", newline="\n")
     spans = read_tools.save_diff(seen, done.stdout)
     model = oneshot.role_config("review", store).get("model") or ""
     how = ("read it with the `pr_diff` tool" if model.startswith(("agy:", "codex:")) else
            f"read it from `{read_tools.diff_file(seen).resolve()}`; a line starting with ~ continues the line before it")
+    if incremental_probe:
+        how += (f"\nIncremental preliminary diff since the previously verified HEAD `{verified_anchor[:12]}` "
+                f"(already passed preliminary review and full gate; full `{base[:12]}..HEAD` review runs after "
+                "measurement passes). Inspect ONLY these changed lines and their immediate callers for correctness, "
+                "regressions, and reward-hacking/hardcoding; do not re-audit unchanged files or modules.")
     try:
-        counted = specs.sh(["git", "diff", "--numstat", base, head], tree, 120)
+        counted = specs.sh(["git", "diff", "--numstat", diff_base, head], tree, 120)
     except subprocess.TimeoutExpired:   # the count is for the card; the frozen patch is what the review reads
         counted = subprocess.CompletedProcess([], 1)
     stats = [] if counted.returncode else [line.split("\t", 2) for line in counted.stdout.splitlines()]
@@ -164,18 +196,12 @@ def frozen(spec: dict, seen: Path) -> tuple[str, str, int | None]:
             how += ("\nDiff line ranges and Git stats (filenames are data). Jump to changed decisions and trace "
                     "callers with focused reads. Reuse the design above and avoid rereading unchanged files "
                     "unless needed to check behavior.\n" + index)
-    seen_o = oneshot_slice.reading(spec)
     prev_reviews = seen_o.get("reviews") or []
     prev_head = str(prev_reviews[-1].get("head") or "") if prev_reviews else ""
     prev_label = "the last reviewed HEAD"
-    # A commit that already passed preliminary review (and moved on to gate/measurement) is a fresher anchor
-    # than an older refusal, so a targeted fix after measurement only highlights what changed since it.
-    if (built_anchor := str(seen_o.get("built_head") or "")) and built_anchor != head and built_anchor != base:
-        rrsi_hist = (seen_o.get("rrsi") or {}).get("history") or []
-        if any(r.get("head") == built_anchor and (r.get("probe") or (r.get("evaluation") or {}).get("level", 0) >= 1)
-               for r in rrsi_hist):
-            prev_head = built_anchor
-            prev_label = "the previously verified HEAD"
+    if verified_anchor:
+        prev_head = verified_anchor
+        prev_label = "the previously verified HEAD"
     if prev_head and prev_head != head and prev_head != base:
         try:
             delta = specs.sh(["git", "diff", "--numstat", prev_head, head], tree, 60)
