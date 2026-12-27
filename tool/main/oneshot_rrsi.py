@@ -50,9 +50,18 @@ def junit_result(cases, suite):
 def _improved(history):
     if len(history) < 2:
         return False
-    before, after = [h.get("checks") or {} for h in history[-2:]]
-    return (bool(after) and before.get("cohort") == after["cohort"] and bool(after["red"])
-            and set(after["red"]) < set(before["red"]))
+    prev, curr = history[-2], history[-1]
+    before, after = prev.get("checks") or {}, curr.get("checks") or {}
+    if (bool(after) and before.get("cohort") == after["cohort"] and bool(after["red"])
+            and set(after["red"]) < set(before["red"])):
+        return True
+    ev_prev, ev_curr = prev.get("evaluation") or {}, curr.get("evaluation") or {}
+    if ev_prev.get("evidence") == "measure" and ev_curr.get("evidence") == "measure":
+        prev_failed, curr_failed = set(ev_prev.get("failed") or ()), set(ev_curr.get("failed") or ())
+        prev_scope = prev_failed | set(ev_prev.get("verified") or ())
+        curr_scope = curr_failed | set(ev_curr.get("verified") or ())
+        return bool(curr_scope) and prev_scope == curr_scope and bool(curr_failed) and curr_failed < prev_failed
+    return False
 
 
 def _criteria(o, stage, history):

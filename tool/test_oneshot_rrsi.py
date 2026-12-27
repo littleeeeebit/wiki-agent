@@ -188,3 +188,25 @@ def test_escalation_stop_with_stale_review_head_records_blocked_not_pending():
     o.update(search.complete(o, run, {"meta": {"tokens": {"in": 50, "out": 2}}}, 1.0))
     item = o["rrsi"]["history"][-1]
     assert item["verdict"] == "blocked" and item["head"] == ""
+
+
+def test_measure_strict_subset_improvement_keeps_method_without_stall_shift():
+    o = {"tests_head": "pins", "rrsi": {"history": [
+        {"scope": search.scope({"tests_head": "pins"}, "build"), "stage": "build", "round": 1,
+         "method": "boundary", "targets": ["m1", "m2"], "verdict": "rejected", "head": "h1",
+         "edits": [{"component": "boundary"}], "gain": 1,
+         "evaluation": {"level": 1, "evidence": "measure", "failed": ["m1", "m2", "m3"], "verified": ["m4"]}},
+        {"scope": search.scope({"tests_head": "pins"}, "build"), "stage": "build", "round": 2,
+         "method": "simplify", "targets": ["m1"], "verdict": "rejected", "head": "h2",
+         "edits": [{"component": "simplify"}], "gain": 0,
+         "evaluation": {"level": 1, "evidence": "measure", "failed": ["m3"], "verified": ["m1", "m2", "m4"]}},
+    ]}}
+    decision = search.plan(o, "build", "h2", 4)
+    assert decision["explore"] is False
+    assert decision["method"] == "simplify"
+    # Regression on an already-verified metric is not an improvement even if count matches.
+    o["rrsi"]["history"][-1]["evaluation"] = {
+        "level": 1, "evidence": "measure", "failed": ["m4"], "verified": ["m1", "m2", "m3"]
+    }
+    regressed = search.plan(o, "build", "h2", 4)
+    assert regressed["explore"] is True
