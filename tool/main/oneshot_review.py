@@ -189,6 +189,9 @@ def _extra_fix_design(spec: dict, design: dict, reqs: list[dict], ctx: dict) -> 
 def _review_part(spec: dict) -> tuple[dict, list[dict], dict]:
     design, reqs = oneshot_slice.part(spec)
     slice_ = oneshot_slice.current(spec)
+    if modules := oneshot_slice.revision_modules(spec["oneshot"]):
+        design, reqs = _extra_fix_design(spec, design, reqs, {"modules": modules, "calls": [], "requirements": []})
+        return design, reqs, {"revision_modules": modules}
     if not slice_.get("resume_slice"):
         return design, reqs, {}
     plan = None
@@ -214,7 +217,9 @@ def review_text(spec: dict, head: str, how: str, rules: dict | None = None) -> s
     design, reqs, fix_ctx = _review_part(spec)
     slice_ = oneshot_slice.current(spec)
     built = "core" if "modules" in o["design"] else "backend"
-    fix_note = ""
+    fix_note = ("The owner's revision changes dependencies across slices. Review these interfaces where "
+                "the draft touches them. Do not require delivery of future slices.\n\n"
+                if fix_ctx.get("revision_modules") else "")
     if fix_ctx.get("is_measure_fix"):
         details = [f"{label} {fix_ctx[key]}" for key, label in (
             ("metric_ids", "metrics"), ("chapter_ids", "chapters"), ("modules", "implicated modules")) if fix_ctx[key]]
@@ -250,7 +255,7 @@ def review_text(spec: dict, head: str, how: str, rules: dict | None = None) -> s
             f"`{oneshot_slice.base(spec)}` to HEAD: {how}.\n" + evidence + empty_diff_note
             + earlier_text(seen.get("reviews") or []) + answers_text(seen) + rulings_text(seen) + "\n"
             + ROUNDS_PROMPT.replace("{kinds}", ", ".join(kinds_of(o))) + rules_text(rules or {})
-            + oneshot_rrsi.evaluation_prompt(spec))
+            + oneshot_rrsi.evaluation_prompt(reqs))
 
 
 def answers_text(o: dict) -> str:

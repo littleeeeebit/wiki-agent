@@ -94,3 +94,17 @@ def test_preliminary_rejection_is_evidence_for_exploration_not_a_final_winner():
     o.update(search.update({"oneshot": o}, {"reviews": [{"head": "p", "verdict": "refuse"}]}))
     assert o["rrsi"]["history"][-1]["verdict"] == "rejected"
     assert search.plan(o, "build", "p", 3)["explore"]
+
+
+def test_imported_revision_includes_changed_interfaces_without_assigning_future_tests():
+    from main import oneshot_review as review
+    row = {"id": "F2", "modules": ["M1"], "requirements": ["R1"]}
+    o = {"active_slice": "F2", "fixes": [row], "revision": {"checkpoint": "a"},
+         "retold": [{"changed": ["M2", "T2"]}],
+         "design": {"modules": [{"id": "M1", "depends_on": ["R1"]}, {"id": "M2", "depends_on": ["R2"]}],
+                    "tests": [{"id": "T2", "depends_on": ["M2"]}]}}
+    spec = {"oneshot": o, "requirements": [{"id": "R1"}, {"id": "R2"}]}
+    before = oneshot_slice.part(spec)[0].get("tests", [])
+    design, reqs, _ = review._review_part(spec)
+    assert "M2" in {m["id"] for m in design["modules"]} and "R2" in search.evaluation_prompt(reqs)
+    assert design.get("tests", []) == before and row["modules"] == ["M1"]

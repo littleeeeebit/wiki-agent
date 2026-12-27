@@ -396,6 +396,9 @@ def scoped_turn(stage: str, o: dict, text: str, spec: dict | None = None, *,
                 "current decisions. Keep existing behaviour and every unrelated regression. Reuse working code "
                 "and existing libraries. No expected-answer shortcuts, prompt matching or fixture-specific branches. "
                 "Do not publish, push, merge or edit the original checkout.\n\n") + text
+        if modules := oneshot_slice.revision_modules(o):
+            text = (f"Changed module contracts in docs/design/core.json: {', '.join(modules)}. Check the "
+                    "affected interfaces of the imported diff. This does not assign future slices.\n" + text)
         if stage == "tests" and (prep := o.get("review_prep")):
             text = ("The contract and runner are frozen. The server authorized production repair "
                     "for these failures: " + ", ".join(prep["failed"]) + ". Check the latest report "

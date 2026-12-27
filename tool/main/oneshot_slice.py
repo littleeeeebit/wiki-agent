@@ -481,6 +481,14 @@ def part(spec: dict) -> tuple[dict, list[dict]]:
     return _only(design, items | resting), [r for r in reqs if r["id"] in needs]
 
 
+def revision_modules(o: dict) -> list[str]:
+    """Changed dependencies of an imported draft, for context only. Test assignments stay unchanged."""
+    if not o.get("revision"):
+        return []
+    changed = set((o.get("retold") or [{}])[-1].get("changed") or [])
+    return [m["id"] for m in (o.get("design") or {}).get("modules") or [] if m.get("id") in changed]
+
+
 def owns(o: dict) -> set[str] | None:
     """The ids of the active slice's part, read off the run's `oneshot` record alone (a turn's text has no
     requirements list): its modules, its requirements, what they reach and the items resting on them. `None` when

@@ -248,13 +248,13 @@ def release_problem(spec, row):
     return ""
 
 
-def evaluation_prompt(spec):
+def evaluation_prompt(requirements):
     """Give the independent reviewer the current task's criteria without revealing a preferred winner."""
-    row = oneshot_slice.current(spec)
-    ids = row.get("requirements") if row else [r["id"] for r in spec.get("requirements", [])]
+    ids = [r["id"] for r in requirements if r.get("id")]
     return ("\nGround the review in the owner's outcomes " + ", ".join(ids or []) +
             ". Derive observable success and failure cases from each relevant postcondition. Use the diff and "
-            "current runtime evidence independently of the worker's claims. Look for a counterexample outside "
+            "current runtime evidence independently of the worker's claims. Distinguish simulated tests from "
+            "real use, and unmeasured outcomes from observed failures. Look for a counterexample outside "
             "the examples shown, including changed inputs, repeated use and adverse conditions where relevant. "
             "Inspect for leakage, canned answers, narrowed coverage or proxies hiding a regression. Do not "
             "average a hard failure away. For subjective qualities cite concrete user-visible evidence, "
