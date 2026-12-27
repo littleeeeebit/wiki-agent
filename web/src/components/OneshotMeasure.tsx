@@ -475,16 +475,31 @@ function Conflicts({ repo, view, busy, act }: { repo: string; view: SpecView; bu
   const ready = conflicts.every((c) => picked[c.key]?.keep && (picked[c.key]?.keep !== 'owner' || picked[c.key]?.note.trim()))
   const set = (key: string, part: { keep?: Keep; note?: string }) =>
     setPicked((p) => ({ ...p, [key]: { note: p[key]?.note ?? '', keep: p[key]?.keep, ...part } }))
+  const arbitrating = view.working === 'arbiter'
   return (
     <div className={PAD}>
       <header className="flex flex-col gap-1">
-        <h1 className="text-xl font-semibold">주인 결정</h1>
-        <p className="text-muted-foreground">빌더와 리뷰가 같은 곳에서 계속 맞선다. 양쪽 근거를 읽고 영역마다 하나를 고른다.</p>
+        <h1 className="text-xl font-semibold">{arbitrating ? '충돌 자동 중재 중' : '주인 결정'}</h1>
+        <p className="text-muted-foreground">
+          {arbitrating
+            ? '독립 중재 에이전트가 양쪽 근거·코드·RRSI 이력을 검토해 기술적 합의안을 찾고 있습니다. 제품 방향이나 요구사항 충돌만 주인에게 넘깁니다.'
+            : '빌더와 리뷰가 같은 곳에서 계속 맞선다. 양쪽 근거를 읽고 영역마다 하나를 고른다.'}
+        </p>
       </header>
       {conflicts.map((c) => (
         <article key={c.key} className={BOX}>
           <h2 className="text-[15px] font-semibold">{c.area}</h2>
           <p className="text-muted-foreground">{WHY[c.why]}</p>
+          {c.arbiter_note && (
+            <p className="rounded-md border border-border bg-secondary/40 px-3 py-2 text-sm">
+              <span className="font-medium">자동 중재 분석: </span>{c.arbiter_note}
+            </p>
+          )}
+          {c.arbiter_error && (
+            <p className="rounded-md border border-destructive/40 bg-destructive/10 px-3 py-2 text-sm text-destructive">
+              자동 중재를 마치지 못해 주인 결정으로 넘겼습니다: {c.arbiter_error}
+            </p>
+          )}
           <div className="grid grid-cols-2 gap-3 max-[900px]:grid-cols-1">
             <div className="flex flex-col gap-2">
               <h3 className="font-medium">리뷰어가 본 것</h3>
@@ -520,7 +535,7 @@ function Conflicts({ repo, view, busy, act }: { repo: string; view: SpecView; bu
           </fieldset>
         </article>
       ))}
-      <Btn tone="wait" className="self-start" disabled={busy || !ready || !conflicts.length}
+      <Btn tone="wait" className="self-start" disabled={busy || arbitrating || !ready || !conflicts.length}
         onClick={() => void act(() => api.rule(repo, head, Object.fromEntries(conflicts.map((c) => [c.key, {
           keep: picked[c.key]!.keep!, note: picked[c.key]?.note ?? '' }]))))}>결정 보내기</Btn>
     </div>

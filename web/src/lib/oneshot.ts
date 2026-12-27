@@ -259,6 +259,7 @@ export type Conflict = {
   key: string; area: string; why: 'replaced' | 'answered'
   findings: { location: string; severity: string; reason: string; evidence?: string; breaks?: string[] }[]
   answers: { round: number; location: string; evidence: string; test: string; breaks: string[] }[]
+  arbiter_note?: string; arbiter_error?: string
 }
 export type Keep = 'review' | 'build' | 'owner'
 /** The turn running now (`oneshot.turned`, `oneshot_build.send`): a work turn carries `turn`. */
@@ -389,7 +390,8 @@ export type SpecView = SpecSummary & {
     r1?: Gate; r2?: Gate; r3?: Gate; front?: { tokens: { palettes: Palette[] } }; phone?: PhoneRound; pc?: PcRound
     owed?: { id: string; kind: string; source?: string; requirement: string; check: string }[]
     reading?: Record<string, { round: number; seconds: number | null; opened: string[]; edited: string[] }[]>
-    conflicts?: Conflict[] | null; rulings?: Record<string, { area: string; keep: Keep; note: string; round: number }>
+    conflicts?: Conflict[] | null
+  rulings?: Record<string, { area: string; keep: Keep; note: string; round: number; by?: 'arbiter' | 'owner'; verification?: string[]; alternatives?: string[] }>
   }
   measure?: MeasureView
   requirements?: { id: string; text: string; status: string; kinds?: string[] }[]
