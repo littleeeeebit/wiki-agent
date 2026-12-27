@@ -299,9 +299,13 @@ def answers_text(o: dict) -> str:
 
 
 def rulings_text(o: dict) -> str:
-    lines = [f"- `{r.get('area') or a}`: {KEEPS[r['keep']]}"
-             + (f" — {r['note']}" if r.get("note") else "")
-             for a, r in (o.get("rulings") or {}).items()]
+    lines = []
+    for a, r in (o.get("rulings") or {}).items():
+        prefix = "[자동 중재] " if r.get("by") == "arbiter" else ""
+        line = f"- `{r.get('area') or a}`: {prefix}{KEEPS[r['keep']]}" + (f" — {r['note']}" if r.get("note") else "")
+        if checks := r.get("verification"):
+            line += " (검증 조건: " + "; ".join(checks) + ")"
+        lines.append(line)
     lines.extend(f"- `{r['area']}`: keep only the `fake` in `{path}` — {r['note']}"
                  for files in (o.get("fake_rulings") or {}).values() for path, r in files.items())
     if not lines:
@@ -808,7 +812,13 @@ def decided(repo: str, store, spec: dict, found: dict):
             })
         return None
     refused = int(o.get("refused") or 0) + 1
-    if conflicts := conflicted(o, found):   # a decision only the owner can make: no build turn, no round counted
+    if conflicts := conflicted(o, found):   # route technical deadlocks to the arbiter before interrupting the owner
+        from . import oneshot_arbiter
+        if oneshot_arbiter.eligible(o, conflicts):
+            oneshot_spec.saved(repo, oneshot={"stage": "conflict", "reviews": reviews, "refused": refused - 1,
+                                              "conflicts": conflicts, "attempts": 0, "working": "arbiter",
+                                              "later": later_of(o, found)})
+            return lambda: oneshot_arbiter.begin(repo) or True
         oneshot_spec.saved(repo, oneshot={"stage": "conflict", "reviews": reviews, "refused": refused - 1,
                                           "conflicts": conflicts, "attempts": 0, "working": None,
                                           "later": later_of(o, found)})
@@ -887,7 +897,7 @@ def conflicted(o: dict, found: dict) -> list[dict]:
     unresolved = blocking(found, o)
     for f in unresolved:
         a = area_of(f)
-        if not a or a in rulings or any(c["key"] == a for c in out):
+        if not a or (a in rulings and rulings[a].get("by") != "arbiter") or any(c["key"] == a for c in out):
             continue
         rounds = {x["round"] for x in answers if area_of(x) == a and x.get("breaks")}
         why = "replaced" if a in replaced else "answered" if len(rounds) >= 2 else ""
@@ -1100,7 +1110,7 @@ def _rule(repo: str, body: Rulings) -> dict:
                 raise HTTPException(400, f"`{c['area']}` 를 직접 정하려면 어떻게 할지 적는다")
             if len(note) > MAX_NOTE:
                 raise HTTPException(400, f"`{c['area']}` 의 글은 {MAX_NOTE}자까지다")
-            rulings[c["key"]] = {"area": c["area"], "keep": keep, "note": note, "round": len(reviews)}
+            rulings[c["key"]] = {"area": c["area"], "keep": keep, "note": note, "round": len(reviews), "by": "owner"}
         # One write: the rulings, the cleared board and the next stage, so no stop in between leaves an empty board.
         o, last = {**o, "rulings": rulings}, reviews[-1]
         left = blocking(last, o)

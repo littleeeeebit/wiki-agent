@@ -162,6 +162,16 @@ def context(o, decision):
     guide = TEST_METHODS[decision["method"]] if decision["stage"] == "tests" else METHODS[decision["method"]]
     integrity = ("Never weaken contract assertions, delete existing checks, or accept UNKNOWN/error fallbacks "
                  "on happy paths to make a test pass. ") if decision["stage"] == "tests" else ""
+    arbiter_notes = []
+    for r in (o.get("rulings") or {}).values():
+        if r.get("by") != "arbiter":
+            continue
+        alts = r.get("alternatives") or []
+        checks = r.get("verification") or []
+        if checks:
+            arbiter_notes.append(f"Arbiter verification for `{r.get('area')}`: " + "; ".join(checks[:3]) + ".")
+        if decision["explore"] and alts:
+            arbiter_notes.append(f"Arbiter alternative hypotheses for `{r.get('area')}`: " + " | ".join(alts[:2]) + ".")
     return ("\nOneShot experiment. " + guide + " " + integrity
             + f"Priorities {decision['targets']}. At most {decision['budget']} independent changes in this "
               "candidate. This is a limit, never a request to invent new work. If the candidate already "
@@ -170,6 +180,7 @@ def context(o, decision):
             + (f"Compare to verified {decision['incumbent']}. " if decision["incumbent"] else "")
             + ("Test a different cause. Do not repeat failed experiments. " if decision["explore"] else "")
             + (f"Test removal of superseded work from {decision['prune']}. " if decision["prune"] else "")
+            + (" ".join(arbiter_notes) + " " if arbiter_notes else "")
             + "Use focused reads of relevant symbols and short test diagnostics. Reuse known evidence "
               "for unchanged files. Read required documents fully, paging large ones. Search externally "
               "only for missing evidence. Never repeat verified calls or unconditionally rerun the full gate."

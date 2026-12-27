@@ -836,7 +836,7 @@ def recover() -> list[tuple[str, str]]:
         if o:
             row = oneshot_slice.current({"oneshot": o}) or o
             stop = row.get("stopped") or {}
-            if stop.get("continue_scope") or stop.get("continue_review"):
+            if stop.get("continue_scope") or stop.get("continue_review") or stop.get("continue_arbiter"):
                 pending.append((folder.name, o.get("active_slice") or ""))
     return pending
 
@@ -858,6 +858,14 @@ def continue_interrupted(repo: str, sid: str) -> None:
             if not target or stop.get("continue_review") != target:
                 return
             resume_run(repo, None, spec, automatic=True)
+            return
+        if stage == "conflict" and stop.get("continue_arbiter"):
+            target = o.get("review_head") or o.get("built_head") or ""
+            if not target or stop.get("continue_arbiter") != target or not o.get("conflicts"):
+                return
+            from . import oneshot_arbiter
+            saved(repo, oneshot={"stopped": None, "working": "arbiter"})
+            oneshot_arbiter.begin(repo)
             return
         if (stage not in ("tests", "build")
                 or stop.get("continue_scope") != rrsi.scope(o, stage)

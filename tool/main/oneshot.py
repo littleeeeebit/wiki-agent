@@ -68,7 +68,8 @@ _workers: dict[str, threading.Thread] = {}
 ROLES: dict = {}   # a role whose model is not `next`'s, as its module registers it: `{role: () -> {model, effort}}`
 # Which of the models the owner picks at the start, and may change on a stopped run (plan 21), a role's turns run on.
 GROUPS = {"intake": "spec", "profile": "spec", "spec": "spec", "design": "spec", "split": "spec", "frontend": "spec",
-          "build": "build", "review": "review", "critic": "critic", "research": "research", "watch": "evaluator"}
+          "build": "build", "review": "review", "critic": "critic", "research": "research",
+          "watch": "evaluator", "arbiter": "evaluator"}
 ROLES["watch"] = lambda: {"model": "gemini:gemini-4-hydrogen", "effort": "medium"}
 ASTRA = "codex:gpt-6.3-astra"
 
@@ -200,6 +201,8 @@ def role_config(role: str = "", store: Store | None = None) -> dict:
     chosen = models.get(GROUPS.get(role, ""))
     if chosen and (chosen["model"] or role not in ROLES):
         return dict(chosen)
+    if role == "arbiter" and (models.get("spec") or {}).get("model"):
+        return dict(models["spec"])
     if role == "watch" and any((models.get(k) or {}).get("model") == ASTRA for k in ("build", "spec")):
         return {"model": ASTRA, "effort": (chosen or {}).get("effort") or "medium"}
     if chosen:
@@ -530,10 +533,10 @@ def turned(rid: str | Store, role: str, system: str, text: str, name: str, check
                 return cut_short(store, role, name, text, files.get("streamed") or files["final"], exc, hide)
             if runtime.stopping.is_set():
                 extra = {}
-                if role == "review":
+                if role in ("review", "arbiter"):
                     cur = store.get()
                     if rev_head := (cur.get("review_head") or cur.get("built_head") or cur.get("head")):
-                        extra["continue_review"] = rev_head
+                        extra["continue_review" if role == "review" else "continue_arbiter"] = rev_head
                 store.stop("restart", "서버가 꺼지는 중이라 멈췄다", **extra)
             else:   # a lost provider is its own stop (plan 21c)
                 store.stop(detail=masked(f"모델 턴이 실패했다 — {exc}", hide) + where_kept, **oneshot_lost.reason(str(exc)))
