@@ -464,3 +464,11 @@ def test_review_cited_non_planned_unit_test_unlocks_for_edit_only_and_keeps_plan
     assert "UnitBoundaryTest.py" in review.fixing({"oneshot": {**o, "gate": "pytest", "design": {"tests": []},
                                                                 "shape": "python", "profile": {}},
                                                    "repo": "app"}, o["reviews"][0])
+
+    # After preliminary review approves the fix and transitions to `fix="verify"` (full gate replay),
+    # the review-cited non-planned unit test update stays valid without failing `pinned()`.
+    after_prelim = {**o, "fix": "verify", "pending_review_findings": None, "review_head": "newhead",
+                    "reviews": [*o["reviews"], {"verdict": "approve", "head": "newhead", "findings": []}]}
+    assert pins.review_cited_unit_tests(after_prelim) == {"tests/UnitBoundaryTest.py"}
+    assert pins.review_cited_unit_tests(after_prelim, active_only=True) == set()
+    assert pins.pinned(tmp_path, after_prelim) == ""

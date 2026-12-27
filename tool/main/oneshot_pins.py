@@ -34,25 +34,34 @@ def _case_matches_file(case_file: str, contract_path: str, runner_root: str) -> 
     return cp.endswith("/" + cf)
 
 
-def review_cited_unit_tests(o: dict) -> set[str]:
-    """Non-planned unit tests in `contract` explicitly cited by the active blocking independent review.
+def review_cited_unit_tests(o: dict, *, active_only: bool = False) -> set[str]:
+    """Non-planned unit tests in `contract` explicitly cited by blocking independent review findings.
 
+    When `active_only` is True, inspects only the currently active review-fix findings (for build prompts).
+    Otherwise scans all blocking refusals in this slice's `reviews` so a review-approved update stays valid
+    across preliminary approval -> `verify_head` full-gate verification and subsequent repair rounds.
     Never unlocks `runner_config`, files owning planned `cases`, or contracts belonging to merged slices.
     """
-    if o.get("fix") != "review":
-        return set()
     reviews = o.get("reviews") or []
     findings: list[dict] = []
-    if (pending := o.get("pending_review_findings") or {}) and pending.get("head") and pending.get("indices"):
-        ref = next((r for r in reversed(reviews) if r.get("verdict") == "refuse" and r.get("head") == pending["head"]), None)
-        if ref:
-            raw = ref.get("findings") or []
-            findings = [raw[i] for i in pending["indices"] if 0 <= i < len(raw)]
+    if active_only:
+        if o.get("fix") != "review":
+            return set()
+        if (pending := o.get("pending_review_findings") or {}) and pending.get("head") and pending.get("indices"):
+            ref = next((r for r in reversed(reviews) if r.get("verdict") == "refuse" and r.get("head") == pending["head"]), None)
+            if ref:
+                raw = ref.get("findings") or []
+                findings = [raw[i] for i in pending["indices"] if 0 <= i < len(raw)]
+        else:
+            target = o.get("review_head") or o.get("built_head")
+            ref = next((r for r in reversed(reviews) if r.get("verdict") == "refuse" and r.get("head") == target), None)
+            if ref:
+                findings = [f for f in (ref.get("findings") or []) if f.get("severity") in ("P0", "P1")]
     else:
-        target = o.get("review_head") or o.get("built_head")
-        ref = next((r for r in reversed(reviews) if r.get("verdict") == "refuse" and r.get("head") == target), None)
-        if ref:
-            findings = [f for f in (ref.get("findings") or []) if f.get("severity") in ("P0", "P1")]
+        for ref in reviews:
+            if ref.get("verdict") != "refuse":
+                continue
+            findings.extend(f for f in (ref.get("findings") or []) if f.get("severity") in ("P0", "P1"))
     if not findings:
         return set()
     _, names = pinning(o)

@@ -236,7 +236,14 @@ def update(spec, fields):
         review = (fields.get("reviews") or [{}])[-1]
         if (review.get("head") == quick == trial["head"] and review.get("verdict") == "refuse"
                 and trial["verdict"] == "pending" and trial["scope"] == key):
-            history[-1] = {**trial, "verdict": "rejected", "evaluation": {"level": 0, "evidence": "review"}}
+            findings = review.get("findings") or []
+            failed = list(dict.fromkeys(
+                anchor for f in findings if f.get("severity") in ("P0", "P1")
+                for anchor in (f.get("breaks") or []) if isinstance(anchor, str)
+            ))
+            issue = digest([(f.get("severity"), f.get("location")) for f in findings])[:12] if findings else ""
+            history[-1] = {**trial, "verdict": "rejected", "issue": issue,
+                           "evaluation": {"level": 0, "evidence": "review", "failed": failed}}
             return {"rrsi": {**state, "history": history, "selected": ""}}
         return {}
     if not head:

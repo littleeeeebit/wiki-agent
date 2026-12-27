@@ -126,8 +126,13 @@ def test_provisional_review_and_server_replay_charge_one_candidate_and_only_appr
 def test_preliminary_rejection_is_evidence_for_exploration_not_a_final_winner():
     o = {"tests_head": "pins"}
     trial(o, "p", review_only=True)
-    o.update(search.update({"oneshot": o}, {"reviews": [{"head": "p", "verdict": "refuse"}]}))
-    assert o["rrsi"]["history"][-1]["verdict"] == "rejected"
+    o.update(search.update({"oneshot": o}, {"reviews": [{
+        "head": "p", "verdict": "refuse",
+        "findings": [{"severity": "P1", "location": "core/Router.kt:12", "breaks": ["R16"]}],
+    }]}))
+    last = o["rrsi"]["history"][-1]
+    assert last["verdict"] == "rejected"
+    assert last["issue"] and last["evaluation"]["failed"] == ["R16"]
     assert search.plan(o, "build", "p", 3)["explore"]
 
 

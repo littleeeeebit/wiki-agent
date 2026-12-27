@@ -929,7 +929,7 @@ def fixing(spec: dict, found: dict) -> str:
     o = spec["oneshot"]
     # Those waiting for a device or a later build, and those the owner ruled for the builder, ask nothing now.
     serious = blocking(found, o)
-    unlocked = sorted(oneshot_pins.review_cited_unit_tests(o))
+    unlocked = sorted(oneshot_pins.review_cited_unit_tests(o, active_only=True))
     unit_note = (
         "The blocking review cites non-planned unit test file(s) relying on the defective behavior; "
         "you may update only those file(s) to match the fixed contract without deleting them "
