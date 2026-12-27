@@ -347,7 +347,13 @@ def _fix_measure_prompt(spec: dict | None, o: dict) -> str:
 def scoped_turn(stage: str, o: dict, text: str, spec: dict | None = None, *,
                 chat=None, already_has_omm: bool = False) -> str:
     slice_obj = oneshot_slice.current(spec) if spec else None
-    if o.get("resume_slice"):
+    if revision := o.get("revision"):
+        text = (f"Owner-requested revision of delivered slices {revision['slices']}. The entire local draft "
+                f"on top of {revision['base']} is an unverified input. Inspect the whole diff and the owner's "
+                "current decisions. Keep existing behaviour and every unrelated regression. Reuse working code "
+                "and existing libraries. No expected-answer shortcuts, prompt matching or fixture-specific branches. "
+                "Do not publish, push, merge or edit the original checkout.\n\n") + text
+    elif o.get("resume_slice"):
         if stage == "tests" and o.get("unlocked_contracts"):
             unlocked = ", ".join(f"`{p}`" for p in o["unlocked_contracts"])
             kept = ", ".join(f"`{p}`" for p in o.get("contract") or [])
@@ -722,7 +728,16 @@ def tests_text(spec: dict) -> str:
         text = oneshot_fake.tests_prompt(fake_fix) + text
     if handoff := spec.get("maintenance_handoff"):
         text += "\n\nMaintenance handoff for this tests turn:\n" + handoff
-    if spec["oneshot"].get("rescue") and (s := oneshot_slice.current(spec)):
+    if spec["oneshot"].get("revision"):
+        text += ("\nValidate the supplied implementation against the changed design and every assigned test ID. "
+                 "It is already implemented. Do not restore withdrawn services or historic contract files. "
+                 "Re-pin all assigned contracts and configuration, including their support files. Preserve the "
+                 "full command and all unaffected tests. Before executing ANY command that runs the project, "
+                 "remove prohibited sources and retired model choices also from imported files containing those "
+                 "references, including production. This is the only exception to tests-only edits. Leave those "
+                 "repairs uncommitted for the build. No other production changes until build. Tests may already pass. "
+                 f"Existing full command: {spec['oneshot']['runner']}.")
+    elif spec["oneshot"].get("rescue") and (s := oneshot_slice.current(spec)):
         text += _rescue_tests_guidance(spec, s)
     return owner().tests_told(spec["oneshot"], text.replace("{toolchain}", toolchain_text(spec)) if kind == "android"
                               else text) + evidence_contract(spec["oneshot"]) + oneshot_owner_data.resources_text(spec)
@@ -1528,10 +1543,10 @@ def _tested_anchor(path: Path, spec: dict, o: dict) -> tuple[str, str]:
     s = oneshot_slice.current(spec)
     first = next((x.get("id") for x in o.get("slices") or [] if isinstance(x, dict)), "")
     if s and (s.get("id") != first or o.get("rescue")) and s.get("slice_base"):
-        anchor = s["slice_base"]
+        anchor = (s.get("revision") or {}).get("checkpoint") or s["slice_base"]
         # A rescued monolith's design is on another branch. A later rewrite belongs to this slice.
-        if dh and dh != (o.get("rescue") or {}).get("design_head") and dh != s["slice_base"] and not specs.sh(
-            ["git", "merge-base", "--is-ancestor", s["slice_base"], dh], path
+        if dh and dh != (o.get("rescue") or {}).get("design_head") and dh != anchor and not specs.sh(
+            ["git", "merge-base", "--is-ancestor", anchor, dh], path
         ).returncode:
             anchor = dh
     label = "승인된 설계 커밋" if anchor == dh else "조각 기반 커밋"
@@ -1698,6 +1713,8 @@ def tested(path: Path, run, spec: dict, final: str = "") -> str:
     else:
         runner = declared(path, final, shape(o), tools(o), allow_empty_contract=not planned(spec))
     check_assignment(spec, runner)
+    if o.get("revision"):
+        _revision_edits(path, o, moved, runner, base)
     gate = o["gate"] if fixture_from else " && ".join([runner["command"].replace("{report}", REPORT), *runner["after"]])
     _check_upgrade(path, o, runner, gate, moved)
     again = repin or _restored_premerged_base(path, spec, anchor, moved, runner)
@@ -1740,11 +1757,30 @@ def tested(path: Path, run, spec: dict, final: str = "") -> str:
     return ""
 
 
+def _revision_edits(path, o, moved, runner, base):
+    # A retired source in the imported production code would prevent even the first contract run.
+    # Allow only those files to be cleaned first. tested() commits only the pins, never this repair.
+    for name in set(moved) - set(runner["contract"] + runner["config"]):
+        old = specs.sh(["git", "show", f"{base}:{name}"], path, 30)
+        if old.returncode or not exclusions.hit(exclusions.restricted(o), name + "\n" + old.stdout):
+            raise ProtocolRefusal("검사 단계에서는 계약과 기존 제외 대상만 고칠 수 있습니다 — " + name)
+
+
 def check_assignment(spec, runner):
     s = oneshot_slice.current(spec)
     if not s:
         return
     pins = set(runner["contract"] + runner["config"])
+    if s.get("revision"):
+        o = spec["oneshot"]
+        if runner["command"] != o["runner"] or runner["root"] != o.get("runner_root", ""):
+            raise ProtocolRefusal("기존 전체 검사 명령과 실행 위치를 유지하세요.")
+        if missing := set(s["tests"]) - {t["id"] for t in planned(spec)}:
+            raise ProtocolRefusal("이전 검사 ID의 범위를 보존하세요 — " + ", ".join(sorted(missing)))
+        tree = Path(spec["worktree"])
+        if lost := [p for p in set(s["contract"]) - pins if (tree / p).exists()]:
+            raise ProtocolRefusal("이전 계약 파일을 포함하세요 — " + ", ".join(sorted(lost)))
+        return
     if s.get("resume_slice"):
         if pins != set(s["contract"]):
             raise ValueError("수정 조각에서 다른 계약 파일을 고정할 수 없습니다")
@@ -2265,6 +2301,9 @@ def fix_turn(path, run, spec, stage, final):
     if pending := pending_fix(spec["repo"]):
         run.checked = True
         return pending
+    if s.get("revision"):
+        # The owner selected a full project revision. Use the normal contract and build checks below.
+        return None
     if s.get("resume_slice"):
         paths = (_real_changed(path, s["tests_head"]) if stage == "build" and s.get("tests_head")
                  else _fix_changes(path, spec, s))
@@ -2922,7 +2961,10 @@ def _gate(repo: str, spec: dict, s: dict, tree: Path) -> str:
         return why
     n, head = (s.get("pr") or {}).get("number"), s.get("head") or ""
     already_landed = _is_already_landed(s, tree)
-    if s.get("resume_slice"):
+    if s.get("revision"):
+        if why := pinned(tree, spec["oneshot"]):
+            return why
+    elif s.get("resume_slice"):
         try:
             check_scope(tree, spec, _fix_changes(tree, spec, s))
         except ValueError as exc:

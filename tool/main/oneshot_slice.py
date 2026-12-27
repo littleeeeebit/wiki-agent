@@ -407,7 +407,14 @@ def merged_parts(spec: dict) -> list[dict]:
     o = spec.get("oneshot") or {}
     fixes = [f for f in o.get("fixes") or []
              if isinstance(f, dict) and f.get("status") == "merged" and not is_no_change_merge(f)]
-    return [*merged(spec), *fixes]
+    parts = [*merged(spec), *fixes]
+    for revision in (f for f in fixes if f.get("revision")):
+        # A project revision re-pins the entire delivered suite. Never resurrect superseded names at screen entry.
+        covered = set(revision["revision"]["slices"])
+        parts = [s for s in parts if s["id"] not in covered and not (
+            s.get("slice") in covered and s["id"] != revision["id"] and
+            (s.get("merge") or {}).get("at", 0) <= revision["revision"]["ts"])]
+    return parts
 
 
 def merged_runner(spec: dict) -> dict | None:

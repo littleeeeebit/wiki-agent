@@ -96,7 +96,7 @@ def hit(names: list[str], text: str) -> str:
 def check(o: dict, value, where: str) -> None:
     if names := restricted(o):
         if name := hit(names, json.dumps(value, ensure_ascii=False, default=str)):
-            raise ValueError(f"프로젝트 전체 제외 규칙 위반 — {where}에 ‘{name}’이 남아 있습니다.")
+            raise ValueError(f"프로젝트 전체 제외 규칙 위반 — {where}에서 ‘{name}’ 발견")
 
 
 def design(o: dict, requirements: list, sheet: dict, glossary: list) -> None:
@@ -165,7 +165,7 @@ def scan(path: Path, names: list[str], listing: str, committed: bool = False) ->
         if not committed and not file.exists():
             continue
         if name := hit(names, rel):
-            raise ValueError(f"프로젝트 전체 제외 규칙 위반 — {rel}에 ‘{name}’이 남아 있습니다.")
+            raise ValueError(f"프로젝트 전체 제외 규칙 위반 — {rel}에서 ‘{name}’ 발견")
         with file.open("rb") as stream:
             start = stream.read(8192)
             if b"\0" in start and rel != ".wiki/blocked-hosts.json":
@@ -179,7 +179,7 @@ def scan(path: Path, names: list[str], listing: str, committed: bool = False) ->
                 continue
             raise ValueError("차단 호스트 파일에는 주인이 제외한 도메인만 적을 수 있습니다.")
         if name := hit(names, text):
-            raise ValueError(f"프로젝트 전체 제외 규칙 위반 — {rel}에 ‘{name}’이 남아 있습니다.")
+            raise ValueError(f"프로젝트 전체 제외 규칙 위반 — {rel}에서 ‘{name}’ 발견")
 
 
 def verify(path: Path, spec: dict, *, committed: bool = False) -> None:

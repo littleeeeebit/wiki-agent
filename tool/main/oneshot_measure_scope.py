@@ -271,7 +271,7 @@ def slice_episodes(spec: dict, plan: dict | None) -> list[dict]:
     if not episodes or not isinstance(plan, dict):
         return []
     active = oneshot_slice.current(spec)
-    if not active:
+    if not active or active.get("revision"):
         return episodes
     if active.get("resume_slice"):
         if (scoped := _fix_episodes(spec, plan, fix_measure_context(spec, plan))) is not None:
@@ -291,7 +291,7 @@ def slice_episodes(spec: dict, plan: dict | None) -> list[dict]:
 def metric_in_slice_scope(spec: dict, metric: dict, plan: dict | None = None) -> bool:
     """True when `metric` is judged for the active lane (False only when exclusively owned by future slices)."""
     active = oneshot_slice.current(spec)
-    if not active:
+    if not active or active.get("revision"):
         return True
     merged_ids = {s["id"] for s in oneshot_slice.merged(spec)}
     if active.get("resume_slice"):
@@ -325,7 +325,7 @@ def annotate_metrics(spec: dict | None, found: dict, plan: dict | None = None) -
 def inherited_fix_approval(spec: dict, plan: dict | None, record: dict) -> dict | None:
     """Inherit the target slice's owner approval when an automated-only measurement fix passes."""
     fix = oneshot_slice.current(spec)
-    if not fix.get("resume_slice"):
+    if not fix.get("resume_slice") or fix.get("revision"):
         return None
     if record.get("status") != "passed" or record.get("ear") or record.get("eye"):
         return None

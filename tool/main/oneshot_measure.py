@@ -351,7 +351,8 @@ def measure(repo: str, mode: str | None = None, chapter_id: str | None = None) -
             plan = planned(tree, spec, o["built_head"])   # the built HEAD's, as Start checked it: never the tree's
             if missing := [x["id"] for x in plan["inputs"] if not has(spec, x)]:
                 raise ValueError(f"아직 넣지 않은 입력이 있다: {', '.join(missing)}")
-            _ensure_published(repo, spec)
+            if not o.get("revision"):
+                _ensure_published(repo, spec)
         except ValueError as exc:
             store.stop("measure", str(exc))
             return None
@@ -1162,6 +1163,11 @@ def decide(repo: str, body: Decision) -> dict:
                 retire(spec, f"실측한 뒤 작업트리가 바뀌었다 — {why}")
                 then = repair(repo, {"moved": why}, "moved")
             elif body.approve:
+                if o.get("revision"):
+                    try:
+                        _ensure_published(repo, spec)
+                    except ValueError as exc:
+                        raise HTTPException(409, str(exc)) from exc
                 spec = to_review(repo, runs)
                 then = lambda: (noted_comment(repo, masked(commented(spec, runs[-1]), hide)),   # noqa: E731
                                 oneshot_review.begin(repo))

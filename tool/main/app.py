@@ -43,7 +43,7 @@ from . import architecture, channels, connect, improvements, loop, mobile, onesh
 from .runtime import server_owner
 from . import onboarding
 from . import (maintenance_intake, oneshot_budget, oneshot_chapters, oneshot_confirm, oneshot_dev_session, oneshot_dev_ui, oneshot_discard,
-               oneshot_fake_api, oneshot_measure, oneshot_pre_measure, oneshot_rescue, oneshot_review, oneshot_tell, oneshot_ui,
+               oneshot_fake_api, oneshot_measure, oneshot_pre_measure, oneshot_rescue, oneshot_revision, oneshot_review, oneshot_tell, oneshot_ui,
                orphan_links, repo_tools, system_resources, ui_improve, ui_roles, verify_main)
 from . import ui_adopt, ui_candidates, ui_compose, ui_hand, ui_live, ui_refine, ui_steps, ui_variants  # noqa: F401 — register routes
 
@@ -195,6 +195,7 @@ app.include_router(oneshot_discard.router)
 app.include_router(oneshot_android.router)
 app.include_router(oneshot_spec.router)
 app.include_router(oneshot_rescue.router)
+app.include_router(oneshot_revision.router)
 app.include_router(oneshot_needs.router)
 app.include_router(oneshot_review.router)
 app.include_router(oneshot_measure.router)

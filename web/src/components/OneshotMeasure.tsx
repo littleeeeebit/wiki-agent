@@ -155,7 +155,7 @@ function Measure({ repo, view, busy, act }: { repo: string; view: SpecView; busy
       </>}
       {current && current.status !== 'input' && <details open={waiting}>
         <summary className="cursor-pointer">{current.n}회차 결과 · {said(current)}</summary>
-        <Result repo={repo} run={current} busy={busy} act={act} prePending={prePending} /></details>}
+        <Result local={!!view.oneshot.revision} repo={repo} run={current} busy={busy} act={act} prePending={prePending} /></details>}
       {history.length > 0 && (
         <details className="text-muted-foreground">
           <summary>지난 실측 {history.length}회</summary>
@@ -387,7 +387,7 @@ const said = (r: MeasureRun) => (r.status === 'stage' ? `${r.chapter_id} 단독 
     : r.status === 'input' ? '넣은 값이 틀렸다고 함 — 주인에게 묻는다' : r.status === 'stale' ? '판정하지 않음'
       : r.mode === 'auto' ? '자동 실측 실패 — 빌드가 고친다' : '실패 — 빌드가 고친다') + (r.comment_error ? ` · ${r.comment_error}` : '')
 
-function Result({ repo, run, busy, act, prePending }: { repo: string; run: MeasureRun; busy: boolean; act: Act; prePending: boolean }) {
+function Result({ repo, run, busy, act, prePending, local }: { local: boolean; repo: string; run: MeasureRun; busy: boolean; act: Act; prePending: boolean }) {
   const [note, setNote] = useState('')
   const waiting = verdictDue(run)
   return (
@@ -447,7 +447,7 @@ function Result({ repo, run, busy, act, prePending }: { repo: string; run: Measu
           </label>
           <div className="flex flex-wrap gap-2">
             {prePending && <span className="text-wait">사전 측정 평가를 통과하면 승인할 수 있습니다.</span>}
-            <Btn tone="wait" disabled={busy || prePending} onClick={() => void act(() => api.measureDecide(repo, run, true, note))}>승인 — 리뷰로</Btn>
+            <Btn tone="wait" disabled={busy || prePending} onClick={() => void act(() => api.measureDecide(repo, run, true, note))}>{local ? '승인하고 PR 게시 후 리뷰' : '승인 — 리뷰로'}</Btn>
             <Btn tone="danger" disabled={busy || !note.trim()}
               onClick={() => void act(() => api.measureDecide(repo, run, false, note))}>거절 — 빌드가 고친다</Btn>
           </div>

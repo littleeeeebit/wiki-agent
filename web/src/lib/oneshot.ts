@@ -309,6 +309,9 @@ export type FakeReviewView = {
   has_other_findings: boolean; other_count: number; trapped_defects_count: number
 }
 export type Inspection = { open: boolean; attached_to_measurement: boolean; head: string | null; url: string | null }
+export type RevisionPreview = {
+  branch: string; digest: string; current: string; base: string; head: string; files: string[]; pending: string[]; slices: string[]
+}
 export type SpecView = SpecSummary & {
   exclusion_conflict?: string
   dev_lock?: { required: boolean; configured: boolean }
@@ -334,6 +337,7 @@ export type SpecView = SpecSummary & {
   lost?: Lost | null
   oneshot: {
     run?: string; slices?: Slice[]; screen?: { branch: string }
+    revision?: RevisionPreview & { checkpoint: string }
     source_exclusions?: { ts: number; terms: string[]; env?: string[] }[]
     fixes?: (Slice & { slice: string; resume_slice: string })[]
     auto_merge?: { run: string; r1_round?: number; rescue?: true }
@@ -480,6 +484,10 @@ export const api = {
     return answer(r)
   },
   say: (repo: string, text: string) => post(`${base(repo)}/say`, { text }).then(answer),
+  revision: (repo: string, branch: string) =>
+    get(`${base(repo)}/revision?branch=${encodeURIComponent(branch)}`, repo).then(r => json<RevisionPreview>(r, '변경 미리보기')),
+  integrate: (repo: string, plan: RevisionPreview, text: string) =>
+    post(`${base(repo)}/revision`, { branch: plan.branch, digest: plan.digest, text }, 'POST', repo).then(answer),
   exclude: (repo: string, run: string, terms: string[]) => post(`${base(repo)}/exclusions`, { run, terms }).then(answer),
   // The owner's words to the build agent mid-build (`oneshot_tell.tell`).
   // `asked`: the work-log questions the words answer, each with its options (`oneshot_tell.Asked`); `turn`: theirs.
@@ -601,7 +609,7 @@ export const STOP: Record<string, string> = {
   budget: '예상 비용 견적서 승인 필요',
   maintenance: '유지보수 또는 환경 확인이 필요합니다',
   disk: '디스크 여유 공간이 부족하거나 비정상적인 대용량 쓰기가 감지되어 멈췄다',
-  block: '모델 답을 쓸 수 없었다', restart: '서버가 다시 켜져 멈췄다', tests: '계약 테스트를 쓰지 못했다',
+  block: '진행이 멈췄습니다', restart: '서버가 다시 켜져 멈췄다', tests: '계약 테스트를 쓰지 못했다',
   gate: '빌드가 검사를 통과하지 못했다', review: '백엔드 리뷰가 라운드 상한까지 거절했다', critique: '화면 비평이 멈췄다',
   kind: '이 종류는 여기까지', rekind: '고른 종류로는 만들 수 없는 요구', toolchain: '쓰기로 한 도구가 이 PC 에 없다',
   measure: '실측이 멈췄다', 'measure-input': '실측에 넣은 값이 틀렸다', fake: '고정한 계약 테스트에 가짜가 있다',

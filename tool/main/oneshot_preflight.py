@@ -19,7 +19,7 @@ def future_modules(o):
     if ready is None and sid:
         fix = oneshot_slice.find({"oneshot": o}, sid)
         if fix.get("resume_slice"):
-            ready = avail.get(fix.get("slice"))
+            ready = set(fix["modules"]) if fix.get("revision") else avail.get(fix.get("slice"))
     if ready is None:
         return {}
     owners = {mid: row["id"] for row in rows for mid in row.get("modules", []) if mid not in ready}

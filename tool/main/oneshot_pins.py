@@ -30,7 +30,14 @@ def regression(spec: dict) -> list[list[str]]:
     """The pinned cases of every slice already merged to `main`, as `[classname, name, file]`: the ordinary
     regression checks a later slice's run reports and passes, never pins it may not touch."""
 
-    return oneshot_slice._union_cases(oneshot_slice.merged_parts(spec))
+    pins = oneshot_slice._union_cases(oneshot_slice.merged_parts(spec))
+    current = oneshot_slice.current(spec)
+    if revision := current.get("revision"):
+        # Only an explicitly replaced test name with the same ID gets a new identity. Check all others verbatim.
+        names = {test["id"]: test["test_name"] for test in spec["oneshot"]["design"]["tests"]}
+        changed = [name for tid, name in revision["tests"].items() if tid in names and names[tid] != name]
+        return [pin for pin in pins if not any(oneshot_slice.named(name, pin[1]) for name in changed)]
+    return pins
 
 
 def _ancestry_error(base: str, path: Path, cmd: list[str], done: subprocess.CompletedProcess) -> str:

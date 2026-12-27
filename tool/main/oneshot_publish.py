@@ -507,7 +507,8 @@ def publish(repo: str) -> None:
     head = oneshot_slice.reading(spec).get("built_head") or ""
     tree = Path(s.get("worktree") or spec["worktree"])
     pr = None
-    if not _already_landed(spec):
+    local = s.get("revision")
+    if not local and not _already_landed(spec):
         try:
             pr = published(repo)
         except ValueError as exc:
@@ -520,14 +521,14 @@ def publish(repo: str) -> None:
         if oneshot_spec.pause_worker(oneshot_spec.store(repo)):
             return
         spec = oneshot_spec.saved(repo, oneshot={"working": None})
-    label = _publish_label(s, pr)
+    label = "로컬 변경 · 실측 승인 후 게시" if local else _publish_label(s, pr)
     if (not oneshot_slice.verifying(spec) or zero_diff_fix_skips_measure(spec, tree, head)
             or _try_reuse_measurement(repo, spec, tree, head)):
         oneshot_spec.saved(repo, oneshot={"stage": "review", "working": None, "stopped": None})
         oneshot_spec.ENTRIES.get("review", lambda r: None)(repo)   # `oneshot_review.begin`, registered there
         work.notice(f"{label} · 리뷰를 시작한다", f"{repo} · 게이트와 스모크 또는 기존 승인 기록으로 확인한다")
         return
-    if pr is None and not zero_diff_fix(spec, tree, head):
+    if not local and pr is None and not zero_diff_fix(spec, tree, head):
         oneshot_spec.store(repo).stop("measure", "실측이 필요한데 변경 사항이 없어 PR 을 만들 수 없다")
         return
     from . import oneshot_measure   # it imports this module

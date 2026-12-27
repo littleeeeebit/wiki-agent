@@ -13,7 +13,7 @@ import { Calls, Leaked, Needs } from '@/components/OneshotNeeds'
 import { PcApprove, PcResults } from '@/components/OneshotPc'
 import { sliceProgress, Tell, TELLS, Track } from '@/components/OneshotTrack'
 import { OneshotUiPanel } from '@/components/UiImprove'
-import type { Answered, RescueOptions, RescuePreview, SlicePlan } from '@/lib/oneshot'
+import type { Answered, RescueOptions, RescuePreview, RevisionPreview, SlicePlan } from '@/lib/oneshot'
 import { api, owns, STOP, type Brief, type Decision, type Gate, type Handset, type Palette,
   type PhoneRound, type RunSummary, type SpecView, type Talk, type Tool, kindLabel,
   ownedNotice, toolText,
@@ -25,6 +25,45 @@ import { cn } from '@/lib/utils'
 
 /** The stage's title, badge and hint, which the window hands down and the layout puts at its top-left. */
 export const Lead = createContext<ReactNode>(null)
+
+function Revision({ view, busy, act }: {
+  view: SpecView; busy: boolean; act: (fn: () => Promise<SpecView>) => Promise<boolean>
+}) {
+  const [branch, setBranch] = useState('')
+  const [plan, setPlan] = useState<RevisionPreview>()
+  const [loading, setLoading] = useState(false)
+  const [error, setError] = useState('')
+  const [text, setText] = useState('')
+  const preview = async () => {
+    setLoading(true)
+    setError('')
+    setPlan(undefined)
+    try { setPlan(await api.revision(view.repo, branch.trim())) }
+    catch (e) { setError(e instanceof Error ? e.message : String(e)) }
+    finally { setLoading(false) }
+  }
+  return <details className="shrink-0 px-10 pt-3 text-sm max-[1500px]:px-7 max-[560px]:px-4">
+    <summary className="cursor-pointer">기존 작업트리 변경을 원샷에 통합</summary>
+    <div className="mt-2 flex max-w-3xl flex-col gap-2">
+      <p>현재 빌드에서 이어진 브랜치를 선택하세요. 전체 변경을 새 조각에서 확인합니다. 원본 작업트리와 이전 PR은 그대로 남습니다.</p>
+      <div className="flex gap-2">
+        <input aria-label="통합할 브랜치" className="min-w-0 grow rounded-md border border-border bg-background px-3 py-2"
+          disabled={busy || loading} value={branch} onChange={e => { setBranch(e.target.value); setPlan(undefined); setError('') }} />
+        <Btn disabled={busy || loading || !branch.trim()} onClick={() => void preview()}>{loading ? '확인 중…' : '변경 미리보기'}</Btn>
+      </div>
+      {error && <p role="alert" className="text-destructive">{error}</p>}
+      {plan && <>
+        <details><summary className="cursor-pointer">{plan.current} · {plan.base.slice(0, 8)} → {plan.head.slice(0, 8)} · 변경 파일 {plan.files.length}개 · 미커밋 {plan.pending.length}개</summary>
+          <ul className="max-h-48 overflow-auto break-all">{plan.files.map(f => <li key={f}>{plan.pending.includes(f) && '미커밋 · '}{f}</li>)}</ul>
+        </details>
+        <p>이미 구현한 조각({plan.slices.join(', ')})의 설계와 계약을 다시 확인하고 전체 실측을 진행합니다. 실측 승인 전에는 게시하지 않으며 자동 병합은 꺼집니다.</p>
+        <textarea aria-label="통합 목적과 요구사항" placeholder="유지할 동작과 변경할 요구사항을 적어 주세요." rows={4} maxLength={4000}
+          disabled={busy} className="rounded-md border border-border bg-background px-3 py-2" value={text} onChange={e => setText(e.target.value)} />
+        <Btn tone="primary" disabled={busy || !text.trim()} onClick={() => void act(() => api.integrate(view.repo, plan, text.trim()))}>새 조각으로 통합하고 원샷 시작</Btn>
+      </>}
+    </div>
+  </details>
+}
 
 function SourceExclusions({ view, busy, save }: {
   view: SpecView; busy: boolean; save: (names: string[]) => Promise<boolean>
@@ -461,6 +500,11 @@ export function OneshotSpec({ repo, onView }: { repo: string; onView?: (view: Sp
   const needs = <>
     {o.run && !working && view.stage !== 'done' && <SourceExclusions key={o.run} view={view} busy={busy}
       save={names => act(() => api.exclude(repo, o.run!, names))} />}
+    {o.revision && <p className="shrink-0 px-10 pt-3 text-sm max-[1500px]:px-7 max-[560px]:px-4">
+      {o.revision.branch} · {o.revision.files.length}개 변경 · {o.revision.checkpoint.slice(0, 8)}에서 시작 · 실측 승인 후 게시 · 수동 병합
+    </p>}
+    {!!o.slices?.length && !o.screen && view.stopped && view.active_slice && !working && !view.stop_policy?.decision_required &&
+      <Revision key={view.active_slice} view={view} busy={busy} act={act} />}
     {(view.needs?.length || view.secrets_kept?.length || inputs.length) ? (
     <div className="shrink-0 px-10 pt-4 max-[1500px]:px-7 max-[560px]:px-4">
       <Needs key={JSON.stringify([repo, source, head])} needs={view.needs ?? []} kept={view.secrets_kept ?? []}
