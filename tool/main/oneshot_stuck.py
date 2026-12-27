@@ -19,7 +19,7 @@ from fastapi import APIRouter, HTTPException
 from pydantic import BaseModel
 
 from . import oneshot, oneshot_build, oneshot_contract, oneshot_preflight, oneshot_proposal_edit, oneshot_spec, oneshot_tell, work
-from . import oneshot_convergence as convergence
+from . import oneshot_convergence as convergence, oneshot_exclusions as exclusions
 
 router = APIRouter()
 
@@ -346,6 +346,8 @@ def _check_failed_measurement(spec, entry, value):
     last = (o.get("measures") or [{}])[-1]
     approval = (o.get("told") or [{}])[-1]
     key = entry.get("conflict_key") or []
+    if not exclusions.current(o, last):
+        raise HTTPException(409, "프로젝트 제외 결정 뒤에 측정한 결과가 필요합니다.")
     if (stop.get("detail") != word(spec, value) or approval.get("text") != stop["detail"]
             or key[2:5] != [o.get("built_head"), o.get("tests_head"), o.get("design_head")]
             or o.get("fix") != "measure" or last.get("mode") != "auto" or last.get("status") != "failed"
@@ -353,6 +355,30 @@ def _check_failed_measurement(spec, entry, value):
             or not last.get("episode") or last["episode"] != o.get("episode_from")
             or not 0 < last.get("ts", 0) <= entry.get("ts", 0) <= approval.get("ts", 0)):
         raise HTTPException(409, "승인한 실측 재시작 요청과 현재 빌드, 고정 검사 또는 실패 기록이 다릅니다.")
+
+
+def _same_plan_target(spec, entry, prior):
+    key, before = entry.get("conflict_key") or [], prior.get("conflict_key") or []
+    return (len(key) >= 5 and len(before) >= 5 and bool(key[0])
+            and before[0] == key[0] == _maintenance_target(spec) and before[3:5] == key[3:5])
+
+
+def _approved_producer_path(spec, entries):
+    o = spec["oneshot"]
+    entry = entries[-1]
+    prior = entries[-2] if len(entries) > 1 else {}
+    plan = (prior.get("answer") or {}).get("value") or {}
+    paths = plan.get("changes") or []
+    told = o.get("told") or []
+    accepted = told[-2] if len(told) > 1 else {}
+    if (not exclusions.current(o, accepted)
+            or plan.get("scope") != "plan" or len(paths) != 1
+            or not _same_plan_target(spec, entry, prior)
+            or not o.get("active_slice") or accepted.get("slice") != o["active_slice"]
+            or accepted.get("stage") != "measure" or accepted.get("text") != word(spec, plan)
+            or not 0 < prior.get("ts", 0) <= accepted.get("ts", 0) <= o["measures"][-1]["ts"]):
+        raise HTTPException(409, "승인한 계획의 단일 파일과 실측 실패, 통합할 커밋을 확인하세요.")
+    return paths[0]["id"]
 
 
 def approved_plan_commit(spec: dict) -> dict | None:
@@ -368,23 +394,16 @@ def approved_plan_commit(spec: dict) -> dict | None:
             c.get("id") == "wiki-agent-server/plan-to-slice-integration" for c in changes):
         return None
     _check_failed_measurement(spec, entry, value)
-    prior = entries[-2] if len(entries) > 1 else {}
-    plan = (prior.get("answer") or {}).get("value") or {}
-    paths = plan.get("changes") or []
-    key, before = entry.get("conflict_key") or [], prior.get("conflict_key") or []
-    told = o.get("told") or []
-    accepted = told[-2] if len(told) > 1 else {}
     heads = set(re.findall(r"(?<![A-Za-z0-9])[0-9a-f]{40}(?![A-Za-z0-9])", changes[0].get("after", "")))
     if (value.get("kind") != "server" or len(changes) != 1 or len(heads) != 1
             or o.get("stage") != "measure" or not o.get("resume_slice") or o.get("defects_pending")
-            or o.get("tell_pending") or o.get("owner_note") or o.get("plan_commit")
-            or plan.get("scope") != "plan" or len(paths) != 1 or not before or not key[0] or before[0] != key[0]
-            or before[3:5] != key[3:5] or key[0] != _maintenance_target(spec)
-            or not o.get("active_slice") or accepted.get("slice") != o["active_slice"]
-            or accepted.get("stage") != "measure" or accepted.get("text") != word(spec, plan)
-            or not 0 < prior.get("ts", 0) <= accepted.get("ts", 0) <= o["measures"][-1]["ts"]):
+            or o.get("tell_pending") or o.get("owner_note") or o.get("plan_commit")):
         raise HTTPException(409, "승인한 계획의 단일 파일과 실측 실패, 통합할 커밋을 확인하세요.")
-    return {"head": heads.pop(), "parent": o["built_head"], "path": paths[0]["id"]}
+    return {"head": heads.pop(), "parent": o["built_head"], "path": _approved_producer_path(spec, entries)}
+
+
+def _accepted_instructions(o):
+    return {w.get("text") for w in o.get("told") or [] if exclusions.current(o, w)}
 
 
 def approved_fixture_transition(spec: dict, *, replay=False) -> str:
@@ -399,7 +418,7 @@ def approved_fixture_transition(spec: dict, *, replay=False) -> str:
     if not target or value.get("scope") != "maintenance" or not any(
             c.get("id") == target + ".stage-transition" for c in value.get("changes", [])):
         return ""
-    accepted = {w.get("text") for w in o.get("told") or []}
+    accepted = _accepted_instructions(o)
     maintenance = word(spec, value)
     if maintenance not in accepted or (not replay and maintenance != o["stopped"].get("detail")):
         return ""

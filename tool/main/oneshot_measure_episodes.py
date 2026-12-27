@@ -20,7 +20,7 @@ import gpu_profile
 from common import errorlog, masked
 
 from . import oneshot_build, oneshot_contract, oneshot_logs, oneshot_measure_app as product, oneshot_measure_scope, oneshot_spec, oneshot_state, specs
-from . import oneshot_chapter_engine as chapters, oneshot_stage_cache as stages
+from . import oneshot_chapter_engine as chapters, oneshot_stage_cache as stages, oneshot_exclusions as exclusions
 from .oneshot_kept import RUNNING, SCRIPT_LOG, kept_from, plain, strict, written
 
 
@@ -30,7 +30,8 @@ def first_episode(o: dict, plan: dict, how: str, episodes=None) -> int:
 
     pool = plan["episodes"] if episodes is None else episodes
     ids = [e["id"] for e in pool]
-    return ids.index(o["episode_from"]) if how == "auto" and o.get("episode_from") in ids else 0
+    resume = exclusions.episode(o)
+    return ids.index(resume) if how == "auto" and resume in ids else 0
 
 
 def sequence(o, plan, how, *, spec: dict | None = None):

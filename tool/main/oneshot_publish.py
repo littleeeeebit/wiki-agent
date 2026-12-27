@@ -254,6 +254,8 @@ def unready(spec: dict, path: Path, halt=None) -> str:
     is ready (marked by the owner, or made ready by a run whose `done` was lost) is made a draft again first: a
     head not yet checked never goes up on a ready one. The active slice's own pull request for a sliced run."""
 
+    if why := oneshot_spec.exclusions.refusal(path, spec):
+        return why
     s = oneshot_slice.current(spec)
     n = ((s.get("pr") if s else spec["oneshot"].get("pr1")) or {}).get("number")
     screen = (spec["oneshot"].get("screen") or {}).get("branch") if not s else ""

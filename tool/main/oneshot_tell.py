@@ -883,7 +883,7 @@ def rewritten(repo: str) -> tuple[str, str] | None:
                 return oneshot_spec.design_turn(final, attempt, current_spec, every,
                                                 merge=lambda changes: by_change(spec, changes, kind))
 
-            system = rewrite_system(kind, o)
+            system = oneshot_spec.exclusions.prompt(o) + rewrite_system(kind, o)
             found = oneshot.turned(authored(store), "design", system, text,
                                    names, check, Path(spec["worktree"]), halt=cut)
         finally:

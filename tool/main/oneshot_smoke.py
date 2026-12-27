@@ -15,7 +15,7 @@ import time
 from pathlib import Path, PurePosixPath
 
 from common import masked
-from .oneshot_cache_keys import SKIPPED, digest
+from .oneshot_cache_keys import SKIPPED, digest, revision as cache_revision
 
 from . import oneshot_build, oneshot_gate_failure, oneshot_measure_app as product, oneshot_measure_scope, oneshot_runtime, oneshot_slice, oneshot_spec, specs
 from .oneshot_eval_view import SMOKE_DONE as DONE, SMOKE_KEYS as LAST_KEYS
@@ -147,15 +147,16 @@ def stages(path, run, spec, plan, env, hide, halt) -> str:
         smoke, folder = plan["smoke"], oneshot_spec.store(spec["repo"]).folder / "smoke"
         head = oneshot_build.head(path)
         input_key, stage_keys = keys(specs.tracked_blobs(path, head), smoke, o.get("contract") or [])
-        revision = o.get("smoke_revision")
-        if revision:   # a persisted generation, never a secret or a digest of one
-            input_key = digest(input_key, revision)
-            stage_keys = [digest(key, revision) for key in stage_keys]
+        stamp = cache_revision(o)
+        if stamp:
+            input_key = digest(input_key, stamp)
+            stage_keys = [digest(key, stamp) for key in stage_keys]
+        if revision := o.get("smoke_revision"):
             if revision.get("env") in env and any(x["kind"] == "secret" and x["id"] == revision["id"]
                                                   and x["env"] == revision["env"] for x in plan["inputs"]):
                 specs.note(run, f"서버 스모크 환경에 {revision['id']} ({revision['env']}) 적용 · 변경 시각 "
                                 + time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(revision["ts"])))
-        LAST_KEYS[folder] = (head, revision, dict(zip((s["id"] for s in smoke["stages"]), stage_keys)))
+        LAST_KEYS[folder] = (head, stamp, dict(zip((s["id"] for s in smoke["stages"]), stage_keys)))
         data = product.folder(spec) / "data"
         data.mkdir(parents=True, exist_ok=True)
         # Cached input/stages acquire zero scheduler slots; uncached steps admit individually.

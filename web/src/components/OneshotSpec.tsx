@@ -26,6 +26,30 @@ import { cn } from '@/lib/utils'
 /** The stage's title, badge and hint, which the window hands down and the layout puts at its top-left. */
 export const Lead = createContext<ReactNode>(null)
 
+function SourceExclusions({ view, busy, save }: {
+  view: SpecView; busy: boolean; save: (names: string[]) => Promise<boolean>
+}) {
+  const [text, setText] = useState('')
+  const decisions = view.oneshot.source_exclusions ?? []
+  const names = decisions.flatMap(x => x.terms)
+  const keys = [...new Set(decisions.flatMap(x => x.env ?? []))]
+  const next = text.split(/[,\n]/).map(x => x.trim()).filter(Boolean)
+  return <details className="shrink-0 px-10 pt-3 text-sm max-[1500px]:px-7 max-[560px]:px-4">
+    <summary className="cursor-pointer break-words">프로젝트 전체 제외{names.length ? ` · ${names.join(' · ')}` : ''}
+      {view.exclusion_conflict && <span className="block text-destructive">{view.exclusion_conflict} 설계를 수정해야 실행할 수 있습니다.</span>}
+    </summary>
+    {!!keys.length && <p className="mt-2 break-words">함께 차단된 환경 변수 · {keys.join(' · ')}</p>}
+    <p className="my-2 text-muted-foreground">이 원샷의 모든 조각에서 사용할 수 없는 서비스 이름, 도메인, 환경 변수 이름을 쉼표로 구분해 적어 주세요. 키 값은 넣지 마세요.</p>
+    <p className="mb-2">등록하면 설계부터 테스트와 실측, 게시까지 검사합니다. 이전 실측과 자동 병합 승인은 무효가 되며, 등록한 항목은 이 화면에서 취소할 수 없습니다.</p>
+    <div className="flex flex-wrap items-center gap-2">
+      <input aria-label="제외할 이름" value={text} maxLength={4000} disabled={busy}
+        className="min-w-0 grow rounded-md border border-border bg-background px-3 py-2"
+        onChange={e => setText(e.target.value)} />
+      <Btn disabled={busy || !next.length} onClick={async () => { if (await save(next)) setText('') }}>전체 제외 등록</Btn>
+    </div>
+  </details>
+}
+
 /** The work on the left and what it makes or rests on beside it, each scrolling on its own;
  *  under 1100px the side goes below the work and the window scrolls as one. */
 export function Split({ label, side, sideLabel, children }: { label: string; side: ReactNode; sideLabel: string; children: ReactNode }) {
@@ -434,7 +458,10 @@ export function OneshotSpec({ repo, onView }: { repo: string; onView?: (view: Sp
       <OneshotBudget repo={repo} view={view} busy={busy} act={act} />
     </div>
   ) : null
-  const needs = (view.needs?.length || view.secrets_kept?.length || inputs.length) ? (
+  const needs = <>
+    {o.run && !working && view.stage !== 'done' && <SourceExclusions key={o.run} view={view} busy={busy}
+      save={names => act(() => api.exclude(repo, o.run!, names))} />}
+    {(view.needs?.length || view.secrets_kept?.length || inputs.length) ? (
     <div className="shrink-0 px-10 pt-4 max-[1500px]:px-7 max-[560px]:px-4">
       <Needs key={JSON.stringify([repo, source, head])} needs={view.needs ?? []} kept={view.secrets_kept ?? []}
         inputs={inputs} measureSheet={measureSheet} editable={idle && view.stage === 'r1'} busy={busy}
@@ -445,7 +472,8 @@ export function OneshotSpec({ repo, onView }: { repo: string; onView?: (view: Sp
         takeBack={(id) => act(() => api.takeBack(repo, id, source))}
         forget={(env) => act(() => api.forget(repo, env))} />
     </div>
-  ) : null
+    ) : null}
+  </>
   const stopCard = view.stopped && (
     view.stopped.reason === 'fake' && view.fake_review ? (
       <OneshotFakeCard key={`${view.fake_review.head}-${view.fake_review.round}-${view.fake_review.owner_slice}`}

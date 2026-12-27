@@ -18,6 +18,7 @@ from common import masked
 from . import (oneshot_build, oneshot_chapter_engine, oneshot_listening, oneshot_measure_app as product,
                oneshot_needs, oneshot_profile, oneshot_slice)
 from .oneshot_measurement_evidence import plan_revision
+from . import oneshot_exclusions as exclusions
 from .oneshot_contract import AD_SCENARIOS, ad_inspections
 from .oneshot_kept import DEV_ENV, LISTEN, committed, input_report, label_of, launched, plain, strict
 
@@ -514,6 +515,7 @@ def checked(value, spec: dict, path: Path) -> dict:
     o = spec["oneshot"]
     if not isinstance(value, dict):
         raise ValueError(f"`{PLAN}` 는 serve(또는 app), measure, episodes, smoke, inputs, metrics 를 담은 객체다")
+    exclusions.check(o, value, PLAN)
     defaults = merged(resources(value, "resources"))
     desktop = "desktop" in oneshot_profile.kinds_of(o)
     part = "app" if desktop else "serve"

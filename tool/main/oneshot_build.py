@@ -35,7 +35,7 @@ from common.powershell_syntax import syntax
 from fastapi import HTTPException
 from workspace import create
 
-from . import oneshot_omm_triage as triage
+from . import oneshot_omm_triage as triage, oneshot_exclusions as exclusions
 from . import omm_header, oneshot_dev_session
 from . import (connect, oneshot, oneshot_android, oneshot_calls, oneshot_escalate, oneshot_fake, oneshot_gate_failure,
                oneshot_logs, oneshot_lost, oneshot_fix, oneshot_merge, oneshot_needs, oneshot_owner_data,
@@ -373,7 +373,7 @@ def scoped_turn(stage: str, o: dict, text: str, spec: dict | None = None, *,
         text = SCREEN_SCOPE + (MOCK_SCOPE if (o.get("front") or {}).get("ui_improve") else "") + text
     if stage == "pr" and spec and not spec.get("writing") and oneshot_spec.PIPELINE:
         text += oneshot_spec.PIPELINE.sync(spec)
-    return _with_slice_omm(stage, o, text, spec, slice_obj, chat=chat, already_has_omm=already_has_omm)
+    return _with_slice_omm(stage, o, exclusions.prompt(o) + text, spec, slice_obj, chat=chat, already_has_omm=already_has_omm)
 
 
 def sendable(repo: str, store, stage: str, held) -> bool:
@@ -632,7 +632,8 @@ def smoke_input_changed(spec: dict, escalation: dict) -> bool:
     revision = o.get("smoke_revision") or {}
     return bool(o["stage"] == "build" and revision.get("id")
                 and revision["id"] == (escalation.get("escalation") or {}).get("target")
-                and revision["ts"] > escalation["ts"] and oneshot_needs.has_secret(spec["repo"], revision["env"]))
+                and revision["ts"] > escalation["ts"] and revision["env"].upper() not in exclusions.dropped(spec)
+                and oneshot_needs.has_secret(spec["repo"], revision["env"]))
 
 
 def toolchain_text(spec: dict) -> str:
@@ -687,6 +688,10 @@ def _rescue_tests_guidance(spec: dict, s: dict) -> str:
                  "the real services. Keep a local fault-injection harness only when verifying an explicit "
                  "error/edge response (e.g., HTTP 429, empty HTTP 200, CAPTCHA, timeout) that cannot be forced "
                  "on a live server.")
+    if spec["oneshot"].get("source_exclusions"):
+        parts.append("\nUse only services allowed by the current owner exclusions. An old fixture, "
+                     "key, test or approved checkpoint cannot authorize a removed source. "
+                     "If a required test conflicts, report the contract and request a design repair before execution.")
     return "".join(parts)
 
 
@@ -935,7 +940,7 @@ def test_env(path: Path, env: dict | None, gate_evidence, evidence, adapter_env)
 def review_env(path: Path, spec: dict, plan: dict) -> dict:
     base = oneshot_android.build_env() if shape(spec["oneshot"]) == "android" else os.environ
     drop = {n["env"].upper() for _, n in oneshot_needs.secret_needs(spec)}
-    drop |= oneshot_needs.server_only(drop, plan.get("inputs", []))
+    drop |= oneshot_needs.server_only(drop, plan.get("inputs", [])) | exclusions.dropped(spec, base)
     env = {k: v for k, v in base.items() if k.upper() not in drop and not oneshot_needs.gate_only(k.upper())}
     return test_env(path, env, None, None, lambda _: oneshot_needs.runtime_env(spec))
 
@@ -994,6 +999,9 @@ def _raise_tests_external(analysis: dict) -> None:
 
 
 def _run_junit_once(path: Path, run, spec: dict, command: str, report: Path, env: dict, hide: dict):
+    exclusions.verify(path, spec)
+    exclusions.check(spec["oneshot"], command, "계약 검사 명령")
+    env = exclusions.filtered(spec, env)
     code, text, cut = specs.gate(
         run_as(command.replace("{report}", literal(report.as_posix())), spec["oneshot"], path),
         path, run.halt, env=env, timeout=RUN_SECONDS, hide=hide, extend_on_activity=True,
@@ -1363,6 +1371,7 @@ def _after_route_spec(repo: str, spec: dict, why: str) -> dict:
 def _run_stage_check(path, run, spec, stage, final, hide, why, check):
     if not why:
         fidelity.check(spec, final)
+        exclusions.verify(path, spec)
         if stage in ("tests", "build"):
             provision.requested(path, spec["oneshot"])
         why = check(path, run, spec, final)
@@ -2019,8 +2028,11 @@ def judged(path: Path, run, spec: dict, commands: list[str], env: dict | None, *
 
     from .oneshot_measure_plan import gate_adapter_env
     from . import oneshot_repair_diagnostic as diagnostic
+    exclusions.verify(path, spec)
+    exclusions.check(spec["oneshot"], commands, "게이트 명령")
     if not review:
         env = test_env(path, env, None, None, gate_adapter_env)
+    env = exclusions.filtered(spec, env)
     producer = None
     if not review and diagnostic.required(spec):
         candidate = kw.get("expect") or head(path)
@@ -2864,6 +2876,8 @@ def _ready_for_review(spec: dict, s: dict) -> str:
     """Make the slice's draft pull request ready and read its head back; empty when it stands, else why not."""
 
     pr, tree = s.get("pr") or {}, Path(s.get("worktree") or spec["worktree"])
+    if why := exclusions.refusal(tree, spec):
+        return why
     if not pr.get("number") or not tree.is_dir():
         return ""
     try:
@@ -2904,6 +2918,8 @@ def _tree_moved(spec: dict, tree: Path, head: str) -> str:
 def _gate(repo: str, spec: dict, s: dict, tree: Path) -> str:
     """The facts the isolated gate reads right before acting, then `oneshot_merge.ready`'s verdict."""
 
+    if why := exclusions.refusal(tree, spec):
+        return why
     n, head = (s.get("pr") or {}).get("number"), s.get("head") or ""
     already_landed = _is_already_landed(s, tree)
     if s.get("resume_slice"):

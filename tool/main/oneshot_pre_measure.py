@@ -25,6 +25,7 @@ from . import (oneshot, oneshot_budget_view, oneshot_build, oneshot_needs, onesh
 from .oneshot_kept import cleaned, plain, removed, spelled, strict, written
 from .oneshot_measure import Halted, changes, checked_queue_stop, continue_review, in_lane, measuring, reads, require_checked_queue
 from .oneshot_measure_plan import RUNTIME_ENV
+from . import oneshot_exclusions as exclusions
 from .oneshot_measurement_evidence import preserved_file
 
 router = APIRouter(prefix="/api/oneshot/spec/{repo}/pre-measure")
@@ -44,6 +45,13 @@ class Stop(BaseModel):
 
 
 def environment(spec, plan, entry):
+    if spec["oneshot"].get("source_exclusions"):
+        if why := exclusions.refusal(Path(spec["worktree"]), spec):
+            raise HTTPException(409, why)
+    try:
+        exclusions.check(spec["oneshot"], entry, "사전 실측")
+    except ValueError as exc:
+        raise HTTPException(409, str(exc)) from None
     secrets = {}
     missing = []
     for key in entry["env"]:

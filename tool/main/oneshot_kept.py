@@ -20,6 +20,8 @@ from pathlib import Path
 import gate_resources
 from common import errorlog, masked
 
+from . import oneshot_exclusions as exclusions
+from .oneshot_cache_keys import revision as cache_revision
 from .oneshot_chapter_engine import newest
 from .oneshot_storage import RUNNING
 from .oneshot_eval_view import SMOKE_DONE, SMOKE_KEYS, evaluation_view
@@ -517,11 +519,13 @@ def shown(spec: dict) -> dict:
     if not plan and not (o.get("built_head") and (o.get("measures") or o.get("stage") == "measure")):
         return extra
     runs = [{k: v for k, v in m.items() if k != "folder"} for m in o.get("measures") or []]
+    if runs and not exclusions.current(o, runs[-1]) and runs[-1].get("status") == "owner":
+        runs[-1].update(status="stale", error="프로젝트 제외 결정 전의 확인 요청입니다.")
     running = running_measurement(spec, len(runs) + 1, HALTS.get(spec["repo"]))
     stage_test = newest(o, "stage_tests")
     root = oneshot_spec.existing_folder(spec) / "smoke"
     at, revision, keys = SMOKE_KEYS.get(root, (None, None, {}))
-    if at != head or revision != o.get("smoke_revision"):
+    if at != head or revision != cache_revision(o):
         keys = {}
     smoke = [smoke_stage(root, s, keys.get(s["id"]), SMOKE_DONE)
              for s in (plan or {}).get("smoke", {}).get("stages", [])]
@@ -529,7 +533,7 @@ def shown(spec: dict) -> dict:
                         "stage_test": stage_summary(stage_test),
                         "pre_measure": pre_view(spec, plan, head, has),
                         "pr": o.get("pr" if o.get("active_slice") else "pr1"), "head": head,
-                        "next": next_step(o, plan), "running": running, "episode_from": o.get("episode_from"),
+                        "next": next_step(o, plan), "running": running, "episode_from": exclusions.episode(o),
                         "smoke_status": smoke, **evaluation_view(o, plan or {}, running)}}
 
 

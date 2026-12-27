@@ -119,7 +119,7 @@ def _setup_rescued_portal_repo(ns, *, merge_s5_s6: bool = False):
     ]
     design["outside"] = [
         {"id": "X1", "target": "CloudflareRelay", "does": "free relay", "depends_on": ["R1"]},
-        {"id": "X2", "target": "Data4Library", "does": "public api", "depends_on": ["R2"]},
+        {"id": "X2", "target": "PublicLibraryDirectory", "does": "public directory", "depends_on": ["R2"]},
         {"id": "X3", "target": "UserLlmCompletionApi", "does": "LLM api", "depends_on": ["R1", "R4"],
          "needs": [{"kind": "secret", "env": "USER_LLM_API_KEY", "what": "LLM"}]},
         {"id": "X4", "target": "OpenAiEmbeddingApi", "does": "embedding", "depends_on": ["R21"],
@@ -276,7 +276,13 @@ def test_approved_producer_commit_replays_gate_without_relaxing_fix_scope(projec
         assert not stuck.maintenance_state(request)["can_confirm_ready"]
         approved = stuck.approved_plan_commit(request)
         assert approved["head"] == head
-        for changed in ({"tests_head": "stale"}, {"episode_from": "core"}, {"active_slice": "F2"}):
+        excluded = [{"ts": 5, "terms": ["approved producer"]}]
+        blocked = {**current, "oneshot": {**current["oneshot"], "source_exclusions": excluded}}
+        with pytest.raises(ValueError, match="승인한 빌드 커밋"):
+            oneshot_fix.integrate_plan(_sh, project.repo, blocked, approved)
+        assert git(tree, "rev-parse", "HEAD") == parent
+        for changed in ({"tests_head": "stale"}, {"episode_from": "core"}, {"active_slice": "F2"},
+                        {"source_exclusions": excluded}, {"source_exclusions": [{"ts": 2.5, "terms": ["legacy"]}]}):
             with pytest.raises(HTTPException) as stale:
                 stuck.approved_plan_commit({**request, "oneshot": {**request["oneshot"], **changed}})
             assert stale.value.status_code == 409

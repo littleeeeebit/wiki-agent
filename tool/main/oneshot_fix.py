@@ -8,7 +8,7 @@ from pathlib import Path, PurePosixPath
 
 from common import indexes, worktree_home
 
-from . import oneshot_measure_scope, oneshot_slice
+from . import oneshot_exclusions as exclusions, oneshot_measure_scope, oneshot_slice
 from .oneshot_measurement_evidence import is_no_change_merge
 from .oneshot_refusal import blocking_indices
 
@@ -417,10 +417,7 @@ def _outside_unlocked_contracts(fix: dict, changed) -> list[str] | None:
     return sorted(name for name in changed if PurePosixPath(str(name).replace("\\", "/")).as_posix() not in unlocked)
 
 
-def scope(sh, path, spec, changed):
-    fix = oneshot_slice.current(spec)
-    if (outside := _outside_unlocked_contracts(fix, changed)) is not None:
-        return outside
+def _without_approved_producer(sh, path, fix, changed):
     if approved := fix.get("plan_commit"):
         # Only the producer's exact revision is inherited. Keep the fix's earlier edits in scope.
         rev, name = approved["head"], approved["path"]
@@ -428,6 +425,14 @@ def scope(sh, path, spec, changed):
                 or sh(["git", "diff", "--quiet", rev, "--", ":(literal)" + name], path, 30).returncode):
             raise ValueError(f"승인한 빌드 커밋과 파일이 다릅니다 — {name}")
         changed = [p for p in changed if p != name]
+    return changed
+
+
+def scope(sh, path, spec, changed):
+    fix = oneshot_slice.current(spec)
+    if (outside := _outside_unlocked_contracts(fix, changed)) is not None:
+        return outside
+    changed = _without_approved_producer(sh, path, fix, changed)
     owners = ownership(sh, path, spec)
     target = oneshot_slice.find(spec, fix["slice"])
     globs = patterns(sh, path, target)
@@ -485,14 +490,7 @@ def checkout(sh, repo_path, s, *, allow_merge_head=None):
     return git(sh, path, "rev-parse", "HEAD")
 
 
-def integrate_plan(sh, repo_path, spec, approved):
-    """Fast-forward just the approved chapter source. A retry after Git advanced is idempotent."""
-    fix = oneshot_slice.current(spec)
-    tree = Path(fix["worktree"])
-    rev, parent, name = approved["head"], approved["parent"], approved["path"]
-    current = checkout(sh, repo_path, fix)
-    if current not in (parent, rev) or git(sh, tree, "show", "-s", "--format=%H %P", rev) != f"{rev} {parent}":
-        raise ValueError("실측한 HEAD의 직계 자식 커밋 한 개만 통합할 수 있습니다.")
+def _check_producer_file(sh, tree, spec, fix, rev, parent, name):
     # Compare the entire delta, including deletions, renames and file modes.
     delta = git(sh, tree, "diff", "--raw", "--no-renames", "-z", parent, rev).split("\0")
     target = oneshot_slice.find(spec, fix["slice"])
@@ -505,6 +503,20 @@ def integrate_plan(sh, repo_path, spec, approved):
             or not any(PurePosixPath(name).full_match(p) for p in owns)
             or sh(["git", "diff", "--quiet", fix["slice_base"], parent, "--", ":(literal)" + name], tree, 30).returncode):
         raise ValueError(f"승인한 에피소드의 기존 소스 파일 하나만 통합할 수 있습니다 — {name}")
+    if spec["oneshot"].get("source_exclusions"):
+        exclusions.active_design(spec)
+        exclusions.check(spec["oneshot"], [name, git(sh, tree, "show", f"{rev}:{name}")], "승인한 빌드 커밋")
+
+
+def integrate_plan(sh, repo_path, spec, approved):
+    """Fast-forward just the approved chapter source. A retry after Git advanced is idempotent."""
+    fix = oneshot_slice.current(spec)
+    tree = Path(fix["worktree"])
+    rev, parent, name = approved["head"], approved["parent"], approved["path"]
+    current = checkout(sh, repo_path, fix)
+    if current not in (parent, rev) or git(sh, tree, "show", "-s", "--format=%H %P", rev) != f"{rev} {parent}":
+        raise ValueError("실측한 HEAD의 직계 자식 커밋 한 개만 통합할 수 있습니다.")
+    _check_producer_file(sh, tree, spec, fix, rev, parent, name)
     if current != rev:
         git(sh, tree, "merge", "--ff-only", "--no-autostash", rev)
         if checkout(sh, repo_path, fix) != rev:

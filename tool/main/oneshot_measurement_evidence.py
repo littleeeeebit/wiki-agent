@@ -8,7 +8,7 @@ from pathlib import Path
 from common import process
 
 from .oneshot_evidence_files import committed, plain, strict
-from . import oneshot_measure_scope, oneshot_slice
+from . import oneshot_measure_scope, oneshot_slice, oneshot_exclusions as exclusions
 from .oneshot_slice import is_no_change_merge as is_no_change_merge
 
 
@@ -69,7 +69,7 @@ def zero_diff_fix(spec: dict, tree: Path | None = None, head: str = "") -> bool:
 
 
 def zero_diff_fix_skips_measure(spec: dict, tree: Path | None = None, head: str = "") -> bool:
-    return zero_diff_fix(spec, tree, head) and not oneshot_measure_scope.is_measurement_fix(spec)
+    return not spec["oneshot"].get("source_exclusions") and zero_diff_fix(spec, tree, head) and not oneshot_measure_scope.is_measurement_fix(spec)
 
 
 def owned_tests(o: dict, tests: list[dict]) -> list[dict]:
@@ -93,6 +93,8 @@ def deferred_of(o: dict) -> dict[tuple[str, str, str], str]:
 
 
 def missing_evidence(o: dict, record: dict) -> str:
+    if not exclusions.current(o, record):
+        return "프로젝트 제외 규칙이 바뀌었습니다. 새 빌드의 실측과 주인 확인이 필요합니다."
     due = deferred(o)
     if not due:
         return ""
@@ -106,7 +108,7 @@ def missing_evidence(o: dict, record: dict) -> str:
 def owner_approval(o: dict) -> dict | None:
     """The latest owner decision applies across rebuilds of this run."""
     last = next((m for m in reversed(o.get("measures") or []) if m.get("owner")), None)
-    return last if last and last["owner"].get("approve") is True else None
+    return last if last and last["owner"].get("approve") is True and exclusions.current(o, last) else None
 
 
 def measured(o: dict, head: str) -> dict | None:
@@ -146,7 +148,7 @@ def plan_revision(spec, head):
 
 
 def pre_latest(o, head):
-    return {r["id"]: r for r in o.get("pre_measures") or [] if r["head"] == head}
+    return {r["id"]: r for r in o.get("pre_measures") or [] if r["head"] == head and exclusions.current(o, r)}
 
 
 def pre_passes(o, head):
@@ -231,6 +233,8 @@ def _merged_candidate(spec: dict, s: dict, tree: Path, head: str, m: dict, neede
     rec, app = measured(m, mhead), owner_approval(m)
     if not (rec and app and _covers_requirements(rec, needed)):
         return None
+    if not all(exclusions.current(spec["oneshot"], r) for r in (rec, app)):
+        return None
     if production_changed(tree, commit, head, s.get("contract") or [], s.get("runner_config") or []):
         return None
     return m, rec, app
@@ -265,7 +269,8 @@ def _reusable_pre_measure(spec: dict, tree: Path | None, head: str, folder: Path
         if production_changed(tree, commit, head, s.get("contract") or [], s.get("runner_config") or []):
             continue
         merged_folder = folder.parent / f"spec-{spec['repo']}-{m['id']}"
-        if preserved(merged_folder / "pre-measure", entry, pre_latest(m, mhead).get(entry["id"])):
+        previous = pre_latest(m, mhead).get(entry["id"])
+        if exclusions.current(spec["oneshot"], previous or {}) and preserved(merged_folder / "pre-measure", entry, previous):
             return True
     return False
 

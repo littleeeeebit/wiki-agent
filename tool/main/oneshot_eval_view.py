@@ -4,6 +4,7 @@ from pathlib import Path
 
 from common import errorlog
 
+from . import oneshot_exclusions as exclusions
 from .oneshot_measurement_evidence import deferred, next_mode, owner_approval
 from .oneshot_profile import ledger
 
@@ -103,7 +104,7 @@ def current_status(o, last, running):
 
 def active_track(o, last, running, episodes, heads):
     ids = [e["id"] for e in episodes]
-    current = (running or {}).get("episode") or o.get("episode_from") or last.get("episode")
+    current = (running or {}).get("episode") or exclusions.episode(o) or last.get("episode")
     if current in ids:
         return current
     return next((i for i in ids if not heads.get(i)), ids[0])
@@ -113,7 +114,7 @@ def tracks(o, plan, running):
     episodes = plan.get("episodes") or []
     if not episodes:
         return []
-    runs = o.get("measures") or []
+    runs = [r for r in o.get("measures") or [] if exclusions.current(o, r)]
     last = (runs or [{}])[-1]
     heads = approved_heads(runs, episodes)
     latest = {e["id"]: run for run in runs for e in run.get("episodes") or []}

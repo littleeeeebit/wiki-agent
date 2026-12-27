@@ -459,6 +459,8 @@ def test_stage_cache_uses_only_public_values_and_tracks_contracts():
         return cache.keys(files, plan, {"smoke_revision": revision}, {"TOKEN": token})
     first = keys()
     assert keys("changed") == first and keys(revision=2) != first
+    restricted = {"smoke_revision": 1, "source_exclusions": [{"ts": 2, "terms": ["old.example"]}]}
+    assert all(value != first[key] for key, value in cache.keys(files, plan, restricted, {}).items())
     assert cache.keys(files, plan, {"smoke_revision": 1, "ai_eval": "off"}, {}) != first
     for change in (dict(serve={"command": "start"}), dict(app={"run": {"args": ["a"]}})):
         plan.update(change)

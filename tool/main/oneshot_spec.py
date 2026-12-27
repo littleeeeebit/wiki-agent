@@ -23,7 +23,7 @@ from pydantic import BaseModel, StrictBool
 
 from common import within as within
 
-from . import oneshot_dev_lock
+from . import oneshot_dev_lock, oneshot_exclusions as exclusions
 from . import oneshot, oneshot_brief as brief, oneshot_owner_files, oneshot_sheet as sheet, oneshot_slice, oneshot_stop_policy, specs, work
 from .oneshot_contract import design_prompt
 from .oneshot_profile import (STAGE_ORDER, current, environment, held, kind_of, kinds_of, supported, stacked, tooled,
@@ -473,6 +473,7 @@ def design_turn(final: str, attempt: int, spec: dict, partial: set[str] | None =
             raise ValueError(why)
     kind = kinds_of(spec["oneshot"])
     design = sheet.parsed(found, kind)
+    exclusions.design(spec["oneshot"], reqs, design, glossary)
     fidelity.design_changes(spec, design)
     _check_partial_scope(spec, design, reqs, partial)
     sheet.checked(design, reqs, glossary, spec["oneshot"]["profile"], kind)
@@ -486,7 +487,7 @@ def design_turn(final: str, attempt: int, spec: dict, partial: set[str] | None =
 
 def design_text(spec: dict) -> str:
     o = spec["oneshot"]
-    return (f"The owner's sentence:\n\n{o['sentence']}\n\nThe confirmed restatement:\n\n"
+    return (exclusions.prompt(o) + f"The owner's sentence:\n\n{o['sentence']}\n\nThe confirmed restatement:\n\n"
             f"{json.dumps(o['intent'], ensure_ascii=False)}\n\nThe environment profile and the stack:\n\n"
             f"{environment(o)}\n\nThe requirements:\n\n"
             f"{json.dumps(spec.get('requirements') or [], ensure_ascii=False)}\n\nThe glossary:\n\n"
@@ -1064,6 +1065,11 @@ def _view(spec: dict) -> dict:
     # `worktree`: where the run's work turns go, so the screen follows them live as maintenance does.
     out = {"repo": spec["repo"], "oneshot": o, "requirements": spec.get("requirements") or [],
            "worktree": spec.get("worktree") or "", **_summary(spec)}
+    if o.get("source_exclusions"):
+        try:
+            exclusions.design(o, out["requirements"], o.get("design") or {}, o.get("glossary") or [])
+        except ValueError as exc:
+            out["exclusion_conflict"] = str(exc)
     if o.get("design"):
         out["sheet"] = sheet.sheet(spec)
         out["items"] = sheet.decidable(o["design"], spec.get("requirements") or [])
@@ -1120,6 +1126,30 @@ def say(repo: str, body: Say, request: Request = None) -> dict:
     return view(spec_of(repo))
 
 
+class Exclusions(BaseModel):
+    run: str
+    terms: list[str]
+
+
+@router.post("/api/oneshot/spec/{repo}/exclusions")
+def exclude(repo: str, body: Exclusions) -> dict:
+    """An owner-only, additive decision on the run. Never restart work or interpret model output here."""
+    with oneshot._lock, oneshot_slice.at(oneshot_slice.SCREEN):
+        spec_of(repo)  # validate the repository name before reading the shared record
+        o = raw(repo)["oneshot"]
+        lanes = [o, o.get("screen") or {}, *(o.get("slices") or []), *(o.get("fixes") or [])]
+        if not body.run or body.run != o.get("run") or any(x.get("working") or x.get("inflight") for x in lanes):
+            raise HTTPException(409, "현재 원샷을 확인하고 실행이 멈춘 뒤 등록해 주세요.")
+        try:
+            new = exclusions.added(o, body.terms)
+        except ValueError as exc:
+            raise HTTPException(400, str(exc)) from None
+        decision = {"ts": time.time(), "terms": new, "env": sorted(exclusions.credentials(o, new))}
+        rows = [*(o.get("source_exclusions") or []), decision]
+        saved(repo, oneshot={"source_exclusions": rows, "auto_merge": None})
+    return view(raw(repo))
+
+
 class Build(BaseModel):
     part: str
     choice: str
@@ -1172,6 +1202,10 @@ def decide(repo: str, body: Decisions) -> dict:
                   reading=read(o, "r1", body.reading, comments, briefed))
             return view(spec_of(repo))
         from . import oneshot_calls, oneshot_needs   # they import this module
+        try:
+            exclusions.design(o, spec.get("requirements") or [], o["design"], o.get("glossary") or [])
+        except ValueError as exc:
+            raise HTTPException(409, str(exc)) from None
         if why := oneshot_needs.unready(spec) or oneshot_calls.held(o["design"]):   # plan 11: no stand-in, no shared name
             raise HTTPException(409, why)
         round_ = o["r1"]["round"]
@@ -1293,6 +1327,18 @@ def verify_queue(spec: dict) -> str:
     return "Queue storage checked. Rerun the current stage's checks on the current HEAD before claiming success."
 
 
+def _check_handoff(spec, body, confirm):
+    o = spec["oneshot"]
+    if confirm and (o["stopped"]["reason"] != "maintenance" or
+                    body.handoff_id is not None and body.handoff_id != o["stopped"].get("handoff_id")):
+        raise HTTPException(409, "유지보수 요청이 바뀌었습니다. 다시 확인하세요.")
+    if o["stopped"].get("reason") == "maintenance":
+        try:
+            exclusions.active_design(spec)
+        except ValueError as exc:
+            raise HTTPException(409, str(exc)) from None
+
+
 def resume_run(repo: str, body: Resume | None, spec: dict, *, expected: dict | None = None) -> dict:
     """For direct application, spec includes the proposed approval and expected is the unchanged record.
     A stopped slice is resumed in its own lane through its slice store; a stopped run, the screen lane as today."""
@@ -1311,9 +1357,7 @@ def resume_run(repo: str, body: Resume | None, spec: dict, *, expected: dict | N
         confirm = bool(body and body.confirm_ready)
         if expected is not None:
             _check_direct_resume(repo, o)
-        if confirm and (o["stopped"]["reason"] != "maintenance" or
-                        body.handoff_id is not None and body.handoff_id != o["stopped"].get("handoff_id")):
-            raise HTTPException(409, "유지보수 요청이 바뀌었습니다. 다시 확인하세요.")
+        _check_handoff(spec, body, confirm)
     maintenance = oneshot_stuck.maintenance_handoff(spec, confirm)   # never hold the shared lock during a probe
     with oneshot._lock:
         if (expected or spec) != spec_of(repo):

@@ -106,6 +106,8 @@ def started(spec: dict, plan: dict, tree: Path, env: dict, halt, log: Path, hide
     Only real PC episodes and owner rounds appear on the interactive desktop.
     The GPU lease holder (`gpu_queue.launched`) receives the root and the end proof."""
 
+    oneshot_spec.exclusions.verify(tree, spec)
+    oneshot_spec.exclusions.check(spec.get("oneshot") or {}, plan, "실행 계획")
     if "app" in plan:
         return running(desktop, spec, plan, tree, env, halt, log, hide, mode, passed, holder, root, data_dir=data_dir,
                        **({"quiet": quiet} if quiet is not None else {}),

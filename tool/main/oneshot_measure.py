@@ -39,7 +39,7 @@ import owner_data
 import disk_guard
 
 from . import oneshot_omm_triage as triage
-from . import oneshot_dev_session
+from . import oneshot_dev_session, oneshot_exclusions as exclusions
 from . import (oneshot, oneshot_budget_view, oneshot_build, oneshot_escalate, oneshot_measure_app as product,
                oneshot_measure_episodes, oneshot_measure_scope, oneshot_needs, oneshot_owner_data, oneshot_logs,
                oneshot_publish, oneshot_runtime, oneshot_slice, oneshot_spec, release, oneshot_tell, runtime, specs, work)
@@ -78,7 +78,7 @@ def has(spec: dict, x: dict) -> bool:
         except (ValueError, OSError):
             return False
     if x["kind"] == "secret":
-        return oneshot_needs.has_secret(spec["repo"], x["env"])
+        return x["env"].upper() not in exclusions.dropped(spec) and oneshot_needs.has_secret(spec["repo"], x["env"])
     held = kept(spec).get(x["env"]) or {}
     return bool(held.get("value")) and held.get("what") == x["what"]
 
@@ -94,10 +94,12 @@ def measurement_base(spec, base):
 
 def env_of(spec: dict, plan: dict, base: dict | None = None) -> tuple[dict, dict[str, str]]:
     """The measurement's environment: the gate's (or `base`), with design secrets, inputs, and host Colab runner."""
+    exclusions.active_design(spec)
+    exclusions.check(spec["oneshot"], plan, "실측 계획")
     env = measurement_base(spec, base)
     design = {n["env"].upper() for _, n in oneshot_needs.secret_needs(spec)}
     excluded, _ = oneshot_needs.slice_excluded_secrets(spec, plan)
-    if drop := oneshot_needs.server_only(design, plan["inputs"]) | excluded:
+    if drop := oneshot_needs.server_only(design, plan["inputs"]) | excluded | exclusions.dropped(spec, env):
         env = {k: v for k, v in env.items() if k.upper() not in drop}
     secrets, texts = {}, {}
     for x in plan["inputs"]:
@@ -132,6 +134,7 @@ def build_check(path: Path, run, spec: dict, check) -> str:
     """Stop only the child with outdated credentials. The build turn and its stop stay live."""
     repo = spec["repo"]
     try:
+        exclusions.verify(path, spec)
         plan = planned(path, spec, "HEAD")
         names = reads(spec, plan)
         while True:
@@ -213,7 +216,7 @@ triage.context_for = triage_context
 
 def repair_target(spec, folder):
     o = spec["oneshot"]
-    last = (o.get("measures") or [{}])[-1]
+    last = exclusions.latest(o) or {}
     if last.get("status") == "failed" and last.get("head") != o["built_head"]:
         base = chapters.run_folder(folder / "measure", last)
         board = chapters.load_workbench(specs.SPECS, spec["repo"])
@@ -344,6 +347,7 @@ def measure(repo: str, mode: str | None = None, chapter_id: str | None = None) -
     def body(store, spec, tree):
         o = spec["oneshot"]
         try:
+            exclusions.verify(tree, spec, committed=True)
             plan = planned(tree, spec, o["built_head"])   # the built HEAD's, as Start checked it: never the tree's
             if missing := [x["id"] for x in plan["inputs"] if not has(spec, x)]:
                 raise ValueError(f"아직 넣지 않은 입력이 있다: {', '.join(missing)}")
@@ -558,8 +562,9 @@ def reads(spec: dict, plan: dict) -> set[str]:
     """The secrets a measurement reads: the design's and the plan's secret inputs, by name."""
 
     excluded, _ = oneshot_needs.slice_excluded_secrets(spec, plan)
-    return {n["env"].upper() for _, n in oneshot_needs.secret_needs(spec)} - excluded | {
+    names = {n["env"].upper() for _, n in oneshot_needs.secret_needs(spec)} - excluded | {
         x["env"].upper() for x in plan["inputs"] if x["kind"] == "secret"}
+    return names - exclusions.dropped(spec, dict.fromkeys(names))
 
 
 def changes(repo: str, envs) -> int:   # how many changes the secrets named `envs` have seen (`oneshot_needs.CHANGES`)
@@ -1024,7 +1029,7 @@ def start(repo: str, body: Start) -> dict:
             return oneshot_spec.view(oneshot_spec.spec_of(repo))
         spec, plan, broken = measuring(repo, plan_needed=False)
         o = spec["oneshot"]   # a measurement stopped (a wrong input, a restart) starts again from here
-        last = (o.get("measures") or [None])[-1]
+        last = exclusions.latest(o)
         if o.get("dev_ui_repair"):
             spec = oneshot_spec.saved(repo, oneshot={"dev_ui_repair": None})
         if broken:   # the committed plan no longer holds: only the build agent can fix it
@@ -1078,7 +1083,7 @@ def launch(repo: str, spec: dict, plan: dict, *, restart: bool = False, chapter_
         require_inputs(spec, plan)
     if why := oneshot_budget_view.problem(spec, plan):
         raise HTTPException(409, why)
-    if (last := (o.get("measures") or [None])[-1]) and last["head"] == o["built_head"] and waiting(last):
+    if (last := exclusions.latest(o)) and last["head"] == o["built_head"] and waiting(last):
         raise HTTPException(409, "이 빌드의 실측이 판정을 기다린다 — 듣고 승인하거나 거절한다")
     HALTS[repo] = Halted()   # before the worker: a stop pressed as it starts is kept
     # A stop before the new verdict must not send the previous failure back to the builder.
@@ -1102,7 +1107,9 @@ def stop(repo: str) -> dict:
 
 
 def approval_problem(spec, plan, last):
-    return oneshot_build.missing_evidence(spec["oneshot"], last) or pre_problem(spec, oneshot_spec.existing_folder(spec), plan)
+    return (exclusions.refusal(Path(spec["worktree"]), spec)
+            or oneshot_build.missing_evidence(spec["oneshot"], last)
+            or pre_problem(spec, oneshot_spec.existing_folder(spec), plan))
 
 
 class Decision(BaseModel):

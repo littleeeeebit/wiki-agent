@@ -1,5 +1,6 @@
 """A build session's own measurement refused (`measure_self`, plan 15b)."""
 
+import json
 import os
 import subprocess
 
@@ -28,6 +29,26 @@ def call(tool, command, top, contract=CONTRACT, exe=None, host="claude"):
     recorded = {"runner": str(exe)} if exe else {}
     payload = {"tool_name": tool, "tool_input": {"command": command}, "cwd": str(top)}
     return measure_self.judged(payload, host, contract, str(top), recorded)
+
+
+@pytest.mark.parametrize("tool,host", [("Bash", "claude"), ("PowerShell", "codex")])
+def test_owner_exclusions_apply_before_local_tests_but_allow_removal(tree, monkeypatch, tool, host):
+    top, _ = tree
+    subprocess.run(["git", "init", "-q", str(top)], check=True)
+    monkeypatch.setenv("WIKI_AGENT_SOURCE_EXCLUSIONS", json.dumps({
+        "names": ["legacy.example", "OLD_KEY"], "runners": ["gradlew.bat test -Preport={report}"]}))
+
+    def denied(command):
+        payload = {"tool_name": tool, "tool_input": {"command": command}, "cwd": str(top)}
+        return ((measure_self.verdict(payload, host) or {}).get("hookSpecificOutput") or {}).get("permissionDecision")
+
+    fixture = top / "Restored.kt"
+    fixture.write_text("credential('OLD_KEY')", encoding="utf-8")
+    assert denied("rg 'legacy.example' .") is None
+    assert denied("curl https://api.legacy.example/books") == "deny"
+    assert denied("./gradlew.bat :core:jvmTest --tests Restored") == "deny"
+    fixture.write_text("safe", encoding="utf-8")
+    assert denied("./gradlew.bat :core:jvmTest --tests Restored") is None
 
 
 @pytest.mark.parametrize("tool,command", [

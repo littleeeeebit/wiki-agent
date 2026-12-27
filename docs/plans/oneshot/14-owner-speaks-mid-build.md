@@ -60,6 +60,29 @@ is running.
 
 Only 설계 변경 follows the rest of this section.
 
+### Excluding a source across the run
+
+When a source must stay out of every slice, stop work and use [프로젝트 전체 제외].
+Enter its name, domain and any distinctive aliases or environment variable
+names. Never enter a secret value. A sentence about one feature stays scoped
+to that feature. Only the explicit registration applies to the whole run.
+
+`POST /api/oneshot/spec/{repo}/exclusions` takes the current `run` and a
+`terms` array. The server appends to `oneshot.source_exclusions` under the
+run lock, including the names of credentials linked to that source. A later
+rewrite cannot remove the decision. Registration stops automatic merge,
+invalidates earlier approval and stage reuse, and starts no work. The
+owner can still remove an old credential from the credential manager.
+
+Resolve any conflict shown on the screen in the active design and its tests.
+The server checks the complete design, commands and Git files before
+execution and publication. A build session can inspect rejected files to
+remove the source. Its declared test commands must pass the same file
+check. Only `.wiki/blocked-hosts.json` may list excluded hostnames as a
+JSON array of exact domain names. Keep the actual host checks at the
+application and relay, including on redirect. Source scanning alone cannot
+detect every destination assembled at runtime.
+
 ### The words
 
 `POST /api/oneshot/spec/{repo}/tell {text}` takes 1 to 4000 characters, at

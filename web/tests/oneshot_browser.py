@@ -1064,7 +1064,7 @@ def build_confirmation():
     stack = [*({"part": p, "choice": c, "why": "주인이 골랐다", "status": "confirmed"} for p, c in parts),
              {"part": "build", "choice": CHOICE, "why": "주인이 골랐다", "status": "assumed", "tools": tools}]
     view = run("pc-demo", "spec", waits=True, kind="desktop", kinds=["desktop"])
-    view["oneshot"] |= {"intent": {"kind": "desktop", "kinds": ["desktop"]}, "stack": stack,
+    view["oneshot"] |= {"run": "0123456789abcdef", "intent": {"kind": "desktop", "kinds": ["desktop"]}, "stack": stack,
                         "talk": [{"role": "agent", "text": "빌드와 도구는 옆의 버튼으로 확정한다.", "choices": None}]}
     posted: list = []
     fake = FastAPI()
@@ -1076,6 +1076,9 @@ def build_confirmation():
         if path.startswith("oneshot/spec/pc-demo"):
             if request.method == "POST":
                 posted.append((path.removeprefix("oneshot/spec/pc-demo/"), await request.json()))
+                if path.endswith("/exclusions"):
+                    view["oneshot"]["source_exclusions"] = [{"ts": 5, "terms": posted[-1][1]["terms"], "env": ["OLD_TOKEN"]}]
+                    view["exclusion_conflict"] = "R2에 이전 서비스가 남아 있습니다."
             return view
         if path == "mobile/status":
             return {"local": True}
@@ -1094,6 +1097,16 @@ def build_confirmation():
         shown = page.get_by_text("cargo tauri build", exact=False).first
         assert shown.inner_text() == CHOICE, shown.inner_text()   # the quoted path's two spaces and the second line
         assert posted == [("build", {"part": "build", "choice": CHOICE, "tools": tools})], posted
+        page.get_by_text("프로젝트 전체 제외", exact=True).click()
+        register = page.get_by_role("button", name="전체 제외 등록")
+        expect(register).to_be_disabled()
+        page.get_by_label("제외할 이름").fill("이전 서비스, old.example")
+        with posting(page):
+            register.click()
+        assert posted[-1] == ("exclusions", {"run": "0123456789abcdef", "terms": ["이전 서비스", "old.example"]})
+        expect(page.get_by_text("함께 차단된 환경 변수 · OLD_TOKEN")).to_be_visible()
+        expect(page.get_by_text("R2에 이전 서비스가 남아 있습니다.", exact=False)).to_be_visible()
+        expect(register).to_be_disabled()
         view["oneshot"]["talk"] = [{"role": "agent", "text": "하나 더 묻는다.", "choices": {
             "question": "창을 늘 맨 위에 둘까?", "options": [{"label": "예"}, {"label": "아니오"}]}}]
         page.reload()

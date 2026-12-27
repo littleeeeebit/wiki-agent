@@ -310,6 +310,7 @@ export type FakeReviewView = {
 }
 export type Inspection = { open: boolean; attached_to_measurement: boolean; head: string | null; url: string | null }
 export type SpecView = SpecSummary & {
+  exclusion_conflict?: string
   dev_lock?: { required: boolean; configured: boolean }
   design_review?: string | null
   req_confirm?: ReqConfirmView | null
@@ -333,6 +334,7 @@ export type SpecView = SpecSummary & {
   lost?: Lost | null
   oneshot: {
     run?: string; slices?: Slice[]; screen?: { branch: string }
+    source_exclusions?: { ts: number; terms: string[]; env?: string[] }[]
     fixes?: (Slice & { slice: string; resume_slice: string })[]
     auto_merge?: { run: string; r1_round?: number; rescue?: true }
     slice_merge?: { run: string; r1_round?: number; rescue?: true; auto_merge: false }
@@ -478,6 +480,7 @@ export const api = {
     return answer(r)
   },
   say: (repo: string, text: string) => post(`${base(repo)}/say`, { text }).then(answer),
+  exclude: (repo: string, run: string, terms: string[]) => post(`${base(repo)}/exclusions`, { run, terms }).then(answer),
   // The owner's words to the build agent mid-build (`oneshot_tell.tell`).
   // `asked`: the work-log questions the words answer, each with its options (`oneshot_tell.Asked`); `turn`: theirs.
   // `defect`: a fault the owner saw in the program, which goes to the build agent and never through the design model.
