@@ -1065,6 +1065,42 @@ def check_fix_start(path, main):
         build.check_scope(path, oneshot_spec.lane_view(spec(), "F1"), ["other.py"])
 
 
+def test_repaired_contract_checks_design_delta_at_tests_and_merge(project, monkeypatch):
+    prepare(project)
+    tree = start_owner_fix(project)
+    with oneshot_slice.at("F1"):
+        current = oneshot_spec.spec_of(REPO)
+        o = current["oneshot"]
+        fix = oneshot_slice.current(current)
+        fix.update(stage="tests", unlocked_contracts=["test_s1.py"])
+        sheet = next(iter(oneshot_spec.design_files(o)))
+        write(tree, sheet, "Approved amendment\n")
+        o["design_head"] = commit(tree, "Approved design")
+        write(tree, "test_s1.py", "def test_walking(): pass\n")
+        candidate = commit(tree, "Repair the unlocked test")
+        assert build.fix_turn(tree, Turn(), current, "tests", "") is None
+        write(tree, "unrelated.py", "unexpected\n")
+        with pytest.raises(ValueError, match="unrelated.py"):
+            build.fix_turn(tree, Turn(), current, "tests", "")
+        (tree / "unrelated.py").unlink()
+        fix.update(stage="merging", tests_head=candidate, head=candidate, unlocked_contracts=None)
+        monkeypatch.setattr(build, "_gh_view", lambda *a: {})
+        monkeypatch.setattr(specs, "current_merge_base", lambda *a: fix["slice_base"])
+        monkeypatch.setattr(build.oneshot_merge, "ready", lambda *a: "reached")
+        assert build._gate(REPO, current, fix, tree) == "reached"
+        write(tree, sheet, "Unapproved amendment\n")
+        assert sheet in build._gate(REPO, current, fix, tree)
+        fix.update(stage="tests", unlocked_contracts=["test_s1.py"])
+        with pytest.raises(ValueError, match=sheet):
+            build.fix_turn(tree, Turn(), current, "tests", "")
+        write(tree, "unrelated.py", "hidden before a later approval\n")
+        commit(tree, "Other changes")
+        write(tree, sheet, "Another approved amendment\n")
+        o["design_head"] = commit(tree, "Approved design again")
+        with pytest.raises(ValueError, match="unrelated.py"):
+            build.fix_turn(tree, Turn(), current, "tests", "")
+
+
 def test_targeted_fix_merges_main_preserves_pins_and_rechecks(project, monkeypatch):
     ns = project
     tree, before, _ = prepare(ns)

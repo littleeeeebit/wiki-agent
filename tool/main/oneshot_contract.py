@@ -256,13 +256,18 @@ def review_problem(spec: dict, pins: list, selected: list, found: list, *, initi
     return ""
 
 
-def green(pins: list[list[str]], found: list[tuple[str, str, str, str]], deferred_cases=()) -> str:
-    """Why a case pinned at the tests commit did not run and pass exactly once, or empty. A same-named test
-    in another class, or in another file the report names, never stands in for it."""
+def green(pins: list[list[str]], found: list[tuple[str, str, str, str]], deferred_cases=(), *, allow_skip=()) -> str:
+    """Each exact pin occurs once. Measurement cases must skip, excluded calls may skip, others must pass."""
 
     by: dict[tuple[str, ...], list[str]] = {}
     for *key, kind in found:
         by.setdefault(tuple(key), []).append(kind)
-    bad = [f"{'::'.join(filter(None, pin))}({'돌지 않음' if not k else '두 번 이상 보고됨' if len(k) > 1 else k[0]})"
-           for pin in pins if (k := by.get(tuple(pin), [])) != ["skipped" if tuple(pin) in deferred_cases else "passed"]]
+    bad = []
+    for pin in pins:
+        key = tuple(pin)
+        outcomes = by.get(key, [])
+        if outcomes == ["skipped" if key in deferred_cases else "passed"] or (key in allow_skip and outcomes == ["skipped"]):
+            continue
+        label = "돌지 않음" if not outcomes else "두 번 이상 보고됨" if len(outcomes) > 1 else outcomes[0]
+        bad.append(f"{'::'.join(filter(None, pin))}({label})")
     return "통과하지 못한 계획 테스트: " + ", ".join(bad) if bad else ""
