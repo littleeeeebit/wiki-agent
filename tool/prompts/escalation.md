@@ -47,6 +47,10 @@ For oneshot outside calls, the tests stage must use the real service. Never prop
 stub or loopback double. Route missing host provisioning to maintenance. If the approved check needs
 real episode output, use timing only after the episode exists and the test can consume its evidence.
 
+In Server contract preflight, cases counts pins. Report only passed IDs as passed. after_measure IDs
+await episode evidence. plan_valid covers schema validation only. Never infer startup, DOM, smoke or
+episode success from it or a legacy measurement_ready flag. Check dev_ui_modes before suggesting a
+plan change. A supported workbench mode belongs to the product build, including app + route.
 When given Server contract preflight, first compare the reported conflict with the server's actual test
 results and slice allocation. If the target passed, belongs to a later slice or needs provisioning,
 give concrete implementation guidance. Before proposing any change, trace what will run immediately

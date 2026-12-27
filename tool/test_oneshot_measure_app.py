@@ -614,6 +614,82 @@ def test_web_check_visits_the_workbench_only_in_dev(plan_only, monkeypatch):  # 
     assert probes == [("http://127.0.0.1:8123/dev", "dev")]
 
 
+def test_pc_route_uses_the_application_origin(plan_only):  # noqa: F811
+    from main.oneshot_serve_check import dev_url
+
+    tree, plan, spec = plan_only
+    ui = plan["dev_ui"]
+    ui["route"] = "/inspect/pipeline"
+    assert dev_url(measure.checked(plan, spec, tree)) == "http://127.0.0.1:8123/inspect/pipeline"
+    ui["mode"] = "embedded"
+    with pytest.raises(ValueError, match="dev_ui.mode"):
+        measure.checked(plan, spec, tree)
+    ui["mode"] = "route"
+    spec["oneshot"]["intent"]["kinds"] = ["webapp", "desktop"]
+    plan.pop("serve")
+    plan["app"] = program(tree)
+    with patch.object(measure.oneshot_build, "tools", lambda o: None):
+        assert dev_url(measure.checked(plan, spec, tree)) == "http://127.0.0.1:47999/inspect/pipeline"
+        for bad in (None, "//example.org", "/../dev", "/dev?next=/"):
+            with pytest.raises(ValueError, match="dev_ui.route"):
+                measure.checked({**plan, "dev_ui": {**ui, "route": bad}}, spec, tree)
+        for health in (None, "https://localhost/", "http://example.org", "http://127.0.0.1:65536/"):
+            app = {"run": plan["app"]["run"]}
+            if health:
+                app["health"] = health
+            with pytest.raises(ValueError, match="app.health"):
+                measure.checked({**plan, "app": app}, spec, tree)
+        ui["mode"] = "embedded"
+        assert dev_url(measure.checked(plan, spec, tree)) is None
+
+
+def test_pc_route_checks_isolation_dom_and_lock(plan_only, monkeypatch):  # noqa: F811
+    from http.server import BaseHTTPRequestHandler, HTTPServer
+    from main import oneshot_serve_check as check
+
+    tree, plan, spec = plan_only
+    route = plan["dev_ui"]["route"] = "/tools/inspect"
+    plan["app"] = plan.pop("serve")
+    launches = []
+    markers = ''.join(f'<div id="{k}">visible</div>' for k in plan["dev_ui"]["skeleton"].values())
+
+    class Page(BaseHTTPRequestHandler):
+        def do_GET(self):
+            if self.path != route or self.server.mode == "auto":
+                return self.send_error(404)
+            self.send_response(200)
+            self.send_header("Content-Type", "text/html")
+            self.end_headers()
+            self.wfile.write(self.server.content.encode())
+
+    @contextlib.contextmanager
+    def started(now, plan, tree, env, halt, log, hide, mode, **options):
+        probe = options.get("probe_hash")
+        assert "ONESHOT_DEV_LOCK_HASH" not in env
+        assert not probe or (probe.startswith("pbkdf2_sha256$") and probe in hide)
+        launches.append((mode, bool(probe)))
+        server.mode = mode
+        server.content = '<main data-dev-ui="dev-ui:lock">PIN</main>' if probe else markers
+        halt.started, halt.members, halt.finished, halt.data = time.time(), lambda: [], lambda: False, tree
+        (tree / check.oneshot_state.STATE).write_text('{"ready":true,"tasks":[]}', encoding="utf8")
+        yield
+
+    monkeypatch.setattr(product, "started", started)
+    specs = types.SimpleNamespace(dirty=lambda _: False, note=lambda *a: None)
+    with serving(HTTPServer(("127.0.0.1", 0), Page)) as server:
+        plan["app"]["health"] = f"http://127.0.0.1:{server.server_port}/api/health"
+        halt = measure.Halted()
+        why = check.serving(tree, None, spec, plan, {"ONESHOT_DEV_LOCK_HASH": "old"}, {},
+                            halt, product=product, specs=specs)
+        assert not why, why
+        assert launches == [("auto", False), ("auto", False), ("dev", False), ("dev", True)]
+        with pytest.raises(ValueError, match="404"):
+            check.hidden_route(check.dev_url(plan), product.NO_REDIRECT)
+        server.content += markers
+        with pytest.raises(ValueError, match="PIN"):
+            check.skeleton(plan, halt, locked=True)
+
+
 @pytest.mark.parametrize("bind", [True, False])
 def test_dev_check_requires_a_fresh_desktop_state(plan_only, monkeypatch, bind):  # noqa: F811
     from main import oneshot_serve_check as check
@@ -621,6 +697,7 @@ def test_dev_check_requires_a_fresh_desktop_state(plan_only, monkeypatch, bind):
     tree, plan, spec = plan_only
     plan["app"] = {}
     plan.pop("serve")
+    plan["dev_ui"]["mode"] = "embedded"
     path = tree / check.oneshot_state.STATE
     stale = dict(ready=True, tasks=[], dev_ui=dict(ready=True, skeleton=dict(stages=True, artifacts=True, feedback=True)))
     path.write_text(json.dumps(stale), encoding="utf8")
@@ -679,6 +756,7 @@ def test_the_builds_check_starts_a_set_up_program_again_and_refuses_setup_done_t
         @contextlib.contextmanager
         def started(now, plan, tree, env, halt, log, hide, mode, *a, **k):   # as `running` leaves it on `halt`
             plan["app"] = {}
+            plan["dev_ui"]["mode"] = "embedded"
             halt.started, halt.members, halt.finished, halt.data = time.time(), lambda: [], lambda: False, data
             starts.append(mode)
             assert env[product.MODE] == mode and "ONESHOT_DEV_LOCK_HASH" not in env
@@ -732,7 +810,13 @@ def test_only_the_real_episode_requests_a_visible_launch_and_keeps_the_logs(
         yield None
     app = program(tree)
     shutil.rmtree(tree / "build")   # its launch is the stand-in's: the tree stays as committed
-    with patch.object(measure, "planned", lambda *a: {**real(*a), "app": app}), \
+    def desktop_plan(*args):
+        plan = real(*args)
+        plan.pop("serve")
+        plan["dev_ui"]["mode"] = "embedded"
+        return {**plan, "app": app}
+
+    with patch.object(measure, "planned", desktop_plan), \
             patch.object(product, "started", started):
         assert measure.serve_check(tree, run, spec()) == ""
         given(url="https://example.test/other")   # the measurement fails: the repair goes to the build

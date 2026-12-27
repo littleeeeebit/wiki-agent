@@ -85,14 +85,18 @@ def smoked(path: Path, run, spec: dict) -> str:
     """At the build's check, after the program started and answered: every stage of the plan's `smoke`, each
     reused while its key holds, run from the first that changed; empty when all pass, or why not."""
 
-    from . import oneshot_measure
+    from . import oneshot_gate_failure, oneshot_measure
 
     o = spec["oneshot"]
     if (o["stage"] == "measure" and o.get("fix") == "measure") or (
             oneshot_slice.verifying(spec) and oneshot_measure_scope.is_measurement_fix(spec)):
         specs.note(run, "실측 수리 후에는 스모크를 건너뛰고 실제 에피소드를 다시 실행합니다.")
         return ""
-    return oneshot_measure.build_check(path, run, spec, stages)
+    why = oneshot_measure.build_check(path, run, spec, stages)
+    if why and oneshot_gate_failure.QUOTA_RE.search(why):
+        raise oneshot_build.OwnerAction(
+            f"외부 API 잔액이나 결제 한도를 확인한 뒤 [재개]를 눌러 주세요.\n\n{why}")
+    return why
 
 
 def ram_floor(smoke: dict, folder: Path, input_key: str, stage_keys: list) -> float | None:

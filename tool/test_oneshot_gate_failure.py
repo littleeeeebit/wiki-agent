@@ -12,6 +12,7 @@ from main import (
     oneshot_build as build,
     oneshot_escalate,
     oneshot_gate_failure as gf,
+    oneshot_measure,
     oneshot_needs,
     oneshot_slice,
     oneshot_spec,
@@ -285,8 +286,16 @@ def test_excluded_paid_api_secrets_isolated_and_regression_skip_allowed(project,
         assert withheld == {"X1", "X2"}
         gate_env = build.build_gate_env(s4_spec, plan)
         assert gate_env is not None
+        launched, _ = oneshot_measure.env_of(s4_spec, plan, base=os.environ)
+        assert not oneshot_measure.reads(s4_spec, plan) & dropped
         for k in ("GEMINI_API_KEY", "GOOGLE_API_KEY", "OPENAI_API_KEY"):
             assert k not in gate_env
+            assert k not in launched
+        one = dict(plan, excluded_calls=[{"call": "X1"}])
+        launched, _ = oneshot_measure.env_of(s4_spec, one, base=os.environ)
+        assert "GEMINI_API_KEY" not in launched and "GOOGLE_API_KEY" not in launched
+        assert launched["OPENAI_API_KEY"] == "o-secret"
+        assert "OPENAI_API_KEY" in oneshot_measure.reads(s4_spec, one)
         # Excluded regression test skipped passes; failing or non-excluded skip still fails!
         assert build.regression_ok(
             s4_spec, [("tests.test_s3", "test_paid_s3", "tests/test_s3.py", "skipped")],

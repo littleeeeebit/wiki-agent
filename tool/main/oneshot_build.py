@@ -1044,7 +1044,7 @@ def junit(path: Path, run, spec: dict, command: str, evidence: dict | None = Non
             plan = {}   # the tests turn can precede the measurement plan
         env = review_env(path, spec, plan)
     else:
-        base_env = toolchain(spec) if env_override is None else env_override
+        base_env = _tests_gate_env(path, spec) if env_override is None else env_override
         env = test_env(path, base_env, gate_evidence, evidence, gate_adapter_env)
     hide = oneshot_needs.hidden(spec, env)
     try:   # the report may quote a secret in a failure: read once and never kept
@@ -3470,7 +3470,7 @@ def probe(path: Path, run, spec: dict) -> dict:
     found = junit(path, run, spec, o["runner"], unavailable=unavailable)
     due = deferred(o)
     after_measure = {}
-    failed, missing = [], []
+    failed, missing, passed = [], [], []
     for test in planned(spec):
         pins = [case for case in o["cases"] if named(test["test_name"], case[1])]
         for pin in pins:
@@ -3480,14 +3480,17 @@ def probe(path: Path, run, spec: dict) -> dict:
             failed.append(test["id"])
             if any(case[1] in unavailable for case in pins):
                 missing.append(test["id"])
+        elif test["id"] not in after_measure:
+            passed.append(test["id"])
     try:
-        measure_plan.planned(path, spec, "HEAD")
-        plan = True
+        plan = measure_plan.planned(path, spec, "HEAD")
+        validation = {"plan_valid": True, "dev_ui_mode": (plan.get("dev_ui") or {}).get("mode")}
     except ValueError:
-        plan = False
+        validation = {"plan_valid": False}
     dirty = bool(specs.dirty(path))
     return {"head": head(path), "pin": o["tests_head"], "slice": o.get("active_slice"),
-            "cases": len(o["cases"]), "failed": failed, "unavailable": missing, "measurement_ready": plan,
+            "cases": len(o["cases"]), "passed": passed, "failed": failed, "unavailable": missing,
+            **validation, "serve_check": "not_run", "dev_ui_modes": measure_plan.DEV_UI_MODES,
             "dirty": dirty, "after_measure": after_measure,
             "allocation": allocation(o["design"], o.get("slices") or []),
             "future_modules": oneshot_preflight.future_modules(o)}
