@@ -303,7 +303,7 @@ function Proposal({ repo, proposal, act, busy }: { repo: string; proposal: NonNu
 const STRATEGY = {
   reuse: '기존 구현 활용', boundary: '입출력 경계 점검', simplify: '중복 제거', alternative: '다른 접근법 탐색',
 }
-const VERDICT = { accepted: '단계 통과', rejected: '미통과', interrupted: '중단', pending: '판정 대기' }
+const VERDICT = { accepted: '단계 통과', rejected: '미통과', interrupted: '중단', pending: '판정 대기', blocked: '평가 전 중단' }
 
 /** What runs now. A work turn streams below; a model call answers once, into the record beside. */
 function Now({ repo, inflight, kinds }: { repo: string; inflight: Inflight; kinds: readonly string[] }) {

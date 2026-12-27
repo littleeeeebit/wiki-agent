@@ -1520,6 +1520,7 @@ def _refuse_and_retry(repo: str, run, spec: dict, stage: str, why, stop: str, no
     run.trial_head = now if now and now != "unread" else getattr(run, "trial_head", "")
     is_again = isinstance(why, sent.Again)
     is_protocol = isinstance(why, ProtocolWhy)
+    run.protocol_only = is_protocol or is_again
     was, store = spec["oneshot"], oneshot_spec.store(repo)   # a backend build turn without a commit is not counted
     should_count = not is_again and (is_protocol or stage != "build" or was.get("turn_head") != now)
     count = oneshot_escalate.counted(was, "attempts", why) if should_count else {"attempts": int(was.get("attempts") or 0)}

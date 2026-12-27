@@ -52,6 +52,10 @@ def _improved(history):
 def _criteria(o, stage, history):
     # Tests and metric names come from the server, never from a proposed achievement score.
     failed = (o.get("review_prep") or {}).get("failed") or (o.get("last_gate_failure") or {}).get("failed_tests") or []
+    if o.get("fix") == "review" and o.get("reviews"):
+        from . import oneshot_review
+        findings = oneshot_review.blocking(o["reviews"][-1], o)
+        failed = [anchor for f in findings for anchor in f.get("breaks", [])] or failed
     for record in reversed(o.get("measures") or []):
         if record.get("manual") or record.get("status") in ("stale", "input"):
             continue
@@ -109,7 +113,7 @@ def plan(o, stage, base, cap):
         method = history[-1]["method"]
     targets = _criteria(o, stage, history)
     budget = directions["edit_budget"]
-    if stalled and len(targets) > budget and not (o.get("review_prep") or o.get("last_gate_failure")):
+    if stalled and len(targets) > budget and not (o.get("review_prep") or o.get("last_gate_failure") or o.get("fix")):
         tried = {t for r in history for t in r["targets"]}
         targets.sort(key=lambda t: t in tried)
     return {"scope": key, "stage": stage, "round": n + 1, "base": base, "budget": budget, "method": method,
@@ -127,6 +131,10 @@ def context(o, decision):
     if not decision:
         return ""
     prev = [r for r in (o.get("rrsi") or {}).get("history", []) if r["scope"] == decision["scope"]]
+    if prev and prev[-1]["verdict"] == "blocked":
+        return ("\nThe last check did not evaluate a product change. Resolve only the reported blocker. "
+                "Preserve the current candidate. For report or server errors, do not edit unrelated code, "
+                "repeat completed work, or search for new designs. Submit the corrected report.\n\n")
     recent = []
     for r in prev[-4:]:
         checks = r.get("checks")
@@ -136,7 +144,9 @@ def context(o, decision):
                       f"{str(r['targets'])[:180]} {failures} {r['seconds']}s {cost} tokens")
     return ("\nOneShot experiment. " + METHODS[decision["method"]]
             + f" Priorities {decision['targets']}. At most {decision['budget']} independent changes in this "
-              "candidate. Group dependent files together. All assigned requirements and checks still apply. "
+              "candidate. This is a limit, never a request to invent new work. If the candidate already "
+              "satisfies the requirements, submit it now. Do not refactor unrelated code. Group dependent "
+              "files together. All assigned requirements and checks still apply. "
             + (f"Compare to verified {decision['incumbent']}. " if decision["incumbent"] else "")
             + ("Test a different cause. Do not repeat failed experiments. " if decision["explore"] else "")
             + (f"Test removal of superseded work from {decision['prune']}. " if decision["prune"] else "")
@@ -174,6 +184,10 @@ def complete(o, run, done, seconds):
     result = "accepted" if accepted else "rejected" if why else "pending"
     if run.halt.is_set():
         result = "interrupted"
+    elif why and (getattr(run, "protocol_only", False) or (
+            stage == "build" and head == decision["base"] and not getattr(run, "checks", None)
+            and not o.get("last_gate_failure"))):
+        result = "blocked"
     decided = result in ("accepted", "rejected")
     level = int(result == "accepted")
     previous = next((r for r in reversed(state.get("history", []))

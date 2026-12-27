@@ -27,6 +27,17 @@ def test_stalls_try_different_hypotheses_on_reduced_budgets_without_leaking_to_o
     assert oneshot_slice.split({"rrsi": o["rrsi"]})[1] == {}
 
 
+def test_rejected_report_on_an_unchanged_candidate_does_not_spend_search_budget():
+    o = {"built_head": "candidate"}
+    first = trial(o, "candidate", ok=False)
+    after = search.plan(o, "build", "candidate", 3)
+    assert first == after and "only the reported blocker" in search.context(o, after)
+    assert o["rrsi"]["history"][-1]["tokens"] == 102
+    o.update(fix="review", reviews=[{"verdict": "refuse", "findings": [
+        {"area": "storage", "severity": "P1", "breaks": ["R9"]}]}])
+    assert search.plan(o, "build", "candidate", 3)["targets"] == ["R9"]
+
+
 def test_continue_only_a_strict_improvement_on_the_same_cases():
     def results(*outcomes):
         return search.junit_result([("suite", str(i), "test", value) for i, value in enumerate(outcomes)], "full")

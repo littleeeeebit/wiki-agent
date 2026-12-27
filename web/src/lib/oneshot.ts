@@ -270,7 +270,7 @@ type Experiment = {
 }
 type Evidence = Experiment & {
   ts: number; head: string; seconds: number; tokens: number | null; partial?: boolean; probe?: string
-  verdict: 'accepted' | 'rejected' | 'interrupted' | 'pending'
+  verdict: 'accepted' | 'rejected' | 'interrupted' | 'pending' | 'blocked'
   evaluation?: { level: number; evidence: string; failed?: string[] } | null
   checks?: { suite?: 'full' | 'review'; count?: number; skipped?: number; red?: number[] }
 }
