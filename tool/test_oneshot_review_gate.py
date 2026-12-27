@@ -501,6 +501,17 @@ def test_review_cited_non_planned_unit_test_unlocks_for_edit_only_and_keeps_plan
         "impact": {"verification": "v", "next_stage": "n", "remaining_risks": "r"},
     }
     assert preflight.problem({"oneshot": rejected_o}, fx_val, {}) == ""
+    # Also works when given a raw sliced spec whose built_head/measures live on the active fix slice.
+    raw_sliced = {
+        "oneshot": {
+            "active_slice": "F4", "stage": "measure", "fix": "measure", "built_head": None,
+            "design": rejected_o["design"], "slices": [],
+            "fixes": [{"id": "F4", "status": "active", "stage": "measure", "fix": "measure",
+                       "head": "h1", "tests_head": "t1", "contract": ["tests/T32Test.kt"],
+                       "runner_config": [], "measures": rejected_o["measures"]}],
+        }
+    }
+    assert preflight.problem(raw_sliced, fx_val, {}) == ""
     # Without owner rejection, an empty preflight still refuses a fixtures change when outside calls exist.
     unrejected_o = {**rejected_o, "measures": [{"head": "h1", "mode": "auto", "status": "failed"}]}
     assert "Reproduce the failure" in preflight.problem({"oneshot": unrejected_o}, fx_val, {})

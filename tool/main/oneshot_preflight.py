@@ -142,7 +142,7 @@ def fixture_problem(value: dict, check: dict, ids: list, changes: list, *, o: di
 def problem(spec, value, check):
     if not isinstance(value, dict):
         return ""
-    o = spec.get("oneshot") or {}
+    o = oneshot_slice.reading(spec) if isinstance(spec.get("oneshot"), dict) else {}
     raw = value.get("changes", [])
     changes = [c for c in raw if isinstance(c, dict)] if isinstance(raw, list) else []
     owner_rejected = owner_rejected_measure(o)
