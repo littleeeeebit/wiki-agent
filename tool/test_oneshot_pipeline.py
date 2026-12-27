@@ -271,7 +271,8 @@ def test_snapshot_incremental_and_read_only(tmp_path, monkeypatch):
             for i, (k, t) in enumerate([("input", "소리 받기"), ("split", "분리"), ("detail", "소음 제거")])]
     rows[2].update(parent="split", depends_on=["split"], artifact=dict(kind="text", path="undeclared.txt"))
     def unpack(root, into, rev, *, include):
-        assert root == tree and into != root and rev == spec["oneshot"]["built_head"]
+        assert root == tree and into != root and into.parent == pipeline.snapshot(spec, rev).parent
+        assert rev == spec["oneshot"]["built_head"]
         assert not include(root / ".env") and include(root / "split.py")
     monkeypatch.setattr(oneshot_front, "unpacked", unpack)
     calls = []
