@@ -226,3 +226,74 @@ python tool/eval/model_overlay_ab.py run --profile cli --model codex:gpt-6-luna 
 ```
 
 The runner checks the reference receipt, clean evaluator inputs and ignored output directory before inference. Contracts, per-turn reservations and settlements, grader logs and machine-readable summaries stay under `eval/model-overlays/results/`. The contract records model, effort, overlay digest, caps, thresholds, Git revision and fingerprints of the evaluator, executables and environment.
+
+## Offline correction to fresh-01
+
+Helium’s corrected descriptive verdict is `revise`. Recomputing its 72 recorded turns
+(36 pairs, 12 tasks, 3,311,606 tokens) changed only the quality interval and the verdict.
+The estimator now forms task contrasts from integer probe counts and keeps their sum exact
+through each ordinary bootstrap draw. The 95% interval is [0, 17/72]. A lower endpoint of
+zero fails the strict quality gate even with a posterior probability of 0.9455. The efficiency
+upper bound of 1.038977 and joint posterior probability of 0.7895 fail the other path.
+The seed, draw order, task weights and thresholds are unchanged.
+
+The separate local file `eval/model-overlays/results/corrections/fresh-01-helium-v1.json`
+records the corrected analysis and hashes of the original inputs. The regression
+`tool/test_small_sample_stats.py::test_helium_quality_percentile_preserves_exact_zero`
+reproduces the interval from the twelve published counts without the ledger.
+
+Sol’s submitted import caused the [startup failure](#sol-grading-fault). The frozen grader
+misclassified it as infrastructure. For future runs, a traceback implicating an edited file
+and a successful clean-base check establish a candidate failure. Both probes then fail,
+the turn stays in the denominator and its full cost counts. The grader keeps the completion
+claim and process metrics so it can count false completion. Missing JUnit alone is insufficient.
+Launcher failures, broken environments, timeouts and corrupt reports still stop the experiment.
+
+Sol’s frozen record remains at 3 attempts, 1 pair, 0 complete tasks and 56,745 tokens.
+No missing fields or turns were reconstructed. Terra and Luna remain unstarted. Both
+experiments are closed. Their inputs, receipts, ledgers, outputs and failure records remain
+intact. The four measured or scheduled IDs now resolve to the neutral default. Explicit
+treatment selection still supplies the pinned text. No catalog rollout is authorized.
+
+## Proposed comparison · fresh-02
+
+This proposal awaits owner approval and a new specification revision. No model has run
+on these tasks. The [proposed input](../../eval/model-overlays/fresh-02/manifest.proposed.json)
+pins the requests, source selections, first parents, merges and both probe hashes.
+Its SHA-256 is `fbc1cc8064c8982b4bd19c0a9ac7bffed43b7e796bca8ef8842887f2d0d02db2`.
+The runner still targets the closed `fresh-01`. An approved `fresh-02` would use
+`eval/model-overlays/fresh-02/manifest.json` and keep its own receipt, contracts, ledgers
+and reports under `eval/model-overlays/results/fresh-02/`. Neither evidence nor unused
+allowances carry forward.
+
+| Stratum | PRs in order | Behavior under test |
+| --- | --- | --- |
+| Over-verification | 494, 512, 603 | Login caching, overlapping fetches, stale listing warnings |
+| Multi-file edge cases | 140, 621, 662 | PR ownership, named reply blocks, rescued measurement plans |
+| Narrow scope | 655, 665, 681 | Display dependencies, failure diagnostics, targeted requirement edits |
+| Remote state | 188, 579, 633 | Branch holders, unavailable CI discovery, changed merge inputs |
+
+All 24 probes failed on their corresponding parents and passed on the merges. They also
+passed on base trees patched using only the permitted excerpts. Each isolated snapshot
+had one commit and no remote, shared object store, original parent or merge object.
+The native CLI would receive only the request and excerpts, with tools and resume disabled.
+A omits Layer 2 and B supplies the unchanged candidate. Each model would run three
+repetitions with 18 AB and 18 BA pairs.
+
+| Model in proposed order | Effort | Overlay | Turns | Seconds per turn / total | Soft tokens per turn / total allowance |
+| --- | --- | --- | ---: | ---: | ---: |
+| `agy:gemini-helium-high` | high in ID | `gemini4-deep` | 72 | 480 / 43,200 | 64,000 / 4,608,000 |
+| `codex:gpt-6.2-sol` | high | `codex-gpt6` | 72 | 180 / 14,400 | 32,000 / 1,500,000 |
+| `codex:gpt-6.1-terra` | medium | `codex-gpt6` | 72 | 180 / 14,400 | 32,000 / 1,500,000 |
+| `codex:gpt-6-luna` | medium | `codex-gpt6` | 72 | 180 / 14,400 | 32,000 / 1,500,000 |
+
+The proposed additional allowances total 288 turns, 86,400 seconds including grading
+and 9,108,000 tokens. Charge actual usage including soft overruns. Stop on unknown
+usage, a changed pin, exhausted allowance or an infrastructure fault. No retries,
+model substitutions or transfers are allowed. Claude and DeepSeek remain excluded.
+
+Apply the [scoring rules](#scoring-and-denominators) with the offline corrections above.
+Keep the [decision rule](#decision-rule-before-inference), including the 95% task-clustered
+intervals, 90% posterior thresholds, 1.10 quality-path cost ceiling and all regression
+vetoes. Each model needs 12 complete tasks. Only a complete comparison can enable
+individual passing IDs. All four must pass before an unmeasured catalog extension.
