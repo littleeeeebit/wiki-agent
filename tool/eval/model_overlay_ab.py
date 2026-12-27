@@ -29,13 +29,13 @@ from eval import agent_text_ablation as archive, small_sample_stats as stats  # 
 from main import tracing  # noqa: E402
 
 ROOT = TOOL.parent
-EXPERIMENT = "fresh-01"
+EXPERIMENT = "fresh-02"
 DIRECTORY = ROOT / "eval/model-overlays"
 PLAN = DIRECTORY / EXPERIMENT / "manifest.json"
 RESULTS = DIRECTORY / "results" / EXPERIMENT
 PROBES = ("hidden", "stress")
 STRATA = {"over-verification", "multi-file", "narrow-scope", "remote-state"}
-PIN = "16ab206e9e47daa612c6e572cb08a9a8763d66526a09dc54c4e807fbee8809a8"
+PIN = "fbc1cc8064c8982b4bd19c0a9ac7bffed43b7e796bca8ef8842887f2d0d02db2"
 CODEX_LIMITS = (14400, 180, 1500000, 32000)
 APPROVED = {
     "agy:gemini-helium-high": ("", 43200, 480, 4608000, 64000),

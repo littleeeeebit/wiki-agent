@@ -145,7 +145,7 @@ python tool/eval/model_overlay_ab.py run --profile cli --model codex:gpt-6-luna 
 
 ## Original experiment · closed
 
-The commands in the original record describe revision `a8f421e8` only. The current runner targets `fresh-01`.
+The commands in the original record describe revision `a8f421e8` only. Revision 3 targeted `fresh-01`.
 
 **The live experiment stopped without an adoption verdict.** At revision `a8f421e82f2b554ef5397fcc072dc5d3bc27af40`, Helium High reached its 180-second turn limit on the first treatment attempt for PR 299. The host returned a failure after 180.986 seconds with no token count. The ledger identifies a host fault. It does not establish whether provider capacity or machine load caused the delay.
 
@@ -255,16 +255,14 @@ experiments are closed. Their inputs, receipts, ledgers, outputs and failure rec
 intact. The four measured or scheduled IDs now resolve to the neutral default. Explicit
 treatment selection still supplies the pinned text. No catalog rollout is authorized.
 
-## Proposed comparison · fresh-02
+## Revision 4 preregistration · fresh-02
 
-This proposal awaits owner approval and a new specification revision. No model has run
-on these tasks. The [proposed input](../../eval/model-overlays/fresh-02/manifest.proposed.json)
+The owner approved one independent comparison. The [manifest](../../eval/model-overlays/fresh-02/manifest.json)
 pins the requests, source selections, first parents, merges and both probe hashes.
 Its SHA-256 is `fbc1cc8064c8982b4bd19c0a9ac7bffed43b7e796bca8ef8842887f2d0d02db2`.
-The runner still targets the closed `fresh-01`. An approved `fresh-02` would use
-`eval/model-overlays/fresh-02/manifest.json` and keep its own receipt, contracts, ledgers
-and reports under `eval/model-overlays/results/fresh-02/`. Neither evidence nor unused
-allowances carry forward.
+The reference receipt, contracts, ledgers and reports belong exclusively under
+`eval/model-overlays/results/fresh-02/`. Both prior experiments remain closed.
+Neither evidence nor unused allowances carry forward.
 
 | Stratum | PRs in order | Behavior under test |
 | --- | --- | --- |
@@ -276,18 +274,18 @@ allowances carry forward.
 All 24 probes failed on their corresponding parents and passed on the merges. They also
 passed on base trees patched using only the permitted excerpts. Each isolated snapshot
 had one commit and no remote, shared object store, original parent or merge object.
-The native CLI would receive only the request and excerpts, with tools and resume disabled.
-A omits Layer 2 and B supplies the unchanged candidate. Each model would run three
+The native CLI receives only the request and excerpts, with tools and resume disabled.
+A omits Layer 2 and B supplies the unchanged candidate. Each model runs three
 repetitions with 18 AB and 18 BA pairs.
 
-| Model in proposed order | Effort | Overlay | Turns | Seconds per turn / total | Soft tokens per turn / total allowance |
+| Model in execution order | Effort | Overlay | Turns | Seconds per turn / total | Soft tokens per turn / total allowance |
 | --- | --- | --- | ---: | ---: | ---: |
 | `agy:gemini-helium-high` | high in ID | `gemini4-deep` | 72 | 480 / 43,200 | 64,000 / 4,608,000 |
 | `codex:gpt-6.2-sol` | high | `codex-gpt6` | 72 | 180 / 14,400 | 32,000 / 1,500,000 |
 | `codex:gpt-6.1-terra` | medium | `codex-gpt6` | 72 | 180 / 14,400 | 32,000 / 1,500,000 |
 | `codex:gpt-6-luna` | medium | `codex-gpt6` | 72 | 180 / 14,400 | 32,000 / 1,500,000 |
 
-The proposed additional allowances total 288 turns, 86,400 seconds including grading
+The additional allowances total 288 turns, 86,400 seconds including grading
 and 9,108,000 tokens. Charge actual usage including soft overruns. Stop on unknown
 usage, a changed pin, exhausted allowance or an infrastructure fault. No retries,
 model substitutions or transfers are allowed. Claude and DeepSeek remain excluded.
@@ -297,3 +295,16 @@ Keep the [decision rule](#decision-rule-before-inference), including the 95% tas
 intervals, 90% posterior thresholds, 1.10 quality-path cost ceiling and all regression
 vetoes. Each model needs 12 complete tasks. Only a complete comparison can enable
 individual passing IDs. All four must pass before an unmeasured catalog extension.
+
+### Fresh-02 commands
+
+The reference checks run offline. The four live commands use subscription quota.
+Stop at the first unsuccessful command. Each model gets one single-use directory.
+
+```powershell
+python tool/eval/model_overlay_ab.py reference
+python tool/eval/model_overlay_ab.py run --profile cli --model agy:gemini-helium-high --effort= --seconds 43200 --turn-seconds 480 --tokens 4608000 --turn-tokens 64000 --probability 0.90 --cost-ceiling 1.10
+python tool/eval/model_overlay_ab.py run --profile cli --model codex:gpt-6.2-sol --effort=high --seconds 14400 --turn-seconds 180 --tokens 1500000 --turn-tokens 32000 --probability 0.90 --cost-ceiling 1.10
+python tool/eval/model_overlay_ab.py run --profile cli --model codex:gpt-6.1-terra --effort=medium --seconds 14400 --turn-seconds 180 --tokens 1500000 --turn-tokens 32000 --probability 0.90 --cost-ceiling 1.10
+python tool/eval/model_overlay_ab.py run --profile cli --model codex:gpt-6-luna --effort=medium --seconds 14400 --turn-seconds 180 --tokens 1500000 --turn-tokens 32000 --probability 0.90 --cost-ceiling 1.10
+```

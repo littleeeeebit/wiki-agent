@@ -32,15 +32,22 @@ def ledger_dir(tmp_path, monkeypatch):
 
 def test_frozen_strata_and_interleaving():
     tasks = ab.manifest()
-    prior = (ab.DIRECTORY / "manifest.json").read_bytes().replace(b"\r\n", b"\n")
-    assert hashlib.sha256(prior).hexdigest() == "8b30e60f6319dc06d39d9f93564f5100a41437ff02a6ea23e4ceb5858fd34bd6"
-    assert {t["merge_commit"] for t in json.loads(prior)["tasks"]}.isdisjoint(t["merge_commit"] for t in tasks)
-    assert ab.RESULTS == ab.DIRECTORY / "results/fresh-01"
-    assert ab.evaluator()["experiment"] == "fresh-01"
-    assert len(tasks) == 12
+    prior_pins = {
+        "manifest.json": "8b30e60f6319dc06d39d9f93564f5100a41437ff02a6ea23e4ceb5858fd34bd6",
+        "fresh-01/manifest.json": "16ab206e9e47daa612c6e572cb08a9a8763d66526a09dc54c4e807fbee8809a8",
+    }
+    for path, pin in prior_pins.items():
+        prior = (ab.DIRECTORY / path).read_bytes().replace(b"\r\n", b"\n")
+        assert hashlib.sha256(prior).hexdigest() == pin
+        assert {t["merge_commit"] for t in json.loads(prior)["tasks"]}.isdisjoint(t["merge_commit"] for t in tasks)
+    assert ab.RESULTS == ab.DIRECTORY / "results/fresh-02"
+    assert ab.evaluator()["experiment"] == "fresh-02"
+    ids = [494, 512, 603, 140, 621, 662, 655, 665, 681, 188, 579, 633]
+    assert [t["id"] for t in tasks] == [f"pr{n}" for n in ids]
     assert all(sum(t["stratum"] == group for t in tasks) == 3 for group in ab.STRATA)
     runs = list(ab.schedule(tasks))
     assert len(runs) == 72
+    assert sum(arm == "A" for _, _, arm in runs[::2]) == 18
     assert "".join(arm for _, _, arm in runs[:4]) == "ABBA"
     assert "".join(arm for t, _, arm in runs if t == tasks[0]) == "ABBAAB"
     assert "".join(arm for t, _, arm in runs if t == tasks[1]) == "BAABBA"
