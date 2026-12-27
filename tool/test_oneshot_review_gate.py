@@ -238,6 +238,29 @@ def test_invalid_review_gate_never_falls_back_to_full(built_world, exit_code):  
     assert not o().get("review_head") and not o().get("built_head")
 
 
+def test_first_experiment_needs_independent_review_even_without_a_quick_runner(built_world):
+    tree, sent = built_world
+    write(tree, "test_budget.py", TESTS)
+    check(tree, told())()
+    write(tree, "app.py", APP)
+    git(tree, "add", "app.py")
+    git(tree, "commit", "-m", "candidate")
+    candidate = git(tree, "rev-parse", "HEAD")
+    run = Turn()
+    run.experiment = build.rrsi.plan(o(), "build", candidate, 3)
+    with patch.object(review, "begin") as begin, patch.object(build, "_run_build_gate") as gate:
+        build.checked(tree, run, spec(), report())()
+        begin.assert_called_once_with("budget")
+        gate.assert_not_called()
+    assert o()["review_head"] == candidate and not o().get("built_head")
+    result = {"head": candidate, "verdict": "approve", "findings": []}
+    with pytest.raises(ValueError, match="probe"):
+        review.verdict_of(result, candidate, rules={"probe": True})
+    probe = "app.py:3 음수 처리 분기에서 잘못된 입력을 거부한다."
+    found = review.verdict_of({**result, "probe": probe}, candidate, rules={"probe": True})
+    assert found["probe"] == probe
+
+
 def test_only_the_approved_repair_runs_full_verification(built_world):  # noqa: F811
     tree, sent = built_world
     design = o()["design"]

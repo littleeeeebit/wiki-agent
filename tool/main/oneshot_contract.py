@@ -29,9 +29,15 @@ def reported(spec: dict, final: str) -> str:
         if len(reports) > 1:
             return ProtocolWhy("현재 조각의 완료 보고는 한 번만 제출한다")
         spec = {**spec, "done": done}
+        # Only an exact, assigned ID is shorthand. A conflicting long description still fails.
+        ids = {d.partition(":")[0]: d for d in done[1:]}
+        if any(i["item"].strip() in ids and not (isinstance(i.get("evidence"), str) and i["evidence"].strip())
+               for i in items):
+            return ProtocolWhy("완료 조건 ID마다 확인한 근거를 evidence에 적으세요.")
+        items = [{**i, "item": ids.get(i["item"].strip(), i["item"])} for i in items]
         if sorted(i["item"].strip() for i in items) != sorted(d.strip() for d in done):
-            return ProtocolWhy("현재 조각의 게이트와 담당 완료 조건만 한 번씩 그대로 보고한다. 필요한 항목:\n"
-                               + "\n".join(done))
+            return ProtocolWhy("현재 조각의 게이트와 담당 완료 조건 ID만 한 번씩 보고하세요. 필요한 항목:\n"
+                               + "\n".join([done[0], *ids]))
     shortfall = specs.shortfall(items, spec)
     return ProtocolWhy(shortfall) if shortfall else ""
 

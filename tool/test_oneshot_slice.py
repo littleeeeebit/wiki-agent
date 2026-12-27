@@ -792,6 +792,11 @@ def test_slice_report_matches_the_worktree_prompt_and_handoff_without_changing_t
     gate, owned = [{"item": item, "pass": True} for item in expected]
     other = {"item": global_done[2], "pass": True}
     assert not submit([gate, owned])
+    short = {**owned, "item": owned["item"].partition(":")[0], "evidence": "pytest test_api.py"}
+    assert not submit([gate, short])
+    for invalid in ({**short, "pass": False}, {**short, "evidence": " "},
+                    {**short, "item": other["item"].partition(":")[0]}, {**short, "item": owned["item"] + "!"}):
+        assert isinstance(submit([gate, invalid]), ProtocolWhy)
     assert oneshot_build.reported(current, fenced("done-report", [gate, owned]) * 2)
     for invalid in ([gate], [gate, gate], [gate, other], [gate, owned, other],
                     [gate, {**owned, "pass": False}], [dict(gate, item="previous gate"), owned]):

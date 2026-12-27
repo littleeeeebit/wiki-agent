@@ -243,10 +243,15 @@ def review_text(spec: dict, head: str, how: str, rules: dict | None = None) -> s
             "or the defect is already fixed on `main`. If the defect remains, refuse with a concrete P1 finding "
             "so the builder must commit a fix."
         )
-    evidence = ("\nPreliminary code review after a repair. Only the quick local contract passed. "
-                "Inspect the code and test selection. Approval requests the full gate, measurement and a "
-                "fresh final review. Do not infer runtime success or refuse for pending measurements.\n"
-                if seen.get("review_head") else measured_text(seen, head))
+    evidence = measured_text(seen, head) if not seen.get("review_head") else (
+        "\nPreliminary independent review before real measurement. "
+        + ("Only the quick local contract passed. " if seen.get("review_runner") else "Server tests are pending. ")
+        + "Inspect the code and test selection. Approval requests the full gate, measurement and a "
+          "fresh final review. Do not infer runtime success or refuse for pending measurements.\n")
+    if (rules or {}).get("probe"):
+        evidence += ("On approval include a top-level Korean `probe` in oneshot-review. State your strongest "
+                     "concrete counterexample attempt, the changed source path and line, and why the code handles "
+                     "it. If it actually breaks the contract, refuse with findings and `repro` instead.\n")
     return (f"Review HEAD `{head}` of this repository's {built} build.\n\n" + scope +
             f"The approved design:\n\n{json.dumps(design, ensure_ascii=False)}\n\nThe requirements:\n\n"
             f"{json.dumps(reqs, ensure_ascii=False)}\n\nThe environment profile and the stack:\n\n"
@@ -411,7 +416,8 @@ def ruled(spec: dict, tree: Path, head: str) -> dict:
     # The answers to the last refusal: each is met by a rebuttal, or its finding is left out.
     answered = {area_of(a) for a in o.get("answers") or [] if a.get("round") == len(reviews)} - {""}
     ruled = {a for a, r in (o.get("rulings") or {}).items() if r.get("keep") == "build"}
-    return {"anchors": anchors(spec), "known": set(rounds), "repeated": {a for a, n in rounds.items() if len(n) >= 2},
+    return {"probe": bool(o.get("review_head") and o.get("rrsi")),
+            "anchors": anchors(spec), "known": set(rounds), "repeated": {a for a, n in rounds.items() if len(n) >= 2},
             "changed": changed, "since": reviews[-1]["head"] if changed is not None else None,
             "answered": answered, "ruled": ruled, "fake_rulings": o.get("fake_rulings"), "kinds": set(kinds_of(spec["oneshot"])),
             "tests": {str(t["id"]) for t in tests}, "fake_cases": oneshot_fake.review_cases(spec, tests, ctx)}
@@ -543,7 +549,13 @@ def verdict_of(value, head: str, devices: dict[str, set[str]] | None = None, rul
     out_findings = [_shape_finding(f, rules) for f in findings]
     if rules and rules.get("seen") and rules.get("spec"):
         oneshot_fake.annotate_fakes(rules["spec"], rules["seen"], out_findings, rules.get("fake_cases"))
-    return {"verdict": value["verdict"], "head": head, "findings": out_findings}
+    result = {"verdict": value["verdict"], "head": head, "findings": out_findings}
+    if (rules or {}).get("probe") and value["verdict"] == "approve":
+        probe = value.get("probe")
+        if not isinstance(probe, str) or not probe.strip():
+            raise ValueError("승인 전 검토한 반례와 소스 위치, 이를 막는 근거를 `probe`에 적으세요.")
+        result["probe"] = probe.strip()
+    return result
 
 
 def later_ok(f: dict, kinds) -> bool:
@@ -709,13 +721,18 @@ def _in_lane(sid: str, fn):
     return run
 
 
-def _verify_candidate(repo, store, candidate, head):
+def _verify_candidate(repo, store, candidate, head, probe=""):
     if then := oneshot_build.pending_fix(repo):
         return then
     if head != candidate:
         return rebuild(repo, store, "사전 리뷰 결과의 커밋이 바뀌었다")
     # Preliminary approval requests the server gate. It never enters the history of final approvals.
-    oneshot_spec.saved(repo, oneshot={"stage": "build", "working": "build", "attempts": 0, "fix": "verify"})
+    changes = {"stage": "build", "working": "build", "attempts": 0, "fix": "verify"}
+    state = store.get().get("rrsi") or {}
+    history = state.get("history") or []
+    if probe and history and history[-1]["head"] == head and history[-1]["verdict"] == "pending":
+        changes["rrsi"] = {**state, "history": [*history[:-1], {**history[-1], "probe": probe}]}
+    oneshot_spec.saved(repo, oneshot=changes)
     return lambda: oneshot_build.send(repo, "build", "", verify_head=head)
 
 
@@ -730,7 +747,7 @@ def decided(repo: str, store, spec: dict, found: dict):
         return _in_lane(s["id"], then) if callable(then) else then
     o = spec["oneshot"]
     if o.get("review_head") and found["verdict"] == "approve":
-        return _verify_candidate(repo, store, o["review_head"], found["head"])
+        return _verify_candidate(repo, store, o["review_head"], found["head"], found.get("probe", ""))
     reviews = [*(o.get("reviews") or []), {**found, "ts": time.time()}]
     if then := oneshot_build.pending_fix(repo):
         oneshot_spec.saved(repo, oneshot={"reviews": reviews})
@@ -901,7 +918,10 @@ def fixing(spec: dict, found: dict) -> str:
     # Those waiting for a device or a later build, and those the owner ruled for the builder, ask nothing now.
     serious = blocking(found, o)
     return (f"An independent read-only review refused HEAD `{found['head']}`. Fix every finding below "
-            "where it points, without changing the pinned contract tests. A finding you disagree with gets an "
+            "where it points, without changing the pinned contract tests. Reproduce the counterexample first. "
+            "Exercise the real changed path with different inputs after the fix. Keep a small general regression "
+            "for a logic error. Never encode the example, required answer, or target score in production. "
+            "A finding you disagree with gets an "
             "entry in your `oneshot-answers` block instead of a change, naming the test you commit to pin the "
             "behaviour you defend. Either way this turn ends on a new commit: a HEAD the review already refused "
             "is never read again.\n\n```json\n"

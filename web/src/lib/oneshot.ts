@@ -269,7 +269,7 @@ type Experiment = {
   budget: number; targets: string[]; incumbent: string; explore: boolean
 }
 type Evidence = Experiment & {
-  ts: number; head: string; seconds: number; tokens: number | null
+  ts: number; head: string; seconds: number; tokens: number | null; probe?: string
   verdict: 'accepted' | 'rejected' | 'interrupted' | 'pending'
   evaluation?: { level: number; evidence: string; failed?: string[] } | null
   checks?: { suite?: 'full' | 'review'; count?: number; skipped?: number; red?: number[] }

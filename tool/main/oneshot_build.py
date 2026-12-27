@@ -395,6 +395,12 @@ def scoped_turn(stage: str, o: dict, text: str, spec: dict | None = None, *,
     if (stage == "build" and getattr(chat, "is_codex", False) and getattr(chat, "bypass", False)
             and spec and spec.get("worktree") and (Path(spec["worktree"]) / measure_plan.PLAN).is_file()):
         text = text.replace(_PLAN_FIELDS, _PLAN_REFERENCE, 1)
+    if stage == "build" and slice_obj and (items := oneshot_slice.report_items(spec, slice_obj)):
+        ids = [d.partition(":")[0] for d in items[1:]]
+        text += ("\nFor this slice's done-report, keep the exact gate command as item 1. For the remaining "
+                 "item fields use only these assigned IDs, once each, without copying the descriptions: "
+                 + ", ".join(ids) + ". Give each its own pass and concrete evidence. The server resolves IDs "
+                 "against the current approved requirements. Never claim a pending server check passed.\n")
     if revision := o.get("revision"):
         text = (f"Owner-requested revision of delivered slices {revision['slices']}. The entire local draft "
                 f"on top of {revision['base']} is an unverified input. Inspect the whole diff and the owner's "
@@ -2157,13 +2163,17 @@ def _build_save_extra(spec: dict, o: dict, verdict: dict, plan: dict) -> dict:
 
 def _review_build(path: Path, run, spec: dict, plan: dict, diagnosis: dict, sent) -> str:
     o = spec["oneshot"]
-    command = run_as(o["review_runner"].replace("{report}", REPORT), o, path)
-    verdict = judged(path, run, spec, [command], review_env(path, spec, plan), review=True)
-    if not verdict["ok"]:
-        return f"리뷰 검사 실패 — {verdict['reason']}\n{verdict['tail']}"
-    found = verdict.get("gate_cases") or []
-    if why := review_problem(spec, o["cases"], o.get("review_cases") or [], found):
-        return f"리뷰 검사 실패 — {why}"
+    candidate = head(path)
+    found = []
+    if o.get("review_runner"):
+        command = run_as(o["review_runner"].replace("{report}", REPORT), o, path)
+        verdict = judged(path, run, spec, [command], review_env(path, spec, plan), review=True)
+        if not verdict["ok"]:
+            return f"리뷰 검사 실패 — {verdict['reason']}\n{verdict['tail']}"
+        found = verdict.get("gate_cases") or []
+        if why := review_problem(spec, o["cases"], o.get("review_cases") or [], found):
+            return f"리뷰 검사 실패 — {why}"
+        candidate = verdict["head"]
     recorded = sent.passed(path, o, [])
     if o.get("run_cases") is not None:
         recorded["run_cases"] = sorted({tuple(c) for c in o["run_cases"]} | {c[:3] for c in found})
@@ -2171,9 +2181,10 @@ def _review_build(path: Path, run, spec: dict, plan: dict, diagnosis: dict, sent
         return why
     # Keep the last full build and its evidence untouched. Only this HEAD can enter provisional review.
     oneshot_spec.saved(spec["repo"], oneshot={"stage": "review", "working": "review", "review": None,
-                                              "review_head": verdict["head"], "attempts": 0, "fix": None,
+                                              "review_head": candidate, "attempts": 0, "fix": None,
                                               "pending_review_findings": None, **diagnosis, **recorded})
-    specs.note(run, f"리뷰 검사 통과 · {verdict['head'][:12]} · {verdict.get('elapsed_seconds', 0)}초 · 전체 게이트와 실측 대기")
+    checks = "리뷰 검사 통과 · " if found else ""
+    specs.note(run, f"{checks}독립 사전 리뷰 · {candidate[:12]} · 전체 게이트와 실측 대기")
     return ""
 
 
@@ -2210,7 +2221,9 @@ def built(path: Path, run, spec: dict, final: str) -> str:
         return ProtocolWhy(str(e))
     except ValueError as e:
         return str(e)
-    if not answers and o.get("fix") == "review" and o.get("review_runner") and not diagnostic.required(spec):
+    # Give the independent reader the first candidate as well as repairs, before paying for live checks.
+    preview = getattr(run, "experiment", None) or (o.get("fix") == "review" and o.get("review_runner"))
+    if preview and not verify and not answers and not diagnostic.required(spec):
         return _review_build(path, run, spec, plan, diagnosis, sent)
     verdict, gate_env, withheld_calls, why = _run_build_gate(path, run, spec, gate, plan, final, again_cls=sent.Again)
     if why:
