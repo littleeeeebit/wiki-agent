@@ -949,7 +949,7 @@ def rewritten(repo: str) -> tuple[str, str] | None:
         if not (head := oneshot_spec.design_committed(repo, "Record the design the owner changed during the build",
                                                       candidate)):
             return None   # stopped with `folder`; the words still wait
-        again |= {"design": made, "glossary": glossary, "design_head": head}
+        again |= {"design": made, "glossary": glossary, "design_head": head, "review_prep": None}
         changes["requirements"] = new_reqs
         if o.get("revision"):
             again["slices"] = oneshot_build.revised_slices(spec, made)

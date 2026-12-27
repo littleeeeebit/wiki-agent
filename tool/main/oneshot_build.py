@@ -398,18 +398,19 @@ def scoped_turn(stage: str, o: dict, text: str, spec: dict | None = None, *,
                 "Do not publish, push, merge or edit the original checkout.\n\n") + text
         if stage == "tests" and (prep := o.get("review_prep")):
             text = ("The contract and runner are frozen. The server authorized production repair "
-                    "for these failures: " + ", ".join(prep["failed"]) + ". "
+                    "for these failures: " + ", ".join(prep["failed"]) + ". Check the latest report "
+                    "for new failures or mismatches between review and full runs before editing. "
                     "This replaces the tests-only restriction. Keep all frozen tests and configuration. "
-                    "Do not run live services or alter the measurement plan. Use the offline command "
-                    + prep["runner"]["review_command"] + '. Close with oneshot-runner {"reuse":true}. '
-                    "The server loads and revalidates the frozen files and commands.\n\n" + text)
+                    "Do not alter the measurement plan. Run only a focused local reproducer if useful. "
+                    'Close with oneshot-runner {"reuse":true}. The server runs the frozen review and '
+                    "full suites. Do not run either suite yourself.\n\n" + text)
         elif stage == "tests":
             text = ("The server requires removal of all owner-excluded sources BEFORE any test execution. "
                     "Clean those imported references even in production and auxiliary tests, leaving these "
                     "edits uncommitted until build. A model name replacement alone is insufficient. Migrate "
                     "the affected request protocol, options and fallback behaviour in those files to the "
                     "approved design. Do not defer this migration. Leave other failures for the server. "
-                    "Use only the offline review command if configured. Return oneshot-runner even when "
+                    "Leave the review and full suites to the server. Return oneshot-runner even when "
                     "assertions fail. This is already authorized. No approval needed for red tests. "
                     "The server inherits the existing pins and freezes edited test sources. Declare "
                     "new tests, helpers and configuration. Keep supplementary regressions enabled even "
@@ -827,8 +828,9 @@ def build_text(spec: dict) -> str:
         .replace("{contract}", "\n".join(f"- `{f}`" for f in o["contract"])).replace("{tools}", tools_text(o)) \
         .replace("{needs}", oneshot_needs.told(spec))
     if o.get("review_runner") and o.get("fix") == "review":
-        text += ("\n\nFor this review repair use only the quick command locally, substituting a temporary "
-                 f"JUnit path for {{report}}: `{o['review_runner']}`. Do not launch the full suite or measurement. "
+        text += ("\n\nFor this review repair use focused local checks of the changed behaviour. Do not "
+                 "duplicate the server review command, launch the full suite or start measurement. "
+                 f"The server owns this quick check: `{o['review_runner']}`. "
                  "Describe what you actually checked in done-report. The server runs the quick checks and a "
                  "preliminary review first, then full verification. A rebuttal with oneshot-answers requires "
                  "immediate full verification of its new regression test.")
@@ -1773,7 +1775,7 @@ def _offline_revision(path, run, spec, runner):
     oneshot_spec.saved(spec["repo"], oneshot={"review_prep": prep})
     return None, ("외부 호출 전 오프라인 검사 실패 — " + ", ".join(failed)
                   + ". The server froze the contract and runner. Fix these production failures now, then "
-                    "return the same oneshot-runner. Do not change tests or run the live suite.")
+                    'return oneshot-runner {"reuse":true}. Do not change tests or run the live suite.')
 
 
 def _test_reports(path, run, spec, runner, again):

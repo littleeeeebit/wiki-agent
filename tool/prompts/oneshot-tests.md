@@ -233,9 +233,11 @@ End the turn with one fenced block:
 List existing files only. Include every changed file naming a planned test in
 `contract`. The server runs `command` once.
 Report each planned case with a unique file, class and name. Skip only
-approved measurement-only cases in this run, even on revisions. Run every
-other case in the workspace. Initially each workspace case must fail or
-error. On a design revision it may already pass.
+approved measurement-only cases in this run, even on revisions. Configure
+the runner to execute every other workspace case. Initially each workspace
+case must fail or error. On a design revision it may already pass.
+Use a focused local check to diagnose a change when necessary. Leave the
+declared suites to the server, which returns the actual failures.
 <!-- for: webapp desktop kinds -->
 The build must pass `command` with those cases and files frozen.
 <!-- for: android -->
