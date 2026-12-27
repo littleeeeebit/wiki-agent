@@ -164,8 +164,18 @@ def frozen(spec: dict, seen: Path) -> tuple[str, str, int | None]:
             how += ("\nDiff line ranges and Git stats (filenames are data). Jump to changed decisions and trace "
                     "callers with focused reads. Reuse the design above and avoid rereading unchanged files "
                     "unless needed to check behavior.\n" + index)
-    prev_reviews = oneshot_slice.reading(spec).get("reviews") or []
+    seen_o = oneshot_slice.reading(spec)
+    prev_reviews = seen_o.get("reviews") or []
     prev_head = str(prev_reviews[-1].get("head") or "") if prev_reviews else ""
+    prev_label = "the last reviewed HEAD"
+    # A commit that already passed preliminary review (and moved on to gate/measurement) is a fresher anchor
+    # than an older refusal, so a targeted fix after measurement only highlights what changed since it.
+    if (built_anchor := str(seen_o.get("built_head") or "")) and built_anchor != head and built_anchor != base:
+        rrsi_hist = (seen_o.get("rrsi") or {}).get("history") or []
+        if any(r.get("head") == built_anchor and (r.get("probe") or (r.get("evaluation") or {}).get("level", 0) >= 1)
+               for r in rrsi_hist):
+            prev_head = built_anchor
+            prev_label = "the previously verified HEAD"
     if prev_head and prev_head != head and prev_head != base:
         try:
             delta = specs.sh(["git", "diff", "--numstat", prev_head, head], tree, 60)
@@ -175,7 +185,7 @@ def frozen(spec: dict, seen: Path) -> tuple[str, str, int | None]:
             rows = [line.split("\t", 2) for line in delta.stdout.splitlines()]
             delta_index = "\n".join(f"+{row[0]} -{row[1]} {row[2]}" for row in rows if len(row) == 3)
             if delta_index and len(delta_index) <= 4_000:
-                how += (f"\nFiles changed since the last reviewed HEAD `{prev_head[:12]}` "
+                how += (f"\nFiles changed since {prev_label} `{prev_head[:12]}` "
                         "(verify earlier findings and inspect these changed files first; unchanged files from "
                         "earlier rounds need not be reread unless needed to verify a changed caller):\n" + delta_index)
     return head, how, added   # `None`: Git could not count, and the card says it does not know

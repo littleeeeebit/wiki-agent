@@ -571,6 +571,24 @@ def test_followup_review_lists_only_files_changed_since_previous_reviewed_head(r
     assert "+1 -0 followup.js" in how
     assert "+2 -0 budget_app.py" not in how.split("Files changed since the last reviewed HEAD", 1)[1]
 
+    # When a later build already passed preliminary review/gate (built_head) and a measurement fix commits on top,
+    # the incremental index anchors on that verified built_head instead of the older refused head.
+    (tree / "measure_fix.js").write_text("export const fixed = true;\n", encoding="utf-8")
+    git(tree, "add", "measure_fix.js")
+    git(tree, "commit", "-m", "fix measure")
+    third_head = git(tree, "rev-parse", "HEAD")
+    oneshot_spec.saved("budget", oneshot={
+        "built_head": second_head, "review_head": third_head,
+        "rrsi": {"history": [{"head": second_head, "probe": "checked", "evaluation": {"level": 1}}]},
+        "reviews": [{"head": first_head, "verdict": "refuse", "findings": [P1]}],
+    })
+    s2 = specs.load("budget", oneshot.BRANCH)
+    with oneshot_review.seen_at(s2, oneshot_spec.store("budget")) as seen:
+        _, how2, _ = oneshot_review.frozen(s2, seen)
+    assert f"Files changed since the previously verified HEAD `{second_head[:12]}`" in how2
+    tail = how2.split("Files changed since the previously verified HEAD", 1)[1]
+    assert "+1 -0 measure_fix.js" in tail and "followup.js" not in tail
+
 
 def test_cleanly_interrupted_review_auto_resumes_on_restart(reviewed):
     _, head, _ = reviewed
