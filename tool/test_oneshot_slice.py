@@ -546,6 +546,22 @@ def test_a_dropped_skipped_or_renamed_case_of_a_merged_slice_fails_the_main_regr
         assert "회귀 검사" in oneshot_build.regression_ok(spec_, found)
 
 
+def test_merged_measurement_case_requires_one_exact_skip_in_another_slice():
+    pin = ["suite", "test_portal", "portal.kt"]
+    normal = ["suite", "test_local", "portal.kt"]
+    test = {"id": "T7", "test_name": pin[1], "after_measure": {
+        "episode": "lookup", "classname": pin[0], "file": pin[2]}}
+    spec = {"oneshot": {"design": {"tests": [test]}, "active_slice": "S2", "slices": [
+        {"id": "S1", "status": "merged", "tests": ["T7"], "cases": [pin, normal]},
+        {"id": "S2", "status": "active", "tests": []}]}}
+    skipped, passed = (*pin, "skipped"), (*normal, "passed")
+    assert oneshot_build.regression_ok(spec, [skipped, passed]) == ""
+    for invalid in ([], [skipped, skipped], [(*pin, "passed")], [(*pin, "failure")],
+                    [(pin[0], pin[1], "wrong.kt", "skipped")]):
+        assert oneshot_build.regression_ok(spec, [*invalid, passed])
+    assert oneshot_build.regression_ok(spec, [skipped, (*normal, "skipped")])
+
+
 def test_publishing_a_measurement_free_slice_starts_its_review_without_measuring(sliced):
     from main import oneshot_publish
 
