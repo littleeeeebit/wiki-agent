@@ -240,7 +240,12 @@ def validate(value, rows, files, final, changed, episodes=None, *, anchor=""):
 def check(spec, final, value, touched, *, anchor=""):
     o = spec["oneshot"]
     if not value:
-        raise ProtocolRefusal("단계 미지정 증상에 oneshot-diagnosis 블록이 필요합니다.")
+        _, files = evidence(spec)
+        hint = f" (허용 경로 예: {_sample_paths(sorted(files))})" if files else ""
+        raise ProtocolRefusal(
+            "단계 미지정 증상에 oneshot-diagnosis 블록이 필요합니다 "
+            "(root_cause, checked_upstream, why, owns_touched, ambiguous)." + hint
+        )
     rows = {r["id"]: r for r in nodes(spec, o["built_head"])}
     _, files = evidence(spec)
     validate(value, rows, files, final, touched, target_episodes(o), anchor=anchor)

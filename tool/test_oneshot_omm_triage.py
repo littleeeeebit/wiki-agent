@@ -467,3 +467,14 @@ def test_compact_drops_repetitive_owns_before_evidence_files_or_nodes():
     assert len(out["nodes"]) == 40
     assert all("owns" not in n and "id" in n and "depends_on" in n for n in out["nodes"])
 
+
+def test_missing_diagnosis_refusal_lists_required_fields_and_evidence_paths(api, monkeypatch):  # noqa: F811
+    _, folder, spec, plan = api
+    monkeypatch.setattr(measure, "planned", lambda *a: plan)
+    (folder / "serve.log").write_text("sample", encoding="utf8")
+    with pytest.raises(ValueError) as missing:
+        triage.check(spec, "", None, ["parse/file.py"])
+    msg = str(missing.value)
+    assert "oneshot-diagnosis" in msg and "checked_upstream" in msg and "serve.log" in msg
+
+
