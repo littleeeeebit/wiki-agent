@@ -27,6 +27,13 @@ SID = re.compile(r"[a-z][a-z0-9_]{0,40}")
 MAX_MINUTES = 60
 
 
+def _owns(scope: dict, where: str) -> list[str]:
+    owns = scope.get("owns")
+    if not isinstance(owns, list) or not owns or not all(isinstance(p, str) and p.strip() for p in owns):
+        raise ValueError(f"{where}: `owns` 는 이 단계만의 소스 파일 경로 패턴 목록이다 (worker/runners/dbs/**)")
+    return [p.strip() for p in owns]
+
+
 def declared(value) -> dict:
     """`smoke` as the server runs it; `ValueError` says what is wrong, in the owner's words."""
 
@@ -45,9 +52,7 @@ def declared(value) -> dict:
         where = f"smoke.stages[{n}]"
         if not isinstance(s, dict) or not isinstance(s.get("id"), str) or not SID.fullmatch(s["id"]):
             raise ValueError(f"{where}: `id` 는 소문자로 시작하는 짧은 이름이다 (separate)")
-        owns = s.get("owns")
-        if not isinstance(owns, list) or not owns or not all(isinstance(p, str) and p.strip() for p in owns):
-            raise ValueError(f"{where} {s['id']}: `owns` 는 이 단계만의 소스 파일 경로 패턴 목록이다 (worker/runners/dbs/**)")
+        owns = _owns(s, f"{where} {s['id']}")
         command = s.get("command")
         if not isinstance(command, str) or any(command.count(k) != 1 for k in ("{in}", "{out}", "{data}")):
             raise ValueError(f"{where} {s['id']}: `command` 는 `{{in}}`(앞 단계의 결과), `{{out}}`(이 단계의 결과), "
@@ -56,29 +61,38 @@ def declared(value) -> dict:
         if not isinstance(minutes, int) or isinstance(minutes, bool) or not 1 <= minutes <= MAX_MINUTES:
             raise ValueError(f"{where} {s['id']}: `minutes` 는 그 단계가 아무것도 출력하지 않고 이만큼 지나면 멈췄다고 "
                              f"보는 분, 1–{MAX_MINUTES} 다")
-        out.append({"id": s["id"], "owns": [p.strip() for p in owns], "command": command.strip(), "minutes": minutes})
+        out.append({"id": s["id"], "owns": owns, "command": command.strip(), "minutes": minutes})
     if len({s["id"] for s in out}) != len(out):
         raise ValueError("`smoke.stages` 의 id 가 겹친다")
-    return {"input": {"command": given["command"].strip()}, "stages": out}
+    source = {"command": given["command"].strip()}
+    if "owns" in given:
+        source["owns"] = _owns(given, "smoke.input")
+    return {"input": source, "stages": out}
 
 
-def keys(files: dict[str, str], smoke: dict, contract: list[str]) -> list[str]:
-    """Each stage's key from `files` (path → blob id at the built HEAD). `ValueError` when a file is owned twice."""
+def keys(files: dict[str, str], smoke: dict, contract: list[str]) -> tuple[str, list[str]]:
+    """Key the short input and its consumers from the same Git blobs at the built HEAD."""
 
+    given = smoke["input"]
+    scopes = [{"id": "smoke.input", "owns": given.get("owns", [])}, *smoke["stages"]]
     owner: dict[str, str] = {}
     for f in files:
-        mine = [s["id"] for s in smoke["stages"] if any(PurePosixPath(f).full_match(p) for p in s["owns"])]
+        mine = [s["id"] for s in scopes if any(PurePosixPath(f).full_match(p) for p in s["owns"])]
         if len(mine) > 1:
             raise ValueError(f"`{f}` 를 스모크 단계 {', '.join(mine)} 가 함께 가진다 — 한 단계의 `owns` 에만 둔다")
         if mine:
             owner[f] = mine[0]
     shared = sorted((f, b) for f, b in files.items()
                     if f not in owner and f not in contract and not f.startswith(SKIPPED))
-    key, out = digest("base", smoke["input"]["command"], shared), []
+    # Preserve command-only caches for plans without tracked input dependencies.
+    seed = given["command"]
+    if given.get("owns"):
+        seed = (seed, sorted((f, b) for f, b in files.items() if owner.get(f) == "smoke.input"))
+    key, out = digest("base", seed, shared), []
     for s in smoke["stages"]:
         key = digest(key, s["id"], s["command"], sorted((f, b) for f, b in files.items() if owner.get(f) == s["id"]))
         out.append(key)
-    return out
+    return digest(seed), out
 
 
 def smoked(path: Path, run, spec: dict) -> str:
@@ -132,9 +146,8 @@ def stages(path, run, spec, plan, env, hide, halt) -> str:
     try:
         smoke, folder = plan["smoke"], oneshot_spec.store(spec["repo"]).folder / "smoke"
         head = oneshot_build.head(path)
-        stage_keys = keys(specs.tracked_blobs(path, head), smoke, o.get("contract") or [])
+        input_key, stage_keys = keys(specs.tracked_blobs(path, head), smoke, o.get("contract") or [])
         revision = o.get("smoke_revision")
-        input_key = digest(smoke["input"]["command"])
         if revision:   # a persisted generation, never a secret or a digest of one
             input_key = digest(input_key, revision)
             stage_keys = [digest(key, revision) for key in stage_keys]

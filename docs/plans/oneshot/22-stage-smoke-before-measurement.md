@@ -68,13 +68,15 @@ The plan (`.wiki/measure.json`) gains `smoke`:
 }
 ```
 
-- `input.command` writes the fixed input into `{out}` once. It is run again
-  only when the command's text changes.
+- `input.command` writes the fixed input into `{out}` once. When it reads
+  tracked generators or samples, list their path patterns in `input.owns`.
+  A changed command or matching file regenerates the input and its consumers.
+  Plans without `input.owns` keep the original command-only input cache.
 - Each stage runs the program's own code for that stage, its watch included,
   never a test double. It reads the stage before it in `{in}` (the input
   for the first), writes into `{out}`, and finds the program's prepared
   runtime in `{data}`.
-- `owns` are Git path patterns. A file may belong to one stage only.
+- `owns` are Git path patterns. A file may belong to one stage only, including the input.
 - `minutes` is a hang guard (1–60), as an episode's is: the stage is cut
   after that long with no output.
 - `checked` refuses a smoke with no stages, a duplicate id, a file owned by
@@ -90,7 +92,8 @@ declare its stages, so `vtuber-ko-dub` gains its `smoke` that way.
 Each key is computed at the built HEAD from the tree's Git blob ids, with no
 file read:
 
-- `base` = SHA-256 of the input command and every tracked file no stage
+- The input key covers the command and the paths and blob ids selected by `input.owns`.
+- `base` = SHA-256 of the same input dependencies and every tracked file no stage
   owns, except `docs/` and the contract files (`oneshot.contract`).
 - A stage's key = SHA-256 of the key before it (`base` for the first), the
   stage's command, and the blob ids of the files it owns.
