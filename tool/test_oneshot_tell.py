@@ -1483,3 +1483,44 @@ def test_retell_fixtures_only_ignores_hook_and_managed_files(world):  # noqa: F8
     assert result == ("tests", "TESTS")
     fw = o()["fixture_work"]
     assert ".wiki/.sync" not in fw and ".claude/settings.json" not in fw and "src/hub.rs" in fw
+
+
+def test_defect_and_design_tell_start_immediately_while_awaiting_manual_slice_merge(world):  # noqa: F811
+    head = "a" * 40
+    approved_fix = {
+        "id": "F4",
+        "title": "프로젝트 변경",
+        "revision": True,
+        "resume_slice": "S2",
+        "branch": "oneshot-revision-f4",
+        "worktree": str(Path(specs.load("budget", oneshot.BRANCH)["worktree"])),
+        "status": "review",
+        "stage": "review",
+        "head": head,
+        "pr": {"number": 10, "head": head, "base": "main", "branch": "oneshot-revision-f4"},
+        "review": {"verdict": "approve", "head": head},
+        "working": None,
+        "stopped": None,
+        "merge": None,
+        "defects_pending": [],
+    }
+    sent = []
+    with patch.object(oneshot_build, "send", lambda repo, stage, text, held=None: sent.append((stage, text))), \
+         patch.object(oneshot_build, "build_text", lambda spec: oneshot_tell.told(spec["oneshot"], "BUILD")):
+        # Without an approved PR, idle review is mid-transition and not yet parked.
+        at("review", active_slice="F4", slices=SLICE_PLAN, fixes=[{**approved_fix, "pr": None}])
+        assert oneshot_tell.parked(specs.load("budget", oneshot.BRANCH)) != ""
+        # With an approved PR waiting for human merge, defect reports immediately launch a build repair turn.
+        at("review", active_slice="F4", slices=SLICE_PLAN, fixes=[approved_fix])
+        assert oneshot_tell.parked(specs.load("budget", oneshot.BRANCH)) == ""
+        oneshot_tell.tell("budget", oneshot_tell.Tell(text="실사용 평가에서 검색 후보가 모두 탈락한다", defect=True))
+    assert len(sent) == 1 and sent[0][0] == "build"
+    assert "실사용 평가에서 검색 후보가 모두 탈락한다" in sent[0][1]
+    assert o()["stage"] == "build" and o()["fixes"][0]["stage"] == "build" and o()["fixes"][0]["working"] == "build"
+    # Design words said while awaiting manual merge also start retell immediately rather than parking forever.
+    started = []
+    at("review", active_slice="F4", slices=SLICE_PLAN, fixes=[approved_fix])
+    with patch.object(oneshot_tell, "start", lambda store, held=None, upgrade=False: started.append(store.key)):
+        oneshot_tell.tell("budget", oneshot_tell.Tell(text="응답 메시지 형식을 한국어로 정리한다", defect=False))
+    assert started == ["spec:budget:F4"]
+

@@ -274,16 +274,31 @@ def apply(repo: str) -> dict:
     return oneshot_spec.view(oneshot_spec.spec_of(repo))
 
 
+def _awaiting_manual_merge(spec: dict) -> bool:
+    """A reviewed slice or revision resting in `review` with its PR published, waiting for a human merge."""
+
+    o = spec["oneshot"]
+    if o.get("stage") != "review" or o.get("stopped") or o.get("working") or o.get("inflight"):
+        return False
+    s = oneshot_slice.current(spec)
+    if not s or s.get("stopped") or s.get("working") or s.get("inflight") or s.get("merge"):
+        return False
+    return bool((s.get("pr") or {}).get("number")) and (s.get("review") or {}).get("verdict") == "approve"
+
+
 def parked(spec: dict) -> str:
-    """"" when the run rests with nothing running and nothing about to: stopped with a stop the owner may resume, or
-    resting at a screen that waits for the owner; otherwise why the words wait for the run's next start."""
+    """"" when the run rests with nothing running and nothing about to: stopped with a stop the owner may resume,
+    resting at a screen that waits for the owner, or waiting for a manual slice/revision PR merge; otherwise why
+    the words wait for the run's next start."""
 
     o = spec["oneshot"]
     if o.get("working") or o.get("inflight") or any(Path(k) == Path(spec["worktree"]) for k in list(work._busy)):
         return "구현 에이전트가 일하는 중이다 — 다음 단계가 시작될 때 반영된다"
     if (o.get("stopped") or {}).get("reason") in HARD:
         return oneshot_stop_policy.block_message(o.get("stopped"))
-    return "" if o.get("stopped") or o.get("stage") in PARKED else "다음 단계가 시작될 때 반영된다"
+    if o.get("stopped") or o.get("stage") in PARKED or _awaiting_manual_merge(spec):
+        return ""
+    return "다음 단계가 시작될 때 반영된다"
 
 
 def taken(o: dict) -> list[dict]:
@@ -522,13 +537,14 @@ def defects(repo: str, change, background=None) -> dict:
 
 
 def repaired(repo: str, spec: dict):
-    """A run resting at the measurement or on an ordinary stop repairs the defects at once; anywhere else the next
-    build turn carries them."""
+    """A run resting at the measurement, on an ordinary stop, or waiting for a manual slice/revision PR merge
+    repairs the defects at once; anywhere else the next build turn carries them."""
 
     o = spec["oneshot"]
     if o.get("stage") == "measure" and not parked(spec):
         return mend(repo)
-    if o.get("stopped") and not parked(spec) and o.get("stage") in ("build", "review", "build-front"):
+    if (o.get("stopped") or _awaiting_manual_merge(spec)) and not parked(spec) \
+            and o.get("stage") in ("build", "review", "build-front"):
         return mend_stopped(repo, spec)
     return None
 
