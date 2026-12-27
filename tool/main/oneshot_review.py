@@ -950,10 +950,15 @@ def later_text(o: dict, kinds: list[str] | None = None) -> str:
             + "\n".join(f"- ({x['kind']}, `{x['location']}`) {x['what']} — {x['reason']}" for x in items) + "\n")
 
 
+def _file_of(location: str | None) -> str:
+    return str(location or "").split(":", 1)[0].strip()
+
+
 def conflicted(o: dict, found: dict) -> list[dict]:
     """The areas of this refusal needing arbitration or an owner decision: one refused again after the build
     replaced its mechanism once, one the builder answered in two rounds with a requirement a change would break,
-    or one still refused repeatedly after a prior ruling (oscillation)."""
+    one still refused repeatedly after a prior ruling (oscillation), or a single hotspot file refused across
+    4+ prior rounds under rotating area labels."""
 
     replaced, answers, rulings = set(o.get("replaced") or []), o.get("answers") or [], o.get("rulings") or {}
     past = refusals(o.get("reviews") or [])
@@ -976,7 +981,10 @@ def conflicted(o: dict, found: dict) -> list[dict]:
                 continue
         else:
             rounds = {x["round"] for x in answers if area_of(x) == a and x.get("breaks")}
-            why = "replaced" if a in replaced else "answered" if len(rounds) >= 2 else ""
+            loc_file = _file_of(f.get("location"))
+            file_rounds = {x["round"] for x in past if loc_file and _file_of(x.get("location")) == loc_file}
+            why = ("replaced" if a in replaced else "answered" if len(rounds) >= 2
+                   else "stalled" if len(file_rounds) >= 4 else "")
         if why:
             out.append({"key": a, "area": f["area"], "why": why,
                         "findings": [{k: g[k] for k in ("location", "severity", "reason", "evidence", "breaks") if k in g}

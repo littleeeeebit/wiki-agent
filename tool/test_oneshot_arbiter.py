@@ -242,3 +242,20 @@ def test_repeated_refusal_after_owner_ruling_triggers_stalled_conflict_instead_o
     conflicts = oneshot_review.conflicted(o(), {"verdict": "refuse", "head": head, "findings": [P1]})
     assert len(conflicts) == 1 and conflicts[0]["why"] == "stalled"
     assert oneshot_arbiter.eligible(o(), conflicts)
+
+
+def test_rotating_area_labels_on_same_hotspot_file_route_to_arbiter(reviewed):  # noqa: F811
+    _, head, _ = reviewed
+    oneshot_spec.saved("budget", oneshot={
+        "models": {"evaluator": {"model": "codex:gpt-6.3-astra", "effort": "high"}},
+        "reviews": [
+            {"verdict": "refuse", "head": f"h{i}", "findings": [{**P1, "area": f"variant area {i}"}]}
+            for i in range(1, 5)
+        ],
+    })
+    conflicts = oneshot_review.conflicted(
+        o(), {"verdict": "refuse", "head": head, "findings": [{**P1, "area": "brand new label"}]}
+    )
+    assert len(conflicts) == 1 and conflicts[0]["key"] == "brand new label" and conflicts[0]["why"] == "stalled"
+    assert oneshot_arbiter.eligible(o(), conflicts)
+
