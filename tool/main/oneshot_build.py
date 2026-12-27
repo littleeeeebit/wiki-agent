@@ -798,11 +798,20 @@ def _needs_review_runner(spec):
 
 
 def tests_text(spec: dict) -> str:
-    kind = shape(spec["oneshot"])
-    text = oneshot.prompt("tests", kind).replace("{tests}", json.dumps(planned(spec), ensure_ascii=False, indent=2)) \
-        .replace("{profile}", environment(spec["oneshot"])).replace("{tools}", tools_text(spec["oneshot"])) \
+    o = spec["oneshot"]
+    kind = shape(o)
+    fake_fix = o.get("fake_fix")
+    tests = planned(spec)
+    if fake_fix and o.get("runner"):
+        flagged = {b for it in fake_fix.get("items") or [] for b in (it.get("breaks") or [])}
+        narrowed = [t for t in tests if t.get("id") in flagged]
+        if narrowed:
+            tests = narrowed
+    text = oneshot.prompt("tests", kind).replace("{tests}", json.dumps(tests, ensure_ascii=False, indent=2)) \
+        .replace("{profile}", environment(o)).replace("{tools}", tools_text(o)) \
         .replace("{needs}", oneshot_needs.told(spec))
-    if _needs_review_runner(spec):
+    frozen_review = bool(o.get("review_runner") and (fake_fix or o.get("review_prep")))
+    if _needs_review_runner(spec) and not frozen_review:
         text += ("\n\nAdd review_command to oneshot-runner, with one {report} placeholder. Keep command as "
                  "the complete suite including every review case. Select only the execution=review cases and "
                  "merged review regressions for review_command with identical JUnit classname, name and file. "
@@ -811,12 +820,12 @@ def tests_text(spec: dict) -> str:
                  "or duplicate entries. Do not hard-code a case count, ID list or machine path in the runner. "
                  "Pin the selectors, scripts and configuration for both commands in config. Merged review cases: "
                  + json.dumps(review_regression(spec), ensure_ascii=False))
-    if (o := spec["oneshot"]).get("review_upgrade"):
+    if o.get("review_upgrade"):
         text += ("\nThis is an existing implementation. Add only the review selector. Keep all contract tests, "
                  "case identities, root and the entire full gate unchanged. Only edit runner configuration or "
                  "add new config files. Do not change product code or commit. Existing runner and pins: "
                  + json.dumps({k: o.get(k) for k in ("runner", "runner_root", "gate", "contract", "runner_config")}, ensure_ascii=False))
-    if fake_fix := spec["oneshot"].get("fake_fix"):
+    if fake_fix:
         text = oneshot_fake.tests_prompt(fake_fix) + text
     if handoff := spec.get("maintenance_handoff"):
         text += "\n\nMaintenance handoff for this tests turn:\n" + handoff
@@ -836,10 +845,11 @@ def tests_text(spec: dict) -> str:
                  "covered by the new design is not a decision for the author. Return the runner now. "
                  "The server runs any full suite after offline review and grants production repair on red. "
                  f"Existing full command: {spec['oneshot']['runner']}.")
-    elif spec["oneshot"].get("rescue") and (s := oneshot_slice.current(spec)):
+    elif o.get("rescue") and (s := oneshot_slice.current(spec)):
         text += _rescue_tests_guidance(spec, s)
-    return owner().tests_told(spec["oneshot"], text.replace("{toolchain}", toolchain_text(spec)) if kind == "android"
-                              else text) + evidence_contract(spec["oneshot"]) + oneshot_owner_data.resources_text(spec)
+    need_evidence = not (fake_fix and o.get("runner")) or any(t.get("after_measure") for t in tests)
+    return owner().tests_told(o, text.replace("{toolchain}", toolchain_text(spec)) if kind == "android"
+                              else text) + (evidence_contract(o) if need_evidence else "") + oneshot_owner_data.resources_text(spec)
 
 
 # Every build turn ends on the real measurement it must be ready for (`oneshot_measure`).

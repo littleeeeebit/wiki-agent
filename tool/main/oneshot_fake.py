@@ -406,7 +406,9 @@ def tests_prompt(fake_fix: dict) -> str:
         )
     lines.append(
         "Leave application production code and all other pinned contract files unchanged. "
-        "Keep every planned `test_name` exact and end with the `oneshot-runner` block."
+        "Keep every planned `test_name` exact and end with the `oneshot-runner` block. "
+        "Never weaken contract assertions, delete existing checks, or accept UNKNOWN/error fallbacks "
+        "as happy-path passes; if live production fails the contract, keep the assertion strict or report the defect."
     )
     if note := str(fake_fix.get("note") or "").strip():
         lines.append(f"\nOwner guidance:\n{note}")

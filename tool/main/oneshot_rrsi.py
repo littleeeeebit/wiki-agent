@@ -19,6 +19,12 @@ METHODS = {
     "simplify": "Measure a smaller solution. Remove a redundant path or replace it with an existing facility.",
     "alternative": "Use a different implementation or decomposition, preserving the public contract.",
 }
+TEST_METHODS = {
+    "reuse": "Trace the failing contract test to the shared real-service or fixture helper without weakening assertions.",
+    "boundary": "Inspect the actual live or offline input at the failing interface and exercise the real contract path.",
+    "simplify": "Keep the test setup minimal and deterministic without dropping assertions or accepting fallback/UNKNOWN states.",
+    "alternative": "Verify the same design postcondition through an allowed real-service path without reducing coverage.",
+}
 STAGES = {"tests", "build", "build-front"}
 
 
@@ -149,8 +155,11 @@ def context(o, decision):
         cost = r["tokens"] if r["tokens"] is not None else "?"
         recent.append(f"{r['method']} {r['head'][:10]} {r['verdict']} {r.get('issue', '')} "
                       f"{str(r['targets'])[:180]} {failures} {r['seconds']}s {cost} tokens")
-    return ("\nOneShot experiment. " + METHODS[decision["method"]]
-            + f" Priorities {decision['targets']}. At most {decision['budget']} independent changes in this "
+    guide = TEST_METHODS[decision["method"]] if decision["stage"] == "tests" else METHODS[decision["method"]]
+    integrity = ("Never weaken contract assertions, delete existing checks, or accept UNKNOWN/error fallbacks "
+                 "on happy paths to make a test pass. ") if decision["stage"] == "tests" else ""
+    return ("\nOneShot experiment. " + guide + " " + integrity
+            + f"Priorities {decision['targets']}. At most {decision['budget']} independent changes in this "
               "candidate. This is a limit, never a request to invent new work. If the candidate already "
               "satisfies the requirements, submit it now. Do not refactor unrelated code. Group dependent "
               "files together. All assigned requirements and checks still apply. "

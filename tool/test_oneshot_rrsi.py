@@ -143,3 +143,14 @@ def test_imported_revision_includes_changed_interfaces_without_assigning_future_
     design, reqs, _ = review._review_part(spec)
     assert "M2" in {m["id"] for m in design["modules"]} and "R2" in search.evaluation_prompt(reqs)
     assert design.get("tests", []) == before and row["modules"] == ["M1"]
+
+
+def test_tests_stage_rrsi_forbids_weakening_assertions_even_on_simplify():
+    o = {"tests_head": "pins", "fake_fix": {"head": "reviewed", "items": [{"breaks": ["T9"]}]}}
+    for _ in range(2):
+        trial(o, "repair", ok=False, stage="tests")
+    third = search.plan(o, "tests", "repair", 3)
+    assert third["method"] == "simplify"
+    prompt = search.context(o, third)
+    assert "Measure a smaller solution" not in prompt
+    assert "Never weaken contract assertions" in prompt and "UNKNOWN/error fallbacks" in prompt
