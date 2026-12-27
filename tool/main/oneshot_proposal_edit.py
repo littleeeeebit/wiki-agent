@@ -118,7 +118,7 @@ def run(repo: str, shown: dict, spec: dict) -> None:
                 if not meta.get("unsent"):
                     with oneshot._lock:
                         store.put(spend=charged(store.get().get("spend"), "design", codex, meta.get("cost_usd"),
-                                                time.monotonic() - started, partial=bool(meta.get("cost_partial"))))
+                                                time.monotonic() - started, partial=bool(meta.get("cost_partial")), meta=meta))
             if hide and oneshot_needs.held_in(final, hide):
                 raise ValueError("설계 모델의 답에 비밀값이 포함되어 있다")
             return final

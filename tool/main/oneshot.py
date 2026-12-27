@@ -33,7 +33,7 @@ from . import channels, connect, omm_header, oneshot_android, oneshot_lost, ones
 from . import oneshot_owner_files as owner_files
 from .oneshot_files import as_planned, git, planned, tracked  # noqa: F401 — `tracked` is read by tests
 from .oneshot_kept import Journal, answer_kept, strict
-from .oneshot_profile import (DEVICES, SUPPORTED_KINDS, charged, cut, kinds_of, ledger, problems, proposal,
+from .oneshot_profile import (DEVICES, SUPPORTED_KINDS, charged, count_tool, cut, kinds_of, ledger, problems, proposal,
                               schema, current, off_host, unavailable)
 from .query import ROOT
 
@@ -277,6 +277,7 @@ def ask(store: Store, role: str, system: str, text: str, where: Path | None = No
     if halt is not None:
         threading.Thread(target=cutter, args=(chat, halt, ended), daemon=True, name=f"oneshot-cut-{store.key}").start()
     text = omm_header.attach_present(where, text)
+    counts = {}
     try:
         for ev in chat.say(text, halt or runtime.stopping, images, **({"audio": audio} if audio else {})):
             if (ev.meta or {}).get("tool") == "busy":   # the host waits on the provider: shown, not movement
@@ -288,6 +289,7 @@ def ask(store: Store, role: str, system: str, text: str, where: Path | None = No
                 streamed.append(ev.text)
                 journal.write(ev.text)
             elif ev.kind == "tool" and (ev.meta or {}).get("tool") != "tool_result":   # what it does, not what it got
+                count_tool(counts, ev.meta or {})
                 live["doing"] = (ev.text.splitlines() or [""])[0][:120]
                 if (ev.meta or {}).get("tool") != "background" and streamed:
                     streamed.append("\n\n")   # a tool call ends a message: the next one starts on its own line
@@ -299,13 +301,14 @@ def ask(store: Store, role: str, system: str, text: str, where: Path | None = No
                 answered = not failed and not (halt is not None and halt.is_set())   # an answer after the cut is none
             elif ev.kind == "error":
                 failed = ev.text
-                for key in ("cost_usd", "cost_partial", "unsent"):   # spent before the stop (`chat_busy`), or never sent
+                for key in ("cost_usd", "cost_partial", "unsent", "tokens"):
                     if key in (ev.meta or {}):
                         meta.setdefault(key, ev.meta[key])
     finally:
         ended.set()
         chat.close()
         journal.close()
+    meta.update(tool_counts=counts, prompt_chars=len(system) + len(text))
     meta["streamed"] = "".join(streamed)   # every character, kept by `turned` when the final is refused or only a notice
     if halt is not None and halt.is_set() and not answered:   # cut before its answer: it is none, its text still kept
         raise Failed("멈췄다", {**meta, "final": final})
@@ -511,7 +514,7 @@ def turned(rid: str | Store, role: str, system: str, text: str, name: str, check
             with _lock:
                 store.put(inflight=None, **({} if said.get("unsent") else {"spend": charged(
                     store.get().get("spend"), role, codex, said.get("cost_usd"), time.monotonic() - started,
-                    partial=bool(said.get("cost_partial")))}))
+                    partial=bool(said.get("cost_partial")), meta=said)}))
             if owner_cut_name(halt):   # read again after the copy is kept: a word said meanwhile still counts
                 return owner_cut(store, role, name, text, files)
             if role in KEPT_ROLES and files:   # what it wrote before it broke is kept, and `[재개]` goes on from there
@@ -523,7 +526,7 @@ def turned(rid: str | Store, role: str, system: str, text: str, name: str, check
             return None
         with _lock:
             store.put(inflight=None, spend=charged(store.get().get("spend"), role, codex, meta.get("cost_usd"),
-                                                   time.monotonic() - started))
+                                                   time.monotonic() - started, meta=meta))
         # A provider's final is only its last message: blocks written before a tool call, or before the CLI continued
         # a cut answer, were lost (2026-11-30), so every block the whole turn wrote is read too.
         # A spec or design is checked as a last attempt at once: what a retry would only warn about (translationese)

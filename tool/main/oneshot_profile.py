@@ -314,13 +314,40 @@ def ledger(spend: dict | None) -> dict:
     return out
 
 
-def charged(spend: dict, role: str, codex: bool, cost, seconds: float, partial: bool = False) -> dict:
+def count_tool(counts: dict, meta: dict) -> None:
+    """Count provider tool starts, not streamed output, host diagnostics or completion echoes."""
+    tool = meta.get("tool")
+    if (not tool or meta.get("item_id") or meta.get("error")
+            or tool in ("busy", "tool_result", "background", "astra_guard")):
+        return
+    counts["tools"] = counts.get("tools", 0) + 1
+    if tool in ("webSearch", "web_search", "WebSearch", "search_web"):
+        counts["searches"] = counts.get("searches", 0) + 1
+
+
+def charged(spend: dict, role: str, codex: bool, cost, seconds: float, partial: bool = False, *,
+            meta: dict | None = None) -> dict:
     """`partial`: `cost` is what the turn's earlier attempts reported; a later one's never came, estimated on top."""
 
     spend = ledger(spend)
     spend["seconds"] = round(spend["seconds"] + seconds, 1)
     spend["longest"] = {**spend["longest"], role: max(seconds, spend["longest"].get(role, 0.0))}
     spend["calls"] += 1
+    if meta is not None:
+        from .tracing import usage
+
+        # Input can include cached tokens. Report them separately, never sum them into a fictitious total.
+        tokens = usage(meta.get("tokens")) or {}
+        rows = dict(spend.get("usage") or {})
+        row = dict(rows.get(role) or {})
+        counts = meta.get("tool_counts") or {}
+        fields = {"turns": 1, "seconds": round(seconds, 1), "tools": counts.get("tools", 0),
+                  "searches": counts.get("searches", 0), "prompt_chars": meta.get("prompt_chars", 0)}
+        if all(tokens.get(k, -1) >= 0 for k in ("input", "output")) and (tokens["input"] or tokens["output"]):
+            fields.update(reported=1, input=tokens["input"], output=tokens["output"],
+                          cached=max(0, tokens.get("cache_read_input_tokens", 0)))
+        rows[role] = {**row, **{k: round(row.get(k, 0) + v, 1) for k, v in fields.items()}}
+        spend["usage"] = rows
     if codex:
         spend["subscription_calls"] += 1
     reported = type(cost) in (int, float)

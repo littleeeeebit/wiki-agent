@@ -189,7 +189,7 @@ def _charge_if_current(store: oneshot.Store, asked: str, codex: bool, meta: dict
         if rc.get("asked") != asked:
             return
         store.put(spend=charged(current.get("spend"), "brief", codex, meta.get("cost_usd"),
-                                time.monotonic() - started, partial=bool(meta.get("cost_partial"))))
+                                time.monotonic() - started, partial=bool(meta.get("cost_partial")), meta=meta))
 
 
 def polish_items(store: oneshot.Store, asked: str, items: list[dict], owner_words: list[str]) -> dict[str, dict]:

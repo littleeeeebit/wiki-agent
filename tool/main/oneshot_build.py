@@ -53,7 +53,7 @@ from .oneshot_contract import (Remeasure, candidate_changed, cases, deferred,
 from .oneshot_refusal import ProtocolRefusal, ProtocolWhy
 from .oneshot_pins import pinned as pinned
 from .oneshot_owner_data import floor_stopped, unless_stopped
-from .oneshot_profile import charged, environment, held as kind_held, kinds_of, shape, tool_key, tooled, turn_stage
+from .oneshot_profile import charged, count_tool, environment, held as kind_held, kinds_of, shape, tool_key, tooled, turn_stage
 from .query import ROOT, _lock as work_lock, hold
 
 MAX_ATTEMPTS = 3
@@ -76,6 +76,7 @@ class Turn(work.Run):
 
     alive: set[str] = set()   # the tokens of turns whose end has not run yet, whatever their conversation does
     verify_head = ""   # server-only replay of a reviewed or explicitly approved commit
+    prompt_chars = 0
 
     def __init__(self, chat, repo: str, stage: str, codex: bool) -> None:
         super().__init__(chat, task=True)
@@ -96,6 +97,7 @@ class Turn(work.Run):
 
     def reply(self, text):
         # Exhaust the first stream so the stalled worker releases its job and the session lock.
+        self.prompt_chars += len(text)
         timeout = None
         for event in super().reply(text):
             if (self.stage in ("tests", "build", "build-front") and event.kind == "error"
@@ -139,8 +141,14 @@ class Turn(work.Run):
     def _charge(self, current, done):
         if self.verify_head:
             return {}
+        counts = {}
+        for event in self.events:
+            if event["kind"] == "tool":
+                count_tool(counts, event.get("meta") or {})
+        meta = done.get("meta") or {}
         return {"spend": charged(current.get("spend"), self.stage, self.codex,
-                                 (done.get("meta") or {}).get("cost_usd"), time.time() - self.started_at)}
+                                 meta.get("cost_usd"), time.time() - self.started_at,
+                                 meta={**meta, "tool_counts": counts, "prompt_chars": self.prompt_chars})}
 
     def closing(self) -> None:
         super().finish()

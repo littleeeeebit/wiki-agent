@@ -98,7 +98,7 @@ export function Track({ view, halt, post, apply, act, busy = false }: {
           <p role="status">결함 보고를 저장했습니다. [재개]를 누르면 다음 빌드에서 처리합니다.</p>}
         {o.inflight && <Now repo={view.repo} inflight={o.inflight} kinds={kinds} />}
         {/* As the box sends, so the pane follows the answer; with its questions, since the design model never saw them. */}
-        <Log path={view.worktree ?? ''} asking={view.stopped?.reason === 'asked' ? view.stopped.turn : undefined}
+        <Log path={view.worktree ?? ''} active={!!o.inflight} asking={view.stopped?.reason === 'asked' ? view.stopped.turn : undefined}
           onSend={canTell ? (text, asked, turn) => void (post ?? ((t: string, a?: Answered[], n?: string) =>
             api.tell(view.repo, t, a, n)))(text, asked, turn) : undefined} />
         {canTell ? <Tell view={view} post={post} apply={apply} /> : (
@@ -353,8 +353,8 @@ const SHOWN = 6   // turns kept open; earlier ones fold behind one button
 
 /** The run's worktree turns, live: the same record and stream maintenance shows for a task, read-only here. */
 // `asking`: the turn a run stopped on its question waits on; only its form answers, whatever turn came after.
-function Log({ path, asking, onSend }: {
-  path: string; asking?: string; onSend?: (text: string, asked?: Answered[], turn?: string) => void
+function Log({ path, active, asking, onSend }: {
+  path: string; active: boolean; asking?: string; onSend?: (text: string, asked?: Answered[], turn?: string) => void
 }) {
   // Its own record: a turn the server starts here (each attempt, a review's repair) reaches it on the feed.
   const work = useWork()
@@ -399,7 +399,7 @@ function Log({ path, asking, onSend }: {
       )}
       {(!path || failed !== path) && !turns.length && (
         <p className="text-muted-foreground">
-          아직 이 실행의 작업 턴이 없다. 설계와 리뷰처럼 답이 한 번에 오는 단계의 결과는 기록에 남는다.
+          {active ? '모델이 작업 중입니다. 진행 상황은 위에서 볼 수 있습니다.' : '아직 이 작업트리에 기록된 작업이 없습니다.'}
         </p>
       )}
       {turns.length > shown.length && (
@@ -433,6 +433,8 @@ function Record({ view }: { view: SpecView }) {
   const o = view.oneshot
   const lim = view.limits
   const spent = o.spend ?? {}
+  const usage = Object.entries(spent.usage ?? {})
+  const reported = usage.reduce((n, [, row]) => n + (row.reported ?? 0), 0)
   const of = (n: number, cap?: number) => `${n}${cap ? ` / ${cap}` : ''}`
   // A running check is on its next try; a stopped one counts the checks that failed, as the server does.
   const tried: [string, string] = view.working
@@ -472,6 +474,14 @@ function Record({ view }: { view: SpecView }) {
           <dd key={`${k}-d`} className="font-mono tabular-nums">{v}</dd>,
         ])}
       </dl>
+      {usage.length > 0 && <details className="mt-4 text-[13px]">
+        <summary className="cursor-pointer">토큰과 도구 사용량 · 토큰 보고 {reported}/{spent.calls}턴</summary>
+        <p className="my-2 text-muted-foreground">보고된 값만 합산합니다. 제공자에 따라 입력에 캐시가 포함됩니다. 검색은 도구에 직접 표시된 횟수입니다.</p>
+        {usage.map(([role, u]) => <div key={role} className="border-t border-border py-2 tabular-nums">
+          <strong>{roleLabel(role, o.intent?.kinds ?? [])}</strong> · {clock(u.seconds)} · 도구 {u.tools}회 · 검색 {u.searches}회
+          <p>{u.reported ? `입력 ${u.input?.toLocaleString()} · 출력 ${u.output?.toLocaleString()} · 캐시 읽기 ${u.cached?.toLocaleString()}` : '토큰 미보고'} ({u.reported ?? 0}/{u.turns}턴)</p>
+        </div>)}
+      </details>}
       {!!o.reviews?.length && <Reviews reviews={o.reviews} />}
       {!!o.critiques?.length && <Critiques critiques={o.critiques} />}
       <div className="pb-6" />

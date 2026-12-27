@@ -1178,6 +1178,19 @@ def test_one_worker_per_run_and_a_second_resume_is_refused(world):
             oneshot.close_all()
 
 
+def test_spending_separates_missing_usage_cached_inputs_and_tool_starts():
+    counts = {}
+    for meta in ({"tool": "commandExecution"}, {"tool": "commandExecution", "item_id": "output"},
+                 {"tool": "webSearch"}, {"tool": "tool_result"}, {"tool": "busy"}, {}, {"tool": "background"}):
+        oneshot_profile.count_tool(counts, meta)
+    original = oneshot.charged({}, "build", True, None, 1, meta={
+        "tokens": {"in": 42, "out": 7, "cache_read": 37, "reasoning": 2}, "tool_counts": counts})
+    next_turn = oneshot.charged(original, "build", True, None, 2, meta={"tokens": {"in": None}})
+    assert original["usage"]["build"]["turns"] == 1
+    assert next_turn["usage"]["build"] == {"turns": 2, "seconds": 3, "reported": 1,
+        "input": 42, "output": 7, "cached": 37, "tools": 2, "searches": 1, "prompt_chars": 0}
+
+
 def test_a_turn_cut_by_the_server_dying_is_charged_once_as_unknown(world):
     def dies(*a):
         raise SystemExit("the server went down inside the turn")

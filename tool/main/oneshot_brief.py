@@ -460,12 +460,13 @@ def asked(store: oneshot.Store, snap: dict, mandatory: dict[str, list[str]]) -> 
                                              None, (), "")
         except Exception as exc:
             with oneshot._lock:
-                cost = (getattr(exc, "meta", None) or {}).get("cost_usd")
-                settled(store, charged(store.get().get("spend"), "brief", codex, cost, time.monotonic() - started))
+                meta = getattr(exc, "meta", None) or {}
+                settled(store, charged(store.get().get("spend"), "brief", codex, meta.get("cost_usd"),
+                                       time.monotonic() - started, meta=meta))
             return {"failed": f"요약 턴이 실패했다 — {exc}"}
         with oneshot._lock:
             settled(store, charged(store.get().get("spend"), "brief", codex, meta.get("cost_usd"),
-                                   time.monotonic() - started))
+                                   time.monotonic() - started, meta=meta))
         try:
             return checked(oneshot.block(final, "oneshot-brief"), snap, mandatory, attempt)
         except (ValueError, TypeError, KeyError, AttributeError) as exc:
