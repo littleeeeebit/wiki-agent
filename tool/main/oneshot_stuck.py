@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import re
 import time
 from pathlib import Path
 from typing import Literal
@@ -175,7 +176,7 @@ def server_transition(spec: dict) -> bool:
     from . import oneshot_reference_result
 
     try:
-        return bool(approved_measurement_restart(spec) or oneshot_reference_result.maintenance(spec)
+        return bool(approved_measurement_restart(spec) or approved_plan_commit(spec) or oneshot_reference_result.maintenance(spec)
                     or approved_fixture_transition(spec))
     except HTTPException:
         # A stale checkpoint must still go through the guarded restart path.
@@ -335,6 +336,13 @@ def approved_measurement_restart(spec: dict) -> bool:
     changes = value.get("changes") or []
     if value.get("scope") != "maintenance" or len(changes) != 1 or changes[0].get("id") != "measurement_checkpoint_restart":
         return False
+    _check_failed_measurement(spec, entry, value)
+    return True
+
+
+def _check_failed_measurement(spec, entry, value):
+    o = spec["oneshot"]
+    stop = o.get("stopped") or {}
     last = (o.get("measures") or [{}])[-1]
     approval = (o.get("told") or [{}])[-1]
     key = entry.get("conflict_key") or []
@@ -345,7 +353,38 @@ def approved_measurement_restart(spec: dict) -> bool:
             or not last.get("episode") or last["episode"] != o.get("episode_from")
             or not 0 < last.get("ts", 0) <= entry.get("ts", 0) <= approval.get("ts", 0)):
         raise HTTPException(409, "승인한 실측 재시작 요청과 현재 빌드, 고정 검사 또는 실패 기록이 다릅니다.")
-    return True
+
+
+def approved_plan_commit(spec: dict) -> dict | None:
+    """Bind one approved producer change to this fix's failed measurement and the earlier plan approval."""
+    o = spec["oneshot"]
+    entries = spec.get("escalations") or []
+    if not entries or (o.get("stopped") or {}).get("reason") != "maintenance":
+        return None
+    entry = entries[-1]
+    value = (entry.get("answer") or {}).get("value") or {}
+    changes = value.get("changes") or []
+    if value.get("scope") != "maintenance" or not any(
+            c.get("id") == "wiki-agent-server/plan-to-slice-integration" for c in changes):
+        return None
+    _check_failed_measurement(spec, entry, value)
+    prior = entries[-2] if len(entries) > 1 else {}
+    plan = (prior.get("answer") or {}).get("value") or {}
+    paths = plan.get("changes") or []
+    key, before = entry.get("conflict_key") or [], prior.get("conflict_key") or []
+    told = o.get("told") or []
+    accepted = told[-2] if len(told) > 1 else {}
+    heads = set(re.findall(r"(?<![A-Za-z0-9])[0-9a-f]{40}(?![A-Za-z0-9])", changes[0].get("after", "")))
+    if (value.get("kind") != "server" or len(changes) != 1 or len(heads) != 1
+            or o.get("stage") != "measure" or not o.get("resume_slice") or o.get("defects_pending")
+            or o.get("tell_pending") or o.get("owner_note") or o.get("plan_commit")
+            or plan.get("scope") != "plan" or len(paths) != 1 or not before or not key[0] or before[0] != key[0]
+            or before[3:5] != key[3:5] or key[0] != _maintenance_target(spec)
+            or not o.get("active_slice") or accepted.get("slice") != o["active_slice"]
+            or accepted.get("stage") != "measure" or accepted.get("text") != word(spec, plan)
+            or not 0 < prior.get("ts", 0) <= accepted.get("ts", 0) <= o["measures"][-1]["ts"]):
+        raise HTTPException(409, "승인한 계획의 단일 파일과 실측 실패, 통합할 커밋을 확인하세요.")
+    return {"head": heads.pop(), "parent": o["built_head"], "path": paths[0]["id"]}
 
 
 def approved_fixture_transition(spec: dict, *, replay=False) -> str:

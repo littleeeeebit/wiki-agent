@@ -421,6 +421,13 @@ def scope(sh, path, spec, changed):
     fix = oneshot_slice.current(spec)
     if (outside := _outside_unlocked_contracts(fix, changed)) is not None:
         return outside
+    if approved := fix.get("plan_commit"):
+        # Only the producer's exact revision is inherited. Keep the fix's earlier edits in scope.
+        rev, name = approved["head"], approved["path"]
+        if (sh(["git", "merge-base", "--is-ancestor", rev, "HEAD"], path, 30).returncode
+                or sh(["git", "diff", "--quiet", rev, "--", ":(literal)" + name], path, 30).returncode):
+            raise ValueError(f"승인한 빌드 커밋과 파일이 다릅니다 — {name}")
+        changed = [p for p in changed if p != name]
     owners = ownership(sh, path, spec)
     target = oneshot_slice.find(spec, fix["slice"])
     globs = patterns(sh, path, target)
@@ -476,6 +483,32 @@ def checkout(sh, repo_path, s, *, allow_merge_head=None):
     elif mh and mh != allow_merge_head:
         raise ValueError(f"진행 중인 병합 대상이 현재 main 과 다릅니다 — {mh[:12]} ≠ {allow_merge_head[:12]}")
     return git(sh, path, "rev-parse", "HEAD")
+
+
+def integrate_plan(sh, repo_path, spec, approved):
+    """Fast-forward just the approved chapter source. A retry after Git advanced is idempotent."""
+    fix = oneshot_slice.current(spec)
+    tree = Path(fix["worktree"])
+    rev, parent, name = approved["head"], approved["parent"], approved["path"]
+    current = checkout(sh, repo_path, fix)
+    if current not in (parent, rev) or git(sh, tree, "show", "-s", "--format=%H %P", rev) != f"{rev} {parent}":
+        raise ValueError("실측한 HEAD의 직계 자식 커밋 한 개만 통합할 수 있습니다.")
+    # Compare the entire delta, including deletions, renames and file modes.
+    delta = git(sh, tree, "diff", "--raw", "--no-renames", "-z", parent, rev).split("\0")
+    target = oneshot_slice.find(spec, fix["slice"])
+    plan = _load_plan_for_fix(sh, tree, target, fix) or {}
+    owns = [p for c in plan.get("chapters", []) if c.get("episode") == fix["episode_from"] for p in c.get("owns", [])]
+    if (delta[1:] != [name, ""] or not delta[0].startswith(":100644 100644 ") or not delta[0].endswith(" M")
+            or name.startswith((".wiki/", "docs/", ".github/", "scripts/")) or _is_test_path(name)
+            or oneshot_slice.is_build_config(name)
+            or any(name in (row.get(k) or []) for row in oneshot_slice.lanes(spec["oneshot"]) for k in ("contract", "runner_config"))
+            or not any(PurePosixPath(name).full_match(p) for p in owns)
+            or sh(["git", "diff", "--quiet", fix["slice_base"], parent, "--", ":(literal)" + name], tree, 30).returncode):
+        raise ValueError(f"승인한 에피소드의 기존 소스 파일 하나만 통합할 수 있습니다 — {name}")
+    if current != rev:
+        git(sh, tree, "merge", "--ff-only", "--no-autostash", rev)
+        if checkout(sh, repo_path, fix) != rev:
+            raise ValueError("통합 후 작업트리가 승인한 커밋과 다릅니다.")
 
 
 def prepare_conflict_merge(sh, repo_path, paused, fix):

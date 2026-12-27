@@ -75,7 +75,7 @@ class Turn(work.Run):
     and a turn that ended without reaching its check stops the stage with the reason."""
 
     alive: set[str] = set()   # the tokens of turns whose end has not run yet, whatever their conversation does
-    verify_head = ""   # server-only replay after a preliminary review
+    verify_head = ""   # server-only replay of a reviewed or explicitly approved commit
 
     def __init__(self, chat, repo: str, stage: str, codex: bool) -> None:
         super().__init__(chat, task=True)
@@ -392,7 +392,8 @@ def _begin_turn(path, store, spec, o, text, lead, turn, release):
     if getattr(turn, "disk_floor", None):
         return oneshot_owner_data.unsent(turn.repo, store, path, turn, release)
     if turn.verify_head:
-        work.begin(path, chat, f"사전 리뷰 통과 · 전체 게이트 검사 {turn.verify_head[:12]}", release, turn, replay="")
+        reason = "승인한 빌드 수정" if o.get("fix") == "measure" else "사전 리뷰 통과"
+        work.begin(path, chat, f"{reason} · 전체 게이트 검사 {turn.verify_head[:12]}", release, turn, replay="")
         return
     if o.get("fix") == "verify":
         store.put(fix=None, review_head=None)
@@ -764,12 +765,32 @@ def begin(repo: str) -> None:
             send(repo, "tests", tests_text(spec))
 
 
+def integrate_plan(spec, approved):
+    release = hold(work._busy, work_lock, spec["worktree"], "작업트리를 다른 턴이 쓰고 있다")
+    try:
+        root = Path(specs.channels.repo_for(spec["repo"]))
+        oneshot_fix.integrate_plan(specs.sh, root, spec, approved)
+    except (ValueError, OSError, subprocess.SubprocessError) as exc:
+        raise HTTPException(409, str(exc)) from exc
+    finally:
+        release()
+
+
+def _plan_candidate(o):
+    approved = o.get("plan_commit")
+    if (approved and o.get("stage") == "measure" and o.get("fix") == "measure"
+            and approved["parent"] == o.get("built_head")):
+        return approved["head"]
+    return ""
+
+
 def _verification_pending(spec: dict) -> str:
     o = spec["oneshot"]
-    if o.get("stage") != "build" or o.get("fix") != "verify" or not o.get("review_head"):
+    candidate = o.get("review_head") if o.get("stage") == "build" and o.get("fix") == "verify" else _plan_candidate(o)
+    if not candidate:
         return ""
     tree = Path(spec["worktree"])
-    return o["review_head"] if tree.is_dir() and head(tree) == o["review_head"] and not specs.dirty(tree) else ""
+    return candidate if tree.is_dir() and head(tree) == candidate and not specs.dirty(tree) else ""
 
 
 def resume(repo: str, *, maintenance: str = "") -> None:
@@ -1364,7 +1385,7 @@ def _refuse_and_retry(repo: str, run, spec: dict, stage: str, why, stop: str, no
     should_count = not is_again and (is_protocol or stage != "build" or was.get("turn_head") != now)
     count = oneshot_escalate.counted(was, "attempts", why) if should_count else {"attempts": int(was.get("attempts") or 0)}
     attempts = count["attempts"]   # a reason new since the count started is progress, counted from 1 again
-    if getattr(run, "verify_head", "") and not run.halt.is_set():
+    if getattr(run, "verify_head", "") and not run.halt.is_set() and not _plan_candidate(was):
         count.update(fix=None, review_head=None)
     store.put(**count)   # `working` stays until the turn goes: a restart in between is recovered
     stop_reason = "fix-merge" if was.get("fix_merge") else stop
@@ -1912,8 +1933,10 @@ def _review_build(path: Path, run, spec: dict, plan: dict, diagnosis: dict, sent
 def _build_report(path, run, spec, final, sent):
     o = spec["oneshot"]
     if verify := getattr(run, "verify_head", ""):
-        if verify != o.get("review_head") or head(path) != verify:
-            return "사전 리뷰를 통과한 커밋이 바뀌었다 — 다시 빌드한다"
+        if verify != (_plan_candidate(o) or o.get("review_head")) or head(path) != verify:
+            return "전체 게이트 검사 대상 커밋이 바뀌었다 — 다시 빌드한다"
+        if _plan_candidate(o):
+            return sent.unchanged(path, o)
         return ""
     return sent.unchanged(path, o, getattr(run, "token", None)) or reported(spec, final)
 

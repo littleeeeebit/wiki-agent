@@ -240,6 +240,81 @@ def test_measurement_fix_scope_allows_chapter_owns_and_non_frozen_tests_only(pro
     assert plan
 
 
+def test_approved_producer_commit_replays_gate_without_relaxing_fix_scope(project, monkeypatch):  # noqa: F811
+    from fastapi import HTTPException
+    from main import oneshot_stuck as stuck, update
+
+    _, tree, base = _setup_rescued_portal_repo(project, merge_s5_s6=True)
+    monkeypatch.setattr(oneshot_spec, "view", oneshot_slice.current)  # This fixture omits the design sheet.
+    name = "core/src/jvmMain/kotlin/app/LibraryCatalogAndLoanService.kt"
+    write(tree, "core/src/jvmTest/kotlin/app/core/S1RegressionTest.kt", "// original fix\n")
+    parent = commit(tree, "S1 regression")
+    producer = tree.parent / "build-producer"
+    git(project.repo, "worktree", "add", "-b", "producer", str(producer), parent)
+    write(producer, name, "// approved producer fix\n")
+    head = commit(producer, "Publish only after saving")
+    raw = spec()
+    raw["oneshot"]["design_head"] = base
+    fix = oneshot_slice.current(raw)
+    failed = dict(n=1, mode="auto", status="failed", episode="portal_sync", head=parent, tests_head=base, ts=3)
+    fix.update(stage="measure", fix="measure", working=None, stopped={"reason": "block"},
+               head=parent, measures=[failed], episode_from="portal_sync", implicated_by={"worker": "review"})
+    plan = dict(scope="plan", changes=[dict(id=name, before="early", after="late")])
+    maintenance = dict(scope="maintenance", kind="server", changes=[
+        dict(id="wiki-agent-server/plan-to-slice-integration", before="pending", after=f"integrate {head}")])
+    raw["escalations"] = [
+        dict(ts=ts, escalation={"target": "drill"}, conflict_key=["drill", "timing", rev, base, base],
+             answer=dict(kind="person", proposed="spec-update", value=value))
+        for ts, rev, value in [(1, base, plan), (4, parent, maintenance)]]
+    raw["oneshot"]["told"] = [dict(ts=2, slice="F1", stage="measure", text=stuck.word(raw, plan))]
+    specs.save(raw)
+    with oneshot_slice.at("F1"):
+        current = oneshot_spec.spec_of(REPO)
+        assert oneshot_fix.scope(_sh, tree, current, [name]) == [name]
+        request = stuck.maintenance_request(current, stuck.word(current, maintenance))
+        oneshot_spec.saved(REPO, oneshot={k: request["oneshot"][k] for k in ("told", "stopped")})
+        assert not stuck.maintenance_state(request)["can_confirm_ready"]
+        approved = stuck.approved_plan_commit(request)
+        assert approved["head"] == head
+        for changed in ({"tests_head": "stale"}, {"episode_from": "core"}, {"active_slice": "F2"}):
+            with pytest.raises(HTTPException) as stale:
+                stuck.approved_plan_commit({**request, "oneshot": {**request["oneshot"], **changed}})
+            assert stale.value.status_code == 409
+        write(producer, "android/src/Main.kt", "// extra change\n")
+        mixed = commit(producer, "Unapproved extra file")
+        with pytest.raises(ValueError, match="직계 자식"):
+            oneshot_fix.integrate_plan(_sh, project.repo, current, {**approved, "head": mixed})
+        combined = git(producer, "commit-tree", mixed + "^{tree}", "-p", parent, "-m", "Both files")
+        with pytest.raises(ValueError, match="소스 파일"):
+            oneshot_fix.integrate_plan(_sh, project.repo, current, {**approved, "head": combined})
+    url = "/api/oneshot/spec/budget/resume"
+    assert project.client.post(url, json={"confirm_ready": True}).status_code == 409
+    monkeypatch.setattr(update, "STARTED", "updated")
+    write(tree, name, "// local edit\n")
+    assert project.client.post(url).status_code == 409
+    assert git(tree, "rev-parse", "HEAD") == parent and "local edit" in (tree / name).read_text()
+    git(tree, "restore", "--", name)
+    sent = []
+    monkeypatch.setattr(build, "send", lambda repo, stage, text, **kw: sent.append((stage, text, kw)))
+    reply = project.client.post(url)
+    assert reply.status_code == 200, reply.text
+    assert sent == [("build", "", {"verify_head": head})]
+    assert git(tree, "rev-parse", "HEAD") == head
+    with oneshot_slice.at("F1"):
+        current = oneshot_spec.spec_of(REPO)
+        state = current["oneshot"]
+        assert state["built_head"] == parent and state["measures"] == [failed]
+        assert state["tests_head"] == state["slice_base"] == base and state["fix"] == "measure"
+        oneshot_fix.integrate_plan(_sh, project.repo, current, state["plan_commit"])
+        paths = build._fix_changes(tree, current, oneshot_slice.current(current))
+        assert name in paths and any(p.endswith("S1RegressionTest.kt") for p in paths)
+        build.check_scope(tree, current, paths)
+        assert oneshot_fix.scope(_sh, tree, current, [name, "android/src/Main.kt"]) == ["android/src/Main.kt"]
+        write(tree, name, "// later edit\n")
+        with pytest.raises(ValueError, match="승인한 빌드"):
+            build.check_scope(tree, current, paths)
+
+
 def test_add_fix_owners_does_not_contaminate_shared_or_future_files(project):  # noqa: F811
     _, f1_tree, _ = _setup_rescued_portal_repo(project)
     write(f1_tree, "core/src/jvmMain/kotlin/app/JvmSupport.kt", "class JvmSupport { val fixed = true }\n")

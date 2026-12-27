@@ -1340,6 +1340,10 @@ def resume_run(repo: str, body: Resume | None, spec: dict, *, expected: dict | N
             from . import oneshot_tell
             return oneshot_tell.take(repo, fixtures, contract=True, fixtures_only=True)
         fields = {"told": o["told"]} if expected is not None else {}
+        if approved := oneshot_stuck.approved_plan_commit(spec):
+            oneshot_build.integrate_plan(spec, approved)
+            fields["plan_commit"] = approved
+            maintenance = ""   # Verify the exact commit without asking a builder to edit it again.
         state = oneshot_stuck.maintenance_state(spec)
         if confirm or state.get("can_check"):
             confirmation = {"target": state["target"], "handoff_id": state["handoff_id"], "ts": time.time()}
