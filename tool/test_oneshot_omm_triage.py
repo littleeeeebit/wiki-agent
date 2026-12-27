@@ -478,3 +478,38 @@ def test_missing_diagnosis_refusal_lists_required_fields_and_evidence_paths(api,
     assert "oneshot-diagnosis" in msg and "checked_upstream" in msg and "serve.log" in msg
 
 
+def test_validate_reports_all_diagnosis_violations_in_one_refusal():
+    from main.oneshot_contract import ProtocolRefusal
+
+    rows = {
+        "a": {"id": "a", "depends_on": []},
+        "b": {"id": "b", "depends_on": ["a"]},
+        "c": {"id": "c", "depends_on": ["b"]},
+    }
+    files = {
+        "intermediate/a.json": "a",
+        "intermediate/c.json": "c",
+        "app.log": None,
+    }
+    # Three independent mistakes at once: bad evidence on 'a', missing upstream 'b' on 'c',
+    # and an owns_touched mismatch. All three must appear in one single refusal so the build
+    # agent does not burn three sequential retries discovering them one by one.
+    value = {
+        "root_cause": "c",
+        "checked_upstream": [
+            {"node": "a", "evidence": "intermediate/c.json wrong owner", "verdict": "ok"},
+            {"node": "c", "evidence": "no-valid-path", "verdict": "fault"},
+        ],
+        "why": "복합 오류",
+        "owns_touched": ["wrong.py"],
+        "ambiguous": False,
+    }
+    with pytest.raises(ProtocolRefusal) as exc_info:
+        triage.validate(value, rows, files, "", ["real.py"], anchor="abcdef1234567890")
+    msg = str(exc_info.value)
+    assert "a 단계에서 확인한 실제 산출물이나 로그 경로" in msg
+    assert "c 단계에서 확인한 실제 산출물이나 로그 경로" in msg
+    assert "c 단계의 상류를 먼저 확인하세요. 누락된 상류: b" in msg
+    assert "owns_touched" in msg and "real.py" in msg and "wrong.py" in msg
+
+

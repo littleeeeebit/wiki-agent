@@ -165,40 +165,52 @@ def _sample_paths(items, limit=8):
     return f"{shown} 외 {len(items) - limit}개" if len(items) > limit else shown
 
 
-def _check_upstream_item(item, rows, files, seen):
+def _check_upstream_item(item, rows, files, seen, errors):
     node = item.get("node") if isinstance(item, dict) else None
     verdict = item.get("verdict") if isinstance(item, dict) else None
     if not isinstance(node, str) or node not in rows:
-        raise ProtocolRefusal(f"checked_upstream의 노드와 판정을 확인하세요. (알 수 없는 노드: {node!r})")
+        errors.append(f"checked_upstream의 노드와 판정을 확인하세요. (알 수 없는 노드: {node!r})")
+        return None, None
     if node in seen:
-        raise ProtocolRefusal(f"checked_upstream의 노드와 판정을 확인하세요. (중복 노드: {node})")
+        errors.append(f"checked_upstream의 노드와 판정을 확인하세요. (중복 노드: {node})")
+        return None, None
     if verdict not in ("ok", "fault"):
-        raise ProtocolRefusal(f"checked_upstream의 노드와 판정을 확인하세요. ({node}: {verdict!r})")
+        errors.append(f"checked_upstream의 노드와 판정을 확인하세요. ({node}: {verdict!r})")
     owners = _allowed_owners(node, rows)
     proof = item.get("evidence")
     if not isinstance(proof, str) or not any(k in proof and owner in owners for k, owner in files.items()):
         allowed = sorted(k for k, owner in files.items() if owner in owners)
         hint = f" (허용 경로 예: {_sample_paths(allowed)})" if allowed else ""
-        raise ProtocolRefusal(f"{node} 단계에서 확인한 실제 산출물이나 로그 경로를 적어 주세요.{hint}")
+        errors.append(f"{node} 단계에서 확인한 실제 산출물이나 로그 경로를 적어 주세요.{hint}")
     deps = rows[node]["depends_on"]
     if missing := [k for k in deps if k not in seen]:
-        raise ProtocolRefusal(f"{node} 단계의 상류를 먼저 확인하세요. 누락된 상류: {', '.join(missing)}")
+        errors.append(f"{node} 단계의 상류를 먼저 확인하세요. 누락된 상류: {', '.join(missing)}")
     if faulted := [k for k in deps if seen.get(k) == "fault"]:
-        raise ProtocolRefusal(
+        errors.append(
             f"{node} 단계의 상류를 먼저 확인하세요. 이미 결함(fault)으로 판정된 상류({', '.join(faulted)})의 "
             "하류 노드는 checked_upstream에 넣지 마세요."
         )
     return node, verdict
 
 
-def checked_rows(value, rows, files):
+def _collect_checked_rows(value, rows, files, errors):
     checks = value.get("checked_upstream")
     if not isinstance(checks, list) or not checks:
-        raise ProtocolRefusal("checked_upstream에 실제 단계와 확인한 파일이 필요합니다.")
+        errors.append("checked_upstream에 실제 단계와 확인한 파일이 필요합니다.")
+        return {}
     seen = {}
     for item in checks:
-        node, verdict = _check_upstream_item(item, rows, files, seen)
-        seen[node] = verdict
+        node, verdict = _check_upstream_item(item, rows, files, seen, errors)
+        if node is not None:
+            seen[node] = verdict
+    return seen
+
+
+def checked_rows(value, rows, files):
+    errors = []
+    seen = _collect_checked_rows(value, rows, files, errors)
+    if errors:
+        raise ProtocolRefusal("\n".join(errors))
     return seen
 
 
@@ -222,18 +234,24 @@ def _missing_final_nodes(rows, seen, episodes):
 def validate(value, rows, files, final, changed, episodes=None, *, anchor=""):
     if not isinstance(value, dict) or not isinstance(value.get("ambiguous"), bool):
         raise ProtocolRefusal("oneshot-diagnosis 블록과 ambiguous 판정이 필요합니다.")
+    errors = []
     root = value.get("root_cause")
-    if not isinstance(root, str) or root not in {*rows, engine.FINAL}:
-        raise ProtocolRefusal("root_cause에 현재 파이프라인의 노드 ID를 지정하세요.")
+    root_valid = isinstance(root, str) and root in {*rows, engine.FINAL}
+    if not root_valid:
+        errors.append("root_cause에 현재 파이프라인의 노드 ID를 지정하세요.")
     if not isinstance(value.get("why"), str) or not re.search("[가-힣]", value["why"]):
-        raise ProtocolRefusal("why에 증상이 생긴 경계를 한국어로 설명하세요.")
-    seen = checked_rows(value, rows, files)
+        errors.append("why에 증상이 생긴 경계를 한국어로 설명하세요.")
+    seen = _collect_checked_rows(value, rows, files, errors)
     touched = value.get("owns_touched")
-    if not isinstance(touched, list) or not all(map(engine.relative, touched)):
-        raise ProtocolRefusal("owns_touched에 변경한 파일의 상대 경로를 적어 주세요.")
+    touched_valid = isinstance(touched, list) and all(map(engine.relative, touched))
+    if not touched_valid:
+        errors.append("owns_touched에 변경한 파일의 상대 경로를 적어 주세요.")
     if root == engine.FINAL and (missing := _missing_final_nodes(rows, seen, episodes)):
-        raise ProtocolRefusal(f"final-verify 전에 모든 상류 단계를 확인하세요. (미확인: {_sample_paths(missing)})")
-    verify_scope(value, root, rows, seen, touched, changed, final, anchor=anchor)
+        errors.append(f"final-verify 전에 모든 상류 단계를 확인하세요. (미확인: {_sample_paths(missing)})")
+    if root_valid and touched_valid:
+        _collect_scope_errors(value, root, rows, seen, touched, changed, final, errors, anchor=anchor)
+    if errors:
+        raise ProtocolRefusal("\n".join(errors))
     return value
 
 
@@ -258,7 +276,7 @@ def check(spec, final, value, touched, *, anchor=""):
     return fields
 
 
-def verify_scope(value, root, rows, seen, touched, changed, final, *, anchor=""):
+def _collect_scope_errors(value, root, rows, seen, touched, changed, final, errors, *, anchor=""):
     if value["ambiguous"]:
         question = question_block(final)
         candidates = [node for node in seen if re.search(r"(?<![\w-])" + re.escape(node) + r"(?![\w-])", question)]
@@ -270,7 +288,7 @@ def verify_scope(value, root, rows, seen, touched, changed, final, *, anchor="")
         if "done-report" in final:
             reasons.append("done-report 포함됨")
         if reasons:
-            raise ProtocolRefusal(f"경합하는 두 후보와 근거를 제시하고 변경 없이 choices로 질문하세요. ({'; '.join(reasons)})")
+            errors.append(f"경합하는 두 후보와 근거를 제시하고 변경 없이 choices로 질문하세요. ({'; '.join(reasons)})")
     elif set(changed) != set(touched):
         parts = []
         if anchor:
@@ -281,7 +299,14 @@ def verify_scope(value, root, rows, seen, touched, changed, final, *, anchor="")
             parts.append(f"누락: {_sample_paths(missing, limit=10)}")
         if extra:
             parts.append(f"실제 변경 아님: {_sample_paths(extra, limit=10)}")
-        raise ProtocolRefusal(f"owns_touched에 실제 변경 파일을 기록하세요. ({'; '.join(parts)})")
+        errors.append(f"owns_touched에 실제 변경 파일을 기록하세요. ({'; '.join(parts)})")
     elif root != engine.FINAL:
         if seen.get(root) != "fault":
-            raise ProtocolRefusal(f"원인 단계({root})의 결함 근거가 필요합니다.")
+            errors.append(f"원인 단계({root})의 결함 근거가 필요합니다.")
+
+
+def verify_scope(value, root, rows, seen, touched, changed, final, *, anchor=""):
+    errors = []
+    _collect_scope_errors(value, root, rows, seen, touched, changed, final, errors, anchor=anchor)
+    if errors:
+        raise ProtocolRefusal("\n".join(errors))
