@@ -78,7 +78,8 @@ What Windows shows, pinned on this PC on 2026-11-26 (RTX 3080, WDDM):
 listed `explorer.exe`, `ShellHost.exe`, `msedgewebview2.exe` and others, each
 with memory `[N/A]`, and some names as `[Insufficient Permissions]`. So on
 WDDM that query lists graphics users as well, the line names the listed
-processes and the total, never a process's share, and a listed pid with
+processes for a GPU job. Ordinary program calls report the total and name
+only this session's own holders. Neither reports a process's share. A listed pid with
 memory `N/A` or no name is still a holder. With several NVIDIA adapters,
 every adapter is read and the floor below must hold on each.
 

@@ -407,7 +407,7 @@ def floor(found: dict, *, ram_gb: float | None = None, vram_gb: float | None = N
     return ""
 
 
-def load_line(found: dict, own: list[dict] | None) -> str:
+def load_line(found: dict, own: list[dict] | None, *, list_all: bool = True) -> str:
     """The load for one call's context. `own`: the listed processes that are this session's, `None` when that
     could not be told."""
 
@@ -425,8 +425,10 @@ def load_line(found: dict, own: list[dict] | None) -> str:
     if gpus is not None and holders is None:   # VRAM read, the process list not: never shown as an empty list
         bits.append(f"GPU processes {UNREAD} (no own-holder check)")
     if holders:
-        names = ", ".join(f"{h['name'] or '?'} {h['pid']}" for h in holders)
-        bits.append(f"on the GPU ({len(holders)}, graphics users included): {names}")
+        count = f"on the GPU ({len(holders)}, graphics users included)"
+        if list_all:
+            count += ": " + ", ".join(f"{h['name'] or '?'} {h['pid']}" for h in holders)
+        bits.append(count)
     if gpus is not None and holders is not None:
         if own is None:
             bits.append(UNOWNED)

@@ -490,8 +490,8 @@ def _resolve_session(payload: dict, windows: bool) -> dict | None:
     return None
 
 
-def _load_context(load: dict, mine: list[dict] | None, note: str = "") -> str:
-    line = machine.load_line(load, mine) if load else ""
+def _load_context(load: dict, mine: list[dict] | None, note: str = "", *, list_all: bool = True) -> str:
+    line = machine.load_line(load, mine, list_all=list_all) if load else ""
     busy = gpu_queue.active_gpu_grant() if load else False
     hint = (f"Recommended parallel workers now: {machine.adaptive_workers(load, gpu_busy=busy)} "
             "(cap PYTEST_XDIST_AUTO_NUM_WORKERS / CARGO_BUILD_JOBS).") if load else ""
@@ -528,7 +528,7 @@ def verdict(payload: dict, host: str = "claude") -> dict | None:
         load = machine.sample()
         session = _resolve_session(payload, windows)
         mine = own(load.get("holders"), session) if windows else None
-        line = _load_context(load, mine, note)
+        line = _load_context(load, mine, note, list_all=top == "gpu")
     except Exception:  # noqa: BLE001 -- the line is help, not a judgement
         load, session, mine, line = {}, None, None, note
     if top != "gpu" or not windows:
