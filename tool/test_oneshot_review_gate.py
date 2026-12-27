@@ -472,3 +472,17 @@ def test_review_cited_non_planned_unit_test_unlocks_for_edit_only_and_keeps_plan
     assert pins.review_cited_unit_tests(after_prelim) == {"tests/UnitBoundaryTest.py"}
     assert pins.review_cited_unit_tests(after_prelim, active_only=True) == set()
     assert pins.pinned(tmp_path, after_prelim) == ""
+
+    # A stale pin-check escalation whose changes are all unlocked no longer blocks resume.
+    from main import oneshot_stuck as stuck
+    stale_spec = {
+        "repo": "app",
+        "oneshot": {**after_prelim, "stage": "build", "stopped": {"reason": "block", "detail": "pin"}},
+        "escalations": [{
+            "ts": 1.0, "source": "pin-check",
+            "answer": {"kind": "person", "proposed": "spec-update",
+                       "value": {"scope": "fixtures", "reason": "r",
+                                 "changes": [{"id": "tests/UnitBoundaryTest.py", "before": "a", "after": "b"}]}},
+        }],
+    }
+    assert stuck.proposal(stale_spec) is None

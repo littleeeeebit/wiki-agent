@@ -120,7 +120,13 @@ def proposal(spec: dict) -> dict | None:
         return None
     if any(w.get("ts", 0) >= last["ts"] for w in o.get("told") or []):   # the owner answered it with a word
         return None
-    if last.get("source") != "pin-check" and oneshot_preflight.problem(spec, answer["value"], last.get("preflight") or {}):
+    if last.get("source") == "pin-check":
+        from . import oneshot_pins
+        unlocked = oneshot_pins.review_cited_unit_tests(o)
+        changes = answer["value"].get("changes") or []
+        if changes and all(isinstance(c, dict) and c.get("id") in unlocked for c in changes):
+            return None
+    elif oneshot_preflight.problem(spec, answer["value"], last.get("preflight") or {}):
         return None
     if (check := last.get("preflight")) and (check.get("slice") != o.get("active_slice") or
                                              check["pin"] != o.get("tests_head")):
