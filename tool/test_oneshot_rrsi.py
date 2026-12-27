@@ -159,3 +159,21 @@ def test_tests_stage_rrsi_forbids_weakening_assertions_even_on_simplify():
     prompt = search.context(o, third)
     assert "Measure a smaller solution" not in prompt
     assert "Never weaken contract assertions" in prompt and "UNKNOWN/error fallbacks" in prompt
+
+
+def test_rrsi_recent_trials_surface_hypothesis_summary_and_review_failure_anchors():
+    o = {"tests_head": "pins"}
+    decision = search.plan(o, "build", "base0", 3)
+    o.update(inflight={"experiment": decision}, review_head="cand1")
+    run = SimpleNamespace(passed=True, author_calls=[], trial_head="cand1",
+                          trial_summary="Ground card summaries independently",
+                          checks={}, halt=threading.Event(), stop_detail="")
+    o.update(search.complete(o, run, {"meta": {"tokens": {"in": 100, "out": 5}}}, 2.0))
+    o.update(search.update({"oneshot": o}, {"reviews": [{
+        "head": "cand1", "verdict": "refuse",
+        "findings": [{"severity": "P1", "location": "CardProse.kt:44", "breaks": ["R24", "M9"]}],
+    }]}))
+    next_plan = search.plan(o, "build", "cand1", 3)
+    prompt = search.context(o, next_plan)
+    assert "(Ground card summaries independently)" in prompt
+    assert "failed=['R24', 'M9']" in prompt

@@ -835,7 +835,8 @@ def recover() -> list[tuple[str, str]]:
             oneshot_build.resolve_tools(folder.name, turn_stage(o))   # a PC app's tool gone meanwhile: `toolchain`
         if o:
             row = oneshot_slice.current({"oneshot": o}) or o
-            if (row.get("stopped") or {}).get("continue_scope"):
+            stop = row.get("stopped") or {}
+            if stop.get("continue_scope") or stop.get("continue_review"):
                 pending.append((folder.name, o.get("active_slice") or ""))
     return pending
 
@@ -847,10 +848,18 @@ def continue_interrupted(repo: str, sid: str) -> None:
         o = spec["oneshot"]
         stop = o.get("stopped") or {}
         stage = turn_stage(o)
-        if (stop.get("reason") != "restart" or stage not in ("tests", "build")
+        if (stop.get("reason") != "restart"
                 or (raw(repo)["oneshot"].get("active_slice") or "") != sid
                 or o.get("working") or o.get("inflight") or o.get("owner_watch") or o.get("owner_note")
-                or o.get("paused") or o.get("fix_merge") or held(o)
+                or o.get("paused") or o.get("fix_merge") or held(o)):
+            return
+        if stage == "review":
+            target = o.get("review_head") or o.get("built_head") or ""
+            if not target or stop.get("continue_review") != target:
+                return
+            resume_run(repo, None, spec, automatic=True)
+            return
+        if (stage not in ("tests", "build")
                 or stop.get("continue_scope") != rrsi.scope(o, stage)
                 or stop.get("continue_stamp") != build.revision_stamp(Path(spec["worktree"]))):
             return

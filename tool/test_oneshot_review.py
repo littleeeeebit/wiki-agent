@@ -554,6 +554,38 @@ def test_large_review_indexes_the_numbered_diff_without_copying_source(reviewed)
     assert "reviewBody" not in how
 
 
+def test_followup_review_lists_only_files_changed_since_previous_reviewed_head(reviewed):
+    tree, first_head, _ = reviewed
+    (tree / "followup.js").write_text("export const ok = true;\n", encoding="utf-8")
+    git(tree, "add", "followup.js")
+    git(tree, "commit", "-m", "followup fix")
+    second_head = git(tree, "rev-parse", "HEAD")
+    oneshot_spec.saved("budget", oneshot={
+        "built_head": second_head,
+        "reviews": [{"head": first_head, "verdict": "refuse", "findings": [P1]}],
+    })
+    s = specs.load("budget", oneshot.BRANCH)
+    with oneshot_review.seen_at(s, oneshot_spec.store("budget")) as seen:
+        _, how, _ = oneshot_review.frozen(s, seen)
+    assert f"Files changed since the last reviewed HEAD `{first_head[:12]}`" in how
+    assert "+1 -0 followup.js" in how
+    assert "+2 -0 budget_app.py" not in how.split("Files changed since the last reviewed HEAD", 1)[1]
+
+
+def test_cleanly_interrupted_review_auto_resumes_on_restart(reviewed):
+    _, head, _ = reviewed
+    oneshot_spec.saved("budget", oneshot={
+        "stage": "review", "working": None, "inflight": None, "built_head": head,
+        "stopped": {"reason": "restart", "state": "review", "detail": "서버가 꺼지는 중이라 멈췄다",
+                    "continue_review": head},
+    })
+    assert ("budget", "") in oneshot_spec.recover()
+    resumed = []
+    with patch.object(oneshot_spec, "resume_run", lambda repo, body, spec, **kw: resumed.append((repo, kw.get("automatic")))):
+        oneshot_spec.continue_interrupted("budget", "")
+    assert resumed == [("budget", True)]
+
+
 def test_a_quoted_path_keeps_its_escapes_and_its_literal_hangul():
     assert oneshot_review.unquoted(r"a\t한글.py") == "a\t한글.py"
     assert oneshot_review.unquoted(r"\355\225\234.py") == "한.py" and oneshot_review.unquoted(r'q\"\\.py') == 'q"\\.py'

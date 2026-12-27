@@ -529,7 +529,12 @@ def turned(rid: str | Store, role: str, system: str, text: str, name: str, check
             if role in KEPT_ROLES and files and not focus:   # what it wrote before it broke is kept, and `[재개]` goes on from there
                 return cut_short(store, role, name, text, files.get("streamed") or files["final"], exc, hide)
             if runtime.stopping.is_set():
-                store.stop("restart", "서버가 꺼지는 중이라 멈췄다")
+                extra = {}
+                if role == "review":
+                    cur = store.get()
+                    if rev_head := (cur.get("review_head") or cur.get("built_head") or cur.get("head")):
+                        extra["continue_review"] = rev_head
+                store.stop("restart", "서버가 꺼지는 중이라 멈췄다", **extra)
             else:   # a lost provider is its own stop (plan 21c)
                 store.stop(detail=masked(f"모델 턴이 실패했다 — {exc}", hide) + where_kept, **oneshot_lost.reason(str(exc)))
             return None

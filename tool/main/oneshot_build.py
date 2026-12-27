@@ -1538,10 +1538,28 @@ def _retry_key(was: dict, now, why, more: str) -> list:
             (was.get("switched") or {}).get("ts"), (was.get("told") or [{}])[-1].get("ts")]
 
 
+def _commit_subject(path: Path, rev: str, hide: dict | None = None) -> str:
+    if not rev or rev == "unread":
+        return ""
+    try:
+        done = specs.sh(["git", "log", "-1", "--format=%s", rev], path, 15)
+    except (OSError, subprocess.SubprocessError):
+        return ""
+    if done.returncode:
+        return ""
+    subject = " ".join((done.stdout or "").split())[:100]
+    return masked(subject, hide) if hide and subject else subject
+
+
 def _refuse_and_retry(repo: str, run, spec: dict, stage: str, why, stop: str, now, hide, sent):
     specs.note(run, why)
     run.stop_detail = why   # a count or stop that cannot be saved: the turn's end stops the run with it
     run.trial_head = now if now and now != "unread" else getattr(run, "trial_head", "")
+    if run.trial_head and not getattr(run, "trial_summary", ""):
+        base = ((spec.get("oneshot") or {}).get("inflight") or {}).get("experiment", {}).get("base") or ""
+        tree = getattr(getattr(run, "chat", None), "repo", None) or spec.get("worktree")
+        if run.trial_head != base and tree:
+            run.trial_summary = _commit_subject(Path(tree), run.trial_head, hide)
     is_again = isinstance(why, sent.Again)
     is_protocol = isinstance(why, ProtocolWhy)
     run.protocol_only = is_protocol or is_again
@@ -2261,6 +2279,8 @@ def _review_build(path: Path, run, spec: dict, plan: dict, diagnosis: dict, sent
         recorded["run_cases"] = sorted({tuple(c) for c in o["run_cases"]} | {c[:3] for c in found})
     if why := oneshot_owner_data.read(spec["repo"]):
         return why
+    if candidate and not getattr(run, "trial_summary", ""):
+        run.trial_summary = _commit_subject(path, candidate)
     # Keep the last full build and its evidence untouched. Only this HEAD can enter provisional review.
     oneshot_spec.saved(spec["repo"], oneshot={"stage": "review", "working": "review", "review": None,
                                               "review_head": candidate, "attempts": 0, "fix": None,
@@ -2317,6 +2337,8 @@ def built(path: Path, run, spec: dict, final: str) -> str:
             and oneshot_owner_data.read(spec["repo"]):   # the gate, the health check, the smoke and `passed`'s Git read ran
         return why   # the watch is judged last, before the stage is saved
     extra = _build_save_extra(spec, o, verdict, plan)
+    if verdict.get("head") and not getattr(run, "trial_summary", ""):
+        run.trial_summary = _commit_subject(path, verdict["head"])
     # `working` names PR #1's push before its worker starts: a server that dies in between leaves it for `recover`.
     oneshot_spec.saved(spec["repo"], oneshot={"stage": "measure", "built_head": verdict["head"], "attempts": 0,
                                               "working": "publish", "fix": None, "pending_review_findings": None,

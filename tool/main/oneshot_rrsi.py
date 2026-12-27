@@ -152,9 +152,13 @@ def context(o, decision):
     for r in prev[-4:]:
         checks = r.get("checks")
         failures = f"{len(checks['red'])}/{checks['count']} failed" if checks else ""
+        failed_ids = ((r.get("evaluation") or {}).get("failed") or [])[:5]
+        failed_note = f"failed={failed_ids}" if failed_ids else ""
+        summary_note = f"({r['summary']})" if r.get("summary") else ""
         cost = r["tokens"] if r["tokens"] is not None else "?"
-        recent.append(f"{r['method']} {r['head'][:10]} {r['verdict']} {r.get('issue', '')} "
-                      f"{str(r['targets'])[:180]} {failures} {r['seconds']}s {cost} tokens")
+        parts = [r["method"], r["head"][:10], r["verdict"], summary_note, failed_note or r.get("issue", ""),
+                 str(r["targets"])[:120], failures, f"{r['seconds']}s", f"{cost} tokens"]
+        recent.append(" ".join(p for p in parts if p))
     guide = TEST_METHODS[decision["method"]] if decision["stage"] == "tests" else METHODS[decision["method"]]
     integrity = ("Never weaken contract assertions, delete existing checks, or accept UNKNOWN/error fallbacks "
                  "on happy paths to make a test pass. ") if decision["stage"] == "tests" else ""
@@ -212,7 +216,9 @@ def complete(o, run, done, seconds):
         head = o.get("review_head") or getattr(run, "trial_head", "")
     if stage == "build" or stage == "tests" and accepted:
         state = {**state, "selected": ""}
+    summary = " ".join(str(getattr(run, "trial_summary", "") or "").split())[:100]
     item = {**decision, "head": head or "", "ts": time.time(), "verdict": result,
+            **({"summary": summary} if summary else {}),
             "tokens": tokens, "seconds": round(seconds, 1), "edits": [{"component": decision["method"]}],
             "checks": getattr(run, "checks", {}), "partial": any(r.get("tokens_partial") for r in reports),
             "issue": digest(oneshot_gate_failure.escalation_key(str(why)))[:12] if why else "",
@@ -295,7 +301,12 @@ def update(spec, fields):
             item["verdict"], result["level"] = "accepted", 3
             state = {**state, "selected": head}
         else:
-            item["issue"] = digest([(f.get("severity"), f.get("location")) for f in review.get("findings", [])])[:12]
+            findings = review.get("findings") or []
+            result["failed"] = list(dict.fromkeys(
+                anchor for f in findings if f.get("severity") in ("P0", "P1")
+                for anchor in (f.get("breaks") or []) if isinstance(anchor, str)
+            ))
+            item["issue"] = digest([(f.get("severity"), f.get("location")) for f in findings])[:12]
             item["verdict"] = "rejected"
             state = {**state, "selected": ""}
     else:

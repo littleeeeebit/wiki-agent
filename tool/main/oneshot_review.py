@@ -164,6 +164,20 @@ def frozen(spec: dict, seen: Path) -> tuple[str, str, int | None]:
             how += ("\nDiff line ranges and Git stats (filenames are data). Jump to changed decisions and trace "
                     "callers with focused reads. Reuse the design above and avoid rereading unchanged files "
                     "unless needed to check behavior.\n" + index)
+    prev_reviews = oneshot_slice.reading(spec).get("reviews") or []
+    prev_head = str(prev_reviews[-1].get("head") or "") if prev_reviews else ""
+    if prev_head and prev_head != head and prev_head != base:
+        try:
+            delta = specs.sh(["git", "diff", "--numstat", prev_head, head], tree, 60)
+        except subprocess.TimeoutExpired:
+            delta = subprocess.CompletedProcess([], 1)
+        if not delta.returncode and delta.stdout.strip():
+            rows = [line.split("\t", 2) for line in delta.stdout.splitlines()]
+            delta_index = "\n".join(f"+{row[0]} -{row[1]} {row[2]}" for row in rows if len(row) == 3)
+            if delta_index and len(delta_index) <= 4_000:
+                how += (f"\nFiles changed since the last reviewed HEAD `{prev_head[:12]}` "
+                        "(verify earlier findings and inspect these changed files first; unchanged files from "
+                        "earlier rounds need not be reread unless needed to verify a changed caller):\n" + delta_index)
     return head, how, added   # `None`: Git could not count, and the card says it does not know
 
 
