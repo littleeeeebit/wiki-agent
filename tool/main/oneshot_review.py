@@ -227,6 +227,10 @@ def review_text(spec: dict, head: str, how: str, rules: dict | None = None) -> s
     fix_note = ("The owner's revision changes dependencies across slices. Review these interfaces where "
                 "the draft touches them. Do not require delivery of future slices.\n\n"
                 if fix_ctx.get("revision_modules") else "")
+    if seen.get("revision"):
+        fix_note += ("The development workbench and the interactions needed for owner measurement are part of "
+                     "this build. Do not defer a missing measurement capability as `later` or `device`. "
+                     "Release screens and unrelated product UI still belong to their own stage.\n\n")
     if fix_ctx.get("is_measure_fix"):
         details = [f"{label} {fix_ctx[key]}" for key, label in (
             ("metric_ids", "metrics"), ("chapter_ids", "chapters"), ("modules", "implicated modules")) if fix_ctx[key]]

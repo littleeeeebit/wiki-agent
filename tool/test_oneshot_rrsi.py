@@ -27,6 +27,16 @@ def test_stalls_try_different_hypotheses_on_reduced_budgets_without_leaking_to_o
     assert oneshot_slice.split({"rrsi": o["rrsi"]})[1] == {}
 
 
+def test_rewrite_compares_only_repairs_of_the_same_reviewed_candidate():
+    o = {"tests_head": "pins"}
+    trial(o, "draft", ok=False, stage="tests")
+    o["fake_fix"] = {"head": "reviewed", "items": [{"breaks": ["T1"]}, {"breaks": ["T2"]}]}
+    first = trial(o, "repair", ok=False, stage="tests")
+    assert first["round"] == 1 and first["targets"] == ["T1", "T2"]
+    assert "draft" not in search.context(o, first)
+    assert search.plan(o, "tests", "repair", 3)["round"] == 2
+
+
 def test_rejected_report_on_an_unchanged_candidate_does_not_spend_search_budget():
     o = {"built_head": "candidate"}
     first = trial(o, "candidate", ok=False)

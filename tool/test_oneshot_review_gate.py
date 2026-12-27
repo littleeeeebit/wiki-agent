@@ -337,6 +337,28 @@ def test_preliminary_review_reads_the_candidate_without_claiming_old_measurement
     assert not o().get("review_head") and not o().get("fix")
 
 
+def test_review_contract_repair_uses_the_reviewed_build_as_its_base(built_world):
+    tree, _ = built_world
+    write(tree, "test_budget.py", TESTS)
+    check(tree, told())()
+    write(tree, "app.py", APP)
+    git(tree, "add", "app.py")
+    git(tree, "commit", "-m", "implementation under review")
+    candidate = git(tree, "rev-parse", "HEAD")
+    repair = {"head": candidate, "target_files": ["test_budget.py"], "other_indices": [0]}
+    oneshot_spec.saved("budget", oneshot={"stage": "tests", "fake_fix": repair,
+                                         "revision": {"checkpoint": o()["design_head"], "slices": []}})
+    write(tree, "test_budget.py", TESTS + "\n# repair using the existing test IDs\n")
+    write(tree, "app.py", "# rolled back\n")
+    with patch.object(build, "junit") as junit:
+        assert "app.py" in build.tested(tree, Turn(), spec(), "")
+        junit.assert_not_called()
+    write(tree, "app.py", APP)
+    assert build.tested(tree, Turn(), spec(), fenced("oneshot-runner", {"reuse": True})) == ""
+    assert o()["pending_review_findings"] == {"head": candidate, "indices": [0]}
+    assert git(tree, "diff", "--name-only", candidate, "HEAD") == "test_budget.py"
+
+
 def test_retired_service_revision_freezes_contract_and_repairs_offline_before_live_use(tmp_path, monkeypatch):
     o = {"revision": {"checkpoint": "src"}, "source_exclusions": [{"terms": ["old"]}],
          "design": {"tests": [{"id": "T1", "test_name": "test_contract", "execution": "review"}]}}

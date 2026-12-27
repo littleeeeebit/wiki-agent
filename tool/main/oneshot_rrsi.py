@@ -52,6 +52,8 @@ def _improved(history):
 def _criteria(o, stage, history):
     # Tests and metric names come from the server, never from a proposed achievement score.
     failed = (o.get("review_prep") or {}).get("failed") or (o.get("last_gate_failure") or {}).get("failed_tests") or []
+    if stage == "tests" and (repair := o.get("fake_fix")):
+        failed = [anchor for item in repair.get("items", []) for anchor in item.get("breaks", [])] or failed
     if o.get("fix") == "review" and o.get("reviews"):
         from . import oneshot_review
         findings = oneshot_review.blocking(o["reviews"][-1], o)
@@ -85,6 +87,9 @@ def plan(o, stage, base, cap):
     key = scope(o, stage)
     state = o.get("rrsi") or {}
     history = [r for r in state.get("history", []) if r["scope"] == key and r.get("evaluation")]
+    if stage == "tests" and (repair := o.get("fake_fix")):
+        # Pinned tests for a different build are not challengers to this targeted rewrite.
+        history = [r for r in history if r.get("reviewed") == repair["head"]]
     # A pass before a later measurement/review refusal is a milestone, not a product win.
     n = len(history)
     cfg = {"rounds": max(1, n, cap - 1), "edits_min": 1, "edits_max": cap, "components": list(METHODS),
@@ -117,6 +122,7 @@ def plan(o, stage, base, cap):
         tried = {t for r in history for t in r["targets"]}
         targets.sort(key=lambda t: t in tried)
     return {"scope": key, "stage": stage, "round": n + 1, "base": base, "budget": budget, "method": method,
+            **({"reviewed": o["fake_fix"]["head"]} if stage == "tests" and o.get("fake_fix") else {}),
             "targets": targets[:budget], "explore": stalled, "incumbent": best["head"] if best else "",
             "prune": sorted(item["component"] for item in directions["prune"])}
 
@@ -130,7 +136,8 @@ def _rank(item):
 def context(o, decision):
     if not decision:
         return ""
-    prev = [r for r in (o.get("rrsi") or {}).get("history", []) if r["scope"] == decision["scope"]]
+    prev = [r for r in (o.get("rrsi") or {}).get("history", []) if r["scope"] == decision["scope"]
+            and r.get("reviewed") == decision.get("reviewed")]
     if prev and prev[-1]["verdict"] == "blocked":
         return ("\nThe last check did not evaluate a product change. Resolve only the reported blocker. "
                 "Preserve the current candidate. For report or server errors, do not edit unrelated code, "

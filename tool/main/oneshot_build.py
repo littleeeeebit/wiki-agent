@@ -405,7 +405,15 @@ def scoped_turn(stage: str, o: dict, text: str, spec: dict | None = None, *,
                  "item fields use only these assigned IDs, once each, without copying the descriptions: "
                  + ", ".join(ids) + ". Give each its own pass and concrete evidence. The server resolves IDs "
                  "against the current approved requirements. Never claim a pending server check passed.\n")
-    if revision := o.get("revision"):
+    if stage == "tests" and o.get("revision") and (repair := o.get("fake_fix")):
+        text = (f"Repair only the flagged contracts against the reviewed commit {repair['head']}. "
+                "Compare the entire working tree with that commit. Preserve all other files exactly as reviewed. "
+                "If a prior failed attempt reverted the build to an older design, undo that attempt as a whole "
+                "before testing. Keep the preceding implementation and valid test work. Never reset the branch, "
+                "discard owner edits or restore the original draft. The server reuses the frozen runner and "
+                "runs both suites. Leave changes for the server to commit. End with oneshot-runner "
+                '{"reuse":true}. This replaces the initial runner setup instructions.\n\n' + text)
+    elif revision := o.get("revision"):
         text = (f"Owner-requested revision of delivered slices {revision['slices']}. The entire local draft "
                 f"on top of {revision['base']} is an unverified input. Inspect the whole diff and the owner's "
                 "current decisions. Keep existing behaviour and every unrelated regression. Reuse working code "
@@ -815,7 +823,7 @@ def tests_text(spec: dict) -> str:
     if o.get("review_prep"):
         text += ('\nThe server froze the tests and commands. Repair production causes only. '
                  'Return oneshot-runner {"reuse":true}.')
-    elif o.get("revision"):
+    elif o.get("revision") and not o.get("fake_fix"):
         text += ("\nValidate the supplied implementation against the changed design and every assigned test ID. "
                  "This draft can be incomplete. Do not restore withdrawn services or historic contract files. "
                  "Re-pin all assigned contracts and configuration, including their support files. Preserve the "
@@ -854,6 +862,11 @@ def build_text(spec: dict) -> str:
     text = oneshot.prompt("build", kind).replace("{tests_head}", o["tests_head"]).replace("{gate}", o["gate"]) \
         .replace("{contract}", "\n".join(f"- `{f}`" for f in o["contract"])).replace("{tools}", tools_text(o)) \
         .replace("{needs}", oneshot_needs.told(spec))
+    if o.get("revision") and o.get("later"):
+        text += ("\nRecheck these deferred findings against the owner's current measurement. Features needed "
+                 "to exercise the accepted outcomes in the development workbench belong to this build. "
+                 "Implement those now, leaving only unrelated release UI work for later:\n"
+                 + "\n".join(f"- {f['location']} {f['what']}" for f in o["later"]))
     if o.get("review_runner") and o.get("fix") == "review":
         text += ("\n\nFor this review repair use focused local checks of the changed behaviour. Do not "
                  "duplicate the server review command, launch the full suite or start measurement. "
@@ -1692,9 +1705,12 @@ def fixture_runner(path: Path, spec: dict, o: dict, base: str, moved: list) -> t
     if why := _check_ancestor(path, base, "픽스처 교정을 시작한 커밋과 현재 후보가 이어지지 않습니다"):
         return None, why
     prior = o.get("fixture_work") or {}
-    now = fixture_work(path, moved, o["contract"])
+    allowed = o["contract"]
+    if o.get("revision") and (repair := o.get("fake_fix")):
+        allowed = [p for p in allowed if p in repair["target_files"] and p not in (o.get("runner_config") or [])]
+    now = fixture_work(path, moved, allowed)
     extras = sorted({n for n, _ in prior.items() ^ now.items()})
-    names = [n for n in moved if n in o["contract"]]
+    names = [n for n in moved if n in allowed]
     if extras or not names:
         return None, "승인된 기존 고정 파일에서 픽스처만 교정해야 합니다 — " + (", ".join(extras) or "변경 없음")
     config = o.get("runner_config") or []
@@ -1800,6 +1816,8 @@ def _offline_revision(path, run, spec, runner):
     failed = sorted({c[1] for c in quick if c[3] in ("failure", "error")})
     if not failed:
         return quick, ""
+    if o.get("fake_fix"):
+        return None, "지정된 계약의 오프라인 검사를 고치세요. 기존 구현과 다른 계약은 유지하세요 — " + ", ".join(failed)
     # An inherited design gap is ordinary implementation work. No owner decision or live retry.
     prep = {"runner": runner, "files": snapshot, "failed": failed, "design": o.get("design_head")}
     oneshot_spec.saved(spec["repo"], oneshot={"review_prep": prep})
@@ -1865,7 +1883,11 @@ def tested(path: Path, run, spec: dict, final: str = "") -> str:
     if why:
         return why
     from . import oneshot_stuck
+    # The reviewer saw a complete build. A test rewrite must preserve that build, not the pre-build draft.
+    repair = (o.get("fake_fix") or {}).get("head") if o.get("revision") else None
     fixture_from = o.get("fixture_from") or oneshot_stuck.approved_fixture_transition(spec, replay=True)
+    if repair:
+        fixture_from = repair
     base = fixture_from or o.get("review_upgrade") or anchor
     names = moved = _real_changed(path, base)
     if fixture_from:
