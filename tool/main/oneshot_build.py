@@ -3484,7 +3484,7 @@ def probe(path: Path, run, spec: dict) -> dict:
             passed.append(test["id"])
     try:
         plan = measure_plan.planned(path, spec, "HEAD")
-        validation = {"plan_valid": True, "dev_ui_mode": (plan.get("dev_ui") or {}).get("mode")}
+        validation = {"plan_valid": True, "dev_ui_mode": plan.get("dev_ui", {}).get("mode")}
     except ValueError:
         validation = {"plan_valid": False}
     dirty = bool(specs.dirty(path))

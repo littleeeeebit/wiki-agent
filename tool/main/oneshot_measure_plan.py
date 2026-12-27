@@ -503,6 +503,11 @@ def metrics_of(value: dict, allowed_reqs: set, allowed_calls: set, slice_: dict)
     return metrics, covered
 
 
+def loopback_health(url) -> bool:
+    match = isinstance(url, str) and HEALTH.fullmatch(url)
+    return bool(match and 1 <= int(match["port"] or 80) <= 65535)
+
+
 def checked(value, spec: dict, path: Path) -> dict:
     """`.wiki/measure.json`, as the server runs it; `ValueError` says what is wrong, in the owner's words."""
 
@@ -510,7 +515,7 @@ def checked(value, spec: dict, path: Path) -> dict:
     if not isinstance(value, dict):
         raise ValueError(f"`{PLAN}` 는 serve(또는 app), measure, episodes, smoke, inputs, metrics 를 담은 객체다")
     defaults = merged(resources(value, "resources"))
-    desktop = "desktop" in oneshot_profile.kinds_of(o)   # the program the owner installs, never a headless server
+    desktop = "desktop" in oneshot_profile.kinds_of(o)
     part = "app" if desktop else "serve"
     if ("serve" if desktop else "app") in value:
         raise ValueError("PC 앱을 만드는 실행의 실측은 `app` 으로 그 프로그램을 띄운다 — `serve` 는 적지 않는다" if desktop
@@ -521,9 +526,7 @@ def checked(value, spec: dict, path: Path) -> dict:
     elif not isinstance(serve, dict) or not isinstance(serve.get("command"), str) \
             or not oneshot_build.chained(serve["command"]):
         raise ValueError(f"`serve.command` 는 백엔드를 화면 없이 띄우고 계속 도는 명령이고, {oneshot_build.CHAIN}")
-    health = serve.get("health")
-    match = isinstance(health, str) and HEALTH.fullmatch(health)
-    if not match or not 1 <= int(match["port"] or 80) <= 65535:
+    if not loopback_health(serve.get("health")):
         raise ValueError(f"`{part}.health` 는 실행한 {'프로그램이' if desktop else '백엔드가'} 200 으로 답하는 "
                          "http://127.0.0.1:포트/경로 주소다")
     seconds = serve.get("seconds", 120)

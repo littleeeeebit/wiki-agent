@@ -17,7 +17,7 @@ from pathlib import Path, PurePosixPath
 from common import masked
 from .oneshot_cache_keys import SKIPPED, digest
 
-from . import oneshot_build, oneshot_measure_app as product, oneshot_measure_scope, oneshot_runtime, oneshot_slice, oneshot_spec, specs
+from . import oneshot_build, oneshot_gate_failure, oneshot_measure_app as product, oneshot_measure_scope, oneshot_runtime, oneshot_slice, oneshot_spec, specs
 from .oneshot_eval_view import SMOKE_DONE as DONE, SMOKE_KEYS as LAST_KEYS
 
 import gpu_queue
@@ -85,7 +85,7 @@ def smoked(path: Path, run, spec: dict) -> str:
     """At the build's check, after the program started and answered: every stage of the plan's `smoke`, each
     reused while its key holds, run from the first that changed; empty when all pass, or why not."""
 
-    from . import oneshot_gate_failure, oneshot_measure
+    from . import oneshot_measure
 
     o = spec["oneshot"]
     if (o["stage"] == "measure" and o.get("fix") == "measure") or (

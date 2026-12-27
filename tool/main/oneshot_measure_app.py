@@ -426,7 +426,7 @@ def desktop_build(tree: Path, app: dict, root: Path, mode: str, passed: dict | N
     return oneshot_desktop.frozen(tree, target, into)
 
 
-def desktop_command(spec, plan, build, root, data_dir, env, mode):
+def desktop_command(spec, plan, build, root, data_dir, env, mode, *, probe_hash=None):
     data = data_dir or root / "data"
     data.mkdir(parents=True, exist_ok=True)
     launch, copy = build["launch"], Path(build["folder"])
@@ -434,6 +434,8 @@ def desktop_command(spec, plan, build, root, data_dir, env, mode):
     argv = [str(copy / launch["program"]), *(oneshot_desktop.expand(a, data, shared) for a in launch["args"])]
     extra = environment(spec, plan, {k: oneshot_desktop.expand(v, data, shared) for k, v in launch["env"].items()},
                         env, mode)
+    if mode == "dev" and probe_hash:
+        extra["ONESHOT_DEV_LOCK_HASH"] = probe_hash
     return data, argv, copy / launch["cwd"], extra
 
 
@@ -461,9 +463,7 @@ def running(desktop, spec: dict, plan: dict, tree: Path, env: dict, halt, log: P
         raise ValueError(f"`{app['health']}` 에 이미 다른 프로그램이 답한다 — 그 프로그램을 끄거나 `app.health` 의 포트를 바꾼다")
     root = root or folder(spec)
     build = desktop_build(tree, app, root, mode, passed)
-    data, argv, cwd, extra = desktop_command(spec, plan, build, root, data_dir, env, mode)
-    if mode == "dev" and probe_hash:
-        extra["ONESHOT_DEV_LOCK_HASH"] = probe_hash
+    data, argv, cwd, extra = desktop_command(spec, plan, build, root, data_dir, env, mode, probe_hash=probe_hash)
     (root / "looks").mkdir(exist_ok=True)
     output, look = Captured(hide), None   # the program's output stays in memory until it is masked
 
