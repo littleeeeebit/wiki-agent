@@ -782,11 +782,17 @@ def kind_released(name: str, o: dict) -> None:
             **stop, "reason": "restart", "detail": "이 버전은 이 단계를 이어 간다 — [재개]를 누르면 시작한다"}})
 
 
+def pending_build_turn(o: dict) -> bool:
+    """At startup a saved tests/build stage can have lost its dispatch before the next worker claimed it."""
+    return (o.get("stage") in ("tests", "build") and not o.get("stopped") and not o.get("paused")
+            and not o.get("merge"))
+
+
 def restarted_run(name: str, o: dict) -> None:
     """A run left `working`, or a spec handed over with no turn: its cut turn is charged and its stop kept."""
 
-    if o.get("working") or (o and o.get("stage") == "spec" and not o.get("talk") and not o.get("stopped")
-                            and handed(o)):
+    if (o.get("working") or (not o.get("slices") and pending_build_turn(o))
+            or (o.get("stage") == "spec" and not o.get("talk") and not o.get("stopped") and handed(o))):
         oneshot.restarted(store(name))
         # A held run cut mid-turn (an older version's `working` at its kind's stop): its stop is the kind's,
         # never a `restart` the owner's `[재개]` would only be refused on.

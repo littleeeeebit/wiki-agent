@@ -520,6 +520,18 @@ def test_each_case_is_pinned_by_its_class_through_inheritance_and_any_parameter_
     assert check(tree, "만들었다.\n" + report()) is not None and o()["stage"] == "measure"
 
 
+def test_restart_after_test_contract_before_dispatch_can_resume_build(built_world):
+    tree, sent = built_world
+    write(tree, "test_budget.py", TESTS)
+    assert check(tree) is not None and not sent   # dispatch was lost after the contract was saved
+    assert o()["stage"] == "build" and not o().get("working")
+    pinned = o()["tests_head"]
+    oneshot_spec.recover()
+    assert o()["stopped"]["reason"] == "restart" and o()["tests_head"] == pinned
+    oneshot_spec.resume("budget")
+    assert [item[:2] for item in sent] == [("budget", "build")]
+
+
 def test_a_restart_between_a_refusal_and_its_resend_leaves_the_stage_resumable(built_world):
     tree, sent = built_world
     oneshot_spec.saved("budget", oneshot={"working": "tests"})

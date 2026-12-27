@@ -689,6 +689,20 @@ def test_an_already_merged_pull_request_is_recorded_once_and_never_merged_twice(
     assert s3["status"] == "merged" and s3["merge"]["how"] == "human"
 
 
+@pytest.mark.parametrize("stage", ["tests", "build"])
+def test_restart_recovers_only_the_active_slice_between_turns(sliced, stage):
+    save_slice("budget", "S1", stage=stage, working=None, stopped=None)
+    before = o()
+    oneshot_spec.recover()
+    after = o()
+    assert oneshot_slice.current(spec())["stopped"]["reason"] == "restart"
+    assert not after.get("stopped") and after["spend"] == before["spend"]
+    assert after["slices"][1:] == before["slices"][1:]
+    assert oneshot_spec.view(spec())["switchable"]
+    oneshot_spec.recover()
+    assert o() == after
+
+
 def test_restart_charges_and_stops_a_running_slice_and_settles_a_slice_left_merging(sliced):
     ns = sliced
     # A slice whose worker was running: its cut turn is charged once and the slice stops with `restart`.
