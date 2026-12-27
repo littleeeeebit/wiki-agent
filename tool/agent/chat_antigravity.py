@@ -675,7 +675,8 @@ def _agy_update_events(update: dict, current: str, used: dict, has_usage: bool,
         title = str(update.get("title") or update.get("kind") or "tool")
         # A managed ACP "execute" is the envelope. Its executor reports the actual
         # read, web request, command or edit below. Keep direct providers and all failures.
-        if not (managed and update.get("kind") == "execute"):
+        managed_read = title.startswith("MCP Tool ") and title.removeprefix("MCP Tool ") in antigravity.READ_GRANTS
+        if not (managed and (update.get("kind") == "execute" or managed_read)):
             out.append(Event("tool", title[:120], {"tool": str(update.get("kind") or "tool")}))
     elif u_kind == "tool_call_update":
         if results is not None:

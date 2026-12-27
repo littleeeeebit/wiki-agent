@@ -2053,5 +2053,8 @@ def test_managed_execute_envelope_does_not_duplicate_executor_events_or_hide_fai
     event = {"sessionUpdate": "tool_call", "kind": "execute", "title": "repo_read"}
     assert not _agy_update_events(event, "", {}, False, managed=True)[2]
     assert _agy_update_events(event, "", {}, False)[2][0].meta["tool"] == "execute"
+    read = {**event, "kind": "other", "title": "MCP Tool repo_read"}
+    assert not _agy_update_events(read, "", {}, False, managed=True)[2]
+    assert _agy_update_events({**read, "title": "MCP Tool other"}, "", {}, False, managed=True)[2]
     failed = {**event, "sessionUpdate": "tool_call_update", "status": "failed"}
     assert _agy_update_events(failed, "", {}, False, managed=True)[2][0].meta["error"]
