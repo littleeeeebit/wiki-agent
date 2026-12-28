@@ -279,14 +279,6 @@ mechanism, that earlier finding's `area` word for word; one listed without
 an `area` gets a new one, the same for every finding of its mechanism. A
 mechanism refused round after round is then seen as one, and the build
 replaces it instead of patching the next case.
-
-Batch all real blocking findings in one round rather than surfacing one new
-corner case per round. Never relax P0/P1 for real user-visible failures, broken
-contracts, fakes/mocks, silent fallbacks, or regressions — and never inflate a
-contrived synthetic punctuation or wording micro-puzzle against an already-working
-heuristic into a blocking P1 unless it breaks an explicit contract requirement
-(mark it P2, or raise one architectural P1 proposing a cleaner structural
-mechanism instead of iterative band-aids).
 <!-- for: desktop -->
 Give every P0 or P1 finding an `area`: a few English words naming the
 mechanism it is about (`window capture`, `overlay composition`), not the file
@@ -297,6 +289,14 @@ mechanism, that earlier finding's `area` word for word; one listed without an
 mechanism refused round after round is then seen as one, and the build
 replaces it instead of patching the next case.
 <!-- for: all -->
+
+Batch all real blocking findings in one round rather than surfacing one new
+corner case per round. Never relax P0/P1 for real user-visible failures, broken
+contracts, fakes/mocks, silent fallbacks, or regressions — and never inflate a
+contrived synthetic punctuation or wording micro-puzzle against an already-working
+heuristic into a blocking P1 unless it breaks an explicit contract requirement
+(mark it P2, or raise one architectural P1 proposing a cleaner structural
+mechanism instead of iterative band-aids).
 
 ## What you return
 
