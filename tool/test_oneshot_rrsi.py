@@ -519,3 +519,22 @@ def test_two_block_disjoint_memory_separates_resolved_invariants_and_cross_cycle
     assert legacy_tel["block_disjoint"] is True
     assert legacy_tel["resolved_invariants"][0]["keep"] == "문장 경계 밖 단서가 소설 배제를 우회하지 않는다"
     assert any("dead_legac" in (f.get("rejected_heads") or ()) for f in legacy_tel["forbidden_paths"])
+
+
+def test_tests_stage_review_prep_pin_is_never_falsely_pruned_or_persisted_to_forbidden_paths():
+    o = {"tests_head": "old_pins"}
+    dec = search.plan(o, "tests", "base0", 3)
+    # Server froze the newly updated red contract tests and entered `review_prep` to authorize production edits.
+    o.update(inflight={"experiment": dec}, review_prep={"failed": ["T14", "T30", "T32"]})
+    run = SimpleNamespace(passed=False, author_calls=[], trial_head="pin_commit_1",
+                          trial_summary="Pin confirmed holdings contracts", patch_sig="sig_pin_1",
+                          touched_files=["T32.kt"], checks={}, halt=threading.Event(),
+                          stop_detail="review_prep authorized")
+    o.update(search.complete(o, run, {"meta": {"tokens": {"in": 100, "out": 5}}}, 5.0))
+    assert o["rrsi"]["history"][-1].get("pinned_tests") is True
+    assert not o["rrsi"].get("forbidden_paths")
+    next_dec = search.plan(o, "tests", "pin_commit_1", 3)
+    assert not next_dec.get("pruned_hypotheses")
+    # Also ensure any pre-existing `area == "tests"` forbidden entry is filtered out of build context.
+    o["rrsi"]["forbidden_paths"] = [{"area": "tests", "rejected_heads": ["pin_commit_1"], "failed_because": "red TDD"}]
+    assert search.telemetry(o)["forbidden_paths"] == []

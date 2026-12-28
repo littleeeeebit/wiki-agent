@@ -118,7 +118,7 @@ def _failure_memory(history, best, rulings=None):
     post_best_rejects = 0
     for idx in range(start, len(history)):
         r = history[idx]
-        if r.get("verdict") != "rejected":
+        if r.get("verdict") != "rejected" or r.get("pinned_tests"):
             continue
         post_best_rejects += 1
         # Never prune a step that strictly reduced failing checks or metrics.
@@ -345,7 +345,7 @@ def _forbidden_paths_block(o: dict, pruned_current: list[dict], exclude_heads: s
             if len(persisted) >= 6:
                 break
     for item in persisted:
-        if not isinstance(item, dict):
+        if not isinstance(item, dict) or item.get("area") == "tests":
             continue
         heads = [h for h in (item.get("rejected_heads") or []) if h not in protected]
         if item.get("rejected_heads") and not heads:
@@ -397,7 +397,7 @@ def check_pruned_repeat(o: dict, patch_sig: str, touched_files: list[str], head:
     rrsi_state = o.get("rrsi") or {}
     history = [r for r in rrsi_state.get("history", []) if r.get("scope") == key]
     for r in reversed(history):
-        if r.get("verdict") != "rejected":
+        if r.get("verdict") != "rejected" or r.get("pinned_tests"):
             continue
         prior_sig = (r.get("audit") or {}).get("patch_sig") or r.get("patch_sig") or ""
         if not prior_sig or prior_sig != patch_sig or (head and r.get("head") == head):
@@ -471,7 +471,7 @@ def telemetry(o: dict, stage: str = "build") -> dict:
     seen_sigs = set()
     unblocked_repeats = 0
     for r in evaluated:
-        if r.get("verdict") != "rejected":
+        if r.get("verdict") != "rejected" or r.get("pinned_tests"):
             continue
         sig = (r.get("audit") or {}).get("patch_sig") or r.get("patch_sig") or ""
         if sig:
@@ -602,6 +602,7 @@ def plan(o, stage, base, cap):
     mode = "shift" if (hotspots or incumbent_stalled) else ("explore" if stalled else "exploit")
     return {"schema": SCHEMA_VERSION, "scope": key, "stage": stage, "round": n + 1, "mode": mode,
             "base": base, "budget": budget, "method": method,
+            **({"review_prep": True} if stage == "tests" and o.get("review_prep") else {}),
             **({"reviewed": o["fake_fix"]["head"]} if stage == "tests" and o.get("fake_fix") else {}),
             "targets": targets[:budget], "explore": stalled, "incumbent": best["head"] if best else "",
             **({"incumbent_level": best["evaluation"]["level"],
@@ -779,8 +780,9 @@ def complete(o, run, done, seconds):
     failed_eval = getattr(run, "failed_cases", None) or (
         [] if accepted else (o.get("review_prep") or {}).get("failed") or
         (o.get("last_gate_failure") or {}).get("failed_tests") or [])
+    pinned_tests = bool(stage == "tests" and o.get("review_prep") and not decision.get("review_prep"))
     gate_hyps = ([{"area": stage, "why": ("Failed checks: " + ", ".join(str(x) for x in failed_eval[:4]))[:140]}]
-                 if result == "rejected" and failed_eval else [])
+                 if result == "rejected" and failed_eval and not pinned_tests else [])
     audit = {
         "schema": SCHEMA_VERSION,
         "injected": True,
@@ -793,6 +795,7 @@ def complete(o, run, done, seconds):
         "pruned_repeated": bool(getattr(run, "pruned_repeated", False)),
     }
     item = {**decision, "head": head or "", "ts": time.time(), "verdict": result,
+            **({"pinned_tests": True} if pinned_tests else {}),
             **({"summary": summary} if summary else {}),
             **({"failed_hypotheses": gate_hyps} if gate_hyps else {}),
             "audit": audit,
@@ -803,7 +806,8 @@ def complete(o, run, done, seconds):
             "gain": level - (previous["evaluation"]["level"] if previous else 0)}
     new_state = {**state, "history": [*state.get("history", []), item]}
     scoped_after = [r for r in new_state["history"] if r.get("scope") == decision["scope"] and r.get("evaluation")]
-    if result == "rejected" and (gate_hyps or audit.get("patch_sig")) and not _improved(scoped_after):
+    if (stage != "tests" and result == "rejected" and (gate_hyps or audit.get("patch_sig"))
+            and not _improved(scoped_after)):
         new_state["forbidden_paths"] = _persist_forbidden(new_state, item, o.get("rulings"))
     return {"rrsi": new_state}
 
