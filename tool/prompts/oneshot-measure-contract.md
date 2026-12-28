@@ -118,8 +118,24 @@ and list every changed path in owns_touched.
    the episodes before it (a key saved, a video received), and starts from
    that state when an earlier episode ran in an earlier measurement. Each run
    writes `{out}/report.json` with that episode's metrics:
-   `{"metrics": {"<id>": <number or true/false>}, "notes": "<Korean>"}`. A
-   metric is read from what the product actually put out, never from the
+   `{"metrics": {"<id>": <number or true/false>}, "notes": "<Korean>"}`.
+
+   Exercise ordinary use under realistic constraints. Include a small or sparse pool, specific
+   requests and safe handling of impossible or out-of-scope requests. For stateful interactions,
+   test follow-up exclusions and changes of topic or constraints. A single easy default run is insufficient.
+   Check every returned item. One unverified or prohibited item, or a flood of UNKNOWN/error rows,
+   fails the metric even if another item passes. Detect recall collapse immediately when a feasible
+   request returns no usable results or a 4xx/5xx error after filtering.
+
+   Report real user-visible response times by scenario or step in `timings` (for example
+   `{"initial": 1.8, "follow_up": 2.1}`, finite non-negative seconds). Use the approved response
+   limit or justify a realistic interactive limit. Declare an episode's positive `max_step_seconds`
+   to enforce it across all reported steps. That limit requires timing evidence and is independent
+   of the silent process guard `minutes`. Fail the metric on overrun. Include any `violations` as
+   a list of objects with `scenario`, `kind` (`pollution`, `recall_collapse`, `latency` or `contract`)
+   and `detail`. Any violation fails the episode. Keep secrets out of labels and details.
+
+   A metric is read from what the product actually put out, never from the
    product's account of what it did: the sound it played or recorded, the
    text on its screen, the file it wrote. A share of speech converted into
    Korean is measured by recognising the language of the recorded output,

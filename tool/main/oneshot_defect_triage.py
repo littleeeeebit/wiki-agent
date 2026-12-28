@@ -120,6 +120,11 @@ def brief_of(value: object) -> dict:
     if not isinstance(needs_design, bool):
         raise ValueError("`needs_design_change` 는 true 또는 false 여야 합니다.")
     design_reason = " ".join(str(value.get("design_change_reason") or "").split())[:600]
+    gap = value.get("measure_gap")
+    keys = ("missed_scenario", "why_gate_passed", "required_gate_upgrade")
+    if "measure_gap" in value and (not isinstance(gap, dict) or not all(
+            isinstance(gap.get(k), str) and gap[k].strip() for k in keys)):
+        raise ValueError("measure_gap에 누락된 시나리오, 통과 원인, 게이트 보강 방법을 적으세요.")
     return {
         "schema": SCHEMA_VERSION,
         "user_intent": intent,
@@ -129,20 +134,23 @@ def brief_of(value: object) -> dict:
         "repro_steps": repro,
         "must_preserve": preserve,
         "needs_design_change": needs_design,
+        **({"measure_gap": {k: gap[k].strip()[:600] for k in keys}} if gap else {}),
         **({"design_change_reason": design_reason} if needs_design and design_reason else {}),
     }
 
 
 def _latest_measure_summary(o: dict) -> dict:
-    runs = [m for m in (o.get("measures") or []) if not m.get("manual")]
+    runs = [m for m in (o.get("measures") or []) if not m.get("manual") and m.get("mode", "auto") == "auto"]
     if not runs:
         return {}
     last = runs[-1]
-    metrics = last.get("metrics") or []
+    from .oneshot_measure_episodes import judged_metrics
+    metrics = judged_metrics(last, "auto")
     return {
         "n": last.get("n"),
         "head": str(last.get("head") or "")[:12],
         "status": last.get("status"),
+        **{k: last[k] for k in ("timings", "violations") if last.get(k)},
         "passed": [m.get("id") for m in metrics if m.get("ok") is True],
         "failed": [m.get("id") for m in metrics if m.get("ok") is False],
     }
@@ -175,6 +183,9 @@ def triage_text(spec: dict, defects: list[dict]) -> str:
         f"Environment:\n{environment(o)}\n"
         + (f"\nLatest automated measurement summary:\n```json\n{json.dumps(measure_sum, ensure_ascii=False)}\n```\n"
            if measure_sum else "")
+        + ("\nThe automated measurement passed before this report. Include `measure_gap`. Identify the missed "
+           "scenario, explain why the gate passed and specify a reproducible regression check.\n"
+           if raw_texts and measure_sum.get("status") == "passed" else "")
         + (f"\nRRSI memory (disjoint resolved_invariants vs forbidden_paths):\n```json\n"
            f"{json.dumps(memory, ensure_ascii=False)}\n```\n" if memory else "")
         + omm_ctx
@@ -185,7 +196,10 @@ def triage_text(spec: dict, defects: list[dict]) -> str:
 
 def format_briefs(defects: list[dict]) -> str:
     """Compact structured rendering of spec-interpreted defect briefs for the builder prompt."""
-    briefs = [w["brief"] for w in defects if isinstance(w, dict) and isinstance(w.get("brief"), dict)]
+    briefs = []
+    for w in defects:
+        if isinstance(w, dict) and isinstance(w.get("brief"), dict) and w["brief"] not in briefs:
+            briefs.append(w["brief"])
     if not briefs:
         return ""
     payload = briefs[-1] if len(briefs) == 1 else briefs
@@ -196,6 +210,11 @@ def format_briefs(defects: list[dict]) -> str:
         "`repro_steps` scenario, and preserve every `must_preserve` invariant):\n```defect-brief\n"
         + json.dumps(payload, ensure_ascii=False, separators=(",", ":"))
         + "\n```\n"
+        + ("In this repair, fix the product and strengthen `.wiki/measure.json` and the `measure.command` "
+           "script to reproduce and block each missed scenario. Test constrained pools, follow-up exclusions "
+           "and changes of intent where applicable. Check every item for pollution, detect recall collapse "
+           "and enforce user-visible latency. Keep every existing assertion and threshold.\n"
+           if any(b.get("measure_gap") for b in briefs) else "")
     )
 
 

@@ -606,6 +606,7 @@ def measured_text(o: dict, head: str) -> str:
         return ""
     approval = owner_approval(o)
     shown = {"metrics": m.get("metrics"), "notes": m.get("notes", ""), "owner": approval["owner"].get("note", ""),
+             **{k: m[k] for k in ("timings", "violations") if m.get(k)},
              **({"ear": m["ear"]} if m.get("ear") else {}), **({"eye": m["eye"]} if m.get("eye") else {})}
     if evidence:
         shown["pre_measure"] = evidence

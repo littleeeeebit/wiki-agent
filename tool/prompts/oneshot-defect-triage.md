@@ -24,7 +24,10 @@ Strict rules:
      existing contract tests and zero-match safety).
 5. Detect genuine design gaps: set `needs_design_change: true` ONLY when the approved requirements or
    design genuinely omit or contradict what the user asked for (otherwise `false`).
-6. Keep every field concise and Korean-clear (no long essays). Output exactly one fenced block:
+6. When the latest automated measurement passed, include `measure_gap`. Give the missed user scenario in
+   `missed_scenario`, the blind spot in `why_gate_passed` and a reproducible check with an observable failure
+   in `required_gate_upgrade`. Omit this optional object when there is no evidence of a gap.
+7. Keep every field concise and Korean-clear (no long essays). Output exactly one fenced block:
 
 ```oneshot-triage
 {

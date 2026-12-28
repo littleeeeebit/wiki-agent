@@ -20,7 +20,7 @@ from . import (oneshot_build, oneshot_chapter_engine, oneshot_listening, oneshot
 from .oneshot_measurement_evidence import plan_revision
 from . import oneshot_exclusions as exclusions
 from .oneshot_contract import AD_SCENARIOS, ad_inspections
-from .oneshot_kept import DEV_ENV, LISTEN, committed, input_report, label_of, launched, plain, strict
+from .oneshot_kept import DEV_ENV, LISTEN, cleaned, committed, input_report, label_of, launched, plain, strict
 
 PLAN = ".wiki/measure.json"
 IID = re.compile(r"M[1-9]\d*")
@@ -824,7 +824,11 @@ def episodes_of(value, metric_ids: list[str]) -> list[dict]:
             if i in seen:
                 raise ValueError(f"측정값 {i} 이 에피소드 {seen[i]} 와 {e['id']} 에 함께 있다 — 한 에피소드에만 둔다")
             seen[i] = e["id"]
+        limit = e.get("max_step_seconds")
+        if "max_step_seconds" in e and (not valid_seconds(limit) or limit <= 0):
+            raise ValueError(f"{where}: max_step_seconds는 0보다 큰 유한한 초 단위 숫자여야 합니다.")
         episodes.append({"id": e["id"], "what": " ".join(e["what"].split()), "metrics": list(ids), "minutes": minutes,
+                         **({"max_step_seconds": limit} if limit is not None else {}),
                          **_estimate_fields(e, where)})
     if len({e["id"] for e in episodes}) != len(episodes):
         raise ValueError("`episodes` 의 id 가 겹친다")
@@ -896,6 +900,36 @@ def historical(spec, record, planned):
     return plan
 
 
+def _observations(value: dict, episodes: list, hide: dict) -> dict:
+    """Validate the current episode before folding. A declared limit requires timing evidence."""
+    timings = value.get("timings", {})
+    violations = value.get("violations", [])
+    if not isinstance(timings, dict) or any(
+            not key.strip() or not valid_seconds(v) or label_of(v, hide) is not None for key, v in timings.items()):
+        return {"error": "timings에 시나리오별 0 이상의 유한한 응답 시간(초)을 적으세요."}
+    if not isinstance(violations, list):
+        return {"error": "violations에는 위반 목록이 필요합니다."}
+    issues = []
+    for issue in violations:
+        if isinstance(issue, str) and issue.strip():
+            issues.append(masked(issue, hide)[:MAX_TEXT])
+        elif (isinstance(issue, dict) and issue.get("kind") in ("pollution", "recall_collapse", "latency", "contract")
+              and all(isinstance(issue.get(k), str) and issue[k].strip() for k in ("scenario", "detail"))):
+            issues.append({k: masked(issue[k], hide)[:MAX_TEXT] for k in ("scenario", "kind", "detail")})
+        else:
+            return {"error": "violations 항목에 시나리오, 위반 종류, 상세 설명을 적으세요."}
+    if len(episodes) == 1 and (limit := episodes[0].get("max_step_seconds")) is not None:
+        if not timings:
+            issues.append({"scenario": episodes[0]["id"], "kind": "contract",
+                           "detail": "max_step_seconds 검증에 필요한 timings가 없습니다."})
+        for key, seconds in timings.items():
+            if seconds > limit:
+                issues.append({"scenario": masked(key, hide), "kind": "latency",
+                               "detail": masked(f"{seconds}s > max_step_seconds {limit}s", hide)})
+    return {**({"timings": cleaned(timings, hide)} if timings else {}),
+            **({"violations": issues, "error": "실측 시나리오 위반이 있습니다."} if issues else {})}
+
+
 def report_of(out: Path, plan: dict, hide: dict[str, str], env: dict | None = None) -> dict:
     """`report.json` the script wrote, read against the plan: each metric's value and whether it passed, the input
     the script says was wrong, and its notes, none of them showing a secret."""
@@ -910,13 +944,19 @@ def report_of(out: Path, plan: dict, hide: dict[str, str], env: dict | None = No
         return {"io": f"실측 보고서를 읽지 못했다 ({type(exc).__name__}) — 디스크를 확인하고 [실측 시작]을 누른다"}
     if not isinstance(value, dict):
         return {"error": "`report.json` 은 metrics 를 담은 객체다"}
+    # A genuine input stop need not produce a timing. It cannot erase a reported violation.
+    stopped = "input_error" in value or value.get("error")
+    episodes = [] if stopped and not value.get("timings") else plan.get("episodes") or []
+    observations = _observations(value, episodes, hide)
     if "input_error" in value:   # in any shape: one that is not an input's is a failed report
-        return input_report(value["input_error"], plan, hide, MAX_TEXT, env)
+        if observations.get("error"):
+            return observations
+        return {**observations, **input_report(value["input_error"], plan, hide, MAX_TEXT, env)}
     if value.get("error"):
-        return {"error": masked(str(value["error"]), hide)[:MAX_TEXT]}
+        return {**observations, "error": masked(str(value["error"]), hide)[:MAX_TEXT]}
     got = value.get("metrics")
     if not isinstance(got, dict):
-        return {"error": "`report.json` 에 metrics 객체가 필요합니다"}
+        return {**observations, "error": "`report.json` 에 metrics 객체가 필요합니다"}
     rows = []
     for m in plan["metrics"]:
         v = got.get(m["id"])
@@ -927,7 +967,7 @@ def report_of(out: Path, plan: dict, hide: dict[str, str], env: dict | None = No
             and label_of(v, hide) is None   # a value that is a secret is never shown as a measurement
         ok = bool(number and OPS[m["pass"]["op"]](v, m["pass"]["value"]))
         rows.append({**m, "value": v if number else None, "ok": ok})
-    return {"metrics": rows, "notes": masked(str(value.get("notes") or ""), hide)[:MAX_TEXT]}
+    return {"metrics": rows, "notes": masked(str(value.get("notes") or ""), hide)[:MAX_TEXT], **observations}
 
 
 def check_route(ui):

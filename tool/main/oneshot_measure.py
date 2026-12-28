@@ -442,8 +442,13 @@ def measure(repo: str, mode: str | None = None, chapter_id: str | None = None) -
             seen = masked("; ".join(filter(None, [watched, disk_guard.reason(disk_result)])), hide)
             try:
                 measured = {i for e in plan["episodes"] if e["id"] in ran for i in e["metrics"]}
-                found = report_of(raw, {**plan, "metrics": [m for m in plan["metrics"] if m["id"] in measured]}, hide,
+                # Individual episodes already enforced their own latency bounds before folding.
+                found = report_of(raw, {**plan, "episodes": [], "metrics": [m for m in plan["metrics"] if m["id"] in measured]}, hide,
                                   env)
+                if record.get("violations"):
+                    found.pop("input_error", None)
+                    found["violations"] = record["violations"]
+                    found.setdefault("error", "실측 시나리오 위반이 있습니다.")
                 oneshot_measure_scope.annotate_metrics(now, found, plan)
             finally:
                 listen = None if plan.get("listen", {}).get("episodes") else ear_.listened(raw, plan, hide)
@@ -506,7 +511,7 @@ def measure(repo: str, mode: str | None = None, chapter_id: str | None = None) -
             return unjudged(masked("사람이 실측을 멈췄다 — 다시 하려면 [실측 시작]을 누른다" if not runtime.stopping.is_set()
                                    else "서버가 꺼져 실측이 멈췄다 — 다시 켠 뒤 [실측 시작]을 누른다", hide))
         if cut:
-            found = {**{k: found[k] for k in ("metrics", "notes") if k in found}, "error": cut}
+            found = {**{k: found[k] for k in ("metrics", "notes", "timings", "violations") if k in found}, "error": cut}
         if seen:   # a change fails the measurement even over an input error, which is then never the owner's stop
             found = {k: v for k, v in found.items() if k != "input_error"} \
                 | {"error": "; ".join(filter(None, [found.get("error"), seen])), "watch": seen}
@@ -525,7 +530,7 @@ def measure(repo: str, mode: str | None = None, chapter_id: str | None = None) -
         unpaired = not partial and missing_verdict(listen, assess, "ear", record)
         unwatched = not partial and missing_verdict(watched, assess, "eye", record)
         missing_watch = missing_watch or watch_.undeclared(out, plan, partial)
-        # The server's own measurement judges only what needs no person; the owner's judges every metric.
+        # Both modes retain informational rows for inspection. Only the owner judges person-only metrics.
         judged = oneshot_measure_episodes.judged_metrics(found, how)
         if "input_error" in found:
             record["status"] = "input"
@@ -800,7 +805,9 @@ def fixing(spec: dict) -> str:
                f"{json.dumps(last.get('metrics') or [], ensure_ascii=False, indent=2)}\n```\n")
     else:
         return ""
+    observations = {k: last[k] for k in ("timings", "violations") if last.get(k)}
     return (chapters.repair_note(spec, last, folder, specs.SPECS, chapter_plan) + why
+            + (f"\nScenario evidence (seconds)\n```json\n{json.dumps(observations, ensure_ascii=False)}\n```\n" if observations else "")
             + "\nFind the cause against the real services, fix it and commit. The server reruns the real "
             "measurement before review.\n\n" + oneshot_build.build_text(spec))
 

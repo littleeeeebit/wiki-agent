@@ -1080,6 +1080,62 @@ metrics = {"total_ok": True} if episode == "first" else {episode + "_ok": live}
 '''
 
 
+def test_report_validates_latency_and_masks_scenario_evidence(tmp_path):
+    from main.oneshot_kept import measured_text
+
+    ep = {"id": "core", "what": "응답", "metrics": ["ok"], "minutes": 1, "max_step_seconds": 2}
+    for bad in (0, -1, True, None, "1", math.inf, math.nan):
+        with pytest.raises(ValueError, match="max_step_seconds"):
+            oneshot_measure_plan.episodes_of([{**ep, "max_step_seconds": bad}], ["ok"])
+    plan = {"episodes": oneshot_measure_plan.episodes_of([ep], ["ok"]),
+            "metrics": [{"id": "ok", "pass": {"op": "==", "value": True}}]}
+
+    def read(**extra):
+        write(tmp_path, "report.json", json.dumps({"metrics": {"ok": True}, **extra}))
+        return oneshot_measure_plan.report_of(tmp_path, plan, {"private": "[key]", "1324": "[pin]"})
+
+    assert read()["violations"][0]["kind"] == "contract"
+    for bad in (-1, True, None, "2", math.inf, math.nan, 1324):
+        assert "error" in read(timings={"a": bad})
+    assert "error" in read(timings={"a": 2}, violations=[{}])
+    for stop in ({"input_error": {"input": "M2", "why": "invalid"}}, {"error": "failed"}):
+        violation = read(**stop, timings={"a": 3}, violations=["pollution"])
+        assert violation["error"] and "input_error" not in violation
+        assert violation["violations"][0] == "pollution" and violation["violations"][1]["kind"] == "latency"
+    ok = read(timings={"private": 2, "b": 0}, violations=[])
+    assert ok["timings"] == {"[key]": 2, "b": 0} and "error" not in ok
+    record = {**ok, "mode": "owner", "head": "h", "status": "owner", "owner": {"approve": True}}
+    assert '"timings"' in measured_text({"measures": [record]}, "h")
+    bad = read(timings={"private": 3}, violations=["private", {
+        "scenario": "private", "kind": "pollution", "detail": "private"}])
+    assert bad["error"] and bad["metrics"][0]["ok"] and "private" not in str(bad)
+    assert len(bad["violations"]) == 3 and bad["violations"][-1]["kind"] == "latency"
+
+
+def test_real_episodes_reject_violations_and_latency_despite_passing_metrics(at_measure):
+    tree, sent = at_measure
+    write(tree, "measure.py", EPISODES.replace('"metrics": metrics,', '''
+        "metrics": metrics, "timings": {"query": 2.5},
+        "violations": (["recall_collapse"] if episode == "second" else []),'''))
+    plan = json.loads((tree / ".wiki/measure.json").read_text(encoding="utf-8"))
+    plan["metrics"].append({"id": "second_ok", "what": "두 번째", "requirements": ["R1"], "pass": {"op": "==", "value": True}})
+    plan["episodes"] = [{"id": "first", "what": "첫째", "metrics": ["total_ok"], "minutes": 1, "max_step_seconds": 3},
+                        {"id": "second", "what": "둘째", "metrics": ["second_ok"], "minutes": 1, "max_step_seconds": 2}]
+    write(tree, ".wiki/measure.json", json.dumps(debugging(plan), ensure_ascii=False))
+    git(tree, "add", "-A")
+    git(tree, "commit", "-m", "measure every step")
+    oneshot_spec.saved("budget", oneshot={"stage": "build", "working": "build"})
+    check(tree, "만들었다.\n" + report())
+    oneshot_spec.saved("budget", oneshot={"working": None})
+    given()
+    measure.measure("budget")
+    run = o()["measures"][-1]
+    assert run["status"] == "failed" and run["episode"] == "second" and all(m["ok"] for m in run["metrics"])
+    assert run["timings"] == {"first.query": 2.5, "second.query": 2.5}
+    assert run["violations"][0] == "recall_collapse" and run["violations"][1]["kind"] == "latency"
+    assert all(key in sent[-1][2] for key in ("recall_collapse", "max_step_seconds", "second.query"))
+
+
 def test_a_failed_episode_stops_there_the_next_measurement_starts_from_it_and_a_whole_pass_follows(at_measure):
     tree, sent = at_measure   # the owner, 2026-12-01: fix the failed episode and run again from it, never all of it
     write(tree, "measure.py", EPISODES)

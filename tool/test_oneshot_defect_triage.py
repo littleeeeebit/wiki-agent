@@ -56,6 +56,21 @@ def test_triage_fence_matches_oneshot_block_parser_and_validates_schema():
             oneshot_defect_triage.brief_of(bad)
 
 
+def test_missed_scenario_reaches_the_builder_once_even_after_an_owner_run(reviewed):  # noqa: F811
+    spec = oneshot_spec.spec_of("budget")
+    spec["oneshot"]["measures"] = [{"n": 1, "mode": "auto", "status": "passed"},
+                                 {"n": 2, "mode": "owner", "status": "owner"}]
+    prompt = oneshot_defect_triage.triage_text(spec, [{"text": "slow"}])
+    assert "measure_gap" in prompt and '"status": "passed"' in prompt
+    gap = {"missed_scenario": "follow-up timeout", "why_gate_passed": "single step",
+           "required_gate_upgrade": "check elapsed seconds"}
+    brief = oneshot_defect_triage.brief_of({**VALID_BRIEF, "measure_gap": gap})
+    text = oneshot_defect_triage.format_briefs([{"brief": brief}, {"brief": brief}])
+    assert text.count("follow-up timeout") == 1 and ".wiki/measure.json" in text and "measure.command" in text
+    with pytest.raises(ValueError, match="measure_gap"):
+        oneshot_defect_triage.brief_of({**VALID_BRIEF, "measure_gap": {**gap, "why_gate_passed": ""}})
+
+
 def test_everyday_defect_report_routes_through_readonly_spec_triage_before_build(reviewed):  # noqa: F811
     _, head, _ = reviewed
     oneshot_spec.saved("budget", oneshot={

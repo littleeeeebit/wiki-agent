@@ -93,6 +93,8 @@ def deferred_of(o: dict) -> dict[tuple[str, str, str], str]:
 
 
 def missing_evidence(o: dict, record: dict) -> str:
+    if record.get("violations"):
+        return "실측 시나리오 위반을 해결한 뒤 다시 측정해야 합니다."
     if not exclusions.current(o, record):
         return "프로젝트 제외 규칙이 바뀌었습니다. 새 빌드의 실측과 주인 확인이 필요합니다."
     due = deferred(o)

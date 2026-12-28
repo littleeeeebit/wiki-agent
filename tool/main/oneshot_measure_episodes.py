@@ -119,7 +119,7 @@ def checkpoint_error(cut, code, halt, found, output, plan, episode, record, hide
 
 def judged_metrics(report, how):
     return [m for m in report.get("metrics") or []
-            if not m.get("informational") and (how == "owner" or not m["person"])]
+            if not m.get("informational") and (how != "auto" or not m.get("person"))]
 
 
 def episode_key(plan: dict, o: dict, e: dict, tree: str = "", env=()) -> str:
@@ -237,8 +237,15 @@ def episodes_run(repo: str, plan: dict, o: dict, tree: Path, raw: Path, env: dic
             code, said, cut = scripted(command, tree, halt, launch_env, e["minutes"] * 60, hide,
                                        raw / SCRIPT_LOG.format(e["id"]), options, profiled, profiles)
             cut = cut or isolated_error(record, output, hide)
-            found = report_of(output, {**plan, "metrics": [m for m in plan["metrics"] if m["id"] in e["metrics"]]}, hide, env)
+            found = report_of(output, {**plan, "episodes": [e],
+                                       "metrics": [m for m in plan["metrics"] if m["id"] in e["metrics"]]}, hide, env)
             oneshot_measure_scope.annotate_metrics(spec, found, plan)
+            if timings := found.get("timings"):
+                prefix = f"{e['id']}." if len(plan["episodes"]) > 1 else ""
+                merged.setdefault("timings", {}).update({prefix + k: v for k, v in timings.items()})
+            if issues := found.get("violations"):
+                # A script error may leave its raw report unfolded. Keep server findings in either case.
+                record["violations"] = merged["violations"] = issues
             if inspection and not halt.is_set() and (inspection.error or not (cut or code or "input_error" in found)):
                 if why := inspection.finish(assets["watch"]):
                     cut = episode["error"] = why
@@ -246,7 +253,7 @@ def episodes_run(repo: str, plan: dict, o: dict, tree: Path, raw: Path, env: dic
             judged = judged_metrics(found, how)
             metrics.extend(judged)
             RUNNING[repo].setdefault('metrics', []).extend(judged)
-            ok = not (cut or code or halt.is_set() or found.keys() - {"metrics", "notes"}) and all(m["ok"] for m in judged)
+            ok = not (cut or code or halt.is_set() or found.keys() - {"metrics", "notes", "timings"}) and all(m["ok"] for m in judged)
             episode["ok"] = ok
             decide_profiles(profiles, ok)
             if episodic and plain(output / "report.json"):
@@ -319,11 +326,11 @@ def episodes_run(repo: str, plan: dict, o: dict, tree: Path, raw: Path, env: dic
         texts.append(f"[{e['id']}]\n{(said or '').strip()}")
         ran.append(e["id"])
         RUNNING[repo]["episodes"] = list(record["episodes"])
-        if not folded(raw, merged, e["id"]) or not ok or halt.is_set():
+        # Leave malformed reports intact for the final read. Never fold away a validation error.
+        if (found.get("error") and not found.get("violations")) or not folded(raw, merged, e["id"]) or not ok or halt.is_set():
             break
     if not (raw / "report.json").exists():   # what was measured, as one report to keep
-        (raw / "report.json").write_text(json.dumps({"metrics": merged["metrics"], "notes": "\n".join(
-            merged["notes"])}, ensure_ascii=False), encoding="utf-8")
+        written(raw / "report.json", json.dumps({**merged, "notes": "\n".join(merged["notes"])}, ensure_ascii=False))
     return code, "\n\n".join(texts), cut, ran
 # -- A measurement that ends without a verdict (owner, 2026-12-02: a cause is never unknown) ---------------
 
@@ -391,6 +398,4 @@ def failure(record: dict) -> str:
 def failed_metrics(record: dict) -> list[dict]:
     """The metrics that failed the measurement: in the server's own, only those that need no person."""
 
-    return [m for m in record.get("metrics") or [] if not m["ok"]
-            and not m.get("informational")
-            and (record.get("mode") != "auto" or not m.get("person"))]
+    return [m for m in judged_metrics(record, record.get("mode")) if m.get("ok") is not True]
