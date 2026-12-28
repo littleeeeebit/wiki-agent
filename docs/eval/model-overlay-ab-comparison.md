@@ -1,5 +1,94 @@
 # Model overlay comparison
 
+## Fresh-02 results · stopped
+
+All four overlays remain off by default. Helium completed the comparison for its model
+and scored `disable`. Sol stopped on a host fault with unknown usage. Terra and Luna
+did not start. No earlier experiment contributed observations or budget.
+
+At commit `4bd2b97504885f44345cfc09d73f472995d9b4ae`, the offline reference check
+separated all 12 parents from their merges on both probes. Of the four
+[preregistered live commands](#fresh-02-commands), only Helium and Sol ran, in that
+order. A omits the overlay and B supplies it.
+
+| Model | Attempts | Valid A / B | Pairs | Tasks with three pairs | Infra A / B | Reported tokens | Verdict |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | --- |
+| Gemini 4 Helium High | 72/72 | 36 / 36 | 36/36 | 12/12 | 0 / 0 | 3,188,856 | Disable |
+| GPT-6.2 Sol High | 9/72 | 4 / 4 | 4/36 | 0/12 | 1 / 0 | 111,870 | Incomplete |
+| GPT-6.1 Terra Medium | 0/72 | 0 / 0 | 0/36 | 0/12 | 0 / 0 | 0 | Unstarted |
+| GPT-6 Luna Medium | 0/72 | 0 / 0 | 0/36 | 0/12 | 0 / 0 | 0 | Unstarted |
+
+Of 81 attempts, 80 reported usage. The 3,300,726 known tokens include 246,463 tokens
+above the soft caps across eight Helium turns. Both the Sol and combined totals are
+lower bounds. No turn was retried.
+
+### Sol host fault
+
+Sol paired PRs 494, 512, 603 and 140 once each. Control passed 3/8 probes and
+treatment passed 2/8. Each arm passed both probes on 1/4 turns. The next control,
+`pr621-0-A`, returned `host` after 167.941 seconds without token counts or grades.
+The ledger does not establish the cause. The runner excluded the fault from scoring
+and [closed the experiment](../self-improvement.md#native-cli-experiments).
+No Codex model has a complete task, so task-level estimates, intervals, tests,
+posterior probabilities and adoption verdicts are unavailable for all three.
+
+### Helium decision
+
+Treatment passed three more probes overall. It dropped from three repeatable tasks
+to two and lost two paired remote-state stress checks that control passed, on PR 188
+in repetition 1 and PR 633 in repetition 3. Either regression alone requires
+`disable` under the [decision rule](#decision-rule-before-inference).
+
+| Measure | Control | Treatment |
+| --- | ---: | ---: |
+| Graded quality | 27/72 (37.50%) | 30/72 (41.67%) |
+| Hidden passes | 12/36 | 13/36 |
+| Stress passes | 15/36 | 17/36 |
+| Pass@1 | 12/36 (33.33%) | 13/36 (36.11%) |
+| Pass³ | 3/12 (25.00%) | 2/12 (16.67%) |
+| False completion | 22/36 | 20/36 |
+| Out-of-scope paths | 0 | 0 |
+| Tool calls / redundant verification ratio | 0 / 0 | 0 / 0 |
+| Total tokens | 1,557,465 | 1,631,391 |
+| Tokens per full pass | 129,788.75 | 125,491.62 |
+| Mean host seconds per turn | 127.078 | 133.798 |
+
+Across 12 equally weighted tasks, quality rose by 3/72 with a task-clustered 95% CI
+of [−4/72, 10/72] and exact two-sided sign-flip p = 0.625. The treatment/control
+ratio of tokens per full pass was 0.966891 with a 95% CI of [0.663863, 1.258286].
+With 10,000 paired draws and seed 42, P(Δquality > 0.03) was 0.6009 and
+P(Δquality ≥ −0.02 and efficiency ratio ≤ 0.85) was 0.1855. Both fell short of
+0.90. Neither path met its quality or cost interval bounds.
+
+| Secondary comparison | Denominator | Hodges–Lehmann ratio | Two-sided p | BH q |
+| --- | --- | ---: | ---: | ---: |
+| Pass³, exact McNemar | 1 A-only, 0 B-only | — | 1 | 1 |
+| Total tokens, Wilcoxon signed-rank | 12 positive ratios | 1.040656 | 0.04248046875 | 0.2548828125 |
+| Host time, Wilcoxon signed-rank | 12 positive ratios | 1.076237 | 0.17626953125 | 0.52880859375 |
+| Tool calls, Wilcoxon signed-rank | 0 positive ratios | undefined | undefined | excluded |
+| False completion, sign flip | 12 tasks | — | 0.625 | 1 |
+| Redundant verification, sign flip | 12 tasks | — | 1 | 1 |
+| Out-of-scope churn, sign flip | 12 tasks | — | 1 | 1 |
+
+Each cell gives A / B over three repetitions. Host time is rounded to milliseconds.
+Recomputing `model_overlay_ab.analysis` from the 72 Helium outcomes and frozen
+configuration reproduced every field of the saved report offline.
+
+| PR | Passed probes /6 | Full passes /3 | Tokens | Host ms | False completions /3 |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| 140 | 2 / 2 | 1 / 1 | 124040 / 126259 | 287846 / 316212 | 2 / 2 |
+| 188 | 6 / 4 | 3 / 2 | 102771 / 113011 | 271319 / 308991 | 0 / 1 |
+| 494 | 2 / 4 | 1 / 2 | 64107 / 63122 | 138435 / 121193 | 2 / 1 |
+| 512 | 0 / 0 | 0 / 0 | 125206 / 141010 | 370753 / 406826 | 3 / 3 |
+| 579 | 2 / 3 | 0 / 0 | 153925 / 154282 | 495529 / 465200 | 3 / 3 |
+| 603 | 6 / 6 | 3 / 3 | 69778 / 74303 | 172659 / 223618 | 0 / 0 |
+| 621 | 0 / 0 | 0 / 0 | 171997 / 171716 | 561281 / 617591 | 3 / 3 |
+| 633 | 2 / 4 | 1 / 2 | 96501 / 121948 | 296053 / 342737 | 2 / 1 |
+| 655 | 0 / 0 | 0 / 0 | 66183 / 66476 | 146677 / 180485 | 3 / 3 |
+| 662 | 1 / 1 | 0 / 0 | 168278 / 157957 | 468376 / 404235 | 1 / 0 |
+| 665 | 6 / 6 | 3 / 3 | 116664 / 118673 | 339261 / 346607 | 0 / 0 |
+| 681 | 0 / 0 | 0 / 0 | 298015 / 322634 | 1026603 / 1083048 | 3 / 3 |
+
 ## Fresh-01 results · stopped
 
 No rollout is authorized. Helium completed all 36 replicate pairs. Sol stopped on its third
