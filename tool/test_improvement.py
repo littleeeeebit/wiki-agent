@@ -480,12 +480,11 @@ def test_cli_screens_leakage_before_criticism(native_cli):
     assert state["base"] == state["incumbent"]["commit"]
 
 
-@pytest.fixture
-def overlay_campaign(tmp_path, monkeypatch, opt_inputs):
+def campaign_checkout(tmp_path, monkeypatch, domain, seeds):
     repo = repository(tmp_path / "campaign")
-    plan = repo / "eval/model-overlays/opt-01"
+    plan = repo / "eval/model-overlays" / domain
     source = plan / "campaign.json"
-    original = engine.OVERLAY_PLAN
+    original = engine.OVERLAY_PLAN.with_name(domain)
     plan.mkdir(parents=True)
     for file in ("campaign.json", "manifest.json"):
         (plan / file).write_bytes((original / file).read_bytes())
@@ -496,22 +495,28 @@ def overlay_campaign(tmp_path, monkeypatch, opt_inputs):
         path.write_text("frozen", encoding="utf-8")
     script = repo / "tool/eval/model_overlay_ab.py"
     script.write_text("trusted", encoding="utf-8")
-    for name in engine.RECONSTRUCTION:
+    for name in (*engine.RECONSTRUCTION, "tool/eval/model_overlay_validation.py"):
         (repo / name).write_text("pinned", encoding="utf-8")
     for model in config["models"]:
         name = f"tool/prompts/models/{model['profile_id']}.md"
         (repo / name).parent.mkdir(parents=True, exist_ok=True)
-        (repo / name).write_bytes(opt_inputs[model["profile_id"]])
+        (repo / name).write_bytes(seeds[model["profile_id"]] if seeds else (engine.HUB / name).read_bytes())
     (repo / ".gitignore").write_text("eval/**/results/\n", encoding="utf-8")
     git(repo, "add", "-A")
     git(repo, "commit", "-m", "Frozen inputs")
-    run = engine.OverlayCampaign(repo, "hub", "opt-01", hub=repo, store=tmp_path / "store")
-    receipt = dict(experiment="opt-01", manifest=paired.OPT_PIN, files={}, binaries={},
-                   reconstruction=engine.reconstruction(repo))
+    run = engine.OverlayCampaign(repo, "hub", domain, hub=repo, store=tmp_path / "store")
+    receipt = dict(experiment=domain, manifest=config["manifest_sha256"], files={}, binaries={},
+                   reconstruction=engine.reconstruction(repo, domain))
     atomic(run.outputs.parent / "reference/verified.json", receipt)
     monkeypatch.setattr(engine, "HUB", repo)
     monkeypatch.setattr(engine, "STORE", tmp_path / "store")
-    monkeypatch.setattr(engine, "OVERLAY_PLAN", plan)
+    monkeypatch.setattr(engine, "OVERLAY_PLAN", plan.with_name("opt-01"))
+    return run, source, config, receipt
+
+
+@pytest.fixture
+def overlay_campaign(tmp_path, monkeypatch, opt_inputs):
+    run, source, config, receipt = campaign_checkout(tmp_path, monkeypatch, "opt-01", opt_inputs)
     monkeypatch.setattr(paired, "OPT_RESULTS", run.outputs.parent)
     monkeypatch.setattr(paired, "opt_inputs", lambda: receipt)
     calls = []
@@ -571,6 +576,132 @@ def overlay_campaign(tmp_path, monkeypatch, opt_inputs):
     monkeypatch.setattr(paired, "measure", measure)
     monkeypatch.setattr(engine, "execute", adapter)
     return run, source, calls, modes, models
+
+
+@pytest.fixture
+def validation_campaign(tmp_path, monkeypatch, validation_inputs):
+    run, source, config, receipt = campaign_checkout(tmp_path, monkeypatch, engine.VALIDATION, None)
+    manifest = source.with_name("manifest.json")
+    monkeypatch.setattr(paired, "VALIDATION_PLAN", manifest)
+    monkeypatch.setattr(paired, "VALIDATION_RESULTS", run.outputs.parent)
+    monkeypatch.setattr(paired, "validation_inputs", lambda: receipt)
+    calls = []
+    save = run.save
+
+    def checkpoint(state):
+        if state["held_out"] and not run.read()["held_out"]:
+            previous = run.read()
+            assert len(previous["frozen_files"]) == len(previous["cohort"]) == 2
+            assert not previous["active"] and not calls
+        save(state)
+
+    monkeypatch.setattr(run, "save", checkpoint)
+
+    def adapter(argv, folder, data, seconds, env):
+        request = json.loads(data)
+        state = run.read()
+        assert state["held_out"]["phase"] == "running" and not state["rounds"]
+        assert set(state["cohort"]) == set(paired.validation.CANDIDATES)
+        for model in config["models"]:
+            entry = state["cohort"][model["model"]]
+            frozen = json.loads(Path(entry["frozen"]).read_bytes())
+            assert {k: model[k] for k in frozen} == frozen
+            assert entry["reserved"] == dict(calls=24, tokens=832000, seconds=6000)
+        assert request["stage"] == "evaluate" and request["split"] == "held_out"
+        assert request["stage_tokens_left"] == 832000 and seconds == 5820
+        assert state["active"]["cap"] == dict(calls=24, tokens=768000)
+        calls.append(request["model"])
+        rows = []
+        with monkeypatch.context() as patch:
+            patch.setenv("WIKI_IMPROVEMENT_CACHE", str(folder))
+            try:
+                result = paired.paired_request(manifest, request, rows)
+            except RuntimeError as exc:
+                result = {"error": str(exc), "unknown": any(r["tokens"] is None for r in rows)}
+        result["usage"] = dict(calls=len(rows), tokens=sum(r["tokens"] or 0 for r in rows))
+        return int("error" in result), json.dumps(result).encode(), ""
+
+    monkeypatch.setattr(engine, "execute", adapter)
+    return run, source, calls
+
+
+def test_validation_only_uses_one_frozen_comparison_per_model(validation_campaign, monkeypatch):
+    run, source, calls = validation_campaign
+    turns = []
+    monkeypatch.setattr(paired, "snapshot", lambda task, _: ({"x.py": "x = 1"}, {"request": task["id"]}))
+    monkeypatch.setattr(paired, "grade", lambda *_: [True, True])
+
+    def answer(chat, text, *args, **kwargs):
+        assert chat.isolated and not chat.tools and not chat.session_id
+        model = calls[-1]
+        profile = agent.model_profiles.resolve(model)
+        instructions = paired.SYSTEM + ("\n\n" + profile.text if chat.overlay_id else "")
+        assert chat.resolved_instructions() == instructions
+        turns.append((model, json.loads(text)["request"], chat.overlay_id))
+        response = json.dumps({"replacements": [{"path": "x.py", "before": "1", "after": "2"}]})
+        tokens = 18000 if chat.overlay_id else 39000
+        yield agent.Event("done", response, {"model": model, "tokens": {"in": tokens, "out": 1}})
+
+    monkeypatch.setattr(agent.ChatSession, "_say", answer)
+    plan = run.validate(source, None)
+    assert plan["mode"] == "validation-only" and not calls and not run.state_file.exists()
+    assert plan["limits"] == dict(calls=48, seconds=12000, tokens=1664000)
+    assert engine.digest({k: v for k, v in plan.items() if k != "approval"}) == plan["approval"]
+    with pytest.raises(Refused, match="approval"):
+        run.validate(source, "opt-01")
+    outcome = run.validate(source, plan["approval"])
+    assert calls == list(paired.validation.CANDIDATES)
+    tasks = paired.validation_manifest(paired.VALIDATION_PLAN)
+    assert turns == [(m, t["id"], agent.model_profiles.resolve(m).id if arm == "B" else "")
+                     for m in calls for t, _, arm in paired.schedule(tasks)]
+    assert outcome["measurements"] == dict.fromkeys(calls, "efficiency-improvement")
+    assert outcome["spent"]["tokens"] == 24 * 57002 and outcome["spent"]["calls"] == 48
+    assert not outcome["handoff"] and not outcome["rounds"] and outcome["held_out"] == "complete"
+    with pytest.raises(Refused, match="handoff"):
+        run.handoff()
+    with pytest.raises(Refused, match="cannot be replayed"):
+        run.validate(source, plan["approval"])
+
+
+def test_validation_stop_keeps_the_other_reservation_unused(validation_campaign, monkeypatch):
+    run, source, calls = validation_campaign
+    profiles = [agent.model_profiles.resolve(m).text for m in paired.validation.CANDIDATES]
+    rows = iter([{"tokens": 50, "infra": ""}, {"tokens": None, "infra": "unknown_usage"}])
+    monkeypatch.setattr(paired, "measure", lambda *_: next(rows))
+    approval = run.validate(source, None)["approval"]
+    with pytest.raises(Refused, match="pr185-0-B.*unknown_usage"):
+        run.validate(source, approval)
+    state = run.read()
+    sol, terra = paired.validation.CANDIDATES
+    assert calls == [sol] and "held_out" not in state["cohort"][terra]
+    assert state["stopped"] and state["spent"]["unknown"] and state["spent"]["tokens"] == 50
+    assert state["held_out"]["phase"] == "running" and not state["held_out"]["measurements"]
+    assert profiles == [agent.model_profiles.resolve(m).text for m in paired.validation.CANDIDATES]
+    with pytest.raises(Refused, match="cannot be replayed"):
+        run.validate(source, approval)
+
+
+def test_validation_does_not_weaken_other_contracts(validation_campaign):
+    run, source, calls = validation_campaign
+    cfg = run.prepare(source)[0]["models"][0]
+    assert set(cfg["commands"]) == set(cfg["caps"]) == {"evaluate"}
+    assert set(cfg["tasks"]) == {"held_out"} and "rounds" not in cfg
+    with pytest.raises(Refused, match="rounds"):
+        contract(cfg, source)
+    for split, stage in (("evolve", "evaluate"), ("held_out", "propose"), ("held_out", "critic")):
+        with pytest.raises(Refused, match="only revealed"):
+            run.reserve({"held_out": {"phase": "running"}}, cfg, split, stage)
+    with pytest.raises(Refused, match="optimization"):
+        run.optimize(source, None)
+    with pytest.raises(Refused, match="frozen"):
+        run.validate(source.parent.parent / "opt-01/campaign.json", None)
+    for identity in ("opt-01", "fresh-01", "fresh-02", "original"):
+        with pytest.raises(Refused, match="identity"):
+            engine.OverlayCampaign(run.repo, "hub", identity, hub=run.repo).validate(source, None)
+    (run.repo / "tool/prompts/models/codex-gpt61-terra.md").write_bytes(b"changed")
+    with pytest.raises(Refused, match="shipping bytes"):
+        run.validate(source, None)
+    assert not calls
 
 
 def check_overlay_selection(state, models):

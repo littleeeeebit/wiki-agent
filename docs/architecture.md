@@ -69,11 +69,15 @@ held-out validation. Operating records are namespaced by scope and canonical
 Git identity; project results never become shared rules automatically. Normal
 Stop hooks and conversations do not start experiments.
 
-For the hub's [model overlay campaign](self-improvement.md#model-overlay-optimization),
-`tool/improvement.py` owns the lock, allowances, candidate selection, cohort
-reveal and handoff. Its owner-scoped `raw/improvement/` checkpoints refer to
-private evidence under `eval/model-overlays/results/opt-01/`.
-`tool/improvement_host.py` runs isolated proposer and critic turns.
+For the hub's [model overlay campaigns](self-improvement.md#model-overlay-optimization),
+`tool/improvement.py` owns the lock, allowances, frozen treatments, cohort
+reveal and terminal state. Its owner-scoped `raw/improvement/` checkpoints
+refer to separate private directories under `eval/model-overlays/results/`.
+Only the historical `opt-01` optimizer used `tool/improvement_host.py` for
+proposal and criticism, selected candidates and evaluated a potential handoff.
+`tool/improve.py validate` previews or runs `validation-01` once under its own
+approval. The same controller consumes one paired result per fixed model
+and records measurements without changing the production registry.
 `tool/eval/model_overlay_ab.py` owns historical replay, policy turns, grading
 and paired statistics. The historical opt-01 decision did not authorize
 rollout. The owner chose all ten profiles for production independently of
@@ -97,7 +101,9 @@ after isolating the environment and before collection. The
 [installer](windows-release.md#build-inputs) reads the six fitted policies
 directly from the pinned blobs. Installed startup reads immutable resources
 without invoking Git. The optimizer's two additional inputs come from
-`tool/eval/model_overlay_inputs.py`. Replay and proposal sessions have no
+`tool/eval/model_overlay_inputs.py`. The independent validation recipe in
+`tool/eval/model_overlay_validation.py` builds its own ignored manifest
+and configuration from pinned history and shipping bytes. Replay and proposal sessions have no
 access to the restoration checkout through their working trees.
 
 ### Session and workflow ownership

@@ -137,6 +137,24 @@ when a measurement is unfavorable, incomplete or absent. Only the isolated
 comparator explicitly supplies an empty treatment for a registered model.
 Measurements cannot change the shipped text.
 
+### Validation without optimization
+
+The hub's `validation-01` command compares the fixed Sol and Terra texts
+against fresh controls. The [preregistration](eval/model-overlay-ab-comparison.md#validation-01-preregistration)
+pins the task sources, exclusions, order, budgets and measurement rules.
+Only this exact `validation-only` contract has a single `held_out` split
+and an evaluate-only command. It cannot propose, criticize, select or
+replace a candidate. Other CLI experiments still require all three roles.
+
+`tool/improve.py` previews the plan without inference. Approval binds a
+single execution to its commit, inputs, evaluator, reference receipt and
+allowances. Under one lock, `OverlayCampaign` reserves both models' budgets,
+writes both frozen texts, then records the cohort reveal before the first
+policy call. Each model gets one paired evaluation. Setup, grading and
+orchestration count against elapsed time. The controller records measurement
+classifications without opening an adoption branch. A stopped or completed
+cohort cannot run again. Prior campaigns contribute no observations or budget.
+
 ### Historical opt-01 optimization
 
 The following rules describe the closed experiment at
@@ -188,10 +206,9 @@ cost and then earlier evaluation. Development has no pass³ estimate.
 The controller freezes every winner before recording a single cohort
 reveal. Each eligible model gets one paired final evaluation, including
 an unchanged winning seed. Under that plan a model without a winner
-stayed off. Handoff
-uses the recorded paired results once all models have outcomes. Unknown
-usage, changed inputs, exhausted allowances, interruption and infrastructure
-faults end the cohort without rollout or retry. The
+stayed off. Handoff required recorded paired results for every eligible
+model. Unknown usage, changed inputs, exhausted allowances, interruption
+and infrastructure faults ended the cohort without rollout or retry. The
 [preregistered comparison](eval/model-overlay-ab-comparison.md#opt-01-preregistration)
 records the historical four-task rollout rules. Earlier twelve-task decisions and
 the two-evaluation handoff in other domains retain their original rules.

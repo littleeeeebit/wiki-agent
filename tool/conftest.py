@@ -18,7 +18,7 @@ if (here := str(Path(__file__).resolve().parent)) not in sys.path:
     sys.path.insert(0, here)
 import eval_inputs  # noqa: E402
 from common import process, shell  # noqa: E402
-from eval import model_overlay_inputs  # noqa: E402
+from eval import model_overlay_inputs, model_overlay_validation  # noqa: E402
 
 # A test worker has no console of its own: every console child it started flashed a window on the owner's screen.
 process.hide_child_consoles()
@@ -131,6 +131,11 @@ os.environ["WIKI_JEV_FALLBACK"] = "off"
 def pytest_configure():
     # Guard and replay read their fixtures while pytest imports test modules.
     eval_inputs.restore()
+
+
+@pytest.fixture(scope="session")
+def validation_inputs():
+    model_overlay_validation.build()
 
 
 @pytest.fixture(scope="session")

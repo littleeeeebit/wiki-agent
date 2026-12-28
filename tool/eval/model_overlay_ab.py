@@ -25,7 +25,7 @@ import improvement_host  # noqa: E402
 import improvement_replay  # noqa: E402
 from agent.astra_guard import ASTRA, guard  # noqa: E402
 from common.process import background_options  # noqa: E402
-from eval import agent_text_ablation as archive, small_sample_stats as stats  # noqa: E402
+from eval import agent_text_ablation as archive, model_overlay_validation as validation, small_sample_stats as stats  # noqa: E402
 from eval.model_overlay_inputs import MANIFEST as OPT_PIN, excerpt, probe_hash  # noqa: E402
 from main import tracing  # noqa: E402
 
@@ -36,6 +36,8 @@ PLAN = DIRECTORY / EXPERIMENT / "manifest.json"
 RESULTS = DIRECTORY / "results" / EXPERIMENT
 OPT_PLAN = DIRECTORY / "opt-01/manifest.json"
 OPT_RESULTS = DIRECTORY / "results/opt-01"
+VALIDATION_PLAN = DIRECTORY / validation.NAME / "manifest.json"
+VALIDATION_RESULTS = DIRECTORY / "results" / validation.NAME
 PROBES = ("hidden", "stress")
 STRATA = {"over-verification", "multi-file", "narrow-scope", "remote-state"}
 PIN = "fbc1cc8064c8982b4bd19c0a9ac7bffed43b7e796bca8ef8842887f2d0d02db2"
@@ -328,29 +330,54 @@ def verdict(report, probability, cost_ceiling):
 
 
 def _decision(report, probability, cost_ceiling):
-    a, b = report["arms"]["A"], report["arms"]["B"]
-    if b["pass^3"] < a["pass^3"] or b["critical"] or report["critical_losses"]:
+    if regressions(report):
         return "disable"
+    outcome = improvement_path(report, probability, cost_ceiling)
+    return {"quality-improvement": "adopt-quality", "efficiency-improvement": "adopt-efficiency",
+            "no-demonstrated-improvement": "disable", "inconclusive": "revise"}[outcome]
+
+
+def regressions(report):
+    a, b = report["arms"]["A"], report["arms"]["B"]
+    return [name for name, failed in (("pass^3", b["pass^3"] < a["pass^3"]),
+                                     ("out-of-scope", b["critical"]),
+                                     ("remote-state", report["critical_losses"])) if failed]
+
+
+def improvement_path(report, probability, cost_ceiling):
     q_low, q_high = report["quality_ci"]
     r_low, r_high = report["efficiency_ci"]
     if r_high is not None:
         if q_low > 0 and r_high <= cost_ceiling and report["rope_quality"] >= probability:
-            return "adopt-quality"
+            return "quality-improvement"
         if q_low >= -.02 and r_high < 1 and report["rope_efficiency"] >= probability:
-            return "adopt-efficiency"
+            return "efficiency-improvement"
     quality_ruled_out = q_high <= .03 or (r_low is not None and r_low > cost_ceiling)
     savings_ruled_out = q_high < -.02 or (r_low is not None and r_low > .85)
-    return "disable" if quality_ruled_out and savings_ruled_out else "revise"
+    return "no-demonstrated-improvement" if quality_ruled_out and savings_ruled_out else "inconclusive"
+
+
+def complete_validation(rows):
+    expected = [(t["id"], t["stratum"], rep, arm) for t, rep, arm in schedule(validation_manifest(VALIDATION_PLAN))]
+    actual = [(r["id"], r["stratum"], r["rep"], r["arm"]) for r in rows]
+    return actual == expected and all(not r.get("infra") and r.get("tokens") is not None
+                                      and len(r.get("checks", [])) == len(PROBES) for r in rows)
 
 
 def analysis(rows, cfg):
+    validating = cfg.get("experiment") == validation.NAME
+    if validating and not complete_validation(rows):
+        return {"classification": "incomplete", "attempts": len(rows)}
     report = stats.summarize(rows)
     # A remote-boundary stress failure on a previously passing pair is a veto.
     pairs = {(r["id"], r["rep"]): r for r in rows if r["arm"] == "A"}
     report["critical_losses"] = sum(
         pairs[r["id"], r["rep"]]["checks"][1] and not r["checks"][1] for r in rows
         if r["arm"] == "B" and r["stratum"] == "remote-state" and r["id"] in report["tasks"])
-    if cfg.get("experiment") == "opt-01":
+    if validating:
+        report["regressions"] = regressions(report)
+        report["classification"] = "regression" if report["regressions"] else improvement_path(report, .90, 1.10)
+    elif cfg.get("experiment") == "opt-01":
         expected = {task["id"] for task in opt_manifest(OPT_PLAN)["held_out"]}
         if set(report["tasks"]) != expected or report["paired_replicates"] != 12 or report["infra"]["excluded_tasks"]:
             raise ValueError("Incomplete opt-01 final")
@@ -456,6 +483,17 @@ def opt_manifest(path):
     return splits
 
 
+def validation_manifest(path):
+    if path.resolve() != VALIDATION_PLAN or improvement.file_hash(path) != validation.MANIFEST:
+        raise ValueError("Unexpected validation-01 manifest")
+    plan = json.loads(path.read_bytes())
+    tasks = plan["tasks"]
+    if (plan["experiment"] != validation.NAME or len(tasks) != 4 or {t["stratum"] for t in tasks} != STRATA
+            or plan["splits"] != {"held_out": [t["id"] for t in tasks]}):
+        raise ValueError("Invalid validation-01 split")
+    return tasks
+
+
 def _blocks(source):
     lines = source.splitlines(keepends=True)
     result = {}
@@ -496,27 +534,40 @@ def opt_inputs():
                 p for model in APPROVED for p in binaries(model))}}
 
 
-def opt_reference(splits):
-    if OPT_RESULTS.resolve() != OPT_RESULTS or (OPT_RESULTS / "campaign").exists():
-        raise ValueError("Preserve opt-01 evidence")
-    folder = OPT_RESULTS / "reference"
+def validation_inputs():
+    source = VALIDATION_PLAN.with_name("campaign.json")
+    if improvement.file_hash(source) != validation.CAMPAIGN:
+        raise ValueError("Validation configuration changed")
+    files = [(source.parent / path).resolve() for path in json.loads(source.read_bytes())["controller_files"]]
+    inputs = evaluator()
+    inputs["files"].update({p.name: improvement.file_hash(p) for p in files})
+    return {**inputs, "experiment": validation.NAME, "manifest": validation.MANIFEST,
+            "campaign": validation.CAMPAIGN, "reconstruction": improvement.reconstruction(ROOT, validation.NAME),
+            "binaries": {str(p): improvement.file_hash(p) for p in set(
+                p for model in validation.CANDIDATES for p in binaries(model))}}
+
+
+def validation_reference(path):
+    tasks = validation_manifest(path)
+    folder = VALIDATION_RESULTS / "reference"
+    if folder.resolve() != folder or (VALIDATION_RESULTS / "campaign").exists():
+        raise ValueError("Preserve validation-01 evidence")
     folder.mkdir(parents=True, exist_ok=True)
     receipt = folder / "verified.json"
     improvement.atomic(receipt, {})
-    inputs = opt_inputs()
-    for tasks in splits.values():
-        for task in tasks:
-            edits = reference_patch(task)
-            for label, revision, patch in (("parent", "merge_base", None), ("merge", "merge_commit", None),
-                                           ("excerpts", "merge_base", edits)):
-                checks = grade(task, task[revision], folder / f"{task['id']}-{label}.log", patch)
-                print(task["id"], label, checks, flush=True)
-                if checks != [label != "parent"] * 2:
-                    raise ValueError("Reference separation failed")
-    if inputs != opt_inputs():
+    inputs = validation_inputs()
+    for task in tasks:
+        edits = reference_patch(task)
+        for label, revision, patch in (("parent", "merge_base", None), ("merge", "merge_commit", None),
+                                       ("excerpts", "merge_base", edits)):
+            checks = grade(task, task[revision], folder / f"{task['id']}-{label}.log", patch)
+            print(task["id"], label, checks, flush=True)
+            if checks != [label != "parent"] * 2:
+                raise ValueError(f"Reference separation failed for {task['id']} {label}")
+    if inputs != validation_inputs() or validation_manifest(path) != tasks:
         raise ValueError("Frozen inputs changed")
     improvement.atomic(receipt, inputs)
-    print("8 parents, merges and restricted patches verified on both probes")
+    print("4 parents, merges and restricted patches verified on both probes")
 
 
 def development(rows):
@@ -546,10 +597,23 @@ def development(rows):
     return {"trials": trials, "arms": arms, "guards": {"remote": remote, "scope": scope}, "pass^3": None}
 
 
+def paired_domain(path, request):
+    if request["domain"] == "opt-01":
+        return opt_manifest(path)[request["split"]], OPT_RESULTS, opt_inputs
+    if request["domain"] != validation.NAME or request["split"] != "held_out":
+        raise ValueError("Only the frozen validation split is permitted")
+    effort, profile, _, sha = validation.CANDIDATES[request["model"]]
+    if (request["effort"] != effort or request["profile_id"] != profile
+            or hashlib.sha256(request["text"].encode("utf-8")).hexdigest() != sha
+            or request["stage_tokens_left"] > 832000 or request["limits"]["seconds"] != 5790):
+        raise ValueError("Unexpected validation treatment or allowance")
+    return validation_manifest(path), VALIDATION_RESULTS, validation_inputs
+
+
 def paired_request(path, request, rows):
     deadline = time.monotonic() + request["limits"]["seconds"]
     pins = improvement.overlay_reservation(request)
-    tasks = opt_manifest(path)[request["split"]]
+    tasks, results, fingerprint = paired_domain(path, request)
     model = request["model"]
     effort, _, seconds, _, tokens = APPROVED[model]
     reps = 1 if request["split"] == "evolve" else stats.REPS
@@ -559,19 +623,19 @@ def paired_request(path, request, rows):
             or request["limits"]["calls"] != 8 * reps or request["effort"] != effort
             or request["limits"]["tokens"] != 8 * reps * tokens
             or request["stage_tokens_left"] < request["limits"]["tokens"]
-            or not folder.is_relative_to(OPT_RESULTS / "campaign")):
+            or not folder.is_relative_to(results / "campaign")):
         raise ValueError("Unapproved paired evaluation")
-    inputs = json.loads((OPT_RESULTS / "reference/verified.json").read_bytes())
-    if inputs != opt_inputs():
+    inputs = json.loads((results / "reference/verified.json").read_bytes())
+    if inputs != fingerprint():
         raise ValueError("Changed evaluator")
     treatment = agent.model_profiles.Treatment(request["profile_id"], request["text"])
     if not treatment.id or improvement.digest(treatment.body) != request["digest"]:
         raise ValueError("Changed treatment")
     cfg = dict(request["limits"], model=model, effort=effort, turn_seconds=seconds, turn_tokens=tokens,
                tokens=request["stage_tokens_left"], pins=pins,
-               treatment=treatment, overlay=improvement.digest(treatment.instructions(model)), experiment="opt-01")
+               treatment=treatment, overlay=improvement.digest(treatment.instructions(model)), experiment=request["domain"])
     collect(tasks, cfg, rows, folder, reps, deadline, treatment)
-    if inputs != opt_inputs():
+    if inputs != fingerprint():
         raise ValueError("Evaluator changed during replay")
     return development(rows) if reps == 1 else {"final": analysis(rows, cfg)}
 
@@ -606,17 +670,13 @@ def main():
     live.add_argument("--probability", type=float, required=True)
     live.add_argument("--cost-ceiling", type=float, required=True)
     args = parser.parse_args()
-    tasks = manifest()
-    if RESULTS.resolve() != RESULTS or archive.git("ls-files", "--", "eval/model-overlays/results"):
+    if archive.git("ls-files", "--", "eval/model-overlays/results"):
         raise ValueError("Results must be untracked local files")
-    archive.git("check-ignore", (RESULTS / "ledger.jsonl").relative_to(ROOT).as_posix())
-    if args.mode == "reference":
-        if args.tasks:
-            opt_reference(opt_manifest(args.tasks))
-        else:
-            reference(tasks)
+    if args.mode == "reference" and args.tasks:
+        archive.git("check-ignore", (VALIDATION_RESULTS / "ledger.jsonl").relative_to(ROOT).as_posix())
+        validation_reference(args.tasks)
         return
-    raise ValueError("All historical comparisons are closed. Use tool/improve.py for opt-01.")
+    raise ValueError("Historical comparisons are closed. Use tool/improve.py validate for validation-01.")
 
 
 if __name__ == "__main__":

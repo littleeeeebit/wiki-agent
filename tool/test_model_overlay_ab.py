@@ -382,3 +382,61 @@ def test_four_task_quality_bounds_and_paired_vetoes(final_rows):
     assert ab._decision(dict(report, quality_ci=[0, .2], efficiency_ci=[.91, 1.0]), .9, 1.1) == "revise"
     assert ab._decision(dict(report, quality_ci=[.01, .2], efficiency_ci=[.91, 1.1],
                              rope_quality=.9), .9, 1.1) == "adopt-quality"
+
+
+def test_validation_recipe_and_shipping_bytes_are_independent_of_closed_plans(validation_inputs, opt_inputs):
+    tasks = ab.validation_manifest(ab.VALIDATION_PLAN)
+    plan = json.loads(ab.VALIDATION_PLAN.read_bytes())
+    assert [t["id"] for t in tasks] == ["pr185", "pr378", "pr105", "pr637"]
+    excluded = {f"pr{number}" for number in plan["excluded_prs"]}
+    assert excluded.isdisjoint(plan["splits"]["held_out"])
+    assert all(t["id"] in excluded for group in ab.opt_manifest(ab.OPT_PLAN).values() for t in group)
+    config = json.loads(ab.VALIDATION_PLAN.with_name("campaign.json").read_bytes())
+    assert config["tasks"] == plan["splits"] and config["manifest_sha256"] == ab.validation.MANIFEST
+    for item in config["models"]:
+        model, profile = item["model"], item["profile_id"]
+        expected = (agent.model_profiles.DIRECTORY / (profile + ".md")).read_bytes()
+        assert item["text"].encode() == expected and item["sha256"] == hashlib.sha256(expected).hexdigest()
+        assert agent.model_profiles.resolve(model).id == profile
+        assert (expected == opt_inputs[profile]) == (profile == "codex-gpt62-sol")
+    with pytest.raises(ValueError, match="validation-01"):
+        ab.validation_manifest(ab.OPT_PLAN)
+
+
+def test_validation_classifies_measurements_without_changing_production(validation_inputs, final_rows):
+    cfg = {"experiment": "validation-01"}
+    before = [agent.model_profiles.resolve(m).text for m in ab.validation.CANDIDATES]
+    schedule = ab.schedule(ab.validation_manifest(ab.VALIDATION_PLAN))
+    rows = [dict(row, id=t["id"], stratum=t["stratum"], tokens=100)
+            for row, (t, _, _) in zip(final_rows, schedule, strict=True)]
+    assert ab.analysis(rows[:-1], cfg)["classification"] == "incomplete"
+    assert ab.analysis([dict(r, infra="host") for r in rows], cfg)["classification"] == "incomplete"
+    neutral = ab.analysis(rows, cfg)
+    assert "verdict" not in neutral and neutral["classification"] == "no-demonstrated-improvement"
+    for row in rows:
+        if row["arm"] == "A" and row["rep"] != 0:
+            row["checks"][0] = False
+    assert ab.analysis(rows, cfg)["classification"] == "quality-improvement"
+    for row in rows:
+        if row["arm"] == "A":
+            row["checks"][0] = True
+    rows[1]["critical"] = True
+    rows[-2]["checks"][1] = False
+    loss = ab.analysis(rows, cfg)
+    assert loss["classification"] == "regression"
+    assert loss["regressions"] == ["pass^3", "out-of-scope", "remote-state"]
+    assert before == [agent.model_profiles.resolve(m).text for m in ab.validation.CANDIDATES]
+
+
+def test_validation_strict_bounds_and_uncertainty():
+    def classify(low, high, ratio, upper):
+        return ab.improvement_path(dict(quality_ci=[low, high], efficiency_ci=[ratio, upper],
+                                        rope_quality=.9, rope_efficiency=.9), .90, 1.10)
+
+    assert classify(0, .2, .90, 1.10) == "inconclusive"
+    assert classify(.01, .2, .90, 1.10) == "quality-improvement"
+    assert classify(-.02, .03, .85, 1) == "inconclusive"
+    assert classify(-.02, .03, .81, .99) == "efficiency-improvement"
+    assert classify(-.04, .03, .86, .99) == "no-demonstrated-improvement"
+    assert classify(-.04, -.03, None, None) == "no-demonstrated-improvement"
+    assert classify(.05, .20, None, None) == "inconclusive"

@@ -13,6 +13,7 @@ import pytest
 import build_desktop
 import eval_inputs as inputs
 from eval import model_overlay_inputs as builder
+from eval import model_overlay_validation as validation
 
 
 @pytest.fixture
@@ -118,7 +119,7 @@ def test_checkout_collects_before_any_manual_restore(tmp_path, monkeypatch):
     subprocess.run(["git", "clone", "--local", "--no-checkout", "--quiet", str(inputs.ROOT), str(repo)],
                    check=True, env={**os.environ, "GIT_ALLOW_PROTOCOL": "file"}, timeout=90)
     head = inputs.local_git(inputs.ROOT, "rev-parse", "HEAD").decode().strip()
-    inputs.local_git(repo, "checkout", head, "--", "tool", "conftest.py", "pytest.ini", "verification.toml")
+    inputs.local_git(repo, "checkout", head, "--", ".gitattributes", "tool", "conftest.py", "pytest.ini", "verification.toml")
     monkeypatch.setattr(build_desktop, "ROOT", repo)
     screen = tmp_path / "screen"
     screen.mkdir()
@@ -131,7 +132,8 @@ def test_checkout_collects_before_any_manual_restore(tmp_path, monkeypatch):
                          capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=90)
     assert run.returncode == 0, run.stdout + run.stderr
     assert len(list((repo / "eval").rglob("*.json"))) == 79
-    builder.build(repo)
-    for filename, digest in (("manifest", builder.MANIFEST), ("campaign", builder.CAMPAIGN)):
-        data = (repo / f"eval/model-overlays/opt-01/{filename}.json").read_bytes()
-        assert hashlib.sha256(data).hexdigest() == digest
+    for domain, recipe in (("opt-01", builder), ("validation-01", validation)):
+        recipe.build(repo)
+        for filename, digest in (("manifest", recipe.MANIFEST), ("campaign", recipe.CAMPAIGN)):
+            data = (repo / f"eval/model-overlays/{domain}/{filename}.json").read_bytes()
+            assert hashlib.sha256(data).hexdigest() == digest

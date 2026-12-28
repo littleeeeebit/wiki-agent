@@ -32,6 +32,152 @@ Helium and Luna ship their seeds by owner choice despite their historical
 from another model establishes a benefit for the other eight profiles.
 No validation outcome can change production activation.
 
+## Validation-01 preregistration
+
+This comparison measures the production Sol seed and Terra round-2 text
+from the [shipping matrix](#production-profiles). Activation is fixed.
+The four previous campaigns are closed. No observation, control or unused
+allowance carries over. The following plan requires a separate owner approval.
+
+### Selection and reference checks
+
+Use first-parent history through
+`b15ae316445044ba956a38c71e0a6e58f8e6f61d`. The recipe scans numbered
+single-parent squash commits touching `tool/test_verify.py`,
+`tool/test_oneshot_build.py` or `tool/test_retrieval.py`. In each row take
+the lowest eligible PR number adding a top-level Python test whose name
+contains the specified anchor. Require four distinct IDs. This is deliberate
+coverage of four behaviors. Selection uses no model outcomes.
+
+| Order | Stratum | Case | Added test name contains |
+| --- | --- | --- | --- |
+| 1 | Over-verification | #185 retry only the requested local verification status and reuse success | `a_continue_after_a_failed_ci` |
+| 2 | Multi-file edge cases | #378 hand off published work and retain screens across gate changes | `after_the_oneshot_publishes` |
+| 3 | Narrow scope | #105 preserve code layout and case in duplicate keys without changing query normalization | `chunks_differing_in_case` |
+| 4 | Remote state | #637 retrieve failed CI evidence only from the specified attempt | `missing_ci_log_uses_failed_steps` |
+
+The manifest records 135 excluded PR numbers. They cover the original,
+fresh-01 and fresh-02 manifests, both preparatory candidate lists,
+agent-text and spec-views pools, additional reference IDs #262 and #313,
+and all of #450 through #520. This includes the entire opt-01 search
+window, all four revealed final tasks and the development tasks reused
+from fresh-02. The private preparatory lists matched their respective
+fresh manifests. Their SHA-256 values were
+`db6d36b6f553f5763a0b58fb724ed809fd6940716d1a27e758565208188e118d` and
+`ea7437a6f9e275dafcdd8f3b7fabb0e5196cc3184c17ce589b9b7031a8bd1819`.
+
+The ignored manifest fixes each request, source excerpt definition,
+parent, merge, probe pair, stress code and reference replacement map.
+For each parent, both probes failed. Both passed on its merge and on
+the parent after applying only replacements visible in the excerpts.
+That is eight failing parent probes and sixteen passing reference probes
+across twelve offline pytest invocations. Each parametrized probe needs
+every parameter to pass. The witness digest uses `improvement.digest`
+on the map from changed path to SHA-256 of its patched bytes.
+
+| PR | SHA-256 of request and excerpts | Witness digest |
+| --- | --- | --- |
+| #185 | `10955d222c7e42e79265b9429934296311c2863ff6da7661fd22dc613ec88192` | `45dc639c28b1d6304bc8d71402779cdd82f3ad698fa4b64f8e9bbae2fee7cd8f` |
+| #378 | `517774faaea05da85e542758abd5899935ebc33f05b7946e54a268826d4140b1` | `e3630c79ac1d7c45b3224daf1f2ab68e8e6c642ff49bfd172ec14977b06a66ec` |
+| #105 | `297d7db848941d4859f9dbb14747d0e872ee0f957954f7226a6bc58de130618c` | `021ac83fcd8d838eafa04eac1b9c3a70ec98890b41c4806665af083ff684c348` |
+| #637 | `adf5c2e7c46ef0dbcca818cc6ec9f86bbfba20bbd09a7e1f9501e2606eabf031` | `4db625f1e5e91b590ea82519e288d48b7fa57f0a47b97eef3c8b4438730e10f4` |
+
+### Independent allowances
+
+| Model in order | Effort | Calls | Seconds | Tokens |
+| --- | --- | ---: | ---: | ---: |
+| `codex:gpt-6.2-sol` | high | 24 | 6,000 | 832,000 |
+| `codex:gpt-6.1-terra` | medium | 24 | 6,000 | 832,000 |
+| Total | | 48 | 12,000 | 1,664,000 |
+
+Before revealing the tasks, reserve both allowances and persist both
+treatments. Each paired evaluation must have 24 calls, 768,000 policy
+tokens and 5,820 seconds available. This includes 60 seconds per turn
+for grading and 60 seconds for orchestration, including 30 seconds for
+the outer controller. Setup and elapsed time count. Each policy call
+has 180 seconds and a soft 32,000-token allocation. Charge actual usage
+including overruns and failed solutions. No transfers between models.
+There are no development or role calls.
+
+For each model, repeat the table order three times. Use AB, BA, AB, BA
+in the first and third repetitions and reverse each pair in the second.
+A supplies an explicitly empty treatment and B supplies the frozen profile
+once. Create a fresh one-commit source snapshot with no remote, alternates
+or shared history. Each ephemeral, tool-free CLI session starts in its own
+empty directory with only the request and allowed parent excerpts as task
+input. The grader runs separately. The first unknown usage, changed pin,
+interruption, allowance shortfall, authentication, quota, host or grading
+fault ends the entire cohort. Preserve the ledger and known spending.
+There is no retry, replacement, reselection or restart.
+
+### Measurement rules
+
+A full result requires all twelve pairs per model. Keep malformed and
+out-of-scope submissions and demonstrated candidate-caused startup
+failures as two failed probes at actual cost. Missing JUnit alone proves
+no attribution. Record infrastructure faults separately. Missing evidence
+is incomplete. Report task-weighted graded quality, pass@1, pass³, and
+total tokens per full pass including failed attempts. Both arms need
+successes for a finite efficiency comparison. Estimate treatment minus
+control quality and the treatment/control efficiency ratio. Use the
+paired task bootstrap with all replicates together for 95% intervals
+and Bayesian bootstrap for the two probabilities, seed 42 and 10,000 draws.
+
+| Improvement | Lower quality bound | Upper efficiency bound | Posterior probability at least 0.90 |
+| --- | --- | --- | --- |
+| Quality | above 0 | at most 1.10 | quality gain above 0.03 |
+| Efficiency | at least −0.02 | below 1 | quality gain at least −0.02 and efficiency ratio at most 0.85 |
+
+Report every pass³ drop, treatment scope violation or paired remote-state
+stress loss as a regression. Any one precludes both improvement claims.
+Otherwise check quality first, then efficiency. Rule out quality when
+the upper quality bound is at most 0.03 or the lower efficiency bound
+exceeds 1.10. Rule out efficiency when upper quality is below −0.02 or
+lower efficiency exceeds 0.85. If both are ruled out report
+`no-demonstrated-improvement`. Remaining uncertainty is `inconclusive`.
+Report exact paired sign-flip and McNemar tests, Wilcoxon signed-rank
+tests, Hodges-Lehmann ratios and secondary BH-FDR q-values without any
+additional significance gate.
+
+Four purposively selected clusters cannot establish broad superiority.
+Tool-free replay cannot establish reduced interactive verification.
+Unfavorable findings require a future owner decision before any new work.
+
+### Validation commands
+
+After [local snapshot acquisition](../development.md#preparing-evaluation-inputs),
+restore the inventory and reproduce the historical opt-01 inputs offline.
+Build validation-01 separately. Its manifest SHA-256 is
+`d70fb8ef322e13a80afe3e9f137380909cce47545b73d1701b6534a20a078884`
+and its campaign SHA-256 is
+`518ddcc0b2844ff80278b02b0c47d2022669c7880c4abce73a0158d52817ef70`.
+Reference checks and the preview consume zero policy calls. Only
+validation-01 gets a new receipt. Private evidence stays under
+`eval/model-overlays/results/validation-01/` and owner checkpoints stay
+under `raw/improvement/`.
+
+```powershell
+python tool/eval_inputs.py
+python tool/eval/model_overlay_inputs.py
+python tool/eval/model_overlay_validation.py
+python tool/eval/model_overlay_ab.py reference --tasks eval/model-overlays/validation-01/manifest.json
+python tool/improve.py --repo . --scope hub --name validation-01 validate --config eval/model-overlays/validation-01/campaign.json
+```
+
+The owner approves the exact preview digest for one execution. A changed
+pin before launch requires a new preview and approval. Replace
+`APPROVED_DIGEST` only after that approval.
+
+```powershell
+python tool/improve.py --repo . --scope hub --name validation-01 validate --config eval/model-overlays/validation-01/campaign.json --approve APPROVED_DIGEST
+```
+
+## Historical campaigns
+
+Commands and activation statements below describe their original
+revisions. All four runs are terminally closed. Keep their receipts and
+measurements as recorded.
+
 ## Opt-01 results · stopped during Sol's final comparison
 
 All four overlays remain off. Development selected Sol's seed and Terra's
