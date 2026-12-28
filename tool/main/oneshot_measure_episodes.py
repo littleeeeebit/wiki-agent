@@ -160,7 +160,7 @@ def scripted(command: str, tree: Path, halt, env: dict, idle: float, hide: dict,
     profile stays pending in `profiles` until the caller confirms the episode was a complete measurement."""
 
     with gpu_profile.watch(key["repo"], key["phase"], key["fingerprint"], holder=key.get("holder"),
-                           resources=key.get("resources")) as prof:
+                           resources=key.get("resources"), owner=key.get("owner", False)) as prof:
         prof.deferred = True
         if profiles is not None:
             profiles.append(prof)
@@ -217,7 +217,7 @@ def episodes_run(repo: str, plan: dict, o: dict, tree: Path, raw: Path, env: dic
         inspection, found, profiles = None, {}, []
         profiled = {"repo": repo, "phase": f"measure.{e['id']}",
                     "fingerprint": episode_key(plan, o, e, tree=str(tree), env=launch_env),
-                    "holder": holder, "resources": e.get("resources", {})}
+                    "holder": holder, "resources": e.get("resources", {}), "owner": how == "owner"}
 
         def run_product():
             nonlocal code, said, cut, ok, inspection, found

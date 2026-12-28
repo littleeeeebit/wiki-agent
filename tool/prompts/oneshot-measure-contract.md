@@ -442,8 +442,9 @@ was fully observed and loaded no compute runtime is promoted to a verified `comp
 safety-margined peak budgets, kept under `raw/` and keyed by repo, phase and the fingerprint of the build, its
 dependencies and its launch config. A first explicit `none` launch with no compute indicators or VRAM demand
 can skip the default VRAM floor while holding the exclusive compute slot. An undeclared workload needs a verified
-profile first. Rebuilding the product at the same path preserves the budget for an exclusive monitored run if
-the launch configuration, dependencies and tools are unchanged. Only an exact build can qualify for overlap.
+profile first. With unchanged launch configuration, dependencies and tools, a verified zero-VRAM runtime can
+run alongside unrelated GPU jobs across builds. The host still monitors every run and enforces CPU, RAM and
+shared resource limits. Owner measurements require an exact build for overlap. Graphics probes remain exclusive.
 For graphics-only workloads the queue reserves the measured peak including its safety margin and checks it
 against free VRAM after reservations. Peaks at or above an adapter's compute floor, explicit VRAM requests,
 compute indicators and prior revocations retain the normal floor. RAM checks remain active. A later run whose owned tree

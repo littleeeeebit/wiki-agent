@@ -507,9 +507,9 @@ def test_measurement_requires_every_actual_episode_to_qualify_for_cpu_admission(
     tree = tmp_path / "tree"
     tree.mkdir()
 
-    def request(head):
+    def request(head, how="auto"):
         return measure._measure_request(plan, plan["episodes"], "demo", head, tree, env,
-                                        {"built_head": head}, "auto", None)
+                                        {"built_head": head}, how, None)
 
     assert not request("a").cpu_probe
     prod = gpu_profile.product(plan, "a", tree=str(tree), env=env)
@@ -520,9 +520,12 @@ def test_measurement_requires_every_actual_episode_to_qualify_for_cpu_admission(
         key = episodes.episode_key(plan, {"built_head": "a"}, e, str(tree), launch)
         gpu_profile.Watch("demo", f"measure.{e['id']}", key).stop(bounded=True)
     assert request("a").compute == "none"
-    assert request("b").cpu_probe and request("b").ram_peak_gb == 2 * gpu_profile.budget(1)
+    assert request("b").compute == "none" and not request("b").cpu_probe
+    assert request("b").ram_peak_gb == 2 * gpu_profile.budget(1)
+    assert request("b", "owner").compute == "unknown" and request("b", "owner").cpu_probe
+    assert request("a", "owner").compute == "none"
     plan["measure"]["command"] = "changed {out}"
-    assert not request("b").cpu_probe
+    assert request("b").compute == "unknown" and not request("b").cpu_probe
     plan["measure"]["command"] = "check {out}"
     plan["episodes"][1]["resources"] = {"compute": "exclusive"}
     assert request("b").compute == "exclusive" and not request("b").cpu_probe

@@ -255,7 +255,7 @@ function Measuring({ repo, view, busy, act }: { repo: string; view: SpecView; bu
               {holdersText && <> · 점유: {holdersText}</>}
             </>
             : run.ended ? ' · 재기는 끝났고 프로그램을 닫고 결과를 모으는 중' : run.cut ? ''
-            : run.gpu != null ? ` · GPU 대기 중 — ${typeof run.gpu === 'number' ? `앞에 ${run.gpu}개` : run.gpu}`
+            : run.gpu != null ? ` · 자원 대기 중 — ${typeof run.gpu === 'number' ? `앞에 ${run.gpu}개` : run.gpu}`
             : ' · 프로그램을 띄우는 중'}
           {episode && run.cut && !run.ended && !run.approval && <> · 끝날 때까지 기다린다. 출력이 {episode.minutes}분 동안 전혀 없을 때만 멈춘 것으로 보고 끊는다.</>}
         </p>

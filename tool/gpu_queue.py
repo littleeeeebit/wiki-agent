@@ -710,11 +710,17 @@ def _reason_code(reason: str, compute: str) -> str:
         return "shared_data"
     if "desktop" in reason:
         return "shared_desktop"
-    if "RAM" in reason:
-        return "low_ram"
     if "VRAM" in reason:
         return "low_vram"
-    if reason in ("exclusive compute", "exclusive FIFO", "legacy exclusive") or "legacy" in reason:
+    if "RAM" in reason:
+        return "low_ram"
+    if "CPU slots" in reason:
+        return "low_cpu"
+    if reason == "legacy exclusive":
+        return "serial_wait"
+    if reason == "earlier ready":
+        return "queue_order"
+    if reason in ("exclusive compute", "exclusive FIFO"):
         return "unknown_profile" if compute == "unknown" else "busy_device"
     return "busy_device"
 
@@ -1061,13 +1067,14 @@ class Holder:
                 return
             line = card = reason
             if reason == "legacy exclusive":
-                line = f"GPU 대기 중 — 앞에 {ahead}개 (place {self.counter})"
-                card = ahead or "GPU를 지금 쓰는 작업이 끝나기를 기다린다"
+                count = f" — 앞에 {ahead}개" if ahead else ""
+                line = f"단독 실행 작업 대기 중{count} (place {self.counter})"
+                card = ahead or "단독 실행 작업이 끝나기를 기다린다"
             elif reason.startswith("protocol "):
                 line = f"GPU 대기 중 — {reason}"
                 card = "다른 프로토콜 버전의 작업이 끝나기를 기다린다 — " + reason
             elif "RAM free" in reason or "RAM unavailable" in reason:
-                line = f"GPU job waits for free memory: {reason}"
+                line = f"Job waits for free memory: {reason}"
                 card = f"남는 메모리를 기다린다 — {reason}"
             elif reason.startswith("GPU lease waits"):
                 card = "앞 작업의 프로세스가 끝나기를 기다린다 — " + reason.partition(": ")[2]

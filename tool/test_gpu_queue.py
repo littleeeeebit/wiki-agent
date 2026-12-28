@@ -82,10 +82,11 @@ def background(label: str, halt=None, lines=None, floor=True, hold: threading.Ev
 def test_legacy_exclusive_blocks_both_directions_despite_headroom(queue, tmp_path, repo, waiting):
     (tmp_path / "load.json").write_text(json.dumps({"ram": [42.8, 64], "holders": [],
         "gpus": [{"uuid": "a", "used": 2655, "total": 10240}]}), encoding="utf-8")
-    order, waits = [], []
+    order, waits, states = [], [], []
     with gpu_queue.held("smoke", who={"repo": repo}):
-        thread, raised = background(waiting, order=order, ahead=waits.append)
-        until(lambda: 1 in waits)
+        thread, raised = background(waiting, order=order, ahead=waits.append, on_state=states.append)
+        until(lambda: 1 in waits and states)
+        assert states[0]["reason_code"] == "serial_wait"
         assert not order
         rows = [json.loads(line) for line in (queue / "shadow.jsonl").read_text(encoding="utf-8").splitlines()]
         wait = next(row for row in rows if row["ticket"] == 2)
@@ -628,7 +629,7 @@ def test_cpu_probe_skips_only_external_vram_pressure_and_carries_the_host_budget
             clean.stop(bounded=True)
         assert gpu_profile.request({}, *first).compute == "none"
         req = gpu_profile.request({}, *second)
-        assert req.compute == "unknown" and req.ram_peak_gb == gpu_profile.budget(1)
+        assert req.compute == "none" and not req.cpu_probe and req.ram_peak_gb == gpu_profile.budget(1)
         with gpu_queue.held("serve_check", request=req) as holder:
             watch = gpu_profile.Watch(*second, holder=holder)
             assert watch.profile["fingerprint"] == first[2]
@@ -671,7 +672,9 @@ def test_graphics_probe_reserves_the_measured_peak_and_keeps_other_floors(queue,
     for demand in ({"compute": "exclusive"}, {"vram_peak_gb": 0.1}, {"ram_gb": 30}):
         assert_waits(request=gpu_profile.request(demand, *b))
     free(tmp_path, used=10000)
-    assert_waits(request=req)
+    states = []
+    assert_waits(request=req, on_state=states.append)
+    assert states[0]["reason_code"] == "low_vram"
     gpu_profile.save({**record, "vram_peak_gb": 0.5, "measured": {"vram_gb": 0.2, "samples": 1}})
     with pytest.raises(gpu_queue.QueueError):
         gpu_profile.Watch(*b, holder=Mock(request=req)).start()
@@ -706,6 +709,75 @@ def sampled_profile(tmp_path, monkeypatch):
     key = "demo", "measure.core", gpu_profile.fingerprint(command="viewer", head="a")
     assert gpu_profile.Watch(*key).stop(bounded=True)
     return key, state
+
+
+@pytest.mark.parametrize("compute", ["exclusive", "unknown"])
+def test_rebuilt_app_shares_only_with_zero_vram_and_unchanged_runtime(queue, tmp_path, monkeypatch, sampled_profile, compute):
+    _, state = sampled_profile
+    monkeypatch.setattr(gpu_queue.machine, "cpu_slots", lambda: 4)
+    tree = tmp_path / "viewer"
+    tree.mkdir()
+    exe, lock = tree / "app.exe", tree / "Cargo.lock"
+    exe.write_bytes(b"MZ1")
+    lock.write_text("graphics", encoding="utf-8")
+    plan = {"app": {"run": {"program": exe.name}}}
+
+    def key(head):
+        return "demo", "serve", gpu_profile.product(plan, head, tree=str(tree))
+
+    old = key("a")
+    gpu_profile.Watch(*old).stop(bounded=True)
+    owner = Mock(request=gpu_profile.request({}, *old, owner=True))
+    exe.write_bytes(b"MZ-rebuilt")
+    new = key("b")
+    keys = gpu_queue.conflicts(ports=[9000], roots=[tree])
+    req = gpu_profile.request({"cpu_slots": 2}, *new, keys=keys)
+    assert req == gpu_queue.Request(compute="none", cpu=2, ram_peak_gb=gpu_profile.budget(1), keys=keys)
+    assert not gpu_profile.verified(*new)
+    active = gpu_queue.Request(compute=compute, cpu=2, ram_peak_gb=4, keys=gpu_queue.conflicts(ports=[9001], desktop=True))
+    with gpu_queue.held("other", request=active):
+        states, lines = [], Lines()
+        with patch.object(gpu_queue.Holder, "_pause", side_effect=AssertionError("unexpected wait")), \
+                gpu_queue.held("serve_check", request=req, on_state=states.append, say=lines) as holder, \
+                gpu_profile.watch(*new, holder=holder) as watch:
+            assert len(list((queue / "grants").glob("*.json"))) == 2
+            assert watch.profile["fingerprint"] == old[2]
+            watch.bounded = True
+        assert not lines and [s["phase"] for s in states] == ["executing", "closing"]
+        refreshed = gpu_profile.verified(*new)
+        assert refreshed and not gpu_profile.verified(*old)
+        with pytest.raises(gpu_queue.QueueError), gpu_profile.watch(*old, holder=owner, owner=True):
+            pytest.fail("the owner lost the exact build's approval while waiting")
+        owner.require_exclusive.assert_called_once_with()
+
+        later = key("c")
+        gpu_profile.save({**refreshed, "ram_peak_gb": req.ram_peak_gb + 1})
+        with pytest.raises(gpu_queue.QueueError):
+            gpu_profile.Watch(*later, holder=Mock(request=req)).start()
+        for demand, tags, reason in [({"cpu_slots": 3}, (), "low_cpu"), ({"ram_gb": 25}, (), "low_ram"),
+                                     ({}, ("desktop",), "shared_desktop"), ({}, ("port:9001",), "shared_port")]:
+            states = []
+            assert_waits(request=gpu_profile.request(demand, *later, keys=tags), on_state=states.append)
+            assert states[0]["reason_code"] == reason
+        assert_waits(request=gpu_profile.request({}, *later, owner=True))
+        assert_waits(request=gpu_profile.request({"compute": "exclusive"}, *later))
+        assert_waits(request=gpu_profile.request({"vram_peak_gb": 0.5}, *later))
+        assert_waits(request=gpu_profile.request({"compute": "none"}, "fresh", *later[1:]))
+        for content in ("new dependency", "torch"):
+            lock.write_text(content, encoding="utf-8")
+            assert_waits(request=gpu_profile.request({}, *key("c")))
+        lock.write_text("graphics", encoding="utf-8")
+        state["pdh"] = {7: 1}  # Even sub-MiB graphics allocations must not round down to a CPU-only approval.
+        gpu_profile.Watch("demo", "dev_ui", new[2]).stop(bounded=True)
+        graphics = gpu_profile.request({}, "demo", "dev_ui", later[2])
+        assert graphics.cpu_probe and graphics.vram_peak_gb > 0
+        assert_waits(request=graphics)
+        with gpu_queue.held("measure", request=gpu_profile.request({}, *later)) as holder:
+            gpu_profile.Watch(*later, holder=holder)._sample()
+            assert holder.request.compute == "unknown"
+        assert gpu_profile.path(*later).with_suffix(".revoked").exists()
+        assert gpu_profile.load(*later)["mismatch"]["observed"]["vram_gb"] == 1 / 2 ** 30
+        assert_waits(request=gpu_profile.request({}, *key("d")))
 
 
 @pytest.mark.parametrize(("source", "missing"), [("pdh", None), ("modules", ([], True))])
@@ -857,7 +929,7 @@ def test_a_mismatch_while_queued_blocks_a_stale_approval(tmp_path, monkeypatch, 
                       "ram_peak_gb": 1, "vram_peak_gb": 0, "measured": {"samples": 1, "vram_gb": 0}})
     key = "demo", "serve", gpu_profile.fingerprint(command="run", head=head)
     holder = Mock(request=gpu_profile.request({}, *key))
-    assert holder.request.compute == "none" or holder.request.cpu_probe
+    assert holder.request.compute == "none" and not holder.request.cpu_probe
     gpu_profile.mismatch("demo", "serve", original, "nvcuda.dll")
     with pytest.raises(gpu_queue.QueueError), gpu_profile.watch(*key, holder=holder):
         pytest.fail("a revoked approval launched the process")
@@ -875,12 +947,12 @@ def test_new_head_downgrades_immediately_and_revocation_follows_the_runtime(tmp_
     a, b, c = [("demo", "smoke", gpu_profile.fingerprint(command="serve", head=h)) for h in "abc"]
     gpu_profile.Watch(*a).stop(bounded=True)
     holder = Mock(request=gpu_profile.request({}, *b))
-    assert holder.request.cpu_probe
+    assert holder.request.compute == "none" and not holder.request.cpu_probe
     watch = gpu_profile.Watch(*b, holder=holder)
     if change == "RAM":
         monkeypatch.setattr(gpu_profile.machine, "resident_ram", lambda pid: 3 * 2 ** 30)
     elif change == "VRAM":
-        monkeypatch.setattr(gpu_profile.machine, "dedicated_usage", lambda: {1: 2 ** 20})
+        monkeypatch.setattr(gpu_profile.machine, "dedicated_usage", lambda: {1: 1})
     else:
         monkeypatch.setattr(gpu_profile, "modules", lambda pid: [change])
     watch._sample()
@@ -1668,6 +1740,31 @@ def test_runner_checks_declared_ram_before_launch(queue, monkeypatch, value):
     text, _ = run.communicate(timeout=60)
     reason = "32.5 GB" if value == "32.5" else "finite positive"
     assert run.returncode != 0 and reason in text and "launched" not in text, text
+
+
+def test_current_runner_reserves_compute_and_tree_without_serializing_cpu_work(queue, tmp_path, monkeypatch, sampled_profile):
+    original, _ = sampled_profile
+    monkeypatch.setenv("WIKI_AGENT_GPU_RAM_GB", "6")
+    monkeypatch.setattr(gpu_queue.machine, "cpu_slots", lambda: 4)
+    ready, release = tmp_path / "ready", tmp_path / "release"
+    command = (f"New-Item -ItemType File -Path '{ready}' | Out-Null; "
+               f"while (-not (Test-Path -LiteralPath '{release}')) {{ Start-Sleep -Milliseconds 50 }}")
+    run = runner(queue, command, os.getpid(), "--protocol", str(gpu_queue.PROTOCOL))
+    try:
+        until(lambda: ready.exists() or run.poll() is not None)
+        assert ready.exists()
+        grant = gpu_queue._read(next((queue / "grants").glob("*.json")))
+        assert not grant["serial"] and grant["request"]["compute"] == "exclusive" and grant["request"]["ram_gb"] == 6
+        key = *original[:2], gpu_profile.fingerprint(command="viewer", head="b")
+        with patch.object(gpu_queue.Holder, "_pause", side_effect=AssertionError("unexpected serial wait")), \
+                gpu_queue.held("measure", request=gpu_profile.request({}, *key)) as holder:
+            assert holder.request.compute == "none"
+        assert_waits(request=gpu_profile.request({}, *key, keys=gpu_queue.conflicts(roots=[Path.cwd()])))
+        assert_waits(request=gpu_queue.Request(compute="exclusive"))
+    finally:
+        release.touch()
+        output, _ = run.communicate(timeout=60)
+    assert run.returncode == 0, output
 
 
 def test_the_runner_passes_the_output_and_the_exit_code_and_leaves_nothing(queue, monkeypatch):

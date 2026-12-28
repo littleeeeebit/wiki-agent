@@ -306,13 +306,14 @@ def _measure_request(plan: dict, sequence: list[dict], repo: str, head: str, tre
     keys = gate_resources.plan_keys(plan, data_dir=data_dir, desktop=True)
     prod_res = (plan.get("serve") or plan.get("app") or {}).get("resources") or {}
     prod_fp = prod_fp or gpu_profile.product(plan, head, tree=str(tree), env=env, tools=gpu_profile.tools(o))
-    prod_req = gpu_profile.request(prod_res, repo, "serve", prod_fp, keys=keys)
+    owner = how == "owner"
+    prod_req = gpu_profile.request(prod_res, repo, "serve", prod_fp, keys=keys, owner=owner)
     ep_reqs = []
     for ep in sequence:
         # Only names enter the key. The temporary episode output directory is allocated after admission.
         launch = oneshot_measure_episodes.episode_env(repo, plan, ep, env, tree, head)
         key = oneshot_measure_episodes.episode_key(plan, o, ep, tree=str(tree), env=launch)
-        ep_reqs.append(gpu_profile.request(ep.get("resources") or {}, repo, f"measure.{ep['id']}", key))
+        ep_reqs.append(gpu_profile.request(ep.get("resources") or {}, repo, f"measure.{ep['id']}", key, owner=owner))
     every = [prod_req, *ep_reqs]
     if all(r.compute == "none" for r in every):
         compute = "none"
@@ -323,7 +324,7 @@ def _measure_request(plan: dict, sequence: list[dict], repo: str, head: str, tre
     probe = compute == "unknown" and all(r.cpu_probe or (r.compute == "none" and not r.vram_peak_gb) for r in every)
     ram_peak = round(prod_req.ram_peak_gb + max((r.ram_peak_gb for r in ep_reqs), default=0.0), 3)
     vram_peak = round(prod_req.vram_peak_gb + max((r.vram_peak_gb for r in ep_reqs), default=0.0), 3)
-    ram_gb = 0 if how == "owner" else (ram_floor(plan, sequence) or 0)
+    ram_gb = 0 if owner else (ram_floor(plan, sequence) or 0)
     cpu = max([r.cpu for r in every] + [1])
     return gpu_queue.Request(compute=compute, ram_gb=ram_gb, ram_peak_gb=ram_peak, vram_peak_gb=vram_peak,
                              cpu=cpu, keys=keys, cpu_probe=probe)
@@ -423,7 +424,7 @@ def measure(repo: str, mode: str | None = None, chapter_id: str | None = None) -
             with gpu_queue.launched(f"measure {n}", halt, floor=floor, ram_gb=None, request=req,
                                     ahead=lambda wait: RUNNING[repo].update(gpu=wait),
                                     on_state=lambda st: _record_measure_state(repo, n, st)) as holder, \
-                    gpu_profile.watch(repo, "serve", prod_fp, holder=holder, resources=prod_res) as prof, \
+                    gpu_profile.watch(repo, "serve", prod_fp, holder=holder, resources=prod_res, owner=how == "owner") as prof, \
                     product.started(now, plan, tree, env, halt, raw / "serve.log", hide, how,
                                     (passed or {}).get("build"), holder=holder, desktop=episode_desktop) as build:
                 _record_measure_state(repo, n, {"phase": "executing", "at": time.time()})

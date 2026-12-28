@@ -10,10 +10,10 @@ observed, no stop) with zero local compute activity is promoted to a verified `c
 
 The fingerprint covers what decides a workload's resource use: its launch config (command, arguments, working
 directory, environment names), the program and dependency state it runs, and the build it came from. A rebuilt
-product can reuse a verified graphics budget for an exclusive monitored probe. A run whose tree exceeds the
-recorded peak budget or loads a compute runtime records the contract mismatch and downgrades the profile back to
-`unknown` (exclusive). Profiles never carry environment values, arguments or secrets — only the digest, the
-measured numbers and the mismatch reason.
+product can share compute with a verified zero-VRAM runtime or reuse a graphics budget for an exclusive probe.
+If the tree exceeds its recorded peak budget or loads a compute runtime, the host records the mismatch and
+downgrades the profile to `unknown` (exclusive). Profiles never carry environment values, arguments or secrets —
+only the digest, the measured numbers and the mismatch reason.
 """
 
 from __future__ import annotations
@@ -137,7 +137,7 @@ def prune(repo: str, phase: str, fingerprint: str, stale=()) -> None:
 
 
 def load(repo: str, phase: str, fingerprint: str, *, previous=False) -> dict | None:
-    """Only an exact key can authorize overlap. Previous budgets may inform an exclusive probe."""
+    """Return an exact profile, optionally accepting an observed budget from the same eligible runtime."""
 
     key = CPU_KEY.fullmatch(fingerprint)
     try:
@@ -153,7 +153,7 @@ def load(repo: str, phase: str, fingerprint: str, *, previous=False) -> dict | N
         value = data.get(name)
         if type(value) not in (int, float) or not math.isfinite(value) or value < 0:
             return None
-    if revoked or data.get("mismatch"):
+    if revoked or data.get("mismatch") is not None:
         data["compute"] = "unknown"
     old = data.get("fingerprint")
     if old != fingerprint and not (previous and key and isinstance(old, str) and CPU_KEY.fullmatch(old)
@@ -170,7 +170,7 @@ def load(repo: str, phase: str, fingerprint: str, *, previous=False) -> dict | N
 
 
 def verified(repo: str, phase: str, fingerprint: str) -> dict | None:
-    """The verified `compute: none` profile for this key, or None: only this may admit non-exclusive work."""
+    """The verified `compute: none` profile for this exact build, or None."""
 
     data = load(repo, phase, fingerprint)
     return data if data is not None and data["compute"] == "none" else None
@@ -489,6 +489,11 @@ class Watch:
                 self.seen = sorted(set(self.seen) | set(compute))
         self._judge()
 
+    def _measured(self) -> dict:
+        vram = self.peak_vram / 2 ** 30
+        # Even a sub-MiB allocation must stay distinguishable from a verified zero.
+        return {"ram_gb": round(self.peak_ram / 2 ** 30, 3), "vram_gb": round(vram, 3) or vram, "samples": self.samples}
+
     def _violation(self) -> str:
         """An isolated miss prevents promotion. Only repeated or wholly unreadable samples revoke a budget."""
 
@@ -496,10 +501,10 @@ class Watch:
             return "compute runtime loaded: " + ", ".join(self.seen[:4])
         if self.profile is not None:
             ram, vram = self.peak_ram / 2 ** 30, self.peak_vram / 2 ** 30
-            if ram > self.profile["ram_peak_gb"] + 1e-9:
+            if ram > self.profile["ram_peak_gb"]:
                 return f"owned process tree peaked at {ram:.2f} GiB RAM, over its {self.profile['ram_peak_gb']:g} GiB budget"
-            if vram > self.profile["vram_peak_gb"] + 1e-9:
-                return (f"owned process tree peaked at {vram:.2f} GiB GPU memory, over its "
+            if vram > self.profile["vram_peak_gb"]:
+                return (f"owned process tree peaked at {vram:.3g} GiB GPU memory, over its "
                         f"{self.profile['vram_peak_gb']:g} GiB budget")
         if self.misses >= 2 or self._stopped and self.misses == self.samples:
             return self.read_error
@@ -518,8 +523,7 @@ class Watch:
             if not reason:
                 return
             self.downgraded = True
-            observed = {"ram_gb": round(self.peak_ram / 2 ** 30, 3), "vram_gb": round(self.peak_vram / 2 ** 30, 3),
-                        "samples": self.samples}
+            observed = self._measured()
         self.profile = None
         holder = self.holder
         try:
@@ -539,15 +543,16 @@ class Watch:
                 self.incomplete = True
             self._stop.wait(self.interval)
 
-    def start(self) -> "Watch":
+    def start(self, *, owner=False) -> "Watch":
         # Another launch may have revoked the profile while this ticket was waiting.
         grant = getattr(self.holder, "request", None)
         if isinstance(grant, gpu_queue.Request):
             changed = (getattr(self.holder, "use_floor", None) is False
                        and requires_floor(grant, self.repo, self.phase))
             if grant.compute == "none" or grant.cpu_probe:
-                fresh = request(self.resources, self.repo, self.phase, self.fingerprint)
-                changed |= fresh.vram_peak_gb > grant.vram_peak_gb or not (fresh.compute == "none" or grant.cpu_probe and fresh.cpu_probe)
+                fresh = request(self.resources, self.repo, self.phase, self.fingerprint, owner=owner)
+                changed |= fresh.ram_peak_gb > grant.ram_peak_gb or fresh.vram_peak_gb > grant.vram_peak_gb
+                changed |= not (fresh.compute == "none" or grant.cpu_probe and fresh.cpu_probe)
             if changed:
                 self.holder.require_exclusive()
                 raise gpu_queue.QueueError("대기 중 GPU 자원 기록이 변경되어 실행을 중단했습니다. 다시 시도해 주세요.")
@@ -589,11 +594,10 @@ class Watch:
             return None
         if self.unknown and self.revocations is None:
             return None
-        measured_ram, measured_vram = round(self.peak_ram / 2 ** 30, 3), round(self.peak_vram / 2 ** 30, 3)
+        measured = self._measured()
         record = {"repo": self.repo, "phase": self.phase, "fingerprint": self.fingerprint, "compute": "none",
-                  "ram_peak_gb": budget(measured_ram), "vram_peak_gb": budget(measured_vram),
-                  "measured": {"ram_gb": measured_ram, "vram_gb": measured_vram, "samples": self.samples,
-                               "seconds": round(self.ended - self.started, 3)},
+                  "ram_peak_gb": budget(measured["ram_gb"]), "vram_peak_gb": budget(measured["vram_gb"]),
+                  "measured": {**measured, "seconds": round(self.ended - self.started, 3)},
                   "at": time.time(), "mismatch": None}
         if self.deferred:
             self.pending = record
@@ -603,9 +607,7 @@ class Watch:
     def _downgrade(self, reason: str) -> None:
         """Record this fingerprint `unknown`, with what the host observed: it is no longer verified."""
 
-        mismatch(self.repo, self.phase, self.fingerprint, reason,
-                 {"ram_gb": round(self.peak_ram / 2 ** 30, 3), "vram_gb": round(self.peak_vram / 2 ** 30, 3),
-                  "samples": self.samples})
+        mismatch(self.repo, self.phase, self.fingerprint, reason, self._measured())
         self.unknown = True
 
     def confirm(self) -> dict | None:
@@ -652,11 +654,11 @@ def root(pid: int) -> None:
 
 @contextmanager
 def watch(repo: str, phase: str, fingerprint: str, *, holder=None, resources: dict | None = None,
-          interval: float = INTERVAL):
+          interval: float = INTERVAL, owner=False):
     """Sample one host launch under `phase` and record the result when the block ends. An exception through the
     block is never a bounded run."""
 
-    profiler = Watch(repo, phase, fingerprint, holder=holder, resources=resources, interval=interval).start()
+    profiler = Watch(repo, phase, fingerprint, holder=holder, resources=resources, interval=interval).start(owner=owner)
     token = CURRENT.set(profiler)
     try:
         yield profiler
@@ -679,8 +681,8 @@ def first_launch(repo: str, phase: str) -> bool:
         return False
 
 
-def request(resources: dict, repo: str, phase: str, fingerprint: str, *, keys: tuple[str, ...] = ()):
-    """Only an exact verified launch can share compute. A graphics probe reserves its measured peak exclusively."""
+def request(resources: dict, repo: str, phase: str, fingerprint: str, *, keys: tuple[str, ...] = (), owner=False):
+    """Verified zero-VRAM runtimes may share across builds. Owner measurements still require the exact build."""
 
     declared = resources.get("compute") or "unknown"
     ram_gb = resources.get("ram_gb") or 0
@@ -690,11 +692,13 @@ def request(resources: dict, repo: str, phase: str, fingerprint: str, *, keys: t
     vram_peak = resources.get("vram_peak_gb") or 0
     ram_peak = resources.get("ram_peak_gb") or 0
     compute = "exclusive" if declared == "exclusive" else "unknown"
+    probe = False
     if profile is not None and profile["compute"] == "none":
-        exact = profile["fingerprint"] == fingerprint
-        probe = eligible and not vram_peak and (not exact or profile["vram_peak_gb"] > 0)
-        if eligible and exact and not probe:
-            compute = "none"
+        if eligible and not vram_peak:
+            if not profile["vram_peak_gb"] and (not owner or profile["fingerprint"] == fingerprint):
+                compute = "none"
+            else:
+                probe = True
         ram_peak = max(ram_peak, profile["ram_peak_gb"])
         vram_peak = max(vram_peak, profile["vram_peak_gb"])
     else:

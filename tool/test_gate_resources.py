@@ -43,7 +43,7 @@ def test_failed_profile_publication_still_reserves_compute_and_invalidates_overl
     fp = gpu_profile.fingerprint(command="serve", head="a")
     gpu_profile.save({"repo": "proj", "phase": "serve", "fingerprint": fp, "compute": "none",
                       "ram_peak_gb": 1.0, "vram_peak_gb": 0.0, "measured": {"samples": 1, "vram_gb": 0}})
-    with gpu_queue.held("serve_check", request=gpu_queue.Request(compute="none")) as holder:
+    with gpu_queue.held("serve_check", request=gpu_profile.request({}, "proj", "serve", fp)) as holder:
         watch = gpu_profile.Watch("proj", "serve", fp, holder=holder)
         watch.seen = ["nvcuda.dll"]
         with patch.object(gpu_profile, "swap", side_effect=PermissionError()), patch.object(watch, "_sample", watch._judge):
@@ -93,6 +93,8 @@ def test_gate_request_distinguishes_verified_and_unprofiled_external_vram(isolat
     })
     req2, floor2 = gate_resources.gate_request("proj", "gate.round", fp, path=repo, workers=2, found=found)
     assert req2.compute == "none" and floor2 is True and req2.ram_peak_gb == 1.5 and req2.vram_peak_gb == 0.0
+    next_fp = gpu_profile.fingerprint(command="checks", head="b")
+    assert gate_resources.gate_request("proj", "gate.round", next_fp, path=repo, workers=2, found=found) == (req2, True)
     gpu_profile.mismatch("proj", "gate.round", fp, "OpenCL.dll")
     for command in ("checks", "changed checks", "run --cuda"):
         key = gpu_profile.fingerprint(command=command, head="b")
