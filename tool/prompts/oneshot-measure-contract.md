@@ -440,10 +440,13 @@ compute runtime it loads (`nvcuda.dll`, `cudart*`, `cublas*`, `onnxruntime_provi
 compute providers, a child Python in a CUDA environment). Only a bounded run that ended inside its own bounds,
 was fully observed and loaded no compute runtime is promoted to a verified `compute: none` profile, with
 safety-margined peak budgets, kept under `raw/` and keyed by repo, phase and the fingerprint of the build, its
-dependencies and its launch config. A first explicit `none` launch with no compute indicators or VRAM demand,
-or a new commit with unchanged launch dependencies and a verified zero-VRAM budget, can skip the default VRAM
-floor while holding the exclusive compute slot. RAM checks and runtime monitoring remain active. Changed
-dependencies or a prior mismatch require normal admission. A later run whose owned tree
+dependencies and its launch config. A first explicit `none` launch with no compute indicators or VRAM demand
+can skip the default VRAM floor while holding the exclusive compute slot. An undeclared workload needs a verified
+profile first. Rebuilding the product at the same path preserves the budget for an exclusive monitored run if
+the launch configuration, dependencies and tools are unchanged. Only an exact build can qualify for overlap.
+For graphics-only workloads the queue reserves the measured peak including its safety margin and checks it
+against free VRAM after reservations. Peaks at or above an adapter's compute floor, explicit VRAM requests,
+compute indicators and prior revocations retain the normal floor. RAM checks remain active. A later run whose owned tree
 exceeds the recorded peak budget or loads a compute runtime records the contract mismatch and downgrades that
 profile back to `unknown` (exclusive).
 

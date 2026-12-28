@@ -128,9 +128,9 @@ def episode_key(plan: dict, o: dict, e: dict, tree: str = "", env=()) -> str:
 
     head, command = o.get("built_head") or "", plan.get("measure", {}).get("command") or ""
     tools = gpu_profile.tools(o)
-    product = gpu_profile.runtime_key(gpu_profile.product(plan, head, tree=tree, env=env, tools=tools))
-    return gpu_profile.fingerprint(command=f"{product}\n{e['id']}\n{command}", head=head, cwd=tree, tree=tree,
-                                   env=env, tools=tools)
+    product = gpu_profile.product(plan, head, tree=tree, env=env, tools=tools)
+    return gpu_profile.fingerprint(command=f"{e['id']}\n{command}", product_key=product, head=head,
+                                   cwd=tree, tree=tree, env=env, tools=tools)
 
 
 def episode_env(repo, plan, e, env, output, head):
@@ -214,7 +214,7 @@ def episodes_run(repo: str, plan: dict, o: dict, tree: Path, raw: Path, env: dic
         record["episodes"].append(episode)
         ok, said, cut, code = False, "", None, None
 
-        inspection, found = None, {}
+        inspection, found, profiles = None, {}, []
         profiled = {"repo": repo, "phase": f"measure.{e['id']}",
                     "fingerprint": episode_key(plan, o, e, tree=str(tree), env=launch_env),
                     "holder": holder, "resources": e.get("resources", {})}
@@ -239,7 +239,6 @@ def episodes_run(repo: str, plan: dict, o: dict, tree: Path, raw: Path, env: dic
 
             options = {"stalled": (lambda pid: stalled(pid)) if members else None,
                        **({"service": service} if inspection else {})}
-            profiles = []
             code, said, cut = scripted(command, tree, halt, launch_env, e["minutes"] * 60, hide,
                                        raw / SCRIPT_LOG.format(e["id"]), options, profiled, profiles)
             cut = cut or isolated_error(record, output, hide)
@@ -261,7 +260,6 @@ def episodes_run(repo: str, plan: dict, o: dict, tree: Path, raw: Path, env: dic
             RUNNING[repo].setdefault('metrics', []).extend(judged)
             ok = not (cut or code or halt.is_set() or found.keys() - {"metrics", "notes", "timings"}) and all(m["ok"] for m in judged)
             episode["ok"] = ok
-            decide_profiles(profiles, ok)
             if episodic and plain(output / "report.json"):
                 written(raw / "report.json", (output / "report.json").read_text(encoding="utf-8"))
             return ok
@@ -333,7 +331,10 @@ def episodes_run(repo: str, plan: dict, o: dict, tree: Path, raw: Path, env: dic
         ran.append(e["id"])
         RUNNING[repo]["episodes"] = list(record["episodes"])
         # Leave malformed reports intact for the final read. Never fold away a validation error.
-        if (found.get("error") and not found.get("violations")) or not folded(raw, merged, e["id"]) or not ok or halt.is_set():
+        complete = (not (found.get("error") and not found.get("violations"))
+                    and folded(raw, merged, e["id"]) and ok and not halt.is_set())
+        decide_profiles(profiles, complete)
+        if not complete:
             break
     if not (raw / "report.json").exists():   # what was measured, as one report to keep
         written(raw / "report.json", json.dumps({**merged, "notes": "\n".join(merged["notes"])}, ensure_ascii=False))

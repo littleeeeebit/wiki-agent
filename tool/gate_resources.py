@@ -105,15 +105,14 @@ def gate_request(repo_name: str, phase: str, fp: str, *, path: Path, workers: in
                  found: dict | None = None) -> tuple[gpu_queue.Request, bool]:
     """Build `(request, floor)` for a general round or final gate.
 
-    Verified `compute: none` profiles skip VRAM checks automatically while keeping RAM safety floors.
-    Unprofiled gates stay mutually exclusive on GPU (`unknown`) with a 15% RAM floor, but do not pre-block
-    for external desktop apps' VRAM when no other internal GPU grant is active.
+    Verified profiles reserve their measured memory while keeping RAM safety floors.
+    First-time gates without compute indicators retain the explicit RAM floor and exclusive compute slot.
     """
 
     keys = gpu_queue.conflicts(roots=[path])
-    if prof := gpu_profile.verified(repo_name, phase, fp):
-        return (gpu_queue.Request(compute="none", ram_peak_gb=prof["ram_peak_gb"],
-                                  vram_peak_gb=prof["vram_peak_gb"], cpu=workers, keys=keys), True)
+    request = gpu_profile.request({"cpu_slots": workers}, repo_name, phase, fp, keys=keys)
+    if not gpu_profile.CPU_KEY.fullmatch(fp) or not gpu_profile.first_launch(repo_name, phase):
+        return request, True
     ram = (machine.sample() if found is None else found).get("ram")
     ram_floor_gb = round(ram[1] * machine.RAM_FLOOR, 2) if ram and len(ram) == 2 and ram[1] > 0 else 0.0
     return gpu_queue.Request(compute="unknown", ram_gb=ram_floor_gb, cpu=workers, keys=keys), False

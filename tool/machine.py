@@ -365,7 +365,8 @@ def sample(fresh: bool = False) -> dict:
     return found
 
 
-def pools(found: dict, ram_gb=0, vram_gb=0, default_floor=True, ram_peak_gb=0, vram_peak_gb=0, check_vram=True):
+def pools(found: dict, ram_gb=0, vram_gb=0, default_floor=True, ram_peak_gb=0, vram_peak_gb=0, check_vram=True,
+          cpu_probe=False):
     """(name, free, capacity, minimum, peak, safety) in GiB. Every adapter must fit."""
 
     ram = found.get("ram")
@@ -377,8 +378,11 @@ def pools(found: dict, ram_gb=0, vram_gb=0, default_floor=True, ram_peak_gb=0, v
         yield "VRAM", None, 0, vram_gb or 0, vram_peak_gb, 0
     for i, gpu in enumerate(found.get("gpus") or []):
         total = gpu["total"] / 1024
-        yield (f"GPU {i} VRAM", total - gpu["used"] / 1024, total, vram_gb or 0, vram_peak_gb,
-               total * VRAM_FLOOR if default_floor else 0)
+        safety = total * VRAM_FLOOR if default_floor else 0
+        # Only a graphics budget smaller than this adapter's compute floor may replace it.
+        if cpu_probe and vram_peak_gb < safety:
+            safety = 0
+        yield f"GPU {i} VRAM", total - gpu["used"] / 1024, total, vram_gb or 0, vram_peak_gb, safety
 
 
 def shortages(found, reserved=(0, 0), **limits):

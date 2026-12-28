@@ -642,6 +642,57 @@ def test_cpu_probe_skips_only_external_vram_pressure_and_carries_the_host_budget
     assert_waits(request=gpu_profile.request(declared, *key("three")))
     manifest.write_text("implementation(torch)", encoding="utf-8")
     assert_waits(request=gpu_profile.request(declared, "fresh", *key("three")[1:]))
+    manifest.unlink()
+    (tree / "node_modules").mkdir()
+    (tree / "node_modules" / ".package-lock.json").write_text('{"name":"onnxruntime-node"}', encoding="utf-8")
+    assert_waits(request=gpu_profile.request(declared, "fresh", *key("three")[1:]))
+
+
+def test_graphics_probe_reserves_the_measured_peak_and_keeps_other_floors(queue, tmp_path, monkeypatch):
+    monkeypatch.setattr(gpu_profile, "ROOT", tmp_path / "profiles")
+    a, b = [("demo", "serve", gpu_profile.fingerprint(command="viewer", head=head)) for head in "ab"]
+    record = {"repo": a[0], "phase": a[1], "fingerprint": a[2], "compute": "none", "ram_peak_gb": 1,
+              "vram_peak_gb": 0.32, "measured": {"vram_gb": 0.056, "samples": 112}}
+    gpu_profile.save(record)
+    free(tmp_path, used=8500)
+    for key in (a, b):
+        req = gpu_profile.request({}, *key)
+        assert req.compute == "unknown" and req.cpu_probe and req.vram_peak_gb == 0.32
+        with patch.object(gpu_queue.Holder, "_pause", side_effect=AssertionError("unexpected wait")), \
+                gpu_queue.held("serve_check", request=req) as holder:
+            assert holder.ticket["graphics_probe"] and "cpu_probe" not in holder.ticket
+            limits = gpu_queue._limits(holder.ticket)
+            assert limits["check_vram"] and gpu_queue._conflict(holder.ticket["request"], {"compute": "exclusive"})
+            found = {"ram": [4, 32], "gpus": [{"used": 8500, "total": 10240}]}
+            assert "VRAM" in gpu_queue.machine.shortages(found, reserved=(0, 1.5), **limits)
+            assert "VRAM" in gpu_queue.machine.shortages({**found, "gpus": None}, **limits)
+            assert "RAM" in gpu_queue.machine.shortages({**found, "ram": [28, 32]}, **limits)
+            assert "VRAM" in gpu_queue.machine.shortages({**found, "gpus": [{"used": 640, "total": 1024}]}, **limits)
+    for demand in ({"compute": "exclusive"}, {"vram_peak_gb": 0.1}, {"ram_gb": 30}):
+        assert_waits(request=gpu_profile.request(demand, *b))
+    free(tmp_path, used=10000)
+    assert_waits(request=req)
+    gpu_profile.save({**record, "vram_peak_gb": 0.5, "measured": {"vram_gb": 0.2, "samples": 1}})
+    with pytest.raises(gpu_queue.QueueError):
+        gpu_profile.Watch(*b, holder=Mock(request=req)).start()
+    for invalid in ({"samples": 0, "vram_gb": 0.056}, {"samples": 1, "vram_gb": 0.5}, {"samples": 2}):
+        gpu_profile.save({**record, "measured": invalid})
+        assert not gpu_profile.request({"compute": "none"}, *b).cpu_probe
+
+
+def test_compute_indicators_and_prior_revocation_always_require_normal_admission(queue, tmp_path, monkeypatch):
+    monkeypatch.setattr(gpu_profile, "ROOT", tmp_path / "profiles")
+    free(tmp_path, used=8500)
+    clean = {"repo": "demo", "phase": "serve", "compute": "none", "ram_peak_gb": 1,
+             "vram_peak_gb": 0, "measured": {"vram_gb": 0, "samples": 2}}
+    for hint in ("torch", "cuda", "onnx", "onnxruntime", "DirectML", "OpenCL"):
+        fp = gpu_profile.fingerprint(command=f"run --provider {hint}", head="a")
+        gpu_profile.save({**clean, "fingerprint": fp})
+        assert_waits(request=gpu_profile.request({"compute": "none"}, "demo", "serve", fp))
+    gpu_profile.mismatch("demo", "serve", fp, "OpenCL.dll")
+    changed = gpu_profile.fingerprint(command="viewer", head="b")
+    gpu_profile.save({**clean, "fingerprint": changed})
+    assert_waits(request=gpu_profile.request({}, "demo", "serve", changed))
 
 
 def test_an_external_python_tool_with_a_cuda_package_needs_the_floor(tmp_path, monkeypatch):

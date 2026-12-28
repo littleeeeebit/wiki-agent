@@ -150,7 +150,7 @@ def build_for_measurement(tree, port):
 
 
 @pytest.mark.parametrize("matches", [True, False])
-def test_measurement_only_case_runs_against_the_current_episode_before_approval(built_world, matches):  # noqa: F811
+def test_measurement_only_case_runs_against_the_current_episode_before_approval(built_world, matches, tmp_path, monkeypatch):  # noqa: F811
     from test_oneshot_build import RUNNER, TESTS, told
     tree, _ = built_world
     design = o()["design"]
@@ -178,9 +178,15 @@ def test_measurement_only_case_runs_against_the_current_episode_before_approval(
     built = o()["built_head"]
     oneshot_spec.saved("budget", oneshot={"working": None, "pr1": {"head": built}})
     measure.give("budget", "M1", measure.Value(value="url", head=built, env="BUDGET_URL", kind="text"))
+    monkeypatch.setattr(gpu_profile, "ROOT", tmp_path / "profiles")
+    monkeypatch.setattr(gpu_profile, "owned", lambda roots: [{"pid": 1}])
+    monkeypatch.setattr(gpu_profile, "modules", lambda pid: ["kernel32.dll"])
+    monkeypatch.setattr(gpu_profile.machine, "resident_ram", lambda pid: 2 ** 30)
+    monkeypatch.setattr(gpu_profile.machine, "dedicated_usage", lambda: {})
     measure.measure("budget", "auto")
     run = o()["measures"][-1]
     assert run["episodes"][0]["contracts_passed"] is matches
+    assert bool(list(gpu_profile.folder("budget", "measure.total").glob("*.json"))) is matches
     if matches:
         assert run["status"] == "passed" and measure.next_mode(o()) == "owner"
         only_skipped = {**run, "episodes": []}
@@ -522,6 +528,46 @@ def test_measurement_requires_every_actual_episode_to_qualify_for_cpu_admission(
     assert request("b").compute == "exclusive" and not request("b").cpu_probe
 
 
+def test_rebuilt_desktop_and_episode_keep_only_the_monitored_budget(tmp_path, monkeypatch):
+    from main import oneshot_measure_episodes as episodes
+
+    monkeypatch.setattr(gpu_profile, "ROOT", tmp_path / "profiles")
+    tree = tmp_path / "project"
+    tree.mkdir()
+    binary, lock = tree / "viewer.exe", tree / "Cargo.lock"
+    binary.write_bytes(b"MZ1")
+    lock.write_text("graphics", encoding="utf-8")
+    episode = {"id": "core"}
+    plan = {"app": {"run": {"program": binary.name}}, "measure": {"command": "check {out}"}, "episodes": [episode]}
+
+    def keys(head):
+        env = episodes.episode_env("demo", plan, episode, {}, tree, head)
+        return (gpu_profile.product(plan, head, tree=str(tree)),
+                episodes.episode_key(plan, {"built_head": head}, episode, str(tree), env))
+
+    def request(head):
+        return measure._measure_request(plan, [episode], "demo", head, tree, {}, {"built_head": head}, "auto", None)
+
+    original = keys("a")
+    assert not request("a").cpu_probe
+    for phase, fp in zip(("serve", "measure.core"), original):
+        gpu_profile.save({"repo": "demo", "phase": phase, "fingerprint": fp, "compute": "none",
+                          "ram_peak_gb": 1, "vram_peak_gb": 0.32, "measured": {"vram_gb": 0.056, "samples": 3}})
+    binary.write_bytes(b"MZ-rebuilt")
+    for head in ("a", "b"):
+        for old, new in zip(original, keys(head)):
+            assert old != new and gpu_profile.runtime_key(old) == gpu_profile.runtime_key(new)
+        req = request(head)
+        assert req.cpu_probe and req.compute == "unknown" and req.vram_peak_gb == 0.64
+    episode["resources"] = {"vram_peak_gb": 0.2}
+    assert not request("b").cpu_probe
+    del episode["resources"]
+    lock.write_text("other graphics", encoding="utf-8")
+    assert not request("b").cpu_probe
+    plan["app"]["run"]["args"] = ["--device=cuda"]
+    assert not any(gpu_profile.CPU_KEY.fullmatch(key) for key in keys("b"))
+
+
 def test_a_workload_profile_is_promoted_invalidated_and_downgraded(tmp_path, monkeypatch):
     monkeypatch.setattr(gpu_profile, "ROOT", tmp_path / "raw" / "profiles")
     monkeypatch.setattr(gpu_profile, "INTERVAL", 0.01)
@@ -542,16 +588,18 @@ def test_a_workload_profile_is_promoted_invalidated_and_downgraded(tmp_path, mon
         return prof
 
     # Unprofiled: a declaration cannot admit non-exclusive work, and the bounded clean run is promoted.
-    assert gpu_profile.request({"compute": "none"}, "budget", "serve", "fp1").compute == "unknown"
-    run("fp1")
-    profile = gpu_profile.load("budget", "serve", "fp1")
+    fp = gpu_profile.fingerprint(command="serve", head="a")
+    assert gpu_profile.request({"compute": "none"}, "budget", "serve", fp).compute == "unknown"
+    run(fp)
+    profile = gpu_profile.load("budget", "serve", fp)
     assert profile["compute"] == "none" and profile["measured"]["ram_gb"] == 2.0
     assert profile["ram_peak_gb"] == gpu_profile.budget(2.0) and profile["vram_peak_gb"] == gpu_profile.budget(0.5)
-    kept = gpu_profile.path("budget", "serve", "fp1")
+    kept = gpu_profile.path("budget", "serve", fp)
     assert kept.is_relative_to(tmp_path / "raw") and "artifacts" not in kept.parts
-    request = gpu_profile.request({"compute": "none", "ram_gb": 4, "cpu_slots": 2}, "budget", "serve", "fp1")
+    request = gpu_profile.request({"compute": "none", "ram_gb": 4, "cpu_slots": 2}, "budget", "serve", fp)
+    assert request.cpu_probe
     assert (request.compute, request.ram_gb, request.ram_peak_gb, request.vram_peak_gb, request.cpu) == (
-        "none", 4, profile["ram_peak_gb"], profile["vram_peak_gb"], 2)
+        "unknown", 4, profile["ram_peak_gb"], profile["vram_peak_gb"], 2)
     # An unbounded run is never promoted, and a changed fingerprint invalidates the older profile.
     run("fp2", bounded=False)
     assert gpu_profile.load("budget", "serve", "fp2") is None
@@ -577,13 +625,14 @@ def test_an_existing_plan_qualifies_on_the_hosts_own_verified_profile(tmp_path, 
     """A plan that declares nothing, or only a RAM floor, still gets the verified profile's budgets."""
 
     monkeypatch.setattr(gpu_profile, "ROOT", tmp_path / "raw" / "profiles")
-    gpu_profile.save({"repo": "budget", "phase": "serve", "fingerprint": "fp", "compute": "none",
-                      "ram_peak_gb": 3.0, "vram_peak_gb": 1.0, "measured": {}, "at": 0, "mismatch": None})
+    fp = gpu_profile.fingerprint(command="serve", head="a")
+    gpu_profile.save({"repo": "budget", "phase": "serve", "fingerprint": fp, "compute": "none",
+                      "ram_peak_gb": 3.0, "vram_peak_gb": 1.0, "measured": {"samples": 2, "vram_gb": 0.6}})
     for resources in ({}, {"ram_gb": 4}, {"ram_gb": 4, "cpu_slots": 2}, {"compute": "unknown"},
                       {"compute": "none"}):
-        request = gpu_profile.request(resources, "budget", "serve", "fp")
-        assert (request.compute, request.ram_peak_gb, request.vram_peak_gb) == ("none", 3.0, 1.0)
-    assert gpu_profile.request({"compute": "exclusive"}, "budget", "serve", "fp").compute == "exclusive"
+        request = gpu_profile.request(resources, "budget", "serve", fp)
+        assert request.cpu_probe and (request.compute, request.ram_peak_gb, request.vram_peak_gb) == ("unknown", 3.0, 1.0)
+    assert gpu_profile.request({"compute": "exclusive"}, "budget", "serve", fp).compute == "exclusive"
     assert gpu_profile.request({}, "budget", "serve", "elsewhere").compute == "unknown"
 
 
@@ -635,13 +684,13 @@ def test_a_workload_fingerprint_covers_installed_dependencies_tools_and_the_buil
     assert first == gpu_profile.product(plan, "head", tree=str(tree))
     (site / "bravo-2.0.dist-info").mkdir()   # another package downloaded at the same HEAD
     second = gpu_profile.product(plan, "head", tree=str(tree))
-    assert second != first
+    assert gpu_profile.runtime_key(second) != gpu_profile.runtime_key(first)
     (tree / "bin" / "app.exe").write_bytes(b"MZ" + b"1" * 40)   # the program rebuilt at the same HEAD
     third = gpu_profile.product(plan, "head", tree=str(tree))
     assert third != second
     (tree / "requirements.txt").write_text("alpha==1.0\nbravo==2.0\n", encoding="utf-8")
     fourth = gpu_profile.product(plan, "head", tree=str(tree))
-    assert fourth != third
+    assert gpu_profile.runtime_key(fourth) != gpu_profile.runtime_key(third)
     tool = tmp_path / "tools" / "worker.exe"
     tool.parent.mkdir()
     tool.write_bytes(b"MZ" + b"0" * 4)
@@ -649,7 +698,8 @@ def test_a_workload_fingerprint_covers_installed_dependencies_tools_and_the_buil
     assert with_tool == gpu_profile.fingerprint(command="run", head="head", tree=str(tree), tools=[str(tool)])
     assert with_tool != gpu_profile.fingerprint(command="run", head="head", tree=str(tree))
     tool.write_bytes(b"MZ" + b"9" * 12)   # the resolved tool replaced at the same HEAD
-    assert with_tool != gpu_profile.fingerprint(command="run", head="head", tree=str(tree), tools=[str(tool)])
+    replaced = gpu_profile.fingerprint(command="run", head="head", tree=str(tree), tools=[str(tool)])
+    assert gpu_profile.runtime_key(with_tool) != gpu_profile.runtime_key(replaced)
     assert gpu_profile.tools({"toolpaths": {"paths": {"ffmpeg": str(tool)}}}) == [str(tool)]
 
 
@@ -720,11 +770,12 @@ def test_an_episode_script_defers_its_profile_until_the_episode_is_complete(tmp_
 
         profiles = run("fp1")
         assert len(profiles) == 1 and gpu_profile.load("budget", "measure.E1", "fp1") is None   # still pending
-        profiles[0].confirm()
+        episodes.decide_profiles(profiles, True)
         assert gpu_profile.load("budget", "measure.E1", "fp1")["compute"] == "none"
         dropped = run("fp2")   # an episode the caller finds incomplete leaves nothing behind
-        dropped[0].drop()
+        episodes.decide_profiles(dropped, False)
         assert gpu_profile.load("budget", "measure.E1", "fp2") is None
+        assert gpu_profile.verified("budget", "measure.E1", "fp1")
     finally:
         child.wait(15)
 

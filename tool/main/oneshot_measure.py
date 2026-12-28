@@ -320,7 +320,7 @@ def _measure_request(plan: dict, sequence: list[dict], repo: str, head: str, tre
         compute = "exclusive"
     else:
         compute = "unknown"
-    probe = compute == "unknown" and all((r.compute == "none" or r.cpu_probe) and not r.vram_peak_gb for r in every)
+    probe = compute == "unknown" and all(r.cpu_probe or (r.compute == "none" and not r.vram_peak_gb) for r in every)
     ram_peak = round(prod_req.ram_peak_gb + max((r.ram_peak_gb for r in ep_reqs), default=0.0), 3)
     vram_peak = round(prod_req.vram_peak_gb + max((r.vram_peak_gb for r in ep_reqs), default=0.0), 3)
     ram_gb = 0 if how == "owner" else (ram_floor(plan, sequence) or 0)
