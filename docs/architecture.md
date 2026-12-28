@@ -75,7 +75,7 @@ reveal and terminal state. Its owner-scoped `raw/improvement/` checkpoints
 refer to separate private directories under `eval/model-overlays/results/`.
 The closed `opt-01` optimizer used `tool/improvement_host.py` for proposal
 and criticism. The closed `validation-01` contract used only paired evaluation.
-`tool/improve.py optimize` now previews the independent `opt-02` plan.
+`tool/improve.py optimize` previewed the independent `opt-02` plan.
 One owner approval binds its digest to bounded development and a single
 prospective confirmation. The controller reserves both stages for both
 models up front and sends only model-private development inputs to fresh
@@ -88,7 +88,9 @@ rollout. All ten profiles stay enabled by owner choice. The
 pins each starting prompt's source and bytes. Only independent improvement
 by both Sol and Terra in opt-02 permits replacing those two files with the
 exact selections. The controller proposes the source change without editing
-the catalog, creating a branch or deploying anything.
+the catalog, creating a branch or deploying anything. The
+[opt-02 host fault](eval/model-overlay-ab-comparison.md#opt-02-results)
+closed the cohort without a source update.
 
 ### Evaluation inputs
 

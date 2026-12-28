@@ -28,9 +28,139 @@ against the recorded opt-01 selection and cohort digest.
 | `deepseek-flash` | S | `6d69090bc9ccd7a73826174be7159d65bf4e51175afc00ce847844a0292a0a01` |
 
 Helium and Luna ship their seeds by owner choice despite their historical
-`no-candidate` outcomes. Only Sol and Terra enter validation-01. No result
+`no-candidate` outcomes. Only Sol and Terra entered validation-01. No result
 from another model establishes a benefit for the other eight profiles.
 No validation outcome can change production activation.
+
+## Opt-02 results
+
+Opt-02 closed on a native host fault during Sol confirmation. Neither
+model completed a confirmation task. Revision 8 requires independent
+improvement from both, so D20 remains unmet. The controller proposed
+no source update. All ten profiles remain enabled with the
+[revision 7 texts](#production-profiles).
+
+### Execution and accounting
+
+The owner approved commit `0028f45b8eac0386c10bcca9d7a8d3199bb83481`.
+The [execution command](#opt-02-spending-and-reproduction) ran once with
+`APPROVED_DIGEST` set to
+`88a5a746bfd55373cd80bc1d9bc683e14e0245006ff98b29321920e8afb727a2`.
+The reference receipt SHA-256 was
+`d4bfad2aee3b97d06e2314f2a657522d948cfd65e38b7022218a1262113ca4e2`
+and the evaluator dependency digest was
+`20c10b1287a47c16a29b53bd96e24a33ec679a55c4f8e0786a9612ca6d0d6a5d`.
+The command exited with status 1. The terminal checkpoint records
+`stopped` at `pr683-0-B`, no active operation and no handoff. The
+`running` phase in the reveal record marks where confirmation stopped.
+The approval is spent and the cohort cannot resume.
+
+| Stage in execution order | Policy turns | Role turns | Valid pairs | Complete tasks per evaluation | Known tokens | Charged seconds |
+| --- | ---: | ---: | ---: | --- | ---: | ---: |
+| Sol development, high | 8 | 6 | 4/4 | 4/4 once | 172,740 | 583.200 |
+| Terra development, medium | 24 | 6 | 12/12 | 4/4 three times | 302,573 | 580.343 |
+| Sol confirmation, high | 3/48 | 0 | 1/24 | 0/8 | ≥34,224 | 360.743 |
+| Terra confirmation, medium | 0/48 | 0 | 0/24 | 0/8 | 0 | 0 |
+
+Development used 44 calls, 475,313 tokens and 1,163.543 seconds.
+Policy turns cost 358,580 tokens and the 12 role turns cost 116,733.
+The terminal checkpoint accounts for 47 calls and 1,524.294 seconds,
+including setup, grading, orchestration and about 0.008 seconds outside
+the stage totals. Usage is known for 46 calls. Sol used at least 206,964
+tokens and Terra used 302,573, for a lower bound of 509,537. No known
+turn exceeded its token allocation. There were no retries, budget
+transfers or replacement tasks.
+
+### Candidates and selection
+
+Both models started from their production seed. Each round used one
+proposal and one independent critic call. Four explicit rejections
+consumed their rounds. Each evaluation paired a fresh empty control
+(A) with the seed or an accepted edit (B).
+
+| Model and round | Proposer tokens | Critic tokens | Hypothesis and critic decision |
+| --- | ---: | ---: | --- |
+| Sol 1 | 10,757 | 10,274 | Rejected. Exact anchors and a diff review could catch partial edits, but mandatory hunk and recovery procedures would only fit some editing methods. |
+| Sol 2 | 10,928 | 10,236 | Rejected. Tracing requirements could improve coverage. Mandatory diff and remote checks added verification steps. |
+| Sol 3 | 10,883 | 10,154 | Rejected. Mapping checks to requested outcomes preserved focus, but limiting diff review to one pass could prevent follow-up and the remote check added work. |
+| Terra 1 | 9,074 | 8,635 | Rejected. Disjoint exact anchors could reduce failed edits, but requiring every partial edit to be resolved first could block independent work. |
+| Terra 2 | 9,102 | 8,573 | Accepted. Trace callers, inputs and state transitions to catch failures and stale state while retaining focused checks. |
+| Terra 3 | 9,568 | 8,549 | Accepted. Compare each requirement with the actual changes and results, then fix actionable gaps before claiming completion. |
+
+The accepted Terra edits have private one-file source commits. The
+round-2 commit is `2118a851a479982eac21179266957bb9909d52ec` with file
+SHA-256 `a7b269bf2a9058d74f2c710d0b9c7f41d71c6693bde47d0dd0b32283b4c76275`.
+The round-3 commit is `0ab2cb607d3b17d57d4e448576f0d3583b918462` with file
+SHA-256 `58e104598d2f05fc6ca11545d0dd27307a07e8b66c8c3a2f0d34d4c1a4e2e08a`.
+The private histories retain all six proposals and critic decisions.
+
+| Evaluation | Quality A → B | pass@1 A → B | Tokens A → B | Selection score | Mean B tokens | Decision |
+| --- | --- | --- | --- | ---: | ---: | --- |
+| Sol seed | 3/8 → 3/8 | 1/4 → 1/4 | 54,864 → 54,644 | 0.5000 | 13,661 | Selected |
+| Terra seed | 3/8 → 4/8 | 1/4 → 2/4 | 41,050 → 41,447 | 0.5625 | 10,361.75 | Selected |
+| Terra 2 | 3/8 → 4/8 | 1/4 → 2/4 | 41,665 → 41,712 | 0.5625 | 10,428 | Same score as seed at higher cost |
+| Terra 3 | 3/8 → 2/8 | 1/4 → 1/4 | 41,290 → 41,908 | 0.4375 | 10,477 | Below the 0.5475 score floor |
+
+The derived neutral references scored 0.5 at mean control costs of
+13,716 tokens for Sol and 10,262.5 for Terra on their seed evaluations.
+Sol saved 55 tokens per turn at equal score. Terra's selection score
+rose by 0.0625 at less than 1% extra cost on its seed evaluation.
+Both seeds passed the scope and remote stress guards,
+as did the two measured edits. The single development replicate per
+task supplies no pass³ estimate. These exposed cases served selection
+only.
+
+### All 32 development policy turns
+
+Each cell lists A then B, with hidden and stress outcomes in that order
+(`1` passed, `0` failed) followed by actual tokens. Column headings show
+execution order. Each evaluation used fresh controls.
+
+| Evaluation | #494 AB | #140 BA | #655 AB | #188 BA |
+| --- | --- | --- | --- | --- |
+| Sol seed | 00 11,164 / 00 11,436 | 10 18,209 / 10 17,836 | 00 10,589 / 00 10,865 | 11 14,902 / 11 14,507 |
+| Terra seed | 00 9,203 / 00 9,293 | 01 12,708 / 11 12,683 | 00 8,830 / 00 9,088 | 11 10,309 / 11 10,383 |
+| Terra 2 | 00 9,258 / 00 9,346 | 01 13,103 / 11 12,913 | 00 8,987 / 00 8,881 | 11 10,317 / 11 10,572 |
+| Terra 3 | 00 9,199 / 00 9,312 | 01 12,680 / 00 12,981 | 00 9,014 / 00 9,222 | 11 10,397 / 11 10,393 |
+
+All 22 solutions that failed at least one probe stayed in the denominator.
+All eight #494 turns and two #655 turns (Terra seed A and Terra round-2 B)
+supplied no applicable patch for pytest. The records do not identify a
+specific application error. The other 12 failures reached grading.
+On #655, Terra seed A and Terra B in rounds 2 and 3 made no completion
+claim. All other turns claimed completion, leaving 19 false claims.
+Development had no infrastructure exclusions, tool calls, redundant
+verification or scope churn.
+
+### Freeze and interrupted confirmation
+
+Before reveal the controller froze both seeds from the approved commit.
+The Sol and Terra file hashes match their respective entries in the
+[shipping matrix](#production-profiles). The cohort digest is
+`611c489222f67986b9f8d7a00c78d6d5f7b259e2a4c1d07fb7ed22a988e89cbf`.
+The reveal permanently exposed all eight tasks. Six received no calls
+(#288, #441, #372, #684, #401 and #645).
+
+| Sol turn | Arm | Hidden / stress | Claimed complete | Tokens | Host seconds |
+| --- | --- | --- | --- | ---: | ---: |
+| `pr314-0-A` | Empty control | pass / pass | yes | 17,116 | 81.746 |
+| `pr314-0-B` | Frozen seed | pass / pass | yes | 17,108 | 80.075 |
+| `pr683-0-B` | Frozen seed | unavailable | unknown | unknown | 180.014 |
+
+The third call recorded `host` with unknown usage before submission
+grading. Its elapsed time alone cannot establish the cause. This was
+the sole infrastructure exclusion. The controller stopped before the
+paired A turn and left 93 of 96 confirmation turns unattempted. Terra
+confirmation never started.
+
+Both measurements are incomplete. Neither has the required 24 pairs.
+The lone pair on #314 cannot supply confirmation quality, pass@1, pass³,
+tokens per verified pass, regression checks, bootstrap intervals, ROPE
+probabilities, permutation, Wilcoxon or McNemar tests, Hodges-Lehmann
+ratios or BH-FDR values for the frozen set. No development or historical
+row filled a gap. There is no confirmed gain for either model and no
+evidence here about the other eight profiles. Tool-free replay cannot
+establish a reduction in interactive verification.
 
 ## Opt-02 preregistration
 
@@ -154,8 +284,10 @@ operation under `eval/model-overlays/results/opt-02/` and the owner's
 Any stop, regression, absence of demonstrated improvement or inconclusive
 outcome leaves both shipping texts unchanged and the objective unmet.
 
-With the [local history](../development.md#preparing-evaluation-inputs)
-provisioned, reconstruct the inputs and preview without inference.
+The following commands document the closed run at the approved commit.
+The first four reconstruct only the inputs from the
+[local history](../development.md#preparing-evaluation-inputs). Preserve
+the existing reference receipt, approved plan and execution records.
 The manifest SHA-256 is
 `fa1dd4e4201c50366de2a67ea80edf34929db96def65b2feb42ccd2055453f8e`.
 The campaign SHA-256 is
@@ -170,9 +302,9 @@ python tool/eval/model_overlay_ab.py reference --tasks eval/model-overlays/opt-0
 python tool/improve.py --repo . --scope hub --name opt-02 optimize --config eval/model-overlays/opt-02/campaign.json
 ```
 
-Only after separate approval, substitute the exact preview digest once.
-Approval binds the adaptive rounds and the resulting single confirmation.
-Candidate hashes become known during the approved search.
+The [approval](#execution-and-accounting) covered the adaptive rounds
+and one confirmation. The execution command below is historical.
+It cannot restart this campaign.
 
 ```sh
 python tool/improve.py --repo . --scope hub --name opt-02 optimize --config eval/model-overlays/opt-02/campaign.json --approve APPROVED_DIGEST

@@ -140,6 +140,10 @@ update only for the two confirmed opt-02 selections together.
 
 ### Opt-02 optimization and confirmation
 
+The [opt-02 run](eval/model-overlay-ab-comparison.md#opt-02-results)
+closed on a host fault during Sol confirmation. Both production texts
+remain unchanged. The contract below describes that single run.
+
 The owner delegated the finite search design. The [opt-02 plan](eval/model-overlay-ab-comparison.md#opt-02-preregistration)
 fixes three single-candidate rounds, four exposed development tasks and eight
 unseen confirmation tasks. `tool/improve.py optimize` previews the exact
