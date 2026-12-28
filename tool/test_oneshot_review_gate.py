@@ -261,9 +261,13 @@ def test_measured_experiment_and_review_repair_pass_gate_before_review(built_wor
     run = Turn()
     run.experiment = build.rrsi.plan(o(), "build", old, 3)
     run.author_calls = []
-    with patch.object(review, "begin", side_effect=AssertionError), patch("main.oneshot_publish.begin") as publish:
+    with patch.object(review, "begin", side_effect=AssertionError), patch("main.oneshot_publish.begin") as publish, \
+            patch.object(build, "judged", wraps=build.judged) as judge, \
+            patch.object(build, "junit", side_effect=AssertionError("duplicate suite")):
         build.checked(tree, run, spec(), report())()
         publish.assert_called_once_with("budget")
+        assert judge.call_count == 1 and judge.call_args.args[3] == [GATE]
+        assert not judge.call_args.kwargs.get("review")
     assert o()["stage"] == "measure" and o()["built_head"] == candidate and not o()["review_head"]
     assert list((oneshot_spec.store("budget").folder / "smoke" / "total").glob("*/made"))
     assert run.passed and run.checks["suite"] == "full"
@@ -280,6 +284,61 @@ def test_measured_experiment_and_review_repair_pass_gate_before_review(built_wor
     assert evaluation() == (2, "measure") and not o()["rrsi"].get("selected")
     oneshot_spec.saved("budget", oneshot={"reviews": [{"head": candidate, "verdict": "approve"}]})
     assert evaluation() == (3, "review") and o()["rrsi"]["selected"] == candidate
+
+
+def test_measure_first_checks_the_selector_and_requires_review_results_from_the_full_gate(built_world):  # noqa: F811
+    tree, _ = built_world
+    design = o()["design"]
+    for test in design["tests"]:
+        test["execution"] = "review" if test["test_name"] in QUICK else "full"
+    oneshot_spec.saved("budget", oneshot={"design": design})
+    write(tree, "test_budget.py", TESTS)
+    check(tree, told(review_command=QUICK))()
+    write(tree, "app.py", APP)
+    git(tree, "add", "app.py")
+    git(tree, "commit", "-m", "candidate")
+    current, final = spec(), report()
+    row = current["oneshot"]
+    row["models"] = {"build": {"model": "gpt-6", "effort": "high"}}
+    assert "Commit promptly" in build.build_text(current) and "Measure-First" in build.build_text(current)
+    row.update(fix="measure", built_head=row["tests_head"],
+               measures=[{"n": 1, "ts": 1, "mode": "auto", "status": "passed",
+                          "head": row["tests_head"], "owner": {"approve": False, "note": "incorrect total"}}])
+    assert build.triage.pending(current)
+    row["gate"] = GATE + " && package"
+    pins = row["review_cases"]
+    prior = ["C", "test_old", "old.py"]
+    row["slices"] = [{"id": "S1", "status": "merged", "cases": [prior], "review_cases": [prior]}]
+    with patch.object(build, "_run_build_gate", side_effect=AssertionError("ran before validation")), \
+            patch.object(build, "_offline_build", side_effect=AssertionError("duplicate review suite")):
+        row["measure_fails"] = 2
+        assert "oneshot-diagnosis" in build.built(tree, Turn(), current, final)
+        row["measure_fails"] = 0
+        row["review_runner"] = row["runner"]
+        assert "review_command" in build.built(tree, Turn(), current, final)
+        row["review_runner"] = QUICK
+        row["review_cases"] = []
+        assert "review_cases" in build.built(tree, Turn(), current, final)
+        row["review_cases"] = pins
+        row["slices"][0]["cases"] = []
+        assert "고정되지 않은" in build.built(tree, Turn(), current, final)
+        row["slices"][0]["cases"] = [prior]
+    verdict = {"ok": True, "head": build.head(tree)}
+    with patch.object(build, "_offline_build", side_effect=AssertionError("duplicate review suite")), \
+            patch.object(build, "_run_build_gate", return_value=(verdict, {}, (), "")) as gate, \
+            patch("main.oneshot_measure.serve_check", side_effect=AssertionError("accepted bad JUnit")):
+        for missing in (pins[0], prior):
+            rest = [(*p, "passed") for p in [*row["cases"], prior] if p != missing]
+            for statuses in ([], ["skipped"], ["passed", "passed"]):
+                verdict["gate_cases"] = rest + [(*missing, outcome) for outcome in statuses]
+                assert missing[1] in build.built(tree, Turn(), current, final)
+                assert gate.call_args.args[3] == row["gate"]
+    with patch.object(build, "_offline_build", return_value=("", [], "checked separately")), \
+            patch.object(build, "_run_build_gate", side_effect=AssertionError("ignored offline failure")):
+        with patch("main.oneshot_measure.planned", return_value={"episodes": []}):
+            assert build.built(tree, Turn(), current, final) == "checked separately"
+        row["gate"] = "another runner"
+        assert build.built(tree, Turn(), current, final) == "checked separately"
 
 
 def test_unmeasured_experiment_needs_independent_review_even_without_a_quick_runner(built_world):  # noqa: F811

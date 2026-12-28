@@ -903,6 +903,10 @@ def build_text(spec: dict) -> str:
     text = oneshot.prompt("build", kind).replace("{tests_head}", o["tests_head"]).replace("{gate}", o["gate"]) \
         .replace("{contract}", "\n".join(f"- `{f}`" for f in o["contract"])).replace("{tools}", tools_text(o)) \
         .replace("{needs}", oneshot_needs.told(spec))
+    if oneshot_harness.profile(o, "build")["tier"] == "frontier":
+        text += ("\n\nFix the root cause and run focused local regression tests for the affected behavior. "
+                 "Commit promptly once they pass and submit the required report. Leave the full suite, "
+                 "packaging, smoke and Measure-First runs to the server. Avoid repeated live exploration.")
     if o.get("revision") and o.get("later"):
         text += ("\nRecheck these deferred findings against the owner's current measurement. Features needed "
                  "to exercise the accepted outcomes in the development workbench belong to this build. "
@@ -912,7 +916,7 @@ def build_text(spec: dict) -> str:
         text += ("\n\nFor this review repair use focused local checks of the changed behaviour. "
                  "Describe what you actually checked in done-report. Do not launch the full suite or start measurement. ")
         if runner := o.get("review_runner"):
-            text += f"The server owns this quick check: `{runner}`. Do not duplicate it. "
+            text += f"The server verifies the review cases. Do not run `{runner}` yourself. "
         if oneshot_slice.verifying(spec):
             text += "The server runs the full gate, smoke and real measurement before final review. "
         else:
@@ -1519,9 +1523,12 @@ def diagnosis_fields(spec, final, path):
     if not triage.pending(spec):
         return {}
     o = spec["oneshot"]
-    value = oneshot_spec.blocks(final).get("oneshot-diagnosis")
+    blocks = oneshot_spec.blocks(final)
     anchor = repair_anchor(o, path)
-    return triage.check(spec, final, value, _real_changed(path, anchor), anchor=anchor)
+    touched = _real_changed(path, anchor)
+    if "oneshot-diagnosis" not in blocks and touched and not specs.asks(final) and not triage.requires_diagnosis(o):
+        return {}
+    return triage.check(spec, final, blocks.get("oneshot-diagnosis"), touched, anchor=anchor)
 
 
 def ambiguity(stage, final, spec, path, why):
@@ -2336,7 +2343,7 @@ def _build_save_extra(spec: dict, o: dict, verdict: dict, plan: dict) -> dict:
 
 
 def _offline_build(path: Path, run, spec: dict, plan: dict):
-    """Use the credential-free runner on the exact candidate, even without a preliminary reviewer."""
+    """Use the credential-free runner on the exact candidate for a separate review check."""
     o = spec["oneshot"]
     candidate = head(path)
     found = []
@@ -2418,14 +2425,32 @@ def built(path: Path, run, spec: dict, final: str) -> str:
                 return ProtocolWhy(repeat_why)
     # Static probes remain useful for slices without real episodes.
     preview = getattr(run, "experiment", None) or (o.get("fix") == "review" and o.get("review_runner"))
-    if preview and not verify and not answers and not diagnostic.required(spec) and not oneshot_harness.measure_first_enabled(spec, plan):
+    measure_first = oneshot_harness.measure_first_enabled(spec, plan)
+    if preview and not verify and not answers and not diagnostic.required(spec) and not measure_first:
         return _review_build(path, run, spec, plan, diagnosis, sent)
-    if why := _offline_build(path, run, spec, plan)[2]:
+    review_pins = []
+    if measure_first and o.get("review_runner") and not diagnostic.required(spec) and _matches_runner(gate, spec, path):
+        # Pinning already compared both runners' JUnit identities. Recheck the selector before any live calls.
+        quick = _runner_command(o, "review_runner")
+        if quick == o["runner"]:
+            return ProtocolWhy("review_command는 전체 명령과 분리한다")
+        exclusions.check(o, [run_as(quick.replace("{report}", REPORT), o, path)], "게이트 명령")
+        if why := selector_problem(spec, None, pinned=o["cases"]):
+            return why
+        review_pins = (o.get("review_cases") or []) + review_regression(spec)
+    elif why := _offline_build(path, run, spec, plan)[2]:
         return why
     verdict, gate_env, withheld_calls, why = _run_build_gate(path, run, spec, gate, plan, final, again_cls=sent.Again)
     if why:
         return why
-    if why := held(path, run, spec, verdict, lambda found: sent.ran(found, answers, o, path),
+
+    def check_cases(found):
+        # Review cases must pass exactly once, even if a full-only case could be deferred or excluded.
+        if review_pins and (problem := green(review_pins, found)):
+            return problem
+        return sent.ran(found, answers, o, path)
+
+    if why := held(path, run, spec, verdict, check_cases,
                    env_override=gate_env, skipped_calls=withheld_calls) \
             or oneshot_measure.serve_check(path, run, spec) or oneshot_smoke.smoked(path, run, spec) \
             or (recorded := sent.passed(path, o, answers)) \

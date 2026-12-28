@@ -47,6 +47,40 @@ def test_upstream_evidence_and_ambiguity(api, monkeypatch):  # noqa: F811
         triage.check(spec, "```choices\n" + json.dumps(choices).replace("parse", "unrelated") + "\n```", proof, [])
 
 
+def test_frontier_committed_repair_only_requires_diagnosis_when_stalled_or_ambiguous(api, monkeypatch):  # noqa: F811
+    _, folder, spec, plan = api
+    build = measure.oneshot_build
+    o = spec["oneshot"]
+    o.update(fix="measure", models={"build": {"model": "gpt-6", "effort": "high"}})
+    o["measures"][-1]["owner"] = {"approve": False}
+    rejected = {"scope": build.rrsi.scope(o, "build"), "verdict": "rejected"}
+    o["rrsi"] = {"history": [{**rejected, "scope": "another slice"}, rejected, {**rejected, "verdict": "blocked"}]}
+    (folder / "serve.log").write_text("broken input", encoding="utf-8")
+    monkeypatch.setattr(measure, "planned", lambda *a: plan)
+    monkeypatch.setattr(build, "repair_anchor", lambda o, path: "abc")
+    changed = ["parse/file.py"]
+    monkeypatch.setattr(build, "_real_changed", lambda path, anchor: changed)
+    final = fenced("done-report", [{"item": "R1", "pass": True, "evidence": "fixed parsing"}])
+    assert triage.pending(spec) and "block is optional" in triage.prompt(spec)
+    assert build.diagnosis_fields(spec, final, folder) == {}
+    assert "diagnosis" not in o["measures"][-1]
+    with pytest.raises(ValueError, match="ambiguous"):
+        build.diagnosis_fields(spec, final + fenced("oneshot-diagnosis", {"root_cause": "parse"}), folder)
+    with pytest.raises(ValueError, match="oneshot-diagnosis"):
+        build.diagnosis_fields(spec, fenced("choices", {"question": "원인?", "options": [
+            {"label": "parse"}, {"label": "summarize"}]}), folder)
+    for fields in ({"models": {}}, {"measure_fails": 2}, {"rrsi": {"history": [rejected, rejected]}},
+                   {"measures": [*o["measures"], {"owner": {"approve": False}, "head": "abc"}]},
+                   {"measures": [{**o["measures"][-1], "diagnosis": {"ambiguous": True}}]}):
+        strict = {**spec, "oneshot": {**o, **fields}}
+        assert "block is optional" not in triage.prompt(strict)
+        with pytest.raises(ValueError, match="oneshot-diagnosis"):
+            build.diagnosis_fields(strict, final, folder)
+    changed.clear()
+    with pytest.raises(ValueError, match="oneshot-diagnosis"):
+        build.diagnosis_fields(spec, final, folder)
+
+
 def test_newer_stage_evidence_and_ordered_checks(api):  # noqa: F811
     _, folder, spec, plan = api
     o = spec["oneshot"]

@@ -240,8 +240,8 @@ def review_regression(spec: dict) -> list:
     return oneshot_slice._union_cases(oneshot_slice.merged_parts(spec), "review_cases")
 
 
-def selector_problem(spec: dict, found: list, *, pinned=None) -> str:
-    """Check the offline selection before paying for a full run. Red TDD cases still count as run."""
+def selector_problem(spec: dict, found: list | None, *, pinned=None) -> str:
+    """Check the offline selection. With pinned metadata alone the full gate still owes the actual results."""
     tests = planned(spec)
     assigned = oneshot_slice.current(spec).get("tests") or []
     problems = sorted(set(assigned) - {t["id"] for t in tests})
@@ -257,10 +257,17 @@ def selector_problem(spec: dict, found: list, *, pinned=None) -> str:
         if t.get("execution") != "review":
             continue
         name = t["test_name"]
-        if not any(named(name, c[1]) for c in selected) or not any(named(name, c[1]) and c[3] != "skipped" for c in found):
+        if not any(named(name, c[1]) for c in selected) or (
+                found is not None and not any(named(name, c[1]) and c[3] != "skipped" for c in found)):
             problems.append(f"{t['id']} ({name})")
-    why = review_problem(spec, pinned, selected, found, initial=initial)
-    if why:
+    if found is None:
+        prior = review_regression(spec)
+        if not (selected or prior):
+            problems.append("리뷰용으로 고정한 검사가 없다")
+        merged = oneshot_slice._union_cases(oneshot_slice.merged_parts(spec))
+        if set(map(tuple, prior)) - set(map(tuple, merged)):
+            problems.append("전체 검사에 고정되지 않은 리뷰 검사입니다.")
+    elif why := review_problem(spec, pinned, selected, found, initial=initial):
         problems.append(why)
     return "오프라인 리뷰 검사 구성 오류 — " + " / ".join(problems) if problems else ""
 

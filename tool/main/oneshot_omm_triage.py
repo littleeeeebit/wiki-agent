@@ -6,18 +6,22 @@ import re
 from common.answer_blocks import question_block
 
 from . import oneshot_chapter_engine as engine
+from . import oneshot_harness
 from .oneshot_chapter_engine import outstanding as defects
 from .oneshot_refusal import ProtocolRefusal
 
 # Registered by the measurement service, which owns the plan and active lane.
 context_for = None
 
-INSTRUCTIONS = """
+UPSTREAM = """
 Inspect retained evidence upstream first. Compare the input and output at each boundary.
 Focus on the first faulty node and any shared or dependent code needed to fix the cause cleanly.
+"""
+
+DIAGNOSIS = """
 Stop checked_upstream at the first faulty boundary (omit nodes that depend on a "fault" node).
 List every committed changed path since the repair anchor (excluding hook/ignored metadata) in owns_touched.
-For an unattributed symptom return one fenced oneshot-diagnosis JSON block before done-report:
+Use one fenced oneshot-diagnosis JSON block before done-report when required.
 {"root_cause":"node-id","checked_upstream":[{"node":"node-id","evidence":"relative path and observation",
 "verdict":"ok or fault"}],"why":"Korean explanation of the boundary","owns_touched":["relative file"],"ambiguous":false}
 Cite an actual retained intermediate file or log by relative path for every check. Check dependencies first.
@@ -146,11 +150,36 @@ to list unrelated transitive ancestor nodes unless blaming `final-verify`. Keep 
 
 
 def _focused_mode(o: dict) -> bool:
-    from . import oneshot_harness
     if oneshot_harness.profile(o, "build")["tier"] == "frontier":
         return True
     last_brief = o.get("last_defect_brief")
     return isinstance(last_brief, dict) and isinstance(last_brief.get("brief"), dict)
+
+
+def requires_diagnosis(o: dict) -> bool:
+    """Keep structured evidence for stalled repairs, repeated rejections and unresolved ambiguity."""
+    from . import oneshot_rrsi
+
+    if oneshot_harness.profile(o, "build")["tier"] != "frontier":
+        return True
+    if (o.get("measure_fails") or 0) > 1:
+        return True
+    if any((row.get("diagnosis") or {}).get("ambiguous") for row in (latest(o), *defects(o))):
+        return True
+    votes = [r["owner"].get("approve") for r in o.get("measures") or [] if r.get("owner")]
+    # The prompt precedes the new trial. Use settled outcomes from this repair for both prompt and validation.
+    scope = oneshot_rrsi.scope(o, "build")
+    trials = [r["verdict"] for r in (o.get("rrsi") or {}).get("history", [])
+              if r.get("scope") == scope and r.get("verdict") in ("accepted", "rejected")]
+    return votes[-2:] == [False, False] or trials[-2:] == ["rejected", "rejected"]
+
+
+def instructions(o: dict) -> str:
+    rule = ("For an unattributed symptom, include oneshot-diagnosis." if requires_diagnosis(o) else
+            "For a committed repair, explain the cause and regression checks in done-report. "
+            "The separate oneshot-diagnosis block is optional. Include it if there are no changes since the "
+            "repair anchor or if you need to ask the owner about an ambiguous cause.")
+    return UPSTREAM + rule + DIAGNOSIS + (INSTRUCTIONS_FOCUSED if _focused_mode(o) else "")
 
 
 def prompt(spec):
@@ -158,8 +187,7 @@ def prompt(spec):
     if o.get("fix") != "measure" and not defects(o):
         return ""
     cases = [w["feedback"] for w in defects(o) if w.get("feedback")]
-    extra = INSTRUCTIONS_FOCUSED if _focused_mode(o) else ""
-    return pipeline_context(spec) + (json.dumps(cases, ensure_ascii=False) if cases else "") + INSTRUCTIONS + extra
+    return pipeline_context(spec) + (json.dumps(cases, ensure_ascii=False) if cases else "") + instructions(o)
 
 
 def _allowed_owners(node, rows):
