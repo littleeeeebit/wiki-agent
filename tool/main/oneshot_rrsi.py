@@ -45,9 +45,10 @@ def _told_key(word):
 def scope(o, stage):
     word = next((w for w in reversed(o.get("told") or [])
                  if not w.get("slice") or w["slice"] == o.get("active_slice")), None)
+    rev = o.get("revision")
     return digest([o.get("active_slice"), stage, o.get("design_head"), o.get("front_head"),
                    None if stage == "tests" else o.get("tests_head"), o.get("source_exclusions"),
-                   (o.get("revision") or {}).get("checkpoint"), _told_key(word)])[:20]
+                   rev.get("checkpoint") if isinstance(rev, dict) else rev, _told_key(word)])[:20]
 
 
 def _failed_hypotheses(findings):
@@ -186,12 +187,191 @@ def _failure_memory(history, best, rulings=None):
     return hotspots, pruned, post_best_rejects
 
 
+def _first_sentence(text: str, limit: int = 110) -> str:
+    clean = " ".join(str(text or "").split())
+    if not clean:
+        return ""
+    for sep in (". ", "다.", "\n"):
+        idx = clean.find(sep)
+        if 8 <= idx <= limit:
+            return clean[:idx + (1 if sep == "다." else 0)].strip()
+    return clean[:limit].rstrip()
+
+
+def _resolved_invariants(o: dict, active_areas: set[str], forbidden_heads: set[str] | None = None) -> list[dict]:
+    """Block A: compact 1-line summaries of settled invariants (strictly disjoint from active/forbidden paths)."""
+    out: list[dict] = []
+    seen_areas: set[str] = set()
+    seen_heads: set[str] = set()
+    blocked_heads = forbidden_heads or set()
+    for area_key, r in (o.get("rulings") or {}).items():
+        if not isinstance(r, dict) or r.get("by") not in ("arbiter", "owner"):
+            continue
+        area_name = str(r.get("area") or area_key).strip()
+        if not area_name or area_name in active_areas or area_key in active_areas or area_name in seen_areas:
+            continue
+        seen_areas.add(area_name)
+        keep = _first_sentence(r.get("note") or "", limit=110) or f"Preserve settled `{area_name}` contract"
+        out.append({"area": area_name, "status": "resolved", "keep": keep})
+        if len(out) >= 6:
+            return out
+    # Also surface up to 3 recently verified (level >= 2) milestone commits so settled wins aren't regressed.
+    cur_scope = scope(o, "build")
+    for trial in reversed((o.get("rrsi") or {}).get("history") or ()):
+        if not isinstance(trial, dict) or trial.get("verdict") != "accepted":
+            continue
+        lvl = int((trial.get("evaluation") or {}).get("level") or 0)
+        head = str(trial.get("head") or "")[:10]
+        summary = _first_sentence(trial.get("summary") or "", limit=110)
+        if lvl < 2 or not head or not summary or head in seen_heads or head in blocked_heads:
+            continue
+        if trial.get("scope") == cur_scope:
+            continue
+        seen_heads.add(head)
+        out.append({"head": head, "level": lvl, "status": "resolved", "keep": summary})
+        if len(out) >= 6 or len(seen_heads) >= 3:
+            break
+    return out
+
+
+def _persist_forbidden(state: dict, rejected_trial: dict, rulings: dict | None = None) -> list[dict]:
+    """Persist dead-end patterns across cycles so pruned paths never sneak back in on a new scope."""
+    existing = [dict(x) for x in (state.get("forbidden_paths") or ()) if isinstance(x, dict)]
+    by_sig: dict[tuple[str, str, str], dict] = {}
+    order: list[tuple[str, str, str]] = []
+    for item in existing:
+        sig = (str(item.get("file") or ""), str(item.get("area") or ""), str(item.get("failed_because") or "")[:60])
+        if any(sig) and sig not in by_sig:
+            by_sig[sig] = item
+            order.append(sig)
+
+    arbiter_areas = {
+        a for a, r in (rulings or {}).items()
+        if isinstance(r, dict) and r.get("by") == "arbiter"
+    }
+    patch_sig = str((rejected_trial.get("audit") or {}).get("patch_sig") or rejected_trial.get("patch_sig") or "")
+    head = str(rejected_trial.get("head") or "")[:10]
+    tried = str(rejected_trial.get("summary") or "")[:100]
+    hyps = [h for h in (rejected_trial.get("failed_hypotheses") or ()) if isinstance(h, dict)]
+    if not hyps and patch_sig:
+        touched = list((rejected_trial.get("audit") or {}).get("touched_files") or ())
+        hyps = [{
+            "file": touched[0] if touched else "",
+            "area": str(rejected_trial.get("stage") or "build"),
+            "why": (tried or "rejected patch")[:140],
+        }]
+    for h in hyps:
+        f = str(h.get("file") or "")
+        area = str(h.get("area") or "")
+        why = str(h.get("why") or "")
+        sig = (f, area, why[:60])
+        if not any(sig):
+            continue
+        entry = by_sig.get(sig)
+        if entry is None:
+            entry = {
+                "reason": "superseded_by_arbiter" if area in arbiter_areas else "repeated_failure",
+                "count": 0,
+                **({"file": f} if f else {}),
+                **({"area": area} if area else {}),
+                "rejected_heads": [],
+                "patch_sigs": [],
+                **({"tried": tried} if tried else {}),
+                **({"failed_because": why} if why else {}),
+                "rule": "NEVER repeat this dead-end path",
+            }
+            by_sig[sig] = entry
+            order.append(sig)
+        entry["count"] = int(entry.get("count") or 0) + 1
+        if area in arbiter_areas:
+            entry["reason"] = "superseded_by_arbiter"
+        if tried:
+            entry["tried"] = tried
+        heads = list(entry.get("rejected_heads") or [])
+        if head and head not in heads:
+            heads.append(head)
+        entry["rejected_heads"] = heads[-4:]
+        sigs = list(entry.get("patch_sigs") or [])
+        if patch_sig and patch_sig not in sigs:
+            sigs.append(patch_sig)
+        entry["patch_sigs"] = sigs[-4:]
+
+    # Keep only genuinely dead-end entries (arbiter-superseded, repeated >= 2x, or holding a rejected patch_sig).
+    kept = []
+    for sig in order:
+        item = by_sig[sig]
+        if item.get("reason") == "superseded_by_arbiter" or int(item.get("count") or 0) >= 2 or item.get("patch_sigs"):
+            kept.append(item)
+    return kept[-12:]
+
+
+def _forbidden_paths_block(o: dict, pruned_current: list[dict], exclude_heads: set[str] | None = None) -> list[dict]:
+    """Block B: strictly separate non-overlapping list of dead-end paths (current pruned + persisted cross-cycle)."""
+    out: list[dict] = []
+    seen: set[tuple[str, str, str]] = set()
+    protected = exclude_heads or set()
+    for p in pruned_current[:4]:
+        heads = [h for h in (p.get("rejected_heads") or []) if h not in protected]
+        if p.get("rejected_heads") and not heads:
+            continue
+        sig = (str(p.get("file") or ""), str(p.get("area") or ""), str(p.get("failed_because") or "")[:60])
+        seen.add(sig)
+        entry = {k: v for k, v in p.items() if k != "patch_sigs"}
+        if "rejected_heads" in entry:
+            entry["rejected_heads"] = heads
+        out.append(entry)
+    for item in reversed((o.get("rrsi") or {}).get("forbidden_paths") or ()):
+        if not isinstance(item, dict):
+            continue
+        heads = [h for h in (item.get("rejected_heads") or []) if h not in protected]
+        if item.get("rejected_heads") and not heads:
+            continue
+        sig = (str(item.get("file") or ""), str(item.get("area") or ""), str(item.get("failed_because") or "")[:60])
+        if sig in seen or not any(sig):
+            continue
+        seen.add(sig)
+        out.append({
+            "id": f"F{len(out) + 1}",
+            "reason": item.get("reason") or "persisted_dead_end",
+            "count": int(item.get("count") or 1),
+            **({"file": item["file"]} if item.get("file") else {}),
+            **({"area": item["area"]} if item.get("area") else {}),
+            "rejected_heads": heads[-3:],
+            **({"tried": item["tried"]} if item.get("tried") else {}),
+            **({"failed_because": item["failed_because"]} if item.get("failed_because") else {}),
+            "rule": "NEVER repeat this dead-end path",
+        })
+        if len(out) >= 6:
+            break
+    return out
+
+
+def _blocks_disjoint(resolved_invariants: list[dict], forbidden_paths: list[dict],
+                     active_pruned: list[dict], arbiter_rules: list[dict] | None = None) -> bool:
+    """Verify strict separation between Block A (resolved_invariants) and Block B (forbidden_paths / active)."""
+    res_heads = {r["head"] for r in resolved_invariants if r.get("head")}
+    forb_heads = {h for f in forbidden_paths for h in (f.get("rejected_heads") or ())}
+    if res_heads & forb_heads:
+        return False
+    res_areas = {r["area"] for r in resolved_invariants if r.get("area")}
+    active_pruned_areas = {p["area"] for p in active_pruned if p.get("area")}
+    active_arbiter_areas = {a["area"] for a in (arbiter_rules or ()) if a.get("area")}
+    if res_areas & (active_pruned_areas | active_arbiter_areas):
+        return False
+    if any(r.get("status") != "resolved" for r in resolved_invariants):
+        return False
+    if any(f.get("status") == "resolved" for f in forbidden_paths):
+        return False
+    return True
+
+
 def check_pruned_repeat(o: dict, patch_sig: str, touched_files: list[str], head: str = "") -> str:
-    """Block exact/oscillating re-application of an already rejected patch before paying for review/gate."""
+    """Block exact/oscillating re-application of any rejected patch in this scope OR persisted forbidden_paths."""
     if not patch_sig:
         return ""
     key = scope(o, "build")
-    history = [r for r in (o.get("rrsi") or {}).get("history", []) if r.get("scope") == key]
+    rrsi_state = o.get("rrsi") or {}
+    history = [r for r in rrsi_state.get("history", []) if r.get("scope") == key]
     for r in reversed(history):
         if r.get("verdict") != "rejected":
             continue
@@ -205,31 +385,43 @@ def check_pruned_repeat(o: dict, patch_sig: str, touched_files: list[str], head:
             f"`{str(r.get('head') or '')[:12]}` ({why})와 동일합니다. "
             "폐기된 패치를 되풀이하지 말고 상류 원인이나 다른 구조로 전환하세요."
         )
+    # Cross-cycle enforcement: also block persisted forbidden_paths from earlier scopes!
+    for item in reversed(rrsi_state.get("forbidden_paths") or ()):
+        if not isinstance(item, dict):
+            continue
+        sigs = item.get("patch_sigs") or ()
+        heads = item.get("rejected_heads") or ()
+        if patch_sig in sigs and (not head or head[:10] not in heads):
+            prior_head = heads[-1] if heads else "이전 시도"
+            why = item.get("failed_because") or item.get("tried") or "영구 가지치기된 막다른 길"
+            return (
+                f"RRSI 가지치기 위반(교차 사이클 금지 경로): 커밋 `{head[:12]}` 의 변경 지문(`{patch_sig}`)이 "
+                f"이미 폐기된 금지 경로 `{prior_head}` ({why})와 동일합니다. "
+                "가서는 안 되는 길을 되풀이하지 말고 다른 구조로 해결하세요."
+            )
     return ""
 
 
 def review_pruned_text(o: dict) -> str:
-    """Compact JSON of currently pruned patterns for the independent reviewer."""
+    """Compact JSON of forbidden/pruned paths for the independent reviewer."""
     key = scope(o, "build")
     history = [r for r in (o.get("rrsi") or {}).get("history", []) if r.get("scope") == key and r.get("evaluation")]
-    if not history:
-        return ""
     previous = [r for r in history if r["verdict"] == "accepted"]
     best = max(previous, key=lambda r: (r["evaluation"]["level"], -r.get("round", 0)), default=None)
-    _, pruned, _ = _failure_memory(history, best, o.get("rulings"))
-    if not pruned:
+    _, pruned, _ = _failure_memory(history, best, o.get("rulings")) if history else ([], [], 0)
+    forbidden = _forbidden_paths_block(o, pruned)
+    if not forbidden:
         return ""
-    compact = [{k: v for k, v in p.items() if k != "patch_sigs"} for p in pruned]
     return (
-        "\nPreviously pruned approaches for this scope (if HEAD merely repeats one of these rejected patterns "
-        "without resolving the structural cause, refuse immediately as P1 citing its pruned id):\n```json\n"
-        + json.dumps(compact, ensure_ascii=False, separators=(",", ":"))
+        "\nForbidden/pruned dead-end paths (if HEAD merely repeats one of these rejected patterns "
+        "without resolving the structural cause, refuse immediately as P1 citing its id):\n```json\n"
+        + json.dumps(forbidden, ensure_ascii=False, separators=(",", ":"))
         + "\n```\n"
     )
 
 
 def telemetry(o: dict, stage: str = "build") -> dict:
-    """Inspectable RRSI execution, pruning, and recurrence telemetry for verification."""
+    """Inspectable RRSI execution, two-block memory separation, pruning, and recurrence telemetry."""
     all_hist = list((o.get("rrsi") or {}).get("history") or [])
     key = scope(o, stage)
     scoped = [r for r in all_hist if r.get("scope") == key]
@@ -237,6 +429,19 @@ def telemetry(o: dict, stage: str = "build") -> dict:
     previous = [r for r in evaluated if r.get("verdict") == "accepted"]
     best = max(previous, key=lambda r: (r["evaluation"]["level"], -r.get("round", 0)), default=None)
     hotspots, pruned, _ = _failure_memory(evaluated, best, o.get("rulings"))
+    active_areas = {p["area"] for p in pruned if p.get("area")}
+    if o.get("fix") == "review" and o.get("reviews"):
+        from . import oneshot_review
+        active_areas |= {
+            oneshot_review.area_of(f) for f in oneshot_review.blocking(o["reviews"][-1], o)
+            if oneshot_review.area_of(f)
+        }
+    incumbent_heads = {str(best["head"])[:10]} if best and best.get("head") else set()
+    forbidden = _forbidden_paths_block(o, pruned, exclude_heads=incumbent_heads)
+    forb_heads = {h for f in forbidden for h in (f.get("rejected_heads") or ())}
+    resolved_inv = _resolved_invariants(o, active_areas, forbidden_heads=forb_heads)
+    persisted_forbidden = list((o.get("rrsi") or {}).get("forbidden_paths") or ())
+    disjoint = _blocks_disjoint(resolved_inv, forbidden, pruned)
     activated = sum(1 for r in scoped if (r.get("audit") or {}).get("injected"))
     blocked_repeats = sum(1 for r in scoped if (r.get("audit") or {}).get("pruned_repeated"))
     seen_sigs = set()
@@ -256,6 +461,10 @@ def telemetry(o: dict, stage: str = "build") -> dict:
         "scope_trials": len(scoped),
         "activated_trials": activated,
         "active_pruned": [{k: v for k, v in p.items() if k != "patch_sigs"} for p in pruned],
+        "resolved_invariants": resolved_inv,
+        "forbidden_paths": forbidden,
+        "persisted_forbidden_count": len(persisted_forbidden),
+        "block_disjoint": disjoint,
         "active_hotspots": hotspots,
         "blocked_repeats": blocked_repeats,
         "unblocked_patch_repeats": unblocked_repeats,
@@ -448,6 +657,11 @@ def context(o, decision):
             rule["action"] = "prune_failed_patches_and_apply_structural_rule"
         if len(rule) > 2:
             arbiter_rules.append(rule)
+    incumbent_heads = {str(decision["incumbent"])[:10]} if decision.get("incumbent") else set()
+    forbidden_paths = _forbidden_paths_block(o, decision.get("pruned_hypotheses") or [], exclude_heads=incumbent_heads)
+    forb_heads = {h for f in forbidden_paths for h in (f.get("rejected_heads") or ())}
+    resolved_invariants = _resolved_invariants(o, active_areas | {r["area"] for r in arbiter_rules},
+                                               forbidden_heads=forb_heads)
     mode = decision.get("mode") or ("shift" if (decision.get("hotspots") or decision.get("incumbent_stalled"))
                                     else ("explore" if decision.get("explore") else "exploit"))
     payload = {
@@ -467,8 +681,14 @@ def context(o, decision):
             **({"evidence": decision["incumbent_evidence"]} if decision.get("incumbent_evidence") else {}),
             "action": "compare_and_discard_regressive_edits" if decision.get("incumbent_stalled") else "compare_against_verified",
         }
-    if pruned_hyps := decision.get("pruned_hypotheses"):
-        payload["pruned"] = [{k: v for k, v in p.items() if k != "patch_sigs"} for p in pruned_hyps[:4]]
+    # Strictly non-overlapping memory blocks:
+    # 1. `resolved_invariants`: settled contracts to preserve (compact 1-liners, zero bloat)
+    # 2. `forbidden_paths`: dead-end paths & pruned patches that must NEVER be repeated (persisted across cycles)
+    # 3. `arbiter_rules`: active unresolved area checks/alternatives only
+    if resolved_invariants:
+        payload["resolved_invariants"] = resolved_invariants
+    if forbidden_paths:
+        payload["forbidden_paths"] = forbidden_paths
     if hotspots := decision.get("hotspots"):
         payload["hotspots"] = hotspots[:3]
     if decision.get("prune"):
@@ -480,7 +700,9 @@ def context(o, decision):
     block = json.dumps(payload, ensure_ascii=False, separators=(",", ":"))
     return (
         "\n```rrsi-context\n" + block + "\n```\n"
-        "Follow `rrsi-context`: obey `method_rule`, `budget`, and `targets`; NEVER repeat any item in `pruned`; "
+        "Follow `rrsi-context`: obey `method_rule`, `budget`, and `targets`; "
+        "preserve every `resolved_invariants` contract without regressing it; "
+        "NEVER repeat any dead-end path in `forbidden_paths`; "
         "if `hotspots` is present, stop patching the same function and shift upstream or replace the mechanism cleanly; "
         "do not invent unrelated refactors. " + integrity
         + "Use focused reads, reuse known evidence for unchanged files, and never repeat verified calls.\n\n"
@@ -555,7 +777,11 @@ def complete(o, run, done, seconds):
             "issue": digest(oneshot_gate_failure.escalation_key(str(why)))[:12] if why else "",
             "evaluation": {"level": level, "evidence": stage, "failed": failed_eval} if decided else None,
             "gain": level - (previous["evaluation"]["level"] if previous else 0)}
-    return {"rrsi": {**state, "history": [*state.get("history", []), item]}}
+    new_state = {**state, "history": [*state.get("history", []), item]}
+    scoped_after = [r for r in new_state["history"] if r.get("scope") == decision["scope"] and r.get("evaluation")]
+    if result == "rejected" and (gate_hyps or audit.get("patch_sig")) and not _improved(scoped_after):
+        new_state["forbidden_paths"] = _persist_forbidden(new_state, item, o.get("rulings"))
+    return {"rrsi": new_state}
 
 def update(spec, fields):
     """Enrich the same candidate with downstream evidence, inside the existing atomic save."""
@@ -581,7 +807,10 @@ def update(spec, fields):
             history[-1] = {**trial, "scope": key, "verdict": "rejected", "issue": issue,
                            **({"failed_hypotheses": hyps} if hyps else {}),
                            "evaluation": {"level": 0, "evidence": "review", "failed": failed}}
-            return {"rrsi": {**state, "history": history, "selected": ""}}
+            scoped_after = [r for r in history if r.get("scope") == key and r.get("evaluation")]
+            forbidden = (_persist_forbidden(state, history[-1], fields.get("rulings") or o.get("rulings"))
+                         if not _improved(scoped_after) else state.get("forbidden_paths") or [])
+            return {"rrsi": {**state, "history": history, "forbidden_paths": forbidden, "selected": ""}}
         return {}
     if not head:
         return {}
@@ -650,7 +879,11 @@ def update(spec, fields):
     item["gain"] = result["level"] - next((r["evaluation"]["level"] for r in reversed(history[:index])
                                             if r["scope"] == key and r.get("evaluation")), 0)
     history[index] = item
-    return {"rrsi": {**state, "history": history}}
+    new_state = {**state, "history": history}
+    scoped_after = [r for r in history[:index + 1] if r.get("scope") == key and r.get("evaluation")]
+    if item.get("verdict") == "rejected" and not _improved(scoped_after):
+        new_state["forbidden_paths"] = _persist_forbidden(new_state, item, fields.get("rulings") or o.get("rulings"))
+    return {"rrsi": new_state}
 
 
 def release_problem(spec, row):

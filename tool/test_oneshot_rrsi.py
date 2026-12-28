@@ -257,10 +257,10 @@ def test_rrsi_scope_survives_diagnosis_annotation_and_records_hypothesis_memory_
     # Context emits compact machine-readable JSON schema (easy even for lightweight models).
     block = _parse_rrsi_block(search.context(o, next_dec))
     assert block["schema"] == "rrsi-context/2" and block["mode"] == "shift"
-    assert [p["id"] for p in block["pruned"]] == ["P1", "P2"]
-    assert block["pruned"][0]["tried"] == "Split OR tokens on middle dot"
-    assert block["pruned"][1]["tried"] == "Add regex stopword list"
-    assert "patch_sigs" not in block["pruned"][0]
+    assert [p["id"] for p in block["forbidden_paths"]] == ["P1", "P2"]
+    assert block["forbidden_paths"][0]["tried"] == "Split OR tokens on middle dot"
+    assert block["forbidden_paths"][1]["tried"] == "Add regex stopword list"
+    assert "patch_sigs" not in block["forbidden_paths"][0]
     assert block["hotspots"][0]["file"] == "core/HybridDeepSearchEngine.kt"
     assert block["incumbent"]["head"] == "good0"
 
@@ -269,7 +269,7 @@ def test_rrsi_scope_survives_diagnosis_annotation_and_records_hypothesis_memory_
     assert "RRSI 가지치기 위반" in repeat_err and "sig_bad_1" in repeat_err and "bad1" in repeat_err
     assert search.check_pruned_repeat(o, "sig_fresh_new", ["core/HybridDeepSearchEngine.kt"], "bad3") == ""
 
-    # Reviewer also receives the compact pruned list.
+    # Reviewer also receives the compact forbidden/pruned list.
     rev_pruned = search.review_pruned_text(o)
     assert '"id":"P1"' in rev_pruned and '"id":"P2"' in rev_pruned
 
@@ -278,6 +278,7 @@ def test_rrsi_scope_survives_diagnosis_annotation_and_records_hypothesis_memory_
     assert tel["schema"] == "rrsi-context/2"
     assert tel["activated_trials"] == tel["scope_trials"] == 3
     assert len(tel["active_pruned"]) == 2 and tel["unblocked_patch_repeats"] == 0
+    assert tel["block_disjoint"] is True
     assert tel["level_trajectory"] == [1, 0, 0]
 
 
@@ -399,7 +400,8 @@ def test_rrsi_context_scopes_arbiter_rules_to_active_areas_and_caps_length():
     assert len(block["arbiter_rules"][0]["alternatives"][0]) <= 180
 
     # A brand-new post-measurement owner defect turn with no active refusal/pruned areas
-    # must NOT be bloated with stale pre-measurement arbiter_rules.
+    # must NOT be bloated with stale pre-measurement arbiter_rules; settled contracts move to
+    # compact 1-line `resolved_invariants`, strictly disjoint from `arbiter_rules` and `forbidden_paths`.
     fresh = {
         "tests_head": "pins",
         "fix": "measure",
@@ -409,4 +411,83 @@ def test_rrsi_context_scopes_arbiter_rules_to_active_areas_and_caps_length():
     fresh_dec = search.plan(fresh, "build", "h3", 3)
     fresh_block = _parse_rrsi_block(search.context(fresh, fresh_dec))
     assert "arbiter_rules" not in fresh_block
-    assert len(search.context(fresh, fresh_dec).encode("utf-8")) < 900
+    assert {r["area"] for r in fresh_block["resolved_invariants"]} == {"stale area", "active area"}
+    assert all(r["status"] == "resolved" for r in fresh_block["resolved_invariants"])
+    assert len(search.context(fresh, fresh_dec).encode("utf-8")) < 1200
+
+
+def test_two_block_disjoint_memory_separates_resolved_invariants_and_cross_cycle_forbidden_paths():
+    # Cycle 1: an approach fails and is pruned into cross-cycle `forbidden_paths`, then a verified
+    # milestone passes measurement (level=2) and an arbiter ruling settles the contract.
+    o = {
+        "tests_head": "pins",
+        "told": [{"ts": 100, "text": "Fix topic filter", "defect": True}],
+        "rulings": {
+            "nonfiction-prose": {
+                "area": "nonfiction-prose",
+                "by": "arbiter",
+                "arbiter_round": 1,
+                "note": "Keep sentence-bounded token checks without regex blacklists. Extra details omitted.",
+            },
+            "active-defect-area": {
+                "area": "active-defect-area",
+                "by": "arbiter",
+                "arbiter_round": 2,
+                "verification": ["Must pass timeout recovery test"],
+            },
+        },
+    }
+    dec1 = search.plan(o, "build", "base0", 3)
+    o.update(inflight={"experiment": dec1}, review_head="dead1")
+    run1 = SimpleNamespace(passed=True, author_calls=[], trial_head="dead1",
+                           trial_summary="Add regex blacklist", patch_sig="sig_dead_regex",
+                           touched_files=["core/Filter.kt"], checks={}, halt=threading.Event(), stop_detail="")
+    o.update(search.complete(o, run1, {"meta": {"tokens": {"in": 50, "out": 5}}}, 1.0))
+    o.update(search.update({"oneshot": o}, {"reviews": [{
+        "head": "dead1", "verdict": "refuse",
+        "findings": [{"severity": "P1", "area": "nonfiction-prose", "location": "core/Filter.kt:10",
+                      "reason": "Regex blacklist dropped valid nonfiction", "breaks": ["R16"]}],
+    }]}))
+    # Winning milestone passes gate + measurement (level=2).
+    o.update(review_head=None)
+    dec2 = search.plan(o, "build", "dead1", 3)
+    o.update(inflight={"experiment": dec2}, built_head="win2")
+    run2 = SimpleNamespace(passed=True, author_calls=[], trial_head="win2",
+                           trial_summary="Sentence-bounded token checks", patch_sig="sig_win_2",
+                           touched_files=["core/Filter.kt"], checks={}, halt=threading.Event(), stop_detail="")
+    o.update(search.complete(o, run2, {"meta": {"tokens": {"in": 60, "out": 5}}}, 1.0))
+    o.update(search.update({"oneshot": o}, {"measures": [{
+        "n": 10, "head": "win2", "status": "passed", "tests_head": "pins",
+        "metrics": [{"id": "m1", "ok": True}],
+    }]}))
+
+    # Cycle 2: a brand-new owner defect shifts `scope`, while `active-defect-area` is currently under review.
+    o["told"].append({"ts": 200, "text": "Fix Chaekbada timeout", "defect": True})
+    o.update(fix="review", reviews=[{"verdict": "refuse", "head": "h3", "findings": [
+        {"severity": "P1", "area": "active-defect-area", "location": "core/Relay.kt:20",
+         "reason": "Timeout aborts all portals", "breaks": ["R6"]}
+    ]}])
+    dec3 = search.plan(o, "build", "win2", 3)
+    block = _parse_rrsi_block(search.context(o, dec3))
+
+    # Block A (`resolved_invariants`) holds settled contracts + level>=2 milestone, NEVER active areas.
+    res_areas = {r["area"] for r in block["resolved_invariants"] if r.get("area")}
+    res_heads = {r["head"] for r in block["resolved_invariants"] if r.get("head")}
+    assert "nonfiction-prose" in res_areas and "active-defect-area" not in res_areas
+    assert "win2" in res_heads and "dead1" not in res_heads
+
+    # Block B (`forbidden_paths`) persists cross-cycle dead-ends, NEVER overlapping resolved heads.
+    forb_heads = {h for f in block["forbidden_paths"] for h in (f.get("rejected_heads") or ())}
+    assert "dead1" in forb_heads and not (res_heads & forb_heads)
+
+    # Cross-cycle repeat guard mechanically blocks re-applying `sig_dead_regex` even in the new scope!
+    cross_err = search.check_pruned_repeat(o, "sig_dead_regex", ["core/Filter.kt"], "bad_repeat_cycle2")
+    assert "교차 사이클 금지 경로" in cross_err and "sig_dead_regex" in cross_err
+    assert search.check_pruned_repeat(o, "sig_brand_new", ["core/Relay.kt"], "ok_cycle2") == ""
+
+    # Telemetry reports real computed `block_disjoint=True` and exposes both blocks.
+    tel = search.telemetry(o)
+    assert tel["block_disjoint"] is True
+    assert tel["persisted_forbidden_count"] >= 1
+    assert any(r.get("head") == "win2" for r in tel["resolved_invariants"])
+    assert any("dead1" in (f.get("rejected_heads") or ()) for f in tel["forbidden_paths"])
