@@ -103,6 +103,12 @@ files required independent improvement by both models in opt-03. The
 controller could only propose the exact selections. It made no proposal
 and left the catalog unchanged.
 
+The [successor proposal](eval/model-overlay-successor-proposal.md) is an
+offline assessment under revision 10. It registers no campaign and changes
+no runtime boundary, telemetry or shipping text. Implementation requires
+the owner's design decision and a revised specification. Any inference
+then requires separate approval of the exact spending preview.
+
 ### Evaluation inputs
 
 `tool/eval-inputs.toml` records the 79 original paths, consumers, lengths,

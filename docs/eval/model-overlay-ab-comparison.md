@@ -234,6 +234,13 @@ The approved invocation below is historical. The cohort cannot restart.
 python tool/improve.py --repo . --scope hub --name opt-03 optimize --config eval/model-overlays/opt-03/campaign.json --approve d5f1563bd400020e22ad83f53a042e1352feda934b8d0a6821852b5b91766a38
 ```
 
+## Successor proposal awaiting a design decision
+
+Revision 10 authorizes the [offline assessment](model-overlay-successor-proposal.md)
+only. The proposed independent campaign has no implementation or spending
+approval and has made no calls. D20 remains unmet. The [production profiles](#production-profiles)
+and all closed results remain unchanged.
+
 ## Opt-02 results
 
 Opt-02 closed on a native host fault during Sol confirmation. Neither

@@ -67,10 +67,12 @@ recover missing usage.
 
 ## Independent opt-03 design
 
-Revision 9 retains the gate, migration, packaging, telemetry, historical
-reconstruction, statistics and every closed result. Only opt-03 can
-qualify for the joint source update under D19 and D20. No observation,
-remaining balance or execution receipt carries forward.
+Revision 9 retained the gate, migration, packaging, telemetry, historical
+reconstruction, statistics and every closed result. Under that revision
+only opt-03 could qualify for the joint source update under D19 and D20.
+No observation, remaining balance or execution receipt carries forward.
+The [successor proposal](model-overlay-successor-proposal.md) has separate
+approval requirements.
 
 ### Bound the change to the existing runner
 

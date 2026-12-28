@@ -135,8 +135,15 @@ The owner selected [all ten profiles](eval/model-overlay-ab-comparison.md#produc
 for ordinary sessions. Production uses the matching registered text even
 when a measurement is unfavorable, incomplete or absent. Only the isolated
 comparator explicitly supplies an empty treatment for a registered model.
-The controller never edits production prompts. Revision 9 permits a source
+The controller never edits production prompts. Revision 9 permitted a source
 update only for the two confirmed opt-03 selections together.
+
+Revision 10 authorizes only the [offline successor proposal](eval/model-overlay-successor-proposal.md).
+The owner must approve the design and a later specification must authorize
+implementation. Inference needs separate approval of the completed spending
+preview and its exact digest. All closed campaigns stay closed. D20 remains
+unmet until Sol and Terra each improve under D19 in a complete independent
+confirmation and both shipping texts match their frozen selections.
 
 ### Closed opt-03 optimization and confirmation
 
