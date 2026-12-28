@@ -432,6 +432,22 @@ def test_direct_verdict_requires_current_complete_evidence_and_no_live_owner_act
     assert measure.next_step({**state, "measure_restart_after": 1}, plan) != "decide"
 
 
+def test_direct_verdict_for_silent_text_only_plan_requires_no_actual_media(plan_only):
+    tree, plan, s = plan_only
+    plan = measure.checked({**plan, "clips": True, "listen": {"silent": "글만 출력한다"},
+                            "watch": {"no_video": "영상이 없다"}}, s, tree)
+    run = {"n": 1, "head": "h", "mode": "auto", "status": "passed", "clips": [],
+           "episodes": [{"id": "total", "ok": True}], "metrics": [{"id": "total_ok", "ok": True}]}
+    state = {"built_head": "h", "measures": [run]}
+    assert measure.next_step(state, plan) == "decide"
+    for key, output in (("listen", "listen/audio.mp3"), ("watch", "watch/video.mp4")):
+        assert measure.next_step(state, {**plan, key: {"output": output}}) == "owner"
+        other = {k: v for k, v in plan.items() if k != key}
+        assert measure.next_step(state, other) == "owner"
+        assert measure.next_step(state, {**other, "clips": False}) == "decide"
+    assert measure.next_step({**state, "measures": [{**run, "clips": ["audio.wav"]}]}, plan) == "owner"
+
+
 def test_review_repair_requires_a_fresh_auto_pass_but_no_second_owner_round(at_measure):
     from main import oneshot_review
     tree, _ = at_measure

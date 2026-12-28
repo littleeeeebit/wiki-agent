@@ -404,7 +404,12 @@ SCRIPT_LOG = "oneshot-script-{}.log"   # an episode's measuring-script output in
 
 def automated_pass(plan, run):
     """Require complete, successful evidence for the committed plan before offering a verdict without a live run."""
-    if not plan or any(plan.get(k) for k in ("during", "clips", "watch", "listen")):
+    from . import oneshot_ear, oneshot_watch
+
+    if not plan or plan.get("during") or oneshot_ear.hears(plan) or oneshot_watch.watches(plan):
+        return False
+    # With clips enabled, the plan must explicitly declare both silent and no_video.
+    if plan.get("clips") and not (plan.get("listen") and plan.get("watch")):
         return False
     if any(run.get(k) for k in ("owner", "manual", "partial", "clips", "episode", "violations", "error", "input_error", "code")):
         return False
