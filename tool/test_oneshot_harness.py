@@ -385,5 +385,41 @@ def test_frontier_told_trims_stale_retold_history_while_preserving_active_defect
     assert len(p_front) < len(p_comp) / 2
 
 
+def test_inject_skips_hub_chat_rules_during_managed_oneshot_roles(tmp_path):
+    import os
+    import subprocess
+    import sys
+
+    root = tmp_path
+    wiki, project = root / "wiki", root / "project"
+    (wiki / "operator").mkdir(parents=True)
+    (wiki / "operator" / "chat-rule.md").write_text(
+        "---\nscope: operator\nseverity: contract\ntriggers: [\"oneshotprobe\"]\n---\n# Chat Rule\n규칙. 채팅 전용\n",
+        encoding="utf-8",
+    )
+    (project / ".wiki" / "decisions").mkdir(parents=True)
+    (project / ".wiki" / "decisions" / "2026-01-01-d1.md").write_text(
+        "---\nscope: project\nseverity: contract\ntriggers: [\"oneshotprobe\"]\n---\n# Project Decision\n왜. 프로젝트 규칙\n",
+        encoding="utf-8",
+    )
+    tool_dir = tmp_path.parent  # unused
+    _ = tool_dir
+    script = str(oneshot_build.ROOT / "tool" / "inject.py")
+    base_env = {**os.environ, "WIKI_ROOT": str(wiki), "TRANSLATE_ENV": str(root / "no.env"),
+                "TRANSLATE_CACHE": str(root / "cache.sqlite3")}
+    # Managed OneShot role: keeps project `.wiki/` decision, skips hub `operator/*` chat bloat.
+    res_managed = subprocess.run(
+        [sys.executable, script, "--project", str(project)],
+        input=json.dumps({"prompt": "oneshotprobe trigger", "session_id": "s1"}),
+        capture_output=True, text=True, encoding="utf-8",
+        env={**base_env, "WIKI_AGENT_ROLE": "build"},
+    )
+    assert res_managed.returncode == 0
+    out_managed = res_managed.stdout
+    assert "Project Decision" in out_managed
+    assert "Chat Rule" not in out_managed
+
+
+
 
 
