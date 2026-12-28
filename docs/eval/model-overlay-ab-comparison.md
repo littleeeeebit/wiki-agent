@@ -9,22 +9,43 @@ on four unseen tasks. Only the final comparison can qualify a model for
 rollout. The original run, fresh-01 and fresh-02 remain closed. No past
 observations or allowances enter this campaign.
 
-### Checkout requirement
+### Reconstructing the inputs
 
-The owner requested that all 79 previously tracked JSON files under
-`eval/` leave the Git index. The ignore rule covers new files, including
-the two local opt-01 inputs. The original 79 span Jev (53), spec views
-(21), model overlays (3), agent text (1) and the guard corpus (1).
-Keep the frozen overlay inputs byte-identical across the migration.
+Revision 6 moved all 79 evaluation JSON files out of the active Git index.
+`refs/tags/eval-inputs-model-overlay-opt-01-v1` retains commit
+`9bbe22dda897a1839ff76b1e1d561f3f3b9be4f3`. Follow the
+[shallow checkout instructions](../development.md#preparing-evaluation-inputs)
+if those objects are missing. Run these offline commands in the trusted
+checkout before the [reference check and preview](#spending-plan-and-commands).
 
-The offline reference check on the prepared checkout verified all eight
-parents, merges and excerpt-only patches on both probes. A separate
-temporary checkout at `29eb3107` simulated removing the JSON inputs.
-`build_desktop.stage` copied zero of six required policies. Both supported
-Jev models used `provisional-1`. Collection of `tool/test_guard.py` and
-`tool/test_model_overlay_ab.py` failed on the missing guard corpus and
-agent-text plan. A fresh checkout needs a reproducible source for these
-inputs before the campaign can be approved. No opt-01 inference has run.
+```powershell
+python tool/eval_inputs.py
+python tool/eval/model_overlay_inputs.py
+```
+
+The inventory covers Jev (53), spec views (21), historical overlay
+manifests (3), agent text (1) and the guard corpus (1). All 3,782,727
+bytes matched their original blobs before and after removal from the
+index. Both new opt-01 files reproduced the preregistered digests below.
+
+| Reconstruction input | SHA-256 |
+| --- | --- |
+| `tool/eval-inputs.toml` | `ccae89a7c9b0969feb06c05b643b117c96deb0ac5456c7b1eca14812cdaa2ca9` |
+| `tool/eval_inputs.py` | `64316baf755b3e779192a122b848cc7de87c644441f7b6664524b5ae681e4c88` |
+| `tool/eval/model_overlay_inputs.py` | `3f6e909eb217cf52faa6ec16e559f73ed5bd6108d6ba61dbfa735b9a93b7a26d` |
+
+At `1a56b51a` the clean-checkout test staged all six policies before any
+local JSON existed. Direct pytest collection then restored the 79 inputs
+and collected both guard and replay tests. Packaging tests matched all six
+SHA-256 digests. Both supported Jev models loaded their fitted calibrations,
+and the explicit override and shadow-router checks passed.
+
+The offline reference check produced 16 failing parent probes, 16 passing
+merge probes and 16 passing excerpt-only probes across the eight tasks.
+The local `opt-01/reference/verified.json` receipt under the results directory
+has SHA-256 `f539a7e647cbc3ba69a6225d9353ff9f86fbbc225b56b390d0b070f5f2f5896c`.
+These checks spent zero model turns. Development and final outcomes remain
+pending owner approval.
 
 ### Tasks and blinding
 
