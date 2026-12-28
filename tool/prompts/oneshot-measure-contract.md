@@ -25,9 +25,10 @@ that episode's failed metrics come back to you, with the program's logs.
 After your fix the next measurement starts again from that episode; once
 every episode from there passes, the server runs every episode once more
 from the first. Every metric that needs no person must pass, the live
-broadcast included. Then the owner measures once, on their own screen,
-watching and listening. `ONESHOT_MEASURE` tells the script and the product
-whose measurement it is: `auto` for the server's, `owner` for the owner's.
+broadcast included. The owner may approve or reject a complete automated
+pass on the current build directly, or choose to run it again. Human steps,
+owner-only checks and media still require a live owner run. The script
+and product receive `ONESHOT_MEASURE=auto` or `ONESHOT_MEASURE=owner`.
 
 You never run the measurement yourself. A shell call that sets
 `ONESHOT_MEASURE`, or runs the plan's measuring command, is refused. Commit
@@ -133,7 +134,9 @@ and list every changed path in owns_touched.
    to enforce it across all reported steps. That limit requires timing evidence and is independent
    of the silent process guard `minutes`. Fail the metric on overrun. Include any `violations` as
    a list of objects with `scenario`, `kind` (`pollution`, `recall_collapse`, `latency` or `contract`)
-   and `detail`. Any violation fails the episode. Keep secrets out of labels and details.
+   and `detail`. Report each overrun under the same scenario key as its timing. The host repeats
+   just that episode once if all failures are confirmed timing overruns no more than 15% above
+   the limit. The repeat must pass the original limits. Keep secrets out of labels and details.
 
    A metric is read from what the product actually put out, never from the
    product's account of what it did: the sound it played or recorded, the

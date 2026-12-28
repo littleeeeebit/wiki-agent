@@ -53,9 +53,8 @@ export function Owner({ repo, view, busy, act }: { repo: string; view: SpecView;
 
 /** The real measurement between the backend's build and its review (`tool/main/oneshot_measure.py`). The build
  *  agent wrote every step below; the owner follows them one window at a time and pastes what the last step names
- *  into its box. The server measures by itself, on this screen, until every metric that needs no person passes,
- *  the build agent repairing a failure inside this stage; then the owner measures once, with the program's sound,
- *  and approves or refuses. A stop (a wrong input, the owner's stop) shows above: a new value for a wrong input
+ *  into its box. The server offers a direct verdict for a complete automated pass. Live checks still run with
+ *  the owner before approval. A stop shows above. A new value for a wrong input
  *  measures again at once, and the button keeps it as it is. */
 function Measure({ repo, view, busy, act }: { repo: string; view: SpecView; busy: boolean; act: Act }) {
   const m = view.measure
@@ -63,7 +62,8 @@ function Measure({ repo, view, busy, act }: { repo: string; view: SpecView; busy
   const last = m.runs.at(-1)
   const current = last && last.head === m.head && last.n !== view.oneshot.measure_restart_after ? last : undefined
   const history = current ? m.runs.slice(0, -1) : m.runs
-  const waiting = !!current && verdictDue(current)
+  const direct = m.next === 'decide'
+  const waiting = !!current && (direct || verdictDue(current))
   // Stopped at the cap: the button hands it to the build agent, no input needed. An input an earlier version
   // disputed this way is the owner's to answer: measured again first.
   const failed = current?.status === 'failed' && !current.input_error
@@ -87,10 +87,10 @@ function Measure({ repo, view, busy, act }: { repo: string; view: SpecView; busy
       <DevLock key={repo} view={view} />
       <OneshotEvalBoard view={view} act={act} busy={busy} action={m.plan && <div className="flex flex-wrap items-center gap-3">
         {continuing ? <span role="status">{prePending ? '사전 평가 통과 후 자동으로 리뷰를 시작합니다.' : '리뷰를 시작합니다.'}</span>
-        : <Btn tone="wait" disabled={busy || !!view.working || missing.length > 0 || waiting || (review && prePending)}
+        : <Btn tone={direct ? undefined : 'wait'} disabled={busy || !!view.working || missing.length > 0 || (waiting && !direct) || (review && prePending)}
           onClick={() => void act(() => api.measureStart(repo, m.head, current?.n ?? 0))}>
           {failed ? '빌드 에이전트에게 고치게 하기' : disputed ? '이 값이 맞다 — 빌드 에이전트에게 고치게 하기'
-            : review ? '리뷰 재개' : owner ? '주인 실측 시작' : '자동 실측 시작'}</Btn>}
+            : review ? '리뷰 재개' : direct ? '직접 다시 실측 (선택)' : owner ? '주인 실측 시작' : '자동 실측 시작'}</Btn>}
         {missing.length > 0 && <span className="text-wait">아직 넣지 않은 값: {missing.map((x) => x.id).join(', ')}</span>}
       </div>} />
       {view.stopped && (
@@ -117,8 +117,9 @@ function Measure({ repo, view, busy, act }: { repo: string; view: SpecView; busy
         )}
         <section aria-label="실측" className={BOX}>
           <h2 className="text-[15px] font-semibold">
-            {review ? '2. 실측 완료' : waiting ? '2. 주인 실측 — 판정을 기다린다' : owner ? '2. 주인 실측 — 한 번만 한다' : '2. 자동 실측 — 서버가 먼저 잰다'}</h2>
+            {review ? '2. 실측 완료' : direct ? '2. 자동 실측 통과' : waiting ? '2. 주인 실측 — 판정을 기다린다' : owner ? '2. 주인 실측 — 한 번만 한다' : '2. 자동 실측 — 서버가 먼저 잰다'}</h2>
           {review ? <p>{m.plan.episodes.length ? '이전에 주인 실측을 승인했고 수정된 빌드도 자동 실측을 통과했다.' : '이 조각은 별도 실측이 없다.'}</p>
+            : direct ? <p>모든 항목을 통과했습니다. 아래 결과를 확인하고 바로 승인하거나 거절할 수 있습니다. 다시 실측하면 외부 서비스 이용료가 추가로 발생할 수 있습니다.</p>
             : waiting ? <p>주인 실측이 끝났다. 아래 결과를 보고 듣고, 승인하거나 거절한다.</p> : owner ? <>
             <p>사람이 필요 없는 항목은 서버가 모두 통과시켰다. {m.plan.app
               ? '이제 통과한 그 PC 프로그램이 이 화면에 뜨고 소리가 난다. 직접 보고 듣는다.'
@@ -155,7 +156,7 @@ function Measure({ repo, view, busy, act }: { repo: string; view: SpecView; busy
       </>}
       {current && current.status !== 'input' && <details open={waiting}>
         <summary className="cursor-pointer">{current.n}회차 결과 · {said(current)}</summary>
-        <Result local={!!view.oneshot.revision} repo={repo} run={current} busy={busy} act={act} prePending={prePending} /></details>}
+        <Result local={!!view.oneshot.revision} repo={repo} run={current} waiting={waiting} busy={busy || !!view.working} act={act} prePending={prePending} /></details>}
       {history.length > 0 && (
         <details className="text-muted-foreground">
           <summary>지난 실측 {history.length}회</summary>
@@ -281,7 +282,7 @@ function Measuring({ repo, view, busy, act }: { repo: string; view: SpecView; bu
       )}
       <p className="text-muted-foreground">{run?.chapter_id ? '단독 테스트만으로 전체 실측을 승인하지 않습니다.' : owner
         ? `끝나면: 모든 항목이 기준을 넘으면 ${plan?.clips ? '결과와 클립이 이 화면에 뜨고, 보고 들은 뒤' : '결과가 이 화면에 뜨고, 본 뒤'} 승인하거나 거절한다. 어느 항목이든 기준에 못 미치면 판정 없이 빌드 에이전트가 고친다.`
-        : '모두 통과하면 주인 실측을 요청한다. 이미 승인했다면 바로 리뷰로 넘어간다. 실패한 항목은 빌드 에이전트가 고치고 서버가 다시 잰다.'}
+        : '모두 통과하면 결과를 확인하고 승인할 수 있다. 직접 확인할 항목이 있으면 주인 실측을 먼저 진행한다. 이미 승인했다면 바로 리뷰로 넘어간다.'}
         {' '}실패가 회차 한도에 닿거나 스크립트가 넣은 입력이 틀렸다고 하면 멈추고, 이 화면 위에 이유와 누를 버튼이 뜬다.</p>
     </section>
   )
@@ -389,9 +390,8 @@ const said = (r: MeasureRun) => (r.status === 'stage' ? `${r.chapter_id} 단독 
     : r.status === 'input' ? '넣은 값이 틀렸다고 함 — 주인에게 묻는다' : r.status === 'stale' ? '판정하지 않음'
       : r.mode === 'auto' ? '자동 실측 실패 — 빌드가 고친다' : '실패 — 빌드가 고친다') + (r.comment_error ? ` · ${r.comment_error}` : '')
 
-function Result({ repo, run, busy, act, prePending, local }: { local: boolean; repo: string; run: MeasureRun; busy: boolean; act: Act; prePending: boolean }) {
+function Result({ repo, run, waiting, busy, act, prePending, local }: { local: boolean; repo: string; run: MeasureRun; waiting: boolean; busy: boolean; act: Act; prePending: boolean }) {
   const [note, setNote] = useState('')
-  const waiting = verdictDue(run)
   return (
     <section aria-label="실측 결과" className={BOX}>
       <h2 className="text-[15px] font-semibold">3. 결과 — {run.n}회째 · {said(run)}</h2>
@@ -400,6 +400,10 @@ function Result({ repo, run, busy, act, prePending, local }: { local: boolean; r
         <p className="tabular-nums">에피소드: {run.episodes.map((e) => `${e.id} ${e.ok ? '통과' : '실패'}`).join(' → ')}
           {run.episode && <> · <span className="font-mono">{run.episode}</span>에서 멈췄다</>}</p>
       )}
+      {run.episodes?.map(e => e.latency_retry && <p key={e.id} className="text-muted-foreground">
+        {e.id} · 첫 실측에서 {Object.entries(e.latency_retry.timings).map(([k, v]) => `${k} ${v}초`).join(', ')}로
+        {' '}기준 {e.latency_retry.max_step_seconds}초를 넘어 이 에피소드만 한 번 더 실측했습니다.
+      </p>)}
       {run.notes && <p className="whitespace-pre-wrap">{run.notes}</p>}
       {run.ear && <p aria-label="소리 평가 결과">귀 · {run.ear.model} · {run.ear.windows}개 구간
         {' '}· 큰 문제 {run.ear.majors}개 · 작은 문제 {run.ear.minor}개</p>}
@@ -443,7 +447,7 @@ function Result({ repo, run, busy, act, prePending, local }: { local: boolean; r
       {waiting && (
         <form className="flex flex-col gap-2" onSubmit={(e) => e.preventDefault()}>
           <label className="flex flex-col gap-1">
-            <span>들어 본 느낌 (거절하면 무엇이 틀렸는지 꼭 적는다)</span>
+            <span>확인 의견 (거절하면 무엇이 틀렸는지 꼭 적는다)</span>
             <textarea value={note} onChange={(e) => setNote(e.target.value)} rows={3} maxLength={2000}
               className="rounded-md border border-input bg-background px-2 py-1 text-foreground max-[560px]:text-base" />
           </label>

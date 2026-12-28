@@ -197,6 +197,7 @@ export type MeasureRun = {
   mode?: 'auto' | 'owner'
   /** Plan 18: the episode it started from, each episode it ran in order, and the one it stopped at. */
   from?: string; episodes?: { id: string; ok: boolean; ai_skipped?: boolean; owner?: { approve: boolean; note: string }
+    latency_retry?: { max_step_seconds: number; timings: Record<string, number> }
     eye?: MeasureRun['eye']; ear?: MeasureRun['ear']; error?: string }[]; episode?: string | null
   metrics?: (Metric & { value: number | boolean | null; ok: boolean })[]; notes?: string; error?: string
   input_error?: { input: string; why: string }; clips?: string[]; tail?: string
@@ -242,8 +243,8 @@ export type MeasureView = {
           episodes: { id: string; what: string; metrics: string[]; minutes: number
             evaluation?: { target: string; gate: string; criteria: string[]; min_score?: number; retry?: string | string[]; ai_skipped?: boolean } }[] } | null
   error: string; runs: MeasureRun[]; pr: { number: number; url: string } | null; head: string
-  /** The measurement [실측 시작] runs next: the server's own until it passes, then the owner's once. */
-  next: 'auto' | 'owner' | 'review'
+  /** A complete automated pass can go directly to a verdict, with a live rerun still available. */
+  next: 'auto' | 'owner' | 'decide' | 'review'
   /** The most recent failed episode. Its retry rule determines the next starting point. */
   episode_from?: string | null
   /** The measurement running now (`oneshot_kept.shown`): its number, whose, its start in epoch seconds, while its

@@ -76,9 +76,6 @@ def test_whole_measurement_requires_complete_scenario_evidence(case, mode, tmp_p
     plan["metrics"][0]["person"] = person
     if case == "legacy" or person:
         del plan["episodes"][0]["evaluation"]
-    spec = {"oneshot": {"built_head": "abc", "pr1": {"head": "abc"}}}
-    store = Mock(folder=tmp_path)
-    decided = Mock()
     approval = Mock(return_value="")
 
     def gate(command, tree, halt, env, **kwargs):
@@ -98,6 +95,23 @@ def test_whole_measurement_requires_complete_scenario_evidence(case, mode, tmp_p
             (out / "clips/z.mp4").write_bytes(b"video")
         return 0, "", None
 
+    monkeypatch.setattr(review.watch, "see", lambda *args: {"scores": {"c1": 5}, "majors": 0})
+    monkeypatch.setattr(review, "approval", approval)
+    if case == "fold_failed":
+        monkeypatch.setattr(runner, "folded", lambda *args: False)
+    record = measured_scenarios(tmp_path, monkeypatch, plan, gate, mode)
+    passed = static or case == "person_skipped" and mode == "auto"
+    assert record["status"] == (("passed" if mode == "auto" else "owner") if passed else "failed")
+    assert approval.call_count == int((person or case == "metrics_ui") and passed)
+    if case == "video_overflow":
+        assert "watch" in record["error"] and len(record["clips"]) == 12
+    if case == "missing_metrics":
+        assert record["episode"] == "first" and "metrics" in record["error"]
+
+
+def measured_scenarios(tmp_path, monkeypatch, plan, gate, mode):
+    spec = {"oneshot": {"built_head": "abc", "pr1": {"head": "abc"}}}
+    store, decided = Mock(folder=tmp_path), Mock()
     monkeypatch.setattr(oneshot_review, "holding", lambda repo, label, body, **kw: body(store, spec, tmp_path)())
     monkeypatch.setattr(oneshot_spec, "spec_of", lambda repo: spec)
     monkeypatch.setattr(measure, "planned", lambda *args: plan)
@@ -110,19 +124,80 @@ def test_whole_measurement_requires_complete_scenario_evidence(case, mode, tmp_p
     monkeypatch.setattr(runner.specs, "gate", gate)
     monkeypatch.setattr(runner.oneshot_build, "run_as", lambda command, *args: command)
     monkeypatch.setattr(runner.oneshot_build, "literal", lambda path: path)
-    monkeypatch.setattr(review.watch, "see", lambda *args: {"scores": {"c1": 5}, "majors": 0})
-    monkeypatch.setattr(review, "approval", approval)
-    if case == "fold_failed":
-        monkeypatch.setattr(runner, "folded", lambda *args: False)
     measure.measure("example", mode)
-    record = decided.call_args.args[2]
-    passed = static or case == "person_skipped" and mode == "auto"
-    assert record["status"] == (("passed" if mode == "auto" else "owner") if passed else "failed")
-    assert approval.call_count == int((person or case == "metrics_ui") and passed)
-    if case == "video_overflow":
-        assert "watch" in record["error"] and len(record["clips"]) == 12
-    if case == "missing_metrics":
-        assert record["episode"] == "first" and "metrics" in record["error"]
+    return decided.call_args.args[2]
+
+
+@pytest.mark.parametrize("case", ["pass", "threshold", "milliseconds", "twice", "missing", "omitted", "pollution",
+                                  "recall_collapse", "contract", "functional", "count", "severe", "unknown_time",
+                                  "crash", "cut", "error", "input_error"])
+def test_only_the_marginal_episode_gets_one_confirmation(tmp_path, monkeypatch, running, case):
+    plan = scenarios({}, {}, {})
+    del plan["listen"], plan["watch"]
+    plan.update(inputs=[], clips=False)
+    for e in plan["episodes"]:
+        del e["evaluation"]
+    middle = plan["episodes"][1]
+    middle["max_step_seconds"] = 30
+    scale = 1000 if case == "milliseconds" else 1
+    if case in ("threshold", "milliseconds", "count"):
+        middle["metrics"].append("elapsed")
+        unit = {"threshold": "s", "milliseconds": "ms", "count": "items"}[case]
+        plan["metrics"].append({"id": "elapsed", "unit": unit, "pass": {"op": "<=", "value": 30 * scale}})
+    calls = []
+
+    def gate(command, tree, halt, env, **kwargs):
+        name = env[runner.product.EPISODE]
+        calls.append(name)
+        out = Path(command.removeprefix("run "))
+        report = {"metrics": {name: True}}
+        if name == "second":
+            retry = calls.count(name) > 1
+            assert not (out / "report.json").exists()
+            if retry and case == "missing":
+                return 0, "", ""
+            elapsed = (31.64 if case == "twice" else 10.46) if retry else 34.5
+            report["timings"] = {"query": elapsed, "other": 34.501 if case == "severe" else 5}
+            if case == "pass":
+                chapter = {"id": "second", "ok": retry, "summary": str(elapsed)}
+                (out / "chapters.json").write_text(json.dumps({"chapters": [chapter]}), encoding="utf-8")
+            if retry and case == "omitted":
+                del report["timings"]["query"]
+            if "elapsed" in middle["metrics"]:
+                report["metrics"]["elapsed"] = elapsed * scale
+            if case == "functional":
+                report["metrics"][name] = False
+            if case in ("pollution", "recall_collapse", "contract"):
+                report["violations"] = [{"scenario": "query", "kind": case, "detail": "bad"}]
+            if case == "unknown_time":
+                report["violations"] = [{"scenario": "unknown", "kind": "latency", "detail": "slow"}]
+            if case in ("error", "input_error"):
+                report[case] = "bad"
+        (out / "report.json").write_text(json.dumps(report), encoding="utf-8")
+        return (1 if name == "second" and case == "crash" else 0), "", ("cut" if name == "second" and case == "cut" else "")
+
+    passed = case in ("pass", "threshold", "milliseconds")
+    retried = passed or case in ("twice", "missing", "omitted")
+    mode = "owner" if case == "threshold" else "auto"
+    record = measured_scenarios(tmp_path, monkeypatch, plan, gate, mode)
+    assert calls == ["first", "second"] + ["second"] * retried + ["third"] * passed
+    assert [e["id"] for e in record["episodes"]] == list(dict.fromkeys(calls))
+    second = record["episodes"][1]
+    assert ("latency_retry" in second) == retried
+    if retried:
+        assert second["latency_retry"]["timings"] == {"query": 34.5}
+    if case == "pass":
+        saved = json.loads((tmp_path / "measure" / record["folder"] / "chapters.json").read_text(encoding="utf-8"))
+        chapter = next(c for c in saved["chapters"] if c["id"] == "second")
+        assert chapter["ok"] and chapter["summary"] == "10.46"
+    if passed:
+        assert record["status"] == ("passed" if mode == "auto" else "owner")
+        assert not record.get("violations") and record["timings"]["second.query"] == 10.46
+        assert all(m["ok"] for m in record["metrics"]) and all(e["ok"] for e in record["episodes"])
+    else:
+        assert record["status"] == "failed" and record["episode"] == "second"
+        if case == "twice":
+            assert record["timings"]["second.query"] == 31.64 and record["violations"][0]["kind"] == "latency"
 
 
 def test_metrics_then_custom_review_stops_at_first_low_score(tmp_path, monkeypatch, running):

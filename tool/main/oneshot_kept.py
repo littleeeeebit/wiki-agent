@@ -402,10 +402,36 @@ SCRIPT_LOG = "oneshot-script-{}.log"   # an episode's measuring-script output in
 # -- The screen -------------------------------------------------------------------------------------------
 
 
+def automated_pass(plan, run):
+    """Require complete, successful evidence for the committed plan before offering a verdict without a live run."""
+    if not plan or any(plan.get(k) for k in ("during", "clips", "watch", "listen")):
+        return False
+    if any(run.get(k) for k in ("owner", "manual", "partial", "clips", "episode", "violations", "error", "input_error", "code")):
+        return False
+    episodes, metrics = plan.get("episodes") or [], plan.get("metrics") or []
+    if not episodes or not metrics or any(m.get("person") or m.get("cost_tier") == "owner" for m in metrics):
+        return False
+    if any(e.get("listen") or e.get("watch") or (e.get("evaluation") or {}).get("gate") in ("owner", "ai_owner")
+           for e in episodes):
+        return False
+    done, rows = run.get("episodes") or [], run.get("metrics") or []
+    return ([e.get("id") for e in done] == [e["id"] for e in episodes]
+            and all(e.get("ok") is True and not e.get("error") for e in done)
+            and len(rows) == len(metrics)
+            and {m.get("id") for m in rows if m.get("ok") is True and not m.get("person")} == {m["id"] for m in metrics})
+
+
 def next_step(o: dict, plan=None) -> str:
     if plan and plan.get("pre_measure") and not plan["episodes"]:
         return "review"
-    return "review" if ready_for_review(o) else next_mode(o)
+    if ready_for_review(o):
+        return "review"
+    mode = next_mode(o)
+    if mode == "owner" and not (o.get("fix") or o.get("defects_pending")):
+        last = o["measures"][-1]
+        if last.get("n") != o.get("measure_restart_after") and automated_pass(plan, last):
+            return "decide"
+    return mode
 
 
 def _live_fields(r: dict) -> dict:

@@ -122,6 +122,30 @@ def judged_metrics(report, how):
             if not m.get("informational") and (how != "auto" or not m.get("person"))]
 
 
+def marginal_latency(episode, report):
+    """Only a complete report can attribute every failure to a measured overrun within 15%."""
+    limit, issues = episode.get("max_step_seconds"), report.get("violations")
+    if not limit or not issues or not report.get("metrics"):
+        return None
+    slow = {k: v for k, v in report.get("timings", {}).items() if v > limit}
+    if not slow or any(seconds > limit * 115 / 100 for seconds in slow.values()):
+        return None
+    if any(not isinstance(v, dict) or v["kind"] != "latency" or v["scenario"] not in slow for v in issues):
+        return None
+    # Match a failed threshold to the measurement itself. A generic false flag is not timing evidence.
+    for m in report["metrics"]:
+        if m["ok"]:
+            continue
+        unit = m.get("unit", "").strip().lower()
+        if unit not in ("", "s", "sec", "second", "seconds", "초", "ms", "milliseconds", "밀리초"):
+            return None
+        scale = 1000 if unit in ("ms", "milliseconds", "밀리초") else 1
+        if (m["pass"]["op"] not in ("<", "<=") or m["pass"]["value"] != limit * scale
+                or not any(m["value"] == t * scale for t in slow.values())):
+            return None
+    return {"max_step_seconds": limit, "timings": slow, "violations": issues}
+
+
 def episode_key(plan: dict, o: dict, e: dict, tree: str = "", env=()) -> str:
     """What one episode's measurement depends on: the product's launch config, the script, the episode, the build,
     and the worktree's installed dependencies and resolved tools."""
@@ -196,11 +220,13 @@ def episodes_run(repo: str, plan: dict, o: dict, tree: Path, raw: Path, env: dic
     bindings = episode_contracts(record, o)
     if bindings:
         record["tests_head"] = o["tests_head"]
-    for e in episodes:
+    confirmation = None
+    while len(ran) < len(episodes):
+        e = episodes[len(ran)]
         # An episode must never inherit another episode's video, even on a retry of the same HEAD.
         assets = evaluation.media(plan, e)
         metrics, missing = [], ""
-        episodic = "listen" in e or "evaluation" in e
+        episodic = "listen" in e or "evaluation" in e or ("max_step_seconds" in e and not plan.get("clips"))
         output = Path(tempfile.mkdtemp(dir=raw.parent, prefix=f"{raw.stem}-{e['id']}-", suffix=".raw")) if episodic else raw
         command = oneshot_build.run_as(plan["measure"]["command"].replace(
             "{out}", oneshot_build.literal(output.as_posix())), o, tree)
@@ -211,16 +237,18 @@ def episodes_run(repo: str, plan: dict, o: dict, tree: Path, raw: Path, env: dic
         cache = RUNNING[repo].get("stage_cache")
         current_episode(raw, output, e["id"], plan)
         episode = {"id": e["id"], "ok": False}
+        if confirmation:
+            episode["latency_retry"] = confirmation
         record["episodes"].append(episode)
         ok, said, cut, code = False, "", None, None
 
-        inspection, found, profiles = None, {}, []
+        inspection, found, profiles, retry = None, {}, [], None
         profiled = {"repo": repo, "phase": f"measure.{e['id']}",
                     "fingerprint": episode_key(plan, o, e, tree=str(tree), env=launch_env),
                     "holder": holder, "resources": e.get("resources", {}), "owner": how == "owner"}
 
         def run_product():
-            nonlocal code, said, cut, ok, inspection, found
+            nonlocal code, said, cut, ok, inspection, found, retry
             def monitor():
                 return oneshot_state.Watch(members, halt.data, tree=how == "auto") if members else None
 
@@ -239,25 +267,33 @@ def episodes_run(repo: str, plan: dict, o: dict, tree: Path, raw: Path, env: dic
 
             options = {"stalled": (lambda pid: stalled(pid)) if members else None,
                        **({"service": service} if inspection else {})}
+            log = SCRIPT_LOG.format(e["id"] + (".retry" if confirmation else ""))
             code, said, cut = scripted(command, tree, halt, launch_env, e["minutes"] * 60, hide,
-                                       raw / SCRIPT_LOG.format(e["id"]), options, profiled, profiles)
+                                       raw / log, options, profiled, profiles)
             cut = cut or isolated_error(record, output, hide)
             found = report_of(output, {**plan, "episodes": [e],
                                        "metrics": [m for m in plan["metrics"] if m["id"] in e["metrics"]]}, hide, env)
             oneshot_measure_scope.annotate_metrics(spec, found, plan)
+            if confirmation and not (cut or code or found.get("error") or "input_error" in found) \
+                    and confirmation["timings"].keys() - found.get("timings", {}).keys():
+                cut = episode["error"] = "응답 시간을 초과한 시나리오의 재측정 결과가 없습니다."
+            if inspection and not halt.is_set() and (inspection.error or not (cut or code or "input_error" in found)):
+                if why := inspection.finish(assets["watch"]):
+                    cut = episode["error"] = why
+            cut = checkpoint_error(cut, code, halt, found, output, plan, episode, record, hide)
+            if not confirmation and code == 0 and not cut and not halt.is_set():
+                retry = marginal_latency(e, found)
+                if retry:
+                    return False
             if timings := found.get("timings"):
                 prefix = f"{e['id']}." if len(plan["episodes"]) > 1 else ""
                 merged.setdefault("timings", {}).update({prefix + k: v for k, v in timings.items()})
             if issues := found.get("violations"):
                 # A script error may leave its raw report unfolded. Keep server findings in either case.
                 record["violations"] = merged["violations"] = issues
-            if inspection and not halt.is_set() and (inspection.error or not (cut or code or "input_error" in found)):
-                if why := inspection.finish(assets["watch"]):
-                    cut = episode["error"] = why
-            cut = checkpoint_error(cut, code, halt, found, output, plan, episode, record, hide)
             judged = judged_metrics(found, how)
             metrics.extend(judged)
-            RUNNING[repo].setdefault('metrics', []).extend(judged)
+            RUNNING[repo].setdefault("metrics", []).extend(judged)
             ok = not (cut or code or halt.is_set() or found.keys() - {"metrics", "notes", "timings"}) and all(m["ok"] for m in judged)
             episode["ok"] = ok
             if episodic and plain(output / "report.json"):
@@ -304,9 +340,10 @@ def episodes_run(repo: str, plan: dict, o: dict, tree: Path, raw: Path, env: dic
                     run_product()
                     run_checks()
             finally:
-                chapters.collect(RUNNING[repo], output, plan, e["id"], hide)
-                save_stages(pending, output, e["id"], halt, found, cut, code)
-                save_checkpoints(pending, cache, output, e["id"], hide)
+                if not retry:
+                    chapters.collect(RUNNING[repo], output, plan, e["id"], hide)
+                    save_stages(pending, output, e["id"], halt, found, cut, code)
+                    save_checkpoints(pending, cache, output, e["id"], hide)
                 if episodic and output.exists():
                     kept = output.with_suffix("")
                     video = watch.watched(output, assets, hide)
@@ -328,6 +365,15 @@ def episodes_run(repo: str, plan: dict, o: dict, tree: Path, raw: Path, env: dic
                 if cut:
                     episode["error"] = cut
         texts.append(f"[{e['id']}]\n{(said or '').strip()}")
+        if retry and not cut and not halt.is_set():
+            # Re-enter just this episode. Its failed evidence must never be folded into the confirmation.
+            decide_profiles(profiles, False)
+            if not episodic:
+                (raw / "report.json").unlink()
+            record["episodes"].pop()
+            confirmation = retry
+            continue
+        confirmation = None
         ran.append(e["id"])
         RUNNING[repo]["episodes"] = list(record["episodes"])
         # Leave malformed reports intact for the final read. Never fold away a validation error.

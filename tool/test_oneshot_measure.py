@@ -376,6 +376,62 @@ def test_replacing_the_maintenance_target_allows_retrying_the_stopped_build(at_m
     assert o()["working"] == "build" and not o()["stopped"]
 
 
+@pytest.mark.parametrize("approve", [True, False])
+def test_owner_can_decide_on_the_complete_automated_pass_without_another_launch(at_measure, approve):
+    tree, sent = at_measure
+    plan = json.loads((tree / ".wiki/measure.json").read_text(encoding="utf-8"))
+    del plan["clips"], plan["listen"]
+    write(tree, ".wiki/measure.json", json.dumps(plan, ensure_ascii=False))
+    write(tree, "measure.py", "\n".join(line for line in SCRIPT.splitlines() if not line.startswith('(out / "clips"')))
+    git(tree, "add", "-A")
+    git(tree, "commit", "-m", "automated checks only")
+    oneshot_spec.saved("budget", oneshot={"stage": "build", "working": "build"})
+    check(tree, "만들었다.\n" + report())
+    oneshot_spec.saved("budget", oneshot={"working": None})
+    given()
+    measure.measure("budget")
+    view = measure.shown(spec())["measure"]
+    run, = view["runs"]
+    assert view["next"] == "decide" and view["tracks"][0]["owner_total"] == 0
+    assert run["mode"] == "auto" and run["status"] == "passed" and not run.get("owner")
+    assert measure.next_mode(o()) == "owner"  # a manual rerun is still available
+    with patch.object(measure, "planned", return_value={**view["plan"], "clips": True}), \
+            pytest.raises(HTTPException, match="판정할 실측이 없다"):
+        measure.decide("budget", measure.Decision(head=run["head"], n=run["n"], approve=approve))
+    with pytest.raises(HTTPException, match="판정할 실측이 없다"):
+        measure.decide("budget", measure.Decision(head=run["head"], n=run["n"] + 1, approve=approve))
+    with patch.object(measure, "commented", return_value=""), patch("main.oneshot_review.begin") as review, \
+            patch.object(measure.product, "started", side_effect=AssertionError("unexpected second launch")):
+        measure.decide("budget", measure.Decision(head=run["head"], n=run["n"], approve=approve, note="결과 확인"))
+    decided, = o()["measures"]
+    assert decided["owner"]["approve"] is approve and decided["mode"] == "auto" and decided["metrics"] == run["metrics"]
+    if approve:
+        review.assert_called_once_with("budget")
+        assert o()["stage"] == "review" and measure.measured(o(), run["head"]) == decided
+    else:
+        review.assert_not_called()
+        assert o()["working"] == "build" and "결과 확인" in sent[-1][2]
+
+
+def test_direct_verdict_requires_current_complete_evidence_and_no_live_owner_actions():
+    plan = measure_plan(8123)
+    run = {"n": 1, "head": "h", "mode": "auto", "status": "passed", "episodes": [{"id": "total", "ok": True}],
+           "metrics": [{"id": "total_ok", "ok": True}]}
+    state = {"built_head": "h", "measures": [run]}
+    assert measure.next_step(state, plan) == "decide"
+    for item in ({"person": True}, {"cost_tier": "owner"}):
+        assert measure.next_step(state, {**plan, "metrics": [{**plan["metrics"][0], **item}]}) == "owner"
+    for item in ({"during": [{}]}, {"clips": True}, {"listen": {"output": "audio"}}, {"watch": {"output": "video"}}):
+        assert measure.next_step(state, {**plan, **item}) == "owner"
+    for item in ({"listen": {"output": "audio"}}, {"evaluation": {"gate": "owner"}}, {"evaluation": {"gate": "ai_owner"}}):
+        assert measure.next_step(state, {**plan, "episodes": [{**plan["episodes"][0], **item}]}) == "owner"
+    for item in ({"head": "old"}, {"status": "stale"}, {"status": "episodes"}, {"partial": True}, {"code": 1},
+                 {"violations": ["bad"]}, {"clips": ["clip.wav"]}, {"episodes": []}, {"metrics": []},
+                 {"episodes": [{"id": "total", "ok": False}]}, {"metrics": [{"id": "total_ok", "ok": False}]}):
+        assert measure.next_step({**state, "measures": [{**run, **item}]}, plan) != "decide"
+    assert measure.next_step({**state, "measure_restart_after": 1}, plan) != "decide"
+
+
 def test_review_repair_requires_a_fresh_auto_pass_but_no_second_owner_round(at_measure):
     from main import oneshot_review
     tree, _ = at_measure

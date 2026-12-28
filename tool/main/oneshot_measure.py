@@ -6,8 +6,8 @@ See `docs/plans/oneshot/12-review-converges-on-measurement.md` for the design.
 
 The server checks the plan (`oneshot_measure_plan`) and opens pull request #1 as a draft (`published`). It starts
 the backend in a job of its own, runs the script with the owner's inputs, and keeps the report and the clips. It
-measures by itself first (`auto`) until every metric that needs no person passes; then the owner measures once
-(`owner`), listens and decides. Approval sends the run to the review, which reads the measurement. A failed
+measures by itself first (`auto`). The owner can decide on a complete automated pass. Human checks and media
+still require a live run (`owner`). Approval sends the run to the review, which reads the measurement. A failed
 measurement, the owner's refusal, a plan that no longer holds and a moved tree are repaired by the build agent
 while the run stays at the measurement (plan 13); an input the script calls wrong is the owner's to answer.
 """
@@ -696,8 +696,7 @@ def result(repo: str, store, record: dict, hide: dict[str, str] | None = None): 
         if inherited := _maybe_inherit_fix_approval(repo, store, o, record, runs):
             return inherited
         oneshot_spec.saved(repo, oneshot={"measures": runs, "working": None, "measure_fails": 0, "episode_from": None})
-        work.notice("자동 실측 통과 · 주인 실측을 기다린다", f"{repo} · [주인 실측 시작]을 누르면 " + (
-            "통과한 PC 프로그램이 이 화면에 뜨고 소리가 난다" if record.get("build") else "사람이 필요한 항목까지 잰다"))
+        work.notice("자동 실측 통과 · 주인 확인이 필요합니다", f"{repo} · 실측 결과와 다음 단계를 확인하세요.")
         return None
     if record["status"] == "stale":   # an input changed while it ran: no fault of the build, measured again
         oneshot_spec.saved(repo, oneshot={"measures": runs})
@@ -1137,8 +1136,7 @@ class Decision(BaseModel):
 @router.post("/api/oneshot/spec/{repo}/measure/decide")
 @in_lane
 def decide(repo: str, body: Decision) -> dict:
-    """The owner's verdict on the measurement they listened to: approval goes to the review, which reads it; a
-    refusal, with what they heard, goes to the build agent."""
+    """Decide on a live owner run or a complete automated pass for the current build."""
 
     from . import oneshot_review   # it imports this module
 
@@ -1149,12 +1147,12 @@ def decide(repo: str, body: Decision) -> dict:
         runs = list(o.get("measures") or [])
         last = runs[-1] if runs else None
         if not last or last["head"] != o.get("built_head") or body.head != last["head"] or body.n != last["n"] \
-                or not waiting(last):
+                or not (waiting(last) or next_step(o, plan) == "decide"):
             raise HTTPException(409, "판정할 실측이 없다 — 다시 불러온다")
         if body.approve and (why := approval_problem(spec, plan, last)):
             raise HTTPException(409, why)
         if not body.approve and not note:
-            raise HTTPException(400, "거절하려면 들은 것과 무엇이 틀렸는지 적는다")
+            raise HTTPException(400, "거절하려면 무엇이 틀렸는지 적는다")
         if len(note) > MAX_TEXT:
             raise HTTPException(400, f"글은 {MAX_TEXT}자까지다")
         # The tree is the one measured, read while no turn writes it. A moved one retires the result and goes back
@@ -1162,6 +1160,10 @@ def decide(repo: str, body: Decision) -> dict:
         let_go = hold(work._busy, work_lock, str(tree), "작업트리를 다른 턴이 쓰고 있다", kind="turn")
         try:   # held until the verdict is saved: no turn moves HEAD between the check and the record of it
             why = oneshot_review.moved(spec, tree, "built_head")
+            if not why and body.approve and last.get("mode") == "auto" and "app" in plan:
+                if changed := product.changed(last.get("build")):
+                    retire(spec, changed)
+                    raise HTTPException(409, f"{changed} — [자동 실측 시작]으로 다시 잰다")
             try:   # the mask, read apart from the launch toolchain: every secret of the plan, or none
                 env, hide = env_of(spec, plan, oneshot_needs.gate_env(spec, dict(os.environ), True)) if plan \
                     else ({}, None)
