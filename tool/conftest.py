@@ -135,7 +135,7 @@ def pytest_configure():
 
 @pytest.fixture(scope="session")
 def validation_inputs():
-    model_overlay_validation.build()
+    return model_overlay_validation.build()
 
 
 @pytest.fixture(scope="session")

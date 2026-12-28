@@ -395,7 +395,8 @@ def test_validation_recipe_and_shipping_bytes_are_independent_of_closed_plans(va
     assert config["tasks"] == plan["splits"] and config["manifest_sha256"] == ab.validation.MANIFEST
     for item in config["models"]:
         model, profile = item["model"], item["profile_id"]
-        expected = (agent.model_profiles.DIRECTORY / (profile + ".md")).read_bytes()
+        expected = validation_inputs[profile]
+        assert (item["commit"], item["sha256"]) == ab.validation.CANDIDATES[model][2:]
         assert item["text"].encode() == expected and item["sha256"] == hashlib.sha256(expected).hexdigest()
         assert agent.model_profiles.resolve(model).id == profile
         assert (expected == opt_inputs[profile]) == (profile == "codex-gpt62-sol")

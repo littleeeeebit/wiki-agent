@@ -500,7 +500,7 @@ def campaign_checkout(tmp_path, monkeypatch, domain, seeds):
     for model in config["models"]:
         name = f"tool/prompts/models/{model['profile_id']}.md"
         (repo / name).parent.mkdir(parents=True, exist_ok=True)
-        (repo / name).write_bytes(seeds[model["profile_id"]] if seeds else (engine.HUB / name).read_bytes())
+        (repo / name).write_bytes(seeds[model["profile_id"]])
     (repo / ".gitignore").write_text("eval/**/results/\n", encoding="utf-8")
     git(repo, "add", "-A")
     git(repo, "commit", "-m", "Frozen inputs")
@@ -580,7 +580,7 @@ def overlay_campaign(tmp_path, monkeypatch, opt_inputs):
 
 @pytest.fixture
 def validation_campaign(tmp_path, monkeypatch, validation_inputs):
-    run, source, config, receipt = campaign_checkout(tmp_path, monkeypatch, engine.VALIDATION, None)
+    run, source, config, receipt = campaign_checkout(tmp_path, monkeypatch, engine.VALIDATION, validation_inputs)
     manifest = source.with_name("manifest.json")
     monkeypatch.setattr(paired, "VALIDATION_PLAN", manifest)
     monkeypatch.setattr(paired, "VALIDATION_RESULTS", run.outputs.parent)
@@ -625,17 +625,19 @@ def validation_campaign(tmp_path, monkeypatch, validation_inputs):
     return run, source, calls
 
 
-def test_validation_only_uses_one_frozen_comparison_per_model(validation_campaign, monkeypatch):
+def test_validation_only_uses_one_frozen_comparison_per_model(validation_campaign, validation_inputs, monkeypatch):
     run, source, calls = validation_campaign
     turns = []
     monkeypatch.setattr(paired, "snapshot", lambda task, _: ({"x.py": "x = 1"}, {"request": task["id"]}))
     monkeypatch.setattr(paired, "grade", lambda *_: [True, True])
+    monkeypatch.setattr(agent.model_profiles.Profile, "text", property(lambda _: "New production guidance"))
 
     def answer(chat, text, *args, **kwargs):
         assert chat.isolated and not chat.tools and not chat.session_id
         model = calls[-1]
-        profile = agent.model_profiles.resolve(model)
-        instructions = paired.SYSTEM + ("\n\n" + profile.text if chat.overlay_id else "")
+        profile = paired.validation.CANDIDATES[model][1]
+        body = agent.model_profiles.wrapped(profile, validation_inputs[profile].decode().strip())
+        instructions = paired.SYSTEM + ("\n\n" + body if chat.overlay_id else "")
         assert chat.resolved_instructions() == instructions
         turns.append((model, json.loads(text)["request"], chat.overlay_id))
         response = json.dumps({"replacements": [{"path": "x.py", "before": "1", "after": "2"}]})

@@ -38,6 +38,17 @@ def snapshot(tmp_path):
     return tmp_path, files
 
 
+def test_historical_prompt_failure_names_the_published_blob(snapshot, monkeypatch):
+    repo, _ = snapshot
+    _, profile, _, sha = next(iter(validation.CANDIDATES.values()))
+    blob = f"{validation.PUBLISHED}:tool/prompts/models/{profile}.md"
+    with pytest.raises(ValueError, match=blob):
+        validation.published(repo, profile, sha)
+    monkeypatch.setattr(inputs, "local_git", lambda *_: b"wrong bytes")
+    with pytest.raises(ValueError, match=f"{blob} computed .*expected {sha}"):
+        validation.published(repo, profile, sha)
+
+
 def test_batch_preflight_refuses_a_divergent_existing_input(snapshot):
     root, files = snapshot
     first, second = (root / name for name in files)
@@ -132,6 +143,8 @@ def test_checkout_collects_before_any_manual_restore(tmp_path, monkeypatch):
                          capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=90)
     assert run.returncode == 0, run.stdout + run.stderr
     assert len(list((repo / "eval").rglob("*.json"))) == 79
+    for _, profile, _, _ in validation.CANDIDATES.values():
+        (repo / f"tool/prompts/models/{profile}.md").write_bytes(b"New production guidance\n")
     for domain, recipe in (("opt-01", builder), ("validation-01", validation)):
         recipe.build(repo)
         for filename, digest in (("manifest", recipe.MANIFEST), ("campaign", recipe.CAMPAIGN)):

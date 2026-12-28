@@ -4,6 +4,7 @@ import hashlib
 import json
 from pathlib import Path
 import re
+import subprocess
 import sys
 
 if __name__ == "__main__":
@@ -13,6 +14,7 @@ import eval_inputs
 from eval import model_overlay_inputs as original
 
 NAME = "validation-01"
+PUBLISHED = "36d082a793484e4f1d7c7d4d3e9dfc29ba75ff53"
 MANIFEST = "d70fb8ef322e13a80afe3e9f137380909cce47545b73d1701b6534a20a078884"
 CAMPAIGN = "518ddcc0b2844ff80278b02b0c47d2022669c7880c4abce73a0158d52817ef70"
 # Source commits and SHA-256 of the unwrapped, newline-preserving shipping bytes.
@@ -152,12 +154,22 @@ def manifest(root):
                 excluded_prs=prior, splits={"held_out": ids}, tasks=tasks)
 
 
+def published(root, profile, sha):
+    blob = f"{PUBLISHED}:tool/prompts/models/{profile}.md"
+    try:
+        data = eval_inputs.local_git(root, "cat-file", "blob", blob)
+    except (OSError, subprocess.SubprocessError) as exc:
+        raise ValueError(f"Missing local {NAME} input {blob}") from exc
+    actual = hashlib.sha256(data).hexdigest()
+    if actual != sha:
+        raise ValueError(f"{blob} computed {actual}, expected {sha}")
+    return data
+
+
 def campaign(root, splits):
     models = []
     for model, (effort, profile, commit, sha) in CANDIDATES.items():
-        prompt = (root / f"tool/prompts/models/{profile}.md").read_bytes()
-        if hashlib.sha256(prompt).hexdigest() != sha:
-            raise ValueError(f"Shipping bytes changed for {profile} from {commit}")
+        prompt = published(root, profile, sha)
         models.append(dict(model=model, effort=effort, profile_id=profile, commit=commit, sha256=sha,
                            text=prompt.decode("utf-8"), policy=dict(seconds=180, tokens=32000),
                            held_out=dict(calls=24, seconds=6000, tokens=832000)))
@@ -188,6 +200,7 @@ def build(root=eval_inputs.ROOT):
         if hashlib.sha256(files[path]).hexdigest() != pin:
             raise ValueError(f"Reconstruction mismatch for {path}, expected {pin}")
     eval_inputs.publish(root, files)
+    return {m["profile_id"]: m["text"].encode("utf-8") for m in config["models"]}
 
 
 if __name__ == "__main__":
