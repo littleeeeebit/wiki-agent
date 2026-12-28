@@ -520,6 +520,7 @@ oneshot_spec.SHEETS.add("r2")
 # -- HTTP ---------------------------------------------------------------------------------------
 
 class Board(BaseModel):
+    direct: bool = False
     frequency: dict[str, str]
     first_screen: str | dict[str, str]   # one line for each kind when several share the run
 
@@ -539,6 +540,7 @@ def extra(spec: dict) -> dict:
     if o.get("features"):
         out["board"] = {"features": o["features"], "first_screen": o.get("first_screen"),
                         "frequency": o.get("frequency") or {f["id"]: f["class"] for f in o["features"]},
+                        **({"interactive": True} if shape(o) == "webapp" and WEBAPP_BOARD else {}),
                         **({"kinds": [{"id": k, "name": sheet.KIND_NAMES[k]} for k in kinds_of(o)]}
                            if shape(o) == "kinds" else {})}
     if o.get("front") and not o["front"].get("ui_improve"):
@@ -572,7 +574,7 @@ def submit_board(repo: str, body: Board) -> dict:
         except ValueError as exc:
             raise HTTPException(400, str(exc)) from exc
         if shape(o) == "webapp" and WEBAPP_BOARD is not None:
-            launch_cb = WEBAPP_BOARD(repo, spec, frequency, first)
+            launch_cb = WEBAPP_BOARD(repo, spec, frequency, first, direct=body.direct)
         else:
             oneshot_spec.start(repo, "frontend", stage="frontend", frequency=frequency, first_screen=first,
                                front=None, r2=None, ui_run=None)

@@ -281,7 +281,7 @@ def actions(target, marks, before, after, reached, queried):
     for action in target["actions"]:
         mark = marks[str(action["id"])]
         own = ui_actions.action_keys(action, target["actions"])
-        if mark != "drop" and not own & (shown if mark == "keep" else shown | reached):
+        if not ui_actions.moved_keys(action) <= shown or mark != "drop" and not own & (shown if mark == "keep" else shown | reached):
             issues.append(f"{mark} action not observed: {action['do']}")
     return issues
 
@@ -376,6 +376,10 @@ def capture(repo: Path, path: Path, spec, head, base, paths, halt):
     views = []
     report = dict(head=head, base=base, manifest=digest, views=views, findings=skin(path, base, head),
                   probe=prefix + "-vision.png", images={}, version=REPORT_VERSION)
+    if carried := manifest.get("approved_issues"):
+        report["findings"].append(
+            f"Check all {len(carried['problems'])} carried findings in manifest.json → approved_issues.problems "
+            "against the live UI. Flag any confirmed defects that remain after implementation.")
     with ui_improve.opened(worker, path, profile) as session:
         for i, target in enumerate(targets, 1):
             for width in ui_improve.SEEN:

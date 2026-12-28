@@ -298,15 +298,22 @@ def test_diagnosis_resume_reuses_only_complete_unchanged_pairs(survey, monkeypat
     assert run["diagnosis_failed"]
     assert run["phase"] == "shoot" and run["diagnosis"]["Dialog"]["1280"]["fault"] == "timeout"
     assert run["diagnosis"]["Home"]["320"]["done"]
+    run["diagnosis"]["Home"]["320"]["fault"] = "previous record save failed"
     monkeypatch.setattr(ui, "detected", lambda *a, **kw: [])
     calls.clear()
     result = ui.shot(w, run)
     assert result["diagnosis_failed"] is None
+    assert "fault" not in result["diagnosis"]["Home"]["320"]
     assert calls == [("Dialog", 1280)]
     assert result["phase"] == "critique" and result["screens"][0]["findings"][0]["widths"] == [320]
     folder = ui.folder_of(w.repo.name, w.rid)
     assert json.loads((folder / "kept.json").read_text(encoding="utf-8"))["Home"]["320"]["text"] == ["Home"]
     calls.clear()
+    result["diagnosis"]["Dialog"]["1280"]["fault"] = "save error after last capture"
+    result = w.note(diagnosis=result["diagnosis"])
+    assert ui.diagnosis_failed(result)
+    result = ui.shot(w, result)
+    assert not calls and not ui.diagnosis_failed(ui.load(w.repo.name, w.rid))
     for damaged in (None, b"{", b"{}"):
         if damaged is None:
             (folder / "kept.json").unlink()

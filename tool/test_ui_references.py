@@ -376,7 +376,8 @@ def test_retry_preserves_concept_indices_and_stops_before_verification_on_cancel
         assert turns.call_args.args[5] == (tmp_path / "good.png",)
 
 
-def test_large_selection_critique_identity_and_take(tmp_path, monkeypatch):
+@pytest.mark.parametrize("direct", [False, True])
+def test_large_selection_critique_identity_and_take(tmp_path, monkeypatch, direct):
     from main import ui_critic, ui_refine
 
     screens = [screen(i) for i in range(17)]
@@ -384,7 +385,11 @@ def test_large_selection_critique_identity_and_take(tmp_path, monkeypatch):
     names = [s["name"] for s in reversed(screens)]
     kept = {n: {"1920": {"elements": [[["id:save"], True]]}} for n in names}
     (tmp_path / "kept.json").write_bytes(json.dumps(kept).encode())
-    run = {"candidates": {"screens": names, "depth": "polish"}}
+    if direct:
+        screens[-1]["primary"] = True
+        for s in screens[:-2]:
+            s["state_of"] = "15"
+    run = {"candidates": {"screens": names, "depth": None if direct else "polish", "direct": direct}}
     w = SimpleNamespace(repo=tmp_path, rid="batch", halt=threading.Event(), note=lambda **kw: {**run, **kw})
     monkeypatch.setattr(ui, "critique_evidence", lambda *_: (screens, kept))
     monkeypatch.setattr(ui, "folder_of", lambda *_: tmp_path)
@@ -395,13 +400,21 @@ def test_large_selection_critique_identity_and_take(tmp_path, monkeypatch):
 
     def ask(w, run, phase, prompt, tag, shape, images, **kw):
         assert len(images) <= ui.MAX_IMAGES
+        if direct:
+            assert not kw["tools"] and kw["isolate"]
         turns.append((phase, images))
         if phase == "identity":
+            assert ("Distinct issue" if direct else "Unabridged description") in prompt
+            assert ("Detailed repair" in prompt) != direct
+            assert ("mark_reasons" in prompt) != direct
+            assert prompt.count("Save — id:save") == len(screens)
+            assert '"marks"' in prompt
             block = refactor.fenced(tag, concepts(prompt))
-            return shape({**block, "marks": {str(i+1): "keep" for i in range(len(names))}})
+            return shape({**block, "marks": {str(i+1): "keep" if i else "drop" for i in range(len(names))}})
         if phase == "critique:consistency":
             assert "400" in prompt and "Allowed widths" in prompt and f"`fix` {ui_critic.DETAIL}" in prompt
-            finding = dict(screen="1", width=400, tier="reflex", label="l", what="w", fix="f")
+            finding = dict(screen="1", width=400, tier="reflex", label="Distinct issue",
+                           what="Unabridged description", fix="Detailed repair")
             with pytest.raises(ValueError):
                 shape({"findings": [dict(finding, screen="0")]})
             return shape({"findings": [finding]})
@@ -416,10 +429,19 @@ def test_large_selection_critique_identity_and_take(tmp_path, monkeypatch):
     assert run["screens"][1]["findings"][0]["widths"] == [400]
     assert [p for _, images in turns[:2] for p in images] == [
         Path(f"{n}-{width}.png") for n in names for width in (ui.SEEN[:1] if n == "1" else ui.SEEN)]
-    group = c.identified(w, run)["candidates"]
+    assert run["phase"] == "identity" and run["candidates"]["depth"] == "polish"
+    result = c.identified(w, run)
+    group = result["candidates"]
     primary = tuple(Path(f"{n}-1920.png") for n in names)
-    assert turns[2:] == [("critique:consistency", primary), ("identity", primary)]
+    paired = tuple(Path(f"{n}-{width}.png") for n in ["16", "15"] for width in ui.SEEN)
+    assert turns[2:] == [("critique:consistency", primary), ("identity", paired if direct else primary)]
     assert [p["screen"] for p in group["purposes"]] == names and len(group["marks"]) == 17
+    assert group["marks"]["1"] == ("hide" if direct else "drop")
+    if direct:
+        assert result["phase"] == "build" and group["progressive"]
+        assert len(group["items"]) == 2 and all(not i["concept"]["references"] for i in group["items"])
+        return
+    assert result["phase"] == "presets"
     other = dict(candidate(2, screens), state="done")
     run["candidates"]["items"] = [other]
     take = ui_refine.take_of(ui_refine.Take(source=2, part="heading"), tmp_path, run, 1, scope="all")

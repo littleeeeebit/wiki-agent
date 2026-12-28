@@ -124,7 +124,7 @@ def parse_batched_variants(said: str, original: str, screen: dict, run: dict) ->
 def mockup_variants(w, run: dict, item: dict, path: Path) -> tuple[dict, dict]:
     from . import ui_mockups
 
-    screens, v = ui_candidates.screens_of(run), item["variants"]
+    screens, v = ui_candidates.screens_of(run, item), item["variants"]
     screen = next((s for s in screens if s["name"] == v.get("screen")), screens[0])
     current = ui_mockups.read_mockups(item)
     original, made = current[screen["name"]], list(v["items"])
@@ -241,6 +241,8 @@ def ask(rid: str, cid: int, body: Ask) -> dict:
     ui_candidates.stale(repo, *ui_candidates.finished(repo, rid, cid))
     with ui_improve._files:
         run, item, _ = picked(repo, rid, cid)
+        if item.get("mockups") and (body.screen or ui_candidates.screens_of(run)[0]["name"]) not in item["mockups"]:
+            raise HTTPException(409, "먼저 이 화면을 만들어 주세요.")
         if item.get("variants"):
             raise HTTPException(409, "변형 하나를 채택하거나 그만둔 뒤에 다시 만든다")
         if body.screen and body.screen not in ui_improve.picked(run):

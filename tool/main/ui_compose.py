@@ -37,7 +37,8 @@ def compose(rid: str, body: ComposeRequest) -> dict:
             raise HTTPException(400, "선택한 모든 화면에 후보를 지정해 주세요")
         candidates = run["candidates"]
         items = {i["id"]: i for i in candidates["items"]}
-        responsive = {s["name"] for s in c.screens_of(run) if not s.get("size")}
+        screens = c.screens_of(run)
+        responsive = {s["name"] for s in screens if not s.get("size")}
         if not responsive.issuperset(body.phones):
             raise HTTPException(400, "휴대폰 조합은 선택한 가변 크기 화면에만 지정할 수 있습니다")
         phones = {n: cid for n, cid in body.phones.items() if cid != body.screens[n]}
@@ -54,6 +55,15 @@ def compose(rid: str, body: ComposeRequest) -> dict:
             for name, cid in body.screens.items())
         item = dict(id=len(items) + 1, preset="compose", state="queued", repairs=0, auto_focus=True, visual_review=True,
                     composition=dict(screens=body.screens, phones=phones, system=body.system, notes=notes), brief=brief, aim=brief)
+        # Only carry a move when both ends agree across the chosen desktop and phone sources.
+        for screen in screens:
+            origin = screen["name"]
+            for action in ui_actions.of(screen):
+                key = str(action["id"])
+                dest = items[body.screens[origin]].get("action_destinations", {}).get(key)
+                if dest in names and all(items[cid].get("action_destinations", {}).get(key) == dest
+                                         for cid in (body.screens[dest], phones.get(origin), phones.get(dest)) if cid):
+                    item.setdefault("action_destinations", {})[key] = dest
         run = ui_improve.update(repo.name, rid, state="stopped", phase="build", stopped=None,
                                 candidates={**candidates, "focus": None, "items": [*items.values(), item]})
     ui_improve.launch(repo, run)
@@ -137,7 +147,7 @@ def _repairs(done, targets, syncing):
 
 
 def _render(w, run, item, system, anchor, sources, targets, notes):
-    ordered = c.screens_of(run)
+    ordered = c.screens_of(run, item)
     screens = {s["name"]: s for s in ordered}
     candidates = run["candidates"]
     root = ui_improve.folder_of(w.repo.name, w.rid)

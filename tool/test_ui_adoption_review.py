@@ -51,9 +51,12 @@ Path({str(launch_record)!r}).write_text(json.dumps([str(data), os.environ['PORT'
     item = dict(id=1, preset="layout", mockups={"Home": str(html)})
     item.update(ui_mockups.shoot_mockups(ui_improve.Worker(world.repo, run), run, item, folder))
     files = ui_adopt.adopted_mockups(world.repo, run, item)
-    fields = ui_adopt.landing_mockup(world.repo, run, item, files)(spec["done"][0])
+    item["problems"] = ["Home · visual-review · Check the menu"]
+    fields = ui_adopt.landing_mockup(world.repo, run, item, files, approved_round=0)(spec["done"][0])
     adopted = folder / "adopted"
     manifest = adopted / "manifest.json"
+    assert json.loads(manifest.read_bytes())["approved_issues"] == dict(round=0, problems=item["problems"])
+    assert "approved_issues.problems" in str(fields["done"])
     source = dict(focus="ui", run="run1", manifest_sha256=improvement.file_hash(manifest))
     specs.update("proj", "visual", source=source, **fields)
     monkeypatch.setattr(verify.secrets, "randbelow", lambda n: 12345678)
@@ -70,6 +73,7 @@ Path({str(launch_record)!r}).write_text(json.dumps([str(data), os.environ['PORT'
     assert Reviewer.made[0].rest["read_roots"] == roots
     report = json.loads((live / "report.json").read_bytes())
     prompt = order(world, 1, 1)
+    assert "approved_issues.problems" in prompt
     assert "12345678" not in prompt
     assert "12345678" not in json.dumps(report)
     assert all(x in prompt for x in ("1-1920.png", "1-375.png", "added display: none", "Missing design-system",

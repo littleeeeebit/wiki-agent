@@ -56,5 +56,6 @@ current colours, faces or components: how much of it a candidate takes is
 decided later by the depth the person picks. The fix says what to change, not
 how good the result will be.
 
-When `.omm/` is present, treat the `.omm` header as a map verified against the
-code and screenshots; open only subtree nodes relevant to the reviewed screens.
+For screenshot-only turns, work from the supplied evidence without tools.
+When given repository tools and an `.omm` header, inspect only the relevant
+subtrees and verify the map against the code and screenshots.

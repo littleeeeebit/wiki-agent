@@ -530,7 +530,7 @@ export function OneshotSpec({ repo, onView }: { repo: string; onView?: (view: Sp
           submit={(body) => act(() => api.decide(repo, 'r1', { ...body, source: view.brief?.source }))} />
       )}
       {idle && view.stage === 'board' && view.board && (
-        <Board name={view.repo} board={view.board} busy={busy} submit={(f, line) => act(() => api.board(repo, f, line))} />
+        <Board name={view.repo} board={view.board} busy={busy} submit={(f, line, direct) => act(() => api.board(repo, f, line, direct))} />
       )}
       {uiDesigning && view.ui_run && (
         <OneshotUiPanel key={view.ui_run.id} repo={repo} run={view.ui_run} busy={busy} onRefresh={() => read(false)}

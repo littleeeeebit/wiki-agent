@@ -4,12 +4,14 @@ import { PictureRoot } from './picture.ts'
 // `tool/main/ui_refine.py` `Target`: an element right-clicked on the after picture or the live frame; `whole` is the
 // size of its run of like siblings when the request is for every member.
 export type Target = { tag: string; selector: string; text: string; html: string; whole: number; run_selector: string
-  note: string; screen?: string }
-export type Found = { tag: string; selector: string; text: string; html: string; run: { count: number; selector: string } | null }
+  note: string; screen?: string; context?: string; width?: number
+  take?: { source: number; round: number; screen: string; part: string; element: Target } }
+export type Found = { tag: string; selector: string; text: string; html: string; context?: string; run: { count: number; selector: string } | null }
 
 /** A target from what a right-click found. */
 export const targetOf = (found: Found, whole: boolean, screen?: string): Target => ({
   tag: found.tag, selector: found.selector, text: found.text, html: found.html, note: '',
+  ...(found.context ? { context: found.context } : {}),
   whole: whole && found.run ? found.run.count : 0, run_selector: whole && found.run ? found.run.selector : '',
   ...(screen ? { screen } : {}) })
 

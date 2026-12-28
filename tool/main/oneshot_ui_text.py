@@ -46,7 +46,7 @@ def _fmt_features(items: list[dict]) -> str:
     )
 
 
-def concept_text(meta: dict, *, concepts: int, limits: str, labelled: str) -> str:
+def concept_text(meta: dict, *, concepts: int, limits: str, labelled: str, direct=False) -> str:
     """The `identity` prompt for greenfield oneshot web apps (`depth: fresh`, zero existing UI kept)."""
 
     features = meta.get("features") or []
@@ -91,15 +91,17 @@ def concept_text(meta: dict, *, concepts: int, limits: str, labelled: str) -> st
         "are cut, what folds away behind a click — never two colourings or spacings of the same layout. "
         "State each concept's PC layout (1920×1080) and phone layout (375×812) independently.\n\n"
         "Before choosing concepts, infer the interaction archetype (such as dense triage or progressive studio). "
-        "Search by interaction mechanism, layout grammar, typography and visual craft, avoiding industry and tech stack keywords.\n\n"
+        "Design for the interaction, typography and visual craft. Give each direction a distinct visual signature "
+        "on the actual work surface. Name the first visible action and its result at both sizes.\n\n"
         "1. Craft-Native Evolution: perfect the native interaction with clear spatial hierarchy, controlled density and less noise.\n"
         "2. Cross-Domain Structural Transfer: find an unrelated field solving the same cognitive task. Borrow its spatial "
         "grammar, rhythm and hierarchy. Use distinct `analogy_domain` values.\n\n"
         "Anti-cliché: reject generic SaaS dashboard templates, card-in-card grids, and bland default styling.\n\n"
-        "Look for excellent public product tours, interactive demos, design systems, curated galleries or apps with WebFetch. "
-        "Exclude login/consent walls and dated docs. Describe only the structure to borrow. References: 0 to 2 items "
-        "(empty [] allowed when principle-driven).\n\n"
-        "End with a fenced block labelled `ui-concepts`:\n"
+        + ("Use no tools or external references. Return an empty `references` list.\n\n" if direct else
+           "Look for excellent public product tours, interactive demos, design systems, curated galleries or apps with WebFetch. "
+           "Exclude login/consent walls and dated docs. Describe only the structure to borrow. References: 0 to 2 items "
+           "(empty [] allowed when principle-driven).\n\n")
+        + "End with a fenced block labelled `ui-concepts`:\n"
         "```ui-concepts\n"
         "{\n"
         '  "screens": [{"name": "<short screen name>", "path": "/", "purpose": "<one-line purpose>", "primary": true, "features": ["<feature_id>"]}],\n'

@@ -6,22 +6,23 @@ import { DEPTH_NAME, tierCounts, type WorkerControl, type Run, type Screen as Di
 import { ProblemNote, Progress, Seg, ShotButton, Spinner, card, heading, type Shot, type Step } from '@/components/UiKit'
 import { type Variants } from '@/components/UiLive'
 import { PC } from '@/components/UiRatio'
-import { Refine } from '@/components/UiRefine'
+import { Studio } from '@/components/UiStudio'
 import { Result } from '@/components/UiResult'
 import { type Pin } from '@/components/UiRevise'
 import { useChanged, useImage, type Target } from '@/lib/uiDiff'
-import type { Live } from '@/lib/uiLive'
+import { interactive, type Live } from '@/lib/uiLive'
 import { cn } from '@/lib/utils'
 
 // `tool/main/ui_candidates.py`: one screen's candidates, each on its own branch from the diagnosis's base commit.
 type Tier = 'floor' | 'reflex' | 'finish'
-type Finding = { source: string; tier: Tier; what: string; label?: string; widths: number[] }
+type Finding = { source: string; tier: Tier; what: string; label?: string; rule?: string; widths: number[] }
 // `take`: one part of another candidate brought into this one (`tool/main/ui_refine.py` `take_of`).
-type Request = { text: string; pins: Pin[]; targets?: Target[]; drawn?: string[]; back?: number
-  take?: { source: number; part: string; screen?: string }; screen?: string; scope?: 'current' | 'all' }
+type Request = { text: string; pins: Pin[]; targets?: Target[]; drawn?: string[]; back?: number; batch_id?: string
+  linked?: boolean; inherited?: string[]; conflicts?: string[]
+  take?: { source: number; part: string; screen?: string }; screen?: string; scope?: 'current' | 'all' | 'problems' }
 /** A request in one line, for a round in the making or one looked back on. */
 export const asked = (r: Request, t?: (s: string) => string, showScreen = true) =>
-  [r.take && `후보 ${letter(r.take.source)}에서 가져오기${showScreen && r.take.screen ? ` (${t ? t(r.take.screen) : r.take.screen})` : ''} · ${r.take.part}`, r.text]
+  [r.batch_id && `예약 ${r.targets?.length}건 일괄 수정`, r.take && `후보 ${letter(r.take.source)}에서 가져오기${showScreen && r.take.screen ? ` (${t ? t(r.take.screen) : r.take.screen})` : ''} · ${r.take.part}`, r.text]
     .filter(Boolean).join(' — ') || '핀과 우클릭만'
 // A round is a checkpoint: the build is round 0, each request the next, every one a commit with its own shots.
 // `views`: each picked screen as the candidate left it; one from before several screens has only the top `shots`.
@@ -43,6 +44,8 @@ export type StudioProgress = {
   waiting?: boolean
   screens_done?: number
   screens_total?: number
+  completed_screens?: Record<string, string>
+  draft_html?: string
   polished?: boolean
   repaired?: boolean
   impeccable_status?: 'done' | 'unavailable' | 'failed' | 'timeout'
@@ -57,9 +60,10 @@ export type Item = Design & { id: number; preset: string; brief: string; concept
 // `screens`: the screens picked together, every candidate changing them all; a run from before has one `screen`.
 // `adopted`: the candidate that became an ordinary task, and the task that reverts it once merged.
 export type Candidates = { screens?: string[]; screen?: string; depth: string; identity: string; label?: string; items: Item[]
+  progressive?: boolean; direct?: boolean
   purposes?: { screen: string; purpose: string; typed?: boolean }[]; hold?: string; concepts?: Concept[]; marks?: Record<string, string>
   ai_marks?: Record<string, string>; mark_reasons?: Record<string, string>
-  adopted?: { id: number; task: string; revert?: string }; focus?: number | null }   // `focus`: opened to refine
+  adopted?: { id: number; task: string; revert?: string }; focus?: number | null }   // Initial candidate in the studio
 export type Act = (path: string, body?: unknown, method?: string) => Promise<boolean>   // true: it went through
 
 const PRESET: Record<string, string> = { hierarchy: '위계', layout: '배치', typography: '글꼴 체계',
@@ -87,21 +91,24 @@ const HOLD: Record<string, string> = { polish: '지금 화면의 생김새(색·
 
 export type OneshotUiBridge = { reopenBoard: () => void; adopt: (cid: number) => Promise<boolean> }
 
-/** The stages after the screens: the direction, the candidates compared, the one picked refined, and applied. */
-export function Stages({ worker, run, screens, working, onAct, t, live, onLive, onOpen, report, oneshot }: {
+/** The stages after screen selection: direction, studio and implementation. */
+export function Stages({ worker, run, screens, working, onAct, t, live, onLive, onOpen, report, oneshot, korean }: {
   worker: WorkerControl; run: Run; screens: Diagnosed[]; working: boolean; onAct: Act; t: (s: string) => string
-  live: Live; onLive: (path: string) => void; onOpen?: (sid: string) => void; report: ReactNode
+  live: Live; onLive: (path: string) => void; onOpen?: (sid: string) => void; report: ReactNode; korean: boolean
   oneshot?: OneshotUiBridge
 }) {
   const c = run.candidates!
   const path = `/api/ui/runs/${run.id}`
+  const [selected, setSelected] = useState('')
+  const [width, setWidth] = useState(0)
+  const position = { selected, setSelected, width, setWidth }
   if (run.phase === 'depth') return <DepthStage screens={screens} working={working || run.state !== 'waiting'} t={t} report={report}
-    onPick={(depth) => void onAct(`${path}/candidates/depth`, { depth }, 'PUT')}
+    onPick={(depth, direct) => void onAct(`${path}/candidates/depth`, { depth, direct }, 'PUT')}
     onBack={() => void onAct(`${path}/back`, { to: 'confirm' })} />
   if (run.phase === 'identity') return <Finding run={run} />
   if (run.phase === 'presets' && c.concepts) return <Direction key={`${path}:${run.at?.presets ?? ''}`} path={path} candidates={c} screens={screens}
     working={working || run.state !== 'waiting'} t={t} act={(tail, body, method) => onAct(`${path}/candidates/${tail}`, body, method)}
-    onConfirm={(marks) => void onAct(`${path}/candidates/concepts`, marks && { marks })}
+    onConfirm={(marks) => void onAct(`${path}/candidates/concepts`, { marks, progressive: true })}
     backLabel={oneshot ? '← 기능 보드 다시 열기' : '← 깊이 다시 고르기'}
     onBack={() => oneshot ? void oneshot.reopenBoard() : void onAct(`${path}/back`, { to: 'depth' })} />
   const done = run.state === 'done'
@@ -115,30 +122,30 @@ export function Stages({ worker, run, screens, working, onAct, t, live, onLive, 
   const stale = done && run.stale && <div role="alert" className="flex flex-wrap items-center gap-3 rounded-lg border border-wait/50 bg-wait/10 p-3 text-[12.5px]">
     <span className="min-w-0 flex-1">기준 브랜치에서 후보가 고친 파일이 바뀌었다 — {run.stale.files.join(', ')}</span>
     <Btn tone="primary" disabled={working} onClick={() => void onAct(`${path}/rebuild`)}>최신에서 다시 만들기</Btn></div>
-  return <>{stale}{shown ? <Refine worker={worker} key={shown.id} run={run} item={shown} screens={screens} t={t} open={done}
-    working={working} live={live.rid === run.id && live.cid === shown.id && live.state !== 'off' ? live : null}
-    onLive={(on) => onLive(on ? `${path}/candidates/${shown.id}/live` : '/api/ui/live/stop')}
-    oneshotAdopt={oneshot ? () => oneshot.adopt(shown.id) : undefined}
-    act={(tail, body) => onAct(`${path}/candidates/${shown.id}/${tail}`, body)} />
-    : <Compare run={run} screens={screens} open={done} working={working} t={t}
-      go={(id) => void onAct(`${path}/candidates/focus`, { id }, 'PUT')}
-      drop={(id) => void onAct(`${path}/candidates/${id}/drop`)}
-      more={() => void onAct(`${path}/candidates/more`)}
-      compose={(body) => void onAct(`${path}/candidates/compose`, body)}
-      mix={(ids) => void onAct(`${path}/candidates/mix`, { ids })} />}</>
+  const compare = (go: (id: number) => void, queued?: (i: Item) => boolean) => <Compare run={run} screens={screens}
+    open={done} working={working} korean={korean} queued={queued}
+    sync={(id, anchor_screen) => void onAct(`${path}/candidates/${id}/sync-system`, { anchor_screen })}
+    go={go} drop={(id) => void onAct(`${path}/candidates/${id}/drop`)}
+    more={() => void onAct(`${path}/candidates/more`)}
+    compose={(body) => void onAct(`${path}/candidates/compose`, body)}
+    mix={(ids) => void onAct(`${path}/candidates/mix`, { ids })} />
+  return <>{stale}{interactive(c) || shown
+    ? <Studio key={c.focus} run={run} screens={screens} working={working} t={t} worker={worker} oneshot={oneshot}
+        live={live} onLive={onLive} {...position} act={(tail, body) => onAct(`${path}/candidates/${tail}`, body)}>{compare}</Studio>
+    : compare(id => void onAct(`${path}/candidates/focus`, { id }, 'PUT'))}</>
 }
 
 /** Stage 2, first: the critic's verdict on each picked screen's composition, then how deep to go. */
 function DepthStage({ screens, working, t, report, onPick, onBack }: {
   screens: Diagnosed[]; working: boolean; t: (s: string) => string; report: ReactNode
-  onPick: (depth: string) => void; onBack: () => void
+  onPick: (depth: string, direct?: boolean) => void; onBack: () => void
 }) {
   const wrong = screens.some((s) => s.composition?.wrong)
   const advised = wrong ? 'recompose' : 'polish'
   const [depth, setDepth] = useState(advised)
   return <>
-    <div className={card}>
-      <div className={heading}>비평 구성 판정</div>
+    <details className={card}>
+      <summary className={cn(heading, 'cursor-pointer')}>비평 구성 판정 · {screens.length}개 화면과 상태</summary>
       <dl className="mt-2 grid grid-cols-[auto_auto_1fr] items-baseline gap-x-3 gap-y-2">
         {screens.map((s) => s.composition && <div key={s.name} className="contents">
           <dt className="font-semibold">{t(s.name)}</dt>
@@ -150,7 +157,7 @@ function DepthStage({ screens, working, t, report, onPick, onBack }: {
       <details className="mt-3 rounded-md border border-border px-3 py-2">
         <summary className="cursor-pointer text-muted-foreground">진단 발견 전체 ({tierCounts(screens.flatMap((s) => s.findings))})</summary>
         {report}</details>
-    </div>
+    </details>
     <h3 className={heading}>바꾸는 깊이</h3>
     <div role="radiogroup" aria-label="바꾸는 깊이" className="grid gap-3 @3xl:grid-cols-3">
       {DEPTHS.map(([k, hold, what]) => <button key={k} type="button" role="radio" aria-checked={depth === k} disabled={working}
@@ -164,7 +171,8 @@ function DepthStage({ screens, working, t, report, onPick, onBack }: {
     <div className="flex flex-wrap items-center gap-3">
       <Btn tone="ghost" disabled={working} onClick={onBack}>← 화면 다시 고르기</Btn>
       <span className="grow" />
-      <Btn tone="primary" disabled={working} onClick={() => onPick(depth)}>{DEPTH_NAME[depth]}로 방향 잡기 →</Btn>
+      <Btn disabled={working} onClick={() => onPick(depth)}>{DEPTH_NAME[depth]}로 방향 잡기 →</Btn>
+      <Btn tone="primary" disabled={working} onClick={() => onPick(depth, true)}>대표 화면으로 후보 먼저 보기 →</Btn>
     </div>
   </>
 }
@@ -176,7 +184,10 @@ function Finding({ run }: { run: Run }) {
   const reference = /^reference (\S+)/.exec(phase)?.[1]
   const retryRef = /^reference:retry (\S+)/.exec(phase)?.[1]
   const reviewing = !!retryRef || /^identity:(review|verify)\b/.test(phase)
-  const rows: Step[] = [
+  const rows: Step[] = c.direct ? [
+    { label: '첫 화면과 주요 작업에 맞춰 두 가지 구성 설계', state: 'now' },
+    { label: '바로 눌러볼 수 있는 대표 화면 제작', state: 'wait' },
+  ] : [
     { label: '화면 목적과 상호작용 원형 분석, 서로 다른 구성 2개 탐색', state: reference || reviewing ? 'done' : 'now' },
     { label: reference ? `참고 사이트 PC·휴대폰 촬영 · ${site(reference)}` : '참고 사이트 PC·휴대폰 촬영',
       state: reviewing ? 'done' : reference ? 'now' : 'wait' },
@@ -314,7 +325,7 @@ export const namesOf = (c?: Candidates) => c?.screens ?? (c?.screen ? [c.screen]
 
 /** A candidate's (or a round's) view of one picked screen; one from before several screens holds the first's. */
 export const viewOf = (x: Round | Item, name: string, first: string): Partial<View> | undefined =>
-  x.views?.[name] ?? (name === first ? { shots: x.shots, findings: x.findings } : undefined)
+  x.views?.[name] ?? (name === first && (!x.mockups || x.mockups[name]) ? { shots: x.shots, findings: x.findings } : undefined)
 
 // The task's states in order (`tool/main/work.py`): where the apply stage's steps stand.
 const AFTER_PR = /^(PR #|리뷰|고치는 중|머지)/
