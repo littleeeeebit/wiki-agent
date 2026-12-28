@@ -210,17 +210,74 @@ def begin(repo: str, followup: str = "measure") -> None:
         )
 
 
-def _attach_brief(items: list[dict], keys: set[tuple], brief: dict, meta: dict) -> list[dict]:
+def _attach_brief(items: list[dict], keys: set[tuple], brief: dict, meta: dict, promoted: bool = False) -> list[dict]:
     return [
-        {**w, "brief": brief, "brief_meta": meta}
+        {**w, "brief": brief, "brief_meta": meta, **({"triage_promoted": True} if promoted else {})}
         if isinstance(w, dict) and (w.get("ts"), w.get("text")) in keys
         else w
         for w in items
     ]
 
 
+def _promotion_word(o: dict, defects: list[dict], brief: dict, ts: float) -> dict:
+    from . import oneshot_tell
+
+    raw = " / ".join(w["text"] for w in defects if w.get("text"))
+    reason = str(brief.get("design_change_reason") or "").strip()
+    expected = str((brief.get("expected_vs_actual") or {}).get("expected") or "").strip()
+    preserve = "; ".join(brief.get("must_preserve") or ())
+    text = (
+        f"[결함 해석 자동 승격 · 설계/계약 정렬 필요]\n"
+        f"주인의 결함 보고 원문: {raw}\n"
+        f"설계·계약 변경 사유: {reason}\n"
+        f"기대 동작: {expected}\n"
+        + (f"반드시 보존할 불변식: {preserve}" if preserve else "")
+    )[:oneshot_tell.MAX_TELL]
+    return oneshot_tell.with_slice(o, {
+        "text": text,
+        "stage": o.get("stage") or "measure",
+        "ts": ts,
+        "contract": True,
+        "triage_promoted": True,
+    })
+
+
+def promote_pending_brief(store: oneshot.Store, o: dict) -> dict | None:
+    """If an already-saved pending defect brief flagged `needs_design_change=True` without being promoted yet,
+    enqueue it into `tell_pending` (`contract=True`) so `diverted` starts `retell` before any build turn."""
+    active = _active_slice(o)
+    pending = [
+        w for w in (o.get("defects_pending") or [])
+        if isinstance(w, dict) and isinstance(w.get("brief"), dict)
+        and w["brief"].get("needs_design_change") is True and not w.get("triage_promoted")
+        and (not active or not w.get("slice") or w.get("slice") == active)
+    ]
+    if not pending:
+        return None
+    brief = pending[-1]["brief"]
+    ts = time.time()
+    keys = {(w.get("ts"), w.get("text")) for w in pending}
+    word = _promotion_word(o, pending, brief, ts)
+    repo = store.key.removeprefix("spec:").split(":", 1)[0]
+    last = o.get("last_defect_brief")
+    saved = oneshot_spec.saved(repo, oneshot={
+        "told": [
+            {**w, "triage_promoted": True} if isinstance(w, dict) and (w.get("ts"), w.get("text")) in keys else w
+            for w in (o.get("told") or [])
+        ],
+        "defects_pending": [
+            {**w, "triage_promoted": True} if isinstance(w, dict) and (w.get("ts"), w.get("text")) in keys else w
+            for w in (o.get("defects_pending") or [])
+        ],
+        "tell_pending": [*(o.get("tell_pending") or []), word],
+        **({"last_defect_brief": {**last, "promoted_to_retell": True}} if isinstance(last, dict) else {}),
+    })
+    return saved["oneshot"]
+
+
 def run_triage(repo: str, followup: str = "measure") -> None:
-    """Run read-only spec interpretation on pending defects, save the brief, and dispatch build repair."""
+    """Run read-only spec interpretation on pending defects, save the brief, and either promote to
+    `retell` (when `needs_design_change` is True so pinned contract tests align first) or dispatch build repair."""
     from . import oneshot_tell
 
     def body(store, spec, tree):
@@ -247,21 +304,33 @@ def run_triage(repo: str, followup: str = "measure") -> None:
                 return None
 
         def save():
+            promote = bool(brief and brief.get("needs_design_change"))
             if brief is not None:
                 o = oneshot_spec.spec_of(repo)["oneshot"]
                 keys = {(w.get("ts"), w.get("text")) for w in defects}
                 cfg = oneshot.role_config("triage", store)
                 meta = {"model": cfg.get("model") or "", "effort": cfg.get("effort") or "", "ts": time.time()}
-                oneshot_spec.saved(repo, oneshot={
-                    "told": _attach_brief(o.get("told") or [], keys, brief, meta),
-                    "defects_pending": _attach_brief(o.get("defects_pending") or [], keys, brief, meta),
+                fields: dict = {
+                    "told": _attach_brief(o.get("told") or [], keys, brief, meta, promoted=promote),
+                    "defects_pending": _attach_brief(o.get("defects_pending") or [], keys, brief, meta, promoted=promote),
                     "last_defect_brief": {
                         "ts": meta["ts"],
                         "model": meta["model"],
                         "raw": [w["text"] for w in defects],
                         "brief": brief,
+                        "promoted_to_retell": promote,
                     },
-                })
+                }
+                if promote:
+                    word = _promotion_word(o, defects, brief, meta["ts"])
+                    fields["tell_pending"] = [*(o.get("tell_pending") or []), word]
+                    fields["working"] = None
+                    fields["stopped"] = None
+                oneshot_spec.saved(repo, oneshot=fields)
+            if promote:
+                # Runs after `holding` releases the worktree lock: rewrites design + pinned contract tests first,
+                # then automatically runs `tests` -> `build` carrying both raw words and `defect-brief/1`.
+                return lambda: (oneshot_tell.start(oneshot_spec.store(repo)), True)[1]
             # Returns the post-release build-dispatch callable (`holding` releases tree first, then calls it).
             return oneshot_tell.dispatch_mended(repo, followup)
 

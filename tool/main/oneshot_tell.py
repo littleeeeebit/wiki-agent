@@ -671,6 +671,10 @@ def diverted(store: oneshot.Store, what: str) -> bool:
             return True
         if o.get("working") == "retell":   # a rewrite took the run: it sends the next step itself
             return True
+        if not due(o):
+            from . import oneshot_defect_triage
+            if promoted := oneshot_defect_triage.promote_pending_brief(store, o):
+                o = promoted
         if due(o):
             start(store)
             return True

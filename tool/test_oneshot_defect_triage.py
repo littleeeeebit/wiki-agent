@@ -149,3 +149,51 @@ def test_triage_shutdown_sets_continue_triage_and_recovers_on_restart(reviewed):
     with patch.object(oneshot_defect_triage, "begin", lambda repo, followup="measure": resumed.append((repo, followup))):
         oneshot_spec.continue_interrupted("budget", "")
     assert resumed == [("budget", "measure")] and o()["working"] == "triage" and o()["stopped"] is None
+
+
+def test_triage_promotes_needs_design_change_to_retell_automatically(reviewed):  # noqa: F811
+    _, head, _ = reviewed
+    oneshot_spec.saved("budget", oneshot={
+        "stage": "measure",
+        "working": "triage",
+        "stopped": None,
+        "built_head": head,
+        "models": {"spec": {"model": "agy:gemini-4-neon-xhigh", "effort": ""}},
+        "told": [{"text": "집 근처 도서관에 없는 책도 추천 목록에 섞여 나와요", "ts": 12.0, "stage": "measure", "defect": True}],
+        "defects_pending": [{"text": "집 근처 도서관에 없는 책도 추천 목록에 섞여 나와요", "ts": 12.0, "stage": "measure", "defect": True}],
+    })
+    design_brief = {
+        **VALID_BRIEF,
+        "needs_design_change": True,
+        "design_change_reason": "T32 계약 테스트가 NOT_HELD 카드 포함을 강제하므로 M9 소장 필터 정책과 계약 테스트를 함께 정렬해야 함",
+    }
+    started_retell = []
+    sent_build = []
+    _, asking = answers(_triage_block(design_brief))
+    with asking, \
+         patch.object(oneshot_tell, "start", lambda store, held=None, upgrade=False: started_retell.append(store.key)), \
+         patch.object(oneshot_build, "send", lambda *a, **k: sent_build.append(a)):
+        oneshot_defect_triage.run_triage("budget", followup="measure")
+
+    assert started_retell == ["spec:budget"] and not sent_build
+    assert o()["last_defect_brief"]["promoted_to_retell"] is True
+    assert len(o()["tell_pending"]) == 1
+    assert o()["tell_pending"][0]["contract"] is True
+    assert o()["tell_pending"][0]["triage_promoted"] is True
+    assert "T32 계약 테스트" in o()["tell_pending"][0]["text"]
+    assert o()["defects_pending"][0]["triage_promoted"] is True
+
+    # Already-briefed `needs_design_change=True` defect (e.g. pre-upgrade) also promotes automatically on `diverted`.
+    oneshot_spec.saved("budget", oneshot={
+        "working": None,
+        "tell_pending": [],
+        "defects_pending": [{"text": "미소장 책 제외", "ts": 15.0, "stage": "measure", "defect": True, "brief": design_brief}],
+        "told": [{"text": "미소장 책 제외", "ts": 15.0, "stage": "measure", "defect": True, "brief": design_brief}],
+    })
+    started_again = []
+    with patch.object(oneshot_tell, "start", lambda store, held=None, upgrade=False: started_again.append(store.key)):
+        assert oneshot_tell.diverted(oneshot_spec.store("budget"), "build") is True
+    assert started_again == ["spec:budget"]
+    assert len(o()["tell_pending"]) == 1 and o()["tell_pending"][0]["contract"] is True
+
+
