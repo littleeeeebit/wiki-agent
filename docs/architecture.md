@@ -69,6 +69,14 @@ held-out validation. Operating records are namespaced by scope and canonical
 Git identity; project results never become shared rules automatically. Normal
 Stop hooks and conversations do not start experiments.
 
+For the hub's [model overlay campaign](self-improvement.md#model-overlay-optimization),
+`tool/improvement.py` owns the lock, allowances, candidate selection, cohort
+reveal and handoff. Its owner-scoped `raw/improvement/` checkpoints refer to
+private evidence under `eval/model-overlays/results/opt-01/`.
+`tool/improvement_host.py` runs isolated proposer and critic turns.
+`tool/eval/model_overlay_ab.py` owns historical replay, policy turns, grading
+and paired statistics. Only a complete cohort can authorize a default change.
+
 Native hooks own SessionStart context, UserPromptSubmit injection, PreToolUse
 checks and Stop reconciliation. `host_boundary.py` redirects accidental legacy
 desktop commands to the application's workflow. Reinstall removes the old
@@ -132,8 +140,12 @@ The layers describe prompt composition. The five enforcement mechanisms in
 2. The active model selects one short behavioral overlay. The first matching
    pattern in `agent.model_profiles` names a file in `tool/prompts/models/`.
    Unknown models and models excluded from default use get empty text.
-   The isolated comparison can request the candidate text for its treatment
-   arm independent of the default. At process or thread start and resume,
+   Exact Helium, Sol, Terra and Luna entries precede family patterns.
+   `resolve()` gates production defaults and `candidate()` identifies
+   the registered seed. The isolated evaluator supplies an immutable
+   profile ID and frozen text, or an empty control. This choice lasts
+   one tool-free session, bypasses retries and clears on close or model
+   change. At process or thread start and resume,
    `resolved_instructions()` combines the shared text, overlay and current
    question protocol for the provider's system or developer channel. Direct
    Gemini ear and eye requests carry the overlay in `systemInstruction`.
@@ -198,7 +210,8 @@ command counts as redundant until an observed edit resets the comparison.
 This estimate uses the host's displayed command, which can be truncated.
 The work queue adds rejected completion claims and the number of changed
 paths outside the declared refactor scope after the gate runs. Unconstrained
-writes have unknown churn. The grounding inventory never limits edits.
+writes have unknown churn. An absent or invalid completion flag stays
+unknown at the telemetry boundary. The grounding inventory never limits edits.
 
 `main.tracing.turn_fields` keeps only known profile IDs, catalog leaf names
 and their tiers, counts, a ratio and a flag. The coordinator is T2 and has

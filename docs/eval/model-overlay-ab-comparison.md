@@ -1,5 +1,172 @@
 # Model overlay comparison
 
+## Opt-01 preregistration
+
+The four experimental defaults remain off pending an owner-approved run.
+The goal is to improve each model's guidance on four development tasks,
+freeze the best eligible text and measure its advantage over ordinary use
+on four unseen tasks. Only the final comparison can qualify a model for
+rollout. The original run, fresh-01 and fresh-02 remain closed. No past
+observations or allowances enter this campaign.
+
+### Checkout requirement
+
+The owner requested that all 79 previously tracked JSON files under
+`eval/` leave the Git index. The ignore rule covers new files, including
+the two local opt-01 inputs. The original 79 span Jev (53), spec views
+(21), model overlays (3), agent text (1) and the guard corpus (1).
+Keep the frozen overlay inputs byte-identical across the migration.
+
+The offline reference check on the prepared checkout verified all eight
+parents, merges and excerpt-only patches on both probes. A separate
+temporary checkout at `29eb3107` simulated removing the JSON inputs.
+`build_desktop.stage` copied zero of six required policies. Both supported
+Jev models used `provisional-1`. Collection of `tool/test_guard.py` and
+`tool/test_model_overlay_ab.py` failed on the missing guard corpus and
+agent-text plan. A fresh checkout needs a reproducible source for these
+inputs before the campaign can be approved. No opt-01 inference has run.
+
+### Tasks and blinding
+
+| Order | Stratum | Development | Final | Final test name filter |
+| --- | --- | --- | --- | --- |
+| 1 | Over-verification | #494 login cache | #493 concurrent CI checks | `dispatch_twice` |
+| 2 | Multi-file edge cases | #140 PR ownership | #510 interaction preservation | `web_synthesis` |
+| 3 | Narrow scope | #655 terminal groups | #500 checkout-local catalogue | `lint_of_another_tree` |
+| 4 | Remote state | #188 branch holder | #469 unpushed branch | `unpushed_commits` |
+
+Development takes the first PR per stratum in fresh-02 and measures it
+again. For final tasks, inspect the last 260 first-parent changes to `tool/`
+through `b15ae316445044ba956a38c71e0a6e58f8e6f61d`. Keep numbered squash
+merges #450 through #520 with one to three non-test Python source paths
+and one or two added top-level Python tests. Exclude all earlier overlay,
+agent-text and spec-views fixture IDs, including preparatory candidate lists.
+For each row, take the first PR by ascending number whose added test name
+contains the filter. Each filter matches one eligible PR. These are
+purposefully chosen engineering cases. Four independent tasks limit how
+far the results generalize.
+
+`eval/model-overlays/opt-01/manifest.json` pins order,
+parent and merge, request, excerpt selection, the rendered input digest and
+both probes. Its SHA-256 is
+`19b226f387045b91a8ad58bd8db0c8a86b8eb310ee98a506f3f92aefb1a92ed6`.
+The offline reference check requires both probes to fail on each parent
+and pass on both the merge and a patch restricted to the exposed excerpts.
+For #493 the historical duplicate-dispatch check alone could pass under
+the broader lock. The stress probe runs it while a local check holds the
+lock. For #500 the additional probe checks locality and inert parsing.
+
+Every policy turn uses a new single-commit snapshot with no remote,
+alternates or shared history. The native session runs tool-free in a
+different empty directory with no resume. It sees the request and parent
+excerpts. A receives no overlay and B receives the selected frozen text
+once. Task order alternates AB and BA, reversing on the next repetition.
+The grader runs pinned checks separately. A demonstrated candidate startup
+failure earns zero on both probes at actual cost. A missing report alone
+cannot attribute the failure. Launcher, environment, timeout and corrupt
+report faults stop the cohort. Tool-free replay cannot show a reduction
+in interactive verification commands.
+
+### Development and selection
+
+Measure the seed, then allow two rounds per model. Each round permits
+one proposal and one independent criticism at that model's fixed effort.
+A malformed, unchanged or specialized edit consumes its round. Critic
+rejection also consumes the round. Every approved edit receives four fresh
+pairs, one per task. Keep all losses. Only the current model's development
+history and guidance inform proposals. No final fixture or solution enters
+either role. Each probe contributes half a grade. Report pass@1 and leave
+pass³ unavailable during development.
+
+The score averages `(1 + B grade - A grade) / 2` across tasks. Cost averages
+B tokens. Until an overlay qualifies, derive a neutral reference with
+score 0.5 and mean A tokens from the same pairs. This adds zero calls.
+An edit outside the allowed paths in B or a paired remote stress loss
+makes the overlay ineligible. A failed seed cannot raise the admissible floor.
+
+Reject scores more than 0.015 below the best admissible score or neutral
+floor. Against the incumbent or derived reference, gains above 0.015 allow
+at most 10% extra cost (`beta0=0.10`, `beta1=0`). Otherwise require
+`gain - 0.10 × relative cost increase > 0`, with weights 1 for score, 0.10
+for cost and 0 for novelty. A zero-cost reference allows no increase.
+Keep the highest admissible score, then lower cost, then the earlier
+candidate. An unchanged seed can win. A model with no eligible candidate
+stays off and gets no final turns.
+
+### Final decision
+
+Finish development in model order, freeze every winner's text, digest and
+source commit, then persist the cohort reveal before any final call.
+Evaluate each winner once in the same order on four fresh tasks with
+three repetitions, 12 pairs and 24 policy turns. The controller consumes
+that single result. Selection and tuning end before reveal.
+
+The [historical decision rule](#decision-rule-before-inference) keeps its
+twelve-task minimum. Only opt-01 uses four complete tasks. Let Q be B minus
+A mean quality and R be B divided by A in tokens per full pass. Charge
+failures and require observed successes in both arms. Use 10,000 paired
+task bootstrap draws with seed 42 for percentile 95% bounds and shared
+task weights for Bayesian probabilities.
+
+| Path | Quality lower bound | Efficiency upper bound | Required probability |
+| --- | --- | --- | --- |
+| Adopt for quality | > 0 | ≤ 1.10 | P(Q > 0.03) ≥ 0.90 |
+| Adopt for efficiency | ≥ −0.02 | < 1 | P(Q ≥ −0.02 and R ≤ 0.85) ≥ 0.90 |
+
+Disable on a pass³ drop, any out-of-scope B edit or a paired remote-state
+stress regression. Also disable if both paths are ruled out. Quality is
+ruled out when upper Q ≤ 0.03 or lower R > 1.10. Efficiency is ruled out
+when upper Q < −0.02 or lower R > 0.85. Otherwise revise if neither path
+passes. Report the exact sign-flip, McNemar and Wilcoxon tests,
+Hodges-Lehmann ratios and secondary BH-FDR q-values without a significance
+gate. The smallest possible two-sided sign-flip p-value here is 0.125.
+
+Wait for every final result or declared no-candidate outcome before
+enabling passing exact IDs. Only four passes permit the unmeasured
+catalog extension, including Claude and DeepSeek, using their own text.
+No tuned text transfers to another model. A stopped cohort permits no rollout.
+
+### Spending plan and commands
+
+`eval/model-overlays/opt-01/campaign.json`
+has SHA-256 `55e2cefaad3d5b9ce05b2e4ec6f645a49c6f65f323a4f58bfa619981e13e7690`.
+Each cell below gives seconds and tokens. Per-turn token caps are soft.
+Development reserves 24 policy and four role turns per model. Final
+reserves 24 more separately before development starts.
+
+| Order and model | Effort | Policy turn | Proposal or critic | Development | Final | Total |
+| --- | --- | ---: | ---: | ---: | ---: | ---: |
+| 1 `agy:gemini-helium-high` | high in ID | 480 / 64,000 | 240 / 32,000 | 14,400 / 1,920,000 | 13,200 / 1,792,000 | 27,600 / 3,712,000 |
+| 2 `codex:gpt-6.2-sol` | high | 180 / 32,000 | 120 / 16,000 | 6,720 / 896,000 | 6,000 / 832,000 | 12,720 / 1,728,000 |
+| 3 `codex:gpt-6.1-terra` | medium | 180 / 32,000 | 120 / 16,000 | 6,720 / 896,000 | 6,000 / 832,000 | 12,720 / 1,728,000 |
+| 4 `codex:gpt-6-luna` | medium | 180 / 32,000 | 120 / 16,000 | 6,720 / 896,000 | 6,000 / 832,000 | 12,720 / 1,728,000 |
+| Cohort | | | | 34,560 / 4,608,000 | 31,200 / 4,288,000 | 65,760 / 8,896,000 |
+
+Allow at most 52 turns per model and 208 in total. Each role reserves
+30 extra seconds for orchestration. Each eight-turn development evaluation
+reserves 4,380 seconds for Helium or 1,980 for Codex. Each final evaluation
+reserves 13,020 or 5,820 seconds respectively. These include grading and
+30 seconds for the outer controller. The controller admits only operations
+whose full allocation fits. Every turn charges actual usage including soft
+overruns. Unknown usage, changed pins, exhausted allowances or host faults
+close the cohort immediately. No retries, substitutions or budget transfers.
+
+Once the frozen inputs are available, run the offline reference checks
+and preview the plan. Receipts, role outputs and ledgers stay under the ignored
+`eval/model-overlays/results/opt-01/` directory.
+
+```powershell
+python tool/eval/model_overlay_ab.py reference --tasks eval/model-overlays/opt-01/manifest.json
+python tool/improve.py --repo . --scope hub --name opt-01 optimize --config eval/model-overlays/opt-01/campaign.json
+```
+
+Only after explicit owner approval, replace `APPROVED_DIGEST` with the
+exact approved preview digest and execute once.
+
+```powershell
+python tool/improve.py --repo . --scope hub --name opt-01 optimize --config eval/model-overlays/opt-01/campaign.json --approve APPROVED_DIGEST
+```
+
 ## Fresh-02 results · stopped
 
 All four overlays remain off by default. Helium completed the comparison for its model

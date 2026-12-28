@@ -129,6 +129,49 @@ Frozen tests and the debt ratchet judge them. After one unsuccessful retry,
 the task stops with reasons to split the step. A winner that passes the
 gate fast-forwards the task branch for verification and review.
 
+## Model overlay optimization
+
+The hub's `opt-01` domain uses the same CLI controller and one lock for
+four independently selected overlays. `tool/improve.py` previews
+`eval/model-overlays/opt-01/campaign.json` without inference.
+Only the owner can approve the digest of that preview. The digest binds
+the source commit, task manifest, reference receipt, model order and budgets.
+The controller reserves separate development and final allowances for each
+model before the first turn. Time includes setup, grading and orchestration.
+Proposal and critic each cost one turn. A paired evaluation reserves eight
+turns in development or 24 in the final comparison. The evaluator checks
+the stage balance again before each turn and charges actual usage from
+both arms, including failures and soft overruns.
+
+`tool/improvement.py` persists reservations, selection history and terminal
+state under the owner's `raw/improvement/` directory. It references private
+candidate files, source commits, receipts and ledgers under
+`eval/model-overlays/results/opt-01/`. `tool/eval/model_overlay_ab.py`
+creates historical snapshots, presents the pinned request and source excerpts
+to each isolated policy session, grades patches separately and computes
+paired statistics. The proposer sees only its own current guidance and
+development history. A separate critic sees the current text, proposed
+replacement and hypothesis. Only that model's prompt file can change.
+Malformed proposals and rejections use up a round.
+
+One development pair per task measures the seed and each approved edit.
+Each reward is `(1 + treatment quality - control quality) / 2`. Selection
+uses the mean reward and mean treatment tokens. Until a candidate qualifies,
+the reference is a derived score of 0.5 and the measured mean control cost.
+Guard failures disqualify a candidate and cannot raise the score floor.
+The controller keeps the highest admissible score, breaking ties by lower
+cost and then earlier evaluation. Development has no pass³ estimate.
+
+The controller freezes every winner before recording a single cohort
+reveal. Each eligible model gets one paired final evaluation, including
+an unchanged winning seed. A model without a winner stays off. Handoff
+uses the recorded paired results once all models have outcomes. Unknown
+usage, changed inputs, exhausted allowances, interruption and infrastructure
+faults end the cohort without rollout or retry. The
+[preregistered comparison](eval/model-overlay-ab-comparison.md#opt-01-preregistration)
+defines the four-task rollout rules. Earlier twelve-task decisions and
+the two-evaluation handoff in other domains retain their original rules.
+
 ## Frozen merged-PR replay
 
 From a full wiki-agent checkout, build the task manifest offline.
