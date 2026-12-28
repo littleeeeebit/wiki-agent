@@ -249,7 +249,7 @@ def test_rotating_area_labels_on_same_hotspot_file_route_to_arbiter(reviewed):  
     oneshot_spec.saved("budget", oneshot={
         "models": {"evaluator": {"model": "codex:gpt-6.3-astra", "effort": "high"}},
         "reviews": [
-            {"verdict": "refuse", "head": f"h{i}", "findings": [{**P1, "area": f"variant area {i}"}]}
+            {"verdict": "refuse", "head": f"h{i}", "ts": float(i), "findings": [{**P1, "area": f"variant area {i}"}]}
             for i in range(1, 5)
         ],
     })
@@ -258,4 +258,14 @@ def test_rotating_area_labels_on_same_hotspot_file_route_to_arbiter(reviewed):  
     )
     assert len(conflicts) == 1 and conflicts[0]["key"] == "brand new label" and conflicts[0]["why"] == "stalled"
     assert oneshot_arbiter.eligible(o(), conflicts)
+
+    # After a passed automatic measurement, a fresh post-measurement defect fix gets a normal repair round
+    # before stale pre-measurement hotspot counts route it to the arbiter.
+    oneshot_spec.saved("budget", oneshot={
+        "measures": [{"n": 1, "ts": 10.0, "status": "passed", "metrics": [{"id": "m1", "ok": True}]}],
+    })
+    post_measure = oneshot_review.conflicted(
+        o(), {"verdict": "refuse", "head": head, "findings": [{**P1, "area": "brand new label"}]}
+    )
+    assert post_measure == []
 

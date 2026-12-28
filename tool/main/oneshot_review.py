@@ -954,14 +954,29 @@ def _file_of(location: str | None) -> str:
     return str(location or "").split(":", 1)[0].strip()
 
 
+def _last_passed_measure_ts(o: dict) -> float:
+    return max(
+        (float(m.get("ts") or 0) for m in (o.get("measures") or [])
+         if not m.get("manual") and m.get("status") in ("passed", "owner")
+         and not any(x.get("ok") is False for x in (m.get("metrics") or []) if not x.get("person"))),
+        default=0.0,
+    )
+
+
 def conflicted(o: dict, found: dict) -> list[dict]:
     """The areas of this refusal needing arbitration or an owner decision: one refused again after the build
     replaced its mechanism once, one the builder answered in two rounds with a requirement a change would break,
     one still refused repeatedly after a prior ruling (oscillation), or a single hotspot file refused across
-    4+ prior rounds under rotating area labels."""
+    4+ prior rounds in the current post-measurement cycle under rotating area labels."""
 
     replaced, answers, rulings = set(o.get("replaced") or []), o.get("answers") or [], o.get("rulings") or {}
-    past = refusals(o.get("reviews") or [])
+    reviews = o.get("reviews") or []
+    past = refusals(reviews)
+    cutoff = _last_passed_measure_ts(o)
+    cycle_rounds = {
+        n for n, r in enumerate(reviews, 1)
+        if r.get("verdict") == "refuse" and (cutoff <= 0 or float(r.get("ts") or 0) >= cutoff)
+    }
     out: list[dict] = []
     unresolved = blocking(found, o)
     for f in unresolved:
@@ -982,7 +997,10 @@ def conflicted(o: dict, found: dict) -> list[dict]:
         else:
             rounds = {x["round"] for x in answers if area_of(x) == a and x.get("breaks")}
             loc_file = _file_of(f.get("location"))
-            file_rounds = {x["round"] for x in past if loc_file and _file_of(x.get("location")) == loc_file}
+            file_rounds = {
+                x["round"] for x in past
+                if x["round"] in cycle_rounds and loc_file and _file_of(x.get("location")) == loc_file
+            }
             why = ("replaced" if a in replaced else "answered" if len(rounds) >= 2
                    else "stalled" if len(file_rounds) >= 4 else "")
         if why:

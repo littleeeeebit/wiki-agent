@@ -210,3 +210,41 @@ def test_measure_strict_subset_improvement_keeps_method_without_stall_shift():
     }
     regressed = search.plan(o, "build", "h2", 4)
     assert regressed["explore"] is True
+
+
+def test_rrsi_scope_survives_diagnosis_annotation_and_records_hypothesis_memory_and_hotspots():
+    told = {"ts": 100, "text": "Fix chaekbada", "defect": True}
+    o = {"tests_head": "pins", "told": [dict(told)]}
+    before_scope = search.scope(o, "build")
+    # Post-hoc diagnosis and steering metadata must NOT mutate scope mid-cycle.
+    o["told"][0]["diagnosis"] = {"root_cause": "search"}
+    o["told"][0]["into_turn"] = True
+    assert search.scope(o, "build") == before_scope
+    # A brand new owner defect still creates a fresh scope.
+    assert search.scope({**o, "told": [*o["told"], {"ts": 200, "text": "Another defect", "defect": True}]}, "build") != before_scope
+
+    # Seed a verified incumbent followed by two rejected attempts on the same hotspot file.
+    trial(o, "good0", ok=True, tokens=80)
+    for idx, (head, summary, reason) in enumerate([
+        ("bad1", "Split OR tokens on middle dot", "1-char fragment matched unrelated titles"),
+        ("bad2", "Add regex stopword list", "Regex guard still dropped valid nonfiction"),
+    ], 1):
+        dec = search.plan(o, "build", head, 4)
+        o.update(inflight={"experiment": dec}, review_head=head)
+        run = SimpleNamespace(passed=True, author_calls=[], trial_head=head, trial_summary=summary,
+                              checks={}, halt=threading.Event(), stop_detail="")
+        o.update(search.complete(o, run, {"meta": {"tokens": {"in": 100, "out": 5}}}, 2.0))
+        o.update(search.update({"oneshot": o}, {"reviews": [{
+            "head": head, "verdict": "refuse",
+            "findings": [{"severity": "P1", "area": f"topic-filter-{idx}",
+                          "location": "core/HybridDeepSearchEngine.kt:604", "reason": reason, "breaks": ["R16"]}],
+        }]}))
+    next_dec = search.plan(o, "build", "bad2", 4)
+    assert next_dec["hotspots"] == {"core/HybridDeepSearchEngine.kt": 2}
+    assert len(next_dec["pruned_hypotheses"]) == 2
+    assert next_dec["incumbent"] == "good0" and next_dec["incumbent_stalled"] is True
+    prompt = search.context(o, next_dec)
+    assert "Failed approaches already rejected" in prompt
+    assert "Split OR tokens on middle dot" in prompt and "Add regex stopword list" in prompt
+    assert "Hotspot stall shift: `core/HybridDeepSearchEngine.kt` (2x)" in prompt
+    assert "Verified incumbent `good0`" in prompt

@@ -65,6 +65,7 @@ def _rrsi_summary(o: dict) -> list[dict]:
             "verdict": r.get("verdict"),
             "summary": r.get("summary") or "",
             "failed": (r.get("evaluation") or {}).get("failed") or [],
+            **({"failed_hypotheses": r["failed_hypotheses"]} if r.get("failed_hypotheses") else {}),
             "seconds": r.get("seconds"),
             "tokens": r.get("tokens"),
         }
