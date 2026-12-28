@@ -214,3 +214,27 @@ def test_triage_promotes_needs_design_change_to_retell_automatically(reviewed): 
     assert o()["told"][0]["triage_promoted"] is True
 
 
+def test_triage_text_prompts_measure_gap_on_partial_pass():
+    spec = {
+        "repo": "demo",
+        "requirements": [{"id": "R1", "text": "추천 결과 반환"}],
+        "oneshot": {
+            "profile": {},
+            "design": {"modules": [], "assumptions": [], "outside": []},
+            "measures": [{
+                "n": 12,
+                "head": "7a9257c0eba8",
+                "mode": "auto",
+                "status": "failed",
+                "metrics": [
+                    {"id": "core_recommend", "ok": True},
+                    {"id": "other_episode", "ok": False},
+                ],
+            }],
+        },
+    }
+    prompt = oneshot_defect_triage.triage_text(spec, [{"text": "후속 요청이 실패하고 너무 느려요"}])
+    assert "measure_gap" in prompt and "greenhouse gate gap" in prompt
+
+
+

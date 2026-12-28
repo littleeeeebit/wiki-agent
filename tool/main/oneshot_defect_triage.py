@@ -185,7 +185,12 @@ def triage_text(spec: dict, defects: list[dict]) -> str:
            if measure_sum else "")
         + ("\nThe automated measurement passed before this report. Include `measure_gap`. Identify the missed "
            "scenario, explain why the gate passed and specify a reproducible regression check.\n"
-           if raw_texts and measure_sum.get("status") == "passed" else "")
+           if raw_texts and measure_sum.get("status") == "passed"
+           else ("\nSome automated metrics passed before this report even though another episode failed. "
+                 "If the owner's defect affects behavior covered by those passed metrics (a greenhouse gate gap), "
+                 "include `measure_gap` identifying the missed scenario, why those metrics passed, and the "
+                 "reproducible gate upgrade required.\n"
+                 if raw_texts and measure_sum.get("passed") else ""))
         + (f"\nRRSI memory (disjoint resolved_invariants vs forbidden_paths):\n```json\n"
            f"{json.dumps(memory, ensure_ascii=False)}\n```\n" if memory else "")
         + omm_ctx
