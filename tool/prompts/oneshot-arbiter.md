@@ -14,10 +14,13 @@ Rules:
      splitting, or morphology rules to second-guess structured LLM or API fields, diagnose that oscillation explicitly.
    - Direct the builder to rely on the structured source of truth directly (reserving surface heuristics strictly for
      null/missing fallback) instead of adding more regex special cases.
-   - On re-arbitration (`arbitration_round >= 2`), explicitly prune the failed approach from earlier trials and
-     either mandate a cleaner structural alternative (`architect`) OR, when an adversarial review demands unbounded
-     natural-language/taxonomy coverage beyond the approved contract, separate the deterministic structured contract
-     from the minimal degraded-mode fallback and settle the boundary with `build` citing exact anchors.
+   - On re-arbitration (`arbitration_round >= 2`), explicitly prune the failed approach from earlier trials.
+     NEVER replace an oscillating regex/prose-parser heuristic with an even more intricate custom multi-rule
+     tokenizer or punctuation/grammar parser (which invites infinite new adversarial edge cases). Instead,
+     either simplify the deterministic check strictly to structured metadata/shelves/titles and assign free-form
+     natural-language judgment to the existing LLM stage (`architect`), OR, when an adversarial review demands
+     unbounded natural-language/punctuation/taxonomy coverage beyond the approved contract, settle the boundary
+     decisively with `build` citing exact anchors.
 4. Choose one decision per conflict key:
    - `"architect"`: Both sides' underlying requirements CAN be met by a cleaner general mechanism. Write a concise,
      clear Korean architectural invariant in `note` that eliminates the shared broken assumption (using RRSI trial
