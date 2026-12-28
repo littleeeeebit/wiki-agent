@@ -982,6 +982,47 @@ def _verify_candidate(repo, store, candidate, head, probe=""):
     return lambda: oneshot_build.send(repo, "build", "", verify_head=head)
 
 
+_HARD_PROBE_KEYWORDS = (
+    "hardcod", "하드코딩", "reward", "리워드", "계약 테스트", "contract test",
+    "weaken", "약화", "mock", "stub", "가짜", "secret", "시크릿", "credential",
+)
+
+
+def _probe_pingpong_exhausted(o: dict, found: dict) -> str:
+    """Stop endless static P1 corner-case ping-pong on preliminary probes (`review_head` set)
+    after 2 prior refusals in the SAME `area` so the build advances to real full-gate + measurement
+    verification and final review. NEVER bypasses P0, `fake`, design conflicts, or hardcoding/contract issues."""
+
+    if not o.get("review_head") or found.get("verdict") != "refuse":
+        return ""
+    prev_reviews = o.get("reviews") or []
+    if prev_reviews and prev_reviews[-1].get("head") == found.get("head"):
+        return ""
+    serious = blocking(found, o)
+    if not serious:
+        return ""
+    prior_rounds: dict[str, set[int]] = {}
+    for f in refusals(prev_reviews):
+        if a := area_of(f):
+            prior_rounds.setdefault(a, set()).add(f["round"])
+    capped_areas: list[str] = []
+    for f in serious:
+        if f.get("severity") == "P0" or f.get("fake") or f.get("design_conflict"):
+            return ""
+        blob = f"{f.get('area') or ''} {f.get('reason') or ''}".lower()
+        if any(k in blob for k in _HARD_PROBE_KEYWORDS):
+            return ""
+        area = area_of(f)
+        if not area or len(prior_rounds.get(area, ())) < 2:
+            return ""
+        if area not in capped_areas:
+            capped_areas.append(area)
+    return (
+        f"예비 리뷰 동일 영역({', '.join(capped_areas)}) 2회 초과 — 정적 핑퐁을 멈추고 "
+        "전체 게이트·실측 실행 결과로 최종 리뷰에서 판정"
+    )
+
+
 def decided(repo: str, store, spec: dict, found: dict):
     """The verdict applied; what follows once the tree is free: the split's worker, or the refusal's build turn.
     A sliced record's verdict lands on its active slice's record and follows up in that slice's lane."""
@@ -995,6 +1036,9 @@ def decided(repo: str, store, spec: dict, found: dict):
     if o.get("review_head") and found["verdict"] == "approve":
         return _verify_candidate(repo, store, o["review_head"], found["head"], found.get("probe", ""))
     reviews = [*(o.get("reviews") or []), {**found, "ts": time.time()}]
+    if probe_cap_note := _probe_pingpong_exhausted(o, found):
+        oneshot_spec.saved(repo, oneshot={"reviews": reviews, "later": later_of(o, found)})
+        return _verify_candidate(repo, store, o["review_head"], found["head"], probe_cap_note)
     if then := oneshot_build.pending_fix(repo):
         oneshot_spec.saved(repo, oneshot={"reviews": reviews})
         return then

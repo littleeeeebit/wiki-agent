@@ -464,6 +464,71 @@ def test_followup_prelim_review_probe_anchors_to_last_reviewed_head_over_older_b
     assert anchor2 == built and "previously verified" in label2
 
 
+def test_prelim_review_pingpong_cap_promotes_third_same_area_p1_but_never_bypasses_p0_fake_or_hardcoding():
+    from main import oneshot_review
+
+    base_o = {
+        "review_head": "head3",
+        "reviews": [
+            {"head": "head1", "verdict": "refuse", "findings": [
+                {"severity": "P1", "area": "audience-routing", "location": "a.kt:1", "reason": "edge 1"},
+            ]},
+            {"head": "head2", "verdict": "refuse", "findings": [
+                {"severity": "P1", "area": "audience-routing", "location": "a.kt:2", "reason": "edge 2"},
+            ]},
+        ],
+    }
+    # 3rd refusal in the SAME area on a new commit -> promotes to verify+measurement instead of infinite ping-pong.
+    third_p1 = {
+        "verdict": "refuse", "head": "head3",
+        "findings": [{"severity": "P1", "area": "audience-routing", "location": "a.kt:3", "reason": "edge 3"}],
+    }
+    note = oneshot_review._probe_pingpong_exhausted(base_o, third_p1)
+    assert "audience-routing" in note and "실측" in note
+
+    # Final review (review_head empty) is NEVER capped!
+    assert oneshot_review._probe_pingpong_exhausted({**base_o, "review_head": ""}, third_p1) == ""
+    # P0, fake, and hardcoding are NEVER bypassed even on round 3!
+    assert oneshot_review._probe_pingpong_exhausted(base_o, {
+        "verdict": "refuse", "head": "head3",
+        "findings": [{"severity": "P0", "area": "audience-routing", "location": "a.kt:3", "reason": "crash"}],
+    }) == ""
+    assert oneshot_review._probe_pingpong_exhausted(base_o, {
+        "verdict": "refuse", "head": "head3",
+        "findings": [{"severity": "P1", "area": "audience-routing", "location": "a.kt:3", "fake": "stub", "reason": "mocked"}],
+    }) == ""
+    assert oneshot_review._probe_pingpong_exhausted(base_o, {
+        "verdict": "refuse", "head": "head3",
+        "findings": [{"severity": "P1", "area": "audience-routing", "location": "a.kt:3", "reason": "하드코딩 분기"}],
+    }) == ""
+    # Different new area with < 2 prior refusals is NOT capped!
+    assert oneshot_review._probe_pingpong_exhausted(base_o, {
+        "verdict": "refuse", "head": "head3",
+        "findings": [{"severity": "P1", "area": "new-area", "location": "b.kt:5", "reason": "real bug"}],
+    }) == ""
+
+
+def test_review_prep_fast_track_requires_frontier_valid_plan_and_no_later_work(tmp_path, monkeypatch):
+    from main import oneshot_measure
+
+    plan = tmp_path / ".wiki" / "measure.json"
+    plan.parent.mkdir(parents=True)
+    plan.write_text("{}", encoding="utf-8")
+    monkeypatch.setattr(oneshot_measure, "planned", lambda *a, **kw: {"episodes": []})
+
+    o = {
+        "review_prep": {"failed": ["T14"]},
+        "models": {"build": {"model": "codex:gpt-6.3-astra", "effort": "max"}},
+    }
+    assert oneshot_build._can_fast_track_review_prep(tmp_path, {"oneshot": o}, o, False) is True
+    # Deferred `later` work still runs a build turn!
+    assert oneshot_build._can_fast_track_review_prep(tmp_path, {"oneshot": o}, {**o, "later": [{"what": "ui"}]}, False) is False
+    # Compact model keeps standard build turn!
+    compact_o = {**o, "models": {"build": {"model": "gemini-3-flash", "effort": ""}}}
+    assert oneshot_build._can_fast_track_review_prep(tmp_path, {"oneshot": compact_o}, compact_o, False) is False
+
+
+
 
 
 

@@ -1839,17 +1839,43 @@ def _fake_fix_after_fields(o: dict) -> dict:
     return extra
 
 
-def _save_tested_contract(spec: dict, o: dict, runner: dict, gate: str, tests_head: str, pins: list) -> None:
+def _can_fast_track_review_prep(path: Path | None, spec: dict, o: dict, keep_screens: bool) -> bool:
+    """When frontier holistic `review_prep` already passed the full contract gate with no deferred
+    `later` work and a valid `.wiki/measure.json`, advance directly to preliminary review instead of
+    spending an extra redundant `build` turn on the already-green commit."""
+
+    from . import oneshot_harness, oneshot_measure
+
+    if not (path and o.get("review_prep") and not keep_screens and not o.get("retell_to")
+            and not o.get("fake_fix") and not o.get("later")):
+        return False
+    if not oneshot_harness.profile(o, "build")["unify_review_prep"]:
+        return False
+    if not (path / measure_plan.PLAN).is_file():
+        return False
+    try:
+        oneshot_measure.planned(path, spec, "HEAD")
+    except (OSError, ValueError):
+        return False
+    return True
+
+
+def _save_tested_contract(spec: dict, o: dict, runner: dict, gate: str, tests_head: str, pins: list,
+                          *, path: Path | None = None) -> bool:
     keep_screens = o.get("retell_to") == "build-front" or o.get("screen")
+    fast_track = _can_fast_track_review_prep(path, spec, o, bool(keep_screens))
+    next_stage = "review" if fast_track else (o.get("retell_to") or "build")
     oneshot_spec.saved(spec["repo"], **({} if keep_screens else {"done": oneshot_slice.build_done(spec, gate)}),
                        # the record is version 2's now, whatever version the run started at
-                       oneshot={"version": max(o.get("version", 1), 2), "stage": o.get("retell_to") or "build",
+                       oneshot={"version": max(o.get("version", 1), 2), "stage": next_stage,
                                 "retell_to": None, "fixture_from": None, "fixture_work": None, "tests_head": tests_head,
                                 "contract": runner["contract"] + runner["config"], "runner_config": runner["config"],
                                 "runner": runner["command"], "runner_root": runner["root"], "gate": gate, "cases": pins,
                                 "review_runner": runner["review_command"], "review_cases": review_cases(spec, pins),
-                                "review_head": None, "review_upgrade": None, "review_prep": None, **({"fix": None} if o.get("fix") == "verify" else {}),
-                                "attempts": 0, "working": None, **_fake_fix_after_fields(o)})
+                                "review_head": tests_head if fast_track else None, "review_upgrade": None,
+                                "review_prep": None, **({"fix": None} if fast_track or o.get("fix") == "verify" else {}),
+                                "attempts": 0, "working": "review" if fast_track else None, **_fake_fix_after_fields(o)})
+    return fast_track
 
 
 def _offline_revision(path, run, spec, runner):
@@ -2045,8 +2071,9 @@ def tested(path: Path, run, spec: dict, final: str = "") -> str:
     tests_head = head(path)   # the last server command, before the watch is read
     if seen := oneshot_owner_data.read(spec["repo"]):   # after every server command: before the save
         return seen   # a retold turn finds the commit made and keeps it as the tests' commit
-    _save_tested_contract(spec, o, runner, gate, tests_head, pins)
-    specs.note(run, f"계약 테스트 커밋 {tests_head[:12]} · 파일 {len(runner['contract'])}개 · 테스트 {len(pins)}개 고정")
+    fast_track = _save_tested_contract(spec, o, runner, gate, tests_head, pins, path=path)
+    tag = " · 사전 리뷰 직행" if fast_track else ""
+    specs.note(run, f"계약 테스트 커밋 {tests_head[:12]} · 파일 {len(runner['contract'])}개 · 테스트 {len(pins)}개 고정{tag}")
     return ""
 
 
@@ -3897,8 +3924,15 @@ def reviewed(repo: str) -> None:
 
 # A stage's turn: `(check, stop after the last refusal, its text, what follows a pass)`; later stages add theirs.
 # After the tests, the build of the stage they hand on to (`oneshot_tell.retell` may send them before the frontend's).
-STAGES = {"tests": (tested, "tests", tests_text, lambda repo: send(repo, (s := oneshot_spec.spec_of(repo))["oneshot"]["stage"],
-                                                                  owner().next_build(s))),
+def _after_tests(repo: str) -> None:
+    s = oneshot_spec.spec_of(repo)
+    if s["oneshot"]["stage"] == "review":
+        reviewed(repo)
+    else:
+        send(repo, s["oneshot"]["stage"], owner().next_build(s))
+
+
+STAGES = {"tests": (tested, "tests", tests_text, _after_tests),
           "build": (built, "gate", lambda spec: review_module().build_turn(spec), reviewed)}
 work.ADMITS.append(admitted)
 work.WAITS.append(ending)
