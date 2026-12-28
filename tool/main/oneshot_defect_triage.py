@@ -225,12 +225,19 @@ def _promotion_word(o: dict, defects: list[dict], brief: dict, ts: float) -> dic
     raw = " / ".join(w["text"] for w in defects if w.get("text"))
     reason = str(brief.get("design_change_reason") or "").strip()
     expected = str((brief.get("expected_vs_actual") or {}).get("expected") or "").strip()
+    reqs = ", ".join(brief.get("affected_requirements") or ())
+    bounds = "; ".join(
+        f"{b.get('module', '?')}({', '.join(b.get('files') or ())}): {b.get('why', '')}"
+        for b in (brief.get("suspected_boundaries") or ())[:4]
+    )
     preserve = "; ".join(brief.get("must_preserve") or ())
     text = (
         f"[결함 해석 자동 승격 · 설계/계약 정렬 필요]\n"
         f"주인의 결함 보고 원문: {raw}\n"
         f"설계·계약 변경 사유: {reason}\n"
-        f"기대 동작: {expected}\n"
+        + (f"영향 요구사항: {reqs}\n" if reqs else "")
+        + (f"확인된 코드 경계(중복 재탐색 최소화): {bounds}\n" if bounds else "")
+        + f"기대 동작: {expected}\n"
         + (f"반드시 보존할 불변식: {preserve}" if preserve else "")
     )[:oneshot_tell.MAX_TELL]
     return oneshot_tell.with_slice(o, {
