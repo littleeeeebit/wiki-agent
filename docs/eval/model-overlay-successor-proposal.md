@@ -1,11 +1,11 @@
 # Independent model overlay proposal for Sol and Terra
 
-Revision 10 authorizes offline preparation only. The decision now is
-whether to implement the proposed `opt-04` design offline on this branch.
-That requires the owner's approval and a subsequent specification revision.
-A separate decision on the completed exact spending preview would be
-required before any experimental call. No campaign has been registered,
-no allowance reserved and no inference performed for this proposal.
+The owner chose “Approve offline implementation” for the `opt-04` design
+at commit `53232ddba2352e1fb85e4c969b41ae184c35f9fb`. Revision 10 covers
+proposal preparation only. Implementation on this branch awaits the next
+specification revision. Any experimental call requires separate owner
+approval of the completed exact spending preview. No campaign has been
+registered, no allowance reserved and no inference performed for this proposal.
 
 Keep all ten [production profiles](model-overlay-ab-comparison.md#production-profiles)
 enabled with their current texts. D20 remains unmet.
