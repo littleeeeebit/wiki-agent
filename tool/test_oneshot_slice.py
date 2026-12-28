@@ -598,6 +598,26 @@ def test_publishing_a_verifying_slice_starts_its_measurement_on_its_head(sliced)
     assert not oneshot_slice.find(spec(), "S2").get("working")
 
 
+def test_unchanged_verifying_slice_without_pr_or_reusable_measurement_still_measures(sliced):
+    from main import oneshot_publish
+
+    m = mergeable(sliced, "S2", 87, pr=None, review=None)
+    save_slice("budget", m.sid, slice_base=m.head, stage="measure", working="publish")
+    with oneshot_slice.at(m.sid), patch.object(oneshot_publish, "published", side_effect=AssertionError), \
+            patch("main.oneshot_measure.start") as start, patch.object(oneshot_review, "begin", side_effect=AssertionError):
+        current = oneshot_spec.spec_of("budget")
+        assert oneshot_publish._already_landed(current)
+        oneshot_publish.publish("budget")
+        start.assert_called_once()
+        assert start.call_args.args[1].head == m.head
+        assert not oneshot_slice.current(oneshot_spec.spec_of("budget")).get("measures")
+        oneshot_spec.saved("budget", oneshot={"working": "publish", "dev_ui_repair": {"source": "dev_ui"}})
+        with patch.object(oneshot_publish.work, "notice") as notice:
+            oneshot_publish.publish("budget")
+            assert "변경 없음" in notice.call_args.args[0]
+            start.assert_called_once()
+
+
 def test_preliminary_approval_cannot_ready_an_existing_slice_pr(sliced):
     m = mergeable(sliced, review=None)
     sliced.prs[m.number]["draft"] = True

@@ -425,7 +425,7 @@ def feedback_state(repo, mend):
     return spec, None
 
 
-def after_feedback(repo, pr, measure):
+def after_feedback(repo, label, measure):
     with oneshot._lock:
         spec, then = feedback_state(repo, measure.oneshot_tell.mend)
         if spec:
@@ -458,9 +458,9 @@ def after_feedback(repo, pr, measure):
     if not spec:
         return then and then()
     if plan:
-        work.notice(f"PR #{pr['number']} 초안 · {chapter_id} 단독 재검증 시작", f"{repo} · 수정한 단계만 단독 테스트합니다")
+        work.notice(f"{label} · {chapter_id} 단독 재검증 시작", f"{repo} · 수정한 단계만 단독 테스트합니다")
     else:
-        work.notice(f"PR #{pr['number']} 초안 · 수정 완료 (개발자 점검 대기)",
+        work.notice(f"{label} · 수정 완료 (개발자 점검 대기)",
                     f"{repo} · 개발자 점검 창에서 확인하거나 원하는 단계를 테스트하세요")
 
 
@@ -477,6 +477,7 @@ def _try_reuse_measurement(repo: str, spec: dict, tree: Path, head: str) -> bool
     inherited = {
         "n": len(runs) + 1, "head": head, "ts": time.time(), "mode": "auto", "status": "passed",
         "reused_from": reused_from, "metrics": list(rec.get("metrics") or []),
+        **({"timings": rec["timings"]} if rec.get("timings") else {}),
         "notes": f"{m['id']} m{rec.get('n', '?')} 승인 기록 재사용 (프로덕션 코드 변경 없음)",
         "owner": {**(app.get("owner") or {}), "approve": True, "reused_from": reused_from},
     }
@@ -528,12 +529,12 @@ def publish(repo: str) -> None:
         oneshot_spec.ENTRIES.get("review", lambda r: None)(repo)   # `oneshot_review.begin`, registered there
         work.notice(f"{label} · 리뷰를 시작한다", f"{repo} · 게이트와 스모크 또는 기존 승인 기록으로 확인한다")
         return
-    if not local and pr is None and not zero_diff_fix(spec, tree, head):
+    if not local and pr is None and (head != oneshot_slice.reading(spec).get("built_head") or not _already_landed(spec)):
         oneshot_spec.store(repo).stop("measure", "실측이 필요한데 변경 사항이 없어 PR 을 만들 수 없다")
         return
     from . import oneshot_measure   # it imports this module
     if not s.get("resume_slice") and oneshot_slice.reading(spec).get("dev_ui_repair"):
-        return after_feedback(repo, pr, oneshot_measure)
+        return after_feedback(repo, label, oneshot_measure)
     if why := oneshot_budget_view.problem(spec, None):
         oneshot_spec.store(repo).stop("budget", why)
         work.notice(f"{label} · 견적서 승인 대기", f"{repo} · {why}")

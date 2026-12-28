@@ -62,6 +62,45 @@ def test_continue_only_a_strict_improvement_on_the_same_cases():
     assert search.plan(o, "build", "", 3)["incumbent"] == "d"
 
 
+def test_review_streaks_require_one_common_blocker_in_the_same_measurement_cycle():
+    def refusal(ts, area="route", path="router.kt", **fields):
+        return {"verdict": "refuse", "ts": ts, "findings": [
+            {"area": area, "location": f"{path}:{ts}", "severity": "P1", **fields}]}
+
+    def count(*reviews, **fields):
+        return search.telemetry({"reviews": reviews, **fields})["convergence"]["review_whack_a_mole_streaks"]
+
+    a, b, c = refusal(1), refusal(3), refusal(4)
+    assert count(a, {"verdict": "approve", "ts": 2}, b, c) == 0
+    assert count(a, b, c, measures=[{"status": "passed", "ts": 2}]) == 0
+    assert count(a, b, c, measures=[{"manual": True, "ts": 2}]) == 1
+    assert count(a, b, c, rulings={"route": {"keep": "build"}}) == 0
+    assert count(a, refusal(2, later={"what": "UI"}), c) == 0
+    assert count(a, refusal(2, device={"kind": "android"}), c) == 0
+    assert count(a, refusal(2, area="second"), refusal(3, area="third"), c) == 1
+    assert count(a, b, refusal(4, path="other.kt")) == 1
+    assert count(a, refusal(2, area="second"), refusal(3, area="second", path="other.kt")) == 0
+
+
+def test_convergence_keeps_failed_scopes_and_isolates_the_displayed_fix_from_its_slice():
+    from main import oneshot_review
+
+    active = {"id": "F1", "slice": "S1", "resume_slice": "S2"}
+    trial(active, "pass")
+    active["tests_head"] = "new"
+    trial(active, "fail", ok=False)
+    trial(active, "pending", review_only=True)
+    other = {"id": "S1"}
+    trial(other, "other")
+    spec = {"oneshot": {"slices": [other, {"id": "S2"}], "fixes": [active], "active_slice": "F1"}}
+    conv = oneshot_review._rrsi_telemetry_view(spec)["rrsi_telemetry"]["convergence"]
+    assert conv["active_slice"] == "F1" and conv["scopes_total"] == conv["scopes_evaluated"] == 2
+    assert conv["first_try_gate_rate"] == 1 and conv["first_try_over_evaluated"] == 0.5
+    assert conv["by_lane"]["fixes"]["F1"]["first_try_over_evaluated"] == 0.5
+    assert conv["by_lane"]["slices"]["S1"]["first_try_over_evaluated"] == 1
+    assert conv["by_lane"]["slices"]["S2"]["first_try_over_evaluated"] is None
+
+
 def test_only_an_equally_verified_cheaper_candidate_displaces_a_checkpoint():
     o = {"tests_head": "pins"}
     trial(o, "costly", tokens=300)
@@ -96,6 +135,35 @@ def test_same_head_measurement_and_independent_review_are_both_required_for_sele
     assert search.plan(o, "build", "a", 3)["explore"]
 
 
+def test_measurement_and_rrsi_judge_the_same_metrics_without_discarding_observations():
+    from main.oneshot_measure_episodes import failed_metrics, judged_metrics
+
+    o = {"tests_head": "pins", "design": {"tests": []}}
+    trial(o, "a")
+    rows = [{"id": "lookup", "ok": True, "person": False},
+            {"id": "embedding_api_probe", "ok": False, "informational": True},
+            {"id": "wifi", "ok": False, "person": True}]
+    rec = {"head": "a", "tests_head": "pins", "mode": "auto", "metrics": rows}
+    rec["status"] = "passed" if all(m["ok"] for m in judged_metrics(rec, "auto")) else "failed"
+
+    def assessed(**changes):
+        return search.update({"oneshot": o}, {"measures": [{**rec, **changes}]})["rrsi"]["history"][-1]
+
+    assert rec["status"] == "passed" and not failed_metrics(rec)
+    assert assessed()["evaluation"] == {"level": 2, "evidence": "measure", "failed": [], "verified": ["lookup"]}
+    assert len(rec["metrics"]) == 3 and rows[1]["ok"] is False
+    assert assessed(mode="owner", status="owner")["evaluation"]["failed"] == ["wifi"]
+    assert assessed(mode="owner", status="owner", metrics=rows[:2], owner={"approve": True})["evaluation"]["level"] == 2
+    assert assessed(owner={"approve": False})["verdict"] == "rejected"
+    assert assessed(metrics=[{"id": "lookup", "ok": False}])["evaluation"]["failed"] == ["lookup"]
+    assert assessed(metrics=[{"id": "lookup"}])["verdict"] == "rejected"
+    assert assessed(status="failed")["verdict"] == "rejected"
+    assert assessed(violations=["recall_collapse"])["verdict"] == "rejected"
+    o["design"]["tests"] = [{"test_name": "lookup", "after_measure": {
+        "file": "Test.kt", "classname": "Test", "episode": "core"}}]
+    assert assessed()["verdict"] == "rejected"
+
+
 def test_provisional_review_and_server_replay_charge_one_candidate_and_only_approve_matching_evidence():
     o = {"active_slice": "S1", "tests_head": "pins", "design": {"tests": []}, "built_head": "before",
          "slices": [{"id": "S1", "tests_head": "pins", "gate": {"head": "a", "passed": True},
@@ -121,6 +189,20 @@ def test_provisional_review_and_server_replay_charge_one_candidate_and_only_appr
     assert not search.update(spec, {"measures": [{**record, "comment_error": "offline"}]})
     o["design_head"] = "different"
     assert search.release_problem(spec, row)
+
+
+def test_disputed_refusal_does_not_poison_an_approved_measured_candidate():
+    o = {"tests_head": "pins", "design": {"tests": []}}
+    spec = {"oneshot": o}
+    trial(o, "h")
+    o["measures"] = [{"status": "owner", "mode": "owner", "head": "h", "owner": {"approve": True}}]
+    o.update(search.update(spec, {"measures": o["measures"]}))
+    refusal = {"head": "h", "verdict": "refuse", "findings": [{"severity": "P1", "area": "filter", "breaks": ["R1"]}]}
+    o.update(search.update(spec, {"reviews": [refusal], "stage": "conflict"}))
+    assert not o["rrsi"]["selected"] and o["rrsi"]["history"][-1]["evaluation"]["level"] == 2
+    assert search.update(spec, {"reviews": [refusal], "stage": "build"})["rrsi"]["history"][-1]["verdict"] == "rejected"
+    o.update(search.update(spec, {"reviews": [refusal, {"head": "h", "verdict": "approve"}]}))
+    assert o["rrsi"]["selected"] == "h"
 
 
 def test_preliminary_rejection_is_evidence_for_exploration_not_a_final_winner():

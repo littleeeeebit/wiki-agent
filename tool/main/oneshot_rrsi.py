@@ -8,11 +8,13 @@ from __future__ import annotations
 import json
 import subprocess
 import time
+from bisect import bisect_right
 from pathlib import Path
 
 from improvement import Experiment, digest
 
 from . import oneshot_gate_failure, oneshot_harness, oneshot_slice, specs
+from .oneshot_refusal import area_of, blocking_indices
 from .tracing import usage
 
 SCHEMA_VERSION = "rrsi-context/2"
@@ -449,6 +451,31 @@ def review_pruned_text(o: dict) -> str:
     )
 
 
+def _review_streaks(o: dict) -> int:
+    """Count a run once, at the third consecutive block on the same file or area."""
+    boundaries = sorted(float(m["ts"]) for m in o.get("measures") or ()
+                        if m.get("ts") and not m.get("manual"))
+    runs = {}
+    cycle = streaks = 0
+    for rev in o.get("reviews") or ():
+        current = bisect_right(boundaries, float(rev.get("ts") or 0))
+        if current != cycle:
+            runs = {}
+            cycle = current
+        keys = set()
+        if rev.get("verdict") == "refuse" and not rev.get("deferred"):
+            for i in blocking_indices(o, rev):
+                finding = rev["findings"][i]
+                if area := area_of(finding):
+                    keys.add(("area", area))
+                if path := str(finding.get("location") or "").split(":", 1)[0].strip():
+                    keys.add(("file", path.replace("\\", "/")))
+        runs = {key: runs.get(key, 0) + 1 for key in keys}
+        if max(runs.values(), default=0) == 3:
+            streaks += 1
+    return streaks
+
+
 def _convergence_metrics(o: dict, all_hist: list[dict]) -> dict:
     """Empirical convergence-speed & review-churn metrics to measure before/after harness improvements."""
     build_hist = [r for r in all_hist if r.get("stage") == "build" and r.get("evaluation")]
@@ -474,27 +501,10 @@ def _convergence_metrics(o: dict, all_hist: list[dict]) -> dict:
         if idx2 is not None:
             trials_to_level2.append(idx2)
     accepted_secs = [float(r["seconds"]) for r in build_hist if r.get("verdict") == "accepted" and r.get("seconds")]
-    # Count whack-a-mole streaks (>= 3 consecutive review refusals sharing a file or area).
-    reviews = [r for r in (o.get("reviews") or ()) if isinstance(r, dict) and r.get("verdict") == "refuse"]
-    streaks = 0
-    cur_streak = 0
-    prev_areas: set[str] = set()
-    for rev in reviews:
-        areas = {
-            str(f.get("area") or str(f.get("location") or "").split(":", 1)[0]).strip().lower()
-            for f in (rev.get("findings") or ())
-            if isinstance(f, dict) and f.get("severity") in ("P0", "P1")
-        }
-        areas.discard("")
-        if areas and (areas & prev_areas):
-            cur_streak += 1
-            if cur_streak == 2:
-                streaks += 1
-        else:
-            cur_streak = 0
-        prev_areas = areas
     return {
         "scopes_total": len(scope_order),
+        "scopes_evaluated": len(scope_order),
+        "first_try_over_evaluated": round(first_try_passes / len(scope_order), 3) if scope_order else None,
         "scopes_passed_gate": len(trials_to_level1),
         "scopes_passed_measure": len(trials_to_level2),
         "avg_trials_to_gate": round(sum(trials_to_level1) / len(trials_to_level1), 2) if trials_to_level1 else None,
@@ -506,13 +516,22 @@ def _convergence_metrics(o: dict, all_hist: list[dict]) -> dict:
             round(first_try_passes / len(trials_to_level1), 3) if trials_to_level1 else None
         ),
         "avg_seconds_per_accepted": round(sum(accepted_secs) / len(accepted_secs), 1) if accepted_secs else None,
-        "review_whack_a_mole_streaks": streaks,
+        "review_whack_a_mole_streaks": _review_streaks(o),
     }
 
 
 def telemetry(o: dict, stage: str = "build") -> dict:
     """Inspectable RRSI execution, two-block memory separation, pruning, and recurrence telemetry."""
     all_hist = list((o.get("rrsi") or {}).get("history") or [])
+    convergence = _convergence_metrics(o, all_hist)
+    if o.get("slices") or o.get("fixes"):
+        # Keep legacy fields scoped to the displayed lane. A fix may target a slice with its own history.
+        convergence["active_slice"] = o.get("active_slice") or ""
+        convergence["by_lane"] = {
+            lane: {row["id"]: _convergence_metrics(row, (row.get("rrsi") or {}).get("history") or [])
+                   for row in o.get(lane) or [] if row.get("id")}
+            for lane in ("slices", "fixes")
+        }
     key = scope(o, stage)
     scoped = [r for r in all_hist if r.get("scope") == key]
     evaluated = [r for r in scoped if r.get("evaluation")]
@@ -561,7 +580,7 @@ def telemetry(o: dict, stage: str = "build") -> dict:
         "incumbent": str(best["head"])[:12] if best else "",
         "level_trajectory": [(r.get("evaluation") or {}).get("level") for r in evaluated],
         "harness": oneshot_harness.profile(o, stage),
-        "convergence": _convergence_metrics(o, all_hist),
+        "convergence": convergence,
     }
 
 
@@ -606,7 +625,8 @@ def _criteria(o, stage, history):
         if record.get("manual") or record.get("status") in ("stale", "input"):
             continue
         if record.get("status") == "failed" and record.get("head") == o.get("built_head"):
-            failed = [*failed, *(m["id"] for m in record.get("metrics") or [] if m.get("ok") is False)]
+            from .oneshot_measure_episodes import failed_metrics
+            failed = [*failed, *(m["id"] for m in failed_metrics(record) if m.get("id"))]
         break
     row = oneshot_slice.current({"oneshot": o}) or o
     if not failed and stage == "build" and not history:
@@ -706,7 +726,7 @@ def _rank(item):
             item["tokens"] if item["tokens"] is not None else float("inf"), item["seconds"])
 
 
-def context(o, decision):
+def context(o, decision, *, prompt=""):
     if not decision:
         return ""
     prev = [r for r in (o.get("rrsi") or {}).get("history", []) if r["scope"] == decision["scope"]
@@ -745,6 +765,11 @@ def context(o, decision):
             if oneshot_review.area_of(f)
         }
     arbiter_rules = []
+    # A review repair carries the complete rulings, including every verification check.
+    supplied = False
+    if prompt and o.get("fix") == "review" and o.get("rulings"):
+        from .oneshot_review import rulings_text
+        supplied = rulings_text(o) in prompt
     # Include arbiter rules in rrsi-context only when they belong to currently active refusal/pruned areas
     # (or when an explicit exploration/review-repair turn has no area filter yet); never dump stale resolved
     # rulings into a brand-new post-measurement defect turn.
@@ -760,7 +785,7 @@ def context(o, decision):
             continue
         ar = int(r.get("arbiter_round") or 0)
         rule = {"area": area_name, "round": ar}
-        if checks := [str(c).strip()[:160] for c in (r.get("verification") or [])[:3] if str(c).strip()]:
+        if not supplied and (checks := [str(c).strip()[:160] for c in (r.get("verification") or [])[:3] if str(c).strip()]):
             rule["checks"] = checks
         if (decision.get("explore") or ar >= 2) and (
             alts := [str(a).strip()[:180] for a in (r.get("alternatives") or [])[:2] if str(a).strip()]
@@ -773,7 +798,7 @@ def context(o, decision):
     incumbent_heads = {str(decision["incumbent"])[:10]} if decision.get("incumbent") else set()
     forbidden_paths = _forbidden_paths_block(o, decision.get("pruned_hypotheses") or [], exclude_heads=incumbent_heads)
     forb_heads = {h for f in forbidden_paths for h in (f.get("rejected_heads") or ())}
-    resolved_invariants = _resolved_invariants(o, active_areas | {r["area"] for r in arbiter_rules},
+    resolved_invariants = _resolved_invariants({**o, "rulings": {}} if supplied else o, active_areas | {r["area"] for r in arbiter_rules},
                                                forbidden_heads=forb_heads)
     mode = decision.get("mode") or ("shift" if (decision.get("hotspots") or decision.get("incumbent_stalled"))
                                     else ("explore" if decision.get("explore") else "exploit"))
@@ -830,8 +855,6 @@ def context(o, decision):
     else:
         policy_note = (
             "Follow `rrsi-context`: obey `method_rule`, `budget`, and `targets`; "
-            "preserve every `resolved_invariants` contract without regressing it; "
-            "NEVER repeat any dead-end path in `forbidden_paths`; "
         )
     return (
         "\n```rrsi-context\n" + block + "\n```\n"
@@ -965,13 +988,15 @@ def update(spec, fields):
         # Saving a comment error after review is not a new measurement.
         prior = (o.get("measures") or [{}])[-1]
         if result.get("level") == 3 and all(prior.get(k) == m.get(k) for k in (
-                "n", "ts", "head", "status", "metrics", "owner", "tests_head")):
+                "n", "ts", "head", "status", "metrics", "timings", "violations", "owner", "tests_head")):
             return {}
-        metrics = [r for r in m.get("metrics", []) if r.get("id")]
-        result.update(evidence="measure", failed=[r["id"] for r in metrics if r.get("ok") is False],
-                      verified=[r["id"] for r in metrics if r.get("ok") is True])
+        from . import oneshot_measure_episodes, oneshot_measurement_evidence
+        metrics = oneshot_measure_episodes.judged_metrics(m, m.get("mode"))
+        result.update(evidence="measure", failed=[r["id"] for r in metrics if r.get("id") and r.get("ok") is not True],
+                      verified=[r["id"] for r in metrics if r.get("id") and r.get("ok") is True])
         declined = (m.get("owner") or {}).get("approve") is False
-        if m["status"] == "failed" or result["failed"] or declined:
+        if (m["status"] == "failed" or result["failed"] or declined or any(not r.get("id") for r in metrics)
+                or oneshot_measurement_evidence.missing_evidence(o, m)):
             item["issue"] = digest([m.get("episode"), result["failed"], declined])[:12]
             item["verdict"], result["level"] = "rejected", 1
             if result["failed"]:
@@ -985,6 +1010,9 @@ def update(spec, fields):
         review = reviews[-1]
         if review.get("head") != head:
             return {}
+        if fields.get("stage") == "conflict":
+            # Arbitration may confirm the current implementation. Only a decision to repair rejects it.
+            return {"rrsi": {**state, "selected": ""}}
         result["evidence"] = "review"
         if review.get("verdict") == "approve":
             from . import oneshot_merge, oneshot_measurement_evidence as evidence
@@ -995,10 +1023,12 @@ def update(spec, fields):
                                                        "measured": bool(measured)})
             else:
                 why = not measured
-            if why or result.get("failed") or item["verdict"] != "accepted":
+            if (why or result.get("failed") or item["verdict"] != "accepted"
+                    or any(not (review.get("resolutions") or {}).get(k) for k in state.get("deferred_p1") or {})):
                 return {}
             item["verdict"], result["level"] = "accepted", 3
             state = {**state, "selected": head}
+            state.pop("deferred_p1", None)
         else:
             findings = review.get("findings") or []
             result["failed"] = list(dict.fromkeys(
@@ -1054,9 +1084,12 @@ def evaluation_prompt(requirements, *, is_probe: bool = False, review_round: int
         "fakes/mocks, silent relaxations, hardcoding, regressions against approved contracts, and real "
         "user-visible failures on ordinary inputs — but downgrade contrived synthetic punctuation/wording "
         "micro-puzzles against an already-working heuristic to P2 (non-blocking) unless they violate an "
-        "explicit contract requirement. If a deterministic string/regex heuristic is structurally the wrong "
-        "mechanism for an open-ended natural-language boundary, raise ONE architectural P1 proposing structural "
-        "replacement (e.g. LLM responsibility or clear contract boundary) instead of iterative edge-case patches."
+        "explicit contract requirement. Keep security, unauthorized effects, lost data, broken wiring, "
+        "reward hacking, excluded sources and retired models blocking. Cite the blocking_basis for P1. "
+        "Before demanding stricter filtering, classification or rejection, document recall_risk with "
+        "noisy real inputs and small pools. A hypothetical counterexample after measurement passed or "
+        "a tightening proposal with no recall analysis is P2. Preserve ordinary feasible results and "
+        "check for recall collapse (empty results or 4xx responses)."
     )
     round_note = (
         f" This is review round {review_round}: verify prior findings first and avoid inventing brand-new "

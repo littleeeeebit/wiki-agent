@@ -101,6 +101,22 @@ def _current_defect_records(o: dict) -> list[dict]:
     return out
 
 
+def retell_history(o: dict) -> tuple[list[dict], list[str]]:
+    """Select relevant owner decisions before the history limit, keeping stable audit references."""
+    mine = oneshot_slice.owns(o)
+    recent, refs = [], []
+    for i, entry in enumerate(o.get("retold") or []):
+        if entry.get("scope") == "maintenance" or not oneshot_spec.exclusions.current(o, entry):
+            continue
+        changed = entry.get("changed") or []
+        if mine is not None and ((entry.get("slice") and entry["slice"] != o["active_slice"])
+                                 or (changed and mine.isdisjoint(changed))):
+            refs.append(f"retold[{i}]")
+        else:
+            recent.append(entry)
+    return recent, refs
+
+
 def told(o: dict, text: str) -> str:
     """A work turn's `text` with what the owner said during the build, which the design now follows, and the line
     that they watch and can be asked. The defects are the active slice's own: a defect another slice's build turn
@@ -112,9 +128,10 @@ def told(o: dict, text: str) -> str:
     history_cap = 4000 if minimal else MAX_HISTORY
     max_retold = 1 if minimal else 3
     words = []
-    recent = [r for r in o.get("retold") or [] if r.get("scope") != "maintenance"
-              and oneshot_spec.exclusions.current(o, r)][-max_retold:]
-    for r in reversed(recent):
+    recent, refs = retell_history(o)
+    if refs:
+        text += "\nOther slices' decisions in the run audit history: " + ", ".join(refs) + ".\n"
+    for r in reversed(recent[-max_retold:]):
         previous = r.get("said") or r.get("words") or []
         if len(json.dumps([*previous, *words], ensure_ascii=False, indent=2)) > history_cap:
             if minimal and not words and previous:
@@ -142,7 +159,7 @@ def tests_told(o: dict, text: str) -> str:
     slice's own too: a slice without one yet is its first tests-first turn, never a retell."""
 
     pinned = oneshot_slice.reading({"oneshot": o}).get("tests_head") or ""
-    changed = ((o.get("retold") or [{}])[-1].get("changed") or []) if pinned else []
+    changed = ((retell_history(o)[0] or [{}])[-1].get("changed") or []) if pinned else []
     mine = oneshot_slice.owns(o)
     if mine is not None:
         changed = [i for i in changed if str(i) in mine]

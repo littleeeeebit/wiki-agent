@@ -238,7 +238,51 @@ def test_invalid_review_gate_never_falls_back_to_full(built_world, exit_code):  
     assert not o().get("review_head") and not o().get("built_head")
 
 
-def test_first_experiment_needs_independent_review_even_without_a_quick_runner(built_world):
+@pytest.mark.parametrize("repair", [False, True])
+def test_measured_experiment_and_review_repair_pass_gate_before_review(built_world, repair):  # noqa: F811
+    tree, _ = built_world
+    design = o()["design"]
+    for test in design["tests"]:
+        test["execution"] = "review" if test["test_name"] in QUICK else "full"
+    oneshot_spec.saved("budget", oneshot={"design": design})
+    write(tree, "test_budget.py", TESTS)
+    check(tree, told(review_command=QUICK))()
+    old = git(tree, "rev-parse", "HEAD")
+    if repair:
+        oneshot_spec.saved("budget", oneshot={"fix": "review", "built_head": old,
+                                              "reviews": [{"verdict": "refuse", "head": old, "findings": [P1]}]})
+        assert "real measurement before final review" in build.build_text(spec())
+        no_quick = {**spec(), "oneshot": {**o(), "review_runner": ""}}
+        assert "real measurement before final review" in build.build_text(no_quick)
+    write(tree, "app.py", APP)
+    git(tree, "add", "app.py")
+    git(tree, "commit", "-m", "candidate")
+    candidate = git(tree, "rev-parse", "HEAD")
+    run = Turn()
+    run.experiment = build.rrsi.plan(o(), "build", old, 3)
+    run.author_calls = []
+    with patch.object(review, "begin", side_effect=AssertionError), patch("main.oneshot_publish.begin") as publish:
+        build.checked(tree, run, spec(), report())()
+        publish.assert_called_once_with("budget")
+    assert o()["stage"] == "measure" and o()["built_head"] == candidate and not o()["review_head"]
+    assert list((oneshot_spec.store("budget").folder / "smoke" / "total").glob("*/made"))
+    assert run.passed and run.checks["suite"] == "full"
+    trial = build.rrsi.complete({**o(), "inflight": {"experiment": run.experiment}}, run, {}, 1)
+    oneshot_spec.saved("budget", oneshot=trial)
+    def evaluation():
+        item, = o()["rrsi"]["history"]
+        assert item["head"] == candidate
+        return item["evaluation"]["level"], item["evaluation"]["evidence"]
+    assert evaluation() == (1, "build")
+    measured = {"mode": "auto", "head": candidate, "status": "passed", "owner": {"approve": True},
+                "metrics": [{"id": "required", "ok": True}, {"id": "optional", "ok": False, "informational": True}]}
+    oneshot_spec.saved("budget", oneshot={"measures": [measured]})
+    assert evaluation() == (2, "measure") and not o()["rrsi"].get("selected")
+    oneshot_spec.saved("budget", oneshot={"reviews": [{"head": candidate, "verdict": "approve"}]})
+    assert evaluation() == (3, "review") and o()["rrsi"]["selected"] == candidate
+
+
+def test_unmeasured_experiment_needs_independent_review_even_without_a_quick_runner(built_world):  # noqa: F811
     tree, sent = built_world
     write(tree, "test_budget.py", TESTS)
     check(tree, told())()
@@ -248,7 +292,8 @@ def test_first_experiment_needs_independent_review_even_without_a_quick_runner(b
     candidate = git(tree, "rev-parse", "HEAD")
     run = Turn()
     run.experiment = build.rrsi.plan(o(), "build", candidate, 3)
-    with patch.object(review, "begin") as begin, patch.object(build, "_run_build_gate") as gate:
+    with patch.object(review, "begin") as begin, patch.object(build, "_run_build_gate") as gate, \
+            patch("main.oneshot_measure.planned", return_value={"episodes": []}):
         build.checked(tree, run, spec(), report())()
         begin.assert_called_once_with("budget")
         gate.assert_not_called()
@@ -261,7 +306,7 @@ def test_first_experiment_needs_independent_review_even_without_a_quick_runner(b
     assert found["probe"] == probe
 
 
-def test_only_the_approved_repair_runs_full_verification(built_world):  # noqa: F811
+def test_only_the_approved_unmeasured_repair_runs_full_verification(built_world):  # noqa: F811
     tree, sent = built_world
     design = o()["design"]
     for test in design["tests"]:
@@ -281,7 +326,8 @@ def test_only_the_approved_repair_runs_full_verification(built_world):  # noqa: 
         git(tree, "add", "app.py")
         git(tree, "commit", "-m", f"repair {i}")
         candidate = git(tree, "rev-parse", "HEAD")
-        with patch.object(review, "begin") as begin, patch("main.oneshot_publish.begin") as publish:
+        with patch.object(review, "begin") as begin, patch("main.oneshot_publish.begin") as publish, \
+                patch("main.oneshot_measure.planned", return_value={"episodes": []}):
             check(tree, report())()
             begin.assert_called_once_with("budget")
             publish.assert_not_called()
@@ -311,6 +357,16 @@ def test_only_the_approved_repair_runs_full_verification(built_world):  # noqa: 
     assert list((oneshot_spec.store("budget").folder / "smoke" / "total").glob("*/made"))
 
 
+def test_legacy_measured_candidate_goes_to_server_verification_without_static_probe(reviewed):  # noqa: F811
+    _, head, _ = reviewed
+    oneshot_spec.saved("budget", oneshot={"review_head": head})
+    with patch("main.oneshot_measure.planned", return_value={"episodes": [{"id": "core"}]}), \
+            patch.object(review, "verdict", side_effect=AssertionError), patch.object(build, "send") as send:
+        review.review("budget")
+        send.assert_called_once_with("budget", "build", "", verify_head=head)
+    assert o()["stage"] == "build" and o()["fix"] == "verify" and not o().get("reviews")
+
+
 def test_preliminary_review_reads_the_candidate_without_claiming_old_measurements(reviewed):  # noqa: F811
     tree, old, sent = reviewed
     write(tree, "changed.py", "x = 1\n")
@@ -319,7 +375,8 @@ def test_preliminary_review_reads_the_candidate_without_claiming_old_measurement
     head = git(tree, "rev-parse", "HEAD")
     oneshot_spec.saved("budget", oneshot={"review_head": head})
     heard, asking = answers(verdict(head))
-    with asking, patch.object(build, "send") as send, patch.object(review, "measured_text") as measured:
+    with asking, patch.object(build, "send") as send, patch.object(review, "measured_text") as measured, \
+            patch("main.oneshot_measure.planned", return_value={"episodes": []}):
         review.review("budget")
         measured.assert_not_called()
         send.assert_called_once_with("budget", "build", "", verify_head=head)
@@ -337,7 +394,7 @@ def test_preliminary_review_reads_the_candidate_without_claiming_old_measurement
     assert not o().get("review_head") and not o().get("fix")
 
 
-def test_review_contract_repair_uses_the_reviewed_build_as_its_base(built_world):
+def test_review_contract_repair_uses_the_reviewed_build_as_its_base(built_world):  # noqa: F811
     tree, _ = built_world
     write(tree, "test_budget.py", TESTS)
     check(tree, told())()
@@ -357,6 +414,26 @@ def test_review_contract_repair_uses_the_reviewed_build_as_its_base(built_world)
     assert build.tested(tree, Turn(), spec(), fenced("oneshot-runner", {"reuse": True})) == ""
     assert o()["pending_review_findings"] == {"head": candidate, "indices": [0]}
     assert git(tree, "diff", "--name-only", candidate, "HEAD") == "test_budget.py"
+
+
+def test_offline_selection_catches_missing_misplaced_and_unpinned_cases_before_full_suite(tmp_path):
+    prior = ["C", "prior", "old.py"]
+    spec = {"oneshot": {"design": {"tests": [{"id": "T3", "test_name": "test_query", "execution": "review"}]},
+                        "slices": [{"id": "S1", "status": "merged", "cases": [prior], "review_cases": [prior]}]}}
+    runner = {"contract": ["current.py"], "config": [], "command": "full", "review_command": "quick"}
+    write(tmp_path, "current.py", "def test_query(): pass")
+    good = ("C", "test_query", "current.py", "failure")
+    with patch.object(build, "_run_tests_junit", side_effect=AssertionError):
+        for rows, reason in [([(*prior, "passed")], "T3 (test_query)"),
+                             ([(*prior, "passed"), (*good[:2], "old.py", "passed")], "old.py"),
+                             ([good], "prior"), ([good, good, (*prior, "passed")], "test_query")]:
+            with patch.object(build, "junit", return_value=rows):
+                assert reason in build._test_reports(tmp_path, None, spec, runner, False)[1]
+    spec["oneshot"].update(cases=[good[:3]], review_cases=[], review_runner="quick")
+    assert "review_cases" in contract.selector_problem(spec, [good, (*prior, "passed")], pinned=[good[:3]])
+    assert "T3 (test_query)" in contract.selector_problem(spec, [good, (*prior, "passed")], pinned=[])
+    spec["oneshot"]["review_cases"] = [good[:3]]
+    assert "failure" in contract.selector_problem(spec, [good, (*prior, "passed")], pinned=[good[:3]])
 
 
 def test_retired_service_revision_freezes_contract_and_repairs_offline_before_live_use(tmp_path, monkeypatch):

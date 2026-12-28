@@ -237,6 +237,65 @@ def test_a_refusal_goes_to_the_build_each_time_until_the_round_cap_stops_the_run
     assert "음수 금액을 받는다" in oneshot_review.build_turn(specs.load("budget", oneshot.BRANCH))
 
 
+def test_capped_probe_keeps_candidate_pending_until_gate_and_demands_resolution_in_final_review(reviewed):
+    import threading
+    from types import SimpleNamespace
+    from main import oneshot_rrsi as search
+
+    tree, head, _ = reviewed
+    previous = [{"verdict": "refuse", "head": h, "findings": [P1]} for h in ("one", "two")]
+    item = {"stage": "build", "head": head, "scope": search.scope(o(), "build"), "verdict": "pending",
+            "seconds": 8, "audit": {"patch_sig": "changes"}}
+    spec = oneshot_spec.saved("budget", oneshot={"review_head": head, "reviews": previous,
+                                                "rrsi": {"history": [item]}})
+    finding = {**P1, "evidence": "deferred evidence from candidate"}
+    with patch.object(oneshot_spec, "saved", wraps=oneshot_spec.saved) as saved, patch.object(oneshot_build, "send") as send:
+        oneshot_review.decided("budget", oneshot_spec.store("budget"), spec,
+                               {"verdict": "refuse", "head": head, "findings": [finding]})()
+        assert saved.call_count == 1
+        send.assert_called_once_with("budget", "build", "", verify_head=head)
+    state = o()["rrsi"]
+    assert state["history"][-1]["verdict"] == "pending" and not state.get("forbidden_paths")
+    assert state["deferred_p1"] == {f"{head}:0": finding}
+    run = SimpleNamespace(verify_head=head, passed=True, halt=threading.Event())
+    result = search.complete({**o(), "review_head": None}, run, {}, 5)
+    assert result["rrsi"]["history"][-1]["verdict"] == "accepted"
+    spec = oneshot_spec.saved("budget", oneshot={"review_head": None, "stage": "review", **result})
+    rules = oneshot_review.ruled(spec, tree, head)
+    text = oneshot_review.review_text(spec, head, "full diff", rules)
+    assert "full diff" in text and finding["evidence"] in text and "resolutions" in text
+    allow = {"head": head, "verdict": "approve"}
+    with pytest.raises(ValueError, match="resolutions"):
+        oneshot_review.verdict_of(allow, head, rules=rules)
+    assert not search.update(spec, {"reviews": [allow]})
+    proof = {f"{head}:0": "budget_app.py:2 입력 경계에서 음수 거부 확인"}
+    accepted = oneshot_review.verdict_of({**allow, "resolutions": proof}, head, rules=rules)
+    oneshot_spec.saved("budget", oneshot={"reviews": [*previous, accepted]})
+    assert o()["rrsi"]["selected"] == head and not o()["rrsi"].get("deferred_p1")
+
+
+def test_repeated_speculative_filters_after_measurement_require_arbitration_without_approval(reviewed):
+    _, head, _ = reviewed
+    finding = {**P1, "blocking_basis": "heuristic", "recall_risk": "small valid pool could become empty"}
+    refuse = {"head": head, "verdict": "refuse", "findings": [finding]}
+    assert oneshot_review.verdict_of(refuse, head)["findings"] == [finding]
+    before = {**o(), "reviews": [refuse]}
+    for change in ({"area": "other"}, {"location": "other.py:1"}):
+        found = {**refuse, "findings": [{**finding, **change}]}
+        assert oneshot_review.conflicted(before, found)[0]["why"] == "stalled"
+        assert not oneshot_review.conflicted({**before, "measures": []}, found)
+    for change in ({"severity": "P0"}, {"fake": "service"}, {"reason": "contract weakened"},
+                   {"reason": "security"}, {"reason": "forbidden source"}, {"reason": "hard-coded"},
+                   {"blocking_basis": "runtime"}):
+        found = {**refuse, "findings": [{**finding, **change}]}
+        assert not oneshot_review.conflicted(before, found)
+        assert not oneshot_review.conflicted(before, {**found, "findings": [finding, *found["findings"]]})
+        assert oneshot_review.blocking(found, before)
+    oneshot_spec.saved("budget", oneshot={"reviews": [refuse]})
+    oneshot_review.decided("budget", oneshot_spec.store("budget"), oneshot_spec.spec_of("budget"), refuse)
+    assert o()["stage"] == "conflict" and o()["conflicts"] and not o().get("review")
+
+
 def test_an_area_refused_again_and_again_is_remembered_and_its_mechanism_replaced_without_stopping(reviewed):
     _, head, sent = reviewed
     moved = {**P1, "location": "budget_app.py:9", "reason": "0 원을 받는다", "area": "Amount  Validation"}

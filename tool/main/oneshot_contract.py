@@ -240,6 +240,31 @@ def review_regression(spec: dict) -> list:
     return oneshot_slice._union_cases(oneshot_slice.merged_parts(spec), "review_cases")
 
 
+def selector_problem(spec: dict, found: list, *, pinned=None) -> str:
+    """Check the offline selection before paying for a full run. Red TDD cases still count as run."""
+    tests = planned(spec)
+    assigned = oneshot_slice.current(spec).get("tests") or []
+    problems = sorted(set(assigned) - {t["id"] for t in tests})
+    initial = found if pinned is None else None
+    if pinned is None:
+        pinned = cases(spec, found)
+    selected = review_cases(spec, pinned)
+    if initial is None:
+        saved = spec["oneshot"].get("review_cases") or []
+        if mismatch := set(map(tuple, selected)) ^ set(map(tuple, saved)):
+            problems.append("설계와 고정된 review_cases가 다릅니다 — " + ", ".join("::".join(filter(None, c)) for c in sorted(mismatch)))
+    for t in tests:
+        if t.get("execution") != "review":
+            continue
+        name = t["test_name"]
+        if not any(named(name, c[1]) for c in selected) or not any(named(name, c[1]) and c[3] != "skipped" for c in found):
+            problems.append(f"{t['id']} ({name})")
+    why = review_problem(spec, pinned, selected, found, initial=initial)
+    if why:
+        problems.append(why)
+    return "오프라인 리뷰 검사 구성 오류 — " + " / ".join(problems) if problems else ""
+
+
 def review_problem(spec: dict, pins: list, selected: list, found: list, *, initial=None) -> str:
     """The quick report must run exactly the selected pins, including earlier slices, once each."""
     required = {tuple(p) for p in selected + review_regression(spec)}

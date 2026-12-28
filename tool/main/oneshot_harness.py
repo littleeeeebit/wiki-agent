@@ -9,6 +9,14 @@ from __future__ import annotations
 
 import re
 
+from . import oneshot_slice
+
+
+def measure_first_enabled(spec: dict, plan: dict) -> bool:
+    """A real episode takes precedence over a preliminary static review at every model tier."""
+    return oneshot_slice.verifying(spec) and bool(plan.get("episodes"))
+
+
 _COMPACT_RE = re.compile(r"(?:^|[^a-z0-9])(flash|lite|mini|haiku|nano|small|8b|7b)(?:$|[^a-z0-9])")
 _FRONTIER_FAMILIES = ("astra", "opus", "o3", "o4", "neon", "helium", "gpt-6", "gpt-5", "pro")
 _HIGH_EFFORTS = {"high", "xhigh", "max"}

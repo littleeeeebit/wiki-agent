@@ -43,14 +43,14 @@ from . import (connect, oneshot, oneshot_android, oneshot_calls, oneshot_escalat
                oneshot_pins, oneshot_runtime, oneshot_slice, oneshot_spec, oneshot_storage, oneshot_stop_policy, oneshot_switch,
                oneshot_worktree_env as provision, runtime, specs, work)
 from . import oneshot_measure_plan as measure_plan
-from . import oneshot_measure_scope
+from . import oneshot_harness, oneshot_measure_scope
 from . import oneshot_preflight
 from .oneshot_evidence_files import plain
 from .oneshot_measurement_evidence import measured, missing_evidence, zero_diff, zero_diff_fix_skips_measure
 from .oneshot_ui_text import MOCK_SCOPE, SCREEN_SCOPE
 from .oneshot_contract import (Remeasure, candidate_changed, cases, deferred,
                                evidence_contract, green, named as named, planned, red, reported,
-                               review_cases, review_problem, review_regression)
+                               review_cases, review_problem, review_regression, selector_problem)
 from .oneshot_refusal import ProtocolRefusal, ProtocolWhy
 from .oneshot_pins import pinned as pinned
 from .oneshot_owner_data import floor_stopped, unless_stopped
@@ -493,18 +493,18 @@ def _begin_turn(path, store, spec, o, text, lead, turn, release):
     note = o.get("owner_note")
     if turn.verify_head and (note or o.get("defects_pending")):
         turn.verify_head, text = "", build_text({**spec, "oneshot": o})
-    text = oneshot_owner_data.begin(turn.repo, path, store, turn.token, text, note, chat, turn)
+    warning = oneshot_owner_data.begin(turn.repo, path, store, turn.token, "", note, chat, turn)
     if getattr(turn, "disk_floor", None):
         return oneshot_owner_data.unsent(turn.repo, store, path, turn, release)
     if turn.verify_head:
-        reason = "승인한 빌드 수정" if o.get("fix") == "measure" else "사전 리뷰 통과"
+        reason = "승인한 빌드 수정" if o.get("fix") == "measure" else "빌드 후보 검증"
         work.begin(path, chat, f"{reason} · 전체 게이트 검사 {turn.verify_head[:12]}", release, turn, replay="")
         return
     if o.get("fix") == "verify":
         store.put(fix=None, review_head=None)
     scoped = scoped_turn(turn.stage, o, text, spec, chat=chat, already_has_omm=omm_header.has_header(lead))
     omm_header.clear_if_present(chat, lead, scoped)
-    work.begin(path, chat, lead + rrsi.context(o, turn.experiment) + scoped, release, turn)
+    work.begin(path, chat, warning + lead + rrsi.context(o, turn.experiment, prompt=scoped) + scoped, release, turn)
     oneshot_switch.taken(store, "build")
 
 
@@ -568,7 +568,9 @@ def send(repo: str, stage: str, text: str, held=None, *, verify_head: str = "") 
         turn = Turn(chat, repo, stage, codex)
         turn.verify_head = verify_head
         base = head(path)
-        turn.experiment = {} if verify_head else rrsi.plan(o, stage, base, MAX_ATTEMPTS)
+        # Toolchain setup can run before there is a test contract or a candidate to search.
+        setup = stage == "tests" and not any(o.get(k) for k in ("design", "design_head", "tests_head", "rrsi", "review_prep", "fake_fix"))
+        turn.experiment = {} if verify_head or setup else rrsi.plan(o, stage, base, MAX_ATTEMPTS)
         lead = oneshot_switch.lead(store, "build")   # read while the stop it names is still saved (plan 21a)
         with oneshot._lock:   # one step against `unstuck`, which reads and clears an ended turn's marks under it
             store.put(answering={**(store.get().get("answering") or {}), "build": {"model": cfg["model"], "effort": cfg["effort"]}},
@@ -878,10 +880,17 @@ _COMPACT_MEASURE_CONTRACT = (
     f"- Existing `{measure_plan.PLAN}` already defines the measurement plan. Keep all approved calls, "
     "scenarios, thresholds, and `dev_ui` isolation rules (`ONESHOT_MEASURE=auto|owner` never mounts `dev_ui`). "
     f"Read `{MEASURE_GUIDE}` only if you must edit `{measure_plan.PLAN}`.\n"
+    "- Exercise constrained and sparse pools, specific requests, safe impossible cases and stateful "
+    "follow-up exclusions or topic changes. Verify every item. Fail on any prohibited or unverified "
+    "item, UNKNOWN/error dumps or recall collapse (empty results or 4xx/5xx on feasible requests).\n"
+    "- Record user-visible seconds per step in report.json `timings`. Enforce the approved or realistic "
+    "interactive limit via episode `max_step_seconds`, separate from the `minutes` idle guard. Report "
+    "`violations` with scenario, kind (pollution, recall_collapse, latency, contract) and detail.\n"
     "- Never run `pre_measure`, real `ONESHOT_MEASURE` commands, or server-only secret `smoke` stages in the "
     "build shell; commit changes and let the server run full gate, startup/health, smoke, and real episodes.\n"
-    "- Fix root causes, never loosen watchdogs/timeouts or clean caches/runtimes; keep `{data}/oneshot-state.json` "
-    "and diagnostic logs accurate.\n"
+    "- Fix the cause, never the watch. Keep timeouts and watchdogs intact. Every record in the log "
+    "must reflect real actions. Keep `{data}/oneshot-state.json` accurate. Rebuild only what changed. "
+    "Preserve caches and runtimes.\n"
     "- If rejecting a review finding instead of editing, commit a new pinning test and return one fenced "
     '`oneshot-answers` JSON list: `[{"area","location","evidence","breaks":["R.."],"test":"path::name"}]`.\n'
 )
@@ -899,13 +908,16 @@ def build_text(spec: dict) -> str:
                  "to exercise the accepted outcomes in the development workbench belong to this build. "
                  "Implement those now, leaving only unrelated release UI work for later:\n"
                  + "\n".join(f"- {f['location']} {f['what']}" for f in o["later"]))
-    if o.get("review_runner") and o.get("fix") == "review":
-        text += ("\n\nFor this review repair use focused local checks of the changed behaviour. Do not "
-                 "duplicate the server review command, launch the full suite or start measurement. "
-                 f"The server owns this quick check: `{o['review_runner']}`. "
-                 "Describe what you actually checked in done-report. The server runs the quick checks and a "
-                 "preliminary review first, then full verification. A rebuttal with oneshot-answers requires "
-                 "immediate full verification of its new regression test.")
+    if o.get("fix") == "review":
+        text += ("\n\nFor this review repair use focused local checks of the changed behaviour. "
+                 "Describe what you actually checked in done-report. Do not launch the full suite or start measurement. ")
+        if runner := o.get("review_runner"):
+            text += f"The server owns this quick check: `{runner}`. Do not duplicate it. "
+        if oneshot_slice.verifying(spec):
+            text += "The server runs the full gate, smoke and real measurement before final review. "
+        else:
+            text += "The server runs a preliminary review first, then full verification. "
+        text += "A rebuttal with oneshot-answers requires immediate full verification of its new regression test."
     if oneshot_slice.current(spec) and not o.get("cases") and oneshot_slice.merged(spec):
         text += ("\n\nThis slice has no pinned planned contract cases. Verify every module and requirement of this "
                  "slice against HEAD. If any implementation is missing, implement it with tests and commit. "
@@ -1839,31 +1851,39 @@ def _fake_fix_after_fields(o: dict) -> dict:
     return extra
 
 
-def _can_fast_track_review_prep(path: Path | None, spec: dict, o: dict, keep_screens: bool) -> bool:
+def _can_fast_track_review_prep(path: Path | None, spec: dict, o: dict, keep_screens: bool,
+                                *, tests_head: str = "", checks=None) -> bool:
     """When frontier holistic `review_prep` already passed the full contract gate with no deferred
     `later` work and a valid `.wiki/measure.json`, advance directly to preliminary review instead of
     spending an extra redundant `build` turn on the already-green commit."""
 
-    from . import oneshot_harness, oneshot_measure
+    from . import oneshot_measure
 
     if not (path and o.get("review_prep") and not keep_screens and not o.get("retell_to")
             and not o.get("fake_fix") and not o.get("later")):
         return False
     if not oneshot_harness.profile(o, "build")["unify_review_prep"]:
         return False
-    if not (path / measure_plan.PLAN).is_file():
+    pending = ((o.get("rrsi") or {}).get("history") or [{}])[-1]
+    if (not tests_head or not checks or checks.get("suite") != "full" or not checks.get("count")
+            or checks.get("red") != [] or pending.get("stage") != "build" or pending.get("verdict") != "pending"
+            or pending.get("head") != tests_head or pending.get("scope") != rrsi.scope({**o, "tests_head": tests_head}, "build")
+            or ((o.get("inflight") or {}).get("experiment") or {}).get("stage") == "tests"
+            or not (path / measure_plan.PLAN).is_file()):
         return False
     try:
-        oneshot_measure.planned(path, spec, "HEAD")
+        if head(path) != tests_head or specs.dirty(path):
+            return False
+        oneshot_measure.planned(path, spec, tests_head)
     except (OSError, ValueError):
         return False
     return True
 
 
 def _save_tested_contract(spec: dict, o: dict, runner: dict, gate: str, tests_head: str, pins: list,
-                          *, path: Path | None = None) -> bool:
+                          *, path: Path | None = None, checks=None) -> bool:
     keep_screens = o.get("retell_to") == "build-front" or o.get("screen")
-    fast_track = _can_fast_track_review_prep(path, spec, o, bool(keep_screens))
+    fast_track = _can_fast_track_review_prep(path, spec, o, bool(keep_screens), tests_head=tests_head, checks=checks)
     next_stage = "review" if fast_track else (o.get("retell_to") or "build")
     oneshot_spec.saved(spec["repo"], **({} if keep_screens else {"done": oneshot_slice.build_done(spec, gate)}),
                        # the record is version 2's now, whatever version the run started at
@@ -1878,10 +1898,10 @@ def _save_tested_contract(spec: dict, o: dict, runner: dict, gate: str, tests_he
     return fast_track
 
 
-def _offline_revision(path, run, spec, runner):
-    """Freeze the declared tests before allowing the draft to reach live services."""
+def _offline_tests(path, run, spec, runner):
+    """Validate selection before packaging or live calls. Ordinary TDD tests may still be red."""
     o = spec["oneshot"]
-    if not (o.get("revision") and o.get("source_exclusions") and runner["review_command"]):
+    if not runner["review_command"]:
         return None, ""
     files = runner["contract"] + runner["config"]
     snapshot = fixture_work(path, files, [])
@@ -1890,14 +1910,13 @@ def _offline_revision(path, run, spec, runner):
         run.checks = rrsi.junit_result(quick, "review")
     if fixture_work(path, files, []) != snapshot:
         return None, "오프라인 검사 중 계약이나 실행 설정이 변경됐습니다."
-    pins = cases(spec, quick)
-    selected = review_cases(spec, pins)
-    missing = [t["id"] for t in planned(spec) if t.get("execution") == "review"
-               and not any(named(t["test_name"], case[1]) for case in selected)]
-    if missing:
-        return None, "오프라인 보고서에 없는 리뷰 검사 — " + ", ".join(missing)
-    if why := review_problem(spec, pins, selected, quick, initial=quick):
-        return None, "오프라인 리뷰 검사 구성 오류 — " + why
+    if why := selector_problem(spec, quick):
+        return None, why
+    outside = {source(path, c[2], runner.get("root", "")) for c in cases(spec, quick) if c[2]} - set(runner["contract"])
+    if outside:
+        return None, "오프라인 계획 검사 경로가 contract에 없습니다 — " + ", ".join(sorted(outside))
+    if not (o.get("revision") and o.get("source_exclusions")):
+        return quick, ""
     failed = sorted({c[1] for c in quick if c[3] in ("failure", "error")})
     if not failed:
         return quick, ""
@@ -1957,7 +1976,7 @@ def _remember_full_junit(path: Path, o: dict, runner_cmd: str, found: list) -> N
 def _test_reports(path, run, spec, runner, again):
     if bool(runner["review_command"]) != _needs_review_runner(spec):
         raise ProtocolRefusal("리뷰용 계획 검사나 머지된 리뷰 회귀 검사가 있을 때만 review_command를 반드시 선언한다")
-    quick, why = _offline_revision(path, run, spec, runner)
+    quick, why = _offline_tests(path, run, spec, runner)
     if why:
         return [], why
     found = _run_tests_junit(path, run, spec, runner["command"], again=again)
@@ -1975,8 +1994,6 @@ def _test_reports(path, run, spec, runner, again):
         return [], why
     pins = cases(spec, found)
     if runner["review_command"]:
-        if quick is None:
-            quick = junit(path, run, spec, runner["review_command"], review=True)
         if why := review_problem(spec, pins, review_cases(spec, pins), quick, initial=found):
             details = oneshot_gate_failure.format_for_worker({"failure_details": getattr(run, "test_failures", [])})
             return [], f"리뷰용 계약 검사 실패 — {why}" + ("\n" + details if details else "")
@@ -2071,7 +2088,7 @@ def tested(path: Path, run, spec: dict, final: str = "") -> str:
     tests_head = head(path)   # the last server command, before the watch is read
     if seen := oneshot_owner_data.read(spec["repo"]):   # after every server command: before the save
         return seen   # a retold turn finds the commit made and keeps it as the tests' commit
-    fast_track = _save_tested_contract(spec, o, runner, gate, tests_head, pins, path=path)
+    fast_track = _save_tested_contract(spec, o, runner, gate, tests_head, pins, path=path, checks=getattr(run, "checks", None))
     tag = " · 사전 리뷰 직행" if fast_track else ""
     specs.note(run, f"계약 테스트 커밋 {tests_head[:12]} · 파일 {len(runner['contract'])}개 · 테스트 {len(pins)}개 고정{tag}")
     return ""
@@ -2318,19 +2335,31 @@ def _build_save_extra(spec: dict, o: dict, verdict: dict, plan: dict) -> dict:
     }
 
 
-def _review_build(path: Path, run, spec: dict, plan: dict, diagnosis: dict, sent) -> str:
+def _offline_build(path: Path, run, spec: dict, plan: dict):
+    """Use the credential-free runner on the exact candidate, even without a preliminary reviewer."""
     o = spec["oneshot"]
     candidate = head(path)
     found = []
     if o.get("review_runner"):
         command = run_as(o["review_runner"].replace("{report}", REPORT), o, path)
-        verdict = judged(path, run, spec, [command], review_env(path, spec, plan), review=True)
+        verdict = judged(path, run, spec, [command], review_env(path, spec, plan), review=True, expect=candidate)
         if not verdict["ok"]:
-            return f"리뷰 검사 실패 — {verdict['reason']}\n{verdict['tail']}"
+            return candidate, [], f"리뷰 검사 실패 — {verdict['reason']}\n{verdict['tail']}"
         found = verdict.get("gate_cases") or []
-        if why := review_problem(spec, o["cases"], o.get("review_cases") or [], found):
-            return f"리뷰 검사 실패 — {why}"
-        candidate = verdict["head"]
+        if why := selector_problem(spec, found, pinned=o["cases"]):
+            return candidate, found, why
+        if verdict["head"] != candidate or head(path) != candidate or specs.dirty(path):
+            return candidate, found, "오프라인 검사 중 작업트리나 HEAD가 변경됐습니다."
+    elif o.get("review_cases") or _needs_review_runner(spec):
+        return candidate, [], "고정된 리뷰 검사에 필요한 review_command가 없습니다."
+    return candidate, found, ""
+
+
+def _review_build(path: Path, run, spec: dict, plan: dict, diagnosis: dict, sent) -> str:
+    o = spec["oneshot"]
+    candidate, found, why = _offline_build(path, run, spec, plan)
+    if why:
+        return why
     recorded = sent.passed(path, o, [])
     if o.get("run_cases") is not None:
         recorded["run_cases"] = sorted({tuple(c) for c in o["run_cases"]} | {c[:3] for c in found})
@@ -2387,10 +2416,12 @@ def built(path: Path, run, spec: dict, final: str) -> str:
             if repeat_why := rrsi.check_pruned_repeat(o, run.patch_sig, run.touched_files, cand_head):
                 run.pruned_repeated = True
                 return ProtocolWhy(repeat_why)
-    # Give the independent reader the first candidate as well as repairs, before paying for live checks.
+    # Static probes remain useful for slices without real episodes.
     preview = getattr(run, "experiment", None) or (o.get("fix") == "review" and o.get("review_runner"))
-    if preview and not verify and not answers and not diagnostic.required(spec):
+    if preview and not verify and not answers and not diagnostic.required(spec) and not oneshot_harness.measure_first_enabled(spec, plan):
         return _review_build(path, run, spec, plan, diagnosis, sent)
+    if why := _offline_build(path, run, spec, plan)[2]:
+        return why
     verdict, gate_env, withheld_calls, why = _run_build_gate(path, run, spec, gate, plan, final, again_cls=sent.Again)
     if why:
         return why

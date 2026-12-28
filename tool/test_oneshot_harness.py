@@ -483,6 +483,9 @@ def test_prelim_review_pingpong_cap_promotes_third_same_area_p1_but_never_bypass
     }
     note = oneshot_review._probe_pingpong_exhausted(base_o, third_p1)
     assert "audience-routing" in note and "실측" in note
+    for basis in ("runtime", "integrity", "requirement"):
+        strong = {**third_p1["findings"][0], "blocking_basis": basis}
+        assert not oneshot_review._probe_pingpong_exhausted(base_o, {**third_p1, "findings": [strong]})
 
     # Final review (review_head empty) is NEVER capped!
     assert oneshot_review._probe_pingpong_exhausted({**base_o, "review_head": ""}, third_p1) == ""
@@ -506,8 +509,44 @@ def test_prelim_review_pingpong_cap_promotes_third_same_area_p1_but_never_bypass
     }) == ""
 
 
+def test_compact_probe_keeps_active_contract_and_only_relevant_retell_details():
+    from main import oneshot_review, oneshot_tell
+
+    slices = [{"id": f"S{i}", "modules": [f"M{i}"], "tests": [f"T{i}"], "requirements": [f"R{i}"]}
+              for i in (7, 8, 11)]
+    design = {"modules": [{"id": f"M{i}", "definition": f"module {i}"} for i in (7, 8, 11)]
+              + [{"id": "M1", "definition": "x" * 25000}],
+              "tests": [{"id": f"T{i}", "test_name": f"test_{i}", "then": f"behavior {i}"} for i in (7, 8, 11)]}
+    reqs = [{"id": f"R{i}", "text": "description", "proof": f"requirement {i}"} for i in (7, 8, 11)]
+    for row in slices:
+        o = {"active_slice": row["id"], "slices": slices, "design": design,
+             "models": {"build": {"model": "codex:gpt-6.3-astra", "effort": "max"}},
+             "retold": [{"changed": row["modules"], "words": ["active decision"]},
+                        {"changed": ["M1"], "words": ["irrelevant decision"]}]}
+        scoped = {**design, "tests": [t for t in design["tests"] if t["id"] in row["tests"]]}
+        d, r = oneshot_review._compact_probe_design(o, o, scoped, reqs, {}, "no index")
+        i = row["id"][1:]
+        assert f"module {i}" in d and f"behavior {i}" in d and f"requirement {i}" in r
+        assert "x" * 100 not in d and "retold[1]" in d
+        text = oneshot_tell.told(o, "build")
+        assert "active decision" in text and "irrelevant decision" not in text and "retold[1]" in text
+
+
+def test_builder_history_counts_rounds_without_repeating_rulings_and_identical_findings():
+    from main import oneshot_review as review
+
+    finding = {"severity": "P1", "area": "source", "location": "a:1", "reason": "same finding"}
+    found = {"head": "a", "verdict": "refuse", "findings": [finding]}
+    o = {"fix": "review", "reviews": [found] * 3, "rulings": {
+        "source": {"by": "arbiter", "keep": "review", "verification": ["specific rule"]}}}
+    text = review.rulings_text(o) + review.recurring(o["reviews"], found, [finding])
+    combined = search.context(o, search.plan(o, "build", "a", 3), prompt=text) + text
+    assert combined.count("specific rule") == 1 and "3 times" in combined and "same finding" not in combined
+
+
 def test_review_prep_fast_track_requires_frontier_valid_plan_and_no_later_work(tmp_path, monkeypatch):
     from main import oneshot_measure
+    from oneshot_fixtures import git
 
     plan = tmp_path / ".wiki" / "measure.json"
     plan.parent.mkdir(parents=True)
@@ -518,12 +557,27 @@ def test_review_prep_fast_track_requires_frontier_valid_plan_and_no_later_work(t
         "review_prep": {"failed": ["T14"]},
         "models": {"build": {"model": "codex:gpt-6.3-astra", "effort": "max"}},
     }
-    assert oneshot_build._can_fast_track_review_prep(tmp_path, {"oneshot": o}, o, False) is True
-    # Deferred `later` work still runs a build turn!
-    assert oneshot_build._can_fast_track_review_prep(tmp_path, {"oneshot": o}, {**o, "later": [{"what": "ui"}]}, False) is False
-    # Compact model keeps standard build turn!
-    compact_o = {**o, "models": {"build": {"model": "gemini-3-flash", "effort": ""}}}
-    assert oneshot_build._can_fast_track_review_prep(tmp_path, {"oneshot": compact_o}, compact_o, False) is False
+    git(tmp_path, "init", "-q")
+    git(tmp_path, "add", ".wiki/measure.json")
+    git(tmp_path, "-c", "user.email=test@example.com", "-c", "user.name=Test", "commit", "-qm", "plan")
+    head = git(tmp_path, "rev-parse", "HEAD")
+    checks = search.junit_result([("C", "test", "f", "passed")], "full")
+    def can_track(commit=head, result=checks, **changes):
+        state = {**o, **changes}
+        return oneshot_build._can_fast_track_review_prep(tmp_path, {"oneshot": state}, state, False,
+                                                        tests_head=commit, checks=result)
+    assert not can_track()
+    pending = {"stage": "build", "head": head, "verdict": "pending",
+               "scope": search.scope({**o, "tests_head": head}, "build")}
+    o["rrsi"] = {"history": [pending]}
+    assert can_track()
+    assert not can_track(later=[{"what": "ui"}])
+    assert not can_track(models={"build": {"model": "gemini-3-flash", "effort": ""}})
+    assert not can_track(result={**checks, "red": [0]}) and not can_track(result=None)
+    assert not can_track(rrsi={"history": [{**pending, "stage": "tests"}]})
+    assert not can_track(commit="wrong")
+    (tmp_path / "app.py").write_text("x = 1", encoding="utf-8")
+    assert not can_track()
 
 
 
