@@ -24,7 +24,7 @@ from pydantic import BaseModel
 from common import errorlog
 
 from . import oneshot_omm_triage as triage
-from .oneshot_slice import current_defects, design_cutoff  # noqa: F401
+from .oneshot_slice import current_defects, defect_is_active, design_cutoff  # noqa: F401
 from . import oneshot, oneshot_build, oneshot_sheet as sheet, oneshot_slice, oneshot_spec, oneshot_stop_policy, runtime, work
 from .oneshot_contract import classified, proposed_binding, unclassified
 from .oneshot_profile import STAGE_ORDER
@@ -89,12 +89,13 @@ def _current_defect_records(o: dict) -> list[dict]:
     sid = o.get("active_slice") or ""
     cutoff = design_cutoff(o)
     pending = {(w.get("ts"), w["text"]): w for w in o.get("defects_pending") or [] if isinstance(w, dict) and w.get("text")}
+    pending_keys = set(pending)
     out: list[dict] = []
     for w in o.get("told") or []:
         if not isinstance(w, dict) or not w.get("defect") or (sid and w.get("slice") != sid):
             continue
         key = (w.get("ts"), w.get("text"))
-        if cutoff is None or w.get("ts") is None or w["ts"] > cutoff or key in pending:
+        if defect_is_active(o, w, cutoff, pending_keys):
             item = w if isinstance(w.get("brief"), dict) else (pending.get(key) or w)
             out.append(item)
     return out

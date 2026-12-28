@@ -636,10 +636,28 @@ def design_cutoff(o: dict) -> float | None:
                 and (not sid or r.get("slice") == sid or not owned.isdisjoint(r["changed"]))), default=None)
 
 
+def _defect_resolved_by_measure(o: dict, ts: float | None) -> bool:
+    if ts is None:
+        return False
+    return any(
+        isinstance(m, dict) and m.get("status") == "passed" and (m.get("ts") or 0) > ts
+        for m in (o.get("measures") or ())
+    )
+
+
+def defect_is_active(o: dict, w: dict, cutoff: float | None, pending: set[tuple]) -> bool:
+    key = (w.get("ts"), w.get("text"))
+    if cutoff is None or w.get("ts") is None or w["ts"] > cutoff or key in pending:
+        return True
+    # A defect auto-promoted to retell caused the design cutoff itself; keep it and its
+    # structured brief visible to tests/build turns until a post-defect measurement passes.
+    return bool(w.get("triage_promoted")) and not _defect_resolved_by_measure(o, w.get("ts"))
+
+
 def current_defects(o: dict) -> list[str]:
     sid = o.get("active_slice") or ""
     cutoff = design_cutoff(o)
-    pending = {(w.get("ts"), w["text"]) for w in o.get("defects_pending") or []}
+    pending = {(w.get("ts"), w["text"]) for w in o.get("defects_pending") or [] if isinstance(w, dict) and w.get("text")}
     return [w["text"] for w in o.get("told") or []
-            if w.get("defect") and (not sid or w.get("slice") == sid)
-            and (cutoff is None or w.get("ts") is None or w["ts"] > cutoff or (w["ts"], w["text"]) in pending)]
+            if isinstance(w, dict) and w.get("defect") and (not sid or w.get("slice") == sid)
+            and defect_is_active(o, w, cutoff, pending)]

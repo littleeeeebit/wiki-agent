@@ -172,3 +172,155 @@ def test_gate_failure_does_not_misclassify_code_defect_from_passing_fault_inject
     analysis = oneshot_gate_failure.classify(failures, noisy_tail, "게이트 실패")
     assert analysis["category"] == "code_defect"
 
+
+def test_triage_promoted_defect_and_brief_survive_retell_cutoff_until_measure_passes():
+    from main import oneshot_chapter_engine, oneshot_slice, oneshot_tell
+
+    brief = {
+        "schema": "defect-brief/1",
+        "user_intent": "어린이 도서관 추리동화 추천",
+        "expected_vs_actual": {"expected": "실제 소장 도서 추천", "actual": "400 에러"},
+        "affected_requirements": ["R7", "R15"],
+        "suspected_boundaries": [{"module": "M7", "files": ["Router.kt"], "why": "audience routing"}],
+        "repro_steps": ["어린이 도서관 추리동화 요청"],
+        "must_preserve": ["소장 확인된 책만 추천"],
+        "needs_design_change": True,
+    }
+    o = {
+        "active_slice": "F4",
+        "retold": [{"ts": 200.0, "slice": "F4", "changed": ["R7", "M7"]}],
+        "told": [{
+            "text": "어린이 도서관에서 초등 고학년 추리동화를 추천받으면 에러가 나요",
+            "ts": 100.0,
+            "defect": True,
+            "slice": "F4",
+            "triage_promoted": True,
+            "brief": brief,
+        }],
+        "measures": [{"n": 1, "ts": 90.0, "status": "passed"}],
+    }
+    # Retell moved design_cutoff to 200.0 > 100.0, yet no post-defect measurement passed yet:
+    # the defect + its structured brief MUST stay visible to tests/build turns, while stale OMM
+    # diagnosis does not re-fire on an already triage-promoted defect.
+    assert len(oneshot_slice.current_defects(o)) == 1
+    assert len(oneshot_tell._current_defect_records(o)) == 1
+    assert "defect-brief/1" in oneshot_tell.told(o, "BASE")
+    assert oneshot_chapter_engine.outstanding(o) == []
+
+    # Once a post-defect measurement passes (ts=300 > 100), the promoted defect is cleared.
+    o["measures"].append({"n": 2, "ts": 300.0, "status": "passed"})
+    assert oneshot_slice.current_defects(o) == []
+    assert oneshot_tell._current_defect_records(o) == []
+
+
+def test_build_text_uses_compact_measure_contract_for_repair_builds_with_existing_plan(tmp_path):
+    plan = tmp_path / ".wiki" / "measure.json"
+    plan.parent.mkdir(parents=True)
+    plan.write_text("{}", encoding="utf-8")
+    base_o = {
+        "tests_head": "abc1234",
+        "gate": "pytest",
+        "contract": ["tests/t1.py"],
+        "design": {"modules": []},
+        "models": {"build": {"model": "codex:gpt-6.3-astra", "effort": "max"}},
+    }
+    spec_initial = {"worktree": str(tmp_path), "requirements": [], "oneshot": {**base_o}}
+    spec_repair = {"worktree": str(tmp_path), "requirements": [], "oneshot": {**base_o, "fix": "review", "measures": [{"n": 1}]}}
+
+    full_prompt = oneshot_build.build_text(spec_initial)
+    compact_prompt = oneshot_build.build_text(spec_repair)
+    assert len(full_prompt) - len(compact_prompt) > 35_000
+    assert "Never run `pre_measure`" in compact_prompt
+    assert "oneshot-answers" in compact_prompt
+
+
+def test_frontier_review_prompt_compacts_long_history_rulings_and_probe_design():
+    from main import oneshot_review
+
+    reviews = [
+        {"verdict": "refuse", "findings": [
+            {"severity": "P1", "area": f"area-{i}", "location": f"f{i}.kt:{i}", "reason": "X" * 400},
+        ]}
+        for i in range(1, 20)
+    ]
+    earlier = oneshot_review.earlier_text(reviews)
+    payload = json.loads(earlier.split("```json\n")[1].split("\n```")[0])
+    # Last 3 rounds + up to 8 recent older areas (11 max instead of 19) + omission note.
+    assert len(payload) <= 11
+    assert "omitted" in earlier
+    assert payload[-1]["area"] == "area-19" and len(payload[-1]["reason"]) == 400
+
+    big_o = {
+        "rulings": {
+            f"area-{i}": {
+                "area": f"area-{i}", "by": "arbiter", "keep": "build",
+                "note": "장문의 합의 노트 " * 40,
+                "verification": ["구체 검증 체크 1 " * 25, "추가 검증 체크 2"],
+            }
+            for i in range(6)
+        }
+    }
+    full_rulings = oneshot_review.rulings_text(big_o, compact=False)
+    compact_rulings = oneshot_review.rulings_text(big_o, compact=True)
+    assert len(compact_rulings) < len(full_rulings) / 2
+    assert "[자동 중재]" in compact_rulings and "(+1건)" in compact_rulings
+
+
+def test_focused_omm_triage_allows_frontier_direct_fault_citation_without_ancestor_bureaucracy():
+    from main import oneshot_omm_triage as omm
+    from main.oneshot_refusal import ProtocolRefusal
+    import pytest
+
+    rows = {
+        "step-1": {"id": "step-1", "depends_on": []},
+        "step-2": {"id": "step-2", "depends_on": ["step-1"]},
+        "step-3": {"id": "step-3", "depends_on": ["step-2"]},
+    }
+    files = {"serve.log": None, "intermediate/s3.json": "step-3"}
+    value = {
+        "root_cause": "step-3",
+        "checked_upstream": [
+            {"node": "step-3", "evidence": "intermediate/s3.json shows bad output", "verdict": "fault"},
+        ],
+        "why": "step-3 경계에서 잘못된 결과가 생성됨",
+        "owns_touched": ["src/s3.kt"],
+        "ambiguous": False,
+    }
+    # Legacy/strict mode still requires every ancestor.
+    with pytest.raises(ProtocolRefusal):
+        omm.validate(value, rows, files, "", ["src/s3.kt"], focused=False)
+
+    # Frontier focused mode accepts direct fault evidence without 17-node ancestor boilerplate,
+    # while still enforcing owns_touched, Korean why, and valid evidence paths!
+    assert omm.validate(value, rows, files, "", ["src/s3.kt"], focused=True) == value
+    with pytest.raises(ProtocolRefusal):
+        omm.validate(value, rows, files, "", ["src/other.kt"], focused=True)
+
+
+def test_legacy_tests_pin_commit_without_flag_never_pollutes_review_prep_pruned_hypotheses():
+    o = {
+        "review_prep": {"failed": ["T14"]},
+        "models": {"build": {"model": "codex:gpt-6.3-astra", "effort": "max"}},
+        "rrsi": {
+            "history": [{
+                "scope": search.scope({"review_prep": {"failed": ["T14"]}}, "tests"),
+                "stage": "tests",
+                "verdict": "rejected",
+                "head": "c5486ca123",
+                "summary": "Pin confirmed holdings in contracts",
+                "failed_hypotheses": [{"area": "tests", "why": "Failed checks: T14"}],
+                "round": 1,
+                "gain": 0,
+                "targets": ["T14"],
+                "edits": [{"component": "reuse"}],
+                "method": "reuse",
+                "seconds": 30.0,
+                "tokens": 1000,
+                "evaluation": {"level": 0, "evidence": "tests", "failed": ["T14"]},
+            }]
+        },
+    }
+    dec = search.plan(o, "tests", "0611fa6", 3)
+    assert not dec.get("pruned_hypotheses")
+
+

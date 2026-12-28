@@ -138,12 +138,28 @@ def compact(data, budget):
     return encoded().decode() if len(encoded()) <= budget else "{}"
 
 
+INSTRUCTIONS_FOCUSED = """
+Focused frontier diagnosis mode: cite the faulty node (`verdict: "fault"`) with its actual retained
+intermediate artifact or log path (plus any direct upstream node you verified as `"ok"`). You do NOT need
+to list unrelated transitive ancestor nodes unless blaming `final-verify`. Keep `owns_touched` exact.
+"""
+
+
+def _focused_mode(o: dict) -> bool:
+    from . import oneshot_harness
+    if oneshot_harness.profile(o, "build")["tier"] == "frontier":
+        return True
+    last_brief = o.get("last_defect_brief")
+    return isinstance(last_brief, dict) and isinstance(last_brief.get("brief"), dict)
+
+
 def prompt(spec):
     o = spec["oneshot"]
-    if o.get("fix") != "measure" and not engine.current_defects(o):
+    if o.get("fix") != "measure" and not defects(o):
         return ""
     cases = [w["feedback"] for w in defects(o) if w.get("feedback")]
-    return pipeline_context(spec) + (json.dumps(cases, ensure_ascii=False) if cases else "") + INSTRUCTIONS
+    extra = INSTRUCTIONS_FOCUSED if _focused_mode(o) else ""
+    return pipeline_context(spec) + (json.dumps(cases, ensure_ascii=False) if cases else "") + INSTRUCTIONS + extra
 
 
 def _allowed_owners(node, rows):
@@ -165,7 +181,7 @@ def _sample_paths(items, limit=8):
     return f"{shown} 외 {len(items) - limit}개" if len(items) > limit else shown
 
 
-def _check_upstream_item(item, rows, files, seen, errors):
+def _check_upstream_item(item, rows, files, seen, errors, *, require_deps: bool = True):
     node = item.get("node") if isinstance(item, dict) else None
     verdict = item.get("verdict") if isinstance(item, dict) else None
     if not isinstance(node, str) or node not in rows:
@@ -183,7 +199,7 @@ def _check_upstream_item(item, rows, files, seen, errors):
         hint = f" (허용 경로 예: {_sample_paths(allowed)})" if allowed else ""
         errors.append(f"{node} 단계에서 확인한 실제 산출물이나 로그 경로를 적어 주세요.{hint}")
     deps = rows[node]["depends_on"]
-    if missing := [k for k in deps if k not in seen]:
+    if require_deps and (missing := [k for k in deps if k not in seen]):
         errors.append(f"{node} 단계의 상류를 먼저 확인하세요. 누락된 상류: {', '.join(missing)}")
     if faulted := [k for k in deps if seen.get(k) == "fault"]:
         errors.append(
@@ -193,14 +209,14 @@ def _check_upstream_item(item, rows, files, seen, errors):
     return node, verdict
 
 
-def _collect_checked_rows(value, rows, files, errors):
+def _collect_checked_rows(value, rows, files, errors, *, require_deps: bool = True):
     checks = value.get("checked_upstream")
     if not isinstance(checks, list) or not checks:
         errors.append("checked_upstream에 실제 단계와 확인한 파일이 필요합니다.")
         return {}
     seen = {}
     for item in checks:
-        node, verdict = _check_upstream_item(item, rows, files, seen, errors)
+        node, verdict = _check_upstream_item(item, rows, files, seen, errors, require_deps=require_deps)
         if node is not None:
             seen[node] = verdict
     return seen
@@ -231,7 +247,7 @@ def _missing_final_nodes(rows, seen, episodes):
     )
 
 
-def validate(value, rows, files, final, changed, episodes=None, *, anchor=""):
+def validate(value, rows, files, final, changed, episodes=None, *, anchor="", focused: bool = False):
     if not isinstance(value, dict) or not isinstance(value.get("ambiguous"), bool):
         raise ProtocolRefusal("oneshot-diagnosis 블록과 ambiguous 판정이 필요합니다.")
     errors = []
@@ -241,7 +257,8 @@ def validate(value, rows, files, final, changed, episodes=None, *, anchor=""):
         errors.append("root_cause에 현재 파이프라인의 노드 ID를 지정하세요.")
     if not isinstance(value.get("why"), str) or not re.search("[가-힣]", value["why"]):
         errors.append("why에 증상이 생긴 경계를 한국어로 설명하세요.")
-    seen = _collect_checked_rows(value, rows, files, errors)
+    require_deps = not focused or root == engine.FINAL
+    seen = _collect_checked_rows(value, rows, files, errors, require_deps=require_deps)
     touched = value.get("owns_touched")
     touched_valid = isinstance(touched, list) and all(map(engine.relative, touched))
     if not touched_valid:
@@ -266,7 +283,7 @@ def check(spec, final, value, touched, *, anchor=""):
         )
     rows = {r["id"]: r for r in nodes(spec, o["built_head"])}
     _, files = evidence(spec)
-    validate(value, rows, files, final, touched, target_episodes(o), anchor=anchor)
+    validate(value, rows, files, final, touched, target_episodes(o), anchor=anchor, focused=_focused_mode(o))
     fields = {"last_diagnosis": value}
     last = latest(o)
     for key in ("measures", "cut_measures", "told"):

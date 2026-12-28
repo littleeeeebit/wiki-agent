@@ -773,5 +773,7 @@ def attributed(spec, record, chapters, root):
 
 def outstanding(o):
     active = set(current_defects(o))
-    return [w for w in o.get("told") or [] if w.get("defect") and w.get("text") in active
-            and (not o.get("active_slice") or w.get("slice") == o["active_slice"]) and (not w.get("diagnosis") or w["diagnosis"].get("ambiguous"))]
+    return [w for w in o.get("told") or [] if isinstance(w, dict) and w.get("defect") and w.get("text") in active
+            and not w.get("triage_promoted")
+            and (not o.get("active_slice") or w.get("slice") == o["active_slice"])
+            and (not w.get("diagnosis") or w["diagnosis"].get("ambiguous"))]

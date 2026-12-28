@@ -263,6 +263,85 @@ def _review_part(spec: dict) -> tuple[dict, list[dict], dict]:
     return merged_design, merged_reqs, ctx
 
 
+def _compact_probe_design(o: dict, seen: dict, design: dict, reqs: list[dict],
+                          fix_ctx: dict, how: str) -> tuple[str, str]:
+    """On large frontier preliminary probes, inline full JSON for active/touched items and a
+    compact 1-line ID index for untouched items (full contract lives in `docs/design/`)."""
+
+    raw_design = json.dumps(design, ensure_ascii=False)
+    raw_reqs = json.dumps(reqs, ensure_ascii=False)
+    if len(raw_design) + len(raw_reqs) <= 24_000:
+        return raw_design, raw_reqs
+    focus: set[str] = set()
+    for ch in ((o.get("retold") or [{}])[-1].get("changed") or ()):
+        if isinstance(ch, str) and ch:
+            focus.add(ch)
+    brief = (seen.get("last_defect_brief") or {}).get("brief") if isinstance(seen.get("last_defect_brief"), dict) else None
+    if isinstance(brief, dict):
+        focus.update(str(r) for r in (brief.get("affected_requirements") or ()) if r)
+        focus.update(str(b.get("module")) for b in (brief.get("suspected_boundaries") or ()) if isinstance(b, dict) and b.get("module"))
+    for rev in (seen.get("reviews") or ())[-2:]:
+        if isinstance(rev, dict) and rev.get("verdict") == "refuse":
+            for f in (rev.get("findings") or ()):
+                if isinstance(f, dict) and f.get("severity") in ("P0", "P1"):
+                    focus.update(str(b) for b in (f.get("breaks") or ()) if b)
+    for k in ("revision_modules", "modules", "requirements"):
+        focus.update(str(x) for x in (fix_ctx.get(k) or ()) if x)
+    # Also mark any design item whose id or name/test_name appears in the incremental diff summary `how`.
+    how_l = how.lower()
+    by_id: dict[str, dict] = {}
+    for items in design.values():
+        if isinstance(items, list):
+            for it in items:
+                if isinstance(it, dict) and it.get("id"):
+                    iid = str(it["id"])
+                    by_id[iid] = it
+                    tokens = [iid, str(it.get("name") or ""), str(it.get("test_name") or "")]
+                    if any(len(t) >= 3 and t.lower() in how_l for t in tokens):
+                        focus.add(iid)
+    # Include direct `calls` (outside/peer modules) of focused modules without pulling every
+    # unrelated requirement from shared core modules into full JSON on a preliminary probe.
+    for iid in list(focus):
+        if it := by_id.get(iid):
+            for dep in (it.get("calls") or ()):
+                if isinstance(dep, str) and dep and not dep.startswith("R"):
+                    focus.add(dep)
+    if not focus:
+        return raw_design, raw_reqs
+    compact_design: dict[str, object] = {}
+    omitted_design = 0
+    for sec, items in design.items():
+        if not isinstance(items, list):
+            continue
+        full_items, index_items = [], []
+        for it in items:
+            if not isinstance(it, dict):
+                continue
+            iid = str(it.get("id") or "")
+            if iid in focus:
+                full_items.append(it)
+            else:
+                omitted_design += 1
+                label = str(it.get("name") or it.get("title") or it.get("test_name") or it.get("statement") or it.get("summary") or "")[:70]
+                index_items.append(f"{iid}: {label}" if label else iid)
+        if full_items or index_items:
+            compact_design[sec] = {"focused": full_items, "other_index": index_items} if index_items else full_items
+    focused_reqs, other_reqs = [], []
+    for r in reqs:
+        rid = str(r.get("id") or "")
+        if rid in focus:
+            focused_reqs.append(r)
+        else:
+            other_reqs.append(f"{rid}: {str(r.get('text') or '')[:80]}")
+    design_note = (
+        f"(Preliminary probe compact view — full specs for touched/active items; {omitted_design} untouched items "
+        f"indexed below; complete JSON is in {', '.join(oneshot_spec.design_files(o))}.)\n"
+        + json.dumps(compact_design, ensure_ascii=False)
+    )
+    reqs_payload = {"focused": focused_reqs, "other_index": other_reqs} if other_reqs else focused_reqs
+    return design_note, json.dumps(reqs_payload, ensure_ascii=False)
+
+
 def review_text(spec: dict, head: str, how: str, rules: dict | None = None) -> str:
     """The reviewer's prompt: the active slice's part of the design, its requirements, contract files, earlier
     refusals with their answers and rulings, and the measurement of this head — never another slice's. Everything
@@ -304,7 +383,14 @@ def review_text(spec: dict, head: str, how: str, rules: dict | None = None) -> s
             "or the defect is already fixed on `main`. If the defect remains, refuse with a concrete P1 finding "
             "so the builder must commit a fix."
         )
-    evidence = measured_text(seen, head) if not seen.get("review_head") else (
+    is_probe = bool(seen.get("review_head"))
+    tier = oneshot_harness.profile(o, "review")["tier"]
+    if is_probe and tier == "frontier":
+        design_blob, reqs_blob = _compact_probe_design(o, seen, design, reqs, fix_ctx, how)
+    else:
+        design_blob = json.dumps(design, ensure_ascii=False)
+        reqs_blob = json.dumps(reqs, ensure_ascii=False)
+    evidence = measured_text(seen, head) if not is_probe else (
         "\nPreliminary independent review before real measurement. "
         + ("Only the quick local contract passed. " if seen.get("review_runner") else "Server tests are pending. ")
         + "Inspect the code and test selection. Approval requests the full gate, measurement and a "
@@ -314,19 +400,20 @@ def review_text(spec: dict, head: str, how: str, rules: dict | None = None) -> s
                      "concrete counterexample attempt, the changed source path and line, and why the code handles "
                      "it. If it actually breaks the contract, refuse with findings and `repro` instead.\n")
     return (f"Review HEAD `{head}` of this repository's {built} build.\n\n" + scope +
-            f"The approved design:\n\n{json.dumps(design, ensure_ascii=False)}\n\nThe requirements:\n\n"
-            f"{json.dumps(reqs, ensure_ascii=False)}\n\nThe environment profile and the stack:\n\n"
+            f"The approved design:\n\n{design_blob}\n\nThe requirements:\n\n"
+            f"{reqs_blob}\n\nThe environment profile and the stack:\n\n"
             f"{environment(o)}\n\nThe pinned contract tests, unchanged since "
             f"`{seen.get('tests_head', '')}`: {', '.join(seen.get('contract') or [])}.\n\nThe whole diff from {where} "
             f"`{oneshot_slice.base(spec)}` to HEAD: {how}.\n" + evidence + empty_diff_note
-            + earlier_text(seen.get("reviews") or []) + answers_text(seen) + rulings_text(seen)
+            + earlier_text(seen.get("reviews") or []) + answers_text(seen)
+            + rulings_text(seen, compact=is_probe or tier == "frontier")
             + oneshot_rrsi.review_pruned_text(seen) + "\n"
             + ROUNDS_PROMPT.replace("{kinds}", ", ".join(kinds_of(o))) + rules_text(rules or {})
             + oneshot_rrsi.evaluation_prompt(
                 reqs,
-                is_probe=bool(seen.get("review_head")),
+                is_probe=is_probe,
                 review_round=len(seen.get("reviews") or ()) + 1,
-                harness_tier=oneshot_harness.profile(o, "review")["tier"],
+                harness_tier=tier,
             ))
 
 
@@ -340,15 +427,26 @@ def answers_text(o: dict) -> str:
             f"test it committed to pin the behaviour it defends:\n\n```json\n{json.dumps(given, ensure_ascii=False)}\n```\n")
 
 
-def rulings_text(o: dict) -> str:
+def _short_ruling(text: str, limit: int) -> str:
+    clean = " ".join(str(text or "").split())
+    return clean if len(clean) <= limit else clean[:limit].rstrip() + "…"
+
+
+def rulings_text(o: dict, *, compact: bool = False) -> str:
     lines = []
     for a, r in (o.get("rulings") or {}).items():
         prefix = "[자동 중재] " if r.get("by") == "arbiter" else ""
-        line = f"- `{r.get('area') or a}`: {prefix}{KEEPS[r['keep']]}" + (f" — {r['note']}" if r.get("note") else "")
+        note = _short_ruling(r.get("note") or "", 100) if compact else (r.get("note") or "")
+        line = f"- `{r.get('area') or a}`: {prefix}{KEEPS[r['keep']]}" + (f" — {note}" if note else "")
         if checks := r.get("verification"):
-            line += " (검증 조건: " + "; ".join(checks) + ")"
+            if compact:
+                head_check = _short_ruling(checks[0], 130)
+                extra = f" (+{len(checks) - 1}건)" if len(checks) > 1 else ""
+                line += f" (검증: {head_check}{extra})"
+            else:
+                line += " (검증 조건: " + "; ".join(checks) + ")"
         lines.append(line)
-    lines.extend(f"- `{r['area']}`: keep only the `fake` in `{path}` — {r['note']}"
+    lines.extend(f"- `{r['area']}`: keep only the `fake` in `{path}` — {_short_ruling(r['note'], 100) if compact else r['note']}"
                  for files in (o.get("fake_rulings") or {}).values() for path, r in files.items())
     if not lines:
         return ""
@@ -524,42 +622,69 @@ def refusals(reviews: list[dict]) -> list[dict]:
             for f in r["findings"] if f["severity"] != "P2" and not waits(f)]
 
 
-def _compact_earlier_refusals(past: list[dict]) -> list[dict]:
-    """Keep the newest finding per area in full and compress older superseded or resolved reasons."""
+def _compact_earlier_refusals(past: list[dict]) -> tuple[list[dict], int]:
+    """Keep recent refusal rounds + one compact summary per recent older area; elide ancient churn."""
 
     if len(past) <= 1:
-        return past
+        return past, 0
     latest_round = max(f["round"] for f in past)
     latest_by_area: dict[str, int] = {}
     for f in past:
         if area := area_of(f):
             latest_by_area[area] = max(latest_by_area.get(area, 0), f["round"])
-    compact: list[dict] = []
-    for f in past:
+    if len(past) <= 6:
+        compact: list[dict] = []
+        for f in past:
+            area = area_of(f)
+            if f["round"] == latest_round:
+                compact.append(f)
+                continue
+            reason = str(f.get("reason") or "")
+            limit = 160 if area and latest_by_area.get(area) != f["round"] else 240
+            compact.append(f if len(reason) <= limit else {**f, "reason": reason[:limit].rstrip() + "…"})
+        return compact, 0
+    # Long history: keep ALL findings from the last 3 refusal rounds + at most 1 newest finding for
+    # up to 8 distinct older areas not already present in the last 3 rounds.
+    recent_rounds = sorted({f["round"] for f in past})[-3:]
+    recent_set = set(recent_rounds)
+    recent_areas = {area_of(f) for f in past if f["round"] in recent_set and area_of(f)}
+    older_latest: list[dict] = []
+    seen_older: set[str] = set()
+    for f in reversed(past):
         area = area_of(f)
-        is_latest_round = f["round"] == latest_round
-        is_latest_for_area = not area or latest_by_area.get(area) == f["round"]
-        if is_latest_round:
-            compact.append(f)
+        if f["round"] in recent_set or not area or area in recent_areas or area in seen_older:
             continue
+        seen_older.add(area)
         reason = str(f.get("reason") or "")
-        limit = 160 if not is_latest_for_area else 240
-        if len(reason) <= limit:
-            compact.append(f)
+        older_latest.append(f if len(reason) <= 140 else {**f, "reason": reason[:140].rstrip() + "…"})
+        if len(older_latest) >= 8:
+            break
+    older_latest.reverse()
+    recent_kept: list[dict] = []
+    for f in past:
+        if f["round"] not in recent_set:
+            continue
+        if f["round"] == latest_round:
+            recent_kept.append(f)
         else:
-            compact.append({**f, "reason": reason[:limit].rstrip() + "…"})
-    return compact
+            reason = str(f.get("reason") or "")
+            recent_kept.append(f if len(reason) <= 200 else {**f, "reason": reason[:200].rstrip() + "…"})
+    kept = [*older_latest, *recent_kept]
+    return kept, max(0, len(past) - len(kept))
 
 
 def earlier_text(reviews: list[dict]) -> str:
-    """The reviewer's memory: each earlier refusal, so a fixed one is checked, not found again in new words."""
+    """The reviewer's memory: recent/active refusals, so a fixed one is checked, not found again in new words."""
 
-    past = _compact_earlier_refusals(refusals(reviews))
+    past, omitted = _compact_earlier_refusals(refusals(reviews))
+    if not past:
+        return ""
+    omit_note = f"\n({omitted} older superseded/resolved refusal entries omitted to keep focus on active areas.)\n" if omitted else ""
     return (f"\nEarlier refusals of this build, oldest first; the builder has tried to fix each since:\n\n```json\n"
-            f"{json.dumps(past, ensure_ascii=False)}\n```\n\nCheck each against this HEAD first. Leave out one the "
+            f"{json.dumps(past, ensure_ascii=False)}\n```\n{omit_note}\nCheck each against this HEAD first. Leave out one the "
             "code now fixes; one that still holds, or that a fix moved elsewhere in the same mechanism, keeps that "
             "earlier finding's `area`, word for word; one listed without an `area` gets one of yours, the same "
-            "for every finding of its mechanism.\n") if past else ""
+            "for every finding of its mechanism.\n")
 
 
 def deferrable(spec: dict) -> dict[str, set[str]]:

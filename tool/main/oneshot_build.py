@@ -873,6 +873,18 @@ _PLAN_REFERENCE = (
     "or 'Optional server-run evaluations'. Keep all approved calls, scenarios and thresholds. "
     "Never run pre_measure or real measurement in the build shell. Leave credentials with the server.\n\n"
 )
+_COMPACT_MEASURE_CONTRACT = (
+    f"\n## Measurement & repair invariants (compact; full guide at `{MEASURE_GUIDE}`)\n"
+    f"- Existing `{measure_plan.PLAN}` already defines the measurement plan. Keep all approved calls, "
+    "scenarios, thresholds, and `dev_ui` isolation rules (`ONESHOT_MEASURE=auto|owner` never mounts `dev_ui`). "
+    f"Read `{MEASURE_GUIDE}` only if you must edit `{measure_plan.PLAN}`.\n"
+    "- Never run `pre_measure`, real `ONESHOT_MEASURE` commands, or server-only secret `smoke` stages in the "
+    "build shell; commit changes and let the server run full gate, startup/health, smoke, and real episodes.\n"
+    "- Fix root causes, never loosen watchdogs/timeouts or clean caches/runtimes; keep `{data}/oneshot-state.json` "
+    "and diagnostic logs accurate.\n"
+    "- If rejecting a review finding instead of editing, commit a new pinning test and return one fenced "
+    '`oneshot-answers` JSON list: `[{"area","location","evidence","breaks":["R.."],"test":"path::name"}]`.\n'
+)
 
 
 def build_text(spec: dict) -> str:
@@ -905,8 +917,15 @@ def build_text(spec: dict) -> str:
     if handoff := spec.get("maintenance_handoff"):
         text += ("\n\nThe previous server stopped for the reason below. Use the current server contract in this "
                  "turn to complete the remaining product work. Recheck any earlier claim of missing support.\n\n" + handoff)
+    tree = spec.get("worktree")
+    has_existing_plan = bool(tree and (Path(tree) / measure_plan.PLAN).is_file())
+    measure_section = (
+        _COMPACT_MEASURE_CONTRACT
+        if has_existing_plan and (o.get("measures") or o.get("fix") in ("review", "measure"))
+        else "\n" + MEASURE_CONTRACT
+    )
     return owner().told(o, text.replace("{toolchain}", toolchain_text(spec)) if kind == "android" else text) \
-        + "\n" + MEASURE_CONTRACT + evidence_contract(o) + oneshot_owner_data.resources_text(spec) \
+        + measure_section + evidence_contract(o) + oneshot_owner_data.resources_text(spec) \
         + (diagnostic.REQUEST if diagnostic.required(spec) else "") + triage.prompt(spec)
 
 

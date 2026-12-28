@@ -104,6 +104,11 @@ def patch_fingerprint(tree: Path | str, head: str, base: str = "") -> tuple[str,
     return digest(normalized)[:16], sorted(touched)
 
 
+def _is_pinned_test_trial(r: dict) -> bool:
+    """A TDD red-contract pinning turn (not a production review_prep repair) is expected to fail tests."""
+    return bool(r.get("pinned_tests")) or (r.get("stage") == "tests" and not r.get("review_prep"))
+
+
 def _failure_memory(history, best, rulings=None):
     start = 0
     if best is not None:
@@ -118,7 +123,7 @@ def _failure_memory(history, best, rulings=None):
     post_best_rejects = 0
     for idx in range(start, len(history)):
         r = history[idx]
-        if r.get("verdict") != "rejected" or r.get("pinned_tests"):
+        if r.get("verdict") != "rejected" or _is_pinned_test_trial(r):
             continue
         post_best_rejects += 1
         # Never prune a step that strictly reduced failing checks or metrics.
@@ -532,7 +537,7 @@ def telemetry(o: dict, stage: str = "build") -> dict:
     seen_sigs = set()
     unblocked_repeats = 0
     for r in evaluated:
-        if r.get("verdict") != "rejected" or r.get("pinned_tests"):
+        if r.get("verdict") != "rejected" or _is_pinned_test_trial(r):
             continue
         sig = (r.get("audit") or {}).get("patch_sig") or r.get("patch_sig") or ""
         if sig:
