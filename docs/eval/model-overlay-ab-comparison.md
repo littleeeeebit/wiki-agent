@@ -312,10 +312,33 @@ exposure in the available records.
 | Private `reference/checks.json` | `8ec555fa475d9b17f916701863363e28e429aba8ac9e6bb22fb986738dc56dd2` |
 | Private `reference/verified.json` | `51d15e5473eaaffce681210882407b90599ee436cbafa9c9d7fef0183c10a20a` |
 
-The [independent limits](model-overlay-successor-proposal.md) total
+The [independent limits](model-overlay-successor-proposal.md#independent-proposed-ceilings) total
 200 calls, 48,480 seconds and 6,528,000 tokens. The preview reserves
 nothing. Only separate approval of its digest permits a single invocation
 of the preview command with `--approve <approved-digest>` appended.
+
+### Focused offline checks
+
+At implementation commit `6009eff86dbb776054774ed26990992b58d847fa`,
+222 tests passed in 984.92 seconds. The mocked campaigns checked
+approval binding, independent reservations, candidate selection, private
+diagnostics, terminal closure and the joint handoff. These tests and the
+reference checks provide no evidence of model improvement.
+
+```sh
+python -m pytest -q tool/test_improvement.py tool/test_improvement_host.py \
+tool/test_model_overlay_ab.py tool/test_model_profiles.py tool/test_small_sample_stats.py \
+tool/test_eval_inputs.py \
+tool/test_hook.py::test_hooks_can_load_model_profiles_without_chat_dependencies \
+tool/test_hook.py::test_session_start_supplies_a_profile_only_outside_managed_sessions \
+tool/test_subagent_tiers.py::test_leaf_uses_provider_overlay_and_leaves_coordinator_intact \
+tool/test_desktop_installation.py::test_external_briefings_share_server_storage_across_channels \
+tool/test_jev_contract.py::test_default_policy_reads_resources_while_explicit_policy_keeps_its_override \
+tool/test_jev_contract.py::test_model_switch_loads_both_calibrations \
+tool/test_decision_flow.py::test_the_committed_policy_only_fits_its_calibrated_model_and_prompts \
+tool/test_grounded_answer.py::test_the_committed_relation_policy_is_fitted_for_the_prompt_in_use \
+--tb=short
+```
 
 ## Opt-02 results
 
