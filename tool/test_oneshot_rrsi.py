@@ -397,3 +397,16 @@ def test_rrsi_context_scopes_arbiter_rules_to_active_areas_and_caps_length():
     assert areas == ["active area"]
     assert len(block["arbiter_rules"][0]["checks"][0]) <= 160
     assert len(block["arbiter_rules"][0]["alternatives"][0]) <= 180
+
+    # A brand-new post-measurement owner defect turn with no active refusal/pruned areas
+    # must NOT be bloated with stale pre-measurement arbiter_rules.
+    fresh = {
+        "tests_head": "pins",
+        "fix": "measure",
+        "measures": [{"n": 10, "status": "passed", "metrics": [{"id": "m1", "ok": True}]}],
+        "rulings": o["rulings"],
+    }
+    fresh_dec = search.plan(fresh, "build", "h3", 3)
+    fresh_block = _parse_rrsi_block(search.context(fresh, fresh_dec))
+    assert "arbiter_rules" not in fresh_block
+    assert len(search.context(fresh, fresh_dec).encode("utf-8")) < 900

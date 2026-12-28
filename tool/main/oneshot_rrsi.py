@@ -423,12 +423,18 @@ def context(o, decision):
             if oneshot_review.area_of(f)
         }
     arbiter_rules = []
+    # Include arbiter rules in rrsi-context only when they belong to currently active refusal/pruned areas
+    # (or when an explicit exploration/review-repair turn has no area filter yet); never dump stale resolved
+    # rulings into a brand-new post-measurement defect turn.
+    include_all_arbiter = not active_areas and o.get("fix") != "measure" and bool(decision.get("explore") or o.get("fix") == "review" or any(int(r.get("arbiter_round") or 0) >= 2 for r in (o.get("rulings") or {}).values() if isinstance(r, dict) and r.get("by") == "arbiter") and not o.get("measures"))
     for area_key, r in (o.get("rulings") or {}).items():
         if not isinstance(r, dict) or r.get("by") != "arbiter":
             continue
         area_name = str(r.get("area") or area_key)
-        # Keep rrsi-context compact: omit already-settled arbiter rulings when active conflict areas are known.
-        if active_areas and area_name not in active_areas and area_key not in active_areas:
+        if active_areas:
+            if area_name not in active_areas and area_key not in active_areas:
+                continue
+        elif not include_all_arbiter:
             continue
         ar = int(r.get("arbiter_round") or 0)
         rule = {"area": area_name, "round": ar}
