@@ -16,7 +16,9 @@ import pytest
 # Loaded on its own too (`test_verification_runtime` runs it with `runpy`), where pytest has not put `tool` on the path.
 if (here := str(Path(__file__).resolve().parent)) not in sys.path:
     sys.path.insert(0, here)
+import eval_inputs  # noqa: E402
 from common import process, shell  # noqa: E402
+from eval import model_overlay_inputs  # noqa: E402
 
 # A test worker has no console of its own: every console child it started flashed a window on the owner's screen.
 process.hide_child_consoles()
@@ -124,6 +126,16 @@ for _name in ("TYPESAFE_API_KEY", "WIKI_JEV", "WIKI_JEV_MODE", "WIKI_JEV_MODEL",
 # An uncertain verdict in active mode would start a real host CLI (`knowledge.host_decides`):
 # a test that wants the fallback turns it on and stubs the host.
 os.environ["WIKI_JEV_FALLBACK"] = "off"
+
+
+def pytest_configure():
+    # Guard and replay read their fixtures while pytest imports test modules.
+    eval_inputs.restore()
+
+
+@pytest.fixture(scope="session")
+def opt_inputs():
+    model_overlay_inputs.build()
 
 
 @pytest.fixture(scope="session")

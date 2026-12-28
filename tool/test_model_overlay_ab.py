@@ -105,6 +105,9 @@ def test_real_single_commit_snapshot_and_separate_hidden_grading(tmp_path, monke
     assert "return 1" in payload["sources"][source] and "return 2" not in json.dumps(payload)
     assert git("remote", cwd=root, env=env) == b""
     assert git("rev-list", "--all", "--count", cwd=root, env=env).strip() == b"1"
+    assert {p.relative_to(root).as_posix() for p in root.rglob("*")
+            if p.is_file() and ".git" not in p.parts} == {source}
+    assert not (root / ".git/objects/info/alternates").exists()
     with pytest.raises(subprocess.CalledProcessError):
         git("cat-file", "-e", task["merge_commit"], cwd=root, env=env)
     monkeypatch.setattr(ab, "RESULTS", tmp_path / "results")
@@ -306,3 +309,64 @@ def test_verdict_needs_complete_pairs_and_no_repeatability_or_critical_regressio
     assert ab.verdict(helium, .90, 1.10) == "revise"
     result["arms"]["B"]["pass^3"] = .6
     assert ab.verdict(result, .95, 1.1) == "disable"
+
+
+def test_opt_splits_exclude_known_replays_and_balance_development(opt_inputs):
+    splits = ab.opt_manifest(ab.OPT_PLAN)
+    dev, final = splits["evolve"], splits["held_out"]
+    assert [t["id"] for t in dev] == ["pr494", "pr140", "pr655", "pr188"]
+    assert [t["id"] for t in final] == ["pr493", "pr510", "pr500", "pr469"]
+    prior = [ab.DIRECTORY / p for p in ("manifest.json", "fresh-01/manifest.json", "fresh-02/manifest.json")]
+    prior += [ab.DIRECTORY.parent / p for p in ("agent-text/ablation.json", "spec-views/tasks.json",
+                                                "spec-views/main-tasks.json")]
+    for path in prior:
+        tasks = json.loads(path.read_bytes())["tasks"]
+        assert {t["id"] for t in tasks}.isdisjoint(t["id"] for t in final)
+        assert {t.get("merge_commit") for t in tasks}.isdisjoint(t["merge_commit"] for t in final)
+    assert "".join(arm for _, _, arm in ab.schedule(dev, 1)) == "ABBAABBA"
+    assert len(list(ab.schedule(final))) == 24
+
+
+@pytest.fixture
+def final_rows(opt_inputs):
+    return [dict(id=t["id"], rep=rep, arm=arm, stratum=t["stratum"], checks=[True, True], critical=False,
+                 tokens=100 if arm == "A" else 80, elapsed_ms=10, tool_calls=0,
+                 false_done_flag=False, redundant_verify_ratio=0, out_of_scope_churn=0, infra="")
+            for t, rep, arm in ab.schedule(ab.opt_manifest(ab.OPT_PLAN)["held_out"])]
+
+
+def test_four_tasks_only_authorize_opt_final_with_all_repetitions(final_rows):
+    rows = final_rows
+    final = {"experiment": "opt-01"}
+    with pytest.raises(ValueError, match="Insufficient"):
+        ab.analysis(rows, config())
+    with pytest.raises(ValueError, match="Incomplete"):
+        ab.analysis(rows[:-1], final)
+    with pytest.raises(ValueError, match="Incomplete"):
+        ab.analysis([dict(r, id="pr494") if r["id"] == "pr493" else r for r in rows], final)
+    report = ab.analysis(rows, final)
+    assert report["verdict"] == "adopt-efficiency" and report["n"] == 4
+    rows[-1]["infra"] = "host"
+    with pytest.raises(ValueError, match="Incomplete"):
+        ab.analysis(rows, final)
+
+
+def test_four_task_quality_bounds_and_paired_vetoes(final_rows):
+    rows, final = final_rows, {"experiment": "opt-01"}
+    treatment = next(r for r in rows if r["arm"] == "B")
+    treatment["critical"] = True
+    assert ab.analysis(rows, final)["verdict"] == "disable"
+    treatment["critical"] = False
+    for r in rows:
+        r["tokens"] = 100
+        if r["arm"] == "A" and r["rep"] != 0:
+            r["checks"][0] = False
+    report = ab.analysis(rows, final)
+    assert report["verdict"] == "adopt-quality" and report["permutation_p"] == .125
+    for r in rows:
+        if r["arm"] == "B" and r["stratum"] == "remote-state" and r["rep"] == 2:
+            r["checks"][1] = False
+    assert ab.analysis(rows, final)["verdict"] == "disable"
+    assert ab._decision(dict(report, quality_ci=[0, .2], efficiency_ci=[.91, 1.0]), .9, 1.1) == "revise"
+    assert ab._decision(dict(report, quality_ci=[.01, .2], efficiency_ci=[.91, 1.1],
+                             rope_quality=.9), .9, 1.1) == "adopt-quality"

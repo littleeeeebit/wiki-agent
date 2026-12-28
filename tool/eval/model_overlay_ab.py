@@ -26,6 +26,7 @@ import improvement_replay  # noqa: E402
 from agent.astra_guard import ASTRA, guard  # noqa: E402
 from common.process import background_options  # noqa: E402
 from eval import agent_text_ablation as archive, small_sample_stats as stats  # noqa: E402
+from eval.model_overlay_inputs import MANIFEST as OPT_PIN, excerpt, probe_hash  # noqa: E402
 from main import tracing  # noqa: E402
 
 ROOT = TOOL.parent
@@ -34,7 +35,6 @@ DIRECTORY = ROOT / "eval/model-overlays"
 PLAN = DIRECTORY / EXPERIMENT / "manifest.json"
 RESULTS = DIRECTORY / "results" / EXPERIMENT
 OPT_PLAN = DIRECTORY / "opt-01/manifest.json"
-OPT_PIN = "19b226f387045b91a8ad58bd8db0c8a86b8eb310ee98a506f3f92aefb1a92ed6"
 OPT_RESULTS = DIRECTORY / "results/opt-01"
 PROBES = ("hidden", "stress")
 STRATA = {"over-verification", "multi-file", "narrow-scope", "remote-state"}
@@ -76,11 +76,10 @@ def fixtures(task):
         probe = task[key]
         path, name = probe["path"], probe["test"]
         original = archive.git("show", commit + ":" + path)
-        code = probe.get("code", "").encode()
-        frozen = original + b"\n" + code + b"\0" + name.encode()
-        if hashlib.sha256(frozen).hexdigest() != probe["sha256"]:
+        code = probe.get("code", "")
+        if probe_hash(original, name, code) != probe["sha256"]:
             raise ValueError(f"{task['id']} {key} changed")
-        modules[path] = modules.get(path, original) + b"\n" + code
+        modules[path] = modules.get(path, original) + b"\n" + code.encode()
         nodes.append(path + "::" + name)
     return modules, nodes
 
@@ -108,6 +107,10 @@ def outcomes(report, nodes, code, changes, log):
             return None  # Attribute only after an independent clean base starts successfully.
     if code not in (0, 1):
         raise RuntimeError(f"Probe process exited {code}")
+    return _probe_results(cases, nodes, code)
+
+
+def _probe_results(cases, nodes, code):
     passed = []
     for node in nodes:
         name = node.split("::")[1]
@@ -185,18 +188,6 @@ def schedule(tasks, reps=stats.REPS):
         for i, task in enumerate(tasks):
             for arm in ("BA" if (i + rep) % 2 else "AB"):
                 yield task, rep, arm
-
-
-def excerpt(source, names):
-    lines = source.splitlines(keepends=True)
-    pieces = []
-    for node in ast.parse(source).body:
-        selected = getattr(node, "name", None) in names
-        if (selected or isinstance(node, (ast.Import, ast.ImportFrom))
-                or isinstance(node, (ast.Assign, ast.AnnAssign)) and node.end_lineno == node.lineno):
-            start = min([node.lineno, *(d.lineno for d in getattr(node, "decorator_list", []))])
-            pieces.append("".join(lines[start - 1:node.end_lineno]))
-    return "\n".join(pieces)
 
 
 def snapshot(task, folder):
@@ -500,6 +491,7 @@ def reference_patch(task):
 
 def opt_inputs():
     return {**evaluator(), "experiment": "opt-01", "manifest": OPT_PIN,
+            "reconstruction": improvement.reconstruction(ROOT),
             "binaries": {str(p): improvement.file_hash(p) for p in set(
                 p for model in APPROVED for p in binaries(model))}}
 

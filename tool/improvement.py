@@ -27,6 +27,7 @@ HUB = Path(__file__).resolve().parents[1]
 STORE = RAW / "improvement"
 OVERLAY_PLAN = HUB / "eval/model-overlays/opt-01"
 OVERLAY_CONFIG = "55e2cefaad3d5b9ce05b2e4ec6f645a49c6f65f323a4f58bfa619981e13e7690"
+RECONSTRUCTION = ("tool/eval-inputs.toml", "tool/eval_inputs.py", "tool/eval/model_overlay_inputs.py")
 NAME = re.compile(r"[a-z0-9][a-z0-9-]{0,47}")
 STRUCTURAL = {"client_tool", "skill", "memory", "subagent"}
 SUPERVISOR = ("tool/improvement.py", "tool/improve.py", "tool/improvement_host.py",
@@ -847,6 +848,10 @@ class Experiment:
             return report
 
 
+def reconstruction(root):
+    return {name: file_hash(root / name) for name in RECONSTRUCTION}
+
+
 def overlay_contract(source, spec, model):
     """Use the ordinary CLI contract for each independent policy and its two role hosts."""
     filename = f"tool/prompts/models/{model['profile_id']}.md"
@@ -954,7 +959,11 @@ class OverlayCampaign(Experiment):
         verified = json.loads(receipt.read_bytes())
         if verified.get("manifest") != spec["manifest_sha256"] or verified.get("experiment") != self.name:
             raise Refused("Missing opt-01 reference checks")
+        pins = reconstruction(self.repo)
+        if verified.get("reconstruction") != pins:
+            raise Refused("Reference input reconstruction changed")
         files = {p: h for c in contracts for p, h in c["files"].items()}
+        files.update({str(self.repo / name): pin for name, pin in pins.items()})
         files.update(verified["binaries"])
         files[str(receipt)] = file_hash(receipt)
         for path, pinned in files.items():
@@ -963,7 +972,7 @@ class OverlayCampaign(Experiment):
         base = git(self.repo, "rev-parse", "HEAD")
         cfg = {**spec, "models": contracts, "rounds": len(models) * spec["rounds"], "files": files,
                "supervisor": file_hash(Path(__file__)), "environment_hash": digest(dict(os.environ))}
-        plan = {"commit": base, "campaign": OVERLAY_CONFIG, "manifest": spec["manifest_sha256"],
+        plan = {"commit": base, "campaign": OVERLAY_CONFIG, "manifest": spec["manifest_sha256"], "reconstruction": pins,
                 "receipt": files[str(receipt)], "limits": spec["limits"], "tasks": spec["tasks"], "models": models}
         return cfg, {**plan, "approval": digest(plan)}
 

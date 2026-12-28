@@ -10,6 +10,7 @@ import pytest
 import agent
 import improvement_host
 import improvement as engine
+from eval import model_overlay_ab as paired
 from improvement import Experiment, Refused, admissible, atomic, contract, git, score
 
 
@@ -477,3 +478,195 @@ def test_cli_screens_leakage_before_criticism(native_cli):
     state = exp.round()
     assert "leakage" in state["history"][0]["reason"] and len(native_cli.calls) == 1
     assert state["base"] == state["incumbent"]["commit"]
+
+
+@pytest.fixture
+def overlay_campaign(tmp_path, monkeypatch, opt_inputs):
+    repo = repository(tmp_path / "campaign")
+    plan = repo / "eval/model-overlays/opt-01"
+    source = plan / "campaign.json"
+    original = engine.OVERLAY_PLAN
+    plan.mkdir(parents=True)
+    for file in ("campaign.json", "manifest.json"):
+        (plan / file).write_bytes((original / file).read_bytes())
+    config = json.loads(source.read_bytes())
+    for name in config["controller_files"]:
+        path = (plan / name).resolve()
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text("frozen", encoding="utf-8")
+    script = repo / "tool/eval/model_overlay_ab.py"
+    script.write_text("trusted", encoding="utf-8")
+    for name in engine.RECONSTRUCTION:
+        (repo / name).write_text("pinned", encoding="utf-8")
+    for model in config["models"]:
+        name = f"tool/prompts/models/{model['profile_id']}.md"
+        (repo / name).parent.mkdir(parents=True, exist_ok=True)
+        (repo / name).write_bytes((engine.HUB / name).read_bytes())
+    (repo / ".gitignore").write_text("eval/**/results/\n", encoding="utf-8")
+    git(repo, "add", "-A")
+    git(repo, "commit", "-m", "Frozen inputs")
+    run = engine.OverlayCampaign(repo, "hub", "opt-01", hub=repo, store=tmp_path / "store")
+    receipt = dict(experiment="opt-01", manifest=paired.OPT_PIN, files={}, binaries={},
+                   reconstruction=engine.reconstruction(repo))
+    atomic(run.outputs.parent / "reference/verified.json", receipt)
+    monkeypatch.setattr(engine, "HUB", repo)
+    monkeypatch.setattr(engine, "STORE", tmp_path / "store")
+    monkeypatch.setattr(engine, "OVERLAY_PLAN", plan)
+    monkeypatch.setattr(paired, "OPT_RESULTS", run.outputs.parent)
+    monkeypatch.setattr(paired, "opt_inputs", lambda: receipt)
+    calls = []
+    modes = {}
+    models = list(paired.APPROVED)
+
+    def measure(task, arm, cfg, folder, label, deadline):
+        mode = modes.get(cfg["model"])
+        if mode == "host":
+            return {"tokens": None, "infra": "host"}
+        seed = folder.parent.name == "seed"
+        bad = arm == "B" and (mode == "none" or (mode == "bad_seed" and seed))
+        cheaper = arm == "B" and (seed or folder.parent.name != "round-2")
+        return dict(checks=[not (mode == "bad_seed" and seed and arm == "A"), True],
+                    critical=bad, tokens=80 if cheaper else 100,
+                    false_done_flag=False, elapsed_ms=1, tool_calls=0, redundant_verify_ratio=0,
+                    out_of_scope_churn=int(bad), infra="")
+
+    def check_reveal(req):
+        state = run.read()
+        assert state["held_out"]["phase"] == "running" and len(state["rounds"]) == 8
+        for m in config["models"]:
+            path = run.outputs / m["profile_id"] / "frozen.json"
+            assert path.exists() == (modes.get(m["model"]) != "none")
+        assert json.loads((run.outputs / req["profile_id"] / "frozen.json").read_bytes())["text"] == req["text"]
+
+    def adapter(argv, folder, data, seconds, env):
+        req = json.loads(data)
+        model, stage = req["model"], req["stage"]
+        calls.append((model, stage, folder.parent.name))
+        assert run.read()["active"]["stage"] == stage
+        if stage == "evaluate":
+            if req["split"] == "held_out":
+                check_reveal(req)
+            rows = []
+            with monkeypatch.context() as patch:
+                patch.setenv("WIKI_IMPROVEMENT_CACHE", str(folder))
+                try:
+                    result = paired.paired_request(paired.OPT_PLAN, req, rows)
+                except RuntimeError as exc:
+                    result = {"error": str(exc), "unknown": True}
+            result["usage"] = dict(calls=len(rows), tokens=sum(r["tokens"] or 0 for r in rows))
+        else:
+            assert all(name not in str(req) for name in config["tasks"]["held_out"])
+            assert all(m not in str(req) for m in models if m != model)
+            assert argv[-1] == (req["effort"] or "default")
+            assert req["limits"]["calls"] == 1
+            if stage == "propose":
+                result = {"hypothesis": "check evidence", "text": f"Improve {model} {folder.parent.name}."}
+                if modes.get(model) == "reject" and folder.parent.name == "round-1":
+                    result = {}
+            else:
+                result = {"verdict": "reject" if modes.get(model) == "reject" else "accept", "reasons": []}
+            result["usage"] = {"calls": 1, "tokens": 9}
+        return int("error" in result), json.dumps(result).encode(), ""
+
+    monkeypatch.setattr(paired, "measure", measure)
+    monkeypatch.setattr(engine, "execute", adapter)
+    return run, source, calls, modes, models
+
+
+def check_overlay_selection(state, models):
+    first, second, third, last = (state["cohort"][m] for m in models)
+    assert first["history"][0]["evaluation"]["pass^3"] is None
+    assert first["history"][0]["neutral"] == {"score": .5, "cost": 100, "derived": True}
+    assert first["history"][0]["evaluation"]["cost"] == 80
+    assert first["history"][0]["evaluation"]["score"] > first["selected"]["evaluation"]["score"]
+    assert first["selected"]["label"] == "round-1"
+    assert not first["history"][0]["eligible"]
+    assert second["selected"]["label"] == last["selected"]["label"] == "seed"
+    assert "malformed" in second["history"][1]["reason"]
+    assert "critic" in second["history"][2]["reason"]
+    assert third["verdict"] == "no-candidate"
+    assert "held_out" not in third
+
+
+def test_global_freeze_one_paired_handoff_and_private_development(overlay_campaign):
+    run, source, calls, modes, models = overlay_campaign
+    modes.update(zip(models, ("bad_seed", "reject", "none", "normal")))
+    plan = run.optimize(source, None)
+    assert not calls
+    assert plan["limits"]["calls"] == 208
+    with pytest.raises(Refused, match="approval"):
+        run.optimize(source, "wrong")
+    assert not run.state_file.exists()
+    result = run.optimize(source, plan["approval"])
+    state = run.read()
+    check_overlay_selection(state, models)
+    assert result["handoff"]["qualifying"] == [models[i] for i in (0, 1, 3)]
+    assert not result["handoff"]["unmeasured_extension"]
+    assert [m for m, _, name in calls if name == "final"] == [models[i] for i in (0, 1, 3)]
+    assert result["spent"]["calls"] == 208 - 17 - 24
+    assert result["spent"]["tokens"] == sum(d["usage"]["tokens"] for d in state["history"])
+    assert state["held_out"]["phase"] == "complete"
+    assert run.handoff() == state["handoff"]
+    with pytest.raises(Refused, match="cannot be replayed"):
+        run.optimize(source, plan["approval"])
+    with pytest.raises(Refused, match="ends development"):
+        run.develop(state, state["contract"]["models"][0])
+
+
+def test_unknown_policy_usage_stops_all_models_and_preserves_reservations(overlay_campaign):
+    run, source, calls, modes, models = overlay_campaign
+    modes[models[0]] = "host"
+    plan = run.optimize(source, None)
+    with pytest.raises(Refused, match="host"):
+        run.optimize(source, plan["approval"])
+    state = run.read()
+    assert state["stopped"] and not state["handoff"] and not state["held_out"]
+    assert state["spent"]["unknown"] and state["spent"]["calls"] == 1
+    assert calls == [(models[0], "evaluate", "seed")]
+    assert state["operation"]["split"] == "evolve"
+    cfg = state["contract"]["models"][0]
+    stage = state["cohort"][models[0]]["evolve"]
+    for role in ("propose", "critic", "evaluate"):
+        cap = cfg["role"]["tokens"] if role != "evaluate" else 8 * cfg["policy"]["tokens"]
+        stage["tokens"] = cfg["evolve"]["tokens"] - cap + 1
+        with pytest.raises(Refused, match="reserved"):
+            run.reserve(state, cfg, "evolve", role)
+    assert state["spent"]["tokens"] == 0
+    with pytest.raises(Refused, match="cannot be replayed"):
+        run.optimize(source, plan["approval"])
+
+
+def test_interrupted_final_preserves_known_cost_and_ends_search(overlay_campaign, monkeypatch):
+    run, source, calls, _, models = overlay_campaign
+    measure = paired.measure
+
+    def interrupt(task, arm, cfg, folder, label, deadline):
+        if folder.parent.name == "final" and label == "pr510-0-B":
+            raise TimeoutError
+        return measure(task, arm, cfg, folder, label, deadline)
+
+    monkeypatch.setattr(paired, "measure", interrupt)
+    approval = run.optimize(source, None)["approval"]
+    with pytest.raises(Refused, match="TimeoutError"):
+        run.optimize(source, approval)
+    state = run.read()
+    assert state["held_out"]["phase"] == "running" and not state["handoff"]
+    assert state["spent"]["unknown"] and state["spent"]["calls"] == 4 * 28 + 3
+    assert state["history"][-1]["usage"] == {"calls": 3, "tokens": 180}
+    assert calls[-1] == (models[0], "evaluate", "final")
+    with pytest.raises(Refused, match="cannot be replayed"):
+        run.optimize(source, approval)
+
+
+def test_paired_cli_checks_manifest_and_soft_caps(overlay_campaign):
+    run, source, _, _, _ = overlay_campaign
+    cfg = run.prepare(source)[0]["models"][0]
+    for change in ({"tasks": {"evolve": ["other"]}}, {"soft_caps": ["critic", "propose"]},
+                   {"manifest_sha256": "mismatch"}, {"domain": "other"}):
+        with pytest.raises(Refused, match="Paired replay"):
+            engine.cli_commands({**cfg, **change}, cfg["commands"], {})
+    assert cfg["evolve"]["calls"] + cfg["held_out"]["calls"] == 52
+    assert cfg["limits"]["tokens"] == cfg["evolve"]["tokens"] + cfg["held_out"]["tokens"]
+    (run.repo / "tool/eval_inputs.py").write_text("changed", encoding="utf-8")
+    with pytest.raises(Refused, match="reconstruction changed"):
+        run.prepare(source)

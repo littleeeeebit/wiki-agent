@@ -2,6 +2,7 @@
 
 import argparse
 import base64
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -17,6 +18,7 @@ import pytest
 
 import build_desktop
 import desktop_migrate
+import eval_inputs
 from common import paths
 from main import app, onboarding, query, runtime
 from web.tests import packaged_desktop
@@ -132,6 +134,12 @@ def test_external_briefings_share_server_storage_across_channels(tmp_path, stora
     screen.mkdir()
     (screen / "index.html").write_text("<!doctype html><title>Fixture</title>", encoding="utf-8")
     resources = build_desktop.stage(tmp_path / "설치 폴더/payload", "0.1.0", "fixture-head", screen=screen)
+    _, entries = eval_inputs.inventory(build_desktop.ROOT)
+    expected = {path: item["sha256"] for path, item in entries.items() if item["group"] == "installer"}
+    assert len(expected) == 6
+    assert {p.relative_to(resources).as_posix(): hashlib.sha256(p.read_bytes()).hexdigest()
+            for p in (resources / "eval").rglob("*") if p.is_file()} == expected
+    assert not (resources / "tool/eval_inputs.py").exists()
     for model in build_desktop.MODELS:
         folder = resources / "eval" / "jev" / model
         assert {p.name for p in folder.iterdir()} == {"policy.json", "relation-policy.json"}
@@ -283,14 +291,18 @@ def test_machine_jev_settings_work_before_any_project_is_connected(setup, monkey
 
 def test_package_staging_excludes_personal_files_and_tests(tmp_path, monkeypatch):
     root = tmp_path / "source"
-    for name in ("tool/runtime.py", "tool/test_runtime.py", "operator/rule.md", ".env", "raw/chat/log.json", "web/dist/index.html"):
+    policies = eval_inputs.blobs(build_desktop.ROOT, "installer")
+    for name in ("tool/runtime.py", "tool/test_runtime.py", "operator/rule.md", ".env", "raw/chat/log.json",
+                 "web/dist/index.html", "eval/jev/policy.json"):
         file = root / name
         file.parent.mkdir(parents=True, exist_ok=True)
         file.write_text("fixture", encoding="utf-8")
     monkeypatch.setattr(build_desktop, "ROOT", root)
+    monkeypatch.setattr(eval_inputs, "blobs", lambda repo, group: policies)
     monkeypatch.setattr(build_desktop.subprocess, "check_output", lambda *a, **k:
                         b"tool/runtime.py\0tool/test_runtime.py\0operator/rule.md\0.env\0raw/chat/log.json\0")
     payload = build_desktop.stage(tmp_path / "stage", "1.2.3", "a" * 40)
+    assert (payload / "eval/jev/policy.json").read_bytes() == policies["eval/jev/policy.json"]
     assert (payload / "tool/runtime.py").is_file() and (payload / "operator/rule.md").is_file()
     assert not (payload / ".env").exists() and not (payload / "raw").exists()
     assert not (payload / "tool/test_runtime.py").exists()
