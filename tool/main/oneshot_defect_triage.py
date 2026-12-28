@@ -80,14 +80,14 @@ def brief_of(value: object) -> dict:
     """Validate and normalize a fenced `oneshot-triage` JSON object."""
     if not isinstance(value, dict):
         raise ValueError("`oneshot-triage` 는 JSON 객체여야 합니다.")
-    intent = " ".join(str(value.get("user_intent") or "").split())[:300]
+    intent = " ".join(str(value.get("user_intent") or "").split())[:400]
     if not intent:
         raise ValueError("`user_intent` 에 사용자의 실제 의도를 적어 주세요.")
     eva = value.get("expected_vs_actual")
     if not isinstance(eva, dict):
         raise ValueError("`expected_vs_actual` 객체에 `expected` 와 `actual` 이 필요합니다.")
-    expected = " ".join(str(eva.get("expected") or "").split())[:300]
-    actual = " ".join(str(eva.get("actual") or "").split())[:300]
+    expected = " ".join(str(eva.get("expected") or "").split())[:400]
+    actual = " ".join(str(eva.get("actual") or "").split())[:400]
     if not expected or not actual:
         raise ValueError("`expected_vs_actual.expected` 와 `actual` 을 모두 비어 있지 않게 적어 주세요.")
     raw_bounds = value.get("suspected_boundaries")
@@ -119,7 +119,7 @@ def brief_of(value: object) -> dict:
     needs_design = value.get("needs_design_change")
     if not isinstance(needs_design, bool):
         raise ValueError("`needs_design_change` 는 true 또는 false 여야 합니다.")
-    design_reason = " ".join(str(value.get("design_change_reason") or "").split())[:240]
+    design_reason = " ".join(str(value.get("design_change_reason") or "").split())[:600]
     return {
         "schema": SCHEMA_VERSION,
         "user_intent": intent,
