@@ -371,3 +371,29 @@ def test_verify_head_reconciles_legacy_pending_scope_after_upgrade():
     updated = out["rrsi"]["history"][-1]
     assert updated["scope"] == search.scope(o, "build")
     assert updated["verdict"] == "accepted" and updated["evaluation"]["level"] == 1
+
+
+def test_rrsi_context_scopes_arbiter_rules_to_active_areas_and_caps_length():
+    o = {
+        "tests_head": "pins",
+        "fix": "review",
+        "reviews": [{"verdict": "refuse", "head": "h2", "findings": [
+            {"severity": "P1", "area": "active area", "location": "a.kt:1", "reason": "broken", "breaks": ["R1"]}
+        ]}],
+        "rulings": {
+            "stale area": {
+                "area": "stale area", "by": "arbiter", "arbiter_round": 2,
+                "verification": ["stale check " + "x" * 400], "alternatives": ["stale alt " + "y" * 400],
+            },
+            "active area": {
+                "area": "active area", "by": "arbiter", "arbiter_round": 2,
+                "verification": ["active check " + "z" * 400], "alternatives": ["active alt " + "w" * 400],
+            },
+        },
+    }
+    dec = search.plan(o, "build", "h2", 3)
+    block = _parse_rrsi_block(search.context(o, dec))
+    areas = [r["area"] for r in block["arbiter_rules"]]
+    assert areas == ["active area"]
+    assert len(block["arbiter_rules"][0]["checks"][0]) <= 160
+    assert len(block["arbiter_rules"][0]["alternatives"][0]) <= 180

@@ -415,15 +415,28 @@ def context(o, decision):
         if checks := r.get("checks"):
             entry["checks"] = f"{len(checks['red'])}/{checks['count']}_failed"
         recent.append(entry)
+    active_areas = {p["area"] for p in (decision.get("pruned_hypotheses") or ()) if isinstance(p, dict) and p.get("area")}
+    if o.get("fix") == "review" and o.get("reviews"):
+        from . import oneshot_review
+        active_areas |= {
+            oneshot_review.area_of(f) for f in oneshot_review.blocking(o["reviews"][-1], o)
+            if oneshot_review.area_of(f)
+        }
     arbiter_rules = []
-    for r in (o.get("rulings") or {}).values():
-        if r.get("by") != "arbiter":
+    for area_key, r in (o.get("rulings") or {}).items():
+        if not isinstance(r, dict) or r.get("by") != "arbiter":
+            continue
+        area_name = str(r.get("area") or area_key)
+        # Keep rrsi-context compact: omit already-settled arbiter rulings when active conflict areas are known.
+        if active_areas and area_name not in active_areas and area_key not in active_areas:
             continue
         ar = int(r.get("arbiter_round") or 0)
-        rule = {"area": r.get("area"), "round": ar}
-        if checks := (r.get("verification") or [])[:3]:
+        rule = {"area": area_name, "round": ar}
+        if checks := [str(c).strip()[:160] for c in (r.get("verification") or [])[:3] if str(c).strip()]:
             rule["checks"] = checks
-        if (decision.get("explore") or ar >= 2) and (alts := (r.get("alternatives") or [])[:2]):
+        if (decision.get("explore") or ar >= 2) and (
+            alts := [str(a).strip()[:180] for a in (r.get("alternatives") or [])[:2] if str(a).strip()]
+        ):
             rule["alternatives"] = alts
         if ar >= 2:
             rule["action"] = "prune_failed_patches_and_apply_structural_rule"
