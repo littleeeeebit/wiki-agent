@@ -137,8 +137,15 @@ def _error_lines(text: str) -> list[str]:
 
 
 def _haystack(failures: list[dict], tail: str, reason: str) -> str:
-    parts = [f"{f.get('message', '')}\n{f.get('detail', '')}" for f in failures]
-    parts.extend(_error_lines(tail))
+    # When structured JUnit failures exist, classify strictly from the failing test's own message/stacktrace
+    # so unrelated fault-injection logs (e.g. simulated HTTP 429/503 in passing tests) in stdout tail never
+    # falsely turn a real code defect into an `external_transient` stop.
+    if failures:
+        parts = [f"{f.get('message', '')}\n{f.get('detail', '')}" for f in failures]
+        joined = "\n".join(p for p in parts if p.strip())
+        if joined:
+            return joined
+    parts = list(_error_lines(tail))
     if reason:
         parts.append(str(reason))
     return "\n".join(p for p in parts if p.strip())

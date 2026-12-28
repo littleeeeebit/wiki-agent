@@ -191,8 +191,9 @@ def format_briefs(defects: list[dict]) -> str:
     payload = briefs[-1] if len(briefs) == 1 else briefs
     return (
         "\n\nRead-only spec triage brief (structured interpretation of the owner's everyday report; "
-        "verify suspected boundaries against actual code/logs, fix the root cause generically without "
-        "hardcoding, and preserve every `must_preserve` invariant):\n```defect-brief\n"
+        "verify ALL suspected boundaries against actual code/logs, resolve the entire causal chain generically "
+        "in one cohesive pass without hardcoding, add/run focused automated regression tests covering every "
+        "`repro_steps` scenario, and preserve every `must_preserve` invariant):\n```defect-brief\n"
         + json.dumps(payload, ensure_ascii=False, separators=(",", ":"))
         + "\n```\n"
     )

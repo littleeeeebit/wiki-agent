@@ -424,8 +424,17 @@ def scoped_turn(stage: str, o: dict, text: str, spec: dict | None = None, *,
             text = (f"Changed module contracts in docs/design/core.json: {', '.join(modules)}. Check the "
                     "affected interfaces of the imported diff. This does not assign future slices.\n" + text)
         if stage == "tests" and (prep := o.get("review_prep")):
+            from . import oneshot_harness
+            hp = oneshot_harness.profile(o, "build")
+            holistic_note = (
+                " Frontier holistic authorization: in addition to fixing the failed contract tests above, "
+                "resolve ALL coupled production root causes named in the owner's active defect report / "
+                "`defect-brief` in this SAME pass (and add focused unit/regression tests in non-frozen test "
+                "files covering every `repro_steps` scenario) so no remaining user symptom is deferred to a "
+                "separate round."
+            ) if hp["unify_review_prep"] and (o.get("defects_pending") or o.get("last_defect_brief")) else ""
             text = ("The contract and runner are frozen. The server authorized production repair "
-                    "for these failures: " + ", ".join(prep["failed"]) + ". Check the latest report "
+                    "for these failures: " + ", ".join(prep["failed"]) + "." + holistic_note + " Check the latest report "
                     "for new failures or mismatches between review and full runs before editing. "
                     "This replaces the tests-only restriction. Keep all frozen tests and configuration. "
                     "Do not alter the measurement plan. Run only a focused local reproducer if useful. "

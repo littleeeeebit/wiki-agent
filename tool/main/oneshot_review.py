@@ -31,7 +31,7 @@ from pydantic import BaseModel
 
 from agent import read_tools
 
-from . import oneshot, oneshot_answers, oneshot_build, oneshot_desktop, oneshot_fake, oneshot_fix, oneshot_front, oneshot_measure_scope, oneshot_slice, oneshot_spec, runtime, specs, work  # noqa: F401 — `oneshot_front` registers `split`
+from . import oneshot, oneshot_answers, oneshot_build, oneshot_desktop, oneshot_fake, oneshot_fix, oneshot_front, oneshot_harness, oneshot_measure_scope, oneshot_slice, oneshot_spec, runtime, specs, work  # noqa: F401 — `oneshot_front` registers `split`
 from .oneshot_profile import environment, kinds_of, shape
 from .query import ROOT, _lock as work_lock, hold
 from .oneshot_fake import faked_file
@@ -322,7 +322,12 @@ def review_text(spec: dict, head: str, how: str, rules: dict | None = None) -> s
             + earlier_text(seen.get("reviews") or []) + answers_text(seen) + rulings_text(seen)
             + oneshot_rrsi.review_pruned_text(seen) + "\n"
             + ROUNDS_PROMPT.replace("{kinds}", ", ".join(kinds_of(o))) + rules_text(rules or {})
-            + oneshot_rrsi.evaluation_prompt(reqs))
+            + oneshot_rrsi.evaluation_prompt(
+                reqs,
+                is_probe=bool(seen.get("review_head")),
+                review_round=len(seen.get("reviews") or ()) + 1,
+                harness_tier=oneshot_harness.profile(o, "review")["tier"],
+            ))
 
 
 def answers_text(o: dict) -> str:

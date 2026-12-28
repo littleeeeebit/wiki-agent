@@ -12,7 +12,7 @@ from pathlib import Path
 
 from improvement import Experiment, digest
 
-from . import oneshot_gate_failure, oneshot_slice, specs
+from . import oneshot_gate_failure, oneshot_harness, oneshot_slice, specs
 from .tracing import usage
 
 SCHEMA_VERSION = "rrsi-context/2"
@@ -444,6 +444,67 @@ def review_pruned_text(o: dict) -> str:
     )
 
 
+def _convergence_metrics(o: dict, all_hist: list[dict]) -> dict:
+    """Empirical convergence-speed & review-churn metrics to measure before/after harness improvements."""
+    build_hist = [r for r in all_hist if r.get("stage") == "build" and r.get("evaluation")]
+    by_scope: dict[str, list[dict]] = {}
+    scope_order: list[str] = []
+    for r in build_hist:
+        sc = str(r.get("scope") or "")
+        if sc not in by_scope:
+            by_scope[sc] = []
+            scope_order.append(sc)
+        by_scope[sc].append(r)
+    trials_to_level1: list[int] = []
+    trials_to_level2: list[int] = []
+    first_try_passes = 0
+    for sc in scope_order:
+        rows = by_scope[sc]
+        idx1 = next((i + 1 for i, r in enumerate(rows) if (r.get("evaluation") or {}).get("level", 0) >= 1), None)
+        idx2 = next((i + 1 for i, r in enumerate(rows) if (r.get("evaluation") or {}).get("level", 0) >= 2), None)
+        if idx1 is not None:
+            trials_to_level1.append(idx1)
+            if idx1 == 1:
+                first_try_passes += 1
+        if idx2 is not None:
+            trials_to_level2.append(idx2)
+    accepted_secs = [float(r["seconds"]) for r in build_hist if r.get("verdict") == "accepted" and r.get("seconds")]
+    # Count whack-a-mole streaks (>= 3 consecutive review refusals sharing a file or area).
+    reviews = [r for r in (o.get("reviews") or ()) if isinstance(r, dict) and r.get("verdict") == "refuse"]
+    streaks = 0
+    cur_streak = 0
+    prev_areas: set[str] = set()
+    for rev in reviews:
+        areas = {
+            str(f.get("area") or str(f.get("location") or "").split(":", 1)[0]).strip().lower()
+            for f in (rev.get("findings") or ())
+            if isinstance(f, dict) and f.get("severity") in ("P0", "P1")
+        }
+        areas.discard("")
+        if areas and (areas & prev_areas):
+            cur_streak += 1
+            if cur_streak == 2:
+                streaks += 1
+        else:
+            cur_streak = 0
+        prev_areas = areas
+    return {
+        "scopes_total": len(scope_order),
+        "scopes_passed_gate": len(trials_to_level1),
+        "scopes_passed_measure": len(trials_to_level2),
+        "avg_trials_to_gate": round(sum(trials_to_level1) / len(trials_to_level1), 2) if trials_to_level1 else None,
+        "recent_3_avg_trials_to_gate": (
+            round(sum(trials_to_level1[-3:]) / len(trials_to_level1[-3:]), 2) if trials_to_level1 else None
+        ),
+        "avg_trials_to_measure": round(sum(trials_to_level2) / len(trials_to_level2), 2) if trials_to_level2 else None,
+        "first_try_gate_rate": (
+            round(first_try_passes / len(trials_to_level1), 3) if trials_to_level1 else None
+        ),
+        "avg_seconds_per_accepted": round(sum(accepted_secs) / len(accepted_secs), 1) if accepted_secs else None,
+        "review_whack_a_mole_streaks": streaks,
+    }
+
+
 def telemetry(o: dict, stage: str = "build") -> dict:
     """Inspectable RRSI execution, two-block memory separation, pruning, and recurrence telemetry."""
     all_hist = list((o.get("rrsi") or {}).get("history") or [])
@@ -494,6 +555,8 @@ def telemetry(o: dict, stage: str = "build") -> dict:
         "unblocked_patch_repeats": unblocked_repeats,
         "incumbent": str(best["head"])[:12] if best else "",
         "level_trajectory": [(r.get("evaluation") or {}).get("level") for r in evaluated],
+        "harness": oneshot_harness.profile(o, stage),
+        "convergence": _convergence_metrics(o, all_hist),
     }
 
 
@@ -593,18 +656,37 @@ def plan(o, stage, base, cap):
     if improving:
         method = history[-1]["method"]
     targets = _criteria(o, stage, history)
-    budget = directions["edit_budget"]
-    if stalled and len(targets) > budget and not (o.get("review_prep") or o.get("last_gate_failure") or o.get("fix")):
-        tried = {t for r in history for t in r["targets"]}
-        targets.sort(key=lambda t: t in tried)
+    hp = oneshot_harness.profile(o, stage)
+    budget = max(hp["min_budget"], directions["edit_budget"])
+    if hp["holistic_targets"]:
+        # Frontier models are handcuffed by 1-target throttling: keep ALL active failing targets
+        # plus any suspected modules/requirements from an active spec defect brief in one cohesive pass.
+        brief = (o.get("last_defect_brief") or {}).get("brief") if isinstance(o.get("last_defect_brief"), dict) else None
+        if isinstance(brief, dict) and (o.get("defects_pending") or o.get("fix") == "measure" or o.get("review_prep")):
+            extra = [
+                *(b.get("module") for b in (brief.get("suspected_boundaries") or ()) if isinstance(b, dict) and b.get("module")),
+                *(brief.get("affected_requirements") or ()),
+            ]
+            for item in extra:
+                if isinstance(item, str) and item and item not in targets:
+                    targets.append(item)
+        budget = max(budget, len(targets))
+        selected_targets = list(targets)
+    else:
+        if stalled and len(targets) > budget and not (o.get("review_prep") or o.get("last_gate_failure") or o.get("fix")):
+            tried = {t for r in history for t in r["targets"]}
+            targets.sort(key=lambda t: t in tried)
+        selected_targets = targets[:budget]
     hotspots, pruned_hypotheses, post_best_rejects = _failure_memory(history, best, o.get("rulings"))
     incumbent_stalled = bool(best and post_best_rejects >= 2)
     mode = "shift" if (hotspots or incumbent_stalled) else ("explore" if stalled else "exploit")
     return {"schema": SCHEMA_VERSION, "scope": key, "stage": stage, "round": n + 1, "mode": mode,
+            "harness_tier": hp["tier"],
+            **({"holistic_scope": True} if hp["holistic_targets"] else {}),
             "base": base, "budget": budget, "method": method,
             **({"review_prep": True} if stage == "tests" and o.get("review_prep") else {}),
             **({"reviewed": o["fake_fix"]["head"]} if stage == "tests" and o.get("fake_fix") else {}),
-            "targets": targets[:budget], "explore": stalled, "incumbent": best["head"] if best else "",
+            "targets": selected_targets, "explore": stalled, "incumbent": best["head"] if best else "",
             **({"incumbent_level": best["evaluation"]["level"],
                 "incumbent_evidence": best["evaluation"].get("evidence", "")} if best else {}),
             "prune": sorted(item["component"] for item in directions["prune"]),
@@ -689,8 +771,11 @@ def context(o, decision):
                                                forbidden_heads=forb_heads)
     mode = decision.get("mode") or ("shift" if (decision.get("hotspots") or decision.get("incumbent_stalled"))
                                     else ("explore" if decision.get("explore") else "exploit"))
+    tier = decision.get("harness_tier") or oneshot_harness.profile(o, decision["stage"])["tier"]
     payload = {
         "schema": SCHEMA_VERSION,
+        "harness_tier": tier,
+        **({"execution_policy": "holistic_root_cause_single_pass"} if decision.get("holistic_scope") else {}),
         "stage": decision["stage"],
         "round": decision["round"],
         "mode": mode,
@@ -723,11 +808,29 @@ def context(o, decision):
     if recent:
         payload["recent"] = recent
     block = json.dumps(payload, ensure_ascii=False, separators=(",", ":"))
+    if decision.get("holistic_scope") or tier == "frontier":
+        policy_note = (
+            "Frontier holistic mode: resolve ALL listed targets and ALL coupled root-cause boundaries of the "
+            "active defect/failure in ONE cohesive structural pass (and add focused automated regression tests "
+            "covering every repro scenario); do not defer sibling causes to a later round, and replace fragile "
+            "heuristics cleanly instead of stacking band-aid patches. "
+        )
+    elif tier == "compact":
+        policy_note = (
+            "Compact guided mode: Step 1 — preserve every `resolved_invariants` contract; "
+            "Step 2 — NEVER repeat any pattern in `forbidden_paths`; "
+            "Step 3 — focus strictly on the narrowed `targets` within `budget` and verify each fix cleanly. "
+        )
+    else:
+        policy_note = (
+            "Follow `rrsi-context`: obey `method_rule`, `budget`, and `targets`; "
+            "preserve every `resolved_invariants` contract without regressing it; "
+            "NEVER repeat any dead-end path in `forbidden_paths`; "
+        )
     return (
         "\n```rrsi-context\n" + block + "\n```\n"
-        "Follow `rrsi-context`: obey `method_rule`, `budget`, and `targets`; "
-        "preserve every `resolved_invariants` contract without regressing it; "
-        "NEVER repeat any dead-end path in `forbidden_paths`; "
+        + policy_note
+        + "Preserve every `resolved_invariants` contract and NEVER repeat any `forbidden_paths` dead-end; "
         "if `hotspots` is present, stop patching the same function and shift upstream or replace the mechanism cleanly; "
         "do not invent unrelated refactors. " + integrity
         + "Use focused reads, reuse known evidence for unchanged files, and never repeat verified calls.\n\n"
@@ -929,23 +1032,40 @@ def release_problem(spec, row):
     return ""
 
 
-def evaluation_prompt(requirements):
-    """Give the independent reviewer the current task's criteria without revealing a preferred winner."""
+def evaluation_prompt(requirements, *, is_probe: bool = False, review_round: int = 1,
+                      harness_tier: str = "default"):
+    """Give the independent reviewer strict quality criteria without inducing multi-round whack-a-mole."""
     ids = [r["id"] for r in requirements if r.get("id")]
+    probe_scope = (
+        " Preliminary incremental diff probe: stay focused on the changed lines, their direct callers, and "
+        "affected contracts (aim for 4–10 targeted reads; do not re-audit unrelated unchanged suites — the "
+        "full diff audit runs after measurement). "
+    ) if is_probe else ""
+    batch_rule = (
+        " Exhaustive single-round reporting: surface ALL real blocking defects in this diff in ONE pass so "
+        "the builder can fix them holistically; NEVER drip one new edge-case counterexample per round across "
+        "successive rounds. Calibrate severity strictly: keep P0/P1 uncompromising for crashes, data corruption, "
+        "fakes/mocks, silent relaxations, hardcoding, regressions against approved contracts, and real "
+        "user-visible failures on ordinary inputs — but downgrade contrived synthetic punctuation/wording "
+        "micro-puzzles against an already-working heuristic to P2 (non-blocking) unless they violate an "
+        "explicit contract requirement. If a deterministic string/regex heuristic is structurally the wrong "
+        "mechanism for an open-ended natural-language boundary, raise ONE architectural P1 proposing structural "
+        "replacement (e.g. LLM responsibility or clear contract boundary) instead of iterative edge-case patches."
+    )
+    round_note = (
+        f" This is review round {review_round}: verify prior findings first and avoid inventing brand-new "
+        "synthetic micro-corner-cases on unchanged code unless they reveal a real user-visible bug or regression."
+    ) if review_round >= 2 else ""
     return ("\nGround the review in the owner's outcomes " + ", ".join(ids or []) +
             ". Derive observable success and failure cases from each relevant postcondition. Use the diff and "
             "current runtime evidence independently of the worker's claims. Distinguish simulated tests from "
-            "real use, and unmeasured outcomes from observed failures. Look for a counterexample outside "
-            "the examples shown, including changed inputs, repeated use and adverse conditions where relevant. "
-            "Prioritize new or relaxed checks. Trace an ordinary input through the changed decision to the "
-            "user-visible result. Where multiple claims are shown, keep one well supported while changing "
-            "another to be plausible but false or unsupported. Reverse the roles. Trace missing, contradictory "
-            "and partially correct inputs separately. Check if a true premise, matching term, prior result, "
-            "or nonempty field lets an unrelated claim through. Compare each claim to its own evidence. "
-            "Do not demand verbatim wording when a paraphrase is supported. Distinguish model suggestions "
-            "from facts the program must verify. Follow shortcuts through callers and fallback paths. "
+            "real use, and unmeasured outcomes from observed failures. Trace ordinary user inputs and realistic "
+            "adversarial/failure cases through the changed decision to the user-visible result. Check whether "
+            "missing, contradictory, or partially matching evidence can let an unsupported claim through, without "
+            "demanding verbatim wording when a paraphrase is supported. Distinguish model suggestions from facts "
+            "the program must verify. Follow shortcuts through callers and fallback paths. "
             "For each real violation give a reproducible input, expected and actual result and source lines "
             "in the blocking finding. Never say you executed a static trace. "
             "Inspect for leakage, canned answers, narrowed coverage or proxies hiding a regression. Do not "
             "average a hard failure away. For subjective qualities cite concrete user-visible evidence, "
-            "uncertainty and tradeoffs. Keep the existing review format.\n")
+            "uncertainty and tradeoffs." + probe_scope + batch_rule + round_note + " Keep the existing review format.\n")
