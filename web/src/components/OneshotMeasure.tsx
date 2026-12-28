@@ -213,11 +213,13 @@ function Measuring({ repo, view, busy, act }: { repo: string; view: SpecView; bu
   const now = useNow(run ? 1000 : 0)
   const [bestLive, setBestLive] = useState<LivePhase | null>(null)
   if (view.working === 'pre_measure') return null
-  if (view.working !== 'measure') return <section aria-label="실측 중" className={BOX}><p>{view.working === 'build'
-    ? '실측에서 나온 문제를 빌드 에이전트가 이 단계 안에서 고치는 중이다. 고친 커밋이 빌드 검사를 통과하면 서버가 바로 다시 잰다.'
-    : view.working === 'research'
-      ? '같은 이유로 수리가 계속 막혀, 서버가 딥서칭으로 원인을 찾는 중이다. 끝나면 그 답을 들고 빌드 에이전트가 바로 다시 고친다.'
-      : 'PR 초안을 올리는 중이다.'}</p></section>
+  if (view.working !== 'measure') return <section aria-label="실측 중" className={BOX}><p>{view.working === 'triage'
+    ? '명세 모델이 주인의 결함 보고를 읽기 전용으로 해석하는 중이다. 끝나면 구조화된 결함 브리프를 들고 빌드 에이전트가 바로 수리를 시작한다.'
+    : view.working === 'build'
+      ? '실측에서 나온 문제를 빌드 에이전트가 이 단계 안에서 고치는 중이다. 고친 커밋이 빌드 검사를 통과하면 서버가 바로 다시 잰다.'
+      : view.working === 'research'
+        ? '같은 이유로 수리가 계속 막혀, 서버가 딥서칭으로 원인을 찾는 중이다. 끝나면 그 답을 들고 빌드 에이전트가 바로 다시 고친다.'
+        : 'PR 초안을 올리는 중이다.'}</p></section>
   const episode = plan?.episodes.find((e) => e.id === run?.episode)
   const gone = run ? Math.max(0, Math.floor(now / 1000 - run.ts)) : 0
   const measured = (plan?.metrics ?? []).filter((x) => owner || !x.person)
