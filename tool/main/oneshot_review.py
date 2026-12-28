@@ -132,6 +132,15 @@ def seen_at(spec: dict, store):
         gone()
 
 
+def _is_ancestor(tree: Path, older: str, newer: str) -> bool:
+    if not older or not newer or older == newer:
+        return False
+    try:
+        return specs.sh(["git", "merge-base", "--is-ancestor", older, newer], tree, 30).returncode == 0
+    except subprocess.TimeoutExpired:
+        return False
+
+
 def _verified_anchor(seen_o: dict, tree: Path, base: str, head: str) -> str:
     """Return `built_head` when it already passed preliminary review/gate and is an ancestor of `head`."""
 
@@ -142,11 +151,25 @@ def _verified_anchor(seen_o: dict, tree: Path, base: str, head: str) -> str:
     if not any(r.get("head") == built_anchor and (r.get("probe") or (r.get("evaluation") or {}).get("level", 0) >= 1)
                for r in rrsi_hist):
         return ""
-    try:
-        anc = specs.sh(["git", "merge-base", "--is-ancestor", built_anchor, head], tree, 30)
-    except subprocess.TimeoutExpired:
-        return ""
-    return built_anchor if anc.returncode == 0 else ""
+    return built_anchor if _is_ancestor(tree, built_anchor, head) else ""
+
+
+def _probe_anchor(seen_o: dict, tree: Path, base: str, head: str) -> tuple[str, str]:
+    """Best incremental anchor for a preliminary review probe (newest reviewed ancestor > verified built_head).
+    Final full review (`is_probe=False`) always reviews the complete `base..HEAD` diff."""
+
+    verified = _verified_anchor(seen_o, tree, base, head)
+    prev_reviews = seen_o.get("reviews") or []
+    last_reviewed = str(prev_reviews[-1].get("head") or "") if prev_reviews else ""
+    if last_reviewed and last_reviewed not in (head, base) and _is_ancestor(tree, last_reviewed, head):
+        # Prefer the just-reviewed HEAD whenever it is strictly newer than `base` (and `verified`, if any),
+        # so follow-up preliminary rounds inspect only the repair delta instead of re-reading 300 KB.
+        floor = verified or base
+        if not floor or last_reviewed == floor or _is_ancestor(tree, floor, last_reviewed):
+            return last_reviewed, "the last independently reviewed HEAD"
+    if verified:
+        return verified, "the previously verified HEAD"
+    return "", ""
 
 
 def frozen(spec: dict, seen: Path) -> tuple[str, str, int | None]:
@@ -162,13 +185,13 @@ def frozen(spec: dict, seen: Path) -> tuple[str, str, int | None]:
     is_probe = bool(seen_o.get("review_head"))
     if why := moved(spec, tree, "review_head" if is_probe else "built_head"):
         raise MovedError(why)
-    verified_anchor = _verified_anchor(seen_o, tree, base, head)
+    probe_anchor, anchor_label = _probe_anchor(seen_o, tree, base, head) if is_probe else ("", "")
     diff_base = base
     incremental_probe = False
-    if is_probe and verified_anchor:
-        inc = specs.sh(["git", "diff", "--no-color", verified_anchor, head], tree, 120)
+    if is_probe and probe_anchor:
+        inc = specs.sh(["git", "diff", "--no-color", probe_anchor, head], tree, 120)
         if not inc.returncode and inc.stdout.strip():
-            done, diff_base, incremental_probe = inc, verified_anchor, True
+            done, diff_base, incremental_probe = inc, probe_anchor, True
     if not incremental_probe:
         done = specs.sh(["git", "diff", "--no-color", base, head], tree, 120)
         if done.returncode:
@@ -179,8 +202,8 @@ def frozen(spec: dict, seen: Path) -> tuple[str, str, int | None]:
     how = ("read it with the `pr_diff` tool" if model.startswith(("agy:", "codex:")) else
            f"read it from `{read_tools.diff_file(seen).resolve()}`; a line starting with ~ continues the line before it")
     if incremental_probe:
-        how += (f"\nIncremental preliminary diff since the previously verified HEAD `{verified_anchor[:12]}` "
-                f"(already passed preliminary review and full gate; full `{base[:12]}..HEAD` review runs after "
+        how += (f"\nIncremental preliminary diff since {anchor_label} `{probe_anchor[:12]}` "
+                f"(already reviewed; full `{base[:12]}..HEAD` review runs after "
                 "measurement passes). Inspect ONLY these changed lines and their immediate callers for correctness, "
                 "regressions, and reward-hacking/hardcoding; do not re-audit unchanged files or modules.")
     try:
@@ -199,9 +222,9 @@ def frozen(spec: dict, seen: Path) -> tuple[str, str, int | None]:
     prev_reviews = seen_o.get("reviews") or []
     prev_head = str(prev_reviews[-1].get("head") or "") if prev_reviews else ""
     prev_label = "the last reviewed HEAD"
-    if verified_anchor:
-        prev_head = verified_anchor
-        prev_label = "the previously verified HEAD"
+    if probe_anchor:
+        prev_head = probe_anchor
+        prev_label = anchor_label
     if prev_head and prev_head != head and prev_head != base:
         try:
             delta = specs.sh(["git", "diff", "--numstat", prev_head, head], tree, 60)

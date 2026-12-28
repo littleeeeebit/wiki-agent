@@ -420,6 +420,51 @@ def test_inject_skips_hub_chat_rules_during_managed_oneshot_roles(tmp_path):
     assert "Chat Rule" not in out_managed
 
 
+def test_followup_prelim_review_probe_anchors_to_last_reviewed_head_over_older_built_head(tmp_path):
+    import subprocess
+    from main import oneshot_review
+
+    repo = tmp_path / "repo"
+    repo.mkdir()
+
+    def git(*args):
+        subprocess.run(["git", *args], cwd=repo, check=True, capture_output=True)
+
+    git("init", "-q")
+    git("config", "user.email", "test@example.com")
+    git("config", "user.name", "Test")
+    (repo / "a.txt").write_text("base\n", encoding="utf-8")
+    git("add", "a.txt")
+    git("commit", "-qm", "base")
+    base = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=repo, text=True).strip()
+
+    (repo / "a.txt").write_text("built\n", encoding="utf-8")
+    git("commit", "-qam", "built")
+    built = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=repo, text=True).strip()
+
+    (repo / "a.txt").write_text("reviewed\n", encoding="utf-8")
+    git("commit", "-qam", "reviewed")
+    reviewed = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=repo, text=True).strip()
+
+    (repo / "a.txt").write_text("fixed\n", encoding="utf-8")
+    git("commit", "-qam", "fixed")
+    head = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=repo, text=True).strip()
+
+    seen_o = {
+        "built_head": built,
+        "rrsi": {"history": [{"head": built, "evaluation": {"level": 2}}]},
+        "reviews": [{"head": reviewed, "verdict": "refuse"}],
+    }
+    anchor, label = oneshot_review._probe_anchor(seen_o, repo, base, head)
+    assert anchor == reviewed and "last independently reviewed" in label
+
+    # When no review happened after `built_head`, falls back to `built_head`.
+    seen_first = {**seen_o, "reviews": []}
+    anchor2, label2 = oneshot_review._probe_anchor(seen_first, repo, base, head)
+    assert anchor2 == built and "previously verified" in label2
+
+
+
 
 
 
