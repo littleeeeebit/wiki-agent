@@ -29,7 +29,7 @@ from common import errorlog, is_junction
 from common.paths import RAW
 from common.budget import Budget, Cancelled
 
-from . import omm_header, refactor_survey, repo_tools, runtime, specs, tracing, ui_roles, work
+from . import omm_header, refactor_survey, repo_tools, runtime, specs, subagent_tiers, tracing, work
 from .query import _lock
 from .ui_deps import _writable as _writable, remove_tree_safe as _remove_tree, safe_internal_link
 
@@ -361,7 +361,7 @@ def _chat_for_turn(pooled_chat, where: Path, *, write: bool, system: str, role: 
                            effort=effort or None, tools=tools, isolated=isolated)
         omm_header.mark_due(chat)
     if role_slot:
-        chat.subagent_leaf, chat.reasoning_tier = role_slot, ui_roles.tier_for(role_slot)
+        chat.subagent_leaf, chat.reasoning_tier = role_slot, subagent_tiers.CATALOG["ui"][role_slot].tier
     return chat
 
 

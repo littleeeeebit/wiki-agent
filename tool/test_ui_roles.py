@@ -114,8 +114,10 @@ def test_live_turn_pool_keys_and_child_costs(tmp_path, monkeypatch):
         def say(*args):
             live = w.live()
             assert live["slot"] == slot and live["model"] == role["model"] and live["effort"] == role["effort"]
+            assert (session.subagent_leaf, session.reasoning_tier) == (slot, ui_roles.tier_for(slot))
             yield SimpleNamespace(kind="done", text="ok", meta={"tokens": {"in": 2, "out": 3}})
-        return SimpleNamespace(id="test", alive=True, close=Mock(), say=say)
+        session = SimpleNamespace(id="test", alive=True, close=Mock(), say=say)
+        return session
     monkeypatch.setattr(refactor, "ChatSession", chat)
     monkeypatch.setattr(refactor.omm_header, "attach_due", lambda chat, where, text: text)
     monkeypatch.setattr(refactor.work, "remember", Mock())
