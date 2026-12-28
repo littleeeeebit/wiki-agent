@@ -103,11 +103,18 @@ files required independent improvement by both models in opt-03. The
 controller could only propose the exact selections. It made no proposal
 and left the catalog unchanged.
 
-The [successor proposal](eval/model-overlay-successor-proposal.md) is an
-offline assessment under revision 10. It registers no campaign and changes
-no runtime boundary, telemetry or shipping text. Implementation requires
-the owner's design decision and a revised specification. Any inference
-then requires separate approval of the exact spending preview.
+Revision 11 authorizes offline implementation of the owner's
+[opt-04 design](eval/model-overlay-successor-proposal.md). The same
+`OverlayCampaign` controller computes a preview without a reservation.
+Separate approval of its digest is required before creating
+`raw/improvement/hub/<repository-key>/opt-04/state.json` and reserving
+the four model and stage allocations. The host and evaluator keep event
+ordering, terminal, quota and usage observations private to opt-04 under
+`eval/model-overlays/results/opt-04/`. Shared telemetry stays unchanged.
+After two rounds per model on eight exposed cases, both selections must
+freeze before a single reveal. Only complete independent improvement by
+both models on eight confirmation cases permits a joint source proposal.
+All ten profiles remain enabled regardless of the outcome.
 
 ### Evaluation inputs
 
@@ -125,7 +132,7 @@ router policy before importing the application. Pytest prepares all inputs
 after isolating the environment and before collection. The
 [installer](windows-release.md#build-inputs) reads the six fitted policies
 directly from the pinned blobs. Installed startup reads immutable resources
-without invoking Git. Four builders in `tool/eval/` reconstruct separate
+without invoking Git. Five builders in `tool/eval/` reconstruct separate
 ignored manifests and configurations. `model_overlay_inputs.py` owns
 opt-01. `model_overlay_validation.py` reads the validation-01 prompts
 from their published local Git blobs at
@@ -134,7 +141,12 @@ pins those starting bytes and its own exclusions, examples, probe pairs,
 restricted witness patches and schedule. `model_overlay_opt03.py` verifies
 the same published starting bytes, both exposed development blocks and
 its own ranked selection, exclusion inventory, probes and witnesses.
-These recipes stay outside policy and role sessions. Only the trusted controller can access the restoration
+After those four reconstructions, `model_overlay_opt04.py` verifies their
+hashes, the published seeds, 191 exclusions and the approved ranked prefix.
+It builds independent ignored inputs in `eval/model-overlays/opt-04/`.
+The evaluator checks both probes on each parent, merge and restricted
+witness before issuing a private receipt. These recipes stay outside
+policy and role sessions. Only the trusted controller can access the restoration
 checkout and confirmation fixtures during preparation.
 
 ### Session and workflow ownership

@@ -32,11 +32,14 @@ VALIDATION = "validation-01"
 VALIDATION_CONFIG = "518ddcc0b2844ff80278b02b0c47d2022669c7880c4abce73a0158d52817ef70"
 SUCCESSOR = "opt-02"
 OPT03 = "opt-03"
-CONFIRMATIONS = (SUCCESSOR, OPT03)
+OPT04 = "opt-04"
+BOUNDED_FEEDBACK = (OPT03, OPT04)
+CONFIRMATIONS = (SUCCESSOR, *BOUNDED_FEEDBACK)
 OPTIMIZATIONS = ("opt-01", *CONFIRMATIONS)
 CAMPAIGN_PINS = {"opt-01": OVERLAY_CONFIG, VALIDATION: VALIDATION_CONFIG,
                  SUCCESSOR: "a8d13ee9db791e50a6fb1b620859de282b7d6e4c9ee2215e4e5b6c017138a0aa",
-                 OPT03: "ca5887e8de8ae2e3cbe57779a5d07909863b628dc3f407be1e51c24454bd3399"}
+                 OPT03: "ca5887e8de8ae2e3cbe57779a5d07909863b628dc3f407be1e51c24454bd3399",
+                 OPT04: "f350dac8baa8a850fee0a97668ddc9cc6daf77bf2e67283f7caad688d9f877ab"}
 RECONSTRUCTION = ("tool/eval-inputs.toml", "tool/eval_inputs.py", "tool/eval/model_overlay_inputs.py")
 NAME = re.compile(r"[a-z0-9][a-z0-9-]{0,47}")
 STRUCTURAL = {"client_tool", "skill", "memory", "subagent"}
@@ -871,8 +874,10 @@ def reconstruction(root, domain="opt-01"):
         names += ("tool/eval/model_overlay_validation.py",)
     if domain in CONFIRMATIONS:
         names += ("tool/eval/model_overlay_opt02.py",)
-    if domain == OPT03:
+    if domain in BOUNDED_FEEDBACK:
         names += ("tool/eval/model_overlay_opt03.py",)
+    if domain == OPT04:
+        names += ("tool/eval/model_overlay_opt04.py",)
     return {name: file_hash(root / name) for name in names}
 
 
@@ -908,6 +913,56 @@ def overlay_contract(source, spec, model):
                              "evaluate": {"calls": calls, "tokens": model["policy"]["tokens"] * calls}}}, source)
     cfg["files"][str(HUB / filename)] = model["seed_sha256"]
     return cfg
+
+
+def overlay_allocation(cfg, split, stage):
+    if stage != "evaluate":
+        return dict(calls=1, seconds=cfg["role"]["seconds"] + 30, tokens=cfg["role"]["tokens"])
+    calls = len(cfg["tasks"][split]) * (2 if split == "evolve" else 6)
+    return dict(calls=calls, seconds=calls * (cfg["policy"]["seconds"] + 60) + 60,
+                tokens=calls * cfg["policy"]["tokens"])
+
+
+def opt04_protocol(spec, models):
+    """Include the complete decision and operation bounds in the approval digest."""
+    preview = ("python tool/improve.py --repo . --scope hub --name opt-04 optimize "
+               "--config eval/model-overlays/opt-04/campaign.json")
+    commands = ["python tool/eval_inputs.py",
+                *(f"python tool/eval/model_overlay_{recipe}.py"
+                  for recipe in ("inputs", "validation", "opt02", "opt03", "opt04")),
+                "python tool/eval/model_overlay_ab.py reference --tasks eval/model-overlays/opt-04/manifest.json",
+                preview, preview + " --approve <approval>"]
+    cfg = {**models[0], "tasks": spec["tasks"]}
+    operations = {split: overlay_allocation(cfg, split, "evaluate") for split in spec["tasks"]}
+    operations["each_role"] = overlay_allocation(cfg, "evolve", "propose")
+    operations["policy"] = dict(calls=1, **cfg["policy"])
+    operations["each_stage_headroom"] = dict(calls=0, seconds=180, tokens=64000)
+    totals = {m["model"]: {k: sum(m[s][k] for s in spec["tasks"]) for k in spec["limits"]} for m in models}
+    selection = {k: spec[k] for k in ("delta", "beta0", "beta1", "w_score", "w_cost", "w_novelty", "guards")}
+    selection.update(reward="mean (1 + quality_B - quality_A) / 2", cost="mean actual B tokens",
+                     neutral="0.5 at mean A cost", order="admissible score descending, lower cost, earlier candidate")
+    return dict(commands=commands, operations=operations, totals=totals, selection=selection,
+                schedule="Serial Sol high then Terra medium per stage. Seed then two single proposals with at most "
+                         "one critique each. Measure every acceptance with fresh controls. Consume malformed and "
+                         "rejected rounds. One development replicate. Freeze both texts, commits and byte hashes "
+                         "before one reveal. Three confirmation replicates, AB on even task index plus replicate.",
+                charging="Full operation must fit. Each role has 30 extra controller seconds. Evaluations include "
+                         "60 grading seconds per turn plus 60 per evaluation including a 30 second controller margin. "
+                         "Charge setup, orchestration, elapsed time and reported usage including soft overruns.",
+                comparator="A empty, B frozen registered text. Fresh isolated tool-free CLI sessions.",
+                confirmation="24 ordered pairs per model, both arms with passes. Failure-inclusive tokens per pass. "
+                             "Quality requires lower 95% > 0, upper ratio <= 1.10 and P(delta > .03) >= .90. "
+                             "Efficiency requires lower 95% >= -.02, upper ratio < 1 and "
+                             "P(delta >= -.02 and ratio <= .85) >= .90. Veto pass^3 loss, B scope violations "
+                             "or paired remote stress loss. Quality ruled out at upper delta <= .03 or lower ratio "
+                             "> 1.10. Efficiency ruled out at upper delta < -.02 or lower ratio > .85. "
+                             "Both ruled out means no demonstrated improvement, otherwise unresolved means "
+                             "inconclusive. Missing evidence is incomplete. No other significance gate.",
+                stop="Stop both for changed pins, unknown usage, authentication, quota, load, cancellation, "
+                     "interruption, infrastructure, insufficient allocation or no selection. Charge actual costs "
+                     "including failures. No retry, transfer, resumption, substitution or post-reveal search.",
+                production="All ten stay enabled. Propose both exact frozen texts together only on two complete "
+                           "independent improvements. No automatic source changes.")
 
 
 def overlay_selection(result, cfg, incumbent):
@@ -1048,8 +1103,10 @@ class OverlayCampaign(Experiment):
             cfg["rounds"] = len(models) * spec["rounds"]
             if self.name in CONFIRMATIONS:
                 plan.update(rounds=spec["rounds"], hypotheses=spec["hypotheses"], dependencies=digest(files))
-            if self.name == OPT03:
+            if self.name in BOUNDED_FEEDBACK:
                 plan.update({k: spec[k] for k in ("feedback", "diagnostics", "exclusion_sha256")})
+            if self.name == OPT04:
+                plan.update(opt04_protocol(spec, models))
         return cfg, {**plan, "approval": digest(plan)}
 
     def reference_files(self, spec, contracts):
@@ -1179,7 +1236,7 @@ class OverlayCampaign(Experiment):
         self.save(state)
         classifications = {"quality-improvement", "efficiency-improvement", "regression",
                            "no-demonstrated-improvement", "inconclusive"}
-        if self.name == OPT03:
+        if self.name in BOUNDED_FEEDBACK:
             # All pairs can be observed yet an arm has no verified pass. Finish the other model.
             classifications.add("incomplete")
         for cfg in models:
@@ -1225,8 +1282,17 @@ class OverlayCampaign(Experiment):
         self.tick(state)
         spent = state["cohort"][cfg["model"]][split]
         spent["seconds"] = state["spent"]["seconds"] - spent["started"]
-        return {k: min(cfg[split][k] - spent[k], state["contract"]["limits"][k] - state["spent"][k])
+        left = {k: min(cfg[split][k] - spent[k], state["contract"]["limits"][k] - state["spent"][k])
                 for k in ("seconds", "tokens", "calls")}
+        if self.name == OPT04 and split == "evolve":
+            # Retire skipped allocations without reporting them as spending.
+            decisions = [item["decision"] for item in state["cohort"][cfg["model"]]["history"]]
+            skipped = {"evaluate": len(decisions) - decisions.count("measured"),
+                       "critic": decisions.count("malformed-proposal")}
+            for stage, count in skipped.items():
+                for key, amount in overlay_allocation(cfg, split, stage).items():
+                    left[key] -= count * amount
+        return left
 
     def reserve(self, state, cfg, split, stage):
         if self.name == VALIDATION and (split != "held_out" or stage != "evaluate" or not state["held_out"]):
@@ -1235,13 +1301,8 @@ class OverlayCampaign(Experiment):
                                        or split == "held_out" and stage != "evaluate"):
             raise Refused("Only paired confirmation is allowed after reveal")
         remaining = self.remaining(state, cfg, split)
-        if stage == "evaluate":
-            calls = len(cfg["tasks"][split]) * (2 if split == "evolve" else 6)
-            seconds = calls * (cfg["policy"]["seconds"] + 60) + 60
-            cap = {"calls": calls, "tokens": calls * cfg["policy"]["tokens"]}
-        else:
-            seconds = cfg["role"]["seconds"] + 30
-            cap = cfg["caps"][stage]
+        cap = overlay_allocation(cfg, split, stage)
+        seconds = cap.pop("seconds")
         if remaining["seconds"] < seconds or any(remaining[k] < cap[k] for k in cap):
             raise Refused("Insufficient reserved allowance for the next operation")
         return cap, seconds, remaining["tokens"]
@@ -1297,7 +1358,7 @@ class OverlayCampaign(Experiment):
     def proposal(self, state, cfg, entry, label, current):
         history = entry["history"]
         request = {"current": current}
-        if self.name == OPT03:
+        if self.name in BOUNDED_FEEDBACK:
             request["history"] = [development_feedback(item, cfg["feedback"]) for item in history]
             request["focus"] = cfg["hypotheses"][cfg["model"]][len(history) - 1]
         else:
@@ -1306,19 +1367,19 @@ class OverlayCampaign(Experiment):
             if self.name == SUCCESSOR:
                 request["focus"] = cfg["hypotheses"][len(history) - 1]
         result = self.invoke_overlay(state, cfg, label, "propose", request)
-        if not overlay_edit(result, current, plain=self.name == OPT03):
-            if self.name == OPT03:
+        if not overlay_edit(result, current, plain=self.name in BOUNDED_FEEDBACK):
+            if self.name in BOUNDED_FEEDBACK:
                 return None, {"decision": "malformed-proposal"}
             return None, {"reason": "malformed, unchanged or specialized proposal"}
         text = result["text"].strip().replace("\r\n", "\n") + "\n"
         change = {"hypothesis": result["hypothesis"], "text": text}
         review_request = {"current": current, **change}
-        if self.name == OPT03:
+        if self.name in BOUNDED_FEEDBACK:
             review_request["concerns"] = cfg["feedback"]["concerns"]
         review = self.invoke_overlay(state, cfg, label, "critic", review_request)
         reasons = review.get("reasons")
         record = {"hypothesis": change["hypothesis"], "digest": digest(text)}
-        if self.name == OPT03:
+        if self.name in BOUNDED_FEEDBACK:
             decision = critique(review, cfg["feedback"]["concerns"])
             if decision != "accepted":
                 return None, dict(record, decision=decision, concerns=reasons if decision == "rejected" else [])
@@ -1352,7 +1413,7 @@ class OverlayCampaign(Experiment):
                     record["sha256"] = hashlib.sha256(text.encode("utf-8")).hexdigest()
                 result = self.paired(state, cfg, "evolve", label, text)
                 record.update(overlay_selection(result, cfg, entry["selected"]))
-                if self.name == OPT03:
+                if self.name in BOUNDED_FEEDBACK:
                     record["decision"] = "measured"
                 if record["eligible"]:
                     current = text

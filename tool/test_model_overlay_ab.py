@@ -521,11 +521,110 @@ def test_opt03_frozen_recipe_and_strict_confirmation(opt03_inputs, successor_inp
     assert ab.analysis(rows, cfg)["classification"] == "incomplete"
 
 
-@pytest.mark.parametrize("fault", ["", "quota", "host", "absent", "unknown_usage", "tie"])
+def test_opt04_reconstructs_the_reviewed_prefix_and_published_seeds(opt04_inputs, monkeypatch, tmp_path):
+    assert ab.improvement.file_hash(ab.OPT04_PLAN.with_name("campaign.json")) == ab.opt04.CAMPAIGN
+    plan = json.loads(ab.OPT04_PLAN.read_bytes())
+    splits = ab.opt04_manifest(ab.OPT04_PLAN)
+    assert [t["id"] for t in splits["evolve"]] == [
+        "pr494", "pr140", "pr655", "pr188", "pr637", "pr105", "pr378", "pr185"]
+    assert [t["id"] for t in splits["held_out"]] == [
+        "pr102", "pr118", "pr48", "pr68", "pr602", "pr227", "pr664", "pr177"]
+    assert [t["stratum"] for t in splits["held_out"]] == [
+        name for name in ("over-verification", "multi-file", "narrow-scope", "remote-state") for _ in range(2)]
+    assert len(plan["excluded_prs"]) == 191
+    assert ab.opt03.inventory_hash(plan["excluded_prs"]) == "b6c29e82bba297e80f527602e4b88c778e1b8c28f819785b32aaf04ab7a3a7c8"
+    assert [len(v) for v in plan["exclusion_sources"].values()] == [147, 8, 1, 31, 4]
+    cases = plan["considered"]
+    assert [c["pr"] for c in cases] == [
+        58, 102, 664, 602, 89, 48, 227, 261, 177, 390, 77, 442, 431, 68, 81, 417, 100, 612, 281, 109, 184, 339, 580, 118]
+    assert [c["rank"] for c in cases] == sorted(hashlib.sha256(f"opt-04/{c['commit']}".encode()).hexdigest()
+                                                for c in cases)
+    assert [c["pr"] for c in cases if "excluded" not in c] == [102, 664, 602, 48, 227, 177, 68, 118]
+    with pytest.raises(ValueError, match="exposure.*102"):
+        ab.opt04.manifest(ab.ROOT, [102])
+    with pytest.raises(ValueError, match="opt-04"):
+        ab.opt04_manifest(ab.OPT03_PLAN)
+    monkeypatch.setattr(agent.model_profiles, "DIRECTORY", tmp_path)
+    for profile in opt04_inputs:
+        (tmp_path / f"{profile}.md").write_bytes(b"different shipping text")
+    config = ab.opt04.campaign(ab.ROOT, plan, ab.opt04.MANIFEST)
+    assert ab.validation.encoded(config) == ab.OPT04_PLAN.with_name("campaign.json").read_bytes()
+    for m in config["models"]:
+        effort, profile, commit, sha = ab.validation.CANDIDATES[m["model"]]
+        assert (m["effort"], m["profile_id"], m["seed_commit"], m["seed_sha256"]) == (effort, profile, commit, sha)
+        assert hashlib.sha256(opt04_inputs[profile]).hexdigest() == sha
+
+
+def test_opt04_requires_every_ordered_pair_and_two_successful_arms(opt04_inputs, final_rows):
+    held = ab.opt04_manifest(ab.OPT04_PLAN)["held_out"]
+    cfg = dict(experiment="opt-04")
+    rows = [dict(final_rows[0], id=t["id"], stratum=t["stratum"], arm=arm, rep=rep,
+                 tokens=100 if arm == "A" else 80, checks=[True, True]) for t, rep, arm in ab.schedule(held)]
+    assert [r["arm"] for r in rows] == list("ABBA" * 4 + "BAAB" * 4 + "ABBA" * 4)
+    for invalid in (rows[:-1], rows[::-1], rows + rows[:2], [rows[1], *rows[1:]],
+                    [dict(rows[0], id="pr494"), *rows[1:]], [dict(rows[0], tokens=None), *rows[1:]],
+                    [dict(rows[0], critical=None), *rows[1:]], [dict(rows[0], infra="host"), *rows[1:]]):
+        assert ab.analysis(invalid, cfg)["classification"] == "incomplete"
+    for row in rows:
+        if row["arm"] == "A":
+            row["checks"][0] = not row["rep"]
+    assert ab.analysis(rows, cfg)["classification"] == "quality-improvement"
+    rows[-2]["checks"][1] = False
+    assert ab.analysis(rows, cfg)["regressions"] == ["remote-state"]
+    report = ab.analysis([dict(r, checks=[False, False]) if r["arm"] == "B" else r for r in rows], cfg)
+    assert report["classification"] == "incomplete" and "remote-state" in report["regressions"]
+
+
+def test_opt04_only_issues_a_receipt_for_three_separated_revisions(opt04_inputs, tmp_path, monkeypatch):
+    seen = []
+    patch = {"allowed.py": b"restricted"}
+    monkeypatch.setattr(ab, "OPT04_RESULTS", tmp_path)
+    monkeypatch.setattr(ab, "opt04_inputs", lambda: {"manifest": ab.opt04.MANIFEST})
+    monkeypatch.setattr(ab, "reference_patch", lambda task: patch)
+
+    def grade(task, revision, log, edits):
+        label = log.stem.split("-")[-1]
+        assert revision == task["merge_commit" if label == "merge" else "merge_base"]
+        assert edits is (patch if label == "excerpts" else None)
+        assert task["hidden"]["sha256"] != task["stress"]["sha256"]
+        seen.append((task["id"], label))
+        log.write_bytes(b"synthetic")
+        return [label != "parent", label != "parent" and not (fail and label == "excerpts")]
+
+    monkeypatch.setattr(ab, "grade", grade)
+    receipt = tmp_path / "reference/verified.json"
+    fail = True
+    with pytest.raises(ValueError, match="pr494 excerpts"):
+        ab.opt04_reference(ab.OPT04_PLAN)
+    assert not receipt.exists()
+    fail = False
+    seen.clear()
+    ab.opt04_reference(ab.OPT04_PLAN)
+    assert seen == [(t["id"], label) for t in json.loads(ab.OPT04_PLAN.read_bytes())["tasks"]
+                    for label in ("parent", "merge", "excerpts")]
+    assert json.loads(receipt.read_bytes()) == ab.opt04_inputs()
+    (tmp_path / "campaign").mkdir()
+    with pytest.raises(ValueError, match="Preserve"):
+        ab.opt04_reference(ab.OPT04_PLAN)
+
+
+policy_cases = pytest.mark.parametrize("fault", ["", "quota", "host", "absent", "unknown_usage", "tie"])
+
+
+@policy_cases
 def test_opt03_policy_ledger_and_development_feedback(tmp_path, monkeypatch, fault):
+    check_policy_ledger(tmp_path, monkeypatch, fault, "opt-03")
+
+
+@policy_cases
+def test_opt04_policy_ledger_and_development_feedback(tmp_path, monkeypatch, fault):
+    check_policy_ledger(tmp_path, monkeypatch, fault, "opt-04")
+
+
+def check_policy_ledger(tmp_path, monkeypatch, fault, domain):
     model = "codex:gpt-6.2-sol"
     treatment = agent.model_profiles.Treatment(agent.model_profiles.resolve(model).id, "Frozen guidance")
-    cfg = dict(config(), experiment="opt-03", split="evolve", model=model, effort="high", calls=2,
+    cfg = dict(config(), experiment=domain, split="evolve", model=model, effort="high", calls=2,
                treatment=treatment, overlay=ab.improvement.digest(treatment.instructions(model)))
     task = {"id": "development", "stratum": "narrow-scope", "merge_base": "parent"}
     monkeypatch.setattr(ab, "snapshot", lambda *_: ({"x.py": "x = 1"}, {"sources": {"x.py": "x = 1"}}))

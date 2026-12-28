@@ -237,10 +237,85 @@ python tool/improve.py --repo . --scope hub --name opt-03 optimize --config eval
 ## Successor design decision
 
 The owner approved the [opt-04 design](model-overlay-successor-proposal.md)
-for offline implementation pending a revised specification. Spending
-requires a separate decision on the completed exact preview. No calls
-have been made. D20 remains unmet. The [production profiles](#production-profiles)
+at `53232ddba2352e1fb85e4c969b41ae184c35f9fb` for offline implementation.
+Revision 11 incorporates that decision. Spending requires separate approval
+of the completed exact preview. The [production profiles](#production-profiles)
 and all closed results remain unchanged.
+
+## Opt-04 preregistration
+
+No calls or reservations have been made. D20 remains unmet. Opt-04 starts
+with the revision-7 Sol and Terra texts and fresh controls. The historical
+failures motivating the [round hypotheses](model-overlay-successor-proposal.md#fresh-development-on-exposed-cases)
+are exposed. No prior observations, approvals or balances carry over.
+
+Develop Sol high then Terra medium on pr494, pr140, pr655, pr188, pr637,
+pr105, pr378 and pr185. Measure the seed and each approved candidate with
+one new pair per task. Consume two proposal rounds per model. Both exact
+selections must freeze before reveal. Confirm Sol then Terra on pr102,
+pr118, pr48, pr68, pr602, pr227, pr664 and pr177 in that order, three
+replicates each. Use AB when task index plus replicate is even, BA otherwise.
+The [selection, stop and measurement rules](model-overlay-successor-proposal.md#proposed-serial-protocol)
+apply independently to each model. Only two complete D19 improvements
+permit a joint source update. Tool-free replay cannot establish reduced
+interactive verification. The other eight profiles remain unmeasured here.
+
+### Offline reproduction
+
+Use provisioned local Git objects. The first five commands verified all
+79 inputs and reproduced all four historical manifest and configuration
+hash pairs without rerunning a closed reference check.
+
+```sh
+python tool/eval_inputs.py
+python tool/eval/model_overlay_inputs.py
+python tool/eval/model_overlay_validation.py
+python tool/eval/model_overlay_opt02.py
+python tool/eval/model_overlay_opt03.py
+python tool/eval/model_overlay_opt04.py
+python tool/eval/model_overlay_ab.py reference --tasks eval/model-overlays/opt-04/manifest.json
+python tool/improve.py --repo . --scope hub --name opt-04 optimize --config eval/model-overlays/opt-04/campaign.json
+```
+
+The independent recipe reconstructed the [approved ranked prefix](model-overlay-successor-proposal.md#ranking-and-provisional-sample).
+It verified 236 metadata matches, 191 exclusions and 118 remaining changes
+for 117 PRs. All 24 decisions match the proposal. The eight opt-03 cases
+remain set aside for trusted preparation without a confirmation reveal.
+The complete exclusion inventory hashes to
+`b6c29e82bba297e80f527602e4b88c778e1b8c28f819785b32aaf04ab7a3a7c8`.
+The original seed provenance and byte hashes remain as listed in the
+[shipping matrix](#production-profiles). Both seeds matched the blobs
+published at `36d082a793484e4f1d7c7d4d3e9dfc29ba75ff53`.
+
+The first reference check stopped at pr118. The fixture unpacked two
+fields from each three-field event in the scripted world. This prevented
+both assertions from running and produced no receipt. The original inputs
+and logs remain in `results/opt-04/preparation/pr118-event-shape/` under
+`eval/model-overlays/`. The corrected fixture reads the questions from
+the third field. The sample, probes' intended behavior and thresholds
+stayed fixed.
+
+On the corrected inputs all 16 parents failed both probes. All 16 merges
+and all 16 witnesses restricted to the supplied excerpts passed both.
+The evaluator recorded 48 checks and their log hashes. Trusted offline
+preparation inspected the cases and fixtures. No experimental session
+received them. The private audit matched the proposal's ordered prefix,
+source sets, test anchors and exclusion decisions. It found no further
+exposure in the available records.
+
+| Verified artifact | SHA-256 |
+| --- | --- |
+| Manifest | `111d8a7c3777143b2cd6dbae92ede75f910b1512432a5b017aca4f76c9f367f6` |
+| Campaign | `f350dac8baa8a850fee0a97668ddc9cc6daf77bf2e67283f7caad688d9f877ab` |
+| Reconstruction file map, controller digest | `c14aa48eb8f8688170597cbd3116fbaa7c4b6a6808ae9fbaa570f3908536b168` |
+| Private `preparation/audit.json` | `cc2a7e5f35e22f9fc6eb18da9dc4d11fe19b4e14fe52575f94c07065e9c20437` |
+| Private `reference/checks.json` | `8ec555fa475d9b17f916701863363e28e429aba8ac9e6bb22fb986738dc56dd2` |
+| Private `reference/verified.json` | `51d15e5473eaaffce681210882407b90599ee436cbafa9c9d7fef0183c10a20a` |
+
+The [independent limits](model-overlay-successor-proposal.md) total
+200 calls, 48,480 seconds and 6,528,000 tokens. The preview reserves
+nothing. Only separate approval of its digest permits a single invocation
+of the preview command with `--approve <approved-digest>` appended.
 
 ## Opt-02 results
 

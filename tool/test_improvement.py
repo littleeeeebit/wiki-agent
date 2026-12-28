@@ -498,8 +498,10 @@ def campaign_checkout(tmp_path, monkeypatch, domain, seeds):
     script.write_text("trusted", encoding="utf-8")
     for name in (*engine.RECONSTRUCTION, "tool/eval/model_overlay_validation.py", "tool/eval/model_overlay_opt02.py"):
         (repo / name).write_text("pinned", encoding="utf-8")
-    if domain == engine.OPT03:
+    if domain in engine.BOUNDED_FEEDBACK:
         (repo / "tool/eval/model_overlay_opt03.py").write_text("pinned", encoding="utf-8")
+    if domain == engine.OPT04:
+        (repo / "tool/eval/model_overlay_opt04.py").write_text("pinned", encoding="utf-8")
     for model in config["models"]:
         name = f"tool/prompts/models/{model['profile_id']}.md"
         (repo / name).parent.mkdir(parents=True, exist_ok=True)
@@ -564,6 +566,30 @@ def opt03_campaign(tmp_path, monkeypatch, opt03_inputs):
     return campaign
 
 
+@pytest.fixture
+def opt04_campaign(tmp_path, monkeypatch, opt04_inputs):
+    campaign = mock_optimization(tmp_path, monkeypatch, engine.OPT04, opt04_inputs)
+    run = campaign[0]
+    save = run.save
+
+    def checkpoint(state):
+        if state["held_out"] and not (previous := run.read())["held_out"]:
+            assert len(previous["rounds"]) == 4 and len(previous["frozen_files"]) == 2
+            for path, pin in previous["frozen_files"].items():
+                frozen = json.loads(Path(path).read_bytes())
+                selected = previous["cohort"][frozen["model"]]["selected"]
+                name = f"tool/prompts/models/{frozen['profile_id']}.md"
+                root = run.repo if selected["label"] == "seed" else Path(path).parent / selected["label"] / "source"
+                assert engine.file_hash(Path(path)) == pin
+                assert frozen["commit"] == selected["commit"] and len(frozen["commit"]) == 40
+                data = engine.local_git(root, "show", selected["commit"] + ":" + name)
+                assert data == frozen["text"].encode() and hashlib.sha256(data).hexdigest() == selected["sha256"]
+        save(state)
+
+    monkeypatch.setattr(run, "save", checkpoint)
+    return campaign
+
+
 def assert_reserved(state, config, req, seconds):
     for model in config["models"]:
         assert state["cohort"][model["model"]]["reserved"] == {s: model[s] for s in config["tasks"]}
@@ -578,7 +604,11 @@ def assert_reserved(state, config, req, seconds):
 def mock_optimization(tmp_path, monkeypatch, domain, seeds):
     run, source, config, receipt = campaign_checkout(tmp_path, monkeypatch, domain, seeds)
     current = domain in engine.CONFIRMATIONS
-    if domain == engine.OPT03:
+    if domain == engine.OPT04:
+        monkeypatch.setattr(paired, "OPT04_PLAN", source.with_name("manifest.json"))
+        monkeypatch.setattr(paired, "OPT04_RESULTS", run.outputs.parent)
+        monkeypatch.setattr(paired, "opt04_inputs", lambda: receipt)
+    elif domain == engine.OPT03:
         monkeypatch.setattr(paired, "OPT03_PLAN", source.with_name("manifest.json"))
         monkeypatch.setattr(paired, "OPT03_RESULTS", run.outputs.parent)
         monkeypatch.setattr(paired, "opt03_inputs", lambda: receipt)
@@ -604,8 +634,9 @@ def mock_optimization(tmp_path, monkeypatch, domain, seeds):
         tokens = 80 if cheaper else 100
         if mode == "uncertain" and final and arm == "B":
             tokens = 70 if task["stratum"] in ("remote-state", "narrow-scope") else 110
-        extra = {"submission": "no-applicable-edit" if bad else "pass"} if domain == engine.OPT03 else {}
-        return dict(checks=[not (mode == "bad_seed" and seed and arm == "A"), True],
+        extra = {"submission": "no-applicable-edit" if bad else "pass"} if domain in engine.BOUNDED_FEEDBACK else {}
+        stress_loss = final and mode == "stress_loss" and arm == "B" and label.endswith("-0-B")
+        return dict(checks=[not (mode == "bad_seed" and seed and arm == "A"), not stress_loss],
                     critical=bad, tokens=tokens, **extra,
                     false_done_flag=False, elapsed_ms=1, tool_calls=0, redundant_verify_ratio=0,
                     out_of_scope_churn=int(bad), infra="")
@@ -644,8 +675,9 @@ def mock_optimization(tmp_path, monkeypatch, domain, seeds):
             assert argv[-1] == (req["effort"] or "default")
             assert req["limits"]["calls"] == 1
             if stage == "propose":
-                if domain == engine.OPT03:
+                if domain in engine.BOUNDED_FEEDBACK:
                     assert req["focus"] == config["hypotheses"][model][len(req["history"]) - 1]
+                    assert len(req["history"]) == int(folder.parent.name[-1])
                     assert "private critique" not in str(req) and "reason" not in str(req["history"])
                     assert "pairs" in req["history"][0] and len(req["history"][0]["pairs"]) == 8
                 elif current:
@@ -655,7 +687,7 @@ def mock_optimization(tmp_path, monkeypatch, domain, seeds):
                     result = {}
             else:
                 result = {"verdict": "reject" if modes.get(model) == "reject" else "accept", "reasons": []}
-                if domain == engine.OPT03 and modes.get(model) == "reject":
+                if domain in engine.BOUNDED_FEEDBACK and modes.get(model) == "reject":
                     result["reasons"] = ["protocol"]
                 if modes.get(model) == "malformed":
                     result = {"verdict": "reject", "reasons": ["private critique"]}
@@ -1073,3 +1105,109 @@ def test_opt03_terminal_outcomes_preserve_both_prompts(opt03_campaign, opt03_inp
         assert (run.repo / f"tool/prompts/models/{profile}.md").read_bytes() == seed
     with pytest.raises(Refused, match="cannot be replayed"):
         run.optimize(source, approval)
+
+
+def test_opt04_preview_and_single_joint_handoff(opt04_campaign, opt04_inputs):
+    run, source, calls, modes, models = opt04_campaign
+    plan = run.optimize(source, None)
+    assert plan["approval"] == engine.digest({k: v for k, v in plan.items() if k != "approval"})
+    assert plan["campaign"] == paired.opt04.CAMPAIGN and plan["manifest"] == paired.opt04.MANIFEST
+    assert plan["hypotheses"] == paired.opt04.FOCUS and plan["rounds"] == 2
+    assert plan["feedback"] == paired.opt04.FEEDBACK and plan["diagnostics"] == paired.opt04.DIAGNOSTICS
+    assert plan["exclusion_sha256"] == paired.opt04.EXCLUSIONS
+    assert plan["operations"] == {
+        "evolve": dict(calls=16, tokens=512000, seconds=3900),
+        "held_out": dict(calls=48, tokens=1536000, seconds=11580),
+        "each_role": dict(calls=1, tokens=16000, seconds=150),
+        "policy": dict(calls=1, tokens=32000, seconds=180),
+        "each_stage_headroom": dict(calls=0, tokens=64000, seconds=180)}
+    assert plan["totals"] == dict.fromkeys(models, dict(calls=100, tokens=3264000, seconds=24240))
+    assert plan["limits"] == dict(calls=200, tokens=6528000, seconds=48480)
+    assert [m["effort"] for m in plan["models"]] == ["high", "medium"]
+    for model in plan["models"]:
+        assert model["evolve"] == dict(calls=52, seconds=12480, tokens=1664000)
+        assert model["held_out"] == dict(calls=48, seconds=11760, tokens=1600000)
+    with pytest.raises(Refused, match="approval"):
+        run.optimize(source, "d5f1563bd400020e22ad83f53a042e1352feda934b8d0a6821852b5b91766a38")
+    with pytest.raises(Refused, match="frozen"):
+        run.optimize(source.parent.parent / "opt-03/campaign.json", plan["approval"])
+    assert not calls and not run.root.exists() and not run.outputs.exists()
+    modes[models[0]] = "bad_seed"
+    result = run.optimize(source, plan["approval"])
+    assert [m for m, _, _ in calls] == [models[0]] * 7 + [models[1]] * 7 + models
+    assert [m for m, _, label in calls if label == "final"] == models
+    assert result["measurements"] == dict.fromkeys(models, "efficiency-improvement")
+    assert result["spent"]["calls"] == 200 and result["spent"]["tokens"] == 8 * 9 + 2 * (40 * 180 + 8 * 200)
+    updates = run.handoff()["proposed_updates"]
+    assert set(updates) == {f"tool/prompts/models/{p}.md" for p in opt04_inputs}
+    for model, expected in zip(models, ("round-1", "seed"), strict=True):
+        profile = agent.model_profiles.resolve(model).id
+        path = f"tool/prompts/models/{profile}.md"
+        update = updates[path]
+        frozen = json.loads(Path(update["frozen"]).read_bytes())
+        assert update["label"] == expected
+        assert all(update[k] == frozen[k] for k in ("commit", "label", "sha256"))
+        assert (run.repo / path).read_bytes() == opt04_inputs[profile]
+    with pytest.raises(Refused, match="ends development"):
+        run.develop(run.read(), run.read()["contract"]["models"][0])
+    Path(update["frozen"]).write_bytes(b"substitution")
+    with pytest.raises(Refused, match="treatment changed"):
+        run.handoff()
+
+
+def test_opt04_consumes_skipped_evaluations_without_spending_or_transferring_them(opt04_campaign):
+    run, source, calls, modes, models = opt04_campaign
+    modes.update(zip(models, ("reject", "malformed")))
+    result = run.optimize(source, run.optimize(source, None)["approval"])
+    assert result["spent"]["calls"] == 2 * 16 + 7 + 2 * 48
+    assert result["spent"]["tokens"] == 7 * 9 + 2 * (8 + 24) * 180
+    assert [s for _, s, label in calls if label.startswith("round")] == ["propose"] + ["propose", "critic"] * 3
+    state = run.read()
+    sol, terra = [state["cohort"][m]["history"] for m in models]
+    assert [i["decision"] for i in sol] == ["measured", "malformed-proposal", "rejected"]
+    assert [i["decision"] for i in terra] == ["measured", "malformed-critique", "malformed-critique"]
+    assert "private critique" not in str(terra)
+    assert engine.development_feedback(sol[-1], paired.opt04.FEEDBACK)["concerns"] == ["protocol"]
+    for cfg in state["contract"]["models"]:
+        assert run.remaining(state, cfg, "evolve")["calls"] == 0
+
+
+@pytest.mark.parametrize("mode", ["none", "uncertain", "regress", "stress_loss", "role_fault", "host", "final_host"])
+def test_opt04_unfinished_objective_never_restarts_or_updates_one_model(opt04_campaign, opt04_inputs, mode):
+    run, source, calls, modes, models = opt04_campaign
+    modes[models[0]] = mode
+    approval = run.optimize(source, None)["approval"]
+    observed = {"uncertain": "inconclusive", "regress": "incomplete", "stress_loss": "regression"}
+    if mode in observed:
+        result = run.optimize(source, approval)
+        assert result["measurements"] == dict(zip(models, (observed[mode], "efficiency-improvement")))
+    else:
+        with pytest.raises(Refused, match="No admissible" if mode == "none" else "host"):
+            run.optimize(source, approval)
+    state = run.read()
+    assert state["handoff"] is None and state["active"] is None
+    if mode == "none":
+        assert not state["held_out"] and not any(label == "final" for _, _, label in calls)
+    elif mode not in observed:
+        assert state["spent"]["unknown"] and state["operation"]["model"] == models[0]
+        assert state["spent"]["calls"] == {"host": 1, "role_fault": 17, "final_host": 106}[mode]
+        assert "held_out" not in state["cohort"][models[1]]
+    for profile, seed in opt04_inputs.items():
+        assert (run.repo / f"tool/prompts/models/{profile}.md").read_bytes() == seed
+    with pytest.raises(Refused, match="cannot be replayed"):
+        run.optimize(source, approval)
+
+
+def test_opt04_full_operation_must_fit_before_any_call(opt04_campaign, monkeypatch):
+    run, source, calls, _, models = opt04_campaign
+    reserve = run.reserve
+
+    def short(state, cfg, split, stage):
+        assert all("reserved" in state["cohort"][model] for model in models)
+        state["cohort"][models[0]][split]["tokens"] = cfg[split]["tokens"] - 512000 + 1
+        return reserve(state, cfg, split, stage)
+
+    monkeypatch.setattr(run, "reserve", short)
+    with pytest.raises(Refused, match="Insufficient reserved"):
+        run.optimize(source, run.optimize(source, None)["approval"])
+    assert not calls and run.read()["stopped"] and run.read()["spent"]["calls"] == 0

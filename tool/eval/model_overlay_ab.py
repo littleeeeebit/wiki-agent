@@ -26,7 +26,7 @@ import improvement_replay  # noqa: E402
 from agent.astra_guard import ASTRA, guard  # noqa: E402
 from common.process import background_options  # noqa: E402
 from eval import agent_text_ablation as archive, model_overlay_validation as validation, small_sample_stats as stats  # noqa: E402
-from eval import model_overlay_opt02 as successor, model_overlay_opt03 as opt03  # noqa: E402
+from eval import model_overlay_opt02 as successor, model_overlay_opt03 as opt03, model_overlay_opt04 as opt04  # noqa: E402
 from eval.model_overlay_inputs import MANIFEST as OPT_PIN, excerpt, probe_hash  # noqa: E402
 from main import tracing  # noqa: E402
 
@@ -43,6 +43,8 @@ SUCCESSOR_PLAN = DIRECTORY / successor.NAME / "manifest.json"
 SUCCESSOR_RESULTS = DIRECTORY / "results" / successor.NAME
 OPT03_PLAN = DIRECTORY / opt03.NAME / "manifest.json"
 OPT03_RESULTS = DIRECTORY / "results" / opt03.NAME
+OPT04_PLAN = DIRECTORY / opt04.NAME / "manifest.json"
+OPT04_RESULTS = DIRECTORY / "results" / opt04.NAME
 PROBES = ("hidden", "stress")
 STRATA = {"over-verification", "multi-file", "narrow-scope", "remote-state"}
 PIN = "fbc1cc8064c8982b4bd19c0a9ac7bffed43b7e796bca8ef8842887f2d0d02db2"
@@ -86,6 +88,10 @@ def fixtures(task):
         code = probe.get("code", "")
         if probe_hash(original, name, code) != probe["sha256"]:
             raise ValueError(f"{task['id']} {key} changed")
+        if "helpers_before" in task:
+            original, marker, _ = original.partition(task["helpers_before"].encode())
+            if not marker:
+                raise ValueError(f"Missing scripted fixture boundary for {task['id']}")
         modules[path] = modules.get(path, original) + b"\n" + code.encode()
         nodes.append(path + "::" + name)
     return modules, nodes
@@ -288,7 +294,7 @@ def trial(task, arm, cfg, folder, label, deadline):
         left = min(cfg["turn_seconds"], deadline - time.monotonic())
         if left <= 0:
             raise TimeoutError("Time allowance exhausted")
-        observed = cfg.get("experiment") == opt03.NAME
+        observed = cfg.get("experiment") in improvement.BOUNDED_FEEDBACK
         text, row = host(payload, cfg["model"], cfg["effort"], arm, left, cfg.get("treatment"), observed)
     if row["infra"]:
         return row
@@ -378,8 +384,9 @@ def complete_schedule(rows, tasks, reps):
 
 
 def confirmation_complete(experiment, rows):
-    if experiment == opt03.NAME:
-        tasks = opt03_manifest(OPT03_PLAN)["held_out"]
+    if experiment in improvement.BOUNDED_FEEDBACK:
+        splits = opt04_manifest(OPT04_PLAN) if experiment == opt04.NAME else opt03_manifest(OPT03_PLAN)
+        tasks = splits["held_out"]
         if any(type(r.get("critical")) is not bool or type(r.get("rep")) is not int for r in rows):
             return False
     elif experiment == successor.NAME:
@@ -403,7 +410,7 @@ def analysis(rows, cfg):
     if validating:
         report["regressions"] = regressions(report)
         report["classification"] = "regression" if report["regressions"] else improvement_path(report, .90, 1.10)
-        if experiment == opt03.NAME and not all(arm["passes"] for arm in report["arms"].values()):
+        if experiment in improvement.BOUNDED_FEEDBACK and not all(arm["passes"] for arm in report["arms"].values()):
             report["classification"] = "incomplete"
     elif cfg.get("experiment") == "opt-01":
         expected = {task["id"] for task in opt_manifest(OPT_PLAN)["held_out"]}
@@ -534,6 +541,15 @@ def opt03_manifest(path):
     return splits
 
 
+def opt04_manifest(path):
+    splits = optimization_manifest(path, OPT04_PLAN, opt04, 2)
+    if ([t["id"] for t in splits["evolve"]] != opt04.DEVELOPMENT or
+            [t["id"] for t in splits["held_out"]] != [f"pr{n}" for n in opt04.CONFIRMATION] or
+            [t["stratum"] for t in splits["held_out"]] != [s for s in opt04.STRATA for _ in range(2)]):
+        raise ValueError("Unexpected opt-04 order")
+    return splits
+
+
 def optimization_manifest(path, expected, recipe, per_stratum):
     if path.resolve() != expected or improvement.file_hash(path) != recipe.MANIFEST:
         raise ValueError(f"Unexpected {recipe.NAME} manifest")
@@ -603,6 +619,10 @@ def opt03_inputs():
     return paired_inputs(OPT03_PLAN, opt03)
 
 
+def opt04_inputs():
+    return paired_inputs(OPT04_PLAN, opt04)
+
+
 def paired_inputs(plan, recipe):
     source = plan.with_name("campaign.json")
     if improvement.file_hash(source) != recipe.CAMPAIGN:
@@ -616,24 +636,28 @@ def paired_inputs(plan, recipe):
                 p for model in validation.CANDIDATES for p in binaries(model))}}
 
 
-def opt03_reference(path):
-    splits = opt03_manifest(path)
+def opt04_reference(path):
+    splits = opt04_manifest(path)
     tasks = splits["evolve"] + splits["held_out"]
-    folder = OPT03_RESULTS / "reference"
-    if folder.resolve() != folder or (OPT03_RESULTS / "campaign").exists():
-        raise ValueError("Preserve opt-03 evidence")
+    folder = OPT04_RESULTS / "reference"
+    if folder.resolve() != folder or (OPT04_RESULTS / "campaign").exists():
+        raise ValueError("Preserve opt-04 evidence")
     folder.mkdir(parents=True, exist_ok=True)
     receipt = folder / "verified.json"
-    inputs = opt03_inputs()
+    inputs = opt04_inputs()
+    observations = {}
     for task in tasks:
         edits = reference_patch(task)
         for label, revision, patch in (("parent", "merge_base", None), ("merge", "merge_commit", None),
                                        ("excerpts", "merge_base", edits)):
-            checks = grade(task, task[revision], folder / f"{task['id']}-{label}.log", patch)
+            log = folder / f"{task['id']}-{label}.log"
+            checks = grade(task, task[revision], log, patch)
+            observations[log.name] = dict(checks=checks, sha256=improvement.file_hash(log))
+            improvement.atomic(folder / "checks.json", observations)
             print(task["id"], label, checks, flush=True)
             if checks != [label != "parent"] * 2:
                 raise ValueError(f"Reference separation failed for {task['id']} {label}")
-    if inputs != opt03_inputs() or opt03_manifest(path) != splits:
+    if inputs != opt04_inputs() or opt04_manifest(path) != splits:
         raise ValueError("Frozen inputs changed")
     improvement.atomic(receipt, inputs)
     print(len(tasks), "parents, merges and restricted patches verified on both probes")
@@ -674,7 +698,9 @@ def paired_domain(path, request):
         return opt_manifest(path)[request["split"]], OPT_RESULTS, opt_inputs
     if request["domain"] in improvement.CONFIRMATIONS:
         split = request["split"]
-        if request["domain"] == opt03.NAME:
+        if request["domain"] == opt04.NAME:
+            tasks, results, inputs = opt04_manifest(path)[split], OPT04_RESULTS, opt04_inputs
+        elif request["domain"] == opt03.NAME:
             tasks, results, inputs = opt03_manifest(path)[split], OPT03_RESULTS, opt03_inputs
         else:
             tasks, results, inputs = successor_manifest(path)[split], SUCCESSOR_RESULTS, successor_inputs
@@ -762,10 +788,10 @@ def main():
     if archive.git("ls-files", "--", "eval/model-overlays/results"):
         raise ValueError("Results must be untracked local files")
     if args.mode == "reference" and args.tasks:
-        archive.git("check-ignore", (OPT03_RESULTS / "ledger.jsonl").relative_to(ROOT).as_posix())
-        opt03_reference(args.tasks)
+        archive.git("check-ignore", (OPT04_RESULTS / "ledger.jsonl").relative_to(ROOT).as_posix())
+        opt04_reference(args.tasks)
         return
-    raise ValueError("Historical comparisons are closed. Use tool/improve.py optimize for opt-03.")
+    raise ValueError("Historical comparisons are closed. Use tool/improve.py optimize for opt-04.")
 
 
 if __name__ == "__main__":

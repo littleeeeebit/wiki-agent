@@ -138,12 +138,27 @@ comparator explicitly supplies an empty treatment for a registered model.
 The controller never edits production prompts. Revision 9 permitted a source
 update only for the two confirmed opt-03 selections together.
 
-Revision 10 authorizes only the [offline successor proposal](eval/model-overlay-successor-proposal.md).
-The owner must approve the design and a later specification must authorize
-implementation. Inference needs separate approval of the completed spending
-preview and its exact digest. All closed campaigns stay closed. D20 remains
-unmet until Sol and Terra each improve under D19 in a complete independent
-confirmation and both shipping texts match their frozen selections.
+### Independent opt-04 optimization and confirmation
+
+The owner approved the [opt-04 design](eval/model-overlay-successor-proposal.md)
+prepared under revision 10. Revision 11 authorizes offline implementation,
+reference checks, isolated tests and the [spending preview](eval/model-overlay-ab-comparison.md#opt-04-preregistration).
+Preview creates no checkpoint. Only separate approval of its exact digest
+allows the controller to reserve both stages for both models and start
+one serial run. Changed inputs before the start require a new preview and
+approval. All earlier campaigns stay closed.
+
+Develop Sol at high effort, then Terra at medium effort. Measure each seed
+and consume two single-proposal rounds on eight exposed tasks. Keep fresh
+feedback private to that model and charge fresh controls for every measured
+candidate. Verify both selections and freeze their source commits, texts
+and byte hashes before revealing the eight independent confirmation tasks.
+Confirm each model once in the same order with three paired replicates.
+The controller stops the cohort on infrastructure failure or unknown usage.
+No retries, allowance transfers, replacement tasks or further development
+are permitted. D20 remains unmet until both models independently satisfy
+D19 in complete real confirmation and their production texts jointly match
+the frozen selections. The other eight profiles gain no improvement claim.
 
 ### Closed opt-03 optimization and confirmation
 

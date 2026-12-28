@@ -91,11 +91,23 @@ def test_overlay_roles_use_one_ordinary_turn_with_closed_inputs(tmp_path, monkey
         assert result.get("verdict") == "accept" or result.get("text") == "Body"
 
 
-@pytest.mark.parametrize("order,kind,known,before", [
+signal_cases = pytest.mark.parametrize("order,kind,known,before", [
     ("timer", "error", False, True), ("terminal", "done", True, False),
     ("none", "error", True, False), ("tie", "done", False, None), ("timer", "absent", False, None),
 ])
+
+
+@signal_cases
 def test_opt03_role_observes_only_bounded_signals(monkeypatch, order, kind, known, before):
+    check_role_signals(monkeypatch, order, kind, known, before, "opt-03")
+
+
+@signal_cases
+def test_opt04_role_observes_only_bounded_signals(monkeypatch, order, kind, known, before):
+    check_role_signals(monkeypatch, order, kind, known, before, "opt-04")
+
+
+def check_role_signals(monkeypatch, order, kind, known, before, domain):
     callbacks, stopped = [], []
     marks = iter([10, 10 if order == "tie" else 20])
 
@@ -129,7 +141,7 @@ def test_opt03_role_observes_only_bounded_signals(monkeypatch, order, kind, know
     monkeypatch.setattr(improvement_host.time, "monotonic_ns", lambda: next(marks))
     monkeypatch.setattr(agent.ChatSession, "say", say)
     monkeypatch.setattr(agent.ChatSession, "stop", lambda chat, halt: stopped.append(halt.is_set()))
-    request = dict(stage="critic", model=model, effort="high", profile="cli", domain="opt-03",
+    request = dict(stage="critic", model=model, effort="high", profile="cli", domain=domain,
                    limits=dict(seconds=120, calls=1, tokens=16000), soft_cap=True, current="Seed",
                    history=[secret], hypothesis="Why", text="Body", concerns=["scope", "protocol"])
     result = improvement_host.run(request, model, "high", "cli")

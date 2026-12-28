@@ -244,7 +244,9 @@ def overlay_answer(text, proposing):
 def role_prompt(request, proposing):
     fields = ("current", "history") if proposing else ("current", "hypothesis", "text")
     system = OVERLAY_PROPOSAL if proposing else OVERLAY_CRITIC
-    if request["domain"] == improvement.OPT03 and not proposing:
+    if request["domain"] == improvement.OPT04:
+        system += " Keep the guidance general, without fixtures, task details or a mandatory patch procedure."
+    if request["domain"] in improvement.BOUNDED_FEEDBACK and not proposing:
         system += (" Use an empty reasons list on acceptance. On rejection include one or more distinct "
                    "reasons from this exact vocabulary only: " + ", ".join(request["concerns"]) + ".")
     if proposing and request["domain"] in improvement.CONFIRMATIONS:
@@ -256,7 +258,7 @@ def overlay_role(request, model, effort):
     if request["model"] != model or request["effort"] != effort or request["limits"]["calls"] != 1:
         raise ValueError("Unpinned overlay role")
     proposing = request["stage"] == "propose"
-    observed = request["domain"] == improvement.OPT03
+    observed = request["domain"] in improvement.BOUNDED_FEEDBACK
     system, payload = role_prompt(request, proposing)
     check_model(model)
     with tempfile.TemporaryDirectory() as folder:

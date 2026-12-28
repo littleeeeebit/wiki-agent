@@ -19,6 +19,7 @@ if (here := str(Path(__file__).resolve().parent)) not in sys.path:
 import eval_inputs  # noqa: E402
 from common import process, shell  # noqa: E402
 from eval import model_overlay_inputs, model_overlay_opt02, model_overlay_opt03, model_overlay_validation  # noqa: E402
+from eval import model_overlay_opt04  # noqa: E402
 
 # A test worker has no console of its own: every console child it started flashed a window on the owner's screen.
 process.hide_child_consoles()
@@ -148,6 +149,12 @@ def successor_inputs(validation_inputs):
 def opt03_inputs(validation_inputs):
     model_overlay_opt03.build()
     return validation_inputs
+
+
+@pytest.fixture(scope="session")
+def opt04_inputs(opt_inputs, successor_inputs, opt03_inputs):
+    model_overlay_opt04.build()
+    return opt03_inputs
 
 
 @pytest.fixture(scope="session")
