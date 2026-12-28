@@ -1,8 +1,109 @@
 # Model overlay comparison
 
+## Opt-01 results · stopped during Sol's final comparison
+
+All four overlays remain off. Development selected Sol's seed and Terra's
+second revision. Helium and Luna had no eligible candidate. The first
+final comparison stopped on a host fault with unknown usage. No model
+completed a final task with three pairs. The controller recorded the
+reveal and terminal stop and produced no rollout handoff.
+
+The owner approved one run at `9e771fde12083d4942c174eba6e6ec7f68372a7e`.
+The [registered execution command](#spending-plan-and-commands) ran once
+with `APPROVED_DIGEST` set to
+`7209da1bb8d80cf360f3753651e49aad28e5e2612be3abe4734df8d02d8d1168`.
+It exited with status 1. The allowance is closed.
+
+### Usage and coverage
+
+| Model and stage | Policy attempts | Role calls | Valid A / B | Pairs | Infra A / B | Known tokens | Seconds |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| Helium development | 16 | 4 | 8 / 8 | 8 | 0 / 0 | 564,592 | 1,199.478 |
+| Sol development | 16 | 4 | 8 / 8 | 8 | 0 / 0 | 267,912 | 1,151.736 |
+| Terra development | 24 | 4 | 12 / 12 | 12 | 0 / 0 | 283,554 | 588.384 |
+| Luna development | 16 | 4 | 8 / 8 | 8 | 0 / 0 | 225,915 | 474.452 |
+| Sol final | 7/24 | 0 | 3 / 3 | 3/12 | 0 / 1 | 98,216 | 613.108 |
+| Terra final | 0/24 | 0 | 0 / 0 | 0/12 | 0 / 0 | 0 | 0 |
+
+The checkpoint records 95 of 208 possible calls and 4,028.329 seconds
+including grading and orchestration. Usage was known for 94 calls. The
+1,440,189 tokens overall and Sol's 366,128 tokens across stages are lower
+bounds. Development spent 1,341,973 tokens across 72 policy turns
+(1,117,687 tokens) and 16 role turns (224,286 tokens). Luna's two proposals
+used 26,137 and 27,333 tokens, including 21,470 above their combined soft
+caps. No policy turn with known usage exceeded its soft cap.
+
+### Development trajectory
+
+Each measured candidate received a fresh ordinary control (A) and overlay
+(B) pair on each of the [four development tasks](#tasks-and-blinding).
+The 36 pairs cover nine evaluations of those same four tasks. Each arm has
+eight probes and four opportunities for a full pass (pass@1). Pass³ is unavailable
+with one repetition. Role costs are proposal / critic tokens. A dash means
+the operation did not run.
+
+| Model and candidate | Role tokens | Probes A / B | Full passes A / B | Policy tokens A / B | Selection score | Decision |
+| --- | ---: | ---: | ---: | ---: | ---: | --- |
+| Helium seed | — | 5 / 2 | 2 / 1 | 116,835 / 130,355 | 0.3125 | Below floor |
+| Helium round 1 | 19,430 / 15,575 | 2 / 2 | 1 / 1 | 117,683 / 122,143 | 0.5000 | Higher cost at equal quality |
+| Helium round 2 | 25,330 / 17,241 | — | — | — | — | Critic rejected |
+| Sol seed | — | 3 / 4 | 1 / 2 | 57,541 / 53,497 | 0.5625 | Selected |
+| Sol round 1 | 10,556 / 10,264 | — | — | — | — | Critic rejected |
+| Sol round 2 | 10,862 / 10,314 | 3 / 2 | 1 / 1 | 57,990 / 56,888 | 0.4375 | Below floor |
+| Terra seed | — | 3 / 3 | 1 / 1 | 41,440 / 41,400 | 0.5000 | Admitted, later replaced |
+| Terra round 1 | 8,955 / 8,518 | 3 / 3 | 1 / 1 | 41,218 / 41,583 | 0.5000 | Cost rose against seed |
+| Terra round 2 | 9,434 / 8,549 | 2 / 3 | 1 / 1 | 41,174 / 41,283 | 0.5625 | Selected |
+| Luna seed | — | 1 / 0 | 0 / 0 | 39,448 / 39,800 | 0.4375 | Below floor |
+| Luna round 1 | 26,137 / 7,901 | — | — | — | — | Critic rejected |
+| Luna round 2 | 27,333 / 7,887 | 2 / 0 | 1 / 0 | 38,940 / 38,469 | 0.3750 | Remote stress regression on #188 |
+
+Helium's first revision narrowed the reading and verification scope. The
+critic rejected its second because a fix could invalidate earlier checks.
+Sol's first proposal added a compulsory remote check. The critic rejected
+it, and the second proposal tied stopping to requested outcomes. Both Terra
+revisions targeted premature completion. Round 2 gained one probe on #140
+against its paired control, with the same number of full passes as the seed.
+Luna's first proposal broadened the edit and verification requirements.
+The critic rejected it. A narrower dependency check in round 2 lost the
+remote stress probe. Every accepted proposal was measured, including losses.
+
+The controller froze Sol's seed at the approved source commit and Terra's
+round 2 at candidate commit `b114e6d85d30968b4e434b844d37efc5ae95faad`.
+The recorded cohort digest was
+`ac82923f12e893cf5b624f43d88145d42f149043c64ee200ae2f3291fe9bd4f9`.
+Helium and Luna each ended with `no-candidate` and spent none of their final
+allowances. The stop occurred before Terra's final evaluation.
+
+### Sol final evidence and stop
+
+The first repetition produced three valid pairs. The following counts
+describe those pairs only. Each arm had two probes per task.
+
+| PR | Order | Probes A / B | Tokens A / B | False completion A / B |
+| --- | --- | ---: | ---: | ---: |
+| #493 | AB | 2 / 2 | 15,648 / 15,675 | 0 / 0 |
+| #510 | BA | 2 / 2 | 19,086 / 18,468 | 0 / 0 |
+| #500 | AB | 2 / 0 | 14,326 / 15,013 | 0 / 1 |
+
+Control passed 6/6 probes and solved 3/3 tasks on its first attempt using
+49,060 tokens. Treatment passed 4/6 probes and solved 2/3 on its first
+attempt using 49,156 known tokens.
+The next treatment, `pr469-0-B`, returned `host` after 180.047 seconds
+without usage or grades. The ledger establishes neither the underlying
+cause nor the cost of that turn. It is the sole infrastructure exclusion.
+The runner [stopped immediately](../self-improvement.md#native-cli-experiments).
+No retry, replacement, budget transfer or later model call occurred.
+
+Sol and Terra each completed 0/4 final tasks with three pairs. The incomplete
+comparison yields no pass³, confidence intervals, permutation, McNemar or
+Wilcoxon tests, Hodges–Lehmann ratios, BH-FDR q-values, ROPE probabilities
+or adoption verdicts. No development or prior experiment observations
+filled the missing pairs. Tool-free replay cannot measure changes in
+interactive verification behavior.
+
 ## Opt-01 preregistration
 
-The four experimental defaults remain off pending an owner-approved run.
+The following plan was frozen before the owner approved the run.
 The goal is to improve each model's guidance on four development tasks,
 freeze the best eligible text and measure its advantage over ordinary use
 on four unseen tasks. Only the final comparison can qualify a model for
@@ -44,8 +145,7 @@ The offline reference check produced 16 failing parent probes, 16 passing
 merge probes and 16 passing excerpt-only probes across the eight tasks.
 The local `opt-01/reference/verified.json` receipt under the results directory
 has SHA-256 `f539a7e647cbc3ba69a6225d9353ff9f86fbbc225b56b390d0b070f5f2f5896c`.
-These checks spent zero model turns. Development and final outcomes remain
-pending owner approval.
+These checks spent zero model turns.
 
 ### Tasks and blinding
 
