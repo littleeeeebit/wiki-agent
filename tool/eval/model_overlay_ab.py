@@ -33,6 +33,9 @@ EXPERIMENT = "fresh-02"
 DIRECTORY = ROOT / "eval/model-overlays"
 PLAN = DIRECTORY / EXPERIMENT / "manifest.json"
 RESULTS = DIRECTORY / "results" / EXPERIMENT
+OPT_PLAN = DIRECTORY / "opt-01/manifest.json"
+OPT_PIN = "19b226f387045b91a8ad58bd8db0c8a86b8eb310ee98a506f3f92aefb1a92ed6"
+OPT_RESULTS = DIRECTORY / "results/opt-01"
 PROBES = ("hidden", "stress")
 STRATA = {"over-verification", "multi-file", "narrow-scope", "remote-state"}
 PIN = "fbc1cc8064c8982b4bd19c0a9ac7bffed43b7e796bca8ef8842887f2d0d02db2"
@@ -44,8 +47,10 @@ APPROVED = {
     "codex:gpt-6-luna": ("medium", *CODEX_LIMITS),
 }
 OVERLAYS = {
-    "gemini4-deep": "4b9342b1c1f550927254803d478628414f4e93eeade6fa31193becd3b4d7379c",
-    "codex-gpt6": "46753952fcdd4bbd7613d132cc6fed9191e2da7d14bdb3ee945182c4c43965ea",
+    "gemini4-helium-high": "7f792fed9ec3737fe17293b3de5b03e63f457eda2a97b3008ad8d2f366d1cb88",
+    "codex-gpt62-sol": "4347e3415c9b6e25ac247e58a12fa50688f08f9718bc72cd0752b9015a3e8b9f",
+    "codex-gpt61-terra": "54ec56d7d6af4d617eb282310f3e5d60dbcd1b5e9028521f758efdc5eede8d40",
+    "codex-gpt6-luna": "eb89ab4828eac702d8222b29d1cef0789a4c0dcfa09ef48d85439cb8a23f21e6",
 }
 
 
@@ -122,7 +127,7 @@ def grade(task, revision, log, changes=None, deadline=None):
         root = Path(folder) / "repo"
         env = archive.isolated(Path(folder) / "home")
         paths = archive.git("ls-tree", "--name-only", revision, "tool", "conftest.py", "pytest.ini",
-                            "verification.toml").decode().splitlines()
+                            "verification.toml", *task.get("grading_files", [])).decode().splitlines()
         archive.archive(revision, root, *paths)
         for path, content in {**(changes or {}), **modules}.items():
             (root / path).write_bytes(content)
@@ -175,8 +180,8 @@ definitions. You have no tools. Return only JSON with "replacements" (an array o
 match exactly once, including indentation. Only the supplied paths are editable. Tests run separately."""
 
 
-def schedule(tasks):
-    for rep in range(stats.REPS):
+def schedule(tasks, reps=stats.REPS):
+    for rep in range(reps):
         for i, task in enumerate(tasks):
             for arm in ("BA" if (i + rep) % 2 else "AB"):
                 yield task, rep, arm
@@ -210,10 +215,13 @@ def snapshot(task, folder):
         raise RuntimeError("Unblinded Git history")
     sources = {p: (root / p).read_text(encoding="utf-8") for p in task["sources"]}
     shown = {p: excerpt(src, task["sources"][p]) for p, src in sources.items()}
-    return sources, {"request": task["request"], "sources": shown}
+    payload = {"request": task["request"], "sources": shown}
+    if "payload_sha256" in task and improvement.digest(payload) != task["payload_sha256"]:
+        raise ValueError("Historical input changed")
+    return sources, payload
 
 
-def candidate(text, sources):
+def candidate(text, sources, shown=None):
     """Malformed solutions are metered failures. Never construct a path from model output."""
     try:
         answer = json.loads(text.strip().removeprefix("```json").removesuffix("```"))
@@ -236,6 +244,8 @@ def candidate(text, sources):
             data = improvement_replay.edited(sources[path], parts)
             if not data or data.startswith(b"\xef\xbb\xbf"):
                 return {}, 0, claimed
+            if shown is not None and any(e["before"] not in shown[path] for e in parts):
+                return {}, 0, claimed
             compile(data.decode("utf-8"), path, "exec")
         except (SyntaxError, ValueError, UnicodeError):
             return {}, 0, claimed
@@ -243,31 +253,32 @@ def candidate(text, sources):
     return changes, 0, claimed
 
 
-def host(payload, model, effort, arm, seconds):
+def host(payload, model, effort, arm, seconds, treatment=None):
     """The only inference boundary. Drop credentials for direct API routes and isolate every turn."""
     improvement_host.check_model(model)
     if model == ASTRA and guard.settings()["enabled"]:
         raise ValueError("A guarded model can invoke an unmetered probe or change models")
-    expected = agent.model_profiles.candidate(model).id if arm == "B" else ""
+    if arm == "A":
+        treatment = agent.model_profiles.Treatment("", "")
+    elif treatment is None:
+        profile = agent.model_profiles.candidate(model)
+        treatment = agent.model_profiles.Treatment(profile.id, (agent.model_profiles.DIRECTORY /
+                                                               f"{profile.id}.md").read_text(encoding="utf-8"))
     with tempfile.TemporaryDirectory() as empty:
-        env = improvement_host.isolated_env(empty)
-        env.update(dict.fromkeys((*agent.deepseek.ROUTE, "CODEX_API_KEY", "GOOGLE_API_KEY")))
-        env.update(dict.fromkeys(k for k in os.environ if k.startswith("GIT_")
-                                 or k in ("WIKI_ROOT", "WIKI_DATA_HOME", "PWD", "OLDPWD")))
+        env = improvement_host.overlay_env(empty)
         chat = agent.ChatSession(Path(empty), tools="", isolated=True, system=SYSTEM, model=model,
-                                 effort=effort or None, env=env)
-        chat.overlay_id = expected
+                                 effort=effort or None, env=env, treatment=treatment)
         meta = {}
         started = time.monotonic()
         text, tokens, failed = improvement_host.turn(chat, json.dumps(payload, ensure_ascii=False), seconds, meta)
         elapsed = (time.monotonic() - started) * 1000
     fault = ""
     reported = meta.get("model")
-    if failed or tokens is None:
+    if failed or tokens is None or meta.get("quota_exhausted"):
         fault = "quota" if meta.get("quota_exhausted") else "host" if failed else "unknown_usage"
     elif not reported or reported not in (model, model.split(":")[-1]):
         fault = "model_changed"
-    elif meta.get("model_profile_id") != expected or meta.get("tool_calls") != 0:
+    elif meta.get("model_profile_id") != treatment.id or meta.get("tool_calls") != 0:
         fault = "isolation"
     return text, {"tokens": tokens, "elapsed_ms": elapsed, **tracing.turn_fields(meta), "infra": fault}
 
@@ -278,10 +289,10 @@ def trial(task, arm, cfg, folder, label, deadline):
         left = min(cfg["turn_seconds"], deadline - time.monotonic())
         if left <= 0:
             raise TimeoutError("Time allowance exhausted")
-        text, row = host(payload, cfg["model"], cfg["effort"], arm, left)
+        text, row = host(payload, cfg["model"], cfg["effort"], arm, left, cfg.get("treatment"))
     if row["infra"]:
         return row
-    changes, outside, claimed = candidate(text, sources)
+    changes, outside, claimed = candidate(text, sources, payload.get("sources") if "treatment" in cfg else None)
     row.update(claimed_complete=claimed, critical=bool(outside), out_of_scope_churn=outside)
     checks = [False] * len(PROBES)
     if changes:
@@ -322,6 +333,10 @@ def freeze(cfg):
 def verdict(report, probability, cost_ceiling):
     if report["n"] < 12:
         raise ValueError("Insufficient complete pairs")
+    return _decision(report, probability, cost_ceiling)
+
+
+def _decision(report, probability, cost_ceiling):
     a, b = report["arms"]["A"], report["arms"]["B"]
     if b["pass^3"] < a["pass^3"] or b["critical"] or report["critical_losses"]:
         return "disable"
@@ -344,7 +359,13 @@ def analysis(rows, cfg):
     report["critical_losses"] = sum(
         pairs[r["id"], r["rep"]]["checks"][1] and not r["checks"][1] for r in rows
         if r["arm"] == "B" and r["stratum"] == "remote-state" and r["id"] in report["tasks"])
-    report["verdict"] = verdict(report, cfg["probability"], cfg["cost_ceiling"])
+    if cfg.get("experiment") == "opt-01":
+        expected = {task["id"] for task in opt_manifest(OPT_PLAN)["held_out"]}
+        if set(report["tasks"]) != expected or report["paired_replicates"] != 12 or report["infra"]["excluded_tasks"]:
+            raise ValueError("Incomplete opt-01 final")
+        report["verdict"] = _decision(report, .90, 1.10)
+    else:
+        report["verdict"] = verdict(report, cfg["probability"], cfg["cost_ceiling"])
     return report
 
 
@@ -354,10 +375,10 @@ def record(stream, row):
     os.fsync(stream.fileno())
 
 
-def stopped(reason, rows, tokens):
+def stopped(reason, rows, tokens, reps=stats.REPS):
     valid = Counter((r["id"], r["rep"]) for r in rows if not r["infra"] and r["tokens"] is not None)
     pairs = Counter(task for (task, _), arms in valid.items() if arms == 2)
-    complete = sum(n == stats.REPS for n in pairs.values())
+    complete = sum(n == reps for n in pairs.values())
     faults = Counter(r["infra"] for r in rows if r["infra"])
     return RuntimeError(f"{reason}. {complete} complete tasks, {sum(pairs.values())} replicate pairs, "
                         f"{len(rows)} turns attempted, {tokens} known tokens, infra {dict(faults)}")
@@ -381,15 +402,27 @@ def run(tasks, cfg):
     contract = freeze(cfg)
     folder.mkdir(parents=True, exist_ok=False)
     improvement.atomic(folder / "contract.json", contract)
-    deadline = time.monotonic() + cfg["seconds"]
     rows = []
+    collect(tasks, cfg, rows, folder, stats.REPS, time.monotonic() + cfg["seconds"], profile)
+    if freeze(cfg) != contract or len(rows) != cfg["calls"]:
+        raise stopped("Frozen inputs or schedule changed", rows, sum(r["tokens"] for r in rows))
+    report = analysis(rows, cfg)
+    improvement.atomic(folder / "report.json", report)
+    return report
+
+
+def collect(tasks, cfg, rows, folder, reps, deadline, profile):
     tokens = 0
     with (folder / "ledger.jsonl").open("x", encoding="utf-8", newline="\n") as ledger:
-        for task, rep, arm in schedule(tasks):
-            if len(rows) >= cfg["calls"] or tokens + cfg["turn_tokens"] > cfg["tokens"] or time.monotonic() >= deadline:
-                raise stopped("Turn allowance unavailable", rows, tokens)
-            if improvement.digest(profile.text) != cfg["overlay"]:
-                raise stopped("Frozen overlay changed", rows, tokens)
+        for task, rep, arm in schedule(tasks, reps):
+            if any(improvement.file_hash(Path(p)) != h for p, h in cfg.get("pins", {}).items()):
+                raise stopped("Frozen input changed", rows, tokens, reps)
+            if (len(rows) >= cfg["calls"] or tokens + cfg["turn_tokens"] > cfg["tokens"]
+                    or time.monotonic() + cfg["turn_seconds"] > deadline):
+                raise stopped("Turn allowance unavailable", rows, tokens, reps)
+            text = profile.instructions(cfg["model"]) if isinstance(profile, agent.model_profiles.Treatment) else profile.text
+            if improvement.digest(text) != cfg["overlay"]:
+                raise stopped("Frozen overlay changed", rows, tokens, reps)
             label = f"{task['id']}-{rep}-{arm}"
             start = {"id": task["id"], "stratum": task["stratum"], "rep": rep, "arm": arm}
             record(ledger, {**start, "reserve": {"calls": 1, "tokens": cfg["turn_tokens"]}})
@@ -399,16 +432,11 @@ def run(tasks, cfg):
             row = {**start, **result, "overrun": max(0, (used or 0) - cfg["turn_tokens"])}
             record(ledger, row)
             rows.append(row)
-            print(label, len(rows), "cells", tokens, "known tokens", flush=True)
+            print(label, len(rows), "cells", tokens, "known tokens", file=sys.stderr, flush=True)
             if row["infra"] or used is None:
-                raise stopped(f"Stopped on {label} ({row['infra'] or 'unknown_usage'})", rows, tokens)
+                raise stopped(f"Stopped on {label} ({row['infra'] or 'unknown_usage'})", rows, tokens, reps)
             if tokens > cfg["tokens"] or time.monotonic() >= deadline:
-                raise stopped("Experiment allowance exhausted", rows, tokens)
-    if freeze(cfg) != contract or len(rows) != cfg["calls"]:
-        raise stopped("Frozen inputs or schedule changed", rows, tokens)
-    report = analysis(rows, cfg)
-    improvement.atomic(folder / "report.json", report)
-    return report
+                raise stopped("Experiment allowance exhausted", rows, tokens, reps)
 
 
 def configuration(args):
@@ -424,12 +452,159 @@ def configuration(args):
     return {**vars(args), "profile_id": profile.id}
 
 
+def opt_manifest(path):
+    if path.resolve() != OPT_PLAN or improvement.file_hash(path) != OPT_PIN:
+        raise ValueError("Unexpected opt-01 manifest")
+    plan = json.loads(path.read_bytes())
+    tasks = {t["id"]: t for t in plan["tasks"]}
+    splits = {s: [tasks[name] for name in ids] for s, ids in plan["splits"].items()}
+    if (len(tasks) != 8 or plan["experiment"] != "opt-01" or set(splits) != {"evolve", "held_out"}
+            or [t["id"] for group in splits.values() for t in group] != list(tasks)
+            or any({t["stratum"] for t in group} != STRATA for group in splits.values())):
+        raise ValueError("Invalid opt-01 splits")
+    return splits
+
+
+def _blocks(source):
+    lines = source.splitlines(keepends=True)
+    result = {}
+    for node in ast.parse(source).body:
+        key = getattr(node, "name", None) or lines[node.lineno - 1].strip()
+        if isinstance(node, ast.Assign) and isinstance(node.targets[0], ast.Name):
+            key = node.targets[0].id
+        if isinstance(node, ast.AnnAssign) and isinstance(node.target, ast.Name):
+            key = node.target.id
+        start = min([node.lineno, *(d.lineno for d in getattr(node, "decorator_list", []))])
+        result[key] = "".join(lines[start - 1:node.end_lineno])
+    return result
+
+
+def reference_patch(task):
+    """Construct a passing witness using only exact replacements exposed to the policy."""
+    with tempfile.TemporaryDirectory() as tmp:
+        sources, payload = snapshot(task, Path(tmp))
+    edits = []
+    for path, mapping in task["reference"].items():
+        base = _blocks(sources[path])
+        merge = _blocks(archive.git("show", task["merge_commit"] + ":" + path).decode("utf-8"))
+        for name, new in mapping.items():
+            before = base[name]
+            if before not in payload["sources"][path]:
+                raise ValueError(f"Unexposed source block in {task['id']}")
+            edits.append({"path": path, "before": before, "after": "\n".join(merge[k] for k in new)})
+    changes, _, _ = candidate(json.dumps({"replacements": edits}), sources)
+    if not changes:
+        raise ValueError(f"Invalid reference edits for {task['id']}")
+    return changes
+
+
+def opt_inputs():
+    return {**evaluator(), "experiment": "opt-01", "manifest": OPT_PIN,
+            "binaries": {str(p): improvement.file_hash(p) for p in set(
+                p for model in APPROVED for p in binaries(model))}}
+
+
+def opt_reference(splits):
+    if OPT_RESULTS.resolve() != OPT_RESULTS or (OPT_RESULTS / "campaign").exists():
+        raise ValueError("Preserve opt-01 evidence")
+    folder = OPT_RESULTS / "reference"
+    folder.mkdir(parents=True, exist_ok=True)
+    receipt = folder / "verified.json"
+    improvement.atomic(receipt, {})
+    inputs = opt_inputs()
+    for tasks in splits.values():
+        for task in tasks:
+            edits = reference_patch(task)
+            for label, revision, patch in (("parent", "merge_base", None), ("merge", "merge_commit", None),
+                                           ("excerpts", "merge_base", edits)):
+                checks = grade(task, task[revision], folder / f"{task['id']}-{label}.log", patch)
+                print(task["id"], label, checks, flush=True)
+                if checks != [label != "parent"] * 2:
+                    raise ValueError("Reference separation failed")
+    if inputs != opt_inputs():
+        raise ValueError("Frozen inputs changed")
+    improvement.atomic(receipt, inputs)
+    print("8 parents, merges and restricted patches verified on both probes")
+
+
+def development(rows):
+    """One observation per arm. Repeatability has no estimate in development."""
+    pairs = {(r["id"], r["arm"]): r for r in rows}
+    if len(rows) != 8 or len(pairs) != 8 or any(r["infra"] or r["rep"] != 0 for r in rows):
+        raise ValueError("Incomplete development pairs")
+    trials = []
+    remote = scope = True
+    for name in dict.fromkeys(r["id"] for r in rows):
+        a, b = pairs[name, "A"], pairs[name, "B"]
+        if b["stratum"] == "remote-state" and a["checks"][1] and not b["checks"][1]:
+            remote = False
+        if b["critical"]:
+            scope = False
+        delta = (sum(b["checks"]) - sum(a["checks"])) / 2
+        trials.append({"id": name, "trial": 0, "reward": (1 + delta) / 2, "tokens": b["tokens"],
+                       "control_tokens": a["tokens"], "stratum": b["stratum"],
+                       "control": a["checks"], "treatment": b["checks"],
+                       "false_done": b["false_done_flag"]})
+    arms = {}
+    for arm in ("A", "B"):
+        cells = [r for r in rows if r["arm"] == arm]
+        arms[arm] = {"quality": sum(sum(r["checks"]) for r in cells) / 8,
+                     "pass@1": sum(all(r["checks"]) and not r["critical"] for r in cells) / 4,
+                     "tokens": sum(r["tokens"] for r in cells)}
+    return {"trials": trials, "arms": arms, "guards": {"remote": remote, "scope": scope}, "pass^3": None}
+
+
+def paired_request(path, request, rows):
+    deadline = time.monotonic() + request["limits"]["seconds"]
+    pins = improvement.overlay_reservation(request)
+    tasks = opt_manifest(path)[request["split"]]
+    model = request["model"]
+    effort, _, seconds, _, tokens = APPROVED[model]
+    reps = 1 if request["split"] == "evolve" else stats.REPS
+    folder = Path(os.environ["WIKI_IMPROVEMENT_CACHE"]).resolve()
+    if (request["stage"] != "evaluate" or not request["soft_cap"] or request["profile"] != "cli"
+            or request["ids"] != [t["id"] for t in tasks] or request["trials"] != reps
+            or request["limits"]["calls"] != 8 * reps or request["effort"] != effort
+            or request["limits"]["tokens"] != 8 * reps * tokens
+            or request["stage_tokens_left"] < request["limits"]["tokens"]
+            or not folder.is_relative_to(OPT_RESULTS / "campaign")):
+        raise ValueError("Unapproved paired evaluation")
+    inputs = json.loads((OPT_RESULTS / "reference/verified.json").read_bytes())
+    if inputs != opt_inputs():
+        raise ValueError("Changed evaluator")
+    treatment = agent.model_profiles.Treatment(request["profile_id"], request["text"])
+    if not treatment.id or improvement.digest(treatment.body) != request["digest"]:
+        raise ValueError("Changed treatment")
+    cfg = dict(request["limits"], model=model, effort=effort, turn_seconds=seconds, turn_tokens=tokens,
+               tokens=request["stage_tokens_left"], pins=pins,
+               treatment=treatment, overlay=improvement.digest(treatment.instructions(model)), experiment="opt-01")
+    collect(tasks, cfg, rows, folder, reps, deadline, treatment)
+    if inputs != opt_inputs():
+        raise ValueError("Evaluator changed during replay")
+    return development(rows) if reps == 1 else {"final": analysis(rows, cfg)}
+
+
+def paired_adapter(path):
+    rows = []
+    try:
+        result = paired_request(path, json.load(sys.stdin), rows)
+    except (ValueError, RuntimeError, OSError, KeyError, subprocess.SubprocessError) as exc:
+        result = {"error": str(exc) if isinstance(exc, RuntimeError) else type(exc).__name__}
+    result["usage"] = {"calls": len(rows), "tokens": sum(r["tokens"] or 0 for r in rows)}
+    result["unknown"] = any(r["tokens"] is None for r in rows)
+    print(json.dumps(result, ensure_ascii=False, allow_nan=False))
+    return int("error" in result)
+
+
 def main():
     sys.stdin.reconfigure(encoding="utf-8")
     sys.stdout.reconfigure(encoding="utf-8")
+    if sys.argv[1:2] == ["--tasks"] and len(sys.argv) == 3:
+        raise SystemExit(paired_adapter(Path(sys.argv[2])))
     parser = argparse.ArgumentParser(description=__doc__)
     commands = parser.add_subparsers(dest="mode", required=True)
-    commands.add_parser("reference")
+    reference_parser = commands.add_parser("reference")
+    reference_parser.add_argument("--tasks", type=Path)
     live = commands.add_parser("run")
     live.add_argument("--profile", choices=["cli"], required=True)
     live.add_argument("--model", required=True)
@@ -444,11 +619,12 @@ def main():
         raise ValueError("Results must be untracked local files")
     archive.git("check-ignore", (RESULTS / "ledger.jsonl").relative_to(ROOT).as_posix())
     if args.mode == "reference":
-        reference(tasks)
+        if args.tasks:
+            opt_reference(opt_manifest(args.tasks))
+        else:
+            reference(tasks)
         return
-    cfg = configuration(args)
-    report = run(tasks, cfg)
-    print(cfg["model"], cfg["profile_id"], report["n"], "tasks", report["verdict"])
+    raise ValueError("All historical comparisons are closed. Use tool/improve.py for opt-01.")
 
 
 if __name__ == "__main__":

@@ -261,7 +261,9 @@ def test_model_overlays_are_static_and_leave_output_protocols_to_the_workflow():
     files = {path.stem: path for path in (PROMPTS / "models").glob("*.md")}
     cues = {"codex-gpt6": "Batch independent reads", "codex-gpt56": "one focused probe",
             "gemini4-deep": "function and its callers", "gemini4-hydrogen": "two failed checks",
-            "claude": "task.what", "deepseek-flash": "exact closing-block schema"}
+            "claude": "task.what", "deepseek-flash": "exact closing-block schema",
+            "codex-gpt62-sol": "Batch independent reads", "codex-gpt61-terra": "Batch independent reads",
+            "codex-gpt6-luna": "Batch independent reads", "gemini4-helium-high": "function and its callers"}
     assert set(files) == {profile.id for profile in model_profiles.PROFILES} == set(cues)
     for name, path in files.items():
         body = path.read_text(encoding="utf-8")

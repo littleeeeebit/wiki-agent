@@ -219,7 +219,8 @@ class ChatSession(AntigravitySession, DeepSeekSession):
                  verification: Path | None = None, env: dict | None = None,
                  fast: bool = False, results: list[str] | None = None, choices: bool = False,
                  web: dict | None = None, read_roots: tuple[Path, ...] | list[Path] = (),
-                 local_reads=False, hub_root=None, output_schema: dict | None = None) -> None:
+                 local_reads=False, hub_root=None, output_schema: dict | None = None,
+                 treatment: model_profiles.Treatment | None = None) -> None:
         self.output_schema = output_schema
         self.repo = Path(repo)
         self.local_reads, self.hub_root = local_reads, hub_root
@@ -283,7 +284,7 @@ class ChatSession(AntigravitySession, DeepSeekSession):
         self.choices = choices
         # Changing model or effort restarts the process and resumes a compatible conversation.
         self.model = _normalized_model(model)
-        self.overlay_id = model_profiles.resolve(self.model).id
+        self._set_treatment(treatment, isolated, resume)
         self.intended_model = self.model
         self._fallback_active = False
         self._history = deque(maxlen=6)
@@ -431,8 +432,21 @@ class ChatSession(AntigravitySession, DeepSeekSession):
             return CODEX_ASKS if self.write or self.choices else ""
         return CLAUDE_ASKS if self.write else ""
 
+    def _set_treatment(self, treatment, isolated, resume):
+        self._treatment = treatment
+        if treatment is None:
+            self.overlay_id = model_profiles.resolve(self.model).id
+            return
+        if not isinstance(treatment, model_profiles.Treatment) or not isolated or self.tools or resume or self.write:
+            raise ValueError("Treatment requires a fresh tool-free isolated session")
+        treatment.instructions(self.model)
+        self.overlay_id = treatment.id
+
     def resolved_instructions(self) -> str:
-        overlay = model_profiles.candidate(self.model.removesuffix("[1m]")).text if self.overlay_id else ""
+        if self._treatment is not None:
+            overlay = self._treatment.instructions(self.model)
+        else:
+            overlay = model_profiles.candidate(self.model.removesuffix("[1m]")).text if self.overlay_id else ""
         return "\n\n".join(filter(None, (self.system, overlay))) + self.asking
 
     @property
@@ -1097,6 +1111,12 @@ class ChatSession(AntigravitySession, DeepSeekSession):
         return policy
 
     def close(self) -> None:
+        if self._treatment is not None:
+            self._treatment = None
+            self.overlay_id = ""
+            self.session_id = self._resume = self._lost = None
+            self._history.clear()
+            self._handoff = ""
         # Taken from `stop` under its lock: once here, no stop still holds
         # this job's handle, so closing it cannot end a job that reuses it.
         with self._halting:
@@ -1244,6 +1264,7 @@ class ChatSession(AntigravitySession, DeepSeekSession):
         over = lambda: ended.is_set() or _ending or bool(halt and halt.is_set())  # noqa: E731 -- `end`, `end_all` or `halt`
         pending = DshFollowups() if self.is_deepseek or self.intended_model == ASTRA else None
         sent = ""
+        treatment = self._treatment
 
         def run_attempt(current_text, *, recovering: bool = False, stall_fallback: str = ""):
             def request():
@@ -1273,15 +1294,24 @@ class ChatSession(AntigravitySession, DeepSeekSession):
                     self._recovering_stall = False
                     self._stall_fallback = ""
 
-            yield from chat_busy.patiently(attempt, over, mark, lambda: self._capacity(over))
+            if treatment is not None:
+                yield from map(mark, attempt(False))
+            else:
+                yield from chat_busy.patiently(attempt, over, mark, lambda: self._capacity(over))
 
         metrics = TurnMetrics()
-        for event in recover_stalls(run_attempt, text, write=self.write, isolated=self.isolated, over=over, mark=mark,
-                                    has_session=lambda: bool(self.session_id or self._resume)):
-            self._remember(sent, event, over)
+        # A reserved comparison turn is single-use even if the provider stalls or closes early.
+        events = run_attempt(text) if treatment is not None else recover_stalls(
+            run_attempt, text, write=self.write, isolated=self.isolated, over=over, mark=mark,
+            has_session=lambda: bool(self.session_id or self._resume))
+        for event in events:
+            if treatment is None:
+                self._remember(sent, event, over)
             metrics.observe(event)
             if event.kind in ("done", "error") and not event.meta.get("unsent"):
                 event.meta.update(metrics.fields(self))
+                if treatment is not None:
+                    event.meta["model_profile_id"] = treatment.id
             if self.is_deepseek and event.kind in ("done", "error"):
                 self._dsh_usage(event.meta.get("tokens"))
                 if pending:

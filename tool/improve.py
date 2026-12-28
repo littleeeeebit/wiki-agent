@@ -7,7 +7,7 @@ import json
 import sys
 from pathlib import Path
 
-from improvement import Experiment, Refused, summary
+from improvement import Experiment, OverlayCampaign, Refused, summary
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -19,12 +19,18 @@ def main(argv: list[str] | None = None) -> int:
     sub = parser.add_subparsers(dest="command", required=True)
     init = sub.add_parser("init")
     init.add_argument("--config", type=Path, required=True)
+    optimize = sub.add_parser("optimize", help="Show the frozen opt-01 plan or run it once with the approved digest")
+    optimize.add_argument("--config", type=Path, required=True)
+    optimize.add_argument("--approve")
     for name in ("round", "run", "status", "handoff"):
         sub.add_parser(name)
     args = parser.parse_args(argv)
     try:
-        experiment = Experiment(args.repo, args.scope, args.name)
-        if args.command == "init":
+        cls = OverlayCampaign if args.command == "optimize" else Experiment
+        experiment = cls(args.repo, args.scope, args.name)
+        if args.command == "optimize":
+            result = experiment.optimize(args.config.resolve(), args.approve)
+        elif args.command == "init":
             result = summary(experiment.initialize(args.config.resolve()))
         elif args.command == "round":
             result = summary(experiment.round())

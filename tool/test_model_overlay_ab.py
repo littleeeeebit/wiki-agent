@@ -171,7 +171,7 @@ def test_all_mocked_turns_are_fresh_identical_except_overlay(tmp_path, monkeypat
     assert result["verdict"] == "adopt-efficiency" and result["n"] == 12
     assert len(folders) == len(calls) == 72 and not any(p.exists() for p in folders)
     assert calls[0][0] == ab.SYSTEM and calls[0][1] == calls[1][1]
-    assert cfg["profile_id"] == "codex-gpt6"
+    assert cfg["profile_id"] == "codex-gpt6-luna"
     assert calls[1][0] == ab.SYSTEM + "\n\n" + agent.model_profiles.candidate(cfg["model"]).text
     ledger = (ledger_dir / "ledger.jsonl").read_text(encoding="utf-8")
     assert len(ledger.splitlines()) == 144 and "replacements" not in ledger and "unused" not in ledger
@@ -206,17 +206,19 @@ def test_helium_high_uses_the_deep_treatment_only_in_arm_b(monkeypatch):
     monkeypatch.setattr(agent.ChatSession, "_say", answer)
     rows = [ab.host({}, model, cfg["effort"], arm, 5)[1] for arm in "AB"]
     assert all(not r["infra"] for r in rows)
-    assert [r["model_profile_id"] for r in rows] == ["", "gemini4-deep"]
-    assert prompts[1] == prompts[0] + "\n\n" + agent.model_profiles.candidate("agy:gemini-4-neon-high").text
+    assert [r["model_profile_id"] for r in rows] == ["", "gemini4-helium-high"]
+    helium = agent.model_profiles.candidate(model)
+    assert prompts[1] == prompts[0] + "\n\n" + helium.text
+    assert helium.text.splitlines()[1:-1] == agent.model_profiles.candidate("agy:gemini-4-neon-high").text.splitlines()[1:-1]
 
 
-def test_models_with_the_same_overlay_have_independent_ledgers(tmp_path, monkeypatch):
+def test_models_with_the_same_seed_have_independent_profiles_and_ledgers(tmp_path, monkeypatch):
     monkeypatch.setattr(ab, "RESULTS", tmp_path)
     monkeypatch.setattr(ab, "freeze", lambda cfg: cfg)
     monkeypatch.setattr(ab, "trial", lambda *_: {"tokens": 3, "infra": "quota"})
     for model, effort in (("gpt-6.2-sol", "high"), ("gpt-6.1-terra", "medium")):
         cfg = ab.configuration(codex(model, effort))
-        assert cfg["profile_id"] == "codex-gpt6"
+        assert cfg["profile_id"] == {"gpt-6.2-sol": "codex-gpt62-sol", "gpt-6.1-terra": "codex-gpt61-terra"}[model]
         with pytest.raises(RuntimeError, match="quota"):
             ab.run(ab.manifest(), cfg)
         folder = tmp_path / ("codex-" + model)

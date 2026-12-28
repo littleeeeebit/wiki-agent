@@ -9,7 +9,7 @@ from unittest.mock import Mock
 import pytest
 
 from agent import ChatSession, Event, chat_session, model_profiles
-from main import oneshot_ear, oneshot_watch, query, work
+from main import oneshot_ear, oneshot_watch, query, tracing, work
 
 
 @pytest.mark.parametrize("model,expected", [
@@ -29,17 +29,23 @@ def test_ordered_profiles(model, expected):
 
 
 @pytest.mark.parametrize("model,profile", [
-    ("codex:gpt-6.2-sol", "codex-gpt6"), ("codex:gpt-6.1-terra", "codex-gpt6"),
-    ("codex:gpt-6-luna", "codex-gpt6"), ("agy:gemini-helium-high", "gemini4-deep"),
+    ("codex:gpt-6.2-sol", "codex-gpt62-sol"), ("codex:gpt-6.1-terra", "codex-gpt61-terra"),
+    ("codex:gpt-6-luna", "codex-gpt6-luna"), ("agy:gemini-helium-high", "gemini4-helium-high"),
 ])
 def test_unadopted_overlays_require_explicit_treatment(tmp_path, model, profile):
     assert model_profiles.resolve(model + "[1m]") == model_profiles.NEUTRAL
-    session = ChatSession(tmp_path, model=model, isolated=True, system="Universal")
+    session = ChatSession(tmp_path, tools="", model=model, isolated=True, system="Universal")
     assert not session.overlay_id and session.resolved_instructions() == "Universal"
     treatment = model_profiles.candidate(model)
     assert treatment.id == profile
-    session.overlay_id = treatment.id
-    assert session.resolved_instructions() == "Universal\n\n" + treatment.text
+    frozen = model_profiles.Treatment(profile, "An independently optimized instruction.")
+    session = ChatSession(tmp_path, tools="", model=model, isolated=True, system="Universal", treatment=frozen)
+    assert session.overlay_id == profile
+    assert session.resolved_instructions() == "Universal\n\n" + frozen.instructions(model)
+    assert treatment.text not in session.resolved_instructions()
+    session.session_id = "private"
+    session.close()
+    assert not session.overlay_id and session.resolved_instructions() == "Universal" and session.session_id is None
 
 
 def test_turn_metrics_ignore_output_and_reset_on_edits_and_new_turns(tmp_path):
@@ -127,6 +133,55 @@ def test_codex_exec_keeps_isolation_and_passes_developer_instructions(tmp_path, 
     assert "--ephemeral" in cmd and "--ignore-user-config" in cmd and "read-only" in cmd
     text = next(arg for arg in cmd if arg.startswith("developer_instructions="))
     assert json.loads(text.split("=", 1)[1]) == "Universal\n\n" + model_profiles.resolve(session.model).text
+
+
+def test_frozen_arm_does_not_follow_catalog_changes_or_retry_capacity(tmp_path, monkeypatch):
+    model = "codex:gpt-6.2-sol"
+    frozen = model_profiles.Treatment("codex-gpt62-sol", "Frozen Sol guidance.")
+    for opts in (dict(isolated=False), dict(resume="thread"), dict(tools="Bash")):
+        with pytest.raises(ValueError):
+            ChatSession(tmp_path, model=model, treatment=frozen, **({"isolated": True, "tools": ""} | opts))
+    with pytest.raises(ValueError):
+        ChatSession(tmp_path, tools="", model="codex:gpt-6-luna", isolated=True, treatment=frozen)
+    session = ChatSession(tmp_path, tools="", model=model, isolated=True, treatment=frozen)
+    monkeypatch.setattr(chat_session, "cli_command", lambda name: [name])
+    monkeypatch.setattr(model_profiles, "candidate", lambda *_: pytest.fail("live candidate used"))
+    cmd = session._codex_command()
+    assert sum(arg.count(frozen.body) for arg in cmd) == 1
+    session._say = Mock(return_value=[Event("error", "at capacity")])
+    assert list(session.say("request"))[-1].kind == "error"
+    session._say.assert_called_once()
+    session.reconfigure("codex:gpt-6-luna", "medium")
+    assert not session.overlay_id and not session.resolved_instructions()
+
+
+def test_stalled_experiment_records_original_profile_once_after_close(tmp_path):
+    arm = model_profiles.Treatment("gemini4-helium-high", "Frozen.")
+    session = ChatSession(tmp_path, tools="", model="agy:gemini-helium-high", isolated=True, treatment=arm)
+
+    def stall(*args):
+        session.close()
+        yield Event("error", "timeout", {"acp_prompt_timeout": True})
+
+    session._say = Mock(side_effect=stall)
+    event, = session.say("request")
+    session._say.assert_called_once()
+    assert event.meta["model_profile_id"] == arm.id and not session.overlay_id
+    assert not session.resolved_instructions()
+
+
+def test_invalid_completion_flags_stay_unknown_at_exit():
+    for value, expected in [(True, True), (False, False), (1, None), ("private", None), (None, None)]:
+        assert tracing.turn_fields({"false_done_flag": value})["false_done_flag"] is expected
+
+
+@pytest.mark.parametrize("model,profile", [("opus", "claude"), ("deepseek-flash", "deepseek-flash"),
+                                           ("agy:gemini-helium-high", "gemini4-helium-high")])
+def test_frozen_control_and_treatment_replace_ambient_profile(tmp_path, model, profile):
+    for arm in (model_profiles.Treatment("", ""), model_profiles.Treatment(profile, "Frozen only.")):
+        session = ChatSession(tmp_path, tools="", model=model, isolated=True, system="Base", treatment=arm)
+        instructions = session._agy_instructions() if session.is_agy else session.resolved_instructions()
+        assert instructions.count("Frozen only.") == instructions.count("<!-- wiki:model-profile:") == bool(arm.id)
 
 
 @pytest.mark.parametrize("new", ["codex:gpt-5.6-sol", "agy:gemini-4-carbon", "sonnet", "codex:unknown"])

@@ -282,7 +282,7 @@ def turn_fields(meta: dict, provider: str = "") -> dict:
     return {"model_profile_id": profile if isinstance(profile, str) and profile in _PROFILES else "",
             "reasoning_tier": _TIERS.get(leaf, subagent_tiers.T2), "subagent_leaf": leaf,
             "redundant_verify_ratio": ratio if type(ratio) in (float, int) and 0 <= ratio <= 1 else None,
-            "false_done_flag": meta.get("false_done_flag") is True,
+            "false_done_flag": meta.get("false_done_flag") if type(meta.get("false_done_flag")) is bool else None,
             "out_of_scope_churn": churn if type(churn) is int and churn >= 0 else None,
             "tool_calls": calls if type(calls) is int and calls >= 0 else None}
 

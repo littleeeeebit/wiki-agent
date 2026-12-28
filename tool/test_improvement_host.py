@@ -47,3 +47,40 @@ def test_api_backed_model_is_refused_before_session(monkeypatch):
     monkeypatch.setattr(agent, "ChatSession", lambda *a, **kw: pytest.fail("unexpected session"))
     with pytest.raises(ValueError, match="native"):
         improvement_host.native("", {}, agent.deepseek.MODEL, "", 5)
+
+
+@pytest.mark.parametrize("case", ["proposal", "critic", "malformed", "nonfinite", "missing", "model_change", "quota"])
+def test_overlay_roles_use_one_ordinary_turn_with_closed_inputs(tmp_path, monkeypatch, case):
+    calls = []
+    monkeypatch.setenv("WIKI_ROOT", "never")
+    monkeypatch.setenv("GOOGLE_API_KEY", "never")
+
+    def say(chat, text, halt, *_args):
+        calls.append(chat.repo)
+        assert chat.isolated and not chat.tools and not chat.session_id and not chat.overlay_id
+        assert not list(chat.repo.iterdir()) and not {"GOOGLE_API_KEY", "WIKI_ROOT"}.intersection(chat._env)
+        keys = {"current", "hypothesis", "text"} if case == "critic" else {"current", "history"}
+        assert set(json.loads(text)) == keys and "sealed" not in text
+        answer = {"verdict": "accept", "reasons": []} if case == "critic" else {"text": "Body", "hypothesis": "Why"}
+        if case == "malformed":
+            answer["patch"] = "undeclared change"
+        if case == "nonfinite":
+            answer["text"] = float("nan")
+        yield agent.Event("done", json.dumps(answer), {
+            "tokens": None if case == "missing" else {"in": 24, "out": 7},
+            "model": "wrong" if case == "model_change" else chat.model, "quota_exhausted": case == "quota"})
+
+    monkeypatch.setattr(agent.ChatSession, "_say", say)
+    model = "codex:gpt-6.2-sol"
+    request = dict(stage="critic" if case == "critic" else "propose", model=model, effort="high", profile="cli",
+                   domain="opt-01", limits=dict(seconds=2, calls=1, tokens=30), soft_cap=True, current="Seed",
+                   history=[], hypothesis="Reason", text="Proposal", tasks=["sealed"], files={"sealed": "hidden"})
+    result = improvement_host.run(request, model, "high", "cli")
+    assert len(calls) == 1 and not calls[0].exists()
+    assert result["usage"] == {"calls": 1, "tokens": None if case == "missing" else 31}
+    if case in ("quota", "model_change", "missing"):
+        assert result["error"] in ("host", "quota")
+    elif case in ("malformed", "nonfinite"):
+        assert set(result) == {"usage"}
+    else:
+        assert result.get("verdict") == "accept" or result.get("text") == "Body"

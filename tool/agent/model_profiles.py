@@ -20,14 +20,21 @@ class Profile:
         if not self.id:
             return ""
         body = (DIRECTORY / f"{self.id}.md").read_text(encoding="utf-8").strip()
-        return f"<!-- wiki:model-profile:{self.id} -->\n{body}\n<!-- /wiki:model-profile -->"
+        return wrapped(self.id, body)
+
+
+def wrapped(profile_id: str, body: str) -> str:
+    return f"<!-- wiki:model-profile:{profile_id} -->\n{body}\n<!-- /wiki:model-profile -->"
 
 
 PROFILES = (
+    Profile("gemini4-helium-high", ("agy:gemini-helium-high",)),
+    Profile("codex-gpt62-sol", ("codex:gpt-6.2-sol",)),
+    Profile("codex-gpt61-terra", ("codex:gpt-6.1-terra",)),
+    Profile("codex-gpt6-luna", ("codex:gpt-6-luna",)),
     Profile("codex-gpt6", ("codex:gpt-6.*", "codex:gpt-6-luna")),
     Profile("codex-gpt56", ("codex:gpt-5.6-*",)),
-    Profile("gemini4-deep", ("agy:gemini-4-neon*", "agy:gemini-4-carbon*", "agy:gemini-4-argon*",
-                             "agy:gemini-helium-high")),
+    Profile("gemini4-deep", ("agy:gemini-4-neon*", "agy:gemini-4-carbon*", "agy:gemini-4-argon*")),
     Profile("gemini4-hydrogen", ("agy:gemini-4-hydrogen*", "gemini:gemini-4-hydrogen*")),
     Profile("claude", ("claude:default", "opus", "fable", "sonnet", "haiku", "claude-*")),
     Profile("deepseek-flash", ("deepseek-flash",)),
@@ -47,6 +54,21 @@ def candidate(name: str) -> Profile:
 def resolve(model: str | None) -> Profile:
     name = (model or "").strip().removesuffix("[1m]")
     return NEUTRAL if name in EVALUATION_ONLY else candidate(name)
+
+
+@dataclass(frozen=True)
+class Treatment:
+    """One isolated comparison arm. An explicit empty arm always suppresses the live default."""
+    id: str
+    body: str
+
+    def instructions(self, model: str) -> str:
+        if self.id == self.body == "":
+            return ""
+        if (not self.id or not self.body.strip() or neutral(self.body) != self.body
+                or not any(p.id == self.id and any(fnmatchcase(model, pat) for pat in p.patterns) for p in PROFILES)):
+            raise ValueError("Invalid isolated treatment")
+        return wrapped(self.id, self.body.strip())
 
 
 def qualified(host: str | None, model: str) -> str:

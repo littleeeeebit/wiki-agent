@@ -25,6 +25,8 @@ from common.paths import RAW
 
 HUB = Path(__file__).resolve().parents[1]
 STORE = RAW / "improvement"
+OVERLAY_PLAN = HUB / "eval/model-overlays/opt-01"
+OVERLAY_CONFIG = "55e2cefaad3d5b9ce05b2e4ec6f645a49c6f65f323a4f58bfa619981e13e7690"
 NAME = re.compile(r"[a-z0-9][a-z0-9-]{0,47}")
 STRUCTURAL = {"client_tool", "skill", "memory", "subagent"}
 SUPERVISOR = ("tool/improvement.py", "tool/improve.py", "tool/improvement_host.py",
@@ -180,6 +182,13 @@ def validate_caps(config: dict, caps: dict | None) -> None:
         raise Refused("Only the refactor profile or CLI roles may soften a ceiling")
 
 
+def _paired_inputs(config, manifest, data):
+    if (config.get("domain") != "opt-01" or manifest != OVERLAY_PLAN / "manifest.json"
+            or data.get("experiment") != "opt-01" or data.get("splits") != config["tasks"]
+            or "evaluate" not in config["soft_caps"] or file_hash(manifest) != config.get("manifest_sha256")):
+        raise Refused("Paired replay needs the pinned opt-01 splits and a soft evaluation cap")
+
+
 def cli_commands(config: dict, commands: dict, files: dict) -> None:
     for stage in ("propose", "critic"):
         args = commands[stage]
@@ -191,7 +200,9 @@ def cli_commands(config: dict, commands: dict, files: dict) -> None:
         raise Refused("Supply an evaluator and --tasks manifest")
     script, manifest = Path(args[0]), Path(args[2])
     data = json.loads(manifest.read_text(encoding="utf-8"))
-    if script == HUB / "tool/improvement_replay.py":
+    if script == HUB / "tool/eval/model_overlay_ab.py":
+        _paired_inputs(config, manifest, data)
+    elif script == HUB / "tool/improvement_replay.py":
         if "evaluate" not in config["soft_caps"] or data.get("splits") != config["tasks"]:
             raise Refused("CLI replay needs a soft evaluate cap and matching frozen splits")
         for name in ("tool/eval/agent_text_ablation.py", "eval/agent-text/ablation.json"):
@@ -585,6 +596,8 @@ class Experiment:
             if self.state_file.exists():
                 raise Refused("An experiment with this name already exists")
             cfg = contract(json.loads(config_path.read_text(encoding="utf-8")), config_path)
+            if cfg.get("domain") == "opt-01":
+                raise Refused("Use the single-use optimization command for opt-01")
             if git(self.repo, "diff", "HEAD", "--name-only"):
                 raise Refused("Commit or preserve tracked source changes before freezing a baseline")
             base = git(self.repo, "rev-parse", "HEAD")
@@ -787,6 +800,8 @@ class Experiment:
             state = self.read()
             self.check(state)
             if state["handoff"]:
+                if state["contract"].get("domain") == "opt-01":
+                    return state["handoff"]
                 if git(self.repo, "rev-parse", f"refs/heads/{state['handoff']['branch']}") != state["handoff"]["commit"]:
                     raise Refused("The adoption branch changed after handoff")
                 return state["handoff"]
@@ -830,6 +845,332 @@ class Experiment:
             state["handoff"] = report
             self.save(state)
             return report
+
+
+def overlay_contract(source, spec, model):
+    """Use the ordinary CLI contract for each independent policy and its two role hosts."""
+    filename = f"tool/prompts/models/{model['profile_id']}.md"
+    if file_hash(HUB / filename) != model["seed_sha256"]:
+        raise Refused("Overlay seed changed")
+    role = ["python", "../../../tool/improvement_host.py", "--profile", "cli",
+            "--model", model["model"], "--effort", model["effort"] or "default"]
+    role_cap = {"calls": 1, "tokens": model["role"]["tokens"]}
+    limits = {k: model["evolve"][k] + model["held_out"][k] for k in spec["limits"]}
+    cfg = contract({**spec, **model, "limits": limits, "components": {"overlay": [filename]},
+                    "commands": {**spec["commands"], "propose": role, "critic": role},
+                    "caps": {"propose": role_cap, "critic": role_cap,
+                             "evaluate": {"calls": 24, "tokens": model["policy"]["tokens"] * 24}}}, source)
+    cfg["files"][str(HUB / filename)] = model["seed_sha256"]
+    return cfg
+
+
+def overlay_selection(result, cfg, incumbent):
+    """The neutral comparator is derived from this evaluation's ordinary turns, never a candidate."""
+    measured = score(result, cfg["tasks"]["evolve"], 1, cfg["guards"])
+    trials = measured["trials"]
+    if (measured["missing"] or result["usage"]["tokens"] != sum(r["tokens"] + r["control_tokens"] for r in trials)
+            or result["pass^3"] is not None):
+        raise Refused("Incomplete paired development measurement")
+    measured["pass^3"] = None
+    measured["arms"] = result["arms"]
+    reference = {"score": .5, "cost": sum(r["control_tokens"] for r in trials) / len(trials), "derived": True}
+    previous = incumbent["evaluation"] if incumbent else reference
+    best = max(.5, previous["score"])
+    ok, reason = admissible(measured, previous, best, cfg, 0)
+    if ok and incumbent and (measured["score"], -measured["cost"]) <= (previous["score"], -previous["cost"]):
+        ok, reason = False, "incumbent wins on quality, cost or earlier round"
+    return {"evaluation": measured, "neutral": reference, "reason": reason, "eligible": ok}
+
+
+def overlay_edit(proposal, current):
+    text = proposal.get("text")
+    hypothesis = proposal.get("hypothesis")
+    if not isinstance(hypothesis, str) or not hypothesis.strip() or not isinstance(text, str):
+        return False
+    if not 0 < len(text.strip()) <= 1200 or text.strip() == current.strip():
+        return False
+    return not re.search(r"[\x00\ufeff]|<!--|```|\{[a-z_]\w*\}|\bpr[ #]?\d+\b|tool/|test_\w+|[0-9a-f]{40}", text, re.I)
+
+
+def overlay_commit(folder, filename, text):
+    """Create only a local one-file source commit under the ignored evidence directory."""
+    root = folder / "source"
+    path = root / filename
+    path.parent.mkdir(parents=True)
+    path.write_text(text, encoding="utf-8", newline="\n")
+    git(root, "init", "-q", "-b", "candidate")
+    git(root, "add", "-f", "--", filename)
+    git(root, "-c", "user.name=Local evaluation", "-c", "user.email=local@example.org",
+        "-c", "core.hooksPath=" + str(root / ".git/no-hooks"), "commit", "--no-gpg-sign", "-qm", "Overlay candidate")
+    return git(root, "rev-parse", "HEAD")
+
+
+def overlay_reservation(request):
+    """An adapter may consume only the operation currently reserved by the hub controller."""
+    campaign = OverlayCampaign(HUB, "hub", "opt-01", hub=HUB, store=STORE)
+    state = campaign.read()
+    active = state.get("active") or {}
+    folder = Path(os.environ["WIKI_IMPROVEMENT_CACHE"]).resolve()
+    if (state["stopped"] or active.get("path") != str(folder) or active.get("request_hash") != digest(request)
+            or not folder.is_relative_to(campaign.outputs) or request.get("domain") != campaign.name
+            or (request.get("split") == "held_out") != bool(state["held_out"])):
+        raise Refused("No matching active opt-01 reservation")
+    (folder / "started").touch(exist_ok=False)
+    return state["contract"]["files"]
+
+
+def interrupted_usage(folder, stage):
+    """A killed evaluator may have flushed complete cells and one outstanding reservation."""
+    if stage != "evaluate":
+        return {"calls": int((folder / "started").exists()), "tokens": 0}
+    usage = {"calls": 0, "tokens": 0}
+    with contextlib.suppress(OSError, ValueError):
+        with (folder / "ledger.jsonl").open("rb") as stream:
+            for line in stream:
+                cell = json.loads(line)
+                usage["calls"] += int("reserve" in cell)
+                usage["tokens"] += cell.get("tokens") or 0
+    return usage
+
+
+class OverlayCampaign(Experiment):
+    """One hub lock and one terminal checkpoint cover all models and the single final reveal."""
+
+    @property
+    def outputs(self):
+        return self.repo / "eval/model-overlays/results/opt-01/campaign"
+
+    def prepare(self, source):
+        if (self.name != "opt-01" or self.scope != "hub" or self.repo != HUB
+                or source != OVERLAY_PLAN / "campaign.json" or file_hash(source) != OVERLAY_CONFIG):
+            raise Refused("Expected the frozen opt-01 hub campaign")
+        if self.outputs.resolve() != self.outputs or git(self.repo, "ls-files", "--", "eval/model-overlays/results"):
+            raise Refused("Campaign evidence must remain local and untracked")
+        git(self.repo, "check-ignore", self.outputs.relative_to(self.repo).as_posix() + "/ledger.jsonl")
+        spec = json.loads(source.read_bytes())
+        models = spec.pop("models")
+        contracts = [overlay_contract(source, spec, m) for m in models]
+        receipt = self.outputs.parent / "reference/verified.json"
+        verified = json.loads(receipt.read_bytes())
+        if verified.get("manifest") != spec["manifest_sha256"] or verified.get("experiment") != self.name:
+            raise Refused("Missing opt-01 reference checks")
+        files = {p: h for c in contracts for p, h in c["files"].items()}
+        files.update(verified["binaries"])
+        files[str(receipt)] = file_hash(receipt)
+        for path, pinned in files.items():
+            if Path(path).name in verified["files"] and verified["files"][Path(path).name] != pinned:
+                raise Refused("Reference evaluator changed")
+        base = git(self.repo, "rev-parse", "HEAD")
+        cfg = {**spec, "models": contracts, "rounds": len(models) * spec["rounds"], "files": files,
+               "supervisor": file_hash(Path(__file__)), "environment_hash": digest(dict(os.environ))}
+        plan = {"commit": base, "campaign": OVERLAY_CONFIG, "manifest": spec["manifest_sha256"],
+                "receipt": files[str(receipt)], "limits": spec["limits"], "tasks": spec["tasks"], "models": models}
+        return cfg, {**plan, "approval": digest(plan)}
+
+    def verify(self, state):
+        self.check(state)
+        if (git(self.repo, "rev-parse", "HEAD") != state["base"]
+                or git(self.repo, "status", "--porcelain", "--", "tool", "eval/model-overlays", "eval/agent-text")):
+            raise Refused("Committed campaign inputs changed")
+
+    def optimize(self, source, approval):
+        cfg, plan = self.prepare(source)
+        state = {"schema": "wiki-improvement-state/1", "scope": self.scope, "repo_key": self.key,
+                 "repo": str(self.repo), "name": self.name, "base": plan["commit"], "contract": cfg,
+                 "contract_hash": digest(cfg), "spent": {"seconds": 0.0, "calls": 0, "tokens": 0},
+                 "rounds": [], "history": [], "active": None, "stopped": None, "incumbent": None,
+                 "held_out": None, "handoff": None, "evidence": str(self.outputs), "cohort": {}}
+        self.verify(state)
+        if not approval:
+            return plan
+        if approval != plan["approval"]:
+            raise Refused("Explicit approval must match the frozen plan")
+        with self.locked():
+            if self.state_file.exists() or self.outputs.exists():
+                raise Refused("The opt-01 cohort cannot be replayed")
+            self.begin(state)
+            self.outputs.mkdir(parents=True)
+            atomic(self.outputs / "plan.json", plan)
+            self.save(state)
+            try:
+                self.campaign(state)
+            except BaseException as exc:
+                state["stopped"] = str(exc) if isinstance(exc, Refused) else type(exc).__name__
+                self.save(state)
+                raise Refused(f"{state['stopped']} at {state.get('operation')}, spent {state['spent']}") from exc
+            return summary(state)
+
+    def stage(self, state, cfg, split):
+        self.tick(state)
+        model = cfg["model"]
+        entry = state["cohort"].setdefault(model, {"history": [], "selected": None})
+        entry[split] = {"calls": 0, "tokens": 0, "seconds": 0, "started": state["spent"]["seconds"]}
+        state["operation"] = {"model": model, "split": split}
+        self.save(state)
+        return entry
+
+    def remaining(self, state, cfg, split):
+        self.tick(state)
+        spent = state["cohort"][cfg["model"]][split]
+        spent["seconds"] = state["spent"]["seconds"] - spent["started"]
+        return {k: min(cfg[split][k] - spent[k], state["contract"]["limits"][k] - state["spent"][k])
+                for k in ("seconds", "tokens", "calls")}
+
+    def reserve(self, state, cfg, split, stage):
+        remaining = self.remaining(state, cfg, split)
+        if stage == "evaluate":
+            calls = 8 if split == "evolve" else 24
+            seconds = cfg["evaluate_seconds"] if calls == 8 else calls * (cfg["policy"]["seconds"] + 60) + 60
+            cap = {"calls": calls, "tokens": calls * cfg["policy"]["tokens"]}
+        else:
+            seconds = cfg["role"]["seconds"] + 30
+            cap = cfg["caps"][stage]
+        if remaining["seconds"] < seconds or any(remaining[k] < cap[k] for k in cap):
+            raise Refused("Insufficient reserved allowance for the next operation")
+        return cap, seconds, remaining["tokens"]
+
+    def invoke_overlay(self, state, cfg, label, stage, request):
+        split = state["operation"]["split"]
+        state["operation"].update(candidate=label, stage=stage)
+        self.verify(state)
+        cap, seconds, available = self.reserve(state, cfg, split, stage)
+        limits = {**cap, "seconds": seconds - 30}
+        if stage == "evaluate":
+            request = {**request, "stage_tokens_left": available}
+        folder = self.outputs / cfg["profile_id"] / label / stage
+        folder.mkdir(parents=True)
+        payload = {**request, "stage": stage, "domain": self.name, "profile": "cli", "soft_cap": True,
+                   "model": cfg["model"], "effort": cfg["effort"], "profile_id": cfg["profile_id"], "limits": limits}
+        atomic(folder / "request.json", payload)
+        state["active"] = {**state["operation"], "path": str(folder), "cap": cap, "seconds": seconds,
+                           "request_hash": digest(payload)}
+        self.save(state)
+        env = {**os.environ, "PYTHONIOENCODING": "utf-8", "PYTHONDONTWRITEBYTECODE": "1",
+               "WIKI_IMPROVEMENT_CACHE": str(folder), "WIKI_IMPROVEMENT_MODEL": cfg["model"],
+               "WIKI_IMPROVEMENT_SCOPE": self.scope, "WIKI_IMPROVEMENT_REPO": self.key}
+        try:
+            code, raw, _ = execute(cfg["commands"][stage], folder,
+                                   json.dumps(payload, ensure_ascii=False).encode(), seconds, env)
+            result = json.loads(raw)
+            usage = result["usage"]
+            unknown = result.get("unknown") or usage["tokens"] is None
+            usage = usage_ceiling({"calls": usage["calls"], "tokens": 0 if usage["tokens"] is None else usage["tokens"]})
+            atomic(folder / "result.json", result)
+        except BaseException as exc:
+            code, unknown = 1, True
+            usage = interrupted_usage(folder, stage)
+            result = {"error": type(exc).__name__}
+        if unknown:
+            state["spent"]["unknown"] = True
+        self.charge(state, {"usage": usage}, stage, cap, str(folder), False)
+        spent = state["cohort"][cfg["model"]][split]
+        for k in ("calls", "tokens"):
+            spent[k] += usage[k]
+        state["active"] = None
+        state["history"].append({**state["operation"], "usage": usage, "path": str(folder)})
+        left = self.remaining(state, cfg, split)
+        self.save(state)
+        if code or "error" in result or unknown or usage["calls"] != cap["calls"]:
+            raise Refused(result.get("error", "Unknown usage or incomplete operation"))
+        if min(left.values()) < 0:
+            raise Refused("Stage allowance exceeded")
+        self.verify(state)
+        return result
+
+    def proposal(self, state, cfg, entry, label, current):
+        history = [{key: item[key] for key in ("label", "reason", "hypothesis", "evaluation") if key in item}
+                   for item in entry["history"]]
+        result = self.invoke_overlay(state, cfg, label, "propose", {"current": current, "history": history})
+        if not overlay_edit(result, current):
+            return None, {"reason": "malformed, unchanged or specialized proposal"}
+        text = result["text"].strip().replace("\r\n", "\n") + "\n"
+        change = {"hypothesis": result["hypothesis"], "text": text}
+        review = self.invoke_overlay(state, cfg, label, "critic", {"current": current, **change})
+        reasons = review.get("reasons")
+        record = {"hypothesis": change["hypothesis"], "digest": digest(text)}
+        if (review.get("verdict") != "accept" or not isinstance(reasons, list)
+                or any(not isinstance(reason, str) for reason in reasons)):
+            return None, {**record, "reason": "critic rejected or malformed"}
+        folder = self.outputs / cfg["profile_id"] / label
+        commit = overlay_commit(folder, cfg["components"]["overlay"][0], text)
+        return text, {**record, "commit": commit}
+
+    def paired(self, state, cfg, split, label, text):
+        return self.invoke_overlay(state, cfg, label, "evaluate",
+                                   {"split": split, "ids": cfg["tasks"][split],
+                                    "trials": 1 if split == "evolve" else 3, "text": text, "digest": digest(text)})
+
+    def develop(self, state, cfg):
+        if state["held_out"] is not None:
+            raise Refused("Final reveal ends development")
+        entry = self.stage(state, cfg, "evolve")
+        seed = (self.repo / cfg["components"]["overlay"][0]).read_text(encoding="utf-8")
+        current = seed
+        for n in range(cfg["rounds"] + 1):
+            label = f"round-{n}" if n else "seed"
+            if n:
+                text, record = self.proposal(state, cfg, entry, label, current)
+            else:
+                text, record = seed, {"commit": state["base"], "digest": digest(seed)}
+            record.update(label=label, selected=False)
+            if text is not None:
+                result = self.paired(state, cfg, "evolve", label, text)
+                record.update(overlay_selection(result, cfg, entry["selected"]))
+                if record["eligible"]:
+                    current = text
+                    entry["selected"] = record
+                    record["selected"] = True
+            entry["history"].append(record)
+            if n:
+                state["rounds"].append({"model": cfg["model"], "round": n, "phase": "complete"})
+            self.save(state)
+        if entry["selected"]:
+            selected = entry["selected"]
+            freeze = {"text": current, "digest": selected["digest"], "commit": selected["commit"]}
+            atomic(self.outputs / cfg["profile_id"] / "frozen.json", freeze)
+        else:
+            entry["verdict"] = "no-candidate"
+        self.finish_stage(state, cfg, "evolve")
+
+    def finish_stage(self, state, cfg, split):
+        if min(self.remaining(state, cfg, split).values()) < 0:
+            raise Refused("Stage allowance exceeded")
+        self.save(state)
+
+    def frozen(self, cfg, selected):
+        folder = self.outputs / cfg["profile_id"]
+        frozen = json.loads((folder / "frozen.json").read_bytes())
+        if frozen["commit"] != selected["commit"] or frozen["digest"] != selected["digest"] \
+                or digest(frozen["text"]) != selected["digest"]:
+            raise Refused("Selected overlay changed after development")
+        if selected["label"] != "seed":
+            self.clean(folder / selected["label"] / "source", selected["commit"])
+        return frozen["text"]
+
+    def campaign(self, state):
+        models = state["contract"]["models"]
+        for cfg in models:
+            self.develop(state, cfg)
+        selected = {c["model"]: state["cohort"][c["model"]]["selected"] for c in models}
+        texts = {c["model"]: self.frozen(c, selected[c["model"]]) for c in models if selected[c["model"]]}
+        self.verify(state)
+        state["held_out"] = {"phase": "running", "frozen": digest(texts)}
+        self.save(state)
+        for cfg in models:
+            model = cfg["model"]
+            if model in texts:
+                entry = self.stage(state, cfg, "held_out")
+                report = self.paired(state, cfg, "held_out", "final", texts[model])["final"]
+                if report["n"] != 4 or report["paired_replicates"] != 12:
+                    raise Refused("Incomplete final cohort")
+                entry["verdict"] = report["verdict"]
+                self.finish_stage(state, cfg, "held_out")
+        self.verify(state)
+        outcomes = {m: item["verdict"] for m, item in state["cohort"].items()}
+        passing = [m for m, v in outcomes.items() if v in ("adopt-quality", "adopt-efficiency")]
+        state["held_out"]["phase"] = "complete"
+        state["handoff"] = {"verdicts": outcomes, "qualifying": passing, "unmeasured_extension": len(passing) == 4}
+        self.save(state)
 
 
 def summary(state: dict) -> dict:
