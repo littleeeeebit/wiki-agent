@@ -32,6 +32,118 @@ Helium and Luna ship their seeds by owner choice despite their historical
 from another model establishes a benefit for the other eight profiles.
 No validation outcome can change production activation.
 
+## Validation-01 results
+
+Each overlay produced one additional full pass in twelve attempts.
+Neither model met the [improvement criteria](#measurement-rules).
+All ten profiles remain enabled with the texts above. Any further
+optimization requires a new owner decision.
+
+- Sol recorded a `regression`. On #637, the remote-state control passed
+  both probes in repetition 0 while the overlay scored zero. The outcome
+  reversed in repetition 2. Each arm passed once in three tries on #637,
+  but the paired stress loss still vetoes improvement. The net gain came
+  from #185, where only the control failed in repetition 0.
+- Terra was `inconclusive`. The overlay passed all twelve attempts and
+  recovered the control's one failure on #637. It spent 1,116 more tokens
+  overall. The extra pass reduced tokens per success. The quality interval
+  includes zero, the efficiency interval includes one and neither posterior
+  probability reached 0.90. Neither improvement path was ruled out.
+
+### Execution and spending
+
+The owner approved commit `36d082a793484e4f1d7c7d4d3e9dfc29ba75ff53`.
+The [validation command](#validation-commands) ran once with
+`APPROVED_DIGEST` set to
+`c56e683b9b1a057b1f7e7049aa0adba9b1553f032d39ba00eae90004594c1e6d`.
+The reference receipt SHA-256 was
+`f7d6ed1f52a87ff51c530262af52eddc7794d38e766ce7e9bacfaad670d203f2`
+and the evaluator dependency digest was
+`f846250a4eb587585d8b79a99d672002cded2b385c054ad33a1059f46dfeeaa7`.
+The controller exited with status 0 and recorded `held_out` as `complete`.
+The approval is spent. The commands below document the closed run.
+
+| Model | Turns | Valid pairs | Complete tasks | Tokens | Charged seconds |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Sol, high | 24/24 | 12/12 | 4/4 | 339,849 | 1,550.144 |
+| Terra, medium | 24/24 | 12/12 | 4/4 | 254,734 | 454.114 |
+| Total | 48/48 | 24/24 | 8 model-task results on 4 tasks | 594,583 | 2,004.263 |
+
+The total includes setup, grading, orchestration and 0.005 seconds
+outside the two model stages. All usage was known. There were no
+overruns, infrastructure faults, exclusions, retries, development calls
+or role calls. Recomputing both reports from the graded rows reproduced
+the stored statistics and classifications exactly.
+
+### Paired measurements
+
+A is the empty control and B is the frozen production text. Quality
+counts probes passed, pass@1 counts full solutions and pass³ counts
+tasks passing all three repetitions. Tokens per pass include all failed
+attempts. Host time measures the policy turns alone.
+
+| Model | Arm | Quality | pass@1 | pass³ | Tokens | Tokens per pass | Host seconds | False completion claims |
+| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| Sol | A | 18/24 | 9/12 | 2/4 | 171,966 | 19,107.33 | 740.638 | 3/12 |
+| Sol | B | 20/24 | 10/12 | 3/4 | 167,883 | 16,788.30 | 644.271 | 2/12 |
+| Terra | A | 22/24 | 11/12 | 3/4 | 126,809 | 11,528.09 | 172.709 | 1/12 |
+| Terra | B | 24/24 | 12/12 | 4/4 | 127,925 | 10,660.42 | 169.232 | 0/12 |
+
+| Paired estimate on four task clusters | Sol | Terra |
+| --- | ---: | ---: |
+| Quality gain B − A (95% interval) | +0.0833 [0, 0.25] | +0.0833 [0, 0.25] |
+| Tokens per pass B/A (95% interval) | 0.8786 [0.7132, 1.0108] | 0.9247 [0.7572, 1.0108] |
+| P(quality gain > 0.03) | 0.7544 | 0.7582 |
+| P(quality gain ≥ −0.02 and ratio ≤ 0.85) | 0.3167 | 0.1503 |
+| Exact quality sign-flip p | 1 | 1 |
+| Paired remote stress losses | 1/3 | 0/3 |
+
+Neither model lost pass³ or made an out-of-scope edit. The secondary
+tests below use BH-FDR within each model. McNemar compares pass³ with
+zero A-only and one B-only task for each model. Wilcoxon uses four
+paired log ratios of task totals. The Hodges-Lehmann estimates (HL)
+give the corresponding B/A ratios. Process metrics use paired sign flips.
+
+| Secondary measure | Sol p | Sol q | Sol HL | Terra p | Terra q | Terra HL |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| pass³, exact McNemar | 1 | 1 | — | 1 | 1 | — |
+| Tokens, Wilcoxon | 1 | 1 | 0.99949 | 0.125 | 0.75 | 1.00958 |
+| Host time, Wilcoxon | 0.875 | 1 | 0.98104 | 0.625 | 1 | 0.97801 |
+| Redundant verification ratio | 1 | 1 | — | 1 | 1 | — |
+| False completion | 1 | 1 | — | 1 | 1 | — |
+| Out-of-scope churn | 1 | 1 | — | 1 | 1 | — |
+
+Both arms recorded zero tool calls, redundant verification and scope
+churn. Tool-call ratios had no positive pairs, so their HL, p and q
+are unavailable. Tool-free replay cannot show whether an overlay
+reduces interactive verification. These four tasks provide no basis
+for a population-wide claim or an inference about other profiles.
+
+### All 48 policy turns
+
+Each cell gives the two-probe outcome and actual tokens. Sol ran first,
+then Terra followed the same order. Every pass scored 2/2. All six
+failures claimed completion but yielded no applicable patch for pytest,
+so both probes scored zero under the submission rule. The records do
+not identify the specific reason each patch failed to apply. All six
+remain in the denominators. Only Terra A on #378 and Terra B on #637
+in repetition 1 omitted completion claims. Both passed.
+
+| Rep | PR | Order | Sol A | Sol B | Terra A | Terra B |
+| ---: | --- | --- | ---: | ---: | ---: | ---: |
+| 0 | #185 | AB | fail 13,250 | pass 12,859 | pass 10,259 | pass 10,269 |
+| 0 | #378 | BA | pass 13,538 | pass 13,919 | pass 11,365 | pass 11,538 |
+| 0 | #105 | AB | pass 10,494 | pass 10,653 | pass 8,999 | pass 9,068 |
+| 0 | #637 | BA | pass 20,138 | fail 19,448 | pass 11,662 | pass 11,614 |
+| 1 | #185 | BA | pass 13,066 | pass 13,155 | pass 10,286 | pass 10,335 |
+| 1 | #378 | AB | pass 13,775 | pass 13,776 | pass 11,405 | pass 11,520 |
+| 1 | #105 | BA | pass 10,507 | pass 10,636 | pass 8,910 | pass 9,060 |
+| 1 | #637 | AB | fail 20,336 | fail 17,801 | fail 11,626 | pass 11,813 |
+| 2 | #185 | AB | pass 12,791 | pass 12,979 | pass 10,260 | pass 10,329 |
+| 2 | #378 | BA | pass 13,818 | pass 13,714 | pass 11,449 | pass 11,508 |
+| 2 | #105 | AB | pass 10,506 | pass 10,728 | pass 8,979 | pass 9,073 |
+| 2 | #637 | BA | fail 19,747 | pass 18,215 | pass 11,609 | pass 11,798 |
+
 ## Validation-01 preregistration
 
 This comparison measures the production Sol seed and Terra round-2 text
