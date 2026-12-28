@@ -31,9 +31,12 @@ OVERLAY_CONFIG = "55e2cefaad3d5b9ce05b2e4ec6f645a49c6f65f323a4f58bfa619981e13e76
 VALIDATION = "validation-01"
 VALIDATION_CONFIG = "518ddcc0b2844ff80278b02b0c47d2022669c7880c4abce73a0158d52817ef70"
 SUCCESSOR = "opt-02"
-OPTIMIZATIONS = ("opt-01", SUCCESSOR)
+OPT03 = "opt-03"
+CONFIRMATIONS = (SUCCESSOR, OPT03)
+OPTIMIZATIONS = ("opt-01", *CONFIRMATIONS)
 CAMPAIGN_PINS = {"opt-01": OVERLAY_CONFIG, VALIDATION: VALIDATION_CONFIG,
-                 SUCCESSOR: "a8d13ee9db791e50a6fb1b620859de282b7d6e4c9ee2215e4e5b6c017138a0aa"}
+                 SUCCESSOR: "a8d13ee9db791e50a6fb1b620859de282b7d6e4c9ee2215e4e5b6c017138a0aa",
+                 OPT03: "ca5887e8de8ae2e3cbe57779a5d07909863b628dc3f407be1e51c24454bd3399"}
 RECONSTRUCTION = ("tool/eval-inputs.toml", "tool/eval_inputs.py", "tool/eval/model_overlay_inputs.py")
 NAME = re.compile(r"[a-z0-9][a-z0-9-]{0,47}")
 STRUCTURAL = {"client_tool", "skill", "memory", "subagent"}
@@ -209,7 +212,7 @@ def cli_commands(config: dict, commands: dict, files: dict) -> None:
     script, manifest = Path(args[0]), Path(args[2])
     data = json.loads(manifest.read_text(encoding="utf-8"))
     if script == HUB / "tool/eval/model_overlay_ab.py":
-        _paired_inputs(config, manifest, data, SUCCESSOR if config.get("domain") == SUCCESSOR else "opt-01")
+        _paired_inputs(config, manifest, data, config["domain"] if config.get("domain") in CONFIRMATIONS else "opt-01")
     elif script == HUB / "tool/improvement_replay.py":
         if "evaluate" not in config["soft_caps"] or data.get("splits") != config["tasks"]:
             raise Refused("CLI replay needs a soft evaluate cap and matching frozen splits")
@@ -864,10 +867,12 @@ class Experiment:
 
 def reconstruction(root, domain="opt-01"):
     names = RECONSTRUCTION
-    if domain in (VALIDATION, SUCCESSOR):
+    if domain in (VALIDATION, *CONFIRMATIONS):
         names += ("tool/eval/model_overlay_validation.py",)
-    if domain == SUCCESSOR:
+    if domain in CONFIRMATIONS:
         names += ("tool/eval/model_overlay_opt02.py",)
+    if domain == OPT03:
+        names += ("tool/eval/model_overlay_opt03.py",)
     return {name: file_hash(root / name) for name in names}
 
 
@@ -923,14 +928,48 @@ def overlay_selection(result, cfg, incumbent):
     return {"evaluation": measured, "neutral": reference, "reason": reason, "eligible": ok}
 
 
-def overlay_edit(proposal, current):
+def overlay_edit(proposal, current, *, plain=False):
     text = proposal.get("text")
     hypothesis = proposal.get("hypothesis")
     if not isinstance(hypothesis, str) or not hypothesis.strip() or not isinstance(text, str):
         return False
     if not 0 < len(text.strip()) <= 1200 or text.strip() == current.strip():
         return False
+    if plain and (not re.search("[a-zA-Z]", text) or any(c.isalpha() and not c.isascii() for c in text)
+                  or re.search(r"[<>`]|(?:^|\n)\s*#|\*\*|\]\(", text)):
+        return False
     return not re.search(r"[\x00\ufeff]|<!--|```|\{[a-z_]\w*\}|\bpr[ #]?\d+\b|tool/|test_\w+|[0-9a-f]{40}", text, re.I)
+
+
+def critique(answer, concerns):
+    reasons = answer.get("reasons")
+    if answer.get("verdict") == "accept" and reasons == []:
+        return "accepted"
+    if (answer.get("verdict") == "reject" and isinstance(reasons, list) and reasons
+            and all(r in concerns for r in reasons) and len(set(reasons)) == len(reasons)):
+        return "rejected"
+    return "malformed-critique"
+
+
+def development_feedback(item, schema):
+    """Only measured development costs, scores and bounded categories cross into the next proposal."""
+    if item["decision"] not in schema["decisions"]:
+        raise Refused("Unknown development decision")
+    result = {"label": item["label"], "decision": item["decision"]}
+    if item["decision"] == "rejected":
+        if any(reason not in schema["concerns"] for reason in item["concerns"]):
+            raise Refused("Unknown critic category")
+        result["concerns"] = item["concerns"]
+    if item["decision"] == "measured":
+        measured = item["evaluation"]
+        result.update(score=measured["score"], guards=measured["guards"], selected=item["selected"])
+        result["pairs"] = []
+        for row in measured["trials"]:
+            if any(row[k] not in schema["submissions"] for k in ("control_result", "treatment_result")):
+                raise Refused("Unknown development submission category")
+            result["pairs"].append({k: row[k] for k in ("reward", "control_tokens", "tokens",
+                                                       "control_result", "treatment_result")})
+    return result
 
 
 def overlay_commit(folder, filename, text):
@@ -1007,8 +1046,10 @@ class OverlayCampaign(Experiment):
                         dependencies=digest(files))
         else:
             cfg["rounds"] = len(models) * spec["rounds"]
-            if self.name == SUCCESSOR:
+            if self.name in CONFIRMATIONS:
                 plan.update(rounds=spec["rounds"], hypotheses=spec["hypotheses"], dependencies=digest(files))
+            if self.name == OPT03:
+                plan.update({k: spec[k] for k in ("feedback", "diagnostics", "exclusion_sha256")})
         return cfg, {**plan, "approval": digest(plan)}
 
     def reference_files(self, spec, contracts):
@@ -1016,7 +1057,7 @@ class OverlayCampaign(Experiment):
         verified = json.loads(receipt.read_bytes())
         if verified.get("manifest") != spec["manifest_sha256"] or verified.get("experiment") != self.name:
             raise Refused(f"Missing {self.name} reference checks")
-        if self.name == SUCCESSOR and verified.get("campaign") != CAMPAIGN_PINS[self.name]:
+        if self.name in CONFIRMATIONS and verified.get("campaign") != CAMPAIGN_PINS[self.name]:
             raise Refused("Reference campaign changed")
         pins = reconstruction(self.repo, self.name)
         if verified.get("reconstruction") != pins:
@@ -1039,7 +1080,7 @@ class OverlayCampaign(Experiment):
     def optimize(self, source, approval):
         if self.name not in OPTIMIZATIONS:
             raise Refused("Unregistered optimization contract")
-        return self._once(source, approval, self.successor if self.name == SUCCESSOR else self.campaign)
+        return self._once(source, approval, self.successor if self.name in CONFIRMATIONS else self.campaign)
 
     def validate(self, source, approval):
         if self.name != VALIDATION:
@@ -1062,7 +1103,7 @@ class OverlayCampaign(Experiment):
         with self.locked():
             if self.state_file.exists() or self.outputs.exists():
                 raise Refused(f"The {self.name} cohort cannot be replayed")
-            if self.name in (VALIDATION, SUCCESSOR):
+            if self.name in (VALIDATION, *CONFIRMATIONS):
                 state["spent"]["seconds"] = time.monotonic() - started
             self.begin(state)
             self.save(state)
@@ -1136,20 +1177,24 @@ class OverlayCampaign(Experiment):
         self.verify(state)
         state["held_out"] = {"phase": "running", "frozen": digest(pins), "measurements": {}}
         self.save(state)
+        classifications = {"quality-improvement", "efficiency-improvement", "regression",
+                           "no-demonstrated-improvement", "inconclusive"}
+        if self.name == OPT03:
+            # All pairs can be observed yet an arm has no verified pass. Finish the other model.
+            classifications.add("incomplete")
         for cfg in models:
             entry = self.stage(state, cfg, "held_out", start)
-            text = self.frozen(cfg, entry["selected"]) if self.name == SUCCESSOR else cfg["text"]
+            text = self.frozen(cfg, entry["selected"]) if self.name in CONFIRMATIONS else cfg["text"]
             report = self.paired(state, cfg, "held_out", "final", text)["final"]
             count = len(cfg["tasks"]["held_out"])
             if (report.get("n") != count or report.get("paired_replicates") != 3 * count
-                    or report.get("classification") not in {"quality-improvement", "efficiency-improvement",
-                                                           "regression", "no-demonstrated-improvement", "inconclusive"}):
+                    or report.get("classification") not in classifications):
                 raise Refused("Incomplete validation measurement")
             state["held_out"]["measurements"][cfg["model"]] = report["classification"]
             self.finish_stage(state, cfg, "held_out")
             start = state["spent"]["seconds"]
         updates = None
-        if self.name == SUCCESSOR and all(
+        if self.name in CONFIRMATIONS and all(
                 state["held_out"]["measurements"][cfg["model"]] in ("quality-improvement", "efficiency-improvement")
                 for cfg in models):
             updates = {cfg["components"]["overlay"][0]: self.source_update(state, cfg) for cfg in models}
@@ -1186,7 +1231,7 @@ class OverlayCampaign(Experiment):
     def reserve(self, state, cfg, split, stage):
         if self.name == VALIDATION and (split != "held_out" or stage != "evaluate" or not state["held_out"]):
             raise Refused("Validation permits only revealed final evaluations")
-        if self.name == SUCCESSOR and (bool(state["held_out"]) != (split == "held_out")
+        if self.name in CONFIRMATIONS and (bool(state["held_out"]) != (split == "held_out")
                                        or split == "held_out" and stage != "evaluate"):
             raise Refused("Only paired confirmation is allowed after reveal")
         remaining = self.remaining(state, cfg, split)
@@ -1250,20 +1295,34 @@ class OverlayCampaign(Experiment):
         return result
 
     def proposal(self, state, cfg, entry, label, current):
-        history = [{key: item[key] for key in ("label", "reason", "hypothesis", "evaluation") if key in item}
-                   for item in entry["history"]]
-        request = {"current": current, "history": history}
-        if self.name == SUCCESSOR:
-            request["focus"] = cfg["hypotheses"][len(history) - 1]
+        history = entry["history"]
+        request = {"current": current}
+        if self.name == OPT03:
+            request["history"] = [development_feedback(item, cfg["feedback"]) for item in history]
+            request["focus"] = cfg["hypotheses"][cfg["model"]][len(history) - 1]
+        else:
+            keys = ("label", "reason", "hypothesis", "evaluation")
+            request["history"] = [{k: item[k] for k in keys if k in item} for item in history]
+            if self.name == SUCCESSOR:
+                request["focus"] = cfg["hypotheses"][len(history) - 1]
         result = self.invoke_overlay(state, cfg, label, "propose", request)
-        if not overlay_edit(result, current):
+        if not overlay_edit(result, current, plain=self.name == OPT03):
+            if self.name == OPT03:
+                return None, {"decision": "malformed-proposal"}
             return None, {"reason": "malformed, unchanged or specialized proposal"}
         text = result["text"].strip().replace("\r\n", "\n") + "\n"
         change = {"hypothesis": result["hypothesis"], "text": text}
-        review = self.invoke_overlay(state, cfg, label, "critic", {"current": current, **change})
+        review_request = {"current": current, **change}
+        if self.name == OPT03:
+            review_request["concerns"] = cfg["feedback"]["concerns"]
+        review = self.invoke_overlay(state, cfg, label, "critic", review_request)
         reasons = review.get("reasons")
         record = {"hypothesis": change["hypothesis"], "digest": digest(text)}
-        if (review.get("verdict") != "accept" or not isinstance(reasons, list)
+        if self.name == OPT03:
+            decision = critique(review, cfg["feedback"]["concerns"])
+            if decision != "accepted":
+                return None, dict(record, decision=decision, concerns=reasons if decision == "rejected" else [])
+        elif (review.get("verdict") != "accept" or not isinstance(reasons, list)
                 or any(not isinstance(reason, str) for reason in reasons)):
             return None, {**record, "reason": "critic rejected or malformed"}
         folder = self.outputs / cfg["profile_id"] / label
@@ -1289,10 +1348,12 @@ class OverlayCampaign(Experiment):
                 text, record = seed, {"commit": state["base"], "digest": digest(seed)}
             record.update(label=label, selected=False)
             if text is not None:
-                if self.name == SUCCESSOR:
+                if self.name in CONFIRMATIONS:
                     record["sha256"] = hashlib.sha256(text.encode("utf-8")).hexdigest()
                 result = self.paired(state, cfg, "evolve", label, text)
                 record.update(overlay_selection(result, cfg, entry["selected"]))
+                if self.name == OPT03:
+                    record["decision"] = "measured"
                 if record["eligible"]:
                     current = text
                     entry["selected"] = record
@@ -1301,7 +1362,7 @@ class OverlayCampaign(Experiment):
             if n:
                 state["rounds"].append({"model": cfg["model"], "round": n, "phase": "complete"})
             self.save(state)
-        if entry["selected"] and self.name != SUCCESSOR:
+        if entry["selected"] and self.name not in CONFIRMATIONS:
             selected = entry["selected"]
             freeze = {"text": current, "digest": selected["digest"], "commit": selected["commit"]}
             atomic(self.outputs / cfg["profile_id"] / "frozen.json", freeze)
@@ -1322,7 +1383,7 @@ class OverlayCampaign(Experiment):
             raise Refused("Selected overlay changed after development")
         if selected["label"] != "seed":
             self.clean(folder / selected["label"] / "source", selected["commit"])
-        if self.name == SUCCESSOR and (frozen["sha256"] != selected["sha256"]
+        if self.name in CONFIRMATIONS and (frozen["sha256"] != selected["sha256"]
                                       or hashlib.sha256(frozen["text"].encode()).hexdigest() != selected["sha256"]):
             raise Refused("Frozen selection byte digest changed")
         return frozen["text"]
@@ -1359,7 +1420,7 @@ def summary(state: dict) -> dict:
     return {"scope": state["scope"], "repo_key": state["repo_key"], "name": state["name"],
             "rounds": len(state["rounds"]), "round_limit": state["contract"].get("rounds", 0),
             **({"measurements": (state["held_out"] or {}).get("measurements", {})}
-               if state["name"] == SUCCESSOR or state["contract"].get("mode") == "validation-only" else {}),
+               if state["name"] in CONFIRMATIONS or state["contract"].get("mode") == "validation-only" else {}),
             "commit": incumbent.get("commit"), "score": evaluation.get("score"), "cost": evaluation.get("cost"),
             "spent": state["spent"], "limits": state["contract"]["limits"], "stopped": state.get("stopped"),
             "active": state.get("active"), "held_out": (state.get("held_out") or {}).get("phase"),

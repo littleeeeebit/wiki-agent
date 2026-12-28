@@ -474,3 +474,106 @@ def test_validation_strict_bounds_and_uncertainty():
     assert classify(-.04, .03, .86, .99) == "no-demonstrated-improvement"
     assert classify(-.04, -.03, None, None) == "no-demonstrated-improvement"
     assert classify(.05, .20, None, None) == "inconclusive"
+
+
+def test_opt03_frozen_recipe_and_strict_confirmation(opt03_inputs, successor_inputs, final_rows):
+    splits = ab.opt03_manifest(ab.OPT03_PLAN)
+    plan = json.loads(ab.OPT03_PLAN.read_bytes())
+    config = json.loads(ab.OPT03_PLAN.with_name("campaign.json").read_bytes())
+    prior = json.loads(ab.SUCCESSOR_PLAN.read_bytes())
+    minimum = prior["excluded_prs"] + [int(name[2:]) for name in prior["splits"]["held_out"]]
+    assert len(set(minimum)) == 147 and ab.opt03.inventory_hash(sorted(minimum)) == ab.opt03.MINIMUM
+    assert plan["excluded_prs"] == ab.opt03.inventory(minimum)
+    assert plan["exclusion_sha256"] == ab.opt03.inventory_hash(plan["excluded_prs"])
+    assert ab.opt03.inventory(minimum, [9999])[-1] == 9999
+    with pytest.raises(ValueError, match="Exposed.*670"):
+        ab.opt03.inventory(minimum, [670])
+    with pytest.raises(ValueError, match="opt-03"):
+        ab.opt03_manifest(ab.SUCCESSOR_PLAN)
+    assert [t["id"] for t in splits["evolve"]] == [
+        "pr494", "pr140", "pr655", "pr188", "pr637", "pr105", "pr378", "pr185"]
+    held = splits["held_out"]
+    assert [t["id"] for t in held] == ["pr670", "pr616", "pr587", "pr180", "pr223", "pr18", "pr422", "pr386"]
+    ranks = [case["rank"] for case in plan["considered"]]
+    assert ranks == sorted(ranks) and all(t["hidden"]["sha256"] != t["stress"]["sha256"] for t in held)
+    for model in config["models"]:
+        profile = model["profile_id"]
+        assert model["seed_sha256"] == hashlib.sha256(opt03_inputs[profile]).hexdigest()
+        assert model["seed_commit"] == ab.validation.CANDIDATES[model["model"]][2]
+    cfg = {"experiment": ab.opt03.NAME}
+    rows = [dict(final_rows[0], id=t["id"], stratum=t["stratum"], arm=arm, rep=rep,
+                 tokens=100 if arm == "A" else 80, checks=[True, True]) for t, rep, arm in ab.schedule(held)]
+    assert [r["arm"] for r in rows] == list("ABBA" * 4 + "BAAB" * 4 + "ABBA" * 4)
+    for invalid in (rows[:-1], rows[::-1], rows + rows[:2], [rows[1], *rows[1:]],
+                    [dict(rows[0], id="pr494"), *rows[1:]], [dict(rows[0], tokens=None), *rows[1:]],
+                    [dict(rows[0], infra="host"), *rows[1:]]):
+        assert ab.analysis(invalid, cfg)["classification"] == "incomplete"
+    for r in rows:
+        if r["arm"] == "A":
+            r["checks"][0] = not r["rep"]
+    report = ab.analysis(rows, cfg)
+    assert report["classification"] == "quality-improvement" and report["paired_replicates"] == 24
+    rows[-2]["checks"][1] = False
+    assert ab.analysis(rows, cfg)["regressions"] == ["remote-state"]
+    for r in rows:
+        if r["arm"] == "A":
+            r["checks"][0] = False
+    assert ab.analysis(rows, cfg)["classification"] == "incomplete"
+
+
+@pytest.mark.parametrize("fault", ["", "quota", "host", "absent", "unknown_usage", "tie"])
+def test_opt03_policy_ledger_and_development_feedback(tmp_path, monkeypatch, fault):
+    model = "codex:gpt-6.2-sol"
+    treatment = agent.model_profiles.Treatment(agent.model_profiles.resolve(model).id, "Frozen guidance")
+    cfg = dict(config(), experiment="opt-03", split="evolve", model=model, effort="high", calls=2,
+               treatment=treatment, overlay=ab.improvement.digest(treatment.instructions(model)))
+    task = {"id": "development", "stratum": "narrow-scope", "merge_base": "parent"}
+    monkeypatch.setattr(ab, "snapshot", lambda *_: ({"x.py": "x = 1"}, {"sources": {"x.py": "x = 1"}}))
+    monkeypatch.setattr(ab, "grade", lambda *_: [False, False])
+    timers, turns = [], []
+    private = "never copy this"
+
+    def say(chat, text, halt):
+        turns.append(chat.resolved_instructions())
+        if fault in {"quota", "tie", "absent"}:
+            timers[-1].function()
+        if fault == "absent":
+            return
+        meta = dict(model=model, tokens={"in": 5, "out": 3}, usage_unknown=fault in {"unknown_usage", "tie"},
+                    quota_exhausted=fault == "quota", stderr=private, model_profile_id=chat.overlay_id, tool_calls=0)
+        change = {"path": "x.py", "before": "1", "after": "2"}
+        body = json.dumps({"replacements": [change], "complete": True}) if chat.overlay_id else private
+        yield agent.Event("error" if fault in {"host", "quota"} else "done", body, meta)
+        if not fault:
+            timers[-1].function()
+
+    monkeypatch.setattr(agent.ChatSession, "say", say)
+    monkeypatch.setattr(agent.ChatSession, "stop", lambda *_: None)
+    monkeypatch.setattr(ab.improvement_host.threading.Timer, "start", lambda timer: timers.append(timer))
+    if fault == "tie":
+        monkeypatch.setattr(ab.improvement_host.time, "monotonic_ns", lambda: 123)
+    rows = []
+
+    def collect():
+        ab.collect([task], cfg, rows, tmp_path, 1, time.monotonic() + 120, treatment)
+
+    if fault:
+        with pytest.raises(RuntimeError, match={"tie": "unknown_usage", "absent": "unknown_usage"}.get(fault, fault)):
+            collect()
+        assert turns == [ab.SYSTEM]
+    else:
+        collect()
+        assert turns == [ab.SYSTEM, ab.SYSTEM + "\n\n" + treatment.instructions(model)]
+        trial = ab.development(rows, 1)["trials"][0]
+        assert (trial["control_result"], trial["treatment_result"]) == ("no-applicable-edit", "graded-failure")
+        assert trial["reward"] == .5 and trial["tokens"] == trial["control_tokens"] == 8
+        assert rows[0]["claimed_complete"] is None and rows[1]["false_done_flag"]
+    ledger = (tmp_path / "ledger.jsonl").read_text(encoding="utf-8")
+    assert private not in ledger and "Frozen guidance" not in ledger
+    assert [json.loads(line) for line in ledger.splitlines()[1::2]] == rows
+    for row in rows:
+        assert row["diagnostics"] == dict(
+            timer_before_terminal=None if fault in {"absent", "tie"} else fault == "quota",
+            terminal="absent" if fault == "absent" else "error" if fault in {"host", "quota"} else "done",
+            quota=None if fault == "absent" else fault == "quota",
+            usage_available=fault not in {"absent", "unknown_usage", "tie"})

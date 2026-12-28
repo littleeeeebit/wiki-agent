@@ -135,10 +135,47 @@ The owner selected [all ten profiles](eval/model-overlay-ab-comparison.md#produc
 for ordinary sessions. Production uses the matching registered text even
 when a measurement is unfavorable, incomplete or absent. Only the isolated
 comparator explicitly supplies an empty treatment for a registered model.
-The controller never edits production prompts. Revision 8 permits a source
-update only for the two confirmed opt-02 selections together.
+The controller never edits production prompts. Revision 9 permits a source
+update only for the two confirmed opt-03 selections together.
 
-### Opt-02 optimization and confirmation
+### Opt-03 optimization and confirmation
+
+The owner authorized the [design](eval/model-overlay-opt-03-proposal.md)
+and offline implementation. `tool/improve.py optimize` previews the
+[preregistered plan](eval/model-overlay-ab-comparison.md#opt-03-preregistration)
+without inference. Before any policy, proposer or critic call, obtain
+separate owner approval of its exact digest. Approval covers one serial
+campaign at the pinned commit with the specified inputs, evaluator,
+hypotheses, fields, models, order and ceilings. An unstarted plan that
+changes needs a new preview and approval.
+
+Under one hub lock, `OverlayCampaign` reserves four independent allowances
+before starting Sol high and then Terra medium. For each model measure
+the seed, then run two rounds with one proposal and at most one fresh
+critique per round. Measure every accepted replacement against fresh
+controls. Each evaluation covers eight exposed development cases once.
+Use the [paired selection rule](eval/model-overlay-ab-comparison.md#search-and-confirmation)
+and retain every result, including losses. Invalid answers and rejections
+use their round. The proposer sees only its current text, focus and fresh
+model-private development history. Submission and rejection categories
+distinguish failures without relaying answers or critic prose. The critic
+sees the two texts and hypothesis. Keep candidate commits, ledgers and
+bounded native diagnostics private under `eval/model-overlays/results/opt-03/`.
+The owner checkpoint under `raw/improvement/` records the reservations,
+usage, rounds, selections and reveal.
+
+Finish development for both models, verify source commits and byte hashes,
+and persist both exact texts before a single reveal. A missing selection
+stops both models before reveal. Confirm Sol then Terra once each on the
+same eight unseen tasks with three interleaved repetitions. Only independent
+improvement by both against empty guidance permits a proposed update to
+those exact files. An unchanged seed may qualify. Uncertainty, regression
+or a stop leaves the existing texts in place. Any infrastructure fault,
+unknown usage, interruption, changed pin or insufficient allowance ends
+the cohort. Preserve evidence and return the unresolved objective to the
+owner. Never retry, resume, transfer allowances or develop after reveal.
+
+### Closed opt-02 optimization and confirmation
 
 The [opt-02 run](eval/model-overlay-ab-comparison.md#opt-02-results)
 closed on a host fault during Sol confirmation. Both production texts

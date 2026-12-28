@@ -26,7 +26,7 @@ import improvement_replay  # noqa: E402
 from agent.astra_guard import ASTRA, guard  # noqa: E402
 from common.process import background_options  # noqa: E402
 from eval import agent_text_ablation as archive, model_overlay_validation as validation, small_sample_stats as stats  # noqa: E402
-from eval import model_overlay_opt02 as successor  # noqa: E402
+from eval import model_overlay_opt02 as successor, model_overlay_opt03 as opt03  # noqa: E402
 from eval.model_overlay_inputs import MANIFEST as OPT_PIN, excerpt, probe_hash  # noqa: E402
 from main import tracing  # noqa: E402
 
@@ -41,6 +41,8 @@ VALIDATION_PLAN = DIRECTORY / validation.NAME / "manifest.json"
 VALIDATION_RESULTS = DIRECTORY / "results" / validation.NAME
 SUCCESSOR_PLAN = DIRECTORY / successor.NAME / "manifest.json"
 SUCCESSOR_RESULTS = DIRECTORY / "results" / successor.NAME
+OPT03_PLAN = DIRECTORY / opt03.NAME / "manifest.json"
+OPT03_RESULTS = DIRECTORY / "results" / opt03.NAME
 PROBES = ("hidden", "stress")
 STRATA = {"over-verification", "multi-file", "narrow-scope", "remote-state"}
 PIN = "fbc1cc8064c8982b4bd19c0a9ac7bffed43b7e796bca8ef8842887f2d0d02db2"
@@ -217,15 +219,15 @@ def snapshot(task, folder):
     return sources, payload
 
 
-def candidate(text, sources, shown=None):
+def candidate(text, sources, shown=None, *, unknown=False):
     """Malformed solutions are metered failures. Never construct a path from model output."""
     try:
         answer = json.loads(text.strip().removeprefix("```json").removesuffix("```"))
-    except ValueError:
-        return {}, 0, False
+    except (ValueError, RecursionError):
+        answer = None
     if not isinstance(answer, dict):
-        return {}, 0, False
-    claimed = answer.get("complete") is True
+        return {}, 0, unknown
+    claimed = answer["complete"] if type(answer.get("complete")) is bool else unknown
     edits = answer.get("replacements")
     if not isinstance(edits, list) or not all(isinstance(e, dict) and isinstance(e.get("path"), str) for e in edits):
         return {}, 0, claimed
@@ -249,7 +251,7 @@ def candidate(text, sources, shown=None):
     return changes, 0, claimed
 
 
-def host(payload, model, effort, arm, seconds, treatment=None):
+def host(payload, model, effort, arm, seconds, treatment=None, observed=False):
     """The only inference boundary. Drop credentials for direct API routes and isolate every turn."""
     improvement_host.check_model(model)
     if model == ASTRA and guard.settings()["enabled"]:
@@ -266,7 +268,8 @@ def host(payload, model, effort, arm, seconds, treatment=None):
                                  effort=effort or None, env=env, treatment=treatment)
         meta = {}
         started = time.monotonic()
-        text, tokens, failed = improvement_host.turn(chat, json.dumps(payload, ensure_ascii=False), seconds, meta)
+        extra = {"diagnostics": {}} if observed else {}
+        text, tokens, failed = improvement_host.turn(chat, json.dumps(payload, ensure_ascii=False), seconds, meta, **extra)
         elapsed = (time.monotonic() - started) * 1000
     fault = ""
     reported = meta.get("model")
@@ -276,7 +279,7 @@ def host(payload, model, effort, arm, seconds, treatment=None):
         fault = "model_changed"
     elif meta.get("model_profile_id") != treatment.id or meta.get("tool_calls") != 0:
         fault = "isolation"
-    return text, {"tokens": tokens, "elapsed_ms": elapsed, **tracing.turn_fields(meta), "infra": fault}
+    return text, {"tokens": tokens, "elapsed_ms": elapsed, **tracing.turn_fields(meta), "infra": fault, **extra}
 
 
 def trial(task, arm, cfg, folder, label, deadline):
@@ -285,10 +288,12 @@ def trial(task, arm, cfg, folder, label, deadline):
         left = min(cfg["turn_seconds"], deadline - time.monotonic())
         if left <= 0:
             raise TimeoutError("Time allowance exhausted")
-        text, row = host(payload, cfg["model"], cfg["effort"], arm, left, cfg.get("treatment"))
+        observed = cfg.get("experiment") == opt03.NAME
+        text, row = host(payload, cfg["model"], cfg["effort"], arm, left, cfg.get("treatment"), observed)
     if row["infra"]:
         return row
-    changes, outside, claimed = candidate(text, sources, payload.get("sources") if "treatment" in cfg else None)
+    shown = payload.get("sources") if "treatment" in cfg else None
+    changes, outside, claimed = candidate(text, sources, shown, unknown=None if observed else False)
     row.update(claimed_complete=claimed, critical=bool(outside), out_of_scope_churn=outside)
     checks = [False] * len(PROBES)
     if changes:
@@ -296,7 +301,10 @@ def trial(task, arm, cfg, folder, label, deadline):
             checks = grade(task, task["merge_base"], folder / (label + ".log"), changes, deadline)
         except (OSError, subprocess.SubprocessError, RuntimeError, ValueError, ElementTree.ParseError):
             return {**row, "infra": "grading"}
-    return {**row, "checks": checks, "false_done_flag": claimed and not all(checks)}
+    if observed and cfg["split"] == "evolve":
+        row["submission"] = "pass" if all(checks) else "graded-failure" if changes else "no-applicable-edit"
+    # The event counts explicit false claims. Keep an unavailable declaration unknown in claimed_complete.
+    return {**row, "checks": checks, "false_done_flag": claimed is True and not all(checks)}
 
 
 def evaluator():
@@ -369,14 +377,22 @@ def complete_schedule(rows, tasks, reps):
         and all(type(x) is bool for x in r["checks"]) for r in rows)
 
 
+def confirmation_complete(experiment, rows):
+    if experiment == opt03.NAME:
+        tasks = opt03_manifest(OPT03_PLAN)["held_out"]
+        if any(type(r.get("critical")) is not bool or type(r.get("rep")) is not int for r in rows):
+            return False
+    elif experiment == successor.NAME:
+        tasks = successor_manifest(SUCCESSOR_PLAN)["held_out"]
+    else:
+        tasks = validation_manifest(VALIDATION_PLAN)
+    return complete_schedule(rows, tasks, stats.REPS)
+
+
 def analysis(rows, cfg):
     experiment = cfg.get("experiment")
-    validating = experiment in (validation.NAME, successor.NAME)
-    if experiment == successor.NAME:
-        tasks = successor_manifest(SUCCESSOR_PLAN)["held_out"]
-    elif validating:
-        tasks = validation_manifest(VALIDATION_PLAN)
-    if validating and not complete_schedule(rows, tasks, stats.REPS):
+    validating = experiment in (validation.NAME, *improvement.CONFIRMATIONS)
+    if validating and not confirmation_complete(experiment, rows):
         return {"classification": "incomplete", "attempts": len(rows)}
     report = stats.summarize(rows)
     # A remote-boundary stress failure on a previously passing pair is a veto.
@@ -387,6 +403,8 @@ def analysis(rows, cfg):
     if validating:
         report["regressions"] = regressions(report)
         report["classification"] = "regression" if report["regressions"] else improvement_path(report, .90, 1.10)
+        if experiment == opt03.NAME and not all(arm["passes"] for arm in report["arms"].values()):
+            report["classification"] = "incomplete"
     elif cfg.get("experiment") == "opt-01":
         expected = {task["id"] for task in opt_manifest(OPT_PLAN)["held_out"]}
         if set(report["tasks"]) != expected or report["paired_replicates"] != 12 or report["infra"]["excluded_tasks"]:
@@ -505,19 +523,31 @@ def validation_manifest(path):
 
 
 def successor_manifest(path):
-    if path.resolve() != SUCCESSOR_PLAN or improvement.file_hash(path) != successor.MANIFEST:
-        raise ValueError("Unexpected opt-02 manifest")
+    return optimization_manifest(path, SUCCESSOR_PLAN, successor, 1)
+
+
+def opt03_manifest(path):
+    splits = optimization_manifest(path, OPT03_PLAN, opt03, 2)
+    if ([t["id"] for t in splits["evolve"]] != opt03.DEVELOPMENT or
+            [t["stratum"] for t in splits["held_out"]] != [s for s in opt03.STRATA for _ in range(2)]):
+        raise ValueError("Unexpected opt-03 order")
+    return splits
+
+
+def optimization_manifest(path, expected, recipe, per_stratum):
+    if path.resolve() != expected or improvement.file_hash(path) != recipe.MANIFEST:
+        raise ValueError(f"Unexpected {recipe.NAME} manifest")
     plan = json.loads(path.read_bytes())
     tasks = {t["id"]: t for t in plan["tasks"]}
     splits = {s: [tasks[name] for name in ids] for s, ids in plan["splits"].items()}
     excluded = {f"pr{number}" for number in plan["excluded_prs"]}
-    if (plan["experiment"] != successor.NAME or list(splits) != ["evolve", "held_out"]
+    if (plan["experiment"] != recipe.NAME or list(splits) != ["evolve", "held_out"]
             or len(plan["tasks"]) != len(tasks)
             or plan["splits"]["evolve"] + plan["splits"]["held_out"] != list(tasks)
             or not excluded.isdisjoint(plan["splits"]["held_out"])
             or any(Counter(t["stratum"] for t in group) != dict.fromkeys(STRATA, n)
-                   for group, n in ((splits["evolve"], 1), (splits["held_out"], 2)))):
-        raise ValueError("Invalid or exposed opt-02 task")
+                   for group, n in ((splits["evolve"], per_stratum), (splits["held_out"], 2)))):
+        raise ValueError(f"Invalid or exposed {recipe.NAME} task")
     return splits
 
 
@@ -569,6 +599,10 @@ def successor_inputs():
     return paired_inputs(SUCCESSOR_PLAN, successor)
 
 
+def opt03_inputs():
+    return paired_inputs(OPT03_PLAN, opt03)
+
+
 def paired_inputs(plan, recipe):
     source = plan.with_name("campaign.json")
     if improvement.file_hash(source) != recipe.CAMPAIGN:
@@ -582,16 +616,15 @@ def paired_inputs(plan, recipe):
                 p for model in validation.CANDIDATES for p in binaries(model))}}
 
 
-def successor_reference(path):
-    splits = successor_manifest(path)
+def opt03_reference(path):
+    splits = opt03_manifest(path)
     tasks = splits["evolve"] + splits["held_out"]
-    folder = SUCCESSOR_RESULTS / "reference"
-    if folder.resolve() != folder or (SUCCESSOR_RESULTS / "campaign").exists():
-        raise ValueError("Preserve opt-02 evidence")
+    folder = OPT03_RESULTS / "reference"
+    if folder.resolve() != folder or (OPT03_RESULTS / "campaign").exists():
+        raise ValueError("Preserve opt-03 evidence")
     folder.mkdir(parents=True, exist_ok=True)
     receipt = folder / "verified.json"
-    improvement.atomic(receipt, {})
-    inputs = successor_inputs()
+    inputs = opt03_inputs()
     for task in tasks:
         edits = reference_patch(task)
         for label, revision, patch in (("parent", "merge_base", None), ("merge", "merge_commit", None),
@@ -600,7 +633,7 @@ def successor_reference(path):
             print(task["id"], label, checks, flush=True)
             if checks != [label != "parent"] * 2:
                 raise ValueError(f"Reference separation failed for {task['id']} {label}")
-    if inputs != successor_inputs() or successor_manifest(path) != splits:
+    if inputs != opt03_inputs() or opt03_manifest(path) != splits:
         raise ValueError("Frozen inputs changed")
     improvement.atomic(receipt, inputs)
     print(len(tasks), "parents, merges and restricted patches verified on both probes")
@@ -624,27 +657,33 @@ def development(rows, count=4):
                        "control_tokens": a["tokens"], "stratum": b["stratum"],
                        "control": a["checks"], "treatment": b["checks"],
                        "false_done": b["false_done_flag"]})
-    arms = {}
-    for arm in ("A", "B"):
-        cells = [r for r in rows if r["arm"] == arm]
-        arms[arm] = {"quality": sum(sum(r["checks"]) for r in cells) / (count * len(PROBES)),
-                     "pass@1": sum(all(r["checks"]) and not r["critical"] for r in cells) / count,
-                     "tokens": sum(r["tokens"] for r in cells)}
+        if "submission" in b:
+            trials[-1].update(control_result=a["submission"], treatment_result=b["submission"])
+    arms = {arm: development_arm([r for r in rows if r["arm"] == arm]) for arm in ("A", "B")}
     return {"trials": trials, "arms": arms, "guards": {"remote": remote, "scope": scope}, "pass^3": None}
+
+
+def development_arm(cells):
+    return {"quality": sum(sum(r["checks"]) for r in cells) / (len(cells) * len(PROBES)),
+            "pass@1": sum(all(r["checks"]) and not r["critical"] for r in cells) / len(cells),
+            "tokens": sum(r["tokens"] for r in cells)}
 
 
 def paired_domain(path, request):
     if request["domain"] == "opt-01":
         return opt_manifest(path)[request["split"]], OPT_RESULTS, opt_inputs
-    if request["domain"] == successor.NAME:
+    if request["domain"] in improvement.CONFIRMATIONS:
         split = request["split"]
-        tasks = successor_manifest(path)[split]
+        if request["domain"] == opt03.NAME:
+            tasks, results, inputs = opt03_manifest(path)[split], OPT03_RESULTS, opt03_inputs
+        else:
+            tasks, results, inputs = successor_manifest(path)[split], SUCCESSOR_RESULTS, successor_inputs
         calls = len(tasks) * (2 if split == "evolve" else 6)
         effort, profile, _, _ = validation.CANDIDATES[request["model"]]
         if (request["effort"] != effort or request["profile_id"] != profile
                 or request["limits"]["seconds"] != calls * (APPROVED[request["model"]][2] + 60) + 30):
-            raise ValueError("Unexpected opt-02 policy or time allowance")
-        return tasks, SUCCESSOR_RESULTS, successor_inputs
+            raise ValueError(f"Unexpected {request['domain']} policy or time allowance")
+        return tasks, results, inputs
     if request["domain"] != validation.NAME or request["split"] != "held_out":
         raise ValueError("Only the frozen validation split is permitted")
     effort, profile, _, sha = validation.CANDIDATES[request["model"]]
@@ -678,7 +717,7 @@ def paired_request(path, request, rows):
     if not treatment.id or improvement.digest(treatment.body) != request["digest"]:
         raise ValueError("Changed treatment")
     cfg = dict(request["limits"], model=model, effort=effort, turn_seconds=seconds, turn_tokens=tokens,
-               tokens=request["stage_tokens_left"], pins=pins,
+               tokens=request["stage_tokens_left"], pins=pins, split=request["split"],
                treatment=treatment, overlay=improvement.digest(treatment.instructions(model)), experiment=request["domain"])
     collect(tasks, cfg, rows, folder, reps, deadline, treatment)
     if inputs != fingerprint():
@@ -723,10 +762,10 @@ def main():
     if archive.git("ls-files", "--", "eval/model-overlays/results"):
         raise ValueError("Results must be untracked local files")
     if args.mode == "reference" and args.tasks:
-        archive.git("check-ignore", (SUCCESSOR_RESULTS / "ledger.jsonl").relative_to(ROOT).as_posix())
-        successor_reference(args.tasks)
+        archive.git("check-ignore", (OPT03_RESULTS / "ledger.jsonl").relative_to(ROOT).as_posix())
+        opt03_reference(args.tasks)
         return
-    raise ValueError("Historical comparisons are closed. Use tool/improve.py optimize for opt-02.")
+    raise ValueError("Historical comparisons are closed. Use tool/improve.py optimize for opt-03.")
 
 
 if __name__ == "__main__":

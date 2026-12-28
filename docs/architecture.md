@@ -75,22 +75,32 @@ reveal and terminal state. Its owner-scoped `raw/improvement/` checkpoints
 refer to separate private directories under `eval/model-overlays/results/`.
 The closed `opt-01` optimizer used `tool/improvement_host.py` for proposal
 and criticism. The closed `validation-01` contract used only paired evaluation.
-`tool/improve.py optimize` previewed the independent `opt-02` plan.
-One owner approval binds its digest to bounded development and a single
-prospective confirmation. The controller reserves both stages for both
-models up front and sends only model-private development inputs to fresh
-proposal and critic sessions through the same host. It verifies and
-freezes both selected commits, texts and hashes before recording the reveal.
+The [opt-02 host fault](eval/model-overlay-ab-comparison.md#opt-02-results)
+closed its independent optimization and confirmation without a source update.
+Keep all earlier campaigns and their receipts closed.
+
+For [opt-03](eval/model-overlay-ab-comparison.md#opt-03-preregistration),
+`tool/improve.py optimize` computes the exact spending preview offline.
+Design approval allows offline preparation. Only separate owner approval
+of the preview digest permits one serial campaign. The controller reserves
+development and confirmation for both models before inference. For each
+model it measures the seed and each approved edit on eight exposed cases
+over two single-candidate rounds. It limits feedback to fresh model-private
+measurements and closed decision categories. `tool/improvement_host.py`
+runs isolated native roles and observes timer ordering, terminal kind,
+explicit quota and usage availability at the native turn boundary.
+These fields stay in private opt-03 role results and policy ledgers.
+Shared telemetry stays unchanged. The controller verifies and freezes both
+selected commits, texts and hashes before a single reveal and one paired
+confirmation per model on eight unseen tasks.
 `tool/eval/model_overlay_ab.py` owns historical replay, policy turns, grading
 and paired statistics. The historical opt-01 decision did not authorize
 rollout. All ten profiles stay enabled by owner choice. The
 [shipping matrix](eval/model-overlay-ab-comparison.md#production-profiles)
 pins each starting prompt's source and bytes. Only independent improvement
-by both Sol and Terra in opt-02 permits replacing those two files with the
+by both Sol and Terra in opt-03 permits replacing those two files with the
 exact selections. The controller proposes the source change without editing
-the catalog, creating a branch or deploying anything. The
-[opt-02 host fault](eval/model-overlay-ab-comparison.md#opt-02-results)
-closed the cohort without a source update.
+the catalog, creating a branch or deploying anything.
 
 ### Evaluation inputs
 
@@ -108,14 +118,16 @@ router policy before importing the application. Pytest prepares all inputs
 after isolating the environment and before collection. The
 [installer](windows-release.md#build-inputs) reads the six fitted policies
 directly from the pinned blobs. Installed startup reads immutable resources
-without invoking Git. Three builders in `tool/eval/` reconstruct separate
+without invoking Git. Four builders in `tool/eval/` reconstruct separate
 ignored manifests and configurations. `model_overlay_inputs.py` owns
 opt-01. `model_overlay_validation.py` reads the validation-01 prompts
 from their published local Git blobs at
 `36d082a793484e4f1d7c7d4d3e9dfc29ba75ff53`. `model_overlay_opt02.py`
 pins those starting bytes and its own exclusions, examples, probe pairs,
-restricted witness patches and schedule. These recipes stay outside policy
-and role sessions. Only the trusted controller can access the restoration
+restricted witness patches and schedule. `model_overlay_opt03.py` verifies
+the same published starting bytes, both exposed development blocks and
+its own ranked selection, exclusion inventory, probes and witnesses.
+These recipes stay outside policy and role sessions. Only the trusted controller can access the restoration
 checkout and confirmation fixtures during preparation.
 
 ### Session and workflow ownership

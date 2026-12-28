@@ -32,6 +32,124 @@ Helium and Luna ship their seeds by owner choice despite their historical
 from another model establishes a benefit for the other eight profiles.
 No validation outcome can change production activation.
 
+## Opt-03 preregistration
+
+Revision 9 authorizes the [offline design](model-overlay-opt-03-proposal.md#independent-opt-03-design).
+The campaign has spent zero calls. The owner must separately approve
+the exact spending preview before any inference. Both Sol and Terra
+must demonstrate improvement against empty guidance under the rules
+below. Only then may their two verified frozen selections replace the
+corresponding source files together. An unchanged seed may qualify.
+The controller only proposes the update. No measurement changes the
+activation of any profile or supports a claim for the other eight.
+
+### Ordered splits and exclusions
+
+`tool/eval/model_overlay_opt03.py` reconstructs the seeds from the published
+blobs at `36d082a793484e4f1d7c7d4d3e9dfc29ba75ff53` with the original
+source commits and byte hashes in the [starting matrix](#production-profiles).
+All eight development cases are exposed. Use the entire opt-02 development
+block followed by validation-01 in reverse order. The [historical failures](model-overlay-opt-03-proposal.md#develop-from-fresh-measurements)
+motivate the round hypotheses. Remeasure both arms every time. No previous
+observation, balance, approval or execution receipt carries forward.
+
+| Stage | Task order | Pairs per evaluation |
+| --- | --- | ---: |
+| Development | pr494, pr140, pr655, pr188, pr637, pr105, pr378, pr185 | 8 |
+| Confirmation | pr670, pr616, pr587, pr180, pr223, pr18, pr422, pr386 | 24 |
+
+The first-parent cutoff is `b15ae316445044ba956a38c71e0a6e58f8e6f61d`.
+The full inventory includes the 139 opt-02 exclusions and all eight
+[revealed tasks](#freeze-and-interrupted-confirmation), including those
+without calls. The 147 sorted unique PR numbers hash to
+`b6b1a1feddffe786a87798ad976eec3a1fc9d6f67cb5b4651e9861d4953d5b35`
+as compact JSON without a final newline. The [eligibility and ranking rules](model-overlay-opt-03-proposal.md#reserve-eight-genuinely-unseen-tasks)
+use commit hashes and behavior only. Assign the first applicable stratum
+in priority order, remote state, over-verification, multi-file, narrow
+scope. Take the first two eligible cases per stratum. The confirmation
+table orders these pairs by over-verification, multi-file, narrow scope,
+then remote state. The ignored manifest preserves the considered cases
+and reasons, parent and merge commits, allowed excerpts, requests, payload
+and probe hashes and restricted witness mappings. Each task requires two
+distinct probes failing on the parent and passing on the merge and witness.
+
+Validation-01 had high control pass rates and wide intervals. With equal
+between-task variance, eight clusters give about 0.71 times the standard
+error of four. A bootstrap draw still omits a sole improved task with
+probability `(7/8)^8`, about 34%. These planning estimates cannot establish
+power or guarantee success.
+
+### Development, feedback and confirmation
+
+Run Sol high then Terra medium in each stage, serially, using the same
+model and effort for policy, proposal and critique. Measure each seed and
+run the [two model-specific rounds](model-overlay-opt-03-proposal.md#develop-from-fresh-measurements).
+Sol first targets source-grounded edits and then unnecessary exploration.
+Terra first traces callers and then shortens guidance while preserving
+completion checks. Each round allows one proposal and at most one fresh
+critique. Require general plain English guidance of at most 1,200 characters.
+Keep private one-file commits for accepted proposals and measure every one.
+
+Only current guidance, round focus and that model's fresh development
+history go to the proposer. The critic receives current guidance, proposed
+text and hypothesis. It returns `accept` with an empty reasons list or
+`reject` with distinct reasons from `scope`, `protocol`, `specialization`
+and `safeguard`. History records `measured`, `malformed-proposal`,
+`malformed-critique` or `rejected`. The latter three consume the round.
+Paired feedback distinguishes `no-applicable-edit`, `graded-failure`
+and `pass`. Keep actual probe scores and costs for every submission.
+Retain unknown declarations as unknown and count explicit false claims.
+Use the [paired reward, cost and tie rules](#search-and-confirmation)
+with one replicate and no development pass³ estimate.
+
+Freeze both selected texts, full source commits and byte hashes before
+one reveal. A missing selection ends the run before reveal. Each turn
+uses a new isolated tool-free session and only the request and allowed
+parent excerpts from a single-commit snapshot. A supplies explicit empty
+guidance, B the immutable registered treatment. Alternate AB and BA from
+AB by task index plus repetition. Require all 48 turns in order across
+three repetitions per model. Apply the [measurement rules](#measurement-rules)
+to all 24 pairs and eight task clusters per model with unchanged thresholds,
+regression vetoes, costs and tests. Report every failure and regression.
+Tool-free replay cannot establish reduced interactive verification, gains
+over the previous shipping prompt or broad population superiority.
+
+### Opt-03 allowances and commands
+
+Reserve the [four independent stage budgets](model-overlay-opt-03-proposal.md#proposed-independent-ceilings)
+before the first call. The combined ceiling is 200 calls, 48,480 seconds
+and 6,528,000 tokens. Require the full next allocation and charge actual
+usage, grading, setup and orchestration, including failures and soft
+overruns. Keep the native diagnostics private. Record terminal kind
+(`done`, `error` or `absent`), usage availability, explicit quota indication
+and whether the timer fired before the terminal event. Missing or
+ambiguous ordering stays unknown. A timer observation cannot diagnose
+the provider. A host or infrastructure fault, interruption, changed pin,
+unknown usage or exhausted allowance ends the cohort. Preserve counts
+and evidence. No retry, substitution, transfer, restart or further search
+after reveal is permitted.
+
+Manifest SHA-256 is `e8caabb370442139932c681342341950bccef479b0ba0e6adfc54a44df1ab1b1`.
+Campaign SHA-256 is `ca5887e8de8ae2e3cbe57779a5d07909863b628dc3f407be1e51c24454bd3399`.
+Reconstruct inputs offline and verify only the new reference set.
+
+```sh
+python tool/eval_inputs.py
+python tool/eval/model_overlay_inputs.py
+python tool/eval/model_overlay_validation.py
+python tool/eval/model_overlay_opt02.py
+python tool/eval/model_overlay_opt03.py
+python tool/eval/model_overlay_ab.py reference --tasks eval/model-overlays/opt-03/manifest.json
+python tool/improve.py --repo . --scope hub --name opt-03 optimize --config eval/model-overlays/opt-03/campaign.json
+```
+
+Only after the owner approves that exact digest, use it once in place of
+`APPROVED_DIGEST`. A changed unstarted plan needs fresh approval.
+
+```sh
+python tool/improve.py --repo . --scope hub --name opt-03 optimize --config eval/model-overlays/opt-03/campaign.json --approve APPROVED_DIGEST
+```
+
 ## Opt-02 results
 
 Opt-02 closed on a native host fault during Sol confirmation. Neither

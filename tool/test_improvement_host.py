@@ -89,3 +89,53 @@ def test_overlay_roles_use_one_ordinary_turn_with_closed_inputs(tmp_path, monkey
         assert set(result) == {"usage"}
     else:
         assert result.get("verdict") == "accept" or result.get("text") == "Body"
+
+
+@pytest.mark.parametrize("order,kind,known,before", [
+    ("timer", "error", False, True), ("terminal", "done", True, False),
+    ("none", "error", True, False), ("tie", "done", False, None), ("timer", "absent", False, None),
+])
+def test_opt03_role_observes_only_bounded_signals(monkeypatch, order, kind, known, before):
+    callbacks, stopped = [], []
+    marks = iter([10, 10 if order == "tie" else 20])
+
+    class Timer:
+        def __init__(self, seconds, expire):
+            assert seconds == 120
+            callbacks.append(expire)
+
+        def start(self):
+            if order in {"timer", "tie"}:
+                callbacks[0]()
+
+        def cancel(self):
+            pass
+
+    model = "codex:gpt-6.2-sol"
+    secret = "private text"
+
+    def say(chat, text, halt):
+        assert not chat.tools and chat.isolated and not chat.session_id
+        assert json.loads(text) == {"current": "Seed", "hypothesis": "Why", "text": "Body"}
+        if kind != "absent":
+            yield agent.Event(kind, json.dumps({"verdict": "reject", "reasons": [secret]}),
+                              {"tokens": {"in": 30, "out": 1}, "usage_unknown": not known,
+                               "model": model, "model_profile_id": "", "tool_calls": 0,
+                               "quota_exhausted": order == "timer", "stderr": secret})
+        if order == "terminal":
+            callbacks[0]()
+
+    monkeypatch.setattr(improvement_host.threading, "Timer", Timer)
+    monkeypatch.setattr(improvement_host.time, "monotonic_ns", lambda: next(marks))
+    monkeypatch.setattr(agent.ChatSession, "say", say)
+    monkeypatch.setattr(agent.ChatSession, "stop", lambda chat, halt: stopped.append(halt.is_set()))
+    request = dict(stage="critic", model=model, effort="high", profile="cli", domain="opt-03",
+                   limits=dict(seconds=120, calls=1, tokens=16000), soft_cap=True, current="Seed",
+                   history=[secret], hypothesis="Why", text="Body", concerns=["scope", "protocol"])
+    result = improvement_host.run(request, model, "high", "cli")
+    assert stopped == ([] if order == "none" else [True])
+    assert result["diagnostics"] == dict(timer_before_terminal=before, terminal=kind, usage_available=known,
+                                         quota=None if kind == "absent" else order == "timer")
+    assert result["usage"] == {"calls": 1, "tokens": 31 if known else None}
+    assert ("error" in result) == (not known or kind == "error")
+    assert secret not in json.dumps(result) and "verdict" not in result

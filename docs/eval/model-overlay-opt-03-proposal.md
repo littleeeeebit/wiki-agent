@@ -1,9 +1,9 @@
-# Model overlays after opt-02 — investigation and successor proposal
+# Model overlays after opt-02 — investigation and approved offline design
 
-The owner authorized offline investigation and a specification proposal
-on the current task branch. Revision 8 still governs. The proposed
-`opt-03` has no registered identity, selected confirmation set, allowance
-or execution approval. [Opt-02 closed](model-overlay-ab-comparison.md#opt-02-results)
+The owner authorized the opt-03 design and offline implementation on
+this task branch under revision 9. The [preregistration](model-overlay-ab-comparison.md#opt-03-preregistration)
+records the selected tasks and proposed limits. Execution requires
+separate approval of the completed exact spending preview. [Opt-02 closed](model-overlay-ab-comparison.md#opt-02-results)
 with D20 unmet. All ten production profiles and prompt files stay as they are.
 
 ## What stopped Sol
@@ -63,15 +63,12 @@ from an independent host failure or establish an authentication, quota
 or load problem. Keep the 180-second limit. The elapsed time cannot
 recover missing usage.
 
-## Proposed revision for the spec author
+## Independent opt-03 design
 
-Authorize one independent optimization and confirmation in this task
-and branch. Retain the repository gate, migration, packaging, telemetry,
-historical reconstruction, statistical methods and every closed result.
-Keep the opt-02 contract and stop as history. Replace the opt-02 identity
-in the prospective parts of D11 and D13–D23 with `opt-03`. Apply the
-prompt replacement condition only to the new cohort. Preserve D19 in full.
-No observation, remaining balance or execution receipt carries forward.
+Revision 9 retains the gate, migration, packaging, telemetry, historical
+reconstruction, statistics and every closed result. Only opt-03 can
+qualify for the joint source update under D19 and D20. No observation,
+remaining balance or execution receipt carries forward.
 
 ### Bound the change to the existing runner
 
@@ -164,8 +161,8 @@ reference experiments and preparatory lists. Pin the complete inventory.
    an added or modified `tool/test_*.py` module and one to three modified
    existing Python source files under `tool/` outside tests and `tool/eval/`.
    A metadata-only count after the 147 exclusions found 137 such commits,
-   48 with one modified source and 89 with multiple. No new case was
-   selected. Counts alone do not establish eligibility in any stratum.
+   48 with one modified source and 89 with multiple. The count preceded
+   selection and alone establishes no case's eligibility.
 2. Rank by ascending SHA-256 of UTF-8 `opt-03/` followed by the full
    lowercase commit ID, breaking ties by PR number. Assign each eligible
    change to the first applicable stratum in this priority order.
@@ -254,9 +251,8 @@ and D20 open for an owner decision.
 
 ### Before any new spending
 
-The spec author must revise the goal, campaign exclusion and affected
-completion items first. After that revision, require mocked isolation,
-diagnostic privacy and timer ordering tests, including a host error
+Revision 9 requires mocked isolation, diagnostic privacy and timer
+ordering tests, including a host error
 independent of the timer. Keep `test_unusable_host_stops_before_a_second_turn`
 and `test_successor_never_partially_updates_or_restarts` unchanged. Test the
 new identity separately for exclusions, allowance arithmetic, selection,
@@ -267,4 +263,4 @@ Require the committed recipe, offline reference checks, focused tests
 and one exact preview with commands, task order, seed, source, input,
 evaluator and receipt hashes, role protocol and all caps. Obtain separate
 owner approval of that digest before any model call. A changed unstarted
-plan needs new approval. This proposal grants no spending authority.
+plan needs new approval. The design grants no spending authority.
