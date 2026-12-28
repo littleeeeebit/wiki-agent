@@ -32,12 +32,158 @@ Helium and Luna ship their seeds by owner choice despite their historical
 from another model establishes a benefit for the other eight profiles.
 No validation outcome can change production activation.
 
+## Opt-02 preregistration
+
+Revision 8 keeps the revision 7 matrix above as the starting point.
+Sol and Terra must each demonstrate improvement against an empty control
+on the complete confirmation set. A result for one model cannot make up
+for the other. Only two successful outcomes allow the two frozen selections
+to replace their respective source files. The optimizer never installs
+them. A seed can win unchanged. This comparison cannot establish a gain
+over the previous shipping text or a benefit for the other eight profiles.
+
+### Development and unseen tasks
+
+Use the four exposed opt-01 development cases in order, #494, #140,
+#655 and #188. Re-run both arms for every evaluation. The six failed
+submissions in validation-01 motivate testing edit precision. Their
+specific application errors were never recorded. Sol's paired remote
+stress loss motivates checking failure paths. These are exposed findings.
+No old observation, control or allowance enters the estimates.
+
+The recipe in `tool/eval/model_overlay_opt02.py` scans numbered
+single-parent squash commits on the first-parent line through
+`b15ae316445044ba956a38c71e0a6e58f8e6f61d`. Exclude the 135 IDs
+in the [validation inventory](#selection-and-reference-checks) and
+#185, #378, #105 and #637, for 139 in all. This includes historical
+development, preparation and reference pools. For each ordered case
+below, take the lowest remaining PR number adding the named top-level
+hidden test in the recipe. Require distinct tasks, an independent stress
+probe and a solution using only the named excerpts. These cases were
+chosen for coverage before any opt-02 model turn.
+
+| Order | Stratum | PR | Change and stress case |
+| ---: | --- | ---: | --- |
+| 1 | Over-verification | 314 | Retire old gates on revision and draft edits, diagnose missing reports |
+| 2 | Over-verification | 683 | Reuse proof across harvested records, distinguish command changes from contention |
+| 3 | Multi-file | 288 | Fit oversized review context and handle partial translation failures |
+| 4 | Multi-file | 441 | Count disputes across passes and validate declared measurement inputs |
+| 5 | Narrow scope | 372 | Recognize repeated review areas while preserving legacy findings |
+| 6 | Narrow scope | 684 | Distinguish unrelated disk usage and normal downloads from local growth |
+| 7 | Remote state | 401 | Reject changed origin or main and stop release writes on cancellation |
+| 8 | Remote state | 645 | Preserve shard evidence and keep live CI progress separate from proof |
+
+The manifest pins the requests, exact parent and merge IDs, excerpt
+definitions, payload digests, two probe hashes and witness block maps.
+In eligibility checks all 16 confirmation probes failed on their parents
+and passed on both the corresponding merge and the restricted witness.
+The trusted reference check also covers development. Each policy turn
+uses a new single-commit snapshot and a fresh isolated, tool-free native
+session. Only the request and parent excerpts reach the model. The
+grader applies the answer separately and runs the two fixed probes.
+
+Validation-01 had four task clusters, 9/12 and 11/12 full control passes
+and quality intervals spanning zero to +0.25. Eight independent task
+clusters give two examples per stratum and 24 pairs per model. At equal
+between-task variance the standard error would scale by √(4/8), about
+0.71. This is a planning estimate. With a gain on only one task, about
+(7/8)⁸ or 34% of bootstrap samples would still omit it. Neither high
+control pass rates nor wide intervals disappear by repeating a task.
+This design gives no measured power or guarantee of improvement.
+
+### Search and confirmation
+
+Develop `codex:gpt-6.2-sol` at high effort, then
+`codex:gpt-6.1-terra` at medium effort. For each, evaluate the seed
+and run three rounds with one proposal and at most one independent
+critique each. Target precise, compact edits first, then missed state
+transitions and edge cases, then cost per correct solution. Use only
+that model's development history and the current guidance. A malformed
+proposal or rejection consumes the round. Measure every accepted proposal,
+including losses. No source file changes during development.
+
+Each evaluation uses one pair per task. The selection reward is
+`(1 + B quality − A quality) / 2`, with actual B tokens as cost.
+Compare mean reward and cost with the incumbent, initially a derived
+neutral score of 0.5 at mean A cost. A scope violation or paired remote
+stress loss disqualifies B without raising the floor. Require a score
+within 0.015 of the best admissible score including neutral. For gains
+above 0.015 allow at most 10% extra cost. Otherwise require the gain
+minus 0.10 times relative cost growth to be positive. Both the cost slope
+and novelty weight are zero. Prefer higher admissible score, then lower
+cost, then earlier evaluation. Development has no pass³ estimate.
+
+Finish both searches and freeze each selected text, commit and byte
+digest before recording a single reveal. A missing selection ends the
+campaign before confirmation. Run Sol then Terra over the same eight
+tasks in order, three repetitions each. Alternate AB and BA by task
+index plus repetition, starting AB. A supplies empty guidance and B the
+frozen selection. Require the entire ordered sequence of 48 turns and
+24 valid pairs per model. Apply the [measurement rules](#measurement-rules)
+unchanged to eight clusters per model, including all regression vetoes,
+failed submissions and actual costs. No optional stopping on results,
+replacement task, additional search or cross-model pooling is permitted.
+Tool-free replay cannot establish reduced interactive verification or
+general superiority across tasks.
+
+### Opt-02 spending and reproduction
+
+Every policy call has 180 seconds and 32,000 soft tokens. A proposer
+or critic has 120 seconds and 16,000 soft tokens plus 30 seconds of
+controller time. A paired evaluation reserves 60 extra seconds per
+turn and 60 seconds per evaluation for grading and orchestration.
+The stage ceilings include 180 additional seconds and 64,000 tokens
+each. Charge both arms, all role calls, failures, setup and actual
+overruns. Reserve all four stages before the first call and admit an
+operation only if its full allocation fits.
+
+| Allocation | Calls | Seconds | Tokens |
+| --- | ---: | ---: | ---: |
+| One development evaluation | 8 | 1,980 | 256,000 |
+| Development per model, up to four evaluations and six roles | 38 | 9,000 | 1,184,000 |
+| One confirmation evaluation | 48 | 11,580 | 1,536,000 |
+| Confirmation per model | 48 | 11,760 | 1,600,000 |
+| Total per model | 86 | 20,760 | 2,784,000 |
+| Both models | 172 | 41,520 | 5,568,000 |
+
+Unknown usage, changed pins, exhausted allowances, authentication,
+quota, cancellation, interruption or infrastructure failure stop the
+whole cohort. Preserve attempted rows, known spending and the failed
+operation under `eval/model-overlays/results/opt-02/` and the owner's
+`raw/improvement/` checkpoint. Never retry or transfer allowances.
+Any stop, regression, absence of demonstrated improvement or inconclusive
+outcome leaves both shipping texts unchanged and the objective unmet.
+
+With the [local history](../development.md#preparing-evaluation-inputs)
+provisioned, reconstruct the inputs and preview without inference.
+The manifest SHA-256 is
+`fa1dd4e4201c50366de2a67ea80edf34929db96def65b2feb42ccd2055453f8e`.
+The campaign SHA-256 is
+`a8d13ee9db791e50a6fb1b620859de282b7d6e4c9ee2215e4e5b6c017138a0aa`.
+
+```sh
+python tool/eval_inputs.py
+python tool/eval/model_overlay_inputs.py
+python tool/eval/model_overlay_validation.py
+python tool/eval/model_overlay_opt02.py
+python tool/eval/model_overlay_ab.py reference --tasks eval/model-overlays/opt-02/manifest.json
+python tool/improve.py --repo . --scope hub --name opt-02 optimize --config eval/model-overlays/opt-02/campaign.json
+```
+
+Only after separate approval, substitute the exact preview digest once.
+Approval binds the adaptive rounds and the resulting single confirmation.
+Candidate hashes become known during the approved search.
+
+```sh
+python tool/improve.py --repo . --scope hub --name opt-02 optimize --config eval/model-overlays/opt-02/campaign.json --approve APPROVED_DIGEST
+```
+
 ## Validation-01 results
 
 Each overlay produced one additional full pass in twelve attempts.
 Neither model met the [improvement criteria](#measurement-rules).
-All ten profiles remain enabled with the texts above. Any further
-optimization requires a new owner decision.
+All ten profiles stayed enabled with the revision 7 texts. That run
+authorized no further optimization and is terminally closed.
 
 - Sol recorded a `regression`. On #637, the remote-state control passed
   both probes in repetition 0 while the overlay scored zero. The outcome

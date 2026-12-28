@@ -135,18 +135,49 @@ The owner selected [all ten profiles](eval/model-overlay-ab-comparison.md#produc
 for ordinary sessions. Production uses the matching registered text even
 when a measurement is unfavorable, incomplete or absent. Only the isolated
 comparator explicitly supplies an empty treatment for a registered model.
-Measurements cannot change the shipped text.
+The controller never edits production prompts. Revision 8 permits a source
+update only for the two confirmed opt-02 selections together.
 
-### Validation without optimization
+### Opt-02 optimization and confirmation
 
-The hub's `validation-01` command compares the fixed Sol and Terra texts
+The owner delegated the finite search design. The [opt-02 plan](eval/model-overlay-ab-comparison.md#opt-02-preregistration)
+fixes three single-candidate rounds, four exposed development tasks and eight
+unseen confirmation tasks. `tool/improve.py optimize` previews the exact
+commit, input and evaluator hashes, hypotheses, order and budgets offline.
+Only a separate owner approval of that digest permits the whole search
+and its single confirmation. Changed pins invalidate approval.
+
+Under one hub lock, `OverlayCampaign` reserves development and confirmation
+separately for Sol and Terra before any inference. It measures each seed
+and every critic-approved edit with fresh paired controls. The proposer
+gets this model's current instructions, development history and round focus.
+An independent critic sees only the current text, proposed replacement and
+hypothesis. Malformed and rejected proposals consume a round. Selection uses
+the [paired reward and cost rules](eval/model-overlay-ab-comparison.md#development-and-selection)
+of opt-01. Private one-file candidate commits and trial evidence stay under
+`eval/model-overlays/results/opt-02/`. The owner's checkpoint records the
+history and references those files.
+
+Both models finish development before the controller verifies selected
+commit bytes and saves their texts and hashes. Without two eligible
+selections it stops before reveal. Otherwise it records one cohort reveal
+before the first confirmation call. Each model gets one result over 24
+pairs. Only two independent improvements permit a proposed update naming
+the exact files, commits and byte hashes. An unchanged seed can qualify.
+No outcome changes profile activation. A stop, regression or uncertain
+result leaves both source files in place. No restart, candidate switch,
+budget transfer or further search is available.
+
+### Closed validation-01 comparison
+
+The hub's `validation-01` command compared the fixed Sol and Terra texts
 against fresh controls. The [preregistration](eval/model-overlay-ab-comparison.md#validation-01-preregistration)
 pins the task sources, exclusions, order, budgets and measurement rules.
 Only this exact `validation-only` contract has a single `held_out` split
 and an evaluate-only command. It cannot propose, criticize, select or
 replace a candidate. Other CLI experiments still require all three roles.
 
-`tool/improve.py` previews the plan without inference. Approval binds a
+`tool/improve.py` previewed the plan without inference. Approval bound a
 single execution to its commit, inputs, evaluator, reference receipt and
 allowances. Under one lock, `OverlayCampaign` reserves both models' budgets,
 writes both frozen texts, then records the cohort reveal before the first
@@ -154,6 +185,9 @@ policy call. Each model gets one paired evaluation. Setup, grading and
 orchestration count against elapsed time. The controller records measurement
 classifications without opening an adoption branch. A stopped or completed
 cohort cannot run again. Prior campaigns contribute no observations or budget.
+Reconstruction reads both historical prompt blobs at
+`36d082a793484e4f1d7c7d4d3e9dfc29ba75ff53` and verifies their original
+byte hashes even if the live catalog changes. Keep the approved receipt.
 
 ### Historical opt-01 optimization
 

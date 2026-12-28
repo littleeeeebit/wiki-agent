@@ -73,16 +73,22 @@ For the hub's [model overlay campaigns](self-improvement.md#model-overlay-optimi
 `tool/improvement.py` owns the lock, allowances, frozen treatments, cohort
 reveal and terminal state. Its owner-scoped `raw/improvement/` checkpoints
 refer to separate private directories under `eval/model-overlays/results/`.
-Only the historical `opt-01` optimizer used `tool/improvement_host.py` for
-proposal and criticism, selected candidates and evaluated a potential handoff.
-`tool/improve.py validate` previews or runs `validation-01` once under its own
-approval. The same controller consumes one paired result per fixed model
-and records measurements without changing the production registry.
+The closed `opt-01` optimizer used `tool/improvement_host.py` for proposal
+and criticism. The closed `validation-01` contract used only paired evaluation.
+`tool/improve.py optimize` now previews the independent `opt-02` plan.
+One owner approval binds its digest to bounded development and a single
+prospective confirmation. The controller reserves both stages for both
+models up front and sends only model-private development inputs to fresh
+proposal and critic sessions through the same host. It verifies and
+freezes both selected commits, texts and hashes before recording the reveal.
 `tool/eval/model_overlay_ab.py` owns historical replay, policy turns, grading
 and paired statistics. The historical opt-01 decision did not authorize
-rollout. The owner chose all ten profiles for production independently of
-measurement. The [shipping matrix](eval/model-overlay-ab-comparison.md#production-profiles)
-pins each prompt's source and bytes.
+rollout. All ten profiles stay enabled by owner choice. The
+[shipping matrix](eval/model-overlay-ab-comparison.md#production-profiles)
+pins each starting prompt's source and bytes. Only independent improvement
+by both Sol and Terra in opt-02 permits replacing those two files with the
+exact selections. The controller proposes the source change without editing
+the catalog, creating a branch or deploying anything.
 
 ### Evaluation inputs
 
@@ -100,11 +106,15 @@ router policy before importing the application. Pytest prepares all inputs
 after isolating the environment and before collection. The
 [installer](windows-release.md#build-inputs) reads the six fitted policies
 directly from the pinned blobs. Installed startup reads immutable resources
-without invoking Git. The optimizer's two additional inputs come from
-`tool/eval/model_overlay_inputs.py`. The independent validation recipe in
-`tool/eval/model_overlay_validation.py` builds its own ignored manifest
-and configuration from pinned history and shipping bytes. Replay and proposal sessions have no
-access to the restoration checkout through their working trees.
+without invoking Git. Three builders in `tool/eval/` reconstruct separate
+ignored manifests and configurations. `model_overlay_inputs.py` owns
+opt-01. `model_overlay_validation.py` reads the validation-01 prompts
+from their published local Git blobs at
+`36d082a793484e4f1d7c7d4d3e9dfc29ba75ff53`. `model_overlay_opt02.py`
+pins those starting bytes and its own exclusions, examples, probe pairs,
+restricted witness patches and schedule. These recipes stay outside policy
+and role sessions. Only the trusted controller can access the restoration
+checkout and confirmation fixtures during preparation.
 
 ### Session and workflow ownership
 

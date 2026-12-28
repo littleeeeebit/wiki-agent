@@ -1,5 +1,6 @@
 """Real Git and subprocess experiments; no model calls or production evidence."""
 
+import hashlib
 import json
 import sys
 from pathlib import Path
@@ -495,7 +496,7 @@ def campaign_checkout(tmp_path, monkeypatch, domain, seeds):
         path.write_text("frozen", encoding="utf-8")
     script = repo / "tool/eval/model_overlay_ab.py"
     script.write_text("trusted", encoding="utf-8")
-    for name in (*engine.RECONSTRUCTION, "tool/eval/model_overlay_validation.py"):
+    for name in (*engine.RECONSTRUCTION, "tool/eval/model_overlay_validation.py", "tool/eval/model_overlay_opt02.py"):
         (repo / name).write_text("pinned", encoding="utf-8")
     for model in config["models"]:
         name = f"tool/prompts/models/{model['profile_id']}.md"
@@ -505,7 +506,8 @@ def campaign_checkout(tmp_path, monkeypatch, domain, seeds):
     git(repo, "add", "-A")
     git(repo, "commit", "-m", "Frozen inputs")
     run = engine.OverlayCampaign(repo, "hub", domain, hub=repo, store=tmp_path / "store")
-    receipt = dict(experiment=domain, manifest=config["manifest_sha256"], files={}, binaries={},
+    receipt = dict(experiment=domain, manifest=config["manifest_sha256"], campaign=engine.file_hash(source),
+                   files={}, binaries={},
                    reconstruction=engine.reconstruction(repo, domain))
     atomic(run.outputs.parent / "reference/verified.json", receipt)
     monkeypatch.setattr(engine, "HUB", repo)
@@ -516,19 +518,61 @@ def campaign_checkout(tmp_path, monkeypatch, domain, seeds):
 
 @pytest.fixture
 def overlay_campaign(tmp_path, monkeypatch, opt_inputs):
-    run, source, config, receipt = campaign_checkout(tmp_path, monkeypatch, "opt-01", opt_inputs)
-    monkeypatch.setattr(paired, "OPT_RESULTS", run.outputs.parent)
-    monkeypatch.setattr(paired, "opt_inputs", lambda: receipt)
+    return mock_optimization(tmp_path, monkeypatch, "opt-01", opt_inputs)
+
+
+@pytest.fixture
+def successor_campaign(tmp_path, monkeypatch, successor_inputs):
+    campaign = mock_optimization(tmp_path, monkeypatch, engine.SUCCESSOR, successor_inputs)
+    run = campaign[0]
+    save = run.save
+
+    def checkpoint(state):
+        if state["held_out"] and not (previous := run.read())["held_out"]:
+            assert len(previous["frozen_files"]) == 2 and len(previous["rounds"]) == 6
+            for path, pin in previous["frozen_files"].items():
+                frozen = json.loads(Path(path).read_bytes())
+                assert engine.file_hash(Path(path)) == pin
+                assert frozen["commit"] == previous["cohort"][frozen["model"]]["selected"]["commit"]
+                assert hashlib.sha256(frozen["text"].encode()).hexdigest() == frozen["sha256"]
+        save(state)
+
+    monkeypatch.setattr(run, "save", checkpoint)
+    return campaign
+
+
+def assert_reserved(state, config, req, seconds):
+    for model in config["models"]:
+        assert state["cohort"][model["model"]]["reserved"] == {s: model[s] for s in config["tasks"]}
+    if req["stage"] == "evaluate":
+        calls = 2 * len(req["ids"]) * req["trials"]
+        assert seconds == 240 * calls + 60
+        assert req["limits"] == dict(calls=calls, tokens=32000 * calls, seconds=seconds - 30)
+    else:
+        assert seconds == 150 and req["limits"] == dict(calls=1, tokens=16000, seconds=120)
+
+
+def mock_optimization(tmp_path, monkeypatch, domain, seeds):
+    run, source, config, receipt = campaign_checkout(tmp_path, monkeypatch, domain, seeds)
+    current = domain == engine.SUCCESSOR
+    if current:
+        monkeypatch.setattr(paired, "SUCCESSOR_PLAN", source.with_name("manifest.json"))
+        monkeypatch.setattr(paired, "SUCCESSOR_RESULTS", run.outputs.parent)
+        monkeypatch.setattr(paired, "successor_inputs", lambda: receipt)
+    else:
+        monkeypatch.setattr(paired, "OPT_RESULTS", run.outputs.parent)
+        monkeypatch.setattr(paired, "opt_inputs", lambda: receipt)
     calls = []
     modes = {}
-    models = list(paired.APPROVED)
+    models = [m["model"] for m in config["models"]]
 
     def measure(task, arm, cfg, folder, label, deadline):
         mode = modes.get(cfg["model"])
-        if mode == "host":
+        final = folder.parent.name == "final"
+        if mode == "host" or (mode == "final_host" and final and arm == "B"):
             return {"tokens": None, "infra": "host"}
         seed = folder.parent.name == "seed"
-        bad = arm == "B" and (mode == "none" or (mode == "bad_seed" and seed))
+        bad = arm == "B" and (mode == "none" or (mode == "bad_seed" and seed) or (mode == "regress" and final))
         cheaper = arm == "B" and (seed or folder.parent.name != "round-2")
         return dict(checks=[not (mode == "bad_seed" and seed and arm == "A"), True],
                     critical=bad, tokens=80 if cheaper else 100,
@@ -537,7 +581,7 @@ def overlay_campaign(tmp_path, monkeypatch, opt_inputs):
 
     def check_reveal(req):
         state = run.read()
-        assert state["held_out"]["phase"] == "running" and len(state["rounds"]) == 8
+        assert state["held_out"]["phase"] == "running" and len(state["rounds"]) == len(models) * config["rounds"]
         for m in config["models"]:
             path = run.outputs / m["profile_id"] / "frozen.json"
             assert path.exists() == (modes.get(m["model"]) != "none")
@@ -548,6 +592,9 @@ def overlay_campaign(tmp_path, monkeypatch, opt_inputs):
         model, stage = req["model"], req["stage"]
         calls.append((model, stage, folder.parent.name))
         assert run.read()["active"]["stage"] == stage
+        if current:
+            assert req["domain"] == engine.SUCCESSOR
+            assert_reserved(run.read(), config, req, seconds)
         if stage == "evaluate":
             if req["split"] == "held_out":
                 check_reveal(req)
@@ -555,7 +602,8 @@ def overlay_campaign(tmp_path, monkeypatch, opt_inputs):
             with monkeypatch.context() as patch:
                 patch.setenv("WIKI_IMPROVEMENT_CACHE", str(folder))
                 try:
-                    result = paired.paired_request(paired.OPT_PLAN, req, rows)
+                    path = paired.SUCCESSOR_PLAN if current else paired.OPT_PLAN
+                    result = paired.paired_request(path, req, rows)
                 except RuntimeError as exc:
                     result = {"error": str(exc), "unknown": True}
             result["usage"] = dict(calls=len(rows), tokens=sum(r["tokens"] or 0 for r in rows))
@@ -565,6 +613,8 @@ def overlay_campaign(tmp_path, monkeypatch, opt_inputs):
             assert argv[-1] == (req["effort"] or "default")
             assert req["limits"]["calls"] == 1
             if stage == "propose":
+                if current:
+                    assert req["focus"] == config["hypotheses"][len(req["history"]) - 1]
                 result = {"hypothesis": "check evidence", "text": f"Improve {model} {folder.parent.name}."}
                 if modes.get(model) == "reject" and folder.parent.name == "round-1":
                     result = {}
@@ -767,6 +817,97 @@ def test_unknown_policy_usage_stops_all_models_and_preserves_reservations(overla
     assert state["spent"]["tokens"] == 0
     with pytest.raises(Refused, match="cannot be replayed"):
         run.optimize(source, plan["approval"])
+
+
+def test_successor_persists_both_selections_before_one_confirmation(successor_campaign, successor_inputs, monkeypatch):
+    run, source, calls, modes, models = successor_campaign
+    modes.update(zip(models, ("bad_seed", "reject")))
+    turns = []
+    measure = paired.measure
+
+    def answer(chat, text, *args, **kwargs):
+        assert chat.isolated and not chat.tools and not chat.session_id
+        profile = agent.model_profiles.resolve(chat.model).id
+        frozen = json.loads((run.outputs / profile / "frozen.json").read_bytes())
+        body = agent.model_profiles.wrapped(profile, frozen["text"].strip())
+        assert chat.resolved_instructions() == paired.SYSTEM + ("\n\n" + body if chat.overlay_id else "")
+        turns.append((chat.model, chat.overlay_id))
+        patch = json.dumps({"replacements": [{"path": "x.py", "before": "1", "after": "2"}]})
+        yield agent.Event("done", patch, {"model": chat.model, "tokens": {"in": 79 if chat.overlay_id else 99, "out": 1}})
+
+    def confirm_turn(task, arm, cfg, folder, label, deadline):
+        if folder.parent.name != "final":
+            return measure(task, arm, cfg, folder, label, deadline)
+        return paired.trial(task, arm, cfg, folder, label, deadline)
+
+    monkeypatch.setattr(paired, "snapshot", lambda task, _: ({"x.py": "x = 1"}, {"request": task["id"]}))
+    monkeypatch.setattr(paired, "grade", lambda task, revision, log, edits, end: [edits == {"x.py": b"x = 2"}] * 2)
+    monkeypatch.setattr(agent.ChatSession, "_say", answer)
+    monkeypatch.setattr(paired, "measure", confirm_turn)
+    plan = run.optimize(source, None)
+    assert not calls and plan["limits"] == dict(calls=172, seconds=41520, tokens=5568000)
+    assert plan["rounds"] == len(plan["hypotheses"]) == 3
+    with pytest.raises(Refused, match="approval"):
+        run.optimize(source, "validation-01")
+    with pytest.raises(Refused, match="frozen"):
+        run.optimize(source.parent.parent / "opt-01/campaign.json", None)
+    outcome = run.optimize(source, plan["approval"])
+    state = run.read()
+    assert outcome["measurements"] == dict.fromkeys(models, "efficiency-improvement")
+    assert [m for m, _, label in calls if label == "final"] == models
+    tasks = paired.successor_manifest(paired.SUCCESSOR_PLAN)["held_out"]
+    assert turns == [(m, agent.model_profiles.resolve(m).id if arm == "B" else "")
+                     for m in models for _, _, arm in paired.schedule(tasks)]
+    assert [stage for _, stage, label in calls if label != "final"] == (
+        ["evaluate"] + 3 * ["propose", "critic", "evaluate"] + ["evaluate", "propose"] + 2 * ["propose", "critic"])
+    assert outcome["spent"]["calls"] == 38 + 13 + 96
+    assert outcome["spent"]["tokens"] == 11 * 9 + 4 * 720 + 800 + 2 * 24 * 180
+    assert outcome["handoff"] == run.handoff()
+    updates = outcome["handoff"]["proposed_updates"]
+    assert set(updates) == {f"tool/prompts/models/{p}.md" for p in successor_inputs}
+    for model, label in zip(models, ("round-1", "seed"), strict=True):
+        profile = agent.model_profiles.resolve(model).id
+        filename = f"tool/prompts/models/{profile}.md"
+        chosen = updates[filename]
+        assert chosen["label"] == label
+        frozen = json.loads(Path(chosen["frozen"]).read_bytes())
+        root = run.repo if label == "seed" else run.outputs / profile / label / "source"
+        assert engine.local_git(root, "show", chosen["commit"] + ":" + filename) == frozen["text"].encode()
+        assert chosen["sha256"] == frozen["sha256"]
+        assert (run.repo / filename).read_bytes() == successor_inputs[profile]
+    with pytest.raises(Refused, match="cannot be replayed"):
+        run.optimize(source, plan["approval"])
+    with pytest.raises(Refused, match="ends development"):
+        run.develop(state, state["contract"]["models"][0])
+    Path(chosen["frozen"]).write_bytes(b"changed")
+    with pytest.raises(Refused, match="treatment changed"):
+        run.handoff()
+
+
+@pytest.mark.parametrize("mode", ["none", "regress", "final_host"])
+def test_successor_never_partially_updates_or_restarts(successor_campaign, successor_inputs, mode):
+    run, source, calls, modes, models = successor_campaign
+    modes[models[0]] = mode
+    approval = run.optimize(source, None)["approval"]
+    if mode == "regress":
+        result = run.optimize(source, approval)
+        assert result["measurements"] == dict(zip(models, ("regression", "efficiency-improvement")))
+    else:
+        with pytest.raises(Refused, match="No admissible" if mode == "none" else "host"):
+            run.optimize(source, approval)
+    state = run.read()
+    assert state["handoff"] is None
+    if mode == "none":
+        assert not state["held_out"] and state["cohort"][models[0]]["verdict"] == "no-candidate"
+        assert not any(label == "final" for _, _, label in calls)
+    if mode == "final_host":
+        assert state["spent"]["unknown"] and state["spent"]["calls"] == 2 * 38 + 2
+        assert state["cohort"][models[0]]["held_out"]["tokens"] == 100
+        assert "held_out" not in state["cohort"][models[1]]
+    for profile, expected in successor_inputs.items():
+        assert (run.repo / f"tool/prompts/models/{profile}.md").read_bytes() == expected
+    with pytest.raises(Refused, match="cannot be replayed"):
+        run.optimize(source, approval)
 
 
 def test_interrupted_final_preserves_known_cost_and_ends_search(overlay_campaign, monkeypatch):

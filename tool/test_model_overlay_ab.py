@@ -429,6 +429,39 @@ def test_validation_classifies_measurements_without_changing_production(validati
     assert before == [agent.model_profiles.resolve(m).text for m in ab.validation.CANDIDATES]
 
 
+def test_successor_balances_unseen_tasks_and_requires_exact_order(successor_inputs, opt_inputs, final_rows):
+    splits = ab.successor_manifest(ab.SUCCESSOR_PLAN)
+    held = splits["held_out"]
+    assert [t["id"] for t in held] == ["pr314", "pr683", "pr288", "pr441", "pr372", "pr684", "pr401", "pr645"]
+    assert splits["evolve"] == ab.opt_manifest(ab.OPT_PLAN)["evolve"]
+    plan = json.loads(ab.SUCCESSOR_PLAN.read_bytes())
+    prior = json.loads(ab.VALIDATION_PLAN.read_bytes())
+    assert set(plan["excluded_prs"]) == set(prior["excluded_prs"]) | {185, 378, 105, 637}
+    assert all(int(t["id"][2:]) not in plan["excluded_prs"] for t in held)
+    for path in (ab.OPT_PLAN, ab.VALIDATION_PLAN):
+        with pytest.raises(ValueError, match="opt-02"):
+            ab.successor_manifest(path)
+    cfg = {"experiment": ab.successor.NAME}
+    rows = [dict(final_rows[0], id=t["id"], stratum=t["stratum"], arm=arm, rep=rep,
+                 tokens=100 if arm == "A" else 80, checks=[True, True]) for t, rep, arm in ab.schedule(held)]
+    assert len(rows) == 48
+    for invalid in (rows[:-1], rows + rows[:2], rows[::-1], [rows[1], *rows[1:]],
+                    [dict(rows[0], id="pr185"), *rows[1:]], [dict(rows[0], tokens=None), *rows[1:]],
+                    [dict(rows[0], infra="quota"), *rows[1:]]):
+        assert ab.analysis(invalid, cfg)["classification"] == "incomplete"
+    report = ab.analysis(rows, cfg)
+    assert report["classification"] == "efficiency-improvement"
+    assert (report["n"], report["paired_replicates"], report["infra"]["excluded_tasks"]) == (8, 24, [])
+    for row in rows:
+        row["tokens"] = 100
+        if row["arm"] == "A" and row["rep"]:
+            row["checks"][0] = False
+    assert ab.analysis(rows, cfg)["classification"] == "quality-improvement"
+    rows[-2]["checks"][1] = False
+    report = ab.analysis(rows, cfg)
+    assert report["classification"] == "regression" and report["regressions"] == ["remote-state"]
+
+
 def test_validation_strict_bounds_and_uncertainty():
     def classify(low, high, ratio, upper):
         return ab.improvement_path(dict(quality_ci=[low, high], efficiency_ci=[ratio, upper],

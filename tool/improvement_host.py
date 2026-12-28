@@ -208,6 +208,8 @@ def overlay_role(request, model, effort):
     if request["model"] != model or request["effort"] != effort or request["limits"]["calls"] != 1:
         raise ValueError("Unpinned overlay role")
     fields = ("current", "history") if proposing else ("current", "hypothesis", "text")
+    if proposing and request["domain"] == improvement.SUCCESSOR:
+        fields += ("focus",)
     payload = json.dumps({key: request[key] for key in fields}, ensure_ascii=False, allow_nan=False)
     check_model(model)
     with tempfile.TemporaryDirectory() as folder:
@@ -228,7 +230,7 @@ def cli(request: dict, model: str, effort: str) -> dict:
     if not request.get("soft_cap") or not all(
             limits[k] > 0 for k in ("seconds", "calls", "tokens")):
         raise ValueError("Native CLI roles require a bounded CLI contract with soft caps")
-    if request.get("domain") == "opt-01":
+    if request.get("domain") in improvement.OPTIMIZATIONS:
         return overlay_role(request, model, effort)
     proposing = request["stage"] == "propose"
     keys = ("components", "files", "context", "incumbent", "history", "directives") if proposing else (
@@ -308,7 +310,7 @@ def main() -> int:
     try:
         spec = json.loads(args.spec.read_text(encoding="utf-8")) if args.spec else None
         request = json.load(sys.stdin)
-        if request.get("domain") == "opt-01":
+        if request.get("domain") in improvement.OPTIMIZATIONS:
             improvement.overlay_reservation(request)
         result = run(request, args.model, args.effort, args.profile, spec)
     except (ValueError, KeyError, TypeError, OSError, Cancelled, Exhausted) as exc:

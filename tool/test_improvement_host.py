@@ -49,7 +49,7 @@ def test_api_backed_model_is_refused_before_session(monkeypatch):
         improvement_host.native("", {}, agent.deepseek.MODEL, "", 5)
 
 
-@pytest.mark.parametrize("case", ["proposal", "critic", "malformed", "nonfinite", "missing", "model_change", "quota"])
+@pytest.mark.parametrize("case", ["proposal", "focused", "critic", "malformed", "nonfinite", "missing", "model_change", "quota"])
 def test_overlay_roles_use_one_ordinary_turn_with_closed_inputs(tmp_path, monkeypatch, case):
     calls = []
     monkeypatch.setenv("WIKI_ROOT", "never")
@@ -60,6 +60,9 @@ def test_overlay_roles_use_one_ordinary_turn_with_closed_inputs(tmp_path, monkey
         assert chat.isolated and not chat.tools and not chat.session_id and not chat.overlay_id
         assert not list(chat.repo.iterdir()) and not {"GOOGLE_API_KEY", "WIKI_ROOT"}.intersection(chat._env)
         keys = {"current", "hypothesis", "text"} if case == "critic" else {"current", "history"}
+        if case == "focused":
+            keys.add("focus")
+            assert json.loads(text)["focus"] == "limit repetition"
         assert set(json.loads(text)) == keys and "sealed" not in text
         answer = {"verdict": "accept", "reasons": []} if case == "critic" else {"text": "Body", "hypothesis": "Why"}
         if case == "malformed":
@@ -75,6 +78,8 @@ def test_overlay_roles_use_one_ordinary_turn_with_closed_inputs(tmp_path, monkey
     request = dict(stage="critic" if case == "critic" else "propose", model=model, effort="high", profile="cli",
                    domain="opt-01", limits=dict(seconds=2, calls=1, tokens=30), soft_cap=True, current="Seed",
                    history=[], hypothesis="Reason", text="Proposal", tasks=["sealed"], files={"sealed": "hidden"})
+    if case in ("focused", "critic"):
+        request.update(domain="opt-02", focus="limit repetition")
     result = improvement_host.run(request, model, "high", "cli")
     assert len(calls) == 1 and not calls[0].exists()
     assert result["usage"] == {"calls": 1, "tokens": None if case == "missing" else 31}

@@ -128,9 +128,8 @@ def exclusions(root):
     return sorted(prior)
 
 
-def manifest(root):
-    prior = exclusions(root)
-    modules = sorted({r["module"] for r in RECIPES.values()})
+def candidates(root, prior, recipes):
+    modules = sorted({r["module"] for r in recipes})
     log = eval_inputs.local_git(root, "log", "--first-parent", "--no-color", "--no-ext-diff",
                                 "--no-textconv", "--no-notes", "--format=%x00%H %P %s", "-U0",
                                 original.HISTORY, "--", *modules)
@@ -141,9 +140,15 @@ def manifest(root):
         if match and int(match[3]) not in prior:
             tests = re.findall(r"^\+(?:async )?def (test_\w+)\(", diff, re.M)
             pool[int(match[3])] = (match[1], match[2], tests)
+    return sorted(pool.items())
+
+
+def manifest(root):
+    prior = exclusions(root)
+    pool = candidates(root, prior, RECIPES.values())
     tasks = []
     for stratum, recipe in RECIPES.items():
-        task = original.final_task(root, sorted(pool.items()), stratum, recipe["anchor"], recipe)
+        task = original.final_task(root, pool, stratum, recipe["anchor"], recipe)
         task["anchor"] = recipe["anchor"]
         task["payload_sha256"] = original.payload_digest(root, task)
         tasks.append(task)

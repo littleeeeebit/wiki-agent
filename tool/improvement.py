@@ -20,8 +20,9 @@ import threading
 import time
 from pathlib import Path, PurePosixPath
 
-from common.process import background_options, resumed
 from common.paths import RAW
+from common.process import background_options, resumed
+from eval_inputs import local_git
 
 HUB = Path(__file__).resolve().parents[1]
 STORE = RAW / "improvement"
@@ -29,6 +30,10 @@ OVERLAY_PLAN = HUB / "eval/model-overlays/opt-01"
 OVERLAY_CONFIG = "55e2cefaad3d5b9ce05b2e4ec6f645a49c6f65f323a4f58bfa619981e13e7690"
 VALIDATION = "validation-01"
 VALIDATION_CONFIG = "518ddcc0b2844ff80278b02b0c47d2022669c7880c4abce73a0158d52817ef70"
+SUCCESSOR = "opt-02"
+OPTIMIZATIONS = ("opt-01", SUCCESSOR)
+CAMPAIGN_PINS = {"opt-01": OVERLAY_CONFIG, VALIDATION: VALIDATION_CONFIG,
+                 SUCCESSOR: "a8d13ee9db791e50a6fb1b620859de282b7d6e4c9ee2215e4e5b6c017138a0aa"}
 RECONSTRUCTION = ("tool/eval-inputs.toml", "tool/eval_inputs.py", "tool/eval/model_overlay_inputs.py")
 NAME = re.compile(r"[a-z0-9][a-z0-9-]{0,47}")
 STRUCTURAL = {"client_tool", "skill", "memory", "subagent"}
@@ -204,7 +209,7 @@ def cli_commands(config: dict, commands: dict, files: dict) -> None:
     script, manifest = Path(args[0]), Path(args[2])
     data = json.loads(manifest.read_text(encoding="utf-8"))
     if script == HUB / "tool/eval/model_overlay_ab.py":
-        _paired_inputs(config, manifest, data)
+        _paired_inputs(config, manifest, data, SUCCESSOR if config.get("domain") == SUCCESSOR else "opt-01")
     elif script == HUB / "tool/improvement_replay.py":
         if "evaluate" not in config["soft_caps"] or data.get("splits") != config["tasks"]:
             raise Refused("CLI replay needs a soft evaluate cap and matching frozen splits")
@@ -456,6 +461,8 @@ class Experiment:
             path = Path(name)
             if not path.is_file() or file_hash(path) != recorded:
                 raise Refused("An evaluator, role command or frozen input changed; start a new experiment")
+        if any(file_hash(Path(p)) != h for p, h in state.get("frozen_files", {}).items()):
+            raise Refused("Frozen validation treatment changed")
         if state.get("active"):
             raise Refused("An operation was interrupted with unknown usage; retain its evidence and start a new experiment")
         if state.get("stopped"):
@@ -604,8 +611,8 @@ class Experiment:
             if self.state_file.exists():
                 raise Refused("An experiment with this name already exists")
             cfg = contract(json.loads(config_path.read_text(encoding="utf-8")), config_path)
-            if cfg.get("domain") == "opt-01":
-                raise Refused("Use the single-use optimization command for opt-01")
+            if cfg.get("domain") in OPTIMIZATIONS:
+                raise Refused("Use the single-use optimization command for model overlays")
             if git(self.repo, "diff", "HEAD", "--name-only"):
                 raise Refused("Commit or preserve tracked source changes before freezing a baseline")
             base = git(self.repo, "rev-parse", "HEAD")
@@ -808,7 +815,7 @@ class Experiment:
             state = self.read()
             self.check(state)
             if state["handoff"]:
-                if state["contract"].get("domain") == "opt-01":
+                if state["contract"].get("domain") in OPTIMIZATIONS:
                     return state["handoff"]
                 if git(self.repo, "rev-parse", f"refs/heads/{state['handoff']['branch']}") != state["handoff"]["commit"]:
                     raise Refused("The adoption branch changed after handoff")
@@ -857,8 +864,10 @@ class Experiment:
 
 def reconstruction(root, domain="opt-01"):
     names = RECONSTRUCTION
-    if domain == VALIDATION:
+    if domain in (VALIDATION, SUCCESSOR):
         names += ("tool/eval/model_overlay_validation.py",)
+    if domain == SUCCESSOR:
+        names += ("tool/eval/model_overlay_opt02.py",)
     return {name: file_hash(root / name) for name in names}
 
 
@@ -887,10 +896,11 @@ def overlay_contract(source, spec, model):
             "--model", model["model"], "--effort", model["effort"] or "default"]
     role_cap = {"calls": 1, "tokens": model["role"]["tokens"]}
     limits = {k: model["evolve"][k] + model["held_out"][k] for k in spec["limits"]}
+    calls = max(2 * len(spec["tasks"]["evolve"]), 6 * len(spec["tasks"]["held_out"]))
     cfg = contract({**spec, **model, "limits": limits, "components": {"overlay": [filename]},
                     "commands": {**spec["commands"], "propose": role, "critic": role},
                     "caps": {"propose": role_cap, "critic": role_cap,
-                             "evaluate": {"calls": 24, "tokens": model["policy"]["tokens"] * 24}}}, source)
+                             "evaluate": {"calls": calls, "tokens": model["policy"]["tokens"] * calls}}}, source)
     cfg["files"][str(HUB / filename)] = model["seed_sha256"]
     return cfg
 
@@ -938,7 +948,7 @@ def overlay_commit(folder, filename, text):
 
 def overlay_reservation(request):
     """An adapter may consume only the operation currently reserved by the hub controller."""
-    if request.get("domain") not in ("opt-01", VALIDATION):
+    if request.get("domain") not in CAMPAIGN_PINS:
         raise Refused("Unknown overlay campaign")
     campaign = OverlayCampaign(HUB, "hub", request["domain"], hub=HUB, store=STORE)
     state = campaign.read()
@@ -975,8 +985,8 @@ class OverlayCampaign(Experiment):
 
     def prepare(self, source):
         validation = self.name == VALIDATION
-        config_pin = VALIDATION_CONFIG if validation else OVERLAY_CONFIG
-        if (self.name not in ("opt-01", VALIDATION) or self.scope != "hub" or self.repo != HUB
+        config_pin = CAMPAIGN_PINS.get(self.name)
+        if (not config_pin or self.scope != "hub" or self.repo != HUB
                 or source != OVERLAY_PLAN.with_name(self.name) / "campaign.json" or file_hash(source) != config_pin):
             raise Refused(f"Expected the frozen {self.name} hub campaign")
         if self.outputs.resolve() != self.outputs or git(self.repo, "ls-files", "--", "eval/model-overlays/results"):
@@ -997,6 +1007,8 @@ class OverlayCampaign(Experiment):
                         dependencies=digest(files))
         else:
             cfg["rounds"] = len(models) * spec["rounds"]
+            if self.name == SUCCESSOR:
+                plan.update(rounds=spec["rounds"], hypotheses=spec["hypotheses"], dependencies=digest(files))
         return cfg, {**plan, "approval": digest(plan)}
 
     def reference_files(self, spec, contracts):
@@ -1004,6 +1016,8 @@ class OverlayCampaign(Experiment):
         verified = json.loads(receipt.read_bytes())
         if verified.get("manifest") != spec["manifest_sha256"] or verified.get("experiment") != self.name:
             raise Refused(f"Missing {self.name} reference checks")
+        if self.name == SUCCESSOR and verified.get("campaign") != CAMPAIGN_PINS[self.name]:
+            raise Refused("Reference campaign changed")
         pins = reconstruction(self.repo, self.name)
         if verified.get("reconstruction") != pins:
             raise Refused("Reference input reconstruction changed")
@@ -1018,16 +1032,14 @@ class OverlayCampaign(Experiment):
 
     def verify(self, state):
         self.check(state)
-        if any(file_hash(Path(p)) != h for p, h in state.get("frozen_files", {}).items()):
-            raise Refused("Frozen validation treatment changed")
         if (git(self.repo, "rev-parse", "HEAD") != state["base"]
                 or git(self.repo, "status", "--porcelain", "--", "tool", "eval/model-overlays", "eval/agent-text")):
             raise Refused("Committed campaign inputs changed")
 
     def optimize(self, source, approval):
-        if self.name != "opt-01":
-            raise Refused("Only opt-01 has an optimization contract")
-        return self._once(source, approval, self.campaign)
+        if self.name not in OPTIMIZATIONS:
+            raise Refused("Unregistered optimization contract")
+        return self._once(source, approval, self.successor if self.name == SUCCESSOR else self.campaign)
 
     def validate(self, source, approval):
         if self.name != VALIDATION:
@@ -1050,7 +1062,7 @@ class OverlayCampaign(Experiment):
         with self.locked():
             if self.state_file.exists() or self.outputs.exists():
                 raise Refused(f"The {self.name} cohort cannot be replayed")
-            if self.name == VALIDATION:
+            if self.name in (VALIDATION, SUCCESSOR):
                 state["spent"]["seconds"] = time.monotonic() - started
             self.begin(state)
             self.save(state)
@@ -1074,26 +1086,85 @@ class OverlayCampaign(Experiment):
             atomic(path, {k: cfg[k] for k in ("model", "profile_id", "text", "sha256", "commit")})
             pins[str(path)] = file_hash(path)
             state["cohort"][cfg["model"]] = {"reserved": cfg["held_out"], "frozen": str(path)}
+        self.confirm(state, pins, 0.0)
+
+    def successor(self, state):
+        models = state["contract"]["models"]
+        if state["held_out"] or state["cohort"]:
+            raise Refused("The optimization cohort cannot be replayed")
+        for cfg in models:
+            state["cohort"][cfg["model"]] = {"history": [], "selected": None,
+                                             "reserved": {s: cfg[s] for s in cfg["tasks"]}}
+        self.save(state)
+        start = 0.0
+        for cfg in models:
+            self.develop(state, cfg, start)
+            start = state["spent"]["seconds"]
+        pins = {}
+        for cfg in models:
+            entry = state["cohort"][cfg["model"]]
+            if entry["selected"]:
+                path = self.freeze_selection(cfg, entry["selected"])
+                pins[str(path)] = file_hash(path)
+                entry["frozen"] = str(path)
+        if len(pins) != len(models):
+            raise Refused("No admissible candidate for every model. Confirmation remains sealed")
+        self.confirm(state, pins, start)
+
+    def freeze_selection(self, cfg, selected):
+        folder = self.outputs / cfg["profile_id"]
+        label = selected["label"]
+        root = self.repo if label == "seed" else folder / label / "source"
+        filename = cfg["components"]["overlay"][0]
+        blob = f"{selected['commit']}:{filename}"
+        try:
+            data = local_git(root, "cat-file", "blob", blob)
+        except (OSError, subprocess.SubprocessError) as exc:
+            raise Refused(f"Missing selected {label} source {blob}") from exc
+        text = data.decode("utf-8")
+        if hashlib.sha256(data).hexdigest() != selected["sha256"] or digest(text) != selected["digest"]:
+            raise Refused(f"Selected {label} bytes differ from {blob}")
+        path = folder / "frozen.json"
+        atomic(path, dict(model=cfg["model"], profile_id=cfg["profile_id"], text=text, label=label,
+                          commit=selected["commit"], sha256=selected["sha256"], digest=selected["digest"]))
+        return path
+
+    def confirm(self, state, pins, start):
+        models = state["contract"]["models"]
         state["frozen_files"] = pins
         self.save(state)
         self.verify(state)
         state["held_out"] = {"phase": "running", "frozen": digest(pins), "measurements": {}}
         self.save(state)
-        start = 0.0
         for cfg in models:
-            self.stage(state, cfg, "held_out", start)
-            report = self.paired(state, cfg, "held_out", "final", cfg["text"])["final"]
-            if (report.get("n") != 4 or report.get("paired_replicates") != 12
+            entry = self.stage(state, cfg, "held_out", start)
+            text = self.frozen(cfg, entry["selected"]) if self.name == SUCCESSOR else cfg["text"]
+            report = self.paired(state, cfg, "held_out", "final", text)["final"]
+            count = len(cfg["tasks"]["held_out"])
+            if (report.get("n") != count or report.get("paired_replicates") != 3 * count
                     or report.get("classification") not in {"quality-improvement", "efficiency-improvement",
                                                            "regression", "no-demonstrated-improvement", "inconclusive"}):
                 raise Refused("Incomplete validation measurement")
             state["held_out"]["measurements"][cfg["model"]] = report["classification"]
             self.finish_stage(state, cfg, "held_out")
             start = state["spent"]["seconds"]
+        updates = None
+        if self.name == SUCCESSOR and all(
+                state["held_out"]["measurements"][cfg["model"]] in ("quality-improvement", "efficiency-improvement")
+                for cfg in models):
+            updates = {cfg["components"]["overlay"][0]: self.source_update(state, cfg) for cfg in models}
         self.verify(state)
         self.finish_stage(state, models[-1], "held_out")
         state["held_out"]["phase"] = "complete"
+        if updates:
+            state["handoff"] = {"proposed_updates": updates}
         self.save(state)
+
+    def source_update(self, state, cfg):
+        entry = state["cohort"][cfg["model"]]
+        selected = entry["selected"]
+        self.frozen(cfg, selected)
+        return {k: selected[k] for k in ("label", "commit", "sha256")} | {"frozen": entry["frozen"]}
 
     def stage(self, state, cfg, split, start=None):
         self.tick(state)
@@ -1115,10 +1186,13 @@ class OverlayCampaign(Experiment):
     def reserve(self, state, cfg, split, stage):
         if self.name == VALIDATION and (split != "held_out" or stage != "evaluate" or not state["held_out"]):
             raise Refused("Validation permits only revealed final evaluations")
+        if self.name == SUCCESSOR and (bool(state["held_out"]) != (split == "held_out")
+                                       or split == "held_out" and stage != "evaluate"):
+            raise Refused("Only paired confirmation is allowed after reveal")
         remaining = self.remaining(state, cfg, split)
         if stage == "evaluate":
-            calls = 8 if split == "evolve" else 24
-            seconds = cfg["evaluate_seconds"] if calls == 8 else calls * (cfg["policy"]["seconds"] + 60) + 60
+            calls = len(cfg["tasks"][split]) * (2 if split == "evolve" else 6)
+            seconds = calls * (cfg["policy"]["seconds"] + 60) + 60
             cap = {"calls": calls, "tokens": calls * cfg["policy"]["tokens"]}
         else:
             seconds = cfg["role"]["seconds"] + 30
@@ -1178,7 +1252,10 @@ class OverlayCampaign(Experiment):
     def proposal(self, state, cfg, entry, label, current):
         history = [{key: item[key] for key in ("label", "reason", "hypothesis", "evaluation") if key in item}
                    for item in entry["history"]]
-        result = self.invoke_overlay(state, cfg, label, "propose", {"current": current, "history": history})
+        request = {"current": current, "history": history}
+        if self.name == SUCCESSOR:
+            request["focus"] = cfg["hypotheses"][len(history) - 1]
+        result = self.invoke_overlay(state, cfg, label, "propose", request)
         if not overlay_edit(result, current):
             return None, {"reason": "malformed, unchanged or specialized proposal"}
         text = result["text"].strip().replace("\r\n", "\n") + "\n"
@@ -1198,11 +1275,11 @@ class OverlayCampaign(Experiment):
                                    {"split": split, "ids": cfg["tasks"][split],
                                     "trials": 1 if split == "evolve" else 3, "text": text, "digest": digest(text)})
 
-    def develop(self, state, cfg):
+    def develop(self, state, cfg, start=None):
         if state["held_out"] is not None:
             raise Refused("Final reveal ends development")
-        entry = self.stage(state, cfg, "evolve")
-        seed = (self.repo / cfg["components"]["overlay"][0]).read_text(encoding="utf-8")
+        entry = self.stage(state, cfg, "evolve", start)
+        seed = (self.repo / cfg["components"]["overlay"][0]).read_bytes().decode("utf-8")
         current = seed
         for n in range(cfg["rounds"] + 1):
             label = f"round-{n}" if n else "seed"
@@ -1212,6 +1289,8 @@ class OverlayCampaign(Experiment):
                 text, record = seed, {"commit": state["base"], "digest": digest(seed)}
             record.update(label=label, selected=False)
             if text is not None:
+                if self.name == SUCCESSOR:
+                    record["sha256"] = hashlib.sha256(text.encode("utf-8")).hexdigest()
                 result = self.paired(state, cfg, "evolve", label, text)
                 record.update(overlay_selection(result, cfg, entry["selected"]))
                 if record["eligible"]:
@@ -1222,11 +1301,11 @@ class OverlayCampaign(Experiment):
             if n:
                 state["rounds"].append({"model": cfg["model"], "round": n, "phase": "complete"})
             self.save(state)
-        if entry["selected"]:
+        if entry["selected"] and self.name != SUCCESSOR:
             selected = entry["selected"]
             freeze = {"text": current, "digest": selected["digest"], "commit": selected["commit"]}
             atomic(self.outputs / cfg["profile_id"] / "frozen.json", freeze)
-        else:
+        elif not entry["selected"]:
             entry["verdict"] = "no-candidate"
         self.finish_stage(state, cfg, "evolve")
 
@@ -1243,6 +1322,9 @@ class OverlayCampaign(Experiment):
             raise Refused("Selected overlay changed after development")
         if selected["label"] != "seed":
             self.clean(folder / selected["label"] / "source", selected["commit"])
+        if self.name == SUCCESSOR and (frozen["sha256"] != selected["sha256"]
+                                      or hashlib.sha256(frozen["text"].encode()).hexdigest() != selected["sha256"]):
+            raise Refused("Frozen selection byte digest changed")
         return frozen["text"]
 
     def campaign(self, state):
@@ -1277,7 +1359,7 @@ def summary(state: dict) -> dict:
     return {"scope": state["scope"], "repo_key": state["repo_key"], "name": state["name"],
             "rounds": len(state["rounds"]), "round_limit": state["contract"].get("rounds", 0),
             **({"measurements": (state["held_out"] or {}).get("measurements", {})}
-               if state["contract"].get("mode") == "validation-only" else {}),
+               if state["name"] == SUCCESSOR or state["contract"].get("mode") == "validation-only" else {}),
             "commit": incumbent.get("commit"), "score": evaluation.get("score"), "cost": evaluation.get("cost"),
             "spent": state["spent"], "limits": state["contract"]["limits"], "stopped": state.get("stopped"),
             "active": state.get("active"), "held_out": (state.get("held_out") or {}).get("phase"),
