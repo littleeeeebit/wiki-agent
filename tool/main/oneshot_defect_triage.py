@@ -1,0 +1,282 @@
+"""Read-only spec-model interpreter for owner defect reports.
+
+Translates an ordinary user's everyday symptom report (`defect=True`) into a compact, structured
+`defect-brief/1` JSON before handing off to the builder, without mutating design documents or
+contract tests.
+"""
+
+from __future__ import annotations
+
+import json
+import time
+from contextlib import nullcontext
+from pathlib import Path
+
+from fastapi import HTTPException
+
+from common import errorlog
+
+from . import oneshot, oneshot_omm_triage, oneshot_review, oneshot_rrsi, oneshot_slice, oneshot_spec
+from .oneshot_profile import environment
+from .query import ROOT
+
+SCHEMA_VERSION = "defect-brief/1"
+TRIAGE_PROMPT = (ROOT / "tool/prompts/oneshot-defect-triage.md").read_text(encoding="utf-8")
+
+
+def _active_slice(o: dict) -> str:
+    return str(o.get("active_slice") or "")
+
+
+def unbriefed_defects(o: dict) -> list[dict]:
+    """Pending owner defects on the active slice that do not yet carry a spec triage brief."""
+    active = _active_slice(o)
+    pending = [
+        w for w in (o.get("defects_pending") or [])
+        if isinstance(w, dict) and w.get("text") and (not active or not w.get("slice") or w.get("slice") == active)
+        and not isinstance(w.get("brief"), dict)
+    ]
+    if pending:
+        return pending
+    return []
+
+
+def _pending_of(spec: dict) -> list[dict]:
+    cur = oneshot_slice.current(spec)
+    o = spec.get("oneshot") or {}
+    if cur and cur.get("defects_pending"):
+        return unbriefed_defects({**cur, "active_slice": cur.get("id") or o.get("active_slice") or ""})
+    return unbriefed_defects(o)
+
+
+def eligible(spec: dict) -> bool:
+    """Whether pending owner defects should pass through the read-only spec interpreter first."""
+    o = oneshot_slice.reading(spec)
+    top_o = spec.get("oneshot") or {}
+    models = top_o.get("models") or o.get("models") or {}
+    spec_model = str((models.get("spec") or {}).get("model") or "").strip()
+    if not spec_model:
+        return False
+    tree = oneshot_review.tree_of(spec)
+    if not tree or not tree.is_dir():
+        return False
+    return bool(_pending_of(spec))
+
+
+def _clean_list(items, limit: int, max_len: int) -> list[str]:
+    if not isinstance(items, list):
+        return []
+    out: list[str] = []
+    for x in items:
+        s = " ".join(str(x or "").split())[:max_len]
+        if s and s not in out:
+            out.append(s)
+        if len(out) >= limit:
+            break
+    return out
+
+
+def brief_of(value: object) -> dict:
+    """Validate and normalize a fenced `oneshot-triage` JSON object."""
+    if not isinstance(value, dict):
+        raise ValueError("`oneshot-triage` 는 JSON 객체여야 합니다.")
+    intent = " ".join(str(value.get("user_intent") or "").split())[:300]
+    if not intent:
+        raise ValueError("`user_intent` 에 사용자의 실제 의도를 적어 주세요.")
+    eva = value.get("expected_vs_actual")
+    if not isinstance(eva, dict):
+        raise ValueError("`expected_vs_actual` 객체에 `expected` 와 `actual` 이 필요합니다.")
+    expected = " ".join(str(eva.get("expected") or "").split())[:300]
+    actual = " ".join(str(eva.get("actual") or "").split())[:300]
+    if not expected or not actual:
+        raise ValueError("`expected_vs_actual.expected` 와 `actual` 을 모두 비어 있지 않게 적어 주세요.")
+    raw_bounds = value.get("suspected_boundaries")
+    if not isinstance(raw_bounds, list) or not raw_bounds:
+        raise ValueError("`suspected_boundaries` 에 최소 1개 이상의 의심 모듈·파일 경계를 적어 주세요.")
+    boundaries: list[dict] = []
+    for item in raw_bounds[:4]:
+        if not isinstance(item, dict):
+            continue
+        mod = " ".join(str(item.get("module") or "").split())[:40]
+        files = _clean_list(item.get("files"), limit=5, max_len=160)
+        why = " ".join(str(item.get("why") or "").split())[:240]
+        if not why or (not mod and not files):
+            continue
+        boundaries.append({
+            **({"module": mod} if mod else {}),
+            **({"files": files} if files else {}),
+            "why": why,
+        })
+    if not boundaries:
+        raise ValueError("`suspected_boundaries` 각 항목은 `module`/`files` 와 `why` 가 필요합니다.")
+    repro = _clean_list(value.get("repro_steps"), limit=6, max_len=200)
+    if not repro:
+        raise ValueError("`repro_steps` 에 재현 절차를 1개 이상 적어 주세요.")
+    preserve = _clean_list(value.get("must_preserve"), limit=6, max_len=200)
+    if not preserve:
+        raise ValueError("`must_preserve` 에 깨뜨리면 안 되는 불변식·계약을 1개 이상 적어 주세요.")
+    reqs = _clean_list(value.get("affected_requirements"), limit=10, max_len=32)
+    needs_design = value.get("needs_design_change")
+    if not isinstance(needs_design, bool):
+        raise ValueError("`needs_design_change` 는 true 또는 false 여야 합니다.")
+    design_reason = " ".join(str(value.get("design_change_reason") or "").split())[:240]
+    return {
+        "schema": SCHEMA_VERSION,
+        "user_intent": intent,
+        "expected_vs_actual": {"expected": expected, "actual": actual},
+        "affected_requirements": reqs,
+        "suspected_boundaries": boundaries,
+        "repro_steps": repro,
+        "must_preserve": preserve,
+        "needs_design_change": needs_design,
+        **({"design_change_reason": design_reason} if needs_design and design_reason else {}),
+    }
+
+
+def _latest_measure_summary(o: dict) -> dict:
+    runs = [m for m in (o.get("measures") or []) if not m.get("manual")]
+    if not runs:
+        return {}
+    last = runs[-1]
+    metrics = last.get("metrics") or []
+    return {
+        "n": last.get("n"),
+        "head": str(last.get("head") or "")[:12],
+        "status": last.get("status"),
+        "passed": [m.get("id") for m in metrics if m.get("ok") is True],
+        "failed": [m.get("id") for m in metrics if m.get("ok") is False],
+    }
+
+
+def triage_text(spec: dict, defects: list[dict]) -> str:
+    o = spec["oneshot"]
+    reading = oneshot_slice.reading(spec)
+    design, reqs, _ = oneshot_review._review_part(spec)
+    raw_texts = [w["text"] for w in defects if isinstance(w, dict) and w.get("text")]
+    tel = oneshot_rrsi.telemetry(reading)
+    memory = {
+        k: tel[k]
+        for k in ("resolved_invariants", "forbidden_paths", "active_hotspots", "incumbent")
+        if tel.get(k)
+    }
+    measure_sum = _latest_measure_summary(reading)
+    omm_ctx = ""
+    try:
+        omm_ctx = oneshot_omm_triage.pipeline_context(spec, max_bytes=6000)
+    except Exception:
+        omm_ctx = ""
+    return (
+        "Interpret the owner's raw defect report(s) into a structured read-only `oneshot-triage` JSON.\n\n"
+        f"Owner's raw report(s):\n```json\n{json.dumps(raw_texts, ensure_ascii=False, indent=2)}\n```\n\n"
+        f"Approved requirements:\n```json\n{json.dumps(reqs, ensure_ascii=False)}\n```\n\n"
+        f"Design modules & assumptions:\n```json\n"
+        f"{json.dumps({k: design.get(k) for k in ('modules', 'assumptions', 'outside') if design.get(k)}, ensure_ascii=False)}"
+        f"\n```\n\n"
+        f"Environment:\n{environment(o)}\n"
+        + (f"\nLatest automated measurement summary:\n```json\n{json.dumps(measure_sum, ensure_ascii=False)}\n```\n"
+           if measure_sum else "")
+        + (f"\nRRSI memory (disjoint resolved_invariants vs forbidden_paths):\n```json\n"
+           f"{json.dumps(memory, ensure_ascii=False)}\n```\n" if memory else "")
+        + omm_ctx
+        + "\nInspect only the relevant source files read-only to confirm exact module/file boundaries, "
+          "then output one fenced `oneshot-triage` block.\n"
+    )
+
+
+def format_briefs(defects: list[dict]) -> str:
+    """Compact structured rendering of spec-interpreted defect briefs for the builder prompt."""
+    briefs = [w["brief"] for w in defects if isinstance(w, dict) and isinstance(w.get("brief"), dict)]
+    if not briefs:
+        return ""
+    payload = briefs[-1] if len(briefs) == 1 else briefs
+    return (
+        "\n\nRead-only spec triage brief (structured interpretation of the owner's everyday report; "
+        "verify suspected boundaries against actual code/logs, fix the root cause generically without "
+        "hardcoding, and preserve every `must_preserve` invariant):\n```defect-brief\n"
+        + json.dumps(payload, ensure_ascii=False, separators=(",", ":"))
+        + "\n```\n"
+    )
+
+
+def begin(repo: str, followup: str = "measure") -> None:
+    """Start one read-only defect-triage worker on the active lane."""
+    try:
+        oneshot.start_worker(oneshot_spec.store(repo), "triage", run_triage, (repo, followup), {})
+    except HTTPException:
+        oneshot_spec.store(repo).stop(
+            "restart",
+            "서버가 꺼지는 중이라 결함 해석을 시작하지 못했다",
+            continue_triage=followup,
+        )
+
+
+def _attach_brief(items: list[dict], keys: set[tuple], brief: dict, meta: dict) -> list[dict]:
+    return [
+        {**w, "brief": brief, "brief_meta": meta}
+        if isinstance(w, dict) and (w.get("ts"), w.get("text")) in keys
+        else w
+        for w in items
+    ]
+
+
+def run_triage(repo: str, followup: str = "measure") -> None:
+    """Run read-only spec interpretation on pending defects, save the brief, and dispatch build repair."""
+    from . import oneshot_tell
+
+    def body(store, spec, tree):
+        defects = _pending_of(spec)
+        if not defects:
+            return lambda: oneshot_tell.dispatch_mended(repo, followup)
+        head = oneshot_review.head_of(spec)
+        ctx = oneshot_review.seen_at(spec, store) if head else nullcontext(tree)
+        brief = None
+        try:
+            with ctx as seen:
+                brief = oneshot.turned(
+                    store, "triage", TRIAGE_PROMPT, triage_text(spec, defects),
+                    "oneshot-triage", brief_of, seen,
+                )
+        except Exception as exc:
+            errorlog.record("defect-triage", exc, repo=repo)
+            brief = None
+
+        if brief is None:
+            stop = store.get().get("stopped") or {}
+            if stop.get("reason") == "restart":
+                store.put(stopped={**stop, "continue_triage": followup})
+                return None
+
+        def save():
+            if brief is not None:
+                o = oneshot_spec.spec_of(repo)["oneshot"]
+                keys = {(w.get("ts"), w.get("text")) for w in defects}
+                cfg = oneshot.role_config("triage", store)
+                meta = {"model": cfg.get("model") or "", "effort": cfg.get("effort") or "", "ts": time.time()}
+                oneshot_spec.saved(repo, oneshot={
+                    "told": _attach_brief(o.get("told") or [], keys, brief, meta),
+                    "defects_pending": _attach_brief(o.get("defects_pending") or [], keys, brief, meta),
+                    "last_defect_brief": {
+                        "ts": meta["ts"],
+                        "model": meta["model"],
+                        "raw": [w["text"] for w in defects],
+                        "brief": brief,
+                    },
+                })
+            # Returns the post-release build-dispatch callable (`holding` releases tree first, then calls it).
+            return oneshot_tell.dispatch_mended(repo, followup)
+
+        return save
+
+    spec = oneshot_spec.spec_of(repo)
+    passed = "review_head" if oneshot_slice.reading(spec).get("review_head") else "built_head"
+    if oneshot_review.head_of(spec):
+        oneshot_review.holding(
+            repo, "결함 해석", body, passed=passed,
+            again=lambda r, st, why, b: oneshot_tell.dispatch_mended(r, followup),
+        )
+    else:
+        store = oneshot_spec.store(repo)
+        save = body(store, spec, Path(spec["worktree"]))
+        following = save() if callable(save) else None
+        if callable(following):
+            following()

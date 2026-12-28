@@ -1177,7 +1177,11 @@ def limits(spec: dict) -> dict:
 
 def _rrsi_telemetry_view(spec: dict) -> dict:
     from . import oneshot_rrsi
-    return {"rrsi_telemetry": oneshot_rrsi.telemetry(oneshot_slice.reading(spec))}
+    reading = oneshot_slice.reading(spec)
+    return {
+        "rrsi_telemetry": oneshot_rrsi.telemetry(reading),
+        "last_defect_brief": reading.get("last_defect_brief"),
+    }
 
 
 oneshot_spec.VIEWS.append(limits)

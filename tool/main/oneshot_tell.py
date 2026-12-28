@@ -85,10 +85,27 @@ def with_slice(o: dict, word: dict) -> dict:
     return {**word, "slice": o["active_slice"]} if o.get("active_slice") else word
 
 
+def _current_defect_records(o: dict) -> list[dict]:
+    sid = o.get("active_slice") or ""
+    cutoff = design_cutoff(o)
+    pending = {(w.get("ts"), w["text"]): w for w in o.get("defects_pending") or [] if isinstance(w, dict) and w.get("text")}
+    out: list[dict] = []
+    for w in o.get("told") or []:
+        if not isinstance(w, dict) or not w.get("defect") or (sid and w.get("slice") != sid):
+            continue
+        key = (w.get("ts"), w.get("text"))
+        if cutoff is None or w.get("ts") is None or w["ts"] > cutoff or key in pending:
+            item = w if isinstance(w.get("brief"), dict) else (pending.get(key) or w)
+            out.append(item)
+    return out
+
+
 def told(o: dict, text: str) -> str:
     """A work turn's `text` with what the owner said during the build, which the design now follows, and the line
     that they watch and can be asked. The defects are the active slice's own: a defect another slice's build turn
     carries is no defect of this one."""
+
+    from . import oneshot_defect_triage
 
     words = []
     recent = [r for r in o.get("retold") or [] if r.get("scope") != "maintenance"
@@ -99,12 +116,13 @@ def told(o: dict, text: str) -> str:
             break
         words = [*previous, *words]
     seen = current_defects(o)
+    briefs = oneshot_defect_triage.format_briefs(_current_defect_records(o)) if seen else ""
     return text + ("\n\nDuring the build the owner said this, in their own words, and the design was rewritten to "
                    f"follow it (recent entries only; docs/design/ is the current contract and older entries remain "
                    f"in the run's audit history):\n\n{json.dumps(words, ensure_ascii=False, indent=2)}\n" if words else "") + (
         "\n\nDuring the build the owner ran the program and reported these defects, in their own words, oldest "
         "first. They change no design: fix each one that still shows, and say in your report what you changed for "
-        f"it:\n\n{json.dumps(seen, ensure_ascii=False, indent=2)}\n" if seen else "") + OWNER
+        f"it:\n\n{json.dumps(seen, ensure_ascii=False, indent=2)}\n" if seen else "") + briefs + OWNER
 
 
 def tests_told(o: dict, text: str) -> str:
@@ -549,7 +567,7 @@ def repaired(repo: str, spec: dict):
     return None
 
 
-def mend_stopped(repo: str, spec: dict):
+def _dispatch_mend_stopped(repo: str, spec: dict):
     """Under `oneshot._lock`: transition an ordinary stopped run (`build`, `review`, `build-front`) directly into
     a repair turn carrying both the reported defects and any standing review findings."""
 
@@ -557,27 +575,55 @@ def mend_stopped(repo: str, spec: dict):
     o, stage = spec["oneshot"], spec["oneshot"]["stage"]
     if stage == "build-front":
         oneshot_spec.saved(repo, oneshot={"working": "build-front", "stopped": None, "attempts": 0})
-        return lambda: oneshot_build.send(repo, "build-front", next_build(oneshot_spec.spec_of(repo)))
+        return lambda: (oneshot_build.send(repo, "build-front", next_build(oneshot_spec.spec_of(repo))), True)[1]
     if stage == "build":
         oneshot_spec.saved(repo, oneshot={"working": "build", "stopped": None, "attempts": 0})
-        return lambda: oneshot_build.send(repo, "build", review.build_turn(oneshot_spec.spec_of(repo)))
+        return lambda: (oneshot_build.send(repo, "build", review.build_turn(oneshot_spec.spec_of(repo))), True)[1]
     last = review.standing(o)
     fields: dict = {"stage": "build", "working": "build", "stopped": None, "attempts": 0,
                     "fix": "review" if last else None}
     if review.capped(o):
         fields["refused"] = 0
     oneshot_spec.saved(repo, oneshot=fields)
-    return lambda: oneshot_build.send(repo, "build", review.build_turn(oneshot_spec.spec_of(repo)))
+    return lambda: (oneshot_build.send(repo, "build", review.build_turn(oneshot_spec.spec_of(repo))), True)[1]
 
 
-def mend(repo: str):
+def _dispatch_mend(repo: str):
     """Under `oneshot._lock`: the build turn that repairs the defects the owner reported, at the measurement, as a
     failed measurement's repair is (`oneshot_measure.repair`); the next measurement follows its build check."""
 
     from . import oneshot_measure   # it imports this module's neighbours
     spec = oneshot_spec.saved(repo, oneshot={"fix": "measure", "attempts": 0, "working": "build", "stopped": None})
     text = oneshot_measure.fixing(spec) or oneshot_measure.cut_text(spec) + oneshot_build.build_text(spec)
-    return lambda: oneshot_build.send(repo, "build", text)
+    return lambda: (oneshot_build.send(repo, "build", text), True)[1]
+
+
+def dispatch_mended(repo: str, followup: str = "measure"):
+    """Phase 1 of post-triage dispatch: write `working=build` under lock and return the post-release send callable."""
+    with oneshot._lock:
+        if followup == "measure":
+            return _dispatch_mend(repo)
+        return _dispatch_mend_stopped(repo, oneshot_spec.spec_of(repo))
+
+
+def mend_stopped(repo: str, spec: dict):
+    """Under `oneshot._lock`: route ordinary-user defect reports through read-only spec triage first when eligible."""
+    from . import oneshot_defect_triage
+    latest = oneshot_spec.spec_of(repo)
+    if oneshot_defect_triage.eligible(latest):
+        oneshot_spec.saved(repo, oneshot={"working": "triage", "stopped": None})
+        return lambda: oneshot_defect_triage.begin(repo, followup="stopped")
+    return _dispatch_mend_stopped(repo, spec)
+
+
+def mend(repo: str):
+    """Under `oneshot._lock`: route measurement-stage defect reports through read-only spec triage first when eligible."""
+    from . import oneshot_defect_triage
+    spec = oneshot_spec.spec_of(repo)
+    if oneshot_defect_triage.eligible(spec):
+        oneshot_spec.saved(repo, oneshot={"fix": "measure", "working": "triage", "stopped": None})
+        return lambda: oneshot_defect_triage.begin(repo, followup="measure")
+    return _dispatch_mend(repo)
 
 
 def spoken(word: dict) -> str | dict:

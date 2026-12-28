@@ -35,7 +35,7 @@ SCREEN_STAGES = ("split", "board", "frontend", "r2", "build-front", "critique", 
 SLICE_FIELDS = frozenset({
     "rrsi", "review_prep", "review_runner", "review_cases", "review_head", "review_upgrade",
     "stage", "working", "stopped", "inflight", "attempts", "attempts_seen", "escalated", "owner_note", "owner_watch", "turn_head", "sent_refusal",
-    "last_diagnosis", "last_gate_failure", "safety_mitigation", "auto_research", "dev_ui", "last_build_retry", "defects_pending", "tests_head", "built_head", "contract", "cases", "runner", "runner_root", "runner_config",
+    "last_diagnosis", "last_gate_failure", "last_defect_brief", "safety_mitigation", "auto_research", "dev_ui", "last_build_retry", "defects_pending", "tests_head", "built_head", "contract", "cases", "runner", "runner_root", "runner_config",
     "gate", "smoke", "regression", "verify", "reviews", "review", "answers", "rulings", "conflicts", "arbiter_rounds", "refused", "replacing",
     "replaced", "later", "owed", "fix", "run_cases", "pre_measures", "measures", "stage_tests", "cut_measures", "dev_ui_repair",
     "measure", "measure_fails", "measure_fails_seen", "plan_commit",
@@ -223,7 +223,7 @@ def reading(spec: dict) -> dict:
     o, s = spec.get("oneshot") or {}, current(spec)
     if not s:
         return o
-    return {**o, "dev_ui_repair": s.get("dev_ui_repair"), "tests_head": s.get("tests_head") or "", "built_head": s.get("head") or "",
+    return {**o, "dev_ui_repair": s.get("dev_ui_repair"), "last_defect_brief": s.get("last_defect_brief"), "tests_head": s.get("tests_head") or "", "built_head": s.get("head") or "",
             "review_head": s.get("review_head"),
             "contract": [str(f) for f in s.get("contract") or []], "cases": list(s.get("cases") or []),
             "reviews": list(s.get("reviews") or []), "answers": list(s.get("answers") or []),

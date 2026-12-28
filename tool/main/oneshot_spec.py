@@ -836,7 +836,8 @@ def recover() -> list[tuple[str, str]]:
         if o:
             row = oneshot_slice.current({"oneshot": o}) or o
             stop = row.get("stopped") or {}
-            if stop.get("continue_scope") or stop.get("continue_review") or stop.get("continue_arbiter"):
+            if (stop.get("continue_scope") or stop.get("continue_review")
+                    or stop.get("continue_arbiter") or stop.get("continue_triage")):
                 pending.append((folder.name, o.get("active_slice") or ""))
     return pending
 
@@ -866,6 +867,13 @@ def continue_interrupted(repo: str, sid: str) -> None:
             from . import oneshot_arbiter
             saved(repo, oneshot={"stopped": None, "working": "arbiter"})
             oneshot_arbiter.begin(repo)
+            return
+        if followup := stop.get("continue_triage"):
+            from . import oneshot_defect_triage
+            if not oneshot_defect_triage.eligible(spec):
+                return
+            saved(repo, oneshot={"stopped": None, "working": "triage"})
+            oneshot_defect_triage.begin(repo, followup=str(followup))
             return
         if (stage not in ("tests", "build")
                 or stop.get("continue_scope") != rrsi.scope(o, stage)

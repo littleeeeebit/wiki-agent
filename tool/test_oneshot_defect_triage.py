@@ -1,0 +1,151 @@
+"""Read-only spec-model defect interpreter tests (`oneshot_defect_triage`)."""
+
+import json
+from unittest.mock import patch
+
+import pytest
+
+from main import oneshot, oneshot_build, oneshot_defect_triage, oneshot_spec, oneshot_tell
+from test_oneshot_review import answers, o, reviewed, world  # noqa: F401
+
+
+VALID_BRIEF = {
+    "schema": "defect-brief/1",
+    "user_intent": "전국 도서관 검색 시 응답이 너무 느리거나 오류로 멈추지 않고 소장 도서를 추천받고 싶다",
+    "expected_vs_actual": {
+        "expected": "몇 초 안에 응답 가능한 도서관에서 소장 도서를 찾아 추천한다",
+        "actual": "1분 가까이 기다리다가 네트워크 오류 메시지로 실패한다",
+    },
+    "affected_requirements": ["R6", "R15"],
+    "suspected_boundaries": [
+        {
+            "module": "M5",
+            "files": ["core/src/jvmMain/kotlin/librarybook/core/Relay.kt"],
+            "why": "개별 도서관 호스트 타임아웃이 전체 검색 실패로 승격됨",
+        }
+    ],
+    "repro_steps": ["전국 검색 탭에서 '과학철학 입문서 추천해줘' 실행"],
+    "must_preserve": ["하드코딩 금지", "기존 소장 0건 안전 응답 유지"],
+    "needs_design_change": False,
+}
+
+
+def _triage_block(payload: dict) -> str:
+    return "```oneshot-triage\n" + json.dumps(payload, ensure_ascii=False) + "\n```"
+
+
+def test_triage_fence_matches_oneshot_block_parser_and_validates_schema():
+    matched = oneshot.BLOCK.findall(_triage_block(VALID_BRIEF))
+    assert len(matched) == 1 and matched[0][0] == "oneshot-triage"
+
+    normalized = oneshot_defect_triage.brief_of(VALID_BRIEF)
+    assert normalized["schema"] == "defect-brief/1"
+    assert normalized["suspected_boundaries"][0]["module"] == "M5"
+    assert normalized["needs_design_change"] is False
+
+    for bad in (
+        "not-a-dict",
+        {**VALID_BRIEF, "user_intent": ""},
+        {**VALID_BRIEF, "expected_vs_actual": {"expected": "a", "actual": ""}},
+        {**VALID_BRIEF, "suspected_boundaries": []},
+        {**VALID_BRIEF, "repro_steps": []},
+        {**VALID_BRIEF, "must_preserve": []},
+        {**VALID_BRIEF, "needs_design_change": "no"},
+    ):
+        with pytest.raises(ValueError):
+            oneshot_defect_triage.brief_of(bad)
+
+
+def test_everyday_defect_report_routes_through_readonly_spec_triage_before_build(reviewed):  # noqa: F811
+    _, head, _ = reviewed
+    oneshot_spec.saved("budget", oneshot={
+        "stage": "measure",
+        "working": None,
+        "stopped": None,
+        "built_head": head,
+        "models": {
+            "spec": {"model": "agy:gemini-4-neon-xhigh", "effort": ""},
+            "build": {"model": "codex:gpt-6.3-astra", "effort": "max"},
+        },
+    })
+    started_triage = []
+    with patch.object(oneshot_defect_triage, "begin", lambda repo, followup="measure": started_triage.append((repo, followup))):
+        oneshot_tell.tell("budget", oneshot_tell.Tell(
+            text="전국 도서관으로 과학철학 책 찾아달라고 했는데 1분 넘게 기다리다가 오류만 떠요",
+            defect=True,
+        ))
+    assert started_triage == [("budget", "measure")]
+    assert o()["working"] == "triage" and o()["fix"] == "measure"
+    assert len(o()["defects_pending"]) == 1 and "brief" not in o()["defects_pending"][0]
+
+    # Run triage worker read-only -> persists brief on told/defects_pending/last_defect_brief and dispatches build.
+    sent = []
+    heard, asking = answers(_triage_block(VALID_BRIEF))
+    with asking, \
+         patch.object(oneshot_build, "send", lambda repo, stage, text, held=None: sent.append((repo, stage, text))), \
+         patch.object(oneshot_build, "build_text", lambda spec: oneshot_tell.told(spec["oneshot"], "BUILD")):
+        oneshot_defect_triage.run_triage("budget", followup="measure")
+
+    assert len(heard) == 1
+    assert "전국 도서관으로 과학철학 책 찾아달라고 했는데" in str(heard[0])
+    assert len(sent) == 1 and sent[0][0] == "budget" and sent[0][1] == "build"
+    # Builder prompt contains BOTH the owner's raw everyday words AND the structured defect-brief/1 JSON!
+    assert "1분 넘게 기다리다가 오류만 떠요" in sent[0][2]
+    assert "```defect-brief" in sent[0][2] and "Relay.kt" in sent[0][2]
+    assert o()["told"][-1]["brief"]["schema"] == "defect-brief/1"
+    assert o()["last_defect_brief"]["brief"]["user_intent"] == VALID_BRIEF["user_intent"]
+    # View exposes `last_defect_brief` for inspection/evaluation.
+    view = oneshot_spec.view(oneshot_spec.spec_of("budget"))
+    assert view["last_defect_brief"]["brief"]["affected_requirements"] == ["R6", "R15"]
+
+
+def test_triage_error_falls_back_cleanly_to_raw_build_without_stranding_defect(reviewed):  # noqa: F811
+    _, head, _ = reviewed
+    oneshot_spec.saved("budget", oneshot={
+        "stage": "measure",
+        "working": "triage",
+        "stopped": None,
+        "built_head": head,
+        "models": {"spec": {"model": "agy:gemini-4-neon-xhigh", "effort": ""}},
+        "told": [{"text": "버튼이 반응 없어요", "ts": 10.0, "stage": "measure", "defect": True}],
+        "defects_pending": [{"text": "버튼이 반응 없어요", "ts": 10.0, "stage": "measure", "defect": True}],
+    })
+    sent = []
+    with patch.object(oneshot, "turned", side_effect=RuntimeError("provider hiccup")), \
+         patch.object(oneshot_build, "send", lambda repo, stage, text, held=None: sent.append((repo, stage, text))), \
+         patch.object(oneshot_build, "build_text", lambda spec: oneshot_tell.told(spec["oneshot"], "BUILD")):
+        oneshot_defect_triage.run_triage("budget", followup="measure")
+
+    assert len(sent) == 1 and sent[0][1] == "build"
+    assert "버튼이 반응 없어요" in sent[0][2]
+    assert "```defect-brief" not in sent[0][2]
+
+
+def test_triage_shutdown_sets_continue_triage_and_recovers_on_restart(reviewed):  # noqa: F811
+    _, head, _ = reviewed
+    oneshot_spec.saved("budget", oneshot={
+        "stage": "measure",
+        "working": "triage",
+        "stopped": None,
+        "built_head": head,
+        "models": {"spec": {"model": "agy:gemini-4-neon-xhigh", "effort": ""}},
+        "told": [{"text": "검색이 느려요", "ts": 11.0, "stage": "measure", "defect": True}],
+        "defects_pending": [{"text": "검색이 느려요", "ts": 11.0, "stage": "measure", "defect": True}],
+    })
+
+    def stop_on_shutdown(store, *a, **kw):
+        store.stop("restart", "서버가 꺼지는 중이라 멈췄다")
+        return None
+
+    sent = []
+    with patch.object(oneshot, "turned", side_effect=stop_on_shutdown), \
+         patch.object(oneshot_build, "send", lambda *a, **k: sent.append(a)):
+        oneshot_defect_triage.run_triage("budget", followup="measure")
+    assert not sent
+    assert o()["stopped"]["reason"] == "restart" and o()["stopped"]["continue_triage"] == "measure"
+
+    # Restart recovery automatically resumes triage.
+    resumed = []
+    with patch.object(oneshot_defect_triage, "begin", lambda repo, followup="measure": resumed.append((repo, followup))):
+        oneshot_spec.continue_interrupted("budget", "")
+    assert resumed == [("budget", "measure")] and o()["working"] == "triage" and o()["stopped"] is None

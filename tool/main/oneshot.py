@@ -68,6 +68,7 @@ _workers: dict[str, threading.Thread] = {}
 ROLES: dict = {}   # a role whose model is not `next`'s, as its module registers it: `{role: () -> {model, effort}}`
 # Which of the models the owner picks at the start, and may change on a stopped run (plan 21), a role's turns run on.
 GROUPS = {"intake": "spec", "profile": "spec", "spec": "spec", "design": "spec", "split": "spec", "frontend": "spec",
+          "triage": "spec",
           "build": "build", "review": "review", "critic": "critic", "research": "research",
           "watch": "evaluator", "arbiter": "evaluator"}
 ROLES["watch"] = lambda: {"model": "gemini:gemini-4-hydrogen", "effort": "medium"}
