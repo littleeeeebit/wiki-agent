@@ -10,7 +10,7 @@ from __future__ import annotations
 import json
 from pathlib import Path
 
-from . import ui_actions, ui_improve
+from . import ui_actions, ui_improve, ui_visual
 from .ui_improve import LABEL, LABELLED, SEEN, TIERS, WIDTHS, Validation, _text
 
 
@@ -121,26 +121,13 @@ def critique_text(screens: list[dict], shown: list[tuple[str, int, Path]], contr
             + LABELLED + '\n')
 
 
-def batches(screens):
-    batch, count = [], 0
-    for screen in screens:
-        cost = 1 if screen.get("size") else len(SEEN)
-        if count + cost > ui_improve.MAX_IMAGES:
-            yield batch
-            batch, count = [], 0
-        batch.append(screen)
-        count += cost
-    if batch:
-        yield batch
-
-
 def review_batch(w, run, screens, kept):
     shown = [(s["name"], ui_improve.viewport(s, width)[0], Path(s["shots"][str(width)]))
              for s in screens for width in (SEEN[:1] if s.get("size") else SEEN)]
     controls = {s["name"]: ui_actions.keyed(kept.get(s["name"], {})) for s in screens}
     return ui_improve.asked(
         w, run, "critique", critique_text(screens, shown, controls), "ui-critique",
-        lambda v: critique_shape(v, controls, screens), tuple(p for *_, p in shown))
+        lambda v: critique_shape(v, controls, screens), tuple(p for *_, p in shown), tools="", isolate=True)
 
 
 def critiqued(w: ui_improve.Worker, run: dict) -> dict:
@@ -150,7 +137,7 @@ def critiqued(w: ui_improve.Worker, run: dict) -> dict:
     if order:
         screens = sorted(screens, key=lambda s: order.index(s["name"]) if s["name"] in order else len(order))
     composition, found = {}, []
-    groups = list(batches(screens))
+    groups = list(ui_visual.batches(screens, ui_improve.MAX_IMAGES))
     for group in groups:
         verdicts, issues = review_batch(w, run, group, kept)
         composition.update(verdicts)
@@ -172,11 +159,14 @@ def critiqued(w: ui_improve.Worker, run: dict) -> dict:
                   + LABELLED + "\n" + json.dumps(summary, ensure_ascii=False))
         images = tuple(Path(s["shots"][str(SEEN[0])]) for s in screens)
         found.extend(ui_improve.asked(w, run, "critique:consistency", prompt, "ui-critique",
-                                     lambda v: findings_shape(v, composition, screens), images))
+                                     lambda v: findings_shape(v, composition, screens), images, tools="", isolate=True))
     screens = [{**s, "composition": composition[s["name"]],
                 "findings": ui_improve.merged([*s["findings"], *(f for f in found if f["screen"] == s["name"])])}
                for s in capture_order]
     c = run.get("candidates")
+    if c and c.get("direct") and not c["depth"]:
+        depth = "recompose" if any(s["composition"]["wrong"] for s in screens) else "polish"
+        return w.note(screens=screens, candidates=dict(c, depth=depth), phase="identity")
     if c and c["depth"]:   # its depth was picked with its screens, after a diagnosis: the concepts come next
         return w.note(screens=screens, phase="identity")
     ui_improve.removed(w.repo, w.rid)

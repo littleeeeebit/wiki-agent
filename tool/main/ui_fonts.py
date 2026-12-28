@@ -90,10 +90,17 @@ def registry() -> dict[str, FontEntry]:
 
 
 def offline_css(base_url: str) -> str:
-    return "\n".join(
-        f"@font-face{{font-family:'{family}';src:url('{base_url.rstrip('/')}/{slug}');"
-        f"font-weight:{entry.weight};font-display:swap}}"
-        for slug, entry in registry().items() for family in entry.families)
+    rules = []
+    for slug, entry in registry().items():
+        # The sandbox has an opaque origin. Let the browser open the registered face locally first.
+        stem = re.sub(r"[-_ ]VF$", "", entry.path.stem, flags=re.I)
+        full = re.sub(r"(?<=[a-z])(?=[A-Z])", " ", stem.replace("-", " ").replace("_", " "))
+        sources = [f"local('{name}')" for name in dict.fromkeys((full, stem))]
+        sources.append(f"url('{base_url.rstrip('/')}/{slug}')")
+        for family in entry.families:
+            rules.append(f"@font-face{{font-family:'{family}';src:{','.join(sources)};"
+                         f"font-weight:{entry.weight};font-display:swap}}")
+    return "\n".join(rules)
 
 
 def font_response(slug: str) -> tuple[bytes, str] | None:

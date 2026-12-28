@@ -133,23 +133,25 @@ def mockup_preview(page, run, candidates, load, requests, pictures):
     load()
     iframe = page.locator('iframe[src*="/mockup?"]')
     expect(iframe).to_be_visible()
-    expect(page.get_by_text('클릭·호버: 목업 조작 · 우클릭: 요소 수정·변형·핀', exact=True)).to_be_visible()
-    assert iframe.get_attribute("sandbox") == "allow-scripts"
+    studio = page.get_by_role("region", name="인터랙티브 시안")
+    expect(studio).to_be_visible()
+    expect(page.get_by_text("다듬기", exact=False)).to_have_count(0)
+    studio.get_by_role("tab", name="PC · 1920", exact=True).click()
+    assert iframe.get_attribute("sandbox") == "allow-scripts allow-forms"
     assert iframe.evaluate("e => [e.offsetWidth,e.offsetHeight]") == [1920, 1080]
     box = iframe.locator("..").bounding_box()
     assert abs(box["width"] / box["height"] - 16 / 9) < 0.01
     frame = page.frame_locator('iframe[src*="/mockup?"]')
-    modes = page.get_by_role('tablist', name='전후', exact=True)
-    modes.get_by_role('tab', name='후 그림 (핀)', exact=True).click()
-    expect(page.get_by_text('우클릭: 대상 지정 · 클릭: 핀 찍기', exact=True)).to_be_visible()
-    modes.get_by_role('tab', name='전', exact=True).click()
-    expect(page.get_by_text('클릭: 핀 찍기', exact=True)).to_be_visible()
-    modes.get_by_role('tab', name='실시간 목업', exact=False).click()
     frame.get_by_role("button", name="Toggle").click()
     expect(frame.get_by_text("Opened", exact=True)).to_be_visible()
+    frame.get_by_role("textbox", name="Search").press("Enter")
+    expect(frame.get_by_text("Local result", exact=True)).to_be_visible()
+    frame.get_by_role("button", name="Submit to server").click()
+    expect(frame.get_by_text("Blocked by form-action", exact=True)).to_be_visible()
     frame.locator("li").nth(1).click(button="right")
-    page.get_by_role("menuitem", name="이 목록 전체를 세 가지로", exact=False).click()
-    aside = page.get_by_role("region", name="화면 개선", exact=True).locator("aside")
+    page.get_by_text("다른 수정 방법", exact=True).click()
+    page.get_by_role("button", name="이 목록 전체를 세 가지로").click()
+    aside = studio.get_by_role("region", name="변형 선택")
     expect(aside.get_by_text("목록 전체 (같은 모양 3행)", exact=True)).to_be_visible()
     page.get_by_role("button", name="세 가지 만들기", exact=True).click()
     expect(aside.get_by_text("변형 1", exact=False)).to_be_visible()
@@ -174,9 +176,9 @@ def mockup_preview(page, run, candidates, load, requests, pictures):
     point = deep.evaluate("() => window.__pinPoint")
     assert point["scroll"] > 0 and point["height"] > 1080, point
     fraction = (point["y"] + point["scroll"]) / point["height"]
-    page.get_by_role("menuitem", name="여기에 핀 찍기", exact=True).click()
+    page.get_by_text("다른 수정 방법", exact=True).click()
+    page.get_by_role("button", name="여기에 핀 찍기").click()
     expect(page.get_by_label("핀 1 메모")).to_be_visible()
-    modes.get_by_role('tab', name='후 그림 (핀 1)', exact=True).click()
     board = page.locator('button.cursor-crosshair')
     dot = board.locator(':scope > span[aria-hidden="true"]')
     expect(dot).to_have_count(1)
@@ -185,14 +187,17 @@ def mockup_preview(page, run, candidates, load, requests, pictures):
     placed = dot.evaluate("""e => { const p=e.parentElement.getBoundingClientRect(), r=e.getBoundingClientRect();
       return (r.top+r.height/2-p.top)/p.height }""")
     assert abs(placed - fraction) < 0.001, (placed, fraction, point)
-    modes.get_by_role('tab', name='실시간 목업', exact=False).click()
+    studio.get_by_role("button", name="시안으로").click()
     page.get_by_role("tablist", name="화면비", exact=True).get_by_role("tab", name="휴대폰", exact=False).click()
-    expect(iframe).to_have_attribute("title", "실시간 화면 · 375px")
+    expect(iframe).to_have_attribute("title", "후보 A · Library")
     assert iframe.evaluate("e => [e.offsetWidth,e.offsetHeight]") == [375, 812]
     box = iframe.locator("..").bounding_box()
     assert abs(box["width"] / box["height"] - 375 / 812) < 0.01
-    worker = aside.get_by_role("group", name="구현 워커 모델")
-    apply = aside.get_by_role("button", name="이대로 적용 →")
+    next_step = studio.get_by_role("button", name="다음 · 적용")
+    next_step.click()
+    dialog = page.get_by_role("dialog", name="후보 A 적용")
+    worker = dialog.get_by_role("group", name="구현 워커 모델")
+    apply = dialog.get_by_role("button", name="승인하고 구현 시작")
     expect(worker.get_by_text("모델 선택")).to_be_visible()
     expect(apply).to_be_disabled()
     worker.get_by_role("combobox").first.click()
@@ -203,10 +208,29 @@ def mockup_preview(page, run, candidates, load, requests, pictures):
     with page.expect_response("**/candidates/1/adopt"):
         apply.click()
     assert requests[-1] == ("adopt", {"model": "codex:gpt-6.3-astra", "effort": "medium", "fast": True})
-    aside.get_by_role("checkbox", name="이 시안에 필요한 백엔드·API 변경 허용").check()
+    next_step.click()
+    dialog.get_by_role("checkbox", name="이 시안에 필요한 백엔드·API 변경 허용").check()
     with page.expect_response("**/candidates/1/adopt"):
         apply.click()
     assert requests[-1] == ("adopt", {**requests[-2][1], "backend": True})
+    item.update(visual_review=True, problems=["Library · visual-review · Check menu"])
+    load()
+    next_step.click()
+    handoff = dialog.get_by_role("checkbox", name="지적 1건")
+    expect(handoff).not_to_be_checked()
+    expect(apply).to_be_disabled()
+    handoff.check()
+    expect(apply).to_be_enabled()
+    page.keyboard.press("Escape")
+    next_step.click()
+    expect(handoff).not_to_be_checked()
+    handoff.check()
+    with page.expect_response("**/candidates/1/adopt"):
+        apply.click()
+    assert requests[-1] == ("adopt", {**requests[-3][1], "approve_issues_at": 1})
+    item.pop("visual_review")
+    item["problems"] = []
+    print("PASS: saved focus stays in studio, explicit approval transfers the latest round only")
     print("PASS: live mockup PC/phone ratios, sandbox, interaction, single variant progress, switch/accept and scrolled single-screen pin geometry")
 
 
@@ -297,6 +321,181 @@ def fallback(box, problems):
     print(json.dumps({"fallback": {"folded": folded, "expanded": expanded}}))
 
 
+def studio(page, load, run, candidates, requests, translated):
+    root = dict(name="Inbox", path="/", shots={}, findings=[], kept={})
+    screens = [root, dict(root, name="Details", state_of="Inbox"),
+               dict(root, name="Saved", state_of="Details"), dict(root, name="Account", path="/settings")]
+    root["findings"] = [dict(tier="finish", widths=[375], what="Private report detail")]
+    root["composition"] = dict(actions=[dict(id=1, do="Save")])
+    screens[1]["composition"] = dict(actions=[dict(id=2, do="Pending")])
+    view = dict(shots={"375": "preview.png"}, findings=[], fates=dict(dropped=[], folded=[], lines=0))
+    missing = dict(tier="floor", widths=[375], rule="missing-keep-actions", what="Opener failed")
+    item = dict(id=1, state="done", preset="layout", brief="", repairs=0, mockups={"Inbox": "a", "Account": "a2"},
+                views={"Inbox": view}, summary="Summary for comparisons only", answers=[1], structural=[], files=[],
+                rounds=[dict(n=0, summary="", answers=[], files=[], structural=[], findings=[], shots={}, request=None)])
+    run.update(state="done", phase="done", screens=screens)
+    candidates.update(progressive=True, focus=None, screens=[s["name"] for s in screens],
+                      items=[item, dict(item, id=2, mockups={"Inbox": "b", "Account": "b2"},
+                                        views={"Inbox": dict(view, findings=[missing])})])
+    page.set_viewport_size({"width": 1600, "height": 960})
+    finished = candidates["items"]
+    run.update(state="running", phase="build")
+    candidates["items"] = [dict(id=1, state="queued", preset="layout", brief="", repairs=0,
+                                studio=dict(keystone="Inbox", stage="polish", draft_html="draft.html"))]
+    load()
+    early = page.frame_locator('iframe[title="후보 A · Inbox"]')
+    early.get_by_text("More").click()
+    expect(early.locator("#save")).to_be_visible()
+    expect(page.get_by_role("button", name="부분 선택", exact=True)).to_have_count(0)
+    run.update(state="done", phase="done")
+    candidates["items"] = finished
+    load()
+    expect(page.get_by_role("tablist", name="고른 화면").get_by_role("tab")).to_have_count(2)
+    expect(page.get_by_text("시안 2개")).to_be_visible()
+    expect(page.locator(".conversation-pane .composer-frame")).to_be_hidden()
+    assert not {"Summary for comparisons only", "Private report detail"}.intersection(translated)
+    with page.expect_response(lambda r: "/api/translate" in r.url and "Summary for comparisons only" in r.request.post_data):
+        page.get_by_role("button", name="비교 통계·후보 관리").click()
+    assert "Private report detail" not in translated
+    expect(page.get_by_text("375px 검사 완료", exact=True)).to_be_visible()
+    expect(page.get_by_text("검사 기록 없음", exact=True)).to_be_visible()
+    expect(page.get_by_text("✓ 1/1 닿음", exact=True)).to_be_visible()
+    expect(page.get_by_text("확인 필요", exact=True)).to_be_visible()
+    with page.expect_response(lambda r: "/api/translate" in r.url and "Private report detail" in r.request.post_data):
+        page.get_by_text("고친 발견 · 바뀐 파일 · 커밋").click()
+    page.get_by_role("button", name="눌러보며 비교").click()
+    page.get_by_role("button", name="대화로 질문하기").click()
+    expect(page.locator(".conversation-pane .composer-frame")).to_be_visible()
+    page.get_by_role("button", name="대화 접기").click()
+    frame = page.frame_locator('iframe[title="후보 A · Inbox"]')
+    expect(frame.get_by_text("More")).to_be_visible()
+    assert page.locator("iframe").first.bounding_box()["width"] > 700
+    frame.get_by_text("Sheet", exact=True).click()
+    expect(frame.get_by_role("dialog")).to_be_visible()
+    frame.get_by_text("Dismiss").click(button="right")
+    expect(frame.locator('[popover="manual"]:popover-open')).to_be_visible()
+    page.get_by_role("dialog", name="부분 수정").get_by_role("button", name="닫기", exact=True).click()
+    expect(frame.locator(':popover-open')).to_have_count(0)
+    frame.get_by_text("Dismiss").click()
+    expect(frame.get_by_role("dialog")).to_have_count(0)
+    frame.get_by_text("More").click()
+    button = frame.locator("#save span")
+    button.click(button="right")
+    edit = page.get_by_role("dialog", name="부분 수정")
+    expect(edit.get_by_label("선택 범위").locator("option").first).to_have_text("버튼 · Save A")
+    edit.get_by_label("선택 범위").select_option(index=1)
+    edit.get_by_role("button", name="여기를 B로").click()
+    expect(page.get_by_text("후보 B에서 가져올 부분을 우클릭하세요.")).to_be_visible()
+    expect(page.get_by_role("tablist", name="후보", exact=True)).to_have_count(0)
+    donor = page.frame_locator('iframe[title="후보 B · Inbox"]')
+    donor.get_by_text("More").click()
+    donor.locator("#save").click(button="right")
+    edit.get_by_label("선택 범위").select_option(index=1)
+    with page.expect_response("**/candidates/1/revise"):
+        edit.get_by_role("button", name="B에서 A로 가져오기").click()
+    kind, req = requests[-1]
+    assert kind == "revise" and req["scope"] == "current" and req["round"] == req["take"]["round"] == 0
+    target, origin = req["targets"][0], req["take"]["element"]
+    assert target["screen"] == origin["screen"] == req["screen"] == req["take"]["screen"] == "Inbox"
+    assert target["tag"] == origin["tag"] == "details" and req["take"]["source"] == 2
+    assert "Save A" in target["text"] and "Save B" in origin["text"] and "open=true" in origin["context"]
+    assert "secret" not in str(req) and "Save B" in origin["html"]
+    expect(frame.get_by_text("More")).to_be_visible()
+    page.get_by_role("button", name="수정한 부분 보기").click()
+    expect(frame.locator("#save")).to_be_visible()
+    expect(frame.locator("#save")).to_have_text("Save B")
+    frame.get_by_text("Settings").click()
+    other = page.frame_locator('iframe[title="후보 A · Account"]')
+    other.get_by_text("More").click()
+    page.get_by_role("button", name="부분 선택", exact=True).click()
+    other.locator("#save").press("Escape")
+    expect(page.get_by_role("button", name="부분 선택", exact=True)).to_be_visible()
+    page.get_by_role("button", name="부분 선택", exact=True).click()
+    other.locator("#save").click()
+    edit.get_by_role("textbox").fill("간격을 줄여 줘")
+    with page.expect_response("**/candidates/1/revise"):
+        edit.get_by_role("button", name="바로 수정").click()
+    assert requests[-1][1]["targets"][0]["selector"] == "button#save" and requests[-1][1]["round"] == 1
+    assert requests[-1][1]["screen"] == "Account" and not requests[-1][1].get("take")
+    page.get_by_role("tab", name="Inbox", exact=True).click()
+    page.get_by_label("Inbox 세부 상태").select_option(value="Saved")
+    with page.expect_response("**/candidates/1/expand"):
+        page.get_by_role("button", name="후보 A에서 이 화면 만들기").click()
+    assert requests[-1] == ("expand", {"screen": "Saved", "round": 2})
+    page.get_by_role("tab", name="Inbox", exact=True).click()
+    with page.expect_response("**/candidates/1/expand"):
+        page.get_by_role("button", name="후보 A 나머지 2개 만들기").click()
+    assert requests[-1] == ("expand", {"round": 2})
+    item["mockups"]["Details"] = "detail"
+    page.set_viewport_size({"width": 390, "height": 844})
+    load()
+    page.get_by_role("tab", name="휴대폰 · 375").click()
+    frame.get_by_text("More").click()
+    frame.locator("#save").click(button="right")
+    expect(edit).to_be_in_viewport(ratio=1)
+    page.keyboard.press("Escape")
+    expect(edit).to_have_count(0)
+    assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
+    print("PASS: interactive state layers, open panel A←B, scoped edits, safe fields, route, expansion and mobile pick")
+
+    # No work until explicit submission, including a parent, its child from B, and a second screen.
+    before = len(requests)
+    frame.locator("#save").click(button="right")
+    edit.get_by_label("선택 범위").select_option(index=1)
+    edit.get_by_role("textbox").fill("Move the panel")
+    edit.get_by_role("button", name="수정 예약").click()
+    expect(page.get_by_role("button", name="예약 1건")).to_be_visible()
+    frame.locator("#save").click(button="right")
+    edit.get_by_role("button", name="여기를 B로").click()
+    donor.get_by_text("More").click()
+    donor.locator("#save").click(button="right")
+    edit.get_by_role("button", name="수정 예약").click()
+    frame.get_by_text("Settings").click()
+    other.get_by_text("More").click()
+    other.locator("#save").click(button="right")
+    edit.get_by_role("textbox").fill("Wider")
+    edit.get_by_role("button", name="수정 예약").click()
+    other.locator("#save").click(button="right")
+    expect(edit.get_by_role("textbox")).to_have_value("Wider")
+    edit.get_by_role("textbox").fill("Wider on mobile")
+    edit.get_by_role("button", name="예약 변경").click()
+    queue = page.get_by_role("button", name="예약 3건", exact=True)
+    queue.click()
+    review = page.get_by_role("dialog", name="후보 A · 수정 예약")
+    expect(review).to_be_in_viewport(ratio=1)
+    expect(review).to_contain_text("같은 문제는 PC와 휴대폰에서 함께 고칩니다.")
+    expect(review).to_contain_text("375px에서 선택")
+    linked = review.get_by_role("checkbox", name="세부 상태에도 공통 변경")
+    expect(linked).to_be_in_viewport()
+    expect(linked).not_to_be_checked()
+    assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
+    review.get_by_label("예약 1 수정 내용").fill("Move the panel below search")
+    page.keyboard.press("Escape")
+    load()
+    queue.click()
+    expect(review.get_by_label("예약 3 수정 내용")).to_have_value("Wider on mobile")
+    assert len(requests) == before
+    page.route("**/candidates/1/revise", lambda route: route.fulfill(status=409, json={"detail": "Retry"}), times=1)
+    send = review.get_by_role("button", name="3건 일괄 수정")
+    send.click()
+    expect(review.get_by_role("alert")).to_contain_text("예약")
+    expect(review.get_by_label("예약 1 수정 내용")).to_have_value("Move the panel below search")
+    with page.expect_response("**/candidates/1/revise"):
+        send.click()
+    expect(queue).to_have_count(0)
+    assert len(requests) == before + 1
+    action, data = requests[-1]
+    assert action == "revise" and data["batch_id"] and data["round"] == 2 and data["scope"] == "current"
+    assert data["linked"] is False
+    parent, child, other = data["targets"]
+    assert all(t["width"] == 375 for t in data["targets"])
+    assert parent["tag"] == "details" and parent["note"] == "Move the panel below search"
+    assert parent["screen"] == child["screen"] == "Inbox" and other["screen"] == "Account"
+    assert child["take"]["source"] == 2 and child["take"]["element"]["selector"] == "button#save"
+    assert other["note"] == "Wider on mobile" and "secret" not in str(data)
+    print("PASS: queued mobile edits, nested donor, reload, failed request and single batch submission")
+
+
 def main():
     sys.stdout.reconfigure(encoding="utf-8", line_buffering=True)
     sys.stderr.reconfigure(encoding="utf-8")
@@ -317,10 +516,18 @@ def main():
     saved_worker = {}
     records, posted = [], []
     pictures = {}
+    translated = []
     mimetypes.add_type("application/javascript", ".js")
 
     @app.api_route("/api/{path:path}", methods=["GET", "POST", "PUT"])
     async def api(path: str, request: Request):
+        if path == "switch" and records and (records[0].get("phase") == "identity"
+                                             or (records[0].get("candidates") or {}).get("progressive")):
+            return {**fixture(path, request.method), "translate": True, "mode": "full"}
+        if path == "translate":
+            texts = (await request.json())["texts"]
+            translated.extend(texts)
+            return {"texts": texts}
         if path == "specs":
             return {**fixture(path, request.method), "worker": saved_worker or None}
         if path == "options":
@@ -330,9 +537,12 @@ def main():
                                {"id": "alternate", "label": "Alternate"},
                                {"id": "text", "label": "Text only", "supports_images": False}],
                     "efforts": [{"id": "", "label": "기본"}, {"id": "medium", "label": "medium"}]}
+        if path.endswith("/profile") and request.method == "PUT":
+            requests.append(("profile", await request.json()))
+            return run
         if path.endswith(("/candidates/1/adopt", "/revert")):
             body = await request.json()
-            saved_worker.update({k: v for k, v in body.items() if k != "backend"})
+            saved_worker.update({k: v for k, v in body.items() if k in {"model", "effort", "fast"}})
             requests.append((path.rsplit("/", 1)[1], body))
             return run
         if path == "ui/pick.js":
@@ -348,14 +558,33 @@ def main():
         if path == "image":
             return Response(pictures[request.query_params["path"]], media_type="image/png")
         if path.endswith("/mockup"):
+            if "studio" in request.query_params and candidates.get("progressive"):
+                label = "B" if "/2/" in path or request.query_params["v"] != "0" else "A"
+                return HTMLResponse('<script src="/api/ui/pick.js" data-studio></script><a href="/settings">Settings</a>'
+                                    '<button data-ui-screen="Details" onclick="sheet.showModal()">Sheet</button>'
+                                    '<dialog id="sheet"><button onclick="sheet.close()">Dismiss</button></dialog>'
+                                    '<details><summary>More</summary><input type="password" value="secret" onchange="secret()">'
+                                    f'<span data-fixture="{"x"*800}"></span>'
+                                    f'<button id="save"><span>Save {label}</span></button></details>')
             variant = request.query_params.get("variant", "Original")
             return HTMLResponse('<!doctype html><html><head><meta charset="utf-8">'
-                                '<script src="/api/ui/pick.js"></script></head><body style="margin:0;min-height:2600px">'
+                                '<script src="/api/ui/pick.js" data-studio></script></head><body style="margin:0;min-height:2600px">'
                                 f'<h1>Variant {variant}</h1><ul><li class="row">One</li><li class="row">Two</li>'
                                 '<li class="row">Three</li></ul><button onclick="this.textContent=\'Opened\'">Toggle</button>'
+                                '<form onsubmit="event.preventDefault(); this.querySelector(\'output\').value=\'Local result\'">'
+                                '<input aria-label="Search"><output></output></form>'
+                                '<form action="/should-not-submit"><button>Submit to server</button></form>'
+                                '<script>addEventListener("securitypolicyviolation", e => {if (e.effectiveDirective === "form-action") '
+                                'document.querySelector("output").value="Blocked by form-action"})</script>'
                                 '<button id="deep" style="position:absolute;top:1800px;left:100px">Deep action</button>'
-                                '</body></html>', headers={"Content-Security-Policy": "sandbox allow-scripts; "
+                                '</body></html>', headers={"Content-Security-Policy": "sandbox allow-scripts allow-forms; form-action 'none'; "
                                 "default-src 'none'; script-src 'self' 'unsafe-inline'; style-src 'unsafe-inline'"})
+        if path.endswith(("/candidates/1/revise", "/candidates/1/expand")):
+            requests.append((path.split("/")[-1], await request.json()))
+            if path.endswith("/revise"):
+                rounds = candidates["items"][0]["rounds"]
+                rounds.append(dict(rounds[0], n=len(rounds), request=requests[-1][1]))
+            return run
         if path.endswith("/candidates/3/drop"):
             candidates["items"][2]["state"] = "dropped"
             return run
@@ -429,17 +658,32 @@ def main():
 
         model_choices(page, load, records, posted)
         recover_shoot(page, load, records, posted)
+        records[:] = [dict(run, phase="identity", candidates=dict(candidates, direct=True, items=[]),
+                          screens=[dict(screen, findings=[{"what": "Unseen diagnosis", "fix": "Unseen fix"}])])]
+        load()
+        expect(page.get_by_text("첫 화면과 주요 작업에 맞춰 두 가지 구성 설계")).to_be_visible()
+        expect(page.get_by_text("참고 사이트 PC·휴대폰 촬영")).to_have_count(0)
+        expect(page.locator(".conversation-pane .composer-frame")).to_be_hidden()
+        assert "Library" in translated and not {"Unseen diagnosis", "Unseen fix"}.intersection(translated)
         records[:] = [run]
         load()
         comparison(page, problems)
         bar = page.get_by_role("button", name="멈추기", exact=True).locator("..")
         expect(bar.get_by_text("다시 짜기", exact=True)).to_be_visible()
+        run["spent"] = dict(seconds=5, calls=2, tokens=2000, cache_read=1500, unknown=False, by_phase={
+            "profile": dict(calls=1, input=1650, output=50, cache_read=1500, inclusive=1),
+            "studio:visual": dict(calls=1, input=230, output=70, cache_read=0, inclusive=1)})
+        load()
+        bar.get_by_text("호출 2회 · 총 2,000 토큰 (캐시 포함)", exact=True).click()
+        expect(bar.get_by_text("캐시를 제외한 입력과 출력 500 토큰")).to_be_visible()
+        expect(bar.get_by_role("row", name="시각 검토 1 230 0 70")).to_be_visible()
+        run.pop("spent")
         candidates["focus"] = 1
         for width in (1280, 1920, 2560, 600):
             page.set_viewport_size({"width": width, "height": 900})
             load()
-            aside = page.get_by_role("region", name="화면 개선", exact=True).locator("aside")
-            print(json.dumps({"refine": {"viewport": width, "width": no_overflow(aside), "log": output(aside, problems)}}))
+            aside = page.get_by_role("region", name="시안 제작 상태")
+            print(json.dumps({"studio": {"viewport": width, "width": no_overflow(aside), "log": output(aside, problems)}}))
         run["role"] = {"model": "opus", "effort": "high"}
         live.update(state="failed", rid=run["id"], cid=1, detail="\n".join(problems))
         load()
@@ -464,7 +708,7 @@ def main():
         run.update(state="running", phase="build")
         candidates["items"][0]["problems"] = ["First failure", "Second failure"]
         load()
-        aside = page.get_by_role("region", name="화면 개선", exact=True).locator("aside")
+        aside = page.get_by_role("region", name="시안 제작 상태")
         aside.get_by_text("출력 보기", exact=True).click()
         expect(aside.locator("pre")).to_have_text("Second failure")
         candidates["items"][0]["problems"] = ["Single failure"]
@@ -478,13 +722,13 @@ def main():
                                 ([], "", ""), (["   "], "", "")):
             candidates["items"][0]["problems"] = rows
             load()
-            aside = page.get_by_role("region", name="화면 개선", exact=True).locator("aside")
+            aside = page.get_by_role("region", name="시안 제작 상태")
             expect(aside.locator("p.font-semibold")).to_have_count(1 if head else 0)
             expect(aside.locator("details")).to_have_count(1 if log else 0)
             if head:
                 expect(aside.locator("p.font-semibold")).to_have_text(head)
             else:
-                expect(aside.locator(":scope > *")).to_have_count(2)
+                expect(aside.locator("pre")).to_have_count(0)
             if log:
                 aside.locator("summary").click()
                 expect(aside.locator("pre")).to_have_text(log)
@@ -505,7 +749,7 @@ def main():
         expect(group.get_by_text("정적 규칙 위반 없음")).to_have_count(0)
         expect(group.get_by_text("375px · 촬영 실패", exact=False)).to_be_visible()
         group.get_by_role("checkbox").check()
-        confirm = page.get_by_role("button", name="선택한 1개 진단 →")
+        confirm = page.get_by_role("button", name="바로 시안 만들기 →")
         expect(confirm).to_be_disabled()
         card.update(fault="", pictures={"1920": "preview.png", "375": "preview.png"},
                     parts={"1920": {"done": True}, "375": {"done": True}})
@@ -527,15 +771,35 @@ def main():
         run.pop("diagnosis")
         run.pop("live")
         routes = [{"name": f"Page {i}", "path": f"/{i}"} for i in range(17)]
+        routes[1].update(path="/0", state_of="Page 0")
+        routes[3].update(path="/0", state_of="Page 1")
+        routes[2].update(path="/0")  # A shared URL by itself does not mean a shared window.
         run.update(state="waiting", phase="confirm", stopped=None,
                    proposed={"command": "npm run dev", "routes": routes},
                    previews={"screens": [{**card, **route} for route in routes], "fault": ""})
         load()
         boxes = group.get_by_role("checkbox")
+        expect(boxes).to_have_count(15)
+        group.get_by_text("세부 상태 2개 · 0개 선택").click()
         expect(boxes).to_have_count(17)
+        group.get_by_role("button", name="세부 상태 전체 선택").click()
+        expect(group.get_by_text("세부 상태 2개 · 2개 선택")).to_be_visible()
+        expect(group.get_by_role("checkbox", name="Page 2 ")).not_to_be_checked()
+        group.get_by_role("button", name="세부 상태 전체 해제").click()
+        expect(group.get_by_text("세부 상태 2개 · 0개 선택")).to_be_visible()
+        expect(boxes.first).to_be_checked()
         for box in boxes.all():
             box.check()
-        expect(page.get_by_role("button", name="선택한 17개 진단 →")).to_be_enabled()
+        expect(group.get_by_text("세부 상태 2개 · 2개 선택")).to_be_visible()
+        manual = page.get_by_role("checkbox", name="설계 방향 직접 고르기")
+        manual.check()
+        expect(page.get_by_role("button", name="진단부터 보기 →")).to_be_enabled()
+        expect(confirm).to_have_count(0)
+        manual.uncheck()
+        with page.expect_response("**/profile"):
+            confirm.click()
+        assert requests[-1][0] == "profile" and requests[-1][1]["direct"] and len(requests[-1][1]["screens"]) == 17
+        requests.pop()
         fault = "Ready failed: " + "x" * 500 + "\n" + "\n".join(problems)
         assert len(fault) > 2000
         routes = [{"name": name, "path": f"/{name.lower()}"} for name in ("Library", "Settings", "Queue")]
@@ -609,7 +873,7 @@ def main():
         expect(worker.get_by_role("switch")).to_be_checked()
         with page.expect_response("**/revert"):
             page.get_by_role("button", name="머지 되돌리기").click()
-        assert requests[-1] == ("revert", requests[-3][1])
+        assert requests[-1] == ("revert", {"model": "codex:gpt-6.3-astra", "effort": "medium", "fast": True})
         del candidates["adopted"], run["task"]
         first = candidates["items"][0]
         first["problems"] = ["Current issue"]
@@ -621,15 +885,17 @@ def main():
         candidates.update(focus=None, screens=["Library", "Settings"], items=[first])
         run.update(state="done", phase="done", screens=[screen, {**screen, "name": "Settings"}])
         load()
+        page.get_by_role("button", name="통계·화면별 조합").click()
         warning = page.get_by_text("⚠ 불일치 1건", exact=True)
         expect(warning).to_be_visible()
         column = page.locator("section.grid-rows-subgrid").filter(has_text="Current issue").first
         expect(column.locator(":scope > *")).to_have_count(11)
         expect(page.get_by_role("button", name="전체 A", exact=True)).to_have_count(0)
         warning.press("Enter")
-        expect(page.get_by_text("Settings · 375px · shell · bottom-nav", exact=True)).to_be_visible()
+        expect(page.get_by_text("수정 필요 · Settings · 375px · shell · bottom-nav", exact=True)).to_be_visible()
         candidates["items"].append({**first, "id": 2, "consistency": {"issues": []}})
         load()
+        page.get_by_role("button", name="통계·화면별 조합").click()
         expect(page.get_by_role("button", name="전체 A", exact=True)).to_be_visible()
         page.get_by_role("tab", name="Settings · A", exact=True).click()
         customize = page.get_by_role("button", name="A + B 맞춤 조합", exact=True)
@@ -655,24 +921,29 @@ def main():
         candidates.update(focus=1)
         run["screens"][1]["size"] = [400, 300]
         load()
-        alert = page.get_by_role("alert").filter(has_text="화면 일관성")
-        expect(alert).to_contain_text("Settings · 375px · shell · bottom-nav")
-        tabs = page.get_by_role("tablist", name="회차", exact=True).get_by_role("tab")
+        history = page.get_by_role("combobox", name="회차", exact=True)
         expect(page.get_by_text("Current issue", exact=True)).to_be_visible()
-        tabs.first.click()
+        history.select_option("0")
+        expect(page.get_by_role("button", name="다음 · 적용")).to_have_count(0)
         expect(page.get_by_text("Earlier issue", exact=True)).to_be_visible()
         expect(page.get_by_text("Current issue", exact=True)).to_have_count(0)
-        tabs.last.click()
-        page.get_by_role("tab", name="Settings", exact=True).click()
+        history.select_option("1")
+        expect(page.get_by_role("button", name="다음 · 적용")).to_be_visible()
+        page.get_by_role("button", name="통계·화면별 조합").click()
+        alert = page.locator("details").filter(has=page.locator("summary", has_text="불일치 1건"))
+        alert.locator("summary").click()
+        expect(alert).to_contain_text("Settings · 375px · shell · bottom-nav")
+        page.get_by_role("tab", name="Settings · A", exact=True).click()
         expect(alert.get_by_role("button")).to_have_count(0)
-        page.get_by_role("tab", name="Library", exact=True).click()
+        page.get_by_role("tab", name="Library · A", exact=True).click()
         with page.expect_response("**/candidates/1/sync-system"):
-            alert.get_by_role("button", name="이 화면(Library) 스타일·셸을 나머지 화면에도 맞추기").click()
+            alert.get_by_role("button", name="Library 기준으로 다른 화면 1개 전체 맞추기").click()
         assert requests[-1] == ("sync-system", {"anchor_screen": "Library"})
         candidates.update(focus=None)
         run.update(screens=[screen])
         candidates.update(screens=["Library"])
         load()
+        page.get_by_role("button", name="통계·화면별 조합").click()
         expect(column.locator(":scope > *")).to_have_count(10)
         page.get_by_role("button", name="A + B 맞춤 조합", exact=True).click()
         expect(submit).to_be_disabled()
@@ -690,6 +961,7 @@ def main():
             {**first, "commit": "legacy", "views": {}}, {**first, "id": 2}, {**first, "id": 3}])
         run.update(screens=[screen, {**screen, "name": "Settings"}])
         load()
+        page.get_by_role("button", name="통계·화면별 조합").click()
         expect(page.get_by_role("tab", name="Library · B", exact=True)).to_be_visible()
         page.get_by_role("button", name="C 선택", exact=True).click()
         page.get_by_role("button", name="B + C 맞춤 조합", exact=True).click()
@@ -699,6 +971,7 @@ def main():
         expect(page.get_by_role("tab", name="Library · B", exact=True)).to_be_visible()
         expect(note).to_have_count(0)
         expect(submit).to_have_count(0)
+        studio(page, load, run, candidates, requests, translated)
         page.close()
         browser.close()
     assert not errors, errors

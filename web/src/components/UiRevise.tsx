@@ -1,7 +1,14 @@
 import { useContext, useEffect, useRef, useState, type MouseEvent, type ReactNode } from 'react'
 import { Btn } from '@/components/Modal'
 import { PictureRoot } from '@/lib/picture'
-import type { Pin } from '@/lib/uiLive'
+import type { Act, Item, viewOf } from '@/components/UiCandidates'
+import { entry, Making, Menu, TargetRows } from '@/components/UiCompare'
+import type { Run, Screen } from '@/components/UiImprove'
+import { ProblemNote, Seg, ShotButton } from '@/components/UiKit'
+import { LiveView } from '@/components/UiLive'
+import * as api from '@/lib/api'
+import { targetOf, type Found, type Target } from '@/lib/uiDiff'
+import { hasHtml, type Live, type Pin } from '@/lib/uiLive'
 
 export type { Pin } from '@/lib/uiLive'
 
@@ -103,4 +110,62 @@ export function RevisionForm({ pins, setPins, working, onSend, rows, extra = fal
         onClick={() => void submit()}>{submitLabel}</Btn>
     </div>
   </div>
+}
+
+/** Optional screenshot annotations share the studio's candidate, screen and round. */
+export function Annotations({ run, item, screen, screens, view, width, working, editable, pin, live, onLive, select, act, t }: {
+  run: Run; item: Item; screen: Screen; screens: Screen[]; view: ReturnType<typeof viewOf>; width: number
+  working: boolean; editable: boolean; pin?: Pin; live?: Live; onLive: () => void
+  select: (name: string) => void; act: Act; t: (s: string) => string
+}) {
+  const repo = useContext(PictureRoot)
+  const [side, setSide] = useState<Pin['side']>('after')
+  const [pins, setPins] = useState<Pin[]>(pin ? [pin] : [])
+  const [targets, setTargets] = useState<Target[]>([])
+  const [menu, setMenu] = useState<{ pin: Pin; at: { x: number; y: number }; found?: Found | null }>()
+  const before = screen.shots?.[String(width)]
+  const after = view?.shots?.[String(width)]
+  const original = side === 'before' && before
+  const many = screens.length > 1
+  const next = item.rounds?.length ?? 0
+  const target = (found: Found, whole: boolean) => setTargets([...targets, targetOf(found, whole, screen.name)])
+  const menuOn = (pin: Pin, at: { x: number; y: number }) => {
+    const query = new URLSearchParams({ path: after ?? '', x: String(pin.x), y: String(pin.y) })
+    setMenu({ at, pin })
+    void api.get(`/api/ui/runs/${run.id}/element?${query}`, repo ?? undefined)
+      .then(res => res.ok ? res.json() as Promise<Found> : null).catch(() => null)
+      .then(found => setMenu(m => m?.pin === pin ? { ...m, found } : m))
+  }
+  const framed = live && live.state !== 'refused' && live.state !== 'failed'
+  return <>
+    {live && <LiveView key={screen.name} live={live.url ? { ...live, url: new URL(screen.path, live.url).href } : live}
+      width={width} size={screen.size} before={before && <ShotButton group={[{ title: t(screen.name), shots: screen.shots }]} index={0} width={width} />}
+      variants={item.variants} making={item.state === 'variants'} working={working} t={t} next={next}
+      act={(tail, body) => void act(tail, tail === 'variants' ? { ...(body as object), screen: screen.name } : body)}
+      onRequest={editable ? found => target(found, !!found.run) : undefined} />}
+    {!framed && item.state !== 'done' ? <section aria-label="시안 제작 상태" className="min-w-0 space-y-2">
+      <Making item={item} since={run.live?.since} />
+      {item.state === 'repair' && !!item.problems?.length && <ProblemNote problems={item.problems} className="text-wait" />}
+    </section> : !framed && <>
+      {editable && <div className="flex flex-wrap items-center gap-2 text-[13px]">
+        {before && <Seg label="핀 위치" value={side} onChange={setSide} options={[['after', '시안'], ['before', '원본']]} />}
+        <span className="grow text-muted-foreground">수정할 위치를 눌러 핀을 찍으세요.</span>
+        {!hasHtml(item) && !live && <Btn disabled={working} onClick={onLive}>실시간 화면에서 고치기</Btn>}
+      </div>}
+      <div className="mx-auto max-h-[50dvh] overflow-auto" style={{ maxWidth: screen.size?.[0] ?? width }}>
+        {editable ? <PinBoard src={original || after} alt={t(screen.name)} side={original ? 'before' : 'after'} width={width}
+          screen={screen.name} pins={pins} onPin={p => setPins([...pins, p])} onMenu={original ? undefined : menuOn} />
+          : <ShotButton group={[{ title: t(screen.name), shots: view?.shots ?? {} }]} index={0} width={width} size={screen.size} />}
+      </div>
+    </>}
+    {editable && <RevisionForm pins={pins} setPins={setPins} working={working} next={next} many={many}
+      extra={targets.length > 0} targetCount={targets.length} touchedScreens={new Set([...pins, ...targets].map(p => p.screen)).size}
+      onClear={() => { setPins([]); setTargets([]) }} onScreen={select} t={t}
+      rows={<TargetRows targets={targets} setTargets={setTargets} working={working} many={many} t={t} onScreen={select} />}
+      onSend={(text, scope, deep) => act('revise', { text, pins, targets, screen: screen.name, scope, deep, round: item.rounds?.at(-1)?.n })} />}
+    {menu && <Menu at={menu.at} found={menu.found} close={() => setMenu(undefined)} items={[
+      ...(menu.found?.run ? [entry('이 목록 전체 고치기', `${menu.found.run.count}개 함께`, () => target(menu.found!, true))] : []),
+      ...(menu.found ? [entry('이 요소 고치기', '', () => target(menu.found!, false))] : []),
+      entry('여기에 핀 찍기', '', () => setPins([...pins, menu.pin]))]} />}
+  </>
 }

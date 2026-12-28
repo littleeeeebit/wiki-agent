@@ -674,7 +674,7 @@ export default function App({ windowActive, theme, onTheme }: { windowActive: bo
   const full = mode === 'full'
   const tidy = row && task?.row && row.merged && !row.dirty && !task.busy
   const reference = !maintenance && (focus === 'wiki' || focus === 'retro')
-  const pane = reference || (!maintenance && view !== 'chat') ? 'chat' : desktopView ?? (selected ? 'workspace' : 'chat')
+  const pane = reference || (!maintenance && view !== 'chat') ? 'chat' : desktopView ?? (selected && focus !== 'ui' ? 'workspace' : 'chat')
   const visiblePane = peek && pane === 'chat' ? 'workspace' : pane
   const layout = useMobileLayout()
   const showDestination = layout === 'portrait' ? mobilePane === 'chat'

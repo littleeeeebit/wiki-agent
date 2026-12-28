@@ -1587,9 +1587,10 @@ def measurement():
 
 def board_and_ui_reuse():
     """A tall research history in `<Tell>` never crushes the Feature Board (`Split`), and submitting the board
-    opens the reused `[화면 개선]` pipeline (greenfield compare/refine/adopt with no before column)."""
+    opens the reused `[화면 개선]` studio without a before column."""
 
     view = run("ui-demo", "board", waits=True)
+    view["board"]["interactive"] = True
     view["oneshot"]["research"] = {
         "direction": "백엔드 수정 딥서칭", "ts": 1, "state": "applied", "converged": True,
         "rounds": [{"n": i, "word": ("긴 딥서칭 결과 " * 80) + f"라운드 {i}", "verdict": {"converged": i == 4, "items": []}}
@@ -1649,6 +1650,7 @@ def board_and_ui_reuse():
         if path == "oneshot/spec/ui-demo":
             return state["view"]
         if path == "oneshot/spec/ui-demo/board" and request.method == "POST":
+            assert (await request.json())["direct"] is True
             state["view"] = {**view, "stage": "r2", "ui_run": ui_run}
             return state["view"]
         if path == "oneshot/spec/ui-demo/ui/adopt" and request.method == "POST":
@@ -1667,12 +1669,19 @@ def board_and_ui_reuse():
         expect(board).to_be_visible()
         rect = board.bounding_box()
         assert rect and rect["height"] >= 500, f"Feature board collapsed under tall Tell block: {rect}"
+        manual = page.get_by_role("checkbox", name="설계 방향 직접 고르기")
+        manual.check()
+        expect(page.get_by_role("button", name="보드 제출", exact=True)).to_be_visible()
+        manual.uncheck()
         with posting(page):
-            page.get_by_role("button", name="보드 제출").click()
-        expect(page.get_by_role("heading", name="후보 A · 간결한 입력")).to_be_visible()
-        expect(page.get_by_role("heading", name="후보 B · 타임라인")).to_be_visible()
-        assert page.locator("h3", has_text="지금").count() == 0
-        page.get_by_role("button", name="후보 A (간결한 입력) 다듬기 →").click()
+            page.get_by_role("button", name="보드 제출하고 시안 만들기").click()
+        studio = page.get_by_role("region", name="인터랙티브 시안")
+        expect(studio.locator('iframe[title="후보 A · 메인"]')).to_be_visible()
+        expect(studio.get_by_role("tab", name="원본 캡처")).to_have_count(0)
+        studio.get_by_role("tab", name=re.compile("^B")).click()
+        expect(studio.locator('iframe[title="후보 B · 메인"]')).to_be_visible()
+        studio.get_by_role("tab", name=re.compile("^A")).click()
+        studio.get_by_role("button", name="다음 · 제작").click()
         adopt = page.get_by_role("button", name="이 디자인으로 프런트엔드 만들기 →")
         expect(adopt).to_be_visible()
         expect(page.locator("iframe")).to_have_count(1)
@@ -1682,7 +1691,7 @@ def board_and_ui_reuse():
         assert not errors, errors
         browser.close()
     print("PASS: a tall Tell/research block never crushes the Feature Board, and submitting the board opens the reused "
-          "[화면 개선] compare/refine/adopt pipeline without a before column")
+          "[화면 개선] studio without a before column")
 
 
 def slice_workflow():

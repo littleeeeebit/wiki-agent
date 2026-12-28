@@ -585,6 +585,8 @@ html[data-native-shell="android"]:is([data-mobile-layout="portrait"], [data-mobi
 /* Both surveys share a reading edge, a model form and the ordinary question composer. */
 [data-survey=true]:has(.survey-setup) {--reading-width:min(64rem,calc(100% - 32px))}
 [data-survey=true]:has(.survey-setup) .conversation-stream > div {width:var(--reading-width);padding-inline:0}
+.query-column .ui-chat-toggle[aria-expanded=false] + .composer-frame {display:none}
+.query-column:has([data-ui-studio]) .conversation-stream > div {max-width:none;padding:12px clamp(8px,1.2vw,24px)}
 .survey-setup {display:grid;grid-template-columns:minmax(0,1fr);gap:20px;font-size:1rem;overflow-wrap:anywhere}
 .survey-setup h2 {font-size:1.5rem;font-weight:600;letter-spacing:normal;line-height:1.35}
 .survey-setup button {min-height:44px;height:auto;font-size:.9375rem;padding:8px 12px}

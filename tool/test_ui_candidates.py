@@ -227,6 +227,76 @@ def test_mockup_revisions_are_localized_and_restore_and_drop_are_instant(mockup_
         assert ui_adopt.drop(run["id"], 1)["candidates"]["items"][0]["state"] == "dropped"
 
 
+def test_queued_revision_checks_both_rounds_and_retries_overlapping_patches_together(mockup_run):
+    from main import ui_mockups
+
+    repo, run, worker = mockup_run
+    group = '<section id="tools"><button id="save">Save</button></section>'
+    source = MOCK_HTML.replace('<button data-testid="save">Save</button>', group + "<input>")
+    for candidate in run["candidates"]["items"]:
+        item = dict(candidate, summary="initial", label="l", answers=[], folded=[])
+        run, _ = ui_mockups.save_round(worker, run, item, {"Home": source, "Other": MOCK_HTML})
+    ui_improve.update(repo.name, run["id"], state="done")
+    parent = dict(tag="section", selector="#tools", screen="Home", note="Move under input", context="visible")
+    button = dict(tag="button", selector="#save", screen="Home", context="visible")
+    donor = dict(source=2, part="Save", round=0, screen="Home", element=button)
+    def submit(round=0, take=donor):
+        return ui_candidates.revise(run["id"], 1, ui_candidates.Revision(batch_id="edits", round=round,
+            screen="Home", targets=[parent, dict(button, take=take)]))
+
+    for bad in [dict(round=1), dict(take=dict(donor, round=1)), dict(take=dict(donor, screen="Other")),
+                dict(take=None), dict(take=dict(donor, source=1))]:
+        with pytest.raises(ui_candidates.HTTPException):
+            submit(**bad)
+    ui_improve.launch.assert_not_called()
+    queued = submit()
+    ui_improve.launch.assert_called_once()
+    turns = []
+    def turn(w, run, text, system, where, images, **options):
+        turns.append(text)
+        assert "candidate 2" in text and "Move under input" in text and "Current screen `Other`" not in text
+        assert len(images) == 4
+        assert "Home 1920px, Home 375px" in text and "desktop, phone" in text
+        patches = [dict(target=group + "<input>", replacement="<input>" + group.replace('id="save"', 'id="save" class="primary"'),
+                        requests=[1, 2])]
+        if len(turns) == 1:
+            patches.append(dict(target="Save", replacement="Submit", requests=[2]))
+        return ('```ui-patch:Home\n' + json.dumps(patches) + '\n```\n'
+                '```ui-candidate\n{"label":"Moved","summary":"Moved tools","answers":[],"folded":[]}\n```')
+    with patch.object(ui_candidates.refactor, "turn", side_effect=turn):
+        saved = ui_candidates.built(worker, queued)
+    result, untouched = saved["candidates"]["items"]
+    assert len(turns) == 2 and "Overlapping" in turns[1]
+    assert len(result["rounds"]) == 2 and len(untouched["rounds"]) == 1
+    assert result["rounds"][-1]["request"]["batch_id"] == "edits"
+    assert '<input><section id="tools"><button id="save" class="primary">' in ui_mockups.read_mockups(result)["Home"]
+    assert result["views"]["Other"]["shots"] == result["rounds"][0]["views"]["Other"]["shots"]
+
+
+def test_stopped_batch_can_be_edited_again_only_before_capture(mockup_run, monkeypatch):
+    from main import ui_steps
+
+    repo, run, worker = mockup_run
+    monkeypatch.setattr(ui_steps, "current_repo", lambda: repo)
+    c = run["candidates"]
+    last = dict(n=0, request=None, problems=["existing"])
+    item = c["items"][0]
+    item.update(state="revise", request=dict(batch_id="pending"), rounds=[last], problems=[])
+    c["items"][1].update(state="done")
+    ui_improve.update(repo.name, worker.rid, candidates=c, state="stopped", stopped={"reason": "format"})
+    with pytest.raises(ui_candidates.HTTPException):
+        ui_steps.back(worker.rid, ui_steps.Back(to="edits", batch_id="stale"))
+    back = ui_steps.Back(to="edits", batch_id="pending")
+    result = ui_steps.back(worker.rid, back)
+    restored = result["candidates"]["items"][0]
+    assert result["state"] == restored["state"] == "done" and restored["rounds"] == [last]
+    assert restored["problems"] == ["existing"] and not restored["request"]
+    item["state"] = "built"
+    ui_improve.update(repo.name, worker.rid, candidates=c, state="stopped", phase="build", stopped={"reason": "host"})
+    with pytest.raises(ui_candidates.HTTPException):
+        ui_steps.back(worker.rid, back)
+
+
 def test_oneshot_revision_uses_named_reference_and_retries_unchanged_html(mockup_run):
     from main import ui_mockups
 
@@ -267,7 +337,8 @@ def test_matching_layout_measures_outer_block_even_when_inner_content_matches(tm
         shot.with_suffix(".boxes.json").write_text(json.dumps(boxes), encoding="utf-8")
     prompt, problems = ui_refine.matching_layout(request, views, {"Detail"})
     assert "section (10, 10, 480, 160)" in prompt and "section (10, 10, 450, 160)" in prompt
-    assert len(problems) == 1 and "450×160" in problems[0]
+    assert len(problems) == 1 and "450×160" in problems[0]["what"]
+    assert problems[0]["where"] == "Detail" and problems[0]["rule"] == "requested-size"
     assert ui_refine.matching_layout(request, views, set(views)) == ("", [])
     views["Detail"] = views["Desk"]
     assert ui_refine.matching_layout(request, views, {"Detail"})[1] == []
@@ -533,7 +604,8 @@ def test_mockup_endpoint_restricts_paths_and_injects_picker(mockup_run, tmp_path
     _, item = ui_mockups.save_round(worker, run, item, {"Home": MOCK_HTML, "Other": MOCK_HTML})
     response = ui_mockups.mockup(run["id"], 1, screen="Home", pick=True)
     assert b'/api/ui/pick.js' in response.body and response.headers["cache-control"] == "no-store"
-    assert "sandbox allow-scripts" in response.headers["content-security-policy"]
+    policy = response.headers["content-security-policy"].split("; ")
+    assert {"sandbox allow-scripts allow-forms", "form-action 'none'", "connect-src 'none'", "img-src data: blob:"} <= set(policy)
     css = ui_mockups.ui_fonts.offline_css("/api/ui/fonts")
     style = f'<style id="ui-offline-fonts">{css}</style>' if css else ""
     preview = ui_mockups.mockup(run["id"], 1, screen="Other", round=0).body.decode()
@@ -748,11 +820,18 @@ def test_mockup_generation_repairs_invalid_output_once_and_child_usage_is_not_do
     html = valid.split("\n```ui-candidate", 1)[0]
     invalid = {"html": '```ui-candidate\n{"label":"l","summary":"s","answers":[]}\n```',
                "metadata_missing": html, "metadata_json": html + '\n```ui-candidate\n{invalid JSON}\n```'}
-    replies = [invalid[broken], valid]
+    replies = [invalid[broken], valid if broken == "html" else valid[len(html):]]
     with patch.object(ui_candidates.refactor, "turn", side_effect=replies) as turn:
         result = ui_mockups.generated(worker, run, run["candidates"]["items"][0], run["screens"], "mockup", repo)
     assert len(result["html"]) == 2 and turn.call_count == 2 and worker.phase.endswith(":repair")
-    assert "Return all HTML/patch fences and metadata" in turn.call_args.args[2]
+    prompt = turn.call_args.args[2]
+    if broken == "html":
+        assert "Return all HTML/patch fences and metadata" in prompt
+    else:
+        assert "Fix only this ui-candidate block" in prompt
+        assert (html in prompt) == (broken == "metadata_missing")
+        assert not turn.call_args.kwargs["tools"] and not turn.call_args.args[5]
+        assert result["html"] == ui_mockups.mockup_blocks(valid, ["Home", "Other"])
     parent.absorb(worker)
     parent.collect(worker)
     assert parent.budget.used["calls"] == 1 and parent.budget.used["tokens"] == 15 and parent.unknown

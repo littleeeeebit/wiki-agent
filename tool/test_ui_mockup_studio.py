@@ -211,12 +211,137 @@ def setup_studio(fixture, count, candidates=1):
     return w, ui_improve.update(repo.name, w.rid, screens=screens, candidates=group)
 
 
-@pytest.mark.parametrize("rejected", [False, True])
-def test_rendered_review_repairs_and_guards_adoption(mockup_run, rejected):
+def test_local_transfer_preserves_adjacent_content_and_disclosure_state():
+    note = "This action is available in the desktop application."
+    before = f"<main><p>{note} Read more here.</p><details><summary>Tools</summary></details></main>"
+    after = before.replace("Tools", "Export")
+    mock.check_transfer(before, after, "main > details")
+    with pytest.raises(ValueError, match="adjacent"):
+        mock.check_transfer(before, after.replace("Read more", "Start"), "main > details")
+    opened = after.replace("<details>", "<details open>")
+    with pytest.raises(ValueError, match="temporary preview"):
+        mock.check_transfer(before, opened, "main > details")
+    mock.check_transfer(before, opened, "main > details", keep_initial=False)
+    pair = '<style>@media (max-width:600px){button {color:red}}</style><button id="a">A</button><button>B</button>'
+    with pytest.raises(ValueError, match="shared styles"):
+        mock.check_transfer(pair, pair.replace("red", "blue"), "#a")
+    mock.check_transfer(pair, pair.replace("</style>", "#a {color:blue}</style>"), "#a")
+    body = '<main><button id="a">A</button><button>B</button></main><script>init()</script>'
+    styled = body.replace('<button id=', '<style>#a{color:blue}</style>\n<button id=')
+    mock.check_transfer(body, styled, "#a")
+    with pytest.raises(ValueError, match="adjacent"):
+        mock.check_transfer(body, styled.replace("init()", "other()"), "#a")
+    with pytest.raises(ValueError, match="shared styles"):
+        mock.check_transfer(body, styled.replace("#a{", "button{"), "#a")
+    original = '<main><article id="x"><button>A</button></article><p>Keep</p><aside>B</aside></main>'
+    moved = '<main><p>Keep</p><article id="x"><button>Go</button></article><aside>C</aside></main>'
+    selected = ["#x", "#x button", "aside"]
+    mock.check_transfer(original, moved, selected)
+    with pytest.raises(ValueError, match="adjacent"):
+        mock.check_transfer(original, moved.replace("Keep", "Leak"), selected)
+    with pytest.raises(ValueError, match="adjacent"):
+        mock.check_transfer(original, moved.replace("Keep", "Leak"), [*selected, "#runtime-only"])
+
+
+def test_progressive_rounds_keep_the_selected_html_and_expand_only_the_requested_branch(mockup_run):
+    from main import ui_adopt, ui_refine
+
+    w, run = setup_studio(mockup_run, 2, 2)
+    screens = run["screens"]
+    screens.extend(dict(screens[1], name=name, state_of=parent) for name, parent in (
+        ("Panel", "Settings"), ("Picker", "Panel"), ("Warning", "Home")))
+    group = run["candidates"]
+    group.update(progressive=True, screens=[s["name"] for s in screens])
+    for i in group["items"]:
+        i.update(visual_review=True, concept=dict(line=f"Direction {i['id']}", name="Design", pc="Grid", phone="Stack"))
+    run = ui_improve.update(w.repo.name, w.rid, screens=screens, candidates=group)
+    turns, reviewed = [], []
+    entries = threading.Barrier(2, timeout=30)
+
+    def turn(child, run, text, system, where, images, **opts):
+        if child.phase == "studio:visual":
+            reviewed.extend(r["screen"] for r in json.loads(text)["images"])
+            return "```ui-visual\n" + json.dumps([
+                dict(image=r["image"], first="Orders", keep="Titles", fix="") for r in json.loads(text)["images"]]) + "\n```"
+        if child.phase.startswith("build"):
+            assert "open=true" in text and "color: red" in text and "ui-patch" in text
+            assert images == ui_candidates.seen([first["views"]["Settings"], second["views"]["Settings"]])
+            return ('```ui-patch:Settings\n[{"target":"Order history","replacement":"New orders"}]\n```\n'
+                    '```ui-candidate\n{"label":"New orders","summary":"New title","answers":[],"folded":[]}\n```')
+        name = text.split("Design only ")[1].split(" at ")[0]
+        turns.append((child.phase, name))
+        assert not opts.get("tools")
+        if child.phase == "studio:keystone":
+            assert "Other design directions" in text
+            entries.wait()
+        elif child.phase == "studio:workflow":
+            cid = 2 if "Candidate 2." in text else 1
+            assert "data-studio" in mock.mockup(w.rid, cid, screen="Home", studio=True).body.decode()
+            assert b"ui/pick.js" not in mock.mockup(w.rid, cid, screen="Home").body
+        if name == "Panel":
+            assert "New orders" in text
+        if name == "Picker":
+            assert "Owned panel" in text
+        title = "Owned panel" if name == "Panel" else "Order history"
+        if "Candidate 2." in text:
+            title = "New orders"
+        return mockup_reply([name], GOOD.replace("Order history", title))
+
+    def build(run):
+        with patch.object(refactor, "turn", side_effect=turn), patch.object(audit, "optional_impeccable_detect", return_value=[]):
+            return mock.built(w, mock.built(w, run))["candidates"]["items"]
+
+    first, second = build(run)
+    assert set(first["mockups"]) == set(second["mockups"]) == {"Home", "Settings"}
+    assert turns.count(("studio:keystone", "Home")) == 2 and turns.count(("studio:workflow", "Settings")) == 2
+    assert not any(phase == "studio:polish" for phase, _ in turns)
+    assert not first["problems"]
+    with pytest.raises(HTTPException, match="나머지"):
+        ui_visual.require_review(first, screens)
+    with pytest.raises(HTTPException):
+        ui_candidates.revise(w.rid, 1, ui_candidates.Revision(screen="Picker", text="edit"))
+    point = ui_refine.Target(tag="h1", selector="main h1", screen="Settings", context="open=true")
+    origin = point.model_copy(update=dict(context="color: red", text="New orders"))
+    take = ui_refine.Take(source=2, part="Title", screen="Settings", round=0, element=origin)
+    change = ui_candidates.Revision(round=0, targets=[point], screen="Settings", take=take)
+    for bad in [change.model_copy(update=dict(round=1)), change.model_copy(update=dict(scope="all")),
+                change.model_copy(update=dict(take=take.model_copy(update=dict(round=1))))]:
+        with pytest.raises(HTTPException):
+            ui_candidates.revise(w.rid, 1, bad)
+    working = ui_candidates.revise(w.rid, 1, change)
+    assert not working["candidates"]["items"][0]["request"]["take"]["diff"]
+    edited, _ = build(working)
+    original = mock.read_mockups(edited)
+    assert "New orders" in original["Settings"] and original["Home"] == GOOD
+    with pytest.raises(HTTPException):
+        ui_candidates.expand(w.rid, 1, ui_candidates.Expand(screen="Picker", round=0))
+    turns.clear()
+    reviewed.clear()
+    expanded, other = build(ui_candidates.expand(w.rid, 1, ui_candidates.Expand(screen="Picker", round=1)))
+    assert turns == [("studio:fanout", "Panel"), ("studio:fanout", "Picker")]
+    assert reviewed == ["Panel", "Panel", "Picker", "Picker"]
+    assert other == second and expanded["rounds"][:2] == edited["rounds"]
+    assert all(mock.read_mockups(expanded)[k] == v for k, v in original.items())
+    assert set(expanded["mockups"]) == {"Home", "Settings", "Panel", "Picker"}
+    full, _ = build(ui_candidates.expand(w.rid, 1, ui_candidates.Expand(round=2)))
+    ui_visual.require_review(full, screens)
+    assert "Warning" in full["views"] and len(full["rounds"]) == 4
+    restored = ui_adopt.restore(w.rid, 1, ui_adopt.Back(round=1))["candidates"]["items"][0]
+    assert mock.read_mockups(restored) == original and restored["studio"]["screens_done"] == 2
+    with pytest.raises(HTTPException):
+        ui_visual.require_review(restored, screens)
+
+
+@pytest.mark.parametrize("rejected, progressive", [(False, False), (True, False), (True, True)])
+def test_rendered_review_repairs_and_guards_adoption(mockup_run, rejected, progressive):
     w, run = setup_studio(mockup_run, 1)
+    run["candidates"]["progressive"] = progressive
     run["candidates"]["items"][0]["visual_review"] = True
     run["screens"][0]["shots"] = {}
+    run["screens"][0]["findings"] = [dict(tier="floor", what="Original layout defect")]
+    run = ui_improve.update(w.repo.name, w.rid, screens=run["screens"], candidates=run["candidates"])
     phases = []
+    repair_keys = []
     long_page = GOOD.replace("<main ", '<main style="min-height:200vh" ')
 
     def turn(child, run, text, system, where, images, **opts):
@@ -226,6 +351,7 @@ def test_rendered_review_repairs_and_guards_adoption(mockup_run, rejected):
             assert len(images) == 2 and all(p.is_file() for p in images)
             assert [p.name for p in images] == ["first-1920.png", "first-375.png"]
             assert "Clear grouping" not in text and "Order history" not in text
+            assert "unavailable" in system and "working recovery" in system
             assert [r["image"] for r in json.loads(text)["images"]] == [1, 2]
             bad = rejected or phases.count("studio:visual") == 1
             rows = [dict(image=i, first="주문 내역", keep="제목", fix="큰 버튼" if bad and i == 1 else "")
@@ -233,20 +359,47 @@ def test_rendered_review_repairs_and_guards_adoption(mockup_run, rejected):
             return "```ui-visual\n" + json.dumps(rows) + "\n```"
         if child.phase == "studio:gate-repair":
             assert "큰 버튼" in text and "visual-review" in text
+            assert "Original layout defect" not in text
+            repair_keys.append(opts["session_key"])
             return mockup_reply(["Home"], long_page.replace("30vh", "28vh"))
+        if child.phase == "studio:keystone":
+            assert "Original layout defect" in text
         return mockup_reply(["Home"], long_page)
 
     with patch.object(refactor, "turn", side_effect=turn), patch.object(audit, "optional_impeccable_detect", return_value=[]):
-        item = mock.built(w, run)["candidates"]["items"][0]
-    assert phases[-3:] == ["studio:visual", "studio:gate-repair", "studio:visual"]
-    assert phases.count("studio:gate-repair") == (2 if rejected else 1)
+        built = mock.built(w, run)
+        item = built["candidates"]["items"][0]
+    first_review = phases.index("studio:visual")
+    retry = ["studio:gate-repair"] if rejected and not progressive else []
+    assert phases[first_review:] == ["studio:visual", "studio:gate-repair", "studio:visual"] + retry
     assert item["visual_review"] and bool(item["problems"]) == rejected
     screens = ui_candidates.screens_of(run)
     if rejected:
         with pytest.raises(HTTPException, match="수정"):
             ui_visual.require_review(item, screens)
+        with pytest.raises(HTTPException, match="최신 회차"):
+            ui_visual.require_review(item, screens, approved_round=1)
+        ui_visual.require_review(item, screens, approved_round=0)
+        visual = item["views"]["Home"]["visual"]
+        missing = visual.pop("375")
+        with pytest.raises(HTTPException, match="검증"):
+            ui_visual.require_review(item, screens, approved_round=0)
+        visual["375"] = missing
+        if progressive:
+            mock.built(w, built)
+            with pytest.raises(HTTPException):
+                ui_candidates.revise(w.rid, 1, ui_candidates.Revision(scope="problems", round=1))
+            retry_run = ui_candidates.revise(w.rid, 1, ui_candidates.Revision(scope="problems", round=0))
+            phases.clear()
+            with patch.object(refactor, "turn", side_effect=turn):
+                retried = mock.built(w, retry_run)["candidates"]["items"][0]
+            assert phases == ["studio:gate-repair", "studio:visual"]
+            assert repair_keys[0] == repair_keys[1]
+            assert retried["rounds"][0] == item["rounds"][0] and retried["problems"]
     else:
         ui_visual.require_review(item, screens)
+        with pytest.raises(HTTPException, match="최신 회차"):
+            ui_visual.require_review(item, screens, approved_round=0)
         view = item["views"]["Home"]
         first = Path(view["first_shots"]["375"])
         assert first.read_bytes() != Path(view["shots"]["375"]).read_bytes()
@@ -263,6 +416,95 @@ def test_rendered_review_repairs_and_guards_adoption(mockup_run, rejected):
     Path(item["shots"]["375"]).write_bytes(b"changed")
     with pytest.raises(HTTPException, match="검증"):
         ui_visual.require_review(item, screens)
+
+
+@pytest.mark.parametrize("windows", [1, 6])
+def test_review_pairs_related_states_with_their_window_even_when_the_batch_is_full(mockup_run, tmp_path, windows):
+    w, run = setup_studio(mockup_run, 1)
+    paths = {}
+    for width in ui_visual.SEEN:
+        file = tmp_path / f"{width}.png"
+        file.write_bytes(str(width).encode())
+        paths[str(width)] = str(file)
+    screens = [dict(name=f"Panel {i}", state_of=f"Window {i % windows}", shots=paths) for i in range(6)]
+    screens[0]["composition"] = dict(actions=[dict(id=1, keys=["text:Save changes"]),
+                                             dict(id=2, keys=["id:cancel", "text:Cancel"]),
+                                             dict(id=3, keys=["text:Forgotten"])])
+    run["candidates"]["marks"] = {"1": "keep", "2": "hide", "3": "drop"}
+    views = {s["name"]: dict(shots=paths, findings=[]) for s in screens}
+    views.update({s["state_of"]: dict(shots=paths) for s in screens}, Other=dict(shots=paths))
+    views["Window 0"].update(reviewed=["parent"], fingerprint={"375": dict(parts={
+        "task": dict(rect=[0, 0, 200, 44]), "search": dict(rect=[0, 64, 200, 44])})})
+    views["Panel 0"]["fingerprint"] = {"375": dict(parts={
+        "task": dict(rect=[0, 96, 200, 44]), "search": dict(rect=[0, 128, 200, 44])})}
+    item = dict(mockups={name: paths["1920"] for name in views}, sync_anchor="Other")
+    item["request"] = dict(targets=[dict(screen="Panel 0", width=375, note="Align search", tag="input",
+                                         html="private markup", context="private state")])
+    counts = []
+
+    def turn(child, run, prompt, system, where, images, **opts):
+        req = json.loads(prompt)
+        assert len(images) <= ui_improve.MAX_IMAGES
+        if any(row["screen"] == "Panel 0" for row in req["images"]):
+            assert req["required_labels"] == {"Panel 0": ["Save changes"]}
+            assert req["requested_edits"][0]["note"] == "Align search" and "private" not in prompt
+        else:
+            assert "required_labels" not in req and "requested_edits" not in req
+        parents = sorted({v["state_of"] for v in req["images"]})
+        assert [v["screen"] for v in req["related_reference_images_do_not_grade"]] == [
+            name for name in parents for _ in ui_visual.SEEN]
+        counts.append(len(req["images"]))
+        return "```ui-visual\n" + json.dumps([dict(image=row["image"], first="Title", keep="Art",
+                                                fix="Restore search" if row.get("measured_changes") else "",
+                                                role_changes={"task": "Now available", "invented": "Not measured"})
+                                            for row in req["images"]]) + "\n```"
+
+    with patch.object(refactor, "turn", side_effect=turn):
+        ui_visual.review(w, run, item, screens, views, tmp_path)
+    assert sum(counts) == len(screens) * len(ui_visual.SEEN)
+    assert all("visual" not in v for name, v in views.items() if not name.startswith("Panel"))
+    assert views["Panel 0"]["visual"]["375"]["role_changes"] == {"task": "Now available"}
+    assert any(mock.blocking(f) and "Restore search" in f["what"] for f in views["Panel 0"]["findings"])
+    assert ui_consistency.audit(screens, views, "Window 0")["critical_count"] == 1
+    views["Window 0"]["reviewed"] = ["different render"]
+    assert ui_consistency.audit(screens, views, "Window 0")["critical_count"] == 2
+
+
+def test_render_cache_is_scoped_to_the_evidence_and_validated_on_resume(mockup_run, tmp_path):
+    w, run = setup_studio(mockup_run, 1)
+    page, shot, before = [tmp_path / name for name in ("mock.html", "after.png", "before.png")]
+    for p in (page, shot, before):
+        p.write_bytes(b"first")
+    run["screens"][0].update(size=[300, 400], shots={"1920": str(before)})
+    item = dict(mockups={"Home": str(page)})
+    views = dict(Home=dict(shots={"1920": str(shot)}, findings=[]))
+    def review():
+        ui_visual.review(w, run, item, run["screens"], views, tmp_path)
+    with patch.object(refactor, "turn", return_value='```ui-visual\n[{"image":1,"first":"title","keep":"heading","fix":"padding"}]\n```') as turn:
+        review()
+        review()
+        assert turn.call_count == 1 and len(views["Home"]["findings"]) == 1
+        next((tmp_path / "visual").glob("*.json")).write_bytes(b"[]")
+        review()
+        for p in (page, shot, before):
+            p.write_bytes(b"next")
+            review()
+        run["role"]["effort"] = "low"
+        review()
+        assert turn.call_count == 6 and len(views["Home"]["findings"]) == 1
+        first = tmp_path / "prior-render.png"
+        first.write_bytes(b"approved preview")
+        edit = dict(screen="Home", targets=[dict(note="Align the controls", context="private")])
+        repair = dict(scope="problems")
+        item.update(request=repair, rounds=[dict(request=edit), dict(request=repair,
+                    views={"Home": {"first_shots": {"1920": str(first)}}})])
+        review()
+        task = json.loads(turn.call_args.args[2])
+        assert task["requested_edits"][0]["note"] == "Align the controls"
+        assert task["images"][0]["before_edit"] == 2 and turn.call_args.args[5][1] == first
+        edit["targets"][0]["note"] = "Keep alignment"
+        review()
+        assert turn.call_count == 8
 
 
 def test_recheck_siblings_after_repair_without_recapturing_them(mockup_run):
@@ -289,7 +531,7 @@ def test_recheck_siblings_after_repair_without_recapturing_them(mockup_run):
         item = mock.built(w, run)["candidates"]["items"][0]
     assert reviews == [["Home", "Home", "Settings", "Settings"]] * 3
     assert repairs == ["Home", "Settings"] and not item["problems"]
-    assert shots.call_count == 12  # Two drafts, two initial screens and one changed screen per repair, at both widths.
+    assert shots.call_count == 10  # One draft, two initial screens and one changed screen per repair, at both widths.
     ui_visual.require_review(item, ui_candidates.screens_of(run))
 
 
@@ -443,6 +685,70 @@ def test_render_polish_spread_and_repair(mockup_run, count, candidates, expected
         assert not any(v["findings"] for v in item["views"].values())
 
 
+@pytest.mark.parametrize("omitted", [False, True])
+def test_sibling_states_share_one_parent_and_only_an_omission_is_retried(mockup_run, tmp_path, omitted):
+    w, run = setup_studio(mockup_run, 2)
+    parent = tmp_path / "window.html"
+    source = '<html>\n<svg><path d="' + 'M1 2 ' * 1200 + '"/></svg>\n' + '<br>\n' * 60 + '<p>Original</p>\n</html>'
+    parent.write_bytes(source.encode())
+    screens = run["screens"]
+    states = [dict(screens[0], name=n, state_of="Home") for n in ("Open", "Closed", "Nested")]
+    states[-1]["state_of"] = "Open"
+    screens.extend(states)
+    group = run["candidates"]
+    group.update(progressive=True, screens=[s["name"] for s in screens])
+    run = ui_improve.update(w.repo.name, w.rid, screens=screens, candidates=group)
+    job = studio.Studio(w, run, group["items"][0])
+    job.draft.mkdir(parents=True, exist_ok=True)
+    job.state.update(keystone_shots={"1920": "unrelated.png"}, completed_screens={"Home": str(parent)}, screen_meta={})
+    job.name = "Settings"
+    job.item["views"] = {"Home": {"mockup": str(parent), "shots": {"1920": "parent.png", "375": "phone.png"}}}
+    job.item["mockups"] = {"Home": str(parent)}
+    calls = []
+
+    def turn(child, run, text, system, where, images, **opts):
+        calls.append(text)
+        assert text.count("<!--ui-art-") == 1 and "M1 2 " not in text
+        name = ("Open", "Closed", "Nested")[len(calls) - 1] if omitted else ("Open", "Nested")[len(calls) - 1]
+        if name == "Open":
+            assert "ui-patch:Open" in text and "ui-patch:Closed" in text and "ui-patch:Nested" not in text
+            assert len(images) == 6 and images[:2] == (Path("parent.png"), Path("phone.png"))
+        elif name == "Closed":
+            assert "Open" in job.state["completed_screens"] and "ui-patch:Open" not in text
+            assert len(images) == 4 and images[0] == Path("parent.png")
+        assert Path("unrelated.png") not in images
+        old = "Open" if name == "Nested" else "Original"
+        assert f"<p>{old}</p>" in text
+        names = ["Open", "Closed"] if name == "Open" and not omitted else [name]
+        edits = "".join(f"```ui-patch:{n}\n" + json.dumps([dict(target=old, replacement=n)]) + "\n```\n" for n in names)
+        return edits + '```ui-candidate\n{"label":"Panel","summary":"Updated","answers":[]}\n```'
+
+    with patch.object(refactor, "turn", side_effect=turn):
+        job.spread(states)
+    assert len(calls) == 2 + omitted
+    for s in states:
+        saved = Path(job.state["completed_screens"][s["name"]])
+        assert saved.read_bytes() == source.replace("Original", s["name"]).encode()
+    failing = {n: (dict(mockup=job.state["completed_screens"][n], shots={"1920": f"{n}.png"}), [{"what": n}])
+               for n in ("Open", "Closed")}
+    job.repair_only = True
+    job.rounds = [dict(views={n: dict(reviewed=["old"], reviewed_parent=[n], visual={"375": dict(fix=f"Keep {n} aligned")})
+                              for n in failing}), dict(request={"scope": "problems"})]
+    for n, (view, _) in failing.items():
+        view.update(reviewed=["new"], reviewed_parent=[n] if n == "Open" else ["changed"])
+    edits = "".join(f"```ui-patch:{n}\n" + json.dumps([dict(target=n, replacement=f"Fixed {n}")]) + "\n```\n"
+                    for n in failing)
+    with patch.object(refactor, "turn", return_value=edits + '```ui-candidate\n{"label":"Panel","summary":"Fix","answers":[]}\n```') as repair:
+        job.spread(states[:2], failing)
+    assert repair.call_count == 1 and repair.call_args.args[5][:2] == (Path("Open.png"), Path("Closed.png"))
+    text = repair.call_args.args[2]
+    assert "Keep Open aligned" in text and "Keep Closed aligned" not in text
+    assert text.count("<!--ui-art-") == 1 and "M1 2 " not in text and "+<p>Closed</p>" in text
+    for n in failing:
+        assert Path(job.state["completed_screens"][n]).read_bytes() == source.replace("Original", f"Fixed {n}").encode()
+    assert parent.read_bytes() == source.encode()
+
+
 def test_resume_after_one_fanout_screen(mockup_run, monkeypatch):
     w, run = setup_studio(mockup_run, 3)
     monkeypatch.setattr(studio, "FANOUT_WORKERS", 1)
@@ -572,6 +878,7 @@ def test_font_priority_variable_weights_and_latin_aliases(tmp_path, monkeypatch)
         fonts = ui_fonts.registry()
         assert fonts["mono"].weight == "100 900"
         assert fonts["sans"].families == ("UI Sans",)
+        assert "local('Cascadia Mono'),local('CascadiaMono'),url('/fonts/mono')" in ui_fonts.offline_css("/fonts")
     finally:
         ui_fonts.registry.cache_clear()
 
@@ -673,5 +980,6 @@ def test_studio_reports_remaining_floor_after_repair(mockup_run):
         mock.built(w, run)
     item = ui_improve.load(w.repo.name, w.rid)["candidates"]["items"][0]
     assert item["studio"]["repaired"] and item["studio"]["impeccable_status"] == "failed"
-    assert any("blank-canvas" in p for p in item["problems"])
+    blank = [p for p in item["problems"] if "blank-canvas" in p]
+    assert all(any(f"{width}px" in p for p in blank) for width in ui_improve.SEEN)
     assert item["rounds"][0]["problems"] == item["problems"]

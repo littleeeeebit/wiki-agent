@@ -28,7 +28,7 @@ import tempfile
 import time
 import uuid
 import weakref
-from collections import deque
+from collections import Counter, deque
 from collections.abc import Callable
 from contextlib import ExitStack
 from pathlib import Path
@@ -364,6 +364,7 @@ class ChatSession(AntigravitySession, DeepSeekSession):
         self.connection_ms: int | None = None
         self._boot_at = 0.0
         self.usage: dict = {}
+        self.turn_tokens = Counter()
         self.quota: list[dict] = []
         self._quota_at = self._quota_poll_at = _NEVER_POLLED
         self._quota_error = ""
@@ -570,8 +571,8 @@ class ChatSession(AntigravitySession, DeepSeekSession):
                 cmd += caps.features("--enable", "shell_tool", "unified_exec")
                 if os.name == "nt":
                     cmd += ["-c", 'windows.sandbox="unelevated"']
-            # The host carries dynamic tool calls even with shell execution off.
-            cmd += caps.features("--enable", "code_mode_host")
+            # Keep the JS host for dynamic reads. An image-only turn needs no tool loop.
+            cmd += caps.features("--enable" if self.tools else "--disable", "code_mode_host")
         if self.source_only or self.searching:
             cmd += ["-c", 'web_search="live"' if self.searching else 'web_search="disabled"']
         if self.tools and (skills := skill_config(self.repo, self._env)):
@@ -1237,6 +1238,7 @@ class ChatSession(AntigravitySession, DeepSeekSession):
             if self._fallback_active:
                 event.meta.update(actual_model=self.model, fallback_from=ASTRA)
             return event
+        self.turn_tokens.clear()  # A stopped stream can end before the final usage event. Include retries of this say only.
         ended = self._ended = threading.Event()   # this say's own: the next one cannot clear it
         over = lambda: ended.is_set() or _ending or bool(halt and halt.is_set())  # noqa: E731 -- `end`, `end_all` or `halt`
         pending = DshFollowups() if self.is_deepseek or self.intended_model == ASTRA else None
@@ -1562,7 +1564,9 @@ class ChatSession(AntigravitySession, DeepSeekSession):
                     last = (params.get("tokenUsage") or {}).get("last") or {}
                     for mine, theirs in (("in", "inputTokens"), ("out", "outputTokens"),
                                          ("cache_read", "cachedInputTokens"), ("reasoning", "reasoningOutputTokens")):
-                        used[mine] += int(last.get(theirs) or 0)
+                        delta = int(last.get(theirs) or 0)
+                        used[mine] += delta
+                        self.turn_tokens[mine] += delta
                     total = (params.get("tokenUsage") or {}).get("total") or {}
                     self.usage = {"input_tokens": total.get("inputTokens"), "output_tokens": total.get("outputTokens")}
                     self.usage["scope"] = "thread"

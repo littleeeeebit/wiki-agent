@@ -120,11 +120,13 @@ def test_oneshot_concept_shape_enforces_feature_board_and_api_routes():
         oneshot_ui_text.validate_screens(bad_route, meta)
 
 
-def test_identified_runs_greenfield_without_reading_throwaway_shell(world, tmp_path, monkeypatch):  # noqa: F811
+@pytest.mark.parametrize("direct", [False, True])
+def test_identified_runs_greenfield_without_reading_throwaway_shell(world, tmp_path, monkeypatch, direct):  # noqa: F811
     _seed_board(world, tmp_path, monkeypatch)
     launched = []
     with patch.object(ui_improve, "launch", lambda repo, run: launched.append((repo, run))):
-        front.submit_board("budget", front.Board(frequency={**FREQUENCY, "export": "never"}, first_screen="오늘 쓴 돈"))
+        front.submit_board("budget", front.Board(frequency={**FREQUENCY, "export": "never"},
+                                                first_screen="오늘 쓴 돈", direct=direct))
     repo_path, run = launched[0]
     assert ui_improve.ui_roles.resolve(run, "fast") == ("main", run["role"])
 
@@ -150,9 +152,14 @@ def test_identified_runs_greenfield_without_reading_throwaway_shell(world, tmp_p
 
     assert len(seen_calls) == 1
     assert seen_calls[0]["images"] == ()
-    assert seen_calls[0]["kwargs"]["tools"] == "WebSearch,WebFetch"
+    assert seen_calls[0]["kwargs"]["tools"] == ("" if direct else "WebSearch,WebFetch")
     assert "throwaway backend-measurement shells" in seen_calls[0]["prompt"]
-    assert after["phase"] == "presets" and after["state"] == "waiting"
+    if direct:
+        assert after["phase"] == "build" and after["candidates"]["progressive"]
+        assert len(after["candidates"]["items"]) == 2
+        assert not any(i["concept"]["references"] for i in after["candidates"]["items"])
+    else:
+        assert after["phase"] == "presets" and after["state"] == "waiting"
     assert after["candidates"]["depth"] == "fresh"
     assert after["candidates"]["screens"] == ["지출 기록"]
     assert after["candidates"]["marks"] == {"1": "keep", "2": "hide"}

@@ -40,12 +40,12 @@ export function useNow(on = true): number {
 /** `m:ss` of a span in seconds. */
 export const clock = (seconds: number) => `${Math.floor(seconds / 60)}:${String(Math.floor(seconds % 60)).padStart(2, '0')}`
 
-export const STEPS = ['화면', '방향', '후보', '다듬기', '적용']
+const STEPS = ['화면', '방향', '시안', '적용']
 
-/** The five stages, each a column under a rule: done and current rules lit, the current one bold, and under each
+/** The stages, each a column under a rule: done and current rules lit, the current one bold, and under each
  * name one line of where it stands. */
 export function StepBar({ at, notes, steps = STEPS }: { at: number; notes: string[]; steps?: string[] }) {
-  return <ol aria-label="단계" className="grid grid-cols-5 gap-2">
+  return <ol aria-label="단계" className="grid grid-cols-4 gap-2">
     {steps.map((s, i) => <li key={s} aria-current={i === at ? 'step' : undefined}
       className={cn('min-w-0 border-t-2 px-1 pt-2', i < at ? 'border-primary/60' : i === at ? 'border-primary' : 'border-border')}>
       <div className={cn('text-[12.5px]', i === at ? 'font-semibold text-foreground' : 'text-muted-foreground')}>{i + 1} {s}</div>
