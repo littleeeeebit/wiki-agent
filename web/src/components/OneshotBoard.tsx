@@ -8,9 +8,10 @@ import { cn } from '@/lib/utils'
 
 export function Board({ name, board, busy, submit }: {
   name: string; board: NonNullable<SpecView['board']>; busy: boolean
-  submit: (f: Record<string, Freq>, line: string | Record<string, string>) => Promise<unknown>
+  submit: (f: Record<string, Freq>, line: string | Record<string, string>, direct?: boolean) => Promise<unknown>
 }) {
   const [map, setMap] = useState<Record<string, Freq>>(board.frequency)
+  const [manual, setManual] = useState(false)
   // Several kinds: one first-screen line for each, and the preview shows one kind at a time (its features only).
   const kinds = board.kinds ?? []
   const start = board.first_screen
@@ -67,8 +68,13 @@ export function Board({ name, board, busy, submit }: {
         </label>
       ))}
       <Decide>
+        {board.interactive && <label className="flex items-center gap-2 text-sm">
+          <input type="checkbox" checked={manual} disabled={busy} onChange={e => setManual(e.target.checked)} />
+          설계 방향 직접 고르기
+        </label>}
         <Btn tone="wait" className={GO} disabled={busy || Object.values(lines).some((l) => !l.trim())}
-          onClick={() => void submit(map, kinds.length ? lines : lines[''])}>보드 제출</Btn>
+          onClick={() => void submit(map, kinds.length ? lines : lines[''], board.interactive && !manual)}>
+          {board.interactive && !manual ? '보드 제출하고 시안 만들기' : '보드 제출'}</Btn>
       </Decide>
     </>}>
       <div className="flex flex-col gap-4 px-10 py-6 max-[1500px]:px-7 max-[560px]:px-4">

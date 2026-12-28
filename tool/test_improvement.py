@@ -51,6 +51,25 @@ print(json.dumps(result))
 '''
 
 
+def test_atomic_survives_a_reader_holding_the_previous_record(tmp_path, monkeypatch):
+    path = tmp_path / "run.json"
+    atomic(path, {"done": 1})
+    replace = Path.replace
+    attempts = []
+
+    def held(source, target):
+        attempts.append(source)
+        assert json.loads(path.read_bytes()) == {"done": 1}
+        if len(attempts) == 1:
+            raise PermissionError("sharing violation")
+        return replace(source, target)
+
+    monkeypatch.setattr(Path, "replace", held)
+    atomic(path, {"done": 2})
+    assert len(attempts) == 2 and json.loads(path.read_bytes()) == {"done": 2}
+    assert not list(tmp_path.glob("*.tmp"))
+
+
 def repository(path: Path) -> Path:
     path.mkdir(parents=True)
     git(path, "init", "-b", "main")

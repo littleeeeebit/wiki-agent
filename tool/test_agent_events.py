@@ -569,6 +569,24 @@ def _busy_session(answers, monkeypatch, *, expected_media=((), ())):
     return chat, sent
 
 
+def test_codex_partial_usage_includes_retries_but_not_the_previous_turn(tmp_path, monkeypatch):
+    chat = ChatSession(tmp_path, model="codex:test")
+    monkeypatch.setattr(chat, "_say", lambda *a, **kw: chat._drain())
+    monkeypatch.setattr(chat_busy, "WAITS", (0,))
+    for i, status in enumerate(("failed", "completed", "completed"), 1):
+        chat._events.put({"method": "thread/tokenUsage/updated", "params": {"tokenUsage": {
+            "last": {"inputTokens": i * 10, "outputTokens": 2, "cachedInputTokens": i},
+            "total": {"inputTokens": 9999, "outputTokens": 999}}}})
+        if status == "completed":
+            chat._events.put({"method": "item/completed", "params": {"item": {"type": "agentMessage", "text": "ok"}}})
+        chat._events.put({"method": "turn/completed", "params": {
+            "turn": {"status": status, "error": {"message": "Selected model is at capacity."}}}})
+    for n in (4, 2):
+        done = list(chat.say("run"))[-1]
+        assert done.kind == "done" and done.meta["tokens"] == chat.turn_tokens
+        assert chat.turn_tokens == {"in": 30, "out": n, "cache_read": 3, "reasoning": 0}
+
+
 def test_a_turn_refused_at_capacity_is_sent_again_until_it_is_taken(monkeypatch):
     """rfg_rag #70's review loop stopped on this error after one immediate retry."""
 

@@ -3,14 +3,14 @@ import { Btn, Modal } from '@/components/Modal'
 import { Picture } from '@/components/Picture'
 import { UiRoles, type Roles } from '@/components/UiRoles'
 import { Toolbar, type Choice } from '@/components/Toolbar'
-import { Stages, Said, letter, named, namesOf, type Action, type Candidates, type Item, type OneshotUiBridge } from '@/components/UiCandidates'
+import { Stages, Said, letter, namesOf, type Action, type Candidates, type Item, type OneshotUiBridge } from '@/components/UiCandidates'
 import { ProblemNote, Progress, RatioSeg, RunBar, ShotButton, Spinner, StepBar, Title, card, clock, heading, type Shot, type Step }
   from '@/components/UiKit'
 import { PC, RatioTabs, brokenAt } from '@/components/UiRatio'
 import * as api from '@/lib/api'
-import { useOverlay } from '@/lib/overlay'
+import { useOverlayLabels } from '@/lib/overlay'
 import { PictureRoot } from '@/lib/picture'
-import { useLive } from '@/lib/uiLive'
+import { interactive, rootOf, useLive } from '@/lib/uiLive'
 import { cn } from '@/lib/utils'
 
 // `tool/main/ui_improve.py`: one diagnosis of one repository at one base commit.
@@ -34,7 +34,8 @@ export type Run = { id: string; state: 'running' | 'waiting' | 'stopped' | 'done
   proposed?: Profile; previews?: Previews; profile?: Profile; screens?: Screen[]; reused_profile?: string
   diagnosis?: Record<string, Record<string, Capture>>
   roles?: Roles
-  spent?: { seconds: number; calls: number; tokens: number; unknown: boolean
+  spent?: { seconds: number; calls: number; tokens: number; unknown: boolean; cache_read?: number
+    by_phase?: Record<string, { calls: number; input?: number; output?: number; cache_read?: number; inclusive?: number }>
     by_role?: Partial<Record<keyof Roles, { calls: number; tokens: number }>> }
   live?: { phase: string; since?: number; last?: string; slot?: keyof Roles; model?: string; effort?: string }
   candidates?: Candidates; at?: Record<string, number>
@@ -48,7 +49,7 @@ export type WorkerControl = { value: Choice; picker: React.ReactNode }
 
 const STOP_REASON: Record<string, string> = { cancelled: '사람이 멈췄다', restart: '서버가 다시 시작됐다 — [재개] 로 잇는다' }
 const PHASE: Record<string, string> = { base: '기준 커밋 잡는 중', profile: '화면 목록 찾는 중', preview: '화면 미리 찍는 중',
-  confirm: '화면 고르기', shoot: '8개 폭 촬영·자동 검사 중', critique: '비평 실행 중', depth: '깊이 고르기',
+  confirm: '화면 고르기', shoot: '화면 촬영·자동 검사 중', critique: '비평 실행 중', depth: '깊이 고르기',
   identity: '목적·컨셉·참고 사이트 찾는 중', presets: '방향 확인', build: '후보 만드는 중', rebase: '최신 기준으로 옮기는 중',
   done: '끝' }
 export const DEPTH_NAME: Record<string, string> = { polish: '다듬기', recompose: '다시 짜기', fresh: '처음부터',
@@ -56,13 +57,42 @@ export const DEPTH_NAME: Record<string, string> = { polish: '다듬기', recompo
 // A task still moving: the apply stage reads it again every few seconds.
 const MOVING = /^(작업 중|PR #|리뷰|고치는 중|머지 가능|머지 대기)/
 
-/** Which stage the run is on: the screens, the direction, comparing the candidates (built or still building),
- * refining the one picked, and applying it. */
+const COST_LABEL: Record<string, string> = {
+  profile: '화면 탐색', 'preview:repair': '촬영 설정 보정', critique: '화면 진단', 'critique:consistency': '일관성 진단',
+  identity: '설계 방향', 'identity:verify': '참고 화면 확인', 'studio:keystone': '기준 화면', 'studio:polish': '초안 보정',
+  'studio:workflow': '주요 작업 화면', 'studio:fanout': '나머지 화면', 'studio:visual': '시각 검토',
+  'studio:gate-repair': '검토 후 보정', variants: '변형', compose: '조합', sync_system: '스타일 동기화',
+}
+function Usage({ cost }: { cost: NonNullable<Run['spent']> }) {
+  const rows = Object.entries(cost.by_phase ?? {})
+  const inclusive = !cost.unknown && rows.reduce((n, [, row]) => n + (row.inclusive ?? 0), 0) === cost.calls
+  const label = (phase: string): string => COST_LABEL[phase] ?? (phase.endsWith(':repair')
+    ? `${label(phase.slice(0, -7))} 응답 보정` : phase.replace(/^build /, '후보 수정 '))
+  const total = `호출 ${cost.calls}회 · ${cost.unknown ? '최소' : '총'} ${cost.tokens.toLocaleString()} 토큰`
+  if (!rows.length) return <span className="text-muted-foreground">{total}
+    {cost.cache_read ? ` · 캐시 읽기 ${cost.cache_read.toLocaleString()}` : ''}</span>
+  return <details className="min-w-0 text-muted-foreground open:basis-full">
+    <summary className="cursor-pointer tabular-nums">{total}{inclusive ? ' (캐시 포함)' : ''}</summary>
+    <div className="mt-2 overflow-x-auto">
+      <table className="w-full max-w-2xl text-right tabular-nums">
+        <thead><tr><th className="text-left">단계</th><th>호출</th><th>입력</th><th>캐시 읽기</th><th>출력</th></tr></thead>
+        <tbody>{rows.map(([phase, row]) => <tr key={phase}>
+          <th className="text-left font-normal">{label(phase)}</th><td>{row.calls}</td>
+          {[row.input, row.cache_read, row.output].map((n, i) => <td key={i}>{n?.toLocaleString() ?? '—'}</td>)}
+        </tr>)}</tbody>
+      </table>
+    </div>
+    <p className="mt-1">{inclusive ? `입력 중 캐시 읽기 ${(cost.cache_read ?? 0).toLocaleString()} · 캐시를 제외한 입력과 출력 ${(cost.tokens - (cost.cache_read ?? 0)).toLocaleString()} 토큰`
+      : '확인된 사용량만 표시합니다. 모델마다 캐시 집계 방식이 다를 수 있습니다.'} 화면 번역은 별도 집계합니다. 실제 요금이나 한도 차감량과는 다를 수 있습니다.</p>
+  </details>
+}
+
+/** Comparing, editing and approving a candidate all happen in the same studio. */
 export function stepOf(run: Run): number {
-  if (run.candidates?.adopted) return 4
+  if (run.candidates?.adopted) return 3
   if (!run.candidates || ['base', 'profile', 'preview', 'confirm', 'shoot', 'critique'].includes(run.phase)) return 0
   if (['depth', 'identity', 'presets'].includes(run.phase)) return 1
-  return run.candidates.focus != null ? 3 : 2
+  return 2
 }
 
 /** How long a phase that has ended took, from when it and the next began. */
@@ -129,7 +159,7 @@ export function UiSurvey({ worker, repo, korean, busy, options, onOpen, onSpecs 
   }
   const control = {
     value: { fast: false, ...choice },
-    picker: <fieldset className="min-w-0 space-y-2">
+    picker: <fieldset className="min-w-0 space-y-2 [&_[role=combobox]]:min-w-32">
       <legend className={heading}>구현 워커 모델</legend>
       <Toolbar value={choice} options={options} busy={working} showFast onChange={setWorker} />
       {!choice.model && <p className="text-wait">구현에 쓸 워커 모델을 먼저 고르세요.</p>}
@@ -147,7 +177,7 @@ export function UiSurvey({ worker, repo, korean, busy, options, onOpen, onSpecs 
     {!runs && !readError && <p role="status" className="text-faint">진단 기록을 읽는 중…</p>}
     {runs && starting && <section aria-label="화면 개선" className="@container diagnosis survey-setup">
       <Title text="화면 개선" line={`${repo}의 화면을 캡처해 개선할 곳을 찾습니다. 진단 중에는 파일을 변경하지 않습니다.`} />
-      <StepBar at={0} notes={['화면 선택', '개선 목표', '시안 비교', '수정 요청', '작업과 PR']} />
+      <StepBar at={0} notes={['화면 선택', '개선 목표', '비교·수정', '작업과 PR']} />
       <UiRoles key={`${repo}:${latest?.id ?? 'none'}`} run={latest} options={options} busy={busy || working} submit="화면 진단 시작"
         onCancel={latest ? () => setFresh(false) : undefined}
         onSave={async roles => {
@@ -223,40 +253,48 @@ function Report({ worker, run, korean, working, onAct, onFresh, onOpen, oneshot,
 }) {
   const [live, onLive] = useLive()
   const [editing, setEditing] = useState(false)
-  const findings = (run.screens ?? []).flatMap((s) => s.findings)
-  const items = run.candidates?.items ?? []
-  const originals = [...findings.flatMap((f) => [f.what, f.fix ?? '', f.name ?? '', f.label ?? '']),
-    ...Object.values(run.candidates?.mark_reasons ?? {}),
-    run.proposed?.note ?? '', ...(run.proposed?.routes ?? []).map((r) => r.name),
-    ...(run.previews?.screens ?? []).flatMap((s) => [s.fault ?? '', ...(s.errors ?? []),
-      ...(s.findings ?? []).flatMap((f) => [f.name ?? '', f.what])]), run.candidates?.identity ?? '', run.candidates?.label ?? '',
-    ...(run.screens ?? []).flatMap((s) => s.composition ? [s.composition.label, s.composition.why,
-      ...(s.composition.actions ?? []).flatMap((a) => [a.do, a.where ?? ''])] : []),
-    ...(run.candidates?.purposes ?? []).map((p) => p.typed ? '' : p.purpose), run.candidates?.hold ?? '',   // typed: as written
-    ...[...(run.candidates?.concepts ?? []), ...items.flatMap((i) => i.concept ? [i.concept] : [])].flatMap((c) =>
-      [c.label, c.line, c.pc, c.phone, c.interaction_archetype ?? '', c.analogy_domain ?? '',
-        c.structural_transfer ?? '', ...(c.references ?? []).map((r) => r.take)]),
-    // A mix's brief is for its builder only.
-    ...items.flatMap((i) => [i.mix ? '' : i.brief, i.summary ?? '', i.label ?? '', i.aim ?? '',
-      ...(i.rounds ?? []).flatMap((r) => [r.summary, r.label ?? '']), ...(i.variants?.items ?? []).flatMap((v) => [v.summary, v.label ?? ''])])]
-  // A run from before the screens were picked first, with no candidates, reads as its picked screens: all of them.
-  const chosen = run.candidates ? namesOf(run.candidates).flatMap((n) => run.screens?.filter((s) => s.name === n) ?? [])
-    : run.screens ?? []
-  const translated = useOverlay(originals, korean)
-  const overlay = new Map(originals.map((text, i) => [text, translated[i]]))
-  const t = (text: string) => overlay.get(text) ?? text
-  const stage = stepOf(run)
   const c = run.candidates
   const names = namesOf(c)
+  const chosen = c ? names.flatMap((n) => run.screens?.filter((s) => s.name === n) ?? []) : run.screens ?? []
+  const findings = chosen.flatMap((s) => s.findings)
+  const items = c?.items ?? []
+  // The overlay can be a paid translation. Send only the copy used by the current stage.
+  const originals = [...(run.proposed?.routes ?? run.screens ?? []).map(r => r.name)]
+  if (run.phase === 'preview' || run.phase === 'confirm') {
+    originals.push(run.proposed?.note ?? '', ...(run.previews?.screens ?? []).flatMap(s =>
+      [s.fault ?? '', ...(s.errors ?? []), ...(s.findings ?? []).map(f => f.name || f.what)]))
+  }
+  if (run.phase === 'depth' || (!c && run.phase === 'done')) {
+    originals.push(...findings.flatMap(f => [f.what, f.fix ?? '', f.name ?? '', f.label ?? '']),
+      ...(run.screens ?? []).flatMap(s => s.composition ? [s.composition.label, s.composition.why] : []))
+  }
+  if (run.phase === 'presets' && c) {
+    originals.push(...Object.values(c.mark_reasons ?? {}), c.hold ?? '',
+      ...(c.purposes ?? []).map(p => p.typed ? '' : p.purpose),
+      ...(run.screens ?? []).flatMap(s => (s.composition?.actions ?? []).flatMap(a => [a.do, a.where ?? ''])),
+      ...(c.concepts ?? []).flatMap(idea => [idea.label, idea.line, idea.pc, idea.phone,
+        idea.interaction_archetype ?? '', idea.analogy_domain ?? '', idea.structural_transfer ?? '',
+        ...(idea.references ?? []).map(r => r.take)]))
+  }
+  for (const i of items) {
+    if (i.state === 'dropped') continue
+    originals.push(i.concept?.name ?? '')
+    if (i.id === c?.adopted?.id) {
+      originals.push(i.summary ?? '', i.label ?? '', i.aim ?? '')
+    }
+    originals.push(...(i.variants?.items ?? []).map(v => v.label || v.summary))
+  }
+  const t = useOverlayLabels(originals, korean)
+  const stage = stepOf(run)
   const focused = c?.items.find((i) => i.state !== 'dropped' && i.id === (c.adopted?.id ?? c.focus))
   const building = c?.items.find((i) => !['done', 'dropped'].includes(i.state))
   const finished = items.filter((i) => i.state === 'done').length
+  const comparing = stage === 2 && (interactive(c) || !!focused)
   const round = (i: typeof focused) => `${(i?.rounds?.length ?? 1) - 1}회차`
   const notes = [
     oneshot ? '완료' : names.length ? (names.length > 1 ? `${t(names[0])} 외 ${names.length - 1}` : t(names[0])) : '고르기',
-    c?.depth ? DEPTH_NAME[c.depth] ?? c.depth : '깊이·목적',
+    c?.depth ? DEPTH_NAME[c.depth] ?? c.depth : c?.direct ? '자동 설계' : '설계 방향',
     focused ? `후보 ${letter(focused.id)}` : building ? `${letter(building.id)} 만드는 중` : finished ? `${finished}개 완료` : '2개 비교',
-    focused?.rounds?.length ? round(focused) : '우클릭·요청',
     oneshot ? '프런트 빌드' : run.task ?? '작업·PR']
   const open = run.state === 'running' || run.state === 'waiting'
   const live1 = live.rid === run.id && live.state !== 'off' && focused && live.cid === focused.id ? live : null
@@ -264,12 +302,12 @@ function Report({ worker, run, korean, working, onAct, onFresh, onOpen, oneshot,
   if (editing && !canChange) setEditing(false)
   const context = live1?.state === 'ready' ? '미사용 30분 후 자동 종료'
     : run.phase === 'build' && c?.depth ? DEPTH_NAME[c.depth] ?? c.depth : ''
+  const cost = run.spent
   const meta = [modelMeta(run), context].filter(Boolean).join(' · ')
   const framed = live1?.state === 'ready' || live1?.state === 'starting'   // refused or failed: the pictures again
   // The adopted task, or its merge's revert, still on its way: the line spins while the card reads it again.
   const task = run.reverting ?? run.task ?? ''
   const moving = run.state === 'running' || live1?.state === 'starting' || (!!c?.adopted && MOVING.test(task))
-  const back = run.state === 'done' && c?.focus != null && !c.adopted
   const resumable = run.state === 'stopped' && run.phase in PHASE && run.phase !== 'confirm' && run.phase !== 'done'
   const canRepick = !oneshot && !run.oneshot && run.state === 'stopped' && ['shoot', 'critique'].includes(run.phase)
     && !items.length && !!(run.proposed ?? run.profile)
@@ -278,42 +316,44 @@ function Report({ worker, run, korean, working, onAct, onFresh, onOpen, oneshot,
   const first = building && !building.rounds?.length
   const studio = first && building?.studio
   const detail = studio && {
-    keystone: studio.waiting ? '앞 후보 대표 화면 확정 대기' : '대표 화면 제작', polish: '시각 점검·다듬기',
+    keystone: studio.waiting ? '앞 후보 대표 화면 확정 대기' : '대표 화면 제작', polish: '초안 검사·필요한 부분 보정',
     fanout: `화면별 전개 (${studio.screens_done ?? 0}/${studio.screens_total ?? 1})`,
     gate: '일관성·품질 마무리', repair: '일관성·품질 자동 보정', done: '',
   }[studio.stage]
   const said = run.state === 'running' ? (building?.state === 'sync_system' ? '화면 간 스타일·셸 동기화 중'
+    : building?.request?.scope === 'problems' ? `후보 ${letter(building.id)} · 문제 있는 화면만 보정 중`
+    : building?.request?.batch_id ? `후보 ${letter(building.id)} · 예약 ${building.request.targets?.length}건 ${building.state === 'built' ? '화면 확인 중' : '일괄 수정 중'}`
     : first && building.preset === 'compose' ? '조합·일관성 정합 중'
     : building && run.phase === 'build' ? `후보 ${letter(building.id)} 만드는 중`
       + (detail ? ` · ${detail}` : first && building.mix ? ` (${building.mix.map(letter).join(' + ')} 섞기)`
-        : first && building.id > 1 ? ` (${letter(building.id - 1)}와 다른 구성)` : '') : PHASE[run.phase] ?? run.phase)
+        : first && building.id > 1 ? ` (${letter(building.id - 1)}와 다른 구성)` : '')
+      : run.phase === 'identity' && c?.direct ? '두 시안의 방향 설계 중' : PHASE[run.phase] ?? run.phase)
     : run.state === 'waiting' ? (fault ? '멈춤 · 앱이 뜨지 않음' : `확인 대기 · ${PHASE[run.phase] ?? run.phase}`)
     : run.state === 'stopped' ? `멈춤 · ${PHASE[run.phase] ?? run.phase}`
     : live1?.state === 'starting' ? '실시간 화면 띄우는 중'
     : live1?.state === 'ready' ? live1.head ? `구현 결과 · ${live1.head.slice(0, 10)}` : `실행 중 · 후보 ${letter(focused!.id)} ${round(focused)}`
     : run.reverting ? (run.reverting === '머지됨' ? '되돌림 머지 완료' : `머지 되돌리는 중 · ${run.reverting}`)
     : c?.adopted ? (run.task === '머지됨' ? `머지 완료${run.pr ? ` · PR #${run.pr}` : ''}` : `작업 · ${run.task ?? ''}`)
-    : focused ? `완료 · 후보 ${letter(focused.id)} ${round(focused)}`
+    : comparing ? `시안 ${finished}개`
     : finished ? `완료 · 후보 ${finished}개` : '끝'
   const stopText = run.stopped && ((run.stopped.detail && run.stopped.detail !== run.stopped.reason ? run.stopped.detail
     : STOP_REASON[run.stopped.reason]) || run.stopped.detail || run.stopped.reason)
-  return <section aria-label={oneshot ? '원샷 프런트엔드 설계' : '화면 개선'} className="@container space-y-4">
-    <Title text={titleOf(run, focused, framed)}
-      line={run.phase === 'confirm' && !fault ? '고른 화면만 8개 폭으로 진단하고, 후보는 고른 화면을 함께 고친다.' : undefined} />
-    <StepBar at={stage} notes={notes} steps={oneshot ? ['기능 보드', '설계 방향', '시안 비교', '수정 요청', '프런트엔드 제작'] : undefined} />
+  const studioFirst = comparing && run.state === 'done' && !live1
+  const controls = <>
     <RunBar moving={moving} tone={run.state === 'stopped' || fault ? 'stop' : task === '머지됨' ? 'ok' : 'plain'}
       state={said} since={run.state === 'running' ? run.live?.since ?? run.at?.[run.phase] : undefined} id={run.id.slice(0, 8)}
       meta={meta || undefined}>
+      {!!cost?.calls && <Usage cost={cost} />}
       {canChange && <Btn tone="ghost" disabled={working} aria-expanded={editing}
         onClick={() => setEditing(!editing)}>모델 바꾸기</Btn>}
       {open && <Btn tone="ghost" disabled={working} onClick={() => void onAct(`/api/ui/runs/${run.id}/cancel`)}>멈추기</Btn>}
       {resumable && <Btn disabled={working} onClick={() => void onAct(`/api/ui/runs/${run.id}/resume`)}>재개</Btn>}
+      {resumable && building?.state === 'revise' && building.request?.batch_id && <Btn disabled={working}
+        onClick={() => void onAct(`/api/ui/runs/${run.id}/back`, { to: 'edits', batch_id: building.request?.batch_id })}>예약 다시 편집</Btn>}
       {canRepick && <Btn tone="ghost" disabled={working}
         onClick={() => void onAct(`/api/ui/runs/${run.id}/back`, { to: 'confirm' })}>← 화면·설정으로 돌아가기</Btn>}
-      {back && !live1 && <Btn tone="ghost" disabled={working}
-        onClick={() => void onAct(`/api/ui/runs/${run.id}/candidates/focus`, { id: null }, 'PUT')}>← 후보 비교</Btn>}
       {live1 && <Btn tone="ghost" onClick={() => onLive('/api/ui/live/stop')}>실시간 끄기</Btn>}
-      {onFresh && !open && !live1 && !back && <Btn tone="ghost" disabled={working} onClick={onFresh}>새 진단</Btn>}
+      {onFresh && !open && !live1 && <Btn tone="ghost" disabled={working} onClick={onFresh}>새 진단</Btn>}
     </RunBar>
     {canChange && editing && <UiRoles key={JSON.stringify([run.id, run.roles ?? run.role])}
       run={run} options={options} busy={working} submit="바꾸기" onCancel={() => setEditing(false)}
@@ -322,10 +362,17 @@ function Report({ worker, run, korean, working, onAct, onFresh, onOpen, oneshot,
         if (saved) setEditing(false)
         return saved
       }} />}
+  </>
+  return <section aria-label={oneshot ? '원샷 프런트엔드 설계' : '화면 개선'} className="@container space-y-4">
+    {!comparing && <><Title text={titleOf(run, focused, framed)}
+      line={run.phase === 'confirm' && !fault ? '비교할 화면을 고르세요. 창을 펼치면 같은 화면의 다른 상태도 선택할 수 있습니다.' : undefined} />
+    <StepBar at={stage} notes={notes} steps={oneshot ? ['기능 보드', '설계 방향', '시안 비교·수정', '프런트엔드 제작'] : undefined} /></>}
+    {!studioFirst && controls}
     {run.state === 'stopped' && stopText && <Stopped text={stopText} />}
     {stage === 0 && run.phase !== 'done' && <ScreensStage run={run} t={t} working={working} onAct={onAct} />}
     {stage > 0 && c && (chosen.length > 0 || run.phase === 'identity') && <Stages worker={worker} run={run} screens={chosen} working={working} onAct={onAct} t={t}
-      live={live} onLive={onLive} onOpen={onOpen} report={<Reported screens={chosen} t={t} />} oneshot={oneshot} />}
+      live={live} onLive={onLive} onOpen={onOpen} report={<Reported screens={chosen} t={t} />} oneshot={oneshot} korean={korean} />}
+    {studioFirst && controls}
     {run.state === 'done' && !c && chosen.length > 0 && <details className={card}>
       <summary className="cursor-pointer text-muted-foreground">진단 보고서 · {tierCounts(chosen.flatMap((s) => s.findings))}</summary>
       <Reported screens={chosen} t={t} /></details>}
@@ -346,7 +393,6 @@ function titleOf(run: Run, focused: Item | undefined, live: boolean): string {
   if (c?.adopted && focused) return run.task === '머지됨' ? `후보 ${letter(focused.id)}가 머지됐습니다`
     : `후보 ${letter(focused.id)}를 작업으로 넘겼습니다`
   if (live) return '실시간 화면에서 변형 고르기'
-  if (focused) return `후보 ${letter(focused.id)} · ${named(focused)} 다듬기`
   if (['shoot', 'critique'].includes(run.phase)) return '고른 화면 진단 중'
   if (run.phase === 'depth') return '얼마나 바꿀까요?'
   if (run.phase === 'identity') return '후보 방향 찾는 중'
@@ -367,10 +413,10 @@ function ScreensStage({ run, t, working, onAct }: {
     const names = namesOf(run.candidates)
     const shooting = run.phase === 'shoot'
     const rows: Step[] = [
-      { label: `${names.map(t).join(', ')} · 8개 폭 촬영과 자동 검사`, state: shooting ? 'now' : 'done',
+      { label: '선택한 화면의 크기별 촬영과 자동 검사', state: shooting ? 'now' : 'done',
         time: shooting ? undefined : took(run.at, 'shoot', 'critique') },
       { label: '비평 · 구성 판정과 할 수 있는 일 찾기', state: shooting ? 'wait' : 'now' },
-      { label: '깊이 고르기', state: 'wait' }]
+      { label: run.candidates?.direct ? '두 시안의 방향 설계' : '깊이 고르기', state: 'wait' }]
     const shown = names.map((n) => run.previews?.screens.find((s) => s.name === n))
     const group: Shot[] = names.map((n, i) => {
       const shots = { ...(shown[i]?.pictures ?? { [String(PC)]: shown[i]?.picture }) }
@@ -379,11 +425,11 @@ function ScreensStage({ run, t, working, onAct }: {
       }
       return { title: t(n), shots }
     })
-    return <div className="grid gap-4 @3xl:grid-cols-2">
+    return <div className="grid items-start gap-4 @3xl:grid-cols-[minmax(16rem,1fr)_2fr]">
       <div className={card}><div className={heading}>진단 진행</div><div className="mt-2"><Progress rows={rows} /></div></div>
       <div className={card}><div className={heading}>진단 대상 ({names.length}개)</div>
-        <div className="mt-2 grid grid-cols-2 gap-3">{names.map((n, i) => {
-          const size = run.proposed?.routes.find((r) => r.name === n)?.size
+        <div className="mt-2 grid gap-3 @sm:grid-cols-2 @5xl:grid-cols-3">{names.map((n, i) => {
+          const size = (run.profile ?? run.proposed)?.routes.find((r) => r.name === n)?.size
           const parts = Object.entries(run.diagnosis?.[n] ?? {})
           const total = size ? 1 : 8
           const done = parts.filter(([, p]) => p.done).length
@@ -419,9 +465,10 @@ function ScreensStage({ run, t, working, onAct }: {
  * screen list correctable under a fold, shot again on request. */
 function Pick({ run, proposed, previews, t, working, onConfirm, onShoot }: {
   run: Run; proposed: Profile; previews?: Previews; t: (s: string) => string; working: boolean
-  onConfirm: (p: Profile & { screens: string[] }) => void; onShoot: (p: Profile) => void
+  onConfirm: (p: Profile & { screens: string[]; direct?: boolean }) => void; onShoot: (p: Profile) => void
 }) {
   const [command, setCommand] = useState(proposed.command)
+  const [manual, setManual] = useState(false)
   const [backend, setBackend] = useState(proposed.backend?.command ?? '')
   const [backendReady, setBackendReady] = useState(proposed.backend?.ready ?? '/')
   const [setup, setSetup] = useState(proposed.setup ?? '')
@@ -503,8 +550,12 @@ function Pick({ run, proposed, previews, t, working, onConfirm, onShoot }: {
       {preview ? <span role="status" className="text-faint">{stopped ? '멈춤' : run.live?.phase?.startsWith('preview:repair') ? '실행 설정 보정 중' : '촬영 및 자동 검사 중'} · 미리 선택할 수 있습니다</span>
         : checked && <span className="text-faint">자동 검사 발견 많은 순</span>}
       {!preview && incomplete && !changed && <Btn disabled={working} onClick={() => onShoot(proposed)}>실패한 화면 크기만 다시 검사</Btn>}</div>
-    <div role="group" aria-label="고칠 화면" className="grid gap-4 @2xl:grid-cols-2">
+    <div role="group" aria-label="고칠 화면" className="grid items-start gap-4 @2xl:grid-cols-2 @5xl:grid-cols-3">
       {listed.map((r, i) => {
+        if (rootOf(r, listed) !== r) return null
+        const states = listed.filter(s => s !== r && rootOf(s, listed) === r)
+        const selected = states.filter(s => screens.includes(s.name)).length
+        const failures = states.filter(s => shown(s.name)?.fault).length
         const p = shown(r.name)
         const on = screens.includes(r.name)
         const target = r.size ? PC : width
@@ -534,16 +585,42 @@ function Pick({ run, proposed, previews, t, working, onConfirm, onShoot }: {
           {pending && !stopped && current && <span className="flex items-center gap-2 text-faint"><Spinner />촬영 및 검사 중</span>}
           {p?.findings && (p.findings.length > 0 || (!pending && !p.fault && !previews?.fault && widths.every((w) => p.parts?.[w]?.done && p.pictures?.[w]))) ? <Checked found={p.findings} t={t} />
             : !!p?.errors?.length && <p className="break-words text-[12px] text-wait">{p.errors.map(t).join(' · ')}</p>}
+          {states.length > 0 && <details className="border-t border-border pt-2 text-[13px]">
+            <summary className="cursor-pointer py-1 text-muted-foreground">
+              세부 상태 {states.length}개 · {selected}개 선택
+              {failures > 0 && <span className="ml-2 text-wait">{failures}개 촬영 실패</span>}
+            </summary>
+            {states.length > 1 && <Btn tone="ghost" disabled={working && !preview} onClick={() => {
+              const names = states.map(s => s.name)
+              setPicked(p => selected === names.length ? p.filter(n => !names.includes(n)) : [...new Set([...p, ...names])])
+            }}>{selected === states.length ? '세부 상태 전체 해제' : '세부 상태 전체 선택'}</Btn>}
+            {states.map(s => {
+              const shot = shown(s.name)
+              const size = s.size ? PC : width
+              return <div key={s.name} className="flex flex-wrap items-center gap-2 py-1">
+                <label className="flex min-w-0 flex-1 cursor-pointer items-center gap-2 py-1">
+                  <input type="checkbox" checked={screens.includes(s.name)} disabled={working && !preview}
+                    onChange={() => toggle(s.name)} className="size-4 accent-primary" />{t(s.name)}
+                </label>
+                {shot?.pictures?.[size] && <ShotButton link="캡처 보기" group={group} index={listed.indexOf(s)} width={size} size={s.size} />}
+                {shot?.fault ? <ProblemNote problems={[t(shot.fault)]} className="w-full text-destructive" />
+                  : shot?.findings?.length ? <Checked found={shot.findings} t={t} /> : null}
+              </div>
+            })}
+          </details>}
         </div>
       })}
     </div>
     {!preview && !previews?.fault && <div className={cn(card, 'flex flex-wrap items-center gap-3')}>
       <span className="min-w-0 flex-1 text-muted-foreground">{screens.length
-        ? `${screens.length}개 선택 · ${screens.map(t).join(', ')}` : '고칠 화면을 하나 이상 고른다'}</span>
+        ? `${screens.length}개 선택 · ${manual ? '진단 결과를 보고 방향과 기능을 고릅니다.' : '대표 화면부터 두 시안으로 만듭니다.'}`
+        : '고칠 화면을 하나 이상 고르세요.'}</span>
       {changed ? <span className="text-wait">수정한 설정으로 다시 찍어 주세요.</span>
         : blocked && <span className="text-wait">미완료 화면을 다시 검사하거나 선택에서 빼 주세요.</span>}
+      <label className="flex items-center gap-2"><input type="checkbox" checked={manual} disabled={working}
+        onChange={e => setManual(e.target.checked)} />설계 방향 직접 고르기</label>
       <Btn tone="primary" disabled={working || !formed || !screens.length || changed || blocked}
-        onClick={() => onConfirm({ ...profile, screens })}>선택한 {screens.length}개 진단 →</Btn>
+        onClick={() => onConfirm({ ...profile, screens, direct: !manual })}>{manual ? '진단부터 보기' : '바로 시안 만들기'} →</Btn>
     </div>}
     {!preview && <details open={fixing} onToggle={(e) => setFixing(e.currentTarget.open)} className={card}>
       <summary className="cursor-pointer text-muted-foreground">실행 명령과 앱 초기화, 화면 목록 고치기</summary>
@@ -601,7 +678,7 @@ function Checked({ found, t }: { found: Finding[]; t: (s: string) => string }) {
 
 /** The diagnosis folded: each picked screen's pictures and findings by tier. */
 function Reported({ screens, t }: { screens: Screen[]; t: (s: string) => string }) {
-  return <div className="mt-2 space-y-4">{screens.map((s) => <ScreenReport key={s.path} screen={s} t={t} />)}</div>
+  return <div className="mt-2 space-y-4">{screens.map((s) => <ScreenReport key={s.name} screen={s} t={t} />)}</div>
 }
 
 

@@ -106,7 +106,7 @@ def cancel_run(repo_name: str, rid: str | None) -> None:
     ui_improve.removed(repo, rid)
 
 
-def prepare_run(repo_name: str, spec: dict, frequency: dict[str, str], first_screen: str) -> tuple[Path, dict]:
+def prepare_run(repo_name: str, spec: dict, frequency: dict[str, str], first_screen: str, *, direct=False) -> tuple[Path, dict]:
     """Create a greenfield `ui_improve` run record starting straight at `identity` (`depth: fresh`)."""
 
     repo = repo_path_of(repo_name, spec)
@@ -130,7 +130,8 @@ def prepare_run(repo_name: str, spec: dict, frequency: dict[str, str], first_scr
         "at": {"identity": now},
         "role": role_for(o),
         "screens": [],
-        "candidates": {"screens": [], "depth": "fresh", "identity": "", "items": [], "oneshot": True},
+        "candidates": {"screens": [], "depth": "fresh", "identity": "", "items": [], "oneshot": True,
+                       **({"direct": True} if direct else {})},
         "spent": {"seconds": 0.0, "calls": 0, "tokens": 0, "unknown": False},
     }
     folder = ui_improve.folder_of(repo.name, rid)
@@ -152,10 +153,10 @@ def live_run(repo_name: str, spec: dict) -> dict | None:
     return ui_improve.live(repo, run) if run and run.get("oneshot") else None
 
 
-def start_webapp_board(repo: str, spec: dict, frequency: dict[str, str], first_screen: str):
+def start_webapp_board(repo: str, spec: dict, frequency: dict[str, str], first_screen: str, *, direct=False):
     """Hook for `oneshot_front.submit_board`: save `r2` with a greenfield `ui_run`, return its launcher."""
 
-    repo_path, ui_run = prepare_run(repo, spec, frequency, first_screen)
+    repo_path, ui_run = prepare_run(repo, spec, frequency, first_screen, direct=direct)
     oneshot_spec.saved(repo, oneshot={
         "stage": "r2", "working": None, "stopped": None, "frequency": frequency, "first_screen": first_screen,
         "front": None, "r2": None, "ui_run": ui_run["id"],

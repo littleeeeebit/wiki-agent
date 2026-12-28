@@ -142,6 +142,7 @@ def _preview(w, run):
                     log = ui_scan.app_log()
                     previews.update(kind="bundle", server_log=log,
                                     fault=f"앱이 스크립트 오류로 화면을 띄우지 못했다 — {paths}" + (f"\n\n{log}" if log else ""))
+                    w.note(previews=previews)  # Let the UI report the failure before the browser finishes closing.
                     break
                 previous_scripts = scripts
     except refactor.Stop as exc:
@@ -217,7 +218,7 @@ def previewed(w: ui_improve.Worker, run: dict) -> dict:
             slot = ui_roles.slot_for(w.phase, fault=previews["fault"], attempts=attempts)
             _, role = ui_roles.resolve(run, slot)
             new = ui_improve.asked(w, run, w.phase, prompt, "ui-profile", ui_improve.profile_shape,
-                                    slot=slot, effort=refine_effort(role))
+                                    system=ui_improve.PROFILE_SYSTEM, slot=slot, effort=refine_effort(role))
         except refactor.Stop as exc:
             if exc.reason != "format":
                 raise
@@ -250,7 +251,7 @@ def repreview(rid: str, body: ui_improve.Profile) -> dict:
         if run["state"] != "waiting" or run["phase"] != "confirm":
             raise HTTPException(409, "화면을 고르는 단계에서만 다시 찍는다")
         try:
-            proposed = ui_improve.profile_shape(body.model_dump(exclude={"screens", "screen"}))
+            proposed = ui_improve.profile_shape(body.model_dump(exclude={"screens", "screen", "direct"}))
         except ValueError as exc:
             raise HTTPException(400, str(exc)) from exc
         previous = run.get("previews") or {}
@@ -266,6 +267,7 @@ def repreview(rid: str, body: ui_improve.Profile) -> dict:
 
 class Back(BaseModel):
     to: str   # `confirm`: pick the screens again; `depth`: pick the depth again
+    batch_id: str = ""
 
 
 @ui_improve.router.post("/api/ui/runs/{rid}/back")
@@ -276,7 +278,18 @@ def back(rid: str, body: Back) -> dict:
     with ui_improve._files, ui_improve._lock:
         run = ui_improve.mine(repo, rid)
         c = run.get("candidates") or {}
-        if (repo.name, rid) in ui_improve._workers or run.get("oneshot") or c.get("items"):
+        if (repo.name, rid) in ui_improve._workers:
+            raise HTTPException(409, "지금은 그 단계로 돌아갈 수 없다")
+        if body.to == "edits" and body.batch_id and run["phase"] == "build" and run["state"] == "stopped" and run.get("stopped"):
+            # No result written yet. A captured or partially saved build must resume from its own checkpoint.
+            item = next((i for i in c.get("items", []) if i["state"] == "revise" and i.get("rounds")
+                         and (i.get("request") or {}).get("batch_id") == body.batch_id), None)
+            if not item:
+                raise HTTPException(409, "수정 상태가 바뀌었습니다. 현재 회차를 확인하세요.")
+            last = item["rounds"][-1]
+            item.update(state="done", request=last.get("request"), problems=last.get("problems", []))
+            return ui_improve.update(repo.name, rid, state="done", phase="done", stopped=None, candidates=c)
+        if run.get("oneshot") or c.get("items"):
             raise HTTPException(409, "지금은 그 단계로 돌아갈 수 없다")
         waiting = run["state"] == "waiting"
         proposed = run.get("proposed") or run.get("profile")

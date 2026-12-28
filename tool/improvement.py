@@ -20,6 +20,7 @@ import threading
 import time
 from pathlib import Path, PurePosixPath
 
+from common import retry_permission
 from common.process import background_options, resumed
 from common.paths import RAW
 
@@ -61,7 +62,7 @@ def atomic(path: Path, value: object) -> None:
         stream.write(json.dumps(value, ensure_ascii=False, indent=2, allow_nan=False))
         stream.write("\n")
     try:
-        temporary.replace(path)
+        retry_permission(lambda: temporary.replace(path))
     finally:
         temporary.unlink(missing_ok=True)
 

@@ -66,7 +66,10 @@ FINGERPRINT_JS = r"""() => {
     const r = el.getBoundingClientRect()
     if (!r.width || !r.height || !el.checkVisibility({opacityProperty:true,visibilityProperty:true})) continue
     const key = el.dataset.uiPart || 'search'
+    const flows = el.childElementCount && !el.matches('button,a,input,select,textarea,[role=button],[role=searchbox]') &&
+      el.computedStyleMap?.().get('height')?.value === 'auto'
     parts.set(key, parts.has(key) ? null : {
+      ...(flows ? {content: [el.childElementCount, (el.innerText || '').length]} : {}),
       rect:[r.x,r.y,r.width,r.height].map(Math.round), ...type(getComputedStyle(el))})
   }
   const radius = selector => {
@@ -76,12 +79,10 @@ FINGERPRINT_JS = r"""() => {
   const explicitHeader = visible('[data-ui-shell="header"]')
   const explicitNav = visible('[data-ui-shell="nav"]')
   const header = explicitHeader || visible('header')
-  const bottom = visible('[data-ui-shell="bottom-nav"]') || (innerWidth < 768 && !explicitNav && !explicitHeader
-    ? visible('nav,[role="navigation"]', r => r.top > innerHeight * .65 && r.top < innerHeight) : null)
-  const nav = bottom || explicitNav || explicitHeader || visible('nav,aside,[role="navigation"]') || header
+  const nav = visible('[data-ui-shell="bottom-nav"]') || explicitNav || explicitHeader ||
+    (innerWidth < 768 && visible('nav,[role="navigation"]', r => r.top > innerHeight * .65 && r.top < innerHeight)) ||
+    visible('nav,aside,[role="navigation"]') || header
   const rect = nav?.getBoundingClientRect()
-  const layout = !rect ? 'none' : bottom ? 'bottom-bar'
-    : rect.width < innerWidth * .45 && rect.height > innerHeight * .45 ? 'left-sidebar' : 'top-bar'
   const items = nav ? Array.from(nav.querySelectorAll('a,button,[role="tab"],[role="menuitem"]'))
     .filter(el => el.checkVisibility({opacityProperty:true,visibilityProperty:true}))
     .map(el => (el.innerText || el.ariaLabel || '').trim().replace(/\s+/g,' ').toLowerCase()).filter(Boolean) : []
@@ -93,22 +94,56 @@ FINGERPRINT_JS = r"""() => {
     heading: heading && type(getComputedStyle(heading)),
     parts: Object.fromEntries([...parts].filter(([,v]) => v)),
     button_radius: radius('button,[role="button"]'), card_radius: radius('.card,.panel,article,[class*="card"],[class*="panel"]'),
-    shell: {nav_layout: layout, has_header: !!header, has_bottom_nav: layout === 'bottom-bar', nav_items:items}
+    viewport: [innerWidth, innerHeight],
+    shell: {nav_rect: rect ? [rect.x, rect.y, rect.width, rect.height] : null, has_header: !!header, nav_items:items}
   }
 }"""
 
 
+def _navigation(shell, rect, viewport):
+    # A single landmark can sit at the top on desktop and dock at the bottom on phones.
+    layout = "none"
+    if rect:
+        _, y, w, h = rect
+        width, height = viewport
+        layout = ("bottom-bar" if height * .65 < y < height else
+                  "left-sidebar" if w < width * .45 and h > height * .45 else "top-bar")
+    return dict(shell, nav_rect=rect, nav_layout=layout, has_bottom_nav=layout == "bottom-bar")
+
+
 def fingerprint(page, html: str) -> dict:
-    return page.evaluate(FINGERPRINT_JS)
+    result = page.evaluate(FINGERPRINT_JS)
+    result["shell"] = _navigation(result["shell"], result["shell"]["nav_rect"], result.pop("viewport"))
+    return result
+
+
+def fingerprints(screen, view):
+    """Older captures trusted the bottom-nav marker. Use the same render's boxes when unambiguous."""
+    from . import ui_actions, ui_improve
+
+    result = dict(view.get("fingerprint") or {})
+    for width, fp in result.items():
+        shell = fp.get("shell") or {}
+        shot = view.get("shots", {}).get(width)
+        if shot and shell.get("has_bottom_nav") and "nav_rect" not in shell:
+            rects = [r[:4] for r in ui_actions.box_rows(Path(shot))
+                     if ui_actions.box_attributes(r).get("data-ui-shell") == "bottom-nav"]
+            if len(rects) == 1:
+                result[width] = dict(fp, shell=_navigation(shell, rects[0], ui_improve.viewport(screen, int(width))))
+    return result
 
 
 class _Contract(HTMLParser):
-    def __init__(self, html):
+    def __init__(self, html, *, track=None, inner=False):
         super().__init__()
         self.html = html
         self.offsets = [0, *(m.end() for m in re.finditer("\n", html))]
         self.opened = {}
         self.parts = {}
+        self.features = Counter()
+        self.track = track
+        self.inner = inner
+        self.spans = {}
         self.feed(html)
 
     def position(self):
@@ -117,6 +152,8 @@ class _Contract(HTMLParser):
 
     def handle_starttag(self, tag, attrs):
         attrs = dict(attrs)
+        if feature := attrs.get("data-feature"):
+            self.features[feature] += 1
         key = attrs.get("id") if tag == "style" else None
         if key not in ("ui-design-tokens", "ui-shell-styles"):
             marker = attrs.get("data-ui-shell")
@@ -125,13 +162,32 @@ class _Contract(HTMLParser):
             key = marker if marker in ("nav", "header", "bottom-nav") else None
             if not key and tag in ("header", "nav", "aside"):
                 key = "legacy-" + tag
-        self.opened.setdefault(tag, []).append((key, self.position()))
+        start = self.position()
+        content = start + len(self.get_starttag_text()) if tag == self.track else None
+        if content is not None and not self.inner:
+            self.spans[start] = content
+        self.opened.setdefault(tag, []).append((key, start, content))
 
     def handle_endtag(self, tag):
         if self.opened.get(tag):
-            key, start = self.opened[tag].pop()
+            key, start, content = self.opened[tag].pop()
+            if tag == self.track:
+                if self.inner:
+                    self.spans[content] = self.position()
+                else:
+                    self.spans[start] = self.html.find(">", self.position()) + 1
             if key:
                 self.parts.setdefault(key, self.html[start:self.html.find(">", self.position()) + 1])
+
+
+def feature_counts(html):
+    return _Contract(html).features
+
+
+def element_sources(html, tag, limit, *, inner=False):
+    """Use source offsets, not outerHTML, which rewrites quotes, whitespace and SVG."""
+    spans = _Contract(html, track=tag, inner=inner).spans
+    return [html[start:end] for start, end in spans.items() if 0 < end - start <= limit]
 
 
 def extract_system_contract(html: str) -> dict:
@@ -211,25 +267,37 @@ def _mode_menus(modes, at):
             for width, labels in widths.items() if (width, labels) in best}
 
 
-def _compare_states(screens, views, anchor, at, issues):
-    def issue(kind, left, right):
-        issues.append(dict(screen=name, width=width, severity="critical", kind=kind, detail=f"{left} → {right}"))
+def part_changes(expected, actual):
+    for part in sorted(expected.keys() & actual.keys()):
+        left, right = expected[part], actual[part]
+        # An auto-height region may grow with its rows. Its origin, width and type still have to match.
+        reflow = "content" in left and "content" in right and left["content"] != right["content"]
+        size = 3 if reflow else 4
+        if any(abs(x - y) > 8 for x, y in zip(left["rect"][:size], right["rect"][:size])):
+            yield part, "state_layout", right["rect"], left["rect"]
+        for key in ("font_size", "weight", "line_height"):
+            if left.get(key) != right.get(key):
+                yield part, "state_type", f"{key} {right.get(key)}", left.get(key)
 
+
+def _compare_states(screens, views, anchor, at, issues):
     for screen in screens:
         name, base = screen["name"], screen.get("state_of")
         if not base or base not in views:
             continue
         if name == anchor:
             name, base = base, name
+        view = views.get(name, {})
+        same_pair = view.get("reviewed_parent") and view["reviewed_parent"] == views.get(base, {}).get("reviewed")
         for width in (1920, 375):
             expected, actual = (at(n, width).get("parts", {}) for n in (base, name))
-            for part in sorted(expected.keys() & actual.keys()):
-                left, right = expected[part], actual[part]
-                if any(abs(x - y) > 8 for x, y in zip(left["rect"], right["rect"])):
-                    issue("state_layout", f"{part} {right['rect']}", f"{base} {left['rect']}")
-                for key in ("font_size", "weight", "line_height"):
-                    if left.get(key) != right.get(key):
-                        issue("state_type", f"{part} {key} {right.get(key)}", f"{base} {left.get(key)}")
+            review = view.get("visual", {}).get(str(width), {})
+            # A moved control needs an explicit reason from the paired review of these exact renders.
+            for part, kind, value, ref in part_changes(expected, actual):
+                reason = review.get("role_changes", {}).get(part) if same_pair else None
+                detail = f"{part} {value} → {base} {ref}"
+                issues.append(dict(screen=name, width=width, kind=kind, severity="warning" if reason else "critical",
+                                   detail=f"{detail} · {reason}" if reason else detail))
 
 
 def _compare_shell(reference, rendered, width, menu, issue):
@@ -271,13 +339,17 @@ def audit(screens: list[dict], views: dict[str, dict], anchor_screen: str | None
     anchor = anchor_screen or next(iter(checked), "")
     shell_anchor = anchor if anchor in regular else next(iter(regular), "")
     issues = []
+    profiles = {s["name"]: s for s in screens}
+    measured = {name: fingerprints(profiles.get(name, {}), view) for name, view in views.items()}
+    if reference_view is not None:
+        original = fingerprints(profiles.get(anchor, {}), reference_view)
 
     def at(name, width):
-        return views.get(name, {}).get("fingerprint", {}).get(str(width), {})
+        return measured.get(name, {}).get(str(width), {})
 
     def reference(name, width):
         if reference_view is not None and name == anchor:
-            return reference_view["fingerprint"][str(width)]
+            return original[str(width)]
         return at(name, width)
 
     def issue(kind, left, right, severity="critical"):

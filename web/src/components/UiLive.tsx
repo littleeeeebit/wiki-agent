@@ -14,7 +14,7 @@ const MOVES: Record<string, string> = { quieter: '차분하게', bolder: '과감
 // `tool/main/ui_variants.py`: the element picked on the running screen, and its variants once made; `count` 3 or
 // more: `selector` finds the whole run of like elements it sits in.
 export type Element = { tag: string; selector: string; text: string; html: string; count?: number }
-export type Variants = { element: Element; move: string; text: string; shown: number | null
+export type Variants = { element: Element; move: string; text: string; shown: number | null; screen?: string
   items: { k: number; commit?: string; mockup?: string; summary: string; label?: string }[] }
 
 /** The running screen beside before: right-click an element in it for three variants of it, or to put it in the
@@ -70,26 +70,26 @@ export function LiveView({ live, width, size, before, variants, making, working,
   </div>
 }
 
-export function Frame({ url, width, height, frame, name, sandbox = 'allow-scripts allow-same-origin allow-forms' }: {
-  name?: string
+export function Frame({ url, width, height, frame, name, sandbox = 'allow-scripts allow-same-origin allow-forms', fluid, title }: {
+  name?: string; fluid?: boolean; title?: string
   url: string; width: number; height: number; frame: RefObject<HTMLIFrameElement | null>; sandbox?: string
 }) {
   const box = useRef<HTMLDivElement>(null)
   const [scale, setScale] = useState(0)
   useEffect(() => {
     const el = box.current
-    if (!el) return
+    if (!el || fluid) return
     const seen = new ResizeObserver(() => setScale(el.clientWidth / width))
     seen.observe(el)
     return () => seen.disconnect()
-  }, [width])
+  }, [width, fluid])
   return <figure className="m-0">
     <div ref={box} className="relative overflow-hidden rounded-md border border-border bg-background"
-      style={{ aspectRatio: `${width} / ${height}` }}>
+      style={fluid ? { height: 'var(--preview-height)' } : { aspectRatio: `${width} / ${height}` }}>
       {/* Another origin, so its scripts never reach this page; the sandbox also keeps it from navigating it. */}
-      <iframe ref={frame} name={name} src={url} title={`실시간 화면 · ${width}px`} sandbox={sandbox}
+      <iframe ref={frame} name={name} src={url} title={title ?? `실시간 화면 · ${width}px`} sandbox={sandbox}
         className="absolute left-0 top-0 border-0"
-        style={{ width, height, transform: `scale(${scale})`, transformOrigin: '0 0' }} />
+        style={fluid ? { width: '100%', height: '100%' } : { width, height, transform: `scale(${scale})`, transformOrigin: '0 0' }} />
     </div>
   </figure>
 }

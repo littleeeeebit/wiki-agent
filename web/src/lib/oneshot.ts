@@ -402,7 +402,7 @@ export type SpecView = SpecSummary & {
   needs?: Need[]; secrets_kept?: string[]
   measure_secrets?: { head: string; inputs: MeasureInput[] }
   // Several kinds: `kinds` is set, and `first_screen` holds one line for each kind.
-  board?: { features: Feature[]; first_screen: string | Record<string, string> | null; frequency: Record<string, Freq>
+  board?: { interactive?: boolean; features: Feature[]; first_screen: string | Record<string, string> | null; frequency: Record<string, Freq>
             kinds?: { id: string; name: string }[] }
   front_sheet?: string; front_items?: string[]; front_brief?: Brief
   ui_run?: UiRun | null
@@ -545,8 +545,8 @@ export const api = {
     post(`${base(repo)}/design-review`, { key, keep }).then(answer),
   // A stopped run's models (plan 21a): the next turn of each changed role starts from the server's handoff.
   switchModels: (repo: string, models: Models) => post(`${base(repo)}/models`, models).then(answer),
-  board: (repo: string, frequency: Record<string, Freq>, first_screen: string | Record<string, string>) =>
-    post(`${base(repo)}/board`, { frequency, first_screen }).then(answer),
+  board: (repo: string, frequency: Record<string, Freq>, first_screen: string | Record<string, string>, direct?: boolean) =>
+    post(`${base(repo)}/board`, { frequency, first_screen, ...(direct && { direct }) }).then(answer),
   uiReopenBoard: (repo: string, rid: string) => post(`${base(repo)}/ui/reopen-board`, { rid }).then(answer),
   uiAdopt: (repo: string, rid: string, cid: number) => post(`${base(repo)}/ui/adopt`, { rid, cid }).then(answer),
   decide: (repo: string, gate: string, body: object) => post(`${base(repo)}/${gate}`, body, 'POST', repo).then(answer),

@@ -5,9 +5,16 @@ The host supplies captures, measures the HTML and presents the palette with
 each candidate. Stay within the tools provided for this turn.
 
 1. First visit. Identify who arrives, what they want to do first and the
-   visible result. Make that first move unmistakable without a tutorial.
+   visible result in the captured state. Make that first move unmistakable.
+   If a prerequisite blocks the task, lead with a real way to resolve it or
+   a useful action that works now. Keep the blocked path secondary and make
+   its limitation clear before the click. Never invent a way around it.
    Preserve a clear return path. Keep a reader or a transparent layer focused
    on its content. Give related states the same landmarks and reading order.
+   On an entry screen, cover the peripheral navigation. A newcomer should
+   still recognize the task, the control that starts it and its likely
+   result. If the destinations themselves are the task, make the choices
+   the main content and give each one a single visible home.
 2. Composition. Start with real content at its actual lengths. Establish
    a focal point, common edges, a spacing rhythm and a deliberate silhouette
    at each width. Group with proximity. Reserve borders, shadows and filled
@@ -42,3 +49,7 @@ each candidate. Stay within the tools provided for this turn.
    Keep useful whitespace. Fix a sparse composition through scale, proportion
    and placement of real content. Never add invented data, tools or panels to
    satisfy a density check. Preserve the distinctive details during repairs.
+   Cover repeated samples and blank or placeholder media. Check that the
+   remaining composition still works. An enlarged frame around unchanged
+   content cannot solve a weak focal point. Exercise the first action, open
+   its detail view and return. Keep the result understandable at each step.

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import sys
 import threading
+from collections import Counter, defaultdict
 from pathlib import Path
 
 from . import refactor, runtime, ui_roles
@@ -21,6 +22,22 @@ class Worker(refactor.Worker):
         super().__init__(repo, run)
         self._children: list[Worker] = []
         self._child_lock = threading.RLock()
+        self.by_phase = defaultdict(Counter)
+
+    def charge(self, tokens, usage):
+        super().charge(tokens, usage)
+        cost = self.by_phase[self.phase or "other"]
+        cost["calls"] += 1
+        if type(tokens.get("in")) is int and type(tokens.get("out")) is int:
+            cost.update(input=tokens["in"], output=tokens["out"])
+            cached = tokens.get("cache_read")
+            if type(cached) is int and cached >= 0:
+                cost["cache_read"] += cached
+                # Codex includes cached reads in input. Other providers can report them separately.
+                if self.active and getattr(self.active.chat, "is_codex", False) and cached <= tokens["in"]:
+                    cost["inclusive"] += 1
+        if parent := getattr(self, "_parent", None):
+            parent.absorb(self)
 
     def child(self, run: dict) -> Worker:
         with self._child_lock:
@@ -49,10 +66,22 @@ class Worker(refactor.Worker):
                     self.by_role[slot][key] += counts[key]
                     counts[key] = 0
             self.unknown |= child.unknown
+            for phase, cost in child.by_phase.items():
+                self.by_phase[phase].update(cost)
+            child.by_phase.clear()
 
     def spent(self) -> dict:
         with self._child_lock:
-            return {**super().spent(), "by_role": ui_roles.totals(self.base.get("by_role", {}), self.by_role)}
+            phases = dict(self.base.get("by_phase", {}))
+            cached = self.base.get("cache_read", 0)
+            for phase, cost in self.by_phase.items():
+                total = Counter(phases.get(phase, {}))
+                total.update(cost)
+                phases[phase] = dict(total)
+                cached += cost["cache_read"]
+            return {**super().spent(), "by_role": ui_roles.totals(self.base.get("by_role", {}), self.by_role),
+                    **({"by_phase": phases} if phases else {}),
+                    **({"cache_read": cached} if cached else {})}
 
     def live(self) -> dict | None:
         with self._child_lock:

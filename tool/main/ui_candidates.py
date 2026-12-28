@@ -85,11 +85,23 @@ def candidate_shape(value, count: int, marks: dict | None = None) -> dict:
 
 # -- The texts -----------------------------------------------------------------
 
-def screens_of(run: dict) -> list[dict]:
+def screens_of(run: dict, item: dict | None = None) -> list[dict]:
     """The screens picked to improve, as shot, in the order picked: every candidate changes them all."""
 
     shot = {s["name"]: s for s in ui_consistency.screen_roles(run["screens"])}
-    return [shot[n] for n in ui_improve.picked(run) if n in shot]
+    screens = [shot[n] for n in ui_improve.picked(run) if n in shot]
+    if moves := (item or {}).get("action_destinations"):
+        assigned = {s["name"]: [] for s in screens}
+        for s in screens:
+            name = s["name"]
+            for action in ui_actions.of(s):
+                dest = moves.get(str(action["id"]))
+                if dest in assigned and dest != name:
+                    assigned[dest].append(dict(action, moved_from=name))
+                else:
+                    assigned[name].append(action)
+        return [dict(s, composition=dict(s.get("composition") or {}, actions=assigned[s["name"]])) for s in screens]
+    return screens
 
 
 def views(item: dict, screens: list[dict]) -> dict:
@@ -110,19 +122,23 @@ def seen(screens: list[dict]) -> tuple[Path, ...]:
     return images
 
 
-def numbered(screens: list[dict]) -> str:
+def numbered(screens: list[dict], targets: list[dict] | None = None) -> str:
     """Every picked screen's findings, numbered as one list: a candidate answers them by these numbers."""
 
-    many = len(screens) > 1
+    many = len(screens if targets is None else targets) > 1
     return "\n".join(f"{n}. " + (f"[{s['name']}] " if many else "") + f"[{f['tier']}] {f['what']}"
                      + (f" — fix: {f['fix']}" if f.get("fix") else "")
-                     for n, (s, f) in enumerate(((s, f) for s in screens for f in s["findings"]), 1)) or "(none)"
+                     for n, (s, f) in enumerate(((s, f) for s in screens for f in s["findings"]), 1)
+                     if targets is None or s in targets) or "(none)"
 
 
 def actions_listed(screens: list[dict]) -> str:
-    many = len(screens) > 1
-    return "\n".join(f"{a['id']}. " + (f"[{s['name']}] " if many else "") + a["do"] + " — " + ", ".join(a.get("keys", []))
-                     for s in screens for a in ui_actions.of(s)) or "(none)"
+    lines = []
+    for screen in screens:
+        if actions := ui_actions.of(screen):
+            lines.append(f"[{screen['name']}]")
+            lines.extend(f"{a['id']}. {a['do']} — " + ", ".join(a.get("keys", [])) for a in actions)
+    return "\n".join(lines) or "(none)"
 
 
 def where(screens: list[dict], *, selected: bool = False) -> str:
@@ -156,9 +172,27 @@ def theme_contract(screens, depth):
             "instead of @media (prefers-color-scheme) so headless captures keep the default.\n\n")
 
 
-def concept_text(screens: list[dict], depth: str, marked: bool = False) -> str:
-    limits = ", ".join(f"`{key}` {limit}" for key, limit in concept_limits(len(screens)).items()
+def concept_text(screens: list[dict], depth: str, marked: bool = False, *, preview=None) -> str:
+    limits = ", ".join(f"`{key}` {limit}" for key, limit in concept_limits(len(preview or screens)).items()
                        if depth != "polish" or key not in DEEP_FIELDS)
+    if preview:
+        # Detailed fixes go to the builder. Direct runs never show the manual mark explanations.
+        findings = "\n".join(f"[{s['name']}] " + " · ".join(dict.fromkeys(
+            f.get("label") or f.get("rule") or f["what"] for f in s["findings"])) for s in screens if s["findings"]) or "(none)"
+        source = (f"Plan {where(screens, selected=True)}. Use the supplied diagnosis and action inventory.\n"
+                  f"Representative captures only: {where(preview)}. "
+                  "Describe the overall direction and these representative layouts once. The other screens and "
+                  "their states inherit them. Still provide one purpose for every screen and account for every action. "
+                  "Preserve every distinct function. Consolidate redundant shortcuts to the same action. "
+                  "Define an art direction, not fixed coordinates. The builder should size the main visual to the "
+                  "task at each viewport. Never demote the only useful action to a peripheral tab. ")
+        marks = ', "marks": {"<number>": "keep | hide", one per action}}. Omit explanations for marks. '
+    else:
+        findings = numbered(screens)
+        source = f"Read {where(screens)}, and the source in this worktree. "
+        marks = (', "marks": {"<number>": "keep | hide | drop", one per action}, '
+                 '"mark_reasons": {"<number>": "brief reason"}}. Reasons are optional, only for hide or drop, '
+                 'at most 100 characters each. ')
     axes = "" if depth == "polish" else (
         "1. Craft-Native Evolution: perfect the native interaction with clear spatial hierarchy, controlled "
         "density and less noise. 2. Cross-Domain Structural Transfer: find an unrelated field solving the same "
@@ -167,7 +201,7 @@ def concept_text(screens: list[dict], depth: str, marked: bool = False) -> str:
         "Give BOTH concepts a specific visual signature worth choosing: art direction, expressive type, "
         "palette, icon construction and a distinctive content treatment. Explain how it scales down to a "
         "phone and survives in secondary states. A familiar interaction deserves as much finish as a bold one.\n\n")
-    return (f"Read {where(screens)}, and the source in this worktree. Depth `{depth}`: {DEPTHS[depth]}.\n\n"
+    return (source + f"Depth `{depth}`: {DEPTHS[depth]}.\n\n"
             + theme_contract(screens, depth)
             + "First, for each screen, its purpose: one line of who comes to it and what for. Then `hold`: what the "
             "depth holds, with its values — at `polish` the look (the palette, the type scale, the components), at "
@@ -180,41 +214,43 @@ def concept_text(screens: list[dict], depth: str, marked: bool = False) -> str:
                "answer to the purpose: what the screen leads with, how it is grouped and cut, what folds away "
                "behind a tap — never two colourings or spacings of the same layout. Each changes hierarchy, layout, "
                "type, density and grouping together, within the hold. ")
-            + "Each states its PC layout and its phone layout on their own, by the PC and phone guides in your "
+            + "Describe the first visit and the core workflow separately. Specify the single visible action "
+            "that starts each task, what changes when pressed, and the visual detail that carries the composition "
+            "even when records are sparse or their media repeat. Keep the strongest details from the original. "
+            "Each states its PC layout and its phone layout on their own, by the PC and phone guides in your "
             "instructions, never one scaled down to the other.\n\n"
             "Before choosing concepts, infer the interaction archetype (such as dense triage or progressive "
-            "comparison). Search by interaction mechanism, layout grammar, typography and visual craft, avoiding "
-            "industry and tech stack keywords.\n\n" + axes +
+            "comparison). Consider interaction mechanism, layout grammar, typography and visual craft.\n\n" + axes +
             "Anti-cliché: reject the default reflex (code host, chat bubbles, generic document template) unless "
             "a specific mechanism beats the cross-domain alternative.\n\n"
+            + ("Work from first principles. Do not browse. Return empty references arrays.\n\n" if preview else
             "Look for excellent public product tours, feature showcases, interactive demos, design systems, "
             "component showcases, curated galleries, full-screen case studies, apps or publications. Check "
             "access and composition with WebFetch. Exclude login and consent walls, empty inputs, simple "
             "playgrounds and dated bare API docs. The server captures PC and phone screenshots for visual review. "
             "Describe the structure to borrow, never branding or text. References: 0 to 2 items (empty [] allowed "
-            'when principle-driven). Return "references": [] unless both craft and structural fit are strong.\n\n'
-            "The critic's verdict on each screen's composition:\n\n" + verdicts(screens)
-            + "\n\nThe diagnosis's findings:\n\n" + numbered(screens)
+            'when principle-driven). Return "references": [] unless both craft and structural fit are strong.\n\n')
+            + "The critic's verdict on each screen's composition:\n\n" + verdicts(screens)
+            + "\n\nThe diagnosis's findings:\n\n" + findings
             + ("\n\nWhat a person can do on these screens, by number:\n\n" + actions_listed(screens)
                + "\n\nCompare keys across states. Reuse one entry point per intent and target. Distinguish "
-               "different objects and recovery paths. Mark redundant shortcuts hide or drop if the task remains "
-               "available. Mark each by the purpose, for every candidate alike: `keep` stays on the page, `hide` may fold "
-               "behind a tap, `drop` may go"
-               + (" — at `polish` keep what the screen offers now unless it plainly serves no one. "
-                  if depth == "polish" else " — what the purpose needs is `keep`, what few use is `hide` or `drop`. ")
+               "different objects and recovery paths. Mark each for every candidate alike: `keep` stays on the page, "
+               "`hide` may fold behind a tap. "
+               + ("Choose only keep or hide. Allow blocked actions to fold when a useful alternative exists. "
+                  "Keep every function reachable. " if preview else
+                  "`drop` may go — at `polish` keep what the screen offers now unless it plainly serves no one. "
+                  if depth == "polish" else "Use `keep` for what the purpose needs and `hide` or `drop` for what few use. ")
                if marked else "")
             + '\n\nEnd with a fenced block labelled `ui-concepts`: {"purposes": [{"screen": "<name>", "purpose": '
             '"..."}, one per screen], "hold": "...", "label": "...", "concepts": [{"name": "a short name", "label": '
             '"...", "line": "the idea in one or two sentences", "pc": "the PC layout", "phone": "the phone layout", '
             + ("" if depth == "polish" else '"interaction_archetype": "...", "analogy_domain": "...", '
                '"structural_transfer": "...", ')
-            + '"references": [{"url": "https://...", "take": "..."}]}, ' + f"exactly {CONCEPTS}]"
-            + (', "marks": {"<number>": "keep | hide | drop", one per action}, '
-               '"mark_reasons": {"<number>": "brief reason"}}. Reasons are optional, only for hide or drop, '
-               'at most 100 characters each. ' if marked else "}. ")
+            + ('"references": []}, ' if preview else '"references": [{"url": "https://...", "take": "..."}]}, ')
+            + f"exactly {CONCEPTS}]" + (marks if marked else "}. ")
             + ui_improve.LABELLED + f"\nMaximum characters per string, including spaces: {limits}. "
             "These are totals across all selected screens for each layout and hold. State shared rules once, "
-            "then only the differences per screen. Keep well below the limits. Check both concepts before returning.\n")
+            "then only the differences. Keep well below the limits. Check both concepts before returning.\n")
 
 
 def took(item: dict) -> str:
@@ -229,6 +265,8 @@ def aim(item: dict, attached: bool = False) -> str:
 
     direction = (item.get("studio") or {}).get("direction")
     locked = f"Locked visual direction: {direction}\n" if direction else ""
+    if locked and item.get("mockups") and item.get("state") == "revise":
+        return locked
     if c := item.get("concept"):
         idea = (f"{locked}Concept \"{c['name']}\": {c['line']}\nPC layout: {c['pc']}\nPhone layout: {c['phone']}\n"
                 + "".join(f"{key.replace('_', ' ').capitalize()}: {c[key]}\n"
@@ -304,20 +342,26 @@ def revise_text(run: dict, screens: list[dict], item: dict, kept: dict) -> str:
                      + f" at {p['width']}px, {round(p['x'] * 100)}% across and "
                      f"{round(p['y'] * 100)}% down: {p['note'] or '(no note; see the request)'}"
                      for n, p in enumerate(request["pins"], 1))
-    intro = (f"Revise candidate {item['id']} of {where(screens, selected=True)} (greenfield oneshot design built from scratch).\n\n"
-             if run.get("oneshot") else
-             f"Revise candidate {item['id']} of {where(screens, selected=True)}. This worktree holds it as it stands; the before "
-             "picture is the screen before any candidate.\n\n")
+    intro = f"Revise candidate {item['id']} of {where(screens, selected=True)}. "
+    identity = c["identity"]
+    if item.get("mockups"):
+        names = {s["name"] for s in screens}
+        purposes = [p for p in c.get("purposes", []) if p["screen"] in names]
+        if len(purposes) == len(names) and "hold" in c:
+            identity = identity_of(purposes, c["hold"])
+    else:
+        intro += "This worktree holds the current candidate. Before pictures show the original app. "
     oneshot_extra = ""
     if meta := run.get("oneshot"):
         oneshot_extra = "\n\n" + "\n\n".join(oneshot_ui_text.studio_context(meta, s) for s in screens)
     text = (intro +
-            f"What it keeps: {c['identity']}\n\n{aim(item)}\n\nIts last summary: {item.get('summary', '')}\n\n"
+            f"What it keeps: {identity}\n\n{aim(item)}\n\nIts last summary: {item.get('summary', '')}\n\n"
             "The person's request:\n\n" + (request["text"] or ("(only the part below)" if request.get("take")
-                                                              else "(only the pins)"))
+                                                              else "(use the selections and notes below)"))
             + ("\n\nTheir pins, numbered as drawn on the attached pictures:\n\n" + pins if pins else "")
             + ui_refine.targeted(request) + ui_refine.taken(request)
-            + ("" if item.get("mockups") and not request.get("take") and not request.get("deep") else
+            + ('\nNo numbered findings supplied. Return "answers": [].' if item.get("mockups") and (not request.get("take") or request["take"].get("element"))
+               and not request.get("deep") else
                "\n\nThe diagnosis's findings, numbered:\n\n" + numbered(screens_of(run) if item.get("mockups") else screens))
             + oneshot_extra
             + "\n\n" + held_each(kept, run, screens) + "\n\nChange the source in this worktree to do what they asked. "
@@ -368,12 +412,14 @@ def referenced(w: ui_improve.Worker, concepts: list[dict], folder: Path) -> list
 
 
 def identified(w: ui_improve.Worker, run: dict) -> dict:
-    """The purposes, the hold and two concepts with their references shot; the person confirms them (`confirmed`)."""
-
+    """Plan both candidates. Direct runs build immediately, manual runs wait for the owner."""
     c = run["candidates"]
+    direct = bool(c.get("direct"))
+    depth = depth_of(c["depth"])
     if meta := run.get("oneshot"):
         limits = ", ".join(f"`{k}` {v}" for k, v in concept_limits(max(1, min(4, len(meta.get("features") or [])))).items())
-        prompt = oneshot_ui_text.concept_text(meta, concepts=CONCEPTS, limits=limits, labelled=ui_improve.LABELLED)
+        prompt = oneshot_ui_text.concept_text(meta, concepts=CONCEPTS, limits=limits, labelled=ui_improve.LABELLED,
+                                              direct=direct)
 
         def shape_oneshot(v):
             parsed_screens = oneshot_ui_text.validate_screens(v, meta)
@@ -382,41 +428,48 @@ def identified(w: ui_improve.Worker, run: dict) -> dict:
                                     [s["name"] for s in parsed_screens], actions=None, depth="fresh")
             return {**checked, "screens": parsed_screens}
 
-        value = ui_improve.asked(w, run, "identity", prompt, "ui-concepts", shape_oneshot, (), tools="WebSearch,WebFetch")
-        screens, marks, mark_reasons = oneshot_ui_text.build_screens_and_marks(value["screens"], meta)
+        value = ui_improve.asked(w, run, "identity", prompt, "ui-concepts", shape_oneshot, (),
+                                  tools="" if direct else "WebSearch,WebFetch", isolate=direct)
+        screens, marks, reasons = oneshot_ui_text.build_screens_and_marks(value["screens"], meta)
+        hold = ""
+    else:
+        screens = screens_of(run)
+        kept = json.loads((ui_improve.folder_of(w.repo.name, w.rid) / "kept.json").read_text(encoding="utf-8"))
+        marked = ui_actions.marked(screens, kept)   # a run diagnosed before the actions has none to mark
+        actions = ui_actions.everyone(screens) if marked else None
+        from .ui_mockup_studio import representatives
+        preview = representatives(screens) if direct else None
+        value = ui_improve.asked(w, run, "identity", concept_text(screens, depth, marked, preview=preview), "ui-concepts",
+                                 lambda v: concept_shape(v, [s["name"] for s in screens], actions, depth=depth),
+                                 seen(preview or screens), tools="" if direct else SEARCH, isolate=direct)
+        marks = value["marks"] if marked else None
+        if direct and marks:
+            # Only the manual path lets the owner approve removing a distinct action.
+            marks = {k: "hide" if v == "drop" else v for k, v in marks.items()}
+        reasons = value.get("mark_reasons", {})
+        hold = value["hold"]
+    if direct:
+        concepts = [dict(idea, references=[]) for idea in value["concepts"]]
+    else:
         folder = ui_improve.folder_of(w.repo.name, w.rid) / "references"
         concepts = referenced(w, value["concepts"], folder)
         if w.halt.is_set():
             raise refactor.Stop("cancelled")
-        concepts = ui_references.curate_references(w, run, screens, concepts, folder, "fresh", shoot=referenced)
-        ui_improve.removed(w.repo, w.rid)
-        identity = identity_of(value["purposes"], "")
-        return w.note(screens=screens,
-                      candidates={**c, "screens": [s["name"] for s in screens], "depth": "fresh",
-                                  "identity": identity, "label": value["label"], "items": [],
-                                  "purposes": value["purposes"], "hold": "", "concepts": concepts,
-                                  "marks": marks, "ai_marks": dict(marks), "mark_reasons": mark_reasons},
-                      phase="presets", state="waiting")
-    screens = screens_of(run)
-    depth = depth_of(c["depth"])
-    kept = json.loads((ui_improve.folder_of(w.repo.name, w.rid) / "kept.json").read_text(encoding="utf-8"))
-    marked = ui_actions.marked(screens, kept)   # a run diagnosed before the actions has none to mark
-    actions = ui_actions.everyone(screens) if marked else None
-    value = ui_improve.asked(w, run, "identity", concept_text(screens, depth, marked), "ui-concepts",
-                             lambda v: concept_shape(v, [s["name"] for s in screens], actions, depth=depth),
-                             seen(screens), tools=SEARCH)
-    folder = ui_improve.folder_of(w.repo.name, w.rid) / "references"
-    concepts = referenced(w, value["concepts"], folder)
+        concepts = ui_references.curate_references(w, run, screens, concepts, folder, depth, shoot=referenced)
     if w.halt.is_set():   # a stop during the last page: the run stops rather than waiting at the question
         raise refactor.Stop("cancelled")
-    concepts = ui_references.curate_references(w, run, screens, concepts, folder, depth, shoot=referenced)
     ui_improve.removed(w.repo, w.rid)
-    identity = identity_of(value["purposes"], value["hold"])
-    return w.note(candidates={**c, "depth": depth, "identity": identity, "label": value["label"], "items": [],
-                              "purposes": value["purposes"], "hold": value["hold"], "concepts": concepts,
-                              **({"marks": value["marks"], "ai_marks": dict(value["marks"]),
-                                  "mark_reasons": value.get("mark_reasons", {})} if marked else {})},
-                  phase="presets", state="waiting")
+    group = {**c, "depth": depth, "identity": identity_of(value["purposes"], hold), "label": value["label"],
+             "items": [], "purposes": value["purposes"], "hold": hold, "concepts": concepts}
+    if marks is not None:
+        group.update(marks=marks, ai_marks=dict(marks), mark_reasons=reasons)
+    fields = {}
+    if meta:
+        group["screens"] = [s["name"] for s in screens]
+        fields["screens"] = screens
+    if group.pop("direct", False):
+        return w.note(**fields, candidates=queued_concepts(group, True), phase="build")
+    return w.note(**fields, candidates=group, phase="presets", state="waiting")
 
 
 def identity_of(purposes: list[dict], hold: str) -> str:   # what every builder keeps
@@ -683,8 +736,11 @@ class Revision(BaseModel):
     targets: list[ui_refine.Target] = []   # elements right-clicked on the after picture or the live frame
     take: ui_refine.Take | None = None   # one part of another candidate, brought into this one
     screen: str = ""
-    scope: Literal["current", "all"] = "current"
+    scope: Literal["current", "all", "problems"] = "current"
     deep: bool = False
+    round: int | None = Field(default=None, ge=0)
+    batch_id: str = Field(default="", max_length=64)
+    linked: bool = False
 
 
 def stale(repo: Path, run: dict, item: dict) -> None:
@@ -746,6 +802,7 @@ def start(rid: str, body: Pick) -> dict:
 
 class Depth(BaseModel):
     depth: str
+    direct: bool = False
 
 
 @ui_improve.router.put("/api/ui/runs/{rid}/candidates/depth")
@@ -760,13 +817,20 @@ def deepened(rid: str, body: Depth) -> dict:
         if run["state"] != "waiting" or run["phase"] != "depth":
             raise HTTPException(409, "깊이를 고를 단계가 아니다")
         run = ui_improve.update(repo.name, rid, state="stopped", phase="identity", stopped=None,
-                                candidates={**run["candidates"], "depth": depth})
+                                candidates={**run["candidates"], "depth": depth, "direct": body.direct})
     ui_improve.launch(repo, run)
     return ui_improve.load(repo.name, rid)
 
 
 class Marks(BaseModel):
     marks: dict[str, str] | None = None
+    progressive: bool = False
+
+
+def queued_concepts(group: dict, progressive: bool) -> dict:
+    items = [{"id": n, "preset": "concept", "concept": concept, "brief": concept["line"], "aim": concept["label"],
+              "state": "queued", "repairs": 0, "visual_review": True} for n, concept in enumerate(group["concepts"], 1)]
+    return {**group, "items": items, **({"progressive": True} if progressive else {})}
 
 
 def validated_marks(run: dict, marks: dict) -> dict:
@@ -791,10 +855,8 @@ def confirmed(rid: str, body: Marks | None = None) -> dict:
             raise HTTPException(409, "후보 방향을 확인할 단계가 아니다")
         if body is not None and body.marks is not None:
             c = {**c, "marks": validated_marks(run, body.marks)}
-        items = [{"id": n, "preset": "concept", "concept": concept, "brief": concept["line"], "aim": concept["label"],
-                  "state": "queued", "repairs": 0, "visual_review": True} for n, concept in enumerate(c["concepts"], 1)]
         run = ui_improve.update(repo.name, rid, state="stopped", phase="build", stopped=None,
-                                candidates={**c, "items": items})
+                                candidates=queued_concepts(c, bool(body and body.progressive)))
     ui_improve.launch(repo, run)
     return ui_improve.load(repo.name, rid)
 
@@ -817,6 +879,31 @@ def more(rid: str) -> dict:
     return ui_improve.load(repo.name, rid)
 
 
+class Expand(BaseModel):
+    screen: str | None = None
+    round: int = Field(ge=0)
+
+
+@ui_improve.router.post("/api/ui/runs/{rid}/candidates/{cid}/expand")
+def expand(rid: str, cid: int, body: Expand) -> dict:
+    """Extend the current revision. The original scope stays intact for adoption and history."""
+    from . import ui_mockup_studio
+
+    repo = current_repo()
+    stale(repo, *finished(repo, rid, cid))
+    with ui_improve._files:
+        run, item = finished(repo, rid, cid)
+        if not run["candidates"].get("progressive") or item.get("variants") or not item.get("mockups"):
+            raise HTTPException(409, "현재 시안을 확장할 수 없습니다.")
+        if body.round != len(item.get("rounds", [])) - 1:
+            raise HTTPException(409, "시안이 바뀌었습니다. 최신 회차에서 다시 선택하세요.")
+        ui_mockup_studio.extend(run, item, body.screen)
+        run = ui_improve.update(repo.name, rid, state="stopped", phase="build", stopped=None,
+                                candidates=run["candidates"])
+    ui_improve.launch(repo, run)
+    return ui_improve.load(repo.name, rid)
+
+
 @ui_improve.router.post("/api/ui/runs/{rid}/candidates/{cid}/revise")
 def revise(rid: str, cid: int, body: Revision) -> dict:
     """The person's request on a finished candidate — text, pins on its before or after pictures, or both — as the
@@ -827,18 +914,62 @@ def revise(rid: str, cid: int, body: Revision) -> dict:
     with ui_improve._files:
         run, item = finished(repo, rid, cid)
         c = run["candidates"]
+        if body.round is not None and body.round != len(item.get("rounds", [])) - 1:
+            raise HTTPException(409, "시안이 바뀌었습니다. 최신 회차에서 다시 선택하세요.")
         if item.get("variants"):   # the live worktree stands on one of them, off the branch
             raise HTTPException(409, "변형 하나를 채택하거나 그만둔 뒤에 고친다")
-        if not body.text.strip() and not body.pins and not body.targets and not body.take:
+        if body.batch_id:
+            if (body.round is None or body.scope != "current" or body.pins or body.take or body.deep
+                    or not body.targets or not item.get("mockups") or body.screen != body.targets[0].screen):
+                raise HTTPException(400, "수정 예약은 같은 후보의 한 회차에서 선택한 요소만 보낼 수 있습니다.")
+            for target in body.targets:
+                if target.screen not in item["mockups"]:
+                    raise HTTPException(409, "예약한 화면이 바뀌었습니다. 다시 선택하세요.")
+                if target.whole or not (target.note.strip() or target.take):
+                    raise HTTPException(400, "예약한 요소마다 수정할 내용이나 가져올 부분을 지정하세요.")
+                donor = target.take
+                if donor and (not donor.element or donor.screen != target.screen or donor.round is None):
+                    raise HTTPException(400, "가져올 원본과 수정할 요소는 같은 화면에서 선택하세요.")
+        elif body.linked or any(t.take for t in body.targets):
+            raise HTTPException(400, "연결된 상태와 요소별 원본은 수정 예약에서만 지정할 수 있습니다.")
+        if body.scope == "problems":
+            if body.round is None or body.screen or body.pins or body.targets or body.take or body.text.strip() or body.deep:
+                raise HTTPException(400, "문제 보정은 현재 회차의 검토 결과만 사용합니다.")
+            if not (c.get("progressive") and item.get("studio") and item.get("mockups") and item.get("problems")):
+                raise HTTPException(409, "현재 시안에서 보정할 문제가 없습니다.")
+        elif not body.text.strip() and not body.pins and not body.targets and not body.take:
             raise HTTPException(400, "요청 글을 적거나, 그림에 핀을 찍거나, 요소를 우클릭해라")
         picked = ui_improve.picked(run)
+        if c.get("progressive") and item.get("mockups"):
+            available = item["mockups"]
+            chosen = [body.screen, *(p.screen for p in (*body.targets, *body.pins))]
+            if body.take:
+                chosen.append(body.take.screen)
+            if any(n and n not in available for n in chosen):
+                raise HTTPException(409, "먼저 이 화면을 만들어 주세요.")
+        if body.take and body.take.element and (body.scope != "current" or not body.screen
+                or body.take.screen != body.screen or len(body.targets) != 1 or body.targets[0].screen != body.screen
+                or body.pins or body.targets[0].whole or body.take.element.screen != body.screen
+                or body.round is None or body.take.round is None or not item.get("mockups")):
+            raise HTTPException(400, "부분 교체는 같은 화면의 대상 하나와 원본 하나를 선택하세요.")
         if body.screen and body.screen not in picked or any(p.width not in ui_improve.WIDTHS or p.screen and p.screen not in picked for p in body.pins):
             raise HTTPException(400, "핀과 대상 화면은 고른 화면의 찍은 폭 위에 있어야 한다")
         request = {"text": body.text.strip(), "pins": [{**p.model_dump(), "note": p.note.strip()} for p in body.pins],
                    "targets": ui_refine.targets_of(body.targets, run),
                    "screen": body.screen, "scope": body.scope, "deep": body.deep,
                    **({"take": ui_refine.take_of(body.take, repo, run, cid, screen=body.screen, scope=body.scope)} if body.take else {})}
-        item = {**item, "state": "revise", "from": item.get("commit"), "request": request, "problems": []}
+        if body.batch_id:
+            request["batch_id"] = body.batch_id
+            request["linked"] = body.linked
+            for target, saved in zip(body.targets, request["targets"]):
+                if target.take:
+                    saved["take"] = ui_refine.take_of(target.take, repo, run, cid, screen=target.screen)
+        if body.scope == "problems":
+            from . import ui_mockup_studio
+
+            ui_mockup_studio.extend(run, item, None, repair=True)
+        else:
+            item = {**item, "state": "revise", "from": item.get("commit"), "request": request, "problems": []}
         run = ui_improve.update(repo.name, rid, state="stopped", phase="build", stopped=None, candidates={
             **c, "items": [item if i["id"] == cid else i for i in c["items"]]})
     ui_improve.launch(repo, run)
