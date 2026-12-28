@@ -37,8 +37,9 @@ def _run_inspection(spec, plan, env, hide, window, root):
     repo, halt = spec["repo"], window["halt"]
     data_dir = measure.product.folder(spec) / "data" if "app" in plan else None
     fp, resources, req = _dev_ui_request(spec, plan, env, data_dir)
+    floor = gpu_profile.requires_floor(req, repo, "dev_ui")
     with session(spec, plan, env, hide, root, False, window["base"]) as entry, \
-            gpu_queue.launched("dev_ui", halt, floor=False, request=req) as holder, \
+            gpu_queue.launched("dev_ui", halt, floor=floor, request=req) as holder, \
             gpu_profile.watch(repo, "dev_ui", fp, holder=holder, resources=resources) as prof, \
             measure.product.started(spec, plan, Path(spec["worktree"]), env, halt, root / "serve.log", hide, "dev",
                                     holder=holder, root=root, desktop=measure.episode_desktop, data_dir=data_dir):

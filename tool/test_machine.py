@@ -1,9 +1,12 @@
 """The machine's size line and its load line (plan 15a, "The machine and its load")."""
 
+import ctypes
 import json
 import os
 import shutil
 import time
+from types import SimpleNamespace
+from unittest.mock import Mock
 
 import pytest
 
@@ -79,6 +82,38 @@ def test_wddm_per_pid_bytes_and_ambiguous_or_failed_attribution():
     assert machine._dedicated([item(7, 123, 2)]) is None
     assert machine._dedicated([item(7, 123), item(8, 456, adapter=2)]) is None
     assert machine._dedicated([item(7, 123), item(7, 123)]) is None
+
+
+@pytest.mark.parametrize(("collect", "races", "reads", "success"), [
+    ([0], 1, 2, True), ([1, 0], 2, 3, True), ([OSError(), 0], 0, 1, True),
+    ([1, 1], 0, 0, False), ([0], 3, 3, False),
+])
+def test_wddm_retries_collection_and_resizes_on_process_churn(monkeypatch, collect, races, reads, success):
+    pdh = Mock()
+    pdh.PdhOpenQueryW.return_value = pdh.PdhAddEnglishCounterW.return_value = 0
+    pdh.PdhCollectQueryData.side_effect = collect
+    item = machine._CounterItem("pid_7_luid_0x00000000_0x00000001_phys_0", 0, 2**33)
+    lengths = []
+
+    def read(counter, fmt, size, count, buffer):
+        if buffer is None:
+            assert size._obj.value == 0
+            size._obj.value = (len(lengths) + 1) * ctypes.sizeof(item)
+            return ctypes.c_int32(0x800007D2).value
+        lengths.append(len(buffer))
+        if len(lengths) <= races:
+            size._obj.value = 1  # unusable after a nonzero buffer proved too small
+            return 0x800007D2
+        count._obj.value = 1
+        ctypes.memmove(buffer, ctypes.byref(item), ctypes.sizeof(item))
+        return 0
+
+    pdh.PdhGetFormattedCounterArrayW.side_effect = read
+    monkeypatch.setattr(machine, "os", SimpleNamespace(name="nt"))
+    monkeypatch.setattr(machine.ctypes, "WinDLL", lambda name: pdh, raising=False)
+    assert machine.dedicated_usage() == ({7: 2**33} if success else None)
+    assert lengths == [ctypes.sizeof(item) * n for n in range(1, reads + 1)]
+    assert pdh.PdhOpenQueryW.call_count == pdh.PdhCloseQuery.call_count == len(collect)
 
 
 def test_unavailable_pdh(monkeypatch):

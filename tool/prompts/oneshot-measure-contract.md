@@ -448,7 +448,10 @@ For graphics-only workloads the queue reserves the measured peak including its s
 against free VRAM after reservations. Peaks at or above an adapter's compute floor, explicit VRAM requests,
 compute indicators and prior revocations retain the normal floor. RAM checks remain active. A later run whose owned tree
 exceeds the recorded peak budget or loads a compute runtime records the contract mismatch and downgrades that
-profile back to `unknown` (exclusive).
+profile back to `unknown` (exclusive). One missing counter or module reading prevents a new approval.
+Consecutive misses or an entirely unreadable run also revoke an existing approval. Recovery requires a
+fully observed, bounded run under the normal VRAM floor and exclusive compute slot. The host clears stale
+revocations only after it confirms and saves that run.
 
 ### Pipeline chapters and isolated tests
 

@@ -695,6 +695,145 @@ def test_compute_indicators_and_prior_revocation_always_require_normal_admission
     assert_waits(request=gpu_profile.request({}, "demo", "serve", changed))
 
 
+@pytest.fixture
+def sampled_profile(tmp_path, monkeypatch):
+    state = {"pdh": {}, "modules": ([], False), "ram": 2**30}
+    monkeypatch.setattr(gpu_profile, "ROOT", tmp_path / "profiles")
+    monkeypatch.setattr(gpu_profile, "owned", lambda roots: [{"pid": 7}])
+    monkeypatch.setattr(gpu_profile, "loaded", lambda tree: state["modules"])
+    monkeypatch.setattr(gpu_profile.machine, "resident_ram", lambda pid: state["ram"])
+    monkeypatch.setattr(gpu_profile.machine, "dedicated_usage", lambda: state["pdh"])
+    key = "demo", "measure.core", gpu_profile.fingerprint(command="viewer", head="a")
+    assert gpu_profile.Watch(*key).stop(bounded=True)
+    return key, state
+
+
+@pytest.mark.parametrize(("source", "missing"), [("pdh", None), ("modules", ([], True))])
+def test_one_miss_preserves_approval_but_consecutive_misses_revoke(sampled_profile, source, missing):
+    key, state = sampled_profile
+    holder = Mock(request=gpu_profile.request({}, *key))
+    watch = gpu_profile.Watch(*key, holder=holder)
+    good = state[source]
+    for _ in range(103):
+        watch._sample()
+    state[source] = missing
+    watch._sample()
+    state[source] = good
+    watch._sample()
+    assert gpu_profile.verified(*key) and not watch.downgraded
+    state[source] = missing
+    watch._sample()
+    assert gpu_profile.verified(*key)
+    watch._sample()
+    holder.require_exclusive.assert_called_once_with()
+    assert not gpu_profile.verified(*key)
+    reason = json.loads((gpu_profile.ROOT / gpu_profile.MISMATCHES).read_text(encoding="utf-8"))["reason"]
+    assert ("GPU memory" if source == "pdh" else "module list") in reason
+
+
+@pytest.mark.parametrize("readings", [(None, None), ({}, None, {})])
+def test_unreadable_ticks_never_create_a_new_approval(sampled_profile, readings):
+    key, state = sampled_profile
+    cold = "cold", *key[1:]
+    watch = gpu_profile.Watch(*cold)
+    for reading in readings:
+        state["pdh"] = reading
+        watch._sample()
+    assert watch.stop(bounded=True) is None and not gpu_profile.verified(*cold)
+
+
+def test_unreadable_modules_cannot_hide_a_cuda_child(monkeypatch):
+    monkeypatch.setattr(gpu_profile, "cuda_environment", lambda exe: True)
+    monkeypatch.setattr(gpu_profile, "modules", lambda pid: None)
+    monkeypatch.setattr(native_process, "identity", lambda pid: None)
+    found, _ = gpu_profile.loaded([{"pid": 7, "exe": "python.exe"}])
+    assert found == ["child Python CUDA environment (python.exe)"]
+
+
+@pytest.mark.parametrize(("changes", "reason"), [
+    ({"pdh": None, "modules": (["DirectML.dll"], False)}, "DirectML.dll"),
+    ({"pdh": None, "ram": 3 * 2**30}, "GiB RAM"),
+    ({"pdh": {7: 2**20}, "modules": ([], True)}, "GiB GPU memory"),
+])
+def test_missed_read_never_delays_a_real_violation(sampled_profile, changes, reason):
+    key, state = sampled_profile
+    holder = Mock(request=gpu_profile.request({}, *key))
+    state.update(changes)
+    gpu_profile.Watch(*key, holder=holder)._sample()
+    holder.require_exclusive.assert_called_once_with()
+    assert reason in gpu_profile.load(*key)["mismatch"]["reason"]
+
+
+@pytest.mark.parametrize("command", ["viewer", "rebuilt"])
+def test_clean_exclusive_run_recovers_only_after_confirmation_and_publication(queue, tmp_path, sampled_profile, command):
+    old, _ = sampled_profile
+    gpu_profile.mismatch(*old, "GPU memory of the owned process tree could not be read")
+    key = *old[:2], gpu_profile.fingerprint(command=command, head="a")
+    marker = gpu_profile.path(*old).with_suffix(".revoked")
+    legacy = marker.with_name("old.revoked")
+    legacy.touch()
+    req = gpu_profile.request({}, *key)
+    assert req.compute == "unknown" and not req.cpu_probe
+    assert gpu_profile.requires_floor(req, key[0], "serve", key[1])
+    with pytest.raises(gpu_queue.QueueError):
+        gpu_profile.Watch(*key, holder=Mock(request=req, use_floor=False)).start()
+    free(tmp_path, used=8500)
+    assert_waits(request=req)
+    free(tmp_path)
+    with gpu_queue.held("measure", request=req) as holder:
+        watch = gpu_profile.Watch(*key, holder=holder)
+        watch.deferred = True
+        watch.stop(bounded=True)
+        assert watch.pending and marker.exists() and not gpu_profile.verified(*key)
+        publish = gpu_profile.swap
+
+        def checked(part, target):
+            publish(part, target)
+            assert marker.exists() and not gpu_profile.verified(*key)
+
+        with patch.object(gpu_profile, "swap", checked):
+            assert watch.confirm()
+    assert not marker.exists() and not legacy.exists() and gpu_profile.request({}, *key).compute == "none"
+    assert not gpu_profile.requires_floor(req, key[0], "serve", key[1])
+    assert (gpu_profile.ROOT / gpu_profile.MISMATCHES).is_file()
+
+
+@pytest.mark.parametrize("case", ["no_floor", "exclusive", "unbounded", "drop", "gap", "unreadable",
+                                  "compute", "write_failure", "newer_mismatch"])
+def test_incomplete_or_superseded_recovery_keeps_the_revocation(sampled_profile, case):
+    key, state = sampled_profile
+    gpu_profile.mismatch(*key, "GPU memory of the owned process tree could not be read")
+    marker = gpu_profile.path(*key).with_suffix(".revoked")
+    stamp = marker.stat().st_mtime_ns
+    resources = {"compute": "exclusive"} if case == "exclusive" else {}
+    holder = Mock(request=gpu_profile.request(resources, *key), use_floor=case != "no_floor")
+    watch = gpu_profile.Watch(*key, holder=holder, resources=resources)
+    watch.deferred = True
+    if case in ("gap", "unreadable"):
+        state["pdh"] = None
+        watch._sample()
+        if case == "gap":
+            state["pdh"] = {}
+    if case == "compute":
+        state["modules"] = (["OpenCL.dll"], False)
+        watch._sample()
+        holder.require_exclusive.assert_called_once_with()
+        assert "OpenCL.dll" in gpu_profile.load(*key)["mismatch"]["reason"]
+    watch.stop(bounded=case != "unbounded")
+    if case == "drop":
+        watch.drop()
+    if case == "newer_mismatch":
+        gpu_profile.mismatch(*key, "compute runtime loaded: nvcuda.dll")
+        os.utime(marker, ns=(stamp, stamp))
+    if case == "write_failure":
+        with patch.object(gpu_profile, "swap", side_effect=PermissionError()), pytest.raises(gpu_queue.QueueError):
+            watch.confirm()
+    else:
+        assert watch.confirm() is None
+    assert marker.exists()
+    assert gpu_profile.request({}, *key).compute == "unknown"
+
+
 def test_an_external_python_tool_with_a_cuda_package_needs_the_floor(tmp_path, monkeypatch):
     monkeypatch.setattr(gpu_profile, "ROOT", tmp_path / "profiles")
     python = tmp_path / "runtime" / "python.exe"

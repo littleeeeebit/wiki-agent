@@ -417,9 +417,10 @@ def measure(repo: str, mode: str | None = None, chapter_id: str | None = None) -
         prod_fp = gpu_profile.product(plan, o["built_head"], tree=str(tree), env=env, tools=gpu_profile.tools(o))
         prod_res = (plan.get("serve") or plan.get("app") or {}).get("resources") or {}
         req = _measure_request(plan, sequence, repo, o["built_head"], tree, env, o, how, data, prod_fp=prod_fp)
+        floor = how != "owner" or gpu_profile.requires_floor(req, repo, "serve", *(f"measure.{e['id']}" for e in sequence))
         halt.superseded = lambda: changes(repo, secrets) != since[1]
         try:
-            with gpu_queue.launched(f"measure {n}", halt, floor=how != "owner", ram_gb=None, request=req,
+            with gpu_queue.launched(f"measure {n}", halt, floor=floor, ram_gb=None, request=req,
                                     ahead=lambda wait: RUNNING[repo].update(gpu=wait),
                                     on_state=lambda st: _record_measure_state(repo, n, st)) as holder, \
                     gpu_profile.watch(repo, "serve", prod_fp, holder=holder, resources=prod_res) as prof, \

@@ -24,6 +24,7 @@ import json
 import math
 import os
 import re
+import secrets
 import threading
 import time
 from contextlib import contextmanager
@@ -81,31 +82,56 @@ def path(repo: str, phase: str, fingerprint: str) -> Path:
     return folder(repo, phase) / f"{runtime_key(fingerprint)}.json"
 
 
-def save(record: dict) -> None:
-    """Write one profile atomically; a changed fingerprint invalidates the older profile of that workload."""
+def _revocations(directory: Path) -> dict[Path, bytes] | None:
+    """Older markers are empty. New ones change contents even on consecutive writes in the same clock tick."""
+    try:
+        return {p: p.read_bytes() for p in directory.iterdir() if p.suffix == ".revoked"}
+    except FileNotFoundError:
+        return {}
+    except OSError:
+        return None
+
+
+def requires_floor(request: gpu_queue.Request, repo: str, *phases: str) -> bool:
+    """Interactive launches may skip default floors only outside exclusive compute and revocation recovery."""
+    return request.compute == "exclusive" or any(_revocations(folder(repo, phase)) != {} for phase in phases)
+
+
+def save(record: dict, *, revocations: dict[Path, bytes] | None = None) -> dict | None:
+    """Publish a profile before retiring any revocations that predate its conservative run."""
 
     target = path(record["repo"], record["phase"], record["fingerprint"])
     try:
-        target.parent.mkdir(parents=True, exist_ok=True)
-        if record["compute"] == "unknown":
-            # A reader can deny both replacement and deletion. Revoke overlap before touching that file.
-            target.with_suffix(".revoked").touch()
-        part = target.with_suffix(f".{os.getpid()}.{threading.get_ident()}.part")
-        part.write_text(json.dumps(record, ensure_ascii=False, allow_nan=False), encoding="utf-8")
-        swap(part, target)
+        # A deferred confirmation must never clear a newer mismatch from another worker.
+        with gpu_queue._queue_lock("Local\\wiki-agent-profile-" + target.parent.name):
+            target.parent.mkdir(parents=True, exist_ok=True)
+            stale = {}
+            if record["compute"] == "unknown":
+                # A reader can deny both replacement and deletion. Revoke overlap before touching that file.
+                target.with_suffix(".revoked").write_text(secrets.token_hex(16), encoding="utf-8")
+            elif record["compute"] == "none" and record.get("mismatch") is None and CPU_KEY.fullmatch(record["fingerprint"]):
+                stale = _revocations(target.parent)
+                if stale is None or stale != (revocations or {}):
+                    return None
+            part = target.with_suffix(f".{os.getpid()}.{threading.get_ident()}.part")
+            part.write_text(json.dumps(record, ensure_ascii=False, allow_nan=False), encoding="utf-8")
+            swap(part, target)
+            prune(record["repo"], record["phase"], record["fingerprint"], stale)
     except OSError as error:
         raise gpu_queue.QueueError(f"GPU 자원 기록 갱신 실패 ({error})") from error
-    prune(record["repo"], record["phase"], record["fingerprint"])
+    return record
 
 
-def prune(repo: str, phase: str, fingerprint: str) -> None:
-    """Retire superseded budgets. A change of dependencies must never erase a phase's revocation."""
+def prune(repo: str, phase: str, fingerprint: str, stale=()) -> None:
+    """Retire old budgets before lifting the phase's revocation, leaving it in force on failure."""
 
     keep = path(repo, phase, fingerprint)
     try:
         for other in keep.parent.glob("*.json"):
             if other != keep:
                 other.unlink(missing_ok=True)
+        for marker in stale:
+            marker.unlink(missing_ok=True)
     except OSError:
         pass
 
@@ -334,14 +360,14 @@ def loaded(pids: list[dict]) -> tuple[list[str], bool]:
 
     found, unreadable = set(), False
     for process in pids:
+        if cuda_environment(process.get("exe") or ""):
+            found.add(f"child Python CUDA environment ({Path(process['exe']).name})")
         names = modules(process["pid"])
         if names is None:
             if native_process.identity(process["pid"]) is not None:
                 unreadable = True
             continue
         found.update(name for name in names if COMPUTE.match(name))
-        if cuda_environment(process.get("exe") or ""):
-            found.add(f"child Python CUDA environment ({Path(process['exe']).name})")
     return sorted(found), unreadable
 
 
@@ -400,6 +426,11 @@ class Watch:
         self.interval = interval
         self.bounded = False
         self.roots: list[dict] = []
+        grant = getattr(holder, "request", None)
+        conservative = (CPU_KEY.fullmatch(fingerprint) and isinstance(grant, gpu_queue.Request)
+                        and grant.compute == "unknown" and not grant.cpu_probe and getattr(holder, "use_floor", False) is True
+                        and self.resources.get("compute") != "exclusive")
+        self.revocations = _revocations(folder(repo, phase)) if conservative else None
         stored = load(repo, phase, fingerprint, previous=True)
         self.profile = stored if stored is not None and stored["compute"] == "none" else None
         self.unknown = stored is not None and stored["compute"] == "unknown"   # this key already downgraded
@@ -409,7 +440,8 @@ class Watch:
         self.ended = 0.0
         self.seen: list[str] = []
         self.incomplete = False
-        self.unread_vram = False
+        self.misses = 0
+        self.read_error = ""
         self.downgraded = False
         self.storage_error = None
         self.deferred = False   # the caller confirms the run (`confirm`) before its profile is saved
@@ -446,30 +478,31 @@ class Watch:
         with self._lock:
             self.samples += 1
             self.peak_ram, self.peak_vram = max(self.peak_ram, ram), max(self.peak_vram, vram)
-            self.incomplete = self.incomplete or unreadable
-            self.unread_vram = self.unread_vram or dedicated is None
+            self.read_error = ""
+            if unreadable:
+                self.read_error = "the owned process tree could not be read whole (a module list was unavailable)"
+            elif dedicated is None:
+                self.read_error = "GPU memory of the owned process tree could not be read"
+            self.misses = self.misses + 1 if self.read_error else 0
+            self.incomplete |= bool(self.read_error)
             if compute:
                 self.seen = sorted(set(self.seen) | set(compute))
         self._judge()
 
     def _violation(self) -> str:
-        """Why this run contradicts its verified profile, or empty (read under the sampler's fields). An
-        observation the host could not complete fails closed: the profile stops being verified."""
+        """An isolated miss prevents promotion. Only repeated or wholly unreadable samples revoke a budget."""
 
         if self.seen:
             return "compute runtime loaded: " + ", ".join(self.seen[:4])
-        if self.incomplete:
-            return "the owned process tree could not be read whole (a module list was unavailable)"
-        if self.unread_vram:
-            return "GPU memory of the owned process tree could not be read"
-        if self.profile is None:
-            return ""
-        ram, vram = self.peak_ram / 2 ** 30, self.peak_vram / 2 ** 30
-        if ram > self.profile["ram_peak_gb"] + 1e-9:
-            return f"owned process tree peaked at {ram:.2f} GiB RAM, over its {self.profile['ram_peak_gb']:g} GiB budget"
-        if vram > self.profile["vram_peak_gb"] + 1e-9:
-            return (f"owned process tree peaked at {vram:.2f} GiB GPU memory, over its "
-                    f"{self.profile['vram_peak_gb']:g} GiB budget")
+        if self.profile is not None:
+            ram, vram = self.peak_ram / 2 ** 30, self.peak_vram / 2 ** 30
+            if ram > self.profile["ram_peak_gb"] + 1e-9:
+                return f"owned process tree peaked at {ram:.2f} GiB RAM, over its {self.profile['ram_peak_gb']:g} GiB budget"
+            if vram > self.profile["vram_peak_gb"] + 1e-9:
+                return (f"owned process tree peaked at {vram:.2f} GiB GPU memory, over its "
+                        f"{self.profile['vram_peak_gb']:g} GiB budget")
+        if self.misses >= 2 or self._stopped and self.misses == self.samples:
+            return self.read_error
         return ""
 
     def _judge(self) -> None:
@@ -477,7 +510,7 @@ class Watch:
         so no new conflicting grant is admitted beside it."""
 
         with self._lock:
-            if self.downgraded or self.unknown:
+            if self.downgraded:
                 return
             if self.profile is None and not self.seen and not getattr(getattr(self.holder, "request", None), "cpu_probe", False):
                 return
@@ -503,15 +536,19 @@ class Watch:
                 self.storage_error = error
                 return
             except Exception:  # noqa: BLE001 -- a sampler that fails never ends the workload
-                pass
+                self.incomplete = True
             self._stop.wait(self.interval)
 
     def start(self) -> "Watch":
         # Another launch may have revoked the profile while this ticket was waiting.
         grant = getattr(self.holder, "request", None)
-        if isinstance(grant, gpu_queue.Request) and (grant.compute == "none" or grant.cpu_probe):
-            fresh = request(self.resources, self.repo, self.phase, self.fingerprint)
-            if fresh.vram_peak_gb > grant.vram_peak_gb or not (fresh.compute == "none" or grant.cpu_probe and fresh.cpu_probe):
+        if isinstance(grant, gpu_queue.Request):
+            changed = (getattr(self.holder, "use_floor", None) is False
+                       and requires_floor(grant, self.repo, self.phase))
+            if grant.compute == "none" or grant.cpu_probe:
+                fresh = request(self.resources, self.repo, self.phase, self.fingerprint)
+                changed |= fresh.vram_peak_gb > grant.vram_peak_gb or not (fresh.compute == "none" or grant.cpu_probe and fresh.cpu_probe)
+            if changed:
                 self.holder.require_exclusive()
                 raise gpu_queue.QueueError("대기 중 GPU 자원 기록이 변경되어 실행을 중단했습니다. 다시 시도해 주세요.")
         self.started = time.monotonic()
@@ -528,6 +565,8 @@ class Watch:
         self._stop.set()
         if self._thread is not None:
             self._thread.join(timeout=10)
+            if self._thread.is_alive():
+                self.incomplete = True
         if self.storage_error:
             raise self.storage_error
         try:
@@ -536,6 +575,8 @@ class Watch:
             raise
         except Exception:  # noqa: BLE001 -- an unreadable last sample is never a promotion
             self.incomplete = True
+        if self.misses and self.misses == self.samples:
+            self._judge()  # the only unreadable process may already have exited before the final sample
         self.ended = time.monotonic()
         if bounded is None:
             bounded = self.bounded
@@ -544,7 +585,9 @@ class Watch:
         if self.seen:   # a compute runtime in the tree: this key is never a verified `compute: none`
             self._downgrade("compute runtime loaded: " + ", ".join(self.seen[:4]))
             return None
-        if self.unknown or not bounded or not self.samples or self.incomplete or self.unread_vram:
+        if not bounded or not self.samples or self.incomplete or self.resources.get("compute") == "exclusive":
+            return None
+        if self.unknown and self.revocations is None:
             return None
         measured_ram, measured_vram = round(self.peak_ram / 2 ** 30, 3), round(self.peak_vram / 2 ** 30, 3)
         record = {"repo": self.repo, "phase": self.phase, "fingerprint": self.fingerprint, "compute": "none",
@@ -555,8 +598,7 @@ class Watch:
         if self.deferred:
             self.pending = record
             return None
-        save(record)
-        return record
+        return save(record, revocations=self.revocations)
 
     def _downgrade(self, reason: str) -> None:
         """Record this fingerprint `unknown`, with what the host observed: it is no longer verified."""
@@ -570,9 +612,7 @@ class Watch:
         """Save the promotion a deferred run earned, once the caller judged it a complete measurement."""
 
         record, self.pending = self.pending, None
-        if record is not None:
-            save(record)
-        return record
+        return save(record, revocations=self.revocations) if record is not None else None
 
     def drop(self) -> None:
         """A deferred run the caller found incomplete: its pending promotion is dropped, never saved."""
