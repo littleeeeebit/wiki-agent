@@ -31,10 +31,12 @@ def inventory(root):
     if spec["ref"] != REF or not re.fullmatch("[a-f0-9]{40}", commit) or not entries:
         raise ValueError("Invalid evaluation snapshot")
     for name, entry in entries.items():
+        group = {"policy.json": "installer", "relation-policy.json": "installer",
+                 "subagent-policy.json": "shadow"}.get(Path(name).name)
         if (not re.fullmatch(r"eval/(?:\w[\w.-]*/)+\w[\w.-]*\.json", name)
                 or entry["source"] != commit or not re.fullmatch("[a-f0-9]{40}", entry["blob"])
                 or not re.fullmatch("[a-f0-9]{64}", entry["sha256"]) or type(entry["bytes"]) is not int
-                or entry["bytes"] < 0 or entry["group"] not in {name.split("/")[1], "installer", "shadow"}):
+                or entry["bytes"] < 0 or entry["group"] != (group or name.split("/")[1])):
             raise ValueError(f"Invalid inventory entry for {name}")
     return commit, entries
 
@@ -79,10 +81,11 @@ def publish(root, files):
             raise ValueError(f"Refusing to overwrite divergent input {name}")
     for path, data in pending.items():
         path.parent.mkdir(parents=True, exist_ok=True)
-        with tempfile.NamedTemporaryFile(dir=path.parent, delete=False) as stream:
-            temporary = Path(stream.name)
-            stream.write(data)
+        stream = tempfile.NamedTemporaryFile(dir=path.parent, suffix=".json", delete=False)
+        temporary = Path(stream.name)
         try:
+            with stream:
+                stream.write(data)
             # Publish without clobbering another worker's concurrent restoration.
             os.link(temporary, path)
         except FileExistsError:

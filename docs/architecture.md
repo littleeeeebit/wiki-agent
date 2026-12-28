@@ -77,6 +77,28 @@ private evidence under `eval/model-overlays/results/opt-01/`.
 `tool/eval/model_overlay_ab.py` owns historical replay, policy turns, grading
 and paired statistics. Only a complete cohort can authorize a default change.
 
+### Evaluation inputs
+
+`tool/eval-inputs.toml` records the 79 original paths, consumers, lengths,
+SHA-256 digests and blob IDs at commit
+`9bbe22dda897a1839ff76b1e1d561f3f3b9be4f3`. The repository retains that
+commit under `refs/tags/eval-inputs-model-overlay-opt-01-v1`.
+`tool/eval_inputs.py` verifies local Git objects and preflights every
+destination in a requested group before atomically publishing missing
+files. It refuses conflicting bytes. The [checkout procedure](development.md#preparing-evaluation-inputs)
+explains how to acquire the snapshot separately.
+
+Source startup restores six fitted Jev policy files and the unfitted shadow
+router policy before importing the application. Pytest prepares all inputs
+after isolating the environment and before collection. The
+[installer](windows-release.md#build-inputs) reads the six fitted policies
+directly from the pinned blobs. Installed startup reads immutable resources
+without invoking Git. The optimizer's two additional inputs come from
+`tool/eval/model_overlay_inputs.py`. Replay and proposal sessions have no
+access to the restoration checkout through their working trees.
+
+### Session and workflow ownership
+
 Native hooks own SessionStart context, UserPromptSubmit injection, PreToolUse
 checks and Stop reconciliation. `host_boundary.py` redirects accidental legacy
 desktop commands to the application's workflow. Reinstall removes the old

@@ -131,6 +131,17 @@ gate fast-forwards the task branch for verification and review.
 
 ## Model overlay optimization
 
+First [provision the retained history](development.md#preparing-evaluation-inputs).
+Run `python tool/eval_inputs.py` to restore the frozen replay inputs.
+`python tool/eval/model_overlay_inputs.py` reconstructs opt-01 from the
+first fresh-02 task per stratum, the pinned first-parent history through
+`b15ae316445044ba956a38c71e0a6e58f8e6f61d`, the recorded exclusion pools,
+probe recipes and original seed files. Both output hashes must match before
+either file is published. The evaluator receipt and controller check the
+inventory, materializer and builder hashes. Only the trusted preparation
+process uses the snapshot. Trial sessions receive no Git history, fixtures
+or reconstruction code.
+
 The hub's `opt-01` domain uses the same CLI controller and one lock for
 four independently selected overlays. `tool/improve.py` previews
 `eval/model-overlays/opt-01/campaign.json` without inference.
@@ -174,7 +185,8 @@ the two-evaluation handoff in other domains retain their original rules.
 
 ## Frozen merged-PR replay
 
-From a full wiki-agent checkout, build the task manifest offline.
+From a full wiki-agent checkout with the [evaluation inputs](development.md#preparing-evaluation-inputs)
+restored, build the task manifest offline.
 
 ```powershell
 python tool/improvement_replay.py --build

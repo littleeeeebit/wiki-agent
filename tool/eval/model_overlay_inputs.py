@@ -129,6 +129,7 @@ def eligible(root, inputs):
         if path.split("/")[1] in ("model-overlays", "agent-text", "spec-views"):
             prior.update(int(n) for n in re.findall(rb'"(?:pr|id)"\s*:\s*(?:"pr)?(\d+)', data))
     log = eval_inputs.local_git(root, "log", "--first-parent", "-260", "--no-color", "--no-ext-diff",
+                                "--no-textconv", "--no-notes", "--src-prefix=a/", "--dst-prefix=b/",
                                 "--format=%x00%H %P %s", "-U0", HISTORY, "--", "tool")
     pool = {}
     for row in log.decode("utf-8").split("\0"):

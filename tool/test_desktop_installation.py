@@ -128,18 +128,22 @@ def test_relocated_package_uses_user_data_without_checkout(tmp_path):
     assert not expected.is_relative_to(tmp_path / "별도 사용자/wiki-agent")
 
 
-@pytest.mark.parametrize("storage", ["source", "packaged-default", "packaged-override"])
-def test_external_briefings_share_server_storage_across_channels(tmp_path, storage):
-    screen = tmp_path / "screen"
-    screen.mkdir()
-    (screen / "index.html").write_text("<!doctype html><title>Fixture</title>", encoding="utf-8")
-    resources = build_desktop.stage(tmp_path / "설치 폴더/payload", "0.1.0", "fixture-head", screen=screen)
+def check_policy_resources(resources):
     _, entries = eval_inputs.inventory(build_desktop.ROOT)
     expected = {path: item["sha256"] for path, item in entries.items() if item["group"] == "installer"}
     assert len(expected) == 6
     assert {p.relative_to(resources).as_posix(): hashlib.sha256(p.read_bytes()).hexdigest()
             for p in (resources / "eval").rglob("*") if p.is_file()} == expected
     assert not (resources / "tool/eval_inputs.py").exists()
+
+
+@pytest.mark.parametrize("storage", ["source", "packaged-default", "packaged-override"])
+def test_external_briefings_share_server_storage_across_channels(tmp_path, storage):
+    screen = tmp_path / "screen"
+    screen.mkdir()
+    (screen / "index.html").write_text("<!doctype html><title>Fixture</title>", encoding="utf-8")
+    resources = build_desktop.stage(tmp_path / "설치 폴더/payload", "0.1.0", "fixture-head", screen=screen)
+    check_policy_resources(resources)
     for model in build_desktop.MODELS:
         folder = resources / "eval" / "jev" / model
         assert {p.name for p in folder.iterdir()} == {"policy.json", "relation-policy.json"}
