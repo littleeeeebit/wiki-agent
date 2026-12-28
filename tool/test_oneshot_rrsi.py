@@ -491,3 +491,31 @@ def test_two_block_disjoint_memory_separates_resolved_invariants_and_cross_cycle
     assert tel["persisted_forbidden_count"] >= 1
     assert any(r.get("head") == "win2" for r in tel["resolved_invariants"])
     assert any("dead1" in (f.get("rejected_heads") or ()) for f in tel["forbidden_paths"])
+
+    # Prefer concrete `verification[0]` over boilerplate `note`, and backfill legacy history without `forbidden_paths`.
+    legacy = {
+        "tests_head": "pins",
+        "told": [{"ts": 300, "text": "New defect", "defect": True}],
+        "rulings": {
+            "nonfiction-prose": {
+                "area": "nonfiction-prose",
+                "by": "arbiter",
+                "note": "리뷰어의 P1 지적은 객관적으로 타당합니다.",
+                "verification": ["문장 경계 밖 단서가 소설 배제를 우회하지 않는다"],
+            }
+        },
+        "rrsi": {
+            "history": [{
+                "scope": "old_scope",
+                "stage": "build",
+                "head": "dead_legacy_1",
+                "verdict": "rejected",
+                "summary": "regex hack",
+                "failed_hypotheses": [{"file": "Filter.kt", "area": "nonfiction-prose", "why": "dropped valid books"}],
+            }]
+        },
+    }
+    legacy_tel = search.telemetry(legacy)
+    assert legacy_tel["block_disjoint"] is True
+    assert legacy_tel["resolved_invariants"][0]["keep"] == "문장 경계 밖 단서가 소설 배제를 우회하지 않는다"
+    assert any("dead_legac" in (f.get("rejected_heads") or ()) for f in legacy_tel["forbidden_paths"])

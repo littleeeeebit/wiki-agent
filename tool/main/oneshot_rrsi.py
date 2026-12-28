@@ -211,7 +211,8 @@ def _resolved_invariants(o: dict, active_areas: set[str], forbidden_heads: set[s
         if not area_name or area_name in active_areas or area_key in active_areas or area_name in seen_areas:
             continue
         seen_areas.add(area_name)
-        keep = _first_sentence(r.get("note") or "", limit=110) or f"Preserve settled `{area_name}` contract"
+        ver = [str(v).strip() for v in (r.get("verification") or ()) if str(v).strip()]
+        keep = (_first_sentence(ver[0], limit=110) if ver else "") or _first_sentence(r.get("note") or "", limit=110) or f"Preserve settled `{area_name}` contract"
         out.append({"area": area_name, "status": "resolved", "keep": keep})
         if len(out) >= 6:
             return out
@@ -320,7 +321,30 @@ def _forbidden_paths_block(o: dict, pruned_current: list[dict], exclude_heads: s
         if "rejected_heads" in entry:
             entry["rejected_heads"] = heads
         out.append(entry)
-    for item in reversed((o.get("rrsi") or {}).get("forbidden_paths") or ()):
+    persisted = list(reversed((o.get("rrsi") or {}).get("forbidden_paths") or ()))
+    if not persisted:
+        # Backfill dead-end paths newest-first from earlier scopes in legacy history (excluding accepted/incumbent heads).
+        cur_scope = scope(o, "build")
+        for trial in reversed((o.get("rrsi") or {}).get("history") or ()):
+            if not isinstance(trial, dict) or trial.get("verdict") != "rejected" or trial.get("scope") == cur_scope:
+                continue
+            hyps = [h for h in (trial.get("failed_hypotheses") or ()) if isinstance(h, dict)]
+            head = str(trial.get("head") or "")[:10]
+            if not hyps or (head and head in protected):
+                continue
+            for h in hyps[:2]:
+                persisted.append({
+                    "reason": "historical_dead_end",
+                    "count": 1,
+                    **({"file": h["file"]} if h.get("file") else {}),
+                    **({"area": h["area"]} if h.get("area") else {}),
+                    "rejected_heads": [head] if head else [],
+                    **({"tried": str(trial.get("summary") or "")[:100]} if trial.get("summary") else {}),
+                    **({"failed_because": h["why"]} if h.get("why") else {}),
+                })
+            if len(persisted) >= 6:
+                break
+    for item in persisted:
         if not isinstance(item, dict):
             continue
         heads = [h for h in (item.get("rejected_heads") or []) if h not in protected]
