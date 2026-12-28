@@ -13,7 +13,6 @@ import hook_deadline
 import hook_diagnostics  # noqa: F401
 import argparse
 import json
-import os
 import re
 import sys
 import time
@@ -206,10 +205,8 @@ def main() -> int:
     # the person checks goes first; the pages take what is left.
     deadline = time.monotonic() + BUDGET
     model = model_profiles.hook_model(args.host, payload)
-    role = os.environ.get("WIKI_AGENT_ROLE", "").strip()
     available = [(meta, model_profiles.neutral(body), path)
-                 for meta, body, path in pages(args.adapter, args.project)
-                 if applies_to_model(meta, model) and (not role or str(label(path)).startswith(".wiki/"))]
+                 for meta, body, path in pages(args.adapter, args.project) if applies_to_model(meta, model)]
     matched = match_pages(prompt, available)
     limits = tuple(budget(args.adapter, b, args.project) for b in (RULE_BUDGET, REPO_BUDGET))
     # The deadline's answer if translation or `recall` stall: untranslated, not deduplicated,
@@ -221,7 +218,7 @@ def main() -> int:
     if quick:
         hook_deadline.best = answer(quick + hook_deadline.PARTIAL, q_rules + q_decisions,
                                     q_parts, q_trimmed, "", partial=True)
-    english = "" if role else rendering(prompt, deadline)
+    english = rendering(prompt, deadline)
     matched = localised(matched, deadline)
     # Unlike reading, writing has to work before `.wiki/` exists.
     # `project_wiki` returns `None` when it does not, which would leave a

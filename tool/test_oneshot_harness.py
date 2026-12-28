@@ -385,7 +385,7 @@ def test_frontier_told_trims_stale_retold_history_while_preserving_active_defect
     assert len(p_front) < len(p_comp) / 2
 
 
-def test_inject_skips_hub_chat_rules_during_managed_oneshot_roles(tmp_path):
+def test_inject_preserves_wiki_guidelines_during_managed_oneshot_roles(tmp_path):
     import os
     import subprocess
     import sys
@@ -393,8 +393,8 @@ def test_inject_skips_hub_chat_rules_during_managed_oneshot_roles(tmp_path):
     root = tmp_path
     wiki, project = root / "wiki", root / "project"
     (wiki / "operator").mkdir(parents=True)
-    (wiki / "operator" / "chat-rule.md").write_text(
-        "---\nscope: operator\nseverity: contract\ntriggers: [\"oneshotprobe\"]\n---\n# Chat Rule\n규칙. 채팅 전용\n",
+    (wiki / "operator" / "english-progress.md").write_text(
+        "---\nscope: operator\nseverity: contract\ntriggers: [\"oneshotprobe\"]\n---\n# English Progress\n규칙. 진행 설명은 영어\n",
         encoding="utf-8",
     )
     (project / ".wiki" / "decisions").mkdir(parents=True)
@@ -402,12 +402,10 @@ def test_inject_skips_hub_chat_rules_during_managed_oneshot_roles(tmp_path):
         "---\nscope: project\nseverity: contract\ntriggers: [\"oneshotprobe\"]\n---\n# Project Decision\n왜. 프로젝트 규칙\n",
         encoding="utf-8",
     )
-    tool_dir = tmp_path.parent  # unused
-    _ = tool_dir
     script = str(oneshot_build.ROOT / "tool" / "inject.py")
     base_env = {**os.environ, "WIKI_ROOT": str(wiki), "TRANSLATE_ENV": str(root / "no.env"),
                 "TRANSLATE_CACHE": str(root / "cache.sqlite3")}
-    # Managed OneShot role: keeps project `.wiki/` decision, skips hub `operator/*` chat bloat.
+    # Managed OneShot role MUST still receive both shared wiki guidelines (e.g. english-progress) and `.wiki/` decisions!
     res_managed = subprocess.run(
         [sys.executable, script, "--project", str(project)],
         input=json.dumps({"prompt": "oneshotprobe trigger", "session_id": "s1"}),
@@ -417,7 +415,7 @@ def test_inject_skips_hub_chat_rules_during_managed_oneshot_roles(tmp_path):
     assert res_managed.returncode == 0
     out_managed = res_managed.stdout
     assert "Project Decision" in out_managed
-    assert "Chat Rule" not in out_managed
+    assert "English Progress" in out_managed
 
 
 def test_followup_prelim_review_probe_anchors_to_last_reviewed_head_over_older_built_head(tmp_path):
