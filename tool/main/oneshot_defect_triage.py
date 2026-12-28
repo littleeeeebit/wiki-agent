@@ -243,15 +243,26 @@ def _promotion_word(o: dict, defects: list[dict], brief: dict, ts: float) -> dic
 
 
 def promote_pending_brief(store: oneshot.Store, o: dict) -> dict | None:
-    """If an already-saved pending defect brief flagged `needs_design_change=True` without being promoted yet,
+    """If an already-saved active defect brief flagged `needs_design_change=True` without being promoted yet
+    (whether still in `defects_pending` or already moved into active `told` after an interrupted build),
     enqueue it into `tell_pending` (`contract=True`) so `diverted` starts `retell` before any build turn."""
+    from . import oneshot_tell
+
     active = _active_slice(o)
-    pending = [
-        w for w in (o.get("defects_pending") or [])
-        if isinstance(w, dict) and isinstance(w.get("brief"), dict)
-        and w["brief"].get("needs_design_change") is True and not w.get("triage_promoted")
-        and (not active or not w.get("slice") or w.get("slice") == active)
-    ]
+    pool = [*(o.get("defects_pending") or ()), *oneshot_tell._current_defect_records(o)]
+    seen_keys: set[tuple] = set()
+    pending: list[dict] = []
+    for w in pool:
+        if not isinstance(w, dict) or not isinstance(w.get("brief"), dict):
+            continue
+        if w["brief"].get("needs_design_change") is not True or w.get("triage_promoted"):
+            continue
+        if active and w.get("slice") and w.get("slice") != active:
+            continue
+        key = (w.get("ts"), w.get("text"))
+        if key not in seen_keys:
+            seen_keys.add(key)
+            pending.append(w)
     if not pending:
         return None
     brief = pending[-1]["brief"]

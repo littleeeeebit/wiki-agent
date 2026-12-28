@@ -183,11 +183,12 @@ def test_triage_promotes_needs_design_change_to_retell_automatically(reviewed): 
     assert "T32 계약 테스트" in o()["tell_pending"][0]["text"]
     assert o()["defects_pending"][0]["triage_promoted"] is True
 
-    # Already-briefed `needs_design_change=True` defect (e.g. pre-upgrade) also promotes automatically on `diverted`.
+    # Already-briefed `needs_design_change=True` defect (even after `defects_pending` cleared on an interrupted build)
+    # also promotes automatically on `diverted`.
     oneshot_spec.saved("budget", oneshot={
         "working": None,
         "tell_pending": [],
-        "defects_pending": [{"text": "미소장 책 제외", "ts": 15.0, "stage": "measure", "defect": True, "brief": design_brief}],
+        "defects_pending": [],
         "told": [{"text": "미소장 책 제외", "ts": 15.0, "stage": "measure", "defect": True, "brief": design_brief}],
     })
     started_again = []
@@ -195,5 +196,6 @@ def test_triage_promotes_needs_design_change_to_retell_automatically(reviewed): 
         assert oneshot_tell.diverted(oneshot_spec.store("budget"), "build") is True
     assert started_again == ["spec:budget"]
     assert len(o()["tell_pending"]) == 1 and o()["tell_pending"][0]["contract"] is True
+    assert o()["told"][0]["triage_promoted"] is True
 
 
