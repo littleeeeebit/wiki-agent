@@ -1,5 +1,37 @@
 # Model overlay comparison
 
+## Production profiles
+
+The owner selected all ten registered profiles for production under
+revision 7. The ordinary application uses each matching profile once,
+including in leaf sessions. The off arm exists for comparison. The
+historical decisions below describe their own experiments only.
+
+Nine files under `tool/prompts/models/` retain their exact bytes from
+`9e771fde12083d4942c174eba6e6ec7f68372a7e` (source S). Terra alone uses
+the round-2 candidate repository commit
+`b114e6d85d30968b4e434b844d37efc5ae95faad` (source T). Before copying
+Terra, we checked both winners' frozen text, digest and source blobs
+against the recorded opt-01 selection and cohort digest.
+
+| Profile | Source | SHA-256 of the UTF-8 file |
+| --- | --- | --- |
+| `gemini4-helium-high` | S | `bd5bdd953e5516c82eb7bdd87ba4c83ef5da3d0450e1ff4185e2672c0a7758f5` |
+| `codex-gpt62-sol` | S | `0b3bc8c5d0f5094bc65d67fa777b4f577bb4ffe0ac418de3b59cf99136d5361c` |
+| `codex-gpt61-terra` | T | `3416c18c2a438d12f0bbff1a2e04ebce6724efa9b95472fde31d2f02e3c9cb2c` |
+| `codex-gpt6-luna` | S | `0b3bc8c5d0f5094bc65d67fa777b4f577bb4ffe0ac418de3b59cf99136d5361c` |
+| `codex-gpt6` | S | `0b3bc8c5d0f5094bc65d67fa777b4f577bb4ffe0ac418de3b59cf99136d5361c` |
+| `codex-gpt56` | S | `fe42aadc39635ef644b4756cb18d599851a4606f3793a6e3f1c6ff979393247d` |
+| `gemini4-deep` | S | `bd5bdd953e5516c82eb7bdd87ba4c83ef5da3d0450e1ff4185e2672c0a7758f5` |
+| `gemini4-hydrogen` | S | `929161c1feb605d011e52125b2dfee2cc1fd12fc7b1b11b314dbb1ef06b39269` |
+| `claude` | S | `1f9ee386a3de51d6fe886fe88f2eeb9038440b219ebf72e4ef23a3df687dcc57` |
+| `deepseek-flash` | S | `6d69090bc9ccd7a73826174be7159d65bf4e51175afc00ce847844a0292a0a01` |
+
+Helium and Luna ship their seeds by owner choice despite their historical
+`no-candidate` outcomes. Only Sol and Terra enter validation-01. No result
+from another model establishes a benefit for the other eight profiles.
+No validation outcome can change production activation.
+
 ## Opt-01 results · stopped during Sol's final comparison
 
 All four overlays remain off. Development selected Sol's seed and Terra's

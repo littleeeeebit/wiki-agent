@@ -446,7 +446,7 @@ class ChatSession(AntigravitySession, DeepSeekSession):
         if self._treatment is not None:
             overlay = self._treatment.instructions(self.model)
         else:
-            overlay = model_profiles.candidate(self.model.removesuffix("[1m]")).text if self.overlay_id else ""
+            overlay = model_profiles.resolve(self.model).text if self.overlay_id else ""
         return "\n\n".join(filter(None, (self.system, overlay))) + self.asking
 
     @property

@@ -136,6 +136,10 @@ def pytest_configure():
 @pytest.fixture(scope="session")
 def opt_inputs():
     model_overlay_inputs.build()
+    # The closed campaign used the snapshot's seeds, even after production changed.
+    snapshot, _ = eval_inputs.inventory(eval_inputs.ROOT)
+    return {profile: eval_inputs.local_git(eval_inputs.ROOT, "show", f"{snapshot}:tool/prompts/models/{profile}.md")
+            for _, _, profile in model_overlay_inputs.MODELS}
 
 
 @pytest.fixture(scope="session")

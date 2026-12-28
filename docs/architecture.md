@@ -75,7 +75,10 @@ reveal and handoff. Its owner-scoped `raw/improvement/` checkpoints refer to
 private evidence under `eval/model-overlays/results/opt-01/`.
 `tool/improvement_host.py` runs isolated proposer and critic turns.
 `tool/eval/model_overlay_ab.py` owns historical replay, policy turns, grading
-and paired statistics. Only a complete cohort can authorize a default change.
+and paired statistics. The historical opt-01 decision did not authorize
+rollout. The owner chose all ten profiles for production independently of
+measurement. The [shipping matrix](eval/model-overlay-ab-comparison.md#production-profiles)
+pins each prompt's source and bytes.
 
 ### Evaluation inputs
 
@@ -161,10 +164,10 @@ The layers describe prompt composition. The five enforcement mechanisms in
    instructions live in `ChatSession.system` and stay independent of the model.
 2. The active model selects one short behavioral overlay. The first matching
    pattern in `agent.model_profiles` names a file in `tool/prompts/models/`.
-   Unknown models and models excluded from default use get empty text.
+   All ten registered profiles are active. Unknown models get empty text.
    Exact Helium, Sol, Terra and Luna entries precede family patterns.
-   `resolve()` gates production defaults and `candidate()` identifies
-   the registered seed. The isolated evaluator supplies an immutable
+   `resolve()` normalizes the production model and `candidate()` identifies
+   its registered profile. The isolated evaluator supplies an immutable
    profile ID and frozen text, or an empty control. This choice lasts
    one tool-free session, bypasses retries and clears on close or model
    change. At process or thread start and resume,

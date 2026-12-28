@@ -40,11 +40,10 @@ PROFILES = (
     Profile("deepseek-flash", ("deepseek-flash",)),
 )
 NEUTRAL = Profile("", ())
-EVALUATION_ONLY = {"codex:gpt-6.2-sol", "codex:gpt-6.1-terra", "codex:gpt-6-luna", "agy:gemini-helium-high"}
 
 
 def candidate(name: str) -> Profile:
-    """The treatment remains reproducible even when its default is off."""
+    """Identify the first registered profile for a normalized model ID."""
     for profile in PROFILES:
         if any(fnmatchcase(name, pattern) for pattern in profile.patterns):
             return profile
@@ -52,8 +51,7 @@ def candidate(name: str) -> Profile:
 
 
 def resolve(model: str | None) -> Profile:
-    name = (model or "").strip().removesuffix("[1m]")
-    return NEUTRAL if name in EVALUATION_ONLY else candidate(name)
+    return candidate((model or "").strip().removesuffix("[1m]"))
 
 
 @dataclass(frozen=True)

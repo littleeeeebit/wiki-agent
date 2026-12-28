@@ -131,6 +131,18 @@ gate fast-forwards the task branch for verification and review.
 
 ## Model overlay optimization
 
+The owner selected [all ten profiles](eval/model-overlay-ab-comparison.md#production-profiles)
+for ordinary sessions. Production uses the matching registered text even
+when a measurement is unfavorable, incomplete or absent. Only the isolated
+comparator explicitly supplies an empty treatment for a registered model.
+Measurements cannot change the shipped text.
+
+### Historical opt-01 optimization
+
+The following rules describe the closed experiment at
+`9e771fde12083d4942c174eba6e6ec7f68372a7e`. Preserve the original receipt
+and approval. Reconstruction is offline and grants no right to rerun it.
+
 First [provision the retained history](development.md#preparing-evaluation-inputs).
 Run `python tool/eval_inputs.py` to restore the frozen replay inputs.
 `python tool/eval/model_overlay_inputs.py` reconstructs opt-01 from the
@@ -175,12 +187,13 @@ cost and then earlier evaluation. Development has no pass³ estimate.
 
 The controller freezes every winner before recording a single cohort
 reveal. Each eligible model gets one paired final evaluation, including
-an unchanged winning seed. A model without a winner stays off. Handoff
+an unchanged winning seed. Under that plan a model without a winner
+stayed off. Handoff
 uses the recorded paired results once all models have outcomes. Unknown
 usage, changed inputs, exhausted allowances, interruption and infrastructure
 faults end the cohort without rollout or retry. The
 [preregistered comparison](eval/model-overlay-ab-comparison.md#opt-01-preregistration)
-defines the four-task rollout rules. Earlier twelve-task decisions and
+records the historical four-task rollout rules. Earlier twelve-task decisions and
 the two-evaluation handoff in other domains retain their original rules.
 
 ## Frozen merged-PR replay

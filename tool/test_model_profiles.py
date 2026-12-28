@@ -12,7 +12,14 @@ from agent import ChatSession, Event, chat_session, model_profiles
 from main import oneshot_ear, oneshot_watch, query, tracing, work
 
 
+EXACT = [
+    ("codex:gpt-6.2-sol", "codex-gpt62-sol"), ("codex:gpt-6.1-terra", "codex-gpt61-terra"),
+    ("codex:gpt-6-luna", "codex-gpt6-luna"), ("agy:gemini-helium-high", "gemini4-helium-high"),
+]
+
+
 @pytest.mark.parametrize("model,expected", [
+    *EXACT,
     ("codex:gpt-6.3-astra", "codex-gpt6"), ("codex:gpt-6.1-sol", "codex-gpt6"),
     ("codex:gpt-5.6-sol", "codex-gpt56"), ("codex:gpt-5.6-luna", "codex-gpt56"),
     ("agy:gemini-4-neon-high", "gemini4-deep"), ("agy:gemini-4-carbon", "gemini4-deep"),
@@ -28,16 +35,16 @@ def test_ordered_profiles(model, expected):
     assert bool(profile.text) == bool(expected)
 
 
-@pytest.mark.parametrize("model,profile", [
-    ("codex:gpt-6.2-sol", "codex-gpt62-sol"), ("codex:gpt-6.1-terra", "codex-gpt61-terra"),
-    ("codex:gpt-6-luna", "codex-gpt6-luna"), ("agy:gemini-helium-high", "gemini4-helium-high"),
-])
+@pytest.mark.parametrize("model,profile", EXACT)
 def test_unadopted_overlays_require_explicit_treatment(tmp_path, model, profile):
-    assert model_profiles.resolve(model + "[1m]") == model_profiles.NEUTRAL
-    session = ChatSession(tmp_path, tools="", model=model, isolated=True, system="Universal")
-    assert not session.overlay_id and session.resolved_instructions() == "Universal"
     treatment = model_profiles.candidate(model)
-    assert treatment.id == profile
+    assert model_profiles.resolve(" " + model + "[1m] ") == treatment
+    session = ChatSession(tmp_path, tools="", model=model, isolated=True, system="Universal")
+    assert session.overlay_id == profile
+    assert session.resolved_instructions() == "Universal\n\n" + treatment.text
+    control = ChatSession(tmp_path, tools="", model=model, isolated=True, system="Universal",
+                          treatment=model_profiles.Treatment("", ""))
+    assert not control.overlay_id and control.resolved_instructions() == "Universal"
     frozen = model_profiles.Treatment(profile, "An independently optimized instruction.")
     session = ChatSession(tmp_path, tools="", model=model, isolated=True, system="Universal", treatment=frozen)
     assert session.overlay_id == profile
@@ -112,6 +119,7 @@ def test_codex_start_resume_and_profile_switch(tmp_path, tools):
     session._call = Mock(return_value={"config": {}, "thread": {"id": "thread"}})
     for model, effort, method in (("codex:gpt-6.1-sol", "", "thread/start"),
                                   ("codex:gpt-6.1-sol", "high", "thread/resume"),
+                                  ("codex:gpt-6.1-terra", "medium", "thread/start"),
                                   ("codex:gpt-5.6-sol", "high", "thread/start")):
         session.reconfigure(model, effort)
         session._resume = session.session_id
@@ -145,14 +153,16 @@ def test_frozen_arm_does_not_follow_catalog_changes_or_retry_capacity(tmp_path, 
         ChatSession(tmp_path, tools="", model="codex:gpt-6-luna", isolated=True, treatment=frozen)
     session = ChatSession(tmp_path, tools="", model=model, isolated=True, treatment=frozen)
     monkeypatch.setattr(chat_session, "cli_command", lambda name: [name])
-    monkeypatch.setattr(model_profiles, "candidate", lambda *_: pytest.fail("live candidate used"))
-    cmd = session._codex_command()
-    assert sum(arg.count(frozen.body) for arg in cmd) == 1
-    session._say = Mock(return_value=[Event("error", "at capacity")])
-    assert list(session.say("request"))[-1].kind == "error"
-    session._say.assert_called_once()
+    with monkeypatch.context() as patch:
+        patch.setattr(model_profiles, "candidate", lambda *_: pytest.fail("live candidate used"))
+        cmd = session._codex_command()
+        assert sum(arg.count(frozen.body) for arg in cmd) == 1
+        session._say = Mock(return_value=[Event("error", "at capacity")])
+        assert list(session.say("request"))[-1].kind == "error"
+        session._say.assert_called_once()
     session.reconfigure("codex:gpt-6-luna", "medium")
-    assert not session.overlay_id and not session.resolved_instructions()
+    assert session.overlay_id == "codex-gpt6-luna"
+    assert session.resolved_instructions() == model_profiles.resolve(session.model).text
 
 
 def test_stalled_experiment_records_original_profile_once_after_close(tmp_path):
@@ -212,7 +222,7 @@ def test_antigravity_worker_and_hook_identity_follow_the_profile(tmp_path):
     (tmp_path / ".git").mkdir()
     chat = ChatSession(tmp_path, model="agy:gemini-4-neon-high", system="Universal", resume="old")
     chat._agy_hook = Mock(return_value=(None, ""))
-    for model in (chat.model, "agy:gemini-4-hydrogen"):
+    for model in (chat.model, "agy:gemini-helium-high", "agy:gemini-4-hydrogen"):
         chat.reconfigure(model, None)
         text = chat._agy_instructions("granted")
         assert "Managed Execution Boundary" in text and chat.system in text

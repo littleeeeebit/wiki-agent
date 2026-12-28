@@ -215,7 +215,19 @@ def test_helium_high_uses_the_deep_treatment_only_in_arm_b(monkeypatch):
     assert helium.text.splitlines()[1:-1] == agent.model_profiles.candidate("agy:gemini-4-neon-high").text.splitlines()[1:-1]
 
 
-def test_models_with_the_same_seed_have_independent_profiles_and_ledgers(tmp_path, monkeypatch):
+def test_models_with_the_same_seed_have_independent_profiles_and_ledgers(tmp_path, monkeypatch, opt_inputs):
+    with pytest.raises(ValueError, match="Frozen overlay changed"):
+        ab.configuration(codex("gpt-6.1-terra"))
+    assert opt_inputs["codex-gpt62-sol"] == opt_inputs["codex-gpt61-terra"]
+
+    registered = agent.model_profiles.candidate
+
+    def historical_profile(model):
+        profile = registered(model)
+        return SimpleNamespace(id=profile.id, text=agent.model_profiles.wrapped(
+            profile.id, opt_inputs[profile.id].decode().strip()))
+
+    monkeypatch.setattr(agent.model_profiles, "candidate", historical_profile)
     monkeypatch.setattr(ab, "RESULTS", tmp_path)
     monkeypatch.setattr(ab, "freeze", lambda cfg: cfg)
     monkeypatch.setattr(ab, "trial", lambda *_: {"tokens": 3, "infra": "quota"})

@@ -110,7 +110,8 @@ def test_hooks_can_load_model_profiles_without_chat_dependencies():
 
 @pytest.mark.parametrize("host,model,profile", [("claude", "claude-sonnet-4-6", "claude"),
                                                 ("codex", "gpt-6.1-sol", "codex-gpt6"),
-                                                ("codex", "gpt-6.2-sol", "")])
+                                                ("codex", "gpt-6.2-sol", "codex-gpt62-sol"),
+                                                ("codex", "unknown", "")])
 def test_session_start_supplies_a_profile_only_outside_managed_sessions(tmp_path, host, model, profile):
     main, tree = attached_repo(tmp_path)
     (main / ".wiki/plan-active.md").write_text(

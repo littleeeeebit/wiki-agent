@@ -501,7 +501,7 @@ def overlay_campaign(tmp_path, monkeypatch, opt_inputs):
     for model in config["models"]:
         name = f"tool/prompts/models/{model['profile_id']}.md"
         (repo / name).parent.mkdir(parents=True, exist_ok=True)
-        (repo / name).write_bytes((engine.HUB / name).read_bytes())
+        (repo / name).write_bytes(opt_inputs[model["profile_id"]])
     (repo / ".gitignore").write_text("eval/**/results/\n", encoding="utf-8")
     git(repo, "add", "-A")
     git(repo, "commit", "-m", "Frozen inputs")

@@ -126,8 +126,11 @@ def test_only_consecutive_failures_of_the_same_invariant_count():
         assert tiers.attempts(failed, stopped) == 0 and tiers.attempts(stopped, failed) == 1
 
 
-def test_leaf_uses_provider_overlay_and_leaves_coordinator_intact(tmp_path, monkeypatch):
-    main = work.ChatSession(tmp_path, model="opus", effort="high", tools="Read", system="private context")
+@pytest.mark.parametrize("model", ["opus", "codex:gpt-6.1-terra"])
+def test_leaf_uses_provider_overlay_and_leaves_coordinator_intact(tmp_path, monkeypatch, model):
+    if model.startswith("codex:"):
+        monkeypatch.setattr(work.query.channels, "known_efforts", lambda _: {"low", "high"})
+    main = work.ChatSession(tmp_path, model=model, effort="high", tools="Read", system="private context")
     original = main.system
     parent = work.Run(main)
     run = work.LeafRun(parent, tmp_path, "mechanical_finisher", "summary", write=False)
@@ -137,7 +140,7 @@ def test_leaf_uses_provider_overlay_and_leaves_coordinator_intact(tmp_path, monk
         assert child is run.chat and child.id != main.id and child.parent_id == main.id
         assert child.session_id is None and halt is parent.halt
         assert child.model == main.model and child.effort == "low"
-        assert child.resolved_instructions().count(model_profiles.resolve("opus").text) == 1
+        assert child.resolved_instructions().count(model_profiles.resolve(model).text) == 1
         assert "private context" not in child.resolved_instructions()
         yield agent.Event("done", text)
 
