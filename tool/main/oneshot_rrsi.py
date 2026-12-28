@@ -711,7 +711,8 @@ def context(o, decision):
         return ""
     prev = [r for r in (o.get("rrsi") or {}).get("history", []) if r["scope"] == decision["scope"]
             and r.get("reviewed") == decision.get("reviewed")]
-    if prev and prev[-1]["verdict"] == "blocked":
+    if prev and prev[-1]["verdict"] == "blocked" and not (
+            o.get("review_prep") and (o["review_prep"].get("failed") or o.get("defects_pending"))):
         return ("\nThe last check did not evaluate a product change. Resolve only the reported blocker. "
                 "Preserve the current candidate. For report or server errors, do not edit unrelated code, "
                 "repeat completed work, or search for new designs. Submit the corrected report.\n\n")

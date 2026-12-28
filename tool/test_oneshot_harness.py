@@ -324,3 +324,29 @@ def test_legacy_tests_pin_commit_without_flag_never_pollutes_review_prep_pruned_
     assert not dec.get("pruned_hypotheses")
 
 
+def test_review_prep_after_blocked_transient_still_receives_full_rrsi_context():
+    o = {
+        "review_prep": {"failed": ["T14"]},
+        "models": {"build": {"model": "codex:gpt-6.3-astra", "effort": "max"}},
+        "rrsi": {
+            "history": [{
+                "scope": search.scope({"review_prep": {"failed": ["T14"]}}, "tests"),
+                "stage": "tests",
+                "verdict": "blocked",
+                "head": "0611fa6",
+                "round": 1,
+                "gain": 0,
+                "targets": ["T14"],
+                "edits": [{"component": "reuse"}],
+                "method": "reuse",
+                "seconds": 30.0,
+                "tokens": 1000,
+            }]
+        },
+    }
+    dec = search.plan(o, "tests", "0611fa6", 3)
+    ctx = search.context(o, dec)
+    assert "```rrsi-context" in ctx and "Frontier holistic mode" in ctx
+
+
+
