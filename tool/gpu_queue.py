@@ -368,10 +368,13 @@ class Request:
     vram_peak_gb: float = 0
     cpu: int = 1
     keys: tuple[str, ...] = ()
+    cpu_probe: bool = False
 
     def __post_init__(self):
         if self.compute not in ("none", "exclusive", "unknown") or type(self.cpu) is not int or self.cpu < 0:
             raise Refused("invalid compute or CPU demand")
+        if type(self.cpu_probe) is not bool or self.cpu_probe and (self.compute != "unknown" or self.vram_gb or self.vram_peak_gb):
+            raise Refused("a CPU probe must be exclusive and have no VRAM demand")
         for value in (self.ram_gb, self.vram_gb, self.ram_peak_gb, self.vram_peak_gb):
             if type(value) not in (float, int) or not math.isfinite(value) or value < 0:
                 raise Refused("invalid memory demand")
@@ -382,8 +385,9 @@ class Request:
 
 def _limits(ticket):
     demand = ticket["request"]
+    probe = demand["compute"] == "unknown" and ticket.get("cpu_probe") is True
     return dict(ram_gb=demand["ram_gb"], vram_gb=demand["vram_gb"], default_floor=ticket["floor"],
-                check_vram=demand["compute"] != "none" or "VRAM" in _demand(demand),
+                check_vram=(demand["compute"] != "none" and not probe) or "VRAM" in _demand(demand),
                 ram_peak_gb=demand["ram_peak_gb"], vram_peak_gb=demand["vram_peak_gb"])
 
 
@@ -545,9 +549,9 @@ def _identifier(value):
 
 def _ticket(record, n):
     request = record["request"]
-    if set(request) != Request.__dataclass_fields__.keys() or not isinstance(request["keys"], list):
+    if set(request) != Request.__dataclass_fields__.keys() - {"cpu_probe"} or not isinstance(request["keys"], list):
         raise ValueError
-    Request(**request)
+    Request(**request, cpu_probe=record.get("cpu_probe", False))
     if (record["ticket"] != n or type(record["serial"]) is not bool or type(record["floor"]) is not bool
             or type(record["bypasses"]) is not int or record["bypasses"] < 0 or not math.isfinite(record["since"])
             or not _valid(record["holder"]) or "version" in record and type(record["version"]) is not int):
@@ -770,8 +774,12 @@ class Holder:
         phase = self.label.split(" ", 1)[0]
         owner["phase"] = owner["phase"] or (phase if phase in PHASES else "unknown")
         session = _identity(self.who["session"]) if _valid(self.who.get("session")) else None
+        # Keep the protocol's request shape intact. Older schedulers ignore the hint and keep the floor.
+        request = asdict(self.request)
+        probe = request.pop("cpu_probe")
         return {"ticket": counter, "holder": self.me, "owner": owner, "session": session,
-                "serial": self.serial, "request": asdict(self.request), "floor": self.use_floor,
+                "serial": self.serial, "request": request, "floor": self.use_floor,
+                **({"cpu_probe": True} if probe else {}),
                 "since": time.monotonic(), "bypasses": 0,
                 **({"version": self.version} if self.version is not None else {})}
 

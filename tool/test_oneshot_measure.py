@@ -487,6 +487,41 @@ def test_resources_refuse_bad_and_impossible_values(plan_only, monkeypatch):
         assert measure.checked(trial, s, tree)["resources"] == {"compute": "unknown", **good}
 
 
+def test_measurement_requires_every_actual_episode_to_qualify_for_cpu_admission(tmp_path, monkeypatch):
+    from main import oneshot_measure_episodes as episodes
+
+    monkeypatch.setattr(gpu_profile, "ROOT", tmp_path / "profiles")
+    monkeypatch.setattr(gpu_profile, "owned", lambda roots: [{"pid": 1}])
+    monkeypatch.setattr(gpu_profile, "modules", lambda pid: ["kernel32.dll"])
+    monkeypatch.setattr(gpu_profile.machine, "resident_ram", lambda pid: 2 ** 30)
+    monkeypatch.setattr(gpu_profile.machine, "dedicated_usage", lambda: {})
+    env = {"ONESHOT_MEASURE": "auto"}
+    plan = {"serve": {"command": "serve"}, "measure": {"command": "check {out}"},
+            "episodes": [{"id": "first"}, {"id": "second", "listen": {}}]}
+    tree = tmp_path / "tree"
+    tree.mkdir()
+
+    def request(head):
+        return measure._measure_request(plan, plan["episodes"], "demo", head, tree, env,
+                                        {"built_head": head}, "auto", None)
+
+    assert not request("a").cpu_probe
+    prod = gpu_profile.product(plan, "a", tree=str(tree), env=env)
+    gpu_profile.Watch("demo", "serve", prod).stop(bounded=True)
+    for e in plan["episodes"]:
+        assert request("b").compute == "unknown" and not request("b").cpu_probe
+        launch = episodes.episode_env("demo", plan, e, env, tmp_path / "output", "a")
+        key = episodes.episode_key(plan, {"built_head": "a"}, e, str(tree), launch)
+        gpu_profile.Watch("demo", f"measure.{e['id']}", key).stop(bounded=True)
+    assert request("a").compute == "none"
+    assert request("b").cpu_probe and request("b").ram_peak_gb == 2 * gpu_profile.budget(1)
+    plan["measure"]["command"] = "changed {out}"
+    assert not request("b").cpu_probe
+    plan["measure"]["command"] = "check {out}"
+    plan["episodes"][1]["resources"] = {"compute": "exclusive"}
+    assert request("b").compute == "exclusive" and not request("b").cpu_probe
+
+
 def test_a_workload_profile_is_promoted_invalidated_and_downgraded(tmp_path, monkeypatch):
     monkeypatch.setattr(gpu_profile, "ROOT", tmp_path / "raw" / "profiles")
     monkeypatch.setattr(gpu_profile, "INTERVAL", 0.01)

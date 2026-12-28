@@ -302,16 +302,17 @@ def _record_measure_state(repo: str, attempt: int, state: dict) -> None:
 
 
 def _measure_request(plan: dict, sequence: list[dict], repo: str, head: str, tree: Path, env: dict, o: dict,
-                     how: str, data_dir: Path | None) -> gpu_queue.Request:
+                     how: str, data_dir: Path | None, *, prod_fp=None) -> gpu_queue.Request:
     keys = gate_resources.plan_keys(plan, data_dir=data_dir, desktop=True)
-    tools = gpu_profile.tools(o)
     prod_res = (plan.get("serve") or plan.get("app") or {}).get("resources") or {}
-    prod_fp = gpu_profile.product(plan, head, tree=str(tree), env=env, tools=tools)
+    prod_fp = prod_fp or gpu_profile.product(plan, head, tree=str(tree), env=env, tools=gpu_profile.tools(o))
     prod_req = gpu_profile.request(prod_res, repo, "serve", prod_fp, keys=keys)
-    ep_reqs = [gpu_profile.request(ep.get("resources") or {}, repo, f"measure.{ep['id']}",
-                                   gpu_profile.fingerprint(command=ep.get("command") or "", head=head, cwd=str(tree),
-                                                           tree=str(tree), env=env, tools=tools))
-               for ep in sequence]
+    ep_reqs = []
+    for ep in sequence:
+        # Only names enter the key. The temporary episode output directory is allocated after admission.
+        launch = oneshot_measure_episodes.episode_env(repo, plan, ep, env, tree, head)
+        key = oneshot_measure_episodes.episode_key(plan, o, ep, tree=str(tree), env=launch)
+        ep_reqs.append(gpu_profile.request(ep.get("resources") or {}, repo, f"measure.{ep['id']}", key))
     every = [prod_req, *ep_reqs]
     if all(r.compute == "none" for r in every):
         compute = "none"
@@ -319,13 +320,13 @@ def _measure_request(plan: dict, sequence: list[dict], repo: str, head: str, tre
         compute = "exclusive"
     else:
         compute = "unknown"
-    combine_peaks = compute in ("none", "exclusive")
-    ram_peak = round(prod_req.ram_peak_gb + max((r.ram_peak_gb for r in ep_reqs), default=0.0), 3) if combine_peaks else 0.0
-    vram_peak = round(prod_req.vram_peak_gb + max((r.vram_peak_gb for r in ep_reqs), default=0.0), 3) if combine_peaks else 0.0
+    probe = compute == "unknown" and all((r.compute == "none" or r.cpu_probe) and not r.vram_peak_gb for r in every)
+    ram_peak = round(prod_req.ram_peak_gb + max((r.ram_peak_gb for r in ep_reqs), default=0.0), 3)
+    vram_peak = round(prod_req.vram_peak_gb + max((r.vram_peak_gb for r in ep_reqs), default=0.0), 3)
     ram_gb = 0 if how == "owner" else (ram_floor(plan, sequence) or 0)
     cpu = max([r.cpu for r in every] + [1])
     return gpu_queue.Request(compute=compute, ram_gb=ram_gb, ram_peak_gb=ram_peak, vram_peak_gb=vram_peak,
-                             cpu=cpu, keys=keys)
+                             cpu=cpu, keys=keys, cpu_probe=probe)
 
 
 def _ensure_published(repo: str, spec: dict) -> None:
@@ -413,12 +414,15 @@ def measure(repo: str, mode: str | None = None, chapter_id: str | None = None) -
         # One product launch holds the lease for the entire retry sequence.
         _record_measure_state(repo, n, {"phase": "preparing", "at": time.time()})
         sequence = oneshot_measure_episodes.sequence(o, plan, how, spec=now)
-        req = _measure_request(plan, sequence, repo, o["built_head"], tree, env, o, how, data)
+        prod_fp = gpu_profile.product(plan, o["built_head"], tree=str(tree), env=env, tools=gpu_profile.tools(o))
+        prod_res = (plan.get("serve") or plan.get("app") or {}).get("resources") or {}
+        req = _measure_request(plan, sequence, repo, o["built_head"], tree, env, o, how, data, prod_fp=prod_fp)
         halt.superseded = lambda: changes(repo, secrets) != since[1]
         try:
             with gpu_queue.launched(f"measure {n}", halt, floor=how != "owner", ram_gb=None, request=req,
                                     ahead=lambda wait: RUNNING[repo].update(gpu=wait),
                                     on_state=lambda st: _record_measure_state(repo, n, st)) as holder, \
+                    gpu_profile.watch(repo, "serve", prod_fp, holder=holder, resources=prod_res) as prof, \
                     product.started(now, plan, tree, env, halt, raw / "serve.log", hide, how,
                                     (passed or {}).get("build"), holder=holder, desktop=episode_desktop) as build:
                 _record_measure_state(repo, n, {"phase": "executing", "at": time.time()})
@@ -426,6 +430,7 @@ def measure(repo: str, mode: str | None = None, chapter_id: str | None = None) -
                     record["build"] = build
                 try:
                     code, text, cut, ran = oneshot_measure_episodes.episodes_run(repo, plan, o, tree, raw, env, halt, hide, how, record, holder=holder, spec=now)
+                    prof.bounded = bool(ran) and not (cut or code or halt.is_set()) and all(e["ok"] for e in record["episodes"])
                 finally:   # returned or raised, before the teardown: what is left is closing and the report
                     RUNNING[repo].update(cut=None, ended=True)
                     _record_measure_state(repo, n, {"phase": "closing", "at": time.time()})

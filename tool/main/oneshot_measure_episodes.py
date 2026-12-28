@@ -128,9 +128,20 @@ def episode_key(plan: dict, o: dict, e: dict, tree: str = "", env=()) -> str:
 
     head, command = o.get("built_head") or "", plan.get("measure", {}).get("command") or ""
     tools = gpu_profile.tools(o)
-    product = gpu_profile.product(plan, head, tree=tree, env=env, tools=tools)
+    product = gpu_profile.runtime_key(gpu_profile.product(plan, head, tree=tree, env=env, tools=tools))
     return gpu_profile.fingerprint(command=f"{product}\n{e['id']}\n{command}", head=head, cwd=tree, tree=tree,
                                    env=env, tools=tools)
+
+
+def episode_env(repo, plan, e, env, output, head):
+    """Admission and execution must fingerprint the same launch names, including optional stage inputs."""
+    launch = {**env, product.EPISODE: e["id"]}
+    launch.pop("ONESHOT_FEEDBACK_TOKEN", None)
+    chapters.focus_env(specs.SPECS, repo, e["id"], launch)
+    stage_environment(RUNNING.get(repo, {}).get("stage_cache"), output, launch, plan)
+    if "listen" in e:
+        launch.update(ONESHOT_LISTEN_RUN=output.name, ONESHOT_LISTEN_HEAD=head)
+    return launch
 
 
 def decide_profiles(profiles: list, ok: bool) -> None:
@@ -196,14 +207,9 @@ def episodes_run(repo: str, plan: dict, o: dict, tree: Path, raw: Path, env: dic
         RUNNING[repo].update(cut=time.time(), episode=e["id"], raw_dir=output, stage_out=output / "stages")   # when the episode began
         # No bound on how long it works (owner, 2026-12-01): only `minutes` with no output at all is a hang, and
         # a failed or stopped task, or nothing at all happening, is a stop (`oneshot_state.Watch`).
-        launch_env = {**env, product.EPISODE: e["id"]}
-        launch_env.pop("ONESHOT_FEEDBACK_TOKEN", None)
-        chapters.focus_env(specs.SPECS, repo, e["id"], launch_env)
+        launch_env = episode_env(repo, plan, e, env, output, o.get("built_head") or "")
         cache = RUNNING[repo].get("stage_cache")
-        stage_environment(cache, output, launch_env, plan)
         current_episode(raw, output, e["id"], plan)
-        if "listen" in e:
-            launch_env.update(ONESHOT_LISTEN_RUN=output.name, ONESHOT_LISTEN_HEAD=o["built_head"])
         episode = {"id": e["id"], "ok": False}
         record["episodes"].append(episode)
         ok, said, cut, code = False, "", None, None
