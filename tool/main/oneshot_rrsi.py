@@ -473,11 +473,12 @@ def complete(o, run, done, seconds):
     if verified := getattr(run, "verify_head", ""):
         # A quick review and the later server gate belong to one experiment. The gate has no model cost.
         pending = (state.get("history") or [{}])[-1]
+        key = scope(o, "build")
         if not (pending.get("verdict") == "pending" and pending.get("head") == verified
-                and pending.get("scope") == scope(o, "build")):
+                and (pending.get("scope") == key or pending.get("stage") == "build")):
             return {}
         accepted = bool(getattr(run, "passed", False) and o.get("built_head") == verified and not o.get("review_head"))
-        trial = {**pending, "checks": getattr(run, "checks", {}), "seconds": round(pending["seconds"] + seconds, 1),
+        trial = {**pending, "scope": key, "checks": getattr(run, "checks", {}), "seconds": round(pending["seconds"] + seconds, 1),
                  "verdict": "interrupted" if run.halt.is_set() else "accepted" if accepted else "rejected",
                  "evaluation": {"level": int(accepted), "evidence": "gate"}, "gain": int(accepted)}
         return {"rrsi": {**state, "history": [*state["history"][:-1], trial], "selected": ""}}

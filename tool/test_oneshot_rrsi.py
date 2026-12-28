@@ -344,3 +344,30 @@ def test_patch_fingerprint_blocks_exact_oscillation_in_real_git_repo(tmp_path):
     }]}}
     assert "RRSI 가지치기 위반" in search.check_pruned_repeat(o, sig3, files3, h3)
     assert search.check_pruned_repeat(o, sig4, ["app.py"], h4) == ""
+
+
+def test_verify_head_reconciles_legacy_pending_scope_after_upgrade():
+    o = {
+        "tests_head": "pins",
+        "built_head": "cand9",
+        "review_head": None,
+        "rrsi": {
+            "history": [{
+                "scope": "legacy_pre_upgrade_scope",
+                "stage": "build",
+                "round": 1,
+                "method": "reuse",
+                "targets": ["R1"],
+                "head": "cand9",
+                "verdict": "pending",
+                "seconds": 10.0,
+                "tokens": 200,
+                "edits": [{"component": "reuse"}],
+            }]
+        },
+    }
+    check = SimpleNamespace(verify_head="cand9", passed=True, checks={}, halt=threading.Event())
+    out = search.complete(o, check, {}, 5.0)
+    updated = out["rrsi"]["history"][-1]
+    assert updated["scope"] == search.scope(o, "build")
+    assert updated["verdict"] == "accepted" and updated["evaluation"]["level"] == 1
