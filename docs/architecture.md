@@ -80,9 +80,10 @@ closed its independent optimization and confirmation without a source update.
 Keep all earlier campaigns and their receipts closed.
 
 For [opt-03](eval/model-overlay-ab-comparison.md#opt-03-preregistration),
-`tool/improve.py optimize` computes the exact spending preview offline.
-Design approval allows offline preparation. Only separate owner approval
-of the preview digest permits one serial campaign. The controller reserves
+`tool/improve.py optimize` computed the exact spending preview offline.
+The owner approved the design and then the preview digest separately.
+The [single run closed](eval/model-overlay-ab-comparison.md#opt-03-results)
+during Sol development, before selection or reveal. The controller reserves
 development and confirmation for both models before inference. For each
 model it measures the seed and each approved edit on eight exposed cases
 over two single-candidate rounds. It limits feedback to fresh model-private
@@ -97,10 +98,10 @@ confirmation per model on eight unseen tasks.
 and paired statistics. The historical opt-01 decision did not authorize
 rollout. All ten profiles stay enabled by owner choice. The
 [shipping matrix](eval/model-overlay-ab-comparison.md#production-profiles)
-pins each starting prompt's source and bytes. Only independent improvement
-by both Sol and Terra in opt-03 permits replacing those two files with the
-exact selections. The controller proposes the source change without editing
-the catalog, creating a branch or deploying anything.
+pins each starting prompt's source and bytes. Replacing the Sol and Terra
+files required independent improvement by both models in opt-03. The
+controller could only propose the exact selections. It made no proposal
+and left the catalog unchanged.
 
 ### Evaluation inputs
 

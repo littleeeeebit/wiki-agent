@@ -2,9 +2,11 @@
 
 The owner authorized the opt-03 design and offline implementation on
 this task branch under revision 9. The [preregistration](model-overlay-ab-comparison.md#opt-03-preregistration)
-records the selected tasks and proposed limits. Execution requires
-separate approval of the completed exact spending preview. [Opt-02 closed](model-overlay-ab-comparison.md#opt-02-results)
-with D20 unmet. All ten production profiles and prompt files stay as they are.
+records the selected tasks and limits. The owner separately approved the
+exact spending preview. [Opt-03 closed](model-overlay-ab-comparison.md#opt-03-results)
+during Sol development, before confirmation. As with [opt-02](model-overlay-ab-comparison.md#opt-02-results),
+D20 remains unmet. All ten production profiles and prompt files stay as they are.
+The investigation below concerns opt-02 alone.
 
 ## What stopped Sol
 

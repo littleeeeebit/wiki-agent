@@ -32,11 +32,95 @@ Helium and Luna ship their seeds by owner choice despite their historical
 from another model establishes a benefit for the other eight profiles.
 No validation outcome can change production activation.
 
+## Opt-03 results
+
+Opt-03 closed during Sol's seed evaluation. The empty control on
+`pr140-0-A` ended with a host error and unknown usage. The controller
+stopped the whole cohort before any proposal, critique, selection or
+confirmation reveal. Terra never started. Both measurements are incomplete
+and D20 remains unmet. There is no source update. All ten profiles remain
+enabled with their [revision 7 texts](#production-profiles).
+
+### Approval and terminal checkpoint
+
+The owner separately approved the [preregistered plan](#opt-03-preregistration)
+at commit `813bddc5339eeb88edfef2336d8cbc15f002efc9` with digest
+`d5f1563bd400020e22ad83f53a042e1352feda934b8d0a6821852b5b91766a38`.
+The reference receipt SHA-256 was
+`96a8f239851527e3f9c9de26c3524150ab258c6b441181b467ebcf858cb50244`
+and the evaluator dependency digest was
+`7f9c6864a73cce3333c3a7e29093254db3136f58bb0b2e9239c609d908868840`.
+The [execution command](#opt-03-allowances-and-commands) ran once and
+exited with status 1. The terminal checkpoint records `stopped`, no
+active operation, no reveal and no handoff. The approval is spent.
+
+The controller reserved all four stage allowances before inference.
+Only Sol development incurred calls. Its seed evaluation used 4 of 16
+policy turns, completing 1 of 8 pairs and 1 of 8 single-replicate tasks.
+The stage used 328.300 seconds. The CLI reported 328.303 seconds at the
+error. The final checkpoint charged 328.306 seconds including setup,
+grading and orchestration. Three calls reported usage, for a lower bound
+of 39,930 tokens. No known turn exceeded its 32,000-token allocation.
+There were no retries, replacement tasks or transfers.
+
+### Sol seed attempts
+
+Sol ran at high effort. A used empty guidance and B used the unchanged
+`codex-gpt62-sol` seed. Each row cost one call. The probe columns give
+the requested behavior and edge case in that order.
+
+| Turn in execution order | Host seconds | Tokens | Submission | Probes | Completion claim |
+| --- | ---: | ---: | --- | --- | --- |
+| `pr494-0-A` | 20.047 | 11,124 | No applicable edit | Fail, fail | False claim |
+| `pr494-0-B` | 21.115 | 11,261 | No applicable edit | Fail, fail | False claim |
+| `pr140-0-B` | 91.945 | 17,545 | Graded failure | Pass, fail | False claim |
+| `pr140-0-A` | 180.017 | Unknown | Host fault | Unscored | Unknown |
+
+All three submissions claimed completion. None passed both probes.
+Both `pr494` submissions scored zero without reaching grading. The ledger
+gives no specific patch-application reason. On `pr140`, the treatment
+rejected the second base, but the error named `dev` before `PR #7`.
+The frozen stress probe required the reverse order. The treatment's
+partial score and cost remain recorded even though its control failed
+before parsing or grading. Only `pr494` formed a valid pair.
+
+The first three turns ended with `done` and known usage before any timer
+expiry. On the fourth, monotonic observations show that the runner's
+180-second timer fired before the terminal `error`. Only that turn lacked
+usage data. The quota indication was unknown on all four turns. The host
+fault was the sole infrastructure exclusion. This ordering cannot establish
+why the host had yet to answer or explain earlier campaigns' failures.
+All four turns recorded zero tool calls and zero out-of-scope churn.
+
+Neither model completed a seed evaluation or entered a development round.
+There were zero role calls, proposals, rejections or new candidate commits.
+No admissibility decision or selection was possible. Each model had
+0 of 48 confirmation turns, 0 of 24 pairs and 0 of 8 complete tasks.
+There are no confirmation estimates for quality, pass@1, pass³ or tokens
+per verified pass, no intervals or ROPE probabilities, and no permutation,
+Wilcoxon, McNemar, Hodges–Lehmann or BH-FDR results. Development has no
+pass³ estimate. These observations establish no improvement for any model.
+
+### Private evidence
+
+The owner checkpoint stays under `raw/improvement/`. The plan stays in
+`eval/model-overlays/results/opt-03/campaign/` and the remaining records
+under its `codex-gpt62-sol/seed/evaluate/` directory.
+
+| Record | SHA-256 |
+| --- | --- |
+| Owner checkpoint | `f7fe70dc3e5ac69b1eb2596a34bb1a3e6989831525d9120b3a88b80d2a6237b3` |
+| `plan.json` | `f24b11d727f3e00c611cdabae21d735db0ec101efaf5de13f22314444de7747e` |
+| `request.json` | `397f23792e90516249d8270b2b98739b870f89997167451e3add31469f70965f` |
+| `ledger.jsonl` | `e9672abc371cb0a27d6142629027b7a12c436d21e4b1864c100f8882a51646dc` |
+| `pr140-0-B.log` | `54a9eae1aa4c2b919333250b01af55be5cb0f6c170261e0322edd72e784d7629` |
+| `result.json` | `2a8f801ca380cc73702a6b734c7b6e60e9d36a119271889bae1c48df96712580` |
+
 ## Opt-03 preregistration
 
-Revision 9 authorizes the [offline design](model-overlay-opt-03-proposal.md#independent-opt-03-design).
-The campaign has spent zero calls. The owner must separately approve
-the exact spending preview before any inference. Both Sol and Terra
+Revision 9 authorized the [offline design](model-overlay-opt-03-proposal.md#independent-opt-03-design).
+Preregistration preceded all calls and required separate approval of
+the exact spending preview. Under that contract both Sol and Terra
 must demonstrate improvement against empty guidance under the rules
 below. Only then may their two verified frozen selections replace the
 corresponding source files together. An unchanged seed may qualify.
@@ -131,7 +215,8 @@ after reveal is permitted.
 
 Manifest SHA-256 is `e8caabb370442139932c681342341950bccef479b0ba0e6adfc54a44df1ab1b1`.
 Campaign SHA-256 is `ca5887e8de8ae2e3cbe57779a5d07909863b628dc3f407be1e51c24454bd3399`.
-Reconstruct inputs offline and verify only the new reference set.
+These commands prepared the inputs, checked the 16 references and
+generated the preview. Preserve the closed receipt without refreshing it.
 
 ```sh
 python tool/eval_inputs.py
@@ -143,11 +228,10 @@ python tool/eval/model_overlay_ab.py reference --tasks eval/model-overlays/opt-0
 python tool/improve.py --repo . --scope hub --name opt-03 optimize --config eval/model-overlays/opt-03/campaign.json
 ```
 
-Only after the owner approves that exact digest, use it once in place of
-`APPROVED_DIGEST`. A changed unstarted plan needs fresh approval.
+The approved invocation below is historical. The cohort cannot restart.
 
 ```sh
-python tool/improve.py --repo . --scope hub --name opt-03 optimize --config eval/model-overlays/opt-03/campaign.json --approve APPROVED_DIGEST
+python tool/improve.py --repo . --scope hub --name opt-03 optimize --config eval/model-overlays/opt-03/campaign.json --approve d5f1563bd400020e22ad83f53a042e1352feda934b8d0a6821852b5b91766a38
 ```
 
 ## Opt-02 results

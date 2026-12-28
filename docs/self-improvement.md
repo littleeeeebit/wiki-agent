@@ -138,10 +138,15 @@ comparator explicitly supplies an empty treatment for a registered model.
 The controller never edits production prompts. Revision 9 permits a source
 update only for the two confirmed opt-03 selections together.
 
-### Opt-03 optimization and confirmation
+### Closed opt-03 optimization and confirmation
 
 The owner authorized the [design](eval/model-overlay-opt-03-proposal.md)
-and offline implementation. `tool/improve.py optimize` previews the
+and offline implementation, then separately approved the exact spending
+preview. [Opt-03 closed](eval/model-overlay-ab-comparison.md#opt-03-results)
+on a host fault with unknown usage during Sol's seed evaluation. Neither
+model reached confirmation. The following contract governed that one run.
+
+`tool/improve.py optimize` previews the
 [preregistered plan](eval/model-overlay-ab-comparison.md#opt-03-preregistration)
 without inference. Before any policy, proposer or critic call, obtain
 separate owner approval of its exact digest. Approval covers one serial
