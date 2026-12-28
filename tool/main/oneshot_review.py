@@ -319,7 +319,8 @@ def review_text(spec: dict, head: str, how: str, rules: dict | None = None) -> s
             f"{environment(o)}\n\nThe pinned contract tests, unchanged since "
             f"`{seen.get('tests_head', '')}`: {', '.join(seen.get('contract') or [])}.\n\nThe whole diff from {where} "
             f"`{oneshot_slice.base(spec)}` to HEAD: {how}.\n" + evidence + empty_diff_note
-            + earlier_text(seen.get("reviews") or []) + answers_text(seen) + rulings_text(seen) + "\n"
+            + earlier_text(seen.get("reviews") or []) + answers_text(seen) + rulings_text(seen)
+            + oneshot_rrsi.review_pruned_text(seen) + "\n"
             + ROUNDS_PROMPT.replace("{kinds}", ", ".join(kinds_of(o))) + rules_text(rules or {})
             + oneshot_rrsi.evaluation_prompt(reqs))
 
@@ -1174,8 +1175,14 @@ def limits(spec: dict) -> dict:
                        "critiques": oneshot_critique.MAX_ROUNDS}}
 
 
+def _rrsi_telemetry_view(spec: dict) -> dict:
+    from . import oneshot_rrsi
+    return {"rrsi_telemetry": oneshot_rrsi.telemetry(oneshot_slice.reading(spec))}
+
+
 oneshot_spec.VIEWS.append(limits)
 oneshot_spec.VIEWS.append(lambda spec: {"fake_review": oneshot_fake.view_of(spec)})
+oneshot_spec.VIEWS.append(_rrsi_telemetry_view)
 
 
 class Rulings(BaseModel):

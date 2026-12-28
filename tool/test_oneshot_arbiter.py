@@ -97,11 +97,11 @@ def test_technical_conflict_auto_arbitrates_feeds_rrsi_and_escalates_on_recurren
     assert o()["arbiter_rounds"]["amount validation"] == 1
     assert "[자동 중재]" in oneshot_review.rulings_text(o())
     assert "add(-1) 예외 발생" in oneshot_review.rulings_text(o())
-    # RRSI context surfaces arbiter verification and alternative hypotheses on exploration.
+    # RRSI context surfaces arbiter verification and alternative hypotheses in structured JSON on exploration.
     plan = {"scope": "s", "stage": "build", "round": 2, "base": head, "budget": 1, "method": "alternative",
             "targets": ["R1"], "explore": True, "incumbent": "", "prune": []}
     ctx = oneshot_rrsi.context(o(), plan)
-    assert "Arbiter verification for `amount validation`" in ctx
+    assert "```rrsi-context" in ctx and '"area":"amount validation"' in ctx
     assert "별도 Refund 엔트리 타입으로 분리" in ctx
     assert sent  # build turn automatically dispatched without any manual click
 
@@ -138,7 +138,7 @@ def test_technical_conflict_auto_arbitrates_feeds_rrsi_and_escalates_on_recurren
     non_explore_plan = {"scope": "s", "stage": "build", "round": 3, "base": head, "budget": 1, "method": "reuse",
                         "targets": ["R1"], "explore": False, "incumbent": "", "prune": []}
     ctx2 = oneshot_rrsi.context(o(), non_explore_plan)
-    assert "SignedAmount 값 객체 도입" in ctx2 and "Re-arbitration round 2" in ctx2
+    assert "SignedAmount 값 객체 도입" in ctx2 and '"action":"prune_failed_patches_and_apply_structural_rule"' in ctx2
 
     # Once MAX_AREA_ARBITRATIONS (3) is exhausted, eligible() returns False until manually retried via conflict/arbitrate.
     started.clear()

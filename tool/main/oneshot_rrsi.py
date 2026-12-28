@@ -5,12 +5,18 @@ a rejected working copy is repairable, never evidence for a newer head.
 """
 from __future__ import annotations
 
+import json
+import subprocess
 import time
+from pathlib import Path
 
 from improvement import Experiment, digest
 
-from . import oneshot_gate_failure, oneshot_slice
+from . import oneshot_gate_failure, oneshot_slice, specs
 from .tracing import usage
+
+SCHEMA_VERSION = "rrsi-context/2"
+_META_PREFIXES = (".wiki/", ".claude/")
 
 # A sorted priority order is intentional. Only one challenger runs at a time in a lane.
 METHODS = {
@@ -60,35 +66,202 @@ def _failed_hypotheses(findings):
     return out
 
 
-def _failure_memory(history, best):
+def patch_fingerprint(tree: Path | str, head: str, base: str = "") -> tuple[str, list[str]]:
+    """Normalized diff fingerprint and changed non-metadata files for a candidate commit."""
+    if not tree or not head or head == "unread":
+        return "", []
+    root = Path(tree)
+    if not root.is_dir():
+        return "", []
+    diff_cmd = ["git", "diff", "--no-color", "-U0", base, head] if base else ["git", "show", "--no-color", "-U0", "--format=", head]
+    try:
+        done = specs.sh(diff_cmd, root, 20)
+    except (OSError, subprocess.SubprocessError):
+        return "", []
+    if done.returncode or not (done.stdout or "").strip():
+        return "", []
+    touched: set[str] = set()
+    normalized: list[str] = []
+    cur = ""
+    skip = False
+    for line in done.stdout.splitlines():
+        if line.startswith("diff --git "):
+            parts = line.split(" b/", 1)
+            cur = parts[1].strip() if len(parts) == 2 else ""
+            skip = not cur or cur.startswith(_META_PREFIXES)
+            if not skip:
+                touched.add(cur)
+                normalized.append(f"F:{cur}")
+        elif skip or line.startswith(("+++ ", "--- ", "@@ ", "index ", "new file", "deleted file", "old mode", "new mode")):
+            continue
+        elif line.startswith(("+", "-")):
+            body = " ".join(line[1:].split())
+            if body:
+                normalized.append(line[0] + body)
+    if not normalized:
+        return "", sorted(touched)
+    return digest(normalized)[:16], sorted(touched)
+
+
+def _failure_memory(history, best, rulings=None):
     start = 0
     if best is not None:
         for i, item in enumerate(history):
             if item is best:
                 start = i + 1
                 break
-    tail = [r for r in history[start:] if r.get("verdict") == "rejected"]
+    arbiter_areas = {a for a, r in (rulings or {}).items() if isinstance(r, dict) and r.get("by") == "arbiter"}
     file_counts = {}
-    pruned = []
-    seen = set()
-    for r in reversed(tail):
+    grouped = {}
+    order = []
+    post_best_rejects = 0
+    for idx in range(start, len(history)):
+        r = history[idx]
+        if r.get("verdict") != "rejected":
+            continue
+        post_best_rejects += 1
+        # Never prune a step that strictly reduced failing checks or metrics.
+        if _improved(history[:idx + 1]):
+            continue
         hyps = r.get("failed_hypotheses") or []
         files_in_trial = set()
+        patch_sig = ((r.get("audit") or {}).get("patch_sig") or r.get("patch_sig") or "")
+        head = str(r.get("head") or "")[:10]
+        tried = str(r.get("summary") or "")[:100]
         for h in hyps:
-            if f := h.get("file"):
+            f = h.get("file", "")
+            area = h.get("area", "")
+            why = h.get("why", "")
+            if f:
                 files_in_trial.add(f)
-            sig = (h.get("file", ""), h.get("area", ""), h.get("why", "")[:60])
-            if len(pruned) < 4 and sig not in seen and any(sig):
-                seen.add(sig)
-                pruned.append({
-                    "head": str(r.get("head") or "")[:10],
-                    **({"summary": r["summary"]} if r.get("summary") else {}),
-                    **h,
-                })
+            sig = (f, area, why[:60])
+            if not any(sig):
+                continue
+            entry = grouped.get(sig)
+            if entry is None:
+                entry = {
+                    "file": f, "area": area, "tried": tried, "failed_because": why,
+                    "count": 0, "rejected_heads": [], "patch_sigs": [],
+                }
+                grouped[sig] = entry
+                order.append(sig)
+            entry["count"] += 1
+            if tried:
+                entry["tried"] = tried
+            if head and head not in entry["rejected_heads"]:
+                entry["rejected_heads"].append(head)
+            if patch_sig and patch_sig not in entry["patch_sigs"]:
+                entry["patch_sigs"].append(patch_sig)
         for f in files_in_trial:
             file_counts[f] = file_counts.get(f, 0) + 1
-    hotspots = {f: n for f, n in file_counts.items() if n >= 2}
-    return hotspots, list(reversed(pruned)), len(tail)
+    hotspots = [
+        {"file": f, "failures": n, "action": "shift_upstream_or_replace"}
+        for f, n in sorted(file_counts.items(), key=lambda kv: (-kv[1], kv[0]))
+        if n >= 2
+    ]
+    hotspot_files = {h["file"] for h in hotspots}
+    pruned = []
+    for sig in order[-4:]:
+        entry = grouped[sig]
+        if entry["area"] in arbiter_areas:
+            reason = "superseded_by_arbiter"
+        elif best is not None:
+            reason = "regression_vs_incumbent"
+        elif entry["count"] >= 2 or (entry["file"] and entry["file"] in hotspot_files):
+            reason = "repeated_failure"
+        else:
+            reason = "no_progress"
+        pruned.append({
+            "id": f"P{len(pruned) + 1}",
+            "reason": reason,
+            "count": entry["count"],
+            **({"file": entry["file"]} if entry["file"] else {}),
+            **({"area": entry["area"]} if entry["area"] else {}),
+            "rejected_heads": entry["rejected_heads"][-3:],
+            **({"patch_sigs": entry["patch_sigs"][-3:]} if entry["patch_sigs"] else {}),
+            **({"tried": entry["tried"]} if entry["tried"] else {}),
+            **({"failed_because": entry["failed_because"]} if entry["failed_because"] else {}),
+            "rule": "DO NOT repeat this patch pattern",
+        })
+    return hotspots, pruned, post_best_rejects
+
+
+def check_pruned_repeat(o: dict, patch_sig: str, touched_files: list[str], head: str = "") -> str:
+    """Block exact/oscillating re-application of an already rejected patch before paying for review/gate."""
+    if not patch_sig:
+        return ""
+    key = scope(o, "build")
+    history = [r for r in (o.get("rrsi") or {}).get("history", []) if r.get("scope") == key]
+    for r in reversed(history):
+        if r.get("verdict") != "rejected":
+            continue
+        prior_sig = (r.get("audit") or {}).get("patch_sig") or r.get("patch_sig") or ""
+        if not prior_sig or prior_sig != patch_sig or (head and r.get("head") == head):
+            continue
+        hyps = r.get("failed_hypotheses") or []
+        why = hyps[0].get("why") if hyps else (r.get("summary") or "이전 리뷰·게이트 거부")
+        return (
+            f"RRSI 가지치기 위반: 커밋 `{head[:12]}` 의 변경 지문(`{patch_sig}`)이 이미 거부된 시도 "
+            f"`{str(r.get('head') or '')[:12]}` ({why})와 동일합니다. "
+            "폐기된 패치를 되풀이하지 말고 상류 원인이나 다른 구조로 전환하세요."
+        )
+    return ""
+
+
+def review_pruned_text(o: dict) -> str:
+    """Compact JSON of currently pruned patterns for the independent reviewer."""
+    key = scope(o, "build")
+    history = [r for r in (o.get("rrsi") or {}).get("history", []) if r.get("scope") == key and r.get("evaluation")]
+    if not history:
+        return ""
+    previous = [r for r in history if r["verdict"] == "accepted"]
+    best = max(previous, key=lambda r: (r["evaluation"]["level"], -r.get("round", 0)), default=None)
+    _, pruned, _ = _failure_memory(history, best, o.get("rulings"))
+    if not pruned:
+        return ""
+    compact = [{k: v for k, v in p.items() if k != "patch_sigs"} for p in pruned]
+    return (
+        "\nPreviously pruned approaches for this scope (if HEAD merely repeats one of these rejected patterns "
+        "without resolving the structural cause, refuse immediately as P1 citing its pruned id):\n```json\n"
+        + json.dumps(compact, ensure_ascii=False, separators=(",", ":"))
+        + "\n```\n"
+    )
+
+
+def telemetry(o: dict, stage: str = "build") -> dict:
+    """Inspectable RRSI execution, pruning, and recurrence telemetry for verification."""
+    all_hist = list((o.get("rrsi") or {}).get("history") or [])
+    key = scope(o, stage)
+    scoped = [r for r in all_hist if r.get("scope") == key]
+    evaluated = [r for r in scoped if r.get("evaluation")]
+    previous = [r for r in evaluated if r.get("verdict") == "accepted"]
+    best = max(previous, key=lambda r: (r["evaluation"]["level"], -r.get("round", 0)), default=None)
+    hotspots, pruned, _ = _failure_memory(evaluated, best, o.get("rulings"))
+    activated = sum(1 for r in scoped if (r.get("audit") or {}).get("injected"))
+    blocked_repeats = sum(1 for r in scoped if (r.get("audit") or {}).get("pruned_repeated"))
+    seen_sigs = set()
+    unblocked_repeats = 0
+    for r in evaluated:
+        if r.get("verdict") != "rejected":
+            continue
+        sig = (r.get("audit") or {}).get("patch_sig") or r.get("patch_sig") or ""
+        if sig:
+            if sig in seen_sigs:
+                unblocked_repeats += 1
+            seen_sigs.add(sig)
+    return {
+        "schema": SCHEMA_VERSION,
+        "scope": key,
+        "all_trials": len(all_hist),
+        "scope_trials": len(scoped),
+        "activated_trials": activated,
+        "active_pruned": [{k: v for k, v in p.items() if k != "patch_sigs"} for p in pruned],
+        "active_hotspots": hotspots,
+        "blocked_repeats": blocked_repeats,
+        "unblocked_patch_repeats": unblocked_repeats,
+        "incumbent": str(best["head"])[:12] if best else "",
+        "level_trajectory": [(r.get("evaluation") or {}).get("level") for r in evaluated],
+    }
 
 
 def junit_result(cases, suite):
@@ -191,14 +364,19 @@ def plan(o, stage, base, cap):
     if stalled and len(targets) > budget and not (o.get("review_prep") or o.get("last_gate_failure") or o.get("fix")):
         tried = {t for r in history for t in r["targets"]}
         targets.sort(key=lambda t: t in tried)
-    hotspots, pruned_hypotheses, post_best_rejects = _failure_memory(history, best)
-    return {"scope": key, "stage": stage, "round": n + 1, "base": base, "budget": budget, "method": method,
+    hotspots, pruned_hypotheses, post_best_rejects = _failure_memory(history, best, o.get("rulings"))
+    incumbent_stalled = bool(best and post_best_rejects >= 2)
+    mode = "shift" if (hotspots or incumbent_stalled) else ("explore" if stalled else "exploit")
+    return {"schema": SCHEMA_VERSION, "scope": key, "stage": stage, "round": n + 1, "mode": mode,
+            "base": base, "budget": budget, "method": method,
             **({"reviewed": o["fake_fix"]["head"]} if stage == "tests" and o.get("fake_fix") else {}),
             "targets": targets[:budget], "explore": stalled, "incumbent": best["head"] if best else "",
+            **({"incumbent_level": best["evaluation"]["level"],
+                "incumbent_evidence": best["evaluation"].get("evidence", "")} if best else {}),
             "prune": sorted(item["component"] for item in directions["prune"]),
             **({"hotspots": hotspots} if hotspots else {}),
             **({"pruned_hypotheses": pruned_hypotheses} if pruned_hypotheses else {}),
-            **({"incumbent_stalled": True} if best and post_best_rejects >= 2 else {})}
+            **({"incumbent_stalled": True} if incumbent_stalled else {})}
 
 
 def _rank(item):
@@ -216,72 +394,78 @@ def context(o, decision):
         return ("\nThe last check did not evaluate a product change. Resolve only the reported blocker. "
                 "Preserve the current candidate. For report or server errors, do not edit unrelated code, "
                 "repeat completed work, or search for new designs. Submit the corrected report.\n\n")
-    recent = []
-    for r in prev[-4:]:
-        checks = r.get("checks")
-        failures = f"{len(checks['red'])}/{checks['count']} failed" if checks else ""
-        failed_ids = ((r.get("evaluation") or {}).get("failed") or [])[:5]
-        failed_note = f"failed={failed_ids}" if failed_ids else ""
-        summary_note = f"({r['summary']})" if r.get("summary") else ""
-        cost = r["tokens"] if r["tokens"] is not None else "?"
-        parts = [r["method"], r["head"][:10], r["verdict"], summary_note, failed_note or r.get("issue", ""),
-                 str(r["targets"])[:120], failures, f"{r['seconds']}s", f"{cost} tokens"]
-        recent.append(" ".join(p for p in parts if p))
     guide = TEST_METHODS[decision["method"]] if decision["stage"] == "tests" else METHODS[decision["method"]]
     integrity = ("Never weaken contract assertions, delete existing checks, or accept UNKNOWN/error fallbacks "
                  "on happy paths to make a test pass. ") if decision["stage"] == "tests" else ""
-    arbiter_notes = []
+    recent = []
+    for r in prev[-4:]:
+        entry = {
+            "r": r.get("round"),
+            "m": r.get("method"),
+            "head": str(r.get("head") or "")[:10],
+            "v": r.get("verdict"),
+            "s": r.get("seconds"),
+            "tok": r.get("tokens"),
+        }
+        if r.get("summary"):
+            entry["sum"] = r["summary"]
+        failed_ids = ((r.get("evaluation") or {}).get("failed") or [])[:5]
+        if failed_ids:
+            entry["failed"] = failed_ids
+        if checks := r.get("checks"):
+            entry["checks"] = f"{len(checks['red'])}/{checks['count']}_failed"
+        recent.append(entry)
+    arbiter_rules = []
     for r in (o.get("rulings") or {}).values():
         if r.get("by") != "arbiter":
             continue
-        alts = r.get("alternatives") or []
-        checks = r.get("verification") or []
         ar = int(r.get("arbiter_round") or 0)
-        if checks:
-            arbiter_notes.append(f"Arbiter verification for `{r.get('area')}`: " + "; ".join(checks[:3]) + ".")
-        if (decision["explore"] or ar >= 2) and alts:
-            arbiter_notes.append(f"Arbiter alternative hypotheses for `{r.get('area')}`: " + " | ".join(alts[:2]) + ".")
+        rule = {"area": r.get("area"), "round": ar}
+        if checks := (r.get("verification") or [])[:3]:
+            rule["checks"] = checks
+        if (decision.get("explore") or ar >= 2) and (alts := (r.get("alternatives") or [])[:2]):
+            rule["alternatives"] = alts
         if ar >= 2:
-            arbiter_notes.append(
-                f"Re-arbitration round {ar} for `{r.get('area')}`: prune previously failed patch patterns and switch cleanly to the structural rule."
-            )
-    memory_notes = []
+            rule["action"] = "prune_failed_patches_and_apply_structural_rule"
+        if len(rule) > 2:
+            arbiter_rules.append(rule)
+    mode = decision.get("mode") or ("shift" if (decision.get("hotspots") or decision.get("incumbent_stalled"))
+                                    else ("explore" if decision.get("explore") else "exploit"))
+    payload = {
+        "schema": SCHEMA_VERSION,
+        "stage": decision["stage"],
+        "round": decision["round"],
+        "mode": mode,
+        "method": decision["method"],
+        "method_rule": guide,
+        "budget": decision["budget"],
+        "targets": decision["targets"],
+    }
+    if decision.get("incumbent"):
+        payload["incumbent"] = {
+            "head": str(decision["incumbent"])[:12],
+            **({"level": decision["incumbent_level"]} if "incumbent_level" in decision else {}),
+            **({"evidence": decision["incumbent_evidence"]} if decision.get("incumbent_evidence") else {}),
+            "action": "compare_and_discard_regressive_edits" if decision.get("incumbent_stalled") else "compare_against_verified",
+        }
     if pruned_hyps := decision.get("pruned_hypotheses"):
-        items = []
-        for h in pruned_hyps[:4]:
-            head_tag = f"{h['head']} ({h['summary']})" if h.get("summary") else h.get("head", "")
-            where = " ".join(p for p in (h.get("file", ""), f"[{h['area']}]" if h.get("area") else "") if p)
-            why = h.get("why", "")
-            items.append(" ".join(p for p in (head_tag, "->", where + (":" if where and why else ""), why) if p))
-        memory_notes.append(
-            "Failed approaches already rejected (prune these patch patterns; do not repeat them): "
-            + " | ".join(items)[:640] + "."
-        )
+        payload["pruned"] = [{k: v for k, v in p.items() if k != "patch_sigs"} for p in pruned_hyps[:4]]
     if hotspots := decision.get("hotspots"):
-        top = ", ".join(f"`{f}` ({n}x)" for f, n in sorted(hotspots.items(), key=lambda kv: (-kv[1], kv[0]))[:3])
-        memory_notes.append(
-            f"Hotspot stall shift: {top} failed repeatedly under incremental patching without advancing verification level. "
-            "Stop adding special-case guards/regexes to the same function; trace the upstream producer/contract or replace the mechanism cleanly."
-        )
-    if decision.get("incumbent_stalled") and decision.get("incumbent"):
-        memory_notes.append(
-            f"Verified incumbent `{decision['incumbent'][:12]}` already passed earlier checks; compare cleanly against it "
-            "and discard speculative edits from rejected intermediate commits that caused regressions."
-        )
-    return ("\nOneShot experiment. " + guide + " " + integrity
-            + f"Priorities {decision['targets']}. At most {decision['budget']} independent changes in this "
-              "candidate. This is a limit, never a request to invent new work. If the candidate already "
-              "satisfies the requirements, submit it now. Do not refactor unrelated code. Group dependent "
-              "files together. All assigned requirements and checks still apply. "
-            + (f"Compare to verified {decision['incumbent']}. " if decision["incumbent"] else "")
-            + ("Test a different cause. Do not repeat failed experiments. " if decision["explore"] else "")
-            + (f"Test removal of superseded work from {decision['prune']}. " if decision["prune"] else "")
-            + (" ".join(memory_notes) + " " if memory_notes else "")
-            + (" ".join(arbiter_notes) + " " if arbiter_notes else "")
-            + "Use focused reads of relevant symbols and short test diagnostics. Reuse known evidence "
-              "for unchanged files. Read required documents fully, paging large ones. Search externally "
-              "only for missing evidence. Never repeat verified calls or unconditionally rerun the full gate."
-            + (" Recent trials: " + " | ".join(recent) if recent else "") + "\n\n")
+        payload["hotspots"] = hotspots[:3]
+    if decision.get("prune"):
+        payload["prune_components"] = decision["prune"]
+    if arbiter_rules:
+        payload["arbiter_rules"] = arbiter_rules
+    if recent:
+        payload["recent"] = recent
+    block = json.dumps(payload, ensure_ascii=False, separators=(",", ":"))
+    return (
+        "\n```rrsi-context\n" + block + "\n```\n"
+        "Follow `rrsi-context`: obey `method_rule`, `budget`, and `targets`; NEVER repeat any item in `pruned`; "
+        "if `hotspots` is present, stop patching the same function and shift upstream or replace the mechanism cleanly; "
+        "do not invent unrelated refactors. " + integrity
+        + "Use focused reads, reuse known evidence for unchanged files, and never repeat verified calls.\n\n"
+    )
 
 
 def complete(o, run, done, seconds):
@@ -331,9 +515,21 @@ def complete(o, run, done, seconds):
         (o.get("last_gate_failure") or {}).get("failed_tests") or [])
     gate_hyps = ([{"area": stage, "why": ("Failed checks: " + ", ".join(str(x) for x in failed_eval[:4]))[:140]}]
                  if result == "rejected" and failed_eval else [])
+    audit = {
+        "schema": SCHEMA_VERSION,
+        "injected": True,
+        "mode": decision.get("mode") or ("explore" if decision.get("explore") else "exploit"),
+        "pruned_count": len(decision.get("pruned_hypotheses") or ()),
+        "pruned_ids": [p["id"] for p in (decision.get("pruned_hypotheses") or ()) if isinstance(p, dict) and p.get("id")],
+        "hotspot_files": [h["file"] for h in (decision.get("hotspots") or ()) if isinstance(h, dict) and h.get("file")],
+        "patch_sig": str(getattr(run, "patch_sig", "") or ""),
+        "touched_files": list(getattr(run, "touched_files", None) or ()),
+        "pruned_repeated": bool(getattr(run, "pruned_repeated", False)),
+    }
     item = {**decision, "head": head or "", "ts": time.time(), "verdict": result,
             **({"summary": summary} if summary else {}),
             **({"failed_hypotheses": gate_hyps} if gate_hyps else {}),
+            "audit": audit,
             "tokens": tokens, "seconds": round(seconds, 1), "edits": [{"component": decision["method"]}],
             "checks": getattr(run, "checks", {}), "partial": any(r.get("tokens_partial") for r in reports),
             "issue": digest(oneshot_gate_failure.escalation_key(str(why)))[:12] if why else "",

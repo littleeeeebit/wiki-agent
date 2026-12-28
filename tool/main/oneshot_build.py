@@ -1560,6 +1560,8 @@ def _refuse_and_retry(repo: str, run, spec: dict, stage: str, why, stop: str, no
         tree = getattr(getattr(run, "chat", None), "repo", None) or spec.get("worktree")
         if run.trial_head != base and tree:
             run.trial_summary = _commit_subject(Path(tree), run.trial_head, hide)
+            if not getattr(run, "patch_sig", ""):
+                run.patch_sig, run.touched_files = rrsi.patch_fingerprint(Path(tree), run.trial_head)
     is_again = isinstance(why, sent.Again)
     is_protocol = isinstance(why, ProtocolWhy)
     run.protocol_only = is_protocol or is_again
@@ -2323,6 +2325,13 @@ def built(path: Path, run, spec: dict, final: str) -> str:
         return ProtocolWhy(str(e))
     except ValueError as e:
         return str(e)
+    if not verify:
+        cand_head = head(path)
+        if cand_head and cand_head != "unread":
+            run.patch_sig, run.touched_files = rrsi.patch_fingerprint(path, cand_head)
+            if repeat_why := rrsi.check_pruned_repeat(o, run.patch_sig, run.touched_files, cand_head):
+                run.pruned_repeated = True
+                return ProtocolWhy(repeat_why)
     # Give the independent reader the first candidate as well as repairs, before paying for live checks.
     preview = getattr(run, "experiment", None) or (o.get("fix") == "review" and o.get("review_runner"))
     if preview and not verify and not answers and not diagnostic.required(spec):

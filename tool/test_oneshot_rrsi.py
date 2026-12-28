@@ -161,6 +161,12 @@ def test_tests_stage_rrsi_forbids_weakening_assertions_even_on_simplify():
     assert "Never weaken contract assertions" in prompt and "UNKNOWN/error fallbacks" in prompt
 
 
+def _parse_rrsi_block(prompt: str) -> dict:
+    import json
+    body = prompt.split("```rrsi-context\n", 1)[1].split("\n```", 1)[0]
+    return json.loads(body)
+
+
 def test_rrsi_recent_trials_surface_hypothesis_summary_and_review_failure_anchors():
     o = {"tests_head": "pins"}
     decision = search.plan(o, "build", "base0", 3)
@@ -174,9 +180,10 @@ def test_rrsi_recent_trials_surface_hypothesis_summary_and_review_failure_anchor
         "findings": [{"severity": "P1", "location": "CardProse.kt:44", "breaks": ["R24", "M9"]}],
     }]}))
     next_plan = search.plan(o, "build", "cand1", 3)
-    prompt = search.context(o, next_plan)
-    assert "(Ground card summaries independently)" in prompt
-    assert "failed=['R24', 'M9']" in prompt
+    block = _parse_rrsi_block(search.context(o, next_plan))
+    assert block["schema"] == "rrsi-context/2"
+    assert block["recent"][-1]["sum"] == "Ground card summaries independently"
+    assert block["recent"][-1]["failed"] == ["R24", "M9"]
 
 
 def test_escalation_stop_with_stale_review_head_records_blocked_not_pending():
@@ -225,13 +232,14 @@ def test_rrsi_scope_survives_diagnosis_annotation_and_records_hypothesis_memory_
 
     # Seed a verified incumbent followed by two rejected attempts on the same hotspot file.
     trial(o, "good0", ok=True, tokens=80)
-    for idx, (head, summary, reason) in enumerate([
-        ("bad1", "Split OR tokens on middle dot", "1-char fragment matched unrelated titles"),
-        ("bad2", "Add regex stopword list", "Regex guard still dropped valid nonfiction"),
+    for idx, (head, summary, reason, sig) in enumerate([
+        ("bad1", "Split OR tokens on middle dot", "1-char fragment matched unrelated titles", "sig_bad_1"),
+        ("bad2", "Add regex stopword list", "Regex guard still dropped valid nonfiction", "sig_bad_2"),
     ], 1):
         dec = search.plan(o, "build", head, 4)
         o.update(inflight={"experiment": dec}, review_head=head)
         run = SimpleNamespace(passed=True, author_calls=[], trial_head=head, trial_summary=summary,
+                              patch_sig=sig, touched_files=["core/HybridDeepSearchEngine.kt"],
                               checks={}, halt=threading.Event(), stop_detail="")
         o.update(search.complete(o, run, {"meta": {"tokens": {"in": 100, "out": 5}}}, 2.0))
         o.update(search.update({"oneshot": o}, {"reviews": [{
@@ -240,11 +248,99 @@ def test_rrsi_scope_survives_diagnosis_annotation_and_records_hypothesis_memory_
                           "location": "core/HybridDeepSearchEngine.kt:604", "reason": reason, "breaks": ["R16"]}],
         }]}))
     next_dec = search.plan(o, "build", "bad2", 4)
-    assert next_dec["hotspots"] == {"core/HybridDeepSearchEngine.kt": 2}
+    assert next_dec["mode"] == "shift"
+    assert next_dec["hotspots"] == [{"file": "core/HybridDeepSearchEngine.kt", "failures": 2, "action": "shift_upstream_or_replace"}]
     assert len(next_dec["pruned_hypotheses"]) == 2
+    assert all(p["reason"] == "regression_vs_incumbent" for p in next_dec["pruned_hypotheses"])
     assert next_dec["incumbent"] == "good0" and next_dec["incumbent_stalled"] is True
-    prompt = search.context(o, next_dec)
-    assert "Failed approaches already rejected" in prompt
-    assert "Split OR tokens on middle dot" in prompt and "Add regex stopword list" in prompt
-    assert "Hotspot stall shift: `core/HybridDeepSearchEngine.kt` (2x)" in prompt
-    assert "Verified incumbent `good0`" in prompt
+
+    # Context emits compact machine-readable JSON schema (easy even for lightweight models).
+    block = _parse_rrsi_block(search.context(o, next_dec))
+    assert block["schema"] == "rrsi-context/2" and block["mode"] == "shift"
+    assert [p["id"] for p in block["pruned"]] == ["P1", "P2"]
+    assert block["pruned"][0]["tried"] == "Split OR tokens on middle dot"
+    assert block["pruned"][1]["tried"] == "Add regex stopword list"
+    assert "patch_sigs" not in block["pruned"][0]
+    assert block["hotspots"][0]["file"] == "core/HybridDeepSearchEngine.kt"
+    assert block["incumbent"]["head"] == "good0"
+
+    # Server-side guard mechanically blocks exact re-application of a pruned patch fingerprint.
+    repeat_err = search.check_pruned_repeat(o, "sig_bad_1", ["core/HybridDeepSearchEngine.kt"], "bad3")
+    assert "RRSI 가지치기 위반" in repeat_err and "sig_bad_1" in repeat_err and "bad1" in repeat_err
+    assert search.check_pruned_repeat(o, "sig_fresh_new", ["core/HybridDeepSearchEngine.kt"], "bad3") == ""
+
+    # Reviewer also receives the compact pruned list.
+    rev_pruned = search.review_pruned_text(o)
+    assert '"id":"P1"' in rev_pruned and '"id":"P2"' in rev_pruned
+
+    # Telemetry confirms RRSI activated on every trial and tracked zero unblocked repeats.
+    tel = search.telemetry(o)
+    assert tel["schema"] == "rrsi-context/2"
+    assert tel["activated_trials"] == tel["scope_trials"] == 3
+    assert len(tel["active_pruned"]) == 2 and tel["unblocked_patch_repeats"] == 0
+    assert tel["level_trajectory"] == [1, 0, 0]
+
+
+def test_pruning_never_drops_an_improving_step():
+    def results(*outcomes):
+        return search.junit_result([("suite", str(i), "test", value) for i, value in enumerate(outcomes)], "full")
+    o = {"tests_head": "pins"}
+    trial(o, "h1", ok=False, checks=results("failure", "failure", "passed"))
+    o["rrsi"]["history"][-1]["failed_hypotheses"] = [{"file": "a.kt", "area": "x", "why": "2 tests failed"}]
+    trial(o, "h2", ok=False, checks=results("passed", "failure", "passed"))
+    o["rrsi"]["history"][-1]["failed_hypotheses"] = [{"file": "a.kt", "area": "y", "why": "1 test failed"}]
+    dec = search.plan(o, "build", "h2", 4)
+    # h2 strictly improved over h1 (2 red -> 1 red), so h2 must NOT be pruned.
+    pruned_heads = [h for p in dec.get("pruned_hypotheses", []) for h in p.get("rejected_heads", [])]
+    assert "h1" in pruned_heads and "h2" not in pruned_heads
+
+
+def test_patch_fingerprint_blocks_exact_oscillation_in_real_git_repo(tmp_path):
+    from oneshot_fixtures import git, write
+
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    git(repo, "init", "-q")
+    git(repo, "config", "user.email", "t@example.com")
+    git(repo, "config", "user.name", "Tester")
+    write(repo, "app.py", "def f(x):\n    return x\n")
+    git(repo, "add", "-A")
+    git(repo, "commit", "-qm", "base")
+
+    # Commit 1: bad regex patch
+    write(repo, "app.py", "def f(x):\n    return x + 1\n")
+    git(repo, "add", "-A")
+    git(repo, "commit", "-qm", "bad patch 1")
+    h1 = git(repo, "rev-parse", "HEAD").strip()
+    sig1, files1 = search.patch_fingerprint(repo, h1)
+    assert sig1 and files1 == ["app.py"]
+
+    # Commit 2: revert to base
+    write(repo, "app.py", "def f(x):\n    return x\n")
+    git(repo, "add", "-A")
+    git(repo, "commit", "-qm", "revert")
+
+    # Commit 3: re-apply exact same bad patch (with trivial extra spaces)
+    write(repo, "app.py", "def f(x):\n    return   x + 1  \n")
+    git(repo, "add", "-A")
+    git(repo, "commit", "-qm", "bad patch repeat")
+    h3 = git(repo, "rev-parse", "HEAD").strip()
+    sig3, files3 = search.patch_fingerprint(repo, h3)
+    assert sig3 == sig1 and files3 == ["app.py"]
+
+    # Commit 4: genuinely different structural fix
+    write(repo, "app.py", "def f(x):\n    return max(0, x)\n")
+    git(repo, "add", "-A")
+    git(repo, "commit", "-qm", "structural fix")
+    h4 = git(repo, "rev-parse", "HEAD").strip()
+    sig4, _ = search.patch_fingerprint(repo, h4)
+    assert sig4 and sig4 != sig1
+
+    o = {"tests_head": "pins", "rrsi": {"history": [{
+        "scope": search.scope({"tests_head": "pins"}, "build"),
+        "stage": "build", "round": 1, "head": h1, "verdict": "rejected",
+        "summary": "bad patch 1", "audit": {"patch_sig": sig1},
+        "failed_hypotheses": [{"file": "app.py", "area": "calc", "why": "off by one"}],
+    }]}}
+    assert "RRSI 가지치기 위반" in search.check_pruned_repeat(o, sig3, files3, h3)
+    assert search.check_pruned_repeat(o, sig4, ["app.py"], h4) == ""
