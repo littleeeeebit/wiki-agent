@@ -349,4 +349,41 @@ def test_review_prep_after_blocked_transient_still_receives_full_rrsi_context():
     assert "```rrsi-context" in ctx and "Frontier holistic mode" in ctx
 
 
+def test_powershell_readonly_inspection_skips_netcap_and_load_line_context_spam():
+    import gpu_job
+
+    # Pure read-only PowerShell commands and inline pwsh wrappers must NOT trigger download proxying
+    # or per-tool-call machine load spam (~207 chars * 100+ calls/turn).
+    assert not gpu_job.downloads([(["Get-Content", "foo.kt"], ["."]), (["Select-Object", "-First", "40"], ["."])])
+    assert not gpu_job.downloads([(["Select-String", "-Pattern", "bar", "a.kt"], ["."])])
+    assert not gpu_job.downloads([
+        (["pwsh", "-Command", "Get-Content foo.kt"], ["."]),
+        (["Get-Content", "foo.kt"], ["."]),
+    ])
+    # Real PowerShell download cmdlets and script files STILL trigger netcap download proxying.
+    assert gpu_job.downloads([(["Invoke-WebRequest", "https://example.invalid/"], ["."])])
+    assert gpu_job.downloads([(["pwsh", "download.ps1"], ["."])])
+
+
+def test_frontier_told_trims_stale_retold_history_while_preserving_active_defects():
+    from main import oneshot_tell
+
+    o_frontier = {
+        "models": {"build": {"model": "codex:gpt-6.3-astra", "effort": "max"}},
+        "retold": [
+            {"ts": 10.0, "changed": ["R1"], "words": ["old retell 1 " * 200]},
+            {"ts": 20.0, "changed": ["R2"], "words": ["old retell 2 " * 200]},
+            {"ts": 30.0, "changed": ["R3"], "words": ["latest retell 3"]},
+        ],
+        "told": [{"text": "active defect symptom", "ts": 40.0, "defect": True}],
+    }
+    o_compact = {**o_frontier, "models": {"build": {"model": "gemini-3-flash", "effort": ""}}}
+    p_front = oneshot_tell.told(o_frontier, "BASE")
+    p_comp = oneshot_tell.told(o_compact, "BASE")
+    assert "latest retell 3" in p_front and "active defect symptom" in p_front
+    assert "old retell 1" not in p_front and "old retell 2" not in p_front
+    assert len(p_front) < len(p_comp) / 2
+
+
+
 

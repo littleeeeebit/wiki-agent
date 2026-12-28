@@ -106,14 +106,24 @@ def told(o: dict, text: str) -> str:
     that they watch and can be asked. The defects are the active slice's own: a defect another slice's build turn
     carries is no defect of this one."""
 
-    from . import oneshot_defect_triage
+    from . import oneshot_defect_triage, oneshot_harness
 
+    minimal = oneshot_harness.profile(o, "build")["prose_scaffolding"] == "minimal"
+    history_cap = 4000 if minimal else MAX_HISTORY
+    max_retold = 1 if minimal else 3
     words = []
     recent = [r for r in o.get("retold") or [] if r.get("scope") != "maintenance"
-              and oneshot_spec.exclusions.current(o, r)][-3:]
+              and oneshot_spec.exclusions.current(o, r)][-max_retold:]
     for r in reversed(recent):
         previous = r.get("said") or r.get("words") or []
-        if len(json.dumps([*previous, *words], ensure_ascii=False, indent=2)) > MAX_HISTORY:
+        if len(json.dumps([*previous, *words], ensure_ascii=False, indent=2)) > history_cap:
+            if minimal and not words and previous:
+                compact_prev = [
+                    (p[:1200].rstrip() + "…" if isinstance(p, str) and len(p) > 1200 else p)
+                    for p in previous[-2:]
+                ]
+                if len(json.dumps(compact_prev, ensure_ascii=False, indent=2)) <= history_cap:
+                    words = compact_prev
             break
         words = [*previous, *words]
     seen = current_defects(o)
