@@ -10,8 +10,13 @@ from xml.etree import ElementTree
 
 from common import shell
 
-from . import oneshot_build as build, oneshot_calls, oneshot_contract
+from . import oneshot_build as build, oneshot_calls, oneshot_contract, oneshot_slice
 from .oneshot_evidence_files import plain
+
+_GRADLE_SUFFIX = re.compile(r"\(\)(?:\[[A-Za-z0-9_.-]+\])?$")
+_RUNNER_ERROR = re.compile(r"\b(?:ClassNotFoundException|NoClassDefFoundError|NoSuchMethodError|NoSuchFieldError|"
+                           r"LinkageError|ExceptionInInitializerError|UnsupportedClassVersionError|InitializationError|"
+                           r"ImportError|ModuleNotFoundError)\b")
 
 
 def _gradle(path, command, files, pins, o):
@@ -29,7 +34,7 @@ def _gradle(path, command, files, pins, o):
             tasks.setdefault(match.groups(), []).append("*." + stem)
             continue
         cls, method, _ = pins[i]
-        method = method.removesuffix("()")
+        method = _GRADLE_SUFFIX.sub("", method)
         if (not re.fullmatch(r"[A-Za-z_]\w*(?:[.$][A-Za-z_]\w*)*", cls)
                 or not re.fullmatch(r"[A-Za-z_]\w*", method)):
             return None
@@ -200,6 +205,15 @@ def _run_selected(path, run, spec, selected, outputs, report, env, hide, runner_
     return code, text, cut, root, None
 
 
+def _gradle_names(root, matches):
+    """Preserve raw identities unless the expected naming convention requires a plain method."""
+    for case in root.iter("testcase"):
+        raw = case.get("name", "")
+        name = _GRADLE_SUFFIX.sub("", raw)
+        if name != raw and not matches(raw) and matches(name):
+            case.set("name", name)
+
+
 def pin_files(path, run, spec, runner, report, env, hide):
     """Use fresh, complete file results only. A discovery or runner failure needs both original commands."""
     files, command = runner["contract"], runner["command"]
@@ -217,8 +231,12 @@ def pin_files(path, run, spec, runner, report, env, hide):
     if (error or code not in (0, 1, 101) or _NO_MATCH.search(text)
             or re.search(r"compilation (?:error|failed)|failed to compile|could not compile", text, re.I)
             or root.find(".//error") is not None
-            or any(f.get("type") and "assert" not in f.get("type").lower() for f in root.iter("failure"))):
+            or any(_RUNNER_ERROR.search(f.get("type", "")) for f in root.iter("failure"))):
         return None
+    if outputs:
+        merged = oneshot_slice._union_cases(oneshot_slice.merged_parts(spec))
+        if merged and not any(_GRADLE_SUFFIX.search(pin[1]) for pin in merged):
+            _gradle_names(root, lambda raw: any(oneshot_contract.named(name, raw) for name in names))
     rows = oneshot_calls.listed(root)
     if any(not any(oneshot_contract.named(name, row[1]) for row in rows) for name in names):
         return None
@@ -239,6 +257,9 @@ def targeted(path, run, spec, command, report, env, hide):
     code, text, cut, root, error = result
     if error:
         return result
+    if outputs:
+        expected = {pin[1] for pin in pins}
+        _gradle_names(root, lambda raw: raw in expected)
     rows = oneshot_calls.listed(root)
     present = set(pins).intersection(row[:3] for row in rows)
     # A skipped, duplicate or failed matching pin must reach green unchanged, even on partial discovery.

@@ -275,9 +275,10 @@ def selector_problem(spec: dict, found: list | None, *, pinned=None) -> str:
     return "오프라인 리뷰 검사 구성 오류 — " + " / ".join(problems) if problems else ""
 
 
-def review_problem(spec: dict, pins: list, selected: list, found: list, *, initial=None) -> str:
+def review_problem(spec: dict, pins: list, selected: list, found: list, *, initial=None, targeted=False) -> str:
     """The quick report must run exactly the selected pins, including earlier slices, once each."""
-    required = {tuple(p) for p in selected + review_regression(spec)}
+    prior = review_regression(spec)
+    required = {tuple(p) for p in selected + prior}
     if not required:
         return "리뷰용으로 고정한 검사가 없다"
     full = {tuple(p) for p in pins + oneshot_slice._union_cases(oneshot_slice.merged_parts(spec))} - required
@@ -285,6 +286,11 @@ def review_problem(spec: dict, pins: list, selected: list, found: list, *, initi
         return "리뷰 명령이 전체 전용 검사를 실행했다 — " + ", ".join(extra)
     if initial is None:
         return green(sorted(required), found)
+    if targeted:
+        # Changed files cannot prove earlier slices. The offline run must pass their pins outright.
+        if why := green(prior, found):
+            return why
+        required = {tuple(p) for p in selected}
     # Before implementation, compare red with red. A repin may already be green.
     def outcome(c):
         return "red" if c[3] in ("failure", "error") else c[3]

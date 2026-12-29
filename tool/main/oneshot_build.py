@@ -2255,35 +2255,78 @@ def _remember_full_junit(path: Path, o: dict, runner_cmd: str, found: list) -> N
     _RECENT_FULL_JUNIT[_probe_cache_key(path, o, runner_cmd, tree_sha)] = list(found)
 
 
-def _pin_files(spec, runner, moved):
+def _additive_manifest(path, base, name, references):
+    """Only new selector lines for this turn may change an already verified runner's inputs."""
+    if not base or Path(name).suffix.lower() not in {".txt", ".list", ".md", ".csv", ".tsv"}:
+        return False
+    try:
+        if not plain(path / name):
+            return False
+        diff = specs.sh(["git", "--literal-pathspecs", "diff", "--no-ext-diff", "--no-textconv", "--no-color",
+                         "-U0", base, "--", name], path)
+    except (OSError, subprocess.SubprocessError):
+        return False
+    if diff.returncode or "\0" in diff.stdout or "\ufffd" in diff.stdout:
+        return False
+    in_hunk = added = False
+    for line in diff.stdout.split("\n"):
+        if line.startswith("@@ "):
+            in_hunk = True
+        elif not in_hunk:
+            if line.startswith(("old mode ", "new mode ")) or line.endswith(" 100755"):
+                return False
+        elif line.startswith("-"):
+            return False
+        elif line.startswith("+") and line[1:].strip():
+            if not references.search(line[1:]):
+                return False
+            added = True
+    return added
+
+
+def _pin_files(path, spec, runner, moved, base):
+    """Return targetable contract files and whether an additive selector needs offline verification."""
     o = spec["oneshot"]
     active = oneshot_slice.current(spec)
     if (not moved or not active or active.get("revision") or repinning(o)
             or any(o.get(k) for k in ("revision", "review_upgrade", "fixture_from", "review_prep"))
-            or not planned(spec)):
-        return []
+            or not (tests := planned(spec))):
+        return [], False
     prior = oneshot_slice.merged_runner(spec)
     if (not prior or prior["runner"] != runner["command"] or prior["review_runner"] != runner["review_command"]
             or prior["runner_root"] != (runner.get("root") or "")):
-        return []
-    files = []
+        return [], False
+    files, manifests = [], []
     config = set(runner["config"]) | set(prior["runner_config"])
     for name in moved:
-        if name in config or oneshot_slice.is_build_config(name) or not oneshot_fix._is_test_path(name):
-            return []
+        if oneshot_slice.is_build_config(name):
+            return [], False
+        if name in config:
+            manifests.append(name)
+            continue
+        if not oneshot_fix._is_test_path(name):
+            return [], False
         if re.fullmatch(r"(?:tests?[._-])?index\.(?:json|md|txt)", Path(name).name, re.I):
             continue
         if name not in runner["contract"]:
-            return []
+            return [], False
         files.append(name)
-    return files
+    if not files:
+        return [], False
+    if manifests:
+        refs = [*files, *(Path(f).stem for f in files), *(t["test_name"] for t in tests)]
+        references = re.compile(r"(?<!\w)(?:" + "|".join(map(re.escape, refs)) + r")(?!\w)")
+        if not all(_additive_manifest(path, base, name, references) for name in manifests):
+            return [], False
+    return files, bool(manifests)
 
 
-def _test_reports(path, run, spec, runner, again, *, moved=()):
+def _test_reports(path, run, spec, runner, again, *, moved=(), base=""):
     if bool(runner["review_command"]) != _needs_review_runner(spec):
         raise ProtocolRefusal("리뷰용 계획 검사나 머지된 리뷰 회귀 검사가 있을 때만 review_command를 반드시 선언한다")
     quick, found = None, []
-    if files := _pin_files(spec, runner, moved):
+    files, manifest_in_config = _pin_files(path, spec, runner, moved, base)
+    if files:
         found = junit(path, run, spec, runner["command"], pin_runner={**runner, "contract": files})
     targeted = bool(found)
     if not targeted:
@@ -2304,13 +2347,21 @@ def _test_reports(path, run, spec, runner, again, *, moved=()):
     if why := red(spec, found, again):
         return [], why
     pins = cases(spec, found)
-    if targeted:
-        return pins, ""
     if runner["review_command"]:
-        if why := review_problem(spec, pins, review_cases(spec, pins), quick, initial=found):
+        selected = review_cases(spec, pins)
+        if targeted:
+            if not (manifest_in_config or selected):
+                return pins, ""
+            quick, why = _offline_tests(path, run, spec, runner)
+            if why:
+                return [], why
+        if why := review_problem(spec, pins, selected, quick, initial=found, targeted=targeted):
+            if targeted:
+                return [], why
             details = oneshot_gate_failure.format_for_worker({"failure_details": getattr(run, "test_failures", [])})
             return [], f"리뷰용 계약 검사 실패 — {why}" + ("\n" + details if details else "")
-    _remember_full_junit(path, spec["oneshot"], runner["command"], found)
+    if not targeted:
+        _remember_full_junit(path, spec["oneshot"], runner["command"], found)
     return pins, ""
 
 
@@ -2378,7 +2429,7 @@ def tested(path: Path, run, spec: dict, final: str = "") -> str:
         return "계획 테스트 이름이 든 파일은 `contract` 에 적는다 — " + ", ".join(loose[:10])
     before = (snapshot(path, moved), run.trial_head if o.get("revision") else head(path), moved)
     run.trial_head = before[1]
-    pins, why = _test_reports(path, run, spec, runner, again, moved=() if fixture_from else moved)
+    pins, why = _test_reports(path, run, spec, runner, again, moved=() if fixture_from else moved, base=base)
     if why:
         return why
     # A file the report names for a planned case is the case's file: one left out of `contract` is not pinned.

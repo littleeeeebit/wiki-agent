@@ -12,6 +12,7 @@ from xml.etree import ElementTree as ET
 import pytest
 
 from main import oneshot_build as build, oneshot_contract as contract
+from oneshot_fixtures import git
 from test_main import no_machine_settings  # noqa: F401
 from test_oneshot_build import told
 
@@ -23,14 +24,14 @@ PYTEST = "python -m pytest tests -q -o junit_family=xunit1 --junitxml={report}"
 OUTPUT = "core/build/test-results/jvmTest/TEST-pkg.Checks.xml"
 
 
-def xml(pin, outcome=None, *, native=False):
+def xml(pin, outcome=None, *, native=False, failure_type=""):
     cls, method, file = pin
     suite = ET.Element("testsuite")
     case = ET.SubElement(suite, "testcase", classname=cls, name=method)
     if not native:
         case.set("file", file)
     if outcome:
-        ET.SubElement(case, outcome)
+        ET.SubElement(case, outcome, {"type": failure_type} if failure_type else {})
     return ET.tostring(suite, encoding="unicode")
 
 
@@ -86,17 +87,17 @@ def pinning(tmp_path, monkeypatch):
     monkeypatch.setattr(build.measure_plan, "gate_adapter_env", lambda _: {})
     monkeypatch.setattr(build.oneshot_needs, "hidden", lambda *_: {})
     monkeypatch.setattr(build, "_tests_gate_env", lambda *_: os.environ)
-    prior = {"id": "S1", "status": "merged", "runner": FULL, "review_runner": "quick {report}", "gate": "full"}
+    prior = {"id": "S1", "status": "merged", "runner": FULL, "review_runner": "", "gate": "full"}
     active = {"id": "S2", "status": "active", "tests": ["T2"]}
     state = {"active_slice": "S2", "slices": [prior, active], "stage": "tests",
-             "design": {"tests": [{"id": "T2", "test_name": JVM[1], "execution": "review"}]}}
+             "design": {"tests": [{"id": "T2", "test_name": JVM[1], "execution": "full"}]}}
     runner = {"command": FULL, "review_command": prior["review_runner"], "root": "", "contract": [JVM[2]], "config": []}
     run = SimpleNamespace(halt=threading.Event())
     write(tmp_path / JVM[2])
 
-    def check(moved=None, again=False):
+    def check(moved=None, again=False, base=""):
         return build._test_reports(tmp_path, run, {"repo": "test", "oneshot": state}, runner, again,
-                                   moved=runner["contract"] if moved is None else moved)
+                                   moved=runner["contract"] if moved is None else moved, base=base)
 
     return SimpleNamespace(check=check, state=state, prior=prior, runner=runner, run=run)
 
@@ -129,6 +130,8 @@ def test_pin_runs_changed_classes_only_without_caching_a_full_gate(gradle, pinni
 ])
 def test_pinning_falls_back_to_both_commands(gradle, pinning, monkeypatch, reason):
     setup, moved = pinning, [JVM[2]]
+    setup.state["design"]["tests"][0]["execution"] = "review"
+    setup.runner["review_command"] = setup.prior["review_runner"] = "quick {report}"
     if reason == "first":
         setup.prior["status"] = "queued"
     elif reason == "repin":
@@ -165,6 +168,126 @@ def test_pinning_falls_back_to_both_commands(gradle, pinning, monkeypatch, reaso
     assert setup.check(moved, again=reason == "repin") == ([JVM], "")
     attempted = reason in ("missing", "compile", "stale", "runtime")
     assert calls == (["target"] if attempted else []) + ["offline", "full"]
+
+
+@pytest.fixture
+def selector(gradle, pinning, monkeypatch):
+    old = ["Earlier", "earlier", "old.kt"]
+    pinning.prior.update(cases=[old, list(ROOT)], review_cases=[old])
+    pinning.runner["review_command"] = pinning.prior["review_runner"] = "quick {report}"
+    pinning.quick = [xml(old)]
+    pinning.current = xml(JVM, "failure")
+    pinning.calls = []
+    pinning.test = pinning.state["design"]["tests"][0]
+    monkeypatch.setattr(build, "review_env", lambda *_: {})
+
+    def gate(command, path, *a, **kw):
+        if command.startswith("./gradlew"):
+            pinning.calls.append("target")
+            write(path / OUTPUT, pinning.current)
+        else:
+            offline = command.startswith("quick ")
+            pinning.calls.append("offline" if offline else "full")
+            reports = pinning.quick if offline else [xml(old), pinning.current]
+            write(Path(re.search(r"'([^']+\.xml)'", command)[1]), "<testsuites>" + "".join(reports) + "</testsuites>")
+        return 1, "", ""
+
+    monkeypatch.setattr(build.specs, "gate", gate)
+    return pinning
+
+
+def manifest_check(path, setup, content, name="selectors.list", *, bad_base=False):
+    git(path, "init", "-q")
+    write(path / name, "earlier\n")
+    git(path, "add", name)
+    base = git(path, "write-tree")
+    setup.runner["config"] = setup.prior["runner_config"] = [name]
+    write(path / name, content)
+    return setup.check([name, JVM[2]], base="missing-revision" if bad_base else base)
+
+
+@pytest.mark.parametrize("execution", ["full", "review"])
+@pytest.mark.parametrize("suffix,entry", [("txt", JVM[2]), ("list", "pkg.Checks"), ("md", "- measure()"),
+                                         ("csv", "selected,measure"), ("tsv", "Checks\tnew")])
+def test_additive_manifest_verifies_review_without_full_suite(gradle, selector, execution, suffix, entry):
+    selector.test["execution"] = execution
+    if execution == "review":
+        selector.quick.append(selector.current)
+    assert manifest_check(gradle, selector, f"earlier\n\n{entry}\n", "selectors." + suffix) == ([JVM], "")
+    assert selector.calls == ["target", "offline"]
+
+
+def test_manifest_with_no_review_command_only_runs_the_changed_files(gradle, selector):
+    selector.runner["review_command"] = selector.prior["review_runner"] = ""
+    selector.prior["review_cases"] = []
+    assert manifest_check(gradle, selector, "earlier\nmeasure\n") == ([JVM], "")
+    assert selector.calls == ["target"]
+
+
+@pytest.mark.parametrize("content", ["measure\n", "", "earlier\n\n", "earlier\nmeasure\nother\n",
+                                      "earlier\nmeasure_other\n", "earlier\nmeasure\x00\n"])
+def test_non_additive_or_unrelated_manifest_uses_both_original_commands(gradle, selector, content):
+    assert manifest_check(gradle, selector, content) == ([JVM], "")
+    assert selector.calls == ["offline", "full"]
+
+
+@pytest.mark.parametrize("name", ["selector.py", "build.gradle.kts", "selectors.list"])
+def test_scripts_and_unreadable_manifest_diff_use_full_runner(gradle, selector, name):
+    assert manifest_check(gradle, selector, "earlier\nmeasure\n", name, bad_base=name.endswith(".list")) == ([JVM], "")
+    assert selector.calls == ["offline", "full"]
+
+
+@pytest.mark.parametrize("problem,reason", [
+    ("new_full", "전체 전용"), ("merged_full", "전체 전용"), ("missing", "T2"),
+    ("wrong_outcome", "결과가 다르다"), ("prior_red", "earlier"), ("prior_missing", "earlier"),
+    ("prior_duplicate", "earlier"), ("duplicate", "measure"),
+])
+def test_manifest_refuses_an_unsound_review_selector(gradle, selector, problem, reason):
+    if problem in ("missing", "wrong_outcome", "duplicate"):
+        selector.test["execution"] = "review"
+    if problem == "new_full":
+        selector.quick.append(selector.current)
+    elif problem == "merged_full":
+        selector.quick.append(xml(ROOT))
+    elif problem == "wrong_outcome":
+        selector.quick.append(xml(JVM))
+    elif problem == "prior_red":
+        selector.quick = [xml(selector.prior["review_cases"][0], "failure")]
+    elif problem == "prior_missing":
+        selector.quick.clear()
+    elif problem == "prior_duplicate":
+        selector.quick *= 2
+    elif problem == "duplicate":
+        selector.quick.extend([selector.current] * 2)
+    pins, why = manifest_check(gradle, selector, "earlier\nmeasure\n")
+    assert not pins and reason in why
+    assert selector.calls == ["target", "offline"]
+
+
+@pytest.mark.parametrize("execution", ["full", "review"])
+def test_unchanged_selector_only_rechecks_new_review_cases(selector, execution):
+    selector.test["execution"] = execution
+    if execution == "review":
+        selector.quick.append(selector.current)
+    assert selector.check() == ([JVM], "")
+    assert selector.calls == (["target", "offline"] if execution == "review" else ["target"])
+
+
+def test_rejects_missing_parameter_cases_even_if_one_instance_was_reviewed(selector):
+    selector.test["execution"] = "review"
+    first, second = [(JVM[0], f"{JVM[1]}[{i}]", JVM[2]) for i in (1, 2)]
+    selector.current = "<testsuites>" + xml(first, "failure") + xml(second, "failure") + "</testsuites>"
+    selector.quick.append(xml(first, "failure"))
+    pins, why = selector.check()
+    assert not pins and second[1] in why
+    assert selector.calls == ["target", "offline"]
+
+
+def test_rejects_passing_review_test_before_offline_rerun(selector):
+    selector.test["execution"] = "review"
+    selector.current = xml(JVM)
+    assert "통과하는" in selector.check()[1]
+    assert selector.calls == ["target"]
 
 
 def test_pin_real_pytest_rejects_a_passing_test_before_build(tmp_path, pinning):
@@ -204,6 +327,62 @@ def test_pin_direct_runner_uses_files_or_planned_names(tmp_path, pinning, monkey
 
     monkeypatch.setattr(build.specs, "gate", gate)
     assert pinning.check() == ([pin], "")
+
+
+@pytest.mark.parametrize("suffix", ["()", "()[jvm]", "()[linux-x64.2]"])
+@pytest.mark.parametrize("prior_name", ["previous", "previous()", "previous()[jvm]", None])
+def test_gradle_file_pins_follow_the_merged_naming_convention(gradle, pinning, monkeypatch, suffix, prior_name):
+    if prior_name:
+        pinning.prior["cases"] = [["Old", prior_name, "old.kt"]]
+    raw = (JVM[0], JVM[1] + suffix, JVM[2])
+    calls = []
+
+    def gate(command, path, *a, **kw):
+        calls.append("target")
+        write(path / OUTPUT, xml(raw, "failure", native=True))
+        return 1, "", ""
+
+    monkeypatch.setattr(build.specs, "gate", gate)
+    monkeypatch.setattr(build, "_run_tests_junit", lambda *a, **kw: calls.append("full") or [(*JVM, "failure")])
+    assert pinning.check() == ([JVM], "")
+    assert calls == (["target"] if prior_name == "previous" else ["target", "full"])
+    pinning.state["design"]["tests"][0]["test_name"] = raw[1]
+    calls.clear()
+    assert pinning.check() == ([raw], "")
+    assert calls == ["target"]
+
+
+@pytest.mark.parametrize("suffix", ["()", "()[jvm]", "()[linux-x64.2]"])
+@pytest.mark.parametrize("keep", [False, True])
+def test_gradle_episode_respects_the_exact_pinned_method(gradle, episode, suffix, keep):
+    raw = (JVM[0], JVM[1] + suffix, JVM[2])
+    expected = raw if keep else JVM
+    rows = episode([expected], ({OUTPUT: xml(raw, native=True)}, 0, ""))
+    assert rows == [(*expected, "passed")]
+    assert len(episode.calls) == 1 and "'pkg.Checks.measure'" in episode.calls[0]
+
+
+def test_non_gradle_report_keeps_parentheses(episode):
+    raw = (PY[0], PY[1] + "()", PY[2])
+    rows = episode([PY], (xml(raw), 0, ""), (xml(PY), 0, ""), runner=PYTEST)
+    assert rows == [(*PY, "passed")] and len(episode.calls) == 2
+
+
+@pytest.mark.parametrize("kind", ["java.lang.IllegalStateException", "kotlin.NotImplementedError",
+                                  "NoSuchElementException", "UnsupportedOperationException"])
+def test_ordinary_prebuild_exceptions_pin_without_retry(selector, kind):
+    selector.current = xml(JVM, "failure", failure_type=kind)
+    assert selector.check() == ([JVM], "")
+    assert selector.calls == ["target"]
+
+
+@pytest.mark.parametrize("kind", ["java.lang.NoClassDefFoundError", "java.lang.ClassNotFoundException",
+                                  "NoSuchMethodError", "NoSuchFieldError", "LinkageError", "ExceptionInInitializerError",
+                                  "UnsupportedClassVersionError", "InitializationError", "ImportError", "ModuleNotFoundError"])
+def test_runner_initialization_failures_need_both_original_commands(selector, kind):
+    selector.current = xml(JVM, "failure", failure_type=kind)
+    assert selector.check() == ([JVM], "")
+    assert selector.calls == ["target", "offline", "full"]
 
 
 def test_gradle_runs_only_the_needed_tasks_and_reads_their_fresh_reports(gradle, episode):
