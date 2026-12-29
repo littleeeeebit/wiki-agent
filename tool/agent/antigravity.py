@@ -193,6 +193,7 @@ class Policy:
         self._web = dict(web or {})
         self._report = report
         self.observe_checks = False
+        self.completion_check = None
         self.pending_images: list | None = None
         self.last_activity = time.monotonic()
         self._command_env = dict(command_env or {})
@@ -523,8 +524,12 @@ class Policy:
             body = f"exit_code: {code}\n{output}" if output else f"exit_code: {code}"
             if self._results is not None:
                 self._results.append(body)
-            if self.observe_checks:
-                self._report(check_result(command, code))
+            if self.observe_checks or self.completion_check:
+                result = check_result(command, code)
+                if check := self.completion_check:
+                    check.record_check(result.meta)
+                if self.observe_checks:
+                    self._report(result)
             job.result = (code, output)
         except (OSError, ValueError, RuntimeError, subprocess.SubprocessError) as exc:
             job.error = str(exc) if isinstance(exc, ValueError) else "명령 실행 또는 권한 검증에 실패했습니다"
@@ -571,6 +576,8 @@ class Policy:
                     raise ValueError("파일 작업을 표시할 승인 화면이 없습니다")
                 self._approve_change(data, text, meta, lambda: self._grant(peer, port), "파일 변경을 거절했습니다")
             change.commit(permit)
+            if check := self.completion_check:
+                check.record_edit()
             self._report(Event("tool", text, {"tool": tool}))
             return {"jsonrpc": "2.0", "id": rid, "result": {
                 "content": [{"type": "text", "text": "파일을 변경했습니다"}], "isError": False}}

@@ -1,6 +1,7 @@
-Choose the simplest valid interpretation. Batch independent reads.
-Trace affected callers and error paths. Set a scope budget of the files
-needed to fix them. Keep the diff local. Add no unrequested abstractions.
-Inspect existing evidence first, including relevant remote state. Run each
-missing targeted check once. Repeat only after a relevant edit or a concrete
-failure. Reuse the result for every caller it covers, then report any gaps.
+Choose the simplest valid interpretation that satisfies every requirement.
+Batch independent reads. Treat the declared file list as the entire scope
+budget. Preserve exact conditions and limits in the smallest local diff.
+Reuse existing code. Add no unrequested abstractions or adjacent cleanup.
+Inspect existing evidence first. Run each necessary targeted check once.
+Repeat only after a relevant edit or a concrete failure. Match the result
+to every requirement, report any gaps and stop.

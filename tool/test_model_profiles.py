@@ -221,6 +221,22 @@ def test_codex_advice_resets_on_edits_and_failures_and_is_bounded(tmp_path, mode
     assert chat._prepare_cli_turn("text", False) == ("text", None)
 
 
+def test_codex_detects_shell_scope_drift_without_blaming_preexisting_work(tmp_path):
+    subprocess.run(["git", "init", "-q", tmp_path], check=True)
+    chat = ChatSession(tmp_path, model="codex:gpt-6.1-terra", write=True)
+    chat.steer = Mock()
+    (tmp_path / "existing.py").write_text("dirty", encoding="utf-8")
+    _, guard = chat._prepare_cli_turn("Files in scope: a.py", False)
+    event = dict(type="command_execution", command="python edit.py", exit_code=0)
+    (tmp_path / "a.py").touch()
+    assert not list(chat._codex_advice(guard, event))
+    (tmp_path / "other.py").touch()
+    alert, = chat._codex_advice(guard, event)
+    assert alert.meta["guard"] == "scope"
+    assert not list(chat._codex_advice(guard, event))
+    chat.steer.assert_called_once()
+
+
 def test_isolated_codex_guard_selects_only_the_active_arm(tmp_path):
     subprocess.run(["git", "init", "-q", tmp_path], check=True)
     model = "codex:gpt-6.2-sol"
@@ -262,6 +278,28 @@ def test_gemini_reconciles_once_in_the_same_write_turn(tmp_path, model, arm):
     assert len(messages) == expected and events[-1].kind == "done" and events[-1].text == "1. a.py\nDONE"
     assert events[-1].meta["tokens"] == {"in": 7 * expected, "out": 2 * expected}
     assert [e.meta["guard"] for e in events if "guard" in e.meta] == ["reconcile"] * (expected - 1)
+    assert chat._agy_policy.completion_check is None
+
+
+def test_gemini_accepts_verified_prose_but_rechecks_gaps_and_stale_results(tmp_path):
+    check = model_profiles.GeminiCheck(tmp_path, "Files in scope: a.py")
+    check.items = {"1", "2"}
+    (tmp_path / "a.py").touch()
+    check.text = "Updated a.py. All tests passed.\nDONE"
+    assert check.missing()
+    check.record_check(dict(check="pytest", passed=True))
+    assert not check.missing()
+    check.text = "1: Updated a.py\nDONE"
+    assert check.missing()
+    check.text = "1: Updated a.py\n2: Tests passed\nDONE"
+    assert not check.missing()
+    check.record_edit()
+    assert check.missing()
+    check.record_check(dict(check="pytest", passed=False))
+    assert check.missing()
+    check.record_check(dict(check="pytest", passed=True))
+    check.text = "Updated a.py. Tests not run.\nDONE"
+    assert check.missing()
 
 
 def test_gemini_check_distinguishes_missing_evidence_and_empty_edits_from_blockers(tmp_path):

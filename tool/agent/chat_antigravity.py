@@ -514,10 +514,11 @@ class AntigravitySession:
             turn_cancel = threading.Event()
             events = self._events
             pending = []
-            if policy is not None and self._agy_image_reads() and session.images:
-                policy.pending_images = pending
-
             check = self._completion_check(text)
+            if policy is not None:
+                policy.completion_check = check
+                if self._agy_image_reads() and session.images:
+                    policy.pending_images = pending
             counts = {}
 
             def on_update(update: dict) -> None:
@@ -667,6 +668,7 @@ class AntigravitySession:
                 runner.join(timeout=5)
                 if policy is not None:
                     policy.pending_images = None
+                    policy.completion_check = None
         finally:
             self._finish_agy_turn(policy, completed)
 

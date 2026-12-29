@@ -260,7 +260,7 @@ def test_each_example_needs_its_own_closing_fence(missing):
 def test_model_overlays_are_static_and_leave_output_protocols_to_the_workflow():
     files = {path.stem: path for path in (PROMPTS / "models").glob("*.md")}
     cues = {"codex-gpt6": "Batch independent reads", "codex-gpt56": "one focused probe",
-            "gemini4-deep": "function and its callers", "gemini4-hydrogen": "two failed checks",
+            "gemini4-deep": "Read only the declared files", "gemini4-hydrogen": "two failed checks",
             "claude": "task.what", "deepseek-flash": "exact closing-block schema",
             "codex-gpt62-sol": "Batch independent reads", "codex-gpt61-terra": "Batch independent reads",
             "codex-gpt6-luna": "Batch independent reads", "gemini4-helium-high": "function and its callers"}
@@ -275,7 +275,11 @@ def test_model_overlays_are_static_and_leave_output_protocols_to_the_workflow():
                                                  "existing evidence first", "once", "relevant edit", "concrete failure"))
         if name in {"gemini4-deep", "gemini4-helium-high"}:
             assert all(cue in words for cue in ("list every requested deliverable", "error paths", "edge cases",
-                                                 "match every deliverable to observed evidence"))
+                                                 "numbered checklist", "match every deliverable to observed evidence"))
+        if name == "gemini4-deep":
+            assert "one targeted pytest" in words and "smallest local edit" in words
+        if name == "codex-gpt61-terra":
+            assert "satisfies every requirement" in words and "declared file list" in words
 
 
 def test_critical_protocol_markers_and_placeholders_intact():

@@ -19,7 +19,7 @@ from urllib.parse import urlsplit
 import pytest
 
 import apply
-from agent import ChatSession, antigravity, antigravity_cli
+from agent import ChatSession, antigravity, antigravity_cli, model_profiles
 from test_antigravity_leases import launch_sid, wired
 from test_antigravity_leases import owned_acl_fixture as owned_acl_fixture
 
@@ -1726,8 +1726,10 @@ def test_mcp_command_activity_tracks_start_output_and_completion(tmp_path, monke
     clock = SimpleNamespace(now=0.0)
     events = []
     monkeypatch.setattr(antigravity, "time", SimpleNamespace(monotonic=lambda: clock.now))
-    monkeypatch.setattr(antigravity.antigravity_commands, "prepare", lambda data, args: ("echo hi", tmp_path, 60))
+    monkeypatch.setattr(antigravity.antigravity_commands, "prepare", lambda data, args: ("pytest", tmp_path, 60))
     with antigravity.Policy(tmp_path, "Bash", False, None, report=events.append if reporting else None) as policy:
+        policy.completion_check = model_profiles.GeminiCheck(tmp_path, "Files in scope: a.py")
+        (tmp_path / "a.py").touch()
         monkeypatch.setattr(policy, "_grant", lambda peer, port: policy.data)
         policy._process = SimpleNamespace(alive=lambda: True, close=lambda: None)
 
@@ -1742,9 +1744,12 @@ def test_mcp_command_activity_tracks_start_output_and_completion(tmp_path, monke
         monkeypatch.setattr(antigravity.antigravity_commands, "run", run)
         clock.now = 10
         response = policy.execute({"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {
-            "name": "repo_command", "arguments": {"command": "echo hi"}}}, ("127.0.0.1", 1), 2)
+            "name": "repo_command", "arguments": {"command": "pytest"}}}, ("127.0.0.1", 1), 2)
         assert not response["result"]["isError"] and policy.last_activity == 30
         assert any(e.meta.get("tool") == "commandExecution" for e in events) == reporting
+        policy.completion_check.text = "Updated a.py and tests passed.\nDONE"
+        assert not policy.completion_check.missing()
+        assert not any("check" in e.meta for e in events)
 
 
 @pytest.mark.parametrize("early_close,local_reads", [(False, True), (True, False)])

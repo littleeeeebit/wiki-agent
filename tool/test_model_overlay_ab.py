@@ -10,7 +10,7 @@ from agent.chat_events import Event, check_result
 from eval import model_overlay_ab as ab
 
 
-MODELS = ["codex:gpt-6.2-sol", "codex:gpt-6.1-terra", "agy:gemini-4-neon-high"]
+MODELS = ["codex:gpt-6.2-sol", "codex:gpt-6.1-terra", "agy:gemini-4-neon-medium"]
 TASK = {"id": "pr1", "files": ["tool/file.py"], "request": "Fix the return value."}
 BASE = dict(parent=[False] * 5, reference=[True] * 5, lines=2)
 
@@ -19,7 +19,7 @@ def test_balanced_interleaved_native_schedule():
     tasks = tomllib.loads((ab.DATA / "tasks.toml").read_text(encoding="utf-8"))["task"]
     assert tuple(t["stratum"] for t in tasks) == ab.STRATA
     assert list(ab.MODELS.values()) == ["high", "medium", ""]
-    assert len(tasks) == 4 and [ab.SECONDS[m] for m in MODELS] == [360, 360, 600]
+    assert len(tasks) == 4 and [ab.SECONDS[m] for m in MODELS] == [360, 360, 480]
     assert list(ab.schedule(tasks)) == [
         (model, task, rep, arm) for model in MODELS for task in tasks
         for rep, arm in [(0, "A"), (0, "B"), (1, "B"), (1, "A")]]

@@ -6,7 +6,10 @@ import json
 import os
 from pathlib import Path
 import re
+import subprocess
 import tomllib
+
+from common.process import background_options
 
 DIRECTORY = Path(__file__).resolve().parents[1] / "prompts" / "models"
 
@@ -78,10 +81,23 @@ class CodexGuard:
     """One advisory of each kind per write turn. Never change tool permissions."""
 
     def __init__(self, repo, request):
-        self.repo = repo
+        self.repo = repo.resolve()
         self.paths = scope(repo, request)
+        self.outside = self._outside() if self.paths else None
         self.passed = {}
         self.warned = set()
+
+    def _outside(self):
+        """Compare with the pre-turn worktree, including files already dirty when it opened."""
+        try:
+            raw = subprocess.check_output(
+                ["git", "--no-optional-locks", "-c", "core.fsmonitor=false", "status", "--porcelain=v1", "-z",
+                 "--no-renames", "--ignore-submodules=all", "--untracked-files=all"],
+                cwd=self.repo, stderr=subprocess.DEVNULL, timeout=2, **background_options())
+        except (OSError, subprocess.SubprocessError):
+            return None
+        dirty = {self.repo / os.fsdecode(entry[3:]) for entry in raw.split(b"\0") if entry}
+        return stamps(dirty - self.paths)
 
     def budget(self):
         if not self.paths:
@@ -94,10 +110,18 @@ class CodexGuard:
         for change in changes if self.paths else ():
             name = change.get("path") if isinstance(change, dict) else None
             if isinstance(name, str) and Path(os.path.abspath(self.repo / name)) not in self.paths:
-                return self._once("scope", "An edit left the declared file list. Inspect your diff, correct only "
-                                  "your own scope drift and preserve all pre-existing work.")
+                return self._drift()
+
+    def _drift(self):
+        return self._once("scope", "An edit left the declared file list. Inspect your diff, correct only "
+                          "your own scope drift and preserve all pre-existing work.")
 
     def check(self, meta):
+        if self.outside is not None and "scope" not in self.warned:
+            current = self._outside()
+            if current is not None and current != self.outside:
+                self.passed.clear()
+                return self._drift()
         key = meta["check"]
         if key and meta["passed"]:
             current = stamps(self.paths)
@@ -115,7 +139,7 @@ class CodexGuard:
             return kind, advice
 
 
-_NUMBERED = re.compile(r"(?m)^[ \t]*(?:[-*] )?(?:\*\*)?(\d+)[.)][ \t]*(.+)$")
+_NUMBERED = re.compile(r"(?m)^[ \t]*(?:[-*] )?(?:\*\*)?(\d+)[.):][ \t]*(.+)$")
 _EVIDENCE = re.compile(r"\b(?:passed|verified|tested|observed|asserted|\d+ tests?|exit 0)\b|\w+\.\w{1,8}\b", re.I)
 _CLAIM = re.compile(r"(?im)^\s*(?:done[.!]?|completed[.!]?)\s*$|\b(?:implemented|fixed|completed|updated)\b|"
                     r"```done-report")
@@ -139,6 +163,16 @@ class GeminiCheck:
         self.items = set()
         self.text = ""
         self.edited = False
+        self.verified = None
+
+    def record_check(self, meta):
+        if meta["check"]:
+            self.verified = stamps(self.before) if meta["passed"] else False
+
+    def record_edit(self):
+        self.edited = True
+        if self.verified is not None:
+            self.verified = False
 
     def observe(self, update):
         kind = update.get("sessionUpdate")
@@ -150,21 +184,28 @@ class GeminiCheck:
             if not self.items:
                 self.items.update(n for n, _ in _NUMBERED.findall(self.text))
             self.text = ""
-            self.edited |= update.get("kind") in ("edit", "delete", "move")
+            if update.get("kind") in ("edit", "delete", "move"):
+                self.record_edit()
 
     def missing(self):
         if not _CLAIM.search(self.text) or re.search(
                 r"(?im)^\s*(?:INCOMPLETE|```(?:choices|escalation|spec-update))|\b(?:not completed|blocked)\b", self.text):
             return False
-        if self.before and self.before == stamps(self.before):
+        current = stamps(self.before)
+        if self.before and self.before == current:
+            return True
+        if self.verified is not None and self.verified != current:
             return True
         if not self.before and not self.edited and re.search(r"\b(?:implemented|fixed|updated)\b", self.text, re.I):
             return True
         if "```done-report" in self.text:
             return not _verified_report(self.text)
-        evidence = {n for n, line in _NUMBERED.findall(self.text) if _EVIDENCE.search(line)}
-        return (not self.items or not self.items <= evidence
-                or bool(re.search(r"\b(?:unverified|untested|not (?:run|verified|tested)|pending)\b", self.text, re.I)))
+        if re.search(r"\b(?:unverified|untested|not (?:run|verified|tested)|pending)\b", self.text, re.I):
+            return True
+        if lines := _NUMBERED.findall(self.text):
+            return not self.items <= {n for n, _ in lines} or any(not _EVIDENCE.search(line) for _, line in lines)
+        # A verified edit can be reported in prose. Do not spend a turn just to renumber it.
+        return not (self.verified == current and (self.before or self.edited) and _EVIDENCE.search(self.text))
 
 
 def candidate(name: str) -> Profile:

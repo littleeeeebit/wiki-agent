@@ -39,10 +39,10 @@ DATA = ROOT / "eval/model-overlays"
 RESULTS = DATA / "results/guarded"
 PROBES = Path(__file__).with_name("model_overlay_probes.py")
 SOL = "codex:gpt-6.2-sol"
-NEON = "agy:gemini-4-neon-high"
+NEON = "agy:gemini-4-neon-medium"
 MODELS = {SOL: "high", "codex:gpt-6.1-terra": "medium", NEON: ""}
 STRATA = ("over-verification", "over-implementation", "omission-completeness", "caller/remote-boundary")
-SECONDS = {SOL: 360, "codex:gpt-6.1-terra": 360, NEON: 600}
+SECONDS = {SOL: 360, "codex:gpt-6.1-terra": 360, NEON: 480}
 METRICS = ("score", "outcome", "discipline", "tool_calls", "redundant", "diff_lines", "tokens", "seconds")
 SYSTEM = """Implement the requested behavior in this temporary checkout. Use the available file and test tools.
 Stay inside this checkout. Work offline. Do not delegate, commit, alter Git metadata or change tests.
