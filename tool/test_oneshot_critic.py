@@ -26,6 +26,8 @@ DIFF = "--- a/app.py\n+++ b/app.py\n@@ -2,2 +2,2 @@\n context\n-old\n+return ans
 def offline(monkeypatch):
     monkeypatch.setenv("ONESHOT_CRITIC", "1")
     monkeypatch.delenv("ONESHOT_CRITIC_MAX_REJECTS", raising=False)
+    monkeypatch.delenv("ONESHOT_CRITIC_MODEL", raising=False)
+    monkeypatch.delenv("ONESHOT_CRITIC_EFFORT", raising=False)
     provider = Mock(side_effect=AssertionError("unexpected model call"))
     monkeypatch.setattr(critic.agent, "oneshot", provider)
     return provider
@@ -64,6 +66,31 @@ def done(raw):
     return [SimpleNamespace(kind="done", text=raw, meta={})]
 
 
+@pytest.mark.parametrize("roles, target", [
+    ({"build": "codex:a", "review": "agy:b-xhigh", "spec": "opus"}, ("agy:b-xhigh", "")),
+    ({"build": "agy:a-high", "review": "codex:b"}, ("codex:b", "low")),
+    ({"build": "codex:a", "review": "codex:b", "spec": "agy:c-high", "research": "opus"}, ("agy:c-high", "")),
+    ({"build": "opus", "review": "sonnet", "research": "codex:c"}, ("codex:c", "low")),
+    ({"build": "agy:a", "review": "opus"}, ("haiku", "low")),
+    ({"build": "agy:a-medium"}, ("agy:a-medium", "")),
+    ({"build": "codex:a", "review": "codex:b"}, ("codex:a", "low")),
+    ({"build": "haiku"}, ("sonnet", "low")),
+    ({}, ("haiku", "low")),
+])
+def test_critic_prefers_another_configured_provider(roles, target):
+    models = {role: {"model": model, "effort": "high"} for role, model in roles.items()}
+    assert critic._critic_target({"models": models}) == target
+
+
+def test_critic_override_and_fenced_json_reach_the_screen(monkeypatch, offline, tmp_path):
+    monkeypatch.setenv("ONESHOT_CRITIC_MODEL", "codex:custom")
+    assert critic._critic_target({}) == ("codex:custom", "low")
+    monkeypatch.setenv("ONESHOT_CRITIC_EFFORT", "medium")
+    offline.side_effect = lambda *a, **kw: done("  ```json\n" + json.dumps(REJECT) + "\n```\n")
+    assert critic.screen({"oneshot": {}}, tmp_path, "abc", DIFF, "intent") == REJECT
+    assert offline.call_args.args[2:4] == ("codex:custom", "medium")
+
+
 def test_isolated_structured_call_has_only_safe_bounded_context(monkeypatch, tmp_path):
     calls = []
 
@@ -97,6 +124,8 @@ def test_isolated_structured_call_has_only_safe_bounded_context(monkeypatch, tmp
 
 @pytest.mark.parametrize("answer", [
     "", "oops", "[]", "null", "{}", '{"verdict":"reject"}',
+    "preface\n```json\n" + json.dumps(REJECT) + "\n```",
+    ("```json\n" + json.dumps(REJECT) + "\n```\n") * 2,
     json.dumps({**REJECT, "extra": 1}), json.dumps({**REJECT, "reasons": []}),
     json.dumps({**REJECT, "reasons": ["no location"]}), json.dumps({**ACCEPT, "risk_notes": "text"}),
     json.dumps({**ACCEPT, "verdict": "maybe"}), TimeoutError(), ConnectionError("private-value"),

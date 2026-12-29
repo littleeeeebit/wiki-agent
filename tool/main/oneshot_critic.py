@@ -82,6 +82,8 @@ def _unavailable(error):
 
 
 def _parse(raw):
+    if fence := re.fullmatch(r"```(?:json)?(.*)```", raw.strip(), re.IGNORECASE | re.DOTALL):
+        raw = fence[1]
     answer = json.loads(raw)
     if not isinstance(answer, dict) or answer.keys() != SCHEMA["properties"].keys():
         raise ValueError("critic fields")
@@ -96,9 +98,31 @@ def _parse(raw):
     return answer
 
 
-def _ask(payload, model, halt):
+def _critic_target(o: dict) -> tuple[str, str]:
+    if model := os.environ.get("ONESHOT_CRITIC_MODEL", "").strip():
+        return model, os.environ.get("ONESHOT_CRITIC_EFFORT", "low")
+
+    def provider(model):
+        return model.partition(":")[0] if model.startswith(("codex:", "agy:")) else "claude"
+
+    builder, _ = oneshot_harness.role_model(o)
+    target = builder
+    for role in ("review", "spec", "research"):
+        model, _ = oneshot_harness.role_model(o, role)
+        if model and provider(model) != provider(builder):
+            target = model
+            break
+    if target.startswith("agy:"):
+        # Antigravity selects an exact account model ID and offers no separate effort setting.
+        return target, ""
+    if target.startswith("codex:"):
+        return target, "low"
+    return ("sonnet" if "haiku" in builder.lower() else "haiku"), "low"
+
+
+def _ask(payload, model, effort, halt):
     answer = None
-    for event in agent.oneshot("oneshot-diff-critic.md", payload, model, "low", halt, output_schema=SCHEMA):
+    for event in agent.oneshot("oneshot-diff-critic.md", payload, model, effort, halt, output_schema=SCHEMA):
         if event.kind == "error" or (event.meta or {}).get("error"):
             raise RuntimeError("critic provider")
         if event.kind == "done":
@@ -133,10 +157,9 @@ def screen(spec, path, candidate, diff, intent_summary, *, hide=None):
 
         payload = {"candidate": candidate, "scope": safe(json.dumps(summary, ensure_ascii=False))[:4000],
                    "intent": safe(intent_summary)[:600], "diff": _clip(safe(diff))}
-        builder, _ = oneshot_harness.role_model(o)
-        model = "sonnet" if "haiku" in builder.lower() else "haiku"
+        model, effort = _critic_target(o)
         try:
-            raw = knowledge.bounded(lambda: _ask(payload, model, budget.cancel), budget)
+            raw = knowledge.bounded(lambda: _ask(payload, model, effort, budget.cancel), budget)
             budget.check()
         finally:
             budget.cancel.set()
