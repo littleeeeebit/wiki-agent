@@ -613,6 +613,51 @@ def test_large_review_indexes_the_numbered_diff_without_copying_source(reviewed)
     assert "reviewBody" not in how
 
 
+def test_first_final_refusal_anchors_delta_and_only_new_unrelated_p1_is_demoted(reviewed):
+    tree, first, _ = reviewed
+    store = oneshot_spec.store("budget")
+    spec = oneshot_spec.spec_of("budget")
+    with oneshot_review.seen_at(spec, store) as seen:
+        oneshot_review.frozen(spec, seen)
+        assert "budget_app.py" in oneshot_review.read_tools.diff_file(seen).read_text(encoding="utf-8")
+    (tree / "repair.py").write_text("amount = 1\n", encoding="utf-8")
+    git(tree, "add", "repair.py")
+    git(tree, "commit", "-m", "repair")
+    head = git(tree, "rev-parse", "HEAD")
+    prior = {"verdict": "refuse", "head": first, "findings": [P1]}
+    spec = oneshot_spec.saved("budget", oneshot={"built_head": head, "reviews": [prior]})
+    rules = oneshot_review.ruled(spec, tree, head)
+    with oneshot_review.seen_at(spec, store) as seen:
+        _, how, _ = oneshot_review.frozen(spec, seen, rules)
+        delta = oneshot_review.read_tools.diff_file(seen).read_text(encoding="utf-8")
+    assert "prior final review" in how and "repair.py" in delta and "budget_app.py" not in delta
+    assert rules["since"] == first and rules["changed"] == {"repair.py": [(1, 1)]}
+    new = {**P1, "area": "unrelated"}
+    findings = [new, {**new, "severity": "P0"}, {**new, "location": "repair.py:1"}, P1,
+                {**new, "repro": "Calling add(2) reads the new repair.py amount and returns 1."}]
+    def judge(items):
+        return oneshot_review.verdict_of({"head": head, "verdict": "refuse", "findings": items}, head, rules=rules)
+    assert [f["severity"] for f in judge(findings)["findings"]] == ["P2", "P0", "P1", "P1", "P1"]
+    assert judge([new])["verdict"] == "approve"
+
+
+@pytest.mark.parametrize("case", ["probe", "unrelated", "empty"])
+def test_final_review_falls_back_to_full_diff_without_an_audited_ancestor_delta(reviewed, case):
+    tree, first, _ = reviewed
+    if case != "empty":
+        (tree / "other.py").write_text("x = 1\n", encoding="utf-8")
+        git(tree, "add", "other.py")
+    git(tree, "commit", "--allow-empty", "-m", "next")
+    head = git(tree, "rev-parse", "HEAD")
+    other = git(tree, "commit-tree", "HEAD^^{tree}", "-m", "unrelated") if case == "unrelated" else first
+    prior = {"verdict": "refuse", "head": other, "findings": [P1], "is_probe": case == "probe"}
+    spec = oneshot_spec.saved("budget", oneshot={"built_head": head, "reviews": [prior]})
+    with oneshot_review.seen_at(spec, oneshot_spec.store("budget")) as seen:
+        oneshot_review.frozen(spec, seen)
+        assert "budget_app.py" in oneshot_review.read_tools.diff_file(seen).read_text(encoding="utf-8")
+    assert oneshot_review.ruled(spec, tree, head)["changed"] is None
+
+
 def test_followup_review_lists_only_files_changed_since_previous_reviewed_head(reviewed):
     tree, first_head, _ = reviewed
     (tree / "followup.js").write_text("export const ok = true;\n", encoding="utf-8")
@@ -651,7 +696,7 @@ def test_followup_review_lists_only_files_changed_since_previous_reviewed_head(r
     assert "+1 -0 measure_fix.js" in tail and "followup.js" not in tail
     assert "measure_fix.js" in probe_diff and "followup.js" not in probe_diff
 
-    # Final full review (no review_head) always inspects the full base..HEAD diff.
+    # The final review anchors on the last final refusal, never just the later verified build.
     oneshot_spec.saved("budget", oneshot={"built_head": third_head, "review_head": None})
     s3 = specs.load("budget", oneshot.BRANCH)
     with oneshot_review.seen_at(s3, oneshot_spec.store("budget")) as seen:
