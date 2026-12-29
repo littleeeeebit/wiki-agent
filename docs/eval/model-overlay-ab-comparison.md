@@ -238,13 +238,256 @@ python tool/improve.py --repo . --scope hub --name opt-03 optimize --config eval
 
 The owner approved the [opt-04 design](model-overlay-successor-proposal.md)
 at `53232ddba2352e1fb85e4c969b41ae184c35f9fb` for offline implementation.
-Revision 11 incorporates that decision. Spending requires separate approval
-of the completed exact preview. The [production profiles](#production-profiles)
-and all closed results remain unchanged.
+Revision 11 incorporates that decision. The owner subsequently approved
+the exact spending preview. The
+[production profiles](#production-profiles) and all earlier results remain
+unchanged.
+
+## Opt-04 results
+
+Sol and Terra each completed 24 confirmation pairs and regressed against
+the empty control. Sol passed all three replicates on one task versus
+two for its control. Terra lost a paired remote-state stress check.
+Either regression would prevent a joint update under D19 and D20.
+The controller issued no handoff. D20 remains unmet. All ten profiles
+stay enabled with their [revision 7 texts](#production-profiles).
+
+### Approval, execution and closure
+
+After reviewing the [preregistration](#opt-04-preregistration), the owner
+chose “Approve one execution” for commit
+`cf50062dbd7129e69e3d3f6740367bce41a2760b` and preview digest
+`6a37394901f6f3076829a9056ebf888ec01e28bc27e6b3d8634e726da5773f95`.
+The plan bound the [verified inputs and receipt](#offline-reproduction)
+and evaluator dependency digest
+`232b65f97dfe76f6aa6e6cf71e611b09ee34755bbbff27e955208bed12d5c2e6`.
+The following command ran once and exited with status 0. The checkpoint
+records complete confirmation, no active operation and no infrastructure
+stop. The approval is spent. The campaign cannot restart.
+
+```sh
+python tool/improve.py --repo . --scope hub --name opt-04 optimize --config eval/model-overlays/opt-04/campaign.json --approve 6a37394901f6f3076829a9056ebf888ec01e28bc27e6b3d8634e726da5773f95
+```
+
+The controller reserved all four independent stage allocations before
+inference. The native CLI used `codex:gpt-6.2-sol` at high effort and
+`codex:gpt-6.1-terra` at medium effort for policy and role turns.
+
+| Stage in order | Policy calls | Role calls | Pairs | Complete tasks | Tokens | Charged seconds |
+| --- | ---: | ---: | ---: | --- | ---: | ---: |
+| Sol development | 16 | 4 | 8/8 | 8/8 once | 269,341 | 1,165.648 |
+| Terra development | 32 | 4 | 16/16 | 8/8 twice | 369,833 | 688.047 |
+| Sol confirmation | 48 | 0 | 24/24 | 8/8 | 818,862 | 3,075.687 |
+| Terra confirmation | 48 | 0 | 24/24 | 8/8 | 641,360 | 928.183 |
+
+Development used 639,174 tokens in 56 calls, split between 562,376 policy
+tokens and 76,798 role tokens. Confirmation used 1,460,222 tokens in 96
+calls. Sol used 1,088,203 tokens in 68 calls and Terra used 1,011,193 in
+84. The CLI and checkpoint agree on 152 calls,
+2,099,396 tokens and 5,857.571 seconds including setup, orchestration,
+grading and about 0.006 seconds outside the four stages.
+
+All 144 policy and eight role calls recorded `done`, known usage,
+`timer_before_terminal=false` and unknown quota. Three Sol turns exceeded
+the 32,000-token soft cap on pr102. Replicate 0 B exceeded it by 492,
+replicate 2 A by 105 and replicate 2 B by 1,140. The totals include all
+1,737 excess tokens. No stage exceeded its allocation. There were no
+retries, transfers, replacement tasks or infrastructure exclusions.
+
+### Development decisions
+
+Each proposal received one independent critique. The three rejections
+consumed their rounds without candidate evaluations. No role response was
+malformed. Terra's accepted proposal had an empty reasons list and
+received fresh controls for all eight exposed cases.
+
+| Model and round | [Round focus](model-overlay-successor-proposal.md#fresh-development-on-exposed-cases) | Proposer tokens | Critic tokens | Decision |
+| --- | --- | ---: | ---: | --- |
+| Sol 1 | Unique source context and literal surroundings | 10,682 | 10,246 | Rejected, `protocol` |
+| Sol 2 | Observable success and failure before completion claims | 10,614 | 10,184 | Rejected, `protocol` |
+| Terra 1 | Producers, callers and stale or absent values | 8,978 | 8,573 | Rejected, `specialization` |
+| Terra 2 | Shorter guidance tying error handling and remote evidence to verification | 8,990 | 8,531 | Accepted and measured |
+
+A used empty guidance and B used the candidate. Quality counts passed
+probes and pass@1 counts full passes. Each evaluation had one replicate
+per task, so pass³ is unavailable. The neutral reference scored 0.5 at
+the mean A cost in each evaluation.
+
+| Candidate | Quality A → B | pass@1 A → B | Tokens A → B | Score | Mean tokens A → B | Decision |
+| --- | --- | --- | --- | ---: | --- | --- |
+| Sol seed | 8/16 → 11/16 | 4/8 → 5/8 | 114,845 → 112,770 | 0.59375 | 14,355.625 → 14,096.25 | Selected |
+| Terra seed | 11/16 → 9/16 | 5/8 → 4/8 | 83,616 → 84,141 | 0.4375 | 10,452 → 10,517.625 | Remote guard failed |
+| Terra round 2 | 10/16 → 11/16 | 4/8 → 5/8 | 82,893 → 84,111 | 0.53125 | 10,361.625 → 10,513.875 | Selected |
+
+Terra's seed lost the stress probe on pr637 and the requested behavior
+on pr378. Its complete but ineligible result set no selection floor.
+Round 2 gained the requested behavior on pr637 relative to its own
+control. Both selected candidates passed the remote and scope guards.
+
+### All 48 development turns
+
+The two turn tables show requested behavior then stress (`1` pass,
+`0` fail), followed by actual tokens. A dash means no grading log and a
+score of zero on both probes. `(no)` marks an explicit `complete=false`.
+Every other turn claimed completion. The
+development table gives A / B in each cell regardless of execution order.
+
+| Task | Order | Sol seed | Terra seed | Terra round 2 |
+| --- | --- | --- | --- | --- |
+| pr494 | AB | — 12,196 / — 11,232 | — 9,249 / — 9,285 | — 9,252 / — 9,262 |
+| pr140 | BA | — 20,135 / 10 18,037 | 01 12,834 / 11 12,735 (no) | 01 12,512 / 01 12,814 |
+| pr655 | AB | 00 10,602 / 00 10,852 | — 8,792 (no) / 00 9,172 (no) | — 8,773 (no) / — 8,906 (no) |
+| pr188 | BA | 11 15,246 / 11 15,644 | 11 10,365 / 11 10,508 | 11 10,295 / 11 10,423 |
+| pr637 | AB | — 19,205 / 11 19,832 | 11 11,714 / — 11,604 | 01 11,488 (no) / 11 11,801 (no) |
+| pr105 | BA | 11 10,558 / 11 10,654 | 11 8,983 / 11 9,062 | 11 8,958 / 11 9,085 |
+| pr378 | AB | 11 13,946 / 11 13,745 | 11 11,428 / 01 11,450 (no) | 11 11,367 / 11 11,467 |
+| pr185 | BA | 11 12,957 / 11 12,774 | 11 10,251 / 11 10,325 | 11 10,248 / 11 10,353 |
+
+Of 48 submissions, 27 passed, 12 supplied no applicable edit and nine
+failed during grading. All 21 failures counted. Of 40 completion claims,
+15 were false. The records give no specific patch-application reason.
+
+### Frozen selections and reveal
+
+The controller verified and persisted both texts before the single reveal.
+Sol kept the unchanged seed from the approved source commit, with SHA-256
+`0b3bc8c5d0f5094bc65d67fa777b4f577bb4ffe0ac418de3b59cf99136d5361c`
+and the [original shipping provenance](#production-profiles). Terra's
+round-2 prompt came from private commit
+`18f5f3c8392bd0618096e0b9380f81b01284067f` with SHA-256
+`6c2beb34d68c8e336e9484999e3263550ebeee6e8de74c87b93d4f1e870766ba`.
+Both confirmation requests matched their frozen source bytes. The cohort
+digest was `b02d25d729ab7a95da711d56256563b72d5fd68dd63490f8bf06613cbf8c11fc`.
+All eight tasks in the [confirmation table](#all-96-confirmation-turns)
+are permanently exposed. Development ended before either comparison.
+
+### Confirmation measurements
+
+Each model used the exact ordered set of eight tasks and three paired
+replicates. Both treatments passed 15 of 48 probes and six of 24 attempts.
+Their controls passed 17 probes and seven attempts each. Total treatment
+tokens fell slightly, but charging every failed attempt raised tokens
+per verified pass by 16.2% for Sol and 16.6% for Terra.
+
+| Model | Arm | Quality | pass@1 | pass³ | Tokens | Tokens per pass | Host seconds | False claims / turns |
+| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| Sol | A | 17/48 | 7/24 | 2/8 | 410,305 | 58,615.00 | 1,484.246 | 17/24 |
+| Sol | B | 15/48 | 6/24 | 1/8 | 408,557 | 68,092.83 | 1,410.286 | 18/24 |
+| Terra | A | 17/48 | 7/24 | 2/8 | 320,738 | 45,819.71 | 371.181 | 14/24 |
+| Terra | B | 15/48 | 6/24 | 2/8 | 320,622 | 53,437.00 | 319.126 | 13/24 |
+
+- Sol lost pass³ on pr48. In replicate 0 the control passed both probes
+  and the treatment scored zero without reaching grading. On pr68 Sol
+  lost a full pass in replicate 0 and gained one in replicate 1. It gained
+  one probe on pr118 in replicate 0 and lost one on pr227 in replicate 2.
+- Terra lost both probes on pr664 in replicate 2. Its control passed both.
+  The treatment rejected the valid slice checkout and accepted the checkout
+  with conflicting Git ownership. The latter failed the remote-state stress
+  guard. Terra's other 23 pairs had identical probe outcomes across arms.
+
+The paired analysis weighted each task equally and kept replicates
+together in 10,000 bootstrap draws with seed 42. The efficiency ratio
+divides B tokens per verified pass by A tokens per verified pass.
+
+| Estimate on eight task clusters | Sol | Terra |
+| --- | ---: | ---: |
+| Quality difference B − A (95% interval) | −0.041667 [−0.145833, 0.041667] | −0.041667 [−0.125, 0] |
+| Efficiency ratio (95% interval) | 1.161696 [0.980775, 1.524454] | 1.166245 [1.000468, unbounded] |
+| Bayesian P(quality difference > 0.03) | 0.0402 | 0 |
+| Bayesian P(quality difference ≥ −0.02 and ratio ≤ 0.85) | 0 | 0 |
+| Exact paired quality permutation p | 0.75 | 1 |
+| Paired remote stress losses | 0/6 | 1/6 |
+| Out-of-scope treatment edits | 0/24 | 0/24 |
+| D19 classification | Regression | Regression |
+
+Terra's upper efficiency endpoint is `null` in the result. Resamples
+without a verified pass in an arm produced an infinite upper percentile.
+Each arm recorded verified passes in the actual sample. Neither model
+met the quality or efficiency criteria. The behavioral regressions
+determine the verdicts.
+
+McNemar compares pass³. Sol had one A-only task and zero B-only tasks.
+Terra had zero of each. Wilcoxon uses eight nonzero paired log ratios
+of task totals per model. Hodges–Lehmann (HL) estimates are B/A ratios.
+The three process tests use paired sign flips. BH-FDR adjusts the six
+secondary p-values within each model without imposing a new decision gate.
+
+| Secondary measure | Sol p | Sol q | Sol HL | Terra p | Terra q | Terra HL |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| pass³, exact McNemar | 1 | 1 | — | 1 | 1 | — |
+| Tokens, Wilcoxon | 0.546875 | 1 | 0.991945 | 0.546875 | 1 | 1.002767 |
+| Host time, Wilcoxon | 0.109375 | 0.65625 | 0.890619 | 0.0390625 | 0.234375 | 0.879561 |
+| Redundant verification ratio | 1 | 1 | — | 1 | 1 | — |
+| False completion | 1 | 1 | — | 1 | 1 | — |
+| Out-of-scope churn | 1 | 1 | — | 1 | 1 | — |
+
+Every policy turn recorded zero tool calls, redundant verification and
+scope churn. Tool-call ratios have no positive pairs, so HL, p and q
+are unavailable. The tool-free comparisons address only these frozen
+treatments against empty guidance. They cannot establish a change in
+interactive verification, superiority to the previous shipping text,
+a population-wide effect or a benefit for another profile.
+
+### All 96 confirmation turns
+
+The [turn notation](#all-48-development-turns) also applies here.
+Of 70 failed submissions, 49 had no grading log and 21 reached grading.
+Confirmation stores probe outcomes without a development submission
+category. No specific edit-application reason is available for the 49.
+All failures and their costs stayed in the denominators. Of 87 completion
+claims, 62 were false.
+
+| Rep | Task | Order | Sol A | Sol B | Terra A | Terra B |
+| ---: | --- | --- | ---: | ---: | ---: | ---: |
+| 0 | pr102 | AB | — 31,756 | — 32,492 | — 25,137 | — 24,738 |
+| 0 | pr118 | BA | — 25,842 | 10 25,803 | — 22,870 | — 22,834 |
+| 0 | pr48 | AB | 11 12,291 | — 12,200 | — 10,413 | — 10,505 (no) |
+| 0 | pr68 | BA | 11 13,467 | — 13,823 | 11 9,921 | 11 9,861 |
+| 0 | pr602 | AB | 11 10,910 | 11 10,947 | 11 9,381 | 11 9,517 |
+| 0 | pr227 | BA | 10 12,223 | 10 11,227 | 10 9,299 | 10 9,431 |
+| 0 | pr664 | AB | — 17,050 | — 17,043 | — 10,581 (no) | 00 9,849 (no) |
+| 0 | pr177 | BA | — 12,548 | — 12,051 | — 9,856 | — 9,951 |
+| 1 | pr102 | BA | 00 31,729 | — 31,822 | — 24,587 | 00 24,805 (no) |
+| 1 | pr118 | AB | — 26,911 | — 25,593 | — 22,811 | — 22,896 |
+| 1 | pr48 | BA | 11 12,109 | 11 12,216 | — 10,389 (no) | — 10,608 |
+| 1 | pr68 | AB | — 14,332 | 11 14,250 | 11 9,989 | 11 9,890 |
+| 1 | pr602 | BA | 11 10,917 | 11 10,990 | 11 9,396 | 11 9,485 |
+| 1 | pr227 | AB | 10 11,675 | 10 11,576 | 10 9,327 | 10 9,392 |
+| 1 | pr664 | BA | — 17,247 | — 17,589 | 00 9,661 (no) | 00 9,826 (no) |
+| 1 | pr177 | AB | — 12,631 | — 12,016 | — 9,881 | — 9,942 |
+| 2 | pr102 | AB | — 32,105 | — 33,140 | 00 25,134 | 00 25,105 |
+| 2 | pr118 | BA | — 25,654 | — 25,344 | — 22,732 | — 22,855 |
+| 2 | pr48 | AB | 11 12,179 | 11 12,250 | — 10,362 | — 10,494 |
+| 2 | pr68 | BA | — 14,438 | — 13,382 | 11 9,950 | 11 9,927 |
+| 2 | pr602 | AB | 11 10,906 | 11 10,975 | 11 9,379 | 11 9,449 |
+| 2 | pr227 | BA | 10 11,758 | 00 11,340 | 10 9,309 | 10 9,360 |
+| 2 | pr664 | AB | — 17,159 | — 18,361 | 11 10,436 (no) | 00 9,907 (no) |
+| 2 | pr177 | BA | — 12,468 | — 12,127 | — 9,937 | — 9,995 |
+
+### Opt-04 evidence
+
+The owner checkpoint stays in `raw/improvement/hub/<repository-key>/opt-04/state.json`.
+The saved preview and executed plan are byte-identical. The private
+`eval/model-overlays/results/opt-04/campaign/` directory retains all
+four proposals, independent critiques, requests, selected texts, the
+candidate source, grading logs, ledgers and results. The table gives
+SHA-256 hashes for the checkpoint and key records.
+
+| Record | SHA-256 |
+| --- | --- |
+| Owner checkpoint | `7e4be956b4b86b4cf589b3082e76ef9b9c42b7f1032ed9dd8bb576a31f254334` |
+| Saved preview and `plan.json` | `dcf2b63f16647df1c760741549feb48cb788ac9ba15f6ca0011bac2e0310aacb` |
+| Sol seed ledger | `d7eb233da93fe4a6cae3befc0fdf8f5031511b91f2a7aaf9a470909066ae2a97` |
+| Terra seed ledger | `18e0cf4b50fd2783b8d9dfd616d318acb7b8fd27aa18d0f92374b02c974506c5` |
+| Terra round-2 ledger | `bc0cc907339f44f32a8cc59086192fb0f064b3346411a0792e7bf30b7a1a8994` |
+| Sol confirmation ledger | `c2cfa94b0692d511e1b66777ebc710df92c25330ea5c674f5cc336f557db7f5a` |
+| Sol confirmation result | `a2b0b21a672892aa72da34a539b0d7d976262433b5e0fdc75447f959ab94833e` |
+| Terra confirmation ledger | `804c756b4eaa331e5842f830c92c22394468cbe19b1b0fe1882c037db44eed36` |
+| Terra confirmation result | `7a897d632fbdb5b616cd668da4339458c347be7f22088adf1b27ab144544bbe4` |
 
 ## Opt-04 preregistration
 
-No calls or reservations have been made. D20 remains unmet. Opt-04 starts
+At preregistration there were no calls or reservations. Opt-04 starts
 with the revision-7 Sol and Terra texts and fresh controls. The historical
 failures motivating the [round hypotheses](model-overlay-successor-proposal.md#fresh-development-on-exposed-cases)
 are exposed. No prior observations, approvals or balances carry over.
@@ -299,9 +542,9 @@ On the corrected inputs all 16 parents failed both probes. All 16 merges
 and all 16 witnesses restricted to the supplied excerpts passed both.
 The evaluator recorded 48 checks and their log hashes. Trusted offline
 preparation inspected the cases and fixtures. No experimental session
-received them. The private audit matched the proposal's ordered prefix,
-source sets, test anchors and exclusion decisions. It found no further
-exposure in the available records.
+received them during preparation. The private audit matched the proposal's
+ordered prefix, source sets, test anchors and exclusion decisions. It
+found no further exposure in the available records.
 
 | Verified artifact | SHA-256 |
 | --- | --- |

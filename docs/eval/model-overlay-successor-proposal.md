@@ -5,7 +5,9 @@ at commit `53232ddba2352e1fb85e4c969b41ae184c35f9fb`. The proposal below
 records revision 10's static screening. Revision 11 authorizes offline
 implementation. The [opt-04 preregistration](model-overlay-ab-comparison.md#opt-04-preregistration)
 records executable checks separately. Reserving allowances and making any
-experimental call require separate approval of the completed exact preview.
+experimental call required separate approval of the completed exact preview.
+The owner gave that approval. The [single execution](model-overlay-ab-comparison.md#opt-04-results)
+ended with a regression for each model. The design below is historical.
 
 Keep all ten [production profiles](model-overlay-ab-comparison.md#production-profiles)
 enabled with their current texts. D20 remains unmet.

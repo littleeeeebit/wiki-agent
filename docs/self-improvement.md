@@ -138,7 +138,7 @@ comparator explicitly supplies an empty treatment for a registered model.
 The controller never edits production prompts. Revision 9 permitted a source
 update only for the two confirmed opt-03 selections together.
 
-### Independent opt-04 optimization and confirmation
+### Closed opt-04 optimization and confirmation
 
 The owner approved the [opt-04 design](eval/model-overlay-successor-proposal.md)
 prepared under revision 10. Revision 11 authorizes offline implementation,
@@ -159,6 +159,11 @@ No retries, allowance transfers, replacement tasks or further development
 are permitted. D20 remains unmet until both models independently satisfy
 D19 in complete real confirmation and their production texts jointly match
 the frozen selections. The other eight profiles gain no improvement claim.
+
+The owner approved the exact preview. The [single run closed](eval/model-overlay-ab-comparison.md#opt-04-results)
+with 24 confirmation pairs per model. Sol's pass³ fell and Terra lost a
+paired remote-state check. Neither qualified, so the controller proposed
+no update. D20 remains unmet and the approval is spent.
 
 ### Closed opt-03 optimization and confirmation
 

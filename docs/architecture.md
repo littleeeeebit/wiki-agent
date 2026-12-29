@@ -115,6 +115,8 @@ After two rounds per model on eight exposed cases, both selections must
 freeze before a single reveal. Only complete independent improvement by
 both models on eight confirmation cases permits a joint source proposal.
 All ten profiles remain enabled regardless of the outcome.
+The [owner-approved run](eval/model-overlay-ab-comparison.md#opt-04-results)
+ended with two regressions. Its checkpoint is closed with no handoff.
 
 ### Evaluation inputs
 
