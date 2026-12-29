@@ -308,6 +308,20 @@ def saved_pr(repo: str, slice_id: str, pr: dict) -> None:
             oneshot_spec.saved(repo, oneshot={"pr": pr})
 
 
+def _rollback_lease(path: Path, branch: str, prior: str, seen: dict) -> list[str]:
+    """Only replace the draft's exact rejected commit, even if the remote moves during publication."""
+    if not prior or prior == seen["built_head"] or branch in ("main", "master"):
+        return []
+    if not any(m.get("head") == prior and m.get("rolled_back_to") for m in seen.get("measures") or []):
+        try:
+            ref = specs.sh(["git", "show-ref", "--verify", "--hash", f"refs/oneshot/rejected/{prior}"], path)
+        except (OSError, subprocess.TimeoutExpired):
+            return []
+        if ref.returncode or ref.stdout.strip() != prior:
+            return []
+    return [f"--force-with-lease=refs/heads/{branch}:{prior}"]
+
+
 def published(repo: str) -> dict:
     """The built HEAD pushed, and the run's pull request opened as a draft, or found and its title and body brought
     up to date; `ValueError` says why not. The final stage reuses it (`specs.pull_request` finds it) and makes it
@@ -318,12 +332,14 @@ def published(repo: str) -> dict:
     path = Path(s.get("worktree") or spec["worktree"])
     branch = s.get("branch") or specs.branch_of(spec)
     last = (s.get("pr") if s else spec["oneshot"].get("pr1")) or {}
-    head = oneshot_slice.reading(spec).get("built_head") or ""
+    seen = oneshot_slice.reading(spec)
+    head = seen.get("built_head")
     if not head:
         raise ValueError("빌드를 통과한 HEAD 가 없다 — 빌드 검사를 통과한 뒤에 올린다")
     if why := unready(spec, path):
         raise ValueError(why)
-    pushed = prerequisite_review.push(path, spec, ["git", "push", "-u", "origin", f"{head}:refs/heads/{branch}"])
+    lease = _rollback_lease(path, branch, last.get("head") or "", seen)
+    pushed = prerequisite_review.push(path, spec, ["git", "push", *lease, "-u", "origin", f"{head}:refs/heads/{branch}"])
     if pushed.returncode:
         raise ValueError(f"push 실패 — {specs.said(pushed)}")
     base = specs.base_of(spec, path)

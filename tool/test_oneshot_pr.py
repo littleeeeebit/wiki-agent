@@ -1,8 +1,8 @@
 """oneshot step 5b: S8, the README turn, the final gate and the first pull request.
 
 See `docs/plans/oneshot/5-screen-pr.md` ("S8"). The work turns are stand-ins; git and the
-gate run for real in a temporary worktree, and GitHub is `test_specs.Remote`, so nothing
-is pushed and no pull request is made.
+gate run for real in a temporary worktree. GitHub is `test_specs.Remote` and any real
+push goes to a temporary local repository.
 """
 
 import contextlib
@@ -20,7 +20,7 @@ import pytest
 import android_owned
 from main import github_release as gh
 from main import oneshot, oneshot_build, oneshot_critique as critique, oneshot_device, oneshot_pr, oneshot_publish
-from main import oneshot_review, oneshot_spec, pr_text
+from main import oneshot_measure, oneshot_review, oneshot_spec, pr_text
 from main import release, specs
 from oneshot_fixtures import o, spec
 from test_github_release import FakeGitHub
@@ -1208,6 +1208,74 @@ def test_the_draft_body_has_four_sections_and_no_requirement_dump():
     # A slice whose verify leaves measure out keeps the measurement line: only an explicit empty list means none.
     open_ = {"oneshot": {"slices": [{"id": "S2", "title": "달별 목록"}], "active_slice": "S2", "measures": []}}
     assert oneshot_publish.measure_line(open_, head) == "- 실측: 아직 없음"
+
+
+@pytest.mark.parametrize("case", ["normal", "rollback", "other-head", "wrong-ref", "unchanged", "main", "master"])
+def test_only_the_active_slices_rolled_back_draft_head_gets_a_push_lease(finished, case):
+    tree, _ = finished
+    head = git(tree, "rev-parse", "HEAD")
+    base = git(tree, "rev-parse", "HEAD^")
+    prior = head if case == "unchanged" else base
+    if case not in ("normal", "unchanged"):
+        prior = git(tree, "commit-tree", "HEAD^{tree}", "-p", base, "-m", "rejected")
+    rollback = {"head": prior, "rolled_back_to": base}
+    state = sliced_oneshot(head, str(tree), measures=[rollback])  # Run-level history cannot authorize a slice push.
+    active = state["slices"][1]
+    active["pr"] = {"number": 7, "head": prior}
+    if case in ("main", "master"):
+        active["branch"] = case
+    if case == "normal":
+        active["measures"].insert(0, {"head": prior})
+    elif case == "wrong-ref":
+        git(tree, "update-ref", f"refs/oneshot/rejected/{prior}", head)
+    elif case == "other-head":
+        active["measures"].insert(0, {**rollback, "head": head})
+    else:
+        active["measures"].insert(0, rollback)
+    oneshot_spec.saved("budget", oneshot=state)
+    branch, remote = active["branch"], Remote()
+    with patch.object(specs, "sh", sliced_github(remote, branch, 7)):
+        assert oneshot_publish.published("budget")["head"] == head
+    lease = [f"--force-with-lease=refs/heads/{branch}:{prior}"] if case == "rollback" else []
+    push, = [cmd for cmd in remote.calls if cmd[:2] == ["git", "push"]]
+    assert push == ["git", "push", *lease, "-u", "origin", f"{head}:refs/heads/{branch}"]
+
+
+@pytest.mark.parametrize("remote_moved", [False, True])
+def test_rejected_ref_allows_replacing_only_the_exact_published_commit(finished, tmp_path, remote_moved):
+    tree, _ = finished
+    origin = tmp_path / "origin.git"
+    git(tree, "init", "--bare", str(origin))
+    git(tree, "remote", "add", "origin", origin.as_posix())
+    ref = "refs/heads/" + specs.branch_of(spec())
+    best = git(tree, "rev-parse", "HEAD")
+    readme(tree)
+    prior = git(tree, "rev-parse", "HEAD")
+    git(tree, "push", "origin", f"{prior}:{ref}")
+    oneshot_measure._restore_best(tree, prior, best)
+    readme(tree, ("fix.py", "fixed = True"))
+    head = git(tree, "rev-parse", "HEAD")
+    oneshot_spec.saved("budget", oneshot={"pr1": {"number": 7, "head": prior}, "built_head": head})
+    external = git(origin, "commit-tree", f"{prior}^{{tree}}", "-p", prior, "-m", "external")
+    remote = Remote()
+    github = listing(remote, 7)
+
+    def local(args, cwd, timeout=60):
+        if args[:2] == ["git", "push"]:
+            assert args == ["git", "push", f"--force-with-lease={ref}:{prior}", "-u", "origin", f"{head}:{ref}"]
+            if remote_moved:
+                git(origin, "update-ref", ref, external, prior)
+            return remote.real(args, cwd, timeout)
+        return github(args, cwd, timeout)
+
+    with patch.object(specs, "sh", local):
+        if remote_moved:
+            with pytest.raises(ValueError, match="push 실패"):
+                oneshot_publish.published("budget")
+        else:
+            oneshot_publish.published("budget")
+    assert git(origin, "rev-parse", ref) == (external if remote_moved else head)
+    assert o()["pr1"]["head"] == (prior if remote_moved else head)
 
 
 def test_a_slice_publishes_its_concise_title_and_four_section_body_and_refreshes_both(finished):
