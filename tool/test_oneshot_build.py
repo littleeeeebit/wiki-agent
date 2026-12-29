@@ -845,6 +845,46 @@ def test_review_fast_path_reuses_ancestor_only_for_covered_automated_repairs(bui
     assert not scope.inherited_fix_approval(spec, plan, passed(ids))
 
 
+@pytest.mark.parametrize("regression", ["lost", "improved", "dirty", "unobserved"])
+def test_measurement_ratchet_restores_only_verified_regressions(built_world, regression):
+    from main import oneshot_measure as measure
+    tree, _ = built_world
+    first = git(tree, "rev-parse", "HEAD")
+    write(tree, "api.py", "price = 4")
+    git(tree, "add", "api.py")
+    git(tree, "commit", "-m", "repair")
+    head = git(tree, "rev-parse", "HEAD")
+    if regression == "dirty":
+        write(tree, "api.py", "owner")
+    def run(n, commit, ok, seconds):
+        threshold = {"op": "==", "value": True}
+        return {"n": n, "head": commit, "mode": "auto", "status": "failed", "timings": {"a": seconds},
+                "metrics": [{"id": "a", "ok": ok, "value": ok, "pass": threshold},
+                            {"id": "b", "ok": False, "value": False, "pass": threshold}]}
+    prior = run(1, first, True, 5)
+    current = run(2, head, regression == "improved", 4)
+    if regression == "unobserved":
+        current["metrics"][0]["value"] = None
+    oneshot_spec.saved("budget", oneshot={"stage": "measure", "built_head": head, "measures": [prior],
+                                          "build_repair": {"kind": "measure", "head": head}})
+    store = oneshot_spec.store("budget")
+    with patch.object(measure, "repair", return_value="sent") as repair:
+        then = measure.result("budget", store, current)
+    state = store.get()
+    assert state["best_measured"]["head"] == (head if regression == "improved" else first)
+    if regression == "dirty":
+        assert then is None and state["stopped"] and (tree / "api.py").read_text(encoding="utf-8") == "owner"
+        repair.assert_not_called()
+        return
+    assert then == "sent"
+    assert git(tree, "rev-parse", "HEAD") == state["built_head"] == (first if regression == "lost" else head)
+    if regression == "lost":
+        assert git(tree, "rev-parse", f"refs/oneshot/rejected/{head}") == head
+        assert state["rrsi"]["rollbacks"][-1]["files"] == ["api.py"]
+        assert "MUST NOT regress a" in state["rrsi"]["forbidden_paths"][-1]["rule"]
+        assert "MUST NOT regress a" in oneshot_build._repair_prompt({"oneshot": {**state, "fix": "measure"}})
+
+
 def test_a_server_that_dies_before_pull_request_1_waits_at_the_measurement(built_world):
     tree, sent = built_world
     to_build(tree, sent)

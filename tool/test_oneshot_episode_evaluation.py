@@ -205,7 +205,7 @@ def test_only_the_marginal_episode_gets_one_confirmation(tmp_path, monkeypatch, 
 @pytest.mark.parametrize("case", ["timeout", "twice", "http", "network", "temporary_exit", "second_slow",
                                   "not_parent", "failed_parent", "partial", "refused", "undecided", "unknown", "local",
                                   "pollution", "contract", "recall_collapse", "assertion", "exception", "crash",
-                                  "metric", "cut", "malformed", "input", "mixed", "notes"])
+                                  "metric", "cut", "malformed", "input", "mixed", "notes", "dns", "second_crash"])
 def test_upstream_confirmation_requires_an_isolated_failure_and_passing_parent(
         tmp_path, monkeypatch, running, oneshot_base, case):
     base, identity = oneshot_base
@@ -239,10 +239,14 @@ def test_upstream_confirmation_requires_an_isolated_failure_and_passing_parent(
         assert not file.exists()
         data = {"metrics": {name: True}}
         message = "external service timed out"
-        if name == "first" and (len(calls) == 1 or case == "twice"):
+        if name == "first" and (len(calls) == 1 or case in ("twice", "dns", "second_crash")):
             if case == "temporary_exit":
                 return 75, message, None
             data = {"error": message}
+            if case == "dns":
+                data["error"] = "external DNS resolution failed"
+            if case == "second_crash" and len(calls) > 1:
+                data["error"] = "RuntimeError: upstream timeout"
             if case in ("unknown", "local", "assertion"):
                 data["error"] = {"unknown": "timeout", "local": "http://127.0.0.1 network timeout",
                                  "assertion": "AssertionError: upstream timeout"}[case]
@@ -267,7 +271,7 @@ def test_upstream_confirmation_requires_an_isolated_failure_and_passing_parent(
 
     result = measured_scenarios(tmp_path, monkeypatch, plan, gate, "auto", head=head, measures=[previous])
     passed = case in ("timeout", "http", "network", "temporary_exit")
-    retried = passed or case in ("twice", "second_slow")
+    retried = passed or case in ("twice", "second_slow", "dns", "second_crash")
     assert calls == ["first"] + ["first"] * retried + ["second"] * passed
     first = result["episodes"][0]
     assert ("upstream_retry" in first) == retried and "latency_retry" not in first
@@ -279,6 +283,20 @@ def test_upstream_confirmation_requires_an_isolated_failure_and_passing_parent(
         assert "재측정" in result["notes"]
     else:
         assert result["episode"] == "first"
+        previous.update(n=1, metrics=[{"id": "first", "ok": True}])
+        store = Mock()
+        store.get.return_value = {"measures": [previous], "measure_fails": 1}
+        repair = Mock(return_value="repair")
+        monkeypatch.setattr(measure, "repair", repair)
+        monkeypatch.setattr(measure.oneshot_escalate, "counted", lambda *a: {"measure_fails": 2})
+        if case in ("twice", "dns"):
+            assert measure.result("example", store, result) is None
+            assert result["status"] == "infra_degraded" and "measure_fails" not in store.put.call_args.kwargs
+            assert store.stop.call_args.args[0] == "infra_degraded" and "first" in store.stop.call_args.args[1]
+            repair.assert_not_called()
+        else:
+            assert measure.result("example", store, result) == "repair"
+            repair.assert_called_once()
 
 
 def test_metrics_then_custom_review_stops_at_first_low_score(tmp_path, monkeypatch, running):

@@ -308,7 +308,7 @@ def _persist_forbidden(state: dict, rejected_trial: dict, rulings: dict | None =
     kept = []
     for sig in order:
         item = by_sig[sig]
-        if item.get("reason") == "superseded_by_arbiter" or int(item.get("count") or 0) >= 2 or item.get("patch_sigs"):
+        if item.get("reason") in ("superseded_by_arbiter", "metric_regression") or int(item.get("count") or 0) >= 2 or item.get("patch_sigs"):
             kept.append(item)
     return kept[-12:]
 
@@ -942,6 +942,41 @@ def complete(o, run, done, seconds):
             and not _improved(scoped_after)):
         new_state["forbidden_paths"] = _persist_forbidden(new_state, item, o.get("rulings"))
     return {"rrsi": new_state}
+
+def measured_score(record):
+    """Only judged metrics can establish a new invariant. Missing episodes never prove a regression."""
+    from .oneshot_measure_episodes import judged_metrics
+    if (record.get("manual") or record.get("partial") or not record.get("head")
+            or record.get("status") not in ("passed", "owner", "failed") or record.get("watch") or record.get("code")
+            or (record.get("owner") or {}).get("approve") is False):
+        return None
+    rows = judged_metrics(record, record.get("mode"))
+    if not rows or not all(m.get("id") for m in rows):
+        return None
+    return {"head": record["head"], "run_n": record.get("n"), "total_metrics": len(rows),
+            "passed_metrics": sorted(m["id"] for m in rows if m.get("ok") is True),
+            "violations": len(record.get("violations") or []),
+            "max_step_s": max((record.get("timings") or {}).values(), default=0)}
+
+
+def dominates(candidate, best):
+    if not candidate or not best:
+        return bool(candidate)
+    old, new = set(best["passed_metrics"]), set(candidate["passed_metrics"])
+    return (old <= new and candidate["violations"] <= best["violations"]
+            and candidate["max_step_s"] <= best["max_step_s"]
+            and (old < new or candidate["violations"] < best["violations"] or candidate["max_step_s"] < best["max_step_s"]))
+
+
+def regression_memory(o, candidate, best, failed, files):
+    state = o.get("rrsi") or {}
+    why = f"MUST NOT regress {', '.join(failed)}. Candidate {candidate} regressed them while editing {', '.join(files)}."
+    entry = {"head": candidate, "restored": best["head"], "regressed_metrics": failed, "files": files, "rule": why}
+    forbidden = {"reason": "metric_regression", "rejected_heads": [candidate[:10]], "area": "measure",
+                 "file": files[0] if files else "", "failed_because": why, "rule": why, "count": 1}
+    return {**state, "selected": "", "rollbacks": [*(state.get("rollbacks") or []), entry][-20:],
+            "forbidden_paths": [*(state.get("forbidden_paths") or []), forbidden][-40:]}
+
 
 def update(spec, fields):
     """Enrich the same candidate with downstream evidence, inside the existing atomic save."""

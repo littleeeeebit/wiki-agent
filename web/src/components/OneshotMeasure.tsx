@@ -384,6 +384,7 @@ function Metrics({ run, plan }: { run?: MeasureRun; plan: Metric[] }) {
 const verdictDue = (r: MeasureRun) => r.status === 'owner' && r.mode === 'owner' && !r.owner
 
 const said = (r: MeasureRun) => (r.status === 'stage' ? `${r.chapter_id} 단독 테스트 ${r.stage_passed ? '통과' : '실패'}`
+  : r.status === 'infra_degraded' ? '외부 서비스 장애 · 복구 후 재측정'
   : r.owner ? (r.owner.approve ? '주인 승인' : '주인 거절')
   : r.status === 'owner' ? (r.mode === 'owner' ? '판정 기다림' : '판정하지 않음 — 자동 실측부터 다시') : r.status === 'passed' ? '자동 실측 통과'
     : r.status === 'episodes' ? `${r.from ?? ''}부터 통과 — 처음부터 전체를 다시 잰다`

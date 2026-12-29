@@ -947,6 +947,8 @@ def _repair_prompt(spec):
     passed = next((m["head"] for m in reversed(o.get("measures") or []) if m.get("head")
                    and m.get("status") == "passed" and not m.get("partial") and not m.get("manual")), "")
     baseline = f"the last passing build `{passed}`" if passed else "the previous build"
+    if (back := ((o.get("rrsi") or {}).get("rollbacks") or [None])[-1]) and back["restored"] == o.get("built_head"):
+        baseline = f"the restored build `{back['restored']}`. {back['rule']} Recheck the original failure"
     text = ("\nKeep a minimal diff at the failing boundary. Preserve working architecture and unrelated modules. "
             f"Compare the just-changed files with {baseline} and the review findings. Verify whether "
             "the change caused the failure or an external timeout was transient before widening scope. "

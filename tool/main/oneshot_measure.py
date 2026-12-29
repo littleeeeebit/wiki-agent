@@ -39,7 +39,7 @@ import owner_data
 import disk_guard
 
 from . import oneshot_omm_triage as triage
-from . import oneshot_dev_session, oneshot_exclusions as exclusions
+from . import oneshot_dev_session, oneshot_exclusions as exclusions, oneshot_rrsi as rrsi
 from . import (oneshot, oneshot_budget_view, oneshot_build, oneshot_escalate, oneshot_measure_app as product,
                oneshot_measure_episodes, oneshot_measure_scope, oneshot_needs, oneshot_owner_data, oneshot_logs,
                oneshot_publish, oneshot_runtime, oneshot_slice, oneshot_spec, release, oneshot_tell, runtime, specs, work)
@@ -675,6 +675,38 @@ def continue_review(repo, *, idle_only=False):
 oneshot_spec.CONTINUE.append(continue_review)   # a read or a start-up of a ready measurement starts the review
 
 
+def _confirmed_outage(o, record, best):
+    if (not best or record.get("status") != "failed" or record.get("watch") or record.get("input_error")
+            or any(m.get("ok") is not True for m in oneshot_measure_episodes.judged_metrics(record, record.get("mode")))):
+        return None
+    prior = next((m for m in reversed(o.get("measures") or []) if m.get("head") == best["head"]
+                  and m.get("n") == best["run_n"]), None)
+    if not prior or prior.get("status") not in ("passed", "owner") or (prior.get("owner") or {}).get("approve") is False:
+        return None
+    for e in record.get("episodes") or []:
+        retry = e.get("upstream_retry") or {}
+        if (e.get("id") == record.get("episode") and not e.get("ok") and retry.get("confirmed")
+                and record.get("error") == retry.get("error")):
+            return f"{e['id']} · 외부 서비스 장애가 재확인되었습니다 — {retry['confirmed'][0]}"
+    return None
+
+
+def _restore_best(tree, candidate, best):
+    """Called under holding(). Keep a recovery ref and refuse to overwrite an intervening edit."""
+    def git(*args):
+        done = specs.sh(["git", *args], tree)
+        if done.returncode:
+            raise ValueError(specs.said(done))
+        return done.stdout.strip()
+    if (git("branch", "--show-current") in ("", "main", "master") or git("rev-parse", "HEAD") != candidate
+            or git("status", "--porcelain") or not oneshot_build.review_module()._is_ancestor(tree, best, candidate)):
+        raise ValueError("현재 브랜치·작업 트리에서 안전하게 이전 실측 커밋을 복원할 수 없습니다.")
+    files = oneshot_build.committed_changed(tree, best, candidate)
+    git("update-ref", f"refs/oneshot/rejected/{candidate}", candidate)
+    git("reset", "--keep", best)
+    return files
+
+
 def result(repo: str, store, record: dict, hide: dict[str, str] | None = None):   # `hide`: the report's mask
     """A measurement saved. One the owner must judge waits; a failure goes to the build agent up to the round cap,
     the run kept at the measurement; a wrong input stops for the owner, whose input it is (`give`, `start`)."""
@@ -685,6 +717,22 @@ def result(repo: str, store, record: dict, hide: dict[str, str] | None = None): 
     if record.get("manual"):
         return save_stage(repo, store, record)
     runs = [*(o.get("measures") or []), record]
+    best = o.get("best_measured")
+    if not best:
+        for previous in runs[:-1]:
+            earlier = rrsi.measured_score(previous)
+            if rrsi.dominates(earlier, best):
+                best = earlier
+    if outage := _confirmed_outage(o, record, best):
+        record["status"] = "infra_degraded"
+        store.put(measures=runs, best_measured=best, working=None, fix=None, episode_from=None)
+        store.stop("infra_degraded", masked(outage, hide))
+        return None
+    score = rrsi.measured_score(record)
+    if rrsi.dominates(score, best):
+        best = score
+    if best and best != o.get("best_measured"):
+        store.put(best_measured=best)
     if o.get("active_slice") and o.get("defects_pending"):
         oneshot_spec.saved(repo, oneshot={"measures": runs})
         if then := oneshot_build.pending_fix(repo):
@@ -714,7 +762,25 @@ def result(repo: str, store, record: dict, hide: dict[str, str] | None = None): 
         oneshot_spec.saved(repo, oneshot={"measures": runs, **at})
         store.stop("measure-input", masked(record["input_error"]["asked"], hide))
         return None
-    if o.get("active_slice") and (then := upstream_failure(repo, store, record, runs, hide)):
+    repair_info = o.get("build_repair") or {}
+    failed = {m["id"] for m in oneshot_measure_episodes.judged_metrics(record, record.get("mode"))
+              if m.get("id") and m.get("ok") is False and m.get("value") is not None}
+    if (best and record.get("status") == "failed" and repair_info.get("kind") == "measure"
+            and record.get("head") == repair_info.get("head") == o.get("built_head") != best["head"]
+            and (lost := sorted(failed.intersection(best["passed_metrics"])))):
+        try:
+            tree = Path(oneshot_spec.spec_of(repo)["worktree"])
+            files = _restore_best(tree, record["head"], best["head"])
+        except (OSError, ValueError, subprocess.SubprocessError) as exc:
+            store.put(measures=runs)
+            store.stop("measure", masked(str(exc), hide))
+            return None
+        record["rolled_back_to"] = best["head"]
+        current = oneshot_spec.saved(repo, oneshot={"measures": runs})["oneshot"]
+        memory = rrsi.regression_memory(current, record["head"], best, lost, files)
+        store.put(built_head=best["head"], build_repair=None, episode_from=None, rrsi=memory)
+        at = {"episode_from": None}
+    elif o.get("active_slice") and (then := upstream_failure(repo, store, record, runs, hide)):
         return then
     count = oneshot_escalate.counted(o, "measure_fails", masked(failure(record), hide))   # a new failure is progress
     if (fails := count["measure_fails"]) >= oneshot_review.cap():   # the same failure: researched, never parked
@@ -1304,7 +1370,7 @@ oneshot_spec.ENTRIES["budget_resume"] = _resume_after_budget
 
 
 def interrupted_repair(spec, o, last):
-    if last_cut(o) or not last or last["head"] != o.get("built_head"):
+    if last_cut(o) or not last or (last["head"] != o.get("built_head") and last.get("rolled_back_to") != o.get("built_head")):
         if not (o.get("fix") == "measure" or chapters.current_defects(o)):
             return ""
         record = triage.latest(o)

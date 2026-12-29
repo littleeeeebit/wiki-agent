@@ -38,7 +38,7 @@ SLICE_FIELDS = frozenset({
     "last_diagnosis", "last_gate_failure", "last_defect_brief", "safety_mitigation", "auto_research", "dev_ui", "last_build_retry", "defects_pending", "tests_head", "built_head", "contract", "cases", "runner", "runner_root", "runner_config",
     "gate", "smoke", "regression", "verify", "reviews", "review", "answers", "rulings", "conflicts", "arbiter_rounds", "refused", "replacing",
     "replaced", "later", "owed", "fix", "run_cases", "pre_measures", "measures", "stage_tests", "cut_measures", "dev_ui_repair",
-    "measure", "measure_fails", "measure_fails_seen", "plan_commit", "build_repair",
+    "measure", "measure_fails", "measure_fails_seen", "plan_commit", "build_repair", "best_measured",
     "measure_restart_after", "episode_from", "evidence_return", "fixture_from", "fixture_work", "retell_to", "defect", "review_key",
     "tell_pending", "req_confirm", "req_confirm_grant", "pr", "merge", "head", "slice_base", "base", "branch", "worktree", "paused", "fix_merge", "budget",
     "fake_fix", "fake_attempts", "fake_rulings", "pending_review_findings", "unlocked_contracts",

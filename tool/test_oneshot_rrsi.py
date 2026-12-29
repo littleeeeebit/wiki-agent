@@ -17,6 +17,16 @@ def trial(o, head, ok=True, tokens=100, stage="build", review_only=False, checks
     return decision
 
 
+def test_measured_pareto_requires_strict_progress_without_losing_a_required_metric():
+    best = {"passed_metrics": ["a"], "violations": 1, "max_step_s": 3}
+    assert search.dominates(best, None) and not search.dominates(best, best)
+    assert search.dominates({**best, "passed_metrics": ["a", "b"]}, best)
+    assert search.dominates({**best, "violations": 0}, best)
+    assert not search.dominates({**best, "passed_metrics": ["b", "c"], "max_step_s": 1}, best)
+    assert not search.dominates({**best, "passed_metrics": ["a", "b"], "violations": 2}, best)
+    assert not search.dominates({**best, "violations": 0, "max_step_s": 4}, best)
+
+
 def test_stalls_try_different_hypotheses_on_reduced_budgets_without_leaking_to_other_lanes():
     o = {"active_slice": "S1", "modules": ["M1", "M2", "M3"]}
     first, second, third = [trial(o, f"h{i}", ok=False) for i in range(3)]

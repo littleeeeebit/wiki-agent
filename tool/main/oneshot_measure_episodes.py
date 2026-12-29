@@ -150,6 +150,7 @@ def marginal_latency(episode, report):
 
 _EXTERNAL = re.compile(r"\b(?:upstream|external|remote|network)\b|외부|업스트림|네트워크|https?://[\w-]+\.[\w.-]+", re.I)
 _OUTAGE = re.compile(r"\b(?:timed? out|timeout|ETIMEDOUT|ECONNRESET|connection reset|network (?:is )?(?:unavailable|unreachable)|"
+                     r"dns (?:resolution )?(?:failed|failure|unavailable|error)|could not resolve host|EAI AGAIN|"
                      r"(?:http(?:/\d(?:\.\d)?)?|status(?: code)?|upstream)\s*[:=]?\s*5\d\d)\b|타임아웃|시간 초과|연결 실패", re.I)
 _HARD_FAILURE = re.compile(r"pollution|recall[_ -]?collapse|contract|assert|exception|traceback|\b\w+error\b|panic|crash|"
                            r"오염|계약|예외|단언", re.I)
@@ -164,6 +165,8 @@ def confirmation_for(o, tree, episode, report, code, said, output):
             return {"latency_retry": slow}
         return None
     last = exclusions.latest(o)
+    if last and last.get("status") == "infra_degraded" and last.get("head") == o.get("built_head"):
+        last = next((m for m in reversed(o["measures"]) if m.get("status") != "infra_degraded" and exclusions.current(o, m)), None)
     if not last or not o.get("built_head") or any(last.get(k) for k in ("partial", "manual", "violations", "error", "input_error", "code")):
         return None
     if last.get("n") is not None and last["n"] == o.get("measure_restart_after"):
@@ -337,12 +340,16 @@ def episodes_run(repo: str, plan: dict, o: dict, tree: Path, raw: Path, env: dic
                 if why := inspection.finish(assets["watch"]):
                     cut = episode["error"] = why
             cut = checkpoint_error(cut, code, halt, found, output, plan, episode, record, hide)
-            if not confirmation and not cut and not halt.is_set():
-                retry = confirmation_for(o, tree, e, found, code, said, output)
-                if retry:
+            if not cut and not halt.is_set() and found.get("error"):
+                reason = confirmation_for(o, tree, e, found, code, said, output)
+                if reason and not confirmation:
+                    retry = reason
                     if "upstream_retry" in retry:
                         merged["notes"].append(f"[{e['id']}] 외부 서비스 일시 장애로 한 번 재측정")
                     return False
+                if reason and "upstream_retry" in reason and "upstream_retry" in episode:
+                    episode["upstream_retry"]["confirmed"] = reason["upstream_retry"]["reasons"]
+                    episode["upstream_retry"]["error"] = found["error"]
             if timings := found.get("timings"):
                 prefix = f"{e['id']}." if len(plan["episodes"]) > 1 else ""
                 merged.setdefault("timings", {}).update({prefix + k: v for k, v in timings.items()})

@@ -193,7 +193,7 @@ export type ScenarioApproval = {
 export type AiEvaluation = 'auto' | 'on' | 'off'
 export type MeasureRun = {
   ai_skipped?: boolean
-  n: number; head: string; ts: number; chapter_id?: string; stage_passed?: boolean; status: 'stage' | 'owner' | 'passed' | 'episodes' | 'failed' | 'input' | 'stale'; code?: number | null
+  n: number; head: string; ts: number; chapter_id?: string; stage_passed?: boolean; status: 'stage' | 'owner' | 'passed' | 'episodes' | 'failed' | 'input' | 'stale' | 'infra_degraded'; code?: number | null
   mode?: 'auto' | 'owner'
   /** Plan 18: the episode it started from, each episode it ran in order, and the one it stopped at. */
   from?: string; episodes?: { id: string; ok: boolean; ai_skipped?: boolean; owner?: { approve: boolean; note: string }
