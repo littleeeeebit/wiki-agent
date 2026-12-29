@@ -420,7 +420,8 @@ def automated_pass(plan, run):
            for e in episodes):
         return False
     done, rows = run.get("episodes") or [], run.get("metrics") or []
-    return ([e.get("id") for e in done] == [e["id"] for e in episodes]
+    order = sorted(episodes, key=lambda e: e.get("tier") != "replay")
+    return ([e.get("id") for e in done] == [e["id"] for e in order]
             and all(e.get("ok") is True and not e.get("error") for e in done)
             and len(rows) == len(metrics)
             and {m.get("id") for m in rows if m.get("ok") is True and not m.get("person")} == {m["id"] for m in metrics})

@@ -14,7 +14,7 @@ from fastapi import HTTPException
 
 import translate
 from main import oneshot_episode_evaluation as review, oneshot_measure as measure, oneshot_measure_episodes as runner, oneshot_review, oneshot_spec
-from main.oneshot_measure_plan import evaluations
+from main.oneshot_measure_plan import episodes_of, evaluations
 from main.oneshot_review import measured_text
 from oneshot_fixtures import git
 from test_main import no_machine_settings  # noqa: F401
@@ -111,6 +111,41 @@ def test_whole_measurement_requires_complete_scenario_evidence(case, mode, tmp_p
         assert record["episode"] == "first" and "metrics" in record["error"]
 
 
+def test_episode_tiers_default_to_live_and_replay_is_mandatory_on_resume():
+    episodes = scenarios({}, {}, {}, {})["episodes"]
+    ids = [e["id"] for e in episodes]
+    assert all(e["tier"] == "live" for e in episodes_of(episodes, ids))
+    episodes[1]["tier"] = "canary"
+    episodes[2]["tier"] = "replay"
+    assert [e["id"] for e in runner.sequence({"episode_from": "second"}, {"episodes": episodes}, "auto")] == [
+        "third", "second", "last"]
+    episodes[1]["tier"] = "invalid"
+    with pytest.raises(ValueError, match="tier"):
+        episodes_of(episodes, ids)
+
+
+@pytest.mark.parametrize("failure", [False, True])
+def test_replay_barrier_precedes_canary_and_live(tmp_path, monkeypatch, running, failure):
+    plan = scenarios({}, {}, {})
+    del plan["listen"], plan["watch"]
+    plan.update(inputs=[], clips=False)
+    plan["episodes"][0]["tier"] = "canary"
+    plan["episodes"][2]["tier"] = "replay"
+    calls = []
+
+    def gate(command, tree, halt, env, **kwargs):
+        name = env[runner.product.EPISODE]
+        calls.append(name)
+        out = Path(command.removeprefix("run "))
+        (out / "report.json").write_text(json.dumps({"metrics": {name: not failure}}), encoding="utf-8")
+        return 0, "", None
+
+    record = measured_scenarios(tmp_path, monkeypatch, plan, gate, "auto")
+    assert calls == (["third"] if failure else ["third", "first", "second"])
+    assert record["status"] == ("failed" if failure else "passed")
+    assert measure.oneshot_measure_scope.slice_episodes({}, plan)[0]["id"] == "third"
+
+
 def measured_scenarios(tmp_path, monkeypatch, plan, gate, mode, *, head="abc", measures=()):
     spec = {"repo": "example", "oneshot": {"built_head": head, "pr1": {"head": head}, "measures": measures}}
     store, decided = Mock(folder=tmp_path), Mock()
@@ -205,7 +240,7 @@ def test_only_the_marginal_episode_gets_one_confirmation(tmp_path, monkeypatch, 
 @pytest.mark.parametrize("case", ["timeout", "twice", "http", "network", "temporary_exit", "second_slow",
                                   "not_parent", "failed_parent", "partial", "refused", "undecided", "unknown", "local",
                                   "pollution", "contract", "recall_collapse", "assertion", "exception", "crash",
-                                  "metric", "cut", "malformed", "input", "mixed", "notes", "dns", "second_crash"])
+                                  "metric", "cut", "malformed", "input", "mixed", "notes", "dns", "second_crash", "replay"])
 def test_upstream_confirmation_requires_an_isolated_failure_and_passing_parent(
         tmp_path, monkeypatch, running, oneshot_base, case):
     base, identity = oneshot_base
@@ -230,6 +265,8 @@ def test_upstream_confirmation_requires_an_isolated_failure_and_passing_parent(
         del e["evaluation"]
     if case == "second_slow":
         plan["episodes"][0]["max_step_seconds"] = 10
+    if case in ("replay", "twice"):
+        plan["episodes"][0]["tier"] = "replay" if case == "replay" else "canary"
     calls = []
 
     def gate(command, tree, halt, env, **kwargs):

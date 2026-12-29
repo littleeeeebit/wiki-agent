@@ -563,6 +563,10 @@ def checked(value, spec: dict, path: Path) -> dict:
     declared_episodes = value.get("episodes") or []
     if metrics or not no_measure(slice_):
         episodes = episodes_of(value.get("episodes"), [m["id"] for m in metrics])
+        # Keep resources, listen overrides and retry references paired with their declarations.
+        if any(e["tier"] == "replay" for e in episodes):
+            episodes.sort(key=lambda e: e["tier"] != "replay")
+            declared_episodes = sorted(declared_episodes, key=lambda e: e.get("tier") != "replay")
     elif declared_episodes:
         raise ValueError("측정값이 없는 조각의 `episodes` 는 비운다 — `metrics` 가 비면 재는 에피소드도 없다")
     else:
@@ -827,7 +831,11 @@ def episodes_of(value, metric_ids: list[str]) -> list[dict]:
         limit = e.get("max_step_seconds")
         if "max_step_seconds" in e and (not valid_seconds(limit) or limit <= 0):
             raise ValueError(f"{where}: max_step_seconds는 0보다 큰 유한한 초 단위 숫자여야 합니다.")
+        tier = e.get("tier", "live")
+        if tier not in ("replay", "canary", "live"):
+            raise ValueError(f"{where}: tier는 replay, canary, live 중 하나입니다.")
         episodes.append({"id": e["id"], "what": " ".join(e["what"].split()), "metrics": list(ids), "minutes": minutes,
+                         "tier": tier,
                          **({"max_step_seconds": limit} if limit is not None else {}),
                          **_estimate_fields(e, where)})
     if len({e["id"] for e in episodes}) != len(episodes):

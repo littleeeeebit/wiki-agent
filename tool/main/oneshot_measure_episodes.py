@@ -37,14 +37,14 @@ def first_episode(o: dict, plan: dict, how: str, episodes=None) -> int:
 
 
 def sequence(o, plan, how, *, spec: dict | None = None):
-    episodes = oneshot_measure_scope.slice_episodes(spec, plan) if spec is not None else plan["episodes"]
+    episodes = oneshot_measure_scope.slice_episodes(spec or {}, plan)
     if not episodes:
         return []
     first = first_episode(o, plan, how, episodes)
     retry = episodes[first].get("evaluation", {}).get("retry", "current")
-    if retry == "all":
+    if retry == "all" or episodes[first].get("tier") == "replay":
         return episodes
-    related = [e for e in episodes[:first] if e["id"] in retry] if isinstance(retry, list) else []
+    related = [e for e in episodes[:first] if e.get("tier") == "replay" or isinstance(retry, list) and e["id"] in retry]
     return related + episodes[first:]
 
 
@@ -158,7 +158,7 @@ _HARD_FAILURE = re.compile(r"pollution|recall[_ -]?collapse|contract|assert|exce
 
 def confirmation_for(o, tree, episode, report, code, said, output):
     """An episode gets at most one confirmation, even when its second failure has a different cause."""
-    if not report.get("error") or _HARD_FAILURE.search(said or "") or _HARD_FAILURE.search(report.get("notes", "")):
+    if episode.get("tier") == "replay" or not report.get("error") or _HARD_FAILURE.search(said or "") or _HARD_FAILURE.search(report.get("notes", "")):
         return None
     if code == 0 and (slow := marginal_latency(episode, report)):
         if not any(_HARD_FAILURE.search(v["detail"]) for v in slow["violations"]):

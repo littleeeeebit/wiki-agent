@@ -312,6 +312,10 @@ def _review_episodes(spec, plan, episodes):
 
 def slice_episodes(spec: dict, plan: dict | None) -> list[dict]:
     """Episodes in scope for the active slice or measurement fix (unsliced runs keep all episodes)."""
+    return sorted(_lane_episodes(spec, plan), key=lambda e: e.get("tier") != "replay")
+
+
+def _lane_episodes(spec, plan):
     episodes = list((plan or {}).get("episodes") or [])
     if not episodes or not isinstance(plan, dict):
         return []

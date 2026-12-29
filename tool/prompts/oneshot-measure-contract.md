@@ -236,7 +236,17 @@ and list every changed path in owns_touched.
    something a person hears or sees. A bound on time is a metric only where
    a requirement states that time; never invent one. A metric measures the
    whole output, never a sample of its first minutes.
-6. `episodes`: the measurement in the order it runs, each
+6. Prefer two tiers for new measurement plans. Set episode `tier` to `replay`
+   for fast, deterministic checks using recorded real data offline. Put
+   comprehensive scenarios, edge cases, negative filters and regressions
+   there or in fast unit and contract tests. Use `canary` for a lean set of
+   live probes, aiming for at most four upstream checks of real contracts
+   and latency. Keep every required live call and approved quality threshold.
+   Omitted `tier` means `live`. The server runs all in-scope replay episodes
+   first, including on resume. A replay failure stops the run immediately.
+   Only canary and live episodes can get an upstream confirmation.
+
+   List `episodes` in execution order within each group, each
    `{"id": "video", "what": "<Korean>", "metrics": ["video_korean_ratio"],
    "minutes": 120}`. Every metric is in exactly one episode, and an episode
    holds the metrics it can measure once the episodes before it have run:
