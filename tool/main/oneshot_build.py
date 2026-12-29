@@ -1509,7 +1509,8 @@ def _run_tests_junit(path: Path, run, spec: dict, command: str, *, again: bool) 
 
 def junit(path: Path, run, spec: dict, command: str, evidence: dict | None = None,
           *, gate_evidence: dict | None = None, unavailable=None, review: bool = False,
-          env_override: dict | None = None, classify_external: bool = False, again: bool = False) -> list[tuple[str, str, str, str]]:
+          env_override: dict | None = None, classify_external: bool = False, again: bool = False,
+          pin_runner=None) -> list[tuple[str, str, str, str]]:
     """One run of `command`: every testcase of its JUnit report as `(classname, name, file, outcome)`, where
     `file` is empty when the report carries none and the outcome is `passed`, `failure`, `error` or `skipped`.
     The report goes to the run's folder, outside the tree."""
@@ -1531,7 +1532,12 @@ def junit(path: Path, run, spec: dict, command: str, evidence: dict | None = Non
     hide = oneshot_needs.hidden(spec, env)
     try:   # the report may quote a secret in a failure: read once and never kept
         result = None
-        if evidence and "ONESHOT_CONTRACT_PINS" in evidence:
+        if pin_runner is not None:
+            from . import oneshot_case_runner
+            result = oneshot_case_runner.pin_files(path, run, spec, pin_runner, report, env, hide)
+            if result is None:
+                return []   # The tests stage must run the offline selector before the full fallback.
+        elif evidence and "ONESHOT_CONTRACT_PINS" in evidence:
             from . import oneshot_case_runner
             result = oneshot_case_runner.targeted(path, run, spec, command, report, env, hide)
         if result is None:
@@ -2249,19 +2255,48 @@ def _remember_full_junit(path: Path, o: dict, runner_cmd: str, found: list) -> N
     _RECENT_FULL_JUNIT[_probe_cache_key(path, o, runner_cmd, tree_sha)] = list(found)
 
 
-def _test_reports(path, run, spec, runner, again):
+def _pin_files(spec, runner, moved):
+    o = spec["oneshot"]
+    active = oneshot_slice.current(spec)
+    if (not moved or not active or active.get("revision") or repinning(o)
+            or any(o.get(k) for k in ("revision", "review_upgrade", "fixture_from", "review_prep"))
+            or not planned(spec)):
+        return []
+    prior = oneshot_slice.merged_runner(spec)
+    if (not prior or prior["runner"] != runner["command"] or prior["review_runner"] != runner["review_command"]
+            or prior["runner_root"] != (runner.get("root") or "")):
+        return []
+    files = []
+    config = set(runner["config"]) | set(prior["runner_config"])
+    for name in moved:
+        if name in config or oneshot_slice.is_build_config(name) or not oneshot_fix._is_test_path(name):
+            return []
+        if re.fullmatch(r"(?:tests?[._-])?index\.(?:json|md|txt)", Path(name).name, re.I):
+            continue
+        if name not in runner["contract"]:
+            return []
+        files.append(name)
+    return files
+
+
+def _test_reports(path, run, spec, runner, again, *, moved=()):
     if bool(runner["review_command"]) != _needs_review_runner(spec):
         raise ProtocolRefusal("리뷰용 계획 검사나 머지된 리뷰 회귀 검사가 있을 때만 review_command를 반드시 선언한다")
-    quick, why = _offline_tests(path, run, spec, runner)
-    if why:
-        return [], why
-    found = _run_tests_junit(path, run, spec, runner["command"], again=again)
+    quick, found = None, []
+    if files := _pin_files(spec, runner, moved):
+        found = junit(path, run, spec, runner["command"], pin_runner={**runner, "contract": files})
+    targeted = bool(found)
+    if not targeted:
+        quick, why = _offline_tests(path, run, spec, runner)
+        if why:
+            return [], why
+        found = _run_tests_junit(path, run, spec, runner["command"], again=again)
     reviewed = {tuple(c[:3]) for c in quick or [] if c[3] == "passed"}
     # Full/review divergence blocks pinning before ordinary implementation failures.
     failed = [c[1] for c in sorted(found, key=lambda c: tuple(c[:3]) not in reviewed)
               if c[3] in ("failure", "error")]
     if run is not None:
-        run.checks = rrsi.junit_result(found, "full")
+        run.checks = rrsi.junit_result(found, "targeted" if targeted else "full")
         run.failed_cases = failed
     prep = spec["oneshot"].get("review_prep")
     if quick is not None and failed and prep and prep["failed"] != failed:
@@ -2269,6 +2304,8 @@ def _test_reports(path, run, spec, runner, again):
     if why := red(spec, found, again):
         return [], why
     pins = cases(spec, found)
+    if targeted:
+        return pins, ""
     if runner["review_command"]:
         if why := review_problem(spec, pins, review_cases(spec, pins), quick, initial=found):
             details = oneshot_gate_failure.format_for_worker({"failure_details": getattr(run, "test_failures", [])})
@@ -2341,7 +2378,7 @@ def tested(path: Path, run, spec: dict, final: str = "") -> str:
         return "계획 테스트 이름이 든 파일은 `contract` 에 적는다 — " + ", ".join(loose[:10])
     before = (snapshot(path, moved), run.trial_head if o.get("revision") else head(path), moved)
     run.trial_head = before[1]
-    pins, why = _test_reports(path, run, spec, runner, again)
+    pins, why = _test_reports(path, run, spec, runner, again, moved=() if fixture_from else moved)
     if why:
         return why
     # A file the report names for a planned case is the case's file: one left out of `contract` is not pinned.
@@ -2752,7 +2789,7 @@ def built(path: Path, run, spec: dict, final: str) -> str:
         return _review_build(path, run, spec, plan, diagnosis, sent)
     review_pins = []
     if measure_first and o.get("review_runner") and not diagnostic.required(spec) and _matches_runner(gate, spec, path):
-        # Pinning already compared both runners' JUnit identities. Recheck the selector before any live calls.
+        # Validate the selector here. The full gate below must prove every review pin.
         quick = _runner_command(o, "review_runner")
         if quick == o["runner"]:
             return ProtocolWhy("review_command는 전체 명령과 분리한다")

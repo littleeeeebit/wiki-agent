@@ -80,6 +80,132 @@ def gradle(tmp_path):
     return tmp_path
 
 
+@pytest.fixture
+def pinning(tmp_path, monkeypatch):
+    monkeypatch.setattr(build.oneshot_spec, "store", lambda _: SimpleNamespace(folder=tmp_path / "run"))
+    monkeypatch.setattr(build.measure_plan, "gate_adapter_env", lambda _: {})
+    monkeypatch.setattr(build.oneshot_needs, "hidden", lambda *_: {})
+    monkeypatch.setattr(build, "_tests_gate_env", lambda *_: os.environ)
+    prior = {"id": "S1", "status": "merged", "runner": FULL, "review_runner": "quick {report}", "gate": "full"}
+    active = {"id": "S2", "status": "active", "tests": ["T2"]}
+    state = {"active_slice": "S2", "slices": [prior, active], "stage": "tests",
+             "design": {"tests": [{"id": "T2", "test_name": JVM[1], "execution": "review"}]}}
+    runner = {"command": FULL, "review_command": prior["review_runner"], "root": "", "contract": [JVM[2]], "config": []}
+    run = SimpleNamespace(halt=threading.Event())
+    write(tmp_path / JVM[2])
+
+    def check(moved=None, again=False):
+        return build._test_reports(tmp_path, run, {"repo": "test", "oneshot": state}, runner, again,
+                                   moved=runner["contract"] if moved is None else moved)
+
+    return SimpleNamespace(check=check, state=state, prior=prior, runner=runner, run=run)
+
+
+def test_pin_runs_changed_classes_only_without_caching_a_full_gate(gradle, pinning, monkeypatch):
+    other = ("pkg.NextTest", "verify", "core/src/jvmTest/kotlin/pkg/NextTest.kt")
+    write(gradle / other[2])
+    pinning.runner["contract"].extend([other[2], ROOT[2]])
+    pinning.state["design"]["tests"].append({"id": "T3", "test_name": other[1], "execution": "full"})
+    pinning.state["slices"][1]["tests"].append("T3")
+    calls = []
+
+    def gate(command, path, *args, **kwargs):
+        calls.append(command)
+        for pin in (JVM, other):
+            write(path / OUTPUT.replace(JVM[0], pin[0]), xml(pin, "failure", native=True))
+        return 1, "tests failed", ""
+
+    monkeypatch.setattr(build.specs, "gate", gate)
+    monkeypatch.setattr(build, "_remember_full_junit", lambda *_: pytest.fail("not a full report"))
+    assert pinning.check([JVM[2], other[2], "tests/index.json"]) == ([JVM, other], "")
+    assert calls == ["./gradlew :core:jvmTest --tests '*.Checks' --tests '*.NextTest' --rerun-tasks"]
+    assert pinning.run.checks["suite"] == "targeted"
+    assert pinning.run.failed_cases == [JVM[1], other[1]]
+
+
+@pytest.mark.parametrize("reason", [
+    "first", "runner", "review_runner", "runner_root", "repin", "review_upgrade", "fixture_from", "revision",
+    "config", "source", "unchanged", "unsupported", "missing", "compile", "stale", "runtime",
+])
+def test_pinning_falls_back_to_both_commands(gradle, pinning, monkeypatch, reason):
+    setup, moved = pinning, [JVM[2]]
+    if reason == "first":
+        setup.prior["status"] = "queued"
+    elif reason == "repin":
+        setup.state["tests_head"] = "old"
+    elif reason in ("runner", "review_runner", "runner_root"):
+        setup.prior[reason] = "other"
+    elif reason in ("review_upgrade", "fixture_from", "revision"):
+        setup.state[reason] = "old"
+    elif reason == "config":
+        setup.runner["config"] = ["build.gradle.kts"]
+        moved += setup.runner["config"]
+    elif reason == "source":
+        moved.append("core/src/main/kotlin/Source.kt")
+    elif reason == "unchanged":
+        moved = []
+    elif reason == "unsupported":
+        (gradle / "build.gradle.kts").unlink()
+    elif reason == "stale":
+        write(gradle / OUTPUT, xml(JVM, "failure"))
+    calls = []
+    rows = [(*JVM, "failure")]
+
+    def gate(command, path, *args, **kwargs):
+        calls.append("target")
+        if reason == "missing":
+            write(path / OUTPUT, xml((JVM[0], "other", JVM[2]), "failure"))
+        elif reason == "runtime":
+            write(path / OUTPUT, xml(JVM, "error"))
+        return 1, "Compilation failed" if reason == "compile" else "", ""
+
+    monkeypatch.setattr(build.specs, "gate", gate)
+    monkeypatch.setattr(build, "_offline_tests", lambda *a: (calls.append("offline") or rows, ""))
+    monkeypatch.setattr(build, "_run_tests_junit", lambda *a, **kw: calls.append("full") or rows)
+    assert setup.check(moved, again=reason == "repin") == ([JVM], "")
+    attempted = reason in ("missing", "compile", "stale", "runtime")
+    assert calls == (["target"] if attempted else []) + ["offline", "full"]
+
+
+def test_pin_real_pytest_rejects_a_passing_test_before_build(tmp_path, pinning):
+    command = f'"{sys.executable}" -m pytest tests -q -o junit_family=xunit1 --junitxml={{report}}'
+    pinning.runner.update(command=command, contract=[PY[2]])
+    pinning.prior["runner"] = command
+    pinning.state["design"]["tests"][0]["test_name"] = PY[1]
+    write(tmp_path / "tests/test_ignored.py", "raise AssertionError('unexpected full suite')")
+    write(tmp_path / PY[2], "def test_live(): assert False")
+    pins, why = pinning.check()
+    assert not why and len(pins) == 1 and pins[0][1] == PY[1]
+    assert build.source(tmp_path, pins[0][2], "") == PY[2]
+    write(tmp_path / PY[2], "def test_live(): pass")
+    assert "통과하는" in pinning.check()[1]
+    # A restored base can already contain the implementation without being a repin.
+    pinning.state["rescue"] = {"core": "S1"}
+    assert pinning.check(again=True) == (pins, "")
+    assert not list((tmp_path / "run" / "junit").glob("*.xml"))
+
+
+@pytest.mark.parametrize("command,file,expected", [
+    ("vitest run --reporter=junit --outputFile={report}", "src/a.test.ts", "'src/a.test.ts'"),
+    ("npx jest --reporters=jest-junit --outputFile={report}", "a.test.js", "--runTestsByPath 'a.test.js'"),
+    ("go test ./... && convert {report}", "pkg/a_test.go", "-count=1 -run '^(measure)$' './pkg'"),
+    ("cargo test -- --report={report}", "tests/live.rs", "--test 'live' -- --report="),
+])
+def test_pin_direct_runner_uses_files_or_planned_names(tmp_path, pinning, monkeypatch, command, file, expected):
+    pin = ("Checks", JVM[1], file)
+    write(tmp_path / file)
+    pinning.runner.update(command=command, contract=[file])
+    pinning.prior["runner"] = command
+
+    def gate(selected, *args, **kwargs):
+        assert expected in selected and "./..." not in selected
+        write(Path(re.search(r"'([^']+\.xml)'", selected)[1]), xml(pin, "failure"))
+        return 1, "", ""
+
+    monkeypatch.setattr(build.specs, "gate", gate)
+    assert pinning.check() == ([pin], "")
+
+
 def test_gradle_runs_only_the_needed_tasks_and_reads_their_fresh_reports(gradle, episode):
     write(gradle / OUTPUT, xml(JVM, "failure"))
     pins = [JVM, ROOT]

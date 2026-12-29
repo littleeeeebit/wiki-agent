@@ -1,4 +1,4 @@
-"""Select the current episode's pinned JUnit cases. Only discovery misses retry the full runner."""
+"""Run changed contract files before pinning, or exact pinned cases after measurement."""
 
 import json
 import os
@@ -18,10 +18,19 @@ def _gradle(path, command, files, pins, o):
     if not any((path / name).is_file() for name in ("build.gradle", "build.gradle.kts", "settings.gradle", "settings.gradle.kts")):
         return None
     tasks = {}
-    for file, (cls, method, _) in zip(files, pins):
+    for i, file in enumerate(files):
         match = re.fullmatch(r"((?:[\w.-]+/)*)src/(test|[A-Za-z]\w*Test)/.+\.(?:java|kt|groovy|scala)", file)
+        if not match:
+            return None
+        if pins is None:
+            stem = Path(file).stem
+            if not re.fullmatch(r"[A-Za-z_]\w*", stem):
+                return None
+            tasks.setdefault(match.groups(), []).append("*." + stem)
+            continue
+        cls, method, _ = pins[i]
         method = method.removesuffix("()")
-        if (not match or not re.fullmatch(r"[A-Za-z_]\w*(?:[.$][A-Za-z_]\w*)*", cls)
+        if (not re.fullmatch(r"[A-Za-z_]\w*(?:[.$][A-Za-z_]\w*)*", cls)
                 or not re.fullmatch(r"[A-Za-z_]\w*", method)):
             return None
         tasks.setdefault(match.groups(), []).append(cls + "." + method)
@@ -43,6 +52,8 @@ def _gradle(path, command, files, pins, o):
         for target in filters:
             parts.extend(("--tests", build.literal(target)))
         outputs[path / project / "build" / "test-results" / task] = path / project / "src" / task
+    if pins is None and len(tasks) > 1:
+        parts.append("--continue")  # Red tests in the first project must not suppress the others.
     return " ".join([*parts, "--rerun-tasks"]), outputs
 
 
@@ -70,7 +81,7 @@ def _gradle_source(case, source_set, root):
         case.set("file", matches[0].resolve().relative_to(root).as_posix())
 
 
-def _filtered(path, command, files, pins):
+def _filtered(path, command, files, pins, names=()):
     """Preserve the declared executable, JUnit reporter, and any following report converter."""
     first, *tail = build.commands(command)
     try:
@@ -85,10 +96,11 @@ def _filtered(path, command, files, pins):
         name, start = "pytest", 3
     if name in ("npx", "pnpm", "yarn") and args[1:2] in (["vitest"], ["jest"]):
         name, start = args[1], 2
-    names = list(dict.fromkeys(pin[1] for pin in pins))
+    if pins is not None:
+        names = list(dict.fromkeys(pin[1] for pin in pins))
     if name == "pytest" and all(f.endswith(".py") for f in files):
-        targets = []
-        for file, (cls, method, _) in zip(files, pins):
+        targets = [build.literal(f) for f in files] if pins is None else []
+        for file, (cls, method, _) in zip(files, pins or ()):
             parts = cls.split(".")
             module = Path(file).stem
             classes = parts[parts.index(module) + 1:] if module in parts else []
@@ -96,7 +108,8 @@ def _filtered(path, command, files, pins):
     elif name in ("vitest", "jest") and all(re.search(r"\.[cm]?[jt]sx?$", f) for f in files):
         targets = ["--runTestsByPath"] if name == "jest" else []
         targets.extend(build.literal(f) for f in dict.fromkeys(files))
-        targets.extend(["-t", build.literal("|".join(map(re.escape, names)))])
+        if pins is not None:
+            targets.extend(["-t", build.literal("|".join(map(re.escape, names)))])
     elif name == "go" and args[1:2] == ["test"] and all(f.endswith("_test.go") for f in files):
         start = 2
         targets = ["-count=1", "-run", build.literal("^(" + "|".join(map(re.escape, names)) + ")$")]
@@ -161,14 +174,7 @@ _NO_MATCH = re.compile(r"no (?:matching )?tests? (?:files? )?(?:found|matched|we
                        r"error: (?:file or directory not found|not found:|no test target named)", re.I)
 
 
-def targeted(path, run, spec, command, report, env, hide):
-    """Return the ordinary JUnit execution tuple, or None to retry once with the original command."""
-    raw = env["ONESHOT_CONTRACT_PINS"]
-    pins = [tuple(p) for p in json.loads(raw)]
-    build.exclusions.check(spec["oneshot"], command, "계약 검사 명령")
-    selected, outputs = _selection(path, spec, command, pins, raw)
-    if not selected:
-        return None
+def _run_selected(path, run, spec, selected, outputs, report, env, hide, runner_root):
     # Never let a missed selection supply a report to its fallback.
     target = report.with_suffix(".cases.xml")
     before = dict(_gradle_files(path, outputs))
@@ -185,12 +191,54 @@ def targeted(path, run, spec, command, report, env, hide):
             if error:
                 return code, text, cut, None, error
             if outputs:
-                base = (path / (spec["oneshot"].get("runner_root") or "")).resolve()
+                base = (path / runner_root).resolve()
                 for case in suite.iter("testcase"):
                     _gradle_source(case, outputs[file.parent], base)
             root.append(suite)
     finally:
         target.unlink(missing_ok=True)
+    return code, text, cut, root, None
+
+
+def pin_files(path, run, spec, runner, report, env, hide):
+    """Use fresh, complete file results only. A discovery or runner failure needs both original commands."""
+    files, command = runner["contract"], runner["command"]
+    build.exclusions.check(spec["oneshot"], command, "계약 검사 명령")
+    names = [t["test_name"] for t in oneshot_contract.planned(spec)]
+    if any(f.startswith("-") or Path(f).anchor or "{report}" in f or not plain(path / f)
+           or (path / f).resolve() != path.resolve() / f for f in files) or any("{report}" in n for n in names):
+        return None
+    selected, outputs = (_gradle(path, command, files, None, spec["oneshot"])
+                         or (_filtered(path, command, files, None, names), {}))
+    if not selected:
+        return None
+    result = _run_selected(path, run, spec, selected, outputs, report, env, hide, runner.get("root") or "")
+    code, text, _, root, error = result
+    if (error or code not in (0, 1, 101) or _NO_MATCH.search(text)
+            or re.search(r"compilation (?:error|failed)|failed to compile|could not compile", text, re.I)
+            or root.find(".//error") is not None
+            or any(f.get("type") and "assert" not in f.get("type").lower() for f in root.iter("failure"))):
+        return None
+    rows = oneshot_calls.listed(root)
+    if any(not any(oneshot_contract.named(name, row[1]) for row in rows) for name in names):
+        return None
+    if outputs and any(not row[2] for row in rows):
+        return None
+    return result
+
+
+def targeted(path, run, spec, command, report, env, hide):
+    """Return the ordinary JUnit execution tuple, or None to retry once with the original command."""
+    raw = env["ONESHOT_CONTRACT_PINS"]
+    pins = [tuple(p) for p in json.loads(raw)]
+    build.exclusions.check(spec["oneshot"], command, "계약 검사 명령")
+    selected, outputs = _selection(path, spec, command, pins, raw)
+    if not selected:
+        return None
+    result = _run_selected(path, run, spec, selected, outputs, report, env, hide, spec["oneshot"].get("runner_root") or "")
+    code, text, cut, root, error = result
+    if error:
+        return result
     rows = oneshot_calls.listed(root)
     present = set(pins).intersection(row[:3] for row in rows)
     # A skipped, duplicate or failed matching pin must reach green unchanged, even on partial discovery.
@@ -199,4 +247,4 @@ def targeted(path, run, spec, command, report, env, hide):
         no_tests = code == 5 and re.search(r"\bpytest(?:\.exe)?['\"]?\s", selected, re.I)
         if not failed and (code == 0 or not present and (_NO_MATCH.search(text) or no_tests)):
             return None
-    return code, text, cut, root, None
+    return result
