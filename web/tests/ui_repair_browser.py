@@ -863,20 +863,26 @@ def main():
         assert kind == "feedback" and pin["note"] == "Fix wrapping" and pin["screen"] == "Library"
         assert pin["width"] == 375 and pin["selector"] == "button#live" and 0 < pin["x"] < 1 and 0 < pin["y"] < 1
         print("PASS: implementation starts at publication and sends a right-click phone pin")
+        records[:] = [dict(run, screens=[screen, dict(screen, name="Search", state_of="Library")],
+                          candidates=dict(candidates, screens=["Library", "Search"]))]
         joined = page_of(browser, errors)
         starts = []
         joined.on("request", lambda req: starts.append(req.url) if "/result/" in req.url and req.method == "POST" else None)
-        link = f"http://127.0.0.1:{port}/?page=ui-result&repo=fixture&run={run['id']}&screen=0&width=375&head="
+        link = f"http://127.0.0.1:{port}/?page=ui-result&repo=fixture&run={run['id']}&screen=1&width=375&head="
         joined.goto(link + run["implementation"])
         expect(joined.locator("iframe")).to_have_attribute("title", "실시간 화면 · 375px")
+        expect(joined.get_by_label("Library 세부 상태")).to_have_value("Search")
+        expect(joined.get_by_role("tab", name="Search", exact=True)).to_have_count(0)
         joined.frame_locator("iframe").get_by_role("button", name="Implemented").click(button="right")
         joined.get_by_role("menuitem", name="여기에 핀 찍기").click()
         expect(joined.get_by_label("핀 1 메모")).to_be_visible()
+        expect(joined.get_by_role("button", name="[Search · 375px]")).to_be_visible()
         joined.goto(link + "a" * 40)
         expect(joined.get_by_text("구현 결과가 바뀌었습니다.", exact=False)).to_be_visible()
         expect(joined.locator("iframe")).to_have_count(0)
         assert not starts
         joined.close()
+        records[:] = [run]
         print("PASS: browser joins only the same live commit with phone pins and no second launch")
         live.update(state="off")
         screen["path"] = "/"

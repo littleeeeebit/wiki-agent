@@ -2,9 +2,10 @@ import { useContext, useEffect, useState } from 'react'
 import { Btn } from '@/components/Modal'
 import { Menu, entry } from '@/components/UiCompare'
 import type { Run, Screen } from '@/components/UiImprove'
-import { ProblemNote, RatioSeg, Seg, Spinner, card, heading } from '@/components/UiKit'
+import { ProblemNote, RatioSeg, Spinner, card, heading } from '@/components/UiKit'
 import { Frame } from '@/components/UiLive'
 import { PC, RATIOS, frameSize } from '@/components/UiRatio'
+import { ScreenLayers } from '@/components/UiScreens'
 import { RevisionForm, type Pin } from '@/components/UiRevise'
 import { useFrameMenu, type Live } from '@/lib/uiLive'
 import { PictureRoot } from '@/lib/picture'
@@ -30,15 +31,14 @@ export function Result({ run, head, screens, working, live, onLive, onAct, t, in
     <div className="flex flex-wrap items-center gap-2">
       <h3 className={heading}>구현 결과</h3>
       {!screen.size && <RatioSeg width={width} setWidth={setWidth} />}
-      {screens.length > 1 && <Seg label="구현 화면" value={at} onChange={setAt}
-        options={screens.map((s, i) => [i, t(s.name)])} />}
     </div>
-    {result?.state === 'ready' && result.url ? <div className="grid min-w-0 gap-4 @4xl:grid-cols-[minmax(0,1fr)_320px]">
+    {screens.length > 1 && <ScreenLayers screens={screens} screen={screen} select={s => setAt(screens.indexOf(s))} t={t} />}
+    {result?.state === 'ready' && result.url ? <div className="flex min-w-0 flex-wrap justify-center gap-5">
       <ResultFrame key={`${result.url}-${at}-${width}`} screen={screen} index={at} width={screen.size ? PC : width}
         browser={desktopHost ? `${location.origin}/?${new URLSearchParams({ page: 'ui-result', repo, run: run.id, head,
           screen: String(at), width: String(width) })}` : undefined}
         url={result.url} add={(pin) => { setSent(false); setPins((prev) => [...prev, pin]) }} />
-      <aside className="min-w-0 space-y-3">
+      <aside className="w-full min-w-0 space-y-3 @4xl:w-[clamp(20rem,30%,30rem)]">
         <p className="text-muted-foreground">문제가 있는 곳을 우클릭해 핀을 찍으세요.</p>
         {!editable && <p>리뷰와 수정이 끝나면 요청을 보낼 수 있습니다.</p>}
         {merged && <p>이미 머지되어 새 수정 작업을 시작합니다.</p>}
@@ -68,10 +68,10 @@ function ResultFrame({ screen, index, width, url, add, browser }: {
   const { frame, menu, setMenu, failed } = useFrameMenu(true, screen.name, width, origin)
   const target = new URL(screen.path, url)
   if (target.origin !== origin) return <p role="alert">앱 내부 화면만 열 수 있습니다.</p>
-  return <div className="min-w-0" style={{ maxWidth: fw }}>
-    {failed && <p role="alert" className="mb-2">화면 준비에 실패했습니다. {browser
-      ? <a className="font-medium underline underline-offset-4" href={browser}>브라우저에서 같은 화면 열기</a>
-      : '열린 앱에서 직접 이동해 주세요.'}</p>}
+  return <div className="w-full min-w-0 @4xl:flex-1" style={{ maxWidth: fw }}>
+    {failed && <p role="alert" className="mb-2">{browser
+      ? <>앱 안에서 미리보기를 준비하지 못했습니다. <a className="font-medium underline underline-offset-4" href={browser}>브라우저에서 같은 화면 열기</a></>
+      : '화면 준비에 실패했습니다. 열린 앱에서 직접 이동해 주세요.'}</p>}
     <Frame frame={frame} name={`ui-result-${index}`} url={target.href} width={fw} height={fh} />
     {menu && <Menu at={menu.at} found={menu.found} close={() => setMenu(null)}
       items={[entry('여기에 핀 찍기', '', () => add(menu.pin))]} />}
