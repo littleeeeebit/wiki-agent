@@ -938,10 +938,13 @@ def test_a_build_sent_back_by_the_review_commits_and_answers_with_a_test_it_comm
     answer ={"area": "Amount validation", "location": "app.py:2", "evidence": "음수는 환불이다", "breaks": ["R1"],
               "test": "test_refund.py::test_a_refund_is_negative"}
     said = "답했다.\n" + report() + fenced("oneshot-answers", [answer])
-    for _ in range(oneshot_build.MAX_ATTEMPTS + 1):   # no-commit turns go back uncounted, never to a stop
+    for _ in range(2):   # no-commit turns do not spend attempts, but still count as stalled repairs
         check(tree, said)()
         assert "커밋이 하나도 늘지 않았다" in sent[-1][2] and "attempt" not in sent[-1][2]   # the refused HEAD itself
     assert not o().get("attempts") and o()["stage"] == "build" and not o().get("stopped")
+    assert check(tree, said) is None
+    assert not o().get("attempts") and o()["stopped"]["reason"] == "convergence"
+    oneshot_spec.resume("budget")
     write(tree, "test_refund.py", "def test_a_refund_is_negative():\n    from app import add\n    assert add(-1) == -1\n")
     git(tree, "add", "test_refund.py")
     git(tree, "commit", "-m", "pin the refund")
@@ -955,7 +958,7 @@ def test_a_build_sent_back_by_the_review_commits_and_answers_with_a_test_it_comm
         assert check(tree, said.replace("test_a_refund_is_negative", "test_missing")) is None
         assert research.call_args.args[3] == "build" and "test_missing" in research.call_args.args[4]
     assert o()["attempts"] == 1   # identical missing evidence is investigated without charging a commit
-    oneshot_spec.saved("budget", oneshot={"attempts": 0})   # under the attempt cap for the cases below
+    oneshot_spec.saved("budget", oneshot={"attempts": 0, "stalled_cycles": 0})   # fresh budget for the evidence cases below
     write(tree, "ghost.py", "def test_ghost():\n    pass\n")   # a definition the test command never collects
     check(tree, said.replace("test_refund.py::test_a_refund_is_negative", "ghost.py::test_ghost"))()
     assert "새로 더한 테스트" in sent[-1][2]   # an uncommitted file never counts

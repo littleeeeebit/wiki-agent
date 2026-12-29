@@ -75,6 +75,7 @@ def test_what_the_critic_sends_back_reaches_the_next_round_and_four_rounds_end_i
         oneshot_research.run("budget")
     r = o()["research"]
     assert r["state"] == "done" and r["converged"] is False and len(r["rounds"]) == oneshot_research.MAX_ROUNDS
+    assert [role for role, _, _ in calls] == ["design", *(["research", "design"] * 4)]
     assert r["rounds"][-1]["word"] == "w3"
     research = [text for role, _, text in calls if role == "research"]
     assert "tried 0" in research[1] and "w0" in research[1] and "tried 2" in research[3]
@@ -252,13 +253,17 @@ def _sliced_with_deleted_s1(tmp_path):
 def test_sliced_auto_research_uses_active_slice_worktree_and_resumes_slice_lane(building, tmp_path):
     from main import oneshot_build, oneshot_escalate
     s2, oneshot_slice = _sliced_with_deleted_s1(tmp_path)
+    slices = o()["slices"]
+    rejected = {"round": 3, "stage": "tests", "head": "abc123", "verdict": "rejected", "summary": "attempted retry",
+                "failed_hypotheses": [{"area": "parser", "why": "wrong format"}], "checks": {"red": [7]}}
+    slices[1].update(title="Fix parsing", modules=["M2"], requirements=["R2"], tests=["T2"],
+                     rrsi={"history": [rejected, {"verdict": "accepted", "summary": "accepted work"}]})
+    oneshot_spec.saved("budget", oneshot={"slices": slices, "rrsi": {"history": [{**rejected, "summary": "root retry"}]}})
     seen_where, sent = [], []
 
     def ask(store, role, system, text, where=None, images=(), tools=oneshot.TOOLS, hide=None, halt=None):
         seen_where.append((role, where, text))
-        final = {"design": "# dossier", "research": word("fix S2")}.get(role)
-        if role == "design" and len(seen_where) > 1:
-            final = verdict(True)
+        final = word("fix S2")
         return final, {"streamed": final, "asked": {"model": role, "effort": ""}}, False
 
     with patch.object(oneshot, "ask", ask), \
@@ -266,14 +271,74 @@ def test_sliced_auto_research_uses_active_slice_worktree_and_resumes_slice_lane(
         with oneshot_slice.at("S2"):
             oneshot_escalate.stuck("budget", oneshot_spec.store("budget"), "check", "build", "bad plan", "gate")
         oneshot._workers[oneshot_research.worker_key("budget", auto=True, lane="S2")].join(timeout=10)
-    assert seen_where[0][0] == "design" and "s2 work" in seen_where[0][2] and "s2 error" in seen_where[0][2]
-    assert seen_where[1][1] == s2 and seen_where[2][1] == s2
-    assert sent and sent[0][:3] == ("S2", "budget", "build") and "fix S2" in sent[0][3]
+    (role, where, text), = seen_where
+    assert role == "research" and where == s2
+    folder = oneshot_research.store("budget", auto=True, lane="S2").folder
+    dossier = (folder / "dossier.md").read_text(encoding="utf-8")
+    assert all(item in dossier for item in ("S2", "Fix parsing", "M2", "R2", "T2", "build", "check", "bad plan",
+                                             "s2 work", "s2 error", "abc123", "attempted retry", "wrong format", "red"))
+    assert all(item not in dossier for item in ("s2 base", "원음이 나온다", "clip missing", "root retry", "accepted work"))
+    assert dossier in text and "active slice" in text and "citations are optional" in text
+    assert (folder / "round-1.md").read_text(encoding="utf-8") == word("fix S2") + "\n"
+    assert not list(folder.glob("rebut-*.md"))
+    assert len(sent) == 1 and sent[0][:3] == ("S2", "budget", "build") and "fix S2" in sent[0][3]
     raw = oneshot_spec.raw("budget")["oneshot"]
     assert raw.get("stopped") is None and raw["slices"][1]["working"] == "build"
     assert "bad plan" in (raw["slices"][1].get("escalated") or []) and not raw.get("escalated")
-    assert raw["slices"][1]["auto_research"]["state"] == "done"
+    research = raw["slices"][1]["auto_research"]
+    assert research["state"] == "done" and research["converged"] and research["error"] is None
+    entry, = research["rounds"]
+    assert entry["n"] == 1 and entry["word"] == "fix S2" and entry["research"]["model"] == "research"
+    assert entry["verdict"] == {"converged": True, "items": []} and "rebut" not in entry
     assert raw.get("research") is None
+
+
+def test_explicit_materials_lane_overrides_the_callers_lane(building, tmp_path):
+    _, oneshot_slice = _sliced_with_deleted_s1(tmp_path)
+    with oneshot_slice.at("S1"):
+        text = oneshot_research.materials("budget", lane="S2")
+        assert oneshot_slice.lane() == "S1"
+    assert "s2 work" in text and "s2 error" in text and "s2 base" not in text
+    assert "원음이 나온다" not in text and "clip missing" not in text
+    assert "원음이 나온다" in oneshot_research.materials("budget")
+
+
+def test_auto_dossier_keeps_recent_evidence_and_never_expands_a_missing_slice_base(building):
+    slice_record = {"id": "S2", "slice_base": "abc123"}
+    history = [{"verdict": "rejected", "round": i, "summary": f"retry-{i}"} for i in range(8)]
+    spec = {"start_head": "project", "oneshot": {"slices": [slice_record], "active_slice": "S2",
+            "rrsi": {"history": history}, "measures": [{"notes": "older-result latest-result"}]}}
+    blocker = {"kind": "measure", "stage": "build", "why": "missing output"}
+    with patch.dict(oneshot_research.BUDGET, commits=13, measures=13), patch.object(oneshot_research.specs, "sh") as sh:
+        sh.return_value.stdout = "older-change latest-change"
+        text = oneshot_research._auto_dossier(spec, building, blocker)
+        assert "abc123..HEAD" in sh.call_args.args[0]
+        assert "latest-result" in text and "latest-change" in text and "older-" not in text
+        assert "retry-7" in text and "retry-0" not in text
+        assert text == oneshot_research._auto_dossier(spec, building, blocker)
+        sh.reset_mock()
+        del slice_record["slice_base"]
+        assert "latest-change" not in oneshot_research._auto_dossier(spec, building, blocker)
+        sh.assert_not_called()
+
+
+@pytest.mark.parametrize("legacy", [False, True])
+def test_resumed_auto_research_uses_last_answer_without_another_turn_or_dossier(building, legacy):
+    from main import oneshot_escalate
+    slot = oneshot_research.store("budget", auto=not legacy)
+    rounds = [{"n": 1, "word": "first"}]
+    if legacy:
+        rounds[0]["verdict"] = {"converged": False, "items": ["try again"]}
+        rounds.append({"n": 2, "word": "last"})
+    slot.put(state="stopped", direction="server", auto={"kind": "check", "stage": "build", "why": "blocked"},
+             rounds=[*rounds, {"n": 3, "word": "  "}], error="interrupted")
+    with patch.object(oneshot, "ask") as ask, patch.object(oneshot_escalate, "resumed") as resumed:
+        oneshot_research.run("budget", auto=not legacy)
+    ask.assert_not_called()
+    resumed.assert_called_once_with("budget", lane="")
+    assert not (slot.folder / "dossier.md").exists()
+    r = slot.get()
+    assert r["state"] == "done" and r["rounds"] == rounds and r["converged"] and r["error"] is None
 
 
 def test_sliced_auto_research_failure_stops_slice_and_recovered_heals_split_brain(building, tmp_path):
@@ -329,14 +394,9 @@ def test_auto_research_never_collides_with_or_overwrites_owner_research(building
 
     sent = []
 
-    def ask(store, role, system, text, where=None, images=(), tools=oneshot.TOOLS, hide=None, halt=None):
-        final = {"design": "# auto dossier", "research": word("auto fix")}.get(role)
-        if role == "design" and "Research round" in text:
-            final = verdict(True)
-        return final, {"streamed": final, "asked": {"model": role, "effort": ""}}, False
-
+    fake, calls = turns(word("auto fix"))
     try:
-        with patch.object(oneshot, "ask", ask), \
+        with fake, \
              patch.object(oneshot_build, "send", lambda repo, stage, text: sent.append((oneshot_slice.lane(), stage, text))):
             with oneshot_slice.at("S2"):
                 assert oneshot_escalate.stuck("budget", oneshot_spec.store("budget"), "check", "build", "auto fail", "gate")
@@ -350,6 +410,7 @@ def test_auto_research_never_collides_with_or_overwrites_owner_research(building
 
     raw = oneshot_spec.raw("budget")["oneshot"]
     assert raw["research"] == owner_record
+    assert [role for role, _, _ in calls] == ["research"]
     assert (owner_dir / "dossier.md").read_text(encoding="utf-8") == "# owner dossier\n"
     assert (owner_dir / "round-1.md").read_text(encoding="utf-8") == "owner findings\n"
     assert raw["slices"][1]["auto_research"]["state"] == "done"
@@ -366,7 +427,9 @@ def test_auto_research_never_collides_with_or_overwrites_owner_research(building
         # Owner POST /research is NOT blocked by running auto_research.
         requested("another owner request")
         # Independent round inspection and resume check.
-        assert oneshot_research.round_text("budget", 1, raw["slices"][1]["auto_research"]["ts"], auto=True)["dossier"] == "# auto dossier\n"
+        files = oneshot_research.round_text("budget", 1, raw["slices"][1]["auto_research"]["ts"], auto=True)
+        assert "auto fail" in files["dossier"] and "owner dossier" not in files["dossier"]
+        assert "auto fix" in files["research"] and not files["rebut"]
     finally:
         auto_gate.set()
         auto_thread.join(timeout=5)
