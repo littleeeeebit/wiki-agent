@@ -11,6 +11,8 @@ from __future__ import annotations
 import json
 import math
 import os
+import re
+import subprocess
 import tempfile
 import time
 from pathlib import Path
@@ -146,6 +148,60 @@ def marginal_latency(episode, report):
     return {"max_step_seconds": limit, "timings": slow, "violations": issues}
 
 
+_EXTERNAL = re.compile(r"\b(?:upstream|external|remote|network)\b|외부|업스트림|네트워크|https?://[\w-]+\.[\w.-]+", re.I)
+_OUTAGE = re.compile(r"\b(?:timed? out|timeout|ETIMEDOUT|ECONNRESET|connection reset|network (?:is )?(?:unavailable|unreachable)|"
+                     r"(?:http(?:/\d(?:\.\d)?)?|status(?: code)?|upstream)\s*[:=]?\s*5\d\d)\b|타임아웃|시간 초과|연결 실패", re.I)
+_HARD_FAILURE = re.compile(r"pollution|recall[_ -]?collapse|contract|assert|exception|traceback|\b\w+error\b|panic|crash|"
+                           r"오염|계약|예외|단언", re.I)
+
+
+def confirmation_for(o, tree, episode, report, code, said, output):
+    """An episode gets at most one confirmation, even when its second failure has a different cause."""
+    if not report.get("error") or _HARD_FAILURE.search(said or "") or _HARD_FAILURE.search(report.get("notes", "")):
+        return None
+    if code == 0 and (slow := marginal_latency(episode, report)):
+        if not any(_HARD_FAILURE.search(v["detail"]) for v in slow["violations"]):
+            return {"latency_retry": slow}
+        return None
+    last = exclusions.latest(o)
+    if not last or not o.get("built_head") or any(last.get(k) for k in ("partial", "manual", "violations", "error", "input_error", "code")):
+        return None
+    if last.get("n") is not None and last["n"] == o.get("measure_restart_after"):
+        return None
+    approved = (last.get("owner") or {}).get("approve")
+    if approved is False or not (last.get("status") == "passed" or last.get("status") == "owner" and approved is True):
+        return None
+    if code == 0 and report.get("script_error"):
+        reasons = [report["error"]]
+    elif code == 0 and report.get("violations") and report.get("metrics") and all(m["ok"] for m in report["metrics"]):
+        reasons = []
+        for issue in report["violations"]:
+            if isinstance(issue, str):
+                reasons.append(issue)
+            elif issue["kind"] == "upstream":
+                reasons.append("upstream " + issue["detail"])
+            else:
+                return None
+    elif code == 75 and not (output / "report.json").exists():  # EX_TEMPFAIL alone is insufficient.
+        reasons = (said or "").strip().splitlines()
+        if len(reasons) != 1 or len(reasons[0]) > 2000:
+            return None
+    else:
+        return None
+    for reason in reasons:
+        message = reason.replace("_", " ")
+        if (_HARD_FAILURE.search(reason) or re.search(r"localhost|127\.|::1", reason, re.I)
+                or not _EXTERNAL.search(message) or not _OUTAGE.search(message)):
+            return None
+    try:
+        parent = specs.sh(["git", "rev-parse", "--verify", o["built_head"] + "^1"], tree, 10)
+    except (OSError, subprocess.SubprocessError):
+        return None
+    if parent.returncode or parent.stdout.strip() != last.get("head"):
+        return None
+    return {"upstream_retry": {"parent": last["head"], "reasons": reasons}}
+
+
 def episode_key(plan: dict, o: dict, e: dict, tree: str = "", env=()) -> str:
     """What one episode's measurement depends on: the product's launch config, the script, the episode, the build,
     and the worktree's installed dependencies and resolved tools."""
@@ -238,7 +294,7 @@ def episodes_run(repo: str, plan: dict, o: dict, tree: Path, raw: Path, env: dic
         current_episode(raw, output, e["id"], plan)
         episode = {"id": e["id"], "ok": False}
         if confirmation:
-            episode["latency_retry"] = confirmation
+            episode.update(confirmation)
         record["episodes"].append(episode)
         ok, said, cut, code = False, "", None, None
 
@@ -274,16 +330,18 @@ def episodes_run(repo: str, plan: dict, o: dict, tree: Path, raw: Path, env: dic
             found = report_of(output, {**plan, "episodes": [e],
                                        "metrics": [m for m in plan["metrics"] if m["id"] in e["metrics"]]}, hide, env)
             oneshot_measure_scope.annotate_metrics(spec, found, plan)
-            if confirmation and not (cut or code or found.get("error") or "input_error" in found) \
-                    and confirmation["timings"].keys() - found.get("timings", {}).keys():
+            if "latency_retry" in episode and not (cut or code or found.get("error") or "input_error" in found) \
+                    and episode["latency_retry"]["timings"].keys() - found.get("timings", {}).keys():
                 cut = episode["error"] = "응답 시간을 초과한 시나리오의 재측정 결과가 없습니다."
             if inspection and not halt.is_set() and (inspection.error or not (cut or code or "input_error" in found)):
                 if why := inspection.finish(assets["watch"]):
                     cut = episode["error"] = why
             cut = checkpoint_error(cut, code, halt, found, output, plan, episode, record, hide)
-            if not confirmation and code == 0 and not cut and not halt.is_set():
-                retry = marginal_latency(e, found)
+            if not confirmation and not cut and not halt.is_set():
+                retry = confirmation_for(o, tree, e, found, code, said, output)
                 if retry:
+                    if "upstream_retry" in retry:
+                        merged["notes"].append(f"[{e['id']}] 외부 서비스 일시 장애로 한 번 재측정")
                     return False
             if timings := found.get("timings"):
                 prefix = f"{e['id']}." if len(plan["episodes"]) > 1 else ""
@@ -369,7 +427,7 @@ def episodes_run(repo: str, plan: dict, o: dict, tree: Path, raw: Path, env: dic
             # Re-enter just this episode. Its failed evidence must never be folded into the confirmation.
             decide_profiles(profiles, False)
             if not episodic:
-                (raw / "report.json").unlink()
+                (raw / "report.json").unlink(missing_ok=True)
             record["episodes"].pop()
             confirmation = retry
             continue

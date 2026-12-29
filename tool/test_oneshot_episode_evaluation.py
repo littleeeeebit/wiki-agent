@@ -1,6 +1,7 @@
 """Scenario-specific evidence, review decisions and restart points."""
 
 import json
+import shutil
 import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
@@ -15,6 +16,7 @@ import translate
 from main import oneshot_episode_evaluation as review, oneshot_measure as measure, oneshot_measure_episodes as runner, oneshot_review, oneshot_spec
 from main.oneshot_measure_plan import evaluations
 from main.oneshot_review import measured_text
+from oneshot_fixtures import git
 from test_main import no_machine_settings  # noqa: F401
 from test_oneshot_watch import store_at
 
@@ -109,8 +111,8 @@ def test_whole_measurement_requires_complete_scenario_evidence(case, mode, tmp_p
         assert record["episode"] == "first" and "metrics" in record["error"]
 
 
-def measured_scenarios(tmp_path, monkeypatch, plan, gate, mode):
-    spec = {"oneshot": {"built_head": "abc", "pr1": {"head": "abc"}}}
+def measured_scenarios(tmp_path, monkeypatch, plan, gate, mode, *, head="abc", measures=()):
+    spec = {"repo": "example", "oneshot": {"built_head": head, "pr1": {"head": head}, "measures": measures}}
     store, decided = Mock(folder=tmp_path), Mock()
     monkeypatch.setattr(oneshot_review, "holding", lambda repo, label, body, **kw: body(store, spec, tmp_path)())
     monkeypatch.setattr(oneshot_spec, "spec_of", lambda repo: spec)
@@ -198,6 +200,85 @@ def test_only_the_marginal_episode_gets_one_confirmation(tmp_path, monkeypatch, 
         assert record["status"] == "failed" and record["episode"] == "second"
         if case == "twice":
             assert record["timings"]["second.query"] == 31.64 and record["violations"][0]["kind"] == "latency"
+
+
+@pytest.mark.parametrize("case", ["timeout", "twice", "http", "network", "temporary_exit", "second_slow",
+                                  "not_parent", "failed_parent", "partial", "refused", "undecided", "unknown", "local",
+                                  "pollution", "contract", "recall_collapse", "assertion", "exception", "crash",
+                                  "metric", "cut", "malformed", "input", "mixed", "notes"])
+def test_upstream_confirmation_requires_an_isolated_failure_and_passing_parent(
+        tmp_path, monkeypatch, running, oneshot_base, case):
+    base, identity = oneshot_base
+    shutil.copytree(base / ".git", tmp_path / ".git")
+    for key, value in identity.items():
+        monkeypatch.setenv(key, value)
+    parent = git(tmp_path, "rev-parse", "HEAD")
+    git(tmp_path, "commit", "--allow-empty", "-m", "review fix")
+    head = git(tmp_path, "rev-parse", "HEAD")
+    previous = {"head": head if case == "not_parent" else parent,
+                "status": "failed" if case == "failed_parent" else "passed", "partial": case == "partial"}
+    if case == "refused":
+        previous["owner"] = {"approve": False}
+    if case in ("network", "undecided"):
+        previous["status"] = "owner"
+        if case == "network":
+            previous["owner"] = {"approve": True}
+    plan = scenarios({}, {})
+    del plan["listen"], plan["watch"]
+    plan.update(inputs=[], clips=False)
+    for e in plan["episodes"]:
+        del e["evaluation"]
+    if case == "second_slow":
+        plan["episodes"][0]["max_step_seconds"] = 10
+    calls = []
+
+    def gate(command, tree, halt, env, **kwargs):
+        name = env[runner.product.EPISODE]
+        calls.append(name)
+        file = Path(command.removeprefix("run ")) / "report.json"
+        assert not file.exists()
+        data = {"metrics": {name: True}}
+        message = "external service timed out"
+        if name == "first" and (len(calls) == 1 or case == "twice"):
+            if case == "temporary_exit":
+                return 75, message, None
+            data = {"error": message}
+            if case in ("unknown", "local", "assertion"):
+                data["error"] = {"unknown": "timeout", "local": "http://127.0.0.1 network timeout",
+                                 "assertion": "AssertionError: upstream timeout"}[case]
+            if case in ("pollution", "contract", "recall_collapse", "http", "metric"):
+                kind = "upstream" if case in ("http", "metric") else case
+                data = {"metrics": {name: case != "metric"},
+                        "violations": [{"kind": kind, "scenario": name, "detail": "external HTTP 503"}]}
+            if case == "network":
+                data = {"metrics": {name: True}, "violations": ["network unavailable"]}
+            if case == "mixed":
+                data = {"metrics": {name: True}, "violations": [message, "pollution"]}
+            if case == "notes":
+                data["notes"] = "Assertion failed"
+            if case == "malformed":
+                data["violations"] = [{}]
+            if case == "input":
+                data["input_error"] = "bad"
+        elif case == "second_slow":
+            data["timings"] = {"query": 11}
+        file.write_text(json.dumps(data), encoding="utf-8")
+        return int(case == "crash"), ("TypeError: failed" if case == "exception" else ""), ("cut" if case == "cut" else "")
+
+    result = measured_scenarios(tmp_path, monkeypatch, plan, gate, "auto", head=head, measures=[previous])
+    passed = case in ("timeout", "http", "network", "temporary_exit")
+    retried = passed or case in ("twice", "second_slow")
+    assert calls == ["first"] + ["first"] * retried + ["second"] * passed
+    first = result["episodes"][0]
+    assert ("upstream_retry" in first) == retried and "latency_retry" not in first
+    assert result["status"] == ("passed" if passed else "failed")
+    if retried:
+        assert first["upstream_retry"]["parent"] == parent
+    if passed:
+        assert all(m["ok"] for m in result["metrics"]) and not result.get("violations")
+        assert "재측정" in result["notes"]
+    else:
+        assert result["episode"] == "first"
 
 
 def test_metrics_then_custom_review_stops_at_first_low_score(tmp_path, monkeypatch, running):

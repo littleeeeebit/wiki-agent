@@ -133,10 +133,13 @@ and list every changed path in owns_touched.
    limit or justify a realistic interactive limit. Declare an episode's positive `max_step_seconds`
    to enforce it across all reported steps. That limit requires timing evidence and is independent
    of the silent process guard `minutes`. Fail the metric on overrun. Include any `violations` as
-   a list of objects with `scenario`, `kind` (`pollution`, `recall_collapse`, `latency` or `contract`)
-   and `detail`. Report each overrun under the same scenario key as its timing. The host repeats
-   just that episode once if all failures are confirmed timing overruns no more than 15% above
-   the limit. The repeat must pass the original limits. Keep secrets out of labels and details.
+   a list of objects with `scenario`, `kind` (`pollution`, `recall_collapse`, `latency`, `contract` or
+   `upstream`) and `detail`. Report each overrun under the same scenario key as its timing.
+   Use `upstream` only for a verified external timeout, HTTP 5xx or network outage. Record the
+   specific failure in `detail`. Keep product errors, failed assertions and other violations intact.
+   The host may repeat just that episode once for an isolated upstream failure after a passing
+   parent build, or for timing overruns at most 15% above the limit. The repeat must pass the
+   original checks. Keep secrets out of labels and details.
 
    A metric is read from what the product actually put out, never from the
    product's account of what it did: the sound it played or recorded, the

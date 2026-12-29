@@ -913,7 +913,7 @@ def _observations(value: dict, episodes: list, hide: dict) -> dict:
     for issue in violations:
         if isinstance(issue, str) and issue.strip():
             issues.append(masked(issue, hide)[:MAX_TEXT])
-        elif (isinstance(issue, dict) and issue.get("kind") in ("pollution", "recall_collapse", "latency", "contract")
+        elif (isinstance(issue, dict) and issue.get("kind") in ("pollution", "recall_collapse", "latency", "contract", "upstream")
               and all(isinstance(issue.get(k), str) and issue[k].strip() for k in ("scenario", "detail"))):
             issues.append({k: masked(issue[k], hide)[:MAX_TEXT] for k in ("scenario", "kind", "detail")})
         else:
@@ -953,7 +953,12 @@ def report_of(out: Path, plan: dict, hide: dict[str, str], env: dict | None = No
             return observations
         return {**observations, **input_report(value["input_error"], plan, hide, MAX_TEXT, env)}
     if value.get("error"):
-        return {**observations, "error": masked(str(value["error"]), hide)[:MAX_TEXT]}
+        error = masked(str(value["error"]), hide)[:MAX_TEXT]
+        # Only a standalone script error can be the sole cause of an aborted episode.
+        if (plan.get("episodes") and isinstance(value["error"], str) and not observations.get("error")
+                and value.get("metrics", {}) == {} and len(value["error"]) <= MAX_TEXT):
+            return {**observations, "error": error, "script_error": True, "notes": masked(str(value.get("notes") or ""), hide)[:MAX_TEXT]}
+        return {**observations, "error": error}
     got = value.get("metrics")
     if not isinstance(got, dict):
         return {**observations, "error": "`report.json` 에 metrics 객체가 필요합니다"}

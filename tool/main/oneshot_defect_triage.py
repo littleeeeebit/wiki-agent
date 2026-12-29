@@ -199,12 +199,16 @@ def triage_text(spec: dict, defects: list[dict]) -> str:
     )
 
 
-def format_briefs(defects: list[dict]) -> str:
+def format_briefs(defects: list[dict], *, active_gap: dict | None = None) -> str:
     """Compact structured rendering of spec-interpreted defect briefs for the builder prompt."""
     briefs = []
     for w in defects:
-        if isinstance(w, dict) and isinstance(w.get("brief"), dict) and w["brief"] not in briefs:
-            briefs.append(w["brief"])
+        if isinstance(w, dict) and isinstance(w.get("brief"), dict):
+            brief = w["brief"]
+            if active_gap is not None and "measure_gap" in brief and brief["measure_gap"] != active_gap:
+                brief = {k: v for k, v in brief.items() if k != "measure_gap"}
+            if brief not in briefs:
+                briefs.append(brief)
     if not briefs:
         return ""
     payload = briefs[-1] if len(briefs) == 1 else briefs
@@ -216,9 +220,7 @@ def format_briefs(defects: list[dict]) -> str:
         + json.dumps(payload, ensure_ascii=False, separators=(",", ":"))
         + "\n```\n"
         + ("In this repair, fix the product and strengthen `.wiki/measure.json` and the `measure.command` "
-           "script to reproduce and block each missed scenario. Test constrained pools, follow-up exclusions "
-           "and changes of intent where applicable. Check every item for pollution, detect recall collapse "
-           "and enforce user-visible latency. Keep every existing assertion and threshold.\n"
+           "script only as required by the active `measure_gap`. Keep every existing assertion and threshold.\n"
            if any(b.get("measure_gap") for b in briefs) else "")
     )
 

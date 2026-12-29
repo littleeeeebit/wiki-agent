@@ -101,6 +101,26 @@ def _current_defect_records(o: dict) -> list[dict]:
     return out
 
 
+def active_measure_gap(o: dict) -> dict | None:
+    """The audit copy of a triage brief outlives the defect and its first successful measurement."""
+    last = o.get("last_defect_brief")
+    if not isinstance(last, dict) or not isinstance(last.get("brief"), dict):
+        return None
+    gap = last["brief"].get("measure_gap")
+    if not isinstance(gap, dict) or not gap:
+        return None
+    for w in [*(o.get("defects_pending") or []), *_current_defect_records(o)]:
+        if o.get("active_slice") and w.get("slice") and w["slice"] != o["active_slice"]:
+            continue
+        if w.get("brief") != last["brief"] and (w.get("brief") or w.get("text") not in (last.get("raw") or [])):
+            continue
+        if (w.get("diagnosis") and not w["diagnosis"].get("ambiguous")
+                or oneshot_slice._defect_resolved_by_measure(o, w.get("ts") or last.get("ts"))):
+            continue
+        return gap
+    return None
+
+
 def retell_history(o: dict) -> tuple[list[dict], list[str]]:
     """Select relevant owner decisions before the history limit, keeping stable audit references."""
     mine = oneshot_slice.owns(o)
@@ -144,7 +164,7 @@ def told(o: dict, text: str) -> str:
             break
         words = [*previous, *words]
     seen = current_defects(o)
-    briefs = oneshot_defect_triage.format_briefs(_current_defect_records(o)) if seen else ""
+    briefs = oneshot_defect_triage.format_briefs(_current_defect_records(o), active_gap=active_measure_gap(o) or {}) if seen else ""
     return text + ("\n\nDuring the build the owner said this, in their own words, and the design was rewritten to "
                    f"follow it (recent entries only; docs/design/ is the current contract and older entries remain "
                    f"in the run's audit history):\n\n{json.dumps(words, ensure_ascii=False, indent=2)}\n" if words else "") + (

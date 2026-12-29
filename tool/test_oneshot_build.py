@@ -9,6 +9,7 @@ from contextlib import contextmanager
 import json
 import sys
 import threading
+from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
 
@@ -703,6 +704,64 @@ def test_a_build_with_a_full_report_a_green_gate_and_every_planned_test_passing_
     with patch("main.oneshot_publish.begin", begun.append):
         then()
     assert begun == ["budget"]   # the real measurement follows, then the review
+
+
+@pytest.mark.parametrize("fix", ["measure", "review"])
+def test_repair_scope_freezes_live_checks_until_an_active_gap_or_targeted_finding(built_world, fix):
+    tree, _ = built_world
+    script = "tools/live check.ps1"
+    plan = measure_plan(8000)
+    plan["measure"]["command"] = r'pwsh -File ".\tools\live check.ps1" {out}'
+    write(tree, script, "original")
+    write(tree, ".wiki/measure.json", json.dumps(plan))
+    git(tree, "add", "-A")
+    git(tree, "commit", "-m", "baseline")
+    base = git(tree, "rev-parse", "HEAD")
+    s = spec()
+    state = s["oneshot"]
+    state.update(fix=fix, tests_head=base, built_head=base, gate="pytest", contract=[],
+                 measures=[{"head": base, "status": "failed", "ts": 20}])
+    def prompt():
+        return oneshot_build.build_text(s)
+
+    text = prompt()
+    assert all(item in text for item in ("minimal diff", "Preserve working architecture", "external timeout",
+                                         "fast offline test suite", "Do not edit or expand", "Do not add live"))
+    brief = {"measure_gap": {"missed_scenario": "uncovered step"}}
+    state["last_defect_brief"] = {"brief": brief, "raw": ["missed"], "ts": 12}
+    assert "Do not edit or expand" in prompt()  # An audit record by itself no longer grants permission.
+    state["told"] = [{"text": "missed", "defect": True, "ts": 10, "brief": brief}]
+    assert "active `measure_gap`" in prompt() and "Do not edit or expand" not in prompt()
+    state["measures"].append({"head": base, "status": "passed", "ts": 30})
+    text = prompt()
+    assert "Do not edit or expand" in text and "uncovered step" not in text and f"last passing build `{base}`" in text
+    if fix == "review":
+        state["reviews"] = [{"head": base, "verdict": "refuse", "findings": [
+            {"severity": "P1", "location": script + ":42"}, {"severity": "P2", "location": ".wiki/measure.json"}]}]
+    else:
+        issue = {"kind": "contract", "scenario": "query", "detail": f"broken `{script}`"}
+        state["measures"].append({"head": base, "status": "failed", "ts": 40, "violations": [issue]})
+    assert "explicit measurement finding" in prompt()
+    assert oneshot_build._repair_scope(s) == (base, {Path(".wiki/measure.json")}, {Path(script)})
+    state["fix"] = "plan"
+    assert "Do not edit or expand" not in prompt()
+
+
+def test_repair_scope_rejects_committed_measurement_edits_before_running_the_gate(built_world):
+    tree, sent = built_world
+    to_build(tree, sent)
+    write(tree, "measure.py", "original")
+    git(tree, "add", "measure.py")
+    git(tree, "commit", "-m", "measured")
+    base = git(tree, "rev-parse", "HEAD")
+    oneshot_spec.saved("budget", oneshot={"stage": "measure", "fix": "measure", "built_head": base})
+    write(tree, "measure.py", "more live calls")
+    write(tree, ".wiki/measure.json", "{}")
+    git(tree, "commit", "-am", "unsolicited")
+    check(tree, report())()
+    assert all(p in sent[-1][2] for p in ("실측 범위", "measure.py", "measure.json", base))
+    assert "Do not edit or expand" in sent[-1][2]
+    assert o()["built_head"] == base
 
 
 def test_a_server_that_dies_before_pull_request_1_waits_at_the_measurement(built_world):

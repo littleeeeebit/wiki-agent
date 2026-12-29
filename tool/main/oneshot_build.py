@@ -880,12 +880,10 @@ _COMPACT_MEASURE_CONTRACT = (
     f"- Existing `{measure_plan.PLAN}` already defines the measurement plan. Keep all approved calls, "
     "scenarios, thresholds, and `dev_ui` isolation rules (`ONESHOT_MEASURE=auto|owner` never mounts `dev_ui`). "
     f"Read `{MEASURE_GUIDE}` only if you must edit `{measure_plan.PLAN}`.\n"
-    "- Exercise constrained and sparse pools, specific requests, safe impossible cases and stateful "
-    "follow-up exclusions or topic changes. Verify every item. Fail on any prohibited or unverified "
+    "- Preserve existing coverage of constrained and sparse pools, specific requests, safe impossible cases and "
+    "stateful follow-ups. Verify every item. Fail on any prohibited or unverified "
     "item, UNKNOWN/error dumps or recall collapse (empty results or 4xx/5xx on feasible requests).\n"
-    "- Record user-visible seconds per step in report.json `timings`. Enforce the approved or realistic "
-    "interactive limit via episode `max_step_seconds`, separate from the `minutes` idle guard. Report "
-    "`violations` with scenario, kind (pollution, recall_collapse, latency, contract) and detail.\n"
+    "- Preserve report.json `timings` and `violations`, episode `max_step_seconds` and the `minutes` idle guard.\n"
     "- Never run `pre_measure`, real `ONESHOT_MEASURE` commands, or server-only secret `smoke` stages in the "
     "build shell; commit changes and let the server run full gate, startup/health, smoke, and real episodes.\n"
     "- Fix the cause, never the watch. Keep timeouts and watchdogs intact. Every record in the log "
@@ -894,6 +892,73 @@ _COMPACT_MEASURE_CONTRACT = (
     "- If rejecting a review finding instead of editing, commit a new pinning test and return one fenced "
     '`oneshot-answers` JSON list: `[{"area","location","evidence","breaks":["R.."],"test":"path::name"}]`.\n'
 )
+
+
+def _measurement_targets(o):
+    if o.get("fix") == "review":
+        review = review_module()
+        ref, sent = review._resolve_pending_ref(o)
+        if ref:
+            ref = {**ref, "findings": [ref["findings"][i] for i in sent]}
+        elif not (ref := review.standing(o)):
+            return []
+        return [f.get(k) or "" for f in review.blocking(ref, o) for k in ("location", "file")]
+    last = (o.get("measures") or [{}])[-1]
+    if last.get("head") != o.get("built_head") or last.get("status") != "failed":
+        return []
+    return [v.get(k) or "" for v in last.get("violations") or [] if isinstance(v, dict)
+            and v.get("kind") == "contract" for k in ("scenario", "detail")]
+
+
+def _repair_scope(spec):
+    """Read the original command so a repair cannot move its own measurement boundary."""
+    o = spec["oneshot"]
+    base = (o.get("review_head") if o.get("fix") == "review" else None) or o.get("built_head")
+    protected = {Path(measure_plan.PLAN)}
+    if base and (tree := spec.get("worktree")):
+        rev = measure_plan.plan_revision(spec, base)
+        raw = measure_plan.committed(Path(tree), rev, measure_plan.PLAN)
+        plan = measure_plan.strict(raw.decode("utf-8")) if raw else {}
+        if command := (plan.get("measure") or {}).get("command"):
+            # The last command owns {out}. Match its paths even after a rename or deletion.
+            words = shlex.split(links(command)[-1].replace("\\", "/"))
+            for word in words:
+                if word.startswith("-") or "{out}" in word:
+                    continue
+                path = Path(posixpath.normpath(word))
+                if path.is_absolute() and path.is_relative_to(tree):
+                    path = path.relative_to(tree)
+                if not path.is_absolute() and ".." not in path.parts and (path.suffix or "/" in word or (Path(tree) / path).is_file()):
+                    protected.add(path)
+            for flag, module in zip(words, words[1:]):
+                if flag == "-m" and all(part.isidentifier() for part in module.split(".")):
+                    protected.add(Path(module.replace(".", "/") + ".py"))
+    targets = "\n".join(_measurement_targets(o)).replace("\\", "/")
+    allowed = {p for p in protected if re.search(r"(?<![\w./-])(?:\./)?" + re.escape(p.as_posix()) + r"(?![\w./-])", targets)}
+    if re.search(r"\bmeasure\.command\b", targets):
+        allowed = protected
+    return base, protected - allowed, allowed
+
+
+def _repair_prompt(spec):
+    o = spec["oneshot"]
+    if o.get("fix") not in ("measure", "review"):
+        return ""
+    passed = next((m["head"] for m in reversed(o.get("measures") or []) if m.get("head")
+                   and m.get("status") == "passed" and not m.get("partial") and not m.get("manual")), "")
+    baseline = f"the last passing build `{passed}`" if passed else "the previous build"
+    text = ("\nKeep a minimal diff at the failing boundary. Preserve working architecture and unrelated modules. "
+            f"Compare the just-changed files with {baseline} and the review findings. Verify whether "
+            "the change caused the failure or an external timeout was transient before widening scope. "
+            "Put new unit and regression tests in the fast offline test suite. ")
+    if owner().active_measure_gap(o):
+        return text + "Limit measurement edits to the active `measure_gap`. Preserve all existing checks.\n"
+    if _measurement_targets(o):
+        _, _, allowed = _repair_scope(spec)
+        if allowed:
+            return text + "Only fix the explicit measurement finding in " + ", ".join(sorted(p.as_posix() for p in allowed)) + ".\n"
+    return text + ("Do not edit or expand `.wiki/measure.json` or the `measure.command` script. "
+                   "Do not add live scenarios, calls, checks or measurement helpers.\n")
 
 
 def build_text(spec: dict) -> str:
@@ -941,7 +1006,7 @@ def build_text(spec: dict) -> str:
         else "\n" + MEASURE_CONTRACT
     )
     return owner().told(o, text.replace("{toolchain}", toolchain_text(spec)) if kind == "android" else text) \
-        + measure_section + evidence_contract(o) + oneshot_owner_data.resources_text(spec) \
+        + measure_section + _repair_prompt(spec) + evidence_contract(o) + oneshot_owner_data.resources_text(spec) \
         + (diagnostic.REQUEST if diagnostic.required(spec) else "") + triage.prompt(spec)
 
 
@@ -1633,7 +1698,7 @@ def _refuse_and_retry(repo: str, run, spec: dict, stage: str, why, stop: str, no
     suffix = f" (attempt {attempts + 1} of {MAX_ATTEMPTS})." if not is_again else "."
     text = sent.composed(masked(   # as composed: a value can span the words; the machine's section again, as a
         f"The server refused this {stage} turn: {why}\n\nFix it and finish the turn again" + suffix,
-        hide) + more + oneshot_owner_data.resources_text(spec), due)   # noqa: E501 — new chat
+        hide) + more + oneshot_owner_data.resources_text(spec) + (_repair_prompt(spec) if stage == "build" else ""), due)
     if stage == "build" and now and now != "unread" and not is_again and not is_protocol:
         retry = _retry_key(was, now, why, more)
         if was.get("last_build_retry") == retry:
@@ -2410,6 +2475,11 @@ def built(path: Path, run, spec: dict, final: str) -> str:
         gate = run_as(o["gate"], o, path)   # the worktree as it is now: a file the build moved out is refused
         if why := uncommitted(path):
             return why
+        if not verify and o.get("fix") in ("measure", "review") and not owner().active_measure_gap(o):
+            base, frozen, _ = _repair_scope(spec)
+            if base and (edits := frozen.intersection(map(Path, committed_changed(path, base)))):
+                return ProtocolWhy(f"실측 범위 밖의 수정입니다. {base} 기준으로 다음 파일의 변경만 되돌리고 "
+                                   "회귀 검사는 오프라인 테스트에 추가하세요 — " + ", ".join(sorted(map(str, edits))))
         diagnosis = {} if verify else diagnosis_fields(spec, final, path)
         plan = oneshot_measure.planned(path, spec, "HEAD")   # committed, as the screen reads it: never an ignored file
     except ProtocolRefusal as e:
