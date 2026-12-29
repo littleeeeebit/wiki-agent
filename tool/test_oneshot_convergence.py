@@ -315,7 +315,8 @@ def test_parallel_worktree_cleanup_on_exception_or_cancellation(repo, tmp_path, 
     assert not list(tmp_path.glob("rrsi-*"))
 
 
-def test_stalled_turn_runs_two_patches_and_fast_forwards_only_the_measured_winner(repo, tmp_path, monkeypatch):
+@pytest.mark.parametrize("desktop", [False, True])
+def test_stalled_turn_runs_two_patches_and_fast_forwards_only_the_measured_winner(repo, tmp_path, monkeypatch, desktop):
     base = git(repo, "rev-parse", "HEAD")
     write(repo, "retained.txt", "independent change")
     git(repo, "add", "-A")
@@ -347,6 +348,16 @@ def test_stalled_turn_runs_two_patches_and_fast_forwards_only_the_measured_winne
     monkeypatch.setattr(measure.product, "started", lambda *a, **kw: nullcontext())
     barrier = threading.Barrier(2, timeout=30)
     gates, probes = {}, {}
+    packages = {}
+    if desktop:
+        plan["app"] = {"build": "package"}
+
+        def package(tree, run, trial, commands, env, *, review, expect):
+            assert commands == ["package"] and review and expect == gates[tree.name]
+            packages[tree.name] = expect
+            return {"ok": True}
+
+        monkeypatch.setattr(build, "judged", package)
 
     def ask(store, role, system, text, where, **kwargs):
         assert git(where, "rev-parse", "HEAD") == base
@@ -367,6 +378,8 @@ def test_stalled_turn_runs_two_patches_and_fast_forwards_only_the_measured_winne
     def episodes(repo, plan, o, tree, raw, env, halt, hide, mode, record, *, live, **kwargs):
         assert [e["id"] for e in plan["episodes"]] == ["prior", "failed"]
         assert o["built_head"] == gates[tree.name] and not live and mode == "auto"
+        if desktop:
+            assert packages[tree.name] == o["built_head"]
         probes[tree.name] = live
         barrier.wait()
         return 0, "", "", ["prior", "failed"]
@@ -393,11 +406,15 @@ def test_stalled_turn_runs_two_patches_and_fast_forwards_only_the_measured_winne
     assert o["built_head"] == current and len(o["measures"]) == 2 and not o["rrsi"].get("selected")
 
 
-def test_speculation_setup_failure_returns_to_the_normal_builder(tmp_path, monkeypatch):
+@pytest.mark.parametrize("needs_full_build", [False, True])
+def test_speculation_setup_failure_returns_to_the_normal_builder(tmp_path, monkeypatch, needs_full_build):
     from agent.chat_events import Event
 
     o = {"built_head": "abc", "measures": [record("abc", 1, ["x"])]}
     plan = {"inputs": [], "episodes": [{"id": "failed", "metrics": ["y"]}]}
+    if needs_full_build:
+        plan["app"] = {"run": {"folder": "dist"}}
+        o.update(runner="tests {report}", gate="tests " + build.REPORT)
     monkeypatch.setattr(records, "store", lambda _: memory(tmp_path, o))
     monkeypatch.setattr(records, "spec_of", lambda _: {"oneshot": o, "worktree": str(tmp_path)})
     monkeypatch.setattr(build.measure_plan, "planned", lambda *_: plan)
@@ -409,4 +426,4 @@ def test_speculation_setup_failure_returns_to_the_normal_builder(tmp_path, monke
     turn.stage, turn.parallel, turn.put = "build", True, Mock()
     turn.chat = SimpleNamespace(id="chat", parent_id=None, say=lambda text, halt: [Event("done", text)])
     event, = list(turn.reply("ordinary repair"))
-    assert event.text == "ordinary repair" and rrsi.speculate.called
+    assert event.text == "ordinary repair" and rrsi.speculate.called == (not needs_full_build)

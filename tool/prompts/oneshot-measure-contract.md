@@ -83,7 +83,9 @@ and list every changed path in owns_touched.
      the server stops it.
    - `app`: `{"run": {"folder": "…", "program": "….exe", "args": […],
      "cwd": ".", "env": {…}}, "health": "http://127.0.0.1:<port>/<path>",
-     "seconds": 120}`. `run` is the unpackaged debug build the gate makes,
+     "seconds": 120}`. Optionally set `app.build` to a command that packages
+     `app.run.folder` independently of the full test gate.
+     `run` is the unpackaged debug build the gate makes,
      shaped as the PC app's `run`: a folder inside the worktree, the program
      inside it, and at least one argument or variable that puts the program's
      data at `{data}`. Everything the program keeps goes under `{data}`: its

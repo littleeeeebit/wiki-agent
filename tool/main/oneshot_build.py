@@ -744,6 +744,12 @@ def _speculate(turn, prompt):
             why = green(o["cases"], junit(tree, run, trial, o["runner"], review=True))
         if why or cancelled():
             return None, "Offline gate refused the candidate"
+        if "app" in plan:
+            # Resolve worktree tools inside this trial and keep the offline checks credential-free.
+            package = _package_command(tree, trial, plan["app"])
+            if not package or not judged(tree, run, trial, [package], review_env(tree, trial, plan),
+                                         review=True, expect=candidate)["ok"]:
+                return None, "Could not package the candidate"
         return measure.speculative_score(trial, plan, tree.with_name(tree.name + "-probe"), turn.halt)
 
     def cancelled():
@@ -758,6 +764,8 @@ def _speculate(turn, prompt):
         episodes = oneshot_measure_scope.speculative_episodes(spec, plan)
         if not episodes or plan.get("listen") or plan.get("watch") or plan.get("clips"):
             return None
+        if "app" in plan and not _package_command(path, spec, plan["app"]):
+            return None  # Detached trials have no previous full build to reuse.
         measure.require_inputs(spec, plan)
         secrets = measure.reads(spec, plan)
         since = measure.changes(turn.repo, secrets)
@@ -2854,6 +2862,54 @@ def _build_repair(path, o, candidate):
     return result
 
 
+def _can_fast_gate(path: Path, o: dict, plan: dict, suffix: str, candidate: str) -> bool:
+    if "app" not in plan or plan["app"].get("build") or suffix:
+        return True
+    # Without a separate packaging command only a test or documentation edit can reuse a full build.
+    base = o.get("full_gate_head")
+    if not base or not candidate or not (path / plan["app"]["run"]["folder"]).is_dir():
+        return False
+    try:
+        files = committed_changed(path, base, candidate)
+    except (OSError, ValueError, subprocess.SubprocessError):
+        return False
+    config = set(o.get("runner_config") or [])
+    for name in files:
+        if name in config or name.startswith((".wiki/", "scripts/")) or oneshot_slice.is_build_config(name):
+            return False
+        if not (oneshot_fix._is_test_path(name) or name.endswith((".md", ".rst", ".adoc"))
+                or name.startswith("docs/") and name.endswith(".txt")):
+            return False
+    return True
+
+
+def _package_command(path: Path, spec: dict, app: dict, suffix: str | None = None) -> str | None:
+    o = spec["oneshot"]
+    if build := app.get("build"):
+        return run_as(build, o, path)
+    if suffix is None:
+        return _runner_suffix(run_as(o["gate"], o, path), spec, path)
+    return suffix
+
+
+def _checked_fast_gate(path: Path, run, spec: dict, plan: dict, suffix: str, review_pins: list,
+                       expected: str) -> tuple[dict, str]:
+    candidate, found, why = _offline_build(path, run, spec, plan)
+    if problem := why or green(review_pins, found):
+        return {}, problem
+    if "app" in plan:
+        if candidate != expected:
+            return {}, "앱 빌드 대상과 오프라인 검사 커밋이 다릅니다."
+        try:
+            if package := _package_command(path, spec, plan["app"], suffix):
+                result = judged(path, run, spec, [package], env=build_gate_env(spec, plan), expect=candidate)
+                if not result["ok"]:
+                    return {}, f"앱 빌드 실패 — {result['reason']}\n{result['tail']}"
+        except ValueError as exc:
+            return {}, str(exc)
+    return {"head": candidate, "gate_cases": found}, ""
+
+
 def _checked_full_gate(path: Path, run, spec: dict, gate: str, plan: dict, final: str,
                        review_pins: list, answers: list) -> tuple[dict, str]:
     from . import oneshot_answers as sent
@@ -2922,8 +2978,8 @@ def built(path: Path, run, spec: dict, final: str) -> str:
         return ProtocolWhy(str(e))
     except ValueError as e:
         return str(e)
+    cand_head = verify or head(path)
     if not verify:
-        cand_head = head(path)
         if cand_head and cand_head != "unread":
             run.patch_sig, run.touched_files = rrsi.patch_fingerprint(path, cand_head)
             if repeat_why := rrsi.check_pruned_repeat(o, run.patch_sig, run.touched_files, cand_head):
@@ -2938,7 +2994,8 @@ def built(path: Path, run, spec: dict, final: str) -> str:
         return _review_build(path, run, spec, plan, diagnosis, sent)
     review_pins = []
     fast_gate = False
-    if measure_first and o.get("review_runner") and not diagnostic_required and _matches_runner(gate, spec, path):
+    if measure_first and o.get("review_runner") and not diagnostic_required \
+            and (suffix := _runner_suffix(gate, spec, path)) is not None:
         quick = _runner_command(o, "review_runner")
         if quick == o["runner"]:
             return ProtocolWhy("review_command는 전체 명령과 분리한다")
@@ -2947,18 +3004,15 @@ def built(path: Path, run, spec: dict, final: str) -> str:
             return why
         review_pins = (o.get("review_cases") or []) + review_regression(spec)
         # Legacy unsliced runs store only a command string and have no slice gate record to defer.
-        fast_gate = can_defer and bool(oneshot_slice.current(spec))
+        fast_gate = can_defer and bool(oneshot_slice.current(spec)) and _can_fast_gate(path, o, plan, suffix, cand_head)
     elif why := _offline_build(path, run, spec, plan)[2]:
         return why
     if fast_gate:
-        candidate, found, why = _offline_build(path, run, spec, plan)
-        if problem := why or green(review_pins, found):
-            return problem
-        verdict = {"head": candidate, "gate_cases": found}
+        verdict, why = _checked_fast_gate(path, run, spec, plan, suffix, review_pins, cand_head)
     else:
         verdict, why = _checked_full_gate(path, run, spec, gate, plan, final, review_pins, answers)
-        if why:
-            return why
+    if why:
+        return why
     if not getattr(run, "trial_summary", ""):
         run.trial_summary = _commit_subject(path, verdict["head"], oneshot_critic.hidden(run))
     if why := oneshot_critic.check(path, run, spec, verdict["head"]) \
@@ -2980,17 +3034,26 @@ def built(path: Path, run, spec: dict, final: str) -> str:
     return ""
 
 
-def _matches_runner(command: str, spec: dict, path: Path) -> bool:
+def _runner_suffix(command: str, spec: dict, path: Path) -> str | None:
+    """Resolved commands after the entire pinned runner, empty for the runner alone, None for a mismatch."""
     o = spec["oneshot"]
     runner = o.get("runner")
     if not runner or REPORT not in command:
-        return False
+        return None
     try:
         expected = run_as(runner.replace("{report}", REPORT), o, path).strip()
     except ValueError:
-        return False
+        return None
     cmd = command.strip()
-    return cmd == expected or (cmd.startswith(expected) and cmd[len(expected):].lstrip().startswith("&&"))
+    if cmd == expected:
+        return ""
+    if cmd.startswith(expected) and (rest := cmd[len(expected):].lstrip()).startswith("&&"):
+        return rest[2:].strip()
+    return None
+
+
+def _matches_runner(command: str, spec: dict, path: Path) -> bool:
+    return _runner_suffix(command, spec, path) is not None
 
 
 def _read_gate_cases(report: Path, hide: dict[str, str]) -> list[tuple[str, str, str, str]] | None:

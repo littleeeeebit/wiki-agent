@@ -159,6 +159,29 @@ def program(tree: Path) -> dict:
             "health": "http://127.0.0.1:47999/api/link/info", "seconds": 20}
 
 
+def test_desktop_build_command_is_optional_and_checked_like_serve(plan_only):  # noqa: F811
+    tree, plan, s = plan_only
+    s["oneshot"].update(intent={"kinds": ["desktop"]}, stack=[{"part": "build", "tools": [{"name": "python"}]}])
+    plan.pop("serve")
+    plan["dev_ui"]["mode"] = "embedded"
+    plan["measure"]["command"] = "python measure.py {out}"
+    app = plan["app"] = program(tree)
+    assert "build" not in measure.checked(plan, s, tree)["app"]
+    app["build"] = "  python compile.py && python package.py  "
+    assert measure.checked(plan, s, tree)["app"]["build"] == app["build"].strip()
+    for bad in (None, 7, "", "  ", "python compile.py || python package.py"):
+        app["build"] = bad
+        with pytest.raises(ValueError, match="app.build"):
+            measure.checked(plan, s, tree)
+    app["build"] = "python compile.py && undeclared package"
+    with pytest.raises(ValueError, match="undeclared"):
+        measure.checked(plan, s, tree)
+    app["build"] = "python package.py --source forbidden"
+    s["oneshot"]["source_exclusions"] = [{"terms": ["forbidden"]}]
+    with pytest.raises(ValueError, match="제외 규칙"):
+        measure.checked(plan, s, tree)
+
+
 def test_a_run_that_builds_a_pc_app_measures_its_program_never_a_server(at_measure):  # noqa: F811 — the imported fixture
     tree, _ = at_measure
     plan = json.loads((tree / ".wiki/measure.json").read_text(encoding="utf-8"))

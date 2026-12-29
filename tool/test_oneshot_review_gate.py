@@ -1,5 +1,6 @@
 """Review repairs run a pinned subset. Only the full gate can authorize final review."""
 
+import sys
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
@@ -97,6 +98,100 @@ def test_measured_slice_runs_only_the_offline_suite_until_final_review(gate_slic
     assert full["regression"] == {"head": head, "ok": True, "cases": 0}
     assert full["smoke"] == row["smoke"] and full["measures"] == [approved(head)]
     assert len(full["run_cases"]) == 2 and "full_gate_head" not in o()
+
+
+@pytest.mark.parametrize("source", ["explicit", "suffix", "failed"])
+def test_fast_gate_desktop_packages_the_offline_candidate_before_startup_and_smoke(gate_slice, source):
+    tree, head, _ = gate_slice
+    s = oneshot_spec.spec_of("budget")
+    runner = "python --version && " + RUNNER.replace(f'"{sys.executable}"', "python")
+    suffix = "python artifacts/package.py suffix && python --version"
+    s["oneshot"].update(intent={"kinds": ["desktop"]}, stack=[{"part": "build", "tools": [{"name": "python"}]}],
+                        toolpaths={"paths": {"python": sys.executable}}, runner=runner,
+                        review_runner=QUICK.replace(f'"{sys.executable}"', "python"),
+                        gate=runner.replace("{report}", build.REPORT) + " && " + suffix)
+    app = {"run": {"folder": "artifacts", "program": "app.exe"}}
+    if source != "suffix":
+        app["build"] = f"python artifacts/package.py {source}"
+    plan = {"app": app, "episodes": [{"id": "total"}], "inputs": []}
+    write(tree, "artifacts/app.exe", "stale")
+    write(tree, "artifacts/package.py", """import sys
+from pathlib import Path
+if sys.argv[1] == "failed":
+    sys.exit(1)
+Path("artifacts/app.exe").write_text(sys.argv[1], encoding="utf-8")
+""")
+
+    def fresh(*_):
+        assert (tree / "artifacts/app.exe").read_text(encoding="utf-8") == source
+        return ""
+
+    with patch("main.oneshot_measure.planned", return_value=plan), \
+            patch.object(build, "_checked_full_gate", side_effect=AssertionError("unexpected full gate")), \
+            patch.object(build, "judged", wraps=build.judged) as judge, \
+            patch("main.oneshot_measure.check_startup", side_effect=fresh) as startup, \
+            patch.object(oneshot_smoke, "smoked", side_effect=fresh) as smoke:
+        why = build.built(tree, Turn(), s, report())
+        offline, package = judge.call_args_list
+        assert offline.kwargs == {"review": True, "expect": head}
+        assert package.args[3] == [build.run_as(app.get("build", suffix), s["oneshot"], tree)]
+        assert package.kwargs == {"env": build.build_gate_env(s, plan), "expect": head}
+        if source == "failed":
+            assert "앱 빌드 실패" in why and not startup.called and not smoke.called
+            assert oneshot_slice.current(spec())["stage"] == "build"
+            return
+        assert not why and startup.called and smoke.called
+    row = oneshot_slice.current(spec())
+    assert row["stage"] == "measure" and row["gate"]["tier"] == "fast" and row["gate"]["cases"] == 1
+    assert row["gate"]["head"] == head and not row.get("full_gate_head")
+
+
+def test_fast_gate_desktop_refuses_a_different_commit_after_the_reuse_check(tmp_path):
+    with patch.object(build, "_offline_build", return_value=("other", [], "")):
+        verdict, why = build._checked_fast_gate(tmp_path, Turn(), {}, {"app": {}}, "", [], "checked")
+    assert not verdict and "커밋" in why
+
+
+@pytest.mark.parametrize("change, fast", [
+    ("app.py", False), ("tests/package.json", False), ("README.md", True), ("tests/test_extra.py", True),
+    ("missing-folder", False), ("missing-head", False), ("bad-head", False),
+])
+def test_fast_gate_desktop_requires_a_reusable_full_build_without_packaging(gate_slice, change, fast):
+    tree, head, _ = gate_slice
+    store = oneshot_spec.store("budget")
+    base = store.get()["tests_head"] if change == "app.py" else head
+    if change in ("missing-head", "bad-head"):
+        base = None if change == "missing-head" else "0" * 40
+    elif change not in ("app.py", "missing-folder"):
+        write(tree, change, "")
+        git(tree, "add", change)
+        git(tree, "commit", "-m", "edit " + change)
+        head = build.head(tree)
+    if change != "missing-folder":
+        write(tree, "artifacts/app.exe", "built" if fast else "stale")
+    store.put(gate={"command": GATE}, full_gate_head=base)
+    plan = {"app": {"run": {"folder": "artifacts"}}, "episodes": [{"id": "total"}], "inputs": []}
+
+    def gate(path, run, s, commands, env, **kwargs):
+        assert commands == [QUICK.replace("{report}", build.REPORT) if fast else GATE]
+        if not fast:
+            write(path, "artifacts/app.exe", "built")
+        pins = s["oneshot"]["review_cases" if fast else "cases"]
+        return {"ok": True, "head": head, "gate_cases": [(*pin, "passed") for pin in pins]}
+
+    def fresh(*_):
+        assert (tree / "artifacts/app.exe").read_text(encoding="utf-8") == "built"
+        return ""
+
+    with patch("main.oneshot_measure.planned", return_value=plan), \
+            patch.object(build, "judged", side_effect=gate) as judge, \
+            patch("main.oneshot_measure.check_startup", side_effect=fresh), \
+            patch.object(oneshot_smoke, "smoked", side_effect=fresh):
+        assert not build.built(tree, Turn(), oneshot_spec.spec_of("budget"), report())
+        judge.assert_called_once()
+    row = oneshot_slice.current(spec())
+    assert row["stage"] == "measure" and row["gate"]["tier"] == ("fast" if fast else "full")
+    assert row.get("full_gate_head") == (None if fast else head)
 
 
 @pytest.mark.parametrize("mode", ["answers", "full_gate", "no_selector", "verify"])

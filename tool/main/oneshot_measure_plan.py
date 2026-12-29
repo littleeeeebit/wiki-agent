@@ -537,7 +537,9 @@ def checked(value, spec: dict, path: Path) -> dict:
     launch_resources = merged(defaults, resources(serve, f"{part}.resources"))
     command = measure.get("command") if isinstance(measure, dict) else None
     check_command(command, "measure.command")
-    started = measure["command"].replace("{out}", "x") if desktop else f"{serve['command']} && {measure['command'].replace('{out}', 'x')}"
+    action = "build" if desktop else "command"
+    launch_command = serve.get(action, "").strip()
+    started = " && ".join(filter(None, (launch_command, command.replace("{out}", "x"))))
     if (tools := oneshot_build.tools(o)) is not None and (bad := oneshot_build.undeclared(path, started, tools)):
         raise ValueError(f"확정한 도구도 작업트리 안의 파일도 아닌 프로그램을 부른다: {', '.join(bad)}")
     for field in ("inputs", "during", "metrics"):
@@ -584,10 +586,13 @@ def checked(value, spec: dict, path: Path) -> dict:
                                      oneshot_needs.secret_needs(spec)}) & {k.upper() for k in run["env"]})):
         raise ValueError(f"`app.run.env` 의 `{clash[0]}` 는 입력값이나 비밀값의 이름이다 — 실행 설정(`{{data}}` 자리)을 "
                          "덮지 않게 다른 이름을 쓴다")
-    launch = {"app": {"run": run, "health": serve["health"], "seconds": seconds}} if desktop else \
-        {"serve": {"command": serve["command"].strip(), "health": serve["health"], "seconds": seconds}}
+    launch = {part: {"health": serve["health"], "seconds": seconds}}
+    if desktop:
+        launch[part]["run"] = run
+    if launch_command:
+        launch[part][action] = launch_command
     if launch_resources:
-        launch["app" if desktop else "serve"]["resources"] = launch_resources
+        launch[part]["resources"] = launch_resources
     from .oneshot_smoke import declared   # it imports this module's neighbours
     smoke = declared(value.get("smoke"))
     if why := verify_problems(slice_, metrics, smoke):

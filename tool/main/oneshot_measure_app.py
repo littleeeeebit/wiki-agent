@@ -86,6 +86,8 @@ def app_of(value) -> dict:
 
     if not isinstance(value, dict):
         raise ValueError("`app` 는 run 과 health 를 담은 객체다 — 주인이 설치해서 쓰는 PC 프로그램을 띄운다")
+    if "build" in value and (not isinstance(value["build"], str) or not oneshot_build.chained(value["build"])):
+        raise ValueError(f"`app.build` 는 `app.run.folder` 를 만드는 명령이고, {oneshot_build.CHAIN}")
     run = oneshot_desktop.run_of(value.get("run"), "app")
     if any(k.upper() == MODE for k in run["env"]):
         raise ValueError(f"`app.run.env` 는 `{MODE}` 를 정하지 않는다 — 서버가 auto 나 owner 로 넘긴다")
