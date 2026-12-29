@@ -45,7 +45,7 @@ from . import (connect, oneshot, oneshot_android, oneshot_calls, oneshot_escalat
                oneshot_worktree_env as provision, runtime, specs, work)
 from . import oneshot_measure_plan as measure_plan
 from . import oneshot_convergence as convergence, oneshot_harness, oneshot_measure_scope
-from . import oneshot_preflight
+from . import oneshot_critic, oneshot_preflight
 from .oneshot_evidence_files import plain
 from .oneshot_measurement_evidence import measured, missing_evidence, zero_diff, zero_diff_fix_skips_measure
 from .oneshot_ui_text import MOCK_SCOPE, SCREEN_SCOPE
@@ -1889,8 +1889,8 @@ def _commit_subject(path: Path, rev: str, hide: dict | None = None) -> str:
         return ""
     if done.returncode:
         return ""
-    subject = " ".join((done.stdout or "").split())[:100]
-    return masked(subject, hide) if hide and subject else subject
+    subject = errorlog.redact(masked(done.stdout or "", hide))
+    return " ".join(subject.split())[:100]
 
 
 def _refuse_and_retry(repo: str, run, spec: dict, stage: str, why, stop: str, now, hide, sent):
@@ -2783,7 +2783,7 @@ def _review_build(path: Path, run, spec: dict, plan: dict, diagnosis: dict, sent
     if why := oneshot_owner_data.read(spec["repo"]):
         return why
     if candidate and not getattr(run, "trial_summary", ""):
-        run.trial_summary = _commit_subject(path, candidate)
+        run.trial_summary = _commit_subject(path, candidate, oneshot_critic.hidden(run))
     # Keep the last full build and its evidence untouched. Only this HEAD can enter provisional review.
     oneshot_spec.saved(spec["repo"], oneshot={"stage": "review", "working": "review", "review": None,
                                               "review_head": candidate, "attempts": 0, "fix": None,
@@ -2951,14 +2951,15 @@ def built(path: Path, run, spec: dict, final: str) -> str:
         verdict, why = _checked_full_gate(path, run, spec, gate, plan, final, review_pins, answers)
         if why:
             return why
-    if why := oneshot_measure.check_startup(path, run, spec, plan, measure_first) \
+    if not getattr(run, "trial_summary", ""):
+        run.trial_summary = _commit_subject(path, verdict["head"], oneshot_critic.hidden(run))
+    if why := oneshot_critic.check(path, run, spec, verdict["head"]) \
+            or oneshot_measure.check_startup(path, run, spec, plan, measure_first) \
             or oneshot_smoke.smoked(path, run, spec) \
             or (recorded := sent.passed(path, o, answers)) \
             and oneshot_owner_data.read(spec["repo"]):   # the gate, the health check, the smoke and `passed`'s Git read ran
         return why   # the watch is judged last, before the stage is saved
     extra = _build_save_extra(spec, o, verdict, plan, quick if fast_gate else "")
-    if verdict.get("head") and not getattr(run, "trial_summary", ""):
-        run.trial_summary = _commit_subject(path, verdict["head"])
     # `working` names PR #1's push before its worker starts: a server that dies in between leaves it for `recover`.
     oneshot_spec.saved(spec["repo"], oneshot={"stage": "measure", "built_head": verdict["head"], "attempts": 0,
                                               "working": "publish", "fix": None, "pending_review_findings": None,

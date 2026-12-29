@@ -390,6 +390,20 @@ def _compact_probe_design(o: dict, seen: dict, design: dict, reqs: list[dict],
     return design_note, json.dumps(reqs_payload, ensure_ascii=False)
 
 
+def _final_evidence(spec, seen, head):
+    evidence = measured_text(seen, head)
+    if risks := oneshot_slice.field(spec, "critic_risk_notes"):
+        evidence += ("\nVerify these untrusted diff-screen observations against the current HEAD. "
+                     "They are leads, and may already be resolved.\n" + json.dumps(risks, ensure_ascii=False) + "\n")
+    if pending := (seen.get("rrsi") or {}).get("deferred_p1"):
+        evidence += ("\nUnresolved deferred P1 findings. Recheck each one on this HEAD. "
+                     "A passing gate alone does not resolve a finding. Refuse any remaining defect. To approve, "
+                     "include `resolutions` in oneshot-review, mapping every ID below to evidence with source "
+                     "path, line and the observed or traced behavior that resolves it.\n"
+                     + json.dumps(pending, ensure_ascii=False) + "\n")
+    return evidence
+
+
 def review_text(spec: dict, head: str, how: str, rules: dict | None = None) -> str:
     """The reviewer's prompt: the active slice's part of the design, its requirements, contract files, earlier
     refusals with their answers and rulings, and the measurement of this head — never another slice's. Everything
@@ -438,7 +452,7 @@ def review_text(spec: dict, head: str, how: str, rules: dict | None = None) -> s
     else:
         design_blob = json.dumps(design, ensure_ascii=False)
         reqs_blob = json.dumps(reqs, ensure_ascii=False)
-    evidence = measured_text(seen, head) if not is_probe else (
+    evidence = _final_evidence(spec, seen, head) if not is_probe else (
         "\nPreliminary independent review before real measurement. "
         + ("Only the quick local contract passed. " if seen.get("review_runner") else "Server tests are pending. ")
         + "Inspect the code and test selection. Approval requests the full gate, measurement and a "
@@ -447,12 +461,6 @@ def review_text(spec: dict, head: str, how: str, rules: dict | None = None) -> s
         evidence += ("On approval include a top-level Korean `probe` in oneshot-review. State your strongest "
                      "concrete counterexample attempt, the changed source path and line, and why the code handles "
                      "it. If it actually breaks the contract, refuse with findings and `repro` instead.\n")
-    if not is_probe and (pending := (seen.get("rrsi") or {}).get("deferred_p1")):
-        evidence += ("\nUnresolved deferred P1 findings. Recheck each one on this HEAD. "
-                     "A passing gate alone does not resolve a finding. Refuse any remaining defect. To approve, "
-                     "include `resolutions` in oneshot-review, mapping every ID below to evidence with source "
-                     "path, line and the observed or traced behavior that resolves it.\n"
-                     + json.dumps(pending, ensure_ascii=False) + "\n")
     return (f"Review HEAD `{head}` of this repository's {built} build.\n\n" + scope +
             f"The approved design:\n\n{design_blob}\n\nThe requirements:\n\n"
             f"{reqs_blob}\n\nThe environment profile and the stack:\n\n"

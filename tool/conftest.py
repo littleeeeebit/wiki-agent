@@ -102,6 +102,8 @@ os.environ["WIKI_DATA_HOME"] = tempfile.mkdtemp(prefix="wiki-data-")
 # `search.ask` reaches the daemon only when this is unset. A test that spawned
 # one would start a real daemon and download its model.
 os.environ["WIKI_SEARCH"] = "off"
+# Critic tests opt in with a stubbed provider. A build fixture never launches a live CLI.
+os.environ["ONESHOT_CRITIC"] = "0"
 
 # No key and no seeded cache: opening a pull request translates it, and with
 # the checkout's `.env` every such test spent a live Gemini request.

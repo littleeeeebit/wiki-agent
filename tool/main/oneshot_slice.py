@@ -34,6 +34,7 @@ SCREEN_STAGES = ("split", "board", "frontend", "r2", "build-front", "critique", 
 # The stage machine's fields a slice owns: written into its record while a slice's lane runs, never the run's.
 SLICE_FIELDS = frozenset({
     "slice_started_at", "slice_paused_at", "slice_paused_s", "stalled_cycles",
+    "critic_round", "critic_rejects", "critic_risk_notes",
     "rrsi", "review_prep", "review_runner", "review_cases", "review_head", "review_upgrade", "after_measure_runner", "case_runner",
     "stage", "working", "stopped", "inflight", "attempts", "attempts_seen", "escalated", "owner_note", "owner_watch", "turn_head", "sent_refusal",
     "last_diagnosis", "last_gate_failure", "last_defect_brief", "safety_mitigation", "auto_research", "dev_ui", "last_build_retry", "defects_pending", "tests_head", "built_head", "contract", "cases", "runner", "runner_root", "runner_config",

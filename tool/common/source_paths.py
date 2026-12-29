@@ -6,6 +6,11 @@ from pathlib import PurePosixPath
 CODE = frozenset(".py .pyi .ts .tsx .js .jsx .mjs .cjs .vue .svelte .swift .kt .kts .java .scala .go .rs .rb .php "
                  ".cs .c .h .cc .cpp .hpp .m .mm .dart .lua .sh .ps1".split())
 _TEST_WORDS = frozenset({"test", "tests", "spec", "specs"})
+DISABLE = re.compile(
+    r"^\s*(?:@(?:Disabled|Ignore|pytest\.mark\.skip|unittest\.skip)\b|"
+    r"(?:pytest\.skip|unittest\.skip|it\.skip|test\.skip|describe\.skip|t\.Skip)\s*\()"
+)
+HUNK = re.compile(r"^@@ -(\d+)(?:,\d+)? \+(\d+)(?:,\d+)? @@")
 
 
 def word_tokens(text: str) -> list[str]:

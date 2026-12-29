@@ -13,7 +13,7 @@ import guard
 from common import read_record, write_record
 from common.file_lock import locked
 from common.paths import ONESHOT_WORK, RAW
-from common.source_paths import CODE, is_test_path
+from common.source_paths import CODE, DISABLE, HUNK, is_test_path
 
 INDEX = (ONESHOT_WORK or RAW / "oneshot") / "guard"
 MAX_BLOCKS = 2
@@ -84,10 +84,6 @@ def _active(payload):
     return None
 
 
-DISABLE = re.compile(
-    r"^\s*(?:@(?:Disabled|Ignore|pytest\.mark\.skip|unittest\.skip)\b|"
-    r"(?:pytest\.skip|unittest\.skip|it\.skip|test\.skip|describe\.skip|t\.Skip)\s*\()"
-)
 PINNED = "Pinned contract file is read-only during build; fix production code instead"
 
 
@@ -190,7 +186,6 @@ EMPTY = re.compile(
     r"[ \t]*catch\b\s*(?:\([^(){}\n]*\)\s*)?\{\s*}"
     r"|^(?P<indent>[ \t]*)except\b[^:\n]*:\s*(?:pass|\.\.\.)[ \t]*(?:#.*)?$(?!\n(?P=indent)[ \t]+\S)"
 )
-HUNK = re.compile(r"^@@ -(\d+)(?:,\d+)? \+(\d+)(?:,\d+)? @@")
 
 
 def _diff_reason(diff):

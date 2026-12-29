@@ -1871,7 +1871,8 @@ def explain(answer: str, model: str = deepseek.CLAUDE_DEFAULT, effort: str = "",
     yield from oneshot("chat-explain.md", {"source_answer": answer}, model, effort, halt)
 
 
-def oneshot(prompt: str, payload: dict, model: str = deepseek.CLAUDE_DEFAULT, effort: str = "", halt: threading.Event | None = None):
+def oneshot(prompt: str, payload: dict, model: str = deepseek.CLAUDE_DEFAULT, effort: str = "",
+            halt: threading.Event | None = None, *, output_schema: dict | None = None):
     """One turn of a fresh session with no tools, in an empty folder: the file
     `tool/prompts/<prompt>` as the system prompt, `payload` as JSON the only
     thing said to it. `halt`, set from any thread, stops the turn (`stop`);
@@ -1881,7 +1882,7 @@ def oneshot(prompt: str, payload: dict, model: str = deepseek.CLAUDE_DEFAULT, ef
     # empty folder in the temp directory, never a failed turn.
     with tempfile.TemporaryDirectory(prefix="wiki-oneshot-", ignore_cleanup_errors=True) as folder:
         chat = ChatSession(Path(folder), tools="", system=system, model=model,
-                           effort=effort, isolated=True)
+                           effort=effort, isolated=True, output_schema=output_schema)
         ended = threading.Event()
 
         def watch() -> None:
