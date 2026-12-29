@@ -6,7 +6,6 @@ import contextlib
 import difflib
 import hashlib
 import json
-import os
 import re
 import tempfile
 from pathlib import Path
@@ -15,20 +14,17 @@ from fastapi import HTTPException
 from fastapi.responses import HTMLResponse, Response
 
 from common import worktree_home as worktree_home
-from . import refactor, specs, ui_actions, ui_capture, ui_consistency, ui_fonts, ui_improve, ui_mockup_audit, ui_refine, ui_roles, ui_visual, work
+from . import (refactor, specs, ui_actions, ui_browser, ui_capture, ui_consistency, ui_fonts, ui_improve,
+               ui_mockup_audit, ui_patches, ui_refine, ui_roles, ui_sessions, ui_visual, work)
+from .ui_patches import apply_patch as apply_patch
 from .query import current_repo
+from .ui_evidence import DIFF
 
 LEGACY_BUILDER = ("Improve the existing app source in this candidate's worktree. Use read and edit tools without "
                   "shell commands; the server commits, launches and checks it. Preserve real content, data/API "
                   "wiring, routes, test ids, queried selectors and terms/consent. Do not edit tests, manifests or "
                   "lockfiles, add dependencies or edit outside this worktree. Follow the requested depth and "
                   "composition and return ui-candidate metadata. Write in English.\n\n" + ui_improve.GUIDES)
-
-
-class PatchConflict(ValueError):
-    def __init__(self, reason, source, index):
-        super().__init__(reason)
-        self.source, self.index = source, index
 
 
 def patch_correction(error, said, body, patches):
@@ -75,97 +71,8 @@ def patch_correction(error, said, body, patches):
 
 def mockup_blocks(said: str, target_names: list[str], previous: dict[str, str] | None = None,
                   *, partial: bool = False, localized: bool = False, batch: list[dict] | None = None) -> dict[str, str]:
-    out = {}
-    for kind, raw_name, body in re.findall(r"```(ui-mockup|ui-patch)(?::([^\r\n]*))?\s*\r?\n(.*?)```", said, re.S):
-        name = raw_name.strip() or (target_names[0] if len(target_names) == 1 else "")
-        if name not in target_names or name in out:
-            raise ValueError(f"Unknown or repeated mockup screen: {name!r}")
-        html = body.strip()
-        if (localized or batch) and kind != "ui-patch":
-            raise ValueError("Use a localized ui-patch for the selected element, not a full replacement.")
-        if kind == "ui-patch":
-            if previous is None or name not in previous:
-                raise ValueError(f"No previous HTML for patch: {name}")
-            try:
-                patches = json.loads(body)
-            except json.JSONDecodeError as exc:
-                raise ValueError(f"Invalid ui-patch JSON for {name}: {exc}") from exc
-            if not isinstance(patches, list) or not patches:
-                raise ValueError("ui-patch must be a non-empty JSON array")
-            if (localized or batch) and any(re.search(r"<(?:!doctype|/?(?:html|body|head))\b", str(p.get(key, "")), re.I)
-                                 for p in patches if isinstance(p, dict) for key in ("target", "replacement")):
-                raise ValueError("Keep the document shell intact. Patch only the selected element and scoped styles.")
-            try:
-                expected = {i for i, t in enumerate(batch or [], 1) if t["screen"] == name}
-                html = apply_patch(previous[name], patches, name, expected=expected, batch_size=len(batch or []))
-            except PatchConflict as exc:
-                if correction := patch_correction(exc, said, body, patches):
-                    raise correction from exc
-                raise
-        if not re.search(r"<(?:html\b|!doctype\b|body\b)", html, re.I):
-            raise ValueError(f"Missing HTML document for {name}")
-        out[name] = html
-    if partial and not batch:
-        if not out:
-            raise ValueError("Missing ui-mockup blocks: " + ", ".join(target_names))
-    elif set(out) != set(target_names):
-        raise ValueError("Missing ui-mockup blocks: " + ", ".join(n for n in target_names if n not in out))
-    return out
-
-
-def apply_patch(html: str, patches: list, name: str, *, expected: set[int] | None = None, batch_size=0) -> str:
-    edits, addressed = [], set()
-    for index, patch in enumerate(patches, 1):
-        if not isinstance(patch, dict) or not isinstance(patch.get("target"), str) or not patch["target"] \
-                or not isinstance(patch.get("replacement"), str):
-            raise ValueError("Each patch needs a non-empty target and a string replacement")
-        target, replacement = patch["target"], patch["replacement"]
-        if target == replacement:
-            continue
-        count = html.count(target)
-        start = html.find(target) if count == 1 else -1
-        end = start + len(target)
-        if count == 0 and target.strip():
-            lines = html.splitlines(keepends=True)
-            wanted = [line.rstrip() for line in target.splitlines()]
-            matches = [i for i in range(len(lines) - len(wanted) + 1)
-                       if [line.rstrip() for line in lines[i:i + len(wanted)]] == wanted]
-            if len(matches) == 1:
-                start = sum(map(len, lines[:matches[0]]))
-                end = start + sum(map(len, lines[matches[0]:matches[0] + len(wanted)]))
-                ending = lines[matches[0] + len(wanted) - 1]
-                if ending.endswith("\n") and not target.endswith(("\n", "\r")):
-                    end -= 2 if ending.endswith("\r\n") else 1
-        if start < 0:
-            raise PatchConflict(f"Patch target must occur exactly once in {name} "
-                                f"(patch {index}, found {count}, starts with {target[:80]!r}). "
-                                "Use a shorter unique excerpt copied from the source.", html, index - 1)
-        if not expected:
-            html = html[:start] + replacement + html[end:]
-            continue
-        ids = patch.get("requests")
-        # A move may cite both ends. Each patch must still implement a request local to this screen.
-        if (not isinstance(ids, list) or any(type(n) is not int or n not in expected and not 1 <= n <= batch_size for n in ids)
-                or expected.isdisjoint(ids)):
-            raise ValueError(f"Each {name} patch needs a requests array of its request numbers from {sorted(expected)}.")
-        # Discard unchanged context before testing overlap. All offsets refer to the same original round.
-        old = html[start:end]
-        if old == replacement:
-            continue
-        prefix = len(os.path.commonprefix([old, replacement]))
-        suffix = len(os.path.commonprefix([old[prefix:][::-1], replacement[prefix:][::-1]]))
-        edits.append((start + prefix, end - suffix, replacement[prefix:len(replacement) - suffix], index))
-        addressed.update(ids)
-    if expected and (missing := expected - addressed):
-        raise ValueError(f"Missing changes for {name} requests {sorted(missing)}. Combine nested requests in one patch.")
-    last = None
-    for start, end, replacement, index in sorted(edits, reverse=True):
-        if last and (end > last[0] or start == last[0]):
-            raise ValueError(f"Overlapping {name} patches {index} and {last[1]}. Merge their changes and request "
-                             "numbers into one replacement against the original HTML.")
-        html = html[:start] + replacement + html[end:]
-        last = start, index
-    return html
+    return ui_patches.mockup_blocks(said, target_names, previous, partial=partial, localized=localized,
+                                    batch=batch, correct=patch_correction)
 
 
 def bare_checkout(repo: Path, path: Path, base: str) -> Path:
@@ -188,8 +95,8 @@ def source_text(repo: Path, run: dict, item: dict, screens: list[str] | None = N
         if screens is not None:
             wanted = set(screens)
             html = {name: text for name, text in html.items() if name in wanted}
-        return "\n\n".join(f"Screen {name}:\n```html\n{text[:ui_refine.DIFF]}\n```" for name, text in html.items())
-    return refactor.git(repo, "diff", run["base"], item["commit"])[:ui_refine.DIFF] if item.get("commit") else ""
+        return "\n\n".join(f"Screen {name}:\n```html\n{text[:DIFF]}\n```" for name, text in html.items())
+    return refactor.git(repo, "diff", run["base"], item["commit"])[:DIFF] if item.get("commit") else ""
 
 
 def selected(screens: list[dict], item: dict) -> list[dict]:
@@ -250,7 +157,6 @@ _MATCHING_STYLES = r"""(doc, include) => {
 
 def local_parts(html, selector, *, styles=None):
     """For a batch include sibling context for moves, showing each outer container only once."""
-    from . import ui_browser
 
     def locate(browser):
         page = browser.new_page()
@@ -280,11 +186,11 @@ def local_parts(html, selector, *, styles=None):
                     withStyles && matching(doc, node => el.contains(node))]
                 })
             }""", [html, selector, styles is not None])
-            if not roots or sum(len(raw) for _, raw, _, _ in roots) > ui_refine.DIFF:
+            if not roots or sum(len(raw) for _, raw, _, _ in roots) > DIFF:
                 return
             excerpts = []
             for tag, expected, key, css in roots:
-                sources = ui_consistency.element_sources(html, tag, ui_refine.DIFF)
+                sources = ui_consistency.element_sources(html, tag, DIFF)
                 matches = page.evaluate("""([sources, expected]) => {
                   const template = document.createElement('template')
                   return sources.filter(raw => {
@@ -315,7 +221,7 @@ def local_source(html, selector):
                     if part not in source:
                         source += "\n```\n```html\n" + part
         rules = json.dumps(list(styles.values()), ensure_ascii=False)
-        if max(len(source), len(rules)) > ui_refine.DIFF or len(source) + len(rules) >= len(html):
+        if max(len(source), len(rules)) > DIFF or len(source) + len(rules) >= len(html):
             return
         tokens = ui_consistency.extract_system_contract(html)["tokens"]
         return ("Only the selected area is shown. Patch this exact source in place. Scope styling to it, "
@@ -335,6 +241,40 @@ def selection(targets):
     return list(dict.fromkeys(selectors))
 
 
+def _batch_prompt(text, screens, request, html, layout):
+    for screen in screens:
+        name = screen["name"]
+        selectors = selection(t for t in request["targets"] if t["screen"] == name)
+        source = html[name]
+        excerpt = len(source) > DIFF and local_source(source, selectors)
+        text += (f"\n\nSelected area of `{name}`:\n{excerpt}" if excerpt else
+                 f"\n\nCurrent screen `{name}`:\n```html\n{source}\n```")
+    return (text + layout + "\n\nBatch revision. Resolve all numbered requests against this ONE original round. "
+            "Compose changes to the same or nested elements together: plan parent layout and moves, carry "
+            "children with them, then incorporate child edits and additions exactly once into the final result. "
+            "For an explicit move between selected screens keep the same data-feature and control keys visible "
+            "at the destination at every applicable size. Cite both request numbers. Remove obsolete copies, "
+            "redundant status summaries, empty wrappers, dead references and stale handlers. Do not repeat "
+            "expanded data in the disclosure summary. For stateful edits, "
+            "update actual event handlers and repeated templates in the requested mode. Keep previews offline. "
+            "Do not put document shell tags in patch targets or replacements. "
+            "A specific child request overrides inherited styling. Preserve unrelated elements and actions. "
+            "Return one ui-patch:<ScreenName> array for EACH selected screen. Use non-overlapping original "
+            "targets, never intermediate output. Cover every request on its own screen. "
+            "Each patch must be {\"target\":\"exact unique old HTML\",\"replacement\":\"new HTML\","
+            "\"requests\":[1,2]} with only the numbers implemented by that patch. End with ui-candidate metadata.\n")
+
+
+def _read_only_screens(request, html, editable):
+    text = ""
+    notes = [request.get("text", ""), *(p.get("note", "") for p in request.get("pins", [])),
+             *(t.get("note", "") for t in request.get("targets", []))]
+    for name, source in html.items():
+        if name not in editable and any(name.casefold() in note.casefold() for note in notes):
+            text += f"\n\nRead-only reference screen `{name}` (never patch):\n```html\n{source}\n```"
+    return text
+
+
 def revised(text: str, screens: list[dict], item: dict) -> str:
     html = read_mockups(item)
     request = revision_request(item)
@@ -346,39 +286,15 @@ def revised(text: str, screens: list[dict], item: dict) -> str:
         if not request.get("batch_id") and len(screens) == 1 and (target := local_target(request)):
             name = screens[0]["name"]
             keys = selection([target])
-            if len(html[name]) > ui_refine.DIFF and (excerpt := local_source(html[name], keys if len(keys) > 1 else keys[0])):
+            if len(html[name]) > DIFF and (excerpt := local_source(html[name], keys if len(keys) > 1 else keys[0])):
                 return (text + layout + "\n\n" + excerpt + f"\nReturn only a ui-patch:{name} JSON array. " + PATCH)
-        notes = [request.get("text", ""), *(p.get("note", "") for p in request.get("pins", [])),
-                 *(t.get("note", "") for t in request.get("targets", []))]
-        for name, source in html.items():
-            if name not in editable and any(name.casefold() in note.casefold() for note in notes):
-                text += f"\n\nRead-only reference screen `{name}` (never patch):\n```html\n{source}\n```"
+        text += _read_only_screens(request, html, editable)
         if len(html) > 1:
             layout += ("\n\nWhen asked to match another screen, reuse its markup and CSS. Match the measured outer "
                        "block and inner elements. Adjust parent grid columns, padding, gaps and responsive rules "
                        "where needed. Changing only inner tags is insufficient. Keep the reference unchanged.")
     if request.get("batch_id"):
-        for screen in screens:
-            name = screen["name"]
-            selectors = selection(t for t in request["targets"] if t["screen"] == name)
-            source = html[name]
-            excerpt = len(source) > ui_refine.DIFF and local_source(source, selectors)
-            text += (f"\n\nSelected area of `{name}`:\n{excerpt}" if excerpt else
-                     f"\n\nCurrent screen `{name}`:\n```html\n{source}\n```")
-        return (text + layout + "\n\nBatch revision. Resolve all numbered requests against this ONE original round. "
-                "Compose changes to the same or nested elements together: plan parent layout and moves, carry "
-                "children with them, then incorporate child edits and additions exactly once into the final result. "
-                "For an explicit move between selected screens keep the same data-feature and control keys visible "
-                "at the destination at every applicable size. Cite both request numbers. Remove obsolete copies, "
-                "redundant status summaries, empty wrappers, dead references and stale handlers. Do not repeat "
-                "expanded data in the disclosure summary. For stateful edits, "
-                "update actual event handlers and repeated templates in the requested mode. Keep previews offline. "
-                "Do not put document shell tags in patch targets or replacements. "
-                "A specific child request overrides inherited styling. Preserve unrelated elements and actions. "
-                "Return one ui-patch:<ScreenName> array for EACH selected screen. Use non-overlapping original "
-                "targets, never intermediate output. Cover every request on its own screen. "
-                "Each patch must be {\"target\":\"exact unique old HTML\",\"replacement\":\"new HTML\","
-                "\"requests\":[1,2]} with only the numbers implemented by that patch. End with ui-candidate metadata.\n")
+        return _batch_prompt(text, screens, request, html, layout)
     instruction = ("Return only scoped ui-patch fences. Replace just the chosen subtree in place. Keep other markup "
                    "unchanged. The live selection shows how it looks during use. Preserve the receiving page's initial "
                    "open/closed state unless the user's text explicitly changes it. Keep the disclosure interactive. "
@@ -395,7 +311,6 @@ def revised(text: str, screens: list[dict], item: dict) -> str:
 
 def check_transfer(before: str, after: str, selector: str | list[str], *, keep_initial=True) -> None:
     """Compare inert markup, including closed panels that a screenshot cannot inspect."""
-    from . import ui_browser
 
     def compare(browser):
         page = browser.new_page()
@@ -477,11 +392,7 @@ def state_art(html):
     return html, art
 
 
-def generated(w, run: dict, item: dict, screens: list[dict], task: str, path: Path, images=(), tools="", *, phase="") -> dict:
-    from . import ui_candidates as c, ui_sessions
-
-    names = [s["name"] for s in screens]
-    previous = read_mockups(item) or None
+def _state_sources(task, phase, previous, names, screens):
     art = {}
     state_edit = phase in ("studio:fanout", "studio:gate-repair") and all(s.get("state_of") for s in screens)
     if state_edit and previous and set(previous) == set(names):
@@ -505,6 +416,36 @@ def generated(w, run: dict, item: dict, screens: list[dict], task: str, path: Pa
                     task += f"\nCurrent screen `{name}` differs from `{first}` only by:\n```diff\n{diff}\n```\n"
                     continue
             task += f"\nCurrent screen `{name}`:\n```html\n{source}\n```\n"
+    return task, art
+
+
+def _restore_art(html, art):
+    for name in html:
+        for marker, drawing in art.get(name, {}).items():
+            if html[name].count(marker) != 1:
+                raise ValueError("Keep each ui-art comment once. Use a minimal patch against its original document.")
+            html[name] = html[name].replace(marker, drawing)
+
+
+def _action_context(task, marks, screens, item, retain):
+    folded = []
+    if marks is not None:
+        ids = {str(a["id"]) for a in ui_actions.everyone(screens)}
+        marks = {key: mark for key, mark in marks.items() if key in ids}
+        if retain:
+            folded = [f for f in item.get("folded") or [] if str(f["action"]) in marks]
+            if folded:
+                task += ("\nCurrent folded actions: " + json.dumps(folded, ensure_ascii=False) +
+                         ". Omit folded to retain them, or return the complete updated list for the requested screens.")
+    return task, marks, folded
+
+
+def generated(w, run: dict, item: dict, screens: list[dict], task: str, path: Path, images=(), tools="", *, phase="") -> dict:
+    from . import ui_candidates as c
+
+    names = [s["name"] for s in screens]
+    previous = read_mockups(item) or None
+    task, art = _state_sources(task, phase, previous, names, screens)
     request = revision_request(item)
     check_size = item.get("state") == "revise" and ui_refine.matching_layout(request, item.get("views", {}), set(names))[1]
     findings = c.counted(c.screens_of(run))
@@ -513,55 +454,35 @@ def generated(w, run: dict, item: dict, screens: list[dict], task: str, path: Pa
     marks = run["candidates"].get("marks")
     target = local_target(request) if len(names) == 1 and item.get("state") == "revise" else None
     batch = request["targets"] if item.get("state") == "revise" and request.get("batch_id") else None
-    folded = []
-    if marks is not None:
-        ids = {str(a["id"]) for a in ui_actions.everyone(screens)}
-        marks = {key: mark for key, mark in marks.items() if key in ids}
-        if target or batch or phase == "studio:gate-repair":
-            folded = [f for f in item.get("folded") or [] if str(f["action"]) in marks]
-            if folded:
-                task += ("\nCurrent folded actions: " + json.dumps(folded, ensure_ascii=False) +
-                         ". Omit folded to retain them, or return the complete updated list for the requested screens.")
+    task, marks, folded = _action_context(task, marks, screens, item, target or batch or phase == "studio:gate-repair")
 
-    def shape(said):
-        nonlocal check_size
-        try:
-            transfer = (request.get("take") or {}).get("element")
-            html = mockup_blocks(said, names, previous, partial=previous is not None,
-                                 localized=bool(target or transfer), batch=batch)
-            for name in html:
-                for marker, drawing in art.get(name, {}).items():
-                    if html[name].count(marker) != 1:
-                        raise ValueError("Keep each ui-art comment once. Use a minimal patch against its original document.")
-                    html[name] = html[name].replace(marker, drawing)
-            if previous and item.get("state") == "revise":
-                html = {name: body for name, body in html.items() if body != previous[name]}
-                if batch and set(html) != set(names):
-                    raise ValueError("Every screen in the batch needs a change. Return all requested screens.")
-                if not html:
-                    raise ValueError("The revision changed no HTML. Apply the requested change to the current source.")
-                if batch:
-                    for name in names:
-                        region = [t for t in batch if t["screen"] == name]
-                        if any(t.get("take") for t in region):
-                            check_transfer(previous[name], html[name], selection(region),
-                                           keep_initial=not any(t.get("note") for t in region))
-                elif target or transfer:
-                    name = names[0]
-                    keys = selection(request["targets"])
-                    check_transfer(previous[name], html[name], keys if len(keys) > 1 else keys[0],
-                                   keep_initial=not (request.get("text") or request["targets"][0].get("note")))
-        except ui_improve.Correction:
-            raise
-        except ValueError as exc:
-            raise refactor.Stop("format", str(exc)) from exc
+    def changed_screens(html, transfer):
+        html = {name: body for name, body in html.items() if body != previous[name]}
+        if batch and set(html) != set(names):
+            raise ValueError("Every screen in the batch needs a change. Return all requested screens.")
+        if not html:
+            raise ValueError("The revision changed no HTML. Apply the requested change to the current source.")
+        if batch:
+            for name in names:
+                region = [t for t in batch if t["screen"] == name]
+                if any(t.get("take") for t in region):
+                    check_transfer(previous[name], html[name], selection(region),
+                                   keep_initial=not any(t.get("note") for t in region))
+        elif target or transfer:
+            name = names[0]
+            keys = selection(request["targets"])
+            check_transfer(previous[name], html[name], keys if len(keys) > 1 else keys[0],
+                           keep_initial=not (request.get("text") or request["targets"][0].get("note")))
+        return html
+
+    def metadata(said):
         block = ""
         try:
             block = refactor.block("ui-candidate", said)
             data = json.loads(block)
             if folded and isinstance(data, dict):
                 data.setdefault("folded", folded)
-            meta = c.candidate_shape(data, findings, marks)
+            return c.candidate_shape(data, findings, marks)
         except (ValueError, refactor.Stop) as exc:
             prompt = "Fix only this ui-candidate block. Do not include HTML or patches.\n" + c.BLOCK + f"\n{exc}\n"
             if not block.strip():
@@ -575,6 +496,21 @@ def generated(w, run: dict, item: dict, screens: list[dict], task: str, path: Pa
                 return said + "\n```ui-candidate\n" + refactor.block("ui-candidate", reply) + "\n```"
 
             raise ui_improve.Correction(str(exc), prompt, merge) from exc
+
+    def shape(said):
+        nonlocal check_size
+        try:
+            transfer = (request.get("take") or {}).get("element")
+            html = mockup_blocks(said, names, previous, partial=previous is not None,
+                                 localized=bool(target or transfer), batch=batch)
+            _restore_art(html, art)
+            if previous and item.get("state") == "revise":
+                html = changed_screens(html, transfer)
+        except ui_improve.Correction:
+            raise
+        except ValueError as exc:
+            raise refactor.Stop("format", str(exc)) from exc
+        meta = metadata(said)
         if check_size:
             check_size = False  # One measured correction. The final capture reports any remaining difference.
             with tempfile.TemporaryDirectory(dir=path) as temp:
@@ -588,11 +524,7 @@ def generated(w, run: dict, item: dict, screens: list[dict], task: str, path: Pa
                                      + layout)
         return {"html": html, **meta}
 
-    # asked normally shapes one JSON fence; HTML and metadata must be validated together on the repair turn too.
-    try:
-        if phase == "compose" and (reply := _prior_composition(path, task)):
-            with contextlib.suppress(refactor.Stop, ValueError):
-                return shape(reply)
+    def turn_options():
         opts = {"git_check": False, "isolate": True} if phase or item.get("mockups") else {}
         if phase.startswith("studio:") and not tools and len(names) == 1:
             opts["session_key"] = (w.repo.name, w.rid, item["id"], str(path), names[0])
@@ -604,6 +536,14 @@ def generated(w, run: dict, item: dict, screens: list[dict], task: str, path: Pa
             _, role = ui_roles.resolve(run, slot)
             effort = ui_sessions.refine_effort(role, deep=deep, multi_screen=len(screens) > 1, take=take)
             opts.update(slot=slot, effort=effort, session_key=(w.repo.name, w.rid, item["id"], *names))
+        return opts
+
+    # asked normally shapes one JSON fence; HTML and metadata must be validated together on the repair turn too.
+    try:
+        if phase == "compose" and (reply := _prior_composition(path, task)):
+            with contextlib.suppress(refactor.Stop, ValueError):
+                return shape(reply)
+        opts = turn_options()
         return ui_improve.asked(w, run, phase or f"build {item['id']}", task, "ui-candidate", shape, images,
                                 where=path, system=c.BUILDER, write=False, tools=tools, whole=True, **opts)
     finally:
@@ -679,7 +619,6 @@ def _loaded(browser, screen, html_file, vw, vh, *, color_scheme: str | None = No
 
 
 def measure_reference(w, run, screen, path, widths):
-    from . import ui_browser
 
     scheme = _scheme(run, screen, _baseline(w))
     html = path.read_text(encoding="utf-8")
@@ -704,109 +643,126 @@ def _screenshots(page, picture, long_page, view, width, review):
     page.screenshot(path=str(picture), full_page=long_page)
 
 
-def shoot_mockups(w, run: dict, item: dict, folder: Path, screens: list[dict] | None = None,
-                  reference_view: dict | None = None, *, draft: str = "", audit: bool = False,
-                  review_all: bool = False) -> dict:
-    from . import ui_browser, ui_candidates as c
+def _layout_differences(item, each, screens):
+    request = item.get("request") or {}
+    if request.get("scope") == "problems":
+        # Keep an explicit size request with its screen until the repaired render is measured.
+        matches = [f["match"] for v in item["views"].values() for f in v["findings"] if "match" in f]
+        request = dict(targets=[m for i, m in enumerate(matches) if m not in matches[:i]])
+    if request.get("targets"):
+        _, differences = ui_refine.matching_layout(request, each, {s["name"] for s in screens})
+        for finding in differences:
+            each[finding["where"]]["findings"].append(finding)
+    return request
 
-    all_screens = c.screens_of(run, item)
+
+def _review_targets(request, screens, all_screens, each, review_all):
+    grading = all_screens if review_all else screens
+    if not review_all and request.get("linked"):
+        changed = {s["name"] for s in screens}
+        # Moving a parent invalidates previous exceptions for its measured child layouts.
+        grading = list(screens)
+        for screen in all_screens:
+            name, base = screen["name"], screen.get("state_of")
+            if name not in changed and base in changed:
+                before, after = (each[n].get("fingerprint", {}) for n in (base, name))
+                if any(any(ui_consistency.part_changes(before[w].get("parts", {}), after[w].get("parts", {})))
+                       for w in before.keys() & after.keys()):
+                    grading.append(screen)
+    return grading
+
+
+def _capture_screens(all_screens, screens, item, progressive, draft):
     if screens is not None and item.get("action_destinations"):
         adjusted = {s["name"]: s for s in all_screens}
         screens = [adjusted[s["name"]] for s in screens]
     positions = {s["name"]: n for n, s in enumerate(all_screens, 1)}
-    if run["candidates"].get("progressive") and not draft:
+    if progressive and not draft:
         all_screens = [s for s in all_screens if s["name"] in item["mockups"]]
+    return all_screens, screens, positions
+
+
+def shoot_mockups(w, run: dict, item: dict, folder: Path, screens: list[dict] | None = None,
+                  reference_view: dict | None = None, *, draft: str = "", audit: bool = False,
+                  review_all: bool = False) -> dict:
+    from . import ui_candidates as c
+
+    all_screens, screens, positions = _capture_screens(
+        c.screens_of(run, item), screens, item, run["candidates"].get("progressive"), draft)
     review = audit and not draft and item.get("visual_review")
     screens = all_screens if screens is None else screens
     baseline = _baseline(w)
     each = dict(item.get("views") or {})
     if not draft and len(all_screens) > 1 and any(not each.get(s["name"], {}).get("fingerprint") for s in all_screens if s not in screens):
         screens = all_screens
+
     def capture(browser):
-            for screen in screens:
-                name = screen["name"]
-                scheme = _scheme(run, screen, baseline)
-                records_before = baseline.get(name, {})
-                before = {str(k): records_before.get(str(k), records_before.get("1440", {}) if k == 1920 else {})
-                          for k in ui_improve.SEEN}
-                index = positions[name]
-                sub = folder if draft or index == 1 else folder / f"screen-{index}"
-                sub.mkdir(parents=True, exist_ok=True)
-                html_file = Path(item["mockups"][name])
-                shots, records, findings, fingerprints = {}, {}, [], {}
-                view = {}
-                ids = {a["id"] for a in ui_actions.of(screen)}
-                openers = [f["opener"] for f in item.get("folded") or [] if f["action"] in ids]
-                audits = {}
-                html = html_file.read_text(encoding="utf-8")
-                for width in (ui_improve.SEEN[:1] if screen.get("size") else ui_improve.SEEN):
-                    if w.halt.is_set():
-                        raise refactor.Stop("cancelled")
-                    w.phase = f"mockup shoot {item['id']} {name} {width}"
-                    vw, vh = ui_improve.viewport(screen, width)
-                    with _loaded(browser, screen, html_file, vw, vh, color_scheme=scheme) as (page, load):
-                        record = page.evaluate(ui_improve.KEPT)
-                        scroll_h = page.evaluate("document.documentElement.scrollHeight")
-                        wide = page.evaluate("document.documentElement.scrollWidth") > vw
-                        picture = sub / f"{draft}{width}.png"
-                        _screenshots(page, picture, not screen.get("size") and scroll_h > vh, view, width, review)
-                        fingerprints[str(width)] = ui_consistency.fingerprint(page, html)
+        for screen in screens:
+            name = screen["name"]
+            scheme = _scheme(run, screen, baseline)
+            records_before = baseline.get(name, {})
+            before = {str(k): records_before.get(str(k), records_before.get("1440", {}) if k == 1920 else {})
+                      for k in ui_improve.SEEN}
+            index = positions[name]
+            sub = folder if draft or index == 1 else folder / f"screen-{index}"
+            sub.mkdir(parents=True, exist_ok=True)
+            html_file = Path(item["mockups"][name])
+            shots, records, findings, fingerprints = {}, {}, [], {}
+            view = {}
+            ids = {a["id"] for a in ui_actions.of(screen)}
+            openers = [f["opener"] for f in item.get("folded") or [] if f["action"] in ids]
+            audits = {}
+            html = html_file.read_text(encoding="utf-8")
+            for width in (ui_improve.SEEN[:1] if screen.get("size") else ui_improve.SEEN):
+                if w.halt.is_set():
+                    raise refactor.Stop("cancelled")
+                w.phase = f"mockup shoot {item['id']} {name} {width}"
+                vw, vh = ui_improve.viewport(screen, width)
+                with _loaded(browser, screen, html_file, vw, vh, color_scheme=scheme) as (page, load):
+                    record = page.evaluate(ui_improve.KEPT)
+                    scroll_h = page.evaluate("document.documentElement.scrollHeight")
+                    wide = page.evaluate("document.documentElement.scrollWidth") > vw
+                    picture = sub / f"{draft}{width}.png"
+                    _screenshots(page, picture, not screen.get("size") and scroll_h > vh, view, width, review)
+                    fingerprints[str(width)] = ui_consistency.fingerprint(page, html)
+                    if audit:
+                        result = ui_mockup_audit.audit_page(page, screen, width, html=html, page_errors=page._ui_errors)
+                        audits[str(width)] = result
+                    if not draft:
+                        ui_refine.boxed(page, picture)
                         if audit:
-                            result = ui_mockup_audit.audit_page(page, screen, width, html=html, page_errors=page._ui_errors)
-                            audits[str(width)] = result
-                        if not draft:
-                            ui_refine.boxed(page, picture)
-                            if audit:
-                                ui_mockup_audit.probe_widths(page, screen, width, result, records_before,
-                                                             run["candidates"].get("marks"))
-                        if openers:
-                            record["reached"] = ui_actions.reacher(openers, ui_improve.KEPT,
-                                                                  lambda p: p.wait_for_timeout(50))(page, load)
-                        records[str(width)], shots[str(width)] = record, str(picture)
-                        if audit:
-                            ui_mockup_audit.check_actions(result, screen, width, run["candidates"].get("marks"),
-                                                         {**record, "folded": item.get("folded", [])},
-                                                         before[str(width)])
-                            findings.extend(result["floor"])
-                            findings.extend(result["craft"])
-                            findings.extend(result.get("responsive", []))
-                        elif wide:
-                            findings.append({"source": "page", "tier": "floor", "what": "가로로 넘친다", "widths": [width]})
-                if screen.get("size"):
-                    records["375"], shots["375"] = records["1920"], shots["1920"]
-                view.update(fingerprint=fingerprints, mockup=str(html_file), shots=shots, findings=findings,
-                            kept=ui_improve.counts(records["1920"]))
-                if audit:
-                    view.update(audits=audits, findings=ui_improve.merged(findings))
-                if "marks" in run["candidates"]:
-                    view["fates"] = ui_refine.fates(ui_actions.of(screen), item.get("folded") or [], before, records)
-                each[name] = view
+                            ui_mockup_audit.probe_widths(page, screen, width, result, records_before,
+                                                         run["candidates"].get("marks"))
+                    if openers:
+                        record["reached"] = ui_actions.reacher(openers, ui_improve.KEPT,
+                                                              lambda p: p.wait_for_timeout(50))(page, load)
+                    records[str(width)], shots[str(width)] = record, str(picture)
+                    if audit:
+                        ui_mockup_audit.check_actions(result, screen, width, run["candidates"].get("marks"),
+                                                     {**record, "folded": item.get("folded", [])},
+                                                     before[str(width)])
+                        findings.extend(result["floor"])
+                        findings.extend(result["craft"])
+                        findings.extend(result.get("responsive", []))
+                    elif wide:
+                        findings.append({"source": "page", "tier": "floor", "what": "가로로 넘친다", "widths": [width]})
+            if screen.get("size"):
+                records["375"], shots["375"] = records["1920"], shots["1920"]
+            view.update(fingerprint=fingerprints, mockup=str(html_file), shots=shots, findings=findings,
+                        kept=ui_improve.counts(records["1920"]))
+            if audit:
+                view.update(audits=audits, findings=ui_improve.merged(findings))
+            if "marks" in run["candidates"]:
+                view["fates"] = ui_refine.fates(ui_actions.of(screen), item.get("folded") or [], before, records)
+            each[name] = view
+
     ui_browser.run(capture)
     if draft:
         return each[screens[0]["name"]]
     if audit:
-        request = item.get("request") or {}
-        if request.get("scope") == "problems":
-            # Keep an explicit size request with its screen until the repaired render is measured.
-            matches = [f["match"] for v in item["views"].values() for f in v["findings"] if "match" in f]
-            request = dict(targets=[m for i, m in enumerate(matches) if m not in matches[:i]])
-        if request.get("targets"):
-            _, differences = ui_refine.matching_layout(request, each, {s["name"] for s in screens})
-            for finding in differences:
-                each[finding["where"]]["findings"].append(finding)
+        request = _layout_differences(item, each, screens)
     if review:
-        grading = all_screens if review_all else screens
-        if not review_all and request.get("linked"):
-            changed = {s["name"] for s in screens}
-            # Moving a parent invalidates previous exceptions for its measured child layouts.
-            grading = list(screens)
-            for screen in all_screens:
-                name, base = screen["name"], screen.get("state_of")
-                if name not in changed and base in changed:
-                    before, after = (each[n].get("fingerprint", {}) for n in (base, name))
-                    if any(any(ui_consistency.part_changes(before[w].get("parts", {}), after[w].get("parts", {})))
-                           for w in before.keys() & after.keys()):
-                        grading.append(screen)
+        grading = _review_targets(request, screens, all_screens, each, review_all)
         child = w.child(run)
         try:
             ui_visual.review(child, run, item, grading, each, folder)
@@ -892,23 +848,25 @@ def inherit_edits(screens, targets, previous, paths, *, reconcile=None):
     return inherited, conflicts
 
 
+def _parent_changes(item, paths, base):
+    selectors = [t["selector"] for t in item["request"]["targets"] if t["screen"] == base]
+    old = Path(item["mockups"][base]).read_text(encoding="utf-8")
+    new = Path(paths[base]).read_text(encoding="utf-8")
+    regions, styles = {}, {}
+    for key, original in local_parts(old, selectors, styles=styles) if selectors else []:
+        if key and (updated := dict(local_parts(new, key)).get(key)) and updated != original:
+            regions[key] = dict(before=original, after=updated, states={})
+    return regions, styles
+
+
 def align_states(w, run, item, paths, conflicts, folder):
     """A state can have its own controls inside the same landmark. Reconcile just those fragments together."""
-    from . import ui_candidates as c, ui_sessions
-
     before, sections, groups, shared = {}, {}, {}, {}
-    affected = [s for s in c.screens_of(run) if s["name"] in conflicts]
+    affected = [s for s in ui_improve.picked_screens(run) if s["name"] in conflicts]
     for screen in affected:
         name, base = screen["name"], screen["state_of"]
         if base not in groups:
-            selectors = [t["selector"] for t in item["request"]["targets"] if t["screen"] == base]
-            old = Path(item["mockups"][base]).read_text(encoding="utf-8")
-            new = Path(paths[base]).read_text(encoding="utf-8")
-            groups[base] = {}
-            shared[base] = {}
-            for key, original in local_parts(old, selectors, styles=shared[base]) if selectors else []:
-                if key and (updated := dict(local_parts(new, key)).get(key)) and updated != original:
-                    groups[base][key] = dict(before=original, after=updated, states={})
+            groups[base], shared[base] = _parent_changes(item, paths, base)
         source = Path(paths[name]).read_text(encoding="utf-8")
         regions = groups[base]
         styles = {}
@@ -960,7 +918,8 @@ def save_round(w, run: dict, item: dict, html: dict[str, str], targets: list[dic
     paths = write_mockups(run, html, folder)
     request = item.get("request") or {}
     if targets and item["state"] == "revise" and request.get("linked"):
-        inherited, conflicts = inherit_edits(c.screens_of(run), targets, item["mockups"], paths,
+        screens = c.screens_of(run)
+        inherited, conflicts = inherit_edits(screens, targets, item["mockups"], paths,
             reconcile=lambda names: align_states(w, run, item, paths, names, folder))
         targets = [*targets, *inherited]
         item = {**item, "request": dict(request, inherited=[s["name"] for s in inherited], conflicts=conflicts)}
@@ -984,6 +943,36 @@ def built(w, run: dict) -> dict:
         save_round(child, latest, item, read_mockups(item), targets)
         if (item.get("request") or {}).get("element"):
             ui_variants.clear_mockup_variants(w.repo, w.rid, item["id"])
+
+    def revision_inputs(item, request, targets):
+        pairs = []
+        editing = item
+        if request.get("batch_id") or (len(targets) == 1 and local_target(request)):
+            views = item.get("views") or {}
+            pairs = ui_refine.source_views(targets, views, None)
+            measured = list(ui_refine.paired_targets(request, targets, views))
+            editing = dict(item, request=dict(request, targets=measured))
+        images, manifest = ui_refine.revision_images(request, [p for _, _, p in pairs])
+        if pairs:
+            labels = [f"{name} {width}px" for (name, width, p), image in zip(pairs, images) if Path(p) == image]
+            manifest = "Current views first, in order: " + ", ".join(labels) + ".\n" + manifest
+        return editing, images, manifest
+
+    def save_revision(child, latest, item, screens, targets, editing, value):
+        changed_html = value.pop("html")
+        changed_targets = [s for s in targets if s["name"] in changed_html]
+        before = read_mockups(item)
+        if (item.get("request") or {}).get("batch_id"):
+            measured = editing["request"]["targets"]
+            moves = ui_actions.moved_actions(measured, targets, latest["candidates"].get("marks") or {}, before, changed_html)
+            value["action_destinations"] = {**item.get("action_destinations", {}), **moves}
+        html = {**before, **changed_html}
+        if len(changed_targets) < len(screens):
+            ids = {a["id"] for screen in changed_targets for a in ui_actions.of(screen)}
+            value["folded"] = [f for f in item.get("folded") or [] if f["action"] not in ids] + [
+                f for f in value.get("folded", []) if f["action"] in ids]
+            value["answers"] = sorted(set(item.get("answers") or []) | set(value["answers"]))
+        save_round(child, latest, {**item, **value}, html, changed_targets)
 
     def build(item):
         if item["state"] == "sync_system":
@@ -1013,32 +1002,10 @@ def built(w, run: dict) -> dict:
                 folder.mkdir(parents=True, exist_ok=True)
                 latest, item = c.put(child, latest, item, request={**request, "drawn": c.drawn(child, screens, item, folder)})
                 request = item["request"]
-            pairs = []
-            editing = item
-            if request.get("batch_id") or (len(targets) == 1 and local_target(request)):
-                views = item.get("views") or {}
-                pairs = ui_refine.source_views(targets, views, None)
-                measured = list(ui_refine.paired_targets(request, targets, views))
-                editing = dict(item, request=dict(request, targets=measured))
-            images, manifest = ui_refine.revision_images(request, [p for _, _, p in pairs])
-            if pairs:
-                labels = [f"{name} {width}px" for (name, width, p), image in zip(pairs, images) if Path(p) == image]
-                manifest = "Current views first, in order: " + ", ".join(labels) + ".\n" + manifest
+            editing, images, manifest = revision_inputs(item, request, targets)
             task = manifest + c.revise_text(latest, targets, editing, kept)
             value = generated(child, latest, editing, targets, task, path, images)
-            changed_html = value.pop("html")
-            changed_targets = [s for s in targets if s["name"] in changed_html]
-            before = read_mockups(item)
-            if request.get("batch_id"):
-                moves = ui_actions.moved_actions(measured, targets, latest["candidates"].get("marks") or {}, before, changed_html)
-                value["action_destinations"] = {**item.get("action_destinations", {}), **moves}
-            html = {**before, **changed_html}
-            if len(changed_targets) < len(screens):
-                ids = {a["id"] for screen in changed_targets for a in ui_actions.of(screen)}
-                value["folded"] = [f for f in item.get("folded") or [] if f["action"] not in ids] + [
-                    f for f in value.get("folded", []) if f["action"] in ids]
-                value["answers"] = sorted(set(item.get("answers") or []) | set(value["answers"]))
-            save_round(child, latest, {**item, **value}, html, changed_targets)
+            save_revision(child, latest, item, screens, targets, editing, value)
         finally:
             w.collect(child)
             w.note()
@@ -1068,6 +1035,27 @@ def picker() -> Response:
     return Response(ui_refine.PICK.read_bytes(), media_type="text/javascript", headers={"Cache-Control": "no-store"})
 
 
+def _mockup_source(item, name, round, variant):
+    chosen = item
+    if variant is not None:
+        chosen = next((v for v in (item.get("variants") or {}).get("items", []) if v["k"] == variant), {})
+    elif round is not None:
+        chosen = next((r for r in item.get("rounds", []) if r["n"] == round), {})
+    raw = ((chosen.get("mockups") or {}).get(name) or (chosen.get("views") or {}).get(name, {}).get("mockup")
+           or (chosen.get("mockup") if variant is not None and name == (item.get("variants") or {}).get("screen") else None))
+    if raw or round is not None or variant is not None or item["state"] != "queued":
+        return raw
+    return _queued_source(item, name)
+
+
+def _queued_source(item, name):
+    progress = item.get("studio") or {}
+    raw = progress.get("completed_screens", {}).get(name)
+    if not raw and name == progress.get("keystone"):
+        raw = progress.get("draft_html")
+    return raw
+
+
 @ui_improve.router.get("/api/ui/runs/{rid}/candidates/{cid}/mockup")
 def mockup(rid: str, cid: int, repo: str | None = None, screen: str = "", round: int | None = None,
            variant: int | None = None, pick: bool = False, studio: bool = False) -> HTMLResponse:
@@ -1081,18 +1069,7 @@ def mockup(rid: str, cid: int, repo: str | None = None, screen: str = "", round:
     if item is None:
         raise HTTPException(404, "그런 후보가 없다")
     name = screen or c.screens_of(run)[0]["name"]
-    chosen = item
-    if variant is not None:
-        chosen = next((v for v in (item.get("variants") or {}).get("items", []) if v["k"] == variant), {})
-    elif round is not None:
-        chosen = next((r for r in item.get("rounds", []) if r["n"] == round), {})
-    raw = ((chosen.get("mockups") or {}).get(name) or (chosen.get("views") or {}).get(name, {}).get("mockup")
-           or (chosen.get("mockup") if variant is not None and name == (item.get("variants") or {}).get("screen") else None))
-    if not raw and round is None and variant is None and item["state"] == "queued":
-        progress = item.get("studio") or {}
-        raw = progress.get("completed_screens", {}).get(name)
-        if not raw and name == progress.get("keystone"):
-            raw = progress.get("draft_html")
+    raw = _mockup_source(item, name, round, variant)
     if not raw:
         raise HTTPException(404, "목업이 없다")
     path = Path(raw).resolve()

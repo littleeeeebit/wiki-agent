@@ -367,6 +367,27 @@ def _chat_for_turn(pooled_chat, where: Path, *, write: bool, system: str, role: 
     return chat
 
 
+def _publish_turn_event(w, active, chat, ev, write):
+    if w.halt.is_set():
+        active.halt.set()
+        chat.stop(active.halt)
+    active.put({"kind": ev.kind, "text": ev.text, "meta": ev.meta, "session_id": chat.id, "parent_id": None})
+    if write and ev.kind == "approval" and "answer" not in ev.meta:
+        # The session already refused a write outside `where`; what waits is an edit inside it.
+        # Codex names the same edit `fileChange`; one whose paths it never said is not checked, so not allowed.
+        tool, paths = ev.meta.get("tool"), (ev.meta.get("input") or {}).get("paths")
+        chat.answer(ev.meta["id"], tool in ("Edit", "Write") or tool == "fileChange" and bool(paths))
+
+
+def _charge_turn(w, chat, sent, tokens, usage):
+    if sent and (tokens.get("in") is None or tokens.get("out") is None):
+        partial = getattr(chat, "turn_tokens", None)
+        if isinstance(partial, dict) and partial:
+            tokens = partial
+            w.unknown = True
+    w.charge(tokens, usage)
+
+
 def _turn(w: Worker, run: dict, text: str, system: str, where: Path, images: tuple = (), write: bool = False,
           tools: str = "Read,Glob,Grep", effort: str | None = None, isolated: bool = False,
           git_check: bool = True, pooled_chat=None, role: dict | None = None, role_slot: str = "") -> str:
@@ -417,15 +438,7 @@ def _turn(w: Worker, run: dict, text: str, system: str, where: Path, images: tup
         work.feed.put({"kind": "started", "path": str(where), "turn": active.turn})
         sent = True
         for ev in chat.say(text, active.halt, images):
-            if w.halt.is_set():
-                active.halt.set()
-                chat.stop(active.halt)
-            active.put({"kind": ev.kind, "text": ev.text, "meta": ev.meta, "session_id": chat.id, "parent_id": None})
-            if write and ev.kind == "approval" and "answer" not in ev.meta:
-                # The session already refused a write outside `where`; what waits is an edit inside it.
-                # Codex names the same edit `fileChange`; one whose paths it never said is not checked, so not allowed.
-                tool, paths = ev.meta.get("tool"), (ev.meta.get("input") or {}).get("paths")
-                chat.answer(ev.meta["id"], tool in ("Edit", "Write") or tool == "fileChange" and bool(paths))
+            _publish_turn_event(w, active, chat, ev, write)
             if ev.kind == "progress":
                 said.append(ev.text)
             if ev.kind == "done":
@@ -438,12 +451,7 @@ def _turn(w: Worker, run: dict, text: str, system: str, where: Path, images: tup
             if ev.kind == "error" or (ev.kind == "done" and ev.meta.get("error")):
                 failed = ev.text or "호스트 오류"
     finally:
-        if sent and (tokens.get("in") is None or tokens.get("out") is None):
-            partial = getattr(chat, "turn_tokens", None)
-            if isinstance(partial, dict) and partial:
-                tokens = partial
-                w.unknown = True
-        w.charge(tokens, usage)
+        _charge_turn(w, chat, sent, tokens, usage)
         if pooled_chat is None:
             chat.close()
         work.remember(where, "assistant", final, error=failed, steps=work.steps(active.events), turn=active.turn,

@@ -27,6 +27,20 @@ def _require(item, names):
         raise HTTPException(409, "목업 기반 후보에서만 화면별 조합과 일관성 정합을 지원한다")
 
 
+def _carry_moves(item, screens, items):
+    choices = item["composition"]["screens"]
+    phones = item["composition"]["phones"]
+    # Only carry a move when both ends agree across the chosen desktop and phone sources.
+    for screen in screens:
+        origin = screen["name"]
+        for action in ui_actions.of(screen):
+            key = str(action["id"])
+            dest = items[choices[origin]].get("action_destinations", {}).get(key)
+            if dest in choices and all(items[cid].get("action_destinations", {}).get(key) == dest
+                                     for cid in (choices[dest], phones.get(origin), phones.get(dest)) if cid):
+                item.setdefault("action_destinations", {})[key] = dest
+
+
 @ui_improve.router.post("/api/ui/runs/{rid}/candidates/compose")
 def compose(rid: str, body: ComposeRequest) -> dict:
     repo = current_repo()
@@ -55,15 +69,7 @@ def compose(rid: str, body: ComposeRequest) -> dict:
             for name, cid in body.screens.items())
         item = dict(id=len(items) + 1, preset="compose", state="queued", repairs=0, auto_focus=True, visual_review=True,
                     composition=dict(screens=body.screens, phones=phones, system=body.system, notes=notes), brief=brief, aim=brief)
-        # Only carry a move when both ends agree across the chosen desktop and phone sources.
-        for screen in screens:
-            origin = screen["name"]
-            for action in ui_actions.of(screen):
-                key = str(action["id"])
-                dest = items[body.screens[origin]].get("action_destinations", {}).get(key)
-                if dest in names and all(items[cid].get("action_destinations", {}).get(key) == dest
-                                         for cid in (body.screens[dest], phones.get(origin), phones.get(dest)) if cid):
-                    item.setdefault("action_destinations", {})[key] = dest
+        _carry_moves(item, screens, items)
         run = ui_improve.update(repo.name, rid, state="stopped", phase="build", stopped=None,
                                 candidates={**candidates, "focus": None, "items": [*items.values(), item]})
     ui_improve.launch(repo, run)

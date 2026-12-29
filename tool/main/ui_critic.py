@@ -130,6 +130,26 @@ def review_batch(w, run, screens, kept):
         lambda v: critique_shape(v, controls, screens), tuple(p for *_, p in shown), tools="", isolate=True)
 
 
+def _check_consistency(w, run, screens, composition, found):
+    actions = (a for s in screens for a in composition[s["name"]]["actions"])
+    for number, action in enumerate(actions, 1):
+        action["id"] = number
+    summary = [{"screen": s["name"], "width": ui_improve.viewport(s, SEEN[0])[0],
+                "why": composition[s["name"]]["why"],
+                "issues": [f.get("label", f["what"]) for f in found if f["screen"] == s["name"]]}
+               for s in screens]
+    prompt = ("Judge only cross-screen consistency. Representative desktop or fixed window images follow "
+              "the summary order. Report only new inconsistencies. End with a fenced ui-critique block "
+              '{"findings":[{"screen":"name","width":1920,"tier":"floor | reflex | finish",'
+              '"label":"...","what":"...","fix":"..."}]} or an empty findings list. '
+              + f"Allowed widths: {', '.join(map(str, WIDTHS))} or the screen's listed fixed width. "
+              + f"Character limits: `label` {LABEL}, `what` {DETAIL}, `fix` {DETAIL}. "
+              + LABELLED + "\n" + json.dumps(summary, ensure_ascii=False))
+    images = tuple(Path(s["shots"][str(SEEN[0])]) for s in screens)
+    found.extend(ui_improve.asked(w, run, "critique:consistency", prompt, "ui-critique",
+                                 lambda v: findings_shape(v, composition, screens), images, tools="", isolate=True))
+
+
 def critiqued(w: ui_improve.Worker, run: dict) -> dict:
     screens, kept = ui_improve.critique_evidence(w, run)
     capture_order = screens  # Ready scripts may depend on preceding routes during verification.
@@ -143,23 +163,7 @@ def critiqued(w: ui_improve.Worker, run: dict) -> dict:
         composition.update(verdicts)
         found.extend(issues)
     if len(groups) > 1:
-        actions = (a for s in screens for a in composition[s["name"]]["actions"])
-        for number, action in enumerate(actions, 1):
-            action["id"] = number
-        summary = [{"screen": s["name"], "width": ui_improve.viewport(s, SEEN[0])[0],
-                    "why": composition[s["name"]]["why"],
-                    "issues": [f.get("label", f["what"]) for f in found if f["screen"] == s["name"]]}
-                   for s in screens]
-        prompt = ("Judge only cross-screen consistency. Representative desktop or fixed window images follow "
-                  "the summary order. Report only new inconsistencies. End with a fenced ui-critique block "
-                  '{"findings":[{"screen":"name","width":1920,"tier":"floor | reflex | finish",'
-                  '"label":"...","what":"...","fix":"..."}]} or an empty findings list. '
-                  + f"Allowed widths: {', '.join(map(str, WIDTHS))} or the screen's listed fixed width. "
-                  + f"Character limits: `label` {LABEL}, `what` {DETAIL}, `fix` {DETAIL}. "
-                  + LABELLED + "\n" + json.dumps(summary, ensure_ascii=False))
-        images = tuple(Path(s["shots"][str(SEEN[0])]) for s in screens)
-        found.extend(ui_improve.asked(w, run, "critique:consistency", prompt, "ui-critique",
-                                     lambda v: findings_shape(v, composition, screens), images, tools="", isolate=True))
+        _check_consistency(w, run, screens, composition, found)
     screens = [{**s, "composition": composition[s["name"]],
                 "findings": ui_improve.merged([*s["findings"], *(f for f in found if f["screen"] == s["name"])])}
                for s in capture_order]

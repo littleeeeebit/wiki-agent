@@ -110,6 +110,14 @@ def pin_layout(request: dict, views: dict) -> str:
     return "\n\n" + "\n".join(lines) if lines else ""
 
 
+def _matching_peer(keys, idx, feature):
+    # A responsive list can reuse a positional selector for a different action.
+    matches = {peer[4]: peer for k in keys if (peer := idx.get(k))
+               and idx.get(("selector", peer[4])) is peer
+               and (not feature or ui_actions.box_attributes(peer).get("data-feature", feature) == feature)}
+    return next(iter(matches.values())) if len(matches) == 1 else None
+
+
 def paired_targets(request, screens, views):
     """Resolve each live pick against the two saved renders of the same screen and round."""
     indexes = {}
@@ -148,11 +156,7 @@ def paired_targets(request, screens, views):
             for other, idx in by_width.items():
                 if other == width:
                     continue
-                # A responsive list can reuse a positional selector for a different action.
-                matches = {peer[4]: peer for k in keys if (peer := idx.get(k))
-                           and idx.get(("selector", peer[4])) is peer
-                           and (not feature or ui_actions.box_attributes(peer).get("data-feature", feature) == feature)}
-                selected[other] = next(iter(matches.values())) if len(matches) == 1 else None
+                selected[other] = _matching_peer(keys, idx, feature)
         yield dict(target, picked_feature=feature,
                    layouts={w: (r[4], list(map(round, r[:4]))) if r else None for w, r in selected.items()})
 
@@ -228,24 +232,6 @@ def fates(actions: list[dict], folded: list[dict], before: dict, after: dict) ->
             "lines": max(0, len(before[pc].get("text", [])) - len(after[pc].get("text", [])))}
 
 
-def requested_edits(item, names):
-    """Keep the design intent through visual review and repairs, without replaying live HTML."""
-    request = item.get("request") or {}
-    if request.get("scope") == "problems":
-        for previous in reversed(item.get("rounds") or []):
-            request = previous.get("request") or {}
-            if request.get("scope") != "problems":
-                break
-    edits = []
-    for t in request.get("targets") or []:
-        name = t.get("screen") or request.get("screen")
-        if name in names:
-            edits.append(dict(screen=name, picked_width=t.get("width"), tag=t.get("tag"),
-                              label=t.get("text", "")[:80], note=t.get("note") or request.get("text", ""),
-                              donor=(t.get("take") or request.get("take") or {}).get("part")))
-    return edits
-
-
 def targeted(request: dict) -> str:
     """The elements a request right-clicked, for the builder's turn."""
 
@@ -304,9 +290,6 @@ def targets_of(targets: list[Element], run: dict) -> list[dict]:
              **({"context": t.context} if t.context else {})} for t in targets]
 
 
-DIFF = 20_000   # a candidate's change from the base, as far as a turn reads it
-
-
 class Take(BaseModel):
     source: int                                       # the candidate it comes from
     part: str = Field(min_length=1, max_length=300)   # what to take, in the person's words
@@ -320,13 +303,7 @@ class Target(Element):
     width: int | None = Field(default=None, ge=0)
 
 
-def take_of(take: Take, repo: Path, run: dict, cid: int, *, screen: str = "", scope: str = "current") -> dict:
-    """One part of another built candidate, for this one's next round: the person's words for it, that candidate's
-    summary, its change from the base and its PC and phone pictures."""
-
-    from . import ui_candidates
-    from .ui_mockups import source_text
-
+def _donor(take, run, cid):
     other = next((i for i in run["candidates"]["items"] if i["id"] == take.source), None)
     if take.source == cid or other is None or other["state"] != "done":
         raise HTTPException(400, "다 만들어진 다른 후보에서만 가져온다")
@@ -334,12 +311,28 @@ def take_of(take: Take, repo: Path, run: dict, cid: int, *, screen: str = "", sc
         raise HTTPException(409, "원본 시안이 바뀌었습니다. 가져올 부분을 다시 선택하세요.")
     if not take.part.strip():
         raise HTTPException(400, "가져올 부분을 적어라")
+    return other
+
+
+def _donor_screen(take, run, other, screen, scope):
     picked = ui_improve.picked(run)
     if take.screen and take.screen not in picked or screen and screen not in picked:
         raise HTTPException(400, "가져올 대상 화면이 고른 화면에 없다")
     take_screen = (take.screen or screen) if scope != "all" else ""
     if other.get("mockups") and take_screen and take_screen not in other["mockups"]:
         raise HTTPException(409, "원본 후보에서 이 화면을 먼저 만들어 주세요.")
+    return take_screen
+
+
+def take_of(take: Take, repo: Path, run: dict, cid: int, *, screen: str = "", scope: str = "current") -> dict:
+    """One part of another built candidate, for this one's next round: the person's words for it, that candidate's
+    summary, its change from the base and its PC and phone pictures."""
+
+    from . import ui_candidates
+    from .ui_mockups import source_text
+
+    other = _donor(take, run, cid)
+    take_screen = _donor_screen(take, run, other, screen, scope)
     element = None
     if take.element:
         if (not take_screen or take_screen != take.element.screen or not other.get("mockups")

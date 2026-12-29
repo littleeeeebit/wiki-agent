@@ -15,6 +15,7 @@ from pydantic import BaseModel, Field
 from common import worktree_home
 
 from . import oneshot_ui_text, refactor, specs, ui_actions, ui_consistency, ui_improve, ui_references, ui_refine
+from . import ui_preview
 from .query import ROOT, current_repo
 from .ui_concepts import CONCEPTS, DEEP_FIELDS, concept_limits, concept_shape
 from .ui_verification import checked, local_repair, missing as missing, repair_text
@@ -88,8 +89,7 @@ def candidate_shape(value, count: int, marks: dict | None = None) -> dict:
 def screens_of(run: dict, item: dict | None = None) -> list[dict]:
     """The screens picked to improve, as shot, in the order picked: every candidate changes them all."""
 
-    shot = {s["name"]: s for s in ui_consistency.screen_roles(run["screens"])}
-    screens = [shot[n] for n in ui_improve.picked(run) if n in shot]
+    screens = ui_improve.picked_screens(run)
     if moves := (item or {}).get("action_destinations"):
         assigned = {s["name"]: [] for s in screens}
         for s in screens:
@@ -172,9 +172,7 @@ def theme_contract(screens, depth):
             "instead of @media (prefers-color-scheme) so headless captures keep the default.\n\n")
 
 
-def concept_text(screens: list[dict], depth: str, marked: bool = False, *, preview=None) -> str:
-    limits = ", ".join(f"`{key}` {limit}" for key, limit in concept_limits(len(preview or screens)).items()
-                       if depth != "polish" or key not in DEEP_FIELDS)
+def _concept_context(screens, preview):
     if preview:
         # Detailed fixes go to the builder. Direct runs never show the manual mark explanations.
         findings = "\n".join(f"[{s['name']}] " + " · ".join(dict.fromkeys(
@@ -193,6 +191,13 @@ def concept_text(screens: list[dict], depth: str, marked: bool = False, *, previ
         marks = (', "marks": {"<number>": "keep | hide | drop", one per action}, '
                  '"mark_reasons": {"<number>": "brief reason"}}. Reasons are optional, only for hide or drop, '
                  'at most 100 characters each. ')
+    return findings, source, marks
+
+
+def concept_text(screens: list[dict], depth: str, marked: bool = False, *, preview=None) -> str:
+    limits = ", ".join(f"`{key}` {limit}" for key, limit in concept_limits(len(preview or screens)).items()
+                       if depth != "polish" or key not in DEEP_FIELDS)
+    findings, source, marks = _concept_context(screens, preview)
     axes = "" if depth == "polish" else (
         "1. Craft-Native Evolution: perfect the native interaction with clear spatial hierarchy, controlled "
         "density and less noise. 2. Cross-Domain Structural Transfer: find an unrelated field solving the same "
@@ -333,15 +338,19 @@ def build_text(run: dict, screens: list[dict], item: dict, kept: dict, earlier: 
             + "\n\n" + held_each(kept, run, screens) + "\n\nReturn standalone HTML mockups; do not edit source. " + BLOCK)
 
 
+def _pin_text(pins):
+    return "\n".join(f"{n}. on the {p['side']} picture" + (f" of `{p['screen']}`" if p.get("screen") else "")
+                    + f" at {p['width']}px, {round(p['x'] * 100)}% across and "
+                    f"{round(p['y'] * 100)}% down: {p['note'] or '(no note; see the request)'}"
+                    for n, p in enumerate(pins, 1))
+
+
 def revise_text(run: dict, screens: list[dict], item: dict, kept: dict) -> str:
     """A person's request on a finished candidate: their text, and each pin with its note; the pictures with the
     numbered pins drawn on them travel with the turn."""
 
     request, c = item["request"], run["candidates"]
-    pins = "\n".join(f"{n}. on the {p['side']} picture" + (f" of `{p['screen']}`" if p.get("screen") else "")
-                     + f" at {p['width']}px, {round(p['x'] * 100)}% across and "
-                     f"{round(p['y'] * 100)}% down: {p['note'] or '(no note; see the request)'}"
-                     for n, p in enumerate(request["pins"], 1))
+    pins = _pin_text(request["pins"])
     intro = f"Revise candidate {item['id']} of {where(screens, selected=True)}. "
     identity = c["identity"]
     if item.get("mockups"):
@@ -411,34 +420,38 @@ def referenced(w: ui_improve.Worker, concepts: list[dict], folder: Path) -> list
     return ui_references.shoot_references(w, concepts, folder)
 
 
+def _oneshot_concepts(w, run, meta, direct):
+    limits = ", ".join(f"`{k}` {v}" for k, v in concept_limits(max(1, min(4, len(meta.get("features") or [])))).items())
+    prompt = oneshot_ui_text.concept_text(meta, concepts=CONCEPTS, limits=limits, labelled=ui_improve.LABELLED,
+                                          direct=direct)
+
+    def shape_oneshot(v):
+        parsed_screens = oneshot_ui_text.validate_screens(v, meta)
+        purposes = v.get("purposes") or [{"screen": s["name"], "purpose": s["purpose"]} for s in parsed_screens]
+        checked = concept_shape({**v, "purposes": purposes, "hold": v.get("hold", "")},
+                                [s["name"] for s in parsed_screens], actions=None, depth="fresh")
+        return {**checked, "screens": parsed_screens}
+
+    value = ui_improve.asked(w, run, "identity", prompt, "ui-concepts", shape_oneshot, (),
+                              tools="" if direct else "WebSearch,WebFetch", isolate=direct)
+    screens, marks, reasons = oneshot_ui_text.build_screens_and_marks(value["screens"], meta)
+    return value, screens, marks, reasons
+
+
 def identified(w: ui_improve.Worker, run: dict) -> dict:
     """Plan both candidates. Direct runs build immediately, manual runs wait for the owner."""
     c = run["candidates"]
     direct = bool(c.get("direct"))
     depth = depth_of(c["depth"])
     if meta := run.get("oneshot"):
-        limits = ", ".join(f"`{k}` {v}" for k, v in concept_limits(max(1, min(4, len(meta.get("features") or [])))).items())
-        prompt = oneshot_ui_text.concept_text(meta, concepts=CONCEPTS, limits=limits, labelled=ui_improve.LABELLED,
-                                              direct=direct)
-
-        def shape_oneshot(v):
-            parsed_screens = oneshot_ui_text.validate_screens(v, meta)
-            purposes = v.get("purposes") or [{"screen": s["name"], "purpose": s["purpose"]} for s in parsed_screens]
-            checked = concept_shape({**v, "purposes": purposes, "hold": v.get("hold", "")},
-                                    [s["name"] for s in parsed_screens], actions=None, depth="fresh")
-            return {**checked, "screens": parsed_screens}
-
-        value = ui_improve.asked(w, run, "identity", prompt, "ui-concepts", shape_oneshot, (),
-                                  tools="" if direct else "WebSearch,WebFetch", isolate=direct)
-        screens, marks, reasons = oneshot_ui_text.build_screens_and_marks(value["screens"], meta)
+        value, screens, marks, reasons = _oneshot_concepts(w, run, meta, direct)
         hold = ""
     else:
         screens = screens_of(run)
         kept = json.loads((ui_improve.folder_of(w.repo.name, w.rid) / "kept.json").read_text(encoding="utf-8"))
         marked = ui_actions.marked(screens, kept)   # a run diagnosed before the actions has none to mark
         actions = ui_actions.everyone(screens) if marked else None
-        from .ui_mockup_studio import representatives
-        preview = representatives(screens) if direct else None
+        preview = ui_preview.representatives(screens) if direct else None
         value = ui_improve.asked(w, run, "identity", concept_text(screens, depth, marked, preview=preview), "ui-concepts",
                                  lambda v: concept_shape(v, [s["name"] for s in screens], actions, depth=depth),
                                  seen(preview or screens), tools="" if direct else SEARCH, isolate=direct)
@@ -887,8 +900,6 @@ class Expand(BaseModel):
 @ui_improve.router.post("/api/ui/runs/{rid}/candidates/{cid}/expand")
 def expand(rid: str, cid: int, body: Expand) -> dict:
     """Extend the current revision. The original scope stays intact for adoption and history."""
-    from . import ui_mockup_studio
-
     repo = current_repo()
     stale(repo, *finished(repo, rid, cid))
     with ui_improve._files:
@@ -897,11 +908,83 @@ def expand(rid: str, cid: int, body: Expand) -> dict:
             raise HTTPException(409, "현재 시안을 확장할 수 없습니다.")
         if body.round != len(item.get("rounds", [])) - 1:
             raise HTTPException(409, "시안이 바뀌었습니다. 최신 회차에서 다시 선택하세요.")
-        ui_mockup_studio.extend(run, item, body.screen)
+        item.update(ui_preview.extension(screens_of(run), item, body.screen))
         run = ui_improve.update(repo.name, rid, state="stopped", phase="build", stopped=None,
                                 candidates=run["candidates"])
     ui_improve.launch(repo, run)
     return ui_improve.load(repo.name, rid)
+
+
+def _validate_batch(body, item):
+    if (body.round is None or body.scope != "current" or body.pins or body.take or body.deep
+            or not body.targets or not item.get("mockups") or body.screen != body.targets[0].screen):
+        raise HTTPException(400, "수정 예약은 같은 후보의 한 회차에서 선택한 요소만 보낼 수 있습니다.")
+    for target in body.targets:
+        if target.screen not in item["mockups"]:
+            raise HTTPException(409, "예약한 화면이 바뀌었습니다. 다시 선택하세요.")
+        if target.whole or not (target.note.strip() or target.take):
+            raise HTTPException(400, "예약한 요소마다 수정할 내용이나 가져올 부분을 지정하세요.")
+        donor = target.take
+        if donor and (not donor.element or donor.screen != target.screen or donor.round is None):
+            raise HTTPException(400, "가져올 원본과 수정할 요소는 같은 화면에서 선택하세요.")
+
+
+def _validate_revision(body, group, item):
+    if body.round is not None and body.round != len(item.get("rounds", [])) - 1:
+        raise HTTPException(409, "시안이 바뀌었습니다. 최신 회차에서 다시 선택하세요.")
+    if item.get("variants"):   # the live worktree stands on one of them, off the branch
+        raise HTTPException(409, "변형 하나를 채택하거나 그만둔 뒤에 고친다")
+    if body.batch_id:
+        _validate_batch(body, item)
+    elif body.linked or any(t.take for t in body.targets):
+        raise HTTPException(400, "연결된 상태와 요소별 원본은 수정 예약에서만 지정할 수 있습니다.")
+    _validate_revision_content(body, group, item)
+
+
+def _validate_revision_content(body, group, item):
+    if body.scope == "problems":
+        if body.round is None or body.screen or body.pins or body.targets or body.take or body.text.strip() or body.deep:
+            raise HTTPException(400, "문제 보정은 현재 회차의 검토 결과만 사용합니다.")
+        if not (group.get("progressive") and item.get("studio") and item.get("mockups") and item.get("problems")):
+            raise HTTPException(409, "현재 시안에서 보정할 문제가 없습니다.")
+    elif not body.text.strip() and not body.pins and not body.targets and not body.take:
+        raise HTTPException(400, "요청 글을 적거나, 그림에 핀을 찍거나, 요소를 우클릭해라")
+
+
+def _validate_selection(body, run, item):
+    picked = ui_improve.picked(run)
+    if run["candidates"].get("progressive") and item.get("mockups"):
+        available = item["mockups"]
+        chosen = [body.screen, *(p.screen for p in (*body.targets, *body.pins))]
+        if body.take:
+            chosen.append(body.take.screen)
+        if any(n and n not in available for n in chosen):
+            raise HTTPException(409, "먼저 이 화면을 만들어 주세요.")
+    _validate_element_take(body, item)
+    if body.screen and body.screen not in picked or any(p.width not in ui_improve.WIDTHS or p.screen and p.screen not in picked for p in body.pins):
+        raise HTTPException(400, "핀과 대상 화면은 고른 화면의 찍은 폭 위에 있어야 한다")
+
+
+def _validate_element_take(body, item):
+    if body.take and body.take.element and (body.scope != "current" or not body.screen
+            or body.take.screen != body.screen or len(body.targets) != 1 or body.targets[0].screen != body.screen
+            or body.pins or body.targets[0].whole or body.take.element.screen != body.screen
+            or body.round is None or body.take.round is None or not item.get("mockups")):
+        raise HTTPException(400, "부분 교체는 같은 화면의 대상 하나와 원본 하나를 선택하세요.")
+
+
+def _revision_request(body, repo, run, cid):
+    request = {"text": body.text.strip(), "pins": [{**p.model_dump(), "note": p.note.strip()} for p in body.pins],
+               "targets": ui_refine.targets_of(body.targets, run),
+               "screen": body.screen, "scope": body.scope, "deep": body.deep,
+               **({"take": ui_refine.take_of(body.take, repo, run, cid, screen=body.screen, scope=body.scope)} if body.take else {})}
+    if body.batch_id:
+        request["batch_id"] = body.batch_id
+        request["linked"] = body.linked
+        for target, saved in zip(body.targets, request["targets"]):
+            if target.take:
+                saved["take"] = ui_refine.take_of(target.take, repo, run, cid, screen=target.screen)
+    return request
 
 
 @ui_improve.router.post("/api/ui/runs/{rid}/candidates/{cid}/revise")
@@ -914,60 +997,11 @@ def revise(rid: str, cid: int, body: Revision) -> dict:
     with ui_improve._files:
         run, item = finished(repo, rid, cid)
         c = run["candidates"]
-        if body.round is not None and body.round != len(item.get("rounds", [])) - 1:
-            raise HTTPException(409, "시안이 바뀌었습니다. 최신 회차에서 다시 선택하세요.")
-        if item.get("variants"):   # the live worktree stands on one of them, off the branch
-            raise HTTPException(409, "변형 하나를 채택하거나 그만둔 뒤에 고친다")
-        if body.batch_id:
-            if (body.round is None or body.scope != "current" or body.pins or body.take or body.deep
-                    or not body.targets or not item.get("mockups") or body.screen != body.targets[0].screen):
-                raise HTTPException(400, "수정 예약은 같은 후보의 한 회차에서 선택한 요소만 보낼 수 있습니다.")
-            for target in body.targets:
-                if target.screen not in item["mockups"]:
-                    raise HTTPException(409, "예약한 화면이 바뀌었습니다. 다시 선택하세요.")
-                if target.whole or not (target.note.strip() or target.take):
-                    raise HTTPException(400, "예약한 요소마다 수정할 내용이나 가져올 부분을 지정하세요.")
-                donor = target.take
-                if donor and (not donor.element or donor.screen != target.screen or donor.round is None):
-                    raise HTTPException(400, "가져올 원본과 수정할 요소는 같은 화면에서 선택하세요.")
-        elif body.linked or any(t.take for t in body.targets):
-            raise HTTPException(400, "연결된 상태와 요소별 원본은 수정 예약에서만 지정할 수 있습니다.")
+        _validate_revision(body, c, item)
+        _validate_selection(body, run, item)
+        request = _revision_request(body, repo, run, cid)
         if body.scope == "problems":
-            if body.round is None or body.screen or body.pins or body.targets or body.take or body.text.strip() or body.deep:
-                raise HTTPException(400, "문제 보정은 현재 회차의 검토 결과만 사용합니다.")
-            if not (c.get("progressive") and item.get("studio") and item.get("mockups") and item.get("problems")):
-                raise HTTPException(409, "현재 시안에서 보정할 문제가 없습니다.")
-        elif not body.text.strip() and not body.pins and not body.targets and not body.take:
-            raise HTTPException(400, "요청 글을 적거나, 그림에 핀을 찍거나, 요소를 우클릭해라")
-        picked = ui_improve.picked(run)
-        if c.get("progressive") and item.get("mockups"):
-            available = item["mockups"]
-            chosen = [body.screen, *(p.screen for p in (*body.targets, *body.pins))]
-            if body.take:
-                chosen.append(body.take.screen)
-            if any(n and n not in available for n in chosen):
-                raise HTTPException(409, "먼저 이 화면을 만들어 주세요.")
-        if body.take and body.take.element and (body.scope != "current" or not body.screen
-                or body.take.screen != body.screen or len(body.targets) != 1 or body.targets[0].screen != body.screen
-                or body.pins or body.targets[0].whole or body.take.element.screen != body.screen
-                or body.round is None or body.take.round is None or not item.get("mockups")):
-            raise HTTPException(400, "부분 교체는 같은 화면의 대상 하나와 원본 하나를 선택하세요.")
-        if body.screen and body.screen not in picked or any(p.width not in ui_improve.WIDTHS or p.screen and p.screen not in picked for p in body.pins):
-            raise HTTPException(400, "핀과 대상 화면은 고른 화면의 찍은 폭 위에 있어야 한다")
-        request = {"text": body.text.strip(), "pins": [{**p.model_dump(), "note": p.note.strip()} for p in body.pins],
-                   "targets": ui_refine.targets_of(body.targets, run),
-                   "screen": body.screen, "scope": body.scope, "deep": body.deep,
-                   **({"take": ui_refine.take_of(body.take, repo, run, cid, screen=body.screen, scope=body.scope)} if body.take else {})}
-        if body.batch_id:
-            request["batch_id"] = body.batch_id
-            request["linked"] = body.linked
-            for target, saved in zip(body.targets, request["targets"]):
-                if target.take:
-                    saved["take"] = ui_refine.take_of(target.take, repo, run, cid, screen=target.screen)
-        if body.scope == "problems":
-            from . import ui_mockup_studio
-
-            ui_mockup_studio.extend(run, item, None, repair=True)
+            item.update(ui_preview.extension(screens_of(run), item, None, repair=True))
         else:
             item = {**item, "state": "revise", "from": item.get("commit"), "request": request, "problems": []}
         run = ui_improve.update(repo.name, rid, state="stopped", phase="build", stopped=None, candidates={

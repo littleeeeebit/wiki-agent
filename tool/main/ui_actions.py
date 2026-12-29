@@ -13,12 +13,13 @@ from __future__ import annotations
 
 import html
 import json
-import math
 import re
 import subprocess
 from collections import Counter
 from pathlib import Path
 
+from .ui_consistency import feature_counts
+from .ui_evidence import action_keys, actions_of as of, box_attributes, box_rows, valid_box
 from .ui_improve import ATTRS, Validation, _text
 
 DO = 80
@@ -113,20 +114,18 @@ def folded_shape(value, marks: dict[str, str]) -> list[dict]:
     return [{"action": int(f["action"]), "opener": f["opener"]} for f in value]
 
 
-def of(screen: dict) -> list[dict]:
-    """A screen's actions, as the critic listed them with its composition verdict."""
-
-    return (screen.get("composition") or {}).get("actions") or []
-
-
 def everyone(screens: list[dict]) -> list[dict]:
     return [a for s in screens for a in of(s)]
 
 
+def _moved_once(name, feature, old, new):
+    return (name in old and old[name][feature] == 1 and not new[name][feature]
+            and sum(row[feature] for row in old.values()) == 1
+            and sum(row[feature] for row in new.values()) == 1)
+
+
 def moved_actions(targets, screens, marks, before, after):
     """Follow a selected, uniquely identified control between two explicitly edited screens."""
-    from .ui_consistency import feature_counts
-
     selected = {(t["screen"], t["picked_feature"]) for t in targets if t.get("picked_feature") and t.get("note")}
     if len(after) < 2 or not selected:
         return {}
@@ -134,8 +133,7 @@ def moved_actions(targets, screens, marks, before, after):
     new = {n: feature_counts(source) for n, source in after.items()}
     moves = {}
     for name, feature in selected:
-        if (name not in old or old[name][feature] != 1 or new[name][feature]
-                or sum(row[feature] for row in old.values()) != 1 or sum(row[feature] for row in new.values()) != 1):
+        if not _moved_once(name, feature, old, new):
             continue
         owners = [(s["name"], str(a["id"])) for s in screens for a in of(s) if "feature:" + feature in a["keys"]]
         if len(owners) != 1 or owners[0][0] != name:
@@ -148,30 +146,6 @@ def moved_actions(targets, screens, marks, before, after):
 
 def moved_keys(action):
     return {k for k in action["keys"] if k.startswith(("feature:", "name:"))} if action.get("moved_from") else set()
-
-
-def valid_box(box) -> bool:
-    return (isinstance(box, list) and len(box) == 4
-            and all(isinstance(v, (float, int)) and not isinstance(v, bool) and math.isfinite(v) for v in box)
-            and box[2] > 0 and box[3] > 0)
-
-
-def box_rows(picture: Path) -> list:
-    try:
-        sidecar = picture.with_suffix(".boxes.json")
-        if sidecar.resolve().parent != picture.parent.resolve():
-            return []
-        rows = json.loads(sidecar.read_text(encoding="utf-8"))
-    except (OSError, ValueError):
-        return []
-    if not isinstance(rows, list):
-        return []
-    return [r for r in rows if isinstance(r, list) and len(r) >= 7 and valid_box(r[:4])
-            and all(isinstance(v, str) for v in r[4:8])]
-
-
-def box_attributes(row):
-    return dict(re.findall(r'\s([\w-]+)="([^"]*)"', row[7].split(">", 1)[0])) if len(row) >= 8 else {}
 
 
 def legacy_boxes(picture: Path) -> dict:
@@ -409,14 +383,6 @@ def reacher(openers: list[str], read: str, settle) -> callable:
         return out
 
     return reach
-
-
-def action_keys(action, actions):
-    """Keep a contextual link distinct from a navigation link to the same destination."""
-    own = set(action["keys"])
-    shared = {key for other in actions if other["id"] != action["id"]
-              for key in other["keys"] if key.startswith("href:")}
-    return own - shared or own
 
 
 def duplicates(before, after):
