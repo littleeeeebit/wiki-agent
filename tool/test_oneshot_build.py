@@ -16,6 +16,7 @@ from unittest.mock import patch
 import pytest
 from fastapi import HTTPException
 
+import oneshot_guard_hook as guard
 from main import oneshot, oneshot_build, oneshot_logs, oneshot_review, oneshot_sheet as sheet, oneshot_spec, \
     runtime as runtime_mod, specs, work
 from oneshot_fixtures import git, o, spec, write
@@ -1258,6 +1259,40 @@ def test_a_late_end_of_an_earlier_turn_leaves_the_resumed_turn_alone(built_world
         elsewhere(old.finish)
         assert o()["inflight"]["turn"] == new.token and not o().get("stopped") and o()["spend"]["calls"] == 1
         new.ended.set()
+
+
+@pytest.mark.parametrize("stage, failure", [("build", ""), ("tests", "launch"), ("tests", "policy")])
+def test_guard_is_present_only_while_the_tree_is_held(built_world, monkeypatch, stage, failure):
+    tree, _ = built_world
+    store = oneshot_spec.store("budget")
+    store.put(stage=stage, contract=["test_budget.py", "unit_test.py"], tests_head=git(tree, "rev-parse", "HEAD"))
+    monkeypatch.setattr(guard, "INDEX", tree.parent / "index")
+    if failure == "policy":
+        monkeypatch.setattr(guard, "write_record", lambda *a: (_ for _ in ()).throw(OSError()))
+    observed = []
+
+    def begin(path, chat, text, release, turn):
+        observed.append(guard._active({"cwd": str(path)}))
+        if failure == "launch":
+            raise RuntimeError("launch")
+        release()
+        turn.ended.set()
+
+    chat = SimpleNamespace(id="c", parent_id=None, repo=str(tree), is_codex=False)
+    with patch.object(work, "begin", begin), patch.object(work, "session", return_value=chat), \
+         patch.object(oneshot, "role_config", return_value={"model": "m", "effort": "e"}), \
+         patch.object(oneshot_build.oneshot_pins, "review_cited_unit_tests", return_value={"unit_test.py"}):
+        SEND("budget", stage, "x")
+    if failure == "policy":
+        assert observed == [None]
+    else:
+        (file, policy), = observed
+        assert file == store.folder / "guard-policy.json" and not file.is_relative_to(tree)
+        assert policy["worktree"] == str(tree.resolve()) and policy["turn_head"] == o()["turn_head"]
+        assert policy["stage"] == stage and policy["stop_block_count"] == 0 and policy["max_stop_blocks"] == 2
+        assert policy["pinned_contracts"] == (["test_budget.py"] if stage == "build" else [])
+    assert not (store.folder / "guard-policy.json").exists() and not list(guard.INDEX.glob("*.json"))
+    assert str(tree) not in work._busy
 
 
 @pytest.mark.parametrize("where", ["before", "inside"])

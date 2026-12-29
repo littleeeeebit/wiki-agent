@@ -7,6 +7,7 @@ import time
 from pathlib import Path, PurePosixPath
 
 from common import indexes, worktree_home
+from common.source_paths import is_test_path as _is_test_path, word_tokens as _word_tokens
 
 from . import oneshot_exclusions as exclusions, oneshot_measure_scope, oneshot_slice
 from .oneshot_measurement_evidence import is_no_change_merge
@@ -52,24 +53,8 @@ def patterns(sh, tree, row):
     return [pattern for stage in plan["smoke"]["stages"] if stage["id"] in stages for pattern in stage["owns"]]
 
 
-def _word_tokens(text: str) -> list[str]:
-    parts = re.findall(r"[A-Z]?[a-z0-9]+|[A-Z]+(?=[A-Z][a-z]|$)", text)
-    return [p.casefold() for p in parts if p]
-
-
 def _has_seq(tokens: list[str], seq: list[str]) -> bool:
     return bool(seq) and any(tokens[i:i + len(seq)] == seq for i in range(len(tokens) - len(seq) + 1))
-
-
-_TEST_WORDS = frozenset({"test", "tests", "spec", "specs"})
-
-
-def _is_test_path(name: str) -> bool:
-    file = PurePosixPath(name)
-    if any(tok in _TEST_WORDS for seg in file.parts[:-1] for tok in _word_tokens(seg)):
-        return True
-    stem_tokens = _word_tokens(file.stem)
-    return bool(stem_tokens) and (stem_tokens[0] in _TEST_WORDS or stem_tokens[-1] in _TEST_WORDS)
 
 
 def _diff_name_status(sh, tree, commit: str) -> list[tuple[str, str]]:

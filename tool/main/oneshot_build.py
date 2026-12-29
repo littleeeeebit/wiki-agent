@@ -23,6 +23,7 @@ import time
 import tomllib
 import uuid
 from collections.abc import Callable
+from contextlib import suppress
 from pathlib import Path
 from types import SimpleNamespace
 from xml.etree import ElementTree
@@ -575,6 +576,15 @@ def _repair_turn(o, stage, text, verify_head):
                  or bool(o.get("attempts") or o.get("fake_fix") or o.get("review_prep"))))
 
 
+def _turn_guard(store, path, turn, o, base):
+    if turn.stage in ("tests", "build"):
+        with suppress(Exception):   # optional feedback must never prevent a turn from starting
+            import oneshot_guard_hook
+
+            pins = set(oneshot_pins.pinning(o)[1]) - oneshot_pins.review_cited_unit_tests(o) if turn.stage == "build" else set()
+            return oneshot_guard_hook.activate(store.folder, path, turn.stage, pins, base, turn.token)
+
+
 def send(repo: str, stage: str, text: str, held=None, *, verify_head: str = "") -> None:
     """One work turn for `stage` in the spec's worktree, answering only the refusal its `text` was `composed` with;
     a turn that cannot be sent stops the stage, and the instruction the person queued for the worktree goes then.
@@ -620,8 +630,13 @@ def send(repo: str, stage: str, text: str, held=None, *, verify_head: str = "") 
             following()
         return
 
+    clear_guard = None
+
     def release() -> None:   # the grant and the closing block go before the tree does: the next turn there,
         try:   # a person's included, never finds them set (`work.run_turn` lets go first)
+            if clear_guard:
+                with suppress(Exception):
+                    clear_guard()
             if turn is not None:
                 turn.settle()
             if stage in GRANTS:
@@ -663,6 +678,7 @@ def send(repo: str, stage: str, text: str, held=None, *, verify_head: str = "") 
         if repairing:
             turn.budget = convergence.budget(store.get())
             turn.parallel = stage == "build" and rrsi.parallel(o)
+        clear_guard = _turn_guard(store, path, turn, o, base)
         _begin_turn(path, store, spec, o, text, lead, turn, release)
     except BaseException as exc:
         oneshot_owner_data.unsent(repo, store, path, turn, release, exc)
