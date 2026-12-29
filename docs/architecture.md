@@ -72,15 +72,27 @@ Stop hooks and conversations do not start experiments.
 The [interactive overlay comparison](self-improvement.md#interactive-model-overlays)
 runs directly through `tool/eval/model_overlay_ab.py`. It reads four tasks
 from `eval/model-overlays/tasks.toml`, verifies parent and reference behavior
-offline, then runs each arm in its own single-commit checkout. Codex uses
-workspace-write execution and Gemini uses the managed file and command
-tools. Both use a fresh isolated `ChatSession` with the same task and
-workflow. The grader copies only the requested source edits to a clean
-parent tree and runs private pytest probes there.
+offline, then requires one live smoke on each host before starting the
+pairs. Each must edit in-scope source, pass a public pytest check and
+reach the private grader. Each turn uses a fresh isolated `ChatSession`
+and a single-commit checkout. Gemini uses managed file and command tools.
+Its command tool reads the parent's three dependency lists for hooks,
+chat and testing to stage installed packages, including FastAPI and pytest-xdist.
+Codex keeps its workspace-write sandbox. On Windows these checkouts
+inherit permissions under `%LOCALAPPDATA%\wiki-agent\trials` outside
+`%TEMP%`. The Codex trial process omits WindowsApps execution aliases.
+Its Python scratch directories inherit the checkout's permissions so
+the restricted process can reopen its own pytest fixtures.
+
+The evaluator checks Git history and paths again after the turn. The grader
+copies only in-scope source edits to a clean parent and runs private pytest
+probes. Pytest caches and temporary test repositories do not count as edits.
 
 The evaluator owns its lock, retry limit, scoring and resumable ledger
-under `eval/model-overlays/results/interactive/`. It compares existing
-guidance without developing candidates or changing profile activation.
+under `eval/model-overlays/results/guarded/`. Each scheduled slot has its
+own retry. The earlier invalid ledger stays separate. The comparison
+measures prompts and their runtime checks together. It never changes
+production activation.
 The [comparison report](eval/model-overlay-ab-comparison.md) describes
 the measured differences and their limits.
 
@@ -186,6 +198,21 @@ session and resume IDs and schedules a fresh architecture header. This also
 applies to automatic fallback and recovery. The server supplies task context
 and strips marked profile blocks before clipping history for a handoff.
 An effort change within the same provider and profile can resume the thread.
+
+Write checks use the active profile ID, including the frozen ID in the
+comparison. An empty treatment turns both off. GPT-6 sessions use explicit
+`Files in scope` lists for a file budget. They flag an out-of-scope patch
+or a repeated identical passing check without an intervening edit, once
+per kind per turn. The app server can steer the running model. Isolated
+`exec` accepts input only at launch, so it gets the budget up front and
+records subsequent advisories. Neither path changes tool permissions.
+
+Gemini Deep and Helium write turns compare the numbered checklist with
+evidence in the closing reply and check for changes to explicitly scoped
+files. A completion claim with gaps can trigger one continuation on the
+same ACP session within the original deadline. Counts from both replies
+contribute to the turn. Questions, explicit blockers and cancellation
+do not trigger that continuation.
 
 ## Reasoning tiers and leaf turns
 

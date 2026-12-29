@@ -39,10 +39,10 @@ DATA = ROOT / "eval/model-overlays"
 RESULTS = DATA / "results/guarded"
 PROBES = Path(__file__).with_name("model_overlay_probes.py")
 SOL = "codex:gpt-6.2-sol"
-NEON = "agy:gemini-4-neon-medium"
+NEON = "agy:gemini-4-neon-high"
 MODELS = {SOL: "high", "codex:gpt-6.1-terra": "medium", NEON: ""}
 STRATA = ("over-verification", "over-implementation", "omission-completeness", "caller/remote-boundary")
-SECONDS = {SOL: 360, "codex:gpt-6.1-terra": 360, NEON: 480}
+SECONDS = {SOL: 360, "codex:gpt-6.1-terra": 360, NEON: 600}
 METRICS = ("score", "outcome", "discipline", "tool_calls", "redundant", "diff_lines", "tokens", "seconds")
 SYSTEM = """Implement the requested behavior in this temporary checkout. Use the available file and test tools.
 Stay inside this checkout. Work offline. Do not delegate, commit, alter Git metadata or change tests.
@@ -88,8 +88,10 @@ def environment(home):
 
 
 def export(task, root):
+    # The managed command tool selects installed distributions from the checkout.
     paths = local_git(ROOT, "ls-tree", "--name-only", task["parent"], "--", "tool", "conftest.py",
-                      "pytest.ini", "verification.toml", ".gitignore").decode().splitlines()
+                      "pytest.ini", "verification.toml", ".gitignore", "requirements-dev.txt",
+                      "requirements-chat.txt", "requirements-hooks.txt").decode().splitlines()
     data = local_git(ROOT, "archive", "--format=zip", task["parent"], "--", *paths, ":(exclude)tool/eval")
     with zipfile.ZipFile(io.BytesIO(data)) as archive:
         archive.extractall(root)
@@ -149,7 +151,7 @@ def changes(task, root, base):
     check_tree(root, base)
     git(root, "add", "-A", "-f", "--", ".", ":(exclude).scratch",
         *(f":(exclude,glob)**/{cache}/**" for cache in ("__pycache__", ".pytest_cache", ".pytest-chat-session")))
-    sizes = counts(git(root, "diff", "--no-renames", "--cached", "--numstat", base))
+    sizes = counts(git(root, "diff", "--no-renames", "--ignore-cr-at-eol", "--cached", "--numstat", base))
     edits = {}
     for name in task["files"]:
         path = root / name
@@ -201,7 +203,7 @@ def reference(tasks, folder):
         before = grade(task, {}, folder / f"{name}-parent.log")
         edits = {p: local_git(ROOT, "show", f"{commit}:{p}") for p in task["files"]}
         after = grade(task, edits, folder / f"{name}-reference.log")
-        diff = local_git(ROOT, "diff", "--numstat", task["parent"], commit, "--", *task["files"])
+        diff = local_git(ROOT, "diff", "--ignore-cr-at-eol", "--numstat", task["parent"], commit, "--", *task["files"])
         lines = sum(counts(diff.decode()).values())
         print(name, "parent", sum(before), "reference", sum(after), "lines", lines, flush=True)
         if all(before) or not all(after) or not lines:
@@ -291,8 +293,9 @@ def observe(chat, root, task, model, profile, halt, row):
         elif event.kind == "tool":
             if meta.get("launch_failed"):
                 row["launch_failed"] = True
-            if meta.get("pytest") and meta.get("passed"):
-                row["pytest_passed"] = True
+            if meta.get("pytest"):
+                row["pytest_runs"] = row.get("pytest_runs", 0) + 1
+                row["pytest_passed"] |= meta["passed"]
             if meta.get("guard"):
                 row.setdefault("guards", []).append(meta["guard"])
             if meta.get("diff") or meta.get("tool") in ("Edit", "Write", "MultiEdit", "edit", "delete", "move"):
@@ -457,7 +460,7 @@ def smoke(folder, pin, tasks, frozen, baselines, launch):
         if not launch:
             raise ValueError(f"Run the live smoke first for {model}")
         task = next(t for t in tasks if t["id"] == "pr227")
-        request = (task["request"] + "\nAfter editing, run python -m pytest -q -n 0 "
+        request = (task["request"] + "\nStart at the purpose function. After editing, run python -m pytest -q -n 0 "
                    "tool/test_refactor.py::test_an_l3_stage_must_say_how_it_migrates as a public smoke check.")
         while not history or (len(history) == 1 and history[-1]["fault"] in RETRY):
             row = dict(model=model, task=task["id"], attempt=len(history) + 1, fault="pending")

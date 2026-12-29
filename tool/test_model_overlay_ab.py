@@ -10,7 +10,7 @@ from agent.chat_events import Event, check_result
 from eval import model_overlay_ab as ab
 
 
-MODELS = ["codex:gpt-6.2-sol", "codex:gpt-6.1-terra", "agy:gemini-4-neon-medium"]
+MODELS = ["codex:gpt-6.2-sol", "codex:gpt-6.1-terra", "agy:gemini-4-neon-high"]
 TASK = {"id": "pr1", "files": ["tool/file.py"], "request": "Fix the return value."}
 BASE = dict(parent=[False] * 5, reference=[True] * 5, lines=2)
 
@@ -19,7 +19,7 @@ def test_balanced_interleaved_native_schedule():
     tasks = tomllib.loads((ab.DATA / "tasks.toml").read_text(encoding="utf-8"))["task"]
     assert tuple(t["stratum"] for t in tasks) == ab.STRATA
     assert list(ab.MODELS.values()) == ["high", "medium", ""]
-    assert len(tasks) == 4 and [ab.SECONDS[m] for m in MODELS] == [360, 360, 480]
+    assert len(tasks) == 4 and [ab.SECONDS[m] for m in MODELS] == [360, 360, 600]
     assert list(ab.schedule(tasks)) == [
         (model, task, rep, arm) for model in MODELS for task in tasks
         for rep, arm in [(0, "A"), (0, "B"), (1, "B"), (1, "A")]]
@@ -36,6 +36,8 @@ def test_checkout_has_only_its_own_commit_and_grading_ignores_outside_edits(tmp_
     assert ab.git(tmp_path, "rev-list", "--all", "--count") == "1"
     assert not ab.git(tmp_path, "remote")
     assert not (tmp_path / ".git/objects/info/alternates").exists()
+    assert ab.changes(TASK, tmp_path, base) == ({}, 0, 0)
+    (tmp_path / "tool/file.py").write_bytes(b"value = 0\r\n")
     assert ab.changes(TASK, tmp_path, base) == ({}, 0, 0)
     (tmp_path / "tool/file.py").write_bytes(b"value = 1\n")
     (tmp_path / "extra").write_bytes(b"outside\n")
@@ -85,7 +87,7 @@ def test_trial_applies_only_source_and_scores_the_observed_completion(tmp_path, 
     row = ab.trial(TASK, MODELS[0], ab.Treatment("", ""), BASE, log)
     grade.assert_called_once_with(TASK, {"tool/file.py": b"value = 1\n"}, log)
     assert not seen[0].exists() and not row["fault"] and row["claimed"] and row["false_done"]
-    assert row["source_edit"] and row["pytest_passed"]
+    assert row["source_edit"] and row["pytest_passed"] and row["pytest_runs"] == 2
     assert row["tool_calls"] == 3 and row["redundant"] == row["outside"] == 1 and row["diff_lines"] == 3
 
 
