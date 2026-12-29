@@ -403,8 +403,17 @@ SCRIPT_LOG = "oneshot-script-{}.log"   # an episode's measuring-script output in
 # -- The screen -------------------------------------------------------------------------------------------
 
 
-def automated_pass(plan, run):
-    """Require complete, successful evidence for the committed plan before offering a verdict without a live run."""
+def automated_pass(plan, run, *, spec=None):
+    """Only an active, non-revision slice may narrow the evidence for a new owner verdict."""
+    from . import oneshot_measure_scope, oneshot_slice
+
+    active = oneshot_slice.current(spec or {})
+    episodes = oneshot_measure_scope.slice_episodes(spec, plan) if active and not active.get("revision") else None
+    return automated_episodes_pass(plan, run, episodes)
+
+
+def automated_episodes_pass(plan, run, episodes):
+    """Check all evidence for the ordered episodes, or the entire plan when no scope was supplied."""
     from . import oneshot_ear, oneshot_watch
 
     if not plan or plan.get("during") or oneshot_ear.hears(plan) or oneshot_watch.watches(plan):
@@ -414,21 +423,27 @@ def automated_pass(plan, run):
         return False
     if any(run.get(k) for k in ("owner", "manual", "partial", "clips", "episode", "violations", "error", "input_error", "code")):
         return False
-    episodes, metrics = plan.get("episodes") or [], plan.get("metrics") or []
+    metrics = plan.get("metrics") or []
+    if episodes is None:
+        episodes = sorted(plan.get("episodes") or [], key=lambda e: e.get("tier") != "replay")
+    else:
+        ids = {mid for e in episodes for mid in e["metrics"]}
+        metrics = [m for m in metrics if m["id"] in ids]
+        if {m["id"] for m in metrics} != ids:
+            return False
     if not episodes or not metrics or any(m.get("person") or m.get("cost_tier") == "owner" for m in metrics):
         return False
     if any(e.get("listen") or e.get("watch") or (e.get("evaluation") or {}).get("gate") in ("owner", "ai_owner")
            for e in episodes):
         return False
     done, rows = run.get("episodes") or [], run.get("metrics") or []
-    order = sorted(episodes, key=lambda e: e.get("tier") != "replay")
-    return ([e.get("id") for e in done] == [e["id"] for e in order]
+    return ([e.get("id") for e in done] == [e["id"] for e in episodes]
             and all(e.get("ok") is True and not e.get("error") for e in done)
             and len(rows) == len(metrics)
             and {m.get("id") for m in rows if m.get("ok") is True and not m.get("person")} == {m["id"] for m in metrics})
 
 
-def next_step(o: dict, plan=None) -> str:
+def next_step(o: dict, plan=None, *, spec=None) -> str:
     if plan and plan.get("pre_measure") and not plan["episodes"]:
         return "review"
     if ready_for_review(o):
@@ -436,7 +451,7 @@ def next_step(o: dict, plan=None) -> str:
     mode = next_mode(o)
     if mode == "owner" and not (o.get("fix") or o.get("defects_pending")):
         last = o["measures"][-1]
-        if last.get("n") != o.get("measure_restart_after") and automated_pass(plan, last):
+        if last.get("n") != o.get("measure_restart_after") and automated_pass(plan, last, spec=spec):
             return "decide"
     return mode
 
@@ -566,7 +581,7 @@ def shown(spec: dict) -> dict:
                         "stage_test": stage_summary(stage_test),
                         "pre_measure": pre_view(spec, plan, head, has),
                         "pr": o.get("pr" if o.get("active_slice") else "pr1"), "head": head,
-                        "next": next_step(o, plan), "running": running, "episode_from": exclusions.episode(o),
+                        "next": next_step(o, plan, spec=spec), "running": running, "episode_from": exclusions.episode(o),
                         "smoke_status": smoke, **evaluation_view(o, plan or {}, running)}}
 
 

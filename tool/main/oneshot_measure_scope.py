@@ -298,7 +298,11 @@ def _review_episodes(spec, plan, episodes):
     from .oneshot_kept import automated_pass
     o = spec["oneshot"]
     approved = review_approval(o, plan)
-    if not approved or not plan.get("chapters") or not automated_pass(plan, {**approved, "owner": None}):
+    if not approved or not plan.get("chapters"):
+        return episodes
+    # Validate the previous approval before applying this repair's narrower scope.
+    prior = {**spec, "oneshot": {**o, "build_repair": None}}
+    if not automated_pass(plan, {**approved, "owner": None}, spec=prior):
         return episodes
     selected = _deferred_episodes(spec)
     for path in o["build_repair"]["files"]:
@@ -392,16 +396,13 @@ def annotate_metrics(spec: dict | None, found: dict, plan: dict | None = None) -
 
 def inherited_fix_approval(spec: dict, plan: dict | None, record: dict) -> dict | None:
     """Inherit the target slice's owner approval when an automated-only measurement fix passes."""
-    from .oneshot_kept import automated_pass
+    from .oneshot_kept import automated_episodes_pass
     o = spec["oneshot"]
     if (o.get("build_repair") or {}).get("kind") == "review":
         approved = review_approval(o, plan)
         if not approved or record.get("head") != o.get("built_head") or record.get("status") != "passed" or record.get("mode") != "auto":
             return None
-        episodes = slice_episodes(spec, plan)
-        ids = {mid for e in episodes for mid in e["metrics"]}
-        scoped = {**plan, "episodes": episodes, "metrics": [m for m in plan["metrics"] if m["id"] in ids]}
-        if not automated_pass(scoped, record):
+        if not automated_episodes_pass(plan, record, slice_episodes(spec, plan)):
             return None
         return {**approved["owner"], "reused_from": {"head": approved["head"], "n": approved["n"], "reason": "review_fix_pass"}}
     fix = oneshot_slice.current(spec)

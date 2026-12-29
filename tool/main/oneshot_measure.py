@@ -705,7 +705,7 @@ def continue_review(repo, *, idle_only=False):
             spec, plan, _ = measuring(repo)
         except HTTPException:
             return
-        if next_step(o, plan) != "review" or pre_problem(spec, oneshot_spec.existing_folder(spec), plan):
+        if next_step(o, plan, spec=spec) != "review" or pre_problem(spec, oneshot_spec.existing_folder(spec), plan):
             return
         to_review(repo, o.get("measures") or [])
         oneshot_build.review_module().begin(repo)
@@ -1278,7 +1278,7 @@ def decide(repo: str, body: Decision) -> dict:
         runs = list(o.get("measures") or [])
         last = runs[-1] if runs else None
         if not last or last["head"] != o.get("built_head") or body.head != last["head"] or body.n != last["n"] \
-                or not (waiting(last) or next_step(o, plan) == "decide"):
+                or not (waiting(last) or next_step(o, plan, spec=spec) == "decide"):
             raise HTTPException(409, "판정할 실측이 없다 — 다시 불러온다")
         if body.approve and (why := approval_problem(spec, plan, last)):
             raise HTTPException(409, why)

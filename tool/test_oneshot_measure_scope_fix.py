@@ -6,14 +6,14 @@ from pathlib import Path
 
 import pytest
 
-from main import (oneshot_budget_view as budget_view, oneshot_build as build, oneshot_fix,
+from main import (oneshot_budget_view as budget_view, oneshot_build as build, oneshot_fix, oneshot_measure as measure,
                   oneshot_measure_episodes as ep_mod, oneshot_measure_scope as mscope,
                   oneshot_pins, oneshot_preflight, oneshot_review, oneshot_slice, oneshot_smoke, oneshot_spec, specs)
 from oneshot_fixtures import git, spec, write
 from test_main import no_machine_settings  # noqa: F401
 from test_oneshot_build import Turn
 from test_oneshot_fix_rescue import commit, project  # noqa: F401
-from test_oneshot_slice import slice_checkout, sliced  # noqa: F401
+from test_oneshot_slice import save_slice, slice_checkout, sliced  # noqa: F401
 
 REPO = "budget"
 
@@ -342,6 +342,103 @@ def test_add_fix_owners_does_not_contaminate_shared_or_future_files(project):  #
     assert "core/src/jvmMain/kotlin/app/MunicipalAutomation.kt" not in owners
     assert "core/src/jvmMain/kotlin/app/LibraryCatalogAndLoanService.kt" not in owners
     assert owners.get("core/src/jvmTest/kotlin/app/core/S1MunicipalRegressionTest.kt") == {"S1"}
+
+
+@pytest.fixture
+def scoped_pass():
+    plan = {"inputs": [], "clips": True, "listen": {"silent": "text"}, "watch": {"no_video": "text"},
+            "episodes": [{"id": "a", "what": "first", "minutes": 1, "metrics": ["m1", "m4"]},
+                         {"id": "b", "what": "seed", "minutes": 1, "tier": "replay", "metrics": ["m2"]},
+                         {"id": "c", "what": "future", "minutes": 1, "metrics": ["m3"]}],
+            "metrics": [{"id": f"m{i}", "requirements": [f"R{i}"], "person": False, "cost_tier": "local"}
+                        for i in range(1, 5)]}
+    run = {"n": 1, "head": "h", "mode": "auto", "status": "passed",
+           "episodes": [{"id": i, "ok": True} for i in ("b", "a")],
+           "metrics": [{"id": i, "ok": True, "person": False} for i in ("m1", "m2", "m4")]}
+    return plan, run
+
+
+def test_slice_decides_only_complete_automated_evidence(project, scoped_pass, monkeypatch):  # noqa: F811
+    plan, run = scoped_pass
+    run["head"] = project.base
+    save_slice(REPO, "S1", stage="measure", worktree=str(project.tree), built_head=project.base,
+               verify={"measure": ["R1", "R2"], "smoke": []})
+    monkeypatch.setattr(measure, "planned", lambda *a: plan)
+    monkeypatch.setattr(measure, "env_of", lambda *a: ({}, {}))
+    monkeypatch.setattr(measure, "commented", lambda *a: "")
+    reviews = []
+    monkeypatch.setattr(oneshot_review, "begin", reviews.append)
+
+    def decide(record, expected):
+        save_slice(REPO, "S1", measures=[record])
+        with oneshot_slice.at("S1"):
+            current = oneshot_spec.spec_of(REPO)
+            assert measure.next_step(current["oneshot"], plan, spec=current) == expected
+            assert measure.shown(current)["measure"]["next"] == expected
+        return project.client.post(f"/api/oneshot/spec/{REPO}/measure/decide",
+                                   json={"head": project.base, "n": 1, "approve": True})
+
+    episodes, rows = run["episodes"], run["metrics"]
+    for bad in ({"episodes": episodes[:1]}, {"episodes": episodes[::-1]}, {"metrics": rows[:2]},
+                {"episodes": [episodes[0], {**episodes[1], "error": "failed"}]}, {"clips": ["clip.wav"]},
+                {"metrics": [*rows[:2], rows[0]]},
+                {"metrics": [*rows[:2], {**rows[2], "ok": False}]},
+                {"metrics": [*rows[:2], {**rows[2], "person": True}]}):
+        assert decide({**run, **bad}, "owner").status_code == 409
+    response = decide(run, "decide")
+    assert response.status_code == 200, response.text
+    approved, = oneshot_slice.current(spec())["measures"]
+    assert approved["mode"] == "auto" and approved["owner"]["approve"] and reviews == [REPO]
+
+
+def test_slice_direct_verdict_keeps_owner_and_media_gates(scoped_pass):
+    plan, run = scoped_pass
+    state = {"built_head": "h", "measures": [run], "active_slice": "S1",
+             "slices": [{"id": "S1", "verify": {"measure": ["R1", "R2"]}}]}
+    current = {"oneshot": state}
+    assert measure.next_step(state, plan) == "owner"
+    plan["metrics"][2]["person"] = True
+    plan["episodes"][2]["evaluation"] = {"gate": "owner"}
+    assert measure.next_step(state, plan, spec=current) == "decide"
+    for change in ({"listen": {"output": "audio"}}, {"watch": {"output": "video"}}, {"watch": None}):
+        assert measure.next_step(state, {**plan, **change}, spec=current) == "owner"
+    for change in ({"watch": {"output": "video"}}, {"evaluation": {"gate": "ai_owner"}}):
+        episodes = [{**plan["episodes"][0], **change}, *plan["episodes"][1:]]
+        assert measure.next_step(state, {**plan, "episodes": episodes}, spec=current) == "owner"
+    plan["metrics"][3]["person"] = True
+    assert measure.next_step(state, plan, spec=current) == "owner"
+
+
+@pytest.mark.parametrize("active", [None, "S1"])
+def test_unsliced_and_revision_verdict_require_all_episodes(scoped_pass, active):
+    plan, run = scoped_pass
+    state = {"built_head": "h", "measures": [run], "active_slice": active,
+             "slices": [{"id": "S1", "revision": True, "verify": {"measure": ["R1", "R2"]}}]}
+    current = {"oneshot": state}
+    assert measure.next_step(state, plan, spec=current) == "owner"
+    run["episodes"].append({"id": "c", "ok": True})
+    run["metrics"].append({"id": "m3", "ok": True})
+    assert measure.next_step(state, plan, spec=current) == "decide"
+
+
+@pytest.mark.parametrize(("active", "revision"), [(None, False), ("S1", True), ("S1", False)])
+def test_review_repair_requires_approval_of_the_original_scope(scoped_pass, active, revision):
+    plan, run = scoped_pass
+    plan["chapters"] = [{"id": "seed", "episode": "b", "owns": ["seed.py"]}]
+    prior = {**run, "head": "old", "owner": {"approve": True}}
+    if not active or revision:
+        prior["episodes"] = [*run["episodes"], {"id": "c", "ok": True}]
+        prior["metrics"] = [*run["metrics"], {"id": "m3", "ok": True}]
+    repair = {**run, "n": 2, "episodes": [run["episodes"][0]], "metrics": [run["metrics"][1]]}
+    state = {"built_head": "h", "measures": [prior, repair], "active_slice": active,
+             "slices": [{"id": "S1", "revision": revision, "verify": {"measure": ["R1", "R2"]}}],
+             "build_repair": {"kind": "review", "head": "h", "approved_head": "old", "files": ["seed.py"]}}
+    current = {"oneshot": state}
+    assert mscope.inherited_fix_approval(current, plan, repair)["reused_from"]["head"] == "old"
+    if not active or revision:
+        assert measure.next_step(state, plan, spec=current) == "owner"
+    prior.update(episodes=repair["episodes"], metrics=repair["metrics"])
+    assert not mscope.inherited_fix_approval(current, plan, repair)
 
 
 def test_slice_scoped_episodes_informational_metrics_and_calls_first_attribution(project):  # noqa: F811
