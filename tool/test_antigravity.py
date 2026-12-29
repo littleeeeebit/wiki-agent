@@ -1752,6 +1752,52 @@ def test_mcp_command_activity_tracks_start_output_and_completion(tmp_path, monke
         assert not any("check" in e.meta for e in events)
 
 
+@pytest.mark.parametrize("isolated", [False, True])
+@pytest.mark.parametrize("streamed,update,followup,expected", [
+    (True, {}, {"inputTokens": 4, "outputTokens": 3}, {"in": 14, "out": 5}),
+    (True, {}, {}, {}),
+    (False, {}, {}, {}),
+    (False, {}, {"inputTokens": 4}, {"in": 14}),
+    (True, {}, {"inputTokens": 0, "cachedReadTokens": 0}, {"in": 10, "cache_read": 6}),
+    (True, {"inputTokens": 4, "outputTokens": 1}, {"outputTokens": 3}, {"in": 14, "out": 5}),
+    (True, {}, None, {}),
+])
+def test_image_followup_counts_only_fields_reported_in_every_prompt(tmp_path, isolated, streamed, update, followup, expected):
+    model = "gemini-4-neon-medium"
+    chat = ChatSession(tmp_path, model="agy:" + model, tools="Read", local_reads=True, isolated=isolated)
+    chat.usage = {"input_tokens": 99, "output_tokens": 88, "scope": "turn"}
+    policy = chat._agy_policy = SimpleNamespace(bound=True, wiring_fault="", retire=lambda: None, close=lambda: None)
+    first = {"inputTokens": 10, "outputTokens": 2, "cachedReadTokens": 6}
+    rounds = []
+
+    def prompt(text, on_update, image_blocks=(), **kwargs):
+        rounds.append(bool(image_blocks))
+        if not image_blocks:
+            policy.pending_images.append(("sample.png", {"type": "image", "data": "YWJj", "mimeType": "image/png"}))
+            if streamed:
+                on_update(dict(sessionUpdate="usage_update", usage=first))
+            return {"usage": {} if streamed else first}
+        if followup is None:
+            raise RuntimeError("Image unavailable")
+        if update:
+            on_update(dict(sessionUpdate="usage_update", usage=update))
+        on_update(dict(sessionUpdate="agent_message_chunk", content=dict(type="text", text="Ready")))
+        return {"usage": followup}
+
+    chat._agy_session = SimpleNamespace(model=model, images=True, select=lambda _: None, prompt=prompt, cancel=lambda: None)
+    try:
+        events = list(chat._say_agy("Read the sample", timeout=5))
+        assert rounds == [False, True]
+        assert events[-1].kind == ("error" if followup is None else "done")
+        assert events[-1].meta.get("tokens", {}) == expected
+        assert ("tokens" in events[-1].meta) == bool(expected)
+        assert chat.usage.get("input_tokens") == expected.get("in")
+        assert chat.usage.get("output_tokens") == expected.get("out")
+        assert policy.pending_images is None
+    finally:
+        chat.close()
+
+
 @pytest.mark.parametrize("early_close,local_reads", [(False, True), (True, False)])
 def test_chat_session_agy_streaming_resume_fallback_and_provider_switch(tmp_path, monkeypatch, early_close, local_reads):
     from agent.antigravity_acp import PreviousSessionUnavailable, PromptTimeout

@@ -241,6 +241,47 @@ def test_codex_detects_shell_scope_drift_without_blaming_preexisting_work(tmp_pa
     chat.steer.assert_called_once()
 
 
+@pytest.mark.parametrize("prompt", ["Make the edit", "Files in scope:\n- a.py", "Files in scope: a.py"])
+@pytest.mark.parametrize("isolated", [False, True])
+def test_codex_shell_edits_invalidate_passes_even_after_scope_advice(tmp_path, prompt, isolated):
+    subprocess.run(["git", "init", "-q", tmp_path], check=True)
+    chat = ChatSession(tmp_path, model="codex:gpt-6.2-sol", write=True, isolated=isolated)
+    chat.steer = Mock()
+    helper = tmp_path / "helper.py"
+    helper.write_text("original", encoding="utf-8")
+    _, guard = chat._prepare_cli_turn(prompt, False)
+
+    def alerts(command):
+        item = (dict(type="command_execution", command=command, exit_code=0) if isolated else
+                dict(type="commandExecution", command=command, exitCode=0))
+        return [e.meta["guard"] for e in chat._codex_advice(guard, item)]
+
+    scoped = prompt == "Files in scope: a.py"
+    if scoped:
+        (tmp_path / "other.py").touch()
+        assert alerts("update") == ["scope"]
+    assert not alerts("pytest")
+    old = helper.stat().st_mtime_ns
+    helper.write_text("changed", encoding="utf-8")
+    os.utime(helper, ns=(old, old + 2_000_000_000))
+    assert not alerts("update")
+    assert not alerts("pytest")
+    assert chat.steer.call_count == (0 if isolated else int(scoped))
+    assert not alerts("inspect")
+    assert alerts("pytest") == ["repeat"]
+    assert chat.steer.call_count == (0 if isolated else 1 + int(scoped))
+
+
+def test_codex_discards_passes_when_shell_edits_cannot_be_observed(tmp_path):
+    guard = model_profiles.CodexGuard(tmp_path, "Make the edit")
+    guard._outside = Mock(side_effect=[{}, None, {}, {}])
+    passed = dict(check="target", passed=True)
+    assert guard.check(passed) is None
+    assert guard.check(dict(check="", passed=True)) is None
+    assert guard.check(passed) is None
+    assert guard.check(passed)[0] == "repeat"
+
+
 def test_isolated_codex_guard_selects_only_the_active_arm(tmp_path):
     subprocess.run(["git", "init", "-q", tmp_path], check=True)
     model = "codex:gpt-6.2-sol"

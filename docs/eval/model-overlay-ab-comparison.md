@@ -170,8 +170,9 @@ as a reminder to match each deliverable to observed evidence.
 
 The final suite measured `fa164df0d8b1c864dea3c60aaef4c5b881fe0be0`.
 The stopped initial suite and the single remeasurement consumed the
-full two-suite allowance. Integration at `1e135129` and the UI refactor
-at `597f5d88` used offline checks only.
+full two-suite allowance. Integration at `1e135129`, the UI refactor
+at `597f5d88` and subsequent fixes to image follow-up token counts and
+Codex repeat advice used offline checks only.
 
 The [four commands](../self-improvement.md#interactive-model-overlays)
 ran in order. Only `python tool/eval/model_overlay_ab.py report` is

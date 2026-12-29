@@ -88,7 +88,7 @@ class CodexGuard:
         self.warned = set()
 
     def _outside(self):
-        """Compare with the pre-turn worktree, including files already dirty when it opened."""
+        """Snapshot dirty paths outside the file list, or all dirty paths for an unscoped turn."""
         try:
             raw = subprocess.check_output(
                 ["git", "--no-optional-locks", "-c", "core.fsmonitor=false", "status", "--porcelain=v1", "-z",
@@ -117,12 +117,20 @@ class CodexGuard:
                           "your own scope drift and preserve all pre-existing work.")
 
     def check(self, meta):
-        if self.outside is not None and "scope" not in self.warned:
-            current = self._outside()
-            if current is not None and current != self.outside:
-                self.passed.clear()
-                return self._drift()
         key = meta["check"]
+        watch_scope = self.paths and "scope" not in self.warned
+        if not watch_scope and ("repeat" in self.warned or not (key or self.passed)):
+            return
+        outside = self._outside()
+        if outside is None:
+            self.passed.clear()
+            return
+        changed = self.outside is not None and outside != self.outside
+        self.outside = outside
+        if changed:
+            self.passed.clear()
+            if watch_scope:
+                return self._drift()
         if key and meta["passed"]:
             current = stamps(self.paths)
             previous = self.passed.get(key)

@@ -206,11 +206,12 @@ Write checks use the active profile ID, including the frozen ID in the
 comparison. An empty treatment turns both off. GPT-6 sessions use explicit
 `Files in scope` lists for a file budget. They flag out-of-scope edits
 and repeated identical passing checks without an intervening edit, once
-per kind per turn. Native patches identify the paths directly. After a
-shell command, a scoped turn compares Git's dirty paths and their file
-timestamps with the snapshot from turn start. Unchanged pre-existing
-work does not trigger advice. A failed status read leaves native patch
-checks in place. The app server can steer the running model. Isolated
+per kind per turn. Native patches identify the paths directly. Scoped
+turns snapshot Git's dirty paths and timestamps at turn start so unchanged
+pre-existing work does not trigger advice. Shell edits invalidate earlier
+passes even without a file list or after a scope warning. If Git status
+fails, the guard forgets earlier passes and still checks native patches.
+The app server can steer the running model. Isolated
 `exec` accepts input only at launch, so it gets the budget up front and
 records subsequent advisories. Neither path changes tool permissions.
 
@@ -220,8 +221,9 @@ files. Managed commands record passing checks against the current file
 timestamps. After a verified edit, a prose summary citing the evidence
 can close the turn. A partial numbered response, stale check or missing
 edit at completion can trigger one continuation on the same ACP session
-within the original evaluation deadline. Counts from both replies
-contribute to the turn. Explicit blockers and cancellation suppress the
+within the original evaluation deadline. Across image follow-ups and
+checklist continuations, a token total is known only if every prompt
+reported that field. Explicit blockers and cancellation suppress the
 continuation. The check state stays local to the turn.
 
 ## Reasoning tiers and leaf turns
