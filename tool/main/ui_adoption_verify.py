@@ -16,7 +16,7 @@ from common import paths as app_paths
 from . import chat_attachments, oneshot_screens, specs, ui_actions, ui_adopt, ui_capture, ui_consistency, ui_improve, ui_page_audit, verification
 
 PROBE_SIZE = (360, 90)
-REPORT_VERSION = 3  # Recheck rendered command proportions and type on approved routes.
+REPORT_VERSION = 4  # Earlier walks could change the shared server data between views.
 
 # Walk common disclosure controls, including unannotated openers. Avoid submitting forms
 # and leaving the isolated application. Rediscover controls after each transition.
@@ -200,12 +200,26 @@ def walk(page, load, halt, folder, stem, findings, images):
     clicks, reached = [], set()
     check(halt)
     controls = page.evaluate(CONTROLS, SELECTOR)
+    probing = blocked = False
+
+    def protect_data(route):
+        nonlocal blocked
+        method = route.request.method
+        if not probing or method in ("GET", "HEAD", "OPTIONS"):
+            return route.fallback()
+        blocked = True
+        findings.append(f"Blocked {method} during automatic click: {label}. Inspect the handler manually.")
+        return route.abort("blockedbyclient")
+
+    # Page-level mocks take precedence. This context belongs to one view and closes after the walk.
+    page.context.route("**/*", protect_data)
     for index, control in enumerate(controls[:10]):
         check(halt)
         label = ui_capture.diagnostic(control["label"])
         pending = False
         try:
             if index:
+                probing = False
                 load()
                 if control not in page.evaluate(CONTROLS, SELECTOR):
                     findings.append(f"Control changed on reload: {label}")
@@ -214,11 +228,14 @@ def walk(page, load, halt, folder, stem, findings, images):
                 check(halt)
                 label = ui_capture.diagnostic(control["label"])
                 before = page.evaluate(STATE)
+                probing, blocked = True, False
                 page.locator(SELECTOR).nth(control["index"]).click(timeout=1500)
                 pending = True
                 page.wait_for_timeout(250)
                 check(halt)
                 page.wait_for_load_state("domcontentloaded", timeout=5000)
+                if blocked:
+                    break
                 shot = f"{stem}-click-{len(clicks)+1}.png"
                 images[shot] = _screenshot(page, folder / shot, halt)
                 pending = False
