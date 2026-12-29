@@ -86,7 +86,9 @@ the restricted process can reopen its own pytest fixtures.
 
 The evaluator checks Git history and paths again after the turn. The grader
 copies only in-scope source edits to a clean parent and runs private pytest
-probes. Pytest caches and temporary test repositories do not count as edits.
+probes. Diff counts exclude `.scratch/`, `__pycache__/`, `.pytest_cache/`
+and `.pytest-chat-session/`. Test output under other names can still
+increase diff size and out-of-scope counts.
 
 The evaluator owns its lock, retry limit, scoring and resumable ledger
 under `eval/model-overlays/results/guarded/`. Each scheduled slot has its
@@ -201,18 +203,25 @@ An effort change within the same provider and profile can resume the thread.
 
 Write checks use the active profile ID, including the frozen ID in the
 comparison. An empty treatment turns both off. GPT-6 sessions use explicit
-`Files in scope` lists for a file budget. They flag an out-of-scope patch
-or a repeated identical passing check without an intervening edit, once
-per kind per turn. The app server can steer the running model. Isolated
+`Files in scope` lists for a file budget. They flag out-of-scope edits
+and repeated identical passing checks without an intervening edit, once
+per kind per turn. Native patches identify the paths directly. After a
+shell command, a scoped turn compares Git's dirty paths and their file
+timestamps with the snapshot from turn start. Unchanged pre-existing
+work does not trigger advice. A failed status read leaves native patch
+checks in place. The app server can steer the running model. Isolated
 `exec` accepts input only at launch, so it gets the budget up front and
 records subsequent advisories. Neither path changes tool permissions.
 
 Gemini Deep and Helium write turns compare the numbered checklist with
 evidence in the closing reply and check for changes to explicitly scoped
-files. A completion claim with gaps can trigger one continuation on the
-same ACP session within the original deadline. Counts from both replies
-contribute to the turn. Questions, explicit blockers and cancellation
-do not trigger that continuation.
+files. Managed commands record passing checks against the current file
+timestamps. After a verified edit, a prose summary citing the evidence
+can close the turn. A partial numbered response, stale check or missing
+edit at completion can trigger one continuation on the same ACP session
+within the original evaluation deadline. Counts from both replies
+contribute to the turn. Explicit blockers and cancellation suppress the
+continuation. The check state stays local to the turn.
 
 ## Reasoning tiers and leaf turns
 

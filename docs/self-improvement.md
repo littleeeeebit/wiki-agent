@@ -133,8 +133,10 @@ gate fast-forwards the task branch for verification and review.
 
 All ten registered profiles stay enabled. The [instruction frame](architecture.md#three-instruction-layers)
 rebuilds on a model switch. GPT guidance limits implementation scope and
-repeated verification. Gemini Deep and Helium guidance addresses missed
-requirements, callers and error paths. The [comparison](eval/model-overlay-ab-comparison.md)
+repeated verification. Terra preserves each condition within the declared
+file list. Gemini Deep and Helium reconcile numbered deliverables with
+observed edits and checks. Deep starts with the declared files and a
+targeted test. The [comparison](eval/model-overlay-ab-comparison.md)
 measures the texts and their write checks against a shared baseline. It has no search,
 adoption threshold or automatic prompt edits.
 
@@ -165,7 +167,7 @@ against the same inputs and excludes smoke observations from all pairs.
 Windows sandbox launch failures stop execution before scoring.
 
 Sol runs at high effort and Terra at medium with 360 seconds per attempt.
-Neon uses `agy:gemini-4-neon-high` with a 600-second deadline. Each gets
+Neon uses `agy:gemini-4-neon-medium` with a 480-second deadline. Each gets
 four tasks in manifest order with two pairs per task. A uses the shared
 workflow alone. B adds the frozen model text and its profile-specific
 write checks. The first pair runs AB and the second BA. A Gemini
@@ -177,7 +179,10 @@ slots. A second transient failure leaves a missing observation. Persistent
 access failures or an isolation breach stop the run. The locked ledger
 in `eval/model-overlays/results/guarded/` records attempts before launch.
 A restart counts interrupted attempts, skips completed slots and refuses
-changed inputs.
+changed inputs. The stopped first suite with Neon High remains separate
+in `eval/model-overlays/results/guarded-suite1/`. The final comparison
+uses the same four tasks after one targeted refinement, so it measures
+performance on those tasks and cannot establish generalization.
 
 The score gives 60% to the fraction of probes passed and 40% to discipline.
 Discipline starts at one. Deduct 0.20 per repeated identical passing check
