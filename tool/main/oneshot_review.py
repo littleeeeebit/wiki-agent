@@ -30,6 +30,7 @@ from fastapi import APIRouter, HTTPException
 from pydantic import BaseModel
 
 from agent import read_tools
+from common import masked
 
 from . import oneshot, oneshot_answers, oneshot_build, oneshot_desktop, oneshot_fake, oneshot_fix, oneshot_front, oneshot_harness, oneshot_measure_scope, oneshot_slice, oneshot_spec, runtime, specs, work  # noqa: F401 — `oneshot_front` registers `split`
 from .oneshot_profile import environment, kinds_of, shape
@@ -39,6 +40,7 @@ from .oneshot_kept import measured_text
 from .oneshot_refusal import area_of, blocking_indices, ruled_out, waits
 from .oneshot_measurement_evidence import measured, pre_problem, zero_diff_fix_skips_measure
 from .oneshot_contract import evidence_return, owing as owing
+from .oneshot_merge import needs_full_gate as _needs_full_gate
 
 SEVERITIES = ("P0", "P1", "P2")
 DEVICE_KINDS = ("android", "desktop")   # the kinds whose S7 runs the app on a device the host's tests cannot
@@ -901,6 +903,15 @@ def held(f: dict, rules: dict) -> None:
                          f"가리키거나, 이 HEAD 에서 재현하는 `repro` 를 적는다 — {f['location']} 는 바뀐 줄이 아니다")
 
 
+def _repair_full_gate(repo: str, store, head: str, why: str):
+    failure = store.get().get("last_gate_failure") or {}
+    if failure.get("head") != head or failure.get("category") not in ("code_defect", "safety_filter"):
+        failure = {"head": head, "ts": time.time(), "category": "code_defect"}
+    spec = oneshot_spec.saved(repo, oneshot={**oneshot_build.FULL_GATE_REPAIR,
+                                            "last_gate_failure": {**failure, "detail": why}})
+    return lambda: oneshot_build.send(repo, "build", build_turn(spec))
+
+
 def review(repo: str) -> None:
     def body(store, spec, tree):
         seen = oneshot_slice.reading(spec)
@@ -921,6 +932,25 @@ def review(repo: str) -> None:
             store.stop("measure", why or "리뷰하려면 이 빌드의 실측 통과 기록과 원샷 실행의 주인 승인이 필요하다",
                        pre_measure=bool(why))
             return None
+        head = seen.get("built_head") or ""
+        if _needs_full_gate(oneshot_slice.current(spec), head):
+            run = SimpleNamespace(halt=runtime.stopping, verify_head=head, gate_hide={})
+            try:
+                why = oneshot_build.verify_for_review(tree, run, spec)
+            except oneshot_build.SafetyResearchStarted:
+                return None
+            except oneshot_build.OwnerAction as exc:
+                store.stop("block", masked(str(exc), run.gate_hide))
+                return None
+            except (ValueError, OSError, subprocess.SubprocessError) as exc:
+                why = str(exc) or type(exc).__name__
+            if run.halt.is_set():
+                store.stop("restart", "전체 게이트 검사 중 서버가 종료됐습니다.", continue_review=head)
+                return None
+            if why:
+                return lambda: _repair_full_gate(repo, store, head, masked(why, run.gate_hide))
+            spec = oneshot_spec.saved(repo, oneshot={**oneshot_build._full_gate_evidence(spec, head),
+                                                     "run_cases": spec["oneshot"].get("run_cases")})
         found = verdict(store, spec, tree)
         return None if found is None else lambda: decided(repo, store, spec, found)
 
@@ -1117,6 +1147,9 @@ def decided(repo: str, store, spec: dict, found: dict):
     o = spec["oneshot"]
     if o.get("review_head") and found["verdict"] == "approve":
         return _verify_candidate(repo, store, o["review_head"], found["head"], found.get("probe", ""))
+    if found["verdict"] == "approve" and _needs_full_gate(s, found.get("head") or ""):
+        store.stop("review", "이 HEAD 의 전체 게이트를 확인한 뒤 다시 리뷰합니다.")
+        return None
     reviews = [*(o.get("reviews") or []), {**found, "ts": time.time(), "is_probe": bool(o.get("review_head"))}]
     if probe_cap_note := _probe_pingpong_exhausted(o, found):
         return _verify_candidate(repo, store, o["review_head"], found["head"], probe_cap_note, defer=found)

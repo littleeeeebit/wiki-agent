@@ -321,7 +321,7 @@ def record(spec, repo_path, main, target, source, evidence, locations, paused_he
                worktree=str(worktree_home(repo_path) / branch), base=main, slice_base=main,
                tests_head=main, stage="build", working="cut", status="active",
                implicated_by={"worker": source, "locations": locations, "text": evidence},
-               gate={"command": target["gate"]["command"], "passed": False})
+               gate={"command": oneshot_slice.gate_command(target["gate"]), "passed": False})
     for key in ("contract", "cases", "runner", "review_cases", "runner_config", "runner_root",
                 "after_measure_runner", "case_runner", "tests"):
         if key in target:
@@ -559,6 +559,8 @@ def _resume_repair(paused, before, now):
     if pending := paused.get("pending_review_findings"):
         return "review", pending
     reason = paused.get("fix")
+    if reason == "full_gate":
+        return reason, None
     if reason == "review":
         last = next((r for r in reversed(paused.get("reviews") or []) if r.get("verdict") == "refuse"), None)
         if last and before == last.get("head"):
@@ -616,4 +618,4 @@ def integrate(sh, repo_path, paused, fix):
             "working": None if stop else stage, "stopped": stop, "review": None, "review_head": None,
             "smoke": None, "regression": None,
             "fix": keep_fix, "pending_review_findings": pending, "episode_from": None,
-            "gate": (paused.get("gate") or {}).get("command", "")}
+            "gate": oneshot_slice.gate_command(paused.get("gate"))}

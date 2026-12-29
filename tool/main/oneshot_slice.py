@@ -37,7 +37,7 @@ SLICE_FIELDS = frozenset({
     "rrsi", "review_prep", "review_runner", "review_cases", "review_head", "review_upgrade", "after_measure_runner", "case_runner",
     "stage", "working", "stopped", "inflight", "attempts", "attempts_seen", "escalated", "owner_note", "owner_watch", "turn_head", "sent_refusal",
     "last_diagnosis", "last_gate_failure", "last_defect_brief", "safety_mitigation", "auto_research", "dev_ui", "last_build_retry", "defects_pending", "tests_head", "built_head", "contract", "cases", "runner", "runner_root", "runner_config",
-    "gate", "smoke", "regression", "verify", "reviews", "review", "answers", "rulings", "conflicts", "arbiter_rounds", "refused", "replacing",
+    "gate", "full_gate_head", "smoke", "regression", "verify", "reviews", "review", "answers", "rulings", "conflicts", "arbiter_rounds", "refused", "replacing",
     "replaced", "later", "owed", "fix", "run_cases", "pre_measures", "measures", "stage_tests", "cut_measures", "dev_ui_repair",
     "measure", "measure_fails", "measure_fails_seen", "plan_commit", "build_repair", "best_measured",
     "measure_restart_after", "episode_from", "evidence_return", "fixture_from", "fixture_work", "retell_to", "defect", "review_key",
@@ -101,13 +101,18 @@ def build_done(spec: dict, gate: str, assigned: set[str] | None = None) -> list[
                     if r.get("postconditions") and (assigned is None or r["id"] in assigned))]
 
 
+def gate_command(gate: dict | str | None) -> str:
+    """Keep the complete pinned command, including any steps after the runner, across a fast pass."""
+    if isinstance(gate, dict):
+        return gate.get("full_command") or gate.get("command", "")
+    return gate or ""
+
+
 def report_items(spec: dict, row: dict) -> list[str] | None:
     """None outside a slice build; an incomplete assignment cannot fall back to the product report."""
     if turn_stage(row) != "build" and not (turn_stage(row) == "tests" and row.get("revision")):
         return None
-    gate = row.get("gate")
-    if isinstance(gate, dict):
-        gate = gate.get("command")
+    gate = gate_command(row.get("gate"))
     assigned = set(row.get("requirements") or [])
     if not gate or not assigned or assigned - {r["id"] for r in spec.get("requirements") or []}:
         return []
@@ -253,8 +258,7 @@ def view(spec: dict, sid: str) -> dict:
         out["measures"] = [s["measure"]]
     else:
         out["measures"] = []
-    gate = s.get("gate")
-    out["gate"] = gate.get("command", "") if isinstance(gate, dict) else (gate or "")
+    out["gate"] = gate_command(s.get("gate"))
     if s.get("worktree"):
         out["worktree"] = s["worktree"]
     return out
@@ -318,6 +322,7 @@ def apply(o: dict, sid: str, mine: dict, rest: dict) -> dict:
                 s["head"] = mine["built_head"]
             if "gate" in mine and isinstance(mine["gate"], str):
                 s["gate"] = {"command": mine["gate"], "head": "", "passed": False}
+                s.pop("full_gate_head", None)
             if isinstance(mine.get("measures"), list) and mine["measures"]:
                 s["measure"] = mine["measures"][-1]
             _status(s, mine)
@@ -425,8 +430,7 @@ def merged_runner(spec: dict) -> dict | None:
     """Use the commands and configuration validated together on the latest landed suite."""
     parts = sorted(reversed(merged_parts(spec)), key=lambda m: float((m.get("merge") or {}).get("at") or 0), reverse=True)
     for latest in parts:
-        gate = latest.get("gate")
-        command = gate.get("command") if isinstance(gate, dict) else gate
+        command = gate_command(latest.get("gate"))
         if latest.get("runner") and command:
             return {"runner": latest["runner"], "gate": command, "runner_root": latest.get("runner_root") or "",
                     "after_measure_runner": latest.get("after_measure_runner") or latest.get("case_runner") or "",

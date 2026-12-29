@@ -59,6 +59,7 @@ from .query import ROOT, _lock as work_lock, hold
 
 MAX_ATTEMPTS = 3
 TRANSIENT_RETRY_WAIT = 5.0
+FULL_GATE_REPAIR = {"stage": "build", "working": "build", "fix": "full_gate", "attempts": 0, "review_head": None}
 # A stage whose turn may write the worktree's adapter, only while it runs, by whether its spec's turn may.
 GRANTS: dict[str, Callable[[dict], bool]] = {}
 # A stage's turn another module checks while its condition on the spec holds: `(applies, check)`.
@@ -570,7 +571,7 @@ def _repair_turn(o, stage, text, verify_head):
 
     # A refusal can request another turn without charging an attempt (e.g. a missing commit).
     return (stage in ("tests", "build") and not verify_head
-            and (isinstance(text, Composed) or o.get("fix") in ("measure", "review", "plan", "moved")
+            and (isinstance(text, Composed) or o.get("fix") in ("measure", "review", "plan", "moved", "full_gate")
                  or bool(o.get("attempts") or o.get("fake_fix") or o.get("review_prep"))))
 
 
@@ -1152,6 +1153,11 @@ def build_text(spec: dict) -> str:
                  "to exercise the accepted outcomes in the development workbench belong to this build. "
                  "Implement those now, leaving only unrelated release UI work for later:\n"
                  + "\n".join(f"- {f['location']} {f['what']}" for f in o["later"]))
+    if o.get("fix") == "full_gate":
+        failure = o.get("last_gate_failure") or {}
+        text += ("\n\nThe full gate failed before final review. Fix the cause, run focused checks and commit the repair. "
+                 "The server will run the full gate on the repaired commit before measuring again.\n"
+                 + (failure.get("detail") or failure.get("matched") or ""))
     if o.get("fix") == "review":
         text += ("\n\nFor this review repair use focused local checks of the changed behaviour. "
                  "Describe what you actually checked in done-report. Do not launch the full suite or start measurement. ")
@@ -1230,7 +1236,9 @@ def resume(repo: str, *, maintenance: str = "", automatic: bool = False) -> None
     if turn_stage(oneshot_spec.spec_of(repo)["oneshot"]) in ("build-front", "pr") and not screen_sync(repo):
         return
     o_now = oneshot_spec.spec_of(repo)["oneshot"]
-    clear: dict = {"attempts": 0, "owner_watch": None, "last_gate_failure": None}
+    clear: dict = {"attempts": 0, "owner_watch": None}
+    if o_now.get("fix") != "full_gate" or not (o_now.get("last_gate_failure") or {}).get("detail"):
+        clear["last_gate_failure"] = None
     if (o_now.get("safety_mitigation") or {}).get("status") == "exhausted":
         clear["safety_mitigation"] = None
     spec = oneshot_spec.spec_of(repo) if automatic else oneshot_spec.saved(repo, oneshot=clear)
@@ -1889,7 +1897,7 @@ def _refuse_and_retry(repo: str, run, spec: dict, stage: str, why, stop: str, no
     attempts = count["attempts"]   # a reason new since the count started is progress, counted from 1 again
     if getattr(run, "verify_head", "") and not run.halt.is_set() and not _plan_candidate(was):
         count.update(fix=None, review_head=None)
-    if stage == "build" and was.get("fix") in ("review", "measure") and not is_protocol and not run.halt.is_set():
+    if stage == "build" and was.get("fix") in ("review", "measure", "full_gate") and not is_protocol and not run.halt.is_set():
         count["stalled_cycles"] = was.get("stalled_cycles", 0) + 1
     store.put(**count)   # `working` stays until the turn goes: a restart in between is recovered
     stop_reason = "fix-merge" if was.get("fix_merge") else stop
@@ -2602,7 +2610,9 @@ def _handle_safety_filter(path: Path, run, spec: dict, verdict: dict, final: str
             "status": "researching", "fingerprint": fp, "failed_tests": record["failed_tests"],
             "research_done": False, "candidates": [], "tried": [],
         }
-        oneshot_spec.saved(repo, oneshot={"safety_mitigation": mitigation, "last_gate_failure": record})
+        # Research resumes directly into a build, including when the gate ran in the review worker.
+        repair = FULL_GATE_REPAIR if o.get("stage") == "review" else {}
+        oneshot_spec.saved(repo, oneshot={**repair, "safety_mitigation": mitigation, "last_gate_failure": record})
         if oneshot_escalate.research_safety(repo, store, "build", why, analysis):
             raise SafetyResearchStarted()
         mitigation.update(status="mitigating", research_done=True,
@@ -2660,7 +2670,7 @@ def _run_build_gate(path: Path, run, spec: dict, gate: str, plan: dict, final: s
     o = spec["oneshot"]
     cur_head = head(path)
     prev = o.get("last_gate_failure") or {}
-    if prev and prev.get("head") == cur_head and o.get("turn_head") == cur_head:
+    if o.get("stage") != "review" and prev and prev.get("head") == cur_head and o.get("turn_head") == cur_head:
         raise OwnerAction(oneshot_gate_failure.format_unreproducible_stop(prev))
     gate_env = build_gate_env(spec, plan)
     _, withheld_calls = oneshot_needs.slice_excluded_secrets(spec, plan)
@@ -2697,16 +2707,32 @@ def _budget_redesign_update(o: dict) -> dict:
     return {}
 
 
-def _build_save_extra(spec: dict, o: dict, verdict: dict, plan: dict) -> dict:
-    if not oneshot_slice.current(spec):
-        return _budget_redesign_update(o)
+def _full_gate_evidence(spec: dict, candidate: str) -> dict:
+    o = spec["oneshot"]
     return {
-        **_budget_redesign_update(o),
-        "gate": {"command": o.get("gate"), "head": verdict["head"], "passed": True, "at": time.time(),
+        "full_gate_head": candidate,
+        "gate": {"command": o["gate"], "head": candidate, "passed": True, "tier": "full", "at": time.time(),
                  "cases": len(o.get("cases") or [])},
-        "smoke": {"head": verdict["head"], "at": time.time(),
+        "regression": {"head": candidate, "ok": True, "cases": len(oneshot_pins.regression(spec))},
+    }
+
+
+def _build_save_extra(spec: dict, o: dict, verdict: dict, plan: dict, quick: str = "") -> dict:
+    candidate = verdict["head"]
+    if not oneshot_slice.current(spec):
+        return {**_budget_redesign_update(o), "full_gate_head": candidate}
+    if quick:
+        evidence = {
+            "gate": {"command": quick, "full_command": o["gate"], "head": candidate, "passed": True,
+                     "tier": "fast", "at": time.time(), "cases": len(verdict["gate_cases"])},
+            "full_gate_head": None, "regression": None,
+        }
+    else:
+        evidence = _full_gate_evidence(spec, candidate)
+    return {
+        **_budget_redesign_update(o), **evidence,
+        "smoke": {"head": candidate, "at": time.time(),
                   "stages": [st["id"] for st in (plan.get("smoke") or {}).get("stages") or []]},
-        "regression": {"head": verdict["head"], "ok": True, "cases": len(oneshot_pins.regression(spec))},
     }
 
 
@@ -2804,6 +2830,42 @@ def _build_repair(path, o, candidate):
     return result
 
 
+def _checked_full_gate(path: Path, run, spec: dict, gate: str, plan: dict, final: str,
+                       review_pins: list, answers: list) -> tuple[dict, str]:
+    from . import oneshot_answers as sent
+
+    verdict, gate_env, withheld_calls, why = _run_build_gate(path, run, spec, gate, plan, final, again_cls=sent.Again)
+    if why:
+        return {}, why
+    if (expected := getattr(run, "verify_head", "")) and verdict["head"] != expected:
+        return {}, "전체 게이트가 검증 대상과 다른 HEAD에서 실행됐습니다."
+
+    def check_cases(found):
+        # Review cases must pass exactly once, even if a full-only case could be deferred or excluded.
+        if review_pins and (problem := green(review_pins, found)):
+            return problem
+        return sent.ran(found, answers, spec["oneshot"], path)
+
+    return verdict, held(path, run, spec, verdict, check_cases,
+                         env_override=gate_env, skipped_calls=withheld_calls)
+
+
+def verify_for_review(path: Path, run, spec: dict) -> str:
+    """Verify the measured commit without re-entering the build, smoke or publication stages."""
+    from . import oneshot_measure
+
+    o = spec["oneshot"]
+    gate = run_as(o["gate"], o, path)
+    record = oneshot_slice.field(spec, "gate")
+    if not gate or (isinstance(record, dict) and record.get("tier") == "fast" and not _matches_runner(gate, spec, path)):
+        return "고정한 전체 게이트 명령을 확인할 수 없습니다."
+    plan = oneshot_measure.planned(path, spec, run.verify_head)
+    review_pins = (o.get("review_cases") or []) + review_regression(spec)
+    if (review_pins or o.get("review_runner")) and (why := selector_problem(spec, None, pinned=o["cases"])):
+        return why
+    return _checked_full_gate(path, run, spec, gate, plan, "", review_pins, [])[1]
+
+
 def built(path: Path, run, spec: dict, final: str) -> str:
     """A done-report meeting every item, the contract tests unchanged, the gate green on a clean HEAD, and
     every node id pinned at the tests commit passing: then the run moves to the backend review."""
@@ -2846,11 +2908,13 @@ def built(path: Path, run, spec: dict, final: str) -> str:
     # Static probes remain useful for slices without real episodes.
     preview = getattr(run, "experiment", None) or (o.get("fix") == "review" and o.get("review_runner"))
     measure_first = oneshot_harness.measure_first_enabled(spec, plan)
-    if preview and not verify and not answers and not diagnostic.required(spec) and not measure_first:
+    diagnostic_required = diagnostic.required(spec)
+    can_defer = not verify and not answers and o.get("fix") != "full_gate" and not diagnostic_required
+    if preview and can_defer and not measure_first:
         return _review_build(path, run, spec, plan, diagnosis, sent)
     review_pins = []
-    if measure_first and o.get("review_runner") and not diagnostic.required(spec) and _matches_runner(gate, spec, path):
-        # Validate the selector here. The full gate below must prove every review pin.
+    fast_gate = False
+    if measure_first and o.get("review_runner") and not diagnostic_required and _matches_runner(gate, spec, path):
         quick = _runner_command(o, "review_runner")
         if quick == o["runner"]:
             return ProtocolWhy("review_command는 전체 명령과 분리한다")
@@ -2858,26 +2922,25 @@ def built(path: Path, run, spec: dict, final: str) -> str:
         if why := selector_problem(spec, None, pinned=o["cases"]):
             return why
         review_pins = (o.get("review_cases") or []) + review_regression(spec)
+        # Legacy unsliced runs store only a command string and have no slice gate record to defer.
+        fast_gate = can_defer and bool(oneshot_slice.current(spec))
     elif why := _offline_build(path, run, spec, plan)[2]:
         return why
-    verdict, gate_env, withheld_calls, why = _run_build_gate(path, run, spec, gate, plan, final, again_cls=sent.Again)
-    if why:
-        return why
-
-    def check_cases(found):
-        # Review cases must pass exactly once, even if a full-only case could be deferred or excluded.
-        if review_pins and (problem := green(review_pins, found)):
+    if fast_gate:
+        candidate, found, why = _offline_build(path, run, spec, plan)
+        if problem := why or green(review_pins, found):
             return problem
-        return sent.ran(found, answers, o, path)
-
-    if why := held(path, run, spec, verdict, check_cases,
-                   env_override=gate_env, skipped_calls=withheld_calls) \
-            or oneshot_measure.check_startup(path, run, spec, plan, measure_first) \
+        verdict = {"head": candidate, "gate_cases": found}
+    else:
+        verdict, why = _checked_full_gate(path, run, spec, gate, plan, final, review_pins, answers)
+        if why:
+            return why
+    if why := oneshot_measure.check_startup(path, run, spec, plan, measure_first) \
             or oneshot_smoke.smoked(path, run, spec) \
             or (recorded := sent.passed(path, o, answers)) \
             and oneshot_owner_data.read(spec["repo"]):   # the gate, the health check, the smoke and `passed`'s Git read ran
         return why   # the watch is judged last, before the stage is saved
-    extra = _build_save_extra(spec, o, verdict, plan)
+    extra = _build_save_extra(spec, o, verdict, plan, quick if fast_gate else "")
     if verdict.get("head") and not getattr(run, "trial_summary", ""):
         run.trial_summary = _commit_subject(path, verdict["head"])
     # `working` names PR #1's push before its worker starts: a server that dies in between leaves it for `recover`.
@@ -2939,12 +3002,18 @@ def judged(path: Path, run, spec: dict, commands: list[str], env: dict | None, *
     reports = [oneshot_spec.store(spec["repo"]).folder / "junit" / f"gate-{time.time_ns()}-{i}.xml" for i in range(len(commands))]
     reports[0].parent.mkdir(parents=True, exist_ok=True)
     hide = oneshot_needs.hidden(spec, env)
+    if hasattr(run, "gate_hide"):
+        run.gate_hide = hide
     try:
+        # A server-only gate before review has no builder chat.
         verdict = specs.judge(path, [c.replace(REPORT, literal(r.as_posix())) for c, r in zip(commands, reports)], run.halt,
-                              lambda text: specs.note(run, text), env=env, hide=hide, **kw)
+                              lambda text: specs.note(run, text) if getattr(run, "chat", None) else None,
+                              env=env, hide=hide, **kw)
         if not review:
             oneshot_calls.ran(spec, reports)
         if not verdict["ok"]:
+            verdict["reason"] = masked(verdict["reason"], hide)
+            verdict["tail"] = masked(verdict["tail"], hide)
             failures = oneshot_gate_failure.extract_junit(reports, hide)
             analysis = oneshot_gate_failure.classify(failures, verdict["tail"], verdict["reason"])
             verdict["failure_details"] = failures
@@ -3837,6 +3906,8 @@ def _publish_revision(repo, spec, row):
 def _ready_for_review(spec: dict, s: dict) -> str:
     """Make the slice's draft pull request ready and read its head back; empty when it stands, else why not."""
 
+    if oneshot_merge.needs_full_gate(s, s.get("head") or ""):
+        return "이 HEAD 의 게이트 통과 기록이 없다"
     pr, tree = s.get("pr") or {}, Path(s.get("worktree") or spec["worktree"])
     if why := exclusions.refusal(tree, spec):
         return why
@@ -4041,6 +4112,11 @@ def _claim_landing(repo: str, s: dict, commit: str, how: str | None, pr: dict) -
         fresh = oneshot_slice.find(raw, sid)
         if not fresh or fresh.get("merge") or fresh.get("paused") or fresh.get("status") == "merged":
             return None   # already landed by another worker or poll
+        # A human merge of a legacy rescue can predate gate evidence. Never promote a fast pass.
+        gate = fresh.get("gate")
+        if isinstance(gate, dict) and gate.get("tier") == "fast":
+            oneshot_spec.store(repo).stop("merge", "이 HEAD 의 게이트 통과 기록이 없다")
+            return None
         if fresh.get("resume_slice"):
             if oneshot_slice.current(raw).get("id") != sid:
                 return None

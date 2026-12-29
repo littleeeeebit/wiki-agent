@@ -1,19 +1,242 @@
-"""Review repairs run a pinned subset. Only the full gate can produce build evidence."""
+"""Review repairs run a pinned subset. Only the full gate can authorize final review."""
 
+from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
 
 import pytest
 
 from main import oneshot_build as build, oneshot_contract as contract, oneshot_fix, oneshot_merge, oneshot_review as review, \
-    oneshot_sheet as sheet, oneshot_slice, oneshot_spec, oneshot_tell, work
+    oneshot_sheet as sheet, oneshot_slice, oneshot_smoke, oneshot_spec, oneshot_tell, work
 from oneshot_fixtures import git, o, spec, write
 from test_main import no_machine_settings  # noqa: F401
 from test_oneshot_build import APP, GATE, RUNNER, SEND, TESTS, Turn, built_world, check, elsewhere, report, told  # noqa: F401
-from test_oneshot_review import P1, answers, reviewed, verdict  # noqa: F401
+from test_oneshot_review import P1, answers, approved, reviewed, verdict  # noqa: F401
 from test_oneshot_spec import fenced, world  # noqa: F401
 
 QUICK = RUNNER + " -k test_spending_adds_to_the_total"
+FULL = GATE + " && git rev-parse HEAD"
+
+
+@pytest.fixture
+def gate_slice(built_world):  # noqa: F811
+    tree, sent = built_world
+    design = o()["design"]
+    for test in design["tests"]:
+        test["execution"] = "review" if test["test_name"] in QUICK else "full"
+    pins = [["test_budget", t["test_name"], ""] for t in design["tests"]]
+    write(tree, "test_budget.py", TESTS)
+    git(tree, "add", "test_budget.py")
+    git(tree, "commit", "-m", "pin tests")
+    base = build.head(tree)
+    write(tree, "app.py", APP)
+    git(tree, "add", "app.py")
+    git(tree, "commit", "-m", "candidate")
+    row = dict(id="S1", stage="build", working="build", worktree=str(tree), tests_head=base,
+               contract=["test_budget.py"], modules=["P1", "P2"], requirements=["R1", "R2"],
+               verify={"measure": ["R1"], "smoke": ["total"]}, runner=RUNNER, gate={"command": FULL},
+               cases=pins, review_runner=QUICK, review_cases=pins[:1], turn_head=base)
+    oneshot_spec.saved("budget", oneshot={"design": design, "active_slice": "S1", "slices": [row]})
+    with oneshot_slice.at("S1"):
+        yield tree, build.head(tree), sent
+
+
+def test_gate_evidence_is_bound_to_the_candidate_and_tier():
+    legacy = {"gate": {"head": "a", "passed": True}}
+    quick = {"gate": {**legacy["gate"], "tier": "fast"}}
+    assert not review._needs_full_gate(legacy, "a")
+    assert review._needs_full_gate(legacy, "b")
+    assert review._needs_full_gate(quick, "a")
+    assert not review._needs_full_gate({**quick, "full_gate_head": "a"}, "a")
+    assert not review._needs_full_gate({**quick, "review_head": "b"}, "b")
+    assert not review._needs_full_gate({}, "a")
+    stale = {**quick, "head": "a", "smoke": {"head": "a"}, "regression": {"head": "a", "ok": True}}
+    assert oneshot_merge.gated(stale, "a", {})
+    assert build._ready_for_review({}, stale)
+
+
+@pytest.mark.parametrize("fix", [None, "measure", "review"])
+def test_measured_slice_runs_only_the_offline_suite_until_final_review(gate_slice, fix):
+    tree, head, _ = gate_slice
+    store = oneshot_spec.store("budget")
+    store.put(stage="measure" if fix == "measure" else "build", fix=fix, built_head=store.get()["tests_head"])
+    with patch.object(build, "_run_build_gate", side_effect=AssertionError("premature full suite")), \
+            patch.object(build, "judged", wraps=build.judged) as judge, \
+            patch("main.oneshot_measure.check_startup", return_value="") as startup, \
+            patch.object(oneshot_smoke, "smoked", wraps=oneshot_smoke.smoked) as smoke:
+        assert not build.built(tree, Turn(), oneshot_spec.spec_of("budget"), report())
+        assert judge.call_count == 1 and judge.call_args.kwargs == {"review": True, "expect": head}
+        assert judge.call_args.args[3] == [QUICK.replace("{report}", build.REPORT)]
+        startup.assert_called_once()
+        smoke.assert_called_once()
+    row = oneshot_slice.current(spec())
+    assert row["stage"] == "measure" and row["working"] == "publish" and row["head"] == head
+    assert row["gate"]["tier"] == "fast" and row["gate"]["cases"] == 1 and row["gate"]["command"] == QUICK
+    assert not row.get("full_gate_head") and not row.get("regression") and not row["fix"]
+    assert store.get()["gate"] == FULL
+    if fix:
+        return
+    cache = oneshot_smoke.cache_folder(spec(), store.folder / "smoke")
+    assert list((cache / "total").glob("*/made"))
+    store.put(stage="review", working="review", measures=[approved(head)])
+    approval = {"head": head, "verdict": "approve", "findings": []}
+    with patch.object(build, "_run_build_gate", wraps=build._run_build_gate) as gate, \
+            patch("main.oneshot_smoke.smoked", side_effect=AssertionError("duplicate smoke")), \
+            patch("main.oneshot_measure.start", side_effect=AssertionError("duplicate measure")), \
+            patch.object(build, "merge_allowed") as merge, \
+            patch.object(review, "verdict", side_effect=[None, approval]) as reviewer:
+        review.review("budget")
+        assert reviewer.call_args.args[1]["oneshot"]["full_gate_head"] == head
+        review.review("budget")  # An interrupted reviewer reuses this exact pass.
+        assert gate.call_count == 1 and gate.call_args.args[3] == FULL
+        assert gate.call_args.args[1].verify_head == head and reviewer.call_count == 2
+        merge.assert_called_once_with("budget")
+        assert store.get()["review"] == approval
+    full = oneshot_slice.current(spec())
+    assert full["gate"]["tier"] == "full" and full["gate"]["command"] == FULL and full["gate"]["cases"] == 2
+    assert full["regression"] == {"head": head, "ok": True, "cases": 0}
+    assert full["smoke"] == row["smoke"] and full["measures"] == [approved(head)]
+    assert len(full["run_cases"]) == 2 and "full_gate_head" not in o()
+
+
+@pytest.mark.parametrize("mode", ["answers", "full_gate", "no_selector", "verify"])
+def test_immediate_full_gate_for_measured_slice(gate_slice, mode):
+    tree, head, _ = gate_slice
+    store = oneshot_spec.store("budget")
+    run = Turn()
+    if mode == "no_selector":
+        design = o()["design"]
+        for test in design["tests"]:
+            test["execution"] = "full"
+        store.put(design=design, review_runner="", review_cases=[])
+    elif mode == "verify":
+        run.verify_head = head
+        store.put(fix="verify", review_head=head)
+    elif mode == "full_gate":
+        store.put(fix="full_gate")
+    replies = [{"test": "test_new.py::test_new"}] if mode == "answers" else []
+    found = [(*case, "passed") for case in store.get()["cases"]] + [("C", "test_new", "test_new.py", "passed")]
+    with patch.object(review.oneshot_answers, "answered", return_value=replies), \
+            patch.object(build, "judged", return_value={"ok": True, "head": head, "gate_cases": found}) as judge, \
+            patch("main.oneshot_measure.check_startup", return_value=""), patch("main.oneshot_smoke.smoked", return_value=""):
+        assert not build.built(tree, run, oneshot_spec.spec_of("budget"), report())
+        assert judge.call_count == 1 and judge.call_args.args[3] == [FULL]
+    row = oneshot_slice.current(spec())
+    assert row["gate"]["tier"] == "full" and row["full_gate_head"] == row["regression"]["head"] == head
+    assert not row["fix"] and not row["review_head"] and row["answers"] == replies
+
+
+@pytest.fixture
+def fast_review(gate_slice):
+    tree, head, sent = gate_slice
+    store = oneshot_spec.store("budget")
+    store.put(stage="review", working="review", turn_head=head, built_head=head, measures=[approved(head)],
+              gate={"command": QUICK, "full_command": FULL, "tier": "fast", "head": head, "passed": True},
+              smoke={"head": head, "stages": ["total"]})
+    return tree, head, sent, store
+
+
+def test_failed_full_gate_repair_keeps_masked_junit_on_restart_and_rechecks_immediately(fast_review):
+    tree, head, sent, store = fast_review
+    secret = "private-gate-credential"
+
+    def fail(path, commands, halt, noted, **kw):
+        assert kw["expect"] == head
+        Path(commands[0].split("'")[1]).write_text(
+            '<testsuite><testcase classname="budget" name="test_month">'
+            f'<failure message="bad total {secret}">line 31: expected 42 {secret}</failure>'
+            '</testcase></testsuite>', encoding="utf-8")
+        return {"ok": False, "head": head, "reason": "exit 1", "tail": "failed with " + secret}
+
+    with patch.object(build.specs, "judge", fail), patch.object(build.oneshot_needs, "hidden", return_value={secret: "[N1]"}), \
+            patch.object(review, "verdict", side_effect=AssertionError("unverified review")):
+        review.review("budget")
+    row = store.get()
+    assert row["fix"] == "full_gate" and row["stage"] == row["working"] == oneshot_spec.turn_stage(row) == "build"
+    assert not row["review_head"] and not build._verification_pending(oneshot_spec.spec_of("budget"))
+    assert row["last_gate_failure"]["failed_tests"] == ["budget::test_month"]
+    assert row["measures"] == [approved(head)] and secret not in str(row)
+    assert build._repair_turn(row, "build", sent[0][2], "")
+    assert oneshot_fix._resume_repair(row, head, "new-base") == ("full_gate", None)
+    store.stop("restart", "interrupted")
+    build.resume("budget", automatic=True)
+    build.resume("budget")
+    assert len(sent) == 3
+    for repo, stage, text in sent:
+        assert (repo, stage) == ("budget", "build")
+        assert "line 31: expected 42 [N1]" in text and secret not in text and FULL in text
+    git(tree, "commit", "--allow-empty", "-m", "repair")
+    with patch.object(build, "_offline_build", side_effect=AssertionError("repair deferred")), \
+            patch("main.oneshot_measure.check_startup", return_value=""), patch("main.oneshot_smoke.smoked", return_value=""):
+        assert not build.built(tree, Turn(), oneshot_spec.spec_of("budget"), report())
+    assert store.get()["stage"] == "measure" and not store.get()["last_gate_failure"]
+    assert store.get()["full_gate_head"] == build.head(tree) != head
+
+
+@pytest.mark.parametrize("message,category,count", [
+    ("HTTP 503 service unavailable", "external_transient", 2),
+    ("HTTP 401 invalid_api_key", "external_account", 1),
+])
+def test_full_gate_owner_stop_retries_same_measured_commit(fast_review, message, category, count):
+    _, head, sent, store = fast_review
+    failure = {"ok": False, "reason": "exit 1", "tail": message, "head": head}
+    passed = {"ok": True, "head": head, "gate_cases": [(*p, "passed") for p in store.get()["cases"]]}
+    with patch.object(build, "TRANSIENT_RETRY_WAIT", 0), \
+            patch.object(build.specs, "judge", side_effect=[failure] * count + [passed]) as judge, \
+            patch.object(review, "verdict", return_value=None) as reviewer:
+        review.review("budget")
+        row = store.get()
+        assert row["stage"] == "review" and not row["working"] and row["stopped"]["reason"] == "block"
+        assert row["last_gate_failure"]["category"] == category and row["measures"] == [approved(head)]
+        assert judge.call_count == count and not sent and not row.get("full_gate_head")
+        reviewer.assert_not_called()
+        store.put(working="review", stopped=None)
+        review.review("budget")
+        assert judge.call_count == count + 1 and store.get()["full_gate_head"] == head
+        reviewer.assert_called_once()
+        assert not sent and not store.get()["last_gate_failure"] and store.get()["measures"] == row["measures"]
+
+
+def test_final_review_rejects_missing_regression_and_stale_approval(fast_review):
+    _, head, sent, store = fast_review
+    current = oneshot_spec.spec_of("budget")
+    found = {"head": head, "verdict": "approve", "findings": []}
+    assert review.decided("budget", store, current, found) is None
+    assert not store.get().get("review") and not store.get()["reviews"]
+    store.put(working="review", stopped=None)
+    passed = {"ok": True, "head": head, "gate_cases": [(*p, "passed") for p in store.get()["cases"]]}
+    with patch.object(build, "judged", return_value=passed), \
+            patch.object(build.oneshot_pins, "regression", return_value=[["C", "test_older", ""]]), \
+            patch.object(review, "verdict", side_effect=AssertionError("missing regression")):
+        review.review("budget")
+    assert store.get()["fix"] == "full_gate" and "test_older" in sent[0][2]
+    assert not store.get().get("full_gate_head")
+
+
+@pytest.mark.parametrize("change", ["wrong_head", "dirty_tree", "safety_filter"])
+def test_full_gate_interruption_never_opens_the_reviewer(fast_review, change):
+    tree, head, sent, store = fast_review
+
+    def judge(*args, **kwargs):
+        if change == "safety_filter":
+            return {"ok": False, "head": head, "reason": "blocked", "tail": "finish_reason: SAFETY"}
+        if change == "dirty_tree":
+            write(tree, "interruption.py", "modified = True")
+        return {"ok": True, "head": "other" if change == "wrong_head" else head,
+                "gate_cases": [(*p, "passed") for p in store.get()["cases"]]}
+
+    with patch.object(build.specs, "judge", judge), patch.object(build.oneshot_escalate, "research_safety", return_value=True) as research, \
+            patch.object(review, "seen_at", side_effect=AssertionError("opened reviewer checkout")):
+        review.review("budget")
+    row = store.get()
+    assert not row.get("full_gate_head") and not row["reviews"] and row["stage"] == "build"
+    if change == "dirty_tree":
+        assert row["stopped"]["reason"] == "gate" and not sent
+    elif change == "safety_filter":
+        research.assert_called_once()
+        assert row["fix"] == "full_gate" and row["safety_mitigation"]["status"] == "researching" and not sent
+    else:
+        assert row["fix"] == "full_gate" and "HEAD" in sent[0][2]
 
 
 def test_legacy_execution_is_scoped_and_cannot_move_measurement_tests():
