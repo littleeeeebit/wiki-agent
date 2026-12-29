@@ -69,58 +69,24 @@ held-out validation. Operating records are namespaced by scope and canonical
 Git identity; project results never become shared rules automatically. Normal
 Stop hooks and conversations do not start experiments.
 
-For the hub's [model overlay campaigns](self-improvement.md#model-overlay-optimization),
-`tool/improvement.py` owns the lock, allowances, frozen treatments, cohort
-reveal and terminal state. Its owner-scoped `raw/improvement/` checkpoints
-refer to separate private directories under `eval/model-overlays/results/`.
-The closed `opt-01` optimizer used `tool/improvement_host.py` for proposal
-and criticism. The closed `validation-01` contract used only paired evaluation.
-The [opt-02 host fault](eval/model-overlay-ab-comparison.md#opt-02-results)
-closed its independent optimization and confirmation without a source update.
-Keep all earlier campaigns and their receipts closed.
+The [interactive overlay comparison](self-improvement.md#interactive-model-overlays)
+runs directly through `tool/eval/model_overlay_ab.py`. It reads four tasks
+from `eval/model-overlays/tasks.toml`, verifies parent and reference behavior
+offline, then runs each arm in its own single-commit checkout. Codex uses
+workspace-write execution and Gemini uses the managed file and command
+tools. Both use a fresh isolated `ChatSession` with the same task and
+workflow. The grader copies only the requested source edits to a clean
+parent tree and runs private pytest probes there.
 
-For [opt-03](eval/model-overlay-ab-comparison.md#opt-03-preregistration),
-`tool/improve.py optimize` computed the exact spending preview offline.
-The owner approved the design and then the preview digest separately.
-The [single run closed](eval/model-overlay-ab-comparison.md#opt-03-results)
-during Sol development, before selection or reveal. The controller reserves
-development and confirmation for both models before inference. For each
-model it measures the seed and each approved edit on eight exposed cases
-over two single-candidate rounds. It limits feedback to fresh model-private
-measurements and closed decision categories. `tool/improvement_host.py`
-runs isolated native roles and observes timer ordering, terminal kind,
-explicit quota and usage availability at the native turn boundary.
-These fields stay in private opt-03 role results and policy ledgers.
-Shared telemetry stays unchanged. The controller verifies and freezes both
-selected commits, texts and hashes before a single reveal and one paired
-confirmation per model on eight unseen tasks.
-`tool/eval/model_overlay_ab.py` owns historical replay, policy turns, grading
-and paired statistics. The historical opt-01 decision did not authorize
-rollout. All ten profiles stay enabled by owner choice. The
-[shipping matrix](eval/model-overlay-ab-comparison.md#production-profiles)
-pins each starting prompt's source and bytes. Replacing the Sol and Terra
-files required independent improvement by both models in opt-03. The
-controller could only propose the exact selections. It made no proposal
-and left the catalog unchanged.
-
-Revision 11 authorizes offline implementation of the owner's
-[opt-04 design](eval/model-overlay-successor-proposal.md). The same
-`OverlayCampaign` controller computes a preview without a reservation.
-Separate approval of its digest is required before creating
-`raw/improvement/hub/<repository-key>/opt-04/state.json` and reserving
-the four model and stage allocations. The host and evaluator keep event
-ordering, terminal, quota and usage observations private to opt-04 under
-`eval/model-overlays/results/opt-04/`. Shared telemetry stays unchanged.
-After two rounds per model on eight exposed cases, both selections must
-freeze before a single reveal. Only complete independent improvement by
-both models on eight confirmation cases permits a joint source proposal.
-All ten profiles remain enabled regardless of the outcome.
-The [owner-approved run](eval/model-overlay-ab-comparison.md#opt-04-results)
-ended with two regressions. Its checkpoint is closed with no handoff.
+The evaluator owns its lock, retry limit, scoring and resumable ledger
+under `eval/model-overlays/results/interactive/`. It compares existing
+guidance without developing candidates or changing profile activation.
+The [comparison report](eval/model-overlay-ab-comparison.md) describes
+the measured differences and their limits.
 
 ### Evaluation inputs
 
-`tool/eval-inputs.toml` records the 79 original paths, consumers, lengths,
+`tool/eval-inputs.toml` records the 76 retained paths, consumers, lengths,
 SHA-256 digests and blob IDs at commit
 `9bbe22dda897a1839ff76b1e1d561f3f3b9be4f3`. The repository retains that
 commit under `refs/tags/eval-inputs-model-overlay-opt-01-v1`.
@@ -134,22 +100,8 @@ router policy before importing the application. Pytest prepares all inputs
 after isolating the environment and before collection. The
 [installer](windows-release.md#build-inputs) reads the six fitted policies
 directly from the pinned blobs. Installed startup reads immutable resources
-without invoking Git. Five builders in `tool/eval/` reconstruct separate
-ignored manifests and configurations. `model_overlay_inputs.py` owns
-opt-01. `model_overlay_validation.py` reads the validation-01 prompts
-from their published local Git blobs at
-`36d082a793484e4f1d7c7d4d3e9dfc29ba75ff53`. `model_overlay_opt02.py`
-pins those starting bytes and its own exclusions, examples, probe pairs,
-restricted witness patches and schedule. `model_overlay_opt03.py` verifies
-the same published starting bytes, both exposed development blocks and
-its own ranked selection, exclusion inventory, probes and witnesses.
-After those four reconstructions, `model_overlay_opt04.py` verifies their
-hashes, the published seeds, 191 exclusions and the approved ranked prefix.
-It builds independent ignored inputs in `eval/model-overlays/opt-04/`.
-The evaluator checks both probes on each parent, merge and restricted
-witness before issuing a private receipt. These recipes stay outside
-policy and role sessions. Only the trusted controller can access the restoration
-checkout and confirmation fixtures during preparation.
+without invoking Git. The tracked overlay task manifest uses locally
+available historical source commits independently of these resources.
 
 ### Session and workflow ownership
 
@@ -220,8 +172,8 @@ The layers describe prompt composition. The five enforcement mechanisms in
    `resolve()` normalizes the production model and `candidate()` identifies
    its registered profile. The isolated evaluator supplies an immutable
    profile ID and frozen text, or an empty control. This choice lasts
-   one tool-free session, bypasses retries and clears on close or model
-   change. At process or thread start and resume,
+   one interactive attempt, suppresses session-level retries and clears
+   on close or model change. At process or thread start and resume,
    `resolved_instructions()` combines the shared text, overlay and current
    question protocol for the provider's system or developer channel. Direct
    Gemini ear and eye requests carry the overlay in `systemInstruction`.

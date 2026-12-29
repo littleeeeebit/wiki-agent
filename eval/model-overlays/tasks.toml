@@ -1,0 +1,27 @@
+[[task]]
+id = "pr102"
+stratum = "over-verification"
+commit = "e2316254ef3332a8a2748bc818399ee39c673682"
+files = ["tool/agent/chat_session.py"]
+request = """Avoid waiting a full turn to verify a background follow-up when the foreground answer follows consumed task notifications and nothing is running. Hold that answer for 30 seconds of silence. Idle traffic (keep_alive or rate_limit_event) keeps it held. On expiry deliver it once and close the old process so late frames cannot answer another turn. A requesting status or a zero-turn follow-up placeholder restores the ordinary wait. Preserve steering and waits for running tasks."""
+
+[[task]]
+id = "pr227"
+stratum = "over-implementation"
+commit = "d0dd838b2729898904c62246da3a31562ecb1e27"
+files = ["tool/main/refactor.py"]
+request = """In the refactor purpose prompt, show a parseable single-question JSON example for the existing fenced refactor-scope reader. Include question, options, label and note. Explain that the reason belongs in the question and show the alternative "questions" array wrapper. Require stopping before edits when the goal or mode must change. Preserve the agreed goal, conditions and exclusions verbatim. Keep the existing parser and protocol."""
+
+[[task]]
+id = "pr68"
+stratum = "omission-completeness"
+commit = "c88630cc5ff1417571bcf87b542ecd13b44d846e"
+files = ["tool/corpus.py", "tool/search/sources.py"]
+request = """Exclude Markdown under the hub's raw/improvement directory from corpus.walk and normal search discovery. Cover direct file arguments, Git listings and recursive fallback when Git is unavailable. A project explicitly selected inside that directory may see its own documents. Keep ordinary documents, ordering and deduplication intact."""
+
+[[task]]
+id = "pr177"
+stratum = "caller/remote-boundary"
+commit = "a011636a7151076bc0f5dbce416bc5e6096e576d"
+files = ["tool/repo_graph.py"]
+request = """Make the repository graph stable across Git worktrees. Use the repository name from Git's common directory even when a linked checkout has a different name. Count tracked and nonignored decision records, excluding Git-ignored local records. When Git is unavailable, keep using the folder name and existing on-disk records. Preserve graph consumers and the output shape."""

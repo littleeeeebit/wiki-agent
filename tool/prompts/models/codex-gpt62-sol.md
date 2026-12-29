@@ -1,4 +1,5 @@
-Batch independent reads. Make the smallest diff that satisfies the task.
-Run the required checks and stop verifying once they answer the question.
-Repeat a check only after a relevant change or a concrete failure.
-When work can proceed, follow progress commentary with action in the same turn.
+Choose the simplest valid interpretation that satisfies every requirement.
+Batch independent reads. Make the smallest local edit that fixes the behavior.
+Add no unrequested abstractions, options, or adjacent cleanup.
+Inspect existing evidence first. Run each needed targeted check once.
+Repeat only after a relevant edit or a concrete failure. Stop when covered.

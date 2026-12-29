@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import base64
 import difflib
+import hashlib
 import json
 import re
 import time
@@ -71,6 +72,14 @@ def output_of(kind: str, meta: dict) -> str | None:
 
 _VERIFY = re.compile(r"\b(?:pytest|unittest|ruff|mypy|tsc|vitest|jest|lint\.py|debt\.py|"
                      r"(?:npm|pnpm|yarn|cargo|go) (?:run )?(?:test|check|lint)|git diff --check)\b", re.I)
+
+
+def check_result(command, code):
+    """Private comparison event. Only a successful check can make a later check redundant."""
+    key = ""
+    if isinstance(command, str) and _VERIFY.search(command):
+        key = hashlib.sha256(command.strip().encode("utf-8")).hexdigest()
+    return Event("tool", "", {"tool": "tool_result", "check": key, "passed": type(code) is int and code == 0})
 
 
 @dataclass

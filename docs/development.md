@@ -10,7 +10,7 @@ the source-development workflow.
 
 ### Preparing evaluation inputs
 
-The [retained snapshot](architecture.md#evaluation-inputs) supplies 79 ignored
+The [retained snapshot](architecture.md#evaluation-inputs) supplies 76 ignored
 JSON inputs. A full clone that has the snapshot commit and its history works
 offline. For a shallow clone, provision the tag and history explicitly before
 running checks. This is the only network step for restoration.
@@ -25,15 +25,13 @@ substitute for the pinned commit.
 
 ```powershell
 python tool/eval_inputs.py
-python tool/eval/model_overlay_inputs.py
 ```
 
-The first command restores the original paths and the second builds the two
-[opt-01 inputs](self-improvement.md#model-overlay-optimization). Neither
-command runs a model. If a file differs, inspect it and save your local
+This restores the original paths without running a model.
+If a file differs, inspect it and save your local
 version separately before restoring. Rerun the same command after an
 interruption. Pytest prepares the inventory before collecting guard and
-replay tests. Only opt-01 tests need the additional builder. CI provisions
+replay tests. CI provisions
 full history before the offline jobs, including the Windows worker checkout.
 
 ### Source checks

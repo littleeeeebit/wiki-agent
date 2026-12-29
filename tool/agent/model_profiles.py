@@ -17,10 +17,14 @@ class Profile:
 
     @property
     def text(self) -> str:
+        return self.freeze().text
+
+    def freeze(self) -> "Treatment":
+        """Read the selected frame once so paired turns share the same guidance."""
         if not self.id:
-            return ""
+            return Treatment("", "")
         body = (DIRECTORY / f"{self.id}.md").read_text(encoding="utf-8").strip()
-        return wrapped(self.id, body)
+        return Treatment(self.id, body)
 
 
 def wrapped(profile_id: str, body: str) -> str:
@@ -60,13 +64,24 @@ class Treatment:
     id: str
     body: str
 
-    def instructions(self, model: str) -> str:
+    @property
+    def text(self) -> str:
         if self.id == self.body == "":
             return ""
-        if (not self.id or not self.body.strip() or neutral(self.body) != self.body
-                or not any(p.id == self.id and any(fnmatchcase(model, pat) for pat in p.patterns) for p in PROFILES)):
+        if not self.id or not self.body.strip() or neutral(self.body) != self.body:
             raise ValueError("Invalid isolated treatment")
         return wrapped(self.id, self.body.strip())
+
+    def instructions(self, model: str) -> str:
+        name = (model or "").strip().removesuffix("[1m]")
+        if self.id and not any(p.id == self.id and any(fnmatchcase(name, pat) for pat in p.patterns) for p in PROFILES):
+            raise ValueError("Treatment does not match this model")
+        return self.text
+
+
+def frame(system: str, overlay: str, asking: str) -> str:
+    """Rebuild from the workflow on every start, including a provider switch."""
+    return "\n\n".join(filter(None, (neutral(system).strip(), overlay))) + asking
 
 
 def qualified(host: str | None, model: str) -> str:

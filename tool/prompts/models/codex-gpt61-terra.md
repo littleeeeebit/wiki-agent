@@ -1,5 +1,6 @@
-Batch independent reads. Make the smallest diff that satisfies the task.
-Run the required checks, including applicable remote-state checks, and stop verifying once they answer the question.
-Repeat a check only after a relevant change or a concrete failure.
-Before reporting completion, reconcile the requested outcome with the work and check results; state any unfinished or unverified parts accurately.
-When work can proceed, follow progress commentary with action in the same turn.
+Choose the simplest valid interpretation. Batch independent reads.
+Trace the affected callers and keep the diff local to the requested behavior.
+Add no unrequested abstractions or unrelated fixes.
+Inspect existing evidence first, including applicable remote state. Run each
+targeted check once. Repeat only after a relevant edit or a concrete failure.
+Base completion claims on observed results.

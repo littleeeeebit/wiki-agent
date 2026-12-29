@@ -53,6 +53,7 @@ class AntigravitySession:
                                     local_reads=self.local_reads, hub_root=self.hub_root,
                                     report=lambda event: self._events.put({"type": "__agy_tool__",
                                                                          "grant": policy.server, "event": event}))
+        policy.observe_checks = self.write and self.isolated and self._treatment is not None
         self._agy_policy = policy
         return self._agy_policy
 
@@ -563,7 +564,8 @@ class AntigravitySession:
                         continue
                     if kind == "__agy_update__":
                         current, has_usage, out = _agy_update_events(
-                            ev.get("update") or {}, current, used, has_usage, results=self.results)
+                            ev.get("update") or {}, current, used, has_usage, results=self.results,
+                            count_tools=not getattr(policy, "observe_checks", False))
                         yield from out
                         continue
                     if kind in ("__agy_error__", "__agy_done__") and policy is not None and policy.wiring_fault:
@@ -658,7 +660,7 @@ def _tool_results(update: dict, results: list[str]) -> None:
 
 
 def _agy_update_events(update: dict, current: str, used: dict, has_usage: bool,
-                       *, results: list[str] | None = None) -> tuple[str, bool, list[Event]]:
+                       *, results: list[str] | None = None, count_tools=True) -> tuple[str, bool, list[Event]]:
     u_kind = update.get("sessionUpdate")
     out: list[Event] = []
     if u_kind == "agent_message_chunk":
@@ -671,8 +673,10 @@ def _agy_update_events(update: dict, current: str, used: dict, has_usage: bool,
         if current.strip():
             out.append(Event("progress", current))
             current = ""
-        title = str(update.get("title") or update.get("kind") or "tool")
-        out.append(Event("tool", title[:120], {"tool": str(update.get("kind") or "tool")}))
+        # Paired trials count the managed executor's tool start once.
+        if count_tools:
+            title = str(update.get("title") or update.get("kind") or "tool")
+            out.append(Event("tool", title[:120], {"tool": str(update.get("kind") or "tool")}))
     elif u_kind == "tool_call_update":
         if results is not None:
             _tool_results(update, results)

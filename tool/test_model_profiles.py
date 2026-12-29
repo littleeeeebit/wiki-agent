@@ -36,7 +36,7 @@ def test_ordered_profiles(model, expected):
 
 
 @pytest.mark.parametrize("model,profile", EXACT)
-def test_unadopted_overlays_require_explicit_treatment(tmp_path, model, profile):
+def test_registered_overlay_and_explicit_comparison_arms(tmp_path, model, profile):
     treatment = model_profiles.candidate(model)
     assert model_profiles.resolve(" " + model + "[1m] ") == treatment
     session = ChatSession(tmp_path, tools="", model=model, isolated=True, system="Universal")
@@ -163,6 +163,28 @@ def test_frozen_arm_does_not_follow_catalog_changes_or_retry_capacity(tmp_path, 
     session.reconfigure("codex:gpt-6-luna", "medium")
     assert session.overlay_id == "codex-gpt6-luna"
     assert session.resolved_instructions() == model_profiles.resolve(session.model).text
+
+
+def test_interactive_arm_has_confined_tools_and_rebuilds_the_frame(tmp_path, monkeypatch):
+    subprocess.run(["git", "init", "-q", tmp_path], check=True)
+    monkeypatch.setattr(chat_session, "cli_command", lambda name: [name])
+    sol = "codex:gpt-6.2-sol"
+    profile = model_profiles.resolve(sol)
+    options = dict(model=sol, isolated=True, write=True, treatment=profile.freeze())
+    for extra in ({"bypass": True}, {"local_reads": True}, {"resume": "old"}):
+        with pytest.raises(ValueError):
+            ChatSession(tmp_path, **options, **extra)
+    chat = ChatSession(tmp_path, system="Task", **options)
+    cmd = chat._codex_command()
+    assert "workspace-write" in cmd and "danger-full-access" not in cmd
+    assert ("--enable", "shell_tool") in zip(cmd, cmd[1:])
+    assert "--ephemeral" in cmd and "--no-subagents" in cmd and "--ignore-user-config" in cmd
+    assert chat.resolved_instructions() == "Task\n\n" + profile.text
+    chat.system += "\n" + profile.text
+    chat.reconfigure("agy:gemini-4-neon-high", None)
+    rebuilt = chat._agy_instructions()
+    assert profile.text not in rebuilt and rebuilt.count("<!-- wiki:model-profile:") == 1
+    assert model_profiles.resolve(chat.model).text in rebuilt and not chat._agy_direct_bypass()
 
 
 def test_stalled_experiment_records_original_profile_once_after_close(tmp_path):

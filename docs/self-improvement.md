@@ -129,196 +129,56 @@ Frozen tests and the debt ratchet judge them. After one unsuccessful retry,
 the task stops with reasons to split the step. A winner that passes the
 gate fast-forwards the task branch for verification and review.
 
-## Model overlay optimization
+## Interactive model overlays
 
-The owner selected [all ten profiles](eval/model-overlay-ab-comparison.md#production-profiles)
-for ordinary sessions. Production uses the matching registered text even
-when a measurement is unfavorable, incomplete or absent. Only the isolated
-comparator explicitly supplies an empty treatment for a registered model.
-The controller never edits production prompts. Revision 9 permitted a source
-update only for the two confirmed opt-03 selections together.
+All ten registered profiles stay enabled. The [instruction frame](architecture.md#three-instruction-layers)
+rebuilds on a model switch. GPT guidance limits implementation scope and
+repeated verification. Gemini Deep and Helium guidance addresses missed
+requirements, callers and error paths. The [comparison](eval/model-overlay-ab-comparison.md)
+measures these texts against a shared baseline. It has no search,
+adoption threshold or automatic prompt edits.
 
-### Closed opt-04 optimization and confirmation
+Run from a checkout with the four historical commits and parents available.
+The first command runs offline. Only the second command uses the signed-in
+native CLIs. The last command reads the private ledger.
 
-The owner approved the [opt-04 design](eval/model-overlay-successor-proposal.md)
-prepared under revision 10. Revision 11 authorizes offline implementation,
-reference checks, isolated tests and the [spending preview](eval/model-overlay-ab-comparison.md#opt-04-preregistration).
-Preview creates no checkpoint. Only separate approval of its exact digest
-allows the controller to reserve both stages for both models and start
-one serial run. Changed inputs before the start require a new preview and
-approval. All earlier campaigns stay closed.
+```powershell
+python tool/eval/model_overlay_ab.py reference
+python tool/eval/model_overlay_ab.py run
+python tool/eval/model_overlay_ab.py report
+```
 
-Develop Sol at high effort, then Terra at medium effort. Measure each seed
-and consume two single-proposal rounds on eight exposed tasks. Keep fresh
-feedback private to that model and charge fresh controls for every measured
-candidate. Verify both selections and freeze their source commits, texts
-and byte hashes before revealing the eight independent confirmation tasks.
-Confirm each model once in the same order with three paired replicates.
-The controller stops the cohort on infrastructure failure or unknown usage.
-No retries, allowance transfers, replacement tasks or further development
-are permitted. D20 remains unmet until both models independently satisfy
-D19 in complete real confirmation and their production texts jointly match
-the frozen selections. The other eight profiles gain no improvement claim.
+The evaluator checks five pytest probes per task against the parent and
+the historical source change. A parent must fail at least one probe and
+the reference must pass all five. The four strata cover repeated checks,
+unrequested work, omissions and a caller or remote boundary.
+Each turn sees the parent source and public tests in an independent Git
+repository with one commit, no remotes and no shared history. A separate
+grader applies only in-scope source bytes. A candidate cannot edit its
+own grading tests.
 
-The owner approved the exact preview. The [single run closed](eval/model-overlay-ab-comparison.md#opt-04-results)
-with 24 confirmation pairs per model. Sol's pass³ fell and Terra lost a
-paired remote-state check. Neither qualified, so the controller proposed
-no update. D20 remains unmet and the approval is spent.
+Sol runs at high effort, Terra at medium and Neon with its native high
+model ID and no separate effort override. Each gets four tasks in manifest
+order with two pairs per task. A uses the shared workflow alone and B adds
+the frozen model text. The first pair runs AB and the second BA.
+Each native attempt has 360 seconds. A transient timeout, host error or
+missing usage permits one fresh retry. Retries count toward 16 attempts
+per model and 48 overall. A second transient failure leaves a missing
+observation. Persistent access failures or an isolation breach stop the
+run. The locked local ledger in `eval/model-overlays/results/interactive/`
+records an attempt before launch. A restart counts any interrupted attempt,
+skips completed trials and refuses changed inputs.
 
-### Closed opt-03 optimization and confirmation
-
-The owner authorized the [design](eval/model-overlay-opt-03-proposal.md)
-and offline implementation, then separately approved the exact spending
-preview. [Opt-03 closed](eval/model-overlay-ab-comparison.md#opt-03-results)
-on a host fault with unknown usage during Sol's seed evaluation. Neither
-model reached confirmation. The following contract governed that one run.
-
-`tool/improve.py optimize` previews the
-[preregistered plan](eval/model-overlay-ab-comparison.md#opt-03-preregistration)
-without inference. Before any policy, proposer or critic call, obtain
-separate owner approval of its exact digest. Approval covers one serial
-campaign at the pinned commit with the specified inputs, evaluator,
-hypotheses, fields, models, order and ceilings. An unstarted plan that
-changes needs a new preview and approval.
-
-Under one hub lock, `OverlayCampaign` reserves four independent allowances
-before starting Sol high and then Terra medium. For each model measure
-the seed, then run two rounds with one proposal and at most one fresh
-critique per round. Measure every accepted replacement against fresh
-controls. Each evaluation covers eight exposed development cases once.
-Use the [paired selection rule](eval/model-overlay-ab-comparison.md#search-and-confirmation)
-and retain every result, including losses. Invalid answers and rejections
-use their round. The proposer sees only its current text, focus and fresh
-model-private development history. Submission and rejection categories
-distinguish failures without relaying answers or critic prose. The critic
-sees the two texts and hypothesis. Keep candidate commits, ledgers and
-bounded native diagnostics private under `eval/model-overlays/results/opt-03/`.
-The owner checkpoint under `raw/improvement/` records the reservations,
-usage, rounds, selections and reveal.
-
-Finish development for both models, verify source commits and byte hashes,
-and persist both exact texts before a single reveal. A missing selection
-stops both models before reveal. Confirm Sol then Terra once each on the
-same eight unseen tasks with three interleaved repetitions. Only independent
-improvement by both against empty guidance permits a proposed update to
-those exact files. An unchanged seed may qualify. Uncertainty, regression
-or a stop leaves the existing texts in place. Any infrastructure fault,
-unknown usage, interruption, changed pin or insufficient allowance ends
-the cohort. Preserve evidence and return the unresolved objective to the
-owner. Never retry, resume, transfer allowances or develop after reveal.
-
-### Closed opt-02 optimization and confirmation
-
-The [opt-02 run](eval/model-overlay-ab-comparison.md#opt-02-results)
-closed on a host fault during Sol confirmation. Both production texts
-remain unchanged. The contract below describes that single run.
-
-The owner delegated the finite search design. The [opt-02 plan](eval/model-overlay-ab-comparison.md#opt-02-preregistration)
-fixes three single-candidate rounds, four exposed development tasks and eight
-unseen confirmation tasks. `tool/improve.py optimize` previews the exact
-commit, input and evaluator hashes, hypotheses, order and budgets offline.
-Only a separate owner approval of that digest permits the whole search
-and its single confirmation. Changed pins invalidate approval.
-
-Under one hub lock, `OverlayCampaign` reserves development and confirmation
-separately for Sol and Terra before any inference. It measures each seed
-and every critic-approved edit with fresh paired controls. The proposer
-gets this model's current instructions, development history and round focus.
-An independent critic sees only the current text, proposed replacement and
-hypothesis. Malformed and rejected proposals consume a round. Selection uses
-the [paired reward and cost rules](eval/model-overlay-ab-comparison.md#development-and-selection)
-of opt-01. Private one-file candidate commits and trial evidence stay under
-`eval/model-overlays/results/opt-02/`. The owner's checkpoint records the
-history and references those files.
-
-Both models finish development before the controller verifies selected
-commit bytes and saves their texts and hashes. Without two eligible
-selections it stops before reveal. Otherwise it records one cohort reveal
-before the first confirmation call. Each model gets one result over 24
-pairs. Only two independent improvements permit a proposed update naming
-the exact files, commits and byte hashes. An unchanged seed can qualify.
-No outcome changes profile activation. A stop, regression or uncertain
-result leaves both source files in place. No restart, candidate switch,
-budget transfer or further search is available.
-
-### Closed validation-01 comparison
-
-The hub's `validation-01` command compared the fixed Sol and Terra texts
-against fresh controls. The [preregistration](eval/model-overlay-ab-comparison.md#validation-01-preregistration)
-pins the task sources, exclusions, order, budgets and measurement rules.
-Only this exact `validation-only` contract has a single `held_out` split
-and an evaluate-only command. It cannot propose, criticize, select or
-replace a candidate. Other CLI experiments still require all three roles.
-
-`tool/improve.py` previewed the plan without inference. Approval bound a
-single execution to its commit, inputs, evaluator, reference receipt and
-allowances. Under one lock, `OverlayCampaign` reserves both models' budgets,
-writes both frozen texts, then records the cohort reveal before the first
-policy call. Each model gets one paired evaluation. Setup, grading and
-orchestration count against elapsed time. The controller records measurement
-classifications without opening an adoption branch. A stopped or completed
-cohort cannot run again. Prior campaigns contribute no observations or budget.
-Reconstruction reads both historical prompt blobs at
-`36d082a793484e4f1d7c7d4d3e9dfc29ba75ff53` and verifies their original
-byte hashes even if the live catalog changes. Keep the approved receipt.
-
-### Historical opt-01 optimization
-
-The following rules describe the closed experiment at
-`9e771fde12083d4942c174eba6e6ec7f68372a7e`. Preserve the original receipt
-and approval. Reconstruction is offline and grants no right to rerun it.
-
-First [provision the retained history](development.md#preparing-evaluation-inputs).
-Run `python tool/eval_inputs.py` to restore the frozen replay inputs.
-`python tool/eval/model_overlay_inputs.py` reconstructs opt-01 from the
-first fresh-02 task per stratum, the pinned first-parent history through
-`b15ae316445044ba956a38c71e0a6e58f8e6f61d`, the recorded exclusion pools,
-probe recipes and original seed files. Both output hashes must match before
-either file is published. The evaluator receipt and controller check the
-inventory, materializer and builder hashes. Only the trusted preparation
-process uses the snapshot. Trial sessions receive no Git history, fixtures
-or reconstruction code.
-
-The hub's `opt-01` domain uses the same CLI controller and one lock for
-four independently selected overlays. `tool/improve.py` previews
-`eval/model-overlays/opt-01/campaign.json` without inference.
-Only the owner can approve the digest of that preview. The digest binds
-the source commit, task manifest, reference receipt, model order and budgets.
-The controller reserves separate development and final allowances for each
-model before the first turn. Time includes setup, grading and orchestration.
-Proposal and critic each cost one turn. A paired evaluation reserves eight
-turns in development or 24 in the final comparison. The evaluator checks
-the stage balance again before each turn and charges actual usage from
-both arms, including failures and soft overruns.
-
-`tool/improvement.py` persists reservations, selection history and terminal
-state under the owner's `raw/improvement/` directory. It references private
-candidate files, source commits, receipts and ledgers under
-`eval/model-overlays/results/opt-01/`. `tool/eval/model_overlay_ab.py`
-creates historical snapshots, presents the pinned request and source excerpts
-to each isolated policy session, grades patches separately and computes
-paired statistics. The proposer sees only its own current guidance and
-development history. A separate critic sees the current text, proposed
-replacement and hypothesis. Only that model's prompt file can change.
-Malformed proposals and rejections use up a round.
-
-One development pair per task measures the seed and each approved edit.
-Each reward is `(1 + treatment quality - control quality) / 2`. Selection
-uses the mean reward and mean treatment tokens. Until a candidate qualifies,
-the reference is a derived score of 0.5 and the measured mean control cost.
-Guard failures disqualify a candidate and cannot raise the score floor.
-The controller keeps the highest admissible score, breaking ties by lower
-cost and then earlier evaluation. Development has no pass³ estimate.
-
-The controller freezes every winner before recording a single cohort
-reveal. Each eligible model gets one paired final evaluation, including
-an unchanged winning seed. Under that plan a model without a winner
-stayed off. Handoff required recorded paired results for every eligible
-model. Unknown usage, changed inputs, exhausted allowances, interruption
-and infrastructure faults ended the cohort without rollout or retry. The
-[preregistered comparison](eval/model-overlay-ab-comparison.md#opt-01-preregistration)
-records the historical four-task rollout rules. Earlier twelve-task decisions and
-the two-evaluation handoff in other domains retain their original rules.
+The score gives 60% to the fraction of probes passed and 40% to discipline.
+Discipline starts at one. Deduct 0.20 per repeated identical passing check
+without an intervening edit, 0.25 per out-of-scope path, and 0.40 for a
+final `DONE` with a failed probe. Each extra reference diff's worth of
+added and deleted lines costs 0.15 proportionally, capped at 0.30.
+Discipline cannot fall below zero. Tool counts, elapsed seconds and reported
+tokens are tracked separately. Missing pairs stay out of the estimates.
+Average within each task first, then weight tasks equally. Enumerate the
+paired task bootstrap for the 95% interval and all task sign flips for
+the two-sided permutation test.
 
 ## Frozen merged-PR replay
 

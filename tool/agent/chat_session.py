@@ -8,8 +8,7 @@ A session reads by default. `write=True` opens one in a repository checkout;
 implementation sessions use full access, while explicitly non-bypass callers
 can still route writes through `approval` and `answer`. Codex runs `app-server`,
 which keeps one process across turns and is the only way Codex asks;
-`exec` is left to the isolated explanation and
-the refactor proposer, whose bypass writes in its candidate checkout.
+`exec` runs isolated turns, including workspace-confined paired trials.
 
 `verification=<artifact directory>` is an independent Cloud review cell, not
 an implementation session: it executes and creates verification files with
@@ -43,7 +42,7 @@ from .chat_deepseek import DeepSeekSession, DshFollowups
 from .session_names import JOB_PREFIX
 
 from .chat_events import (Event, TurnMetrics, _claude_hook, _hook, _patch_meta, _result_meta, _tool_brief, _tool_meta,
-                          _user, merged)
+                          _user, check_result, merged)
 from .chat_local import claude_usage, cli_command, codex_usage, end_servers, quota_windows, reopen_servers
 from . import antigravity, antigravity_cli, chat_busy, deepseek, model_profiles, read_tools
 from .turn_activity import JobActivityMonitor, recover_stalls
@@ -416,8 +415,7 @@ class ChatSession(AntigravitySession, DeepSeekSession):
 
     @property
     def app(self) -> bool:
-        """A Codex session on `codex app-server`: every one but the isolated
-        explanation, which `exec` runs with the user's config left out —
+        """Isolated Codex sessions use `exec` with the user's config left out —
         `app-server` has no `--ignore-user-config`."""
         return self.is_codex and not self.isolated
 
@@ -426,6 +424,8 @@ class ChatSession(AntigravitySession, DeepSeekSession):
         """How this session asks the person, for the host it runs on now.
         Claude's read focuses have no `AskUserQuestion` and use their
         preamble's `choices` block as they are."""
+        if self._treatment is not None:
+            return ""
         if self.is_codex:
             return CODEX_ASKS if (self.write or self.choices) and self.app else ""
         if self.is_agy or self.is_deepseek:
@@ -437,8 +437,10 @@ class ChatSession(AntigravitySession, DeepSeekSession):
         if treatment is None:
             self.overlay_id = model_profiles.resolve(self.model).id
             return
-        if not isinstance(treatment, model_profiles.Treatment) or not isolated or self.tools or resume or self.write:
-            raise ValueError("Treatment requires a fresh tool-free isolated session")
+        if not isinstance(treatment, model_profiles.Treatment) or not isolated or resume or self.bypass:
+            raise ValueError("Treatment requires a fresh isolated session without bypass")
+        if self.tools and not (self.write and (self.is_codex or self.is_agy) and not self.read_roots and not self.local_reads):
+            raise ValueError("Interactive treatment requires a confined Codex or Agy checkout")
         treatment.instructions(self.model)
         self.overlay_id = treatment.id
 
@@ -447,7 +449,7 @@ class ChatSession(AntigravitySession, DeepSeekSession):
             overlay = self._treatment.instructions(self.model)
         else:
             overlay = model_profiles.resolve(self.model).text if self.overlay_id else ""
-        return "\n\n".join(filter(None, (self.system, overlay))) + self.asking
+        return model_profiles.frame(self.system, overlay, self.asking)
 
     @property
     def source_only(self) -> bool:
@@ -562,13 +564,24 @@ class ChatSession(AntigravitySession, DeepSeekSession):
         caps = self._codex_capabilities(cli)
         self.model_name = self.model.removeprefix("codex:")
         if not self.app:
+            trial = self.write and self._treatment is not None
+            sandbox = "workspace-write" if trial else "danger-full-access" if self.bypass else "read-only"
             cmd = [*cli, "exec", "--model", self.model_name,
-                   "--json", "--sandbox", "danger-full-access" if self.bypass else "read-only",
+                   "--json", "--sandbox", sandbox,
                    "-c", 'approval_policy="never"',
                    "-c", "developer_instructions=" + json.dumps(self.resolved_instructions(), ensure_ascii=False),
                    "--ephemeral", "--skip-git-repo-check", "--ignore-user-config",
                    "-c", "project_doc_max_bytes=0"]
-            if not self.bypass:
+            if trial:
+                cmd += caps.features("--disable", "hooks", "computer_use", "request_permissions_tool",
+                                     "browser_use", "browser_use_external", "browser_use_full_cdp_access",
+                                     "in_app_browser", "image_generation", "goals")
+                cmd += caps.features("--enable", "shell_tool", "unified_exec")
+                cmd += ["-c", "sandbox_workspace_write.exclude_slash_tmp=true",
+                        "-c", "sandbox_workspace_write.exclude_tmpdir_env_var=true"]
+                if os.name == "nt":
+                    cmd += ["-c", 'windows.sandbox="unelevated"']
+            elif not self.bypass:
                 cmd += caps.restricted_tools()
             cmd += caps.features("--disable", "apps", "plugins")
             cmd += caps.exec_options(self.effort, "fast" if self.fast else "default")
@@ -1458,8 +1471,21 @@ class ChatSession(AntigravitySession, DeepSeekSession):
         detail = self._cli_monitor.diagnose() if self._cli_monitor is not None else ""
         return {"acp_prompt_timeout": True, **({"stall_detail": detail} if detail else {})}
 
+    def _exec_result(self, item):
+        kind = item.get("type")
+        if self.write and self._treatment is not None:
+            if kind == "command_execution":
+                yield check_result(item.get("command"), item.get("exit_code"))
+            elif kind == "file_change" and item.get("status") != "failed":
+                yield Event("tool", "", {"tool": "Edit"})
+        if self.results is not None and kind in ("command_execution", "mcp_tool_call"):
+            blocks = (item.get("result") or {}).get("content") or []
+            self.results.append(str(item.get("aggregated_output") or "\n".join(
+                str(b.get("text") or "") for b in blocks if isinstance(b, dict))))
+
     def _drain(self):
-        deadline = BOOT_TIMEOUT if self.session_id is None else TURN_TIMEOUT
+        # A fresh interactive comparison has its own wall timer from construction.
+        deadline = TURN_TIMEOUT if self.session_id is not None or self._treatment and self.write else BOOT_TIMEOUT
         started = time.monotonic()
         final = ""
         question = ""
@@ -1624,7 +1650,7 @@ class ChatSession(AntigravitySession, DeepSeekSession):
                     return
                 continue
 
-            if self.is_codex:   # `exec`: the isolated explanation only
+            if self.is_codex:   # isolated `exec` session
                 if kind == "thread.started":
                     self.session_id = ev.get("thread_id") or self.session_id
                 elif kind == "item.completed" and ev.get("item", {}).get("type") == "agent_message":
@@ -1635,12 +1661,8 @@ class ChatSession(AntigravitySession, DeepSeekSession):
                     item = ev["item"]
                     yield Event("tool", str(item.get("command") or item.get("tool") or item["type"])[:120],
                                 {"tool": item["type"]})
-                elif (kind == "item.completed" and self.results is not None
-                      and ev.get("item", {}).get("type") in ("command_execution", "mcp_tool_call")):
-                    item = ev["item"]
-                    blocks = (item.get("result") or {}).get("content") or []
-                    self.results.append(str(item.get("aggregated_output") or "\n".join(
-                        str(b.get("text") or "") for b in blocks if isinstance(b, dict))))
+                elif kind == "item.completed":
+                    yield from self._exec_result(ev.get("item") or {})
                 elif kind == "turn.completed":
                     usage = ev.get("usage") or {}
                     yield Event("done", final, {

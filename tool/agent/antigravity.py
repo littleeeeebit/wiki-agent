@@ -25,7 +25,7 @@ import uuid
 from common import temp_reclaim
 
 from . import antigravity_commands, antigravity_edits, read_tools
-from .chat_events import Event
+from .chat_events import Event, check_result
 
 PROFILE = "wiki-agent-managed-v1"
 RUNTIME_NAME = re.compile(r"wiki-agy-session-[0-9a-f]{32}")
@@ -192,6 +192,7 @@ class Policy:
         self._token = secrets.token_urlsafe(32)
         self._web = dict(web or {})
         self._report = report
+        self.observe_checks = False
         self.pending_images: list | None = None
         self.last_activity = time.monotonic()
         self._command_env = dict(command_env or {})
@@ -522,6 +523,8 @@ class Policy:
             body = f"exit_code: {code}\n{output}" if output else f"exit_code: {code}"
             if self._results is not None:
                 self._results.append(body)
+            if self.observe_checks:
+                self._report(check_result(command, code))
             job.result = (code, output)
         except (OSError, ValueError, RuntimeError, subprocess.SubprocessError) as exc:
             job.error = str(exc) if isinstance(exc, ValueError) else "명령 실행 또는 권한 검증에 실패했습니다"

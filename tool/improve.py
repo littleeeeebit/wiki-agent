@@ -7,7 +7,7 @@ import json
 import sys
 from pathlib import Path
 
-from improvement import Experiment, OverlayCampaign, Refused, summary
+from improvement import Experiment, Refused, summary
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -19,28 +19,17 @@ def main(argv: list[str] | None = None) -> int:
     sub = parser.add_subparsers(dest="command", required=True)
     init = sub.add_parser("init")
     init.add_argument("--config", type=Path, required=True)
-    for mode in ("optimize", "validate"):
-        campaign = sub.add_parser(mode, help="Preview a frozen overlay plan or submit its approval digest")
-        campaign.add_argument("--config", type=Path, required=True)
-        campaign.add_argument("--approve")
     for name in ("round", "run", "status", "handoff"):
         sub.add_parser(name)
     args = parser.parse_args(argv)
     try:
-        cls = OverlayCampaign if args.command in ("optimize", "validate") else Experiment
-        experiment = cls(args.repo, args.scope, args.name)
-        if args.command == "validate":
-            result = experiment.validate(args.config.resolve(), args.approve)
-        elif args.command == "optimize":
-            result = experiment.optimize(args.config.resolve(), args.approve)
-        elif args.command == "init":
+        experiment = Experiment(args.repo, args.scope, args.name)
+        if args.command == "init":
             result = summary(experiment.initialize(args.config.resolve()))
         elif args.command == "round":
             result = summary(experiment.round())
         elif args.command == "run":
             state = experiment.read()
-            if state["contract"].get("mode") == "validation-only":
-                raise Refused("Validation has no search or resume operation")
             while len(state["rounds"]) < state["contract"]["rounds"]:
                 state = experiment.round()
                 print(json.dumps(summary(state), ensure_ascii=False, allow_nan=False), flush=True)

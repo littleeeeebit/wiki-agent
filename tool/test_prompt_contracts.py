@@ -269,6 +269,13 @@ def test_model_overlays_are_static_and_leave_output_protocols_to_the_workflow():
         body = path.read_text(encoding="utf-8")
         assert cues[name] in body and not body.startswith("\ufeff"), name
         assert not PLACEHOLDER.search(body) and "```" not in body and "<!--" not in body, name
+        words = " ".join(body.lower().split())
+        if name.startswith("codex-"):
+            assert all(cue in words for cue in ("simplest valid interpretation", "local", "no unrequested abstractions",
+                                                 "existing evidence first", "once", "relevant edit", "concrete failure"))
+        if name in {"gemini4-deep", "gemini4-helium-high"}:
+            assert all(cue in words for cue in ("list every requested deliverable", "error paths", "edge cases",
+                                                 "match every deliverable to observed evidence"))
 
 
 def test_critical_protocol_markers_and_placeholders_intact():

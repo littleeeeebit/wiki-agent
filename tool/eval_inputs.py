@@ -48,7 +48,7 @@ def blobs(root, group):
     try:
         tree = local_git(root, "ls-tree", "-r", commit, "--", "eval").decode("utf-8")
         paths = {path: oid for _, kind, oid, path in (line.split(maxsplit=3) for line in tree.splitlines())
-                 if kind == "blob" and path.endswith(".json")}
+                 if kind == "blob" and path.endswith(".json") and not path.startswith("eval/model-overlays/")}
         if paths.keys() != entries.keys():
             raise ValueError(f"Inventory differs from {required} for {sorted(paths.keys() ^ entries.keys())}")
         request = "".join(f"{e['blob']}\n" for e in selected.values()).encode()

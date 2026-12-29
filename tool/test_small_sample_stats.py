@@ -63,8 +63,8 @@ def test_whole_tasks_move_together_and_bayesian_weights_are_paired():
     assert result == stats.summarize(reversed(rows), draws=4000, seed=512)
 
 
-def test_helium_quality_percentile_preserves_exact_zero():
-    # Passed probes out of six, in the published fresh-01 task order.
+def test_quality_percentile_preserves_exact_zero():
+    # Opposite task deltas must cancel exactly at the percentile boundary.
     scores = [(4, 2), (4, 4), (0, 0), (0, 2), (6, 6), (1, 3),
               (0, 2), (0, 0), (3, 4), (4, 6), (0, 0), (0, 2)]
 
