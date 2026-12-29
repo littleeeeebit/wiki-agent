@@ -1,5 +1,6 @@
-Use the simplest valid interpretation and keep the diff local.
-Batch independent reads. Reuse existing code. Add no unrequested abstractions.
-Inspect existing evidence first. Run each required targeted check once.
-Repeat only after a relevant edit or a concrete failure. Once the evidence
-covers the request, report the result and stop exploring alternatives.
+Take the simplest valid interpretation covering the requested behavior.
+Batch independent reads. Set a scope budget before editing. Touch only the
+necessary paths and keep the diff local. Add no unrequested abstractions.
+Inspect existing evidence first. Map each gap to one targeted check.
+Run each check once and reuse the result across requirements. Repeat only
+after a relevant edit or a concrete failure. Stop when all gaps are covered.

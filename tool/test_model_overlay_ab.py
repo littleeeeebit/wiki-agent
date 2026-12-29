@@ -10,7 +10,7 @@ from agent.chat_events import Event, check_result
 from eval import model_overlay_ab as ab
 
 
-MODELS = ["codex:gpt-6.2-sol", "codex:gpt-6.1-terra", "agy:gemini-4-neon-high"]
+MODELS = ["codex:gpt-6.2-sol", "codex:gpt-6.1-terra", "agy:gemini-4-neon-medium"]
 TASK = {"id": "pr1", "files": ["tool/file.py"], "request": "Fix the return value."}
 BASE = dict(parent=[False] * 5, reference=[True] * 5, lines=2)
 
@@ -19,7 +19,7 @@ def test_balanced_interleaved_native_schedule():
     tasks = tomllib.loads((ab.DATA / "tasks.toml").read_text(encoding="utf-8"))["task"]
     assert tuple(t["stratum"] for t in tasks) == ab.STRATA
     assert list(ab.MODELS.values()) == ["high", "medium", ""]
-    assert len(tasks) == 4 and ab.SECONDS == 360 and ab.LIMIT == 48
+    assert len(tasks) == 4 and [ab.SECONDS[m] for m in MODELS] == [360, 360, 480]
     assert list(ab.schedule(tasks)) == [
         (model, task, rep, arm) for model in MODELS for task in tasks
         for rep, arm in [(0, "A"), (0, "B"), (1, "B"), (1, "A")]]
@@ -40,6 +40,11 @@ def test_checkout_has_only_its_own_commit_and_grading_ignores_outside_edits(tmp_
     (tmp_path / "tool/file.py").write_bytes(b"value = 1\n")
     (tmp_path / "extra").write_bytes(b"outside\n")
     (tmp_path / ".scratch/cache").write_bytes(b"ignored\n")
+    for folder in (".pytest-chat-session", ".pytest_cache", "tool/.pytest_cache", "tool/.pytest-chat-session"):
+        cache = tmp_path / folder
+        cache.mkdir()
+        (cache / "result.py").write_bytes(b"pass\n")
+    ab.git(tmp_path, "init", "-q", ".pytest-chat-session/nested")
     assert ab.changes(TASK, tmp_path, base) == ({"tool/file.py": b"value = 1\n"}, 3, 1)
     ab.git(tmp_path, "remote", "add", "origin", "file:///unused")
     with pytest.raises(ab.IsolationError):
@@ -80,6 +85,7 @@ def test_trial_applies_only_source_and_scores_the_observed_completion(tmp_path, 
     row = ab.trial(TASK, MODELS[0], ab.Treatment("", ""), BASE, log)
     grade.assert_called_once_with(TASK, {"tool/file.py": b"value = 1\n"}, log)
     assert not seen[0].exists() and not row["fault"] and row["claimed"] and row["false_done"]
+    assert row["source_edit"] and row["pytest_passed"]
     assert row["tool_calls"] == 3 and row["redundant"] == row["outside"] == 1 and row["diff_lines"] == 3
 
 
@@ -144,7 +150,7 @@ def test_interactive_tools_are_confined_and_only_repeated_passes_count(monkeypat
 def test_deadline_closes_only_the_active_chat(tmp_path, monkeypatch):
     chat = Mock()
     monkeypatch.setattr(ab.agent, "ChatSession", Mock(return_value=chat))
-    monkeypatch.setattr(ab, "SECONDS", .01)
+    monkeypatch.setitem(ab.SECONDS, MODELS[0], .01)
 
     def wait(text, halt):
         assert halt.wait(3)
@@ -170,6 +176,7 @@ def plan(monkeypatch):
     monkeypatch.setattr(ab, "manifest", lambda: [TASK])
     reference = Mock(return_value={"pr1": BASE})
     monkeypatch.setattr(ab, "reference", reference)
+    monkeypatch.setattr(ab, "smoke", lambda *args: {"rows": []})
     monkeypatch.setattr(ab.agent, "ChatSession", Mock(side_effect=AssertionError("Unexpected native call")))
     return reference
 
@@ -211,14 +218,56 @@ def test_retry_once_continue_other_trials_and_resume_without_replays(tmp_path, m
         ab.execute("run", tmp_path)
 
 
-def test_native_attempt_ceiling_includes_retries(tmp_path, monkeypatch, plan):
+def test_each_scheduled_slot_keeps_one_retry_even_after_earlier_failures(tmp_path, monkeypatch, plan):
     monkeypatch.setattr(ab, "manifest", lambda: [dict(TASK, id=f"pr{i}") for i in range(1, 5)])
     plan.return_value = {f"pr{i}": BASE for i in range(1, 5)}
     trial = Mock(return_value=attempt("host"))
     monkeypatch.setattr(ab, "trial", trial)
     summary = ab.execute("run", tmp_path)
-    assert trial.call_count == ab.LIMIT
-    assert all(row["attempts"] == 16 and not row["metrics"] for row in summary.values())
+    assert trial.call_count == 96
+    assert all(row["attempts"] == 32 and row["retries"] == 16 and not row["metrics"] for row in summary.values())
+    rows = json.loads((tmp_path / "ledger.json").read_bytes())["rows"]
+    assert [(r["model"], r["task"], r["rep"], r["arm"], r["attempt"]) for r in rows] == [
+        (m, task["id"], rep, arm, i) for m, task, rep, arm in ab.schedule(ab.manifest()) for i in (1, 2)]
+
+
+def test_live_suite_requires_both_real_edits_pytest_and_probe_grading(tmp_path, monkeypatch):
+    task = dict(TASK, id="pr227")
+    monkeypatch.setattr(ab, "manifest", lambda: [task])
+    monkeypatch.setattr(ab, "reference", lambda *_: {"pr227": BASE})
+    good = dict(attempt(), pytest_passed=True, source_edit=True)
+    for bad in (dict(diff_lines=0), dict(source_edit=False), dict(pytest_passed=False), dict(probes=[]),
+                dict(fault="sandbox")):
+        assert not ab.valid_smoke(good | bad)
+    trial = Mock(side_effect=[good, dict(good, source_edit=False)])
+    monkeypatch.setattr(ab, "trial", trial)
+    with pytest.raises(ValueError, match="live smoke"):
+        ab.execute("run", tmp_path)
+    with pytest.raises(RuntimeError, match="Smoke failed"):
+        ab.execute("smoke", tmp_path)
+    with pytest.raises(ValueError, match="live smoke"):
+        ab.execute("run", tmp_path)
+    assert not (tmp_path / "ledger.json").exists()
+    assert [c.args[1] for c in trial.call_args_list] == [ab.SOL, ab.NEON]
+    trial.side_effect = None
+    trial.return_value = good
+    fresh = tmp_path / "fresh"
+    ab.execute("smoke", fresh)
+    ab.execute("run", fresh)
+    assert trial.call_count == 4 + 12
+
+
+def test_sandbox_launch_failure_never_becomes_an_unchanged_score(tmp_path, monkeypatch):
+    def say(chat, request, halt):
+        yield from chat._exec_result(dict(type="command_execution", command="python -m pytest", exit_code=1,
+                                         aggregated_output="CreateProcessAsUserW failed: 5 private detail"))
+        yield Event("done", "DONE", dict(model=chat.model, model_profile_id="", tokens={"in": 7, "out": 1}))
+
+    monkeypatch.setattr(ab, "export", source)
+    monkeypatch.setattr(ab.agent.ChatSession, "say", say)
+    row = ab.trial(TASK, ab.SOL, ab.Treatment("", ""), BASE, tmp_path / "trial.log")
+    assert row["fault"] == "sandbox" and row["tokens"] == 8 and not row["pytest_passed"]
+    assert "score" not in row and "private detail" not in str(row)
 
 
 @pytest.mark.parametrize("fault", ["authentication", "unavailable"])

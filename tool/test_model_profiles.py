@@ -2,8 +2,10 @@
 
 import io
 import json
+import os
 from pathlib import Path
 import subprocess
+import threading
 from unittest.mock import Mock
 
 import pytest
@@ -175,6 +177,9 @@ def test_interactive_arm_has_confined_tools_and_rebuilds_the_frame(tmp_path, mon
         with pytest.raises(ValueError):
             ChatSession(tmp_path, **options, **extra)
     chat = ChatSession(tmp_path, system="Task", **options)
+    if os.name == "nt":
+        chat._env["PATH"] = r"C:\Windows\System32;C:\Microsoft\WindowsApps\PowerShell;C:\Microsoft\WindowsApps"
+        assert chat._cli_environment()["PATH"] == r"C:\Windows\System32"
     cmd = chat._codex_command()
     assert "workspace-write" in cmd and "danger-full-access" not in cmd
     assert ("--enable", "shell_tool") in zip(cmd, cmd[1:])
@@ -185,6 +190,99 @@ def test_interactive_arm_has_confined_tools_and_rebuilds_the_frame(tmp_path, mon
     rebuilt = chat._agy_instructions()
     assert profile.text not in rebuilt and rebuilt.count("<!-- wiki:model-profile:") == 1
     assert model_profiles.resolve(chat.model).text in rebuilt and not chat._agy_direct_bypass()
+
+
+@pytest.mark.parametrize("model", ["codex:gpt-6.2-sol", "codex:gpt-6.1-terra", "codex:gpt-6-luna",
+                                   "codex:gpt-6.3-astra"])
+def test_codex_advice_resets_on_edits_and_failures_and_is_bounded(tmp_path, model):
+    subprocess.run(["git", "init", "-q", tmp_path], check=True)
+    chat = ChatSession(tmp_path, model=model, write=True)
+    chat.steer = Mock()
+    request, guard = chat._prepare_cli_turn("Files in scope: a.py, b.py", False)
+    assert "2 named file" in request
+
+    def advice(**event):
+        return [e.meta["guard"] for e in chat._codex_advice(guard, event)]
+
+    check = dict(type="commandExecution", command="python -m pytest a.py", exitCode=0)
+    assert not advice(**check)
+    (tmp_path / "a.py").touch()
+    assert not advice(**check)
+    assert not advice(**dict(check, exitCode=1))
+    assert not advice(**check)
+    assert not advice(type="fileChange", changes=[{"path": "a.py"}])
+    assert not advice(**check)
+    assert advice(**check) == ["repeat"]
+    assert not advice(**check)
+    assert not advice(type="fileChange", status="failed", changes=[{"path": "other.py"}])
+    assert advice(type="fileChange", changes=[{"path": "other.py"}]) == ["scope"]
+    assert chat.steer.call_count == 2
+    chat.reconfigure("codex:gpt-5.6-sol", None)
+    assert chat._prepare_cli_turn("text", False) == ("text", None)
+
+
+def test_isolated_codex_guard_selects_only_the_active_arm(tmp_path):
+    subprocess.run(["git", "init", "-q", tmp_path], check=True)
+    model = "codex:gpt-6.2-sol"
+    request = "Files in scope: a.py"
+    for treatment in (model_profiles.Treatment("", ""), model_profiles.resolve(model).freeze()):
+        chat = ChatSession(tmp_path, model=model, write=True, isolated=True, treatment=treatment)
+        text, guard = chat._prepare_cli_turn(request, False)
+        assert (text != request) == bool(treatment.id)
+        events = [dict(type="command_execution", command="pytest", exit_code=0)] * 2
+        events.append(dict(type="file_change", changes=[dict(path="other.py")]))
+        alerts = [ev.meta["guard"] for item in events for ev in chat._codex_advice(guard, item)]
+        assert alerts == (["repeat", "scope"] if treatment.id else [])
+
+
+@pytest.mark.parametrize("model", ["agy:gemini-4-neon-medium", "agy:gemini-helium-high"])
+@pytest.mark.parametrize("arm", ["normal", "neutral", "frozen"])
+def test_gemini_reconciles_once_in_the_same_write_turn(tmp_path, model, arm):
+    subprocess.run(["git", "init", "-q", tmp_path], check=True)
+    treatment = {"normal": None, "neutral": model_profiles.Treatment("", ""),
+                 "frozen": model_profiles.resolve(model).freeze()}[arm]
+    chat = ChatSession(tmp_path, model=model, write=True, isolated=arm != "normal", treatment=treatment)
+    chat._agy_hook_prefixes = Mock(return_value=([], []))
+    chat._agy_hook = Mock(return_value=(None, ""))
+    chat._agy_policy = Mock(bound=True, wiring_fault="", waiting=False, observe_checks=True)
+    chat._finish_agy_turn = Mock()
+    chat._agy_session = Mock(model=model.removeprefix("agy:"))
+    messages = []
+
+    def prompt(text, on_update, **kwargs):
+        messages.append(text)
+        on_update(dict(sessionUpdate="agent_message_chunk", content=dict(type="text", text="1. Edit\n2. Test")))
+        on_update(dict(sessionUpdate="tool_call", kind="read"))
+        on_update(dict(sessionUpdate="agent_message_chunk", content=dict(type="text", text="1. a.py\nDONE")))
+        return dict(stopReason="end_turn", usage=dict(inputTokens=7, outputTokens=2))
+
+    chat._agy_session.prompt = prompt
+    events = list(chat._say_agy("Files in scope: a.py", threading.Event(), timeout=5))
+    expected = 1 if arm == "neutral" else 2
+    assert len(messages) == expected and events[-1].kind == "done" and events[-1].text == "1. a.py\nDONE"
+    assert events[-1].meta["tokens"] == {"in": 7 * expected, "out": 2 * expected}
+    assert [e.meta["guard"] for e in events if "guard" in e.meta] == ["reconcile"] * (expected - 1)
+
+
+def test_gemini_check_distinguishes_missing_evidence_and_empty_edits_from_blockers(tmp_path):
+    check = model_profiles.GeminiCheck(tmp_path, "Files in scope: a.py")
+    check.observe(dict(sessionUpdate="agent_message_chunk", content=dict(type="text", text="1. Edit\n2. Test")))
+    check.observe(dict(sessionUpdate="tool_call", kind="edit"))
+    check.text = "1. Updated a.py\n2. 4 tests passed\nDONE"
+    assert check.missing()
+    (tmp_path / "a.py").write_bytes(b"pass\n")
+    assert not check.missing()
+    check.text = "1. Updated a.py\nDONE"
+    assert check.missing()
+    check.text = "1. Updated a.py\n2. Not tested\nDONE"
+    assert check.missing()
+    check.text = "Updated the first file only.\nINCOMPLETE"
+    assert not check.missing()
+    check.text = '```done-report\n[{"pass":true,"evidence":"pytest passed"},{"pass":true,"evidence":""}]\n```'
+    assert check.missing()
+    check.text = check.text.replace('""', '"observed"')
+    assert not check.missing()
+    assert ChatSession(tmp_path, model="agy:gemini-4-neon-medium")._completion_check("request") is None
 
 
 def test_stalled_experiment_records_original_profile_once_after_close(tmp_path):

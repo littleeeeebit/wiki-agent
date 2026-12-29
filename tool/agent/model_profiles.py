@@ -1,7 +1,8 @@
-"""Static behavioral guidance selected by the model actually running the turn."""
+"""Instruction frames and per-turn write checks selected by the active profile."""
 
 from dataclasses import dataclass
 from fnmatch import fnmatchcase
+import json
 import os
 from pathlib import Path
 import re
@@ -44,6 +45,126 @@ PROFILES = (
     Profile("deepseek-flash", ("deepseek-flash",)),
 )
 NEUTRAL = Profile("", ())
+CODEX_GUARD = {"codex-gpt62-sol", "codex-gpt61-terra", "codex-gpt6-luna", "codex-gpt6"}
+GEMINI_CHECK = {"gemini4-deep", "gemini4-helium-high"}
+
+
+def scope(repo, request):
+    """Only explicit file lists constrain edits. Other paths may just be references."""
+    repo = repo.resolve()
+    matches = re.findall(r"(?im)^Files in scope:[ \t]*(.+)$", request)
+    paths = set()
+    for name in matches[-1].split(",") if matches else ():
+        try:
+            path = (repo / name.strip(" `\t\r")).resolve()
+            if path.is_relative_to(repo) and path != repo:
+                paths.add(path)
+        except (OSError, ValueError):
+            continue
+    return paths
+
+
+def stamps(paths):
+    result = {}
+    for path in paths:
+        try:
+            result[path] = path.lstat().st_mtime_ns
+        except OSError:
+            result[path] = None
+    return result
+
+
+class CodexGuard:
+    """One advisory of each kind per write turn. Never change tool permissions."""
+
+    def __init__(self, repo, request):
+        self.repo = repo
+        self.paths = scope(repo, request)
+        self.passed = {}
+        self.warned = set()
+
+    def budget(self):
+        if not self.paths:
+            return ""
+        return (f"\nScope budget for this request is {len(self.paths)} named file(s). "
+                "Before each write check its target against that list. Reuse each unchanged passing check.")
+
+    def edit(self, changes):
+        self.passed.clear()
+        for change in changes if self.paths else ():
+            name = change.get("path") if isinstance(change, dict) else None
+            if isinstance(name, str) and Path(os.path.abspath(self.repo / name)) not in self.paths:
+                return self._once("scope", "An edit left the declared file list. Inspect your diff, correct only "
+                                  "your own scope drift and preserve all pre-existing work.")
+
+    def check(self, meta):
+        key = meta["check"]
+        if key and meta["passed"]:
+            current = stamps(self.paths)
+            previous = self.passed.get(key)
+            self.passed[key] = current
+            if previous == current:
+                return self._once("repeat", "That identical check already passed without an intervening edit. "
+                                  "Reuse the result and address only uncovered requirements.")
+        elif key:
+            self.passed.pop(key, None)
+
+    def _once(self, kind, advice):
+        if kind not in self.warned:
+            self.warned.add(kind)
+            return kind, advice
+
+
+_NUMBERED = re.compile(r"(?m)^[ \t]*(?:[-*] )?(?:\*\*)?(\d+)[.)][ \t]*(.+)$")
+_EVIDENCE = re.compile(r"\b(?:passed|verified|tested|observed|asserted|\d+ tests?|exit 0)\b|\w+\.\w{1,8}\b", re.I)
+_CLAIM = re.compile(r"(?im)^\s*(?:done[.!]?|completed[.!]?)\s*$|\b(?:implemented|fixed|completed|updated)\b|"
+                    r"```done-report")
+
+
+def _verified_report(text):
+    try:
+        rows = json.loads(text.split("```done-report", 1)[1].split("```", 1)[0])
+    except ValueError:
+        return False
+    return isinstance(rows, list) and bool(rows) and all(
+        isinstance(row, dict) and row.get("pass") is True and isinstance(row.get("evidence"), str)
+        and row["evidence"].strip() for row in rows)
+
+
+class GeminiCheck:
+    """Compare the opening checklist with the final answer before closing the ACP turn."""
+
+    def __init__(self, repo, request):
+        self.before = stamps(scope(repo, request))
+        self.items = set()
+        self.text = ""
+        self.edited = False
+
+    def observe(self, update):
+        kind = update.get("sessionUpdate")
+        if kind == "agent_message_chunk":
+            content = update.get("content") or {}
+            if isinstance(content, dict) and content.get("type") == "text":
+                self.text += str(content.get("text") or "")
+        elif kind == "tool_call":
+            if not self.items:
+                self.items.update(n for n, _ in _NUMBERED.findall(self.text))
+            self.text = ""
+            self.edited |= update.get("kind") in ("edit", "delete", "move")
+
+    def missing(self):
+        if not _CLAIM.search(self.text) or re.search(
+                r"(?im)^\s*(?:INCOMPLETE|```(?:choices|escalation|spec-update))|\b(?:not completed|blocked)\b", self.text):
+            return False
+        if self.before and self.before == stamps(self.before):
+            return True
+        if not self.before and not self.edited and re.search(r"\b(?:implemented|fixed|updated)\b", self.text, re.I):
+            return True
+        if "```done-report" in self.text:
+            return not _verified_report(self.text)
+        evidence = {n for n, line in _NUMBERED.findall(self.text) if _EVIDENCE.search(line)}
+        return (not self.items or not self.items <= evidence
+                or bool(re.search(r"\b(?:unverified|untested|not (?:run|verified|tested)|pending)\b", self.text, re.I)))
 
 
 def candidate(name: str) -> Profile:

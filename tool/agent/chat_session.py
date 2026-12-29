@@ -293,6 +293,7 @@ class ChatSession(AntigravitySession, DeepSeekSession):
         self.intended_effort = self.effort
         self.fast = fast
         self.isolated = isolated
+        self._reconciled = False
         self.session_id: str | None = resume
         self._resume: str | None = resume
         self._proc: subprocess.Popen | None = None
@@ -510,6 +511,10 @@ class ChatSession(AntigravitySession, DeepSeekSession):
 
     def _cli_environment(self):
         named = {**self._env, "WIKI_AGENT_JOB": JOB_PREFIX + self.job_uuid, "WIKI_AGENT_MODEL": self.model or ""}
+        if os.name == "nt" and self.is_codex and self.write and self._treatment is not None:
+            # App execution aliases cannot be started by the restricted Windows token.
+            named["PATH"] = os.pathsep.join(p for p in named.get("PATH", "").split(os.pathsep)
+                                             if "windowsapps" not in p.lower().split("\\"))
         return deepseek.environment(self.model, named)
 
     def _claude_args(self) -> list[str]:
@@ -1274,6 +1279,7 @@ class ChatSession(AntigravitySession, DeepSeekSession):
                 event.meta.update(actual_model=self.model, fallback_from=ASTRA)
             return event
         ended = self._ended = threading.Event()   # this say's own: the next one cannot clear it
+        self._reconciled = False
         over = lambda: ended.is_set() or _ending or bool(halt and halt.is_set())  # noqa: E731 -- `end`, `end_all` or `halt`
         pending = DshFollowups() if self.is_deepseek or self.intended_model == ASTRA else None
         sent = ""
@@ -1364,13 +1370,17 @@ class ChatSession(AntigravitySession, DeepSeekSession):
                 self._halt = None
             self._turn.release()
 
-    def _prepare_cli_turn(self, text: str, again: bool) -> str:
+    def _prepare_cli_turn(self, text: str, again: bool) -> tuple[str, model_profiles.CodexGuard | None]:
         fallback = getattr(self, "_stall_fallback", "")
         if self._lost and fallback:
             text = text + "\n\nOriginal request:\n" + fallback
         if self._cli_monitor is not None:
             self._cli_monitor.begin_turn()
-        return chat_busy.CONTINUE if again else text
+        text = chat_busy.CONTINUE if again else text
+        if self.write and self.overlay_id in model_profiles.CODEX_GUARD:
+            guard = model_profiles.CodexGuard(self.repo, text)
+            return text + guard.budget(), guard
+        return text, None
 
     def _say_cli(self, text, again, images, audio):
         completed = False
@@ -1380,7 +1390,7 @@ class ChatSession(AntigravitySession, DeepSeekSession):
                 self._lost = None
                 yield Event("error", "용량 초과로 끊긴 턴의 대화를 이어갈 수 없어 멈췄다 — 이미 한 변경을 확인하고 다시 보내라.")
                 return
-            text = self._prepare_cli_turn(text, again)
+            text, guard = self._prepare_cli_turn(text, again)
             assert self._proc and self._proc.stdin
             # An abandoned turn is closed in `finally`. A queue that already
             # holds a start event is not drained.
@@ -1423,7 +1433,7 @@ class ChatSession(AntigravitySession, DeepSeekSession):
                 # The caller writes it on record; a resume must not try that thread again.
                 yield Event("context", f"Codex 이어가기 실패 — 새 대화로 시작했다 ({self._lost})")
                 self._lost = None
-            for event in merged(self._drain()):
+            for event in merged(self._drain(guard)):
                 completed = event.kind == "done" and not event.meta.get("error")
                 yield event
         finally:
@@ -1475,7 +1485,10 @@ class ChatSession(AntigravitySession, DeepSeekSession):
         kind = item.get("type")
         if self.write and self._treatment is not None:
             if kind == "command_execution":
-                yield check_result(item.get("command"), item.get("exit_code"))
+                result = check_result(item.get("command"), item.get("exit_code"))
+                if not result.meta["passed"] and "CreateProcessAsUserW failed" in (item.get("aggregated_output") or ""):
+                    result.meta["launch_failed"] = True
+                yield result
             elif kind == "file_change" and item.get("status") != "failed":
                 yield Event("tool", "", {"tool": "Edit"})
         if self.results is not None and kind in ("command_execution", "mcp_tool_call"):
@@ -1483,7 +1496,24 @@ class ChatSession(AntigravitySession, DeepSeekSession):
             self.results.append(str(item.get("aggregated_output") or "\n".join(
                 str(b.get("text") or "") for b in blocks if isinstance(b, dict))))
 
-    def _drain(self):
+    def _codex_advice(self, guard, item):
+        if not guard or not isinstance(item, dict):
+            return
+        kind = item.get("type")
+        if kind in ("fileChange", "file_change") and item.get("status") not in ("failed", "declined"):
+            advice = guard.edit(item.get("changes") or [])
+        elif kind in ("commandExecution", "command_execution"):
+            code = item.get("exitCode", item.get("exit_code"))
+            advice = guard.check(check_result(item.get("command"), code).meta)
+        else:
+            return
+        if advice:
+            category, message = advice
+            if self.app:
+                self.steer(message)
+            yield Event("tool", message, {"tool": "tool_result", "guard": category})
+
+    def _drain(self, guard=None):
         # A fresh interactive comparison has its own wall timer from construction.
         deadline = TURN_TIMEOUT if self.session_id is not None or self._treatment and self.write else BOOT_TIMEOUT
         started = time.monotonic()
@@ -1557,6 +1587,7 @@ class ChatSession(AntigravitySession, DeepSeekSession):
             if (self.app and ev.get("method") == "item/completed") or (
                     self.is_codex and not self.app and kind == "item.completed"):
                 item = ((ev.get("params") or {}) if self.app else ev).get("item") or {}
+                yield from self._codex_advice(guard, item)
                 if item.get("type") in ("webSearch", "web_search"):
                     ok = item.get("status", "completed") == "completed" and not item.get("error")
                     yield Event("tool", "웹 작업 완료" if ok else "웹 작업 실패",

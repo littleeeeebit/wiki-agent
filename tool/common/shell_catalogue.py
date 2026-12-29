@@ -333,6 +333,7 @@ DOCUMENTED = (
     'python tool/eval/dataset.py --calibration',
     'python tool/eval/dataset.py --check',
     'python tool/eval/model_overlay_ab.py reference',
+    'python tool/eval/model_overlay_ab.py smoke',
     'python tool/eval/model_overlay_ab.py run',
     'python tool/eval/model_overlay_ab.py report',
     'python tool/eval_inputs.py',

@@ -2,6 +2,7 @@
 
 import argparse
 from collections import defaultdict
+from contextlib import contextmanager
 import io
 from itertools import product
 import json
@@ -15,6 +16,7 @@ import tempfile
 import threading
 import time
 import tomllib
+from uuid import uuid4
 from xml.etree import ElementTree
 import zipfile
 
@@ -27,18 +29,20 @@ from agent.deepseek import ROUTE  # noqa: E402
 from agent.model_profiles import Treatment, resolve  # noqa: E402
 from common.file_lock import locked  # noqa: E402
 from common.process import background_options  # noqa: E402
+from common.tree_cleanup import remove_tree  # noqa: E402
 from eval.small_sample_stats import sign_flip  # noqa: E402
 from eval_inputs import ROOT, local_git  # noqa: E402
 from improvement import atomic, digest, file_hash  # noqa: E402
 from improvement_host import isolated_env, reported_usage  # noqa: E402
 
 DATA = ROOT / "eval/model-overlays"
-RESULTS = DATA / "results/interactive"
+RESULTS = DATA / "results/guarded"
 PROBES = Path(__file__).with_name("model_overlay_probes.py")
-MODELS = {"codex:gpt-6.2-sol": "high", "codex:gpt-6.1-terra": "medium", "agy:gemini-4-neon-high": ""}
+SOL = "codex:gpt-6.2-sol"
+NEON = "agy:gemini-4-neon-medium"
+MODELS = {SOL: "high", "codex:gpt-6.1-terra": "medium", NEON: ""}
 STRATA = ("over-verification", "over-implementation", "omission-completeness", "caller/remote-boundary")
-SECONDS = 360
-LIMIT = 48
+SECONDS = {SOL: 360, "codex:gpt-6.1-terra": 360, NEON: 480}
 METRICS = ("score", "outcome", "discipline", "tool_calls", "redundant", "diff_lines", "tokens", "seconds")
 SYSTEM = """Implement the requested behavior in this temporary checkout. Use the available file and test tools.
 Stay inside this checkout. Work offline. Do not delegate, commit, alter Git metadata or change tests.
@@ -104,10 +108,31 @@ def check_tree(root, base):
         raise IsolationError("Unexpected repository history or shared objects")
 
 
+@contextmanager
+def checkout():
+    # Windows mkdtemp uses a private 0700 ACL that excludes Codex's restricted token.
+    if os.name != "nt":
+        with tempfile.TemporaryDirectory() as folder:
+            yield Path(folder).resolve()
+        return
+    parent = (Path(os.environ["LOCALAPPDATA"]) / "wiki-agent" / "trials").resolve()
+    if parent.is_relative_to(Path(tempfile.gettempdir()).resolve()):
+        raise IsolationError("The Windows checkout must be outside the temporary directory")
+    root = parent / uuid4().hex
+    root.mkdir(parents=True)
+    try:
+        yield root
+    finally:
+        if root.resolve().parent != parent or root.is_junction() or root.is_symlink():
+            raise IsolationError("Unexpected checkout location")
+        remove_tree(root)
+
+
 def snapshot(task, root):
     export(task, root)
     git(root, "init", "-q", "-b", "snapshot")
-    (root / ".git/info/exclude").write_text("/.scratch/\n__pycache__/\n.pytest_cache/\n", encoding="utf-8")
+    (root / ".git/info/exclude").write_text("/.scratch/\n__pycache__/\n.pytest_cache/\n.pytest-chat-session/\n",
+                                           encoding="utf-8")
     git(root, "add", "-f", "--", ".", ":(exclude).scratch")
     git(root, "commit", "-qm", "Parent source")
     base = git(root, "rev-parse", "HEAD")
@@ -122,8 +147,8 @@ def counts(raw):
 
 def changes(task, root, base):
     check_tree(root, base)
-    git(root, "add", "-A", "-f", "--", ".", ":(exclude).scratch", ":(exclude)**/__pycache__",
-        ":(exclude)**/.pytest_cache", ":(exclude).pytest_cache")
+    git(root, "add", "-A", "-f", "--", ".", ":(exclude).scratch",
+        *(f":(exclude,glob)**/{cache}/**" for cache in ("__pycache__", ".pytest_cache", ".pytest-chat-session")))
     sizes = counts(git(root, "diff", "--no-renames", "--cached", "--numstat", base))
     edits = {}
     for name in task["files"]:
@@ -195,11 +220,27 @@ def score(probes, calls, redundant, outside, lines, reference_lines, claimed):
                 claimed=claimed, false_done=false_done)
 
 
-def trial_env(root):
+def trial_env(root, model):
     scratch = str(root / ".scratch")
     env = isolated_env(scratch)
     env.update(dict.fromkeys((*ROUTE, "GOOGLE_API_KEY", "CODEX_API_KEY", "PYTHONPATH", "PWD", "OLDPWD")))
     env.update({k: None for k in os.environ if k.startswith(("GIT_", "WIKI_", "LANGFUSE_", "JEV_"))})
+    if os.name == "nt" and model.startswith("codex:"):
+        # Let pytest's private temp directories inherit the sandbox ACL inside scratch only.
+        (root / ".scratch").mkdir(exist_ok=True)
+        (root / ".scratch/sitecustomize.py").write_text("""
+import os
+from pathlib import Path
+
+_mkdir = os.mkdir
+_scratch = Path(__file__).resolve().parent
+def mkdir(path, mode=0o777, *, dir_fd=None):
+    if mode == 0o700 and dir_fd is None and Path(os.fsdecode(path)).resolve().is_relative_to(_scratch):
+        return _mkdir(path)
+    return _mkdir(path, mode, dir_fd=dir_fd)
+os.mkdir = mkdir
+""", encoding="utf-8")
+        env["PYTHONPATH"] = scratch
     return dict(env, WIKI_USER_HOME=scratch, WIKI_DATA_HOME=scratch, WIKI_SEARCH="off", WIKI_JEV_FALLBACK="off",
                 PYTHONDONTWRITEBYTECODE="1", PYTEST_ADDOPTS="-p no:cacheprovider", GIT_ALLOW_PROTOCOL="",
                 GIT_CONFIG_NOSYSTEM="1", GIT_CONFIG_GLOBAL=os.devnull, GIT_TERMINAL_PROMPT="0")
@@ -248,6 +289,12 @@ def observe(chat, root, task, model, profile, halt, row):
         if event.kind == "approval" and "answer" not in meta:
             chat.answer(meta["id"], permit(root, meta))
         elif event.kind == "tool":
+            if meta.get("launch_failed"):
+                row["launch_failed"] = True
+            if meta.get("pytest") and meta.get("passed"):
+                row["pytest_passed"] = True
+            if meta.get("guard"):
+                row.setdefault("guards", []).append(meta["guard"])
             if meta.get("diff") or meta.get("tool") in ("Edit", "Write", "MultiEdit", "edit", "delete", "move"):
                 passed.clear()
             if key := meta.get("check"):
@@ -268,7 +315,7 @@ def observe(chat, root, task, model, profile, halt, row):
 
 def interact(root, task, model, treatment):
     halt = threading.Event()
-    row = dict(fault="host", tokens=None, tool_calls=0, redundant=0, claimed=False)
+    row = dict(fault="host", tokens=None, tool_calls=0, redundant=0, claimed=False, pytest_passed=False)
     started = time.monotonic()
 
     def expire():
@@ -277,8 +324,8 @@ def interact(root, task, model, treatment):
 
     try:
         chat = agent.ChatSession(root, write=True, isolated=True, system=SYSTEM, model=model,
-                                 effort=MODELS[model], env=trial_env(root), treatment=treatment)
-        timer = threading.Timer(max(0, SECONDS - (time.monotonic() - started)), expire)
+                                 effort=MODELS[model], env=trial_env(root, model), treatment=treatment)
+        timer = threading.Timer(max(0, SECONDS[model] - (time.monotonic() - started)), expire)
         timer.daemon = True
         timer.start()
         try:
@@ -293,18 +340,19 @@ def interact(root, task, model, treatment):
     except (OSError, ValueError, RuntimeError, subprocess.SubprocessError) as exc:
         row["fault"] = host_fault(str(exc))
     row["seconds"] = round(time.monotonic() - started, 3)
-    if halt.is_set():
+    if row.get("launch_failed"):
+        row["fault"] = "sandbox"
+    elif halt.is_set():
         row["fault"] = "timeout"
     return row
 
 
 def trial(task, model, treatment, baseline, log):
-    with tempfile.TemporaryDirectory() as name:
-        root = Path(name).resolve()
+    with checkout() as root:
         base = snapshot(task, root)
         row = interact(root, task, model, treatment)
         edits, lines, outside = changes(task, root, base)
-    row.update(diff_lines=lines, outside=outside)
+    row.update(diff_lines=lines, outside=outside, source_edit=bool(edits))
     if not row["fault"]:
         try:
             probes = grade(task, edits, log) if edits else baseline["parent"]
@@ -372,8 +420,6 @@ def collect(tasks, frozen, baselines, ledger, path):
         if history and history[-1]["fault"] == "isolation":
             raise IsolationError(f"Isolation failure at {key}")
         while len(history) < 2 and (not history or history[-1]["fault"] in RETRY):
-            if len(rows) >= LIMIT or sum(r["model"] == model for r in rows) >= LIMIT // len(MODELS):
-                break
             row = dict(key, attempt=len(history) + 1, fault="pending")
             rows.append(row)
             history.append(row)
@@ -388,10 +434,44 @@ def collect(tasks, frozen, baselines, ledger, path):
                 atomic(path, ledger)
                 raise
             atomic(path, ledger)
-            print(row["fault"] or "scored", row.get("score"), row["tool_calls"], "tools",
+            print(row["fault"] or "scored", row.get("score"), row["diff_lines"], "lines", row["tool_calls"], "tools",
                   row["tokens"], "tokens", row["seconds"], "seconds", flush=True)
-        if history and history[-1]["fault"] in ("authentication", "unavailable"):
+        if history and history[-1]["fault"] in ("authentication", "unavailable", "sandbox"):
             raise RuntimeError(f"Native CLI blocked at {key}. See {path}")
+
+
+def valid_smoke(row):
+    return (row and not row["fault"] and row["source_edit"] and row["diff_lines"] > 0
+            and row["pytest_passed"] and len(row["probes"]) == 5)
+
+
+def smoke(folder, pin, tasks, frozen, baselines, launch):
+    path = folder / "smoke.json"
+    saved = json.loads(path.read_bytes()) if path.exists() else {"pin": pin, "rows": []}
+    if saved["pin"] != pin:
+        raise ValueError("Smoke results belong to different inputs")
+    for model in (SOL, NEON):
+        history = [r for r in saved["rows"] if r["model"] == model]
+        if history and valid_smoke(history[-1]):
+            continue
+        if not launch:
+            raise ValueError(f"Run the live smoke first for {model}")
+        task = next(t for t in tasks if t["id"] == "pr227")
+        request = (task["request"] + "\nAfter editing, run python -m pytest -q -n 0 "
+                   "tool/test_refactor.py::test_an_l3_stage_must_say_how_it_migrates as a public smoke check.")
+        while not history or (len(history) == 1 and history[-1]["fault"] in RETRY):
+            row = dict(model=model, task=task["id"], attempt=len(history) + 1, fault="pending")
+            history.append(row)
+            saved["rows"].append(row)
+            atomic(path, saved)
+            print("Smoke", model, "attempt", row["attempt"], flush=True)
+            row.update(trial(dict(task, request=request), model, frozen[model], baselines[task["id"]],
+                             folder / f"smoke-{len(saved['rows'])}.log"))
+            atomic(path, saved)
+            print(row, flush=True)
+        if not valid_smoke(history[-1]):
+            raise RuntimeError(f"Smoke failed for {model}. See {path}")
+    return saved
 
 
 def execute(command, folder):
@@ -419,6 +499,11 @@ def execute(command, folder):
             return saved
         if ledger.setdefault("reference", digest(saved)) != digest(saved):
             raise ValueError(f"Changed reference for {path}")
+        proof = smoke(folder, pin, tasks, frozen, saved["tasks"], command == "smoke")
+        if command == "smoke":
+            return proof
+        if ledger.setdefault("smoke", digest(proof)) != digest(proof):
+            raise ValueError(f"Changed smoke for {path}")
         collect(tasks, frozen, saved["tasks"], ledger, path)
         return summarize(ledger["rows"])
 
@@ -426,5 +511,5 @@ def execute(command, folder):
 if __name__ == "__main__":
     sys.stdout.reconfigure(encoding="utf-8")
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("command", choices=("reference", "run", "report"))
+    parser.add_argument("command", choices=("reference", "smoke", "run", "report"))
     print(json.dumps(execute(parser.parse_args().command, RESULTS), indent=2))

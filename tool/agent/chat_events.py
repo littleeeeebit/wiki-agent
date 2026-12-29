@@ -79,7 +79,9 @@ def check_result(command, code):
     key = ""
     if isinstance(command, str) and _VERIFY.search(command):
         key = hashlib.sha256(command.strip().encode("utf-8")).hexdigest()
-    return Event("tool", "", {"tool": "tool_result", "check": key, "passed": type(code) is int and code == 0})
+    pytest = bool(key and re.search(r"(?:^|\s-m\s+|[;&|]\s*)pytest(?:\.exe)?(?:\s|$)", command, re.I))
+    return Event("tool", "", {"tool": "tool_result", "check": key, "passed": type(code) is int and code == 0,
+                              "pytest": pytest})
 
 
 @dataclass
