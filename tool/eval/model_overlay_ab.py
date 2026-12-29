@@ -424,6 +424,7 @@ def execute(command, folder):
 
 
 if __name__ == "__main__":
+    sys.stdout.reconfigure(encoding="utf-8")
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("command", choices=("reference", "run", "report"))
     print(json.dumps(execute(parser.parse_args().command, RESULTS), indent=2))
