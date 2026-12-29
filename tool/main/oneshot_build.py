@@ -565,6 +565,15 @@ def _finish_budget(path, spec, store, o):
     store.put(working=None, stopped=convergence.escalation(o))
 
 
+def _repair_turn(o, stage, text, verify_head):
+    from .oneshot_answers import Composed
+
+    # A refusal can request another turn without charging an attempt (e.g. a missing commit).
+    return (stage in ("tests", "build") and not verify_head
+            and (isinstance(text, Composed) or o.get("fix") in ("measure", "review", "plan", "moved")
+                 or bool(o.get("attempts") or o.get("fake_fix") or o.get("review_prep"))))
+
+
 def send(repo: str, stage: str, text: str, held=None, *, verify_head: str = "") -> None:
     """One work turn for `stage` in the spec's worktree, answering only the refusal its `text` was `composed` with;
     a turn that cannot be sent stops the stage, and the instruction the person queued for the worktree goes then.
@@ -600,7 +609,8 @@ def send(repo: str, stage: str, text: str, held=None, *, verify_head: str = "") 
             store.stop("block", oneshot_owner_data.LEFTOVER)
             return
 
-    if stage in ("tests", "build") and not verify_head and convergence.exhausted(o):
+    repairing = _repair_turn(o, stage, text, verify_head)
+    if repairing and convergence.exhausted(o):
         try:
             following = _finish_budget(path, spec, store, o)
         finally:
@@ -649,7 +659,7 @@ def send(repo: str, stage: str, text: str, held=None, *, verify_head: str = "") 
             grant = stage in GRANTS and GRANTS[stage](spec)   # set as the turn starts, a resumed one included, naming
             if grant or spec.get("adapter"):   # the turn: it opens the adapter only while that turn is `inflight`
                 oneshot_spec.saved(repo, adapter=turn.token if grant else False)   # (`guard_grant.live`); its end clears it
-        if stage in ("tests", "build") and not verify_head:
+        if repairing:
             turn.budget = convergence.budget(store.get())
             turn.parallel = stage == "build" and rrsi.parallel(o)
         _begin_turn(path, store, spec, o, text, lead, turn, release)
@@ -1877,7 +1887,7 @@ def _refuse_and_retry(repo: str, run, spec: dict, stage: str, why, stop: str, no
     if run.halt.is_set():
         store.stop(stop_reason, why)
         return None
-    if stage == "build" and convergence.exhausted({**was, **count}):
+    if stage in ("tests", "build") and convergence.exhausted({**was, **count}):
         store.put(working=None, stopped=convergence.escalation({**was, **count}, why))
         return None
     if attempts >= MAX_ATTEMPTS:   # protocol refusals stop cleanly; product failures escalate to research

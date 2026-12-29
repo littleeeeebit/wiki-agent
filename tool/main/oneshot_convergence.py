@@ -6,18 +6,29 @@ SOFT_BUDGET_S = 35 * 60
 HARD_BUDGET_S = 55 * 60
 
 
+def _paused_at(o):
+    paused = o.get("slice_paused_at")
+    if paused is None and (stop := o.get("stopped")):
+        # A previous server may have recorded the stop without updating the slice clock.
+        stamp = stop.get("at", stop.get("ts", o.get("stopped_at")))
+        if isinstance(stamp, (int, float)):
+            return stamp
+    return paused
+
+
 def clock(o, changes, now=None):
     """Accumulate active wall time across worker handoffs. An owner wait consumes no budget."""
     now = time.time() if now is None else now
-    started = o.get("slice_started_at")
-    if started is None:
-        return {"slice_started_at": now} if changes.get("working") in ("tests", "build", "measure", "review") else {}
-    paused = o.get("slice_paused_at")
-    active = changes.get("working") and changes.get("stage", o.get("stage")) not in ("merged", "split", "done")
+    working = changes.get("working", o.get("working"))
+    active = (working and not changes.get("stopped", o.get("stopped"))
+              and changes.get("stage", o.get("stage")) not in ("merged", "split", "done"))
+    if o.get("slice_started_at") is None:
+        return {"slice_started_at": now} if active and working in ("tests", "build", "measure", "review") else {}
+    paused = _paused_at(o)
     if active and paused is not None:
         return {"slice_paused_at": None, "slice_paused_s": o.get("slice_paused_s", 0) + max(0, now - paused)}
-    if not active and paused is None:
-        return {"slice_paused_at": now}
+    if not active and o.get("slice_paused_at") is None:
+        return {"slice_paused_at": now if paused is None else paused}
     return {}
 
 
@@ -29,7 +40,7 @@ def restart(o):
 
 def budget(o, now=None):
     now = time.time() if now is None else now
-    end = o.get("slice_paused_at")
+    end = _paused_at(o)
     elapsed = (now if end is None else end) - o.get("slice_started_at", now) - o.get("slice_paused_s", 0)
     return {"elapsed_s": max(0, int(elapsed)), "soft_budget_s": o.get("soft_budget_s", SOFT_BUDGET_S),
             "hard_budget_s": o.get("hard_budget_s", HARD_BUDGET_S), "stalled_cycles": o.get("stalled_cycles", 0)}

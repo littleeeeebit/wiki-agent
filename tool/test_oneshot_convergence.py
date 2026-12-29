@@ -11,6 +11,7 @@ from main import oneshot, oneshot_build as build, oneshot_convergence as sla, on
 from main import oneshot_rrsi as rrsi, oneshot_slice as lanes, oneshot_spec as records
 from oneshot_fixtures import git, write
 from test_main import no_machine_settings  # noqa: F401
+from test_oneshot_measure import at_measure, given  # noqa: F401
 
 
 def test_active_clock_excludes_idle_time_and_isolates_slice_telemetry(monkeypatch):
@@ -28,6 +29,49 @@ def test_active_clock_excludes_idle_time_and_isolates_slice_telemetry(monkeypatc
     assert sla.exhausted(rows[1]) and not sla.exhausted({**o, "stalled_cycles": 2})
     monkeypatch.setattr(sla, "time", SimpleNamespace(time=lambda: 6201))
     assert sla.exhausted(o)
+
+
+@pytest.mark.parametrize("reason", ["budget", "disk", "infra_degraded", "measure-input"])
+def test_a_stop_alone_pauses_the_slice_until_work_actually_resumes(monkeypatch, reason):
+    row = {"id": "s", "stage": "measure", "working": "measure", "slice_started_at": 100, "stalled_cycles": 2}
+    spec = {"repo": "test", "oneshot": {"stage": "measure", "slices": [row], "active_slice": "s"}}
+    monkeypatch.setattr(records.specs, "load", lambda *_: spec)
+    monkeypatch.setattr(records.specs, "save", lambda *_: None)
+    now = [2000]
+    monkeypatch.setattr(sla, "time", SimpleNamespace(time=lambda: now[0]))
+    with lanes.at("s"):
+        store = records.store("test")
+        store.put(stopped={"reason": reason})
+        now[0] += 25 * 60
+        assert sla.budget(store.get())["elapsed_s"] == 1900
+        store.put(working=None)
+        store.put(stopped=None)
+        now[0] += 60
+        store.put(working="measure")
+        store.put(working="review")
+        assert store.get()["slice_paused_s"] == 1560
+        assert sla.budget(store.get(), now[0] + 10)["elapsed_s"] == 1910
+        assert store.get()["stalled_cycles"] == 2 and "slice_paused_s" not in spec["oneshot"]
+
+
+def test_legacy_stop_keeps_its_timestamp_through_approval_and_resume():
+    o = {"slice_started_at": 100, "stopped": {"reason": "budget", "at": 200}}
+    assert sla.budget(o, now=1700)["elapsed_s"] == 100
+    o.update(sla.clock(o, {"stopped": None}, now=1700), stopped=None)
+    o.update(sla.clock(o, {"working": "measure"}, now=1710))
+    assert sla.budget(o, now=1720)["elapsed_s"] == 110
+
+
+def test_only_repairs_and_refused_turns_arm_the_build_deadline():
+    from main.oneshot_answers import composed
+
+    for stage in ("tests", "build"):
+        assert not build._repair_turn({"stalled_cycles": 3}, stage, "first turn", "")
+        assert build._repair_turn({"attempts": 1}, stage, "retry", "")
+        assert build._repair_turn({}, stage, composed("refused", None), "")
+    for fix in ("measure", "review"):
+        assert build._repair_turn({"fix": fix}, "build", "repair", "")
+        assert not build._repair_turn({"fix": fix}, "build", "", "approved")
 
 
 def record(head, n, passed, total=("x", "y")):
@@ -56,6 +100,50 @@ def test_build_deadline_stops_an_active_session_and_keeps_the_card(monkeypatch):
 
 def memory(tmp_path, o):
     return oneshot.Store("test", lambda: o, lambda **f: o.update(f) or o, "stage", tmp_path, lambda _: True)
+
+
+@pytest.mark.parametrize("elapsed, stalls, approved", [(3300, 0, True), (0, 3, True), (3299, 0, False)])
+def test_unmeasured_build_keeps_its_verdict_at_the_limit(at_measure, monkeypatch, elapsed, stalls, approved):  # noqa: F811
+    given()
+    store = records.store("budget")
+    head = store.get()["built_head"]
+    prior = {**record(store.get()["tests_head"], 1, ["x", "y"]), "status": "owner", "mode": "owner",
+             "owner": {"approve": True}}
+    now = [100 + elapsed]
+    monkeypatch.setattr(sla, "time", SimpleNamespace(time=lambda: now[0]))
+    original = measure.oneshot_measure_episodes.episodes_run
+
+    def run(*args, **kwargs):
+        now[0] += 5
+        return original(*args, **kwargs)
+
+    monkeypatch.setattr(measure.oneshot_measure_episodes, "episodes_run", run)
+    store.put(working="measure", stopped=None, slice_started_at=100, slice_paused_at=None,
+              slice_paused_s=0, stalled_cycles=stalls, measures=[prior] if approved else [])
+    begin = Mock()
+    monkeypatch.setattr(build.review_module(), "begin", begin)
+    measure.measure("budget")
+    current = store.get()
+    assert current["measures"][-1]["head"] == head and current["measures"][-1]["status"] == "passed"
+    assert not current.get("stopped")
+    if approved:
+        assert current["working"] == "review"
+        begin.assert_called_once_with("budget")
+    else:
+        assert current["working"] is None and current["stage"] == "measure"
+        begin.assert_not_called()
+
+
+def test_failed_measurement_at_the_deadline_is_kept_before_repair_stops(tmp_path, monkeypatch):
+    o = {"stage": "measure", "built_head": "new", "working": "measure", "slice_started_at": 100}
+    monkeypatch.setattr(sla, "time", SimpleNamespace(time=lambda: 3400))
+    repair = Mock()
+    monkeypatch.setattr(measure, "repair", repair)
+    failed = {**record("new", 1, ["x"]), "error": "missing output"}
+    assert measure.result("test", memory(tmp_path, o), failed) is None
+    repair.assert_not_called()
+    assert o["fix"] == "measure" and o["measures"] == [failed] and o["working"] is None
+    assert o["stopped"]["reason"] == "convergence" and o["stopped"]["card"]["elapsed_s"] == 3300
 
 
 def test_third_unproductive_repair_stops_before_research_and_keeps_evidence(tmp_path, monkeypatch):

@@ -146,9 +146,10 @@ def saved(repo: str, **fields) -> dict:
         before, changes = spec["oneshot"].get("stage"), fields.pop("oneshot", {})
         sid = oneshot_slice.lane()
         is_slice = bool(sid and sid != oneshot_slice.SCREEN and oneshot_slice.find(spec, sid))
-        if "working" in changes or changes.get("reviews") or changes.get("measures"):
+        transition = "working" in changes or "stopped" in changes
+        if transition or changes.get("reviews") or changes.get("measures"):
             current = lane_view(spec, sid) if is_slice else spec
-            if "working" in changes:
+            if transition:
                 changes = {**oneshot_convergence.clock(current["oneshot"], changes), **changes}
         if changes.get("reviews") or changes.get("measures"):
             from . import oneshot_rrsi

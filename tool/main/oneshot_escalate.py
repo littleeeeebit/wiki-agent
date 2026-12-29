@@ -146,7 +146,7 @@ def resumed(repo: str, *, lane: str | None = None) -> None:
     """When an `auto` deep search ends: the build sent on with its answer, or, if it did not finish, the owner's
     stop with why."""
 
-    from . import oneshot_build, oneshot_measure, oneshot_owner_data   # they import this module's neighbours
+    from . import oneshot_answers, oneshot_build, oneshot_measure, oneshot_owner_data
     r, resolved_lane = _resolve_auto_research(repo, lane)
     if not (auto := r.get("auto")):
         return
@@ -172,4 +172,5 @@ def resumed(repo: str, *, lane: str | None = None) -> None:
                     (oneshot_build.build_text(spec) if target_stage == "build" else "")
                     + oneshot_owner_data.resources_text(spec))
                 prompt = said + body
-        oneshot_build.send(repo, target_stage, prompt)
+        # Research resets the attempt count, but the next turn still retries a refusal.
+        oneshot_build.send(repo, target_stage, oneshot_answers.composed(prompt, None))

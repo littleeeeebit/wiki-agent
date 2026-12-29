@@ -407,9 +407,6 @@ def measure(repo: str, mode: str | None = None, chapter_id: str | None = None) -
             now = oneshot_spec.spec_of(repo)   # what the owner gave by now, a value taken back since included
             runs = now["oneshot"].get("measures") or []   # whose measurement, read with the values it measures
             n, how = len(runs) + 1, mode or next_mode(now["oneshot"])
-            bounded = how == "auto" and not chapter_id
-            if bounded and convergence.exhausted(now["oneshot"]):
-                return lambda: oneshot_build._finish_budget(tree, now, store, store.get())
             passed = runs[-1] if how == "owner" and runs else None
             if passed and "app" in plan and (why := product.changed(passed.get("build"))):
                 retire(now, why)   # the pass no longer stands for what would open: the server measures again
@@ -467,7 +464,7 @@ def measure(repo: str, mode: str | None = None, chapter_id: str | None = None) -
         prod_res = (plan.get("serve") or plan.get("app") or {}).get("resources") or {}
         req = _measure_request(plan, sequence, repo, o["built_head"], tree, env, o, how, data, prod_fp=prod_fp)
         floor = how != "owner" or gpu_profile.requires_floor(req, repo, "serve", *(f"measure.{e['id']}" for e in sequence))
-        halt.superseded = lambda: changes(repo, secrets) != since[1] or bounded and convergence.exhausted(o)
+        halt.superseded = lambda: changes(repo, secrets) != since[1]
         try:
             with gpu_queue.launched(f"measure {n}", halt, floor=floor, ram_gb=None, request=req,
                                     ahead=lambda wait: RUNNING[repo].update(gpu=wait),
@@ -531,9 +528,6 @@ def measure(repo: str, mode: str | None = None, chapter_id: str | None = None) -
             return unjudged(seen, stop_kind="disk")
         if left:   # the copy failed, or the script's own folder is still there: the owner's reason, before any other
             return unjudged(left)
-        if bounded and convergence.exhausted(o) and not halt.is_set() and changes(repo, secrets) == since[1]:
-            unjudged("실측 중 수렴 한도에 도달했습니다.", stop=False)
-            return lambda: oneshot_build._finish_budget(tree, now, store, store.get())
         told = halt.is_set() and getattr(halt, "told", False) and not runtime.stopping.is_set()
         if failed and told:   # the owner's defect stopped it: a teardown that failed never holds their repair back
             errorlog.record("measure-told-teardown", failed, repo=repo)
@@ -839,6 +833,7 @@ def result(repo: str, store, record: dict, hide: dict[str, str] | None = None): 
     elif o.get("active_slice") and (then := upstream_failure(repo, store, record, runs, hide)):
         return then
     count = oneshot_escalate.counted(o, "measure_fails", masked(failure(record), hide))   # a new failure is progress
+    # Preserve the verdict even when the deadline rules out another repair.
     if convergence.exhausted(current := store.get()):
         current = {**current, "measures": runs}
         store.put(measures=runs, **count, **at, fix="measure", working=None,
