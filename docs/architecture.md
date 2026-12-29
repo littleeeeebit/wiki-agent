@@ -92,9 +92,10 @@ increase diff size and out-of-scope counts.
 
 The evaluator owns its lock, retry limit, scoring and resumable ledger
 under `eval/model-overlays/results/guarded/`. Each scheduled slot has its
-own retry. The earlier invalid ledger stays separate. The comparison
-measures prompts and their runtime checks together. It never changes
-production activation.
+own retry. The invalid run in `interactive/` and the stopped run in
+`guarded-suite1/` have separate ledgers under the same results directory.
+The comparison measures prompts and their runtime checks together at
+the recorded source commit. It never changes production activation.
 The [comparison report](eval/model-overlay-ab-comparison.md) describes
 the measured differences and their limits.
 

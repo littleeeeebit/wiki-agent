@@ -168,7 +168,11 @@ as a reminder to match each deliverable to observed evidence.
 
 ## Reproduction
 
-The final source was `fa164df0d8b1c864dea3c60aaef4c5b881fe0be0`.
+The final suite measured `fa164df0d8b1c864dea3c60aaef4c5b881fe0be0`.
+The stopped initial suite and the single remeasurement consumed the
+full two-suite allowance. Integration at `1e135129` and the UI refactor
+at `597f5d88` used offline checks only.
+
 The [four commands](../self-improvement.md#interactive-model-overlays)
 ran in order. Only `python tool/eval/model_overlay_ab.py report` is
 needed to read the saved results. Under the ignored
@@ -176,4 +180,6 @@ needed to read the saved results. Under the ignored
 `bf22106da78353e6c7fb819887390c39f46d9939887a287d8c7159ef711c9621`
 for `guarded/ledger.json` and
 `01b23b3dc6b3c2b134b104b7eeeed96533c9f132532c519d946fd833d03238d0`
-for `guarded-suite1/ledger.json`.
+for `guarded-suite1/ledger.json`. The invalid revision 12 run remains
+separate in `interactive/ledger.json` with SHA-256
+`f17aaad550cf7cc5194e33a3b0168c8526461827281ee95bfda4311d4cc5a8c6`.

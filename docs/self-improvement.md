@@ -183,6 +183,9 @@ changed inputs. The stopped first suite with Neon High remains separate
 in `eval/model-overlays/results/guarded-suite1/`. The final comparison
 uses the same four tasks after one targeted refinement, so it measures
 performance on those tasks and cannot establish generalization.
+The initial run and that remeasurement used both authorized suites.
+The subsequent integration and UI refactor reuse the saved results
+from the measured commit `fa164df0`.
 
 The score gives 60% to the fraction of probes passed and 40% to discipline.
 Discipline starts at one. Deduct 0.20 per repeated identical passing check
