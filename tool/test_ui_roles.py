@@ -103,7 +103,8 @@ def test_repair_and_refinement_use_their_own_effort(tmp_path, monkeypatch):
         assert opts["slot"] == "fast" and opts["effort"] == "" and opts["isolate"]
 
 
-def test_live_turn_pool_keys_and_child_costs(tmp_path, monkeypatch):
+@pytest.mark.parametrize("tools", ["", "Read,Glob,Grep"])
+def test_live_turn_pool_keys_and_child_costs(tmp_path, monkeypatch, tools):
     spent = {"calls": 1, "seconds": 0, "tokens": 9, "by_role": {"main": {"calls": 1, "tokens": 9}}}
     run = {"role": MAIN, "roles": ROLES, "id": "test", "spent": spent}
     w = ui.Worker(tmp_path, run)
@@ -113,19 +114,23 @@ def test_live_turn_pool_keys_and_child_costs(tmp_path, monkeypatch):
         created.append((params["model"], params["effort"]))
         def say(*args):
             live = w.live()
+            assert ("Verify structure directly from code" in args[0]) == bool(tools)
+            assert ("Do not use tools" in params["system"]) == (not tools)
+            if not tools:
+                assert args[0] == "task"  # Resume matches the original prompt exactly.
             assert live["slot"] == slot and live["model"] == role["model"] and live["effort"] == role["effort"]
             assert (session.subagent_leaf, session.reasoning_tier) == (slot, ui_roles.tier_for(slot))
-            yield SimpleNamespace(kind="done", text="ok", meta={"tokens": {"in": 2, "out": 3}})
+            yield SimpleNamespace(kind="done", text="ok", meta={"tokens": {"in": 2, "out": 3}, "tool_calls": 2})
         session = SimpleNamespace(id="test", alive=True, close=Mock(), say=say)
         return session
     monkeypatch.setattr(refactor, "ChatSession", chat)
-    monkeypatch.setattr(refactor.omm_header, "attach_due", lambda chat, where, text: text)
+    monkeypatch.setattr(refactor.omm_header, "attach_due", lambda chat, where, text: text + " Verify structure directly from code")
     monkeypatch.setattr(refactor.work, "remember", Mock())
     key = (tmp_path.name, "test", 1)
     try:
         for slot in ("fast", "main", "fast"):
             role = ROLES[slot]
-            refactor.turn(child, run, "task", "sys", tmp_path, git_check=False, session_key=key,
+            refactor.turn(child, run, "task", "sys", tmp_path, tools=tools, git_check=False, session_key=key,
                           role=role, role_slot=slot)
             w.absorb(child)
         w.collect(child)
@@ -134,11 +139,46 @@ def test_live_turn_pool_keys_and_child_costs(tmp_path, monkeypatch):
         saved = [c.kwargs for c in refactor.work.remember.call_args_list if c.args[1] == "assistant"]
         assert [r["subagent_leaf"] for r in saved] == ["fast", "main", "fast"]
         assert [r["reasoning_tier"] for r in saved] == ["T1", "T2", "T1"]
+        assert [r["tool_calls"] for r in saved] == [2, 2, 2]
         assert w.live() is None
         assert w.spent()["by_role"] == {"main": {"calls": 2, "tokens": 14}, "fast": {"calls": 2, "tokens": 10}}
         assert w.spent()["calls"] == 4 and w.spent()["tokens"] == 24
     finally:
         ui_sessions.invalidate(*key)
+
+
+@pytest.mark.parametrize("interrupted", [False, True, "partial"])
+def test_interrupted_or_failed_usage_is_counted_once_including_cache(tmp_path, monkeypatch, interrupted):
+    run = dict(role=MAIN, roles=ROLES, id="usage", spent=dict(calls=0, tokens=0, seconds=0))
+    w = ui.Worker(tmp_path, run)
+    child = w.child(run)
+    child.phase = "studio:keystone"
+    used = {"in": 20, "out": 5, "cache_read": 13}
+    def say(*args):
+        if interrupted == "partial":
+            chat.turn_tokens = used
+            yield SimpleNamespace(kind="error", text="usage unavailable", meta={"tokens": {"in": None, "out": None}})
+            return
+        if interrupted:
+            chat.turn_tokens = used
+            raise RuntimeError("stream stopped")
+        yield SimpleNamespace(kind="error", text="provider error", meta={"tokens": used, "tool_calls": 3})
+    chat = SimpleNamespace(id="test", alive=True, close=Mock(), say=say, is_codex=True)
+    monkeypatch.setattr(refactor, "ChatSession", lambda *a, **kw: chat)
+    monkeypatch.setattr(refactor.omm_header, "attach_due", lambda chat, where, text: text)
+    monkeypatch.setattr(refactor.work, "remember", Mock())
+    with pytest.raises(RuntimeError if interrupted is True else refactor.Stop):
+        refactor.turn(child, run, "task", "sys", tmp_path, git_check=False, role=MAIN, role_slot="main")
+    saved = refactor.work.remember.call_args.kwargs
+    assert saved["subagent_leaf"] == "main" and saved["tool_calls"] == (None if interrupted else 3)
+    assert w.spent()["cache_read"] == 13
+    w.collect(child)
+    spent = w.spent()
+    assert spent["tokens"] == 25 and spent["cache_read"] == 13 and spent["unknown"] == bool(interrupted)
+    assert spent["by_role"]["main"] == dict(calls=1, tokens=25)
+    assert spent["by_phase"] == {"studio:keystone": dict(calls=1, input=20, output=5, cache_read=13, inclusive=1)}
+    resumed = ui.Worker(tmp_path, dict(run, spent=spent))
+    assert resumed.spent()["by_phase"] == spent["by_phase"] and resumed.spent()["cache_read"] == 13
 
 
 def test_role_validation_and_switching(tmp_path, monkeypatch):

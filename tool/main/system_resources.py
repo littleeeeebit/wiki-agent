@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import json
 import time
 
 from fastapi import APIRouter, HTTPException
@@ -43,17 +42,8 @@ class OptimizeChoose(BaseModel):
 
 
 def _active_grants() -> list[dict]:
-    grants_dir = gpu_queue.home() / "grants"
-    if not grants_dir.is_dir():
-        return []
     rows = []
-    for path in sorted(grants_dir.glob("*.json")):
-        try:
-            data = json.loads(path.read_text(encoding="utf-8"))
-        except (OSError, ValueError):
-            continue
-        if not isinstance(data, dict):
-            continue
+    for data in gpu_queue.grant_records() or []:
         owner = data.get("owner") or {}
         req = data.get("request") or {}
         rows.append({

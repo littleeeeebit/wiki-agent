@@ -14,6 +14,8 @@ from contextlib import contextmanager
 from functools import wraps
 from pathlib import Path
 
+import gpu_profile
+import gpu_queue
 import requirement_fidelity as fidelity
 
 from fastapi import APIRouter, HTTPException, Request
@@ -1281,6 +1283,14 @@ def _resume_review_fields(o: dict, fields: dict, review_mod) -> tuple[bool, dict
         return True, o
     fields.update(stage="build", refused=0, fix="review")
     return False, {**o, **fields}
+
+
+def verify_queue(spec: dict) -> str:
+    try:
+        gpu_queue.check_storage(gpu_profile.ROOT)
+    except (gpu_queue.Refused, OSError, ValueError) as error:
+        raise HTTPException(409, f"GPU 큐의 실행 기록을 교체하거나 정리하지 못했습니다. {error}") from error
+    return "Queue storage checked. Rerun the current stage's checks on the current HEAD before claiming success."
 
 
 def resume_run(repo: str, body: Resume | None, spec: dict, *, expected: dict | None = None) -> dict:

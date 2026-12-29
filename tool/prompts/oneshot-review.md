@@ -113,6 +113,15 @@ diff from the base commit to the HEAD under review.
   It is a P1 whose `breaks` names the design test it fakes for (`T1`) and
   whose `fake` says what it stands in for (`"the Gemini API"`); its `file` is
   that test file's path in the repository, exactly, with no line number.
+  The input may also list earlier merged cases linked to this slice. Use their
+  IDs only for a `fake` in the corresponding file. If no design test applies,
+  report the concrete behavior or coverage failure as an ordinary finding
+  against an allowed ID. Keep implementation defects separate from test issues.
+  Check the approved scenario and measurement evidence for the exact operation.
+  If a scenario explicitly requires a simulation that conflicts with the
+  real-service rule, include `"design_conflict": true` on the `fake` finding
+  and explain the conflict so the owner can decide before any test rewrite.
+  Never infer permission to perform a real transaction from a test scenario.
   Do not flag a local fault-injection harness as `fake` when it specifically
   verifies an external failure or edge condition that cannot be forced on a
   live server (such as HTTP 429, empty HTTP 200, CAPTCHA, timeout, or

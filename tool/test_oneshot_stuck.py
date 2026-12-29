@@ -4,6 +4,7 @@ import time
 from unittest.mock import MagicMock, patch
 
 import pytest
+import gpu_queue
 from fastapi import HTTPException
 
 from main import oneshot, oneshot_build, oneshot_sheet as sheet, oneshot_spec, oneshot_stuck, oneshot_tell, specs
@@ -309,6 +310,51 @@ def test_confirming_maintenance_keeps_the_current_stage_and_confirmation(world, 
         oneshot_spec.resume("budget", oneshot_spec.Resume(confirm_ready=True))
     assert not o()["stopped"] and o()["stage"] == stage
     assert o()["maintenance_confirmations"][-1]["target"] == "service"
+
+
+@pytest.mark.parametrize("required", [True, False])
+def test_queue_probe_does_not_replace_a_server_update(world, required):  # noqa: F811
+    from main import update
+    at("build", stopped={"reason": "maintenance", "target": "gpu_queue.storage", "kind": "server",
+                         "detail": "host", "server": "same"})
+    spec = oneshot_spec.spec_of("budget")
+    with patch.object(update, "STARTED", "same"), patch.object(gpu_queue, "check_storage") as probe, \
+            patch.object(oneshot_stuck, "server_transition", return_value=required):
+        state = oneshot_stuck.maintenance_state(spec)
+        assert state["needs_server_update"] and not state["can_check"] and not state["can_resume"]
+        with pytest.raises(HTTPException):
+            oneshot_stuck.maintenance_handoff(spec)
+        if required:
+            with pytest.raises(HTTPException):
+                oneshot_stuck.maintenance_handoff(spec, True)
+            probe.assert_not_called()
+        else:
+            oneshot_stuck.maintenance_handoff(spec, True)
+            probe.assert_called_once()
+
+
+@pytest.mark.parametrize("legacy", [True, False])
+def test_queue_handoff_requires_storage_check_even_after_an_unrelated_update(world, legacy):  # noqa: F811
+    from main import update
+    at("build", tests_head="b" * 40, gate="pytest", contract=["test_budget.py"],
+       stopped={"reason": "maintenance", "target": "gpu_queue.publish", "detail": "host",
+                "kind": "server", "server": "old"})
+    if legacy:
+        spec = oneshot_spec.spec_of("budget")
+        target = spec["oneshot"]["stopped"].pop("target")
+        spec["escalations"] = [{"escalation": {"target": target}}]
+        specs.save(spec)
+    with patch.object(update, "STARTED", "new"), patch.object(gpu_queue, "check_storage") as probe, \
+            patch.object(oneshot_build, "send") as send:
+        assert oneshot_stuck.maintenance_state(oneshot_spec.spec_of("budget"))["can_check"]
+        probe.assert_not_called()
+        probe.side_effect = PermissionError("denied")
+        with pytest.raises(HTTPException, match="GPU"):
+            oneshot_spec.resume("budget")
+        assert o()["stopped"]["reason"] == "maintenance" and not send.called
+        probe.side_effect = None
+        oneshot_spec.resume("budget")
+        assert probe.call_count == 2 and not o()["stopped"] and send.call_args.args[1] == "build"
 
 
 def test_empty_server_revision_preserves_normal_resume_and_server_warning_is_explicit(world):  # noqa: F811

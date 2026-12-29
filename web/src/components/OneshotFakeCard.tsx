@@ -23,7 +23,7 @@ export function OneshotFakeCard({ repo, fakeReview, busy, act, children }: {
       : '검사 코드를 실제 외부 호출로 고치거나, 정당한 예외 검사라면 그대로 유지하고 진행할 수 있습니다.'
 
   const send = (action: 'rewrite' | 'keep' | 'keep_active' | 'fix_upstream') => {
-    void act(() => api.fakeDecision(repo, { action, head: fakeReview.head, note: note.trim() }))
+    void act(() => api.fakeDecision(repo, { action, head: fakeReview.head, owner_slice: fakeReview.owner_slice, note: note.trim() }))
   }
 
   return (
@@ -40,6 +40,9 @@ export function OneshotFakeCard({ repo, fakeReview, busy, act, children }: {
       </div>
 
       <p className="max-w-[48em] text-[13.5px] leading-relaxed text-muted-foreground">{intro}</p>
+      {!!fakeReview.remaining_count && (
+        <p className="text-[13px]">이 조각을 처리한 뒤 다른 조각 {fakeReview.remaining_count}개의 검사도 차례로 확인합니다.</p>
+      )}
 
       <ul className="flex flex-col gap-2.5">
         {fakeReview.items.map((item, idx) => (
@@ -48,6 +51,9 @@ export function OneshotFakeCard({ repo, fakeReview, busy, act, children }: {
             className="flex flex-col gap-2 rounded-md border border-border bg-card px-4 py-3 text-[13px] leading-relaxed"
           >
             <p className="font-medium">{item.reason}</p>
+            {item.design_conflict && (
+              <p>승인한 설계의 검사 방식과 실제 서비스 검증 규칙이 충돌합니다. 검사 코드를 바꾸기 전에 허용할 범위를 확인해 주세요.</p>
+            )}
             <p className="text-[12.5px] text-muted-foreground">대체된 대상: {item.fake}</p>
             <details className="text-[12px] text-muted-foreground">
               <summary className="cursor-pointer select-none hover:text-foreground">
@@ -55,6 +61,7 @@ export function OneshotFakeCard({ repo, fakeReview, busy, act, children }: {
               </summary>
               <div className="mt-2 flex flex-col gap-1 rounded border border-border bg-muted/30 px-3 py-2 font-mono text-[11.5px] break-all">
                 <p><span className="text-faint">파일:</span> {item.file}</p>
+                <p><span className="text-faint">관련 설계:</span> {item.breaks.join(', ')}</p>
                 <p><span className="text-faint">위치:</span> {item.location}</p>
                 {item.target_files.length > 0 && (
                   <p><span className="text-faint">수정 대상:</span> {item.target_files.join(', ')}</p>
@@ -99,7 +106,7 @@ export function OneshotFakeCard({ repo, fakeReview, busy, act, children }: {
               disabled={busy}
               onClick={() => send('keep_active')}
             >
-              현재 조각만 계속 진행
+              {fakeReview.remaining_count ? '이 조각의 검사를 유지하고 다음 결정으로' : '현재 조각만 계속 진행'}
             </Btn>
             {fakeReview.owner_slice && (
               <Btn disabled={busy} onClick={() => send('fix_upstream')}>

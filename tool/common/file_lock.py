@@ -1,7 +1,23 @@
-"""Nonblocking file lock shared by the verification runner and credential vault."""
+"""Exclusive file locks and nonblocking readers of replaceable records."""
 
 import os
 from contextlib import contextmanager
+
+
+def shared_reader(path, flags):
+    """Allow the publisher to delete an open snapshot on Windows (replacement still needs coordination)."""
+    if os.name != "nt":
+        return os.open(path, flags)
+    import _winapi
+    import msvcrt
+
+    share_all = 7  # FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE
+    handle = _winapi.CreateFile(path, _winapi.GENERIC_READ, share_all, 0, _winapi.OPEN_EXISTING, 0, 0)
+    try:
+        return msvcrt.open_osfhandle(handle, os.O_RDONLY | os.O_BINARY)
+    except BaseException:
+        _winapi.CloseHandle(handle)
+        raise
 
 
 class Pending(RuntimeError):

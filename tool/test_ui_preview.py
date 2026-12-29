@@ -53,6 +53,16 @@ def test_invalid_mocks(item):
         ui.profile_shape({**PROFILE, "routes": [{**HOME, "mocks": [item]}]})
 
 
+def test_listed_layers_use_the_same_legacy_evidence_as_the_builder(tmp_path):
+    def screen(name, key):
+        return dict(name=name, path="/", ready="menu", composition={"actions": [{"keys": [key]}]})
+    run = dict(id="legacy", candidates={"screens": ["Board", "Detail", "Log"]},
+               screens=[screen("Board", "feature:order"), screen("Detail", "feature:order"), screen("Log", "feature:audit")])
+    listed = ui.live(tmp_path, run)["screens"]
+    assert [s.get("state_of") for s in listed] == [None, "Board", None]
+    assert "state_of" not in run["screens"][1]
+
+
 def test_discovery_and_confirmation_budgets(tmp_path, monkeypatch):
     routes = [{"name": str(i), "path": f"/{i}", "mocks": [{"ws": "/events"}]} for i in range(24)]
     profile = ui.profile_shape({**PROFILE, "routes": routes, "backend": {"command": "python server.py"},
@@ -68,6 +78,9 @@ def test_discovery_and_confirmation_budgets(tmp_path, monkeypatch):
     names = [r["name"] for r in routes[:17]]
     ui.confirm("example", ui.Profile(**profile, screens=names))
     assert ui.update.call_args.kwargs["candidates"]["screens"] == names
+    assert "direct" not in ui.update.call_args.kwargs["candidates"]
+    ui.confirm("example", ui.Profile(**profile, screens=names, direct=True))
+    assert ui.update.call_args.kwargs["candidates"]["direct"] and ui.update.call_args.kwargs["profile"] == profile
     with pytest.raises(ValueError):
         ui.profile_shape({**PROFILE, "backend": {"command": "x", "ready": "//outside"}})
     with pytest.raises(ValueError):
@@ -195,15 +208,31 @@ socketserver.ThreadingTCPServer(('127.0.0.1', int(os.environ['PORT'])), Handler)
                "ready": ready} for i in range(5)]
     run = {"id": "bundle-test", "spent": {}, "proposed": {"command": f"{PYTHON} -S server.py", "routes": routes}}
     worker = ui.Worker(tmp_path, run)
-    worker.note = Mock()
+    published, browsers = [], []
+
+    def publish(previews, **fields):
+        if previews.get("kind") == "bundle":
+            published.append((time.monotonic(), browsers[0].is_connected(), previews["fault"]))
+        return {**run, **fields, "previews": previews}
+
+    worker.note = publish
+
     # Bundle failure precedes the CLI audit. Use real headless Chromium without the desktop DevTools profile.
-    monkeypatch.setattr(ui_scan, "browser", lambda chromium: chromium.launch())
+    def launch(chromium):
+        browser = chromium.launch()
+        browsers.append(browser)
+        return browser
+
+    monkeypatch.setattr(ui_scan, "browser", launch)
     monkeypatch.setattr(ui, "checkout", lambda *_: tmp_path)
     monkeypatch.setattr(ui, "folder_of", lambda *_: tmp_path)
     began = time.monotonic()
     previews = ui_steps._preview(worker, run)
     assert len(previews["screens"]) == 2 and previews["kind"] == "bundle", previews
-    assert time.monotonic() - began < 25, previews
+    # Check the deadline when the second failure reaches the UI. Driver teardown can outlast both captures.
+    assert len(published) == 1 and published[0][0] - began < 25, previews
+    assert published[0][1:] == (True, previews["fault"])
+    assert len(browsers) == 1 and not browsers[0].is_connected()
     assert all("초 안에 끝나지 않았다" not in part["fault"]
                for card in previews["screens"] for part in card["parts"].values())
     assert "/assets/app.js (500)" in previews["fault"] and "bundle unavailable" in previews["fault"]

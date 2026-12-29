@@ -20,7 +20,7 @@ import threading
 from pathlib import Path
 
 from fastapi import HTTPException
-from pydantic import BaseModel, StrictBool
+from pydantic import BaseModel, Field, StrictBool
 
 import improvement
 from . import refactor, release_repair, specs, ui_candidates, ui_consistency, ui_improve, ui_live, ui_sessions, ui_visual
@@ -72,7 +72,7 @@ def landing(repo: Path, run: dict, item: dict):
     return lambda gate: specs.fields(repo, landing_block(run, item), gate, strict=False)
 
 
-def write_manifest(folder, screens, run, item, baseline, artifacts):
+def write_manifest(folder, screens, run, item, baseline, artifacts, approved_round):
     targets = []
     for i, screen in enumerate(screens, 1):
         name = screen["name"]
@@ -80,22 +80,24 @@ def write_manifest(folder, screens, run, item, baseline, artifacts):
         route = {**route, **{k: screen[k] for k in ("surface", "state_of") if k in screen}}
         targets.append(dict(route={k: route[k] for k in ("name", "path", "ready", "size", "mocks", "surface", "state_of") if k in route},
                             actions=(screen.get("composition") or {}).get("actions", []),
-                            fingerprint=(item.get("views") or {}).get(name, {}).get("fingerprint", {}),
+                            fingerprint=ui_consistency.fingerprints(screen, (item.get("views") or {}).get(name, {})),
                             shots={str(w): f"{i}-{w}.png" for w in ui_improve.SEEN}))
     manifest = dict(profile=run.get("profile", {}), targets=targets, kept=baseline,
                     marks=run["candidates"].get("marks"), artifacts=artifacts,
                     hashes={Path(a).name: improvement.file_hash(Path(a)) for a in artifacts if Path(a).is_file()})
+    if approved_round is not None:
+        manifest["approved_issues"] = dict(round=approved_round, problems=item["problems"])
     improvement.atomic(folder / "manifest.json", manifest)
 
 
-def landing_mockup(repo: Path, run: dict, item: dict, artifacts: list[str], *, backend=False):
-    screens = ui_candidates.screens_of(run)
+def landing_mockup(repo: Path, run: dict, item: dict, artifacts: list[str], *, backend=False, approved_round=None):
+    screens = ui_candidates.screens_of(run, item)
     kept_file = ui_improve.folder_of(repo.name, run["id"]) / "kept.json"
     baseline = json.loads(kept_file.read_text(encoding="utf-8")) if kept_file.is_file() else {}
     kept = {s["name"]: baseline[s["name"]].get(str(ui_improve.KEPT_AT), {}) for s in screens if s["name"] in baseline}
     contract = ui_candidates.held_each(kept, run, screens, adoption=True)
     block = landing_block(run, item)
-    write_manifest(kept_file.parent / "adopted", screens, run, item, baseline, artifacts)
+    write_manifest(kept_file.parent / "adopted", screens, run, item, baseline, artifacts, approved_round)
     block.update(review_profile="ui_adoption", review={"criteria": [], "evidence": ["browser"]}, done=[
         "Build and run the app using adopted/manifest.json. Compare Playwright captures of every target with "
         "the approved PNGs at 1920×1080 and 375×812 for layout, tokens, fonts and landmarks. "
@@ -130,9 +132,14 @@ def landing_mockup(repo: Path, run: dict, item: dict, artifacts: list[str], *, b
         block["out"].append("Backend changes, including data models and API contracts")
     block["decisions"].append({"what": "Use design-system.json to integrate #ui-design-tokens directly into the existing shared theme and "
                                       "replace shared shell and layout components in place using #ui-shell-styles and data-ui-shell.",
-                               "why": "Preserve the approved system. Remaining consistency issues: " +
-                                      json.dumps((item.get("consistency") or {}).get("issues", []), ensure_ascii=False)})
-    if item.get("problems"):
+                               "why": "Preserve the approved system and check design-system.json consistency.issues."})
+    if approved_round is not None:
+        block["done"].append(
+            f"Resolve the {len(item['problems'])} findings carried over from approved round {approved_round} "
+            "in adopted/manifest.json → approved_issues.problems. Treat them as observations. Verify each in the "
+            "real desktop and mobile UI, fix confirmed defects while preserving the approved design and actions, "
+            "and report fixes or evidence for findings that do not apply.")
+    elif item.get("problems"):
         block["decisions"].append({"what": "Check remaining mockup issues against the rendered application.",
                                    "why": json.dumps(item["problems"], ensure_ascii=False)})
     if contract.strip():
@@ -178,6 +185,7 @@ class Back(BaseModel):
 
 class Adoption(specs.Start):
     backend: StrictBool = False
+    approve_issues_at: int | None = Field(default=None, ge=0, strict=True)
 
 
 @ui_improve.router.post("/api/ui/runs/{rid}/candidates/{cid}/adopt")
@@ -186,6 +194,7 @@ def adopt(rid: str, cid: int, body: Adoption = Adoption()) -> dict:
 
     options = body.model_dump()
     backend = options.pop("backend", False)
+    approved_round = options.pop("approve_issues_at", None)
     cell = checked_cell(options)
     repo = current_repo()
     run, item = owned(repo, rid, cid)
@@ -194,7 +203,7 @@ def adopt(rid: str, cid: int, body: Adoption = Adoption()) -> dict:
     if item.get("variants"):
         raise HTTPException(409, "변형 하나를 채택하거나 그만둔 뒤에 적용한다")
     screens = ui_candidates.screens_of(run)
-    ui_visual.require_review(item, screens)
+    ui_visual.require_review(item, screens, approved_round=approved_round)
     ui_live.stop(rid, cid)   # its worktree holds the branch the task replaces
     paths = [s["path"] for s in screens]
     source = {"focus": "ui", "run": rid, "candidate": cid, "screen": paths[0], "screens": paths, "plan": None}
@@ -207,7 +216,7 @@ def adopt(rid: str, cid: int, body: Adoption = Adoption()) -> dict:
             branch = run.get("branch") or "main"
             if item.get("mockups") or not item.get("commit"):
                 artifacts = adopted_mockups(repo, run, item)
-                fields = landing_mockup(repo, run, item, artifacts, backend=backend)
+                fields = landing_mockup(repo, run, item, artifacts, backend=backend, approved_round=approved_round)
                 source["backend"] = backend
                 source["manifest_sha256"] = improvement.file_hash(Path(artifacts[-1]).parent / "manifest.json")
                 specs.sh(["git", "fetch", "-q", "origin", branch], repo, 120)
@@ -335,8 +344,10 @@ def restore(rid: str, cid: int, body: Back) -> dict:
         if not item.get("commit"):
             request = {"text": f"{body.round}회차로 돌아간다", "pins": [], "back": body.round}
             back = {**rounds[body.round], "n": len(rounds), "request": request}
-            restored = {**item, **back, "consistency": back.get("consistency"),
+            restored = {**item, **back, "consistency": back.get("consistency"), "action_destinations": back.get("action_destinations", {}),
                         "rounds": [*rounds, back], "state": "done", "problems": back.get("problems", [])}
+            if item.get("studio") and back.get("mockups"):
+                restored["studio"] = dict(item["studio"], screens_done=len(back["mockups"]))
             result = ui_improve.update(repo.name, rid, candidates={**run["candidates"], "items": [
                 restored if i["id"] == cid else i for i in run["candidates"]["items"]]})
         else:

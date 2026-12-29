@@ -562,7 +562,12 @@ def integrate(sh, repo_path, paused, fix):
         git(sh, path, "merge-base", "--is-ancestor", paused["tests_head"], now)
     stage = "build" if paused.get("tests_head") else "tests"
     keep_fix, pending = _resume_repair(paused, before, now)
+    stop = (pending or {}).get("next_stop")
+    if stop:
+        pending = {k: pending[k] for k in ("head", "indices")} if pending["indices"] else None
+        keep_fix = "review" if pending else None
     return {"stage": stage, "head": now, "base": main, "slice_base": main, "paused": None, "fix_merge": None,
-            "working": stage, "stopped": None, "review": None, "smoke": None, "regression": None,
+            "working": None if stop else stage, "stopped": stop, "review": None, "review_head": None,
+            "smoke": None, "regression": None,
             "fix": keep_fix, "pending_review_findings": pending, "episode_from": None,
             "gate": (paused.get("gate") or {}).get("command", "")}

@@ -41,7 +41,7 @@ SLICE_FIELDS = frozenset({
     "measure", "measure_fails", "measure_fails_seen",
     "measure_restart_after", "episode_from", "evidence_return", "fixture_from", "fixture_work", "retell_to", "defect", "review_key",
     "tell_pending", "req_confirm", "req_confirm_grant", "pr", "merge", "head", "slice_base", "base", "branch", "worktree", "paused", "fix_merge", "budget",
-    "fake_fix", "fake_attempts", "pending_review_findings", "unlocked_contracts",
+    "fake_fix", "fake_attempts", "fake_rulings", "pending_review_findings", "unlocked_contracts",
 })
 # A slice's stage as its status names it (`queued` → `active` → `measure` → `review` → `merging` → `merged`).
 STATUS = {"tests": "active", "build": "active", "measure": "measure", "review": "review", "conflict": "review",
@@ -227,7 +227,7 @@ def reading(spec: dict) -> dict:
             "review_head": s.get("review_head"),
             "contract": [str(f) for f in s.get("contract") or []], "cases": list(s.get("cases") or []),
             "reviews": list(s.get("reviews") or []), "answers": list(s.get("answers") or []),
-            "pre_measures": list(s.get("pre_measures") or []),
+            "pre_measures": list(s.get("pre_measures") or []), "fake_rulings": dict(s.get("fake_rulings") or {}),
             "rulings": dict(s.get("rulings") or {}), "measures": measures(spec), "verify": dict(s.get("verify") or {})}
 
 

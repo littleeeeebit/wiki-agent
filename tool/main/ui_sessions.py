@@ -12,6 +12,7 @@ from . import channels
 
 IDLE_TTL = 600.0
 MAX_SESSIONS = 4
+CURRENT = re.compile(r"Current screen `([^`]+)`:\n```html\n(.*?)\n```", re.S)
 _lock = threading.Lock()
 _slots = {}
 _temporary = []
@@ -104,16 +105,30 @@ def prompt(slot, text, warm):
         digest = hashlib.sha256(html.encode("utf-8")).hexdigest()
         screens[name] = digest
         if warm and slot["screens"].get(name) == digest:
-            return f"Use the current HTML of screen '{name}' from our previous turn in this session (unchanged since last round)."
+            return f"Use the HTML of screen '{name}' from our previous turn including your last patches. It is unchanged since then."
         return match.group(0)
-    return re.sub(r"Current screen `([^`]+)`:\n```html\n(.*?)\n```", replace, text, flags=re.S), screens
+    return CURRENT.sub(replace, text), screens
 
 
-def release(key, slot, screens, ok):
+def release(key, slot, screens, ok, reply="", text=""):
+    if ok and "```ui-patch" in reply:
+        from . import ui_mockups
+
+        # Only omit a document if applying the same patches reproduces its exact contents.
+        sources = dict(CURRENT.findall(text))
+        try:
+            patched = ui_mockups.mockup_blocks(reply, list(sources), sources, partial=True)
+        except ValueError:
+            screens = {}
+        else:
+            screens = {name: hashlib.sha256(html.encode()).hexdigest() for name, html in patched.items()}
+    elif ok:
+        for name, html in re.findall(r"```ui-mockup:([^\r\n]+)\r?\n(.*?)```", reply, re.S):
+            screens[name.strip()] = hashlib.sha256(html.strip().encode("utf-8")).hexdigest()
     with _lock:
         kept = _slots.get(key) is slot
         if kept and ok:
-            slot["screens"].update(screens)
+            slot["screens"] = screens
             slot["used"], slot["busy"] = time.monotonic(), False
             _schedule()
         elif kept:

@@ -55,6 +55,18 @@ def test_compose_and_adopt(tmp_path, monkeypatch):
     assert "data-ui-shell" in str(fields["decisions"])
 
 
+@pytest.mark.parametrize("phone", [False, True])
+def test_compose_keeps_a_moved_action_only_with_matching_layout_sources(tmp_path, monkeypatch, phone):
+    w, run = setup_run(tmp_path, monkeypatch)
+    run["screens"][0]["composition"] = dict(actions=[dict(id=9, keys=["feature:sort"])])
+    run["candidates"]["items"][0]["action_destinations"] = {"9": "Other"}
+    ui_improve.update(w.repo.name, w.rid, screens=run["screens"], candidates=run["candidates"])
+    result = compose.compose(w.rid, compose.ComposeRequest(system=2, screens={"Home": 1, "Other": 1},
+                                                         phones={"Other": 2} if phone else {}))
+    target = result["candidates"]["items"][-1]
+    assert target.get("action_destinations", {}) == ({} if phone else {"9": "Other"})
+
+
 def test_one_screen_two_layouts(tmp_path, monkeypatch):
     w, run = setup_run(tmp_path, monkeypatch, ["Home"])
     for phones in ({"Other": 2}, {"Home": 3}, {"Home": 1}):
@@ -294,6 +306,36 @@ def test_related_states_compare_layout_type_and_navigation_order_only_within_app
     assert {f["kind"] for f in findings} == {"state_layout", "state_type", "nav_items"}
 
 
+def test_content_sized_parts_can_grow_but_not_drift_or_change_type():
+    screens = [dict(name="List"), dict(name="More", state_of="List")]
+    def view(content, x=16, height=70, weight=400):
+        part = dict(rect=[x, 100, 343, height], weight=weight, content=content)
+        return {"fingerprint": {"375": {"parts": {"items": part}}}}
+    def issues(other):
+        return [i["kind"] for i in ui_consistency.audit(screens, {"List": view([1, 9]), "More": other})["issues"]]
+    assert not issues(view([5, 86], height=600))
+    assert issues(view([1, 9], height=600)) == ["state_layout"]
+    assert issues(view([5, 86], x=60, height=600, weight=600)) == ["state_layout", "state_type"]
+
+
+def test_chromium_marks_content_sized_regions_only():
+    from main import ui_browser
+
+    def check(browser):
+        page = browser.new_page()
+        try:
+            html = ('<section data-ui-part="feed"><p>Report</p></section>'
+                    '<section data-ui-part="fixed" style="height:70px"><p>Report</p></section>'
+                    '<button data-ui-part="next"><span>Next</span></button>')
+            page.set_content(html)
+            parts = ui_consistency.fingerprint(page, html)["parts"]
+            assert parts["feed"]["content"] == [1, 6]
+            assert "content" not in parts["fixed"] and "content" not in parts["next"]
+        finally:
+            page.close()
+    ui_browser.run(check)
+
+
 @pytest.mark.parametrize("surface", ["standalone", "passive"])
 def test_independent_screens_share_tokens_without_copying_app_chrome(surface):
     screens = [dict(name="Reader", surface=surface), dict(name="Home")]
@@ -339,9 +381,26 @@ def test_phone_bottom_navigation_after_breadcrumb():
             page.set_content(html)
             shell = ui_consistency.fingerprint(page, html)["shell"]
             assert shell["nav_layout"] == "left-sidebar" and shell["nav_items"] == ["orders"]
+            html = ('<nav data-ui-shell="bottom-nav" style="position:fixed;top:0"><button>Orders</button></nav>'
+                    '<style>@media(max-width:600px){nav{top:auto!important;bottom:0}}</style>')
+            page.set_content(html)
+            assert ui_consistency.fingerprint(page, html)["shell"]["nav_layout"] == "top-bar"
+            page.set_viewport_size({"width": 375, "height": 812})
+            assert ui_consistency.fingerprint(page, html)["shell"]["nav_layout"] == "bottom-bar"
         finally:
             page.close()
     ui_browser.run(check)
+
+
+def test_cached_nav_uses_the_saved_position_without_changing_an_old_round(tmp_path):
+    shot = tmp_path / "desktop.png"
+    row = [0, 0, 500, 60, ".menu", "nav", "Orders", '<nav data-ui-shell="bottom-nav">']
+    old = dict(nav_layout="bottom-bar", has_bottom_nav=True)
+    view = dict(fingerprint={"1920": dict(shell=old)}, shots={"1920": str(shot)})
+    for rows, layout in (([row], "top-bar"), ([row, row], "bottom-bar"), ([], "bottom-bar")):
+        shot.with_suffix(".boxes.json").write_text(json.dumps(rows), encoding="utf-8")
+        assert ui_consistency.fingerprints({}, view)["1920"]["shell"]["nav_layout"] == layout
+    assert view["fingerprint"]["1920"]["shell"]["nav_layout"] == "bottom-bar"
 
 
 def test_audit_fixed_and_responsive():

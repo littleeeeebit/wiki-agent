@@ -26,6 +26,7 @@ from pathlib import Path
 from types import SimpleNamespace
 from xml.etree import ElementTree
 
+import gpu_queue
 import requirement_fidelity as fidelity
 
 from common import errorlog, masked, worktree_home
@@ -1390,6 +1391,13 @@ def _refuse_and_retry(repo: str, run, spec: dict, stage: str, why, stop: str, no
     return unless_stopped(run, repo, lambda: send(repo, stage, text))
 
 
+def _block_stage(repo, run, error, hide):
+    detail = oneshot_owner_data.joined(repo, run, str(error))
+    if not floor_stopped(repo, run):
+        source = {"source": "gpu_queue"} if isinstance(error, gpu_queue.QueueError) else {}
+        oneshot_spec.store(repo).stop("block", masked(detail, hide), **source)
+
+
 def judged_turn(path: Path, run, spec: dict, final: str, stage: str, hide, why: str):
     from . import oneshot_reference_result as terminal, oneshot_repair_diagnostic as diagnostic
     repo = spec["repo"]
@@ -1421,10 +1429,8 @@ def judged_turn(path: Path, run, spec: dict, final: str, stage: str, hide, why: 
             return following
     except SafetyResearchStarted:
         return None
-    except (diagnostic.MissingHistory, OwnerAction) as exc:
-        detail = oneshot_owner_data.joined(repo, run, str(exc))
-        if not floor_stopped(repo, run):
-            oneshot_spec.store(repo).stop("block", masked(detail, hide))
+    except (diagnostic.MissingHistory, OwnerAction, gpu_queue.QueueError) as exc:
+        _block_stage(repo, run, exc, hide)
         return None
     except ProtocolRefusal as exc:
         why = ProtocolWhy(str(exc))
@@ -2032,30 +2038,15 @@ def _excluded_regression_pins(spec: dict, pins: list[list[str]], skipped_calls) 
     return {tuple(p) for p in pins if any(named(n, p[1]) for n in skipped_names)}
 
 
-def _regression_checked(pins: list[list[str]], found, allow_skip: set[tuple[str, ...]]) -> str:
-    by: dict[tuple[str, ...], list[str]] = {}
-    for *key, kind in found:
-        by.setdefault(tuple(key), []).append(kind)
-    bad = []
-    for pin in pins:
-        pkey = tuple(pin)
-        outcomes = by.get(pkey, [])
-        ok = outcomes in (["passed"], ["skipped"]) if pkey in allow_skip else outcomes == ["passed"]
-        if not ok:
-            label = "돌지 않음" if not outcomes else "두 번 이상 보고됨" if len(outcomes) > 1 else outcomes[0]
-            bad.append(f"{'::'.join(filter(None, pin))}({label})")
-    return "통과하지 못한 계획 테스트: " + ", ".join(bad) if bad else ""
-
-
 def regression_ok(spec: dict, found, *, skipped_calls=()) -> str:
-    """Why the pinned cases of every slice already merged to `main` did not all run and pass in `found`, or empty:
-    the main regression check, run in the same report as the active slice's own (`oneshot_pins.regression`)."""
+    """Merged pins follow the full design's timing even when the active slice owns none of them."""
 
     pins = oneshot_pins.regression(spec)
     if not pins:
         return ""
     allow_skip = _excluded_regression_pins(spec, pins, skipped_calls)
-    why = _regression_checked(pins, found, allow_skip) if allow_skip else green(pins, found)
+    due = deferred({"design": spec["oneshot"].get("design") or {}})
+    why = green(pins, found, due, allow_skip=allow_skip)
     return f"머지된 조각의 회귀 검사가 통과하지 않았다 — {why}" if why else ""
 
 
@@ -2205,8 +2196,11 @@ def _check_fix_merge(path, run, spec, s, stage, final):
         raise ValueError(f"수정 조각 `{paused.get('paused')}` 의 병합 기록을 확인할 수 없습니다")
     root = Path(specs.channels.repo_for(repo))
     fields = oneshot_fix.integrate(specs.sh, root, paused, fix)
-    oneshot_spec.saved(repo, oneshot={**fields, "working": stage})
+    oneshot_spec.saved(repo, oneshot=fields)
     specs.note(run, f"충돌 병합 완료 · {fields['head'][:12]} (기반 {fields['base'][:12]})")
+    if fields.get("stopped"):
+        run.checked = True
+        return lambda: True
     return None
 
 
@@ -2233,14 +2227,15 @@ def fix_turn(path, run, spec, stage, final):
         return lambda: True
     spec = _reconcile_slice_base(spec["repo"], path, spec)
     s = oneshot_slice.current(spec)
-    paths = _real_changed(path, s["slice_base"])
     if pending := pending_fix(spec["repo"]):
         run.checked = True
         return pending
     if s.get("resume_slice"):
-        anchor = s["tests_head"] if stage == "build" and s.get("tests_head") else s["slice_base"]
-        check_scope(path, spec, paths if anchor == s["slice_base"] else _real_changed(path, anchor))
+        paths = (_real_changed(path, s["tests_head"]) if stage == "build" and s.get("tests_head")
+                 else _fix_changes(path, spec, s))
+        check_scope(path, spec, paths)
         return None
+    paths = _real_changed(path, s["slice_base"])
     # Only exclusive upstream contract files can implicate a merged slice from changed paths alone;
     # editing shared application entrypoints (e.g., server lib.rs/main.rs) or shared runner config is active-slice work.
     contracts = oneshot_fix.contract_owners(spec, shared=_declared_runner_config(stage, final))
@@ -2260,6 +2255,21 @@ def fix_turn(path, run, spec, stage, final):
     if next_step:
         run.checked = True
     return next_step
+
+
+def _fix_changes(path, spec, s):
+    """Exclude only the server's design sheets at the approved revision. Keep all earlier code edits in scope."""
+    base, o = s["slice_base"], spec["oneshot"]
+    if not o.get("design_head"):
+        return _real_changed(path, base)
+    anchor, why = _tested_anchor(path, spec, o)
+    if why:
+        raise ValueError(why)
+    paths = _real_changed(path, anchor)
+    if anchor == base:
+        return paths
+    earlier = set(committed_changed(path, base, anchor)) - oneshot_spec.design_files(o).keys()
+    return sorted(earlier.union(paths))
 
 
 def check_scope(path, spec, paths):
@@ -2386,6 +2396,8 @@ def resume_paused(repo, sid, *, resolve=False):
         with oneshot._lock, oneshot_slice.at(sid):
             if merge_info is None:
                 spec = oneshot_spec.saved(repo, oneshot={**fields, "active_slice": sid})
+                if fields.get("stopped"):
+                    return
                 stage = fields["stage"]
                 prompt = STAGES[stage][2](spec)
             else:
@@ -2873,7 +2885,7 @@ def _gate(repo: str, spec: dict, s: dict, tree: Path) -> str:
     already_landed = _is_already_landed(s, tree)
     if s.get("resume_slice"):
         try:
-            check_scope(tree, spec, _real_changed(tree, s["slice_base"]))
+            check_scope(tree, spec, _fix_changes(tree, spec, s))
         except ValueError as exc:
             return str(exc)
     gh, draft = {}, False

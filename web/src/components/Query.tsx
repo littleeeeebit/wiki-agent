@@ -149,12 +149,14 @@ export function Query({ active, setActive, onPlan, channels, options, on, seed, 
   const mobile = useMobileLayout() !== 'desktop'
   const [scope, setScope] = useState('all')
   const [typed, setTyped] = useState<{ text: string } | null>(null)
+  const [askAboutUi, setAskAboutUi] = useState(false)
   // The entrance the spec conversation was opened through: every spec it writes carries it.
   const [kind, setKind] = useState<api.Intake | null>(null)
   useEffect(() => {
     if (!seed) return
     setActive(seed.focus)
     setTyped({ text: seed.text })
+    if (seed.focus === 'ui') setAskAboutUi(true)
     if (seed.focus === 'next') setKind(seed.kind ?? null)
   }, [seed])
   const shown = maintenance ? channels.filter((c) => c.id in MAINTENANCE_FOCUS) : channels
@@ -503,6 +505,9 @@ export function Query({ active, setActive, onPlan, channels, options, on, seed, 
             empty={welcome ? <div className="welcome"><h2>{active === 'next' ? '새 작업' : '위키에 물어라'}<span className="text-primary">.</span></h2>
               {active === 'next' && propose}</div> : active === 'next' ? propose : active === 'refactor' || active === 'ui' ? <span /> : undefined}
           />
+          {active === 'ui' && !maintenance && !busy && <Btn className="ui-chat-toggle mx-auto my-1" tone="ghost"
+            aria-expanded={askAboutUi} onClick={() => setAskAboutUi(!askAboutUi)}>
+            {askAboutUi ? '대화 접기' : '대화로 질문하기'}</Btn>}
           <Composer draftKey={slot(active)} model={here?.model_name || here?.model}
             follow={autoScroll} setFollow={setFollow}
             scope={!maintenance && <Picker label="문서 범위" hideLabel width="w-32" items={SCOPES} value={scope} disabled={busy}

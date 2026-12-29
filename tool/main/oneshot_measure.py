@@ -184,6 +184,8 @@ def legacy_review(o, record, listen, watched):
 
 
 def _unexpected_reason(failed: Exception, cut: str, found: dict, hide: dict) -> str:
+    if isinstance(failed, gpu_queue.QueueError):
+        return masked(str(failed), hide)
     why = f"실측이 예상하지 못한 오류로 멈췄다 — {masked(f'{type(failed).__name__}: {failed}', hide)}"
     if cut:
         found["error"] = masked(cut, hide)
@@ -456,7 +458,8 @@ def measure(repo: str, mode: str | None = None, chapter_id: str | None = None) -
         def unjudged(why: str, stop: bool = True, stop_kind: str = "measure") -> None:
             set_aside(store, record, out, why, text, found)
             if stop:
-                store.stop(stop_kind, why if not seen or seen in why else "; ".join(filter(None, [why, seen])))
+                source = {"source": "gpu_queue"} if isinstance(failed, gpu_queue.QueueError) else {}
+                store.stop(stop_kind, why if not seen or seen in why else "; ".join(filter(None, [why, seen])), **source)
 
         if (getattr(halt, "disk_trip", None) or (None,))[0] == "disk_floor":
             return unjudged(seen, stop_kind="disk")
@@ -979,12 +982,40 @@ class Start(BaseModel):
     n: int = 0   # the measurement whose result the owner saw: a repair it sends is of that one, never a later one
 
 
+def _queue_stop(o, pre_measure):
+    stop = o.get("stopped") or {}
+    if stop.get("source") == "gpu_queue":
+        return stop
+    if pre_measure:
+        # A pre-measurement preserves an unrelated owner stop. Its own failure stays in the attempt.
+        last = (o.get("pre_measures") or [{}])[-1]
+        if last.get("status") == "stopped" and last.get("source") == "gpu_queue":
+            return last
+    return None
+
+
+def checked_queue_stop(repo: str, *, pre_measure=False) -> dict:
+    """Probe outside the run lock. Only the same stop may be retried under it."""
+    spec = oneshot_spec.spec_of(repo)
+    if stop := _queue_stop(spec["oneshot"], pre_measure):
+        oneshot_spec.verify_queue(spec)
+        return {"checked_stop": stop}
+    return {}
+
+
+def require_checked_queue(o, *, checked_stop=None, pre_measure=False):
+    if _queue_stop(o, pre_measure) != checked_stop:
+        raise HTTPException(409, "GPU 큐 중지 상태가 바뀌었습니다. 다시 확인하세요.")
+
+
 @router.post("/api/oneshot/spec/{repo}/measure/start")
 @in_lane
 def start(repo: str, body: Start) -> dict:
+    verification = checked_queue_stop(repo)
     with oneshot._lock:   # the request checked, then the owner's waiting words, then the old plan (`oneshot_tell`)
         if body.head != (now := at_measure(repo)["oneshot"]).get("built_head"):
             raise HTTPException(409, "빌드가 그 사이 바뀌었다 — 다시 불러와 새 화면에서 시작하라")
+        require_checked_queue(now, **verification)
         if now.get("fix"):   # a repair still owed: only `[재개]` sends it on, the owner's waiting words included
             raise HTTPException(409, "빌드 에이전트의 수리가 끝나지 않았다 — 다시 불러와 [재개]로 이어 간다")
         if oneshot.diverted(oneshot_spec.store(repo), "measure"):
@@ -1013,7 +1044,7 @@ def start(repo: str, body: Start) -> dict:
         else:   # the same lock scope decides and launches: no other request's result slips in between
             if last and last["status"] == "failed" and last.get("input_error"):   # its count was the disputes'
                 spec = oneshot_spec.saved(repo, oneshot={"measure_fails": 0})
-            then = launch(repo, spec, plan)
+            then = launch(repo, spec, plan, **verification)
     if then:   # the build agent's turn goes after the lock is let go
         then()
     return oneshot_spec.view(oneshot_spec.spec_of(repo))
@@ -1036,9 +1067,11 @@ def require_inputs(spec, plan):
         raise HTTPException(400, f"아직 넣지 않은 입력이 있다: {', '.join(missing)}")
 
 
-def launch(repo: str, spec: dict, plan: dict, *, restart: bool = False, chapter_id: str | None = None) -> None:
+def launch(repo: str, spec: dict, plan: dict, *, restart: bool = False, chapter_id: str | None = None,
+           checked_stop=None) -> None:
     """Start under the run lock. Stage callers check inputs before launch and the worker checks again."""
     o = spec["oneshot"]
+    require_checked_queue(o, checked_stop=checked_stop)
     if not chapter_id:
         require_inputs(spec, plan)
     if why := oneshot_budget_view.problem(spec, plan):

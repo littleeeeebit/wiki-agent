@@ -287,6 +287,18 @@ def test_integration_keeps_only_unresolved_refusal(project):  # noqa: F811
     assert repaired.keys() <= slices.SLICE_FIELDS
 
 
+def test_integrated_repair_waits_for_next_contract_decision(project):  # noqa: F811
+    _, before, base = prepare(project)
+    stop = {"reason": "fake", "state": "build", "fake_review": {"owner_slice": "S2"}}
+    pending = {"head": before, "indices": [3], "next_stop": stop}
+    paused = dict(active(), fix="review", pending_review_findings=pending)
+    write(project.repo, "other.py", "value = 1\n")
+    landed = commit(project.repo, "Repair first owner")
+    fields = oneshot_fix.integrate(specs.sh, project.repo, paused, {"merge": {"commit": landed}})
+    assert fields["head"] != before and fields["working"] is None and fields["stopped"] == stop
+    assert fields["pending_review_findings"] == {"head": before, "indices": [3]}
+
+
 def test_resume_repairs_follow_the_unchanged_head():
     pending = {"head": "prior", "indices": [1]}
     assert oneshot_fix._resume_repair({"pending_review_findings": pending}, "a", "b") == ("review", pending)

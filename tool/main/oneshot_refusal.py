@@ -20,7 +20,13 @@ def area_of(f: dict) -> str:
 def ruled_out(o: dict, f: dict) -> bool:
     """An owner ruling for the builder settles a P1. A P0 still blocks."""
 
-    return f["severity"] == "P1" and (o.get("rulings") or {}).get(area_of(f), {}).get("keep") == "build"
+    if f["severity"] != "P1":
+        return False
+    area = area_of(f)
+    if (o.get("rulings") or {}).get(area, {}).get("keep") == "build":
+        return True
+    files = (o.get("fake_rulings") or {}).get(area, {})
+    return bool(f.get("fake") and isinstance(f.get("file"), str) and f["file"] in files)
 
 
 def waits(f: dict) -> bool:

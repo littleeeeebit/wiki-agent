@@ -191,6 +191,15 @@ def check_lines(spec: dict, head: str) -> list[str]:
     return lines
 
 
+def _ruling_rows(spec: dict):
+    for key, ruling in (oneshot_slice.field(spec, "rulings") or {}).items():
+        if isinstance(ruling, dict):
+            yield ruling.get("area") or key, KEEPS.get(ruling.get("keep"), ruling.get("keep")), ruling.get("note")
+    for key, files in (oneshot_slice.field(spec, "fake_rulings") or {}).items():
+        for path, ruling in files.items():
+            yield ruling.get("area") or key, f"`{cut(path, 240)}`의 가짜 검사 유지", ruling.get("note")
+
+
 def blocked_lines(spec: dict) -> list[str]:
     """`## 막힌 것과 주인 결정`: the stop the slice waits on, the conflicts still waiting for the owner, and the
     rulings the owner already gave. `- 없음` when there is nothing."""
@@ -203,12 +212,9 @@ def blocked_lines(spec: dict) -> list[str]:
     if conflicts:
         areas = [str(c.get("area") or c.get("key") or "") for c in conflicts if isinstance(c, dict)]
         out.append("- 주인 결정 대기: " + cut(", ".join(areas) or "정해지지 않음", 300))
-    rulings = oneshot_slice.field(spec, "rulings") or {}
-    for key, ruling in list(rulings.items())[:MAX_ROWS]:
-        if isinstance(ruling, dict):
-            note = f" — {cut(ruling.get('note'), 200)}" if ruling.get("note") else ""
-            out.append(f"- 주인 결정 `{ruling.get('area') or key}`: "
-                       f"{KEEPS.get(ruling.get('keep'), ruling.get('keep'))}{note}")
+    rulings = list(_ruling_rows(spec))
+    for area, decision, note in rulings[:MAX_ROWS]:
+        out.append(f"- 주인 결정 `{area}`: {decision}" + (f" — {cut(note, 200)}" if note else ""))
     if len(rulings) > MAX_ROWS:
         out.append(f"- … 외 {len(rulings) - MAX_ROWS}개")
     return out or ["- 없음"]

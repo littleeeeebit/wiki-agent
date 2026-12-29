@@ -723,6 +723,27 @@ def test_a_build_sent_back_by_the_review_commits_and_answers_with_a_test_it_comm
     assert o()["stage"] == "measure" and o()["answers"][0]["round"] == 1 and o()["answers"][0]["head"] == refused
 
 
+def test_queue_error_is_a_host_stop_without_a_product_retry(built_world):
+    import gpu_queue
+    from main import oneshot_measure
+
+    tree, sent = built_world
+    to_build(tree, sent)
+    write(tree, "app.py", APP)
+    git(tree, "add", "-A")
+    git(tree, "commit", "-m", "build")
+    before = len(sent)
+    with patch.object(oneshot_measure, "serve_check", side_effect=gpu_queue.QueueError("queue storage denied")):
+        assert check(tree, report()) is None
+    assert len(sent) == before and o()["stage"] == "build" and not o()["attempts"]
+    assert o()["stopped"]["reason"] == "block" and "queue storage denied" in o()["stopped"]["detail"]
+    assert o()["stopped"]["source"] == "gpu_queue"
+    with patch.object(gpu_queue, "check_storage", side_effect=PermissionError("denied")), \
+            pytest.raises(HTTPException, match="GPU"):
+        oneshot_spec.resume("budget")
+    assert o()["stopped"]["source"] == "gpu_queue" and len(sent) == before
+
+
 def test_a_build_without_a_measurement_plan_or_whose_backend_never_answers_is_refused(built_world):
     tree, sent = built_world
     to_build(tree, sent)

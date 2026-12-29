@@ -21,6 +21,35 @@ LIST = """<!doctype html><html><head>
 <button style="display:block;margin-top:40px;width:200px;height:40px">Save</button></body></html>"""
 
 
+def test_picks_follow_unique_actions_across_widths_in_either_direction(tmp_path):
+    shots = {}
+    for width, selector, y in [(1920, "#rail", 5), (375, "#tray", 710)]:
+        path = tmp_path / f"{width}.png"
+        shots[str(width)] = str(path)
+        row = [0, y, 82, 42, selector, "button", "Save", '<button data-feature="save">']
+        other = [0, 240, 98, 42, "#other", "button", "Save", '<button data-feature="other">']
+        path.with_suffix(".boxes.json").write_text(json.dumps([row, other]), encoding="utf-8")
+    screens = [dict(name="Orders"), dict(name="Fixed", size=[840, 540])]
+    views = {s["name"]: dict(shots=shots) for s in screens}
+    target = dict(screen="Orders", selector="#rail", tag="button", text="Save", note="Align", width=1920)
+    request = dict(targets=[target, dict(target, selector="#tray", width=375), dict(target, screen="Fixed")])
+    left, right, fixed = ui_refine.paired_targets(request, screens, views)
+    assert left["layouts"] == right["layouts"] == {
+        1920: ("#rail", [0, 5, 82, 42]), 375: ("#tray", [0, 710, 82, 42])}
+    assert "layouts" not in fixed and "layouts" not in target
+    prompt = ui_refine.targeted(dict(targets=[left]))
+    assert "picked at 1920px" in prompt and "375px `#tray`" in prompt
+    path.with_suffix(".boxes.json").write_text(json.dumps([row, [*row[:4], "#another", *row[5:]]]), encoding="utf-8")
+    assert next(ui_refine.paired_targets(request, screens, views))["layouts"][375] is None
+    path.with_suffix(".boxes.json").write_text(json.dumps([[*other[:4], "#rail", *other[5:]]]), encoding="utf-8")
+    assert next(ui_refine.paired_targets(request, screens, views))["layouts"][375] is None
+    pick = dict(target, width=375)
+    phone, = ui_refine.paired_targets(dict(targets=[pick]), screens, views)
+    assert phone["layouts"][1920][0] == "#other" and phone["picked_feature"] == "other"
+    path.with_suffix(".boxes.json").write_text(json.dumps([row, [*other[:4], "#rail", *other[5:]]]), encoding="utf-8")
+    assert next(ui_refine.paired_targets(request, screens, views))["layouts"][375][0] == "#tray"
+
+
 def test_a_shot_keeps_its_boxes_and_a_right_click_finds_the_element_and_its_run(tmp_path):
     """The app and the browser are real: the boxes come from the page, the selectors from the live picker."""
 

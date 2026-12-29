@@ -49,6 +49,12 @@ export function useOverlay(texts: string[], on: boolean): string[] {
   return texts.map((t) => memory.get(t) ?? t)
 }
 
+export function useOverlayLabels(labels: string[], on: boolean) {
+  const translated = useOverlay(labels, on)
+  const overlay = new Map(labels.map((text, i) => [text, translated[i]]))
+  return (text: string) => overlay.get(text) ?? text
+}
+
 /** An answer's paragraphs: split at blank lines, never inside a ``` or ~~~
  *  fence — a code block with a blank line in it is one piece, which the
  *  translator keeps byte for byte. Joined back with one blank line. */

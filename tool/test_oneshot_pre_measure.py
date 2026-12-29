@@ -332,6 +332,40 @@ def test_real_script_isolation_preservation_and_review(candidate, monkeypatch):
     assert o()["stage"] == "measure"
 
 
+@pytest.mark.parametrize("previous", [None, {"reason": "measure", "state": "measure", "detail": "other"}])
+def test_pre_measure_queue_failure_preserves_the_masked_host_stop(candidate, monkeypatch, previous):
+    def denied(*args, **kwargs):
+        raise pre.gpu_queue.QueueError("denied " + KEYS["OPENAI_API_KEY"])
+
+    launch = pre.gpu_queue.launched
+    oneshot_spec.saved("budget", oneshot={"stopped": previous})
+    monkeypatch.setattr(pre.gpu_queue, "launched", denied)
+    assert start().status_code == 200
+    store = oneshot_spec.store("budget")
+    oneshot._workers[store.key].join(30)
+    record = store.get()["pre_measures"][-1]
+    assert record["status"] == "stopped" and record["source"] == "gpu_queue"
+    assert "denied" in record["error"] and KEYS["OPENAI_API_KEY"] not in record["error"]
+
+    def unavailable(*folders):
+        raise PermissionError()
+
+    monkeypatch.setattr(pre.gpu_queue, "check_storage", unavailable)
+    assert start().status_code == 409 and store.get()["pre_measures"][-1] == record
+    if previous:
+        assert store.get()["stopped"] == previous
+    logged, continued = [], []
+    monkeypatch.setattr(pre.gpu_queue, "check_storage", lambda *folders: None)
+    monkeypatch.setattr(pre.gpu_queue, "launched", launch)
+    monkeypatch.setattr(gpu_profile.Watch, "confirm", denied)
+    monkeypatch.setattr(pre.errorlog, "record", lambda name, exc, **kw: logged.append(str(exc)))
+    monkeypatch.setattr(pre, "continue_review", continued.append)
+    assert start().is_success
+    retried, _ = finish()
+    assert retried["status"] == "passed" and store.get()["stopped"] == previous
+    assert logged and KEYS["OPENAI_API_KEY"] not in logged[0] and continued == ["budget"]
+
+
 def test_a_pre_measure_run_profiles_its_own_workload(candidate, monkeypatch, tmp_path):
     monkeypatch.setattr(gpu_profile, "ROOT", tmp_path / "raw" / "profiles")
     monkeypatch.setattr(gpu_profile, "INTERVAL", 0.01)

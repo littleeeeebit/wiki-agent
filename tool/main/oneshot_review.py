@@ -260,10 +260,13 @@ def answers_text(o: dict) -> str:
 
 
 def rulings_text(o: dict) -> str:
-    if not (rulings := o.get("rulings")):
+    lines = [f"- `{r.get('area') or a}`: {KEEPS[r['keep']]}"
+             + (f" — {r['note']}" if r.get("note") else "")
+             for a, r in (o.get("rulings") or {}).items()]
+    lines.extend(f"- `{r['area']}`: keep only the `fake` in `{path}` — {r['note']}"
+                 for files in (o.get("fake_rulings") or {}).values() for path, r in files.items())
+    if not lines:
         return ""
-    lines = [f"- `{r.get('area') or a}`: {KEEPS[r['keep']]}" + (f" — {r['note']}" if r.get("note") else "")
-             for a, r in rulings.items()]
     return ("\nThe owner ruled on these areas, where the builder and the review could not both be met. The "
             "ruling is part of the approved design:\n\n" + "\n".join(lines) + "\n")
 
@@ -287,8 +290,8 @@ def anchors(spec: dict) -> set[str]:
     return {str(it["id"]) for it in items if it.get("id")} | reached | platform
 
 
-def blocking(found: dict) -> list[dict]:
-    return [f for f in found["findings"] if f["severity"] != "P2" and not waits(f)]
+def blocking(found: dict, o: dict | None = None) -> list[dict]:
+    return [found["findings"][i] for i in blocking_indices(o or {}, found)]
 
 
 def narrowing(reviews: list[dict]) -> bool:
@@ -402,7 +405,8 @@ def ruled(spec: dict, tree: Path, head: str) -> dict:
     rulings are the active slice's own."""
 
     o = oneshot_slice.reading(spec)
-    design, _, _ = _review_part(spec)
+    design, _, ctx = _review_part(spec)
+    tests = [t for t in design.get("tests") or [] if isinstance(t, dict) and t.get("id")]
     reviews = o.get("reviews") or []
     rounds: dict[str, set[int]] = {}
     for f in refusals(reviews):
@@ -414,8 +418,8 @@ def ruled(spec: dict, tree: Path, head: str) -> dict:
     ruled = {a for a, r in (o.get("rulings") or {}).items() if r.get("keep") == "build"}
     return {"anchors": anchors(spec), "known": set(rounds), "repeated": {a for a, n in rounds.items() if len(n) >= 2},
             "changed": changed, "since": reviews[-1]["head"] if changed is not None else None,
-            "answered": answered, "ruled": ruled, "kinds": set(kinds_of(spec["oneshot"])),
-            "tests": {str(t["id"]) for t in design.get("tests") or [] if isinstance(t, dict) and t.get("id")}}
+            "answered": answered, "ruled": ruled, "fake_rulings": o.get("fake_rulings"), "kinds": set(kinds_of(spec["oneshot"])),
+            "tests": {str(t["id"]) for t in tests}, "fake_cases": oneshot_fake.review_cases(spec, tests, ctx)}
 
 
 def rules_text(rules: dict) -> str:
@@ -433,7 +437,7 @@ def rules_text(rules: dict) -> str:
                  "refusal names must point at a line changed since then, or carry a `repro` that shows it on this "
                  "HEAD; one with neither is P2, unless it is a P0. "
                  f"The changed lines: {spans or 'none'}.\n")
-    return said
+    return said + oneshot_fake.case_rules_text(rules)
 
 
 STUCK = 3   # refusals of one area after which the build replaces its mechanism instead of patching the next case
@@ -487,7 +491,7 @@ def _shape_finding(f: dict, rules: dict | None) -> dict:
     item = {
         **{k: f[k] for k in ("location", "severity", "reason", "evidence")},
         **({"area": " ".join(str(f["area"]).split())} if area_of(f) else {}),
-        **({k: f[k] for k in ("breaks", "repro", "rebuttal", "fake") if f.get(k)}),
+        **({k: f[k] for k in ("breaks", "repro", "rebuttal", "fake", "design_conflict") if f.get(k)}),
     }
     if f.get("fake") and (rules or {}).get("seen"):
         item.update(file=f["file"], pinned=pinned(rules["seen"], f["file"], rules.get("contract") or ()))
@@ -543,7 +547,7 @@ def verdict_of(value, head: str, devices: dict[str, set[str]] | None = None, rul
         raise ValueError("거부에는 P0·P1 발견이 하나 이상 있어야 한다")
     out_findings = [_shape_finding(f, rules) for f in findings]
     if rules and rules.get("seen") and rules.get("spec"):
-        oneshot_fake.annotate_fakes(rules["spec"], rules["seen"], out_findings)
+        oneshot_fake.annotate_fakes(rules["spec"], rules["seen"], out_findings, rules.get("fake_cases"))
     return {"verdict": value["verdict"], "head": head, "findings": out_findings}
 
 
@@ -563,7 +567,7 @@ def check_findings(findings: list[dict], rules: dict | None) -> None:
 def held(f: dict, rules: dict) -> None:
     """`ValueError` when a blocking finding `f` does not meet this round's `rules`; the reviewer is asked again."""
 
-    if area_of(f) in rules.get("ruled", ()) and f["severity"] == "P1":
+    if ruled_out(rules, f) or (area_of(f) in rules.get("ruled", ()) and f["severity"] == "P1"):
         raise ValueError(f"주인이 `{f['area']}` 를 빌더 쪽으로 정했다 — 그 결정에 맞서는 발견은 P0 이 아니면 P2 로 적는다")
     rebuttal = f.get("rebuttal")
     if rebuttal is not None and not (isinstance(rebuttal, str) and rebuttal.strip()):
@@ -571,15 +575,12 @@ def held(f: dict, rules: dict) -> None:
     if area_of(f) in rules.get("answered", ()) and not rebuttal:
         raise ValueError(f"빌더가 증거로 답한 영역 `{f['area']}` 의 발견은 `rebuttal` 에 그 증거가 왜 맞지 않는지 읽은 줄이나 "
                          "실측을 들어 적는다 — 증거가 맞으면 그 발견은 뺀다")
-    allowed, breaks = rules.get("anchors") or set(), f.get("breaks")
-    if breaks is not None and not (isinstance(breaks, list) and all(isinstance(b, str) and b in allowed for b in breaks)):
-        raise ValueError(f"`breaks` 는 입력에 적힌 설계 항목·요구 번호의 목록이다 — 받은 값 {breaks}")
-    if f.get("fake") and not set(breaks or ()) & rules.get("tests", set()):
-        raise ValueError("`fake` 발견의 `breaks` 에는 그 가짜가 대신 서는 설계 테스트 번호(T…)를 적는다")
+    oneshot_fake.check_breaks(f, rules)
+    breaks = f.get("breaks")
     if f.get("fake") and rules.get("seen") and faked_file(rules["seen"], f.get("file")) is None:
         raise ValueError("`fake` 발견은 `file` 에 그 테스트 파일의 저장소 안 경로를 줄 번호 없이 그대로 적는다 — "
                          f"받은 값 {f.get('file')!r} 은 읽은 체크아웃의 파일이 아니다")
-    if allowed and f["severity"] == "P1" and not breaks:
+    if rules.get("anchors") and f["severity"] == "P1" and not breaks:
         raise ValueError("P1 발견마다 그것이 깨뜨리는 설계 항목·요구 번호를 `breaks` 에 적는다 — 아무것도 "
                          "깨뜨리지 않으면 P2 다")
     repro = f.get("repro")
@@ -846,7 +847,8 @@ def conflicted(o: dict, found: dict) -> list[dict]:
 
     replaced, answers, rulings = set(o.get("replaced") or []), o.get("answers") or [], o.get("rulings") or {}
     out: list[dict] = []
-    for f in blocking(found):
+    unresolved = blocking(found, o)
+    for f in unresolved:
         a = area_of(f)
         if not a or a in rulings or any(c["key"] == a for c in out):
             continue
@@ -855,7 +857,7 @@ def conflicted(o: dict, found: dict) -> list[dict]:
         if why:
             out.append({"key": a, "area": f["area"], "why": why,
                         "findings": [{k: g[k] for k in ("location", "severity", "reason", "evidence", "breaks") if k in g}
-                                     for g in blocking(found) if area_of(g) == a],
+                                     for g in unresolved if area_of(g) == a],
                         "answers": [x for x in answers if area_of(x) == a][-3:]})
     return out
 
@@ -902,7 +904,7 @@ def rebuild(repo: str, store, why: str, build: str = "build") -> None:
 def fixing(spec: dict, found: dict) -> str:
     o = spec["oneshot"]
     # Those waiting for a device or a later build, and those the owner ruled for the builder, ask nothing now.
-    serious = [f for f in blocking(found) if not ruled_out(o, f)]
+    serious = blocking(found, o)
     return (f"An independent read-only review refused HEAD `{found['head']}`. Fix every finding below "
             "where it points, without changing the pinned contract tests. A finding you disagree with gets an "
             "entry in your `oneshot-answers` block instead of a change, naming the test you commit to pin the "
@@ -954,7 +956,7 @@ def _pending_review_turn(spec: dict, o: dict) -> str | None:
     if not ref or not sent:
         return None
     scoped_ref = {**ref, "findings": [ref["findings"][i] for i in sent]}
-    serious = [f for f in blocking(scoped_ref) if not ruled_out(o, f)]
+    serious = blocking(scoped_ref, o)
     new = stuck_areas((o.get("reviews") or [])[:-1], serious, o.get("replaced") or [])
     if new != (o.get("replacing") or []):
         oneshot_spec.saved(spec["repo"], oneshot={"replacing": new or None})
@@ -1053,7 +1055,7 @@ def _rule(repo: str, body: Rulings) -> dict:
             rulings[c["key"]] = {"area": c["area"], "keep": keep, "note": note, "round": len(reviews)}
         # One write: the rulings, the cleared board and the next stage, so no stop in between leaves an empty board.
         o, last = {**o, "rulings": rulings}, reviews[-1]
-        left = [f for f in blocking(last) if not ruled_out(o, f)]
+        left = blocking(last, o)
         if left:
             then = to_build(repo, o, reviews, last, rulings=rulings, conflicts=None)
         else:   # every finding ruled for the builder: the rulings are new input, so the same HEAD is read again

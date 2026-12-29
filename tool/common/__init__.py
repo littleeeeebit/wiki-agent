@@ -80,9 +80,14 @@ def swap(temporary: Path, file: Path) -> None:
 
     with open(temporary, "rb+") as written:
         os.fsync(written.fileno())
+    retry_permission(lambda: Path(temporary).replace(file))
+
+
+def retry_permission(operation) -> None:
+    """A Windows reader may briefly deny a rename or deletion. Never retry other I/O failures."""
     for attempt in range(40):
         try:
-            Path(temporary).replace(file)
+            operation()
             return
         except PermissionError:
             if attempt == 39:

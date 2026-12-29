@@ -93,8 +93,8 @@ def plan_keys(plan: dict, *, data_dir: Path | None = None, desktop: bool = False
     """Conflict keys for a serve/app launch: loopback port, data directory, desktop, and any extra roots."""
 
     ports = []
-    if "serve" in plan:
-        port = urlsplit((plan.get("serve") or {}).get("health") or "").port
+    for key in ("serve", "app"):
+        port = urlsplit((plan.get(key) or {}).get("health") or "").port
         if isinstance(port, int) and 1 <= port <= 65535:
             ports.append(port)
     roots = [*([data_dir] if data_dir else []), *extra_roots]

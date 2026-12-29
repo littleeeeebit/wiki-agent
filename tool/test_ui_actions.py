@@ -94,7 +94,11 @@ def test_folded_actions_share_one_explicit_panel_opener(monkeypatch):
             page.set_content("""<button type="button" aria-controls="tools" aria-expanded="false"
                 onclick="this.ariaExpanded='true';document.querySelector('aside').hidden=false">Tools</button>
                 <aside id="tools" hidden><details><summary id="more">More</summary>
-                <button id="edit">Edit</button><button id="copy">Copy</button></details></aside>""")
+                <button id="edit">Edit</button><button id="copy">Copy</button></details></aside>
+                <dialog><button id="help">Help</button></dialog>
+                <script>document.querySelector('dialog').showModal()</script>""")
+            ui_actions.open_control(page, "id:help")
+            assert page.locator("dialog:modal").count() == 1
             reach = ui_actions.reacher(["id:more", "id:more"], ui_improve.KEPT, lambda p: None)
             shown = reach(page, lambda: pytest.fail("same menu was opened twice"))["id:more"]
             assert {"id:edit", "id:copy"} <= set(shown)
@@ -174,6 +178,35 @@ def test_duplicates_keep_contextual_links_and_repeated_row_actions():
     after = {"elements": [nav, [edit[0], False]]}
     missing, = ui_actions.missed(actions, {"1": "keep", "2": "keep"}, [], before, after, set())
     assert "Change" in missing and "보이지 않는다" in missing
+
+
+def test_selected_action_follows_a_unique_move_without_weakening_other_candidates():
+    from main import ui_candidates, ui_adoption_verify
+
+    keys = ["feature:sort", "name:order"]
+    action = dict(id=5, do="Order results", keys=keys)
+    screens = [dict(name="Tools", composition=dict(actions=[action])), dict(name="Results", composition=dict(actions=[]))]
+    target = dict(screen="Tools", picked_feature="sort", note="Move to results")
+    control = '<select data-feature="sort" name="order"></select>'
+    before = {"Tools": control, "Results": ""}
+    after = {"Tools": "", "Results": control}
+    marks = {"5": "keep"}
+    def moves(source, result):
+        return ui_actions.moved_actions([target], screens, marks, source, result)
+    assert not moves(before, before) and not moves(before, dict.fromkeys(before, control))
+    assert not moves(dict.fromkeys(before, control), after)
+    assert not ui_actions.moved_actions([], screens, marks, before, after)
+    assert moves(before, after) == {"5": "Results"}
+    run = dict(screens=screens, candidates=dict(screens=list(before)))
+    old, new = ui_candidates.screens_of(run, dict(action_destinations=moves(before, after)))
+    assert not ui_actions.of(old) and ui_actions.of(ui_candidates.screens_of(run)[0]) == [action]
+    required = ui_actions.of(new)
+    assert required == [dict(action, moved_from="Tools")]
+    baseline = dict(elements=[])
+    for observed, shown, fails in [(keys, True, False), (keys, False, True), (keys[:1], True, True)]:
+        record = dict(elements=[[observed, shown]])
+        assert bool(ui_actions.missed(required, marks, [], baseline, record, set())) == fails
+        assert bool(ui_adoption_verify.actions(dict(actions=required), marks, baseline, record, set(), set())) == fails
 
 
 @pytest.mark.parametrize("width", [375, 1920])

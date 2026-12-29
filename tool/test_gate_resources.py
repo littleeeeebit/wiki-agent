@@ -33,6 +33,38 @@ def isolated_queue(tmp_path, monkeypatch):
     return home, load_file
 
 
+def test_desktop_and_backend_reserve_the_same_health_port():
+    health = {"health": "http://127.0.0.1:54321/health"}
+    for kind in ("app", "serve"):
+        assert gate_resources.plan_keys({kind: health}) == ("port:54321",)
+
+
+@pytest.mark.skipif(os.name != "nt", reason="Windows GPU queue")
+def test_failed_profile_publication_still_reserves_compute_and_invalidates_overlap(isolated_queue):
+    gpu_profile.save({"repo": "proj", "phase": "serve", "fingerprint": "fp", "compute": "none",
+                      "ram_peak_gb": 1.0, "vram_peak_gb": 0.0, "measured": {}, "at": 0, "mismatch": None})
+    with gpu_queue.held("serve_check", request=gpu_queue.Request(compute="none")) as holder:
+        watch = gpu_profile.Watch("proj", "serve", "fp", holder=holder)
+        watch.seen = ["nvcuda.dll"]
+        with patch.object(gpu_profile, "swap", side_effect=PermissionError()), patch.object(watch, "_sample", watch._judge):
+            watch.start()
+            with pytest.raises(gpu_queue.QueueError):
+                watch.stop()
+        assert gpu_queue.active_gpu_grant()
+        assert gpu_profile.request({}, "proj", "serve", "fp").compute == "unknown"
+
+
+@pytest.mark.skipif(os.name != "nt", reason="Windows file sharing")
+def test_a_locked_profile_cannot_authorize_overlap_after_a_failed_downgrade(isolated_queue):
+    key = "proj", "serve", "fp"
+    gpu_profile.save({"repo": key[0], "phase": key[1], "fingerprint": key[2], "compute": "none",
+                      "ram_peak_gb": 1.0, "vram_peak_gb": 0.0})
+    with gpu_profile.path(*key).open("rb"), pytest.raises(gpu_queue.QueueError):
+        gpu_profile.mismatch(*key, "compute runtime loaded")
+    assert gpu_profile.request({}, *key).compute == "unknown"
+    assert gpu_profile.Watch(*key).unknown
+
+
 def test_adaptive_workers_scales_with_cpu_ram_and_gpu_busy(monkeypatch):
     monkeypatch.setattr(gate_resources.machine, "cpu_slots", lambda: 8)
     assert gate_resources.adaptive_workers({"cpu": 10, "ram": [8, 64]}, gpu_busy=False) == 4

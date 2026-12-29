@@ -123,28 +123,66 @@ def everyone(screens: list[dict]) -> list[dict]:
     return [a for s in screens for a in of(s)]
 
 
+def moved_actions(targets, screens, marks, before, after):
+    """Follow a selected, uniquely identified control between two explicitly edited screens."""
+    from .ui_consistency import feature_counts
+
+    selected = {(t["screen"], t["picked_feature"]) for t in targets if t.get("picked_feature") and t.get("note")}
+    if len(after) < 2 or not selected:
+        return {}
+    old = {n: feature_counts(before[n]) for n in after}
+    new = {n: feature_counts(source) for n, source in after.items()}
+    moves = {}
+    for name, feature in selected:
+        if (name not in old or old[name][feature] != 1 or new[name][feature]
+                or sum(row[feature] for row in old.values()) != 1 or sum(row[feature] for row in new.values()) != 1):
+            continue
+        owners = [(s["name"], str(a["id"])) for s in screens for a in of(s) if "feature:" + feature in a["keys"]]
+        if len(owners) != 1 or owners[0][0] != name:
+            continue
+        _, key = owners[0]
+        if marks.get(key) == "keep":
+            moves[key] = next(n for n in new if new[n][feature])
+    return moves
+
+
+def moved_keys(action):
+    return {k for k in action["keys"] if k.startswith(("feature:", "name:"))} if action.get("moved_from") else set()
+
+
 def valid_box(box) -> bool:
     return (isinstance(box, list) and len(box) == 4
             and all(isinstance(v, (float, int)) and not isinstance(v, bool) and math.isfinite(v) for v in box)
             and box[2] > 0 and box[3] > 0)
 
 
-def legacy_boxes(picture: Path) -> dict:
-    """Prefer explicit attributes over inferred labels, then the smallest box per key."""
+def box_rows(picture: Path) -> list:
     try:
         sidecar = picture.with_suffix(".boxes.json")
-        if sidecar.resolve().parent != picture.parent:
-            return {}
+        if sidecar.resolve().parent != picture.parent.resolve():
+            return []
         rows = json.loads(sidecar.read_text(encoding="utf-8"))
     except (OSError, ValueError):
-        return {}
+        return []
+    if not isinstance(rows, list):
+        return []
+    return [r for r in rows if isinstance(r, list) and len(r) >= 7 and valid_box(r[:4])
+            and all(isinstance(v, str) for v in r[4:8])]
+
+
+def box_attributes(row):
+    return dict(re.findall(r'\s([\w-]+)="([^"]*)"', row[7].split(">", 1)[0])) if len(row) >= 8 else {}
+
+
+def legacy_boxes(picture: Path) -> dict:
+    """Prefer explicit attributes over inferred labels, then the smallest box per key."""
     attrs = {attr: kind for kind, attr in ATTRS.items()}
     explicit, inferred = {}, {}
-    for row in rows if isinstance(rows, list) else []:
-        if not isinstance(row, list) or len(row) < 8 or not valid_box(row[:4]):
+    for row in box_rows(picture):
+        if len(row) < 8:
             continue
         box = row[:4]
-        attributes = dict(re.findall(r'\s([\w-]+)="([^"]*)"', str(row[7]).split(">", 1)[0]))
+        attributes = box_attributes(row)
         control = (row[5] in ("input", "textarea", "select", "button", "a", "summary")
                    or attributes.get("role") in ("button", "link", "tab", "menuitem", "switch", "checkbox")
                    or "data-testid" in attributes)
@@ -324,6 +362,13 @@ def open_control(page, key: str):
     kind, _, value = key.partition(":")
     found = page.get_by_text(value, exact=True) if kind == "text" else \
         page.locator(f"[{ATTRS[kind]}={json.dumps(value, ensure_ascii=False)}]")
+    # A captured state can start in a modal. Leave it like a user before reaching a background action.
+    if page.locator("dialog:modal").count() == 1:
+        inside = found.and_(page.locator("dialog:modal *"))
+        if inside.count():
+            found = inside
+        elif found.count():
+            page.keyboard.press("Escape")
     # A responsive inspector can be offscreen yet still count as visible to Playwright.
     # Follow only an explicit, unambiguous disclosure. Never guess links or form actions.
     trigger = 'button[type="button"][aria-expanded="false"][aria-controls]'
@@ -440,6 +485,10 @@ def missed(actions: list[dict], marks: dict[str, str], folded: list[dict], befor
     out = []
     for a in actions:
         own, mark = action_keys(a, actions), marks[str(a["id"])]
+        if moved := moved_keys(a):
+            if not moved <= shown:
+                out.append(f"옮긴 일 「{a['do']}」 이(가) 새 위치에 보이지 않는다")
+            continue
         if not own & had:
             continue
         if mark == "keep" and not own & keys:

@@ -38,6 +38,21 @@ def test_patch_whitespace_and_ambiguity():
         ui_mockups.apply_patch("<div> \ntext \n</div>\n<div> \ntext \n</div>", patch, "Home")
 
 
+def test_ambiguous_patch_sends_both_locations_and_applies_only_the_corrected_target():
+    label = "<b>All</b>"
+    wide, narrow = "<nav>" + label, "<aside>" + label
+    source = f"<html>{wide}</nav>" + "unchanged" * 5000 + narrow + "</aside></html>"
+    patches = [{"target": label, "replacement": "<b>Saved</b>"}, {"target": "</aside>", "replacement": "!</aside>"}]
+    said = "```ui-patch:Home\n" + json.dumps(patches) + "\n```"
+    with pytest.raises(ui_improve.Correction) as error:
+        ui_mockups.mockup_blocks(said, ["Home"], {"Home": source})
+    fix = error.value
+    assert wide in fix.prompt and narrow in fix.prompt and len(fix.prompt) < 5000
+    reply = fix.merge('```ui-patch\n[{"target":"<aside><b>All</b>","replacement":"<aside><b>Saved</b>"}]\n```')
+    html = ui_mockups.mockup_blocks(reply, ["Home"], {"Home": source})["Home"]
+    assert wide in html and "<aside><b>Saved</b>!</aside>" in html
+
+
 def test_stale_noop_between_real_patches():
     patches = [{"target": "old", "replacement": "new"},
                {"target": ".absent{}", "replacement": ".absent{}"},
@@ -48,6 +63,205 @@ def test_stale_noop_between_real_patches():
         ui_mockups.apply_patch("old", patches, "Home")
     with pytest.raises(ValueError, match="patch 1, found 2"):
         ui_mockups.apply_patch("old old", patches, "Home")
+
+
+def test_batch_uses_original_coordinates_and_requires_every_request_on_its_screen():
+    group = '<section><button>Save</button></section>'
+    source = f'<html><main>{group}<input></main></html>'
+    outer = dict(target=group, replacement=group.replace("<section>", "<section hidden>"), requests=[1])
+    child = dict(target="<button>Save</button>", replacement="<button>Send</button>", requests=[2])
+    for patches in ([outer, child], [child, outer]):
+        result = ui_mockups.apply_patch(source, patches, "Home", expected={1, 2})
+        assert result == '<html><main><section hidden><button>Send</button></section><input></main></html>'
+    move = dict(target=group + "<input>", replacement='<input>' + group.replace("Save", "Send"), requests=[1, 2])
+    with pytest.raises(ValueError, match="Overlapping"):
+        ui_mockups.apply_patch(source, [move, child], "Home", expected={1, 2})
+    with pytest.raises(ValueError, match="Missing changes"):
+        ui_mockups.apply_patch(source, [outer, dict(child, replacement=child["target"])], "Home", expected={1, 2})
+    with pytest.raises(ValueError, match="requests array"):
+        ui_mockups.apply_patch(source, [dict(move, requests=[1, 3])], "Home", expected={1, 2})
+    reply = "```ui-patch:Home\n" + json.dumps([move]) + "\n```"
+    batch = [dict(screen=name) for name in ("Home", "Home", "Other")]
+    with pytest.raises(ValueError, match="Other"):
+        ui_mockups.mockup_blocks(reply, ["Home", "Other"], {"Home": source, "Other": source}, partial=True, batch=batch)
+    result = ui_mockups.mockup_blocks(reply, ["Home"], {"Home": source}, batch=batch[:2])
+    assert "<input><section><button>Send" in result["Home"]
+    other = "```ui-patch:Other\n" + json.dumps([dict(child, requests=[2, 3])]) + "\n```"
+    docs = {"Home": source, "Other": source}
+    assert "Send" in ui_mockups.mockup_blocks(reply + "\n" + other, list(docs), docs, batch=batch)["Other"]
+    for invalid in ("[1, 2]", "[3, 4]", "[true, 3]"):
+        with pytest.raises(ValueError, match="requests array"):
+            ui_mockups.mockup_blocks(reply + "\n" + other.replace("[2, 3]", invalid), list(docs), docs, batch=batch)
+
+
+def test_inherited_layout_keeps_local_state_and_does_not_overwrite_conflicts_or_explicit_edits(tmp_path):
+    base = '<html>\n<nav>Save</nav>\n<main>\n<p>State</p>\n</main>\n</html>'
+    screens = [dict(name="main"), dict(name="nested", state_of="open"), dict(name="open", state_of="main"),
+               dict(name="other"), dict(name="conflict", state_of="main"), dict(name="explicit", state_of="main")]
+    previous, current = {}, {}
+    for s in screens:
+        name = s["name"]
+        html = base.replace("State", name)
+        if name == "conflict":
+            html = html.replace("Save", "Editing")
+        previous[name], current[name] = (str(tmp_path / (name + ext)) for ext in (".old", ".html"))
+        ui_mockups.Path(previous[name]).write_bytes(html.encode())
+        ui_mockups.Path(current[name]).write_bytes((html.replace("Save", "저장") if name == "main"
+                                                    else html.replace("explicit", "chosen")).encode())
+    inherited, conflicts = ui_mockups.inherit_edits(screens, [screens[0], screens[-1]], previous, current)
+    assert [s["name"] for s in inherited] == ["open", "nested"] and conflicts == ["conflict"]
+    after = {n: ui_mockups.Path(p).read_text(encoding="utf-8") for n, p in current.items()}
+    assert after["nested"] == base.replace("Save", "저장").replace("State", "nested")
+    assert after["conflict"] == base.replace("Save", "Editing").replace("State", "conflict")
+    assert "chosen" in after["explicit"] and "저장" not in after["explicit"] + after["other"]
+
+
+def test_linked_conflicts_reconcile_only_the_matching_area_and_keep_state_controls(tmp_path, monkeypatch):
+    html = ('<html><style>.tools {padding:5px}</style>\n<nav class="tools" data-ui-part="bar"><button>Save</button></nav>'
+            '\n<main>\n<p>Keep</p></main></html>')
+    opened = html.replace("Save", "Save draft").replace("</style>",
+        "@media (min-width: 700px){.tools {display: flex !important} p {color: green}}</style>")
+    states = {"Home": html.replace("Save", "Submit"), "Open": opened,
+              "Other": html.replace("tools", "account").replace("Save", "Exit")}
+    old = tmp_path / "old"
+    old.write_bytes(html.encode())
+    states["Nested"] = states["Open"].replace("Keep", "Nested")
+    paths = {name: tmp_path / name for name in states}
+    for name, path in paths.items():
+        path.write_bytes(states[name].encode())
+    run = dict(role={"model": "opus"}, candidates=dict(screens=list(states)),
+               screens=[dict(name="Home"), dict(name="Open", state_of="Home"), dict(name="Other", state_of="Home"),
+                        dict(name="Nested", state_of="Open")])
+    previous = {**paths, "Home": old, "Open": tmp_path / "open.old"}
+    previous["Open"].write_bytes(states["Open"].encode())
+    item = dict(mockups=previous, request=dict(targets=[dict(screen="Home", selector="button")]))
+    calls = []
+    def turn(w, run, text, *args, **kwargs):
+        calls.append(text)
+        assert "Save draft" in text and "Submit" in text and "Exit" not in text
+        assert "700px" in text and "!important" in text and "green" not in text and "5px" not in text
+        patches = [dict(target="Save draft", replacement="Submit draft")]
+        if len(calls) == 1:
+            patches.append(dict(target="Keep", replacement="Leak"))
+        return "```ui-patch:Open\n" + json.dumps(patches) + "\n```"
+    monkeypatch.setattr(refactor, "turn", turn)
+    result, conflicts = ui_mockups.inherit_edits(run["screens"], run["screens"][:1], previous, paths,
+        reconcile=lambda names: ui_mockups.align_states(SimpleNamespace(), run, item, paths, names, tmp_path))
+    assert [s["name"] for s in result] == ["Open", "Nested"] and conflicts == ["Other"] and len(calls) == 2
+    assert paths["Nested"].read_bytes() == states["Nested"].replace("Save draft", "Submit draft").encode()
+    assert paths["Open"].read_bytes() == states["Open"].replace("Save draft", "Submit draft").encode()
+    assert paths["Other"].read_bytes() == states["Other"].encode()
+
+
+def test_child_state_keeps_parent_art_without_repeating_drawing_commands(tmp_path, monkeypatch):
+    drawing = '<path d="' + 'M1 2 ' * 1500 + '"/>'
+    source = f'<html><svg title="a > b">{drawing}</svg><button>Open</button></html>'
+    path = tmp_path / "parent.html"
+    path.write_bytes(source.encode())
+    screen = {"name": "Child", "state_of": "Parent", "findings": []}
+    item = {"id": 1, "mockups": {"Child": str(path)}}
+    run = {"role": {"model": "opus"}, "candidates": {}, "screens": [screen]}
+    def turn(w, run, text, *args, **kw):
+        assert '<svg title="a > b"><!--ui-art-' in text and drawing not in text
+        return ('```ui-patch:Child\n[{"target":"Open","replacement":"Close"}]\n```\n'
+                '```ui-candidate\n{"label":"Close","summary":"Open panel","answers":[]}\n```')
+    monkeypatch.setattr(refactor, "turn", turn)
+    result = ui_mockups.generated(SimpleNamespace(repo=tmp_path, rid="test"), run, item, [screen],
+                                  source, tmp_path, phase="studio:fanout")
+    assert result["html"]["Child"] == source.replace("Open", "Close")
+    assert path.read_bytes() == source.encode()
+    for active in ('<text>Account</text>', '<a href="/help"/>', '<g onclick="open()"/>'):
+        assert not ui_mockups.state_art(source.replace(drawing, active + drawing))[1]
+    assert not ui_mockups.state_art(source.replace("</svg>", ""))[1]
+
+
+@pytest.mark.parametrize("malformed", ["", "correction", "metadata"])
+def test_scoped_patch_repair_keeps_prefix_tail_metadata_and_unrelated_lines(tmp_path, monkeypatch, malformed):
+    source = "<html><style>\n.one{}\n.keep{}\n.two{}\n</style><button>Start</button>" + "x" * 9000 + "</html>"
+    path = tmp_path / "test.html"
+    path.write_text(source, encoding="utf-8")
+    screen = {"name": "Orders", "findings": []}
+    item = {"id": 1, "state": "revise", "mockups": {"Orders": str(path)}}
+    run = {"role": {"model": "opus"}, "candidates": {}, "screens": [screen]}
+    w = SimpleNamespace(repo=tmp_path, rid="test")
+    patches = [dict(target="Start", replacement="Send"), dict(target=".one{}\n.two{}", replacement=".new{}"),
+               dict(target="Send", replacement="Submit")]
+    calls = []
+    metadata = '{"label":"Send","summary":"New controls","answers":[]}'
+    def turn(worker, run, text, system, path, images, **opts):
+        calls.append(text)
+        if len(calls) == 1:
+            body = metadata[:-1] if malformed == "metadata" else metadata
+            return ("```ui-patch:Orders\n" + json.dumps(patches) + "\n```\n"
+                    "```ui-candidate\n" + body + "\n```")
+        assert "Send" in text and "x" * 2000 not in text
+        assert not images and not opts["tools"] and not opts["session_key"]
+        if malformed == "metadata" and len(calls) == 3:
+            assert ".keep{}" not in text
+            return "```ui-candidate\n" + metadata + "\n```"
+        assert ".keep{}" in text
+        if malformed == "correction" and len(calls) == 2:
+            return "```ui-patch\n[]\n```"
+        return '```ui-patch\n[{"target":".one{}","replacement":".new{}"},{"target":".two{}","replacement":""}]\n```'
+    monkeypatch.setattr(refactor, "turn", turn)
+    result = ui_mockups.generated(w, run, item, [screen], source, tmp_path, (path,))
+    assert len(calls) == (3 if malformed else 2) and result["label"] == "Send"
+    assert result["html"]["Orders"] == source.replace("Start", "Submit").replace(".one", ".new").replace(".two{}", "")
+
+
+def test_live_target_uses_exact_static_source_or_keeps_full_document(tmp_path):
+    chosen = "<details id='filters'><summary>Filter</summary><input disabled></details>"
+    padding = "outside" * 4000
+    source = "<html><body>" + chosen + padding + "</body></html>"
+    path = tmp_path / "test.html"
+    path.write_text(source, encoding="utf-8")
+    target = dict(selector="#filters", context="open=true", html="<details open>")
+    req = dict(targets=[target], screen="Orders")
+    item = dict(state="revise", request=req, mockups={"Orders": str(path)})
+    def prompt():
+        return ui_mockups.revised("change", [{"name": "Orders"}], item)
+    text = prompt()
+    assert chosen in text and padding not in text and "ui-patch:Orders" in text
+    group = dict(identity="Unrelated page", hold="palette", purposes=[
+        dict(screen="Orders", purpose="Track orders"), dict(screen="Other", purpose="Unrelated page")])
+    target.update(tag="details", text="Filter", note="Quieter")
+    req.update(text="", pins=[])
+    item.update(id=1, preset="concept")
+    scoped = ui_candidates.revise_text({"candidates": group}, [{"name": "Orders", "path": "/orders"}], item, {})
+    assert "Track orders" in scoped and "palette" in scoped and "Unrelated page" not in scoped
+    assert "worktree" not in scoped and padding not in scoped and chosen in scoped
+    target["selector"] = "#dynamic"
+    assert padding in prompt()
+    target.update(selector="#filters", whole=4)
+    assert padding in prompt()
+    assert not ui_mockups.local_source(source + chosen, "details")
+    source = ("<style>@media (width < 600px) { details { margin: 8px } }</style>"
+              + source.replace(chosen, f"<section>{chosen}</section>")
+                      .replace("</body>", "<script>filters.ontoggle = update</script></body>"))
+    excerpt = ui_mockups.local_source(source, ["#filters"])
+    assert "600px" in excerpt and "filters.ontoggle = update" in excerpt and padding not in excerpt
+
+
+@pytest.mark.parametrize("update", [None, []])
+def test_local_edit_preserves_other_disclosures_on_this_screen_only(tmp_path, monkeypatch, update):
+    path = tmp_path / "screen.html"
+    path.write_bytes(b'<html><button id="send">Send</button><details id="tools"></details></html>')
+    screen = dict(name="Orders", findings=[], composition=dict(actions=[dict(id=1)]))
+    current = dict(action=1, opener="id:tools")
+    item = dict(id=1, state="revise", mockups={"Orders": str(path)},
+                request=dict(targets=[dict(context="live", selector="#send")]),
+                folded=[current, dict(action=2, opener="id:unrelated")])
+    run = dict(role=dict(model="opus"), screens=[screen], candidates=dict(marks={"1": "hide", "2": "hide"}))
+    def turn(w, run, prompt, *args, **kw):
+        assert "id:tools" in prompt and "id:unrelated" not in prompt
+        meta = dict(label="Confirm", summary="New caption")
+        if update is not None:
+            meta["folded"] = update
+        return ('```ui-patch:Orders\n[{"target":"Send","replacement":"Confirm"}]\n```\n'
+                '```ui-candidate\n' + json.dumps(meta) + '\n```')
+    monkeypatch.setattr(refactor, "turn", turn)
+    result = ui_mockups.generated(SimpleNamespace(repo=tmp_path, rid="test"), run, item, [screen], "change", tmp_path)
+    assert result["folded"] == ([current] if update is None else [])
 
 
 def test_effort_and_delta_prompt():
@@ -62,6 +276,29 @@ def test_effort_and_delta_prompt():
     second, _ = ui_sessions.prompt(slot, text, True)
     assert first == text and "<html>" not in second
     assert ui_sessions.prompt(slot, text.replace("hello", "changed"), True)[0].endswith("```")
+
+
+def test_answer_on_same_screen_reuses_only_exact_html():
+    key = ("repo", "run", 1, "draft", "Home")
+    slot, _ = ui_sessions.acquire(key, lambda: SimpleNamespace(alive=True, close=lambda: None))
+    ui_sessions.release(key, slot, {}, True, "```ui-mockup:Home\n<html>draft</html>\n```")
+    try:
+        text = "Current screen `Home`:\n```html\n<html>draft</html>\n```"
+        assert "<html>" not in ui_sessions.prompt(slot, text, True)[0]
+        assert "<html>" in ui_sessions.prompt(slot, text.replace("draft", "edited"), True)[0]
+        assert "<html>" in ui_sessions.prompt(slot, text.replace("Home", "Account"), True)[0]
+        edited = text.replace("draft", "edited")
+        patch = '```ui-patch:Home\n[{"target":"draft","replacement":"edited"}]\n```'
+        for source in (text, edited):
+            same, warm = ui_sessions.acquire(key, lambda: None)
+            sent, hashes = ui_sessions.prompt(same, source, warm)
+            assert "<html>" not in sent
+            ui_sessions.release(key, same, hashes, True, patch, source)
+            assert "<html>" in ui_sessions.prompt(slot, source, True)[0]
+        # Reapplying to the edited source conflicts. No guessed result may be reused.
+        assert "<html>" in ui_sessions.prompt(slot, text, True)[0]
+    finally:
+        ui_sessions.invalidate(*key[:3])
 
 
 def test_pool_never_shares_busy_session_and_invalidation_closes_it():
@@ -233,6 +470,8 @@ def test_codex_image_turn_uses_tool_free_app_server(monkeypatch, tmp_path):
     monkeypatch.setattr(ui_sessions.channels, "efforts_of", lambda model: {"low", "high"})
     chat = ChatSession(tmp_path, model=role["model"], tools="", isolated=ui_sessions.isolated_for(role))
     assert chat.app and chat.source_only
+    command = chat._codex_command()
+    assert command[command.index("code_mode_host") - 1] == "--disable"
     calls = []
     def call(method, params):
         calls.append((method, params))
@@ -306,14 +545,13 @@ def test_refused_adoption_routes_keep_session(monkeypatch, tmp_path, route):
 def test_existing_mockups_never_create_worktrees(monkeypatch, tmp_path, state):
     screen = {"name": "Home"}
     item = {"id": 1, "state": state, "mockups": {"Home": "x"}, "request": {"pins": []}}
-    run = {"base": "base", "candidates": {"items": [item]}, "screens": [screen]}
+    run = {"base": "base", "candidates": {"items": [item], "screens": ["Home"]}, "screens": [screen]}
     folder = tmp_path / "run"
     folder.mkdir()
     (folder / "kept.json").write_text(json.dumps({"Home": {str(ui_improve.KEPT_AT): {}}}), encoding="utf-8")
     monkeypatch.setattr(ui_improve, "folder_of", lambda *args: folder)
     monkeypatch.setattr(ui_improve, "load", lambda *args: run)
     monkeypatch.setattr(ui_mockups, "bare_checkout", lambda *args: pytest.fail("unexpected worktree"))
-    monkeypatch.setattr(ui_candidates, "screens_of", lambda run: [screen])
     monkeypatch.setattr(ui_candidates, "revise_text", lambda *args: "request")
     monkeypatch.setattr(ui_mockups, "generated", lambda *args: {"html": {"Home": "<html/>"}})
     monkeypatch.setattr(ui_mockups, "read_mockups", lambda item: {"Home": "<html/>"})

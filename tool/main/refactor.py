@@ -325,6 +325,8 @@ def turn(w: Worker, run: dict, text: str, system: str, where: Path, images: tupl
          tools: str = "Read,Glob,Grep", effort: str | None = None, isolated: bool = False,
          git_check: bool = True, session_key: tuple | None = None, role: dict | None = None,
          role_slot: str = "") -> str:
+    if not tools and not write:
+        system += "\nWork directly from the supplied evidence. Do not use tools or explore the repository."
     if session_key is None:
         return _turn(w, run, text, system, where, images, write, tools, effort, isolated, git_check, None, role, role_slot)
     from . import ui_sessions
@@ -349,7 +351,7 @@ def turn(w: Worker, run: dict, text: str, system: str, where: Path, images: tupl
                     (not slot["chat"].alive or isinstance(exc, Stop) and exc.reason == "host")):
                 raise
         finally:
-            ui_sessions.release(key, slot, screens, ok)
+            ui_sessions.release(key, slot, screens, ok, result if ok else "", text)
     raise Stop("host", "session disconnected")
 
 
@@ -397,7 +399,9 @@ def _turn(w: Worker, run: dict, text: str, system: str, where: Path, images: tup
     chat = _chat_for_turn(pooled_chat, where, write=write, system=system, role=role,
                           effort=effort, tools=tools, isolated=isolated, role_slot=role_slot)
     chat.tools = tools   # a write session's own default carries the shell
-    text = omm_header.attach_due(chat, where, text)
+    # Even the no-map header asks for a code inspection, impossible in an evidence-only turn.
+    if tools or write:
+        text = omm_header.attach_due(chat, where, text)
     active = work.Run(chat)
     w.active_role = {"slot": role_slot, "model": role["model"], "effort": effort}
     w.active = active
@@ -407,9 +411,11 @@ def _turn(w: Worker, run: dict, text: str, system: str, where: Path, images: tup
         work._runs[str(where)] = active
     final, failed, tokens, said = "", "", {}, []
     metrics = {"model": role["model"], "subagent_leaf": role_slot}
+    sent = False
     try:
         work.remember(where, "user", text)
         work.feed.put({"kind": "started", "path": str(where), "turn": active.turn})
+        sent = True
         for ev in chat.say(text, active.halt, images):
             if w.halt.is_set():
                 active.halt.set()
@@ -423,12 +429,21 @@ def _turn(w: Worker, run: dict, text: str, system: str, where: Path, images: tup
             if ev.kind == "progress":
                 said.append(ev.text)
             if ev.kind == "done":
-                final, tokens = ev.text, ev.meta.get("tokens") or {}
+                final = ev.text
+            if ev.kind in ("done", "error"):
                 metrics.update(ev.meta)
+                tokens = ev.meta.get("tokens") or {}
+                if ev.meta.get("usage_unknown"):
+                    w.unknown = True
             if ev.kind == "error" or (ev.kind == "done" and ev.meta.get("error")):
-                metrics.update(ev.meta)
                 failed = ev.text or "호스트 오류"
     finally:
+        if sent and (tokens.get("in") is None or tokens.get("out") is None):
+            partial = getattr(chat, "turn_tokens", None)
+            if isinstance(partial, dict) and partial:
+                tokens = partial
+                w.unknown = True
+        w.charge(tokens, usage)
         if pooled_chat is None:
             chat.close()
         work.remember(where, "assistant", final, error=failed, steps=work.steps(active.events), turn=active.turn,
@@ -437,7 +452,6 @@ def _turn(w: Worker, run: dict, text: str, system: str, where: Path, images: tup
         w.active = None
         w.active_role = None
         work.feed.put({"kind": "work-record", "path": str(where)})
-    w.charge(tokens, usage)
     if failed or active.halt.is_set():
         raise Stop("cancelled" if w.halt.is_set() else "host", failed or "턴이 끊겼다")
     if git_check and not write and state() != before:
