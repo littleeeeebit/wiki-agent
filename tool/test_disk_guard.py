@@ -69,6 +69,102 @@ def test_start_below_floor_requires_a_drop_but_critical_space_does_not(tmp_path)
         assert critical.tripped[0] == "disk_floor"
 
 
+def test_external_drop_ignores_tiny_edits_but_still_catches_64_mib_of_local_growth(tmp_path, monkeypatch):
+    mib = 1024**2
+    free, trips = [21 * 1024**3], []
+    first, second = tmp_path / "first", tmp_path / "second"
+    first.write_bytes(b"a" * 80)
+    second.write_bytes(b"b" * 50)
+    with disk_guard.DiskWatch([tmp_path], tmp_path, disk_usage_fn=lambda _: SimpleNamespace(free=free[0]),
+                              net_bytes_fn=lambda: None, on_trip=lambda kind, _: trips.append(kind)) as guard:
+        first.write_bytes(b"a" * 187)
+        second.write_bytes(b"b" * 133)
+        free[0] = 20 * 1024**3 - 10 * mib
+        guard.poll()
+        assert not trips and not guard.tripped
+
+        # Supply logical sizes for the large writes without allocating tens of MiB.
+        sizes = {first: 80 + 40 * mib, second: 50 + 24 * mib - 1}
+        scans = []
+
+        def files(roots):
+            scans.append(roots)
+            return [(p, SimpleNamespace(st_size=n)) for p, n in sizes.items()]
+
+        monkeypatch.setattr(guard, "_watched", files)
+        guard.poll()
+        assert not scans
+        free[0] -= 64 * mib - 1
+        guard.poll()
+        assert not guard.tripped
+        sizes[second] += 1
+        free[0] -= 1
+        guard.poll()
+        assert trips == ["disk_floor"]
+        assert guard.tripped[1].index(str(first)) < guard.tripped[1].index(str(second))
+
+
+def test_floor_counts_only_growth_on_the_affected_volume_and_never_ignores_critical_space(tmp_path):
+    tree, cache = tmp_path / "tree", tmp_path / "cache"
+    tree.mkdir()
+    cache.mkdir()
+    (tree / "unchanged").write_bytes(b"a" * 100)
+    free = {tree: 1000, cache: 1000}
+    with watch(tree, extra_roots=lambda: [cache], drive_key_fn=lambda p: tree if p.is_relative_to(tree) else cache,
+               disk_usage_fn=lambda p: SimpleNamespace(free=free[p])) as guard:
+        (cache / "other").write_bytes(b"x" * 50)
+        free[tree] = 10
+        guard.poll()
+        assert not guard.tripped
+        free[tree] = 9
+        guard.poll()
+        assert guard.tripped[0] == "disk_floor" and str(cache) not in guard.tripped[1]
+
+
+def test_partial_space_recovery_does_not_hide_subsequent_local_writes(tmp_path):
+    free = [1000]
+    file = tmp_path / "local"
+    file.write_bytes(b"x")
+    with watch(tmp_path, disk_usage_fn=lambda _: SimpleNamespace(free=free[0])) as guard:
+        for level in (12, 19):
+            free[0] = level
+            guard.poll()
+            assert not guard.tripped
+        file.write_bytes(b"x" * 6)
+        free[0] = 14
+        guard.poll()
+        assert guard.tripped[0] == "disk_floor" and f"{file} (+" in guard.tripped[1] and "(5 bytes)" in guard.tripped[1]
+
+
+def test_ignoring_an_external_drop_preserves_the_amplification_baseline(tmp_path):
+    tree, cache = tmp_path / "tree", tmp_path / "cache"
+    tree.mkdir()
+    cache.mkdir()
+    (tree / "unchanged").touch()
+    free = {tree: 1000, cache: 1000}
+    with watch(tree, extra_roots=lambda: [cache], drive_key_fn=lambda p: tree if p.is_relative_to(tree) else cache,
+               disk_usage_fn=lambda p: SimpleNamespace(free=free[p]), net_bytes_fn=lambda: 0,
+               min_free_bytes=950, floor_min_drop_bytes=50, max_local_amplification_bytes=100) as guard:
+        free[tree] = 940
+        guard.poll()
+        assert not guard.tripped
+        (cache / "local.bin").write_bytes(b"x" * 100)
+        free[cache] = 950
+        guard.poll()
+        assert guard.tripped[0] == "amplification"
+
+
+@pytest.mark.parametrize("missing", [False, True])
+def test_floor_stays_fail_safe_without_measurable_roots(tmp_path, missing):
+    free = [1000]
+    with disk_guard.DiskWatch([tmp_path / "missing"] if missing else [], tmp_path,
+                              disk_usage_fn=lambda _: SimpleNamespace(free=free[0]), net_bytes_fn=lambda: None,
+                              min_free_bytes=20, critical_free_bytes=10, floor_min_drop_bytes=5) as guard:
+        free[0] = 18
+        guard.poll()
+        assert guard.tripped[0] == "disk_floor"
+
+
 def test_floor_stays_armed_after_amplification_while_the_build_turn_finishes(tmp_path):
     free, trips = [1000], []
     with disk_guard.DiskWatch([tmp_path], tmp_path, disk_usage_fn=lambda _: SimpleNamespace(free=free[0]),
