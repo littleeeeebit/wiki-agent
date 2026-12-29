@@ -102,6 +102,11 @@ def _parse_report(report: Path, hide: dict[str, str] | None) -> list[dict]:
         root = ElementTree.parse(report).getroot()
     except (OSError, ElementTree.ParseError):
         return []
+    return junit_failures(root, hide)
+
+
+def junit_failures(root: ElementTree.Element, hide: dict[str, str] | None) -> list[dict]:
+    """Extract masked failures from a parsed report, including in-memory targeted suites."""
     found = []
     for case in root.iter("testcase"):
         node = case.find("failure")
@@ -119,6 +124,8 @@ def _parse_report(report: Path, hide: dict[str, str] | None) -> list[dict]:
             "message": _bound(_mask(node.get("message") or "", hide), 400),
             "detail": _bound(_mask(node.text or "", hide), MAX_MSG_CHARS),
         })
+        if len(found) == MAX_FAILURES:
+            break
     return found
 
 

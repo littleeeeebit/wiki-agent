@@ -24,14 +24,14 @@ PYTEST = "python -m pytest tests -q -o junit_family=xunit1 --junitxml={report}"
 OUTPUT = "core/build/test-results/jvmTest/TEST-pkg.Checks.xml"
 
 
-def xml(pin, outcome=None, *, native=False, failure_type=""):
+def xml(pin, outcome=None, *, native=False, failure_type="", detail=""):
     cls, method, file = pin
     suite = ET.Element("testsuite")
     case = ET.SubElement(suite, "testcase", classname=cls, name=method)
     if not native:
         case.set("file", file)
     if outcome:
-        ET.SubElement(case, outcome, {"type": failure_type} if failure_type else {})
+        ET.SubElement(case, outcome, {"type": failure_type} if failure_type else {}).text = detail
     return ET.tostring(suite, encoding="unicode")
 
 
@@ -190,6 +190,8 @@ def selector(gradle, pinning, monkeypatch):
             pinning.calls.append("offline" if offline else "full")
             reports = pinning.quick if offline else [xml(old), pinning.current]
             write(Path(re.search(r"'([^']+\.xml)'", command)[1]), "<testsuites>" + "".join(reports) + "</testsuites>")
+            if all("<failure" not in report and "<error" not in report for report in reports):
+                return 0, "", ""
         return 1, "", ""
 
     monkeypatch.setattr(build.specs, "gate", gate)
@@ -262,6 +264,25 @@ def test_manifest_refuses_an_unsound_review_selector(gradle, selector, problem, 
     pins, why = manifest_check(gradle, selector, "earlier\nmeasure\n")
     assert not pins and reason in why
     assert selector.calls == ["target", "offline"]
+
+
+@pytest.mark.parametrize("targeted", [True, False])
+@pytest.mark.parametrize("offline", ["passed", "failed", "shared_failure"])
+def test_review_refusal_preserves_masked_failures_from_both_reports(selector, monkeypatch, targeted, offline):
+    monkeypatch.setattr(build.oneshot_needs, "hidden", lambda *_: {"secret-value": "[hidden]"})
+    selector.test["execution"] = "review"
+    selector.current = xml(JVM, "failure", detail="AssertionFailedError at Checks.kt:42 secret-value")
+    expected = ["AssertionFailedError at Checks.kt:42 [hidden]"]
+    if offline != "passed":
+        selector.quick[0] = xml(selector.prior["review_cases"][0], "failure", detail="Earlier check failed")
+        expected.insert(0, "Earlier check failed")
+    selector.quick.append(selector.current if offline == "shared_failure" else xml(JVM))
+
+    pins, why = selector.check(moved=None if targeted else [])
+    assert selector.calls == (["target", "offline"] if targeted else ["offline", "full"])
+    assert not pins and why.startswith("리뷰용 계약 검사 실패 — ")
+    assert [f["detail"] for f in selector.run.test_failures] == expected
+    assert "secret-value" not in why and all(why.count(detail) == 1 for detail in expected)
 
 
 @pytest.mark.parametrize("execution", ["full", "review"])

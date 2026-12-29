@@ -1466,11 +1466,12 @@ def _execute_junit_with_retry(path: Path, run, spec: dict, command: str, report:
     while True:
         code, text, cut = _run_junit_once(path, run, spec, command, report, env, hide)
         root, parse_err = _parse_junit_report(report, evidence)
-        if classify_external and (code != 0 or cut or parse_err is not None):
-            failures = oneshot_gate_failure.extract_junit([report], hide) if root is not None else []
-            analysis = oneshot_gate_failure.classify(failures, text, cut or "")
-            if failures and (spec.get("oneshot") or {}).get("revision") and run is not None:
+        if classify_external:
+            failures = oneshot_gate_failure.junit_failures(root, hide) if root is not None else []
+            if run is not None:
                 run.test_failures = failures
+        if classify_external and (code != 0 or cut or parse_err is not None):
+            analysis = oneshot_gate_failure.classify(failures, text, cut or "")
             if _external_tests_action(analysis, failures, text, again=again, parsed=root is not None):
                 if analysis["category"] == "external_transient" and not retried_transient and not run.halt.wait(TRANSIENT_RETRY_WAIT):
                     retried_transient = True
@@ -1559,6 +1560,8 @@ def junit(path: Path, run, spec: dict, command: str, evidence: dict | None = Non
         unavailable_cases(root, unavailable)
     if leaked := sorted({label for c in found for v, label in hide.items() if any(v in f for f in c[:3])}):
         raise ValueError(f"테스트 사례 이름에 비밀 값이 들어 있다 — {', '.join(leaked)}: 값을 사례 이름에 넣지 말라")
+    if run is not None and (pin_runner is not None or review):
+        run.test_failures = oneshot_gate_failure.junit_failures(root, hide)
     if not review:
         oneshot_calls.reached(spec, found)
     return found
@@ -2333,7 +2336,9 @@ def _test_reports(path, run, spec, runner, again, *, moved=(), base=""):
         quick, why = _offline_tests(path, run, spec, runner)
         if why:
             return [], why
+        quick_failures = list(getattr(run, "test_failures", []) or [])
         found = _run_tests_junit(path, run, spec, runner["command"], again=again)
+    found_failures = list(getattr(run, "test_failures", []) or [])
     reviewed = {tuple(c[:3]) for c in quick or [] if c[3] == "passed"}
     # Full/review divergence blocks pinning before ordinary implementation failures.
     failed = [c[1] for c in sorted(found, key=lambda c: tuple(c[:3]) not in reviewed)
@@ -2355,10 +2360,15 @@ def _test_reports(path, run, spec, runner, again, *, moved=(), base=""):
             quick, why = _offline_tests(path, run, spec, runner)
             if why:
                 return [], why
+            quick_failures = getattr(run, "test_failures", []) or []
         if why := review_problem(spec, pins, selected, quick, initial=found, targeted=targeted):
-            if targeted:
-                return [], why
-            details = oneshot_gate_failure.format_for_worker({"failure_details": getattr(run, "test_failures", [])})
+            combined = []
+            for failure in [*quick_failures, *found_failures]:
+                if failure not in combined:
+                    combined.append(failure)
+            if run is not None:
+                run.test_failures = combined
+            details = oneshot_gate_failure.format_for_worker({"failure_details": combined})
             return [], f"리뷰용 계약 검사 실패 — {why}" + ("\n" + details if details else "")
     if not targeted:
         _remember_full_junit(path, spec["oneshot"], runner["command"], found)
