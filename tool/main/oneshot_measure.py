@@ -154,6 +154,11 @@ def build_check(path: Path, run, spec: dict, check) -> str:
         return str(exc)
 
 
+def boots_service(spec, plan):
+    return (plan.get("serve") and not plan.get("display_only") and oneshot_measure_scope.slice_episodes(spec, plan)
+            and all(has(spec, x) for x in plan.get("inputs") or []))
+
+
 def serve_check(path: Path, run, spec: dict) -> str:
     return build_check(path, run, spec, partial(serving, product=product, specs=specs))
 
@@ -693,7 +698,8 @@ def result(repo: str, store, record: dict, hide: dict[str, str] | None = None): 
     if record["status"] == "passed":
         if owner_approval(o):
             return resume_review(repo, store, o, runs)
-        if inherited := _maybe_inherit_fix_approval(repo, store, o, record, runs):
+        inherited = _maybe_inherit_fix_approval(repo, store, o, record, runs)
+        if inherited or runs[-1].get("owner"):
             return inherited
         oneshot_spec.saved(repo, oneshot={"measures": runs, "working": None, "measure_fails": 0, "episode_from": None})
         work.notice("자동 실측 통과 · 주인 확인이 필요합니다", f"{repo} · 실측 결과와 다음 단계를 확인하세요.")

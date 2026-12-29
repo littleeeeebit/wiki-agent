@@ -110,7 +110,7 @@ def missing_evidence(o: dict, record: dict) -> str:
 def owner_approval(o: dict) -> dict | None:
     """Project revisions require a decision on the actual measured version."""
     last = next((m for m in reversed(o.get("measures") or []) if m.get("owner")), None)
-    if o.get("revision") and last and last.get("head") != o.get("built_head"):
+    if (o.get("revision") or (o.get("build_repair") or {}).get("kind") == "review") and last and last.get("head") != o.get("built_head"):
         return None
     return last if last and last["owner"].get("approve") is True and exclusions.current(o, last) else None
 

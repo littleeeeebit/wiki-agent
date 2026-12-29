@@ -2442,6 +2442,7 @@ def _review_build(path: Path, run, spec: dict, plan: dict, diagnosis: dict, sent
     # Keep the last full build and its evidence untouched. Only this HEAD can enter provisional review.
     oneshot_spec.saved(spec["repo"], oneshot={"stage": "review", "working": "review", "review": None,
                                               "review_head": candidate, "attempts": 0, "fix": None,
+                                              "build_repair": _build_repair(path, o, candidate),
                                               "pending_review_findings": None, **diagnosis, **recorded})
     checks = "리뷰 검사 통과 · " if found else ""
     specs.note(run, f"{checks}독립 사전 리뷰 · {candidate[:12]} · 전체 게이트와 실측 대기")
@@ -2457,6 +2458,47 @@ def _build_report(path, run, spec, final, sent):
             return sent.unchanged(path, o)
         return ""
     return sent.unchanged(path, o, getattr(run, "token", None)) or reported(spec, final)
+
+
+def _review_outside(path, o, changed):
+    locations = [t.replace("\\", "/") for t in _measurement_targets(o)]
+    targets = {Path(p) for target in locations for p in re.findall(r"[\w./-]+\.[\w-]+", target)}
+    dirs = {p.parent for p in targets} | {Path(t.strip("` ")) for t in locations if t.strip("` ").endswith("/")}
+    if not dirs:
+        return []
+    names = {p.stem for p in targets}
+    for target in locations:
+        names.update(re.findall(r"\b(\w+)\s*\(", target))
+        if match := re.search(r"([\w./-]+\.[\w-]+):(\d+)", target):
+            baseline = o.get("review_head") or o.get("built_head")
+            lines = (measure_plan.committed(path, baseline, match[1]) or b"").decode("utf-8", "replace").splitlines()
+            if 0 < int(match[2]) <= len(lines):
+                names.update(re.findall(r"\b(?:class|def|fun|function|fn)\s+(\w+)", lines[int(match[2]) - 1]))
+    symbol = "|".join(map(re.escape, names)) or "(?!)"
+    caller = re.compile(rf"(?m)(?:\b(?:import|from|using|require|include)\b[^\n]*\b(?:{symbol})\b|\b(?:{symbol})\s*[.(])")
+    outside = []
+    for name in changed:
+        file = Path(name)
+        if (oneshot_fix._is_test_path(name) or file.suffix in (".md", ".txt")
+                or any(file.parent == d or d != Path(".") and d in file.parents for d in dirs)):
+            continue
+        blob = measure_plan.committed(path, "HEAD", name)
+        if not blob or not caller.search(blob.decode("utf-8", "replace")):
+            outside.append(name)
+    return outside
+
+
+def _build_repair(path, o, candidate):
+    if o.get("fix") == "verify" and (o.get("build_repair") or {}).get("head") == candidate:
+        return o["build_repair"]
+    if o.get("fix") not in ("review", "measure"):
+        return None
+    result = {"kind": o["fix"], "head": candidate}
+    approved = next((m for m in reversed(o.get("measures") or []) if m.get("owner")), None)
+    if (o["fix"] == "review" and approved and approved["owner"].get("approve") is True
+            and exclusions.current(o, approved) and review_module()._is_ancestor(path, approved["head"], candidate)):
+        result.update(approved_head=approved["head"], files=committed_changed(path, approved["head"], candidate))
+    return result
 
 
 def built(path: Path, run, spec: dict, final: str) -> str:
@@ -2475,11 +2517,16 @@ def built(path: Path, run, spec: dict, final: str) -> str:
         gate = run_as(o["gate"], o, path)   # the worktree as it is now: a file the build moved out is refused
         if why := uncommitted(path):
             return why
-        if not verify and o.get("fix") in ("measure", "review") and not owner().active_measure_gap(o):
-            base, frozen, _ = _repair_scope(spec)
-            if base and (edits := frozen.intersection(map(Path, committed_changed(path, base)))):
+        if not verify and o.get("fix") in ("measure", "review"):
+            base, frozen, allowed = _repair_scope(spec)
+            changed_paths = committed_changed(path, base) if base else []
+            gap = owner().active_measure_gap(o)
+            if not gap and (edits := frozen.intersection(map(Path, changed_paths))):
                 return ProtocolWhy(f"실측 범위 밖의 수정입니다. {base} 기준으로 다음 파일의 변경만 되돌리고 "
                                    "회귀 검사는 오프라인 테스트에 추가하세요 — " + ", ".join(sorted(map(str, edits))))
+            sources = [p for p in changed_paths if Path(p) not in allowed and not (gap and Path(p) in frozen)]
+            if o["fix"] == "review" and (outside := _review_outside(path, o, sources)):
+                return ProtocolWhy("리뷰 지적 파일·관련 호출부 범위 밖의 수정입니다 — " + ", ".join(outside))
         diagnosis = {} if verify else diagnosis_fields(spec, final, path)
         plan = oneshot_measure.planned(path, spec, "HEAD")   # committed, as the screen reads it: never an ignored file
     except ProtocolRefusal as e:
@@ -2520,9 +2567,10 @@ def built(path: Path, run, spec: dict, final: str) -> str:
             return problem
         return sent.ran(found, answers, o, path)
 
+    boots = measure_first and oneshot_measure.boots_service(spec, plan)
     if why := held(path, run, spec, verdict, check_cases,
                    env_override=gate_env, skipped_calls=withheld_calls) \
-            or oneshot_measure.serve_check(path, run, spec) or oneshot_smoke.smoked(path, run, spec) \
+            or (not boots and oneshot_measure.serve_check(path, run, spec)) or oneshot_smoke.smoked(path, run, spec) \
             or (recorded := sent.passed(path, o, answers)) \
             and oneshot_owner_data.read(spec["repo"]):   # the gate, the health check, the smoke and `passed`'s Git read ran
         return why   # the watch is judged last, before the stage is saved
@@ -2532,7 +2580,7 @@ def built(path: Path, run, spec: dict, final: str) -> str:
     # `working` names PR #1's push before its worker starts: a server that dies in between leaves it for `recover`.
     oneshot_spec.saved(spec["repo"], oneshot={"stage": "measure", "built_head": verdict["head"], "attempts": 0,
                                               "working": "publish", "fix": None, "pending_review_findings": None,
-                                              "review_head": None,
+                                              "review_head": None, "build_repair": _build_repair(path, o, verdict["head"]),
                                               "dev_ui": bool(plan.get("dev_ui")),
                                               **diagnosis, **recorded, **extra})
     if oneshot_spec.PIPELINE:

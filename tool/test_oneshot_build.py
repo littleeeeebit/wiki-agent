@@ -764,6 +764,87 @@ def test_repair_scope_rejects_committed_measurement_edits_before_running_the_gat
     assert o()["built_head"] == base
 
 
+@pytest.mark.parametrize("mode", ["boot", "empty", "display", "missing_input"])
+def test_review_fast_path_retains_standalone_health_when_measure_cannot_boot(built_world, mode):
+    from main import oneshot_measure
+    tree, sent = built_world
+    to_build(tree, sent)
+    write(tree, "app.py", APP)
+    git(tree, "add", "app.py")
+    git(tree, "commit", "-m", "app")
+    plan = measure_plan(8000)
+    if mode != "missing_input":
+        plan["inputs"] = []
+    if mode == "empty":
+        plan["episodes"] = []
+    if mode == "display":
+        plan["display_only"] = True
+    with patch.object(oneshot_measure, "planned", return_value=plan), \
+            patch.object(oneshot_measure, "serve_check", return_value="") as health:
+        check(tree, report())
+    assert o()["stage"] == "measure"
+    assert health.call_count == (mode != "boot")
+
+
+def test_review_fast_path_locks_unrelated_source_before_gate(built_world):
+    tree, sent = built_world
+    to_build(tree, sent)
+    base = git(tree, "rev-parse", "HEAD")
+    findings = [{"severity": "P1", "location": p} for p in ("service/price.py:1", "client/start.py:3")]
+    oneshot_spec.saved("budget", oneshot={"fix": "review", "built_head": base,
+        "reviews": [{"head": base, "verdict": "refuse", "findings": findings}]})
+    for p in ("service/price.py", "client/start.py", "tests/test_price.py", "unrelated/store.py"):
+        write(tree, p, "value = 1")
+    write(tree, "views/ui.py", "from service.price import value")
+    git(tree, "add", "-A")
+    git(tree, "commit", "-m", "wide edit")
+    with patch.object(oneshot_build, "_run_build_gate") as gate:
+        check(tree, report())()
+        gate.assert_not_called()
+    assert "리뷰 지적" in sent[-1][2] and "store.py" in sent[-1][2] and "views/ui.py" not in sent[-1][2]
+
+
+@pytest.mark.parametrize("revision", [False, True])
+def test_review_fast_path_reuses_ancestor_only_for_covered_automated_repairs(built_world, revision):
+    from main import oneshot_measure_scope as scope
+    tree, _ = built_world
+    base = git(tree, "rev-parse", "HEAD")
+    write(tree, "core/api.py", "x = 2")
+    git(tree, "add", "core/api.py")
+    git(tree, "commit", "-m", "localized")
+    head = git(tree, "rev-parse", "HEAD")
+    ids = ["seed", "parse", "lookup", "shared"]
+    plan = {"episodes": [{"id": i, "metrics": [i]} for i in ids], "metrics": [{"id": i} for i in ids],
+            "chapters": [{"id": "api", "owns": ["core/**"], "episode": "lookup", "depends_on": ["parse"]},
+                         {"id": "parse", "episode": "parse"}]}
+    plan["episodes"][1]["evaluation"] = {"retry": ["seed"]}
+    def passed(names):
+        return {"status": "passed", "head": head, "mode": "auto", "episodes": [{"id": i, "ok": True} for i in names],
+                "metrics": [{"id": i, "ok": True} for i in names]}
+    approval = {**passed(ids), "head": base, "n": 3, "owner": {"approve": True, "ts": 10}}
+    state = {"fix": "review", "built_head": head, "active_slice": "S1", "measures": [approval],
+             "slices": [{"id": "S1", "revision": revision, "verify": {}}]}
+    spec = {"oneshot": state}
+    repair = state["build_repair"] = oneshot_build._build_repair(tree, state, head)
+    assert [e["id"] for e in scope.slice_episodes(spec, plan)] == ids[:3]
+    assert scope.inherited_fix_approval(spec, plan, passed(ids[:3]))["reused_from"] == {
+        "head": base, "n": 3, "reason": "review_fix_pass"}
+    assert not scope.inherited_fix_approval(spec, plan, passed(["lookup"]))
+    for shared in ("common.py", ".wiki/measure.json", "pic.png"):
+        repair["files"] = [shared]
+        assert scope.slice_episodes(spec, plan) == plan["episodes"]
+    assert not scope.inherited_fix_approval(spec, plan, passed(ids))
+    repair["files"] = ["common.py"]
+    plan["metrics"][0]["person"] = True
+    assert not scope.inherited_fix_approval(spec, plan, passed(ids))
+    plan["metrics"][0]["person"] = False
+    state["told"] = [{"defect": True, "ts": 11}]
+    assert not scope.inherited_fix_approval(spec, plan, passed(ids))
+    state["told"] = []
+    approval["owner"]["approve"] = False
+    assert not scope.inherited_fix_approval(spec, plan, passed(ids))
+
+
 def test_a_server_that_dies_before_pull_request_1_waits_at_the_measurement(built_world):
     tree, sent = built_world
     to_build(tree, sent)
