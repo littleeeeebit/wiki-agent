@@ -34,7 +34,7 @@ SCREEN_STAGES = ("split", "board", "frontend", "r2", "build-front", "critique", 
 # The stage machine's fields a slice owns: written into its record while a slice's lane runs, never the run's.
 SLICE_FIELDS = frozenset({
     "slice_started_at", "slice_paused_at", "slice_paused_s", "stalled_cycles",
-    "rrsi", "review_prep", "review_runner", "review_cases", "review_head", "review_upgrade",
+    "rrsi", "review_prep", "review_runner", "review_cases", "review_head", "review_upgrade", "after_measure_runner", "case_runner",
     "stage", "working", "stopped", "inflight", "attempts", "attempts_seen", "escalated", "owner_note", "owner_watch", "turn_head", "sent_refusal",
     "last_diagnosis", "last_gate_failure", "last_defect_brief", "safety_mitigation", "auto_research", "dev_ui", "last_build_retry", "defects_pending", "tests_head", "built_head", "contract", "cases", "runner", "runner_root", "runner_config",
     "gate", "smoke", "regression", "verify", "reviews", "review", "answers", "rulings", "conflicts", "arbiter_rounds", "refused", "replacing",
@@ -270,6 +270,7 @@ def screen_view(spec: dict) -> dict:
             "screen_head": scr.get("head", ""), "contract": list(scr.get("contract") or []),
             "cases": list(scr.get("cases") or []), "pins": list(scr.get("pins") or []),
             "runner": scr.get("runner", ""), "gate": scr.get("gate", ""), "review_head": None,
+            "after_measure_runner": scr.get("after_measure_runner", ""), "case_runner": "",
             "review_runner": scr.get("review_runner", ""), "review_cases": list(scr.get("review_cases") or []),
             "measures": [m for s in merged(spec) for m in s.get("measures") or [] if isinstance(m, dict)],
             "verify": {}}
@@ -391,9 +392,11 @@ def screen_record(spec: dict) -> dict:
 
     parts = merged_parts(spec)
     gate = _newest_field(parts, "gate")
+    suite = merged_runner(spec) or {}
     return {"branch": "oneshot-initial", "base": "", "head": "", "synced": "",
             "tests_head": _newest_field(parts, "tests_head"), "contract": _union(parts, "contract"),
             "cases": _union_cases(parts), "pins": _pins(parts), "runner": _newest_field(parts, "runner"),
+            "after_measure_runner": suite.get("after_measure_runner", ""),
             "review_cases": _union_cases(parts, "review_cases"), "review_runner": _newest_field(parts, "review_runner"),
             "gate": gate.get("command", "") if isinstance(gate, dict) else (gate or "")}
 
@@ -426,6 +429,7 @@ def merged_runner(spec: dict) -> dict | None:
         command = gate.get("command") if isinstance(gate, dict) else gate
         if latest.get("runner") and command:
             return {"runner": latest["runner"], "gate": command, "runner_root": latest.get("runner_root") or "",
+                    "after_measure_runner": latest.get("after_measure_runner") or latest.get("case_runner") or "",
                     "review_runner": latest.get("review_runner") or "", "runner_config": latest.get("runner_config") or []}
         if latest.get("review_cases"):
             break   # an older selector cannot guarantee coverage of these cases

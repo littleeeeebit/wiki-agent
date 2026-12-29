@@ -160,12 +160,16 @@ def test_measurement_only_case_runs_against_the_current_episode_before_approval(
     body = ('    import json, os, pathlib, pytest, subprocess\n'
             '    if "ONESHOT_EVIDENCE_DIR" not in os.environ: pytest.skip("after total")\n'
             '    assert os.environ["ONESHOT_EPISODE"] == "total"\n'
+            '    assert json.loads(os.environ["ONESHOT_CONTRACT_PINS"]) == '
+            '[["test_budget", "test_a_month_lists_its_spendings", "test_budget.py"]]\n'
             '    assert os.environ["ONESHOT_EVIDENCE_HEAD"] == subprocess.check_output('
             '["git", "rev-parse", "HEAD"], text=True).strip()\n'
             '    data = pathlib.Path(os.environ["ONESHOT_EVIDENCE_DIR"]) / "report.json"\n'
             '    assert json.loads(data.read_text())["metrics"]["total_ok"]\n'
             f'    assert {matches!r}, "candidate evidence mismatch"\n')
-    write(tree, "test_budget.py", TESTS.replace("    from app import month", body + "    from app import month"))
+    unrelated = '    import os\n    assert "ONESHOT_EVIDENCE_DIR" not in os.environ, "unrelated case ran"\n'
+    tests = TESTS.replace("    from app import add", unrelated + "    from app import add")
+    write(tree, "test_budget.py", tests.replace("    from app import month", body + "    from app import month"))
     check(tree, told(command=RUNNER + " -o junit_family=xunit1"))
     assert o()["stage"] == "build"
     write(tree, "app.py", APP)
@@ -1483,6 +1487,7 @@ def test_approved_checkpoint_restart_keeps_failure_and_rechecks_fresh_evidence(a
         assert not (folder / "proof.txt").exists()
         assert {p.stem for p in (folder / "clips").glob("*.wav")} == set(ids)
         assert evidence["ONESHOT_EPISODE"] == "food" and evidence["ONESHOT_EVIDENCE_HEAD"] == head
+        assert json.loads(evidence["ONESHOT_CONTRACT_PINS"]) == [list(pin)]
         return [(*pin, "failed")]
 
     with patch.object(measure.oneshot_build, "junit", check_fresh):

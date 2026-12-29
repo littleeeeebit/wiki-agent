@@ -1,0 +1,208 @@
+"""Episode pin selection through the real JUnit gate, with only the external commands stubbed."""
+
+import json
+import os
+import re
+import sys
+import threading
+from pathlib import Path
+from types import SimpleNamespace
+from xml.etree import ElementTree as ET
+
+import pytest
+
+from main import oneshot_build as build, oneshot_contract as contract
+from test_main import no_machine_settings  # noqa: F401
+from test_oneshot_build import told
+
+FULL = "python suite.py {report}"
+JVM = ("pkg.Checks", "measure", "core/src/jvmTest/kotlin/pkg/Checks.kt")
+ROOT = ("Root", "verify", "src/test/java/Root.java")
+PY = ("tests.test_mod.Checks", "test_live", "tests/test_mod.py")
+PYTEST = "python -m pytest tests -q -o junit_family=xunit1 --junitxml={report}"
+OUTPUT = "core/build/test-results/jvmTest/TEST-pkg.Checks.xml"
+
+
+def xml(pin, outcome=None, *, native=False):
+    cls, method, file = pin
+    suite = ET.Element("testsuite")
+    case = ET.SubElement(suite, "testcase", classname=cls, name=method)
+    if not native:
+        case.set("file", file)
+    if outcome:
+        ET.SubElement(case, outcome)
+    return ET.tostring(suite, encoding="unicode")
+
+
+def write(file, data=""):
+    file.parent.mkdir(parents=True, exist_ok=True)
+    file.write_text(data, encoding="utf-8")
+
+
+@pytest.fixture
+def episode(tmp_path, monkeypatch):
+    monkeypatch.setattr(build.oneshot_spec, "store", lambda _: SimpleNamespace(folder=tmp_path / "run"))
+    monkeypatch.setattr(build.measure_plan, "gate_adapter_env", lambda _: {})
+    monkeypatch.setattr(build.oneshot_needs, "hidden", lambda *_: {})
+    calls = []
+
+    def run(pins, *responses, runner=FULL, **config):
+        calls.clear()
+        for _, _, file in pins:
+            write(tmp_path / file)
+        raw = json.dumps(pins, ensure_ascii=False)
+        evidence = {"ONESHOT_CONTRACT_PINS": raw, "ONESHOT_EVIDENCE_DIR": str(tmp_path / "evidence")}
+
+        def gate(command, path, halt, *, env, **kwargs):
+            assert env["ONESHOT_CONTRACT_PINS"] == raw
+            assert env["ONESHOT_EVIDENCE_DIR"] == evidence["ONESHOT_EVIDENCE_DIR"]
+            reports, code, message = responses[len(calls)]
+            calls.append(command)
+            if isinstance(reports, str):
+                write(Path(re.search(r"'([^']+\.xml)'", command)[1]), reports)
+            else:
+                for output, data in reports.items():
+                    write(path / output, data)
+            return code, message, ""
+
+        monkeypatch.setattr(build.specs, "gate", gate)
+        spec = {"repo": "test", "oneshot": {"runner": runner, **config}}
+        return build.junit(tmp_path, SimpleNamespace(halt=threading.Event()), spec, runner, evidence, env_override={})
+
+    run.calls = calls
+    return run
+
+
+@pytest.fixture
+def gradle(tmp_path):
+    write(tmp_path / "build.gradle.kts")
+    write(tmp_path / "gradlew")
+    return tmp_path
+
+
+def test_gradle_runs_only_the_needed_tasks_and_reads_their_fresh_reports(gradle, episode):
+    write(gradle / OUTPUT, xml(JVM, "failure"))
+    pins = [JVM, ROOT]
+    reports = {OUTPUT: xml(JVM, native=True), "build/test-results/test/TEST-Root.xml": xml(ROOT)}
+    rows = episode(pins, (reports, 0, ""))
+    assert not contract.green(pins, rows)
+    assert episode.calls == ["./gradlew :core:jvmTest --tests 'pkg.Checks.measure' :test --tests 'Root.verify' --rerun-tasks"]
+
+
+@pytest.mark.parametrize("code", [0, 1])
+def test_gradle_does_not_accept_an_unchanged_report_even_if_it_passed(gradle, episode, code):
+    write(gradle / OUTPUT, xml(JVM))
+    rows = episode([JVM], ({}, code, "Task 'jvmTest' not found"), (xml(JVM, "failure"), 0, ""))
+    assert contract.green([JVM], rows)
+    assert len(episode.calls) == 2 and episode.calls[1].startswith("python suite.py ")
+
+
+def test_gradle_rejects_a_real_failure_even_if_the_next_task_was_missing(gradle, episode):
+    with pytest.raises(ValueError, match="종료 코드 1"):
+        episode([JVM, ROOT], ({OUTPUT: xml(JVM, "failure", native=True)}, 1, "Task 'test' not found"))
+    assert len(episode.calls) == 1
+
+
+def test_gradle_cannot_invent_a_file_for_an_ambiguous_class(gradle, episode):
+    write(gradle / "core/src/jvmTest/java/pkg/Checks.java")
+    rows = episode([JVM], ({OUTPUT: xml(JVM, native=True)}, 0, ""), ("<testsuite/>", 0, ""),
+                   runner="gradle check && convert {report}")
+    assert contract.green([JVM], rows)
+    targeted, fallback = episode.calls
+    assert targeted.startswith("gradle :core:jvmTest ") and fallback.startswith("gradle check ")
+
+
+def test_gradle_unsupported_source_layout_goes_straight_to_the_full_runner(gradle, episode):
+    pin = ("pkg.Checks", "measure", "custom/Checks.kt")
+    assert not contract.green([pin], episode([pin], (xml(pin), 0, "")))
+    assert len(episode.calls) == 1 and episode.calls[0].startswith("python suite.py ")
+
+
+@pytest.mark.parametrize("result", ["failure", "error", "skipped", "duplicate"])
+def test_a_bad_pin_is_not_retried_even_on_partial_discovery(episode, result):
+    bad = "<testsuites>" + xml(PY) * 2 + "</testsuites>" if result == "duplicate" else xml(PY, result)
+    pins = [PY, (PY[0], "test_other", PY[2])]
+    assert contract.green(pins, episode(pins, (bad, 0, ""), runner=PYTEST))
+    assert len(episode.calls) == 1
+
+
+@pytest.mark.parametrize("miss", [({}, 4, "ERROR: not found: test"), ("<testsuite/>", 5, ""),
+                                  (xml(("Other", PY[1], PY[2])), 0, "")])
+def test_pytest_only_falls_back_on_discovery_misses_and_uses_another_report(episode, miss):
+    rows = episode([PY], miss, (xml(PY), 0, ""), runner=PYTEST)
+    assert not contract.green([PY], rows)
+    targeted, full = episode.calls
+    assert "tests/test_mod.py::Checks::test_live" in targeted and "pytest tests " not in targeted
+    assert "-o junit_family=xunit1" in targeted and ".cases.xml" in targeted
+    assert "pytest tests " in full and ".cases.xml" not in full
+
+
+@pytest.mark.parametrize("response", [(xml(PY, "failure"), 1, "failure"), ({}, 2, "interrupted"), ("bad xml", 0, "")])
+def test_pytest_does_not_retry_a_failed_or_broken_run(episode, response):
+    with pytest.raises(ValueError):
+        episode([PY], response, runner="pytest --junitxml={report}")
+    assert len(episode.calls) == 1
+
+
+@pytest.mark.parametrize("runner, file, expected", [
+    ("vitest run --reporter=junit --outputFile={report}", "src/a.test.ts", "'src/a.test.ts' -t 'live'"),
+    ("npx jest --reporters=jest-junit --outputFile={report}", "a.test.js", "--runTestsByPath 'a.test.js' -t 'live'"),
+    ("go test ./... && convert {report}", "pkg/a_test.go", "-count=1 -run '^(live)$' './pkg'"),
+    ("cargo test -- --report={report}", "tests/live.rs", "--test 'live' -- --report="),
+])
+def test_direct_runners_retain_the_reporter_and_filter_the_tests(episode, runner, file, expected):
+    pin = ("checks", "live", file)
+    assert not contract.green([pin], episode([pin], (xml(pin), 0, ""), runner=runner))
+    command, = episode.calls
+    assert expected in command and "./..." not in command and "live" in command
+    rows = episode([pin], ("<testsuite/>", 0, ""), (xml(pin), 0, ""), runner=runner)
+    assert len(episode.calls) == 2 and not contract.green([pin], rows)
+    with pytest.raises(ValueError, match="종료 코드 1"):
+        episode([pin], (xml(pin, "failure"), 1, "No tests found"), runner=runner)
+    assert len(episode.calls) == 1
+
+
+@pytest.mark.parametrize("key", ["case_runner", "after_measure_runner"])
+def test_an_explicit_selector_is_validated_saved_and_preferred_over_discovery(gradle, episode, key):
+    selector = "python one.py --cases={cases} {report}"
+    write(gradle / JVM[2])
+    runner = build.declared(gradle, told(contract=[JVM[2]], command=FULL, **{key: selector}))
+    assert runner["after_measure_runner"] == selector
+    assert not contract.green([JVM], episode([JVM], (xml(JVM), 0, ""), **{key: selector}))
+    assert episode.calls[0].startswith("python one.py --cases=") and JVM[2] in episode.calls[0]
+
+
+def test_selectors_cannot_bypass_exclusions_or_quote_the_placeholders(episode, monkeypatch):
+    with pytest.raises(build.ProtocolRefusal):
+        build.case_runner({"case_runner": "python one.py '{cases}' {report}"})
+    monkeypatch.setattr(build.exclusions, "verify", lambda *_: None)
+    with pytest.raises(ValueError, match="blocked"):
+        episode([PY], case_runner="python blocked.py {cases} {report}", source_exclusions=[{"terms": ["blocked"]}])
+    assert not episode.calls
+
+
+def test_ordinary_workspace_runs_do_not_inherit_pins(tmp_path):
+    assert not build.test_env(tmp_path, {"ONESHOT_CONTRACT_PINS": "stale"}, None, None, lambda _: {})
+
+
+def test_custom_runner_receives_one_json_argument_through_the_gate(tmp_path, monkeypatch):
+    monkeypatch.setattr(build.oneshot_spec, "store", lambda _: SimpleNamespace(folder=tmp_path / "run"))
+    monkeypatch.setattr(build.measure_plan, "gate_adapter_env", lambda _: {})
+    monkeypatch.setattr(build.oneshot_needs, "hidden", lambda *_: {})
+    pins = [("Checks", 'test_live["{report}"]', "tests/한글's file.py")]
+    write(tmp_path / "one.py", """
+import json, os, sys
+from xml.etree import ElementTree as ET
+_, cases, report = sys.argv
+assert json.loads(cases) == json.loads(os.environ['ONESHOT_CONTRACT_PINS']), cases
+(cls, method, file), = json.loads(cases)
+suite = ET.Element("testsuite")
+ET.SubElement(suite, "testcase", classname=cls, name=method, file=file)
+ET.ElementTree(suite).write(report, encoding="utf-8")
+""")
+    selector = f'"{sys.executable}" one.py {{cases}} {{report}}'
+    spec = {"repo": "test", "oneshot": {"runner": FULL, "after_measure_runner": selector}}
+    evidence = {"ONESHOT_CONTRACT_PINS": json.dumps(pins, ensure_ascii=False)}
+    rows = build.junit(tmp_path, SimpleNamespace(halt=threading.Event()), spec, FULL, evidence, env_override=os.environ)
+    assert not contract.green(pins, rows)
+    assert not list((tmp_path / "run" / "junit").glob("*.xml"))

@@ -460,10 +460,7 @@ def resolve(name: str, *, form: str | None = None, **values: str) -> str:
     return command
 
 
-def launch(name: str, **values: str) -> tuple[str | list[str], bool]:
-    """Popen arguments; POSIX keeps its existing shell behaviour."""
-    if os.name != "nt":
-        return resolve(name, form="bash", **values), True
+def command_shell(name: str) -> PowerShell:
     ps = chosen()
     # Store-packaged shells broker children outside the caller's process job.
     if name in ("gate", "registered-check") and "windowsapps" in {part.lower() for part in Path(ps.executable).parts}:
@@ -471,6 +468,14 @@ def launch(name: str, **values: str) -> tuple[str | list[str], bool]:
         if not owned:
             raise Refusal("검증 프로세스를 관리하려면 스토어 버전이 아닌 PowerShell이 필요하다.")
         ps = max(owned, key=lambda item: item.major)
+    return ps
+
+
+def launch(name: str, **values: str) -> tuple[str | list[str], bool]:
+    """Popen arguments; POSIX keeps its existing shell behaviour."""
+    if os.name != "nt":
+        return resolve(name, form="bash", **values), True
+    ps = command_shell(name)
     line = resolve(name, form=ps.form, **values)
     # Preserve native exit codes; a PowerShell statement failure is also a
     # failed check. Both versions support these explicit encoding settings.

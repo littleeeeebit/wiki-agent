@@ -142,7 +142,7 @@ def filtered(spec: dict, env: dict | None) -> dict | None:
 def hook_env(o: dict) -> dict[str, str]:
     if not (names := restricted(o)):
         return {}
-    runners = [cmd for cmd in (o.get("runner"), o.get("review_runner")) if cmd]
+    runners = [cmd for cmd in (o.get("runner"), o.get("review_runner"), o.get("after_measure_runner") or o.get("case_runner")) if cmd]
     return {"WIKI_AGENT_SOURCE_EXCLUSIONS": json.dumps({"names": names, "runners": runners})}
 
 

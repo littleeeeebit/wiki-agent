@@ -198,8 +198,11 @@ def evidence_contract(o: dict) -> str:
             + "\n".join(f"{key} -> {episode}" for key, episode in bindings.items())
             + "\nIn the ordinary runner report each exact case as skipped; the workspace gate may succeed "
             "with these deferrals but must execute every other case. After a successful episode the server "
-            "invokes the same pinned runner and {report} with ONESHOT_EVIDENCE_DIR, ONESHOT_EVIDENCE_HEAD "
-            "and ONESHOT_EPISODE set. In that mode execute the designated assertions against this episode's "
+            "runs the episode's pinned cases with ONESHOT_EVIDENCE_DIR, ONESHOT_EVIDENCE_HEAD, ONESHOT_EPISODE "
+            "and ONESHOT_CONTRACT_PINS (a JSON list of [classname, name, file] triples). For a custom selector "
+            "you may declare after_measure_runner in oneshot-runner with bare {cases} (one JSON argument) and "
+            "{report} (one fresh JUnit XML path). The full command remains the fallback. "
+            "In evidence mode execute the designated assertions against this episode's "
             "fresh evidence for this build, write their actual JUnit results, and fail on missing evidence.\n" + extra)
 
 

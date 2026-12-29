@@ -1309,6 +1309,20 @@ def _runner_command(value, key):
     return command.strip()
 
 
+def case_runner(value):
+    """The optional selector has the same command restrictions as the full runner."""
+    key = "case_runner" if "case_runner" in value and not value.get("after_measure_runner") else "after_measure_runner"
+    if key not in value:
+        return ""
+    command = value[key]
+    if not isinstance(command, str) or command.count("{cases}") != 1 or any(
+            not re.search(r"(?:\s|=)" + re.escape(slot) + r"(?=\s|$)", syntax(command)[0])
+            for slot in ("{cases}", "{report}")):
+        raise ProtocolRefusal(f"`{key}` 에 따옴표 없이 {{cases}}와 {{report}}를 한 번씩 지정하세요")
+    _runner_command({key: command.replace("{cases}", "cases")}, key)
+    return command.strip()
+
+
 def declared(path: Path, final: str, kind: str = "webapp", declared_tools: list[dict] | None = None,
              *, allow_empty_contract: bool = False, frozen=None) -> dict:
     """The tests turn's `oneshot-runner` block, checked: one command that runs every test and writes a JUnit
@@ -1325,6 +1339,7 @@ def declared(path: Path, final: str, kind: str = "webapp", declared_tools: list[
     contract, config = value.get("contract"), value.get("config", [])
     folder = value.get("root", "")
     command = _runner_command(value, "command")
+    selector = case_runner(value)
     review = _runner_command(value, "review_command") if "review_command" in value else ""
     if review == command:
         raise ProtocolRefusal("review_command는 전체 명령과 분리한다")
@@ -1333,7 +1348,7 @@ def declared(path: Path, final: str, kind: str = "webapp", declared_tools: list[
         if not isinstance(value.get(key), str) or "{report}" in value[key] or not chained(value[key]):
             raise ProtocolRefusal(f"`{key}` 는 스택의 {'린트' if key == 'lint' else '디버그 APK 빌드'} 명령이고, {CHAIN}")
         after.append(value[key].strip())
-    programs = filter(None, [command, *after, review])
+    programs = filter(None, [command, *after, review, selector])
     if declared_tools is not None and (bad := undeclared(path, " && ".join(programs), declared_tools)):
         raise ValueError(f"S2 에서 확정한 도구도 작업트리 안의 파일도 아닌 프로그램을 부른다: {', '.join(bad)} — 확정한 도구는 "
                          f"{', '.join(t['name'] for t in declared_tools) or '없음'} 이다. 다른 도구가 필요하면 그 도구로 바꿔 쓴다")
@@ -1346,6 +1361,7 @@ def declared(path: Path, final: str, kind: str = "webapp", declared_tools: list[
         raise ProtocolRefusal(f"`root` 는 보고서의 `file` 경로가 기준으로 삼는 작업트리 안의 폴더다 — {folder}")
     folder = (path / folder).resolve().relative_to(root).as_posix()
     return {"command": command, "contract": sorted(set(contract)), "config": sorted(set(config) - set(contract)),
+            **({"after_measure_runner": selector} if selector else {}),
             "root": "" if folder == "." else folder, "after": after, "review_command": review}
 
 
@@ -1354,7 +1370,7 @@ def test_env(path: Path, env: dict | None, gate_evidence, evidence, adapter_env)
     adapter's gate settings and the report's evidence."""
 
     env = {k: v for k, v in (os.environ if env is None else env).items()
-           if k.upper() not in ("ONESHOT_EPISODE", "ONESHOT_EVIDENCE_DIR", "ONESHOT_EVIDENCE_HEAD")}
+           if k.upper() not in ("ONESHOT_EPISODE", "ONESHOT_EVIDENCE_DIR", "ONESHOT_EVIDENCE_HEAD", "ONESHOT_CONTRACT_PINS")}
     env.update(adapter_env(path), **(gate_evidence or {}), **(evidence or {}))
     return env
 
@@ -1491,7 +1507,7 @@ def junit(path: Path, run, spec: dict, command: str, evidence: dict | None = Non
     env_override, classify_external, again = _tests_junit_opts(env_override, classify_external, again)
     folder = oneshot_spec.store(spec["repo"]).folder / "junit"
     folder.mkdir(parents=True, exist_ok=True)
-    report = folder / f"run-{time.time_ns()}.xml"
+    report = folder / f"run-{uuid.uuid4().hex}.xml"
     from .oneshot_measure_plan import gate_adapter_env
     if review:
         try:
@@ -1504,10 +1520,16 @@ def junit(path: Path, run, spec: dict, command: str, evidence: dict | None = Non
         env = test_env(path, base_env, gate_evidence, evidence, gate_adapter_env)
     hide = oneshot_needs.hidden(spec, env)
     try:   # the report may quote a secret in a failure: read once and never kept
-        code, text, cut, root, parse_err = _execute_junit_with_retry(
-            path, run, spec, command, report, env, hide,
-            evidence=evidence, classify_external=classify_external, again=again,
-        )
+        result = None
+        if evidence and "ONESHOT_CONTRACT_PINS" in evidence:
+            from . import oneshot_case_runner
+            result = oneshot_case_runner.targeted(path, run, spec, command, report, env, hide)
+        if result is None:
+            result = _execute_junit_with_retry(
+                path, run, spec, command, report, env, hide,
+                evidence=evidence, classify_external=classify_external, again=again,
+            )
+        code, text, cut, root, parse_err = result
         if evidence and code != 0 and not cut:
             raise ValueError(f"실측 후 계약 검사 실패 (종료 코드 {code}) — {text.strip()[-800:]}")
         if cut:
@@ -2028,6 +2050,7 @@ def fixture_runner(path: Path, spec: dict, o: dict, base: str, moved: list) -> t
         return None, "승인된 기존 고정 파일에서 픽스처만 교정해야 합니다 — " + (", ".join(extras) or "변경 없음")
     config = o.get("runner_config") or []
     return names, {"command": o["runner"], "review_command": o.get("review_runner") or "",
+                   "after_measure_runner": o.get("after_measure_runner") or o.get("case_runner") or "",
                    "root": o.get("runner_root", ""), "contract": [f for f in o["contract"] if f not in config], "config": config}
 
 
@@ -2133,6 +2156,7 @@ def _save_tested_contract(spec: dict, o: dict, runner: dict, gate: str, tests_he
                                 "retell_to": None, "fixture_from": None, "fixture_work": None, "tests_head": tests_head,
                                 "contract": runner["contract"] + runner["config"], "runner_config": runner["config"],
                                 "runner": runner["command"], "runner_root": runner["root"], "gate": gate, "cases": pins,
+                                "after_measure_runner": runner.get("after_measure_runner") or "", "case_runner": None,
                                 "review_runner": runner["review_command"], "review_cases": review_cases(spec, pins),
                                 "review_head": tests_head if fast_track else None, "review_upgrade": None,
                                 "review_prep": None, **({"fix": None} if fast_track or o.get("fix") == "verify" else {}),
@@ -2249,6 +2273,7 @@ def _check_upgrade(path, o, runner, gate, moved):
     base = o["review_upgrade"]
     config = set(o.get("runner_config") or [])
     if (runner["command"] != o["runner"] or gate != o["gate"] or runner["root"] != o.get("runner_root", "")
+            or runner.get("after_measure_runner", "") != (o.get("after_measure_runner") or o.get("case_runner") or "")
             or set(runner["contract"]) != set(o["contract"]) - config or not config <= set(runner["config"])):
         raise ProtocolRefusal("리뷰 검사 추가 시 기존 전체 명령, 기준 경로와 계약 파일을 유지하세요")
     if set(moved) - set(runner["config"]):

@@ -372,6 +372,7 @@ def episodes_run(repo: str, plan: dict, o: dict, tree: Path, raw: Path, env: dic
             if ok and pins:
                 try:
                     evidence = {"ONESHOT_EVIDENCE_DIR": str(output.resolve()), "ONESHOT_EVIDENCE_HEAD": o["built_head"],
+                                "ONESHOT_CONTRACT_PINS": json.dumps(pins, ensure_ascii=False),
                                 product.EPISODE: e["id"]}
                     results = oneshot_build.junit(tree, SimpleNamespace(halt=halt), spec or oneshot_spec.spec_of(repo),
                                                   o["runner"], evidence)
