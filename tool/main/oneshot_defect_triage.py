@@ -16,7 +16,7 @@ from fastapi import HTTPException
 
 from common import errorlog
 
-from . import oneshot, oneshot_omm_triage, oneshot_review, oneshot_rrsi, oneshot_slice, oneshot_spec
+from . import oneshot, oneshot_convergence, oneshot_omm_triage, oneshot_review, oneshot_rrsi, oneshot_slice, oneshot_spec
 from .oneshot_profile import environment
 from .query import ROOT
 
@@ -194,6 +194,7 @@ def triage_text(spec: dict, defects: list[dict]) -> str:
         + (f"\nRRSI memory (disjoint resolved_invariants vs forbidden_paths):\n```json\n"
            f"{json.dumps(memory, ensure_ascii=False)}\n```\n" if memory else "")
         + omm_ctx
+        + oneshot_convergence.directive(reading)
         + "\nInspect only the relevant source files read-only to confirm exact module/file boundaries, "
           "then output one fenced `oneshot-triage` block.\n"
     )

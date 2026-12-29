@@ -1,0 +1,273 @@
+"""Offline convergence decisions with a simulated clock and isolated temporary Git repositories."""
+import json
+import threading
+from contextlib import nullcontext
+from types import SimpleNamespace
+from unittest.mock import Mock
+
+import pytest
+
+from main import oneshot, oneshot_build as build, oneshot_convergence as sla, oneshot_measure as measure
+from main import oneshot_rrsi as rrsi, oneshot_slice as lanes, oneshot_spec as records
+from oneshot_fixtures import git, write
+from test_main import no_machine_settings  # noqa: F401
+
+
+def test_active_clock_excludes_idle_time_and_isolates_slice_telemetry(monkeypatch):
+    o = sla.clock({}, {"working": "tests"}, now=100)
+    o.update(sla.clock(o, {"working": None}, now=2199))
+    assert sla.budget(o, 5000) == dict(elapsed_s=2099, soft_budget_s=2100, hard_budget_s=3300, stalled_cycles=0)
+    assert not sla.directive(o)
+    o.update(sla.clock(o, {"working": "build"}, now=5000))
+    monkeypatch.setattr(sla, "time", SimpleNamespace(time=lambda: 5001))
+    assert "smallest diff" in sla.directive(o) and "No refactors" in sla.directive(o) and not sla.exhausted(o)
+    assert not lanes.split({**o, "stalled_cycles": 2})[1]
+    rows = [{"id": "a", **o}, {"id": "b", "stalled_cycles": 3}]
+    telemetry = rrsi.telemetry({"slices": rows})["convergence"]["by_lane"]["slices"]
+    assert telemetry["a"]["elapsed_s"] == 2100 and telemetry["b"]["elapsed_s"] == 0
+    assert sla.exhausted(rows[1]) and not sla.exhausted({**o, "stalled_cycles": 2})
+    monkeypatch.setattr(sla, "time", SimpleNamespace(time=lambda: 6201))
+    assert sla.exhausted(o)
+
+
+def record(head, n, passed, total=("x", "y")):
+    return {"head": head, "n": n, "mode": "auto", "status": "passed" if set(total) == set(passed) else "failed",
+            "folder": f"run-{n}", "metrics": [{"id": m, "ok": m in passed, "value": m in passed} for m in total]}
+
+
+def test_build_deadline_stops_an_active_session_and_keeps_the_card(monkeypatch):
+    turn = object.__new__(build.Turn)
+    turn.budget = {"elapsed_s": 3299, "hard_budget_s": 3300}
+    turn.halt, turn.stage, turn.chat = threading.Event(), "build", Mock()
+    turn.chat.say.return_value = []
+    timer = Mock()
+    def schedule(delay, expire):
+        assert delay == 1
+        timer.start.side_effect = expire
+        return timer
+    monkeypatch.setattr(build.threading, "Timer", schedule)
+    assert not list(turn.reply("build"))
+    turn.chat.stop.assert_called_once_with(turn.halt)
+    timer.cancel.assert_called_once()
+    assert turn.halt.is_set()
+    fields = turn.end_fields({"stage": "measure", "working": "build"}, "timeout")
+    assert fields["working"] is None and fields["stopped"]["reason"] == "convergence"
+
+
+def memory(tmp_path, o):
+    return oneshot.Store("test", lambda: o, lambda **f: o.update(f) or o, "stage", tmp_path, lambda _: True)
+
+
+def test_third_unproductive_repair_stops_before_research_and_keeps_evidence(tmp_path, monkeypatch):
+    o = {"stage": "measure", "measures": [record("base", 1, ["x"])], "working": "measure",
+         "rrsi": {"rollbacks": [{"regressed_metrics": ["z"]}], "history": [{"failed_hypotheses": [{"why": "bad cache"}]}]}}
+    store = memory(tmp_path, o)
+    monkeypatch.setattr(measure, "repair", lambda repo, fields: store.put(**fields) and "repair")
+    monkeypatch.setattr(build.review_module(), "cap", lambda: 3)
+    for i in range(1, 4):
+        o.update(built_head=str(i), build_repair={"kind": "measure", "head": str(i)})
+        failed = {**record(str(i), i + 1, ["x"]), "error": "same failure"}
+        assert measure.result("test", store, failed) == ("repair" if i < 3 else None)
+        assert o["stalled_cycles"] == i
+    assert o["working"] is None and o["stopped"]["reason"] == "convergence"
+    card = o["stopped"]["card"]
+    assert "bad cache" in card["failed_hypotheses"] and card["regressed_invariants"] == ["z", "y"]
+    assert card["artifacts"][-1] == "measure/run-4/report.json" and card["next_decision"]
+
+
+@pytest.mark.parametrize("block", ["", "owner", "gate", "partial", "refused", "dirty", "pending", "evidence", "pins"])
+def test_hard_budget_only_promotes_a_fully_verified_best_into_review(tmp_path, monkeypatch, block):
+    auto = record("abc", 1, ["x", "y"])
+    last = {**auto, "n": 2, "mode": "owner", "status": "owner", "tests_head": "old" if block == "pins" else "current",
+            "owner": {"approve": block != "owner"}, "partial": block == "partial"}
+    row = {"id": "s", "head": "abc", "gate": {"head": "abc", "passed": block != "gate"},
+           "regression": {"head": "abc", "ok": True}, "smoke": {"head": "abc"}}
+    o = {"stage": "build", "slices": [row], "active_slice": "s", "built_head": "abc", "stalled_cycles": 3,
+         "measures": [auto, last], "best_measured": rrsi.measured_score(auto), "tests_head": "current",
+         "reviews": [{"verdict": "refuse", "head": "abc"}] if block == "refused" else [],
+         "defects_pending": ["problem"] if block == "pending" else []}
+    spec = {"repo": "test", "oneshot": o}
+    monkeypatch.setattr(build, "head", lambda _: "abc")
+    monkeypatch.setattr(build.specs, "dirty", lambda _: block == "dirty")
+    monkeypatch.setattr(build, "pinned", lambda *_: "")
+    monkeypatch.setattr(measure, "pre_problem", lambda *_: "missing" if block == "evidence" else "")
+    monkeypatch.setattr(records, "spec_of", lambda _: spec)
+    monkeypatch.setattr(records, "saved", lambda repo, oneshot: o.update(oneshot))
+    start = Mock()
+    monkeypatch.setattr(build.review_module(), "begin", start)
+    then = build._finish_budget(tmp_path, spec, memory(tmp_path, o), o)
+    if block:
+        assert not then and o["stopped"]["reason"] == "convergence"
+    else:
+        assert o["stage"] == "review" and o["working"] == "review" and not o.get("stopped")
+        then()
+        start.assert_called_once_with("test")
+
+
+IDEAS = {"A": {"layer": "parser", "mechanism": "normalize"}, "B": {"layer": "query", "mechanism": "join"}}
+
+
+def test_parallel_requires_a_first_stalled_frontier_repair_and_distinct_mechanisms():
+    o = {"models": {"build": {"model": "opus"}}, "built_head": "abc", "fix": "measure",
+         "stalled_cycles": 1, "measures": [record("abc", 1, ["x"])]}
+    assert rrsi.parallel(o) and rrsi.orthogonal(IDEAS)
+    for override in ({"rrsi_parallel_k": 1}, {"stalled_cycles": 2}, {"fix": "review"}, {"models": {}}, {"attempts": 1}):
+        assert not rrsi.parallel({**o, **override})
+    for key in ("layer", "mechanism"):
+        assert not rrsi.orthogonal({**IDEAS, "B": {**IDEAS["B"], key: " " + IDEAS["A"][key].upper()}})
+
+
+def test_probes_do_not_inherit_another_runs_stage_cache_or_owner_decisions(tmp_path, monkeypatch):
+    episodes = measure.oneshot_measure_episodes
+    monkeypatch.setitem(episodes.RUNNING, "test", {"stage_cache": {"root": tmp_path}})
+    owner = {"id": "failed", "metrics": ["y"], "evaluation": {"gate": "owner"}}
+    plan = {"episodes": [owner]}
+    o = {"measures": [record("abc", 1, ["x"])]}
+    assert not build.oneshot_measure_scope.speculative_episodes({"oneshot": o}, plan)
+    env = episodes.episode_env("test", plan, owner, {}, tmp_path, "abc", live={})
+    assert "ONESHOT_STAGE_CACHE_DIR" not in env
+
+
+def test_parallel_selection_never_trades_invariants_for_patch_size():
+    def trial(head, passed, size):
+        return {"score": rrsi.measured_score(record(head, 1, passed)), "lines": size, "patch_sig": head}
+    old = trial("old", [], 0)["score"]
+    a, b = trial("a", ["x"], 4), trial("b", ["y"], 1)
+    assert not rrsi._winner([a, b], old)
+    assert rrsi._winner([a, trial("c", ["x"], 5)], old) == a
+    assert not rrsi._winner([a, trial("c", ["x"], 4)], old)
+    assert not rrsi._winner([a, b], trial("old", ["x", "y"], 10)["score"])
+
+
+@pytest.fixture
+def repo(tmp_path):
+    path = tmp_path / "slice"
+    path.mkdir()
+    git(path, "init", "-q", "-b", "slice")
+    git(path, "config", "user.name", "Tester")
+    git(path, "config", "user.email", "t@example.com")
+    write(path, "app.py", "base\n")
+    git(path, "add", "-A")
+    git(path, "commit", "-qm", "base")
+    return path
+
+
+@pytest.mark.parametrize("outcome", ["crash", "cancel", "setup"])
+def test_parallel_worktree_cleanup_on_exception_or_cancellation(repo, tmp_path, outcome, monkeypatch):
+    before = git(repo, "worktree", "list", "--porcelain")
+    stop = threading.Event()
+    if outcome == "setup":
+        real = rrsi._git
+        def fail_second(path, *args):
+            if args[:2] == ("worktree", "add") and args[3].endswith("B"):
+                raise ValueError("setup")
+            return real(path, *args)
+        monkeypatch.setattr(rrsi, "_git", fail_second)
+
+    def run(*args):
+        if outcome == "crash":
+            raise RuntimeError("crash")
+        stop.set()
+
+    with pytest.raises((ValueError, RuntimeError), match=outcome) if outcome != "cancel" else nullcontext():
+        assert not rrsi.speculate(repo, tmp_path, {"built_head": git(repo, "rev-parse", "HEAD")},
+                                  lambda _: IDEAS, run, None, stop.is_set)
+    assert git(repo, "worktree", "list", "--porcelain") == before
+    assert not list(tmp_path.glob("rrsi-*"))
+
+
+def test_stalled_turn_runs_two_patches_and_fast_forwards_only_the_measured_winner(repo, tmp_path, monkeypatch):
+    base = git(repo, "rev-parse", "HEAD")
+    write(repo, "retained.txt", "independent change")
+    git(repo, "add", "-A")
+    git(repo, "commit", "-qm", "other work")
+    current = git(repo, "rev-parse", "HEAD")
+    o = {"stage": "measure", "working": "build", "fix": "measure", "built_head": current, "branch": "slice",
+         "models": {"build": {"model": "opus"}}, "stalled_cycles": 1, "inflight": {"turn": "turn"},
+         "measures": [record(base, 1, ["x"]), record(current, 2, ["x"])], "review_runner": "quick"}
+    o["best_measured"] = rrsi.measured_score(o["measures"][0])
+    spec = {"repo": "test", "worktree": str(repo), "oneshot": o}
+    plan = {"inputs": [], "metrics": [{"id": m} for m in ("x", "y", "z")],
+            "episodes": [{"id": "prior", "metrics": ["x"], "tier": "replay"},
+                         {"id": "failed", "metrics": ["y"]}, {"id": "unrelated", "metrics": ["z"]}]}
+    store = memory(tmp_path, o)
+    monkeypatch.setattr(records, "store", lambda _: store)
+    monkeypatch.setattr(records, "spec_of", lambda _: spec)
+    monkeypatch.setattr(build.measure_plan, "planned", lambda *_: plan)
+    monkeypatch.setattr(build, "_repair_scope", lambda _: (current, set(), set()))
+    monkeypatch.setattr(build, "pinned", lambda *_: "")
+    monkeypatch.setattr(build, "reported", lambda *_: "")
+    monkeypatch.setattr(build.provision, "hydrate", lambda *_: None)
+    monkeypatch.setattr(build.provision, "requested", lambda *_: None)
+    monkeypatch.setattr(measure, "env_of", lambda *_: ({}, {}))
+    monkeypatch.setattr(measure, "reads", lambda *_: set())
+    monkeypatch.setattr(measure, "_measure_request", lambda *a, **kw: object())
+    monkeypatch.setattr(measure.oneshot_budget_view, "problem", lambda *_: "")
+    monkeypatch.setattr(measure.oneshot_runtime, "disk_watch", lambda *a, **kw: Mock(close=lambda: {}))
+    monkeypatch.setattr(measure.gpu_queue, "launched", lambda *a, **kw: nullcontext())
+    monkeypatch.setattr(measure.product, "started", lambda *a, **kw: nullcontext())
+    barrier = threading.Barrier(2, timeout=30)
+    gates, probes = {}, {}
+
+    def ask(store, role, system, text, where, **kwargs):
+        assert git(where, "rev-parse", "HEAD") == base
+        if "Diagnose" in system:
+            return json.dumps(IDEAS), {}, False
+        label = where.name
+        assert IDEAS[label]["mechanism"] in system and IDEAS[label]["layer"] in system
+        barrier.wait()
+        diff = f"diff --git a/app.py b/app.py\n--- a/app.py\n+++ b/app.py\n@@ -1 +1 @@\n-base\n+{label}\n"
+        return f"```diff\n{diff}```\nreport {label}", {"cost_usd": 0.1}, False
+
+    def gate(tree, run, spec, plan):
+        barrier.wait()
+        assert (tree / "retained.txt").exists()
+        gates[tree.name] = git(tree, "rev-parse", "HEAD")
+        return gates[tree.name], [], ""
+
+    def episodes(repo, plan, o, tree, raw, env, halt, hide, mode, record, *, live, **kwargs):
+        assert [e["id"] for e in plan["episodes"]] == ["prior", "failed"]
+        assert o["built_head"] == gates[tree.name] and not live and mode == "auto"
+        probes[tree.name] = live
+        barrier.wait()
+        return 0, "", "", ["prior", "failed"]
+
+    def read(raw, *_):
+        success = raw.parent.name == "B-probe"
+        return {"metrics": record("test", 0, ["x", "y"] if success else ["x"])["metrics"]}
+
+    monkeypatch.setattr(oneshot, "ask", ask)
+    monkeypatch.setattr(build, "_offline_build", gate)
+    monkeypatch.setattr(measure.oneshot_measure_episodes, "episodes_run", episodes)
+    monkeypatch.setattr(measure, "report_of", read)
+    turn = object.__new__(build.Turn)
+    turn.repo, turn.halt, turn.token, turn.lane = "test", threading.Event(), "turn", ""
+    turn.chat, turn.parallel, turn.put = SimpleNamespace(id="chat", parent_id=None), rrsi.parallel(o), Mock()
+    event, = list(turn.reply("failed measurement"))
+    assert event.kind == "done" and event.text == "report B" and set(turn.parallel_calls) == {"diagnosis", "A"}
+    assert probes["A"] is not probes["B"] and (repo / "app.py").read_text(encoding="utf-8").strip() == "B"
+    assert git(repo, "rev-parse", "HEAD") == gates["B"] and git(repo, "rev-parse", "HEAD^") == current
+    assert git(repo, "worktree", "list", "--porcelain").count("worktree ") == 1 and not list(tmp_path.glob("rrsi-*"))
+    rejected, = o["rrsi"]["forbidden_paths"]
+    assert rejected["rejected_heads"] == [gates["A"][:10]] and "y" in rejected["failed_because"]
+    assert rejected["patch_sigs"] and rejected["area"] == "parser"
+    assert o["built_head"] == current and len(o["measures"]) == 2 and not o["rrsi"].get("selected")
+
+
+def test_speculation_setup_failure_returns_to_the_normal_builder(tmp_path, monkeypatch):
+    from agent.chat_events import Event
+
+    o = {"built_head": "abc", "measures": [record("abc", 1, ["x"])]}
+    plan = {"inputs": [], "episodes": [{"id": "failed", "metrics": ["y"]}]}
+    monkeypatch.setattr(records, "store", lambda _: memory(tmp_path, o))
+    monkeypatch.setattr(records, "spec_of", lambda _: {"oneshot": o, "worktree": str(tmp_path)})
+    monkeypatch.setattr(build.measure_plan, "planned", lambda *_: plan)
+    monkeypatch.setattr(build, "_repair_scope", lambda _: ("abc", set(), set()))
+    monkeypatch.setattr(measure, "reads", lambda *_: set())
+    monkeypatch.setattr(rrsi, "speculate", Mock(side_effect=OSError("worktree setup")))
+    turn = object.__new__(build.Turn)
+    turn.repo, turn.halt, turn.lane = "test", threading.Event(), ""
+    turn.stage, turn.parallel, turn.put = "build", True, Mock()
+    turn.chat = SimpleNamespace(id="chat", parent_id=None, say=lambda text, halt: [Event("done", text)])
+    event, = list(turn.reply("ordinary repair"))
+    assert event.text == "ordinary repair" and rrsi.speculate.called

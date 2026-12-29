@@ -216,12 +216,12 @@ def episode_key(plan: dict, o: dict, e: dict, tree: str = "", env=()) -> str:
                                    cwd=tree, tree=tree, env=env, tools=tools)
 
 
-def episode_env(repo, plan, e, env, output, head):
+def episode_env(repo, plan, e, env, output, head, *, live=None):
     """Admission and execution must fingerprint the same launch names, including optional stage inputs."""
     launch = {**env, product.EPISODE: e["id"]}
     launch.pop("ONESHOT_FEEDBACK_TOKEN", None)
     chapters.focus_env(specs.SPECS, repo, e["id"], launch)
-    stage_environment(RUNNING.get(repo, {}).get("stage_cache"), output, launch, plan)
+    stage_environment((RUNNING.get(repo, {}) if live is None else live).get("stage_cache"), output, launch, plan)
     if "listen" in e:
         launch.update(ONESHOT_LISTEN_RUN=output.name, ONESHOT_LISTEN_HEAD=head)
     return launch
@@ -259,7 +259,7 @@ def _initial_record(episodes: list[dict], scoped: list[dict]) -> dict:
 
 
 def episodes_run(repo: str, plan: dict, o: dict, tree: Path, raw: Path, env: dict, halt, hide: dict[str, str],
-                 how: str, record: dict, holder=None, *, spec: dict | None = None) -> tuple:
+                 how: str, record: dict, holder=None, *, spec: dict | None = None, live=None) -> tuple:
     """The plan's episodes in order from `first_episode`, the program kept running between them, each its own run of
     the measuring command with `ONESHOT_EPISODE` naming it and its own hang guard. It stops at the first episode that
     does not pass; `{out}/report.json` is then every metric measured so far (or that episode's input error, as
@@ -269,6 +269,7 @@ def episodes_run(repo: str, plan: dict, o: dict, tree: Path, raw: Path, env: dic
     from . import oneshot_ear as ear, oneshot_episode_evaluation as evaluation, oneshot_watch as watch
     from .oneshot_measure_plan import report_of
 
+    live = RUNNING[repo] if live is None else live
     scoped = oneshot_measure_scope.slice_episodes(spec, plan) if spec is not None else plan["episodes"]
     episodes = sequence(o, plan, how, spec=spec)
     record |= _initial_record(episodes, scoped)
@@ -289,11 +290,11 @@ def episodes_run(repo: str, plan: dict, o: dict, tree: Path, raw: Path, env: dic
         output = Path(tempfile.mkdtemp(dir=raw.parent, prefix=f"{raw.stem}-{e['id']}-", suffix=".raw")) if episodic else raw
         command = oneshot_build.run_as(plan["measure"]["command"].replace(
             "{out}", oneshot_build.literal(output.as_posix())), o, tree)
-        RUNNING[repo].update(cut=time.time(), episode=e["id"], raw_dir=output, stage_out=output / "stages")   # when the episode began
+        live.update(cut=time.time(), episode=e["id"], raw_dir=output, stage_out=output / "stages")   # when the episode began
         # No bound on how long it works (owner, 2026-12-01): only `minutes` with no output at all is a hang, and
         # a failed or stopped task, or nothing at all happening, is a stop (`oneshot_state.Watch`).
-        launch_env = episode_env(repo, plan, e, env, output, o.get("built_head") or "")
-        cache = RUNNING[repo].get("stage_cache")
+        launch_env = episode_env(repo, plan, e, env, output, o.get("built_head") or "", live=live)
+        cache = live.get("stage_cache")
         current_episode(raw, output, e["id"], plan)
         episode = {"id": e["id"], "ok": False}
         if confirmation:
@@ -358,7 +359,7 @@ def episodes_run(repo: str, plan: dict, o: dict, tree: Path, raw: Path, env: dic
                 record["violations"] = merged["violations"] = issues
             judged = judged_metrics(found, how)
             metrics.extend(judged)
-            RUNNING[repo].setdefault("metrics", []).extend(judged)
+            live.setdefault("metrics", []).extend(judged)
             ok = not (cut or code or halt.is_set() or found.keys() - {"metrics", "notes", "timings"}) and all(m["ok"] for m in judged)
             episode["ok"] = ok
             if episodic and plain(output / "report.json"):
@@ -372,7 +373,8 @@ def episodes_run(repo: str, plan: dict, o: dict, tree: Path, raw: Path, env: dic
                 try:
                     evidence = {"ONESHOT_EVIDENCE_DIR": str(output.resolve()), "ONESHOT_EVIDENCE_HEAD": o["built_head"],
                                 product.EPISODE: e["id"]}
-                    results = oneshot_build.junit(tree, SimpleNamespace(halt=halt), oneshot_spec.spec_of(repo), o["runner"], evidence)
+                    results = oneshot_build.junit(tree, SimpleNamespace(halt=halt), spec or oneshot_spec.spec_of(repo),
+                                                  o["runner"], evidence)
                     episode["contract_results"] = [{"case": list(row[:3]), "outcome": row[3]} for row in results
                                                    if tuple(row[:3]) in pins]
                     why = oneshot_contract.green(pins, results)
@@ -406,7 +408,7 @@ def episodes_run(repo: str, plan: dict, o: dict, tree: Path, raw: Path, env: dic
                     run_checks()
             finally:
                 if not retry:
-                    chapters.collect(RUNNING[repo], output, plan, e["id"], hide)
+                    chapters.collect(live, output, plan, e["id"], hide)
                     save_stages(pending, output, e["id"], halt, found, cut, code)
                     save_checkpoints(pending, cache, output, e["id"], hide)
                 if episodic and output.exists():
@@ -440,7 +442,7 @@ def episodes_run(repo: str, plan: dict, o: dict, tree: Path, raw: Path, env: dic
             continue
         confirmation = None
         ran.append(e["id"])
-        RUNNING[repo]["episodes"] = list(record["episodes"])
+        live["episodes"] = list(record["episodes"])
         # Leave malformed reports intact for the final read. Never fold away a validation error.
         complete = (not (found.get("error") and not found.get("violations"))
                     and folded(raw, merged, e["id"]) and ok and not halt.is_set())

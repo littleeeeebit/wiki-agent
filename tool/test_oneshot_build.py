@@ -1339,6 +1339,17 @@ def test_resuming_a_stopped_build_sends_its_turn_again_with_fresh_attempts(built
     assert sent[-1][:2] == ("budget", "build") and o()["attempts"] == 0 and o()["working"] == "build"
 
 
+def test_owner_resume_of_convergence_stop_opens_a_fresh_active_budget(built_world):
+    tree, sent = built_world
+    to_build(tree, sent)
+    store = oneshot_spec.store("budget")
+    store.put(slice_started_at=1, stalled_cycles=3)
+    store.stop("convergence", "한도 도달")
+    oneshot_spec.resume("budget")
+    assert o()["working"] == "build" and o()["slice_started_at"] > 1
+    assert o()["stalled_cycles"] == 0 and not o().get("slice_paused_at")
+
+
 def test_the_prompts_name_the_planned_tests_and_the_pins():
     s = {"oneshot": {"design": sheet.parsed(DESIGN), "profile": {"auth": "none"}, "tests_head": "abc",
                      "stack": [{"part": "tests", "choice": "pytest", "why": "-", "status": "confirmed"}],

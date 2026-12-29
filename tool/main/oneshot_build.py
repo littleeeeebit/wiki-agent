@@ -43,7 +43,7 @@ from . import (connect, oneshot, oneshot_android, oneshot_calls, oneshot_escalat
                oneshot_pins, oneshot_runtime, oneshot_slice, oneshot_spec, oneshot_storage, oneshot_stop_policy, oneshot_switch,
                oneshot_worktree_env as provision, runtime, specs, work)
 from . import oneshot_measure_plan as measure_plan
-from . import oneshot_harness, oneshot_measure_scope
+from . import oneshot_convergence as convergence, oneshot_harness, oneshot_measure_scope
 from . import oneshot_preflight
 from .oneshot_evidence_files import plain
 from .oneshot_measurement_evidence import measured, missing_evidence, zero_diff, zero_diff_fix_skips_measure
@@ -98,6 +98,32 @@ class Turn(work.Run):
                          name=f"oneshot-beat-{repo}").start()
 
     def reply(self, text):
+        if not getattr(self, "budget", None):
+            yield from self._reply(text)
+            return
+
+        def expire():
+            if not self.halt.is_set():
+                self.expired = True
+                self.halt.set()
+                self.chat.stop(self.halt)
+
+        timer = threading.Timer(self.budget["hard_budget_s"] - self.budget["elapsed_s"], expire)
+        timer.start()
+        try:
+            yield from self._reply(text)
+        finally:
+            timer.cancel()
+
+    def _reply(self, text):
+        if getattr(self, "parallel", False):
+            from agent.chat_events import Event
+            with oneshot_slice.at(self.lane):
+                if result := _speculate(self, text):
+                    yield Event("done", *result, session_id=self.chat.id, parent_id=self.chat.parent_id)
+                    return
+                if self.halt.is_set():
+                    return
         # Exhaust the first stream so the stalled worker releases its job and the session lock.
         self.prompt_chars += len(text)
         timeout = None
@@ -150,6 +176,10 @@ class Turn(work.Run):
         meta = done.get("meta") or {}
         seconds = time.time() - self.started_at
         spend = current.get("spend")
+        # Parallel calls share the parent turn's wall time, but each has its own token bill.
+        for report in getattr(self, "parallel_calls", {}).values():
+            spend = charged(spend, self.stage, self.codex, report.get("cost_usd"), 0,
+                            partial=bool(report.get("cost_partial")), meta=report)
         # The design consultation happens inside this work turn, with its own provider.
         for codex, elapsed, report in self.author_calls:
             seconds -= elapsed
@@ -194,6 +224,8 @@ class Turn(work.Run):
                 oneshot_logs.removed(self.repo)
 
     def end_fields(self, current, error):
+        if getattr(self, "expired", False) and current.get("working") == self.stage:
+            return {"working": None, "stopped": convergence.escalation(current)}
         if self.rescue_paused:
             return oneshot_spec.rescue_stop(current)
         if self.checked or current.get("working") != self.stage:
@@ -504,8 +536,33 @@ def _begin_turn(path, store, spec, o, text, lead, turn, release):
         store.put(fix=None, review_head=None)
     scoped = scoped_turn(turn.stage, o, text, spec, chat=chat, already_has_omm=omm_header.has_header(lead))
     omm_header.clear_if_present(chat, lead, scoped)
-    work.begin(path, chat, warning + lead + rrsi.context(o, turn.experiment, prompt=scoped) + scoped, release, turn)
+    directive = convergence.directive(o) if turn.stage in ("tests", "build") else ""
+    work.begin(path, chat, warning + lead + directive + rrsi.context(o, turn.experiment, prompt=scoped) + scoped, release, turn)
     oneshot_switch.taken(store, "build")
+
+
+def _finish_budget(path, spec, store, o):
+    """Only the current, approved, fully measured build may advance to independent review."""
+    from . import oneshot_measure as measure
+    best = o.get("best_measured") or {}
+    candidate = best.get("head")
+    last = measured(o, candidate)
+    score = rrsi.measured_score(last) if last else None
+    row = oneshot_slice.current(spec)
+    if (candidate and candidate == o.get("built_head") and score and last.get("status") in ("passed", "owner")
+            and not last.get("error") and last.get("tests_head", o.get("tests_head")) == o.get("tests_head")
+            and all(s.get("total_metrics") and not s.get("violations")
+                    and len(s["passed_metrics"]) == s["total_metrics"] for s in (best, score))
+            and set(best["passed_metrics"]) <= set(score["passed_metrics"])
+            and not any(o.get(k) for k in ("pending_review_findings", "defects_pending", "owner_note", "conflicts",
+                                           "review_head", "fake_fix", "fix_merge"))
+            and not (o.get("rrsi") or {}).get("deferred_p1")
+            and not any(r.get("head") == candidate and r.get("verdict") == "refuse" for r in o.get("reviews") or [])
+            and not (row and oneshot_merge.gated(row, candidate, {"verifying": True, "measured": True}))
+            and head(path) == candidate and not specs.dirty(path) and not pinned(path, o)
+            and not measure.pre_problem(spec, store.folder)):
+        return measure.resume_review(spec["repo"], store, o, o["measures"])
+    store.put(working=None, stopped=convergence.escalation(o))
 
 
 def send(repo: str, stage: str, text: str, held=None, *, verify_head: str = "") -> None:
@@ -542,6 +599,15 @@ def send(repo: str, stage: str, text: str, held=None, *, verify_head: str = "") 
             held()
             store.stop("block", oneshot_owner_data.LEFTOVER)
             return
+
+    if stage in ("tests", "build") and not verify_head and convergence.exhausted(o):
+        try:
+            following = _finish_budget(path, spec, store, o)
+        finally:
+            held()
+        if following:
+            following()
+        return
 
     def release() -> None:   # the grant and the closing block go before the tree does: the next turn there,
         try:   # a person's included, never finds them set (`work.run_turn` lets go first)
@@ -583,9 +649,106 @@ def send(repo: str, stage: str, text: str, held=None, *, verify_head: str = "") 
             grant = stage in GRANTS and GRANTS[stage](spec)   # set as the turn starts, a resumed one included, naming
             if grant or spec.get("adapter"):   # the turn: it opens the adapter only while that turn is `inflight`
                 oneshot_spec.saved(repo, adapter=turn.token if grant else False)   # (`guard_grant.live`); its end clears it
+        if stage in ("tests", "build") and not verify_head:
+            turn.budget = convergence.budget(store.get())
+            turn.parallel = stage == "build" and rrsi.parallel(o)
         _begin_turn(path, store, spec, o, text, lead, turn, release)
     except BaseException as exc:
         oneshot_owner_data.unsent(repo, store, path, turn, release, exc)
+
+
+def _speculate(turn, prompt):
+    """Ask read-only builders for patches. Only the selected report enters the ordinary build checks."""
+    from . import oneshot_measure as measure
+    spec = oneshot_spec.spec_of(turn.repo)
+    store = oneshot_spec.store(turn.repo)
+    o, path = spec["oneshot"], Path(spec["worktree"])
+    hide = getattr(turn.chat, "hide", None)
+    turn.parallel_calls = {}
+
+    def ask(tree, label, instruction):
+        try:
+            answer, meta, _ = oneshot.ask(store, "build", instruction, prompt, where=tree, halt=turn.halt, hide=hide)
+        except oneshot.Failed as exc:
+            turn.parallel_calls[label] = exc.meta
+            raise
+        meta.pop("streamed", None)
+        turn.parallel_calls[label] = meta
+        return masked(answer, hide)
+
+    def diagnose(tree):
+        answer = ask(tree, "diagnosis", "Diagnose the stalled measurement. Return only a JSON object with exactly "
+                     "A and B. Each must specify a layer and a mechanism as strings. Give two strictly orthogonal "
+                     "repairs with distinct layers and distinct causal mechanisms. No code or closing blocks.")
+        return json.loads(answer.strip().removeprefix("```json").removesuffix("```"))
+
+    def build(tree, label, idea):
+        answer = ask(tree, label, f"Implement only hypothesis {label} {json.dumps(idea, ensure_ascii=False)}. "
+                     "Read the detached source. Return one fenced diff block with a minimal git unified diff, "
+                     "then the required diagnosis and done-report for the patched code. The host will apply, "
+                     "commit and test it. Preserve pinned tests, measurement scripts and the measurement plan.")
+        match = re.search(r"^```diff[ \t]*\r?\n(.*?)^```[ \t]*\r?$", answer, re.M | re.S)
+        if not match or turn.halt.is_set():
+            return None
+        report = answer[match.end():].strip()
+        if reported(spec, report):
+            return None
+        patch = tree.parent / f"{label}.patch"
+        patch.write_bytes(match[1].encode("utf-8"))
+        rrsi._git(tree, "apply", "--index", "--recount", str(patch))
+        rrsi._git(tree, "commit", "-m", f"Repair measured failure ({label})")
+        return report, label
+
+    def evaluate(tree, candidate):
+        paths = committed_changed(tree, o["built_head"])
+        if frozen.intersection(map(Path, paths)) or pinned(tree, o):
+            return None, "Changed pinned checks or measurement scope"
+        trial = {**spec, "worktree": str(tree), "oneshot": {**o, "worktree": str(tree), "built_head": candidate,
+                                                           "episode_from": None, "build_repair": None}}
+        if o.get("resume_slice"):
+            check_scope(tree, trial, paths)
+        provision.hydrate(tree)
+        provision.requested(tree, o)
+        run = SimpleNamespace(halt=turn.halt, chat=turn.chat, put=turn.put)
+        if o.get("review_runner"):
+            _, cases_run, why = _offline_build(tree, run, trial, plan)
+            why = why or green((o.get("review_cases") or []) + review_regression(trial), cases_run)
+        else:
+            why = green(o["cases"], junit(tree, run, trial, o["runner"], review=True))
+        if why or cancelled():
+            return None, "Offline gate refused the candidate"
+        return measure.speculative_score(trial, plan, tree.with_name(tree.name + "-probe"), turn.halt)
+
+    def cancelled():
+        latest = store.get()
+        return (turn.halt.is_set() or runtime.stopping.is_set() or latest.get("stopped")
+                or (latest.get("inflight") or {}).get("turn") != turn.token or latest.get("defects_pending")
+                or owner().due(latest) or latest.get("built_head") != o["built_head"]
+                or measure.changes(turn.repo, secrets) != since or oneshot_owner_data.read(turn.repo))
+
+    try:
+        plan = measure_plan.planned(path, spec, o["built_head"])
+        episodes = oneshot_measure_scope.speculative_episodes(spec, plan)
+        if not episodes or plan.get("listen") or plan.get("watch") or plan.get("clips"):
+            return None
+        measure.require_inputs(spec, plan)
+        secrets = measure.reads(spec, plan)
+        since = measure.changes(turn.repo, secrets)
+        plan = {**plan, "episodes": episodes}
+        _, frozen, allowed = _repair_scope(spec)
+        frozen.update(allowed)
+        specs.note(turn, "실측 수리 정체 · 독립 가설 A/B 비교")
+        result = rrsi.speculate(path, store.folder, {**o, "branch": spec.get("branch") or o.get("branch")},
+                                diagnose, build, evaluate, cancelled)
+    except (OSError, ValueError, subprocess.SubprocessError, RuntimeError, HTTPException) as exc:
+        specs.note(turn, f"가설 비교 중단 · {type(exc).__name__} · 일반 수리로 전환")
+        return None
+    if result:
+        (report, label), forbidden = result
+        with oneshot._lock:
+            store.put(rrsi={**(store.get().get("rrsi") or {}), "forbidden_paths": forbidden})
+        specs.note(turn, f"가설 {label} 채택 · 전체 빌드 검사")
+        return report, turn.parallel_calls.pop(label)
 
 
 def ending(path: Path) -> bool:
@@ -1685,10 +1848,15 @@ def _refuse_and_retry(repo: str, run, spec: dict, stage: str, why, stop: str, no
     attempts = count["attempts"]   # a reason new since the count started is progress, counted from 1 again
     if getattr(run, "verify_head", "") and not run.halt.is_set() and not _plan_candidate(was):
         count.update(fix=None, review_head=None)
+    if stage == "build" and was.get("fix") in ("review", "measure") and not is_protocol and not run.halt.is_set():
+        count["stalled_cycles"] = was.get("stalled_cycles", 0) + 1
     store.put(**count)   # `working` stays until the turn goes: a restart in between is recovered
     stop_reason = "fix-merge" if was.get("fix_merge") else stop
     if run.halt.is_set():
         store.stop(stop_reason, why)
+        return None
+    if stage == "build" and convergence.exhausted({**was, **count}):
+        store.put(working=None, stopped=convergence.escalation({**was, **count}, why))
         return None
     if attempts >= MAX_ATTEMPTS:   # protocol refusals stop cleanly; product failures escalate to research
         if is_protocol:

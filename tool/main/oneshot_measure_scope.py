@@ -310,6 +310,23 @@ def _review_episodes(spec, plan, episodes):
     return _expand_episode_deps(plan, selected, follow_chapters=True) or episodes
 
 
+def speculative_episodes(spec, plan):
+    """Replay the failure, its prerequisites, and every invariant used for comparison."""
+    o = spec["oneshot"]
+    last = o["measures"][-1]
+    metrics = set((o.get("best_measured") or {}).get("passed_metrics", []))
+    metrics.update(m["id"] for m in last.get("metrics", []) if m.get("ok") is False and m.get("id"))
+    scoped = slice_episodes(spec, plan)
+    selected = {e["id"] for e in scoped if e.get("tier") == "replay" or e["id"] == last.get("episode")
+                or metrics.intersection(e["metrics"])}
+    episodes = _expand_episode_deps({**plan, "episodes": scoped}, selected, follow_chapters=True)
+    # A speculative branch cannot ask for an owner decision or run a shared media evaluator.
+    if any(_episode_needs_owner(plan, e) or (e.get("evaluation") or {}).get("target", "metrics") != "metrics"
+           or (e.get("evaluation") or {}).get("inspection") for e in episodes):
+        return []
+    return episodes
+
+
 def slice_episodes(spec: dict, plan: dict | None) -> list[dict]:
     """Episodes in scope for the active slice or measurement fix (unsliced runs keep all episodes)."""
     return sorted(_lane_episodes(spec, plan), key=lambda e: e.get("tier") != "replay")

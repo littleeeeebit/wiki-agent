@@ -23,7 +23,7 @@ from pydantic import BaseModel, StrictBool
 
 from common import within as within
 
-from . import oneshot_dev_lock, oneshot_exclusions as exclusions
+from . import oneshot_convergence, oneshot_dev_lock, oneshot_exclusions as exclusions
 from . import oneshot, oneshot_brief as brief, oneshot_owner_files, oneshot_sheet as sheet, oneshot_slice, oneshot_stop_policy, specs, work
 from .oneshot_contract import design_prompt
 from .oneshot_profile import (STAGE_ORDER, current, environment, held, kind_of, kinds_of, supported, stacked, tooled,
@@ -146,13 +146,15 @@ def saved(repo: str, **fields) -> dict:
         before, changes = spec["oneshot"].get("stage"), fields.pop("oneshot", {})
         sid = oneshot_slice.lane()
         is_slice = bool(sid and sid != oneshot_slice.SCREEN and oneshot_slice.find(spec, sid))
-        rest = changes
+        if "working" in changes or changes.get("reviews") or changes.get("measures"):
+            current = lane_view(spec, sid) if is_slice else spec
+            if "working" in changes:
+                changes = {**oneshot_convergence.clock(current["oneshot"], changes), **changes}
         if changes.get("reviews") or changes.get("measures"):
             from . import oneshot_rrsi
-            current = lane_view(spec, sid) if is_slice else spec
             if current["oneshot"].get("rrsi"):
                 changes = {**changes, **oneshot_rrsi.update(current, changes)}
-                rest = changes
+        rest = changes
         if is_slice:
             # Only the first pin initializes product conditions. A parallel lane may have read an empty list.
             if spec.get("done"):
@@ -1295,7 +1297,7 @@ def resume(repo: str, body: Resume | None = None) -> dict:
     return resume_run(repo, body, spec)
 
 
-def _resume_slice(repo: str, body: Resume | None, spec: dict, expected: dict | None, build):
+def _resume_slice(repo: str, body: Resume | None, spec: dict, expected: dict | None, build, automatic=False):
     """A stopped slice resumed in its own lane through its slice store; `None` when no slice is the stopped lane.
     The stored record is read, never a screen lane's view: the screen lane leaves `active_slice` empty."""
 
@@ -1312,7 +1314,7 @@ def _resume_slice(repo: str, body: Resume | None, spec: dict, expected: dict | N
     with oneshot_slice.at(sid):
         if build.retry_fix(repo, oneshot_slice.find(raw_spec, sid)):
             return view(raw(repo))
-        return resume_run(repo, body, spec_of(repo), expected=expected)
+        return resume_run(repo, body, spec_of(repo), expected=expected, automatic=automatic)
 
 
 def _merge_back(repo: str, o: dict) -> dict:
@@ -1400,7 +1402,7 @@ def resume_run(repo: str, body: Resume | None, spec: dict, *, expected: dict | N
     A stopped slice is resumed in its own lane through its slice store; a stopped run, the screen lane as today."""
 
     from . import oneshot_build, oneshot_stuck
-    if (answer := _resume_slice(repo, body, spec, expected, oneshot_build)) is not None:
+    if (answer := _resume_slice(repo, body, spec, expected, oneshot_build, automatic)) is not None:
         return answer
     with oneshot._lock:
         o = spec["oneshot"]
@@ -1440,6 +1442,8 @@ def resume_run(repo: str, body: Resume | None, spec: dict, *, expected: dict | N
             from . import oneshot_tell
             return oneshot_tell.take(repo, fixtures, contract=True, fixtures_only=True)
         fields = {"told": o["told"]} if expected is not None else {}
+        if not automatic:
+            fields.update(oneshot_convergence.restart(o))
         if approved := oneshot_stuck.approved_plan_commit(spec):
             oneshot_build.integrate_plan(spec, approved)
             fields["plan_commit"] = approved

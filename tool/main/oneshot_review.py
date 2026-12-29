@@ -1165,6 +1165,18 @@ def decided(repo: str, store, spec: dict, found: dict):
                                           "conflicts": conflicts, "attempts": 0, "working": None,
                                           "later": later_of(o, found)})
         return None
+    from . import oneshot_convergence as convergence
+    prior = (o.get("reviews") or [{}])[-1]
+    if prior.get("verdict") == "refuse":
+        def blockers(review):
+            return tuple(sum(f.get("severity") == level for f in review.get("findings", [])) for level in ("P0", "P1"))
+        stalled = o.get("stalled_cycles", 0) + 1 if blockers(found) >= blockers(prior) else 0
+        o = {**o, "stalled_cycles": stalled}
+    if convergence.exhausted(o):
+        store.put(reviews=reviews, refused=refused, working=None, later=later_of(o, found),
+                  stalled_cycles=o.get("stalled_cycles", 0), fix="review", stage="build",
+                  stopped=convergence.escalation({**o, "reviews": reviews, "stage": "build"}))
+        return None
     if refused >= cap():
         detail = f"백엔드 리뷰가 {refused}번 거부했다 — " + \
             " / ".join(f"[{f['severity']}] {f['location']} {f['reason']}" for f in found["findings"][:5])
@@ -1174,7 +1186,7 @@ def decided(repo: str, store, spec: dict, found: dict):
                 "reason": "review", "detail": detail, "state": store.get()[store.state], "capped": found["head"]})
         return None
     # `working` names the build before it is sent: a server that dies in between leaves it for `recover`.
-    return to_build(repo, o, reviews, found, refused=refused)
+    return to_build(repo, o, reviews, found, refused=refused, stalled_cycles=o.get("stalled_cycles", 0))
 
 
 def to_build(repo: str, o: dict, reviews: list[dict], found: dict, **fields):

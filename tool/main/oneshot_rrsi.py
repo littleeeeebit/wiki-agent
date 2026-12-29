@@ -5,22 +5,26 @@ a rejected working copy is repairable, never evidence for a newer head.
 """
 from __future__ import annotations
 
+import contextvars
 import json
 import subprocess
+import tempfile
 import time
 from bisect import bisect_right
+from concurrent.futures import ThreadPoolExecutor
+from contextlib import ExitStack
 from pathlib import Path
 
 from improvement import Experiment, digest
 
-from . import oneshot_gate_failure, oneshot_harness, oneshot_slice, specs
+from . import oneshot_convergence, oneshot_gate_failure, oneshot_harness, oneshot_slice, specs
 from .oneshot_refusal import area_of, blocking_indices
 from .tracing import usage
 
 SCHEMA_VERSION = "rrsi-context/2"
 _META_PREFIXES = (".wiki/", ".claude/")
 
-# A sorted priority order is intentional. Only one challenger runs at a time in a lane.
+# Priority order for the ordinary single-builder path.
 METHODS = {
     "reuse": "Trace the unmet outcome to the existing shared implementation and repair it there.",
     "boundary": "Test a different hypothesis at the first failing interface. Inspect its producer and actual input.",
@@ -502,6 +506,7 @@ def _convergence_metrics(o: dict, all_hist: list[dict]) -> dict:
             trials_to_level2.append(idx2)
     accepted_secs = [float(r["seconds"]) for r in build_hist if r.get("verdict") == "accepted" and r.get("seconds")]
     return {
+        **oneshot_convergence.budget(o),
         "scopes_total": len(scope_order),
         "scopes_evaluated": len(scope_order),
         "first_try_over_evaluated": round(first_try_passes / len(scope_order), 3) if scope_order else None,
@@ -528,7 +533,8 @@ def telemetry(o: dict, stage: str = "build") -> dict:
         # Keep legacy fields scoped to the displayed lane. A fix may target a slice with its own history.
         convergence["active_slice"] = o.get("active_slice") or ""
         convergence["by_lane"] = {
-            lane: {row["id"]: _convergence_metrics(row, (row.get("rrsi") or {}).get("history") or [])
+            lane: {row["id"]: _convergence_metrics(oneshot_slice.view({"oneshot": o}, row["id"]),
+                                                   (row.get("rrsi") or {}).get("history") or [])
                    for row in o.get(lane) or [] if row.get("id")}
             for lane in ("slices", "fixes")
         }
@@ -883,7 +889,7 @@ def complete(o, run, done, seconds):
     decision = (o.get("inflight") or {}).get("experiment")
     if not decision:
         return {}
-    reports = [done.get("meta") or {}, *(m for _, _, m in run.author_calls)]
+    reports = [done.get("meta") or {}, *(m for _, _, m in run.author_calls), *getattr(run, "parallel_calls", {}).values()]
     costs = [usage(report.get("tokens")) or {} for report in reports]
     totals = [c["input"] + c["output"] for c in costs if c.get("input", -1) >= 0 and c.get("output", -1) >= 0]
     tokens = sum(totals) if len(totals) == len(costs) and all(totals) else None
@@ -966,6 +972,115 @@ def dominates(candidate, best):
     return (old <= new and candidate["violations"] <= best["violations"]
             and candidate["max_step_s"] <= best["max_step_s"]
             and (old < new or candidate["violations"] < best["violations"] or candidate["max_step_s"] < best["max_step_s"]))
+
+
+def parallel(o):
+    last = (o.get("measures") or [{}])[-1]
+    return (o.get("fix") == "measure" and o.get("stalled_cycles") == 1 and o.get("rrsi_parallel_k", 2) == 2
+            and not o.get("attempts") and not o.get("last_build_retry") and o.get("built_head")
+            and last.get("status") == "failed" and last.get("mode") == "auto" and not last.get("manual")
+            and not any(o.get(k) for k in ("owner_note", "defects_pending", "fix_merge", "plan_commit"))
+            and oneshot_harness.profile(o)["tier"] == "frontier")
+
+
+def orthogonal(ideas):
+    if not isinstance(ideas, dict) or set(ideas) != {"A", "B"}:
+        return False
+    for field in ("layer", "mechanism"):
+        values = {" ".join(row[field].casefold().split()) for row in ideas.values()
+                  if isinstance(row, dict) and isinstance(row.get(field), str)}
+        if len(values) != 2 or "" in values:
+            return False
+    return True
+
+
+def _winner(trials, best):
+    a, b = trials
+    if a["patch_sig"] == b["patch_sig"]:
+        return None
+    for trial, other in ((a, b), (b, a)):
+        score, rival = trial["score"], other["score"]
+        if not dominates(score, best):
+            continue
+        if dominates(score, rival):
+            return trial
+        if (all(score[k] == rival[k] for k in ("passed_metrics", "total_metrics", "violations", "max_step_s"))
+                and trial["lines"] < other["lines"]):
+            return trial
+    return None
+
+
+def _git(path, *args):
+    result = specs.sh(["git", *args], path)
+    if result.returncode:
+        raise ValueError(specs.said(result))
+    return result.stdout.strip()
+
+
+def speculate(path, folder, o, diagnose, build, evaluate, cancelled):
+    """Only a clean slice moves. Test the exact commit to be fast-forwarded, even on an older incumbent."""
+    current = o["built_head"]
+    best = o.get("best_measured") or measured_score((o.get("measures") or [{}])[-1])
+    base = (best or {}).get("head") or current
+    branch = _git(path, "branch", "--show-current")
+
+    def ready():
+        return (branch not in ("", "main", "master") and branch == (o.get("branch") or branch)
+                and _git(path, "branch", "--show-current") == branch and _git(path, "rev-parse", "HEAD") == current
+                and not _git(path, "status", "--porcelain") and not cancelled())
+
+    if not ready():
+        return None
+    _git(path, "merge-base", "--is-ancestor", base, current)
+    with tempfile.TemporaryDirectory(prefix="rrsi-", dir=folder) as root, ExitStack() as cleanup:
+        trees = {label: Path(root) / label for label in ("A", "B")}
+        for tree in trees.values():
+            try:
+                _git(path, "worktree", "add", "--detach", str(tree), base)
+            finally:
+                if (tree / ".git").is_file():
+                    cleanup.callback(_git, path, "worktree", "remove", "--force", str(tree))
+        ideas = diagnose(trees["A"])
+        if not orthogonal(ideas) or cancelled():
+            return None
+
+        def candidate(label):
+            tree = trees[label]
+            idea = ideas[label]
+            report = build(tree, label, idea)
+            if cancelled() or not report:
+                return None
+            if _git(tree, "rev-parse", "HEAD^") != base or _git(tree, "status", "--porcelain"):
+                return None
+            if current != base:
+                patch = _git(tree, "rev-parse", "HEAD")
+                _git(tree, "switch", "--detach", current)
+                _git(tree, "cherry-pick", patch)
+            head = _git(tree, "rev-parse", "HEAD")
+            sig, files = patch_fingerprint(tree, head)
+            if not sig or check_pruned_repeat(o, sig, files, head):
+                return None
+            lines = sum(int(n) for row in _git(tree, "diff", "--numstat", current, head).splitlines()
+                        for n in row.split("\t")[:2])
+            score, why = evaluate(tree, head)
+            if cancelled() or _git(tree, "rev-parse", "HEAD") != head or _git(tree, "status", "--porcelain"):
+                return None
+            return {"head": head, "patch_sig": sig, "score": score, "lines": lines, "report": report,
+                    "summary": idea["mechanism"], "failed_hypotheses": [
+                        {"area": idea["layer"][:80], "file": (files or [""])[0],
+                         "why": why or "Dominated on measured invariants or changed lines"}]}
+
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            jobs = [pool.submit(contextvars.copy_context().run, candidate, label) for label in trees]
+            trials = [job.result() for job in jobs]
+        if not all(trials) or not (winner := _winner(trials, best)):
+            return None
+    loser = next(t for t in trials if t is not winner)
+    forbidden = _persist_forbidden(o.get("rrsi") or {}, loser, o.get("rulings"))
+    if not ready():
+        return None
+    _git(path, "merge", "--ff-only", "--no-overwrite-ignore", winner["head"])
+    return winner["report"], forbidden
 
 
 def regression_memory(o, candidate, best, failed, files):

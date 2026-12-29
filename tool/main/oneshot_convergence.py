@@ -1,6 +1,80 @@
-"""Bound automatic design detours without changing quality or authorization limits."""
+"""Bound automatic repair and design detours without changing quality or authorization limits."""
 
 import time
+
+SOFT_BUDGET_S = 35 * 60
+HARD_BUDGET_S = 55 * 60
+
+
+def clock(o, changes, now=None):
+    """Accumulate active wall time across worker handoffs. An owner wait consumes no budget."""
+    now = time.time() if now is None else now
+    started = o.get("slice_started_at")
+    if started is None:
+        return {"slice_started_at": now} if changes.get("working") in ("tests", "build", "measure", "review") else {}
+    paused = o.get("slice_paused_at")
+    active = changes.get("working") and changes.get("stage", o.get("stage")) not in ("merged", "split", "done")
+    if active and paused is not None:
+        return {"slice_paused_at": None, "slice_paused_s": o.get("slice_paused_s", 0) + max(0, now - paused)}
+    if not active and paused is None:
+        return {"slice_paused_at": now}
+    return {}
+
+
+def restart(o):
+    if (o.get("stopped") or {}).get("reason") != "convergence":
+        return {}
+    return {"slice_started_at": time.time(), "slice_paused_at": None, "slice_paused_s": 0, "stalled_cycles": 0}
+
+
+def budget(o, now=None):
+    now = time.time() if now is None else now
+    end = o.get("slice_paused_at")
+    elapsed = (now if end is None else end) - o.get("slice_started_at", now) - o.get("slice_paused_s", 0)
+    return {"elapsed_s": max(0, int(elapsed)), "soft_budget_s": o.get("soft_budget_s", SOFT_BUDGET_S),
+            "hard_budget_s": o.get("hard_budget_s", HARD_BUDGET_S), "stalled_cycles": o.get("stalled_cycles", 0)}
+
+
+def exhausted(o):
+    b = budget(o)
+    return b["stalled_cycles"] >= 3 or b["elapsed_s"] >= b["hard_budget_s"]
+
+
+def directive(o):
+    b = budget(o)
+    if b["elapsed_s"] < b["soft_budget_s"]:
+        return ""
+    return (f"\nMinimal convergence ({b['elapsed_s']}s active, hard limit {b['hard_budget_s']}s). "
+            "Close only remaining blockers with the smallest diff. No refactors. Preserve passing invariants.\n")
+
+
+def escalation(o, reason=""):
+    state = o.get("rrsi") or {}
+    last = (o.get("measures") or [{}])[-1]
+    failed = [h.get("why") for trial in state.get("history", [])[-5:] for h in trial.get("failed_hypotheses", [])]
+    failed.extend(p.get("failed_because") for p in state.get("forbidden_paths", [])[-2:])
+    failed.extend(f.get("reason") for f in (o.get("reviews") or [{}])[-1].get("findings", [])[:2])
+    failed.extend([last.get("error"), reason])
+    lost = [m for r in state.get("rollbacks", [])[-3:] for m in r["regressed_metrics"]]
+    lost.extend(m["id"] for m in last.get("metrics", []) if m.get("id") and m.get("ok") is False
+                and not m.get("informational"))
+    artifacts = [f"measure/{m['folder']}/report.json" for m in (o.get("measures") or [])[-3:] if m.get("folder")]
+    if cut := (o.get("cut_measures") or [{}])[-1].get("folder"):
+        artifacts.append(f"measure/{cut}/")
+    if not artifacts:
+        artifacts = ((state.get("history") or [{}])[-1].get("audit") or {}).get("touched_files", [])[:5]
+    card = {"title": "Root-Cause Escalation Card", **budget(o), "head": o.get("built_head"),
+            "best_head": (o.get("best_measured") or {}).get("head"),
+            "failed_hypotheses": list(dict.fromkeys(str(x)[:180] for x in failed if x))[-5:],
+            "regressed_invariants": list(dict.fromkeys(lost))[:10], "artifacts": artifacts,
+            "next_decision": "실패 근거를 확인하고 새 수리 방향을 지정하거나 현재 빌드를 중단하세요."}
+    lines = [f"수렴 한도 도달 · {card['elapsed_s']}초 · 정체 {card['stalled_cycles']}회"]
+    for title, key in (("실패한 가설", "failed_hypotheses"), ("회귀·미통과 항목", "regressed_invariants"),
+                       ("재현 자료", "artifacts")):
+        if card[key]:
+            lines.append(title + " · " + " / ".join(card[key]))
+    detail = "\n".join([*lines, card["next_decision"]])
+    return {"reason": "convergence", "detail": detail, "state": o.get("stage"), "card": card}
 
 MAX_AUTO_REVIEWS = 2
 PRINCIPLE = ("Do not add rejection or audit rituals that permanently block build -> measure. Never lower quality "

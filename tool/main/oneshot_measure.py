@@ -38,7 +38,7 @@ import gpu_queue
 import owner_data
 import disk_guard
 
-from . import oneshot_omm_triage as triage
+from . import oneshot_convergence as convergence, oneshot_omm_triage as triage
 from . import oneshot_dev_session, oneshot_exclusions as exclusions, oneshot_rrsi as rrsi
 from . import (oneshot, oneshot_budget_view, oneshot_build, oneshot_escalate, oneshot_measure_app as product,
                oneshot_measure_episodes, oneshot_measure_scope, oneshot_needs, oneshot_owner_data, oneshot_logs,
@@ -307,7 +307,7 @@ def _record_measure_state(repo: str, attempt: int, state: dict) -> None:
 
 
 def _measure_request(plan: dict, sequence: list[dict], repo: str, head: str, tree: Path, env: dict, o: dict,
-                     how: str, data_dir: Path | None, *, prod_fp=None) -> gpu_queue.Request:
+                     how: str, data_dir: Path | None, *, prod_fp=None, live=None) -> gpu_queue.Request:
     keys = gate_resources.plan_keys(plan, data_dir=data_dir, desktop=True)
     prod_res = (plan.get("serve") or plan.get("app") or {}).get("resources") or {}
     prod_fp = prod_fp or gpu_profile.product(plan, head, tree=str(tree), env=env, tools=gpu_profile.tools(o))
@@ -316,7 +316,7 @@ def _measure_request(plan: dict, sequence: list[dict], repo: str, head: str, tre
     ep_reqs = []
     for ep in sequence:
         # Only names enter the key. The temporary episode output directory is allocated after admission.
-        launch = oneshot_measure_episodes.episode_env(repo, plan, ep, env, tree, head)
+        launch = oneshot_measure_episodes.episode_env(repo, plan, ep, env, tree, head, live=live)
         key = oneshot_measure_episodes.episode_key(plan, o, ep, tree=str(tree), env=launch)
         ep_reqs.append(gpu_profile.request(ep.get("resources") or {}, repo, f"measure.{ep['id']}", key, owner=owner))
     every = [prod_req, *ep_reqs]
@@ -333,6 +333,46 @@ def _measure_request(plan: dict, sequence: list[dict], repo: str, head: str, tre
     cpu = max([r.cpu for r in every] + [1])
     return gpu_queue.Request(compute=compute, ram_gb=ram_gb, ram_peak_gb=ram_peak, vram_peak_gb=vram_peak,
                              cpu=cpu, keys=keys, cpu_probe=probe)
+
+
+def speculative_score(spec, plan, root, parent):
+    """Run a private automatic episode set. It carries no approval, publication or release authority."""
+    repo, o, tree = spec["repo"], spec["oneshot"], Path(spec["worktree"])
+    candidate = o["built_head"]
+    env, hide = env_of(spec, plan)
+    if any(x["env"] not in env for x in plan["inputs"]) or oneshot_budget_view.problem(spec, plan):
+        raise ValueError("실측 입력 또는 예산을 확인해야 합니다.")
+    oneshot_owner_data.also(repo, hide)
+    env[product.MODE] = "auto"
+    halt = Halted()
+    halt.superseded = parent.is_set
+    raw = root / "raw"
+    raw.mkdir(parents=True)
+    data = root / "data" if "app" in plan else None
+    live = {}
+    req = _measure_request(plan, plan["episodes"], repo, candidate, tree, env, o, "auto", data, live=live)
+    record = {"head": candidate, "mode": "auto"}
+    disk = oneshot_runtime.disk_watch(repo, tree, [root], on_trip=lambda *_: halt.flag())
+    disk.start()
+    try:
+        with gpu_queue.launched("RRSI", halt, floor=True, ram_gb=None, request=req) as holder, \
+                product.started(spec, plan, tree, env, halt, raw / "serve.log", hide, "auto", holder=holder,
+                                root=root, desktop=episode_desktop, data_dir=data):
+            code, _, cut, ran = oneshot_measure_episodes.episodes_run(
+                repo, plan, o, tree, raw, env, halt, hide, "auto", record, holder=holder, spec=spec, live=live)
+    finally:
+        disk_result = disk.close()
+    if halt.is_set() or disk_guard.reason(disk_result) or code or cut or ran != [e["id"] for e in plan["episodes"]]:
+        return None, "Affected measurement interrupted or incomplete"
+    ids = {m for e in plan["episodes"] for m in e["metrics"]}
+    found = report_of(raw, {**plan, "episodes": [], "metrics": [m for m in plan["metrics"] if m["id"] in ids]}, hide, env)
+    if found.get("input_error") or found.get("error") and not found.get("violations"):
+        return None, "Invalid measurement report"
+    oneshot_measure_scope.annotate_metrics(spec, found, plan)
+    record.update(found)
+    failed = [m["id"] for m in failed_metrics(record)]
+    record["status"] = "failed" if failed or record.get("violations") else "passed"
+    return rrsi.measured_score(record), ("Failed metrics " + ", ".join(failed))[:160] if failed else ""
 
 
 def _ensure_published(repo: str, spec: dict) -> None:
@@ -367,6 +407,9 @@ def measure(repo: str, mode: str | None = None, chapter_id: str | None = None) -
             now = oneshot_spec.spec_of(repo)   # what the owner gave by now, a value taken back since included
             runs = now["oneshot"].get("measures") or []   # whose measurement, read with the values it measures
             n, how = len(runs) + 1, mode or next_mode(now["oneshot"])
+            bounded = how == "auto" and not chapter_id
+            if bounded and convergence.exhausted(now["oneshot"]):
+                return lambda: oneshot_build._finish_budget(tree, now, store, store.get())
             passed = runs[-1] if how == "owner" and runs else None
             if passed and "app" in plan and (why := product.changed(passed.get("build"))):
                 retire(now, why)   # the pass no longer stands for what would open: the server measures again
@@ -424,7 +467,7 @@ def measure(repo: str, mode: str | None = None, chapter_id: str | None = None) -
         prod_res = (plan.get("serve") or plan.get("app") or {}).get("resources") or {}
         req = _measure_request(plan, sequence, repo, o["built_head"], tree, env, o, how, data, prod_fp=prod_fp)
         floor = how != "owner" or gpu_profile.requires_floor(req, repo, "serve", *(f"measure.{e['id']}" for e in sequence))
-        halt.superseded = lambda: changes(repo, secrets) != since[1]
+        halt.superseded = lambda: changes(repo, secrets) != since[1] or bounded and convergence.exhausted(o)
         try:
             with gpu_queue.launched(f"measure {n}", halt, floor=floor, ram_gb=None, request=req,
                                     ahead=lambda wait: RUNNING[repo].update(gpu=wait),
@@ -488,6 +531,9 @@ def measure(repo: str, mode: str | None = None, chapter_id: str | None = None) -
             return unjudged(seen, stop_kind="disk")
         if left:   # the copy failed, or the script's own folder is still there: the owner's reason, before any other
             return unjudged(left)
+        if bounded and convergence.exhausted(o) and not halt.is_set() and changes(repo, secrets) == since[1]:
+            unjudged("실측 중 수렴 한도에 도달했습니다.", stop=False)
+            return lambda: oneshot_build._finish_budget(tree, now, store, store.get())
         told = halt.is_set() and getattr(halt, "told", False) and not runtime.stopping.is_set()
         if failed and told:   # the owner's defect stopped it: a teardown that failed never holds their repair back
             errorlog.record("measure-told-teardown", failed, repo=repo)
@@ -729,10 +775,21 @@ def result(repo: str, store, record: dict, hide: dict[str, str] | None = None): 
         store.stop("infra_degraded", masked(outage, hide))
         return None
     score = rrsi.measured_score(record)
-    if rrsi.dominates(score, best):
+    improved = rrsi.dominates(score, best)
+    if improved:
         best = score
-    if best and best != o.get("best_measured"):
-        store.put(best_measured=best)
+    changes = {"best_measured": best} if best and best != o.get("best_measured") else {}
+    repair_info = o.get("build_repair") or {}
+    if (repair_info.get("kind") in ("measure", "review") and record.get("head") == repair_info.get("head")
+            and record["status"] in ("failed", "passed", "owner")):
+        previous = (o.get("measures") or [{}])[-1]
+        repeated = (previous.get("status") == "failed" and previous.get("episode") == record.get("episode")
+                    and {m["id"] for m in failed_metrics(previous)} == {m["id"] for m in failed_metrics(record)})
+        stalled = record["status"] == "failed" and (not improved or repeated)
+        if repair_info["kind"] != "review" or record["status"] == "failed":
+            changes["stalled_cycles"] = o.get("stalled_cycles", 0) + 1 if stalled else 0
+    if changes:
+        store.put(**changes)
     if o.get("active_slice") and o.get("defects_pending"):
         oneshot_spec.saved(repo, oneshot={"measures": runs})
         if then := oneshot_build.pending_fix(repo):
@@ -762,7 +819,6 @@ def result(repo: str, store, record: dict, hide: dict[str, str] | None = None): 
         oneshot_spec.saved(repo, oneshot={"measures": runs, **at})
         store.stop("measure-input", masked(record["input_error"]["asked"], hide))
         return None
-    repair_info = o.get("build_repair") or {}
     failed = {m["id"] for m in oneshot_measure_episodes.judged_metrics(record, record.get("mode"))
               if m.get("id") and m.get("ok") is False and m.get("value") is not None}
     if (best and record.get("status") == "failed" and repair_info.get("kind") == "measure"
@@ -783,7 +839,13 @@ def result(repo: str, store, record: dict, hide: dict[str, str] | None = None): 
     elif o.get("active_slice") and (then := upstream_failure(repo, store, record, runs, hide)):
         return then
     count = oneshot_escalate.counted(o, "measure_fails", masked(failure(record), hide))   # a new failure is progress
-    if (fails := count["measure_fails"]) >= oneshot_review.cap():   # the same failure: researched, never parked
+    if convergence.exhausted(current := store.get()):
+        current = {**current, "measures": runs}
+        store.put(measures=runs, **count, **at, fix="measure", working=None,
+                  stopped=convergence.escalation(current, masked(failure(record), hide)))
+        return None
+    if (fails := count["measure_fails"]) >= oneshot_review.cap() and not rrsi.parallel(
+            {**current, "fix": "measure", "measures": runs}):
         oneshot_spec.saved(repo, oneshot={"measures": runs, **count, **at})
         why = masked(f"실측이 {fails}번 실패했다 — {failure(record)}", hide)   # masked whole, as shown
         return lambda: oneshot_escalate.stuck(repo, store, "measure", "build", why, "measure")
@@ -1133,7 +1195,7 @@ def start(repo: str, body: Start) -> dict:
             # an input an earlier version disputed at its cap is measured again, so the owner is asked about it.
             if body.n != last["n"]:   # a screen that never showed this result: the owner answers it first
                 raise HTTPException(409, "그 사이 새 실측 결과가 나왔다 — 다시 불러와 그 결과를 보고 고른다")
-            then = repair(repo, {"measure_fails": 0})
+            then = repair(repo, {"measure_fails": 0, **convergence.restart(o)})
         else:   # the same lock scope decides and launches: no other request's result slips in between
             if last and last["status"] == "failed" and last.get("input_error"):   # its count was the disputes'
                 spec = oneshot_spec.saved(repo, oneshot={"measure_fails": 0})
@@ -1175,6 +1237,8 @@ def launch(repo: str, spec: dict, plan: dict, *, restart: bool = False, chapter_
     # A stop before the new verdict must not send the previous failure back to the builder.
     fields = {"episode_from": None, "fix": None, "measure_fails": 0, "measure_fails_seen": [],
               "measure_restart_after": last["n"]} if restart else {}
+    if not chapter_id:
+        fields.update(convergence.restart(o))
     HALTS[repo].previous_stop = o.get("stopped")
     args = (repo, "auto", chapter_id) if chapter_id else (repo,)
     oneshot.start_worker(oneshot_spec.store(repo), "measure", measure, args, fields)
