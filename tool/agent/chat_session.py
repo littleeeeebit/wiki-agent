@@ -565,6 +565,13 @@ class ChatSession(AntigravitySession, DeepSeekSession):
                     raise ValueError(f"Codex 기능을 끌 수 없다: {feature}")
         return caps
 
+    @staticmethod
+    def _codex_workspace_shell(caps: codex_cli.Capabilities) -> list[str]:
+        options = caps.features("--enable", "shell_tool", "unified_exec")
+        if os.name == "nt":
+            options += ["-c", 'windows.sandbox="unelevated"']
+        return options
+
     def _codex_command(self) -> list[str]:
         cli = cli_command("codex")
         caps = self._codex_capabilities(cli)
@@ -582,11 +589,9 @@ class ChatSession(AntigravitySession, DeepSeekSession):
                 cmd += caps.features("--disable", "hooks", "computer_use", "request_permissions_tool",
                                      "browser_use", "browser_use_external", "browser_use_full_cdp_access",
                                      "in_app_browser", "image_generation", "goals")
-                cmd += caps.features("--enable", "shell_tool", "unified_exec")
+                cmd += self._codex_workspace_shell(caps)
                 cmd += ["-c", "sandbox_workspace_write.exclude_slash_tmp=true",
                         "-c", "sandbox_workspace_write.exclude_tmpdir_env_var=true"]
-                if os.name == "nt":
-                    cmd += ["-c", 'windows.sandbox="unelevated"']
             elif not self.bypass:
                 cmd += caps.restricted_tools()
             cmd += caps.features("--disable", "apps", "plugins")
@@ -603,9 +608,7 @@ class ChatSession(AntigravitySession, DeepSeekSession):
                 cmd += caps.restricted_tools()
             else:
                 cmd += caps.features("--disable", "computer_use", "request_permissions_tool")
-                cmd += caps.features("--enable", "shell_tool", "unified_exec")
-                if os.name == "nt":
-                    cmd += ["-c", 'windows.sandbox="unelevated"']
+                cmd += self._codex_workspace_shell(caps)
             # Keep the JS host for dynamic reads. An image-only turn needs no tool loop.
             cmd += caps.features("--enable" if self.tools else "--disable", "code_mode_host")
         if self.source_only or self.searching:

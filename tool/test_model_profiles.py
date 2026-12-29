@@ -182,7 +182,11 @@ def test_interactive_arm_has_confined_tools_and_rebuilds_the_frame(tmp_path, mon
         assert chat._cli_environment()["PATH"] == r"C:\Windows\System32"
     cmd = chat._codex_command()
     assert "workspace-write" in cmd and "danger-full-access" not in cmd
-    assert ("--enable", "shell_tool") in zip(cmd, cmd[1:])
+    for feature in ("shell_tool", "unified_exec"):
+        assert ("--enable", feature) in zip(cmd, cmd[1:])
+    assert ('windows.sandbox="unelevated"' in cmd) == (os.name == "nt")
+    assert "sandbox_workspace_write.exclude_slash_tmp=true" in cmd
+    assert "sandbox_workspace_write.exclude_tmpdir_env_var=true" in cmd
     assert "--ephemeral" in cmd and "--no-subagents" in cmd and "--ignore-user-config" in cmd
     assert chat.resolved_instructions() == "Task\n\n" + profile.text
     chat.system += "\n" + profile.text
