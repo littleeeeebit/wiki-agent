@@ -2809,10 +2809,10 @@ def built(path: Path, run, spec: dict, final: str) -> str:
             return problem
         return sent.ran(found, answers, o, path)
 
-    boots = measure_first and oneshot_measure.boots_service(spec, plan)
     if why := held(path, run, spec, verdict, check_cases,
                    env_override=gate_env, skipped_calls=withheld_calls) \
-            or (not boots and oneshot_measure.serve_check(path, run, spec)) or oneshot_smoke.smoked(path, run, spec) \
+            or oneshot_measure.check_startup(path, run, spec, plan, measure_first) \
+            or oneshot_smoke.smoked(path, run, spec) \
             or (recorded := sent.passed(path, o, answers)) \
             and oneshot_owner_data.read(spec["repo"]):   # the gate, the health check, the smoke and `passed`'s Git read ran
         return why   # the watch is judged last, before the stage is saved

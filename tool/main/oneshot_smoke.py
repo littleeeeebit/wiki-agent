@@ -17,7 +17,7 @@ from pathlib import Path, PurePosixPath
 from common import masked
 from .oneshot_cache_keys import SKIPPED, digest, revision as cache_revision
 
-from . import oneshot_build, oneshot_gate_failure, oneshot_measure_app as product, oneshot_measure_scope, oneshot_runtime, oneshot_slice, oneshot_spec, specs
+from . import oneshot, oneshot_build, oneshot_gate_failure, oneshot_measure_app as product, oneshot_measure_scope, oneshot_runtime, oneshot_slice, oneshot_spec, specs
 from .oneshot_eval_view import SMOKE_DONE as DONE, SMOKE_KEYS as LAST_KEYS
 
 import gpu_queue
@@ -70,7 +70,7 @@ def declared(value) -> dict:
     return {"input": source, "stages": out}
 
 
-def keys(files: dict[str, str], smoke: dict, contract: list[str]) -> tuple[str, list[str]]:
+def keys(files: dict[str, str], smoke: dict, contract: list[str] | set[str]) -> tuple[str, list[str]]:
     """Key the short input and its consumers from the same Git blobs at the built HEAD."""
 
     given = smoke["input"]
@@ -126,6 +126,21 @@ def ram_floor(smoke: dict, folder: Path, input_key: str, stage_keys: list) -> fl
     return max(needed, default=0) or None
 
 
+def cache_folder(spec, local, *, read_only=False):
+    if not oneshot_slice.current(spec):
+        return local
+    return oneshot.folder(f"spec-{spec['repo']}", read_only=read_only) / "smoke"
+
+
+def cached_stages(spec, local, head):
+    """Only use the shared directory with the exact keys recorded for this lane and build."""
+    at, revision, keys = LAST_KEYS.get(local, (None, None, {}))
+    if not keys or at != head or revision != cache_revision(spec["oneshot"]):
+        return local, {}
+    shared = cache_folder(spec, local, read_only=True)
+    return (shared if shared.is_dir() else local), keys
+
+
 def _run_smoke_stage(path, run, o, env, hide, halt, s, key, folder, data, before, repo, head):
     out = folder / s["id"] / key[:16]
     if (out / DONE).is_file():
@@ -135,18 +150,21 @@ def _run_smoke_stage(path, run, o, env, hide, halt, s, key, folder, data, before
         why = step(path, run, o, env, hide, halt, s["id"], s["command"], out,
                    {"{in}": before, "{data}": data}, s["minutes"],
                    (repo, f"smoke.{s['id']}", head, s.get("resources", {})))
-    for old in (out.parent.iterdir() if out.parent.is_dir() else ()):
-        if old != out:
-            shutil.rmtree(old, ignore_errors=True)
     return out, why
 
 
 def stages(path, run, spec, plan, env, hide, halt) -> str:
     o = spec["oneshot"]
     try:
-        smoke, folder = plan["smoke"], oneshot_spec.store(spec["repo"]).folder / "smoke"
+        smoke, local = plan["smoke"], oneshot_spec.store(spec["repo"]).folder / "smoke"
+        folder = cache_folder(spec, local)
         head = oneshot_build.head(path)
-        input_key, stage_keys = keys(specs.tracked_blobs(path, head), smoke, o.get("contract") or [])
+        # A previous slice's tests remain tracked after merge. Runner configuration still affects shared code.
+        contracts = o.get("contract") or []
+        if folder != local:
+            parts = [o, *oneshot_slice.merged_parts(spec)]
+            contracts = set(oneshot_slice._union(parts, "contract")) - set(oneshot_slice._union(parts, "runner_config"))
+        input_key, stage_keys = keys(specs.tracked_blobs(path, head), smoke, contracts)
         stamp = cache_revision(o)
         if stamp:
             input_key = digest(input_key, stamp)
@@ -156,7 +174,7 @@ def stages(path, run, spec, plan, env, hide, halt) -> str:
                                                   and x["env"] == revision["env"] for x in plan["inputs"]):
                 specs.note(run, f"서버 스모크 환경에 {revision['id']} ({revision['env']}) 적용 · 변경 시각 "
                                 + time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(revision["ts"])))
-        LAST_KEYS[folder] = (head, stamp, dict(zip((s["id"] for s in smoke["stages"]), stage_keys)))
+        LAST_KEYS[local] = (head, stamp, dict(zip((s["id"] for s in smoke["stages"]), stage_keys)))
         data = product.folder(spec) / "data"
         data.mkdir(parents=True, exist_ok=True)
         # Cached input/stages acquire zero scheduler slots; uncached steps admit individually.
@@ -186,6 +204,13 @@ def step(path: Path, run, o: dict, env: dict, hide: dict, halt, name: str, comma
 
     if (out / DONE).is_file():
         return ""
+    with oneshot_runtime.installing(out, halt=halt):
+        if (out / DONE).is_file():
+            return ""
+        return _run_step(path, run, o, env, hide, halt, name, command, out, places, minutes, scope, holder)
+
+
+def _run_step(path, run, o, env, hide, halt, name, command, out, places, minutes, scope, holder):
     shutil.rmtree(out, ignore_errors=True)
     out.mkdir(parents=True)
     repo, phase, head, resources = scope

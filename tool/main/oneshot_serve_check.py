@@ -210,10 +210,21 @@ def _clean_serve_log(log: Path) -> None:
                            f"{f' ({type(error).__name__}: {error})' if error else ''} — 손으로 지운 뒤 [재개]를 누른다")
 
 
-def serving(path, run, spec, plan, env, hide, halt, *, product, specs) -> str:
+def verify_auto(plan, halt, product, again=False):
+    oneshot_state.settled(halt, again)
+    if "app" in plan and (plan.get("dev_ui") or {}).get("mode") == "route":
+        hidden_route(dev_url(plan), product.NO_REDIRECT)
+
+
+def serving(path, run, spec, plan, env, hide, halt, *, product, specs, measure_boot=False) -> str:
     """At the build's gate: the backend starts and answers its health address, or why not."""
 
     try:
+        if measure_boot:
+            # The gate built the binary. Validate and freeze it before smoke even when measurement owns startup.
+            product.desktop_build(path, plan["app"], product.folder(spec), "auto", None)
+            if not plan.get("dev_ui"):
+                return ""
         blocked = product.DEV_ENV | {"ONESHOT_DEV_LOCK_HASH"}
         auto_env = {k: v for k, v in env.items() if k.upper() not in blocked}
         log = Path(tempfile.mkdtemp(prefix="oneshot-serve-")) / "serve.log"
@@ -223,15 +234,10 @@ def serving(path, run, spec, plan, env, hide, halt, *, product, specs) -> str:
         try:   # a server launch: its GPU place and lease first, the floor too, before its deadline starts
             pc_route = "app" in plan and (plan.get("dev_ui") or {}).get("mode") == "route"
 
-            def verify_auto(again):
-                oneshot_state.settled(halt, again)
-                if pc_route:
-                    hidden_route(dev_url(plan), product.NO_REDIRECT)
-
-            for again in (False, True):   # a PC program's first-run setup run to its end, then a start setting up nothing
+            for again in (() if measure_boot else (False, True)):
                 _check_mode(spec, plan, path, {**auto_env, product.MODE: "auto"}, halt, log, hide, "auto",
                             phase="serve", resources=resources, fingerprint=fingerprint, product=product, specs=specs,
-                            run=run, check=lambda again=again: verify_auto(again))
+                            run=run, check=lambda again=again: verify_auto(plan, halt, product, again))
                 if not getattr(halt, "members", None):
                     break   # a backend keeps no setup to do again
             # WebView caches written by the workbench must never count as repeated setup.
@@ -258,5 +264,6 @@ def serving(path, run, spec, plan, env, hide, halt, *, product, specs) -> str:
         return masked(str(exc), hide)
     if specs.dirty(path):   # the HEAD the build passed is the one measured, so the tree stays as committed
         return "백엔드를 띄우자 작업트리가 바뀌었다 — 백엔드가 쓰는 파일(데이터베이스, 로그)은 .gitignore 에 둔다"
-    specs.note(run, "PC 프로그램이 떠서 상태 주소에 답했다" if "app" in plan else "백엔드가 화면 없이 떠서 상태 주소에 답했다")
+    if not measure_boot:
+        specs.note(run, "PC 프로그램이 떠서 상태 주소에 답했다" if "app" in plan else "백엔드가 화면 없이 떠서 상태 주소에 답했다")
     return ""

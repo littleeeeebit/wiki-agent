@@ -81,8 +81,10 @@ def evidence(spec):
     if sources:
         return next(iter(sources.items()))
     if not files:
-        base = folder / "smoke"
-        for log in sorted(base.glob("*/*/smoke.log")):
+        from . import oneshot_smoke
+        base, keys = oneshot_smoke.cached_stages(spec, folder / "smoke", o.get("built_head"))
+        logs = [base / stage / key[:16] / "smoke.log" for stage, key in keys.items()] if keys else base.glob("*/*/smoke.log")
+        for log in sorted(logs):
             name = log.relative_to(base).as_posix()
             if engine.safe_file(base, name):
                 files[name] = None

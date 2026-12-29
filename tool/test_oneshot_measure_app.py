@@ -643,7 +643,8 @@ def test_pc_route_uses_the_application_origin(plan_only):  # noqa: F811
         assert dev_url(measure.checked(plan, spec, tree)) is None
 
 
-def test_pc_route_checks_isolation_dom_and_lock(plan_only, monkeypatch):  # noqa: F811
+@pytest.mark.parametrize("measure_boot", [False, True])
+def test_pc_route_checks_isolation_dom_and_lock(plan_only, monkeypatch, measure_boot):  # noqa: F811
     from http.server import BaseHTTPRequestHandler, HTTPServer
     from main import oneshot_serve_check as check
 
@@ -675,16 +676,19 @@ def test_pc_route_checks_isolation_dom_and_lock(plan_only, monkeypatch):  # noqa
         yield
 
     monkeypatch.setattr(product, "started", started)
+    monkeypatch.setattr(product, "folder", lambda *_: tree)
+    monkeypatch.setattr(product, "desktop_build", lambda *args: launches.append(("build", False)))
     specs = types.SimpleNamespace(dirty=lambda _: False, note=lambda *a: None)
     with serving(HTTPServer(("127.0.0.1", 0), Page)) as server:
         plan["app"]["health"] = f"http://127.0.0.1:{server.server_port}/api/health"
         halt = measure.Halted()
         why = check.serving(tree, None, spec, plan, {"ONESHOT_DEV_LOCK_HASH": "old"}, {},
-                            halt, product=product, specs=specs)
+                            halt, product=product, specs=specs, measure_boot=measure_boot)
         assert not why, why
-        assert launches == [("auto", False), ("auto", False), ("dev", False), ("dev", True)]
+        prep = [("build", False)] if measure_boot else [("auto", False), ("auto", False)]
+        assert launches == [*prep, ("dev", False), ("dev", True)]
         with pytest.raises(ValueError, match="404"):
-            check.hidden_route(check.dev_url(plan), product.NO_REDIRECT)
+            check.verify_auto(plan, halt, product)
         server.content += markers
         with pytest.raises(ValueError, match="PIN"):
             check.skeleton(plan, halt, locked=True)

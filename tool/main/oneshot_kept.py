@@ -21,10 +21,9 @@ import gate_resources
 from common import errorlog, masked
 
 from . import oneshot_exclusions as exclusions
-from .oneshot_cache_keys import revision as cache_revision
 from .oneshot_chapter_engine import newest
 from .oneshot_storage import RUNNING
-from .oneshot_eval_view import SMOKE_DONE, SMOKE_KEYS, evaluation_view
+from .oneshot_eval_view import SMOKE_DONE, evaluation_view
 from .oneshot_evidence_files import committed as committed
 from .oneshot_evidence_files import MAX_CLIP, MAX_CLIPS, plain, staged, strict, written
 from .oneshot_measurement_evidence import (measured, next_mode, owner_approval, pre_latest, pre_passes,
@@ -558,6 +557,7 @@ def shown(spec: dict) -> dict:
     """The measurement's plan and its inputs, given or not (never a secret's value), the runs, PR #1, and the
     measurement running now: its number, whose it is and when it started, or None while it is still being set up."""
 
+    from . import oneshot_smoke
     from .oneshot_measure import HALTS, has, input_plan, oneshot_spec   # it imports this module
 
     o = spec["oneshot"]
@@ -571,10 +571,7 @@ def shown(spec: dict) -> dict:
         runs[-1].update(status="stale", error="프로젝트 제외 결정 전의 확인 요청입니다.")
     running = running_measurement(spec, len(runs) + 1, HALTS.get(spec["repo"]))
     stage_test = newest(o, "stage_tests")
-    root = oneshot_spec.existing_folder(spec) / "smoke"
-    at, revision, keys = SMOKE_KEYS.get(root, (None, None, {}))
-    if at != head or revision != cache_revision(o):
-        keys = {}
+    root, keys = oneshot_smoke.cached_stages(spec, oneshot_spec.existing_folder(spec) / "smoke", head)
     smoke = [smoke_stage(root, s, keys.get(s["id"]), SMOKE_DONE)
              for s in (plan or {}).get("smoke", {}).get("stages", [])]
     return {**extra, "measure": {"plan": plan, "error": error, "runs": runs,

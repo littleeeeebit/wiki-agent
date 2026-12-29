@@ -38,7 +38,7 @@ def shared_env(repo):
 
 
 @contextmanager
-def installing(key):
+def installing(key, *, halt=None):
     """After another worker finishes, check its result before doing any work."""
     folder = netcap.home().parent / "runtime-locks"
     folder.mkdir(parents=True, exist_ok=True)
@@ -50,8 +50,10 @@ def installing(key):
                 stack.enter_context(locked(path))
                 break
             except Pending:
+                if halt is not None and halt.is_set():
+                    raise ValueError("공유 결과를 기다리는 동안 중지했습니다.") from None
                 if time.monotonic() >= deadline:
-                    raise ValueError("다른 작업의 설치가 끝나지 않아 중복 설치를 보류합니다.") from None
+                    raise ValueError("다른 작업이 끝나지 않아 중복 실행을 보류합니다.") from None
                 time.sleep(.25)
         yield
 

@@ -764,7 +764,7 @@ def test_repair_scope_rejects_committed_measurement_edits_before_running_the_gat
     assert o()["built_head"] == base
 
 
-@pytest.mark.parametrize("mode", ["boot", "empty", "display", "missing_input"])
+@pytest.mark.parametrize("mode", ["boot", "app", "empty", "display", "missing_input"])
 def test_review_fast_path_retains_standalone_health_when_measure_cannot_boot(built_world, mode):
     from main import oneshot_measure
     tree, sent = built_world
@@ -779,11 +779,35 @@ def test_review_fast_path_retains_standalone_health_when_measure_cannot_boot(bui
         plan["episodes"] = []
     if mode == "display":
         plan["display_only"] = True
+    if mode == "app":
+        plan["app"] = {"run": {"folder": "dist", "program": "check.exe"}, "health": plan.pop("serve")["health"]}
     with patch.object(oneshot_measure, "planned", return_value=plan), \
+            patch.object(oneshot_measure.product, "desktop_build") as freeze, \
+            patch.object(oneshot_measure.product, "started", side_effect=AssertionError("duplicate boot")), \
             patch.object(oneshot_measure, "serve_check", return_value="") as health:
         check(tree, report())
     assert o()["stage"] == "measure"
-    assert health.call_count == (mode != "boot")
+    assert health.call_count == (mode not in ("boot", "app"))
+    assert freeze.call_count == (mode == "app")
+    assert list((oneshot_spec.store("budget").folder / "smoke/total").glob("*/made"))
+
+
+@pytest.mark.parametrize("reason", ["disabled", "empty", "display", "missing_input", "unassigned"])
+def test_desktop_keeps_the_full_startup_check_without_immediate_measurement(tmp_path, reason):
+    from main import oneshot_measure
+    plan = measure_plan(8000)
+    plan["app"] = plan.pop("serve")
+    active = {"id": "S2", "verify": {"measure": [] if reason == "unassigned" else ["R1"]}}
+    current = {"oneshot": {"active_slice": "S2", "slices": [active]}}
+    if reason != "missing_input":
+        plan["inputs"] = []
+    if reason == "display":
+        plan["display_only"] = True
+    if reason == "empty":
+        plan["episodes"] = []
+    with patch.object(oneshot_measure, "serve_check", return_value="checked") as check:
+        assert oneshot_measure.check_startup(tmp_path, None, current, plan, reason != "disabled") == "checked"
+        check.assert_called_once_with(tmp_path, None, current)
 
 
 def test_review_fast_path_locks_unrelated_source_before_gate(built_world):

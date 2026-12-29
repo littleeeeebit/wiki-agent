@@ -55,7 +55,7 @@ from .oneshot_measure_plan import (HEALTH, IID, MAX_MINUTES, MAX_SERVE_SECONDS, 
 from .oneshot_measure_episodes import TOLD, cut_text, last_cut, oneshot_state, set_aside, failure, failed_metrics  # noqa: F401
 from .oneshot_measurement_evidence import measured, next_mode, owner_approval, pre_problem, ready_for_review
 from .oneshot_publish import commented
-from .oneshot_serve_check import serving
+from .oneshot_serve_check import serving, verify_auto
 from .oneshot_measure_stop import HALTS, Halted, disk_failed, halted
 from .query import _lock as work_lock, hold
 
@@ -155,8 +155,16 @@ def build_check(path: Path, run, spec: dict, check) -> str:
 
 
 def boots_service(spec, plan):
-    return (plan.get("serve") and not plan.get("display_only") and oneshot_measure_scope.slice_episodes(spec, plan)
-            and all(has(spec, x) for x in plan.get("inputs") or []))
+    return ((plan.get("serve") or plan.get("app")) and not plan.get("display_only")
+            and oneshot_measure_scope.slice_episodes(spec, plan) and all(has(spec, x) for x in plan.get("inputs") or []))
+
+
+def check_startup(path, run, spec, plan, measure_first):
+    if not measure_first or not boots_service(spec, plan):
+        return serve_check(path, run, spec)
+    if not plan.get("app"):
+        return ""
+    return build_check(path, run, spec, partial(serving, product=product, specs=specs, measure_boot=True))
 
 
 def serve_check(path: Path, run, spec: dict) -> str:
@@ -476,6 +484,8 @@ def measure(repo: str, mode: str | None = None, chapter_id: str | None = None) -
                 if build:   # the frozen copy measured: the owner's measurement starts this one, never a new one
                     record["build"] = build
                 try:
+                    if "app" in plan and how == "auto":
+                        verify_auto(plan, halt, product)
                     code, text, cut, ran = oneshot_measure_episodes.episodes_run(repo, plan, o, tree, raw, env, halt, hide, how, record, holder=holder, spec=now)
                     prof.bounded = bool(ran) and not (cut or code or halt.is_set()) and all(e["ok"] for e in record["episodes"])
                 finally:   # returned or raised, before the teardown: what is left is closing and the report

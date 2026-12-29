@@ -154,6 +154,91 @@ def test_a_smoke_step_profiles_under_the_queue_grant(tmp_path, monkeypatch):
                       tmp_path / "unscoped", {}, 1) == ""
 
 
+def test_shared_smoke_cache_uses_only_the_lanes_matching_keys(tmp_path, monkeypatch):
+    from main import oneshot_measure
+
+    calls = []
+    files = dict(FILES)
+    first = {"id": "S1", "contract": ["tests/contract.rs"]}
+    second = {"id": "S2", "contract": ["tests/second.rs"]}
+    state = {"stage": "build", "slices": [first, second], "active_slice": "S1", "built_head": "h1"}
+    spec = {"repo": "budget", "oneshot": state, "worktree": str(tmp_path)}
+    plan = {"smoke": smoke.declared(PLAN), "inputs": []}
+    monkeypatch.setattr(smoke.oneshot, "WORK", tmp_path)
+    monkeypatch.setattr(smoke.oneshot, "RUNS", tmp_path)
+    monkeypatch.setattr(smoke.oneshot_spec, "store", lambda _: SimpleNamespace(folder=smoke.oneshot_spec.existing_folder(spec)))
+    monkeypatch.setattr(oneshot_measure, "input_plan", lambda _: (state["built_head"], plan))
+    monkeypatch.setattr(smoke.oneshot_build, "head", lambda _: state["built_head"])
+    monkeypatch.setattr(smoke.specs, "tracked_blobs", lambda *_: files)
+    monkeypatch.setattr(smoke.specs, "dirty", lambda _: False)
+    monkeypatch.setattr(smoke.specs, "note", lambda *_: None)
+    monkeypatch.setattr(smoke.oneshot_runtime, "shared_env", lambda _: {"ONESHOT_SHARED_RUNTIME": str(tmp_path)})
+    monkeypatch.setattr(smoke.gpu_queue, "launched", lambda *a, **kw: contextlib.nullcontext())
+    monkeypatch.setattr(smoke.gpu_queue, "grant_scope", lambda *_: contextlib.nullcontext())
+    monkeypatch.setattr(smoke.gpu_profile, "watch", lambda *a, **kw: contextlib.nullcontext(SimpleNamespace()))
+
+    def gate(cmd, *a, **kw):
+        calls.append(cmd.split()[0])
+        return 0, state["built_head"], ""
+
+    monkeypatch.setattr(smoke.specs, "gate", gate)
+
+    def run():
+        calls.clear()
+        state["contract"] = smoke.oneshot_slice.current(spec)["contract"]
+        assert smoke.stages(tmp_path, None, spec, plan, {}, {}, threading.Event()) == ""
+        return calls
+
+    def status():
+        return oneshot_measure.shown(spec)["measure"]["smoke_status"]
+
+    assert run() == ["cut", "r", "s", "d"]
+    first["status"] = "merged"
+    files["tests/second.rs"] = "t2"
+    state.update(active_slice="S2", built_head="h2")
+    assert not any(s["cached"] for s in status())
+    assert run() == []
+    assert all(s["cached"] and s["verified"] and s["log_tail"] == "h1" for s in status())
+    files["worker/runners/dbs/run.py"] = "changed"
+    assert run() == ["s", "d"]
+    assert [s["log_tail"] for s in status()] == ["h1", "h2", "h2"]
+    state["smoke_revision"] = {"ts": 1}
+    assert not any(s["cached"] for s in status())
+    assert run() == ["cut", "r", "s", "d"]
+    state.update(active_slice="S1", built_head="h1", smoke_revision=None)
+    files.update(FILES)
+    del files["tests/second.rs"]
+    assert run() == []
+    assert all(s["log_tail"] == "h1" for s in status())
+
+
+def test_concurrent_smoke_rechecks_after_the_writer_finishes_and_allows_stopping(tmp_path, monkeypatch):
+    from concurrent.futures import ThreadPoolExecutor
+
+    out = tmp_path / "stage"
+    out.mkdir()
+    halt, tried = threading.Event(), threading.Event()
+    args = (tmp_path, None, {}, {}, {}, halt, "stage", "run {out}", out, {}, 1)
+    locked = smoke.oneshot_runtime.locked
+
+    def lock(path):
+        tried.set()
+        return locked(path)
+
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        with smoke.oneshot_runtime.installing(out):
+            monkeypatch.setattr(smoke.oneshot_runtime, "locked", lock)
+            halt.set()
+            with pytest.raises(ValueError, match="중지"):
+                smoke.step(*args)
+            halt.clear()
+            tried.clear()
+            waiting = pool.submit(smoke.step, *args)
+            assert tried.wait(3)
+            (out / smoke.DONE).touch()
+        assert waiting.result(timeout=3) == "" and (out / smoke.DONE).is_file()
+
+
 def test_smoke_stages_hold_their_queue_grant_while_they_profile(tmp_path, monkeypatch):
     holder, launched, watched, scoped = SimpleNamespace(name="grant"), [], [], []
 
