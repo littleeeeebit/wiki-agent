@@ -1893,6 +1893,19 @@ def _commit_subject(path: Path, rev: str, hide: dict | None = None) -> str:
     return " ".join(subject.split())[:100]
 
 
+def _retry_counts(was, run, stage, why, now, is_again, is_protocol):
+    should_count = not is_again and (is_protocol or stage != "build" or was.get("turn_head") != now)
+    shift = (stage == "build" and should_count and not is_protocol and not run.halt.is_set()
+             and rrsi.shift_due(was, pending_gate=True))
+    count = (oneshot_escalate.counted({} if shift else was, "attempts", why) if should_count
+             else {"attempts": int(was.get("attempts") or 0)})
+    if getattr(run, "verify_head", "") and not run.halt.is_set() and not _plan_candidate(was):
+        count.update(fix=None, review_head=None)
+    if stage == "build" and was.get("fix") in ("review", "measure", "full_gate") and not is_protocol and not run.halt.is_set():
+        count["stalled_cycles"] = 0 if shift else was.get("stalled_cycles", 0) + 1
+    return count
+
+
 def _refuse_and_retry(repo: str, run, spec: dict, stage: str, why, stop: str, now, hide, sent):
     specs.note(run, why)
     run.stop_detail = why   # a count or stop that cannot be saved: the turn's end stops the run with it
@@ -1908,13 +1921,8 @@ def _refuse_and_retry(repo: str, run, spec: dict, stage: str, why, stop: str, no
     is_protocol = isinstance(why, ProtocolWhy)
     run.protocol_only = is_protocol or is_again
     was, store = spec["oneshot"], oneshot_spec.store(repo)   # a backend build turn without a commit is not counted
-    should_count = not is_again and (is_protocol or stage != "build" or was.get("turn_head") != now)
-    count = oneshot_escalate.counted(was, "attempts", why) if should_count else {"attempts": int(was.get("attempts") or 0)}
+    count = _retry_counts(was, run, stage, why, now, is_again, is_protocol)
     attempts = count["attempts"]   # a reason new since the count started is progress, counted from 1 again
-    if getattr(run, "verify_head", "") and not run.halt.is_set() and not _plan_candidate(was):
-        count.update(fix=None, review_head=None)
-    if stage == "build" and was.get("fix") in ("review", "measure", "full_gate") and not is_protocol and not run.halt.is_set():
-        count["stalled_cycles"] = was.get("stalled_cycles", 0) + 1
     store.put(**count)   # `working` stays until the turn goes: a restart in between is recovered
     stop_reason = "fix-merge" if was.get("fix_merge") else stop
     if run.halt.is_set():

@@ -51,7 +51,7 @@ from .oneshot_kept import (CLIPS, LAUNCHER, MAX_CLIPS, clips_of, committed, fres
                            GIVEN, RUNNING, input_report, keep_given, kept_from, label_of, launched, plain, shown,
                            next_step, screen_revision, spelled, strict, tail)
 from .oneshot_measure_plan import (HEALTH, IID, MAX_MINUTES, MAX_SERVE_SECONDS, MID, OPS, PLAN,  # noqa: F401
-                                   MAX_TEXT, checked, historical, planned, report_of, step_problem)
+                                   MAX_TEXT, checked, historical, planned, report_of, step_problem, valid_seconds)
 from .oneshot_measure_episodes import TOLD, cut_text, last_cut, oneshot_state, set_aside, failure, failed_metrics  # noqa: F401
 from .oneshot_measurement_evidence import measured, next_mode, owner_approval, pre_problem, ready_for_review
 from .oneshot_publish import commented
@@ -741,6 +741,63 @@ def _confirmed_outage(o, record, best):
     return None
 
 
+def _jitter(before, after):
+    """Only comparable upper-bound observations can explain a failed metric as jitter."""
+    old, new = before.get("value"), after.get("value")
+    if (not before.get("ok") or not valid_seconds(old) or not valid_seconds(new)
+            or before.get("pass") != after.get("pass") or (after.get("pass") or {}).get("op") not in ("<", "<=")
+            or before.get("unit") != after.get("unit")):
+        return False
+    unit = (after.get("unit") or "").lower().strip()
+    if unit in ("tokens", "token", "토큰"):
+        return new - old <= old * 0.15
+    if unit in ("ms", "milliseconds", "밀리초"):
+        old, new = old / 1000, new / 1000
+    elif unit not in ("s", "sec", "second", "seconds", "초"):
+        return False
+    return new <= old + rrsi.latency_band(old)
+
+
+def _timing_noise(prior, record, issue):
+    if not isinstance(issue, dict) or issue.get("kind") != "latency":
+        return False
+    name = issue.get("scenario")
+    times = record.get("timings") or {}
+    if name not in times:
+        name = f"{record.get('episode')}.{name}"
+    old = (prior.get("timings") or {}).get(name)
+    new = times.get(name)
+    limit = (record.get("timing_limits") or {}).get(name)
+    return (valid_seconds(old) and valid_seconds(new) and valid_seconds(limit)
+            and old <= limit < new <= old + rrsi.latency_band(old))
+
+
+def _verified_losses(prior, record, best):
+    baseline = {m["id"]: m for m in oneshot_measure_episodes.judged_metrics(prior, prior.get("mode")) if m.get("id")}
+    failures = failed_metrics(record)
+    observed = {m["id"] for m in failures if m.get("id") and m.get("ok") is False and m.get("value") is not None}
+    noisy = {m["id"] for m in failures if m.get("id") and _jitter(baseline.get(m["id"], {}), m)}
+    lost = sorted((observed - noisy).intersection(best["passed_metrics"]))
+    issues = record.get("violations") or []
+    return lost, bool(noisy or issues) and len(noisy) == len(failures) and all(_timing_noise(prior, record, v) for v in issues)
+
+
+def _measured_change(o, record, score, best):
+    """Keep the failed report for repair. Only a verified loss may rewind the checkout."""
+    if not best or record.get("status") != "failed":
+        return [], False
+    prior = next((m for m in reversed(o.get("measures") or []) if m.get("head") == best["head"]
+                  and m.get("n") == best.get("run_n")), {})
+    lost, noise = _verified_losses(prior, record, best)
+    if not score:
+        return lost, False
+    if noise:
+        record["rrsi_noise"] = True
+    gain = (set(score["passed_metrics"]) - set(best["passed_metrics"]) or
+            score["violations"] < best["violations"] or rrsi.faster(score, best))
+    return lost, bool(noise or gain)
+
+
 def _restore_best(tree, candidate, best):
     """Called under holding(). Keep a recovery ref and refuse to overwrite an intervening edit."""
     def git(*args):
@@ -779,6 +836,8 @@ def result(repo: str, store, record: dict, hide: dict[str, str] | None = None): 
         store.stop("infra_degraded", masked(outage, hide))
         return None
     score = rrsi.measured_score(record)
+    lost, advancing = _measured_change(o, record, score, best)
+    redirect = advancing or rrsi.shift_due(o)
     improved = rrsi.dominates(score, best)
     if improved:
         best = score
@@ -789,7 +848,7 @@ def result(repo: str, store, record: dict, hide: dict[str, str] | None = None): 
         previous = (o.get("measures") or [{}])[-1]
         repeated = (previous.get("status") == "failed" and previous.get("episode") == record.get("episode")
                     and {m["id"] for m in failed_metrics(previous)} == {m["id"] for m in failed_metrics(record)})
-        stalled = record["status"] == "failed" and (not improved or repeated)
+        stalled = record["status"] == "failed" and not redirect and (not improved or repeated)
         if repair_info["kind"] != "review" or record["status"] == "failed":
             changes["stalled_cycles"] = o.get("stalled_cycles", 0) + 1 if stalled else 0
     if changes:
@@ -823,11 +882,8 @@ def result(repo: str, store, record: dict, hide: dict[str, str] | None = None): 
         oneshot_spec.saved(repo, oneshot={"measures": runs, **at})
         store.stop("measure-input", masked(record["input_error"]["asked"], hide))
         return None
-    failed = {m["id"] for m in oneshot_measure_episodes.judged_metrics(record, record.get("mode"))
-              if m.get("id") and m.get("ok") is False and m.get("value") is not None}
-    if (best and record.get("status") == "failed" and repair_info.get("kind") == "measure"
-            and record.get("head") == repair_info.get("head") == o.get("built_head") != best["head"]
-            and (lost := sorted(failed.intersection(best["passed_metrics"])))):
+    if (lost and repair_info.get("kind") == "measure"
+            and record.get("head") == repair_info.get("head") == o.get("built_head") != best["head"]):
         try:
             tree = Path(oneshot_spec.spec_of(repo)["worktree"])
             files = _restore_best(tree, record["head"], best["head"])
@@ -842,7 +898,7 @@ def result(repo: str, store, record: dict, hide: dict[str, str] | None = None): 
         at = {"episode_from": None}
     elif o.get("active_slice") and (then := upstream_failure(repo, store, record, runs, hide)):
         return then
-    count = oneshot_escalate.counted(o, "measure_fails", masked(failure(record), hide))   # a new failure is progress
+    count = oneshot_escalate.counted({} if redirect else o, "measure_fails", masked(failure(record), hide))
     # Preserve the verdict even when the deadline rules out another repair.
     if convergence.exhausted(current := store.get()):
         current = {**current, "measures": runs}

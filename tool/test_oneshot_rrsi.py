@@ -1,4 +1,5 @@
 """Run the same outer controller used by OneShot with real evidence shapes."""
+import json
 import threading
 from types import SimpleNamespace
 
@@ -6,14 +7,14 @@ from main import oneshot_rrsi as search, oneshot_slice
 from test_main import no_machine_settings  # noqa: F401
 
 
-def trial(o, head, ok=True, tokens=100, stage="build", review_only=False, checks=None):
+def trial(o, head, ok=True, tokens=100, stage="build", review_only=False, checks=None, text="", files=()):
     decision = search.plan(o, stage, o.get("built_head"), 3)
     o.update(inflight={"experiment": decision}, review_head=head if review_only else None)
     if ok:
         o["built_head"] = head
     run = SimpleNamespace(passed=ok, author_calls=[], trial_head=head, checks=checks or {}, halt=threading.Event(),
-                          stop_detail="" if ok else "same gate failure")
-    o.update(search.complete(o, run, {"meta": {"tokens": {"in": tokens, "out": 2}}}, 1.0))
+                          touched_files=files, stop_detail="" if ok else "same gate failure")
+    o.update(search.complete(o, run, {"text": text, "meta": {"tokens": {"in": tokens, "out": 2}}}, 1.0))
     return decision
 
 
@@ -254,9 +255,134 @@ def test_tests_stage_rrsi_forbids_weakening_assertions_even_on_simplify():
 
 
 def _parse_rrsi_block(prompt: str) -> dict:
-    import json
     body = prompt.split("```rrsi-context\n", 1)[1].split("\n```", 1)[0]
     return json.loads(body)
+
+
+def _measured(o, head, passed, seconds, **kwargs):
+    trial(o, head, **kwargs)
+    record = {"head": head, "status": "failed", "mode": "auto", "timings": {"fast": 1, "slow": seconds},
+              "timing_limits": {"fast": 4, "slow": 10},
+              "metrics": [{"id": k, "ok": k in passed} for k in ("a", "b", "c")]}
+    o.setdefault("measures", []).append(record)
+    o.update(search.update({"oneshot": o}, {"measures": o["measures"]}))
+    return o["rrsi"]["history"][-1]
+
+
+def test_measure_archive_retains_both_extremes_and_never_selects_a_release():
+    o = {"rrsi": {"history": []}, "fix": "measure"}
+    a = _measured(o, "fast", "a", 3)
+    assert a["score"] == {"passed_count": 1, "violation_count": 0, "max_step_s": 3,
+                          "worst_latency_ratio": 0.3, "tokens_total": 102}
+    _measured(o, "coverage", "ab", 8)
+    _measured(o, "worse", "a", 9)
+    state = o["rrsi"]
+    assert {s["head"] for s in state["pareto_front"]} == {"fast", "coverage"}
+    decision = search.plan(o, "build", "worse", 3)
+    assert decision["incumbent"] in {"fast", "coverage"} and not state["selected"]
+    assert search.plan({**o, "tests_head": "repinned"}, "build", "worse", 3)["incumbent"] == ""
+    assert search.measured_score({**o["measures"][0], "timing_limits": {}})["worst_latency_ratio"] is None
+    assert search.measured_score({**o["measures"][0], "partial": True}) is None
+    assert search.update({"oneshot": o}, {"measures": o["measures"]})["rrsi"] == state
+
+
+def test_bounded_front_and_lexicase_ignore_missing_cases_and_never_impute_zero():
+    front = []
+    for i in range(1, 8):
+        front = search.pareto_front(front, {"head": str(i), "passed_count": i, "worst_latency_ratio": i / 10})
+    assert len(front) == 4 and {"1", "7"} <= {s["head"] for s in front}
+    assert search.epsilon_lexicase_select([]) is None
+    absent = [{"head": "missing"}, {"head": "null", "tokens_total": None}]
+    assert search.epsilon_lexicase_select(absent) in absent
+    known = {"head": "measured", "tokens_total": 500}
+    assert search.epsilon_lexicase_select([*absent, known]) == known
+    rows = [{"head": str(i), "tokens_total": i} for i in (100, 101, 400)]
+    for seed in range(12):
+        assert search.epsilon_lexicase_select(rows, mad_epsilon=False, seed=seed) == rows[0]
+        assert search.epsilon_lexicase_select(rows, seed=seed) == search.epsilon_lexicase_select(rows[::-1], seed=seed)
+    assert {search.epsilon_lexicase_select(rows, seed=i)["head"] for i in range(12)} == {"100", "101"}
+
+
+def test_reflection_is_optional_and_scored_only_against_observed_results():
+    o = {"fix": "measure"}
+    _measured(o, "first", "a", 6, tokens=98)
+    fields = {"corrective": "restore b", "preservative": "keep a", "transfer": "all inputs",
+              "predicted_affected": ["b", "c", "missing"]}
+    report = "```done-report\n" + json.dumps([{"item": "check", "pass": True, **fields}]) + "\n```"
+    item = _measured(o, "next", "b", 6, tokens=148, text=report)
+    assert all(item[k] == v for k, v in fields.items())
+    assert item["scoreboard"] == {"verified": ["b"], "failed": ["c"], "unobserved": ["missing"], "regressed": ["a"]}
+    assert item["delta_tokens_rel"] == 0.5 and not item["cost_bloated"]
+    trial(o, "valid", text='```done-report\n[{"item":"check","pass":true,"transfer":3}]\n```')
+    assert o["rrsi"]["history"][-1]["verdict"] == "accepted"
+    assert "transfer" not in o["rrsi"]["history"][-1]
+
+
+def test_cost_and_three_failed_rounds_advise_simplification_and_recover_on_progress():
+    o = {"rrsi": {"history": []}}
+    def fail(head, tokens=98):
+        trial(o, head, False, tokens, files=("one.py", "one.py"))
+        return o["rrsi"]["circuit_breaker"]
+    assert fail("a")["state"] == "CLOSED" and not o["rrsi"]["prune_set"]
+    assert fail("b", 123)["state"] == "CLOSED" and not o["rrsi"]["history"][-1]["cost_bloated"]
+    assert o["rrsi"]["prune_set"] == ["one.py"]
+    opened = fail("c", 198)
+    assert opened["state"] == "OPEN" and opened["consecutive_no_progress"] == opened["consecutive_same_error"] == 3
+    assert o["rrsi"]["history"][-1]["cost_bloated"]
+    dec = search.plan(o, "build", "c", 3)
+    assert (dec["mode"], dec["method"]) == ("shift", "simplify")
+    prompt = search.context(o, dec)
+    assert _parse_rrsi_block(prompt)["prune_set"] == ["one.py"]
+    assert all(k in prompt for k in ("corrective", "preservative", "transfer", "remove dead workarounds"))
+    assert fail("d")["state"] == "HALF_OPEN" and not o.get("stopped")
+    trial(o, "e")
+    cb = o["rrsi"]["circuit_breaker"]
+    assert cb["state"] == "CLOSED" and cb["consecutive_same_error"] == cb["consecutive_no_progress"] == 0
+    assert not o["rrsi"]["prune_set"] and not o.get("stopped")
+
+
+def test_measure_gain_clears_the_prune_set_and_duplicate_saves_never_charge_twice():
+    o = {}
+    for head in ("base", "one", "two", "three"):
+        _measured(o, head, "a", 6, files=("cache.py",))
+        o.update(search.update({"oneshot": o}, {"measures": o["measures"]}))
+    assert o["rrsi"]["circuit_breaker"]["state"] == "OPEN"
+    assert o["rrsi"]["prune_set"] == ["cache.py"]
+    _measured(o, "better", "ab", 6, files=("cache.py",))
+    assert o["rrsi"]["circuit_breaker"]["state"] == "CLOSED" and not o["rrsi"]["prune_set"]
+
+
+def test_cost_guides_the_method_before_opening_and_pruning_uses_only_three_rounds():
+    o = {}
+    trial(o, "a", False, tokens=98, files=["old.py"])
+    trial(o, "b", False, tokens=124, files=["old.py"])
+    assert o["rrsi"]["history"][-1]["delta_tokens_rel"] == 0.26
+    assert search.plan(o, "build", "b", 3)["method"] == "simplify"
+    for head in ("c", "d"):
+        trial(o, head, False, tokens=None, files=["recent.py"])
+    assert o["rrsi"]["prune_set"] == ["recent.py"]
+    last = o["rrsi"]["history"][-1]
+    assert last["delta_tokens_rel"] is None and not last["cost_bloated"]
+    assert "prune_set" not in search.plan({**o, "active_slice": "other"}, "build", "d", 3)
+
+
+def test_noisy_measurement_never_selects_or_blacklists_the_trial():
+    o = {}
+    trial(o, "head")
+    record = {"head": "head", "status": "failed", "metrics": [{"id": "step", "ok": False}], "rrsi_noise": True}
+    state = search.update({"oneshot": o}, {"measures": [record]})["rrsi"]
+    assert state["history"][-1]["verdict"] == "pending"
+    assert not state.get("forbidden_paths") and not state.get("selected")
+
+
+def test_speculative_metric_gain_allows_jitter_but_never_loses_a_verified_metric():
+    best = {"passed_metrics": ["a"], "violations": 0, "max_step_s": 10, "tokens_total": 100}
+    better = {**best, "passed_metrics": ["a", "b"], "max_step_s": 12}
+    assert search._advances(better, best) and not search.dominates(better, best)
+    assert not search._advances({**better, "max_step_s": 12.1}, best)
+    assert not search._advances({**better, "passed_metrics": ["b"]}, best)
+    assert not search._advances({**best, "tokens_total": 85}, best)
+    assert search._advances({**best, "tokens_total": 84}, best)
 
 
 def test_rrsi_recent_trials_surface_hypothesis_summary_and_review_failure_anchors():

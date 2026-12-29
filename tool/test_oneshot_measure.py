@@ -1297,6 +1297,8 @@ def test_real_episodes_reject_violations_and_latency_despite_passing_metrics(at_
     run = o()["measures"][-1]
     assert run["status"] == "failed" and run["episode"] == "second" and all(m["ok"] for m in run["metrics"])
     assert run["timings"] == {"first.query": 2.5, "second.query": 2.5}
+    assert run["timing_limits"] == {"first.query": 3, "second.query": 2}
+    assert measure.rrsi.measured_score(run)["worst_latency_ratio"] == 1.25
     assert run["violations"][0] == "recall_collapse" and run["violations"][1]["kind"] == "latency"
     assert all(key in sent[-1][2] for key in ("recall_collapse", "max_step_seconds", "second.query"))
 

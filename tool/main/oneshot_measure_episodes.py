@@ -48,6 +48,13 @@ def sequence(o, plan, how, *, spec: dict | None = None):
     return related + episodes[first:]
 
 
+def _timings(record, merged, plan, episode, timings):
+    prefix = f"{episode['id']}." if len(plan["episodes"]) > 1 else ""
+    merged.setdefault("timings", {}).update({prefix + k: v for k, v in timings.items()})
+    if limit := episode.get("max_step_seconds"):
+        record.setdefault("timing_limits", {}).update({prefix + k: limit for k in timings})
+
+
 def folded(raw: Path, merged: dict, episode: str) -> bool:
     """The episode's `report.json` of metrics folded into `merged` and removed, so the next episode writes its own;
     `False`, the file left as it is, when it is not such a report (an input error, or no JSON object)."""
@@ -352,8 +359,7 @@ def episodes_run(repo: str, plan: dict, o: dict, tree: Path, raw: Path, env: dic
                     episode["upstream_retry"]["confirmed"] = reason["upstream_retry"]["reasons"]
                     episode["upstream_retry"]["error"] = found["error"]
             if timings := found.get("timings"):
-                prefix = f"{e['id']}." if len(plan["episodes"]) > 1 else ""
-                merged.setdefault("timings", {}).update({prefix + k: v for k, v in timings.items()})
+                _timings(record, merged, plan, e, timings)
             if issues := found.get("violations"):
                 # A script error may leave its raw report unfolded. Keep server findings in either case.
                 record["violations"] = merged["violations"] = issues

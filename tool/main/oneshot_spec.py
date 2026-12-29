@@ -153,8 +153,7 @@ def saved(repo: str, **fields) -> dict:
                 changes = {**oneshot_convergence.clock(current["oneshot"], changes), **changes}
         if changes.get("reviews") or changes.get("measures"):
             from . import oneshot_rrsi
-            if current["oneshot"].get("rrsi"):
-                changes = {**changes, **oneshot_rrsi.update(current, changes)}
+            changes = {**changes, **oneshot_rrsi.update(current, changes)}
         rest = changes
         if is_slice:
             # Only the first pin initializes product conditions. A parallel lane may have read an empty list.

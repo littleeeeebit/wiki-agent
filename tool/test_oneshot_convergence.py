@@ -146,6 +146,57 @@ def test_failed_measurement_at_the_deadline_is_kept_before_repair_stops(tmp_path
     assert o["stopped"]["reason"] == "convergence" and o["stopped"]["card"]["elapsed_s"] == 3300
 
 
+@pytest.mark.parametrize("unit, before, after", [("s", 4, 6), ("ms", 30000, 33000), ("tokens", 100, 115)])
+def test_jitter_keeps_the_failed_contract_for_repair_without_rollback_or_stop(tmp_path, monkeypatch, unit, before, after):
+    old, new = record("old", 1, ["x"]), record("new", 2, [])
+    for run, value in ((old, before), (new, after)):
+        run["metrics"] = [{"id": "x", "unit": unit, "value": value, "ok": value <= before,
+                           "pass": {"op": "<=", "value": before}}]
+    old["status"] = "passed"
+    o = {"built_head": "new", "measures": [old], "build_repair": {"kind": "measure", "head": "new"},
+         "stalled_cycles": 2, "measure_fails": 3}
+    store = memory(tmp_path, o)
+    monkeypatch.setattr(measure, "repair", lambda repo, fields: store.put(**fields) and "repair")
+    restore = Mock()
+    monkeypatch.setattr(measure, "_restore_best", restore)
+    assert measure.result("test", store, new) == "repair"
+    restore.assert_not_called()
+    assert o["built_head"] == "new" and o["best_measured"]["head"] == "old"
+    assert new["status"] == "failed" and new["rrsi_noise"] and not new["metrics"][0]["ok"]
+    assert o["stalled_cycles"] == 0 and o["measure_fails"] == 1 and not o.get("stopped")
+    new["metrics"][0]["value"] += 1
+    assert measure._verified_losses(old, new, o["best_measured"]) == (["x"], False)
+
+
+def test_only_a_measured_latency_overrun_is_treated_as_jitter():
+    old = {**record("old", 1, ["x", "y"]), "timings": {"load.step": 18}}
+    new = {**old, "status": "failed", "episode": "load", "timings": {"load.step": 19.5}, "timing_limits": {"load.step": 19},
+           "violations": [{"kind": "latency", "scenario": "step"}]}
+    assert measure._verified_losses(old, new, rrsi.measured_score(old)) == ([], True)
+    already_slow = {**old, "timings": {"load.step": 19.1}}
+    assert measure._verified_losses(already_slow, new, rrsi.measured_score(already_slow)) == ([], False)
+    new["violations"].append("contract")
+    assert measure._verified_losses(old, new, rrsi.measured_score(old)) == ([], False)
+
+
+def test_open_breaker_reaches_simplification_despite_the_old_three_strike_counter(tmp_path, monkeypatch):
+    o = {"stage": "measure", "built_head": "new", "fix": "measure", "measures": [record("old", 1, ["x"])],
+         "build_repair": {"kind": "measure", "head": "new"}, "stalled_cycles": 2, "attempts": 2,
+         "turn_head": "old", "measure_fails": 2}
+    cb = {"scope": rrsi.scope(o, "build"), "state": "CLOSED", "consecutive_no_progress": 2}
+    o["rrsi"] = {"circuit_breaker": cb}
+    run = SimpleNamespace(halt=threading.Event())
+    assert build._retry_counts(o, run, "build", "failed", "new", False, False)["stalled_cycles"] == 0
+    cb.update(state="OPEN", consecutive_no_progress=3)
+    store = memory(tmp_path, o)
+    monkeypatch.setattr(measure, "repair", lambda repo, fields: store.put(**fields) and "repair")
+    retry = record("new", 2, ["x"])
+    retry["metrics"][1]["pass"] = {"op": "==", "value": True}
+    assert measure.result("test", store, retry) == "repair"
+    assert rrsi.plan(o, "build", "new", 3)["method"] == "simplify" and not o.get("stopped")
+    assert sla.exhausted({**o, "slice_started_at": 1})
+
+
 def test_third_unproductive_repair_stops_before_research_and_keeps_evidence(tmp_path, monkeypatch):
     o = {"stage": "measure", "measures": [record("base", 1, ["x"])], "working": "measure",
          "rrsi": {"rollbacks": [{"regressed_metrics": ["z"]}], "history": [{"failed_hypotheses": [{"why": "bad cache"}]}]}}
