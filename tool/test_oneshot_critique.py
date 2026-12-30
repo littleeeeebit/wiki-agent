@@ -71,6 +71,46 @@ def said(*findings):
     return "봤다.\n" + fenced("oneshot-critique", list(findings))
 
 
+def ruling(ts, text, **request):
+    return {"ts": ts, "escalation": request, "answer": {"kind": "guidance", "value": {"text": text}}}
+
+
+def test_post_adoption_guidance_keeps_only_valid_rulings_in_order():
+    spec = {"oneshot": {"front": {"ui_improve": {"adopted_at": 1.0}}}, "escalations": [
+        ruling(0.9, "earlier backend decision", where=["docs/design/mock/S1.html"]),
+        ruling(True, "invalid timestamp"), ruling("2", "invalid timestamp"), None,
+        {"ts": 1, "answer": {"kind": "change", "value": {"text": "not guidance"}}},
+        {"ts": 1, "answer": {"kind": "guidance", "value": "malformed"}},
+        ruling(1, "  조회 전용 "), ruling(2, " "), ruling(3, "신청 버튼 제외"), ruling(4, "조회 전용")]}
+    assert critique.post_adoption_guidance(spec) == ["조회 전용", "신청 버튼 제외"]
+
+
+def test_legacy_guidance_uses_the_design_commit_for_resumed_fixes(judged):
+    tree, _ = judged
+    head = git(tree, "rev-parse", "HEAD")
+    cutoff = int(git(tree, "show", "-s", "--format=%ct", head))
+    spec = oneshot_spec.saved("budget", oneshot={"front_head": head}, escalations=[
+        ruling(cutoff - 1, "outdated ruling"), ruling(cutoff, "책바다는 조회 전용으로 유지한다.")])
+    assert critique.post_adoption_guidance(spec, tree) == ["책바다는 조회 전용으로 유지한다."]
+    with patch.object(critique.front_build, "build_front_text", return_value="Build the frontend."):
+        text = critique.fixing(spec, [HIGH], "Critic")
+    assert "outdated ruling" not in text and "remain binding" in text
+    assert "supersede" in text and "critic request" in text and "stale reference PNG" in text
+    assert text.index(HIGH["fix"]) < text.index("책바다는 조회 전용") < text.index("Build the frontend.")
+
+
+def test_undated_guidance_requires_a_reference_to_the_frontend_design(tmp_path):
+    spec = {"oneshot": {"front": {"ui_improve": {"adopted_at": True}}, "front_head": "unknown"},
+            "escalations": [ruling(1, "backend only", where=["core/tests.py"]),
+                            ruling(2, "mock", where=["docs/design/mock/S1.html:10"]),
+                            ruling(3, "screens", conflict="See docs/design/screens.md"),
+                            ruling(4, "Follow docs/design/frontend.md"),
+                            ruling(5, "tokens", where=["docs/design/design-system.json"])]}
+    expected = ["mock", "screens", "Follow docs/design/frontend.md", "tokens"]
+    assert critique.post_adoption_guidance(spec) == expected
+    assert critique.post_adoption_guidance(spec, tmp_path) == expected
+
+
 # -- The critic's block -------------------------------------------------------------------
 
 @pytest.mark.parametrize("finding, why", [
@@ -100,6 +140,7 @@ def test_the_critic_sees_each_screenshot_and_two_clean_rounds_open_r3(judged):
     assert role == "critic" and [p.name for p in images][:3] == ["S1-desktop-full.png", "S2-desktop-full.png",
                                                                  "S3-desktop-full.png"]
     assert len(images) == 12 and "S3-desktop-loading.png" in text
+    assert "Owner exclusions" not in text and "Governing spec-author rulings" not in text
 
 
 def pc_look(n: int, build: str, freeze: str) -> dict:

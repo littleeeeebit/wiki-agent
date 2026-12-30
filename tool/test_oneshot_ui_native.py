@@ -8,13 +8,16 @@ import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
+from common import errorlog
 from main import oneshot
 from main import oneshot_critique as critique, oneshot_front as front, oneshot_front_build as build
 from main import oneshot_spec, oneshot_ui as bridge, oneshot_ui_text as design
-from main import ui_browser, ui_candidates, ui_consistency, ui_improve, ui_mockup_studio, ui_page_audit
+from main import ui_browser, ui_candidates, ui_consistency, ui_improve, ui_mockup_studio, ui_page_audit, ui_sessions
 from oneshot_fixtures import o
 from test_main import no_machine_settings  # noqa: F401
+from test_oneshot_critique import critic, ruling, said
 from test_oneshot_front import head
+from test_oneshot_kinds_critique import kinds as mixed_run  # noqa: F401
 from test_oneshot_spec import world  # noqa: F401
 from test_oneshot_ui_reuse import PNG, _concepts_reply, _seed_board
 
@@ -51,11 +54,12 @@ def proposed(kinds):
     return _concepts_reply(screens)
 
 
-@pytest.mark.parametrize("kinds,again", [
-    (["android"], None), (["desktop"], None), (["android", "desktop"], None), (ALL, None),
-    (["android", "desktop"], "r3"), (["android", "desktop"], "retry"), (["android", "desktop"], "repeat"),
+@pytest.mark.parametrize("kinds,again,close_error", [
+    (["android"], None, None), (["desktop"], None, None), (["android", "desktop"], None, None), (ALL, None, None),
+    (["android", "desktop"], "r3", None), (["android", "desktop"], "retry", None), (["android", "desktop"], "repeat", None),
+    (["android"], None, RuntimeError("close failed")),
 ])
-def test_native_board_to_approved_build_and_critique(world, tmp_path, monkeypatch, kinds, again):  # noqa: F811
+def test_native_board_to_approved_build_and_critique(world, tmp_path, monkeypatch, kinds, again, close_error):  # noqa: F811
     _seed_board(world, tmp_path, monkeypatch)
     features, frequency = board(kinds)
     profile = {k: v for k, v in o()["profile"].items() if k != "responsive"}
@@ -142,11 +146,16 @@ def test_native_board_to_approved_build_and_critique(world, tmp_path, monkeypatc
     item = dict(id=1, preset="concept", concept=run["candidates"]["concepts"][0], state="done", views=views,
                 mockups={name: v["mockup"] for name, v in views.items()}, shots=next(iter(views.values()))["shots"])
     ui_improve.update(repo.name, rid, state="done", phase="done", candidates={**run["candidates"], "items": [item]})
-    with patch.object(build, "begin") as begin:
+    with (patch.object(build, "begin") as begin, patch.object(errorlog, "record") as log,
+          patch.object(ui_sessions, "invalidate", side_effect=close_error) as invalidate):
         bridge.adopt_ui("budget", bridge.AdoptUi(rid=rid, cid=1))
+    invalidate.assert_called_once_with(repo.name, rid)
+    if close_error:
+        log.assert_any_call("ui-adopt-invalidate", close_error, repo="budget", run=rid)
     begin.assert_called_once_with("budget")
     spec = oneshot_spec.spec_of("budget")
     adopted = spec["oneshot"]["front"]
+    assert isinstance(adopted["ui_improve"]["adopted_at"], float) and adopted["ui_improve"]["adopted_at"] > 0
     assert not adopted["mocks"] and adopted["ui_improve"]["kinds"] == kinds
     assert head(world) == o()["front_head"] != o()["built_head"]
     if again:
@@ -189,6 +198,26 @@ def test_native_board_to_approved_build_and_critique(world, tmp_path, monkeypatc
                 expected.add(shot)
         assert {p.name for p in pictures} == refs
     assert {p.name for p in (docs / "shots").iterdir()} == expected
+
+
+def test_each_kind_critic_sees_owner_exclusions_and_rulings_after_adoption(mixed_run, tmp_path):  # noqa: F811
+    ui = {"adopted_at": 10, "run_id": "adopted", "design_system": "docs/design/design-system.json"}
+    spec = oneshot_spec.saved("budget", oneshot={
+        "front": {**o()["front"], "ui_improve": ui}, "source_exclusions": [{"ts": 1, "terms": ["제외한 제공처"]}]},
+        escalations=[ruling(9, "old decision"), ruling(10, "책바다는 조회 전용")])
+    for name in ("1-375.png", "2-1920.png"):
+        (tmp_path / name).write_bytes(PNG)
+    heard, asking = critic(said(), said())
+    with asking, patch.object(critique, "ADOPTED_SHOT", lambda repo, rid, name: tmp_path / name):
+        critique.critique("budget")
+        critique.critique("budget")
+    assert len(heard) == 2
+    for (_, text, images), name in zip(heard, ("1-375.png", "2-1920.png")):
+        assert name in {p.name for p in images}
+        assert text.startswith(oneshot_spec.exclusions.prompt(spec["oneshot"])) and "제외한 제공처" in text
+        assert "old decision" not in text and "supersede any conflicting control, label" in text
+        assert "NEVER flag compliance with these rulings as a defect" in text
+        assert text.index("N-375.png") < text.index("책바다는 조회 전용") < text.index("Judge the built frontend")
 
 
 @pytest.mark.parametrize("blocked", ["dirty", "off-lineage"])

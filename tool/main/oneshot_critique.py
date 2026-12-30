@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import json
 import re
+import subprocess
 import time
 from pathlib import Path
 
@@ -101,7 +102,63 @@ def critique_of(value, spec: dict) -> list[dict]:
     return out
 
 
-def critique_text(spec: dict, look: dict, shown: list[Path]) -> str:
+def post_adoption_guidance(spec: dict, tree: Path | None = None) -> list[str]:
+    """Rulings that supersede the captured design, in the order the spec author issued them."""
+
+    entries = spec.get("escalations") or []
+    if not entries:
+        return []
+    o = spec.get("oneshot") or {}
+    adopted_at = ((o.get("front") or {}).get("ui_improve") or {}).get("adopted_at")
+    cutoff: float | None = None
+    if isinstance(adopted_at, (int, float)) and not isinstance(adopted_at, bool):
+        cutoff = float(adopted_at)
+    elif (head := o.get("front_head")) and tree is not None and tree.exists():
+        try:
+            done = oneshot_spec.specs.sh(["git", "show", "-s", "--format=%ct", str(head)], tree, 15)
+            if done.returncode == 0:
+                cutoff = float(done.stdout.strip())
+        except (OSError, subprocess.SubprocessError, ValueError):
+            pass  # Without a reliable timestamp, require an explicit frontend design reference.
+
+    texts = []
+    for entry in entries:
+        if not isinstance(entry, dict):
+            continue
+        answer = entry.get("answer")
+        if not isinstance(answer, dict) or answer.get("kind") != "guidance":
+            continue
+        value = answer.get("value")
+        text = value.get("text") if isinstance(value, dict) else None
+        if not isinstance(text, str) or not text.strip():
+            continue
+        if cutoff is not None:
+            ts = entry.get("ts")
+            if not (isinstance(ts, (int, float)) and not isinstance(ts, bool) and float(ts) >= cutoff):
+                continue
+        else:
+            issue = entry.get("escalation")
+            if not isinstance(issue, dict):
+                issue = entry
+            context = f"{issue.get('where')} {issue.get('conflict')} {issue.get('text')} {text}"
+            if not any(path in context for path in ("docs/design/mock/", "docs/design/screens.md",
+                                                    "docs/design/frontend.md", "docs/design/design-system.json")):
+                continue
+        texts.append(text.strip())
+    return list(dict.fromkeys(texts))
+
+
+def _guidance_section(guidance: tuple[str, ...] | list[str]) -> str:
+    rulings = "\n\n".join(f"- {g.strip()}" for g in guidance if g and g.strip())
+    if not rulings:
+        return ""
+    return ("Governing spec-author rulings issued after the reference screenshots were captured "
+            "(these supersede any conflicting control, label, provider, or capability shown in the "
+            "reference PNGs; NEVER flag compliance with these rulings as a defect):\n\n"
+            + rulings + "\n\n")
+
+
+def critique_text(spec: dict, look: dict, shown: list[Path], *, guidance: tuple[str, ...] | list[str] = ()) -> str:
     o = spec["oneshot"]
     scope = SCREEN_SCOPE
     if o["front"].get("ui_improve"):
@@ -109,7 +166,8 @@ def critique_text(spec: dict, look: dict, shown: list[Path]) -> str:
             "For screen SN, N-1920.png is the approved desktop/window reference and N-375.png the phone reference. "
             "Compare each full state with its reference. Report missing approved controls, stripped SVG or visual "
             "craft, and regressions to bare developer-tool styling as high severity.\n")
-    return (scope + "Judge the built frontend from its screenshots, attached in this order:\n\n"
+    return (oneshot_spec.exclusions.prompt(o) + scope + _guidance_section(guidance)
+            + "Judge the built frontend from its screenshots, attached in this order:\n\n"
             + "\n".join(f"{i}. `{p.name}`" for i, p in enumerate(shown, 1))
             + f"\n\nThe approved R2 sheet:\n\n{screens.sheet(spec, lambda sid, v: f'{sid}-{v}-full.png')}\n\n"
             f"The owner's frequency map: {json.dumps(o['frequency'], ensure_ascii=False)}\n\nThe chosen palette: "
@@ -142,8 +200,9 @@ def critique(repo: str) -> None:
             review.rebuild(repo, store, "화면 사진을 찍은 뒤 서버가 다시 켜져, 사진에 든 비밀을 가릴 값이 없다 — 다시 찍는다",
                            front_build.STAGE)
             return None
-        found = oneshot.turned(store, "critic", CRITIC_PROMPT, critique_text(one, seen, shown), "oneshot-critique",
-                               lambda value: critique_of(value, one), tree, tuple(shown), hide)
+        guidance = post_adoption_guidance(one, tree)
+        found = oneshot.turned(store, "critic", CRITIC_PROMPT, critique_text(one, seen, shown, guidance=guidance),
+                               "oneshot-critique", lambda value: critique_of(value, one), tree, tuple(shown), hide)
         if found is None:   # a refused or failed image turn is never a critique that saw nothing wrong
             stopped = store.get().get("stopped") or {}
             if stopped.get("reason") == "block":
@@ -299,9 +358,15 @@ def front_turn(spec: dict) -> str:
 
 def fixing(spec: dict, found: list[dict], who: str) -> str:
     ordered = sorted(found, key=lambda f: SEVERITIES.index(f.get("severity", "low")))
+    tree = oneshot_spec.own_tree(spec) if spec.get("worktree") else None
+    reminder = ""
+    if guidance := post_adoption_guidance(spec, tree):
+        reminder = ("Post-adoption spec-author rulings remain binding in resumed and fresh sessions. "
+                    "They supersede any conflicting critic request or stale reference PNG.\n\n"
+                    + "\n\n".join(f"- {text}" for text in guidance) + "\n\n")
     return (f"{who}. Fix every finding below, high first, within the approved design, and finish the turn "
             f"again with its `done-report`.\n\n```json\n{json.dumps(ordered, ensure_ascii=False, indent=2)}\n```\n\n"
-            + front_build.build_front_text(spec))
+            + reminder + front_build.build_front_text(spec))
 
 
 oneshot_spec.WORKERS["critique"] = critique

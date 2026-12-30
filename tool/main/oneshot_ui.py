@@ -15,7 +15,7 @@ from fastapi import APIRouter, HTTPException
 from pydantic import BaseModel
 
 import improvement
-from common import is_junction
+from common import errorlog, is_junction
 
 from . import (
     channels,
@@ -35,6 +35,7 @@ from . import (
     specs,
     ui_candidates,
     ui_improve,
+    ui_sessions,
     ui_visual,
 )
 from .oneshot_profile import kinds_of, shape
@@ -224,6 +225,7 @@ def _front_record(run: dict, item: dict, front_screens: list[dict], artifacts: l
             "spacing": [],
         },
         "ui_improve": {
+            "adopted_at": time.time(),
             "shape": target,
             "kinds": meta.get("kinds", [target]),
             "run_id": run["id"],
@@ -302,6 +304,10 @@ def record_ui(repo: str, store, spec: dict, tree: Path, repo_path: Path, run: di
     ui_improve.update(repo_path.name, run["id"], candidates={
         **run["candidates"], "adopted": {"id": item["id"], "task": oneshot.BRANCH},
     })
+    try:
+        ui_sessions.invalidate(repo_path.name, run["id"])
+    except Exception as exc:
+        errorlog.record("ui-adopt-invalidate", exc, repo=repo, run=run["id"])
     held = oneshot_spec.held({**o, "stage": "build-front", "desktop_build": None})
     implementation = "백엔드" if shape(o) == "webapp" else "핵심 기능"
     oneshot_spec.saved(repo, done=[f"{s['id']} {screens.place(s)}: 채택한 mock/{s['id']}.html의 화면과 조작을 "
