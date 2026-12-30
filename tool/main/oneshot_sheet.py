@@ -146,6 +146,23 @@ def _test_execution(item, where):
     return item["execution"]
 
 
+def _test_fields(item, where):
+    extra = {}
+    if "execution" in item:
+        extra["execution"] = _test_execution(item, where)
+    if "after_measure" in item:
+        extra["after_measure"] = checked_binding(item["after_measure"], where)
+    for key, maximum in (("invariants", 10), ("realization_flexible", 8)):
+        if key not in item:
+            continue
+        values = item[key]
+        if not isinstance(values, list) or not 1 <= len(values) <= maximum or not all(
+                isinstance(v, str) and 0 < len(v.strip()) <= 200 for v in values):
+            raise ValueError(f"{where}: {key}에는 200자 이내의 조건을 1~{maximum}개 적어야 합니다.")
+        extra[key] = [v.strip() for v in values]
+    return extra
+
+
 def _items(name: str, value, kinds: dict = KINDS) -> list[dict]:
     block, rid, keys = kinds[name]
     if not isinstance(value, list) or not value and name not in EMPTY:
@@ -163,10 +180,8 @@ def _items(name: str, value, kinds: dict = KINDS) -> list[dict]:
             raise ValueError(f"{where}: `depends_on` 은 id 목록이어야 한다")
         made = {"id": item["id"], "depends_on": list(dict.fromkeys(deps))}
         made.update({key: item.get(key) for key in keys})
-        if name == "tests" and "execution" in item:
-            made["execution"] = _test_execution(item, where)
-        if name == "tests" and "after_measure" in item:
-            made["after_measure"] = checked_binding(item["after_measure"], where)
+        if name == "tests":
+            made.update(_test_fields(item, where))
         out.append(_kind(name, made, where))
     from .oneshot_calls import twins   # a case finds its planned test by name: one name, one test
     if name == "tests" and (twice := twins(out)):
@@ -681,6 +696,10 @@ def tested_scenarios(design: dict, reqs: list[dict], mark) -> list[str]:
     for r in scenarios(reqs):
         tests = [t["test_name"] for t in design["tests"] if r["id"] in t["depends_on"]]
         lines.append(f"- **{r['id']}**{mark(r['id'])} {r['text']} → {', '.join(f'`{t}`' for t in tests)}")
+    for test in design["tests"]:
+        for key, label in (("invariants", "지킬 기준"), ("realization_flexible", "바꿀 수 있는 구현 방법")):
+            if values := test.get(key):
+                lines.append(f"- **{test['id']}** {label} · " + " / ".join(values))
     return lines + [f"- **{r['id']}**{mark(r['id'])} {r['text']} (지켜야 할 조건, 시나리오 아님)"
                     for r in reqs if not r.get("postconditions")]
 

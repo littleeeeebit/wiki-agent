@@ -12,7 +12,8 @@ from common.build_cache import linked
 from common.source_paths import DISABLE
 from oneshot_guard_hook import EMPTY
 
-from . import oneshot_proposal_arbiter as proposal, oneshot_runtime
+from . import oneshot_proposal_arbiter as proposal, oneshot_repin_witness as proof
+from .oneshot_design_needs import owed
 
 TIMEOUT = 45
 REALIZATION_MANIFEST_NAMES = {
@@ -40,9 +41,7 @@ def validate_inputs(path, spec, names, verify, provision):
         if not file.resolve().is_relative_to(path.resolve()) or linked(file) or not file.is_file():
             raise ValueError(f"설치 파일 경로나 형식을 확인하세요 — {name}")
         if file.name == "setup-manifest.json":
-            for row in oneshot_runtime.selected(file.parent, spec["oneshot"])[0]:
-                if "model" in row:
-                    oneshot_runtime.model_parts(row["model"])
+            proof.active_rows(file.parent, spec["oneshot"])
     verify(path, spec)
     if any(Path(name).name in provision.INPUTS for name in names):
         provision.hydrate(path)
@@ -86,9 +85,9 @@ def _python(file):
 
 def _allowed_skip(text, owner, design):
     row = next((t for t in design.get("tests", []) if t.get("test_name") == owner), {})
-    if owner and row.get("timing") == "after_measure":
+    if owner and row.get("after_measure"):
         return True
-    needs = {n["id"] for n in design.get("outside") or [] if n.get("kind") == "secret"}
+    needs = {nid for nid, (need, _) in owed(design).items() if need.get("kind") == "secret"}
     return bool(needs.intersection(re.findall(r"\bN\d+\b", text))
                 and re.search(r"(?i)\bCI\b", text) and re.search(r"(?i)missing|absent|not .+env|없", text))
 

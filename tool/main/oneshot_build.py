@@ -45,7 +45,7 @@ from . import (connect, oneshot, oneshot_android, oneshot_calls, oneshot_escalat
                oneshot_worktree_env as provision, runtime, specs, work)
 from . import oneshot_measure_plan as measure_plan
 from . import oneshot_convergence as convergence, oneshot_harness, oneshot_measure_scope
-from . import oneshot_repin_critic as repin_critic
+from . import oneshot_repin_critic as repin_critic, oneshot_repin_witness as repin_proof
 from . import oneshot_critic, oneshot_preflight
 from .oneshot_evidence_files import plain
 from .oneshot_measurement_evidence import measured, missing_evidence, zero_diff, zero_diff_fix_skips_measure
@@ -1169,6 +1169,7 @@ def build_text(spec: dict) -> str:
     text = oneshot.prompt("build", kind).replace("{tests_head}", o["tests_head"]).replace("{gate}", o["gate"]) \
         .replace("{contract}", "\n".join(f"- `{f}`" for f in o["contract"])).replace("{tools}", tools_text(o)) \
         .replace("{needs}", oneshot_needs.told(spec))
+    text += repin_proof.context(o)
     if oneshot_harness.profile(o, "build")["tier"] == "frontier":
         text += ("\n\nFix the root cause and run focused local regression tests for the affected behavior. "
                  "Commit promptly once they pass and submit the required report. Leave the full suite, "
@@ -1435,7 +1436,7 @@ def unavailable_cases(root, unavailable: set) -> None:
     for case in root.iter("testcase"):
         for error in case:
             if error.tag in ("failure", "error") and re.search(
-                    r"ERR_ADAPTER_UNAVAILABLE|ModuleNotFoundError|FileNotFoundError|ECONNREFUSED|MODULE_NOT_FOUND",
+                    r"ERR_ADAPTER_UNAVAILABLE|ModuleNotFoundError|FileNotFoundError|ImportError|ConnectionRefusedError|ECONNREFUSED|MODULE_NOT_FOUND",
                     (error.get("message") or "") + (error.text or "")):
                 unavailable.add(case.get("name", ""))
 
@@ -1596,6 +1597,7 @@ def junit(path: Path, run, spec: dict, command: str, evidence: dict | None = Non
     if run is not None and (pin_runner is not None or review):
         run.test_failures = oneshot_gate_failure.junit_failures(root, hide)
     if not review:
+        repin_proof.record(run, root, found, unavailable_cases)
         oneshot_calls.reached(spec, found)
     return found
 
@@ -2256,7 +2258,7 @@ def _can_fast_track_review_prep(path: Path | None, spec: dict, o: dict, keep_scr
 
 
 def _save_tested_contract(spec: dict, o: dict, runner: dict, gate: str, tests_head: str, pins: list,
-                          *, path: Path | None = None, checks=None) -> bool:
+                          *, path: Path | None = None, checks=None, witness=None) -> bool:
     keep_screens = o.get("retell_to") == "build-front" or o.get("screen")
     fast_track = _can_fast_track_review_prep(path, spec, o, bool(keep_screens), tests_head=tests_head, checks=checks)
     next_stage = "review" if fast_track else (o.get("retell_to") or "build")
@@ -2265,6 +2267,7 @@ def _save_tested_contract(spec: dict, o: dict, runner: dict, gate: str, tests_he
                        oneshot={"version": max(o.get("version", 1), 2), "stage": next_stage,
                                 "retell_to": None, "fixture_from": None, "fixture_work": None, "tests_head": tests_head,
                                 "auto_repin_context": None,
+                                "repin_witness": {**witness, "tests_head": tests_head} if witness else None,
                                 "contract": runner["contract"] + runner["config"], "runner_config": runner["config"],
                                 "runner": runner["command"], "runner_root": runner["root"], "gate": gate, "cases": pins,
                                 "after_measure_runner": runner.get("after_measure_runner") or "", "case_runner": None,
@@ -2554,6 +2557,8 @@ def tested(path: Path, run, spec: dict, final: str = "") -> str:
                           frozen=o.get("review_prep"))
     audit = bool(fixture_from or o.get("auto_repin_context"))
     manifests = repin_critic.manifests(names) if audit else []
+    if manifests and not fixture_from:
+        repin_critic.validate_inputs(path, spec, manifests, exclusions.verify, provision)
     gate = _tested_runner(path, run, spec, runner, base, moved, fixture_from, manifests)
     again = repin or _restored_premerged_base(path, spec, anchor, moved, runner)
     if repin and not audit:
@@ -2562,6 +2567,7 @@ def tested(path: Path, run, spec: dict, final: str = "") -> str:
         return why
     before = (snapshot(path, moved), run.trial_head if o.get("revision") else head(path), moved)
     run.trial_head = before[1]
+    run.repin_report = {} if manifests else None
     pins, why = _test_reports(path, run, spec, runner, again, moved=() if fixture_from else moved, base=base)
     if why:
         return why
@@ -2573,6 +2579,10 @@ def tested(path: Path, run, spec: dict, final: str = "") -> str:
         return "픽스처 교정 뒤 고정 검사 목록이 달라졌습니다" if fixture_from else "리뷰 검사 추가 뒤 고정 검사 목록이 달라졌습니다"
     if audit and (why := _audit_repin(path, run, spec, base, names, manifests, oneshot_stuck)):
         return why
+    try:
+        witness = repin_proof.collect(path, o, manifests, run.repin_report, planned(spec), deferred(o))
+    except (ValueError, OSError) as exc:
+        return str(exc)
     if (snapshot(path, moved), head(path), _real_changed(path, base)) != before:
         return "계획 테스트를 돌리는 동안 작업트리가 바뀌었다"
     adapter = path / ".wiki" / "adapter.toml"
@@ -2588,7 +2598,8 @@ def tested(path: Path, run, spec: dict, final: str = "") -> str:
     tests_head = head(path)   # the last server command, before the watch is read
     if seen := oneshot_owner_data.read(spec["repo"]):   # after every server command: before the save
         return seen   # a retold turn finds the commit made and keeps it as the tests' commit
-    fast_track = _save_tested_contract(spec, o, runner, gate, tests_head, pins, path=path, checks=getattr(run, "checks", None))
+    fast_track = _save_tested_contract(spec, o, runner, gate, tests_head, pins, path=path,
+                                       checks=getattr(run, "checks", None), witness=witness)
     tag = " · 사전 리뷰 직행" if fast_track else ""
     specs.note(run, f"계약 테스트 커밋 {tests_head[:12]} · 파일 {len(runner['contract'])}개 · 테스트 {len(pins)}개 고정{tag}")
     return ""

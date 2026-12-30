@@ -357,6 +357,44 @@ def original(o: dict, old: dict, r: dict, where: str) -> dict | None:
     return None
 
 
+def _authorized_invariants(o, tid, lost):
+    if tid in (o.get("rejected_req_edits") or ()):
+        return False
+    if tid in (o.get("confirmed_req_edits") or ()):
+        return True
+    for word in reversed(o.get("tell_pending") or []):
+        if word.get("auto_approved"):
+            continue
+        for line in SENTENCE.split(word.get("text") or ""):
+            if re.search(rf"(?<![A-Za-z0-9]){re.escape(tid)}(?![A-Za-z0-9])", line, re.I):
+                if KEEP.search(line):
+                    return False
+                if all(item in line for item in lost) and (EDIT.search(line) or REMOVE.search(line)):
+                    return True
+    return False
+
+
+def test_invariants(o, tests):
+    """Flag withdrawn outcomes, including a replaced test that omitted its original assertions."""
+    new = {t["id"]: t for t in tests}
+    blocked = []
+    for old in (o.get("design") or {}).get("tests") or []:
+        if not (before := old.get("invariants")):
+            continue
+        tid = old["id"]
+        updated = new.get(tid, {})
+        after = updated.get("invariants", [])
+        if not isinstance(after, list) or not all(isinstance(v, str) for v in after):
+            raise ValueError(f"{tid}: invariants는 문자열 목록이어야 합니다.")
+        lost = set(before) - {v.strip() for v in after}
+        if lost and not _authorized_invariants(o, tid, lost):
+            blocked.append(_diff_item({"text": old.get("then"), "postconditions": before},
+                                      {"id": tid, "text": updated.get("then"), "postconditions": after},
+                                      not updated, False, bool(updated), lost))
+    if blocked:
+        raise UnauthorizedRequirementsError(blocked)
+
+
 def requirements(spec: dict, reqs: list[dict], where: str) -> None:
     before = {r["id"]: r for r in spec.get("requirements") or []}
     blocked: list[dict] = []

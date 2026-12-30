@@ -21,6 +21,7 @@ from types import SimpleNamespace
 from fastapi import APIRouter, HTTPException
 from pydantic import BaseModel
 
+import requirement_fidelity as fidelity
 from common import errorlog
 
 from . import oneshot_convergence as convergence
@@ -954,6 +955,7 @@ def by_change(spec: dict, found: dict, kind) -> dict:
 
     out = {block: merged(o["design"].get(name) or [], found.get(block, []), block)
            for name, (block, _, _) in sheet.table(kind).items()}
+    fidelity.test_invariants(o, out["oneshot-tests"])
     check_removed(out, gone)
     if "oneshot-spec" in found or any(r["id"] in gone for r in reqs):
         value = found.get("oneshot-spec", {})   # a block given is checked as given: `null` or `{}` is no answer
@@ -1065,7 +1067,7 @@ def rewritten(repo: str) -> tuple[str, str] | None:
                     if request := review_input(oneshot_spec.blocks(final), spec=current_spec, answered_review=answered_review, limit=MAX_TELL):
                         return request
                 return oneshot_spec.design_turn(final, attempt, current_spec, every,
-                                                merge=lambda changes: by_change(spec, changes, kind))
+                                                merge=lambda changes: by_change(current_spec, changes, kind))
 
             system = oneshot_spec.exclusions.prompt(o) + rewrite_system(kind, o)
             found = oneshot.turned(authored(store), "design", system, text,

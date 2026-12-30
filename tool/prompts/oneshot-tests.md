@@ -56,6 +56,16 @@ core later, as the stack's `<kind>.<part>` choices say.
 <!-- for: desktop kinds -->
 {tools}
 <!-- for: all -->
+## Outcome Assertion over Implementation Pin
+
+Preserve every approved invariant. Assert observable results, shape and normalization, latency and accuracy thresholds,
+real execution, and required runtime properties such as INT8 graph nodes, CPUExecutionProvider and
+enable_cpu_mem_arena=False. Use the actual service and model. Realization details listed in realization_flexible
+may change only within those limits. Resolve model files from ONESHOT_RUNTIME_PATHS[need_id] after parsing
+the environment variable as JSON. Never depend on private attributes such as session._model_path, a guessed
+filename or a transient cache location. Check an exact filename only if the approved design explicitly requires it.
+A new artifact pin in setup-manifest.json should leave the outcome assertions unchanged.
+
 ## What to write
 
 One test for each planned test below, named exactly its `test_name`, at the

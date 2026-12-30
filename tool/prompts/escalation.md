@@ -63,6 +63,10 @@ after acceptance and at the next dependent stage. Include an impact object with 
 strings: verification (test ID and predicted result), next_stage (its prerequisite and how it is checked),
 remaining_risks (what is still missing and who resolves it). Never claim that a prediction was measured.
 For fixture changes use the failing design test ID in each change.
+For a fixtures or plan spec-update, quote each targeted test's invariants verbatim and confirm that none
+will be loosened. Distinguish the proposed realization change from any change to outcomes or thresholds.
+Use design scope for a tradeoff only when actual measured evidence shows an invariant cannot be met.
+Report the exact observed numbers, the approved limits and the user-visible consequences of each choice.
 
 - Give guidance for a correction the current stage can make.
 - For a project measurement plan or output producer correction that needs the build stage,

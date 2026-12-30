@@ -18,8 +18,9 @@ from fastapi import FastAPI, HTTPException
 from fastapi.responses import JSONResponse
 from fastapi.testclient import TestClient
 
+import requirement_fidelity as fidelity
 import owner_data
-from main import handoff, oneshot, oneshot_owner_data, oneshot_profile, oneshot_sheet as sheet, oneshot_spec, specs
+from main import handoff, oneshot, oneshot_owner_data, oneshot_profile, oneshot_sheet as sheet, oneshot_spec, oneshot_tell, specs
 from oneshot_fixtures import o
 from test_main import no_machine_settings  # noqa: F401 — the fixture is autouse
 
@@ -98,6 +99,32 @@ def budget_world(tmp_path, oneshot_base):
              patch.object(oneshot_spec, "start", lambda repo, work, *a, **f: oneshot_spec.store(repo).put(
                  **f, working=work, stopped=None)), owner_profile(tmp_path):
             yield tree
+
+
+def test_sheet_accepts_optional_invariants_and_realization_flexible_and_blocks_shrinking():
+    assert "invariants" not in sheet.parsed(DESIGN)["tests"][0]
+    fields = {"invariants": ["  latency <= 80 ms ", "CPU only"], "realization_flexible": [" source file "]}
+    first, second = DESIGN["oneshot-tests"]
+    source = {**DESIGN, "oneshot-tests": [{**first, **fields}, second]}
+    design = sheet.parsed(source)
+    test = design["tests"][0]
+    assert test["invariants"] == ["latency <= 80 ms", "CPU only"]
+    assert test["realization_flexible"] == ["source file"]
+    for key, limit in (("invariants", 10), ("realization_flexible", 8)):
+        for invalid in (None, "", [], [" "], ["x" * 201], ["x"] * (limit + 1), [0]):
+            with pytest.raises(ValueError, match=key):
+                sheet.parsed({**source, "oneshot-tests": [{**first, key: invalid}, second]})
+    o = {"design": design, "tell_pending": [{"auto_approved": True, "text": "T1 remove latency <= 80 ms"}]}
+    current = {"oneshot": o, "requirements": REQS}
+    changed = {"oneshot-tests": [{**test, "invariants": ["latency <= 200 ms", "CPU only"]}]}
+    for update in (changed, {"oneshot-tests": [first]}, {"oneshot-removed": ["T1"]}):
+        with pytest.raises(fidelity.UnauthorizedRequirementsError) as refusal:
+            oneshot_tell.by_change(current, update, "webapp")
+        assert "latency <= 80 ms" in refusal.value.items[0]["lost_postconditions"]
+    flexible = {"oneshot-tests": [{**test, "realization_flexible": ["new model revision"]}]}
+    assert oneshot_tell.by_change(current, flexible, "webapp")["oneshot-tests"][0]["invariants"] == test["invariants"]
+    o["confirmed_req_edits"] = ["T1"]
+    assert oneshot_tell.by_change(current, changed, "webapp")["oneshot-tests"][0] == changed["oneshot-tests"][0]
 
 
 def test_view_projects_lanes_without_changing_the_record_or_r2_mocks(world):

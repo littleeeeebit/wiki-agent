@@ -70,7 +70,8 @@ def planned(spec: dict) -> list[dict]:
     """The planned tests of the active slice (its own part of the design), or every test of an unsliced run."""
 
     design = oneshot_slice.part(spec)[0] if oneshot_slice.current(spec) else spec["oneshot"]["design"]
-    return [{k: t[k] for k in ("id", "test_name", "given", "when", "then", "depends_on", "execution", "after_measure") if k in t}
+    return [{k: t[k] for k in ("id", "test_name", "given", "when", "then", "depends_on", "execution",
+                               "after_measure", "invariants", "realization_flexible") if k in t}
             for t in design.get("tests") or []]
 
 
