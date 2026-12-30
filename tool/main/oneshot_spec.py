@@ -1068,6 +1068,8 @@ def read(o: dict, gate: str, given: dict, edited, briefed: bool = False) -> dict
 
 
 def active_lane(spec: dict) -> dict:
+    if spec["oneshot"].get("stage") == "r1":
+        return {}  # A reopened design review belongs to the run, even with prior slice records.
     if active := oneshot_slice.current(spec):
         return active
     o = spec["oneshot"]

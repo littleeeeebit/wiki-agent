@@ -4837,7 +4837,7 @@ def probe(path: Path, run, spec: dict) -> dict:
         raise ValueError("명세 변경 전 검사를 중지했습니다.")
     if why := pinned(path, o):
         raise ValueError(why)
-    with pause.suspend(spec["repo"], "runtime_lock"):
+    with pause.suspend(spec.get("repo", ""), "runtime_lock"):
         provision.requested(path, o)
     unavailable = set()
     dirty = bool(specs.dirty(path))
