@@ -17,11 +17,12 @@ from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
 from main import (oneshot, oneshot_build as build, oneshot_contract, oneshot_fix, oneshot_measure, oneshot_pins,
-                  oneshot_publish, oneshot_rescue, oneshot_review, oneshot_slice, oneshot_spec, oneshot_stuck,
+                  oneshot_publish, oneshot_rescue, oneshot_research, oneshot_review, oneshot_slice, oneshot_spec, oneshot_stuck,
                   oneshot_switch, oneshot_tell, specs, work)
 from oneshot_fixtures import git, o, spec, write
 from test_main import no_machine_settings  # noqa: F401
 from test_oneshot_build import Turn, measure_plan, report, told
+from test_oneshot_front_build import FEATURES, FREQUENCY, FRONT
 from test_oneshot_slice import Remote, _squash_merge_slice1, save_slice, slice_checkout, sliced  # noqa: F401
 from test_oneshot_switch import AFTER, BEFORE, logins  # noqa: F401
 from test_oneshot_worktree_env import sent_build
@@ -270,6 +271,53 @@ def test_stopped_slice_controls_use_the_displayed_worker(project, logins, monkey
     assert active()["tell_pending"][0]["answers"] == "t1" and not o().get("tell_pending")
 
 
+@oneshot_spec.on_displayed_lane
+def control_lane(repo):
+    return oneshot_slice.lane()
+
+
+def test_stopped_fallback_yields_only_while_the_screen_is_open():
+    stopped = {"id": "S1", "stage": "measure", "status": "stopped"}
+    live = {"id": "F1", "stage": "conflict", "status": "review"}
+    state = {"active_slice": "", "stage": "slices", "slices": [stopped], "fixes": [live]}
+    run = {"oneshot": state}
+    assert oneshot_spec.displayed_slice(run) == "S1"
+    state["screen"] = {"head": "merged"}
+    assert oneshot_spec.displayed_slice(run) == "S1"
+    state["stage"] = "board"
+    assert oneshot_spec.displayed_slice(run) == "F1"
+
+
+@pytest.mark.parametrize("stage, working, status", [
+    ("frontend", "frontend", "stopped"), ("board", None, "stopped"), ("r2", None, "measure"),
+])
+def test_open_screen_ignores_an_old_stopped_fix_in_detail_rail_and_controls(project, stage, working, status):
+    write(oneshot.RUNS, "run.json", json.dumps({"spec": {"repo": REPO}}))
+    run = spec()
+    state = run["oneshot"]
+    for row in state["slices"]:
+        row.update(status="merged", stage="merged", worktree="")
+    fix = {"id": "F3", "status": status, "stage": "measure", "working": None,
+           "stopped": {"reason": "block", "detail": "old fix"}, "worktree": str(project.repo / "old-fix")}
+    state.update(active_slice="", screen={"head": project.base, "branch": oneshot.BRANCH}, fixes=[fix],
+                 stage=stage, working=working, stopped=None, features=FEATURES, frequency=FREQUENCY,
+                 first_screen="오늘 쓴 돈을 적는다", front=FRONT if stage == "r2" else None)
+    specs.save(run)
+    detail = project.client.get(API).json()
+    row, = project.client.get("/api/oneshot-specs").json()["specs"]
+    for view in (detail, row):
+        assert (view["stage"], view["working"], view["stopped"]) == (stage, working, None)
+        assert view["active_slice"] == "" and view["slice_stopped"] is False
+        assert view["waits"] is (working is None)
+        assert view["worktree"] == str(project.tree)
+        assert view["board"]["features"] == FEATURES
+        if stage == "r2":
+            assert FRONT["screens"][0]["purpose"] in view["front_sheet"]
+    assert detail["oneshot"]["active_slice"] == ""
+    assert control_lane(REPO) == oneshot_research._lane(REPO) == ""
+    assert o()["fixes"] == [fix]
+
+
 def test_active_lane_owns_detail_and_rail(project):
     """The same worker, stop or owner decision must reach both reads, even beside a screen."""
     write(oneshot.RUNS, "run.json", json.dumps({"spec": {"repo": REPO}}))
@@ -286,7 +334,7 @@ def test_active_lane_owns_detail_and_rail(project):
         for stage, working, reason in [
             ("tests", "tests", ""), ("build", "build", ""), ("review", "review", ""),
             ("build", None, "maintenance"), ("build", None, "asked"),
-            ("measure", "measure", ""), ("measure", None, ""), ("conflict", None, ""),
+            ("measure", "measure", ""), ("measure", None, ""), ("measure", None, "block"), ("conflict", None, ""),
         ]:
             if sid == "F1" and stage not in ("measure", "conflict"):
                 continue
@@ -305,7 +353,7 @@ def test_active_lane_owns_detail_and_rail(project):
             if reason == "maintenance":
                 assert detail["maintenance"]["can_resume"]
             if stage == "measure":
-                assert detail["measure"]["head"] == head
+                assert (detail["measure"]["head"], control_lane(REPO), oneshot_research._lane(REPO)) == (head, sid, sid)
             if stage == "conflict":
                 assert detail["oneshot"]["reviews"][-1]["head"] == head
                 assert detail["oneshot"]["conflicts"] == [{"key": "sum"}]

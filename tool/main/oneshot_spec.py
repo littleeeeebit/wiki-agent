@@ -33,6 +33,7 @@ RUNNING = {"spec": "talk", "design": "design", "r1": "redesign"}   # a later sta
 SHEETS = {"r1"}   # a stage whose sheet stands when its edit turn stopped
 TURNS = {"tests", "build"}   # a stage run as a work turn (`oneshot_build.STAGES`), resumed by sending it again
 PIPELINE = None   # The chapter router registers the background service at startup.
+SCREEN_FIELDS = None   # The board and R2 sheet can also appear on the screen lane's rail row.
 VIEWS: list = [oneshot_stop_policy.view_fields]   # a later stage's fields for the screen, `fn(spec) -> dict`
 SUMMARIES: list = []   # a later stage's summary overlay, `fn(spec, out) -> dict`
 RECOVERS: list = []   # a later stage's start-up repair of a run an earlier version left, `fn(repo, o)`
@@ -97,20 +98,20 @@ def slice_store(repo: str, sid: str) -> oneshot.Store:
     return st
 
 
+def _screen_open(o: dict) -> bool:
+    return bool(o.get("screen")) and o.get("stage") in oneshot_slice.SCREEN_STAGES
+
+
 def spec_of(repo: str) -> dict:
     """The run's spec as this lane sees it: the active slice's view while a slice lane runs, the screen lane's
     view for a worked screen lane, the stored record otherwise."""
 
-    if not re.fullmatch(r"[a-z0-9][a-z0-9-]{0,63}", repo):   # it came from the screen: a name, never a path
-        raise HTTPException(404, "그런 저장소가 없다")
-    spec = specs.load(repo, oneshot.BRANCH)
-    if spec is None or "oneshot" not in spec:
-        raise HTTPException(404, "원샷 명세가 없다")
+    spec = raw(repo)
     o = spec.get("oneshot") or {}
     sid = oneshot_slice.lane()
     if sid and sid != oneshot_slice.SCREEN and oneshot_slice.find(spec, sid):
         return lane_view(spec, sid)
-    if (sid == oneshot_slice.SCREEN or not sid) and o.get("screen") and o.get("stage") in oneshot_slice.SCREEN_STAGES:
+    if (sid == oneshot_slice.SCREEN or not sid) and _screen_open(o):
         return {**spec, "oneshot": oneshot_slice.screen_view(spec)}
     return spec
 
@@ -129,6 +130,8 @@ def lane_view(spec: dict, sid: str) -> dict:
 def raw(repo: str) -> dict:
     """The stored record, never a lane's view: what a lane write saves back."""
 
+    if not re.fullmatch(r"[a-z0-9][a-z0-9-]{0,63}", repo):   # it came from the screen: a name, never a path
+        raise HTTPException(404, "그런 저장소가 없다")
     spec = specs.load(repo, oneshot.BRANCH)
     if spec is None or "oneshot" not in spec:
         raise HTTPException(404, "원샷 명세가 없다")
@@ -1040,9 +1043,17 @@ def read(o: dict, gate: str, given: dict, edited, briefed: bool = False) -> dict
 
 
 def active_lane(spec: dict) -> dict:
-    # A screen view clears active_slice so its own workers never write to the backend.
-    return oneshot_slice.current(spec) or next((s for s in oneshot_slice.lanes(spec["oneshot"])
-                                                if s.get("status") not in ("queued", "merged", "paused")), {})
+    if active := oneshot_slice.current(spec):
+        return active
+    o = spec["oneshot"]
+    screen = not o.get("active_slice") and _screen_open(o)
+    for lane in oneshot_slice.lanes(o):
+        if lane.get("status") in ("queued", "merged", "paused"):
+            continue
+        if screen and (lane.get("status") == "stopped" or lane.get("stopped") and not lane.get("working")):
+            continue
+        return lane
+    return {}
 
 
 def displayed_slice(spec: dict) -> str:
@@ -1057,7 +1068,7 @@ def displayed(spec: dict) -> dict:
     o = spec["oneshot"]
     if sid := displayed_slice(spec):
         return lane_view(spec, sid)
-    if o.get("screen") and o.get("stage") in oneshot_slice.SCREEN_STAGES:
+    if _screen_open(o):
         return {**spec, "oneshot": oneshot_slice.screen_view(spec)}
     return spec
 
@@ -1066,13 +1077,22 @@ def on_displayed_lane(action):
     """Controls shared by the screen and backend must address the worker whose state they show."""
     @wraps(action)
     def wrapped(repo, *args, **kwargs):
-        with oneshot_slice.at(displayed_slice(spec_of(repo))):
+        # The screen view clears active_slice, including an explicitly selected stopped fix.
+        spec = spec_of(repo) if oneshot_slice.lane() else raw(repo)
+        with oneshot_slice.at(displayed_slice(spec)):
             return action(repo, *args, **kwargs)
     return wrapped
 
 
 def summary(spec: dict) -> dict:
-    return _summary(displayed(spec))
+    shown = displayed(spec)
+    out = _summary(shown)
+    o = spec["oneshot"]
+    if not o.get("active_slice") and not out.get("active_slice") and _screen_open(o):
+        out["worktree"] = shown.get("worktree") or ""
+        if SCREEN_FIELDS:
+            out.update(SCREEN_FIELDS(shown))
+    return out
 
 
 def _summary(spec: dict) -> dict:

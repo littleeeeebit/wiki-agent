@@ -535,7 +535,7 @@ class R2(BaseModel):
     rest: bool = False
 
 
-def extra(spec: dict) -> dict:
+def extra(spec: dict, *, summary: bool = False) -> dict:
     o, out = spec["oneshot"], {}
     if o.get("features"):
         out["board"] = {"features": o["features"], "first_screen": o.get("first_screen"),
@@ -547,6 +547,8 @@ def extra(spec: dict) -> dict:
         n = o["front"]["shots"]
         shot = lambda sid, v: f"/api/oneshot/spec/{spec['repo']}/shot/{n}/{sid}-{v}.png"   # noqa: E731
         out["front_sheet"] = screens.sheet(spec, shot)
+        if summary:
+            return out
         out["front_items"] = screens.decidable(o["front"])
         # The brief's pictures sit with each screen's confirmation line.
         out["front_brief"] = {**brief.shown(spec, "r2"),
@@ -556,6 +558,7 @@ def extra(spec: dict) -> dict:
 
 
 oneshot_spec.VIEWS.append(extra)
+oneshot_spec.SCREEN_FIELDS = lambda spec: extra(spec, summary=True)
 
 
 @router.post("/api/oneshot/spec/{repo}/board")

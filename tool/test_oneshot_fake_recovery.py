@@ -87,6 +87,7 @@ def _cross_slice_review(tmp_path, fixture, *, empty=True):
     prior.update(modules=["P1"], tests=["T7", "T8"], runner_root="tests", cases=[
         ["suite", "test_s1[case]", "test_s1.py"], ["suite", "unrelated_s1_case", "test_s1.py"]])
     active.update(modules=["P2"], tests=["T3"], working="review")
+    active["gate"]["head"] = head
     if empty:
         active.update(tests=[], cases=[], contract=[])
     template = o["design"]["tests"][0]
