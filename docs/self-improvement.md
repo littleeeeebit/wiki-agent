@@ -129,9 +129,80 @@ Frozen tests and the debt ratchet judge them. After one unsuccessful retry,
 the task stops with reasons to split the step. A winner that passes the
 gate fast-forwards the task branch for verification and review.
 
+## Interactive model overlays
+
+All ten registered profiles stay enabled. The [instruction frame](architecture.md#three-instruction-layers)
+rebuilds on a model switch. GPT guidance limits implementation scope and
+repeated verification. Terra preserves each condition within the declared
+file list. Gemini Deep and Helium reconcile numbered deliverables with
+observed edits and checks. Deep starts with the declared files and a
+targeted test. The [comparison](eval/model-overlay-ab-comparison.md)
+measures the texts and their write checks against a shared baseline. It has no search,
+adoption threshold or automatic prompt edits.
+
+Run from a checkout with the four historical commits and parents available.
+The first command runs offline. Smoke and run use the signed-in native
+CLIs. The last command reads the private ledger.
+
+```powershell
+python tool/eval/model_overlay_ab.py reference
+python tool/eval/model_overlay_ab.py smoke
+python tool/eval/model_overlay_ab.py run
+python tool/eval/model_overlay_ab.py report
+```
+
+The evaluator checks five pytest probes per task against the parent and
+the historical source change. A parent must fail at least one probe and
+the reference must pass all five. The four strata cover repeated checks,
+unrequested work, omissions and a caller or remote boundary.
+Each turn sees the parent source and public tests in an independent Git
+repository with one commit, no remotes and no shared history. A separate
+grader applies only in-scope source bytes. A candidate cannot edit its
+own grading tests.
+
+The smoke command uses PR 227 with an explicit public pytest command.
+Sol and Neon must each make a nonempty source edit, pass that check and
+reach the five-probe grader. The suite checks the saved smoke evidence
+against the same inputs and excludes smoke observations from all pairs.
+Windows sandbox launch failures stop execution before scoring.
+
+Sol runs at high effort and Terra at medium with 360 seconds per attempt.
+Neon uses `agy:gemini-4-neon-medium` with a 480-second deadline. Each gets
+four tasks in manifest order with two pairs per task. A uses the shared
+workflow alone. B adds the frozen model text and its profile-specific
+write checks. The first pair runs AB and the second BA. A Gemini
+continuation stays inside the same attempt and deadline.
+
+The 48 scheduled slots each allow one independent fresh retry on timeout,
+host error, interruption or unknown usage. Retries cannot consume later
+slots. A second transient failure leaves a missing observation. Persistent
+access failures or an isolation breach stop the run. The locked ledger
+in `eval/model-overlays/results/guarded/` records attempts before launch.
+A restart counts interrupted attempts, skips completed slots and refuses
+changed inputs. The stopped first suite with Neon High remains separate
+in `eval/model-overlays/results/guarded-suite1/`. The final comparison
+uses the same four tasks after one targeted refinement, so it measures
+performance on those tasks and cannot establish generalization.
+The initial run and that remeasurement used both authorized suites.
+The subsequent integration, UI refactor and fixes to usage accounting
+and shell edit detection reuse the saved results from `fa164df0`.
+
+The score gives 60% to the fraction of probes passed and 40% to discipline.
+Discipline starts at one. Deduct 0.20 per repeated identical passing check
+without an intervening edit, 0.25 per out-of-scope path, and 0.40 for a
+final `DONE` with a failed probe. Each extra reference diff's worth of
+added and deleted lines costs 0.15 proportionally, capped at 0.30.
+Reference and trial diffs ignore changes solely to CRLF line endings.
+Discipline cannot fall below zero. Tool counts, elapsed seconds and reported
+tokens are tracked separately. Missing pairs stay out of the estimates.
+Average within each task first, then weight tasks equally. Enumerate the
+paired task bootstrap for the 95% interval and all task sign flips for
+the two-sided permutation test.
+
 ## Frozen merged-PR replay
 
-From a full wiki-agent checkout, build the task manifest offline.
+From a full wiki-agent checkout with the [evaluation inputs](development.md#preparing-evaluation-inputs)
+restored, build the task manifest offline.
 
 ```powershell
 python tool/improvement_replay.py --build

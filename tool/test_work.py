@@ -51,6 +51,10 @@ def test_second_failure_opens_one_fresh_debugger_on_existing_tree(repo, tmp_path
     last = work.recall(Path(path))[-1]
     assert last["leaf"] == "fresh_debugger" and "session_id" not in last
     assert decisions.task_summary((repo.name, sid))["host"]["calls"] == 3
+    calls = [r["call"] for r in decisions._rows((repo.name, sid)) if r["schema_version"] == decisions.HOST_USAGE]
+    assert [c["subagent_leaf"] for c in calls] == [None, None, "fresh_debugger"]
+    assert all(c["false_done_flag"] and c["reasoning_tier"] == "T2" for c in calls)
+    assert "private retry" not in json.dumps(calls)
     assert not remote.pushes()
 
 
@@ -120,6 +124,9 @@ def test_live_leaf_attachment_keeps_the_asking_session(repo, monkeypatch, name, 
     params = {"path": path, "turn": running["turn"], "after": first[-1]["seq"]}
     rest = parse(web.get("/api/work/events", params=params).text)
     assert [e["kind"] for e in rest] == ["answered", "done", "tool"]
+    assert rest[1]["meta"]["model_profile_id"] == "claude"
+    assert rest[1]["meta"]["subagent_leaf"] == name
+    assert rest[1]["meta"]["reasoning_tier"] == ("T1" if name == "mechanical_finisher" else "T2")
     assert {(e["session_id"], e["parent_id"]) for e in first + rest} == {(owner, main.id)}
     assert run.chat is main and web.post("/api/work/answer", json=body).status_code == 409
 

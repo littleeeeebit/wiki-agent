@@ -6,6 +6,8 @@ from collections import Counter
 from html.parser import HTMLParser
 from pathlib import Path
 
+from .ui_evidence import box_attributes, box_rows, viewport
+
 
 def shared_shell(screen):
     return not screen.get("size") and screen.get("surface", "app") == "app"
@@ -119,17 +121,15 @@ def fingerprint(page, html: str) -> dict:
 
 def fingerprints(screen, view):
     """Older captures trusted the bottom-nav marker. Use the same render's boxes when unambiguous."""
-    from . import ui_actions, ui_improve
-
     result = dict(view.get("fingerprint") or {})
     for width, fp in result.items():
         shell = fp.get("shell") or {}
         shot = view.get("shots", {}).get(width)
         if shot and shell.get("has_bottom_nav") and "nav_rect" not in shell:
-            rects = [r[:4] for r in ui_actions.box_rows(Path(shot))
-                     if ui_actions.box_attributes(r).get("data-ui-shell") == "bottom-nav"]
+            rects = [r[:4] for r in box_rows(Path(shot))
+                     if box_attributes(r).get("data-ui-shell") == "bottom-nav"]
             if len(rects) == 1:
-                result[width] = dict(fp, shell=_navigation(shell, rects[0], ui_improve.viewport(screen, int(width))))
+                result[width] = dict(fp, shell=_navigation(shell, rects[0], viewport(screen, int(width))))
     return result
 
 

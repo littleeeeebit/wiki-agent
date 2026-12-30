@@ -45,7 +45,7 @@
       "cc": 21
     },
     "tool/agent/chat_antigravity.py::AntigravitySession._say_agy.drain_agy": {
-      "cc": 39
+      "cc": 38
     },
     "tool/agent/chat_busy.py::patiently": {
       "cc": 22
@@ -54,7 +54,7 @@
       "cc": 31
     },
     "tool/agent/chat_session.py::ChatSession._drain": {
-      "cc": 275
+      "cc": 270
     },
     "tool/agent/chat_session.py::ChatSession._open_thread": {
       "cc": 26
@@ -322,7 +322,7 @@
       "cc": 37
     },
     "tool/improvement.py::contract": {
-      "cc": 64
+      "cc": 52
     },
     "tool/improvement_evaluate.py::evaluate": {
       "cc": 61
@@ -516,7 +516,7 @@
       "cc": 23
     },
     "tool/main/oneshot_build.py::judged_turn": {
-      "cc": 27
+      "cc": 26
     },
     "tool/main/oneshot_build.py::tested": {
       "cc": 32
@@ -694,7 +694,7 @@
       "cc": 21
     },
     "tool/main/oneshot_review.py::held": {
-      "cc": 34
+      "cc": 26
     },
     "tool/main/oneshot_review.py::verdict_of": {
       "cc": 47
@@ -715,7 +715,7 @@
       "cc": 21
     },
     "tool/main/oneshot_screens.py::picture": {
-      "cc": 31
+      "cc": 28
     },
     "tool/main/oneshot_screens.py::preview": {
       "cc": 38
@@ -821,7 +821,7 @@
       "cc": 22
     },
     "tool/main/refactor.py::_turn": {
-      "cc": 28
+      "cc": 25
     },
     "tool/main/refactor_run.py::_binds.visit": {
       "cc": 23
@@ -936,7 +936,7 @@
       "cc": 23
     },
     "tool/main/ui_actions.py::missed": {
-      "cc": 27
+      "cc": 24
     },
     "tool/main/ui_browser.py::_serve": {
       "nesting": 6
@@ -945,10 +945,10 @@
       "cc": 63
     },
     "tool/main/ui_compose.py::_render": {
-      "cc": 34
+      "cc": 29
     },
     "tool/main/ui_consistency.py::audit": {
-      "cc": 46
+      "cc": 37
     },
     "tool/main/ui_improve.py::critique_evidence": {
       "nesting": 6
@@ -956,23 +956,14 @@
     "tool/main/ui_improve.py::detected": {
       "cc": 26
     },
-    "tool/main/ui_improve.py::taken": {
-      "cc": 21
-    },
     "tool/main/ui_mockup_studio.py::Studio.lock": {
       "cc": 21
-    },
-    "tool/main/ui_mockups.py::built.build": {
-      "cc": 25
-    },
-    "tool/main/ui_mockups.py::mockup": {
-      "cc": 31
     },
     "tool/main/ui_mockups.py::selected": {
       "cc": 24
     },
     "tool/main/ui_mockups.py::shoot_mockups.capture": {
-      "cc": 26
+      "cc": 24
     },
     "tool/main/ui_references.py::allocate_images": {
       "cc": 29
@@ -2537,12 +2528,9 @@
     "tool/main/ui_mockups.py::built -> tool/main/ui_mockup_studio.py": 1,
     "tool/main/ui_mockups.py::built -> tool/main/ui_variants.py": 1,
     "tool/main/ui_mockups.py::generated -> tool/main/ui_candidates.py": 1,
-    "tool/main/ui_mockups.py::generated -> tool/main/ui_sessions.py": 1,
-    "tool/main/ui_mockups.py::measure_reference -> tool/main/ui_browser.py": 1,
     "tool/main/ui_mockups.py::mockup -> tool/main/channels.py": 1,
     "tool/main/ui_mockups.py::mockup -> tool/main/ui_candidates.py": 1,
     "tool/main/ui_mockups.py::save_round -> tool/main/ui_candidates.py": 1,
-    "tool/main/ui_mockups.py::shoot_mockups -> tool/main/ui_browser.py": 1,
     "tool/main/ui_mockups.py::shoot_mockups -> tool/main/ui_candidates.py": 1,
     "tool/main/ui_mockups.py::write_mockups -> tool/main/ui_candidates.py": 1,
     "tool/main/ui_references.py::allocate_images -> tool/main/ui_candidates.py": 1,

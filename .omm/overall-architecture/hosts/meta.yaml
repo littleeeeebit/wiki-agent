@@ -1,6 +1,6 @@
 created: 2026-10-04T12:08:54.091Z
-updated: 2026-12-26T08:55:29.321Z
-update_count: 3
+updated: 2026-12-30T01:00:35.610Z
+update_count: 5
 last_field: diagram
 kind: nested-class
 title: hosts
@@ -21,6 +21,10 @@ prev_diagram: >
   approvals["Approval and question routing\ntool/main/work.py"]
 
   read-tools["Restricted source tools\ntool/agent/read_tools.py"]
+
+  model-profiles["Model instruction profiles\ntool/agent/model_profiles.py"]
+
+  model-profiles -->|"Active model selects overlay and profile ID"| process
 
   process -->|"Pumps deliver Claude stream JSON or Codex RPC messages"| protocol
 

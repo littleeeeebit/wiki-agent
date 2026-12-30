@@ -1656,6 +1656,10 @@ def reported(path: Path, run, spec: dict, report: dict, *, at: dict | None = Non
                   report_at=report_identity(path, run, spec) if at is None else at)
 
 
+def _claimed_pass(items):
+    return bool(items) and all(item["pass"] for item in items)
+
+
 def shortfall(items: list[dict], spec: dict) -> str:
     """Why a report is not judged, item by number, or empty: a bare "failed or missing" left everyone guessing (#310).
     Items are named missing only when every reported text matches one item and each missing text is wholly
@@ -2083,6 +2087,7 @@ def _check(path: Path, run, final: str):
         return failed(run, spec, str(exc))
     items = report["value"]
     if short := shortfall(items, spec):
+        run.false_done_flag = _claimed_pass(items)
         return failed(run, spec, short)
     cleanup = next((b.get("value") for b in blocks(final)[1] if b["name"] == "test-cleanup"), None)
     if sweep.valid(cleanup):
@@ -2099,6 +2104,7 @@ def _check(path: Path, run, final: str):
 
 
 def _check_failed(path, run, spec, reason, check):
+    run.false_done_flag = bool(check.get("code"))
     failed(run, spec, reason)
     if run.halt.is_set() or check.get("attempts") != 2:
         return None

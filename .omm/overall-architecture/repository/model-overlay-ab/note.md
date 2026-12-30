@@ -1,0 +1,1 @@
+Results remain under the git-ignored eval/model-overlays/results/ directory (guarded/ for the final suite, guarded-suite1/ for the stopped Neon High suite, and interactive/ for the invalid earlier run).

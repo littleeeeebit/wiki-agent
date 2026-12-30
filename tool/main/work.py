@@ -36,7 +36,7 @@ from workspace import checkout, remove, worktrees
 
 # One lock with the wiki query's. A project switch reads every hold and
 # changes the project under it, so a hold can never land in between.
-from . import chat_attachments, decisions, memory, omm_header, query, runtime, subagent_tiers, work_journal
+from . import chat_attachments, decisions, memory, omm_header, query, runtime, subagent_tiers, tracing, work_journal
 from .query import (NO_MODEL, _lock, checked_cell, current_repo, hold, keep, project, remember_model, resumable,
                     sse, streaming, work_model)
 
@@ -158,7 +158,7 @@ def all_provider_usage() -> dict:
 def diff_git(path: Path, *args: str, codes=(0,)) -> str:
     command = ["git", "-c", "core.quotepath=false", "-C", str(path), *args]
     expired = threading.Event()
-    preview = args[0] == "diff" and "--numstat" not in args
+    preview = args[0] == "diff" and "--numstat" not in args and "--name-only" not in args
     with tempfile.TemporaryFile() as errors, subprocess.Popen(
             command, stdout=subprocess.PIPE, stderr=errors, text=True,
             encoding="utf-8", errors="replace", **background_options()) as proc:
@@ -780,6 +780,7 @@ class Run:
         self.wake = threading.Condition()
         self.diff_base: str | None = None
         self.report_at: dict | None = None
+        self.false_done_flag = False
         self.routed = False
         self.shadow: threading.Thread | None = None
         self.journal: work_journal.Journal | None = None
@@ -822,6 +823,7 @@ class LeafRun(Run):
         # The feed and reconnecting screens can see the turn before its thread opens the child.
         self.parent_id, self.session_id = parent.chat.id, uuid.uuid4().hex
         self.path, self.leaf, self.system, self.write = path, name, system, write
+        self.leaf_model = getattr(parent.chat, "intended_model", None) or parent.chat.model
         self.halt = parent.halt
         self.routed = True
 
@@ -833,7 +835,7 @@ class LeafRun(Run):
 
     def _open(self, leaf):
         main = self.chat
-        role = {"model": getattr(main, "intended_model", None) or main.model,
+        role = {"model": self.leaf_model,
                 "effort": getattr(main, "intended_effort", main.effort)}
         options = {"env": main._spec_env} if getattr(main, "_spec_env", None) else {}
         effort = subagent_tiers.effort(leaf, role, query.channels.known_efforts)
@@ -854,6 +856,7 @@ class LeafRun(Run):
             try:
                 yield from events
             finally:
+                self.leaf_model = child.model
                 self.chat = main
 
 
@@ -961,14 +964,45 @@ def _prepare_mid_session(specs_mod, path: Path, run: Run, text: str) -> str:
     return decisions.mid_session_context(spec, repo, run, text)
 
 
-def _record_turn_usage(specs_mod, path: Path, run: Run, meta: dict, provider: str, failed: str,
-                       replay: str | None) -> None:
-    if replay is not None or specs_mod is None:
-        return
+def _error_usage(meta):
+    keep = {"ms", "model", "actual_model", "tokens", "cost_usd", "unsent", "usage_unknown"}
+    return {k: v for k, v in meta.items() if k in keep} | {
+        k: v for k, v in tracing.turn_fields(meta).items() if k in meta}
+
+
+def _finish_usage(path, run, meta, specs_mod, failed, sent):
+    if not sent:
+        return _recorded_meta(meta, run, failed)
+    provider = deepseek.provider(run.leaf_model) if isinstance(run, LeafRun) else deepseek.of(run.chat)
+    if isinstance(run, LeafRun):
+        meta.setdefault("model", run.leaf_model)
+        meta["subagent_leaf"] = run.leaf
+    else:
+        meta.setdefault("model", getattr(run.chat, "model", None))
+    meta["false_done_flag"] = run.false_done_flag
+    meta.update(tracing.turn_fields(meta, provider))
+    recorded = _recorded_meta(meta, run, failed)
     try:
-        decisions.record_turn_usage(specs_mod.owner(path), run, meta, provider, failed)
-    except Exception as exc:  # noqa: BLE001 — telemetry never blocks turn teardown or handoff
-        errorlog.record("turn-usage", exc, turn=run.turn, path=str(path))
+        spec = specs_mod.owner(path) if specs_mod else None
+        scope = (spec or {}).get("refactor") or {}
+        if scope.get("files") and run.diff_base:
+            recorded["out_of_scope_churn"] = _churn(path, scope, run.diff_base)
+        decisions.record_turn_usage(spec, run, meta | recorded, provider, failed)
+    except Exception as exc:  # Telemetry must never block publication.
+        errorlog.record("turn-usage", type(exc).__name__, turn=run.turn)
+    return recorded
+
+
+def _churn(path, scope, base):
+    # The grounding inventory is evidence, not an edit allowlist. Only measure a declared scope.
+    allowed = [*scope["files"], *(scope.get("detail") or {}).get("creates", [])]
+    try:
+        changed = diff_git(path, "diff", "--no-ext-diff", "--no-renames", "--name-only", "-z", base, "--")
+        added = diff_git(path, "ls-files", "--others", "--exclude-standard", "-z")
+    except (OSError, RuntimeError, subprocess.TimeoutExpired):
+        return None
+    return sum(not any(f == p or f.startswith(p.rstrip("/") + "/") for p in allowed)
+               for f in set((changed + added).split("\0")) if f)
 
 
 def _recorded_meta(meta: dict, run: Run, failed: str) -> dict:
@@ -1042,6 +1076,7 @@ def run_turn(path: Path, run: Run, text: str, release, decide: bool = False, rep
     to the CLI; `text` is the server's line this turn shows and keeps."""
 
     chat, final, failed, meta, then, specs = run.chat, "", "", {}, None, None
+    started_host = False
     hide = getattr(chat, "hide", None) or {}   # a oneshot's secrets: shown and kept as `[N1]`, checked as given
     veil = Veil(hide)
     try:
@@ -1066,6 +1101,7 @@ def run_turn(path: Path, run: Run, text: str, release, decide: bool = False, rep
         else:
             text = _prepare_mid_session(specs, path, run, text)
         text = _outgoing_text(chat, path, text, events, decide, leaf=isinstance(run, LeafRun))
+        started_host = events is None
         for ev in run.reply(text) if events is None else events:
             if ev.kind == "compaction" and ev.meta.get("phase") == "completed":
                 restate(path, run)
@@ -1077,6 +1113,7 @@ def run_turn(path: Path, run: Run, text: str, release, decide: bool = False, rep
                 if meta.pop("error", False):
                     failed = final or "완료된 답이 없다"
             elif ev.kind == "error":
+                meta = _error_usage(ev.meta)
                 failed = ev.text = "사람이 멈춤" if run.halt.is_set() else ev.text
             key = ("delta",) if ev.kind == "delta" else ("tool", item) if (item := output_of(ev.kind, ev.meta)) else None
             for kind, held, m in veil.rest() if ev.kind in ("done", "error") else ():   # the texts ended: held tails first
@@ -1099,9 +1136,8 @@ def run_turn(path: Path, run: Run, text: str, release, decide: bool = False, rep
         run.put({"kind": "error", "text": failed, "meta": {}, "session_id": chat.id, "parent_id": None})
     finally:
         try:
-            recorded = _recorded_meta(meta, run, failed)
+            recorded = _finish_usage(path, run, meta, specs, failed, started_host)
             _record_answer(path, run, final, failed, veil, recorded)
-            _record_turn_usage(specs, path, run, meta | recorded, deepseek.of(chat), failed, replay)
             _refused(path, run, failed, chat)
         except Exception as exc:
             # Transcript publication is not the execution boundary. A lost

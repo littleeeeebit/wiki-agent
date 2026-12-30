@@ -629,6 +629,8 @@ def test_workflow_runs_only_requested_candidates_and_refuses_private_jobs():
     assert set(workflow["on"]) == {"workflow_dispatch", "pull_request"}
     assert "!github.event.repository.private" in workflow["jobs"]["identity"]["if"]
     assert workflow["concurrency"]["cancel-in-progress"] == "true"
+    for job in workflow["jobs"].values():
+        assert job["steps"][0]["with"]["fetch-depth"] == "0"
     for name in ("python", "web"):
         assert workflow["jobs"][name]["needs"] == "identity"
         assert "self-hosted" not in workflow["jobs"][name]["runs-on"]

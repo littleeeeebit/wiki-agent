@@ -73,6 +73,7 @@ class Hub:
 
     def __init__(self, origin: Path, scratch: Path):
         self.origin, self.scratch, self.real = origin, scratch, specs.sh
+        self.verify_run = specs.verify.run
         self.common = origin.parent / "proj/.git"
         self.polls = {}
         self.prs: dict[int, dict] = {}
@@ -152,6 +153,10 @@ class Hub:
                     return key, tracking.read_bytes()
                 case ["git", "merge-base", "origin/main", oid] if re.fullmatch("[0-9a-f]{40}", oid):
                     return key, tracking.read_bytes()
+                case ["git", "merge-tree", "--write-tree", head, base] if (
+                        re.fullmatch("[0-9a-f]{40}", head) and re.fullmatch("[0-9a-f]{40}", base)):
+                    # A successful preview already wrote its tree in this disposable repository.
+                    return key, (self.common / "config").read_bytes()
                 case ["git", "-c", "core.quotepath=off", "diff", "--name-only", "--no-renames", a, b] if (
                         re.fullmatch("[0-9a-f]{40}", a) and re.fullmatch("[0-9a-f]{40}", b)):
                     return key
@@ -173,6 +178,18 @@ class Hub:
             if after and (after == key or args[1] == "fetch"):
                 self.polls[after] = result
         return result
+
+    def verification_git(self, args, repo):
+        """Share the fixture's successful polls with verification's separate Git runner."""
+        if args[:3] == ["git", "fetch", "--quiet"]:
+            poll = ["git", "fetch", *args[3:]]
+        elif args == ["git", "rev-parse", "HEAD"]:
+            poll = args
+        else:
+            return self.verify_run(args, repo)
+        if previous := self.polls.get(self.poll_key(poll, repo)):
+            return previous.stdout.strip()
+        return self.verify_run(args, repo)
 
     def __call__(self, args, cwd, timeout=60):
         self.calls.append(args)
@@ -320,7 +337,8 @@ def world(tmp_path, template):
     with patch.object(chat_channels, "repo_for", side_effect=lambda name: repo if name == "proj" else None), \
          patch.object(chat, "_project", "proj"), patch.object(work, "ChatSession", Worker), \
          patch.object(loop, "ChatSession", Reviewer), patch.object(loop, "review_model", lambda: "codex:test"), \
-         patch.object(specs, "sh", hub), patch.object(loop, "REVIEW", tmp_path / "review"), \
+         patch.object(specs, "sh", hub), patch.object(specs.verify, "run", hub.verification_git), \
+         patch.object(loop, "REVIEW", tmp_path / "review"), \
          patch.object(loop, "_cells", {}), patch.object(loop, "_loops", {}), patch.object(loop, "_review_runs", {}), \
          patch.object(loop, "_seated", 0):
         loop.store(auto_merge=False)  # Legacy round tests inspect the manual merge boundary.
@@ -357,6 +375,7 @@ def test_git_polls_reuse_only_unchanged_fixture_refs(world):
     tracking = ["git", "rev-parse", "origin/main"]
     base = ["git", "merge-base", "origin/main"]
     fetch = ["git", "fetch", "origin", "+refs/heads/main:refs/remotes/origin/main"]
+    quiet = ["git", "fetch", "--quiet", *fetch[2:]]
     initial = git(path, "rev-parse", "HEAD")
     diff = ["git", "-c", "core.quotepath=off", "diff", "--name-only", "--no-renames", initial]
     with patch.object(world.hub, "real", wraps=world.hub.real) as run:
@@ -364,6 +383,10 @@ def test_git_polls_reuse_only_unchanged_fixture_refs(world):
             specs.sh(fetch, path).check_returncode()
             assert specs.sh(head, path).stdout.strip() == initial
         assert run.call_count == 2
+        with patch.object(world.hub, "verify_run", wraps=world.hub.verify_run) as verify:
+            assert specs.verify.run(head, path) == initial
+            assert specs.verify.run(quiet, path) == ""
+            verify.assert_not_called()
         for rev in (initial, "HEAD"):
             assert specs.sh(tracking, path).stdout.strip() == initial
             unchanged = specs.sh([*diff, rev], path)
@@ -371,12 +394,16 @@ def test_git_polls_reuse_only_unchanged_fixture_refs(world):
             assert unchanged.stdout == ""
         assert run.call_count == 4
         local = commit(path, "local.txt")
+        assert specs.verify.run(head, path) == local
         assert specs.sh(head, path).stdout.strip() == local
         for rev in ("HEAD", local):
             assert specs.sh([*base, rev], path).stdout.strip() == initial
             assert specs.sh([*diff, rev], path).stdout.strip() == "local.txt"
         assert run.call_count == 7
         git(path, "push", "-q", "origin", "HEAD:main")
+        with patch.object(world.hub, "verify_run", wraps=world.hub.verify_run) as verify:
+            specs.verify.run(quiet, path)
+            verify.assert_called_once_with(quiet, path)
         git(path, "update-ref", "refs/remotes/origin/main", initial)
         specs.sh(fetch, path).check_returncode()
         for rev in (local, "HEAD"):
@@ -386,6 +413,20 @@ def test_git_polls_reuse_only_unchanged_fixture_refs(world):
         assert run.call_count == 10
         (path / "a.txt").write_text("changed", encoding="utf-8")
         assert set(specs.sh(diff, path).stdout.splitlines()) == {"a.txt", "local.txt"}
+
+        run.reset_mock()
+        preview = ["git", "merge-tree", "--write-tree"]
+        first = specs.sh([*preview, initial, initial], path)
+        first.check_returncode()
+        assert specs.sh([*preview, initial, initial], path).stdout == first.stdout and run.call_count == 1
+        for pair in ((local, initial), (initial, local)):
+            changed = specs.sh([*preview, *pair], path)
+            changed.check_returncode()
+            assert changed.stdout != first.stdout
+        assert run.call_count == 3
+        for _ in range(2):
+            assert specs.sh([*preview, local, "0" * 40], path).returncode
+        assert run.call_count == 5
 
 
 def pr_spec(w, name: str, n: int, file: str = "", **extra) -> dict:

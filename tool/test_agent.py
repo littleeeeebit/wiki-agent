@@ -628,6 +628,8 @@ def test_cloud_verification_enables_execution_and_files_without_unrestricted_acc
     assert "Bash" in chat.tools and "Write" in chat.tools and "Edit" in chat.tools
     for feature in ("shell_tool", "unified_exec"):
         assert command[command.index(feature) - 1] == "--enable"
+    assert ('windows.sandbox="unelevated"' in command) == (os.name == "nt")
+    assert not any(arg.startswith("sandbox_workspace_write.exclude_") for arg in command)
     assert chat._env["WIKI_VERIFICATION_ARTIFACTS"] == str(artifacts.resolve())
     assert chat._env["TEMP"] == str(artifacts.resolve() / "tmp")
     assert (artifacts / "tmp").is_dir()

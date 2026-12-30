@@ -21,8 +21,8 @@ import time
 from pathlib import Path, PurePosixPath
 
 from common import retry_permission
-from common.process import background_options, resumed
 from common.paths import RAW
+from common.process import background_options, resumed
 
 HUB = Path(__file__).resolve().parents[1]
 STORE = RAW / "improvement"
@@ -256,9 +256,17 @@ def contract(config: dict, source: Path) -> dict:
         raise Refused("leakage_patterns must be a list")
     for pattern in patterns:
         re.compile(pattern)
+    commands, files = _freeze_commands(config, source, ("propose", "critic", "evaluate"))
+    if config.get("profile") == "cli":
+        cli_commands(config, commands, files)
+    return {**config, "commands": commands, "protected": protected, "files": files,
+            "supervisor": file_hash(Path(__file__)), "environment_hash": digest(dict(os.environ))}
+
+
+def _freeze_commands(config, source, stages):
     files = {str(source.resolve()): file_hash(source)}
     commands = {}
-    for stage in ("propose", "critic", "evaluate"):
+    for stage in stages:
         argv = config.get("commands", {}).get(stage)
         if not isinstance(argv, list) or not argv or any(not isinstance(a, str) or not a for a in argv):
             raise Refused(f"{stage} must be an argv array, never a shell string")
@@ -274,16 +282,13 @@ def contract(config: dict, source: Path) -> dict:
                 files[arg] = file_hash(path)
             normalized.append(arg)
         commands[stage] = normalized
-    if config.get("profile") == "cli":
-        cli_commands(config, commands, files)
     declared = config.get("controller_files")
     if not isinstance(declared, list) or not declared:
         raise Refused("Declare evaluator dependencies and immutable task snapshots in controller_files")
     for name in declared:
         path = (source.parent / name).resolve()
         files[str(path)] = file_hash(path)
-    return {**config, "commands": commands, "protected": protected, "files": files,
-            "supervisor": file_hash(Path(__file__)), "environment_hash": digest(dict(os.environ))}
+    return commands, files
 
 
 def score(result: dict, ids: list[str], trials: int, guards: list[str]) -> dict:
@@ -837,7 +842,7 @@ def summary(state: dict) -> dict:
     incumbent = state.get("incumbent") or {}
     evaluation = incumbent.get("evaluation") or {}
     return {"scope": state["scope"], "repo_key": state["repo_key"], "name": state["name"],
-            "rounds": len(state["rounds"]), "round_limit": state["contract"]["rounds"],
+            "rounds": len(state["rounds"]), "round_limit": state["contract"].get("rounds", 0),
             "commit": incumbent.get("commit"), "score": evaluation.get("score"), "cost": evaluation.get("cost"),
             "spent": state["spent"], "limits": state["contract"]["limits"], "stopped": state.get("stopped"),
             "active": state.get("active"), "held_out": (state.get("held_out") or {}).get("phase"),

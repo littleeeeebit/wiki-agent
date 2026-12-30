@@ -1,4 +1,6 @@
-Batch independent reads. Make the smallest diff that satisfies the task.
-Run the required checks and stop verifying once they answer the question.
-Repeat a check only after a relevant change or a concrete failure.
-When work can proceed, follow progress commentary with action in the same turn.
+Take the simplest valid interpretation covering the requested behavior.
+Batch independent reads. Set a scope budget before editing. Touch only the
+necessary paths and keep the diff local. Add no unrequested abstractions.
+Inspect existing evidence first. Map each gap to one targeted check.
+Run each check once and reuse the result across requirements. Repeat only
+after a relevant edit or a concrete failure. Stop when all gaps are covered.
