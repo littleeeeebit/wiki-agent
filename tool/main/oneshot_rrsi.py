@@ -252,9 +252,18 @@ def _resolved_invariants(o: dict, active_areas: set[str], forbidden_heads: set[s
     return out
 
 
+def _split_forbidden(state):
+    pins, other = [], []
+    for item in state.get("forbidden_paths") or ():
+        if isinstance(item, dict):
+            target = pins if item.get("reason") == "superseded_fixture_pin" else other
+            target.append(dict(item))
+    return pins, other
+
+
 def _persist_forbidden(state: dict, rejected_trial: dict, rulings: dict | None = None) -> list[dict]:
     """Persist dead-end patterns across cycles so pruned paths never sneak back in on a new scope."""
-    existing = [dict(x) for x in (state.get("forbidden_paths") or ()) if isinstance(x, dict)]
+    pins, existing = _split_forbidden(state)
     by_sig: dict[tuple[str, str, str], dict] = {}
     order: list[tuple[str, str, str]] = []
     for item in existing:
@@ -320,7 +329,19 @@ def _persist_forbidden(state: dict, rejected_trial: dict, rulings: dict | None =
         item = by_sig[sig]
         if item.get("reason") in ("superseded_by_arbiter", "metric_regression") or int(item.get("count") or 0) >= 2 or item.get("patch_sigs"):
             kept.append(item)
-    return kept[-12:]
+    return kept[-12:] + pins
+
+
+def record_superseded_pin(o, targets, before_summary, failure_reason, artifact_digests):
+    """Carry failed fixture identities across measurement and contract revisions."""
+    state = o.get("rrsi") or {}
+    paths = list(state.get("forbidden_paths") or [])
+    for name in targets:
+        digests = artifact_digests.get(name, []) if isinstance(artifact_digests, dict) else artifact_digests
+        paths.append({"reason": "superseded_fixture_pin", "area": name, "artifact_digests": list(digests),
+                      "tried": before_summary[:400], "failed_because": failure_reason[:140],
+                      "rule": "NEVER re-pin or re-select this failed artifact/fixture"})
+    return {**state, "forbidden_paths": paths}
 
 
 def _forbidden_paths_block(o: dict, pruned_current: list[dict], exclude_heads: set[str] | None = None) -> list[dict]:
@@ -375,12 +396,9 @@ def _forbidden_paths_block(o: dict, pruned_current: list[dict], exclude_heads: s
             "id": f"F{len(out) + 1}",
             "reason": item.get("reason") or "persisted_dead_end",
             "count": int(item.get("count") or 1),
-            **({"file": item["file"]} if item.get("file") else {}),
-            **({"area": item["area"]} if item.get("area") else {}),
             "rejected_heads": heads[-3:],
-            **({"tried": item["tried"]} if item.get("tried") else {}),
-            **({"failed_because": item["failed_because"]} if item.get("failed_because") else {}),
-            "rule": "NEVER repeat this dead-end path",
+            **{k: item[k] for k in ("file", "area", "tried", "failed_because", "artifact_digests") if item.get(k)},
+            "rule": item.get("rule") or "NEVER repeat this dead-end path",
         })
         if len(out) >= 6:
             break
@@ -580,6 +598,7 @@ def telemetry(o: dict, stage: str = "build") -> dict:
         "scope": key,
         "all_trials": len(all_hist),
         "scope_trials": len(scoped),
+        "co_evolution_budget": o.get("co_evolution_budget", {}),
         "activated_trials": activated,
         "active_pruned": [{k: v for k, v in p.items() if k != "patch_sigs"} for p in pruned],
         "resolved_invariants": resolved_inv,

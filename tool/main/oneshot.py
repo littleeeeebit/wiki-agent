@@ -70,7 +70,7 @@ ROLES: dict = {}   # a role whose model is not `next`'s, as its module registers
 GROUPS = {"intake": "spec", "profile": "spec", "spec": "spec", "design": "spec", "split": "spec", "frontend": "spec",
           "triage": "spec",
           "build": "build", "review": "review", "critic": "critic", "research": "research",
-          "watch": "evaluator", "arbiter": "evaluator"}
+          "watch": "evaluator", "arbiter": "evaluator", "proposal_arbiter": "evaluator"}
 ROLES["watch"] = lambda: {"model": "gemini:gemini-4-hydrogen", "effort": "medium"}
 ASTRA = "codex:gpt-6.3-astra"
 

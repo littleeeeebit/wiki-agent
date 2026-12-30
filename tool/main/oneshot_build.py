@@ -45,6 +45,7 @@ from . import (connect, oneshot, oneshot_android, oneshot_calls, oneshot_escalat
                oneshot_worktree_env as provision, runtime, specs, work)
 from . import oneshot_measure_plan as measure_plan
 from . import oneshot_convergence as convergence, oneshot_harness, oneshot_measure_scope
+from . import oneshot_repin_critic as repin_critic
 from . import oneshot_critic, oneshot_preflight
 from .oneshot_evidence_files import plain
 from .oneshot_measurement_evidence import measured, missing_evidence, zero_diff, zero_diff_fix_skips_measure
@@ -1875,9 +1876,11 @@ def _run_stage_check(path, run, spec, stage, final, hide, why, check):
     if not why:
         fidelity.check(spec, final)
         exclusions.verify(path, spec)
-        if stage in ("tests", "build"):
+        if stage == "build" or (stage == "tests" and not spec["oneshot"].get("fixture_from")):
             provision.requested(path, spec["oneshot"])
         why = check(path, run, spec, final)
+        if getattr(run, "repin_blocked", False):
+            return why, lambda: None
         if following := failed_check_fix(spec, stage, why, hide):
             return why, following
     return why, None
@@ -1914,6 +1917,13 @@ def _retry_counts(was, run, stage, why, now, is_again, is_protocol):
     return count
 
 
+def _repair_retry(o, stage):
+    tried = bool(o.get("attempts") or o.get("review_prep"))
+    if stage == "tests":
+        return tried or bool(o.get("fake_fix"))
+    return stage == "build" and (tried or o.get("fix") in ("measure", "review", "plan", "moved", "full_gate"))
+
+
 def _refuse_and_retry(repo: str, run, spec: dict, stage: str, why, stop: str, now, hide, sent):
     specs.note(run, why)
     run.stop_detail = why   # a count or stop that cannot be saved: the turn's end stops the run with it
@@ -1936,7 +1946,7 @@ def _refuse_and_retry(repo: str, run, spec: dict, stage: str, why, stop: str, no
     if run.halt.is_set():
         store.stop(stop_reason, why)
         return None
-    if stage in ("tests", "build") and convergence.exhausted({**was, **count}):
+    if _repair_retry(was, stage) and convergence.exhausted({**was, **count}):
         store.put(working=None, stopped=convergence.escalation({**was, **count}, why))
         return None
     if attempts >= MAX_ATTEMPTS:   # protocol refusals stop cleanly; product failures escalate to research
@@ -2093,20 +2103,61 @@ def checkpoint_sheets(path, o):
     return {f for f in oneshot_spec.design_files(o) if f.endswith(".md")} - set(changed(path, rescue["from_head"]))
 
 
+def review_secret(run, text):
+    hide = oneshot_critic.hidden(run)
+    return bool(hide and (oneshot_needs.held_in(text, hide) or any(s and s in text for s in hide)))
+
+
+def pin_digests(path, o):
+    """Use the committed contract, never a proposed manifest, as the source of failed hashes."""
+    result = {}
+    if not (base := o.get("tests_head")):
+        return result
+    old = specs.sh(["git", "show", f"{base}:setup-manifest.json"], path)
+    if old.returncode:
+        return result
+    for row in json.loads(old.stdout).get("oneshot", []):
+        if "model" in row:
+            digest = oneshot_runtime.model_parts(row["model"])[-1]
+            for tid in row["tests"]:
+                result.setdefault(tid, []).append(digest)
+    return result
+
+
+def rejected_pin(o, value, why, digests):
+    changes = value.get("changes") or []
+    return rrsi.record_superseded_pin(o, [c["id"] for c in changes],
+                                      " / ".join(c["before"] for c in changes), why or value["reason"], digests)
+
+
+REALIZATION_MANIFEST_NAMES = repin_critic.REALIZATION_MANIFEST_NAMES
+
+
+def _fixture_names(path, o, moved):
+    prior = o.get("fixture_work") or {}
+    allowed = [p for p in o["contract"] if ".wiki" not in Path(p.casefold()).parts]
+    if o.get("revision") and (repair := o.get("fake_fix")):
+        allowed = [p for p in allowed if p in repair["target_files"] and p not in (o.get("runner_config") or [])]
+    else:
+        allowed.extend(p for p in repin_critic.manifests(moved) if p not in prior)
+    now = fixture_work(path, moved, allowed)
+    extras = sorted({n for n, _ in prior.items() ^ now.items()})
+    return [n for n in moved if n in allowed], extras
+
+
 def fixture_runner(path: Path, spec: dict, o: dict, base: str, moved: list) -> tuple:
     """A fixture correction's pinned names and runner, or `(None, why)` when it touches anything else."""
 
     if why := _check_ancestor(path, base, "픽스처 교정을 시작한 커밋과 현재 후보가 이어지지 않습니다"):
         return None, why
-    prior = o.get("fixture_work") or {}
-    allowed = o["contract"]
-    if o.get("revision") and (repair := o.get("fake_fix")):
-        allowed = [p for p in allowed if p in repair["target_files"] and p not in (o.get("runner_config") or [])]
-    now = fixture_work(path, moved, allowed)
-    extras = sorted({n for n, _ in prior.items() ^ now.items()})
-    names = [n for n in moved if n in allowed]
+    names, extras = _fixture_names(path, o, moved)
     if extras or not names:
         return None, "승인된 기존 고정 파일에서 픽스처만 교정해야 합니다 — " + (", ".join(extras) or "변경 없음")
+    realization = repin_critic.manifests(names)
+    if realization:
+        repin_critic.validate_inputs(path, spec, realization, exclusions.verify, provision)
+    else:
+        provision.requested(path, o)
     config = o.get("runner_config") or []
     return names, {"command": o["runner"], "review_command": o.get("review_runner") or "",
                    "after_measure_runner": o.get("after_measure_runner") or o.get("case_runner") or "",
@@ -2213,6 +2264,7 @@ def _save_tested_contract(spec: dict, o: dict, runner: dict, gate: str, tests_he
                        # the record is version 2's now, whatever version the run started at
                        oneshot={"version": max(o.get("version", 1), 2), "stage": next_stage,
                                 "retell_to": None, "fixture_from": None, "fixture_work": None, "tests_head": tests_head,
+                                "auto_repin_context": None,
                                 "contract": runner["contract"] + runner["config"], "runner_config": runner["config"],
                                 "runner": runner["command"], "runner_root": runner["root"], "gate": gate, "cases": pins,
                                 "after_measure_runner": runner.get("after_measure_runner") or "", "case_runner": None,
@@ -2433,6 +2485,48 @@ def _check_upgrade(path, o, runner, gate, moved):
             raise ProtocolRefusal("기존 소스 파일을 새 리뷰 실행 설정으로 바꿀 수 없습니다")
 
 
+def _tested_runner(path, run, spec, runner, base, moved, fixture_from, manifests):
+    o = spec["oneshot"]
+    if o.get("revision"):
+        run.trial_head = head(path)
+        if not o.get("review_prep"):
+            _inherit_revision_contract(path, o, moved, runner)
+    check_assignment(spec, runner)
+    if o.get("revision"):
+        _revision_edits(path, o, [n for n in moved if n not in manifests], runner, base)
+    gate = o["gate"] if fixture_from else " && ".join([runner["command"].replace("{report}", REPORT), *runner["after"]])
+    _check_upgrade(path, o, runner, gate, moved)
+    return gate
+
+
+def _undeclared_test(path, spec, runner, moved, manifests):
+    o = spec["oneshot"]
+    # Pinned by class and name, by file only when named: a planned test outside them could be weakened unseen.
+    tests = [t["test_name"].lower() for t in planned(spec)]
+    mentions = lambda f: (path / f).is_file() and any(   # noqa: E731
+        t in (path / f).read_bytes().decode("utf-8", "ignore").lower() for t in tests)
+    declared_files = set(runner["contract"] + runner["config"]) | checkpoint_sheets(path, o) | set(manifests)
+    if loose := [f for f in moved if f not in declared_files and mentions(f)]:
+        return "계획 테스트 이름이 든 파일은 `contract` 에 적는다 — " + ", ".join(loose[:10])
+    return ""
+
+
+def _audit_repin(path, run, spec, base, names, manifests, stuck):
+    o = spec["oneshot"]
+    allowed = set(o.get("contract") or []) | set(manifests)
+    why, blocked = repin_critic.check_repin(path, run, spec, base, names, allowed, specs.sh, oneshot_critic)
+    if not why:
+        return ""
+    ctx = o.get("auto_repin_context") or {}
+    if blocked:
+        run.repin_blocked = True
+        stuck.repin_blocked(spec, why)
+    elif ctx.get("auto_approved"):
+        oneshot_spec.saved(spec["repo"], oneshot={"auto_repin_context": {
+            **ctx, "repin_rejects": ctx.get("repin_rejects", 0) + 1}})
+    return why
+
+
 def tested(path: Path, run, spec: dict, final: str = "") -> str:
     """The turn names its test command and files, and every planned test fails in that command's JUnit report
     because the application is not there yet: then the server writes the command into the adapter as the gate,
@@ -2458,25 +2552,14 @@ def tested(path: Path, run, spec: dict, final: str = "") -> str:
     else:
         runner = declared(path, final, shape(o), tools(o), allow_empty_contract=not planned(spec),
                           frozen=o.get("review_prep"))
-    if o.get("revision"):
-        run.trial_head = head(path)
-        if not o.get("review_prep"):
-            _inherit_revision_contract(path, o, moved, runner)
-    check_assignment(spec, runner)
-    if o.get("revision"):
-        _revision_edits(path, o, moved, runner, base)
-    gate = o["gate"] if fixture_from else " && ".join([runner["command"].replace("{report}", REPORT), *runner["after"]])
-    _check_upgrade(path, o, runner, gate, moved)
+    audit = bool(fixture_from or o.get("auto_repin_context"))
+    manifests = repin_critic.manifests(names) if audit else []
+    gate = _tested_runner(path, run, spec, runner, base, moved, fixture_from, manifests)
     again = repin or _restored_premerged_base(path, spec, anchor, moved, runner)
-    if repin:   # only the contract is committed here: the build's own changes stay for the build turn after
+    if repin and not audit:
         names = [n for n in names if n in runner["contract"] + runner["config"]]
-    # Pinned by class and name, by file only when named: a planned test outside them could be weakened unseen.
-    tests = [t["test_name"].lower() for t in planned(spec)]
-    mentions = lambda f: (path / f).is_file() and any(   # noqa: E731
-        t in (path / f).read_bytes().decode("utf-8", "ignore").lower() for t in tests)
-    declared_files = set(runner["contract"] + runner["config"]) | checkpoint_sheets(path, o)
-    if loose := [f for f in moved if f not in declared_files and mentions(f)]:
-        return "계획 테스트 이름이 든 파일은 `contract` 에 적는다 — " + ", ".join(loose[:10])
+    if why := _undeclared_test(path, spec, runner, moved, manifests):
+        return why
     before = (snapshot(path, moved), run.trial_head if o.get("revision") else head(path), moved)
     run.trial_head = before[1]
     pins, why = _test_reports(path, run, spec, runner, again, moved=() if fixture_from else moved, base=base)
@@ -2488,6 +2571,8 @@ def tested(path: Path, run, spec: dict, final: str = "") -> str:
         return "계획 테스트 사례가 `contract` 에 없는 파일에서 나왔다 — " + ", ".join(outside[:10])
     if (fixture_from or o.get("review_upgrade")) and set(pins) != {tuple(c) for c in o["cases"]}:
         return "픽스처 교정 뒤 고정 검사 목록이 달라졌습니다" if fixture_from else "리뷰 검사 추가 뒤 고정 검사 목록이 달라졌습니다"
+    if audit and (why := _audit_repin(path, run, spec, base, names, manifests, oneshot_stuck)):
+        return why
     if (snapshot(path, moved), head(path), _real_changed(path, base)) != before:
         return "계획 테스트를 돌리는 동안 작업트리가 바뀌었다"
     adapter = path / ".wiki" / "adapter.toml"

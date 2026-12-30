@@ -46,6 +46,10 @@ def classify(model: str, effort: str = "") -> str:
     return "standard"
 
 
+def provider_of(model: str) -> str:
+    return model.partition(":")[0] if model.startswith(("codex:", "agy:", "gemini:")) else "claude"
+
+
 def role_model(o: dict, role: str = "build") -> tuple[str, str]:
     """Read `(model, effort)` configured for `role` (`build`, `review`, `spec`, etc.)."""
     models = (o.get("models") or {}) if isinstance(o, dict) else {}

@@ -65,6 +65,17 @@ def answers(t: dict):
         yield context, t.get("text") or ""
 
 
+def _pending_words(o):
+    for t in o.get("tell_pending") or []:
+        if t.get("auto_approved"):
+            continue
+        for question, answer in answers(t):
+            if YES.search(answer):
+                yield question
+            yield answer
+        yield t.get("text") or ""
+
+
 def words(o: dict):
     yield o.get("sentence") or ""
     for t in o.get("talk") or []:
@@ -72,15 +83,10 @@ def words(o: dict):
             yield t["text"]
     changes = [*(o.get("told") or []), *(o.get("retold") or [])]
     for t in sorted(changes, key=lambda item: item.get("ts", 0)):
-        if t.get("scope") != "maintenance":
+        if t.get("scope") != "maintenance" and not t.get("auto_approved"):
             yield t.get("text") or ""
             yield from (w for w in t.get("words") or [] if isinstance(w, str))
-    for t in o.get("tell_pending") or []:
-        for question, answer in answers(t):
-            if YES.search(answer):
-                yield question
-            yield answer
-        yield t.get("text") or ""
+    yield from _pending_words(o)
     for rid, comment in (o.get("edit_comments") or {}).items():
         yield f"{rid} {comment}"
 
@@ -313,6 +319,8 @@ def _diff_item(old: dict, r: dict, removed: bool, downgraded: bool, changed: boo
 
 
 def authorized(o: dict, r: dict, removal: bool, addition: bool) -> bool:
+    if any(w.get("auto_approved") for w in o.get("tell_pending") or []):
+        return False
     if r["id"] in (o.get("rejected_req_edits") or ()):
         return False
     if r["id"] in (o.get("confirmed_req_edits") or ()):

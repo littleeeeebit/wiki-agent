@@ -1176,6 +1176,8 @@ def _project_run(record: dict) -> dict:
             o[key] = [_project_lane(lane) for lane in o[key]]
     o.pop("measures", None)
     o.pop("told", None)
+    o.pop("auto_repin_context", None)
+    o.pop("proposal_card", None)
     if isinstance(turn := o.get("inflight"), dict) and "seen" in turn:
         o["inflight"] = {k: v for k, v in turn.items() if k != "seen"}
     return o

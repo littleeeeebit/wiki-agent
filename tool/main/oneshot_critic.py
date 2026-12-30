@@ -102,8 +102,7 @@ def _critic_target(o: dict) -> tuple[str, str]:
     if model := os.environ.get("ONESHOT_CRITIC_MODEL", "").strip():
         return model, os.environ.get("ONESHOT_CRITIC_EFFORT", "low")
 
-    def provider(model):
-        return model.partition(":")[0] if model.startswith(("codex:", "agy:")) else "claude"
+    provider = oneshot_harness.provider_of
 
     builder, _ = oneshot_harness.role_model(o)
     target = builder
@@ -114,6 +113,8 @@ def _critic_target(o: dict) -> tuple[str, str]:
             break
     if target.startswith("agy:"):
         # Antigravity selects an exact account model ID and offers no separate effort setting.
+        return target, ""
+    if target.startswith("gemini:"):
         return target, ""
     if target.startswith("codex:"):
         return target, "low"

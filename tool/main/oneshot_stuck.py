@@ -21,6 +21,8 @@ from pydantic import BaseModel
 from . import oneshot, oneshot_build, oneshot_contract, oneshot_preflight, oneshot_proposal_edit, oneshot_spec, oneshot_tell, work
 from . import oneshot_convergence as convergence, oneshot_exclusions as exclusions
 
+from . import oneshot_proposal_arbiter as arbiter, oneshot_slice
+
 router = APIRouter()
 
 # The proposal is the server's own composition, not the owner's typing: a longer bound than `MAX_TELL`, still one
@@ -65,6 +67,63 @@ def word(spec: dict, value: dict) -> str:
         f"이유: {str(value.get('reason') or '').strip()}",
         "고칠 것:\n" + "\n".join(f"- {x}" for x in done) if done else "",
         "하지 않을 것:\n" + "\n".join(f"- {x}" for x in out) if out else "") if part)
+
+
+def repin_blocked(spec, why):
+    oneshot_spec.store(spec["repo"]).stop("block", why, reason_code="repin_critic_blocked")
+
+
+def watch_fallback(o, requested):
+    if "evaluator" not in (o.get("models") or {}) or "watch" not in oneshot.ROLES:
+        return "", ""
+    try:
+        role = oneshot.ROLES["watch"]()
+        requested(role["model"], role.get("effort", ""))
+        return role["model"], role.get("effort", "")
+    except Exception:
+        return "", ""
+
+
+def review_secret(run, text):
+    return oneshot_build.review_secret(run, text)
+
+
+def forbid(spec, value, verdict):
+    if pattern := verdict.get("forbidden_pattern"):
+        state = oneshot_build.rejected_pin(spec["oneshot"], value, pattern, {})
+        oneshot_spec.saved(spec["repo"], oneshot={"rrsi": state})
+
+
+def apply_auto(spec, path, run, entry, value, verdict, deferred):
+    """Queue the approved subset under the lane lock. Return the worker only to the turn finalizer."""
+    repo, lane = spec["repo"], oneshot_slice.lane()
+    scope = value.get("scope", "design")
+    text = word(spec, value)
+    binding = None
+    if scope == "timing":
+        suffix, binding = timing_binding(spec, value)
+        text += suffix
+    digests = oneshot_build.pin_digests(path, spec["oneshot"])
+    with oneshot._lock:
+        current = oneshot_spec.spec_of(repo)
+        o = current["oneshot"]
+        if run.halt.is_set() or any(o.get(k) != spec["oneshot"].get(k)
+                                    for k in ("stage", "tests_head", "design_head", "active_slice", "co_evolution_budget")):
+            raise ValueError("검토 중 작업이 바뀌어 자동 변경을 적용하지 않았습니다.")
+        budget, context = arbiter.context(current, entry, value, verdict, digests)
+        audit = {**entry, "answer": {"kind": "auto_applied", "proposed": "spec-update", "value": value,
+                                     "arbiter": verdict, "deferred_change_ids": deferred},
+                 "slice": o.get("active_slice") or ""}
+        fields = {"co_evolution_budget": budget, "auto_repin_context": context, "escalation": audit,
+                  "rrsi": oneshot_build.rejected_pin(o, value, (entry.get("escalation") or {}).get("conflict"), digests)}
+        oneshot_tell.take(repo, text, contract=scope != "plan", fixtures_only=scope == "fixtures", binding=binding,
+                          plan_only=scope == "plan", auto_approved=True, auto_meta=fields)
+        run.checked = True
+
+    def start_retell():
+        with oneshot_slice.at(lane):
+            oneshot_tell.start(oneshot_spec.store(repo))
+    return oneshot_build.unless_stopped(run, repo, start_retell)
 
 
 def proposal_text(spec: dict, last: dict, text: str) -> tuple[str, dict]:

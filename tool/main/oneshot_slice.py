@@ -33,6 +33,7 @@ SCREEN = "screen"   # the lane's word for the screen lane, whose view shows the 
 SCREEN_STAGES = ("split", "board", "frontend", "r2", "build-front", "critique", "phone", "pc", "r3", "pr", "done")
 # The stage machine's fields a slice owns: written into its record while a slice's lane runs, never the run's.
 SLICE_FIELDS = frozenset({
+    "co_evolution_budget", "auto_repin_context", "proposal_card", "repin_witness",
     "slice_started_at", "slice_paused_at", "slice_paused_s", "stalled_cycles",
     "critic_round", "critic_rejects", "critic_risk_notes",
     "rrsi", "review_prep", "review_runner", "review_cases", "review_head", "review_upgrade", "after_measure_runner", "case_runner",

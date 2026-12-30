@@ -814,6 +814,16 @@ def _restore_best(tree, candidate, best):
     return files
 
 
+def _measured_best(o, best, score):
+    improved = rrsi.dominates(score, best)
+    if improved:
+        best = score
+    changes = {"best_measured": best} if best and best != o.get("best_measured") else {}
+    if improved and o.get("best_measured") and o.get("co_evolution_budget"):
+        changes["co_evolution_budget"] = None
+    return best, improved, changes
+
+
 def result(repo: str, store, record: dict, hide: dict[str, str] | None = None):   # `hide`: the report's mask
     """A measurement saved. One the owner must judge waits; a failure goes to the build agent up to the round cap,
     the run kept at the measurement; a wrong input stops for the owner, whose input it is (`give`, `start`)."""
@@ -838,10 +848,7 @@ def result(repo: str, store, record: dict, hide: dict[str, str] | None = None): 
     score = rrsi.measured_score(record)
     lost, advancing = _measured_change(o, record, score, best)
     redirect = advancing or rrsi.shift_due(o)
-    improved = rrsi.dominates(score, best)
-    if improved:
-        best = score
-    changes = {"best_measured": best} if best and best != o.get("best_measured") else {}
+    best, improved, changes = _measured_best(o, best, score)
     repair_info = o.get("build_repair") or {}
     if (repair_info.get("kind") in ("measure", "review") and record.get("head") == repair_info.get("head")
             and record["status"] in ("failed", "passed", "owner")):

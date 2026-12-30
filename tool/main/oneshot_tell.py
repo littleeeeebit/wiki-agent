@@ -23,6 +23,7 @@ from pydantic import BaseModel
 
 from common import errorlog
 
+from . import oneshot_convergence as convergence
 from . import oneshot_omm_triage as triage
 from .oneshot_slice import current_defects, defect_is_active, design_cutoff  # noqa: F401
 from . import oneshot, oneshot_build, oneshot_sheet as sheet, oneshot_slice, oneshot_spec, oneshot_stop_policy, runtime, work
@@ -250,23 +251,56 @@ def _clear_confirm(o: dict, transition: dict) -> dict:
     return transition
 
 
+def _automatic(repo, text, contract, fixtures_only, binding, plan_only, fields):
+    """Persist the audit, budget and both views of this word in one write. Never start while the tree is busy."""
+    with oneshot._lock:
+        spec = oneshot_spec.spec_of(repo)
+        o = spec["oneshot"]
+        if o["stage"] not in OPEN or o.get("stopped") or o.get("tell_pending") or not fields:
+            raise ValueError("다른 결정이 대기 중이어서 자동 변경을 적용하지 않았습니다.")
+        fields = dict(fields)
+        audit = fields.pop("escalation")
+        said = with_slice(o, {"text": text, "stage": o["stage"], "ts": time.time(), "auto_approved": True})
+        word = {**said, "contract": contract, "fixtures_only": fixtures_only, "binding": binding, "plan_only": plan_only}
+        return oneshot_spec.saved(repo, escalations=[*(spec.get("escalations") or []), audit], oneshot={
+            **fields, "working": None, "stopped": None, "tell_pending": [word],
+            "told": [*(o.get("told") or []), {**said, "into_turn": False}]})
+
+
+def _check_answer(o, stop, turn):
+    if stop.get("reason") == "asked":
+        key, current, valid = "answers", turn, turn == stop.get("turn")
+    elif stop.get("reason") == "design_input":
+        key, current = "review_key", stop.get("review_key")
+        valid = not turn or turn == current
+    else:
+        valid = False
+    if not valid:
+        raise HTTPException(409, "지금 답할 질문이 아니다 — 지금 요청한 입력에 답하라")
+    if any(w.get("asked") and w.get(key) == current for w in o.get("tell_pending") or []):
+        raise HTTPException(409, "이 질문의 답은 이미 받았다 — 설계에 반영되는 중이다")
+
+
 def take(repo: str, text: str, asked: list[dict] = (), turn: str = "", contract: bool = False,
-         fixtures_only: bool = False, binding: dict | None = None, plan_only: bool = False) -> dict:
+         fixtures_only: bool = False, binding: dict | None = None, plan_only: bool = False,
+         auto_approved: bool = False, auto_meta: dict | None = None) -> dict:
     """A design word, checked by its caller. `contract`: the word changes contract tests the design may not name
     (a higher model's proposal the owner applied), so its rewrite always has the tests turn (`rewritten`)."""
 
+    if auto_approved:
+        return _automatic(repo, text, contract, fixtures_only, binding, plan_only, auto_meta)
     asked = list(asked)
     oneshot_build.unstuck(repo)   # a turn gone without clearing its marks never parks the answer
     with oneshot._lock:   # held through the start, so two requests never both find the run idle
         spec = oneshot_spec.spec_of(repo)
         o = spec["oneshot"]
         oneshot_spec.supported(o)
-        transition = {}
+        transition = {"proposal_card": None, "co_evolution_budget": None}
         if (o.get("stopped") or {}).get("reason") == "maintenance":
             from . import oneshot_stuck
             if not fixtures_only or text != oneshot_stuck.approved_fixture_transition(spec):
                 raise HTTPException(409, oneshot_stop_policy.block_message(o.get("stopped")))
-            transition = {"stopped": {**o["stopped"], "reason": "restart"}}
+            transition["stopped"] = {**o["stopped"], "reason": "restart"}
         elif not oneshot_stop_policy.can_tell_design(o.get("stopped")):
             raise HTTPException(409, oneshot_stop_policy.block_message(o.get("stopped")))
         if o.get("stage") not in OPEN:
@@ -275,17 +309,7 @@ def take(repo: str, text: str, asked: list[dict] = (), turn: str = "", contract:
         # A word belongs to the slice it was said for: a sliced run's turns read their own slice's words only.
         said, stop = with_slice(o, {"text": text, "ts": time.time(), "stage": stage, "into_turn": False}), o.get("stopped") or {}
         if asked:
-            if stop.get("reason") == "asked":
-                key, current, valid = "answers", turn, turn == stop.get("turn")
-            elif stop.get("reason") == "design_input":
-                key, current = "review_key", stop.get("review_key")
-                valid = not turn or turn == current
-            else:
-                valid = False
-            if not valid:
-                raise HTTPException(409, "지금 답할 질문이 아니다 — 지금 요청한 입력에 답하라")
-            if any(w.get("asked") and w.get(key) == current for w in o.get("tell_pending") or []):
-                raise HTTPException(409, "이 질문의 답은 이미 받았다 — 설계에 반영되는 중이다")
+            _check_answer(o, stop, turn)
         word = with_slice(o, {
             "text": text, "stage": stage, "ts": said["ts"], **({"asked": asked} if asked else {}),
             **({"contract": True} if contract else {}), **({"fixtures_only": True} if fixtures_only else {}),
@@ -993,6 +1017,17 @@ def _retire_orphan_work(spec: dict, folder: Path, stage: str, moved: list[str], 
         entry["orphan_purged"] = purged
 
 
+def _fixture_start(spec, stage, pending):
+    o = spec["oneshot"]
+    base, work_before = None, None
+    if stage == "tests" and o.get("tests_head") and all(w.get("fixtures_only") for w in pending):
+        tree = Path(spec["worktree"])
+        base = oneshot_build.head(tree)
+        if base:
+            work_before = oneshot_build.fixture_work(tree, oneshot_build._real_changed(tree, base), o.get("contract") or [])
+    return base, work_before
+
+
 def rewritten(repo: str) -> tuple[str, str] | None:
     """`retell`'s rewrite: the stage and text of the turn that follows, or `None` when it stopped or had nothing.
     A word said while its design turn runs ends that turn, and the turn starts again with every word said by then:
@@ -1066,6 +1101,10 @@ def rewritten(repo: str) -> tuple[str, str] | None:
         return None
     again, changes = {"attempts": 0, "fix": None, "review_upgrade": None, "dev_ui_repair": None, "measure_fails": 0, "working": None,
                       "req_confirm": None, "req_confirm_grant": None}, {}
+    if any(not w.get("auto_approved") for w in pending):
+        again.update(convergence.reset_budget(), co_evolution_budget=None, auto_repin_context=None)
+    else:
+        entry["auto_approved"] = True
     if moved:   # committed before the run's record holds it: a failed commit leaves the record as the files are
         again["evidence_return"] = None   # a new design needs the usual split and owner approvals
         candidate = {**spec, "requirements": new_reqs, "oneshot": {**o, "design": made, "glossary": glossary}}
@@ -1085,14 +1124,11 @@ def rewritten(repo: str) -> tuple[str, str] | None:
     stage = back if o.get("tests_head") and not moved and not contract and o["stage"] != "tests" else "tests"
     if (plan and o["stage"] != "tests" or all(w.get("plan_only") for w in pending)) and o.get("tests_head"):
         stage = back
+    if stage != "tests":
+        again["auto_repin_context"] = None
     if stage == "tests" and back == "build-front" and oneshot_build.deferred({"design": made}):
         back = "build"   # repinned evidence assertions need a new backend measurement before returning to the UI
-    base, work_before = None, None
-    if stage == "tests" and o.get("tests_head") and all(w.get("fixtures_only") for w in pending):
-        tree = Path(spec["worktree"])
-        base = oneshot_build.head(tree)
-        if base:
-            work_before = oneshot_build.fixture_work(tree, oneshot_build._real_changed(tree, base), o.get("contract") or [])
+    base, work_before = _fixture_start(spec, stage, pending)
     _retire_orphan_work(spec, store.folder, stage, moved, pending, entry)
     # One save: the design, its requirements and head, the queue and the stage stand or fall together. Only the words
     # taken in leave the queue; one said during the turn, or kept for the frontend build, waits. A result that

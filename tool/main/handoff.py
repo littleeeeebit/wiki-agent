@@ -29,6 +29,7 @@ from pathlib import Path
 import requirement_fidelity as fidelity
 from common import errorlog
 
+from . import oneshot_proposal_arbiter as arbiter
 from . import channels, omm_header, oneshot_preflight, query
 
 KINDS = ("fix", "change", "feature", "refactor", "docs")
@@ -591,7 +592,8 @@ def escalated(repo: Path, path: Path, run, spec: dict, final: str):
                       "상위 모델의 답에 이 세션의 비밀 값이 있어 쓰지 않는다")
     if run.halt.is_set():   # a Stop pressed while the author answered: nothing of the answer takes effect
         return stopped(spec, run, [*past, {**entry, "answer": {"kind": "stopped", "text": answer[-2000:]}}])
-    result = applied(repo, path, run, specs.load(spec["repo"], spec["id"]) or spec, past, entry, answer)
+    latest = specs.load(spec["repo"], spec["id"]) or spec
+    result = applied(repo, path, run, oneshot_build.turn_context(latest, repo, path)[1], past, entry, answer)
     if served(specs.load(spec["repo"], spec["id"]) or spec, entry["ts"]):
         took()
     return result
@@ -603,7 +605,7 @@ def served(spec: dict, ts: float) -> bool:
 
     mine = [e for e in spec.get("escalations") or [] if e.get("ts") == ts]
     # Only an answer `applied` put into effect: a proposal held for the person is unchecked, so the handoff waits.
-    return bool(mine) and (mine[-1].get("answer") or {}).get("kind") in ("guidance", "spec-update")
+    return bool(mine) and (mine[-1].get("answer") or {}).get("kind") in ("guidance", "spec-update", "auto_applied")
 
 
 
@@ -703,6 +705,39 @@ def scoped(value, word) -> None:
         word(value)
 
 
+def _proposal(repo, path, run, spec, past, entry, value, stuck, specs):
+    """Keep proposal review separate from the implementation session that raised the conflict."""
+    o = spec["oneshot"]
+    author = entry.get("responder") or (assigned(spec) or ({}, ""))[0]
+    verdict = arbiter.adjudicate(
+        path, run, spec, entry, value, author=author.get("model"),
+        excerpts=lambda: _cited_excerpts(path, (entry.get("escalation") or {}).get("where") or []),
+        excluded=lambda text: stuck.exclusions.hit(stuck.exclusions.restricted(o), text),
+        secret=lambda text: stuck.review_secret(run, text), watch=lambda: stuck.watch_fallback(o, query.requested))
+    if not verdict:
+        return None
+    if verdict["decision"] == "reject_to_build":
+        stuck.forbid(spec, value, verdict)
+        entry = {**entry, "arbiter": verdict}
+        text = oneshot_preflight.guidance(verdict["guidance_text"], entry.get("preflight") or {})
+        return (applied(repo, path, run, spec, past, entry, text),)
+    if verdict["decision"] in arbiter.AUTO:
+        selected, deferred = arbiter.approved(value, verdict)
+        if deferred:
+            specs.note(run, "다음 단계로 미룬 변경 · " + ", ".join(deferred))
+        return (stuck.apply_auto(spec, path, run, entry, selected, verdict, deferred),)
+    answer = {"kind": "person", "proposed": "spec-update", "value": value, "arbiter": verdict}
+    return (person(spec, run, [*past, {**entry, "answer": answer}], "승인한 기준을 유지할 수 있는지 확인해 주세요."),)
+
+
+def _answered(entry, name, value):
+    record = dict(entry)
+    answer = {"kind": name, "value": value}
+    if "arbiter" in record:
+        answer["arbiter"] = record.pop("arbiter")
+    return {**record, "answer": answer}
+
+
 def applied(repo: Path, path: Path, run, spec: dict, past: list[dict], entry: dict, answer: str):
     """The author's answer put into effect, and the implementer's next turn."""
 
@@ -712,15 +747,15 @@ def applied(repo: Path, path: Path, run, spec: dict, past: list[dict], entry: di
         return person(spec, run, [*past, {**entry, "answer": {"kind": "refused", "text": answer[-2000:]}}],
                       f"상위 모델이 {', '.join(ANSWERS)} 중 하나로 답하지 않았다")
     name, value = got[0]["name"], got[0]["value"]
-    if name == "spec-update" and (spec.get("oneshot") or {}).get("stage") not in (None, "done"):
+    oneshot = (spec.get("oneshot") or {}).get("stage") not in (None, "done")
+    if name == "spec-update" and oneshot:
         check = entry.get("preflight") or {}
         if why := oneshot_preflight.problem(spec, value, check):
             entry["preflight_rejected"] = True
             specs.note(run, "검사 결과와 맞지 않는 변경 제안을 폐기하고 구현 단계에서 원인을 고칩니다.")
             return applied(repo, path, run, spec, past, entry, oneshot_preflight.guidance(why, check))
-    history = [*past, {**entry, "answer": {"kind": name, "value": value}}]
+    history = [*past, _answered(entry, name, value)]
     held = [*past, {**entry, "answer": {"kind": "person", "proposed": name, "value": value}}]   # the person decides it
-    oneshot = bool((spec.get("oneshot") or {}).get("stage") not in (None, "done"))
     from . import loop
     # A review loop's repair takes the answer as any turn does: a revision marks the loop's rounds stale
     # (`specs.revise`). The loop, the one sender of its turns, ends the step and sends the next turn as a new
@@ -741,9 +776,11 @@ def applied(repo: Path, path: Path, run, spec: dict, past: list[dict], entry: di
             spec = guided(specs, spec, owed, looping, history) or spec
         elif oneshot and (not isinstance(value, dict) or not isinstance(value.get("reason"), str)):
             raise ValueError("원샷 설계 변경은 이유와 변경 항목을 담은 객체여야 한다")
-        elif oneshot:   # a oneshot's contract is its committed design: only the person changes it mid-build
+        elif oneshot:
             from . import oneshot_stuck
             scoped(value, lambda one: oneshot_stuck.word(spec, one))
+            if handled := _proposal(repo, path, run, spec, past, entry, value, oneshot_stuck, specs):
+                return handled[0]
             result = person(spec, run, held, f"상위 모델이 원샷 설계를 바꾸자고 답했다 ({name}) — 사람이 정한다")
             from . import oneshot_proposal_edit
             oneshot_proposal_edit.schedule(spec["repo"], entry["ts"])

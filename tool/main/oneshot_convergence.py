@@ -32,10 +32,15 @@ def clock(o, changes, now=None):
     return {}
 
 
+def reset_budget() -> dict:
+    """Start a new active-time allowance after an explicit owner decision."""
+    return {"slice_started_at": time.time(), "slice_paused_at": None, "slice_paused_s": 0, "stalled_cycles": 0}
+
+
 def restart(o):
     if (o.get("stopped") or {}).get("reason") != "convergence":
         return {}
-    return {"slice_started_at": time.time(), "slice_paused_at": None, "slice_paused_s": 0, "stalled_cycles": 0}
+    return reset_budget()
 
 
 def budget(o, now=None):
@@ -65,7 +70,7 @@ def escalation(o, reason=""):
     failed = [h.get("why") for trial in state.get("history", [])[-5:] for h in trial.get("failed_hypotheses", [])]
     failed.extend(p.get("failed_because") for p in state.get("forbidden_paths", [])[-2:])
     failed.extend(f.get("reason") for f in (o.get("reviews") or [{}])[-1].get("findings", [])[:2])
-    failed.extend([last.get("error"), reason])
+    failed.append(last.get("error"))
     lost = [m for r in state.get("rollbacks", [])[-3:] for m in r["regressed_metrics"]]
     lost.extend(m["id"] for m in last.get("metrics", []) if m.get("id") and m.get("ok") is False
                 and not m.get("informational"))
@@ -76,7 +81,7 @@ def escalation(o, reason=""):
         artifacts = ((state.get("history") or [{}])[-1].get("audit") or {}).get("touched_files", [])[:5]
     card = {"title": "Root-Cause Escalation Card", **budget(o), "head": o.get("built_head"),
             "best_head": (o.get("best_measured") or {}).get("head"),
-            "failed_hypotheses": list(dict.fromkeys(str(x)[:180] for x in failed if x))[-5:],
+            "failed_hypotheses": list(dict.fromkeys(str(x)[:180] for x in (reason, *reversed(failed)) if x))[:5],
             "regressed_invariants": list(dict.fromkeys(lost))[:10], "artifacts": artifacts,
             "next_decision": "실패 근거를 확인하고 새 수리 방향을 지정하거나 현재 빌드를 중단하세요."}
     lines = [f"수렴 한도 도달 · {card['elapsed_s']}초 · 정체 {card['stalled_cycles']}회"]
