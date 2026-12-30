@@ -11,7 +11,7 @@ import struct
 import zlib
 
 from .oneshot_profile import kinds_of
-from .oneshot_ui_text import debug_screen
+from .oneshot_ui_text import DESKTOP_SURFACES, NATIVE, SURFACES, debug_screen
 from .oneshot_sheet import KIND_NAMES, translationese
 
 CLASSES = ("every", "sometimes", "rarely", "never")
@@ -27,12 +27,6 @@ METHODS = ("get", "post", "put", "patch", "delete")
 BLOCKS = "oneshot-screens,oneshot-states,oneshot-tokens,oneshot-mocks"
 MAX_MOCK = 200_000
 VIEWPORTS = {"desktop": (1280, 800), "phone": (390, 844)}
-# Where an Android screen shows: the app's own, drawn over another app, or in the notification shade.
-SURFACES = {"screen": "앱 화면", "overlay": "다른 앱 위", "notification": "알림"}
-# Where a PC app's screen shows: a window of its own, a dialog over it, a window kept over another program's, or
-# the notification area's menu.
-DESKTOP_SURFACES = {"window": "창", "dialog": "대화 상자", "floating": "다른 프로그램 위", "tray": "알림 영역"}
-NATIVE = {"android": SURFACES, "desktop": DESKTOP_SURFACES}   # the kinds whose screens a preview tool draws
 MAX_FILES = 40
 MOCK_PATH = re.compile(r"[A-Za-z0-9_.-]+(/[A-Za-z0-9_.-]+)*")
 DEVICE_NAMES = {"CON", "PRN", "AUX", "NUL", "CONIN$", "CONOUT$",   # Windows also reserves the superscript digits

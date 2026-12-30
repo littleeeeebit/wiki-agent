@@ -72,7 +72,7 @@ def pictures(spec: dict, n: int) -> tuple[list[Path], list[str]]:
         full = len(views) * len(o["front"]["screens"])
         for s in o["front"]["screens"]:
             for v in views:
-                ref = f"{s['id'][1:]}-{1920 if v == 'desktop' else 375}.png"
+                ref = f"{s['id'][1:]}-{1920 if v in ('desktop', 'window') else 375}.png"
                 refs[ref] = ADOPTED_SHOT(ui.get("repo", spec["repo"]), ui["run_id"], ref) if ADOPTED_SHOT else None
         names[full:full] = refs
     found = {name: refs[name] if name in refs else oneshot_spec.within(base, "build", f"r{n}", name)
@@ -106,8 +106,9 @@ def critique_text(spec: dict, look: dict, shown: list[Path]) -> str:
     scope = SCREEN_SCOPE
     if o["front"].get("ui_improve"):
         scope += MOCK_SCOPE + (
-            "Images named N-1920.png or N-375.png are the approved desktop or phone references for screen SN. "
-            "Compare each full state to its reference. Report missing approved controls as high severity.\n")
+            "For screen SN, N-1920.png is the approved desktop/window reference and N-375.png the phone reference. "
+            "Compare each full state with its reference. Report missing approved controls, stripped SVG or visual "
+            "craft, and regressions to bare developer-tool styling as high severity.\n")
     return (scope + "Judge the built frontend from its screenshots, attached in this order:\n\n"
             + "\n".join(f"{i}. `{p.name}`" for i, p in enumerate(shown, 1))
             + f"\n\nThe approved R2 sheet:\n\n{screens.sheet(spec, lambda sid, v: f'{sid}-{v}-full.png')}\n\n"

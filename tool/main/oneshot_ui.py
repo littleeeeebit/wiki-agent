@@ -1,4 +1,4 @@
-"""Top-level bridge connecting oneshot webapp Feature Boards to the `[화면 개선]` (`ui_improve`) pipeline.
+"""Top-level bridge connecting oneshot Feature Boards to the `[화면 개선]` (`ui_improve`) pipeline.
 
 Imports both `oneshot_*` and `ui_*` at the top level and registers hooks on `oneshot_front` / `oneshot_spec`
 so neither side creates an import cycle.
@@ -34,6 +34,7 @@ from . import (
     ui_improve,
     ui_visual,
 )
+from .oneshot_profile import kinds_of, shape
 
 router = APIRouter()
 
@@ -69,19 +70,30 @@ def role_for(o: dict) -> dict:
     return {"model": "claude:default", "effort": ""}
 
 
-def payload(spec: dict, frequency: dict[str, str], first_screen: str) -> dict:
+def payload(spec: dict, frequency: dict[str, str], first_screen: str | dict[str, str]) -> dict:
     o = spec["oneshot"]
+    target, kinds = shape(o), kinds_of(o)
+    inventory = list(o.get("inventory") or [])
+    profile = o.get("profile") or {}
+    api_ops = inventory if target == "webapp" else []
+    if target == "kinds" and "webapp" in kinds:
+        api_ops = [f"{p['method'].upper()} {p['path']}" for p in (o.get("design") or {}).get("api") or []]
     return {
         "repo": spec["repo"],
         "branch": spec.get("branch") or oneshot.BRANCH,
         "worktree": spec.get("worktree") or "",
         "sentence": o.get("sentence") or "",
         "intent": o.get("intent") or {},
-        "profile": o.get("profile") or {},
+        "shape": target,
+        "kinds": kinds,
+        "stack": list(o.get("stack") or []),
+        "profile": profile,
+        **{k: profile[k] for k in ("device", "window") if k in profile},
         "first_screen": first_screen,
         "features": o.get("features") or [],
         "frequency": dict(frequency),
-        "api_ops": list(o.get("inventory") or []),
+        "api_ops": api_ops,
+        "core_parts": inventory if target != "webapp" else [],
         "requirements": [{"id": r["id"], "text": r["text"]} for r in spec.get("requirements") or []
                          if isinstance(r, dict) and r.get("id") and r.get("text")],
         "glossary": list(o.get("glossary") or []),
@@ -106,7 +118,8 @@ def cancel_run(repo_name: str, rid: str | None) -> None:
     ui_improve.removed(repo, rid)
 
 
-def prepare_run(repo_name: str, spec: dict, frequency: dict[str, str], first_screen: str, *, direct=False) -> tuple[Path, dict]:
+def prepare_run(repo_name: str, spec: dict, frequency: dict[str, str],
+                first_screen: str | dict[str, str], *, direct=False) -> tuple[Path, dict]:
     """Create a greenfield `ui_improve` run record starting straight at `identity` (`depth: fresh`)."""
 
     repo = repo_path_of(repo_name, spec)
@@ -153,7 +166,7 @@ def live_run(repo_name: str, spec: dict) -> dict | None:
     return ui_improve.live(repo, run) if run and run.get("oneshot") else None
 
 
-def start_webapp_board(repo: str, spec: dict, frequency: dict[str, str], first_screen: str, *, direct=False):
+def start_webapp_board(repo: str, spec: dict, frequency: dict[str, str], first_screen: str | dict[str, str], *, direct=False):
     """Hook for `oneshot_front.submit_board`: save `r2` with a greenfield `ui_run`, return its launcher."""
 
     repo_path, ui_run = prepare_run(repo, spec, frequency, first_screen, direct=direct)
@@ -164,7 +177,8 @@ def start_webapp_board(repo: str, spec: dict, frequency: dict[str, str], first_s
     return lambda: ui_improve.launch(repo_path, ui_run)
 
 
-def _front_screens(picked: list[dict], purposes: dict[str, str]) -> list[dict]:
+def _front_screens(picked: list[dict], purposes: dict[str, str], meta=None) -> list[dict]:
+    multi = (meta or {}).get("shape") == "kinds"
     out = []
     for idx, s in enumerate(picked, 1):
         actions = (s.get("composition") or {}).get("actions") or []
@@ -173,7 +187,8 @@ def _front_screens(picked: list[dict], purposes: dict[str, str]) -> list[dict]:
         out.append({
             "id": f"S{idx}",
             "name": s["name"],
-            "route": s["path"],
+            **({"kind": s["kind"]} if multi else {}),
+            **({"surface": s["native_surface"]} if "native_surface" in s else {"route": s["path"]}),
             "purpose": purposes.get(s["name"]) or (s.get("composition") or {}).get("label") or s["name"],
             "features": fids,
             "primary": primary,
@@ -184,13 +199,16 @@ def _front_screens(picked: list[dict], purposes: dict[str, str]) -> list[dict]:
 
 def _front_record(run: dict, item: dict, front_screens: list[dict], artifacts: list[str]) -> dict:
     concept = item.get("concept") or {"name": ui_candidates.took(item)}
+    meta = run["oneshot"]
+    target = meta.get("shape", "webapp")
     return {
         "screens": front_screens,
+        "mocks": {},
         "states": {
             s["id"]: {
                 "empty": "데이터가 없을 때의 빈 상태 안내와 첫 행동 버튼",
-                "loading": "API 응답을 기다리는 동안의 로딩 표시",
-                "error": "API 오류(500 등) 시 오류 메시지와 다시 시도 안내",
+                "loading": "API 응답을 기다리는 동안의 로딩 표시" if s.get("route") else "처리 중인 단계와 진행 표시",
+                "error": "API 오류(500 등) 시 오류 메시지와 다시 시도 안내" if s.get("route") else "작업 실패 이유와 다시 시도 안내",
                 "full": "실제 데이터가 채워진 정상 화면",
             }
             for s in front_screens
@@ -201,6 +219,8 @@ def _front_record(run: dict, item: dict, front_screens: list[dict], artifacts: l
             "spacing": [],
         },
         "ui_improve": {
+            "shape": target,
+            "kinds": meta.get("kinds", [target]),
             "run_id": run["id"],
             "repo": run["repo"],
             "candidate_id": item["id"],
@@ -216,17 +236,17 @@ def _front_record(run: dict, item: dict, front_screens: list[dict], artifacts: l
 
 def _design_copies(spec: dict, item: dict, front: dict, picked: list[dict],
                    view_map: dict, design_system: Path) -> dict[str, Path | str]:
+    design = "frontend" if shape(spec["oneshot"]) == "webapp" else "screens"
     copies: dict[str, Path | str] = {
-        "docs/design/frontend.md": oneshot_ui_text.frontend_markdown(spec, item, front, screens.CLASS_NAMES),
+        f"docs/design/{design}.md": oneshot_ui_text.frontend_markdown(spec, item, front, screens.CLASS_NAMES),
         "docs/design/design-system.json": design_system,
     }
     for s, orig in zip(front["screens"], picked):
         view = view_map[orig["name"]]
         html_path = Path((item.get("mockups") or {}).get(orig["name"]) or view["mockup"])
         copies[f"docs/design/mock/{s['id']}.html"] = html_path
-        for w in ui_improve.SEEN:
-            if shot_path := (view.get("shots") or {}).get(str(w)):
-                copies[f"docs/design/shots/{s['id']}-{w}.png"] = Path(shot_path)
+        for w in oneshot_ui_text.shot_widths(orig.get("oneshot_kind", "webapp")):
+            copies[f"docs/design/shots/{s['id']}-{w}.png"] = Path(view["shots"][str(w)])
     return copies
 
 
@@ -253,9 +273,15 @@ def record_ui(repo: str, store, spec: dict, tree: Path, repo_path: Path, run: di
     o = spec["oneshot"]
     picked = ui_candidates.screens_of(run)
     purposes = {p["screen"]: p["purpose"] for p in (run.get("candidates") or {}).get("purposes") or []}
-    front_screens = _front_screens(picked, purposes)
+    front_screens = _front_screens(picked, purposes, run.get("oneshot"))
     try:
-        screens.check_debug_screen(front_screens, o.get("features") or [], o.get("frequency") or {})
+        features, frequency = o.get("features") or [], o.get("frequency") or {}
+        if shape(o) == "kinds":
+            for kind in kinds_of(o):
+                if any(f["id"] == "dev-debug" and kind in f.get("kinds", [kind]) for f in features):
+                    screens.debug_screen([s for s in front_screens if s["kind"] == kind], frequency)
+        else:
+            screens.check_debug_screen(front_screens, features, frequency)
     except ValueError as exc:
         raise HTTPException(409, str(exc)) from exc
     view_map = ui_candidates.views(item, picked)
@@ -272,8 +298,9 @@ def record_ui(repo: str, store, spec: dict, tree: Path, repo_path: Path, run: di
         **run["candidates"], "adopted": {"id": item["id"], "task": oneshot.BRANCH},
     })
     held = oneshot_spec.held({**o, "stage": "build-front", "desktop_build": None})
+    implementation = "백엔드" if shape(o) == "webapp" else "핵심 기능"
     oneshot_spec.saved(repo, done=[f"{s['id']} {screens.place(s)}: 채택한 mock/{s['id']}.html의 화면과 조작을 "
-                                   "실제 데이터와 백엔드로 구현하고 검증한다." for s in front["screens"]],
+                                   f"실제 데이터와 {implementation}로 구현하고 검증한다." for s in front["screens"]],
                        oneshot={"stage": "build-front", "front": front,
                                 "r2": {"round": 1, "decisions": {}, "marks": {}, "palette": "C1"},
                                 "front_head": head, "attempts": 0, "desktop_build": None,

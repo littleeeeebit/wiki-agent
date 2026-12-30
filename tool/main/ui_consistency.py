@@ -8,7 +8,7 @@ from pathlib import Path
 
 
 def shared_shell(screen):
-    return not screen.get("size") and screen.get("surface", "app") == "app"
+    return (not screen.get("size") or bool(screen.get("oneshot_kind"))) and screen.get("surface", "app") == "app"
 
 
 def surface_rule(screen):
@@ -289,7 +289,7 @@ def _compare_states(screens, views, anchor, at, issues):
             name, base = base, name
         view = views.get(name, {})
         same_pair = view.get("reviewed_parent") and view["reviewed_parent"] == views.get(base, {}).get("reviewed")
-        for width in (1920, 375):
+        for width in ((1920,) if screen.get("size") else (1920, 375)):
             expected, actual = (at(n, width).get("parts", {}) for n in (base, name))
             review = view.get("visual", {}).get(str(width), {})
             # A moved control needs an explicit reason from the paired review of these exact renders.
@@ -321,9 +321,10 @@ def _compare_shell(reference, rendered, width, menu, issue):
             issue("nav_items", actual, expected, "warning")
 
 
-def _compare_tokens(a, b, anchor, issue):
-    keys = ("--ui-bg", "--ui-surface", "--ui-ink", "--ui-accent", "--ui-font-sans")
+def _compare_tokens(a, b, anchor, issue, *, complete=False):
     ta, tb = a.get("tokens", {}), b.get("tokens", {})
+    keys = sorted(ta.keys() | tb.keys()) if complete else (
+        "--ui-bg", "--ui-surface", "--ui-ink", "--ui-accent", "--ui-font-sans")
     changed = [k for k in keys if (k in ta) != (k in tb)
                or k in ta and ta[k].strip().casefold() != tb[k].strip().casefold()]
     if changed or (a.get("has_token_block") is True and b.get("has_token_block") is False):
@@ -332,55 +333,64 @@ def _compare_tokens(a, b, anchor, issue):
 
 def audit(screens: list[dict], views: dict[str, dict], anchor_screen: str | None = None,
           reference_view: dict | None = None, *, folder: Path | None = None) -> dict:
+    by_name = {s["name"]: s for s in screens}
     regular = [s["name"] for s in screens if shared_shell(s)]
-    fixed = [s["name"] for s in screens if s.get("size") and s.get("surface", "app") == "app"]
+    fixed = [s["name"] for s in screens if s.get("size") and s.get("surface", "app") == "app" and not shared_shell(s)]
     independent = [s["name"] for s in screens if s.get("surface", "app") != "app"]
     checked = regular + fixed + independent
     anchor = anchor_screen or next(iter(checked), "")
-    shell_anchor = anchor if anchor in regular else next(iter(regular), "")
     issues = []
-    profiles = {s["name"]: s for s in screens}
-    measured = {name: fingerprints(profiles.get(name, {}), view) for name, view in views.items()}
+    measured = {name: fingerprints(by_name.get(name, {}), view) for name, view in views.items()}
     if reference_view is not None:
-        original = fingerprints(profiles.get(anchor, {}), reference_view)
+        original = fingerprints(by_name.get(anchor, {}), reference_view)
 
     def at(name, width):
         return measured.get(name, {}).get(str(width), {})
 
     def reference(name, width):
         if reference_view is not None and name == anchor:
-            return original[str(width)]
+            return original.get(str(width), {})
         return at(name, width)
 
     def issue(kind, left, right, severity="critical"):
         issues.append(dict(screen=name, width=width, severity=severity, kind=kind, detail=f"{left} → {right}"))
 
-    menus = _mode_menus(navigation_modes(screens, shell_anchor, folder), at)
     _compare_states(screens, views, anchor, at, issues)
+    groups = {}
+    for name in regular:
+        groups.setdefault(by_name[name].get("kind", ""), []).append(by_name[name])
+    width = 1920  # Fixed-size captures also store their fingerprint here.
+    a = reference(anchor, width)
     for name in checked:
-        width = 1920
-        a, b = reference(anchor, width), at(name, width)
-        if (name != anchor or reference_view is not None) and a and b:
-            _compare_tokens(a, b, anchor, issue)
-            if name in independent or anchor in independent:
+        b = at(name, width)
+        if (name == anchor and reference_view is None) or not a or not b:
+            continue
+        native_run = bool(by_name[name].get("oneshot_kind"))
+        _compare_tokens(a, b, anchor, issue, complete=native_run)
+        # Original passive surfaces can be transparent. OneShot designs share their base colours throughout.
+        if not native_run and (name in independent or anchor in independent):
+            continue
+        x, y = a.get("body", {}), b.get("body", {})
+        if _different(x.get("bg"), y.get("bg")):
+            issue("background", y["bg"], x["bg"])
+        if _family(x) != _family(y):
+            issue("font", _family(y), _family(x))
+
+    for group in groups.values():
+        shell_anchor = anchor if by_name.get(anchor) in group else group[0]["name"]
+        menus = _mode_menus(navigation_modes(group, shell_anchor, folder), at)
+        for screen in group:
+            name = screen["name"]
+            if name == shell_anchor and (name != anchor or reference_view is None):
                 continue
-            x, y = a.get("body", {}), b.get("body", {})
-            bg = _different(x.get("bg"), y.get("bg"))
-            font = _family(x) != _family(y)
-            if bg:
-                issue("background", y["bg"], x["bg"])
-            if font:
-                issue("font", _family(y), _family(x))
-            if name in regular and anchor in regular:
+            for width in ((1920,) if screen.get("size") else (1920, 375)):
+                a, b = reference(shell_anchor, width), at(name, width)
+                _compare_shell(a, b, width, menus.get((name, width)), issue)
                 for key in ("button_radius", "card_radius"):
                     if a.get(key) is not None and b.get(key) is not None and abs(a[key] - b[key]) > 6:
                         issue("radius", f"{key} {b[key]}", a[key], "warning")
-                if not font and a.get("heading") and b.get("heading") and _family(a["heading"]) != _family(b["heading"]):
+                if a.get("heading") and b.get("heading") and _family(a["heading"]) != _family(b["heading"]):
                     issue("heading_font", _family(b["heading"]), _family(a["heading"]), "warning")
-        if name not in regular or (name == shell_anchor and reference_view is None):
-            continue
-        for width in (1920, 375):
-            _compare_shell(reference(shell_anchor, width), at(name, width), width, menus.get((name, width)), issue)
     critical = sum(i["severity"] == "critical" for i in issues)
     return dict(ok=not issues, critical_count=critical, warning_count=len(issues) - critical, anchor=anchor,
                 checked_screens=checked, shell_screens=regular, skipped_fixed=fixed, issues=issues)

@@ -83,9 +83,14 @@ def pictures(shots, single=False):
     return list(dict.fromkeys(Path(shots[str(w)]) for w in ui.SEEN if str(w) in shots))[:1 if single else 2]
 
 
-def contract_text(contract, screen, current=""):
+def contract_text(contract, screen, current="", *, same_kind=True):
     if not ui_consistency.shared_shell(screen):
         return "Keep the tokens. Use no app shell.\n" + (contract["tokens"] if contract["tokens"] not in current else "")
+    if not same_kind:
+        shell = {"android": "bottom-nav and mobile header", "desktop": "left-sidebar or top-bar",
+                 "webapp": "responsive desktop and phone navigation"}[screen["kind"]]
+        return (f"Copy #ui-design-tokens verbatim. Create a native {shell} for this platform. "
+                "Use the reference only for visual identity. Do not copy its shell markup.\n" + contract["tokens"])
     blocks = [contract["tokens"], contract["shell_styles"], *contract["shell"].values()]
     return "\n".join(["Keep tokens and shell styles verbatim. Reuse the shell, changing active state and main content.",
                       *(block for block in blocks if block not in current)])
@@ -148,6 +153,8 @@ class Studio:
         goal = goal or c.aim({**self.item, "studio": self.state}, True)
         destinations = []
         for s in self.screens:
+            if s.get("kind") != screen.get("kind"):
+                continue
             related = s.get("state_of") in names or s["name"] == screen.get("state_of")
             if s not in targets and (related or ui_consistency.shared_shell(s) and not s.get("state_of")):
                 dest = dict(name=s["name"], path=s["path"])
@@ -252,10 +259,17 @@ class Studio:
             path = Path(state["draft_html"])
             self.locked(path, state["keystone_meta"], state["draft_shots"])
             return
+        inspect = "Inspect both sizes."
+        layout = ("Review the desktop separately. Does it look like a stretched phone? "
+                  "Keep the phone's best details intact. Preserve the strongest visual feature across both widths.")
+        if size := self.key.get("size"):
+            inspect = f"Inspect only the {size[0]}×{size[1]} render."
+            layout = ("Check thumb reach, safe areas and readable touch targets." if size[0] < 768 else
+                      "Check pointer states and use the window width for real work, avoiding stretched phone layouts.")
         prompt = ("Repair the draft (first images). Compare the original, references "
                   "and earlier design. Fix every floor finding. Replace default form styling, balance whitespace "
                   "with real domain context, clarify title/body/metadata hierarchy, surface layers and hover, focus "
-                  "and active states. Inspect both sizes. Preserve what already works:\n"
+                  f"and active states. {inspect} Preserve what already works:\n"
                   "1. Trace the first action. After removing repeated shortcuts, keep the next step obvious. "
                   "Give the current location a single unmistakable marker. Make the next action read as an "
                   "invitation, never a second selected tab. Demote incidental status information.\n"
@@ -263,10 +277,9 @@ class Studio:
                   "is only a color or a tiny icon, develop the concept in the main content itself. Use the "
                   "product's subject matter, a purposeful visual composition or crafted artwork at a legible scale. "
                   "Keep dense tools and passive content functional. Remove filler.\n"
-                  "3. Review the desktop separately. Does it look like a stretched phone? Compare the sizes of "
-                  "actions to their labels. Regroup disconnected controls and secondary information around the task. "
-                  "Keep the phone's best details intact. Check full-size alignment, type, detail and crop. Preserve the strongest visual feature "
-                  "across both widths and keep this direction through repairs.\n"
+                  f"3. {layout} Compare the sizes of actions to their labels. Regroup disconnected controls and "
+                  "secondary information around the task. Check full-size alignment, type, detail and crop. "
+                  "Keep this direction through repairs.\n"
                   + directions + "\nAudit: " + json.dumps(blockers or audit, ensure_ascii=False))
         images = pictures(state["draft_shots"]) + original + self.refs[:2] + anchors[:1]
         html, meta = self.turn("polish", self.key, prompt, images, Path(state["draft_html"]))
@@ -308,6 +321,12 @@ class Studio:
                          "Keep their identifiers. Reuse the layout, not the parent's task or restrictions. "
                          "When capabilities change, replace obsolete guidance in place with useful content. "
                          "Give the available task priority through contrast and grouping. ")
+            else:
+                kind = screen.get("kind")
+                local = state.get("kind_contracts", {}).get(kind)
+                contract = state["contract"]
+                if local:
+                    contract = {**local, "tokens": contract["tokens"]}
             batch = (screen, *siblings)
             if repair:
                 sources, defects, images = {}, {}, []
@@ -327,7 +346,8 @@ class Studio:
                                                         if r.get("role_changes")}
                 current = Path(sources[name]).read_text(encoding="utf-8")
                 parent_html = Path(base).read_text(encoding="utf-8") if base else ""
-                contract = ui_consistency.extract_system_contract(parent_html) if base else state["contract"]
+                if base:
+                    contract = ui_consistency.extract_system_contract(parent_html)
                 prompt = hint + contract_text(contract, screen, current)
                 if edits := ui_refine.requested_edits(self.item, defects):
                     prompt += ("\nPreserve these user edits on each applicable layout. The pick width is only where "
@@ -369,7 +389,7 @@ class Studio:
                 prompt = ("The current HTML below is the accepted parent state. Return a minimal ui-patch for each "
                           "new state. Keep its tokens, shell and data-ui-part names for unchanged regions. "
                           "Keep unchanged controls in place. Show the requested state on load. Do not modify the parent." if base else
-                          contract_text(state["contract"], screen))
+                          contract_text(contract, screen, same_kind=bool(local) or kind == self.key.get("kind")))
                 prompt += "\n" + hint + ("Reference first, then " if anchor else "") + "original screens in order."
                 images = anchor + [p for s in (screen, *siblings) for p in pictures(s["shots"], s.get("size"))] + self.refs[:2]
                 lead = self.progressive and name in self.leads
@@ -422,6 +442,20 @@ class Studio:
         with ThreadPoolExecutor(max_workers=FANOUT_WORKERS) as pool:
             try:
                 todo = {s["name"]: s for s in targets}
+                # Reuse the visible round's platform shell, or establish it before building its siblings.
+                for kind in dict.fromkeys(s.get("kind") for s in targets):
+                    if kind == self.key.get("kind") or kind in state.get("kind_contracts", {}):
+                        continue
+                    group = [s for s in self.batch if s.get("kind") == kind and ui_consistency.shared_shell(s)]
+                    ready = [s for s in group if s["name"] in state["completed_screens"] and (repair or s["name"] not in todo)]
+                    pending = [s for s in group if s["name"] in todo]
+                    if not (ready or pending):
+                        continue
+                    first = select_keystone(ready or pending)
+                    if not ready and not repair:
+                        build(todo.pop(first["name"]))
+                    html = Path(state["completed_screens"][first["name"]]).read_text(encoding="utf-8")
+                    state.setdefault("kind_contracts", {})[kind] = ui_consistency.extract_system_contract(html)
                 while todo:
                     level = [s for s in todo.values() if s.get("state_of") not in todo]
                     if not level:

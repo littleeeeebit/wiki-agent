@@ -39,7 +39,7 @@ SHOT_NAME = re.compile(r"S[1-9]\d*-(desktop|phone|window)\.png")
 WINDOW_FILL = 0.9   # a PC preview's picture spans at least this much of each side of the card's window
 
 router = APIRouter()
-WEBAPP_BOARD = None   # set by `oneshot_ui` to hand webapp boards to the `[화면 개선]` pipeline
+WEBAPP_BOARD = None   # set by `oneshot_ui` to hand all boards to the `[화면 개선]` pipeline
 
 
 # -- S5 the feature split ---------------------------------------------------------------------
@@ -561,7 +561,7 @@ def extra(spec: dict, *, summary: bool = False) -> dict:
     if o.get("features"):
         out["board"] = {"features": o["features"], "first_screen": o.get("first_screen"),
                         "frequency": o.get("frequency") or {f["id"]: f["class"] for f in o["features"]},
-                        **({"interactive": True} if shape(o) == "webapp" and WEBAPP_BOARD else {}),
+                        **({"interactive": True} if WEBAPP_BOARD else {}),
                         **({"kinds": [{"id": k, "name": sheet.KIND_NAMES[k]} for k in kinds_of(o)]}
                            if shape(o) == "kinds" else {})}
     if o.get("front") and not o["front"].get("ui_improve"):
@@ -584,8 +584,7 @@ oneshot_spec.SCREEN_FIELDS = lambda spec: extra(spec, summary=True)
 
 @router.post("/api/oneshot/spec/{repo}/board")
 def submit_board(repo: str, body: Board) -> dict:
-    """The owner's classes and first-screen line; web apps enter the `[화면 개선]` pipeline from scratch, while
-    native kinds run their own preview design turn."""
+    """Start a greenfield design from the board, falling back to the legacy preview if unregistered."""
 
     launch_cb = None
     with oneshot._lock:
@@ -597,7 +596,7 @@ def submit_board(repo: str, body: Board) -> dict:
                                              kinds_of(o) if shape(o) == "kinds" else ())
         except ValueError as exc:
             raise HTTPException(400, str(exc)) from exc
-        if shape(o) == "webapp" and WEBAPP_BOARD is not None:
+        if WEBAPP_BOARD is not None:
             launch_cb = WEBAPP_BOARD(repo, spec, frequency, first, direct=body.direct)
         else:
             oneshot_spec.start(repo, "frontend", stage="frontend", frequency=frequency, first_screen=first,

@@ -66,9 +66,11 @@ def as_kind(spec: dict, kind: str) -> dict:
 
     o, front = spec["oneshot"], spec["oneshot"]["front"]
     mine = [{k: v for k, v in s.items() if k != "kind"} for s in front["screens"] if s.get("kind") == kind]
-    ids, feats = {s["id"] for s in mine}, [f for f in o["features"] if kind in f["kinds"]]
+    ids, feats = {s["id"] for s in mine}, [f for f in o["features"] if kind in f.get("kinds", [kind])]
+    front_mocks = front.get("mocks") or {}
     one = {"screens": mine, "states": {i: st for i, st in front["states"].items() if i in ids},
-           "mocks": {i: m for i, m in front["mocks"].items() if i in ids}, "tokens": front["tokens"],
+           "mocks": {i: m for i, m in front_mocks.items() if i in ids}, "tokens": front["tokens"],
+           **({"ui_improve": front["ui_improve"]} if front.get("ui_improve") else {}),
            "shots": front.get("shots"),
            **({"preview": p} if (p := screens.previews(front, "").get(kind)) else {})}
     ops = [f"{p['method'].upper()} {p['path']}" for p in o["design"].get("api", [])]   # the web app's served API
@@ -109,6 +111,7 @@ def _fill_contract(text: str, o: dict) -> str:
 
 
 def front_text(spec: dict) -> str:
+    orig_spec = spec
     o = spec["oneshot"]
     palette = next(p for p in o["front"]["tokens"]["palettes"] if p["id"] == o["r2"]["palette"])
     text = oneshot_ui_text.SCREEN_SCOPE + SHARED.sub(lambda m: m.group(2), oneshot.prompt(STAGE, shape(o)))
@@ -127,20 +130,23 @@ def front_text(spec: dict) -> str:
         f"- `{x['id']}` ({x['requirement']}, `{x['location']}`, the owner's desktop round): {x['check']} — {x['reason']}"
         f" · act `{json.dumps(x['act'], ensure_ascii=False)}` · observe `{json.dumps(x['observe'], ensure_ascii=False)}`"
         for x in oneshot_desktop.owner_scripted(o))])) or "- (none)"
-    if "android" not in kinds_of(o):
-        out = text.replace("{desktop_owed}", pc_owed)
-        return oneshot_ui_text.build_front_prompt(spec, out) if o["front"].get("ui_improve") else out
-    if shape(o) == "kinds":   # the Android parts read only what applies to the Android app
-        spec, o = (one := as_kind(spec, "android")), one["oneshot"]
-    size = DEVICES[o["profile"]["device"]]
-    return text.replace("{toolchain}", oneshot_build.toolchain_text(spec)) \
-        .replace("{device}", f"{size['width']}×{size['height']} px at {size['dpi']} dpi") \
-        .replace("{scenarios}", "\n".join(f"- `{r}`" for r in oneshot_device.scenarios(spec)) or "- (none)") \
-        .replace("{owed}", "\n".join(f"- `{x['id']}` ({x['requirement']}, `{x['location']}`): {x['check']} — {x['reason']}"
-                                     for x in oneshot_device.owed(spec)) or "- (none)") \
-        .replace("{permissions}", ", ".join(f"`{p}`" for p in oneshot_device.grants(spec)) or "none") \
-        .replace("{suffix}", oneshot_device.suffix(o)) \
-        .replace("{fixture}", "yes" if oneshot_device.reads_screen(spec) else "no").replace("{desktop_owed}", pc_owed)
+    out = text
+    if "android" in kinds_of(o):
+        if shape(o) == "kinds":   # the Android parts read only what applies to the Android app
+            spec, o = (one := as_kind(spec, "android")), one["oneshot"]
+        size = DEVICES[o["profile"]["device"]]
+        out = out.replace("{toolchain}", oneshot_build.toolchain_text(spec)) \
+            .replace("{device}", f"{size['width']}×{size['height']} px at {size['dpi']} dpi") \
+            .replace("{scenarios}", "\n".join(f"- `{r}`" for r in oneshot_device.scenarios(spec)) or "- (none)") \
+            .replace("{owed}", "\n".join(f"- `{x['id']}` ({x['requirement']}, `{x['location']}`): {x['check']} — {x['reason']}"
+                                         for x in oneshot_device.owed(spec)) or "- (none)") \
+            .replace("{permissions}", ", ".join(f"`{p}`" for p in oneshot_device.grants(spec)) or "none") \
+            .replace("{suffix}", oneshot_device.suffix(o)) \
+            .replace("{fixture}", "yes" if oneshot_device.reads_screen(spec) else "no")
+    out = out.replace("{desktop_owed}", pc_owed)
+    if orig_spec["oneshot"]["front"].get("ui_improve"):
+        return oneshot_ui_text.build_front_prompt(orig_spec, out)
+    return out
 
 
 def sync(repo: str) -> bool:
