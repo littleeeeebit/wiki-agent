@@ -28,7 +28,7 @@ import type { Channel, LoopRow, LoopSettings, Options, Peek as PeekData, Pr, Run
 import { LOOPING, elsewhere, shownState, tasks as taskList } from '@/lib/tasks'
 import { leave } from '@/lib/leave'
 import { cn } from '@/lib/utils'
-import { useWork } from '@/lib/work'
+import { useTurnAnswer, useWork } from '@/lib/work'
 import { notify, requestNotifications } from '@/lib/notifications'
 
 type Tab = 'agent' | 'review' | 'terminal'
@@ -440,6 +440,7 @@ export default function App({ windowActive, theme, onTheme }: { windowActive: bo
   })
   const other = others.find((o) => o.key === selected)
   const path = other ? other.path : /^(spec|loop|turn):/.test(selected) ? '' : selected
+  const onAnswer = useTurnAnswer(path, work.answer)
   // The checkout's running turn is another task's: the pane shows it and steers nothing. By any source: the
   // stream knows a turn first; the work log and the listing still name it when the stream has dropped.
   const lastTurn = path ? work.turns[path]?.findLast((t) => t.pending) : undefined   // the running one, wherever it stands
@@ -932,7 +933,7 @@ export default function App({ windowActive, theme, onTheme }: { windowActive: bo
                 progressOn={full}
                 onChoice={setChoice}
                 onSend={order}
-                onAnswer={(turn, id, allow, scope, answers, picks) => work.answer(path, turn, id, allow, scope, answers, picks)}
+                onAnswer={onAnswer}
                 onSteer={(turn, text) => void work.steer(path, turn, text)}
                 queued={work.queued[path]}
                 onQueue={(turn, text) => void work.queue(path, turn, text, choice, sender)}

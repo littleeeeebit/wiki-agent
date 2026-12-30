@@ -763,6 +763,16 @@ def tracking():
             try:
                 yield ('data: {"kind": "delta", "text": "Working on the build.", "turn": "t1", "session_id": "s", '
                        '"seq": 0}\n\n')
+                if state["opened"] == 1:
+                    burst = [
+                        ("approval", "write", {"id": "a", "tool": "Write", "input": {"file_path": "file.txt"}}),
+                        ("approval", "ask", {"id": "q", "tool": "AskUserQuestion", "input": {"questions": [asks]}}),
+                        *(("tool", f"step-{i}", {"diff": "+change"}) for i in range(118)),
+                        *(("delta", f"[{i}]", {}) for i in range(200)),
+                    ]
+                    for seq, (kind, text, meta) in enumerate(burst, 1):
+                        event = dict(kind=kind, text=text, meta=meta, turn="t1", session_id="s", seq=seq)
+                        yield f"data: {json.dumps(event)}\n\n"
                 while True:   # a turn awaiting an answer: the stream stays open until the browser lets go
                     await asyncio.sleep(0.1)
             finally:
@@ -829,6 +839,13 @@ def tracking():
 
         pick("a-run")
         expect(trail).to_contain_text("Working on the build.")
+        expect(trail).to_contain_text("".join(f"[{i}]" for i in range(200)))
+        tools = trail.locator("details.tool-output summary")
+        expect(tools).to_have_text([f"step-{i}" for i in range(78, 118)])
+        expect(trail.get_by_role("button", name="허용", exact=True)).to_be_enabled()
+        expect(trail.get_by_text(repaired)).to_be_visible()
+        trail.get_by_role("button", name="앞선 단계 78개 보기").click()
+        expect(tools).to_have_text([f"step-{i}" for i in range(118)])
         expect(record).to_contain_text("시도2 / 3")
         settled(1)
         pick("b-run")
@@ -961,8 +978,9 @@ def phone_round():
         phones["devices"] = [{"serial": "R5CR10ABCDE", "state": "device", "model": "SM G991N"},
                              {"serial": "ZY22", "state": "unauthorized", "model": ""}]
         side.get_by_role("button", name="다시 찾기").click()
-        expect(side.get_by_role("radio", name=re.compile("ZY22"))).to_be_disabled()
-        expect(side).to_contain_text("USB 디버깅을 허용한다")
+        unauthorized = side.get_by_role("radio", name=re.compile("ZY22"))
+        expect(unauthorized).to_be_disabled()
+        expect(unauthorized).to_have_accessible_name(re.compile("USB ZY22 휴대폰 화면에서 디버깅을 허용한다"))
         side.get_by_role("radio", name=re.compile("SM G991N")).check()
         side.get_by_role("checkbox", name="통과하면 앱을 휴대폰에 남긴다").check()
         expect(go).to_be_enabled()
@@ -1198,7 +1216,7 @@ def measurement():
             (taken, release), read = slow.pop(), copy.deepcopy(views["measure-demo"])
             taken.set()
             await asyncio.to_thread(release.wait, 10)
-            return JSONResponse(read, headers={"x-late": "1"})
+            return read
         if path.startswith("oneshot/spec/measure-demo"):
             v = views["measure-demo"]
             if request.method in ("POST", "DELETE"):
@@ -1228,6 +1246,9 @@ def measurement():
                     views["measure-demo"] = v = {**v, "stage": "conflict", "measure": None, "oneshot": {**v["oneshot"],
                         "reviews": [{"verdict": "refuse", "head": head, "findings": []}], "conflicts": [
                         {"key": "chunking", "area": "chunking", "why": "answered",
+                         "arbiter_options": [
+                             {"label": "중복 제거", "summary": "겹친 부분을 없앤다", "keep": "review", "note": "중복 제거"},
+                             {"label": "지연 최소화", "summary": "기존 간격을 유지한다", "keep": "build", "note": "간격 유지"}],
                          "findings": [{"location": "ingest.py:40", "severity": "P1", "reason": "조각이 겹친다"}],
                          "answers": [{"round": 2, "location": "ingest.py:40", "evidence": "겹침은 R8 지연 때문이다",
                                       "test": "tests/test_ingest.py::test_overlap", "breaks": ["R8"]}]}]}}
@@ -1498,34 +1519,33 @@ def measurement():
             expect(board).to_contain_text("최근 단독 테스트")
         views["measure-demo"]["measure"].pop("stage_test")
         # The server starts a measurement of its own while this screen polls nothing (it last read an idle run):
-        # the feed's announcement alone takes the start button away, and gives it back when that run ends. A read
-        # of the idle run sent just before, answering late, never brings the button back over the newer one.
+        # the feed alone takes the start button away, and gives it back when that run ends. While the idle
+        # read is held, notifications queue one follow-up so the idle reply cannot arrive after a newer one.
         taken, release = threading.Event(), threading.Event()
+        polls = []
+
+        def track_read(request):
+            if request.url.endswith("/api/oneshot/spec/measure-demo"):
+                polls.append(release.is_set())
+
+        page.on("request", track_read)
         slow.append((taken, release))
         page.evaluate("window.dispatchEvent(new Event('spec-changed'))")
         assert taken.wait(10)   # that read has the idle run in hand
         views["measure-demo"]["working"] = "measure"
         views["measure-demo"]["measure"]["running"] = {"n": 1, "mode": "auto", "ts": time.time() - 20,
                                                        "cut": time.time() + 900, "ended": False}
-        page.evaluate("window.dispatchEvent(new Event('spec-changed'))")
+        page.evaluate("""() => {
+            window.dispatchEvent(new Event('spec-changed'))
+            window.dispatchEvent(new Event('spec-changed'))
+            return new Promise(done => requestAnimationFrame(() => requestAnimationFrame(done)))
+        }""")
+        release.set()
         expect(page.get_by_role("region", name="실측 중")).to_be_visible()
         expect(board.get_by_role("button", name="실측 멈추고 개발자 점검 창 열기")).to_be_enabled()
         expect(start).to_have_count(0)
-        # The screen has had the idle answer once its body is read and the app's handler after it has run: marked
-        # a task after the parse (the handler is a microtask on it), then two frames for React to commit.
-        page.evaluate("""() => {
-            const json = Response.prototype.json
-            window.lateRead = false
-            Response.prototype.json = function () {
-                const late = this.headers.get('x-late') === '1'
-                return json.call(this).then((v) => { if (late) setTimeout(() => { window.lateRead = true }); return v })
-            }
-        }""")
-        release.set()   # only now, with the running run on screen, does the idle answer arrive
-        page.wait_for_function("window.lateRead === true")
-        page.evaluate("new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(done)))")
-        expect(page.get_by_role("region", name="실측 중")).to_be_visible()
-        expect(start).to_have_count(0)
+        page.remove_listener("request", track_read)
+        assert polls == [False, True], polls
         # Automatic PC measurements open on the owner's screen and follow the owner's sound setting.
         views["measure-demo"]["measure"]["plan"]["app"] = {"run": {"program": "app.exe"}}
         page.evaluate("window.dispatchEvent(new Event('spec-changed'))")
@@ -1585,9 +1605,10 @@ def measurement():
             page.get_by_role("button", name="승인 — 리뷰로").click()
         assert posted[-1] == ("measure/decide", {"head": head, "n": 1, "approve": True, "note": "목소리가 자연스럽다"}), posted
         send = page.get_by_role("button", name="결정 보내기")
+        page.get_by_text("기술 근거 보기", exact=False).click()
         expect(page.get_by_text("겹침은 R8 지연 때문이다")).to_be_visible()
         expect(send).to_be_disabled()
-        page.get_by_role("radio", name=re.compile("직접 정함")).check()
+        page.get_by_role("radio", name=re.compile("직접 방향 지시")).check()
         expect(send).to_be_disabled()   # the owner's own ruling needs words
         page.get_by_label("chunking 메모").fill("겹침을 반으로 줄인다")
         with posting(page):

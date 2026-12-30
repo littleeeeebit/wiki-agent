@@ -90,7 +90,44 @@ export type Turn = {
 
 export type Rules = { session: string; list: Rule[] }
 
+export type AnswerTurn = (turn: Turn, id: string, allow: boolean, scope?: 'once' | 'session', answers?: string[],
+  picks?: (number[] | null)[]) => void
+
+export function useTurnAnswer(path: string, answer: ReturnType<typeof useWork>['answer']) {
+  return useCallback<AnswerTurn>((...args) => answer(path, ...args), [answer, path])
+}
+
 let seq = 0
+
+type Stream = (receive: (event: WorkEv) => void) => Promise<'gone' | void>
+
+// Accept ids and sequence numbers immediately for reattachment. Only the React updates wait.
+async function readStream(open: Stream, accept: (event: WorkEv) => boolean,
+  commit: (events: WorkEv[]) => void, signal?: AbortSignal) {
+  let queued: WorkEv[] = []
+  let timer: number | undefined
+  function flush() {
+    window.clearTimeout(timer)
+    timer = undefined
+    if (!queued.length) return
+    const events = queued
+    queued = []
+    commit(events)
+  }
+  signal?.addEventListener('abort', flush)
+  try {
+    return await open((ev) => {
+      if (!accept(ev)) return
+      queued.push(ev)
+      if (ev.kind === 'delta' || ev.kind === 'progress' || ev.kind === 'tool') {
+        timer ??= window.setTimeout(flush, 70)
+      } else flush()   // approvals, answers and terminal events follow their preceding steps immediately
+    })
+  } finally {
+    signal?.removeEventListener('abort', flush)
+    flush()
+  }
+}
 
 /** Independent review events share the work event format, but never its session. */
 export function useReview(repo: string, id: string) {
@@ -116,33 +153,35 @@ export function useReview(repo: string, id: string) {
         stream = control
         let after = -1
         let ended = false
-        const receive = (ev: WorkEv) => {
+        const accept = (ev: WorkEv) => {
           if (!alive || ticket !== generation || (ev.turn && ev.turn !== run.turn)
-            || (ev.seq !== undefined && ev.seq <= after)) return
+            || (ev.seq !== undefined && ev.seq <= after)) return false
           after = ev.seq ?? after
           if (ev.kind === 'done' || ev.kind === 'error') ended = true
-          setTurns((all) => all.map((t) => t.key === live.key ? apply(t, ev) : t))
+          return true
         }
+        const read = () => readStream((on) => api.reviewEvents(id, repo, run.turn, after, control.signal, on),
+          accept, (events) => setTurns((all) => all.map((t) => t.key === live.key ? events.reduce(apply, t) : t)), control.signal)
         // A cut connection gets one reattach from the last accepted event.
         let gone = false
         let cut = false
         try {
-          gone = (await api.reviewEvents(id, repo, run.turn, after, control.signal, receive)) === 'gone'
+          gone = (await read()) === 'gone'
         } catch {
           if (control.signal.aborted) return
           cut = true
         }
         if ((cut || !ended) && !gone) {
-          gone = (await api.reviewEvents(id, repo, run.turn, after, control.signal, receive)) === 'gone'
+          gone = (await read()) === 'gone'
         }
         if (gone && alive && ticket === generation) {
           void load()
           return
         }
-        if (alive && ticket === generation) setTurns((all) => all.map((t) => ({ ...t, pending: false,
-          error: t.error || (!ended && t.key === live.key ? '리뷰 스트림이 끊겼다' : undefined) })))
+        if (alive && ticket === generation) setTurns((all) => all.map((t) => t.key !== live.key ? t : { ...t, pending: false,
+          error: t.error || (!ended ? '리뷰 스트림이 끊겼다' : undefined) }))
       } catch (err) {
-        if (alive && ticket === generation) setTurns((all) => [...all.map((t) => ({ ...t, pending: false })), { key: ++seq, role: 'assistant', text: '',
+        if (alive && ticket === generation) setTurns((all) => [...all.map((t) => t.pending ? { ...t, pending: false } : t), { key: ++seq, role: 'assistant', text: '',
           steps: [], error: String(err) }])
       }
     }
@@ -447,22 +486,22 @@ export function useWork() {
   /** Follow one turn's events into `key` until it ends. `first` is the
    *  stream that starts it — the instruction's own, or a reattach. */
   const follow = useCallback(async (
-    path: string, key: number, first: (on: (ev: WorkEv) => void) => Promise<'gone' | void>,
+    path: string, key: number, first: Stream,
     known: { session?: string; turn?: string; signal?: AbortSignal } = {},
   ) => {
     let owner = known.session ?? ''
     let turn = known.turn ?? ''
     let last = -1
     let ended = false
-    const on = (ev: WorkEv) => {
+    const accept = (ev: WorkEv) => {
       if (ev.session_id) {
         owner ||= ev.session_id
-        if (ev.session_id !== owner) return
+        if (ev.session_id !== owner) return false
       }
       if (ev.turn) {
         const first = !turn
         turn ||= ev.turn
-        if (ev.turn !== turn) return
+        if (ev.turn !== turn) return false
         own.current.add(turn)
         if (first) {
           turnOf.current.set(key, turn)   // read synchronously by `load`, ahead of the render that shows it
@@ -470,18 +509,22 @@ export function useWork() {
         }
       }
       if (ev.seq !== undefined) {
-        if (ev.seq <= last) return
+        if (ev.seq <= last) return false
         last = ev.seq
       }
       if (ev.kind === 'done' || ev.kind === 'error') ended = true
-      patch(path, key, (t) => apply({ ...t, sessionId: owner || t.sessionId, turn: turn || t.turn }, ev))
+      return true
     }
+    const read = (open: Stream) => readStream(open, accept, (events) => {
+      const sessionId = owner, id = turn
+      patch(path, key, (t) => events.reduce<Turn>(apply, { ...t, sessionId: sessionId || t.sessionId, turn: id || t.turn }))
+    }, known.signal)
     // The stream closes when the server's run ends; the answer comes before
     // that, and the gate runs between the two.
     let gone = false
     let cut = false
     try {
-      gone = (await first(on)) === 'gone'
+      gone = (await read(first)) === 'gone'
     } catch {
       cut = true
     }
@@ -491,7 +534,7 @@ export function useWork() {
     // more, after the last event seen.
     if ((cut || !ended) && !gone && turn) {
       try {
-        gone = (await api.workEvents(path, turn, last, on, known.signal)) === 'gone'
+        gone = (await read((on) => api.workEvents(path, turn, last, on, known.signal))) === 'gone'
         cut = false
       } catch {
         // The server itself is gone; nothing more to read.

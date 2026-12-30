@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react'
+import { memo, useCallback, useEffect, useRef, useState, type ReactNode } from 'react'
 import { Reply } from '@/components/Agent'
 import { Choices } from '@/components/Blocks'
 import { Btn } from '@/components/Modal'
@@ -6,7 +6,7 @@ import { Split, Title } from '@/components/OneshotSpec'
 import { OneshotEvalBoard } from '@/components/OneshotEvalBoard'
 import { getSwitch, modeOf, type Switch, type TranslationMode } from '@/lib/api'
 import { api, stageLabel, type Answered, type Critique, type Inflight, type Research, type Review, type Slice, type SpecView } from '@/lib/oneshot'
-import { useWork } from '@/lib/work'
+import { useTurnAnswer, useWork } from '@/lib/work'
 import { cn } from '@/lib/utils'
 
 /** A stage that runs on its own, followed while it runs (`DESIGN.md`, "Oneshot window"): what is running and for
@@ -74,6 +74,10 @@ export function Track({ view, halt, post, apply, act, busy = false }: {
   const o = view.oneshot
   const decisionBlocked = view.stop_policy ? view.stop_policy.decision_required : HARD.includes(view.stopped?.reason ?? '')
   const canTell = TELLS.includes(view.stage) && !decisionBlocked
+  const send = useCallback((text: string, asked?: Answered[], turn?: string) => {
+    if (post) void post(text, asked, turn)
+    else void api.tell(view.repo, text, asked, turn)
+  }, [post, view.repo])
   const [sending, setSending] = useState(false)
   const [fault, setFault] = useState('')
   const answer = async (text: string, asked?: Answered[]) => {
@@ -104,8 +108,7 @@ export function Track({ view, halt, post, apply, act, busy = false }: {
         {o.inflight && <Now repo={view.repo} inflight={o.inflight} kinds={kinds} />}
         {/* As the box sends, so the pane follows the answer; with its questions, since the design model never saw them. */}
         <Log path={view.worktree ?? ''} active={!!o.inflight} asking={view.stopped?.reason === 'asked' ? view.stopped.turn : undefined}
-          onSend={canTell ? (text, asked, turn) => void (post ?? ((t: string, a?: Answered[], n?: string) =>
-            api.tell(view.repo, t, a, n)))(text, asked, turn) : undefined} />
+          onSend={canTell ? send : undefined} />
         {canTell ? <Tell view={view} post={post} apply={apply} /> : (
           TELLS.includes(view.stage) && decisionBlocked && view.stop_policy?.notice && (
             <p role="status" className="rounded-md border border-border bg-card px-4 py-3 text-[13px] text-muted-foreground">
@@ -366,15 +369,18 @@ function Now({ repo, inflight, kinds }: { repo: string; inflight: Inflight; kind
 }
 
 const SHOWN = 6   // turns kept open; earlier ones fold behind one button
+const NOOP_PEEK = () => {}
 
 /** The run's worktree turns, live: the same record and stream maintenance shows for a task, read-only here. */
 // `asking`: the turn a run stopped on its question waits on; only its form answers, whatever turn came after.
-function Log({ path, active, asking, onSend }: {
+const Log = memo(function Log({ path, active, asking, onSend }: {
   path: string; active: boolean; asking?: string; onSend?: (text: string, asked?: Answered[], turn?: string) => void
 }) {
   // Its own record: a turn the server starts here (each attempt, a review's repair) reaches it on the feed.
   const work = useWork()
   const { load, forget } = work
+  const onAnswer = useTurnAnswer(path, work.answer)
+  const send = useCallback((text: string, asked?: Answered[]) => onSend?.(text, asked, asking), [onSend, asking])
   const [mode, setMode] = useState<TranslationMode>('off')
   const [all, setAll] = useState(false)
   const [failed, setFailed] = useState('')   // the path whose record could not be read
@@ -402,7 +408,15 @@ function Log({ path, active, asking, onSend }: {
   const turns = (path && work.turns[path]) || []
   const last = turns.at(-1)
   const grown = turns.length + (last?.text.length ?? 0) + (last?.steps.length ?? 0)
-  useEffect(() => { if (last?.pending) end.current?.scrollIntoView({ block: 'end' }) }, [grown, last?.pending])
+  const nextScroll = useRef(0)
+  useEffect(() => {
+    if (!last?.pending) return
+    const timer = window.setTimeout(() => {
+      nextScroll.current = performance.now() + 250
+      end.current?.scrollIntoView({ block: 'end' })
+    }, Math.max(0, nextScroll.current - performance.now()))
+    return () => window.clearTimeout(timer)
+  }, [grown, last?.pending])
   const shown = all ? turns : turns.slice(-SHOWN)
 
   return (
@@ -428,17 +442,17 @@ function Log({ path, active, asking, onSend }: {
         </details>
       ) : (
         <div key={t.key} className="rounded-md border border-border bg-card px-3 py-2.5">
-          <Reply turn={t} on={mode !== 'off'} progressOn={mode === 'full'} onPeek={() => {}}
+          <Reply turn={t} on={mode !== 'off'} progressOn={mode === 'full'} onPeek={NOOP_PEEK}
             // a choice the build agent offered goes back as the owner's words; streamed or read back from the record
             onSend={onSend && asking && (t.turn ?? t.record) === asking   // only the question the run waits on
-              ? (text, asked) => onSend(text, asked, t.turn ?? t.record) : undefined}
-            onAnswer={(turn, id, allow, scope, answers, picks) => work.answer(path, turn, id, allow, scope, answers, picks)} />
+              ? send : undefined}
+            onAnswer={onAnswer} />
         </div>
       ))}
       <div ref={end} />
     </section>
   )
-}
+})
 
 const ATTEMPTED = new Set(['tests', 'build', 'build-front', 'pr'])   // the stages the server's check retries
 

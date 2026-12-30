@@ -362,7 +362,7 @@ export function OneshotSpec({ repo, onView }: { repo: string; onView?: (view: Sp
   }, [tree])
 
   /** Whether the server took it: a refused answer stays in its box to be sent again. */
-  async function act(fn: () => Promise<SpecView>, keepPlan = false) {
+  const act = useCallback(async (fn: () => Promise<SpecView>, keepPlan = false) => {
     if (writing.current) return false
     writing.current = true
     const mine = ++acted.current
@@ -386,7 +386,10 @@ export function OneshotSpec({ repo, onView }: { repo: string; onView?: (view: Sp
         setBusy(false)
       }
     }
-  }
+  }, [cancelPreview])
+
+  const post = useCallback((text: string, asked?: Answered[], turn?: string, defect?: boolean) =>
+    act(() => api.tell(repo, text, asked, turn, defect)), [act, repo])
 
   const inspect = useCallback(async (next: RescueOptions) => {
     const mine = ++rescueGeneration.current
@@ -580,9 +583,7 @@ export function OneshotSpec({ repo, onView }: { repo: string; onView?: (view: Sp
   }
   // A screen waiting on the owner (a measurement to judge, a round, a sheet), stopped or not: they can still speak
   // to the build, and take waiting words in. Each answer installs the new view, so a started rewrite is followed.
-  const told = { post: (text: string, asked?: Answered[], turn?: string, defect?: boolean) =>
-    act(() => api.tell(repo, text, asked, turn, defect)),
-    apply: () => act(() => api.applyTell(repo)) }
+  const told = { post, apply: () => act(() => api.applyTell(repo)) }
   const uiDesigning = view.stage === 'r2' && !!view.ui_run && !view.stopped
   const tellBlocked = !!view.stop_policy?.decision_required
   const tell = (!view.working || uiDesigning) && TELLS.includes(view.stage) ? (

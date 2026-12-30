@@ -1,4 +1,4 @@
-import { useEffect, useLayoutEffect, useRef, useState } from 'react'
+import { memo, useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { Eraser, LoaderCircle } from 'lucide-react'
 import { Answer } from '@/components/Answer'
 import { Choices } from '@/components/Blocks'
@@ -12,11 +12,11 @@ import { PictureRoot } from '@/lib/picture'
 import { Btn, ClearAsk } from '@/components/Modal'
 import { Toolbar } from '@/components/Toolbar'
 import type { Choice } from '@/components/Toolbar'
-import type { AnsweredBy, OpenCitation, ReviewSource, Keep, Kept, Options, Rule, Worktree } from '@/lib/api'
+import { reviewSource, type AnsweredBy, type OpenCitation, type Keep, type Kept, type Options, type Rule, type Worktree } from '@/lib/api'
 import type { Answered } from '@/lib/oneshot'
 import { useOverlay, useParagraphOverlay } from '@/lib/overlay'
 import { choicesOf } from '@/lib/work'
-import type { Step, Turn } from '@/lib/work'
+import type { AnswerTurn, Step, Turn } from '@/lib/work'
 import { cn } from '@/lib/utils'
 
 type Props = {
@@ -35,8 +35,7 @@ type Props = {
   progressOn?: boolean
   onChoice: (c: Choice) => void
   onSend: (text: string) => void
-  onAnswer: (turn: Turn, id: string, allow: boolean, scope?: 'once' | 'session', answers?: string[],
-    picks?: (number[] | null)[]) => void
+  onAnswer: AnswerTurn
   onSteer: (turn: Turn, text: string) => void
   /** The next instruction, waiting for this run to end. */
   queued?: Pick<Turn, 'text'>
@@ -64,6 +63,7 @@ export function Agent({
   const [note, setNote] = useState('')
   // Put back in the box only when the person asks: what they type meanwhile is theirs.
   const answerRef = useRef<((answer: string) => void) | null>(null)
+  const sendAnswer = useCallback((text: string) => answerRef.current?.(text), [])
   const [seed, setSeed] = useState<{ text: string } | null>(null)
   // The running turn drives the controls even when a later row (a refused send) stands after it.
   const last = turns.findLast((t) => t.pending) ?? turns.at(-1)
@@ -135,7 +135,7 @@ export function Agent({
               </div>
             ) : (
               <Reply key={t.key} turn={t} on={on} progressOn={progressOn} onAnswer={foreign ? undefined : onAnswer} onPeek={onPeek}
-                onSend={t === last && row && !foreign && !busy ? text => answerRef.current?.(text) : undefined} />
+                onSend={t === last && row && !foreign && !busy ? sendAnswer : undefined} />
             ),
           )}
           {queued && !foreign && (
@@ -204,17 +204,22 @@ export function Agent({
   )
 }
 
-export function Reply({ turn, on, progressOn = on, onAnswer, onPeek, onSend, review }: {
-  review?: ReviewSource
+const VISIBLE_STEPS = 40
+
+export const Reply = memo(function Reply({ turn, on, progressOn = on, onAnswer, onPeek, onSend, reviewRepo, reviewTask }: {
+  reviewRepo?: string
+  reviewTask?: string
   turn: Turn
   on: boolean
   progressOn?: boolean
   /** None for another task's turn: its questions and approvals show, unanswerable here. */
-  onAnswer?: Props['onAnswer']
+  onAnswer?: AnswerTurn
   onPeek: Props['onPeek']
   /** Only the latest turn's: a `choices` block answered sends the next instruction (`asked`: its questions). */
   onSend?: (text: string, asked?: Answered[]) => void
 }) {
+  const review = reviewRepo && reviewTask ? reviewSource(reviewRepo, reviewTask, turn.text) : undefined
+  const [showAllSteps, setShowAllSteps] = useState(false)
   // Codex asks with a `choices` block at the end of a finished answer.
   const [body, asked] = turn.pending ? [turn.text, null] : choicesOf(turn.text)
   // Only once the answer is finished: a half-streamed paragraph translated
@@ -231,10 +236,15 @@ export function Reply({ turn, on, progressOn = on, onAnswer, onPeek, onSend, rev
         : lastStep?.kind === 'compaction' && lastStep.phase === 'started' ? '문맥 압축 중'
           : turn.latest !== 'step' && turn.answered != null ? '마무리 중' : '실행 중'} />
   )
-  const list = (from: number, to: number) => to > from && (
-    <ul className="space-y-1.5">
-      {turn.steps.slice(from, to).map((s, j) => (
-        <li key={from + j}>
+  const list = (from: number, to: number) => {
+    if (to <= from) return null
+    const steps = []
+    for (let i = from; i < to; i++) {
+      const s = turn.steps[i]
+      // Both approvals and questions use the approval step until answered.
+      if (!showAllSteps && i < to - VISIBLE_STEPS && !(s.kind === 'approval' && s.answer === undefined)) continue
+      steps.push(
+        <li key={i}>
           {s.kind === 'compaction' ? <p role="status" className="text-sm text-primary">
             {s.phase === 'started' ? '문맥 압축 시작 · 대화 기록을 요약한다' : '문맥 압축 완료'}
             {s.pre_tokens != null && ` · 압축 전 ${s.pre_tokens.toLocaleString()} 토큰`}
@@ -244,11 +254,16 @@ export function Reply({ turn, on, progressOn = on, onAnswer, onPeek, onSend, rev
               : s.kind === 'hook' ? <Hook text={s.text} context={s.context} />
                 : QUESTIONS.has(s.tool) ? <Question step={s} turn={turn} korean={on} onAnswer={onAnswer} />
                   : <Ask step={s} turn={turn} onAnswer={onAnswer} />}
-          {turn.latest === 'step' && from + j === turn.steps.length - 1 && marker}
+          {turn.latest === 'step' && i === turn.steps.length - 1 && marker}
         </li>
-      ))}
-    </ul>
-  )
+      )
+    }
+    const hidden = to - from - steps.length
+    return <>
+      {hidden > 0 && <Btn tone="ghost" onClick={() => setShowAllSteps(true)}>앞선 단계 {hidden}개 보기</Btn>}
+      <ul className="space-y-1.5">{steps}</ul>
+    </>
+  }
   return (
     <div className="space-y-2">
       {list(0, cut)}
@@ -267,7 +282,7 @@ export function Reply({ turn, on, progressOn = on, onAnswer, onPeek, onSend, rev
       )}
     </div>
   )
-}
+})
 
 /** The same shape as the query pane's: in→out, and what came from the cache. */
 function tokens(turn: Turn): string {
@@ -338,7 +353,7 @@ function Question({ step, turn, korean, onAnswer }: {
   step: Extract<Step, { kind: 'approval' }>
   turn: Turn
   korean: boolean
-  onAnswer?: Props['onAnswer']
+  onAnswer?: AnswerTurn
 }) {
   const asked = (Array.isArray(step.input.questions) ? step.input.questions : []) as Asked[]
   const open = step.answer === undefined
@@ -392,7 +407,7 @@ const ANSWERED: Record<AnsweredBy, [string, string]> = {
 function Ask({ step, turn, onAnswer }: {
   step: Extract<Step, { kind: 'approval' }>
   turn: Turn
-  onAnswer?: Props['onAnswer']
+  onAnswer?: AnswerTurn
 }) {
   const detail = describe(step)
   const open = step.answer === undefined
