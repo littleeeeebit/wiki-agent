@@ -11,7 +11,9 @@ from __future__ import annotations
 
 import io
 import json
+import os
 import re
+import shlex
 import shutil
 import subprocess
 import tarfile
@@ -253,6 +255,24 @@ def frame(o: dict, kind: str) -> tuple[str, tuple[int, int], object, str, str]:
             "창", f"{width}×{height}px")
 
 
+def _android_command(command: str, root: Path) -> str:
+    """Invoke local preview wrappers explicitly and leave PATH tools to the Android environment."""
+
+    parts = oneshot_build.commands(command)
+    for i, part in enumerate(parts):
+        word, rest = oneshot_build.word_of(part)
+        if not word or Path(word).is_absolute():
+            continue
+        program = (root / word).resolve()
+        if not program.is_relative_to(root):
+            raise ValueError(f"미리보기 명령이 프로젝트 밖을 가리킨다: {word}")
+        if program.is_file() and (os.name == "nt" or "/" not in word):
+            lead = part[:len(part) - len(part.lstrip())]
+            call = "& " + oneshot_build.literal(str(program)) if os.name == "nt" else shlex.quote("./" + word)
+            parts[i] = lead + call + rest
+    return "&&".join(parts)
+
+
 def photographed(spec: dict, kind: str, preview: dict, folder: Path) -> None:
     """A native kind's mocks drawn by the stack's own preview tool: the reviewed HEAD unpacked into a folder of
     that kind's own, so two kinds' sources never share a path, the mock files added and the preview command run
@@ -285,7 +305,8 @@ def photographed(spec: dict, kind: str, preview: dict, folder: Path) -> None:
             target.parent.mkdir(parents=True, exist_ok=True)
             target.write_text(text, encoding="utf-8", newline="\n")
         if kind == "android":   # a first run can download quietly for long: only the deadline cuts it
-            code, out, cut = specs.gate(preview["command"], project, runtime.stopping, env=env,
+            command = _android_command(preview["command"], root)
+            code, out, cut = specs.gate(command, project, runtime.stopping, env=env,
                                         timeout=PREVIEW_SECONDS, idle=PREVIEW_SECONDS)
         else:
             code, out, cut = on_desktop(spec, oneshot_build.run_as(preview["command"], o, project), project)

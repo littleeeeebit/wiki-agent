@@ -165,6 +165,10 @@ whatever it drew.
   palette PNG). An overlay is drawn over a plain
   stand-in page, and a notification in a stand-in shade, both filling the
   phone's frame.
+  For Android JVM/Robolectric tests, save PNGs with
+  `bitmap.compress(Bitmap.CompressFormat.PNG, 100, out)` on an `android.graphics.Bitmap`
+  or the Roborazzi/Paparazzi writer and avoid `javax.imageio.ImageIO`, which
+  is absent from `android.jar`.
 <!-- for: desktop -->
   the mock sources, the screenshot script or test, and any build file it
   changes, given whole. Paths are relative to the repository root and use `/`.
@@ -236,6 +240,10 @@ whatever it drew.
   Flutter, a golden test; for Gradle, add `--no-daemon`). Each picture is the
   reference phone's full size. An overlay is drawn over a plain stand-in page,
   and a notification in a stand-in shade.
+  For Android JVM/Robolectric tests, save PNGs with
+  `bitmap.compress(Bitmap.CompressFormat.PNG, 100, out)` on an `android.graphics.Bitmap`
+  or the Roborazzi/Paparazzi writer and avoid `javax.imageio.ImageIO`, which
+  is absent from `android.jar`.
 - The PC preview is the stack's own: for a web view stack such as Tauri or
   Electron, its pages rendered by a screenshot of a headed browser window,
   never a headless one; for WinUI or
