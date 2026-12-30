@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import re
 import shutil
+import subprocess
 import threading
 import time
 from contextlib import contextmanager
@@ -32,7 +33,7 @@ from . import oneshot, oneshot_android, oneshot_build, oneshot_device as device,
 from .oneshot_profile import kinds_of, shape
 
 STAGE = "phone"
-SERIAL = re.compile(r"[A-Za-z0-9._:-]{1,64}")
+SERIAL = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._:[\]-]{0,127}$")
 # Where the package manager keeps an app: internal storage, or an adopted volume (`/mnt/expand/<uuid>/app`).
 SHOT = re.compile(r"S[1-9]\d*-phone-(empty|full|loading|error)\.png")
 APK_PATH = re.compile(r"(/data|/mnt/expand/[0-9a-fA-F-]{1,64})/app/[A-Za-z0-9._=~+/-]+/base\.apk")
@@ -40,7 +41,7 @@ LOCKED = ("mDreamingLockscreen=true", "isKeyguardShowing=true", "mShowingLockscr
 SWIPES = 4
 
 router = APIRouter()
-_adb = threading.Lock()   # one owned USB server at a time: Windows lets one ADB server hold a phone
+_adb = threading.Lock()   # one owned phone server at a time, sharing its private pairing keys
 _halts: dict[str, threading.Event] = {}
 # A stop and the round's own end are decided under one lock: once a round settled what stays on the phone
 # (`_final`), a stop is refused, so an accepted stop always means the apps come off and nothing passes.
@@ -50,6 +51,16 @@ _final: set[str] = set()
 
 def base(repo: str) -> Path:
     return oneshot_spec.store(repo).folder / "phone"
+
+
+def keys_dir() -> Path:
+    return oneshot.RUNS / "phone-adb-home"
+
+
+def addresses(o: dict) -> list[str]:
+    phone = o.get("phone") or {}
+    serial = phone.get("serial") or ""
+    return [*(phone.get("wifi_addresses") or []), *([serial] if ":" in serial else [])]
 
 
 def adb_tool() -> dict:
@@ -63,7 +74,7 @@ def adb_tool() -> dict:
 
 @contextmanager
 def phone_server(repo: str):
-    """The run's own USB ADB server in a fresh folder, an earlier one cleaned first; one at a time."""
+    """The run's own phone ADB server in a fresh folder, an earlier one cleaned first; one at a time."""
 
     if not _adb.acquire(blocking=False):
         raise ValueError("다른 휴대폰 작업이 ADB 서버를 쓰고 있다 — 끝난 뒤 다시 한다")
@@ -71,7 +82,7 @@ def phone_server(repo: str):
         device.cleaned(base(repo))
         home = base(repo) / f"r{time.time_ns()}"
         home.mkdir(parents=True)
-        with android_phone.serve(home, adb_tool()):
+        with android_phone.serve(home, adb_tool(), keys_dir=keys_dir()):
             yield home
     finally:
         _adb.release()
@@ -270,12 +281,14 @@ def drive(repo: str, home: Path, spec: dict, frozen: Path, stopped) -> dict:
 
     o = spec["oneshot"]
     serial, keep, n = o["phone"]["serial"], bool(o["phone"].get("keep")), int(o["phone"].get("round") or 0) + 1
-    found = android_phone.listed(home)
+    found = android_phone.listed(home, addresses(o))
     tidy(repo, home, found)
-    picked = next((x for x in found if x["serial"] == serial), None)
-    if not picked or picked["state"] != "device":
-        return {"status": "missing", "detail": f"`{serial}` 휴대폰이 연결돼 있지 않거나 USB 디버깅을 허용하지 않았다"}
+    picked = next((x for x in found if x["serial"] == serial), {})
+    if picked.get("state") != "device":
+        return {"status": "missing", "detail": f"`{serial}` 휴대폰이 연결돼 있지 않거나 USB 또는 무선 디버깅을 허용하지 않았다"}
     android_phone.bind(home, serial)
+    if call(home, "shell", "getprop", "ro.kernel.qemu").strip() == "1":
+        return {"status": "emulator", "detail": "에뮬레이터에서는 검사할 수 없다. 실제 휴대폰을 선택한다"}
     if locked(home):
         return {"status": "locked", "detail": "휴대폰이 잠겨 있다 — 잠금을 풀고 화면을 켠 채로 다시 시작한다"}
     packages = [p for _, p in device.apks(o["device"])]
@@ -431,6 +444,14 @@ oneshot_spec.RECOVERS.append(earlier)
 
 # -- HTTP ----------------------------------------------------------------------------------------------
 
+class Address(BaseModel):
+    address: str
+
+
+class Pair(Address):
+    code: str
+
+
 class Pick(BaseModel):
     serial: str
     keep: bool = False
@@ -451,20 +472,48 @@ def phone_shot(repo: str, n: int, name: str) -> FileResponse:
     return FileResponse(path, media_type="image/png")
 
 
-@router.get("/api/oneshot/spec/{repo}/phone/devices")
-def devices(repo: str) -> dict:
-    """The phones the run's own server sees, each with its state and model; a pending cleanup on one of
-    them is finished on the way. At any stage: a passed round's cleanup can be pending at R3."""
-
+@contextmanager
+def available(repo: str):
     if oneshot_spec.spec_of(repo)["oneshot"].get("working") == STAGE:
         raise HTTPException(409, "휴대폰 회차가 돌고 있다 — 끝난 뒤 다시 한다")
     try:
         with phone_server(repo) as home:
-            found = android_phone.listed(home)
-            tidy(repo, home, found)
-    except ValueError as exc:
+            yield home
+    except (ValueError, OSError, subprocess.SubprocessError) as exc:
         raise refused(exc) from exc
+
+
+@router.post("/api/oneshot/spec/{repo}/phone/pair")
+def pair(repo: str, body: Pair) -> dict:
+    with available(repo) as home:
+        detail = android_phone.pair(home, body.address, body.code)
+    return {"ok": True, "address": body.address, "detail": detail}
+
+
+def listing(repo: str, home: Path, reconnect: list[str]) -> dict:
+    found = android_phone.listed(home, reconnect)
+    tidy(repo, home, found)
     return {"devices": found, "owned": owning(oneshot_spec.spec_of(repo)["oneshot"])}
+
+
+@router.post("/api/oneshot/spec/{repo}/phone/connect")
+def connect(repo: str, body: Address) -> dict:
+    with available(repo) as home:
+        addr = body.address
+        android_phone.connect(home, addr)
+        with oneshot._lock:
+            phone = oneshot_spec.spec_of(repo)["oneshot"].get("phone") or {}
+            saved = [a for a in phone.get("wifi_addresses") or [] if a != addr]
+            oneshot_spec.saved(repo, oneshot={"phone": {**phone, "wifi_addresses": [*saved[-4:], addr]}})
+        return listing(repo, home, [])
+
+
+@router.get("/api/oneshot/spec/{repo}/phone/devices")
+def devices(repo: str) -> dict:
+    """At any stage: a passed round's cleanup can be pending at R3."""
+
+    with available(repo) as home:
+        return listing(repo, home, addresses(oneshot_spec.spec_of(repo)["oneshot"]))
 
 
 @router.post("/api/oneshot/spec/{repo}/phone")

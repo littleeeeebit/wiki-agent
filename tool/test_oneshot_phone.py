@@ -15,7 +15,8 @@ from contextlib import contextmanager
 from pathlib import Path
 
 import pytest
-from fastapi import HTTPException
+from fastapi import FastAPI, HTTPException
+from fastapi.testclient import TestClient
 
 import android_owned
 import android_phone
@@ -27,6 +28,7 @@ from test_oneshot_front_build import git, o, spec, staged  # noqa: F401 — `sta
 from test_oneshot_spec import world  # noqa: F401 — the temporary worktree's fixture
 
 SERIAL, OTHER = "R5CR10ABCDE", "R3CN20XYZ"
+WIFI, MDNS = "192.168.1.50:41221", "adb-xxx._adb-tls-connect._tcp"
 TESTS = DEVICE["tests"]["runner"].split("/")[0]
 
 
@@ -41,6 +43,7 @@ class Handset(Phone):
         self.ids, self.root = {DEVICE["apk"]: PKG, DEVICE["tests"]["apk"]: TESTS}, "/data/app"
         # Each installation's number: the package manager's fresh code path, inode and mtime come from it.
         self.instances, self.installs = {}, 0
+        self.commands, self.qemu = [], False
 
     def installed(self, package: str, digest: str) -> None:
         self.installs += 1
@@ -50,21 +53,34 @@ class Handset(Phone):
         n = self.instances.get(package, 0)
         return f"{self.root}/~~a{n}==/{package}-b2==/base.apk {4000 + n}:{1794780000 + n}"
 
+    def server(self, args):
+        if args[0] == "pair":
+            return f"Successfully paired to {args[1]} {args[2]}"
+        if args[0] == "connect":
+            self.phones[args[1]] = ("device", "Pixel_8")
+            return f"connected to {args[1]}"
+        if args[0] == "mdns":
+            return ""
+        assert args == ["devices", "-l"]
+        return "List of devices attached\n" + "".join(
+            f"{s}\t{state} usb:1-1 product:x model:{model} device:y transport_id:1\n"
+            for s, (state, model) in self.phones.items())
+
     def call(self, folder, args, *, device=True, timeout=0, binary=False, stream=False):
-        if device:
-            serial = android_owned.load(folder)["serial"]
-            assert serial, f"a device command before a phone was bound: {args}"
-            self.addressed.append(serial)
-            if self.gone:
-                raise ValueError("adb: device 'R5CR10ABCDE' not found")
+        self.commands.append(args)
+        if not device:
+            return self.server(args)
+        serial = android_owned.load(folder)["serial"]
+        assert serial, f"a device command before a phone was bound: {args}"
+        self.addressed.append(serial)
+        if self.gone:
+            raise ValueError("adb: device 'R5CR10ABCDE' not found")
         if args[0] == "shell":   # `adb shell` joins its words with spaces, unquoted, for the phone's shell
             assert shlex.split(" ".join(args[1:])) == args[1:], f"the phone's shell would split {args}"
         if self.on_call:
             self.on_call(args)
-        if args[:2] == ["devices", "-l"]:
-            return "List of devices attached\n" + "".join(
-                f"{s}\t{state} usb:1-1 product:x model:{model} device:y transport_id:1\n"
-                for s, (state, model) in self.phones.items())
+        if args == ["shell", "getprop", "ro.kernel.qemu"]:
+            return "1\n" if self.qemu else ""
         if args[:4] == ["shell", "pm", "list", "packages"]:
             return "".join(f"package:{p}\n" for p in sorted(self.present) if p.startswith(args[4]))
         if args[0] == "uninstall":
@@ -105,7 +121,8 @@ def handset(android_build, phone, monkeypatch):  # noqa: F811 — the imported f
     h.tree = android_build
 
     @contextmanager
-    def serve(folder, adb):
+    def serve(folder, adb, keys_dir):
+        assert keys_dir == phone_round.oneshot.RUNS / "phone-adb-home"
         android_owned.save(folder, {"state": "owning", "kind": "phone", "serial": None})
         yield
 
@@ -492,15 +509,112 @@ def test_the_phones_are_listed_with_their_state_and_model(monkeypatch, tmp_path)
     monkeypatch.setattr(android_owned, "call", lambda folder, args, device=True, **_: (
         "List of devices attached\nR5CR10ABCDE\tdevice usb:1-1 product:o1s model:SM_G991N device:o1s transport_id:2\n"
         "ZY22\tunauthorized usb:1-2 transport_id:3\n\n"))
-    assert android_phone.listed(tmp_path) == [{"serial": "R5CR10ABCDE", "state": "device", "model": "SM G991N"},
-                                              {"serial": "ZY22", "state": "unauthorized", "model": ""}]
+    assert android_phone.listed(tmp_path) == [
+        {"serial": "R5CR10ABCDE", "state": "device", "model": "SM G991N", "transport": "usb"},
+        {"serial": "ZY22", "state": "unauthorized", "model": "", "transport": "usb"}]
     android_owned.save(tmp_path, {"kind": "phone", "serial": None})
     android_phone.bind(tmp_path, "R5CR10ABCDE")
     assert json.loads((tmp_path / android_owned.RECORD).read_text())["serial"] == "R5CR10ABCDE"
 
 
-def test_the_phone_server_opens_usb_alone_and_never_the_default_port(monkeypatch):
+def test_the_phone_server_opens_usb_and_mdns_and_never_the_default_port(monkeypatch):
     monkeypatch.setenv("ANDROID_ADB_SERVER_PORT", "5037")
-    env = android_owned.environment(android_phone.USB)
-    assert env["ADB_USB"] == "1" and env["ADB_EMU"] == "0" and env["ADB_MDNS"] == "0"
+    env = android_owned.environment(android_phone.PHONE_ENV)
+    assert env["ADB_USB"] == "1" and env["ADB_EMU"] == "0" and env["ADB_MDNS"] == env["ADB_MDNS_OPENSCREEN"] == "1"
     assert "ANDROID_ADB_SERVER_PORT" not in env   # the server's port is the record's, passed with `-P`
+
+
+def test_wireless_arguments_are_validated_before_an_owned_call_and_the_code_never_escapes(monkeypatch, tmp_path):
+    calls = []
+
+    def adb(home, args, *, device, timeout):
+        assert home == tmp_path and not device
+        calls.append((args, timeout))
+        if args[0] == "connect":
+            return "Connection refused"
+        if len(calls) == 1:
+            raise subprocess.TimeoutExpired(args, 30)
+        return f"ERROR: failed to pair with {args[2]}"
+
+    monkeypatch.setattr(android_owned, "call", adb)
+    for addr in ("-s:80", "a:0", "x:65536", "a b:2", "a;b:123", "x:8\n", "a..b:8", "10.0.0.999:5",
+                 "a-:80", "a:５", "::1:42", "[:::]:5", "localhost:5037"):
+        with pytest.raises(ValueError):
+            android_phone.connect(tmp_path, addr)
+        with pytest.raises(ValueError):
+            android_phone.pair(tmp_path, addr, "123456")
+    for pin in ("12345", "１２３４５６", "1234567", "12345x", "123456\n"):
+        with pytest.raises(ValueError):
+            android_phone.pair(tmp_path, WIFI, pin)
+    assert calls == []
+    for addr in (WIFI, "[2001:db8::1]:65535"):
+        with pytest.raises(ValueError, match=r"\[CODE\]") as error:
+            android_phone.pair(tmp_path, addr, "012345")
+        assert "012345" not in str(error.value) and calls[-1] == (["pair", addr, "012345"], 30)
+    with pytest.raises(ValueError, match="refused"):
+        android_phone.connect(tmp_path, "phone-1.local:1")
+    assert calls[-1] == (["connect", "phone-1.local:1"], 20)
+
+
+def test_mdns_only_retries_connect_services_and_a_failed_discovery_still_lists(monkeypatch, tmp_path):
+    attempts = []
+
+    def adb(home, args, *, device, **kw):
+        assert not device
+        if args[0] == "mdns":
+            if attempts:
+                raise ValueError("unavailable")
+            return ("a _adb-tls-pairing._tcp. 192.168.1.50:1\nb _adb-tls-connect._tcp broken:2\n"
+                    f"c _adb-tls-connect._tcp. {WIFI}\n")
+        if args[0] == "connect":
+            attempts.append(args[1])
+            return "failed" if args[1] == "broken:2" else "connected"
+        return f"List of devices attached\n{MDNS} device model:Pixel\n"
+
+    monkeypatch.setattr(android_owned, "call", adb)
+    assert android_phone.listed(tmp_path, [WIFI, "-x:7"])[0]["transport"] == "wifi"
+    assert attempts == ["broken:2", WIFI]
+    assert android_phone.listed(tmp_path, [WIFI])[0]["serial"] == MDNS and attempts[-2:] == [WIFI, WIFI]
+
+
+def test_wireless_routes_remember_five_connections_and_never_the_pairing_code(handset):
+    app = FastAPI()
+    app.include_router(phone_round.router)
+    url = "/api/oneshot/spec/budget/phone"
+    handset.phones[MDNS] = ("device", "Pixel")
+    body = {"address": "192.168.1.50:34567", "code": "062914"}
+    with TestClient(app) as client:
+        paired = client.post(url + "/pair", json=body)
+        assert paired.json()["ok"] and body["code"] not in paired.text and body["code"] not in json.dumps(o()["phone"])
+        assert not o()["phone"].get("wifi_addresses")
+        for addr in ["phone:1", "phone:2", WIFI, "phone:3", "phone:4", "phone:5", WIFI]:
+            found = client.post(url + "/connect", json={"address": addr}).json()
+        assert o()["phone"]["wifi_addresses"] == ["phone:2", "phone:3", "phone:4", "phone:5", WIFI]
+        handset.phones.pop(WIFI)
+        for result in (found, client.get(url + "/devices").json()):
+            devices = {d["serial"]: d["transport"] for d in result["devices"]}
+            assert devices[MDNS] == devices[WIFI] == "wifi" and devices[SERIAL] == "usb" and not result["owned"]
+        picked()
+        for route in ("/pair", "/connect"):
+            assert client.post(url + route, json=body).status_code == 409
+    assert not phone_round.SERIAL.fullmatch("-s") and phone_round.SERIAL.fullmatch(MDNS)
+
+
+def test_an_emulator_over_wifi_never_reaches_install(handset):
+    handset.qemu = True
+    result = played(handset, serial=WIFI)
+    assert result["stage"] == "phone" and "에뮬레이터" in result["phone"]["detail"]
+    assert not handset.installs and not result.get("phone_owned")
+
+
+def test_a_wifi_round_reconnects_binds_and_checks_the_physical_phone_before_install(handset):
+    oneshot_spec.saved("budget", oneshot={"phone": {"wifi_addresses": ["other.local:1234"]}})
+    result = played(handset, serial=WIFI)
+    commands = handset.commands
+    check = commands.index(["shell", "getprop", "ro.kernel.qemu"])
+    assert ["connect", "other.local:1234"] in commands[:check] and ["connect", WIFI] in commands[:check]
+    assert set(handset.addressed) == {WIFI} and not handset.present
+    assert result["stage"] == "r3" and result["phone"]["memory_kb"] == 85432
+    assert handset.installs == 2 and all("-R" in a for a in commands if a[0] == "install")
+    assert sum(a[:2] == ["shell", "sha256sum"] for a in commands) >= 2
+    assert result["phone_owned"][-1]["state"] == "cleaned" and result["phone_owned"][-1]["serial"] == WIFI

@@ -657,28 +657,70 @@ function PhonePick({ repo, round, busy, act }: {
   repo: string; round?: PhoneRound; busy: boolean; act: (fn: () => Promise<SpecView>) => Promise<boolean>
 }) {
   const [found, setFound] = useState<{ devices: Handset[] } | null>(null)
-  const [looking, setLooking] = useState(false)
+  const [pending, setPending] = useState('')
+  const [pairAddress, setPairAddress] = useState('')
+  const [code, setCode] = useState('')
+  const [address, setAddress] = useState('')
+  const [notice, setNotice] = useState('')
   const [fault, setFault] = useState('')
   const [serial, setSerial] = useState(round?.serial ?? '')
   const [keep, setKeep] = useState(!!round?.keep)
-  async function look() {
+  const disabled = busy || !!pending
+  const field = 'mt-1 w-full min-w-0 rounded-md border border-border bg-background px-3 py-2 font-mono max-[560px]:text-base'
+  async function look(action: 'list' | 'pair' | 'connect') {
     setFault('')
-    setLooking(true)
+    setNotice('')
+    setPending(action)
     try {
-      setFound(await api.phones(repo))
+      if (action === 'pair') {
+        setCode('')
+        await api.phonePair(repo, pairAddress.trim(), code)
+        setNotice('페어링을 마쳤다. 무선 디버깅 화면으로 돌아가 연결 주소를 입력한다.')
+        return
+      }
+      setFound(action === 'connect' ? await api.phoneConnect(repo, address.trim()) : await api.phones(repo))
+      if (action === 'connect') setNotice('연결을 마쳤다. 아래 목록에서 검사할 휴대폰을 고른다.')
       await act(() => api.view(repo))   // a cleanup the listing finished leaves the run's notice
-    } catch (err) { setFault(error(err)) } finally { setLooking(false) }
+    } catch (err) { setFault(error(err)) } finally { setPending('') }
   }
   const ready = found?.devices.filter((d) => d.state === 'device') ?? []
   const high = round?.findings?.filter((f) => f.severity === 'high') ?? []
   return (
     <Split label="휴대폰 회차" sideLabel="연결된 휴대폰" side={<>
       <Title><span>연결된 휴대폰</span><span className="font-mono">{found ? ready.length : ''}</span></Title>
-      <Btn disabled={looking || busy} onClick={() => void look()}>{looking ? '찾는 중…' : found ? '다시 찾기' : '휴대폰 찾기'}</Btn>
+      <Btn disabled={disabled} onClick={() => void look('list')}>{pending === 'list' ? '찾는 중…' : found ? '다시 찾기' : '휴대폰 찾기'}</Btn>
+      <details className="min-w-0">
+        <summary className="cursor-pointer py-1 font-medium">Wi-Fi 무선 디버깅</summary>
+        <p className="my-2 text-muted-foreground">Android 11 이상에서 PC와 같은 Wi-Fi에 연결한다. 처음에는 개발자 옵션 → 무선 디버깅 → 페어링 코드로 기기 페어링을 연다.</p>
+        <form className="flex flex-col gap-2" onSubmit={e => { e.preventDefault(); void look('pair') }}>
+          <label>페어링 주소 IP:포트
+            <input className={field} value={pairAddress} onChange={e => setPairAddress(e.target.value)}
+              autoComplete="off" spellCheck={false} placeholder="192.168.1.50:37145" required />
+          </label>
+          <label>페어링 코드 6자리
+            <input className={field} type="password" inputMode="numeric" autoComplete="one-time-code" maxLength={6}
+              value={code} onChange={e => setCode(e.target.value)} pattern="[0-9]{6}" required />
+          </label>
+          <Btn type="submit" className="self-start" disabled={disabled || !pairAddress.trim() || !/^[0-9]{6}$/.test(code)}>
+            {pending === 'pair' ? '페어링 중…' : '페어링'}
+          </Btn>
+        </form>
+        <form className="mt-4 flex flex-col gap-2" onSubmit={e => { e.preventDefault(); void look('connect') }}>
+          <p className="text-muted-foreground">페어링한 뒤에는 무선 디버깅 첫 화면의 IP 주소와 포트를 쓴다. 페어링할 때와 포트가 다르다.</p>
+          <label>연결 주소 IP:포트
+            <input className={field} value={address} onChange={e => setAddress(e.target.value)}
+              autoComplete="off" spellCheck={false} placeholder="192.168.1.50:41221" required />
+          </label>
+          <Btn type="submit" className="self-start" disabled={disabled || !address.trim()}>
+            {pending === 'connect' ? '연결 중…' : '연결'}
+          </Btn>
+        </form>
+      </details>
+      {notice && <p role="status">{notice}</p>}
       <Fault text={fault} />
       {found && !found.devices.length && (
-        <p className="text-muted-foreground">휴대폰이 보이지 않는다. USB 디버깅을 켜고 연결했는지 본다. 다른 ADB 서버(Android Studio 같은)가
-          휴대폰을 잡고 있으면 이 실행의 서버에는 보이지 않으니, 그 서버를 닫고 다시 찾는다.</p>
+        <p className="text-muted-foreground">휴대폰이 보이지 않는다. Wi-Fi로 연결했다면 무선 디버깅 화면의 연결 주소를 다시 확인한다.
+          USB로 연결했다면 디버깅을 허용하고 휴대폰을 사용 중인 다른 ADB 서버를 닫은 뒤 다시 찾는다.</p>
       )}
       {!!found?.devices.length && (
         <fieldset className="flex flex-col gap-1.5">
@@ -689,9 +731,10 @@ function PhonePick({ repo, round, busy, act }: {
               <input type="radio" name="phone" value={d.serial} checked={serial === d.serial} disabled={d.state !== 'device'}
                 onChange={() => setSerial(d.serial)} />
               <span className="flex min-w-0 flex-col">
-                <span>{d.model || '이름 없는 기기'}</span>
-                <span className="font-mono text-[12px] text-faint">{d.serial}</span>
-                {d.state === 'unauthorized' && <span className="text-[12.5px]">휴대폰 화면에서 USB 디버깅을 허용한다</span>}
+                <span>{d.model || '이름 없는 기기'} <span className="rounded bg-secondary px-1.5 py-0.5 text-xs">
+                  {d.transport === 'wifi' ? 'Wi-Fi' : 'USB'}</span></span>
+                <span className="break-all font-mono text-[12px] text-faint">{d.serial}</span>
+                {d.state === 'unauthorized' && <span className="text-[12.5px]">휴대폰 화면에서 디버깅을 허용한다</span>}
                 {d.state !== 'device' && d.state !== 'unauthorized' && <span className="text-[12.5px]">{d.state}</span>}
               </span>
             </label>
@@ -703,13 +746,13 @@ function PhonePick({ repo, round, busy, act }: {
         <span>통과하면 앱을 휴대폰에 남긴다</span>
       </label>
       <Decide>
-        <Btn tone="wait" className={GO} disabled={busy || looking || !ready.some((d) => d.serial === serial)}
+        <Btn tone="wait" className={GO} disabled={disabled || !ready.some((d) => d.serial === serial)}
           onClick={() => void act(() => api.phone(repo, serial, keep))}>이 휴대폰에서 검사</Btn>
       </Decide>
     </>}>
       <div className="flex max-w-[44rem] flex-col gap-4 px-10 py-6 max-[1500px]:px-7 max-[560px]:px-4">
-        <p>에뮬레이터에서 두 번 깨끗하게 통과한 앱을 휴대폰에서 한 번 더 본다. 휴대폰을 USB 로 연결하고, 개발자 옵션에서 USB
-          디버깅을 켜고, 잠금을 푼 채로 둔다.</p>
+        <p>에뮬레이터 검사를 통과한 앱을 실제 휴대폰에서 한 번 더 본다. 개발자 옵션에서 USB 디버깅을 켜고 케이블로 연결하거나,
+          Android 11 이상에서 Wi-Fi 무선 디버깅으로 연결한다. 검사하는 동안 휴대폰은 잠금을 풀고 화면을 켜 둔다.</p>
         <p className="text-muted-foreground">이 실행만의 패키지 이름으로 설치하고, 모든 화면과 시나리오, 첫 화면의 프레임 시간과 메모리를 잰
           뒤 지운다. 고른 휴대폰 말고는 아무 기기에도 명령을 보내지 않고, 다른 앱이나 데이터는 건드리지 않는다.</p>
         {round?.detail && <p role="alert" className="rounded-md bg-wait/10 px-3 py-2">{round.detail}</p>}

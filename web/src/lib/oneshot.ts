@@ -124,7 +124,7 @@ export type Critique = {
   findings: { route: string; viewport: string; state: string; what: string; severity: string }[]
 }
 /** One phone the run's own ADB server lists (`android_phone.listed`). */
-export type Handset = { serial: string; state: string; model: string }
+export type Handset = { serial: string; state: string; model: string; transport?: 'usb' | 'wifi' }
 /** What a phone round installed and whether it is gone again (`oneshot_phone.recorded`). */
 export type Owned = {
   serial: string; model: string; packages: string[]; state: string; left: string[]; unsure?: string[]; dump?: boolean
@@ -558,6 +558,10 @@ export const api = {
   forget: (repo: string, env: string) => post(`${base(repo)}/secrets/${env}`, undefined, 'DELETE').then(answer),
   phones: (repo: string) => get(`${base(repo)}/phone/devices`)
     .then((r) => json<{ devices: Handset[]; owned: Owned[] }>(r, '연결된 휴대폰')),
+  phonePair: (repo: string, address: string, code: string) => post(`${base(repo)}/phone/pair`, { address, code })
+    .then((r) => json<{ ok: boolean; address: string; detail: string }>(r, '휴대폰 페어링')),
+  phoneConnect: (repo: string, address: string) => post(`${base(repo)}/phone/connect`, { address })
+    .then((r) => json<{ devices: Handset[]; owned: Owned[] }>(r, '휴대폰 연결')),
   phone: (repo: string, serial: string, keep: boolean) => post(`${base(repo)}/phone`, { serial, keep }).then(answer),
   stopPhone: (repo: string) => post(`${base(repo)}/phone/stop`, {}).then(answer),
   // The owner's one-time approval of the round exactly as `plan` showed it, whole (`oneshot_pc.approve`).
