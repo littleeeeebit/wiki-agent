@@ -151,18 +151,24 @@ def test_stream_persists_both_and_keeps_original_on_rewrite_failure(tmp_path):
         assert not chat._busy
 
 
-def test_failed_original_never_rewritten(tmp_path):
+@pytest.mark.parametrize("kind", ["done", "error"])
+def test_failed_original_never_rewritten(tmp_path, kind):
     class Failed:
         def say(self, text, halt=None):
             yield Event("delta", "미완성")
-            yield Event("done", "모델 오류", {"error": True})
+            yield Event(kind, "모델 오류", {"error": True, "model": "gpt-6.2-sol", "tokens": {"in": 7, "out": 2}})
 
     with patch.object(chat, "LOGS", tmp_path), patch.object(chat, "session", return_value=Failed()), \
          patch.object(chat, "hits_for", return_value=[]), patch.object(chat, "explain") as rewrite:
         response = client().post("/api/say/wiki", json={"text": "질문"})
         assert '"kind": "error"' in response.text
         rewrite.assert_not_called()
-        assert chat.recall("wiki")[-1]["error"] == "모델 오류"
+        saved = chat.recall("wiki")[-1]
+        assert saved["text"] == "미완성" and saved["error"] == "모델 오류"
+        events = [json.loads(line[6:]) for line in response.text.splitlines() if line.startswith("data: ")]
+        call, = (event for event in events if event["kind"] == "call")
+        assert call["outcome"] == "failed" and call["model_profile_id"] == "codex-gpt62-sol"
+        assert call["token_usage"] == {"input": 7, "output": 2}
 
 
 def test_jev_dossier_reaches_answering_session_after_user_is_saved(monkeypatch):

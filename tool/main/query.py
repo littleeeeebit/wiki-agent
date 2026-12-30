@@ -1176,12 +1176,14 @@ def ask(cid: str, body: Say, text: str, cfg: dict, run: Run, release) -> None:
     finally:
         try:
             if reply or failed:
-                keep(cid, "assistant", "".join(reply), failed, repo=run.repo,
-                         simple_text=simple, simple_error=simple_error, simple_meta=simple_meta,
-                         provider=deepseek.provider(cfg["model"]), run_id=run.id,
-                         **({"cancelled": True} if code == "cancelled" else {}),
-                         **({"blocks": shown} if shown else {}),
-                         **({"verification": verification} if verification else {}), **metadata)
+                # The host uses "error" for a flag. History stores the failure message there.
+                record = {**metadata, "error": failed}
+                keep(cid, "assistant", "".join(reply), repo=run.repo,
+                     simple_text=simple, simple_error=simple_error, simple_meta=simple_meta,
+                     provider=deepseek.provider(cfg["model"]), run_id=run.id,
+                     **({"cancelled": True} if code == "cancelled" else {}),
+                     **({"blocks": shown} if shown else {}),
+                     **({"verification": verification} if verification else {}), **record)
         finally:
             # The durable answer is complete; a finished tail must observe an available focus.
             release()

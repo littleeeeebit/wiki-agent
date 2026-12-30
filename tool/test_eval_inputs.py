@@ -112,9 +112,10 @@ def test_startup_prepares_only_source_policies_before_main(monkeypatch, packaged
 
 
 def test_checkout_collects_before_any_manual_restore(tmp_path, monkeypatch):
-    # Copy just tracked source and the local Git objects. Ignore the developer's eval tree and cache.
+    # Copy local Git objects across volumes without bringing the developer's eval tree or cache.
     repo = tmp_path / "repo"
-    subprocess.run(["git", "clone", "--local", "--no-checkout", "--quiet", str(inputs.ROOT), str(repo)],
+    subprocess.run(["git", "clone", "--local", "--no-hardlinks", "--no-checkout", "--quiet",
+                    str(inputs.ROOT), str(repo)],
                    check=True, env={**os.environ, "GIT_ALLOW_PROTOCOL": "file"}, timeout=90)
     head = inputs.local_git(inputs.ROOT, "rev-parse", "HEAD").decode().strip()
     inputs.local_git(repo, "checkout", head, "--", ".gitattributes", "tool", "conftest.py", "pytest.ini", "verification.toml")

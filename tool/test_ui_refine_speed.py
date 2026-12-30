@@ -467,6 +467,7 @@ def test_browser_close_without_wait_returns_its_thread(monkeypatch):
 
 def test_codex_image_turn_uses_tool_free_app_server(monkeypatch, tmp_path):
     role = {"model": "codex:m", "effort": "high"}
+    monkeypatch.setattr("agent.chat_session.cli_command", lambda name: [name])
     monkeypatch.setattr(ui_sessions.channels, "efforts_of", lambda model: {"low", "high"})
     chat = ChatSession(tmp_path, model=role["model"], tools="", isolated=ui_sessions.isolated_for(role))
     assert chat.app and chat.source_only
