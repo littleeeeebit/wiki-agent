@@ -76,6 +76,11 @@ def _platform(meta, kind):
     return f"Windows desktop window {w}×{h}, pointer hover affordances, structured workspace, no stretched phone"
 
 
+def _overlay_forbidden(meta):
+    return "android_permissions" in meta and not any(
+        str(p).endswith("SYSTEM_ALERT_WINDOW") for p in meta.get("android_permissions") or [])
+
+
 def _targets(meta):
     kinds = meta.get("kinds") or [meta["shape"]]
     lines = ["Use one shared #ui-design-tokens visual identity. Give each platform its own native shell and layout."]
@@ -83,10 +88,17 @@ def _targets(meta):
         lines.append(f"Every screen MUST include a kind from {kinds}. Screen names are globally unique.")
     for kind in kinds:
         rule = 'unique "path" starting with /, primary at /, no API path collision'
-        if kind in NATIVE:
-            rule = 'no path, "surface" in ' + " | ".join(NATIVE[kind])
-            if kind == "desktop":
-                rule += ', primary MUST be "window"'
+        if kind == "android":
+            rule = ('no path. Set "surface" to "screen" for all activity pages, tabs, in-app modals and in-app bottom sheets. '
+                    'Use "notification" only for Android notification-shade panels. Use "overlay" only for floating layers '
+                    'drawn over other apps or the launcher with approved SYSTEM_ALERT_WINDOW permission')
+            if _overlay_forbidden(meta):
+                rule += ". overlay is FORBIDDEN for this app — use screen for in-app sheets/dialogs"
+        elif kind == "desktop":
+            rule = ('no path. Set "surface" to "window" for the main application window (required for primary, '
+                    'preferred for top-level views). Use "dialog" only for a separate modal child of the main window, '
+                    'such as settings or confirmation. Use "floating" only for always-on-top windows over other programs '
+                    'and "tray" only for notification-area tray menus or flyouts')
         lines.append(f"- {kind} ({_platform(meta, kind)}). First screen goal: {_goal(meta, kind)}. Use {rule}.")
     return "\n".join(lines)
 
@@ -297,6 +309,9 @@ def validate_screens(value, meta: dict) -> list[dict]:
         primary = bool(item.get("primary"))
         if target != "webapp" and primary and any(freq.get(fid) == "rarely" for fid in fids):
             errors.append(f"{kind} 첫 화면에는 `rarely` 기능을 놓을 수 없다: {name}")
+        if kind == "android" and item.get("surface") == "overlay" and _overlay_forbidden(meta):
+            errors.append("Android `overlay` 는 다른 앱 위에 그리는 권한(`SYSTEM_ALERT_WINDOW`)이 있는 앱에만 쓸 수 있다 — "
+                          "앱 안의 시트·대화상자는 `screen` 을 써라")
         location = _location(item, idx, kind, primary, seen_paths, meta.get("api_ops") or [], errors)
         screen = dict(name=name, purpose=purpose, primary=primary, features=fids, **location)
         if target == "kinds":

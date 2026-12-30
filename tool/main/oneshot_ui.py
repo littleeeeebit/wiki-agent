@@ -22,6 +22,7 @@ from . import (
     oneshot,
     oneshot_build,
     oneshot_critique,
+    oneshot_device,
     oneshot_front,
     oneshot_front_build,
     oneshot_review,
@@ -88,6 +89,7 @@ def payload(spec: dict, frequency: dict[str, str], first_screen: str | dict[str,
         "intent": o.get("intent") or {},
         "shape": target,
         "kinds": kinds,
+        **({"android_permissions": oneshot_device.grants(spec)} if "android" in kinds else {}),
         "stack": list(o.get("stack") or []),
         "profile": profile,
         **{k: profile[k] for k in ("device", "window") if k in profile},
@@ -337,15 +339,14 @@ oneshot_spec.VIEWS.append(extra)
 oneshot_spec.SUMMARIES.append(summarize)
 
 
-def _redesign_head(spec: dict) -> str | None:
+def _redesign_head(spec: dict, tree: Path | None) -> str | None:
     """Keep R2 on the screen lineage, including clean retry commits that have not yet passed the build."""
 
     o = spec["oneshot"]
     anchor = o.get("front_built_head") or o.get("front_head") or o.get("redesign_head")
     backend = oneshot_slice.screen_head(spec) or o.get("built_head")
     base = anchor or backend
-    tree = oneshot_spec.own_tree(spec) if spec.get("worktree") else None
-    if base and tree and not specs.dirty(tree):
+    if base and tree:
         cur = oneshot_build.head(tree)
         if cur and cur != backend and not specs.sh(["git", "merge-base", "--is-ancestor", base, cur], tree).returncode:
             return cur
@@ -363,7 +364,10 @@ def redesign(repo: str) -> dict:
             raise HTTPException(409, "진행 중인 작업이 끝난 뒤에 화면을 다시 설계할 수 있습니다.")
         if o.get("stage") not in ("r2", "build-front", "critique", "phone", "pc", "r3") or not o.get("features"):
             raise HTTPException(409, "현재 단계에서는 기능 보드로 돌아갈 수 없습니다.")
-        prior = _redesign_head(spec)
+        tree = oneshot_spec.own_tree(spec) if spec.get("worktree") else None
+        if tree and specs.dirty(tree):
+            raise HTTPException(409, "작업트리에 커밋되지 않은 변경이 남아 있어 화면을 다시 설계할 수 없습니다. 변경을 정리한 뒤 다시 시도하세요.")
+        prior = _redesign_head(spec, tree)
         cancel_run(repo, o.get("ui_run"))
         saved = oneshot_spec.saved(repo, oneshot={
             **({"redesign_head": prior} if prior else {}),

@@ -20,6 +20,7 @@ from test_oneshot_ui_reuse import PNG, _concepts_reply, _seed_board
 
 ALL = ["webapp", "android", "desktop"]
 PLACES = {"android": ("screen", "overlay"), "desktop": ("window", "dialog"), "webapp": ("/", "/settings")}
+OVERLAY = "android.permission.SYSTEM_ALERT_WINDOW"
 TOKENS = '<style id="ui-design-tokens">:root{--ui-accent:blue}</style>'
 
 
@@ -65,7 +66,8 @@ def test_native_board_to_approved_build_and_critique(world, tmp_path, monkeypatc
     if "webapp" in kinds:
         profile["responsive"] = "desktop-mobile"
     first = {k: f"{k}에서 읽기" for k in kinds} if len(kinds) > 1 else "책을 읽는다"
-    oneshot_spec.saved("budget", oneshot={
+    requirements = [{"id": "R1", "text": "다른 앱 위에 독서 도구를 띄운다", "capability": {"permission": OVERLAY}}]
+    oneshot_spec.saved("budget", requirements=requirements if "android" in kinds else [], oneshot={
         "intent": {"kind": kinds[0], "kinds": kinds}, "profile": profile, "features": features, "inventory": ["M1"],
         "design": {"api": [{"method": "get", "path": "/books/{id}"}]}, "stack": []})
     sliced = again in ("retry", "repeat")
@@ -102,6 +104,7 @@ def test_native_board_to_approved_build_and_critique(world, tmp_path, monkeypatc
         assert o()["screen"] == screen and o()["built_head"] == screen["head"]
     assert result["stage"] == "r2" and o()["ui_run"] == rid and meta["first_screen"] == first
     assert meta["kinds"] == kinds and meta["core_parts"] == ["M1"]
+    assert meta.get("android_permissions", []) == ([OVERLAY] if "android" in kinds else [])
     assert meta["api_ops"] == (["GET /books/{id}"] if "webapp" in kinds else [])
 
     def ask(w, run, phase, prompt, block, shape, images, **kwargs):
@@ -189,7 +192,7 @@ def test_native_board_to_approved_build_and_critique(world, tmp_path, monkeypatc
 
 
 @pytest.mark.parametrize("blocked", ["dirty", "off-lineage"])
-def test_redesign_does_not_advance_to_an_untrusted_head(world, tmp_path, monkeypatch, blocked):  # noqa: F811
+def test_redesign_does_not_advance_to_an_untrusted_head(world, tmp_path, monkeypatch, client, blocked):  # noqa: F811
     _seed_board(world, tmp_path, monkeypatch)
     base = head(world)
     (world / "retry.txt").write_text("pending checks", encoding="utf-8")
@@ -202,9 +205,41 @@ def test_redesign_does_not_advance_to_an_untrusted_head(world, tmp_path, monkeyp
         # A sibling commit has the same parent but is not an ancestor of the retry.
         anchor = oneshot_spec.specs.sh(["git", "commit-tree", "HEAD^{tree}", "-p", base, "-m", "other"], world).stdout.strip()
         assert anchor and anchor != current
-    oneshot_spec.saved("budget", oneshot={"stage": "build-front", "redesign_head": anchor})
-    bridge.redesign("budget")
+    oneshot_spec.saved("budget", oneshot={"stage": "build-front", "redesign_head": anchor, "ui_run": "previous"})
+    before = oneshot_spec.raw("budget")
+    with patch.object(bridge, "cancel_run") as cancel:
+        response = client.post(REDESIGN, json={})
+    if blocked == "dirty":
+        assert response.status_code == 409 and "커밋되지 않은 변경" in response.json()["detail"]
+        cancel.assert_not_called()
+        assert oneshot_spec.raw("budget") == before
+        assert (world / "retry.txt").read_text(encoding="utf-8") == "uncommitted"
+    else:
+        assert response.status_code == 200 and response.json()["stage"] == "board"
     assert o()["redesign_head"] == anchor and head(world) == current
+
+
+@pytest.mark.parametrize("kinds", [["android"], ["android", "desktop"]])
+def test_android_overlay_requires_approved_permission(kinds):
+    features, frequency = board(kinds)
+    spec = {"repo": "budget", "oneshot": {"intent": {"kind": "android", "kinds": kinds}, "features": features}}
+    meta = bridge.payload(spec, frequency, "책을 읽는다")
+    assert meta["android_permissions"] == []
+    prompt = design.concept_text(meta, concepts=2, limits="", labelled="")
+    assert '"screen"' in prompt and "in-app bottom sheets" in prompt
+    assert "overlay is FORBIDDEN" in prompt and "SYSTEM_ALERT_WINDOW" in prompt
+    if "desktop" in kinds:
+        assert "always-on-top" in prompt and "notification-area" in prompt
+    reply = proposed(kinds)
+    with pytest.raises(ValueError, match="SYSTEM_ALERT_WINDOW"):
+        design.validate_screens(reply, meta)
+    allowed = dict(meta, android_permissions=[OVERLAY])
+    assert design.validate_screens(reply, allowed)[1]["surface"] == "overlay"
+    assert "overlay is FORBIDDEN" not in design.concept_text(allowed, concepts=2, limits="", labelled="")
+    del allowed["android_permissions"]  # Earlier runs did not record permissions.
+    assert design.validate_screens(reply, allowed)[1]["surface"] == "overlay"
+    reply["screens"][1]["surface"] = "screen"
+    assert design.validate_screens(reply, meta)[1]["surface"] == "screen"
 
 
 def test_consumer_craft_is_in_every_build_prompt_and_grades_visible_evidence():
