@@ -427,10 +427,14 @@ def merged_parts(spec: dict) -> list[dict]:
     return parts
 
 
+def _latest_merges(parts: list[dict]) -> list[dict]:
+    # With equal or missing timestamps the last recorded part still wins.
+    return sorted(reversed(parts), key=lambda m: float((m.get("merge") or {}).get("at") or 0), reverse=True)
+
+
 def merged_runner(spec: dict) -> dict | None:
     """Use the commands and configuration validated together on the latest landed suite."""
-    parts = sorted(reversed(merged_parts(spec)), key=lambda m: float((m.get("merge") or {}).get("at") or 0), reverse=True)
-    for latest in parts:
+    for latest in _latest_merges(merged_parts(spec)):
         command = gate_command(latest.get("gate"))
         if latest.get("runner") and command:
             return {"runner": latest["runner"], "gate": command, "runner_root": latest.get("runner_root") or "",
@@ -462,7 +466,7 @@ def _union_cases(parts: list[dict], key: str = "cases") -> list[list]:
 def _pins(parts: list[dict]) -> list[dict]:
     # A repaired contract has one effective pin. Keep the earlier records as history.
     seen, pins = set(), []
-    for s in reversed(parts):
+    for s in _latest_merges(parts):
         files = [f for f in s.get("contract") or [] if f not in seen]
         if files or not s.get("contract"):
             pins.append({"slice": s.get("id") or s.get("slice") or "",

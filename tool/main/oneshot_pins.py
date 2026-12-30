@@ -9,6 +9,7 @@ of the slice being built — that route is the cross-slice one.
 import re
 import subprocess
 import time
+from functools import cache
 from pathlib import Path
 
 from common import errorlog
@@ -185,11 +186,18 @@ def pinned(path: Path, o: dict) -> str:
 
 
 def screen_differences(path: Path, spec: dict):
-    """The screen lane's pins: each merged slice's contract files compared against the squash commit on `main`
-    that carries them (`screen.pins`), never its pre-squash `tests_head`. Empty for a run without pins."""
+    """Check the worktree against synced main if it includes the pinned squash commit, otherwise the pin."""
 
-    pins = ((spec.get("oneshot") or {}).get("screen") or {}).get("pins") or []
-    for pin in pins:
+    scr = (spec.get("oneshot") or {}).get("screen") or {}
+    synced = str(scr.get("synced") or scr.get("base") or "")
+
+    @cache
+    def synced_after(commit: str) -> bool:
+        if not synced or synced == commit:
+            return False
+        return specs.sh(["git", "merge-base", "--is-ancestor", commit, synced], path).returncode == 0
+
+    for pin in scr.get("pins") or []:
         commit = str(pin.get("commit") or "")
         for name in pin.get("contract") or []:
             if not commit:
@@ -208,6 +216,11 @@ def screen_differences(path: Path, spec: dict):
             if now.returncode:
                 yield name, "", "", f"계약 테스트 `{name}` 의 내용을 확인할 수 없다"
                 continue
+            # Choose the baseline before comparing so reverting a newer contract to the old pin is caught too.
+            if synced_after(commit):
+                current = specs.sh(["git", "rev-parse", "--verify", f"{synced}:{name}"], path)
+                if not current.returncode:
+                    old = current
             if old.stdout.strip() == now.stdout.strip():
                 continue
             blob = subprocess.run(["git", "cat-file", "blob", old.stdout.strip()], cwd=path, capture_output=True)
