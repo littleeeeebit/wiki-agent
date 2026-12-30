@@ -173,6 +173,61 @@ def test_a_clean_round_on_the_picked_phone_opens_r3_and_leaves_nothing_on_it(han
     assert "phone_owned" not in phone_round.extra(spec())
 
 
+@pytest.mark.parametrize("outcome", ["passed", "failed", "stopped"])
+def test_managed_emulator_uses_only_its_own_device_and_cleans_up(handset, monkeypatch, outcome):
+    root = phone_round.base("budget")
+    boots, exits = [], []
+
+    @contextmanager
+    def boot(home, tools, device):
+        boots.append((home, device))
+        android_owned.save(home, {"kind": "emulator", "serial": "emulator-5586"})
+        try:
+            yield "emulator-5586"
+        finally:
+            exits.append(home)
+
+    monkeypatch.setattr(android_owned, "boot", boot)
+    monkeypatch.setattr(phone_round, "phone_server", lambda repo: pytest.fail("used physical phone server"))
+    monkeypatch.setattr(oneshot_spec, "view", lambda s: s)
+    monkeypatch.setattr(oneshot_spec, "start", lambda repo, work, **f: oneshot_spec.saved(repo, oneshot={"working": work, **f}))
+    if outcome == "stopped":
+        handset.on_call = lambda args: args[:3] == ["shell", "dumpsys", "meminfo"] and phone_round.stop("budget")
+    elif outcome == "failed":
+        handset.events = f"11-16 12:00:00.000 I am_crash: [123,0,{PKG},1,java.lang.IllegalStateException]\n"
+        monkeypatch.setattr(oneshot_build, "send", lambda *a: None)
+        monkeypatch.setattr(critique, "front_turn", lambda s: "fix")
+
+    handset.phones.clear()
+    oneshot_spec.saved("budget", oneshot={"phone": {"round": 1, "serial": SERIAL, "keep": True}})
+    phone_round.pick("budget", phone_round.Pick(emulator=True, keep=True))
+    assert o()["phone"] == {"status": "running", "emulator": True, "serial": "emulator", "keep": False,
+                            "round": 1, "detail": ""}
+    phone_round.phone_round("budget")
+    after = o()
+    result = after["phone"]
+    assert len(boots) == 1 and exits == [boots[0][0]] and exits[0].parent == root / "emulator"
+    assert boots[0][1] == {"width": 1080, "height": 2400, "dpi": 420}
+    assert set(handset.addressed) == {"emulator-5586"} and set(handset.present) == {PKG, TESTS}
+    assert not after.get("phone_owned") and not list((root / "apks").glob("r*"))
+    if outcome == "stopped":
+        assert after["stage"] == "phone" and result["status"] == "waiting" and "멈췄다" in result["detail"]
+        assert "budget" not in phone_round._final
+        return
+    assert "budget" in phone_round._final
+    assert result["status"] == outcome and result["round"] == 2 and result["emulator"] is True
+    assert result["model"] == "에뮬레이터 (medium-phone)" and result["size"] == device.DEVICES["medium-phone"]
+    assert result["timing"]["p90_ms"] == 14 and result["memory_kb"] == 85432
+    assert result["head"] == after["front_built_head"] and result["apks"] == after["apks"] and result["front_build"] == "b1"
+    if outcome == "passed":
+        assert after["stage"] == "r3" and not after.get("stopped") and not after.get("working")
+        assert (root / "shots" / "p2" / "S1-phone-full.png").is_file()
+        assert any(a[:3] == ["shell", "am", "instrument"] for a in handset.commands)
+    else:
+        assert after["stage"] == "build-front" and "managed emulator" in after["fix"]["who"]
+        assert any(f["severity"] == "high" for f in result["findings"])
+
+
 def test_the_r3_sheet_after_a_phone_round_shows_the_phone_its_timing_and_each_core_scenario(handset):
     played(handset)
     oneshot_spec.saved("budget", oneshot={"looks": [{"round": 3, "head": "abc", "findings": []}]})
@@ -491,11 +546,15 @@ def test_the_pick_is_checked_and_a_restart_returns_to_the_same_prompt(handset, m
     with pytest.raises(HTTPException) as bad:
         phone_round.pick("budget", phone_round.Pick(serial="R5 ; rm"))
     assert bad.value.status_code == 400
+    with pytest.raises(HTTPException) as empty:
+        phone_round.pick("budget", phone_round.Pick(serial="", emulator=False))
+    assert empty.value.status_code == 400 and empty.value.detail == "휴대폰의 시리얼이 아니다"
     started = []
     monkeypatch.setattr(oneshot_spec, "start", lambda repo, work, **f: started.append((work, f)))
     phone_round.pick("budget", phone_round.Pick(serial=SERIAL, keep=True))
     work, fields = started[0]
     assert work == "phone" and fields["phone"]["serial"] == SERIAL and fields["phone"]["keep"] is True
+    assert fields["phone"]["emulator"] is False
     oneshot_spec.saved("budget", oneshot={"working": "phone"})
     oneshot_spec.recover()
     assert o()["stopped"]["reason"] == "restart"
@@ -605,6 +664,17 @@ def test_an_emulator_over_wifi_never_reaches_install(handset):
     result = played(handset, serial=WIFI)
     assert result["stage"] == "phone" and "에뮬레이터" in result["phone"]["detail"]
     assert not handset.installs and not result.get("phone_owned")
+
+
+def test_physical_pick_rejects_qemu_before_install(handset):
+    handset.qemu = True
+    picked()
+    oneshot_spec.saved("budget", oneshot={"phone": {**o()["phone"], "emulator": False}})
+    with phone_round.phone_server("budget") as home:
+        result = phone_round.drive("budget", home, spec(), handset.tree, lambda: False)
+    assert result["status"] == "emulator"
+    assert ["shell", "getprop", "ro.kernel.qemu"] in handset.commands
+    assert not handset.installs and not o().get("phone_owned")
 
 
 def test_a_wifi_round_reconnects_binds_and_checks_the_physical_phone_before_install(handset):

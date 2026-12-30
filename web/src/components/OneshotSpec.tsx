@@ -690,7 +690,8 @@ export function OneshotSpec({ repo, onView }: { repo: string; onView?: (view: Sp
       {view.stage === 'pr' && <DevLock key={repo} view={view} />}
       {view.working && !uiDesigning && view.stage !== 'done' && <Track view={view} act={act} busy={busy} halt={view.working === 'phone' && (
         <section aria-label="휴대폰 회차" className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-border bg-card px-5 py-4">
-          <p>휴대폰 <span className="font-mono">{o.phone?.serial}</span> 에서 화면과 시나리오를 검사하는 중이다. 끝나면 설치한 앱을 지운다.</p>
+          {o.phone?.emulator ? <p>관리 에뮬레이터에서 화면과 시나리오를 검사하는 중이다.</p> :
+            <p>휴대폰 <span className="font-mono">{o.phone?.serial}</span> 에서 화면과 시나리오를 검사하는 중이다. 끝나면 설치한 앱을 지운다.</p>}
           <Btn disabled={busy} onClick={() => void act(() => api.stopPhone(repo))}>멈춤</Btn>
         </section>
       ) || view.working === 'pc' && (
@@ -803,6 +804,8 @@ function PhonePick({ repo, round, busy, act }: {
       <Decide>
         <Btn tone="wait" className={GO} disabled={disabled || !ready.some((d) => d.serial === serial)}
           onClick={() => void act(() => api.phone(repo, serial, keep))}>이 휴대폰에서 검사</Btn>
+        <Btn className={GO} disabled={disabled}
+          onClick={() => void act(() => api.phone(repo, '', false, true))}>휴대폰 대신 에뮬레이터로 검사</Btn>
       </Decide>
     </>}>
       <div className="flex max-w-[44rem] flex-col gap-4 px-10 py-6 max-[1500px]:px-7 max-[560px]:px-4">

@@ -148,7 +148,7 @@ export function ownedNotice(r: Owned): string {
 }
 /** The phone round before R3 (`oneshot_phone`): `waiting` for the owner's pick, then its last outcome. */
 export type PhoneRound = {
-  status: string; detail?: string; serial?: string; keep?: boolean; round?: number; model?: string
+  status: string; detail?: string; serial?: string; keep?: boolean; emulator?: boolean; round?: number; model?: string
   findings?: { screen: string; state: string; what: string; severity: string }[]
   timing?: { frames: number | null; janky_percent: number | null; p50_ms: number | null; p90_ms: number | null }
   memory_kb?: number | null
@@ -574,7 +574,8 @@ export const api = {
     .then((r) => json<{ ok: boolean; address: string; detail: string }>(r, '휴대폰 페어링')),
   phoneConnect: (repo: string, address: string) => post(`${base(repo)}/phone/connect`, { address })
     .then((r) => json<{ devices: Handset[]; owned: Owned[] }>(r, '휴대폰 연결')),
-  phone: (repo: string, serial: string, keep: boolean) => post(`${base(repo)}/phone`, { serial, keep }).then(answer),
+  phone: (repo: string, serial: string, keep: boolean, emulator = false) =>
+    post(`${base(repo)}/phone`, { serial, keep, emulator }).then(answer),
   stopPhone: (repo: string) => post(`${base(repo)}/phone/stop`, {}).then(answer),
   // The owner's one-time approval of the round exactly as `plan` showed it, whole (`oneshot_pc.approve`).
   approvePc: (repo: string, plan: PcPlan, surface: boolean) =>

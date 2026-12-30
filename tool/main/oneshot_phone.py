@@ -1,5 +1,4 @@
-"""oneshot's phone round for an Android app: after the emulator loop's two clean critiques, one round on the
-owner's own phone before R3 (step 7f1).
+"""After two clean critiques the owner chooses a phone or a fresh managed emulator for the round before R3.
 
 `docs/plans/oneshot/7-android.md` ("Before R3 — one round on the owner's phone") is the design. The run waits
 at `phone`, saved, with no timeout: a restart returns to the same prompt. The owner picks a connected phone
@@ -275,6 +274,38 @@ def measure(d: device.Device, spec: dict) -> tuple[dict, int | None]:
     return frames, used
 
 
+def drive_emulator(repo: str, spec: dict, frozen: Path, stopped) -> dict:
+    """Inspect and measure the frozen APKs on a disposable emulator with its own ADB server."""
+
+    o = spec["oneshot"]
+    profile = o["profile"]["device"]
+    size = device.DEVICES[profile]
+    n = int((o.get("phone") or {}).get("round") or 0) + 1
+    emu_base = base(repo) / "emulator"
+    device.cleaned(emu_base)
+    device.halted(stopped)
+    home = emu_base / f"r{time.time_ns()}"
+    home.mkdir(parents=True)
+    with android_owned.boot(home, device.tools(), device={k: size[k] for k in ("width", "height", "dpi")}):
+        device.halted(stopped)
+        d = device.Device(home, o["device"], size, frozen)
+        for apk, package in device.apks(o["device"]):
+            d.install(apk, package)
+        env = oneshot_needs.gate_env(spec, None)
+        findings = device.inspect(d, spec, base(repo) / "shots" / f"p{n}", stopped,
+                                  given=oneshot_needs.given_in(spec, env), hide=oneshot_needs.hidden(spec, env))
+        device.halted(stopped)
+        frames, used = measure(d, spec)
+        device.halted(stopped)
+    with _ending:
+        device.halted(stopped)
+        _final.add(repo)
+    passed = not any(f["severity"] == "high" for f in findings)
+    return {"status": "passed" if passed else "failed", "round": n, "model": f"에뮬레이터 ({profile})",
+            "emulator": True, "size": size, "findings": findings, "timing": frames, "memory_kb": used,
+            "head": o["front_built_head"], "apks": o["apks"], "front_build": o.get("front_build"), "detail": ""}
+
+
 def drive(repo: str, home: Path, spec: dict, frozen: Path, stopped) -> dict:
     """The round on the picked phone, installing from `frozen`, the APKs copied out of the worktree and checked
     against the emulator's look: its outcome, `passed`, `failed` with findings, or why it did not run."""
@@ -371,8 +402,11 @@ def phone_round(repo: str) -> None:
             review.rebuild(repo, store, "휴대폰에 올릴 APK 가 에뮬레이터 검사를 통과한 것과 다르다", front_build.STAGE)
             return None
         try:
-            with phone_server(repo) as home:
-                outcome = drive(repo, home, spec, frozen, stopped)
+            if (o.get("phone") or {}).get("emulator"):
+                outcome = drive_emulator(repo, spec, frozen, stopped)
+            else:
+                with phone_server(repo) as home:
+                    outcome = drive(repo, home, spec, frozen, stopped)
         except Exception as exc:   # a phone pulled out, a refused command, a stop: the prompt stands again
             outcome = {"status": "stopped" if stopped() else "error",
                        "detail": "휴대폰 회차를 멈췄다" if stopped() else f"휴대폰 회차가 끝나지 못했다 — {exc}"}
@@ -399,12 +433,13 @@ def settled(repo: str, outcome: dict):
             oneshot_spec.saved(repo, oneshot={"phone": {**result, "status": "waiting"}, "working": None})
             return None
         high = [f for f in outcome["findings"] if f["severity"] == "high"]
+        target = "the managed emulator" if outcome.get("emulator") else "the owner's phone"
         # As the critic's fixes: `working` and `fix` are saved before the turn goes, and the stop rule counts
         # its two clean rounds afresh, so the phone sees the fix only after the emulator loop passed it again.
         oneshot_spec.saved(repo, oneshot={
             "phone": result, "stage": front_build.STAGE, "attempts": 0, "working": front_build.STAGE,
             "critique_base": len(o.get("critiques") or []),
-            "fix": {"who": f"The run's round on the owner's phone ({outcome['model'] or 'a physical phone'}) found these",
+            "fix": {"who": f"The run's round on {target} ({outcome['model'] or 'a physical phone'}) found these",
                     "findings": high}})
     return lambda: oneshot_build.screen_sync(repo) and oneshot_build.send(
         repo, front_build.STAGE, oneshot_critique.front_turn(oneshot_spec.spec_of(repo)))
@@ -453,8 +488,9 @@ class Pair(Address):
 
 
 class Pick(BaseModel):
-    serial: str
+    serial: str = ""
     keep: bool = False
+    emulator: bool = False
 
 
 def refused(exc: Exception) -> HTTPException:
@@ -518,12 +554,14 @@ def devices(repo: str) -> dict:
 
 @router.post("/api/oneshot/spec/{repo}/phone")
 def pick(repo: str, body: Pick) -> dict:
-    if not SERIAL.fullmatch(body.serial):
-        raise HTTPException(400, "휴대폰의 시리얼이 아니다")
+    if not body.emulator:
+        if not SERIAL.fullmatch(body.serial):
+            raise HTTPException(400, "휴대폰의 시리얼이 아니다")
     with oneshot._lock:
         o = oneshot_spec.spec_of(repo)["oneshot"]
         oneshot_spec.idle(o, STAGE)
-        phone = {**(o.get("phone") or {}), "status": "running", "serial": body.serial, "keep": body.keep, "detail": ""}
+        phone = {**(o.get("phone") or {}), "status": "running", "serial": "emulator" if body.emulator else body.serial,
+                 "keep": False if body.emulator else body.keep, "emulator": body.emulator, "detail": ""}
         with _ending:   # a fresh round: cleared before `working` names it, so a stop from then on holds
             _halts.setdefault(repo, threading.Event()).clear()
             _final.discard(repo)

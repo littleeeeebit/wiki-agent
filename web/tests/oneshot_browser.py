@@ -953,8 +953,11 @@ def phone_round():
                 act = path.removeprefix("oneshot/spec/phone-demo/")
                 posted.append((act, await request.json()))
                 if act == "phone":
+                    pick = posted[-1][1]
                     views["phone-demo"] = {**android, "working": "phone", "waits": False, "worktree": "C:/fixture/phone",
-                                           "oneshot": {**android["oneshot"], "phone": {"status": "running", "serial": "R5CR10ABCDE"}}}
+                                           "oneshot": {**android["oneshot"], "phone": {"status": "running", **pick}}}
+                elif act == "phone/stop":
+                    views["phone-demo"] = android
             return views["phone-demo"]
         if path == "mobile/status":
             return {"local": True}
@@ -972,6 +975,13 @@ def phone_round():
         side = page.get_by_role("complementary", name="연결된 휴대폰")
         go = side.get_by_role("button", name="이 휴대폰에서 검사")
         expect(go).to_be_disabled()
+        running = page.get_by_role("region", name="휴대폰 회차", exact=True)
+        with page.expect_response(lambda r: r.request.method == "POST"):
+            side.get_by_role("button", name="휴대폰 대신 에뮬레이터로 검사").click()
+        assert not listed and posted[-1] == ("phone", {"serial": "", "keep": False, "emulator": True}), posted
+        expect(running).to_contain_text("관리 에뮬레이터에서 화면과 시나리오를 검사하는 중이다.")
+        running.get_by_role("button", name="멈춤").click()
+        expect(go).to_be_disabled()
         phones["devices"] = []
         side.get_by_role("button", name="휴대폰 찾기").click()
         expect(side).to_contain_text("다른 ADB 서버")
@@ -986,8 +996,7 @@ def phone_round():
         expect(go).to_be_enabled()
         with page.expect_response(lambda r: r.request.method == "POST"):
             go.click()
-        assert posted[-1] == ("phone", {"serial": "R5CR10ABCDE", "keep": True}), posted
-        running = page.get_by_role("region", name="휴대폰 회차", exact=True)
+        assert posted[-1] == ("phone", {"serial": "R5CR10ABCDE", "keep": True, "emulator": False}), posted
         expect(running).to_contain_text("R5CR10ABCDE")
         running.get_by_role("button", name="멈춤").click()
         page.wait_for_timeout(300)
