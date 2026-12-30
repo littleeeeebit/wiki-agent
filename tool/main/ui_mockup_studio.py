@@ -11,7 +11,7 @@ from pathlib import Path
 from fastapi import HTTPException
 
 from . import oneshot_ui_text, refactor, ui_actions, ui_candidates as c, ui_consistency, ui_improve as ui
-from . import ui_mockup_audit, ui_mockups as mock, ui_refine
+from . import ui_mockup_audit, ui_mockups as mock, ui_refine, ui_sessions
 
 FANOUT_WORKERS = 3
 STATES_PER_TURN = 3  # Bound independent patch output, even when a window has dozens of states.
@@ -591,6 +591,7 @@ def build_queued(w, run, queued):
                 events[index].set()
                 studio.finish()
             finally:
+                ui_sessions.invalidate(w.repo.name, w.rid, item["id"])
                 if not studio.progressive:
                     ui.dropped(w.repo, studio.path)
         finally:

@@ -3,13 +3,13 @@ import json
 import threading
 from pathlib import Path
 from contextlib import nullcontext
-from unittest.mock import patch
+from unittest.mock import Mock, call, patch
 
 import pytest
 from fastapi import HTTPException
 
 from main import refactor, ui_browser, ui_candidates, ui_fonts, ui_improve, ui_mockup_audit as audit
-from main import ui_consistency, ui_mockup_studio as studio, ui_mockups as mock, ui_visual
+from main import ui_consistency, ui_mockup_studio as studio, ui_mockups as mock, ui_sessions, ui_visual
 import test_ui_candidates
 
 mockup_run = test_ui_candidates.mockup_run
@@ -769,6 +769,39 @@ def test_anchor_failure_releases_waiter(mockup_run):
     with patch.object(refactor, "turn", side_effect=RuntimeError("failed")) as turn, pytest.raises(RuntimeError, match="failed"):
         mock.built(w, run)
     assert turn.call_count == 1 and w.halt.is_set()
+
+
+@pytest.mark.parametrize("progressive, failure", [
+    (False, None), (False, RuntimeError("failed")), (False, refactor.Stop("cancelled")), (True, None)])
+def test_build_queued_invalidates_candidate_before_drop(mockup_run, progressive, failure):
+    w, run = setup_studio(mockup_run, 1)
+    run["candidates"]["progressive"] = progressive
+    items = run["candidates"]["items"]
+    items[0]["studio"] = {"keystone_meta": {"summary": "Home"}, "keystone_shots": {}}
+    cleanup = Mock()
+    with (patch.object(mock, "bare_checkout"), patch.object(studio.Studio, "lock"),
+          patch.object(studio.Studio, "finish", side_effect=failure),
+          patch.object(ui_sessions, "invalidate", cleanup.invalidate),
+          patch.object(ui_improve, "dropped", cleanup.dropped),
+          pytest.raises(type(failure), match=str(failure)) if failure else nullcontext()):
+        studio.build_queued(w, run, items)
+    expected = [call.invalidate(w.repo.name, w.rid, 1)]
+    if not progressive:
+        expected.append(call.dropped(w.repo, mock.worktree_home(w.repo) / f"ui-mock-{w.rid}-1"))
+    assert cleanup.mock_calls == expected
+
+
+def test_build_queued_failed_close_skips_drop_and_releases_waiter(mockup_run):
+    repo, run, w = mockup_run
+    events = [threading.Event(), threading.Event()]
+    with (patch.object(studio, "threading", Event=Mock(side_effect=events)),
+          patch.object(mock, "bare_checkout"), patch.object(studio.Studio, "lock", side_effect=RuntimeError("anchor")),
+          patch.object(ui_sessions, "invalidate", side_effect=RuntimeError("lease held")) as invalidate,
+          patch.object(ui_improve, "dropped") as dropped, pytest.raises(RuntimeError, match="lease held")):
+        studio.build_queued(w, run, run["candidates"]["items"])
+    invalidate.assert_called_once_with(repo.name, w.rid, 1)
+    dropped.assert_not_called()
+    assert all(event.is_set() for event in events) and w.halt.is_set()
 
 
 def test_detector_cleanup_after_deadline_keeps_completed_result(tmp_path):

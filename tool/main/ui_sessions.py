@@ -5,10 +5,12 @@ import hashlib
 import re
 import threading
 import time
+from pathlib import Path
 
 from agent import deepseek
+from common import errorlog
 
-from . import channels
+from . import channels, work
 
 IDLE_TTL = 600.0
 MAX_SESSIONS = 4
@@ -139,14 +141,53 @@ def release(key, slot, screens, ok, reply="", text=""):
         slot["chat"].close()
 
 
-def invalidate(repo_name, rid=None, cid=None):
+def _pop_slots(matches):
     with _lock:
-        keys = [k for k in _slots if k[0] == repo_name and (rid is None or k[1] == rid) and (cid is None or k[2] == cid)]
-        slots = [_slots.pop(k) for k in keys]
-        slots += [slot for key, slot in _temporary if key[0] == repo_name and (rid is None or key[1] == rid) and (cid is None or key[2] == cid)]
-        _temporary[:] = [(key, slot) for key, slot in _temporary if all(slot is not removed for removed in slots)]
+        slots = [_slots.pop(key) for key, slot in list(_slots.items()) if matches(key, slot["chat"])]
+        remaining = []
+        for key, slot in _temporary:
+            if matches(key, slot["chat"]):
+                slots.append(slot)
+            else:
+                remaining.append((key, slot))
+        _temporary[:] = remaining
+    return slots
+
+
+def _close_slots(slots, *, source: str, **context) -> None:
+    first_error = None
     for slot in slots:
-        slot["chat"].close()
+        try:
+            slot["chat"].close()
+        except Exception as exc:
+            errorlog.record(source, exc, **context)
+            if first_error is None:
+                first_error = exc
+    if first_error is not None:
+        raise first_error
+
+
+def invalidate(repo_name, rid=None, cid=None):
+    def matches(key, _chat):
+        return key[0] == repo_name and (rid is None or key[1] == rid) and (cid is None or key[2] == cid)
+
+    _close_slots(_pop_slots(matches), source="ui-sessions-invalidate", repo=repo_name, rid=rid, cid=cid)
+
+
+def _anchors_under(chat, path: Path) -> bool:
+    repo = getattr(chat, "repo", None)
+    verification = getattr(chat, "verification", None)
+    return (repo is not None and work._same_or_under(repo, path)
+            or verification is not None and work._same_or_under(verification, path))
+
+
+def invalidate_path(path: Path) -> None:
+    slots = _pop_slots(lambda _key, chat: _anchors_under(chat, path))
+    _close_slots(slots, source="ui-sessions-drop", path=str(path))
+
+
+if invalidate_path not in work.DROPPING:
+    work.DROPPING.append(invalidate_path)
 
 
 def close_all():
