@@ -2057,7 +2057,7 @@ def test_a_result_set_aside_when_its_inputs_change_or_the_tree_moves_never_stran
     measure.measure("budget", "owner")
     assert o()["measures"][-1]["status"] == "owner"
     shown = oneshot_needs.forget("budget", ENV)   # the general route that removes a secret at any stage
-    assert o()["measures"][-1]["status"] == "stale" and shown["oneshot"]["measures"][-1]["status"] == "stale"
+    assert o()["measures"][-1]["status"] == "stale" and shown["measure"]["runs"][-1]["status"] == "stale"
     gate = measure.specs.gate
 
     def refused(*args, **kwargs):   # a removal refused while the script runs changes nothing it ran with

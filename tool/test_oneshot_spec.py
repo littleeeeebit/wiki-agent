@@ -4,6 +4,7 @@ See `docs/plans/oneshot/3-spec-backend.md`. Model turns (`oneshot.ask`) are
 stand-ins; Git runs in a temporary worktree.
 """
 
+import hashlib
 import json
 import os
 import shutil
@@ -13,8 +14,9 @@ from pathlib import Path
 from unittest.mock import patch
 
 import pytest
-from fastapi import HTTPException
+from fastapi import FastAPI, HTTPException
 from fastapi.responses import JSONResponse
+from fastapi.testclient import TestClient
 
 import owner_data
 from main import handoff, oneshot, oneshot_owner_data, oneshot_profile, oneshot_sheet as sheet, oneshot_spec, specs
@@ -95,6 +97,52 @@ def budget_world(tmp_path, oneshot_base):
              patch.object(oneshot_spec, "start", lambda repo, work, *a, **f: oneshot_spec.store(repo).put(
                  **f, working=work, stopped=None)), owner_profile(tmp_path):
             yield tree
+
+
+def test_view_projects_lanes_without_changing_the_record_or_r2_mocks(world):
+    lane = {"id": "S1", "title": "첫 조각", "walking_skeleton": True, "depends_on": [], "modules": ["accounts"],
+            "requirements": ["R1"], "verify": {"smoke": [], "measure": []}, "tests": ["test_total"],
+            "contract": ["total.py"], "status": "merged", "stage": "review", "working": None, "stopped": None,
+            "superseded_by": "S2", "resume_slice": "S2", "slice": "S1", "revision": 3,
+            "pr": {"number": 12, "url": "https://example.test/12"}, "review": {"verdict": "approve"}}
+    history = [{"details": "large" * 5000}]
+    raw = {**lane, "measures": history, "pins": history, "told": history, "pr": {**lane["pr"], "log": history},
+           "review": {**lane["review"], "findings": history}}
+    front = {"ui_improve": {"run_id": "abc"}, "screens": [], "mocks": {"S1": "<html>내용</html>"}}
+    oneshot_spec.saved("budget", oneshot={"slices": [raw], "fixes": [{**raw, "id": "F1"}],
+                                          "stage": "critique", "measures": history, "front": front})
+    path = specs.file_of("budget", oneshot.BRANCH)
+    before = path.read_bytes()
+    spec = oneshot_spec.raw("budget")
+    projected = oneshot_spec._view(spec)["oneshot"]
+    assert projected["slices"] == [lane] and projected["fixes"] == [{**lane, "id": "F1"}]
+    assert "measures" not in projected and projected["front"] == {"ui_improve": front["ui_improve"], "screens": []}
+    assert spec == json.loads(before) and path.read_bytes() == before
+    r2 = {**spec, "oneshot": {**spec["oneshot"], "stage": "r2"}}
+    assert oneshot_spec._view(r2)["oneshot"]["front"] == front
+
+
+def test_spec_get_only_sends_a_new_body_when_the_projected_view_changes(world):
+    app = FastAPI()
+    app.include_router(oneshot_spec.router)
+    url = "/api/oneshot/spec/budget"
+    path = specs.file_of("budget", oneshot.BRANCH)
+    before = path.read_bytes()
+    with TestClient(app) as client:
+        first = client.get(url)
+        assert first.status_code == 200 and first.json() == oneshot_spec.status("budget")
+        tag = first.headers["etag"]
+        assert tag == f'"{hashlib.sha256(first.content).hexdigest()[:24]}"'
+        assert first.headers["cache-control"] == "no-cache"
+        headers = {"If-None-Match": tag}
+        same = client.get(url, headers=headers)
+        assert same.status_code == 304 and same.content == b""
+        assert same.headers["etag"] == tag and same.headers["cache-control"] == "no-cache"
+        assert path.read_bytes() == before
+        oneshot_spec.saved("budget", oneshot={"sentence": "지출을 기록한다"})
+        changed = client.get(url, headers=headers)
+        assert changed.status_code == 200 and changed.headers["etag"] != tag
+        assert changed.json()["oneshot"]["sentence"] == "지출을 기록한다"
 
 
 def replies(*texts):

@@ -96,8 +96,9 @@ export function request(url: string, init: RequestInit = {}): Promise<Response> 
     init.signal?.addEventListener('abort', abort, { once: true })
     ws.onopen = () => {
       if (cancelled) { ws.close(); return }
+      const headers = new Headers(init.headers)
       ws.send(JSON.stringify({ url, method: init.method ?? 'GET', body: init.body ?? '',
-        project: new Headers(init.headers).get('X-Project') ?? '' }))
+        project: headers.get('X-Project') ?? '', etag: headers.get('If-None-Match') ?? undefined }))
     }
     ws.onmessage = ({ data }) => {
       if (cancelled) return

@@ -1,4 +1,5 @@
-import { get, json, post, type ChoiceQuestion } from '@/lib/api'
+import { get, json, post, scoped, type ChoiceQuestion } from '@/lib/api'
+import { request } from '@/lib/mobile'
 import type { Run as UiRun } from '@/components/UiImprove'
 
 /** A `choices` question answered, as the owner saw it (`oneshot_tell.Asked`). */
@@ -483,6 +484,15 @@ export const api = {
   pinChapterCause: (repo: string, run_n: number, chapter_id: string | null, note?: string) =>
     post(`${base(repo)}/chapters/pin-cause`, { run_n, chapter_id, note }).then(chapterResponse),
   view: (repo: string) => get(base(repo), repo).then(answer),
+  async viewIfChanged(repo: string, etag = '', signal?: AbortSignal) {
+    const url = base(repo)
+    const headers = await scoped(url, repo)
+    if (etag) headers['If-None-Match'] = etag
+    const response = await request(url, { headers, signal, cache: 'no-store' })
+    const tag = response.headers.get('ETag')
+    if (response.status === 304) return { unchanged: true as const, etag: tag ?? etag }
+    return { unchanged: false as const, view: await answer(response), etag: tag ?? '' }
+  },
   rescuePreview: (repo: string, options: RescueOptions) => {
     const query = new URLSearchParams()
     if (options.checkpoint) query.set('checkpoint', options.checkpoint)

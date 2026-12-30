@@ -18,7 +18,7 @@ import gpu_profile
 import gpu_queue
 import requirement_fidelity as fidelity
 
-from fastapi import APIRouter, HTTPException, Request
+from fastapi import APIRouter, HTTPException, Request, Response
 from pydantic import BaseModel, StrictBool
 
 from common import within as within
@@ -1139,10 +1139,27 @@ def view(spec: dict) -> dict:
     return _view(displayed(spec))
 
 
+def _project_lane(lane: dict) -> dict:
+    keys = ("id", "title", "walking_skeleton", "depends_on", "modules", "requirements", "verify", "tests",
+            "contract", "status", "stage", "working", "stopped", "superseded_by", "resume_slice", "slice", "revision")
+    out = {k: lane[k] for k in keys if k in lane}
+    for name, fields in (("pr", ("number", "url")), ("review", ("verdict",))):
+        if isinstance(value := lane.get(name), dict):
+            out[name] = {k: value[k] for k in fields if k in value}
+    return out
+
+
 def _view(spec: dict) -> dict:
-    o = spec["oneshot"]
+    # All view contributors still read the full record. Only the response carries these summaries.
+    o = spec["oneshot"].copy()
     if "spend" in o:
-        o = {**o, "spend": oneshot.ledger(o["spend"])}
+        o["spend"] = oneshot.ledger(o["spend"])
+    for key in ("slices", "fixes"):
+        if o.get(key):
+            o[key] = [_project_lane(lane) for lane in o[key]]
+    o.pop("measures", None)
+    if o.get("stage") in ("build-front", "critique", "phone", "pc", "r3", "pr", "done") and o.get("front"):
+        o["front"] = {k: v for k, v in o["front"].items() if k != "mocks"}
     # `worktree`: where the run's work turns go, so the screen follows them live as maintenance does.
     out = {"repo": spec["repo"], "oneshot": o, "requirements": spec.get("requirements") or [],
            "worktree": spec.get("worktree") or "", **_summary(spec)}
@@ -1170,7 +1187,19 @@ def idle(o: dict, stage: str) -> None:
 
 
 @router.get("/api/oneshot/spec/{repo}")
-def status(repo: str) -> dict:
+def status(repo: str, request: Request = None):
+    result = _status(repo)
+    if request is None:   # direct Python callers
+        return result
+    body = json.dumps(result, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
+    etag = f'"{hashlib.sha256(body).hexdigest()[:24]}"'
+    headers = {"ETag": etag, "Cache-Control": "no-cache"}
+    if request.headers.get("if-none-match") == etag:
+        return Response(status_code=304, headers=headers)
+    return Response(content=body, media_type="application/json", headers=headers)
+
+
+def _status(repo: str) -> dict:
     """The run's view. For a sliced record this read is also where an owner's own merge of a slice PR is noticed
     and recorded (`merge.how = "human"`) — `oneshot_merge.reconcile` reads GitHub only for a slice waiting on it."""
 

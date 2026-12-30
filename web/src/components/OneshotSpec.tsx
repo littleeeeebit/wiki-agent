@@ -284,27 +284,9 @@ export function OneshotSpec({ repo, onView }: { repo: string; onView?: (view: Sp
 
   const acted = useRef(0)   // a read sent before the owner's last action finished never replaces what it returned
   const writing = useRef(false)
-  // Reads sent, and the latest whose answer is shown: an answer older than the one shown never replaces it, and a
-  // slow server still shows each newer answer as it comes, even with the next poll already sent.
-  const asked = useRef(0), shown = useRef(0)
-  const read = useCallback((loud: boolean) => {
-    const mine = ++asked.current, at = acted.current
-    // A save may announce an intermediate state before the action can return its result or refusal.
-    const current = () => !writing.current && acted.current === at && mine > shown.current
-    api.view(repo).then((v) => {
-      if (current()) {
-        shown.current = mine
-        const next = draftTarget(v)
-        if (target.current && target.current !== next) cancelPreview()
-        target.current = next
-        setView(v)
-      }
-    }).catch((err) => {
-      if (loud && current()) setFault(error(err))
-    })
-  }, [repo, cancelPreview])
+  const etagRef = useRef('')
+  const poll = useRef<{ refresh: () => void; schedule: (working: boolean) => void } | null>(null)
   useLayoutEffect(() => () => { acted.current++; rescueGeneration.current++ }, [repo])
-  useEffect(() => { read(true) }, [read])
   useEffect(() => { if (view) onView?.(view) }, [view, onView])
   // An answer to the agent's question can wait for its turn to let go before the rewrite starts (`answered`).
   // A stop saved while its worker is still ending, or the owner's turn holding the worktree, keeps the switch
@@ -315,31 +297,69 @@ export function OneshotSpec({ repo, onView }: { repo: string; onView?: (view: Sp
     || (!!view?.stopped && ['asked', 'design_input'].includes(view.stopped.reason) && !!view.oneshot.tell_pending?.some((w) => w.answers || w.review_key))
     || !!view?.ending || view?.proposal?.editing === 'running' || view?.proposal?.editing === 'needed'
     || view?.req_confirm?.plain_status === 'polishing'
+  // A save can arrive between steps or during a slow read. Coalesce those events into one follow-up read.
   useEffect(() => {
-    if (!working) return
-    const timer = window.setInterval(() => read(true), 1500)
-    return () => window.clearInterval(timer)
-  }, [read, working])
-  // The poll above stops at a read that caught the run between two steps; the server goes on (a failed automatic
-  // measurement, its repair, the next measurement) and the feed announces each save. Read again on those, so the
-  // screen never sits on a start button for a step the server already runs.
-  useEffect(() => {
-    const again = () => read(false)
+    etagRef.current = ''
+    const controller = new AbortController()
+    const { signal } = controller
+    let timer: number | undefined
+    let active = false, fetching = false, queued = false
+    function schedule(enabled = active) {
+      active = enabled
+      window.clearTimeout(timer)
+      if (active && !fetching && !document.hidden && !signal.aborted)
+        timer = window.setTimeout(() => void read(true), 2500)
+    }
+    async function read(loud: boolean) {
+      window.clearTimeout(timer)
+      if (signal.aborted || document.hidden) return
+      if (fetching) { queued = true; return }
+      fetching = true
+      const at = acted.current
+      const current = () => !signal.aborted && !writing.current && acted.current === at
+      try {
+        const result = await api.viewIfChanged(repo, etagRef.current, signal)
+        if (!current()) return
+        etagRef.current = result.etag
+        if (result.unchanged) return
+        const next = draftTarget(result.view)
+        if (target.current && target.current !== next) cancelPreview()
+        target.current = next
+        setView(result.view)
+      } catch (err) {
+        if (loud && current()) setFault(error(err))
+      } finally {
+        fetching = false
+        if (queued) { queued = false; void read(false) }
+        else schedule()
+      }
+    }
+    const refresh = () => void read(false)
+    poll.current = { refresh, schedule }
     const on = ['spec-changed', 'focus', 'server-resync']
-    on.forEach((name) => window.addEventListener(name, again))
-    return () => on.forEach((name) => window.removeEventListener(name, again))
-  }, [read])
+    on.forEach((name) => window.addEventListener(name, refresh))
+    document.addEventListener('visibilitychange', refresh)
+    void read(true)
+    return () => {
+      poll.current = null
+      controller.abort()
+      window.clearTimeout(timer)
+      on.forEach((name) => window.removeEventListener(name, refresh))
+      document.removeEventListener('visibilitychange', refresh)
+    }
+  }, [repo, cancelPreview])
+  useEffect(() => { poll.current?.schedule(working) }, [repo, working])
   // A turn starting or ending in this spec's worktree opens or shuts the model switch (`ending`): read again.
   const tree = view?.worktree && same(view.worktree)
   useEffect(() => {
     if (!tree) return
     const turned = (e: Event) => {
       const path = (e as CustomEvent<{ path?: string }>).detail?.path
-      if (path && same(path) === tree) read(false)
+      if (path && same(path) === tree) poll.current?.refresh()
     }
     window.addEventListener('work-turn', turned)
     return () => window.removeEventListener('work-turn', turned)
-  }, [read, tree])
+  }, [tree])
 
   /** Whether the server took it: a refused answer stays in its box to be sent again. */
   async function act(fn: () => Promise<SpecView>, keepPlan = false) {
@@ -352,6 +372,7 @@ export function OneshotSpec({ repo, onView }: { repo: string; onView?: (view: Sp
     try {
       const next = await fn()
       if (mine !== acted.current) return false
+      etagRef.current = ''
       target.current = draftTarget(next)
       setView(next)
       return true
@@ -605,7 +626,7 @@ export function OneshotSpec({ repo, onView }: { repo: string; onView?: (view: Sp
         <Board name={view.repo} board={view.board} busy={busy} submit={(f, line, direct) => act(() => api.board(repo, f, line, direct))} />
       )}
       {uiDesigning && view.ui_run && (
-        <OneshotUiPanel key={view.ui_run.id} repo={repo} run={view.ui_run} busy={busy} onRefresh={() => read(false)}
+        <OneshotUiPanel key={view.ui_run.id} repo={repo} run={view.ui_run} busy={busy} onRefresh={() => poll.current?.refresh()}
           onReopenBoard={(rid) => act(() => api.uiReopenBoard(repo, rid))}
           onAdopt={(cid) => act(() => api.uiAdopt(repo, view.ui_run!.id, cid))} />
       )}

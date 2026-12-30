@@ -414,7 +414,7 @@ def test_rescue_preview_apply_preserves_history_and_isolates_pins(project):
     core = active()
     for view in (data.json(), ns.client.get(API).json()):
         assert view["working"] == "build" and view["worktree"] == core["worktree"]
-        assert view["oneshot"]["reviews"] == [] and view["oneshot"]["measures"] == []
+        assert view["oneshot"]["reviews"] == [] and not view.get("measure", {}).get("runs")
     save_slice(REPO, "S1", stage="measure", working=None)
     measurement = ns.client.get(API).json()["measure"]
     assert measurement["head"] == core["head"] != legacy["built_head"]
@@ -428,6 +428,7 @@ def test_rescue_preview_apply_preserves_history_and_isolates_pins(project):
 
 
 def check_handoff(ns, core, legacy):
+    assert core["measures"] == []
     assert o()["rescue"]["pr1_closed"] and o()["auto_merge"] == {
         "run": legacy["run"], "rescue": True, "at": o()["rescue"]["at"]}
     comment, close = ns.remote.calls[-2:]
@@ -451,7 +452,8 @@ def release_core(ns, legacy):
     assert (ns.tree / "scratch.txt").read_text(encoding="utf-8") == "keep me"
     assert git(ns.tree, "rev-parse", "oneshot-initial") == legacy["pr1"]["head"]
     assert active()["id"] == "S2" and active()["stage"] == "tests" and active()["base"] == main
-    assert active()["tests_head"] == "" and status["slices"][0]["merge"]["how"] == "human"
+    assert active()["tests_head"] == "" and o()["slices"][0]["merge"]["how"] == "human"
+    assert status["slices"][0]["status"] == "merged" and "merge" not in status["slices"][0]
     with oneshot_slice.at("S2"):
         current = oneshot_spec.spec_of(REPO)
         assert build._tested_anchor(Path(current["worktree"]), current, current["oneshot"]) == (main, "")

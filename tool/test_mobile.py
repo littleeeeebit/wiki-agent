@@ -141,6 +141,22 @@ def test_pairing_origin_expiry_replay_cookie_and_revocation(companion):
     assert phone.post("/api/mobile/pair", json={"code": link.split("#pair=")[1]}).status_code == 401
 
 
+def test_mobile_spec_reads_forward_only_a_valid_spec_etag(companion):
+    desktop, phone = browsers()
+    pair(desktop, phone)
+
+    def read(tag):
+        with phone.websocket_connect("wss://fixture.trycloudflare.com/api/mobile/request") as ws:
+            ws.send_json({"url": "/api/oneshot/spec/fixture", "project": "fixture", "etag": tag})
+            return ws.receive_json()
+
+    with patch("main.oneshot_spec._status", return_value={"repo": "fixture"}):
+        first = read(None)
+        tag = dict(first["headers"])["etag"]
+        assert first["status"] == 200 and read(tag)["status"] == 304
+        assert read(tag + "\r\nx-project: other")["status"] == 200
+
+
 def test_websocket_runs_existing_guards_and_delivers_each_chunk(companion):
     desktop, phone = browsers()
     pair(desktop, phone)
