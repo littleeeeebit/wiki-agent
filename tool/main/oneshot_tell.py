@@ -283,7 +283,7 @@ def _check_answer(o, stop, turn):
 
 def take(repo: str, text: str, asked: list[dict] = (), turn: str = "", contract: bool = False,
          fixtures_only: bool = False, binding: dict | None = None, plan_only: bool = False,
-         auto_approved: bool = False, auto_meta: dict | None = None) -> dict:
+         auto_approved: bool = False, auto_meta: dict | None = None, decision: bool = False) -> dict:
     """A design word, checked by its caller. `contract`: the word changes contract tests the design may not name
     (a higher model's proposal the owner applied), so its rewrite always has the tests turn (`rewritten`)."""
 
@@ -341,7 +341,7 @@ def take(repo: str, text: str, asked: list[dict] = (), turn: str = "", contract:
                 halt.flag()   # under the shared lock: nothing here waits on a launch's resume
         # Only a parked run takes the words in now. Anywhere else a step is between its turns, and its next start
         # meets them (`diverted`); a run that parks with words waiting shows them, and `[지금 반영]` takes them in.
-        if due(o) and not parked(spec):
+        if due(o) and not parked(spec, decision=decision):
             start(oneshot_spec.store(repo))
         elif word.get("answers") or word.get("contract") or plan_only:
             _waiting[str(spec["worktree"])] = repo
@@ -376,7 +376,7 @@ def _awaiting_manual_merge(spec: dict) -> bool:
     return bool((s.get("pr") or {}).get("number")) and (s.get("review") or {}).get("verdict") == "approve"
 
 
-def parked(spec: dict) -> str:
+def parked(spec: dict, *, decision=False) -> str:
     """"" when the run rests with nothing running and nothing about to: stopped with a stop the owner may resume,
     resting at a screen that waits for the owner, or waiting for a manual slice/revision PR merge; otherwise why
     the words wait for the run's next start."""
@@ -386,7 +386,7 @@ def parked(spec: dict) -> str:
         return "구현 에이전트가 일하는 중이다 — 다음 단계가 시작될 때 반영된다"
     if (o.get("stopped") or {}).get("reason") in HARD:
         return oneshot_stop_policy.block_message(o.get("stopped"))
-    if o.get("stopped") or o.get("stage") in PARKED or _awaiting_manual_merge(spec):
+    if decision or o.get("stopped") or o.get("stage") in PARKED or _awaiting_manual_merge(spec):
         return ""
     return "다음 단계가 시작될 때 반영된다"
 

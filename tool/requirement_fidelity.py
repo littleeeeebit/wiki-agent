@@ -319,12 +319,12 @@ def _diff_item(old: dict, r: dict, removed: bool, downgraded: bool, changed: boo
 
 
 def authorized(o: dict, r: dict, removal: bool, addition: bool) -> bool:
-    if any(w.get("auto_approved") for w in o.get("tell_pending") or []):
-        return False
     if r["id"] in (o.get("rejected_req_edits") or ()):
         return False
     if r["id"] in (o.get("confirmed_req_edits") or ()):
         return True
+    if any(w.get("auto_approved") for w in o.get("tell_pending") or []):
+        return False
     comments = o.get("edit_comments") or {}
     if comments:
         comment = comments.get(r["id"], "").strip()

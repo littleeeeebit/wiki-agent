@@ -23,7 +23,7 @@ from pydantic import BaseModel
 import requirement_fidelity as fidelity
 from common import errorlog, masked
 
-from . import oneshot, oneshot_spec, oneshot_tell
+from . import oneshot, oneshot_convergence, oneshot_spec, oneshot_tell
 from .oneshot_profile import charged
 
 router = APIRouter()
@@ -36,21 +36,19 @@ LIMITS = {
     "after_plain": 280,
     "postconditions_note": 220,
 }
-REQUIRED_FIELDS = ("title", "change_summary", "before_plain", "after_plain")
 BANNED = {
     "코드 표기(`)": re.compile(r"`"),
-    "snake_case 식별자": re.compile(r"\b[A-Za-z]+_[A-Za-z0-9_]+\b"),
-    "camelCase 식별자": re.compile(r"\b[a-z][a-z0-9]*[A-Z][A-Za-z0-9]*\b"),
+    "snake_case 식별자": re.compile(r"[A-Za-z0-9]*_[A-Za-z0-9_]+"),
+    "camelCase 식별자": re.compile(r"(?<![A-Za-z0-9])[a-z][a-z0-9]*[A-Z][A-Za-z0-9]*"),
     "CLI 옵션": re.compile(r"(?<!\w)--[A-Za-z][A-Za-z0-9-]*"),
     "파일 확장자": re.compile(
-        r"\.(?:py|rs|ts|tsx|js|mjs|json|yaml|yml|toml|md|wav|mp4|png|jpg|safetensors|pt|exe|bat|cmd)\b",
+        r"\.(?:py|rs|ts|tsx|js|mjs|json|yaml|yml|toml|md|wav|mp4|png|jpg|safetensors|pt|exe|bat|cmd|onnx|gguf|ckpt|bin|pth|npz)(?![a-z0-9])",
         re.I,
     ),
     "HTTP/API 경로": re.compile(r"\b(?:GET|POST|PUT|PATCH|DELETE)\s+/|/api/\S+"),
 }
 PAREN_CODE = re.compile(r"\([^()]*?(?:`|[A-Za-z]+_[A-Za-z0-9_]+|--[A-Za-z]|/api/|\.(?:py|rs|ts|tsx|js|mjs|json|yaml|yml|toml|md|wav|mp4|png|jpg|safetensors|pt))[^()]*?\)")
 BACKTICKS = re.compile(r"`([^`]*)`")
-CODE_TOKEN = re.compile(r"(?<!\w)--[A-Za-z][A-Za-z0-9-]*|\b[A-Za-z]+_[A-Za-z0-9_]+\b")
 SPACES = re.compile(r"\s{2,}")
 
 
@@ -64,7 +62,8 @@ def clean_plain(text: str) -> str:
 
     out = PAREN_CODE.sub("", text or "")
     out = BACKTICKS.sub(r"\1", out)
-    out = CODE_TOKEN.sub("", out)
+    for pattern in BANNED.values():
+        out = pattern.sub("", out)
     out = re.sub(r"\s+([.,·])", r"\1", out)
     return SPACES.sub(" ", out).strip()
 
@@ -125,13 +124,13 @@ def build_confirm_state(asked: str, role: str, name: str, saved_path: str, raw_r
     }
 
 
-def _validate_plain_fields(entry: dict) -> None:
-    eid = entry["id"]
-    for key, limit in LIMITS.items():
+def _validate_plain_fields(entry: dict, limits=LIMITS) -> None:
+    eid = entry.get("id", "card")
+    for key, limit in limits.items():
         val = entry.get(key, "" if key == "postconditions_note" else None)
         if not isinstance(val, str):
             raise ValueError(f"{eid}.{key}: 문자열이어야 합니다.")
-        if key in REQUIRED_FIELDS and not val.strip():
+        if key != "postconditions_note" and not val.strip():
             raise ValueError(f"{eid}.{key}: 비어 있습니다.")
         if len(val) > limit:
             raise ValueError(f"{eid}.{key}: {limit}자 이내로 줄여 주세요.")
@@ -344,7 +343,8 @@ def confirm_requirements(repo: str, body: ConfirmRequirements) -> dict:
         approved_set = set(body.approved_ids)
         rejected_ids = [rid for rid in valid_ids if rid not in approved_set]
         grant = {"asked": body.asked, "approved": list(body.approved_ids), "rejected": rejected_ids}
-        oneshot_spec.saved(repo, oneshot={"req_confirm_grant": grant, "req_confirm": None, "stopped": None})
+        oneshot_spec.saved(repo, oneshot={"req_confirm_grant": grant, "req_confirm": None, "stopped": None,
+                                          "co_evolution_budget": None, **oneshot_convergence.reset_budget()})
         _restart_confirmed(repo, o, target)
     return oneshot_spec.view(oneshot_spec.spec_of(repo))
 

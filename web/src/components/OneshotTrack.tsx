@@ -5,7 +5,7 @@ import { Btn } from '@/components/Modal'
 import { Split, Title } from '@/components/OneshotSpec'
 import { OneshotEvalBoard } from '@/components/OneshotEvalBoard'
 import { getSwitch, modeOf, type Switch, type TranslationMode } from '@/lib/api'
-import { api, stageLabel, type Answered, type Critique, type Inflight, type Research, type Review, type Slice, type SpecView } from '@/lib/oneshot'
+import { api, stageLabel, type Answered, type Critique, type Inflight, type ProposalCard, type Research, type Review, type Slice, type SpecView } from '@/lib/oneshot'
 import { useTurnAnswer, useWork } from '@/lib/work'
 import { cn } from '@/lib/utils'
 
@@ -101,7 +101,14 @@ export function Track({ view, halt, post, apply, act, busy = false }: {
           key={view.stopped.review_key ?? view.stopped.detail} value={view.stopped.choices} korean={false}
           busy={sending || !!o.tell_pending?.length || !!view.working || !canTell} onSay={answer} />}
         {fault && <p role="alert" className="text-destructive">{fault}</p>}
-        {view.proposal && act && <Proposal key={view.repo + view.proposal.ts} repo={view.repo} proposal={view.proposal} act={act} busy={busy} />}
+        {view.proposal && act && (view.proposal.card && view.proposal.scope !== 'maintenance' && !view.proposal.pin_conflict
+          ? <Direction key={view.proposal.card.card_id} repo={view.repo} card={view.proposal.card} act={act} busy={busy} />
+          : <Proposal key={view.repo + view.proposal.ts} repo={view.repo} proposal={view.proposal} act={act} busy={busy} />)}
+        {!!view.auto_co_evolutions?.length && <details className="text-sm text-muted-foreground">
+          <summary className="cursor-pointer">자동 기술 교정 {view.auto_co_evolutions.length}건 · {view.auto_co_evolutions[0].targets.join(', ')} · 승인 기준 유지 확인</summary>
+          <ul className="mt-2 space-y-2">{view.auto_co_evolutions.map(entry =>
+            <li key={entry.ts} className="break-words">{entry.targets.join(', ')} · {entry.summary}</li>)}</ul>
+        </details>}
         {view.stopped && canTell && !!o.defects_pending?.length &&
           (['build', 'build-front', 'review'].includes(view.stage) || (view.stage === 'measure' && o.fix)) &&
           <p role="status">결함 보고를 저장했습니다. [재개]를 누르면 다음 빌드에서 처리합니다.</p>}
@@ -128,7 +135,7 @@ export const TELLS = ['tests', 'build', 'measure', 'review', 'conflict', 'split'
 const WAITS = ['split', 'board', 'frontend', 'r2']
 const PARKED = ['measure', 'conflict', 'phone', 'pc', 'r3']
 const FRONT = ['build-front', 'critique', 'phone', 'pc', 'r3', 'pr', 'done']
-const HARD = ['kind', 'rekind', 'fake', 'maintenance', 'result_kept', 'budget', 'confirm_requirements']
+const HARD = ['kind', 'rekind', 'fake', 'maintenance', 'result_kept', 'budget', 'confirm_requirements', 'proposal_decision']
 
 /** The owner's words to the build agent, any time it builds: said into the turn that runs, and the design rewritten
  *  from them before the next step, which carries on from the code as it is. `post` sends them; an idle screen
@@ -240,6 +247,53 @@ function useSince(from: number) {
     return () => window.clearInterval(id)
   }, [])
   return Math.max(0, (now - from) / 1000)
+}
+
+function Direction({ repo, card, busy, act }: { repo: string; card: ProposalCard; busy: boolean; act: Act }) {
+  const [selected, select] = useState('')
+  const [note, setNote] = useState('')
+  const custom = selected === 'custom'
+  return (
+    <section aria-label="제품 방향 선택" className="flex min-w-0 flex-col gap-4 rounded-lg border border-wait/40 bg-card p-5">
+      <div className="space-y-2">
+        <h2 className="font-heading text-base font-semibold">{card.title}</h2>
+        <p>{card.problem_plain}</p>
+        <p className="inline-block rounded-md bg-secondary px-2.5 py-1 text-sm">{card.evidence_plain}</p>
+        {card.plain_status === 'polishing' && <p role="status" className="text-sm text-muted-foreground">설명을 다듬고 있습니다.</p>}
+      </div>
+      <fieldset disabled={busy} className="flex min-w-0 flex-col gap-2">
+        <legend className="sr-only">다음 작업 방향</legend>
+        {card.options.map(item => (
+          <label key={item.id} className={cn('flex cursor-pointer items-start gap-3 rounded-md border p-3',
+            selected === item.id ? 'border-wait bg-wait/5' : 'border-border')}>
+            <input className="mt-1" type="radio" name="direction" value={item.id} checked={selected === item.id}
+              onChange={() => select(item.id)} />
+            <span className="flex min-w-0 flex-col gap-1 break-words">
+              <span className="font-semibold">{item.label}
+                {item.recommended && <span className="ml-2 rounded bg-wait/10 px-1.5 py-0.5 text-xs">추천</span>}</span>
+              <span>{item.summary}</span>
+              <span className="text-sm text-muted-foreground">{item.tradeoff}</span>
+            </span>
+          </label>
+        ))}
+        <label className="flex cursor-pointer items-center gap-3 px-3 py-2">
+          <input type="radio" name="direction" value="custom" checked={custom} onChange={() => select('custom')} />
+          직접 방향 적기
+        </label>
+        {custom && <textarea aria-label="원하는 방향" rows={4} required maxLength={4000} value={note}
+          onChange={e => setNote(e.target.value)} placeholder="어떤 결과를 원하시나요?"
+          className="w-full resize-y rounded-md border border-border bg-background p-3" />}
+      </fieldset>
+      <div><Btn tone="wait" disabled={busy || !selected || (custom && !note.trim())}
+        onClick={() => void act(() => api.proposalDecide(repo, card, selected, custom ? note.trim() : ''))}>
+        선택한 방향으로 진행
+      </Btn></div>
+      <details className="text-sm text-muted-foreground">
+        <summary className="cursor-pointer">기술 근거 및 원문 보기</summary>
+        <pre className="mt-2 max-h-80 overflow-auto whitespace-pre-wrap break-all">{JSON.stringify(card.technical_details, null, 2)}</pre>
+      </details>
+    </section>
+  )
 }
 
 /** A higher model's design change the run stopped on: `[재개]` alone resends the same build turn, so the owner

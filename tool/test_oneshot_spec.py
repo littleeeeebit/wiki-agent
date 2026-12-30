@@ -94,6 +94,7 @@ def budget_world(tmp_path, oneshot_base):
              patch.object(oneshot, "codex_role", lambda role="", store=None: False), \
              patch("main.oneshot_build.begin", lambda repo: None), \
              patch("main.oneshot_confirm.schedule_polish", lambda *a, **k: None), \
+             patch("main.oneshot_proposal_card.schedule_polish", lambda *a, **k: None), \
              patch.object(oneshot_spec, "start", lambda repo, work, *a, **f: oneshot_spec.store(repo).put(
                  **f, working=work, stopped=None)), owner_profile(tmp_path):
             yield tree

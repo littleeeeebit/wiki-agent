@@ -11,6 +11,7 @@ from agent import ChatSession
 import requirement_fidelity as fidelity
 from . import oneshot_harness as harness, oneshot_preflight, oneshot_slice
 
+OWNER_HANDLERS: list = []  # Registered by the product decision router.
 MAX_AUTO_REPIN_PER_TARGET = 1
 MAX_AUTO_REPIN_PER_SLICE = 3
 TIMEOUT = 60

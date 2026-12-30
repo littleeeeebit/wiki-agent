@@ -320,7 +320,7 @@ export function OneshotSpec({ repo, onView }: { repo: string; onView?: (view: Sp
     || [...(view?.oneshot.slices ?? []), ...(view?.oneshot.fixes ?? [])].some(s => s.working || s.status === 'merging')
     || (!!view?.stopped && ['asked', 'design_input'].includes(view.stopped.reason) && !!view.oneshot.tell_pending?.some((w) => w.answers || w.review_key))
     || !!view?.ending || view?.proposal?.editing === 'running' || view?.proposal?.editing === 'needed'
-    || view?.req_confirm?.plain_status === 'polishing'
+    || view?.req_confirm?.plain_status === 'polishing' || view?.proposal?.card?.plain_status === 'polishing'
   // A save can arrive between steps or during a slow read. Coalesce those events into one follow-up read.
   useEffect(() => {
     etagRef.current = ''

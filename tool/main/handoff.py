@@ -666,6 +666,9 @@ def person(spec: dict, run, history: list[dict], reason: str):
 
     from . import loop, specs
 
+    if any(hold(spec, history) for hold in arbiter.OWNER_HANDLERS):
+        run.checked = True
+        return None
     reason = safe(run, reason)   # before the loop's pause and the stage's stop keep it
     spec = specs.update(spec["repo"], spec["id"], escalations=history) or spec
     if loop.LOOPING.fullmatch(spec["state"]):

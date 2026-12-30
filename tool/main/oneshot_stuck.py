@@ -70,6 +70,8 @@ def word(spec: dict, value: dict) -> str:
 
 
 def repin_blocked(spec, why):
+    if any(hold(spec, spec.get("escalations") or [], blocked=why) for hold in arbiter.OWNER_HANDLERS):
+        return
     oneshot_spec.store(spec["repo"]).stop("block", why, reason_code="repin_critic_blocked")
 
 
@@ -167,11 +169,7 @@ def maintenance_edit(spec: dict, last: dict, text: str) -> tuple[dict, bool]:
     return change, not change["requires_update"] and oneshot_build.smoke_input_changed(spec, last)
 
 
-def proposal(spec: dict) -> dict | None:
-    """The last escalation's design change the server held for the owner, while the run is stopped on it at a stage
-    that takes a design word (`oneshot_tell.OPEN`) and no word was said since."""
-
-    o = spec["oneshot"]
+def _held_proposal(spec, o):
     last = (spec.get("escalations") or [None])[-1]
     answer = (last or {}).get("answer") or {}
     if not o.get("stopped") or o.get("stage") not in oneshot_tell.OPEN or answer.get("kind") != "person" or answer.get("proposed") != "spec-update" \
@@ -179,6 +177,20 @@ def proposal(spec: dict) -> dict | None:
         return None
     if any(w.get("ts", 0) >= last["ts"] for w in o.get("told") or []):   # the owner answered it with a word
         return None
+    return last
+
+
+def proposal(spec: dict) -> dict | None:
+    """The last escalation's design change the server held for the owner, while the run is stopped on it at a stage
+    that takes a design word (`oneshot_tell.OPEN`) and no word was said since."""
+
+    o = spec["oneshot"]
+    if card := o.get("proposal_card"):
+        return {"card": card, "ts": card["escalation_ts"], "scope": card["scope"],
+                "blocks_resume": True, "text": "", "condition": ""}
+    if not (last := _held_proposal(spec, o)):
+        return None
+    answer = last["answer"]
     if last.get("source") == "pin-check":
         from . import oneshot_pins
         unlocked = oneshot_pins.review_cited_unit_tests(o)
@@ -550,6 +562,13 @@ def timing(repo: str, body: Timing) -> dict:
         return oneshot_tell.take(repo, text, contract=True, binding=binding)
 
 
+def _shown(spec, ts):
+    shown = proposal(spec)
+    if shown is None or shown.get("card") or shown["ts"] != ts:
+        raise HTTPException(409, "화면의 제안이 지금 것이 아니다 — 새로 읽어라")
+    return shown
+
+
 @router.post("/api/oneshot/spec/{repo}/proposal/shorten")
 @oneshot_spec.on_displayed_lane
 def shorten(repo: str, body: EditRequest) -> dict:
@@ -562,9 +581,7 @@ def shorten(repo: str, body: EditRequest) -> dict:
 def apply(repo: str, body: Shown) -> dict:
     with oneshot._lock:   # the proposal checked is the proposal sent
         spec = oneshot_spec.spec_of(repo)
-        shown = proposal(spec)
-        if shown is None or shown["ts"] != body.ts:
-            raise HTTPException(409, "화면의 제안이 지금 것이 아니다 — 새로 읽어라")
+        shown = _shown(spec, body.ts)
         if shown.get("scope") == "timing" and body.text is None:
             raise HTTPException(409, "고정된 검사와 에피소드를 확인하고 표시된 제안을 승인하세요")
         text = (shown["text"] if body.text is None else body.text).strip()

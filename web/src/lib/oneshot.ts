@@ -329,6 +329,15 @@ export type Inspection = { open: boolean; attached_to_measurement: boolean; head
 export type RevisionPreview = {
   branch: string; digest: string; current: string; base: string; head: string; files: string[]; pending: string[]; slices: string[]
 }
+export type ProposalOption = {
+  id: string; label: string; summary: string; tradeoff: string; recommended?: boolean
+  action_scope: 'design' | 'fixtures' | 'plan' | 'timing' | 'keep_strict'; instruction: string
+}
+export type ProposalCard = {
+  card_id: string; escalation_ts: number; scope: string; reason_code: string
+  plain_status: 'polishing' | 'fallback' | 'ready'; title: string; problem_plain: string; evidence_plain: string
+  options: ProposalOption[]; technical_details: Record<string, unknown>
+}
 export type SpecView = SpecSummary & {
   exclusion_conflict?: string
   dev_lock?: { required: boolean; configured: boolean }
@@ -344,7 +353,8 @@ export type SpecView = SpecSummary & {
   /** A higher model's design change the run stopped on, held for the owner (`oneshot_stuck.proposal`). */
   maintenance?: { can_resume: boolean; can_check: boolean; can_confirm_ready: boolean; needs_server_update: boolean
     reason: string; target: string; handoff_id?: number | null } | null
-  proposal?: { ts: number; text: string; limit?: number; blocks_resume?: boolean; fixtures_only?: boolean; pin_conflict?: boolean; condition: string; scope?: string
+  auto_co_evolutions?: { ts: number; scope: string; targets: string[]; summary: string }[]
+  proposal?: { ts: number; card?: ProposalCard | null; text: string; limit?: number; blocks_resume?: boolean; fixtures_only?: boolean; pin_conflict?: boolean; condition: string; scope?: string
     kind?: string; requires_update?: boolean
     editing?: 'needed' | 'running' | 'ready' | 'failed'; original?: string; edit_error?: string; pin_details?: string } | null
   /** No turn runs: stopped before the PR, or past it with the work stopped (`oneshot_switch.switchable`). */
@@ -531,6 +541,8 @@ export const api = {
   // A stuck run (`oneshot_stuck`): its running work turn stopped, and a held proposal put into the design.
   // `turn`: the work turn the screen shows (`inflight.turn`); the server refuses a later one on the same tree.
   stop: (repo: string, turn: string) => post(`${base(repo)}/stop`, { turn }).then(answer),
+  proposalDecide: (repo: string, card: ProposalCard, option_id: string, note: string) =>
+    post(`${base(repo)}/proposal/decide`, { ts: card.escalation_ts, card_id: card.card_id, option_id, note }).then(answer),
   proposalApply: (repo: string, ts: number, text: string, mode?: 'maintenance' | 'build') =>
     post(`${base(repo)}/proposal/apply`, { ts, text, mode }).then(answer),
   proposalShorten: (repo: string, ts: number, retry = false) => post(`${base(repo)}/proposal/shorten`, { ts, retry })
