@@ -141,7 +141,8 @@ def sent_back(o: dict) -> list[tuple[int, int, dict]]:
 
     screens, critiques = (o.get("front") or {}).get("screens") or [], o.get("critiques") or []
     sent = [(x["round"], 0, f) for x in o.get("looks") or [] for f in x["findings"] if f["severity"] == "high"]
-    sent += [(c.get("look", 0), 1, f) for c in critiques[:-1] for f in c.get("findings") or []]
+    sent += [(c.get("look", 0), 1, f) for c in critiques[:-1] if c.get("wants_fix", True)
+             for f in c.get("findings") or []]
     return [(n, at, {"screen": on_screen(f, screens), "what": f["what"]}) for n, at, f in sorted(sent, key=lambda s: s[:2])]
 
 

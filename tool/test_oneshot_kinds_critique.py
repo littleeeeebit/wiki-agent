@@ -1,6 +1,6 @@
 """oneshot step 9c3b: several kinds' critique and phone round — the critic judges one kind a round, in the owner's
-order, seeing only that kind's shots; each kind needs two clean rounds on the HEAD its look passed before the next is
-judged; a fix sends the build back, and the next HEAD judges every kind again; Android's phone round then runs on
+order, seeing only that kind's shots; each kind needs two clean rounds on the HEAD its look passed before the phone
+round; a shared fix sends the build back, and the next HEAD judges every kind again; Android's phone round then runs on
 the Android app alone, and its pass waits before R3.
 
 See `docs/plans/oneshot/9-kinds.md` ("S7 to R3 — each kind's loop, one R3"). The critic's turn and the phone's drive
@@ -15,7 +15,7 @@ import pytest
 from main import oneshot_build, oneshot_critique as critique, oneshot_device as device, \
     oneshot_phone as phone, oneshot_spec
 from test_main import no_machine_settings  # noqa: F401 — the fixture is autouse
-from test_oneshot_critique import HIGH, critic, o, said
+from test_oneshot_critique import HIGH, LOW, SHOT_WITH, critic, o, said
 from test_oneshot_kinds_build import DEVICE, FEATURES, SCREENS, STATES
 from test_oneshot_kinds import KINDS_REQS
 from test_oneshot_review import git
@@ -64,10 +64,62 @@ def test_each_kind_is_judged_in_turn_on_its_own_shots_and_the_phone_follows(kind
     with asking:
         for _ in range(4):
             critique.critique("budget")
-    assert [seen(images) for _, _, images in heard] == [["S1"], ["S1"], ["S2"], ["S2"]]
-    assert "만화를 읽으며 번역을 켠다" in heard[0][1] and "지난 번역을 찾아본다" in heard[2][1]
-    assert [c["kind"] for c in o()["critiques"]] == ["android", "android", "webapp", "webapp"]
+    assert [seen(images) for _, _, images in heard] == [["S1"], ["S2"]] * 2
+    assert "만화를 읽으며 번역을 켠다" in heard[0][1] and "지난 번역을 찾아본다" in heard[1][1]
+    assert [c["kind"] for c in o()["critiques"]] == KINDS * 2
     assert o()["stage"] == phone.STAGE and o()["phone"]["status"] == "waiting"
+
+
+def test_low_findings_survive_confirmation_on_each_kind_without_a_build(kinds):
+    _, sent = kinds
+    android = {**LOW, "route": "S1", "viewport": "phone", "what": "작은 버튼"}
+    _, asking = critic(said(android), said(LOW), said(), said())
+    with asking:
+        for _ in range(4):
+            critique.critique("budget")
+    assert not sent and o()["stage"] == phone.STAGE
+    assert all(c["clean"] and not c["wants_fix"] and c["findings"] for c in o()["critiques"])
+    sheet = critique.r3_sheet(oneshot_spec.spec_of("budget"), lambda n, name: name)
+    assert android["what"] in sheet and LOW["what"] in sheet
+    assert not critique.brief.finished(o())["fixed"]
+
+
+@pytest.mark.parametrize("severity", ["high", "medium"])
+def test_both_kinds_share_a_single_fix_and_keep_the_mask_until_dispatch(kinds, severity):
+    _, sent = kinds
+    android = {**LOW, "severity": severity, "route": "S1", "viewport": "phone"}
+    mechanical = {"severity": "high", "screen": "S2", "viewport": "desktop", "state": "full",
+                  "kind": "webapp", "what": "기계 검사 실패"}
+    oneshot_spec.saved("budget", oneshot={"looks": [{**o()["looks"][-1], "findings": [mechanical]}]})
+    _, asking = critic(said(android), said(HIGH))
+    with asking, patch.dict(critique.front_build.MASKS, SHOT_WITH):
+        critique.critique("budget")
+        assert not sent and o()["stage"] == "critique" and "budget" in critique.front_build.MASKS
+        assert o()["critiques"][0].get("polished", False) == (severity == "medium")
+        critique.critique("budget")
+        assert "budget" not in critique.front_build.MASKS
+    assert len(sent) == 1 and o()["stage"] == o()["working"] == "build-front" and o()["attempts"] == 0
+    assert all(c["look"] == 1 and c["wants_fix"] for c in o()["critiques"])
+    assert o()["fix"]["findings"] == [{**android, "kind": "android"}, {**HIGH, "kind": "webapp"}, mechanical]
+
+
+def test_each_kind_can_request_one_polish_and_confirm_with_medium_left(kinds):
+    tree, sent = kinds
+    medium = {**LOW, "severity": "medium"}
+    android = {**medium, "route": "S1", "viewport": "phone"}
+    _, asking = critic(said(android), said(medium), said(android), said(medium), said(), said())
+    with asking:
+        critique.critique("budget")
+        critique.critique("budget")
+        assert len(sent) == 1 and all(c["polished"] for c in o()["critiques"])
+        git(tree, "commit", "--allow-empty", "-q", "-m", "polish")
+        head = git(tree, "rev-parse", "HEAD")
+        oneshot_spec.saved("budget", oneshot={"stage": "critique", "working": "critique", "front_built_head": head,
+                                              "looks": [*o()["looks"], look(head, 2)]})
+        for _ in range(4):
+            critique.critique("budget")
+    assert len(sent) == 1 and o()["stage"] == phone.STAGE
+    assert all(c["findings"] and not c["wants_fix"] for c in o()["critiques"][2:])
 
 
 def test_a_kinds_finding_names_its_screen_by_that_kinds_place():
@@ -80,9 +132,9 @@ def test_a_kinds_finding_names_its_screen_by_that_kinds_place():
 
 def test_a_fix_for_one_kind_judges_every_kind_again_on_the_new_head(kinds):
     tree, sent = kinds
-    _, asking = critic(said(), said(), said(HIGH))
+    _, asking = critic(said(), said(), said(), said(HIGH))
     with asking:
-        for _ in range(3):
+        for _ in range(4):
             critique.critique("budget")
     assert o()["stage"] == "build-front" and o()["fix"]["findings"][0]["kind"] == "webapp"
     assert "합계가 안 보인다" in sent[-1][2]

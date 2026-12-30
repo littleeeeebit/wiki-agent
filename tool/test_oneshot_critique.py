@@ -197,11 +197,32 @@ def test_a_high_finding_goes_to_the_builder_and_a_clean_round_after_a_fix_counts
         critique.front_build.MASKS["budget"] = (2, {})   # what the fixes' look records
         assert sent[-1][2].index("합계가 안 보인다") < sent[-1][2].index("여백이 좁다")   # high first
         oneshot_spec.saved("budget", oneshot={"stage": "critique", "looks": [*o()["looks"], look(2)]})
-        critique.critique("budget")   # clean, with a low finding: fixed once more
-        assert o()["stage"] == "build-front" and "여백이 좁다" in sent[-1][2]
-        oneshot_spec.saved("budget", oneshot={"stage": "critique", "looks": [*o()["looks"], look(3)]})
+        critique.critique("budget")   # low alone waits for confirmation on the same shots
+        assert o()["stage"] == "critique" and len(sent) == 1 and not o()["critiques"][-1]["wants_fix"]
         critique.critique("budget")
     assert o()["stage"] == "r3" and [c["clean"] for c in o()["critiques"]] == [False, True, True]
+    assert o()["critiques"][-1]["findings"] == [LOW]
+    assert LOW["what"] in oneshot_spec.view(oneshot_spec.spec_of("budget"))["r3_sheet"]
+
+
+def test_only_one_clean_polish_per_base_and_a_high_still_blocks_after_it(judged):
+    _, sent = judged
+    medium = {**LOW, "severity": "medium"}
+    _, asking = critic(said(medium), said(HIGH), said(medium), said())
+    with asking:
+        critique.critique("budget")
+        assert o()["stage"] == "build-front" and o()["critiques"][-1]["polished"]
+        for n in (2, 3):
+            oneshot_spec.saved("budget", oneshot={"stage": "critique", "working": "critique",
+                                                  "looks": [*o()["looks"], look(n)]})
+            critique.critique("budget")
+            if n == 2:
+                assert o()["stage"] == "build-front" and not o()["critiques"][-1]["clean"]
+        assert o()["stage"] == "critique" and len(sent) == 2
+        critique.critique("budget")
+    assert o()["stage"] == "r3" and [c["wants_fix"] for c in o()["critiques"]] == [True, True, False, False]
+    assert o()["critiques"][-1]["findings"] == [medium]
+    assert "[medium]" in oneshot_spec.view(oneshot_spec.spec_of("budget"))["r3_sheet"]
 
 
 def test_a_secret_a_picture_drew_is_kept_out_of_what_the_critic_wrote(judged):
