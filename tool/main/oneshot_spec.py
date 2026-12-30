@@ -1153,17 +1153,37 @@ def _project_lane(lane: dict) -> dict:
     return out
 
 
-def _view(spec: dict) -> dict:
-    # All view contributors still read the full record. Only the response carries these summaries.
-    o = spec["oneshot"].copy()
+def _project_screen(out: dict) -> None:
+    """Keep the active screen's controls and any outstanding measurement posting error."""
+
+    o = out["oneshot"]
+    if design := o.get("design"):
+        o["design"] = {k: design[k] for k in ("outside", "slices") if k in design}
+    if o["stage"] in ("build-front", "critique", "phone", "pc", "r3", "pr", "done") and o.get("front"):
+        tokens = o["front"].get("tokens") or {}
+        o["front"] = {"tokens": {"palettes": tokens.get("palettes") or []}}
+    if measure := out.get("measure"):
+        error = (measure.get("runs") or [{}])[-1].get("comment_error")
+        out["measure"] = {"runs": [{"comment_error": error}] if error else []}
+
+
+def _project_run(record: dict) -> dict:
+    o = record.copy()
     if "spend" in o:
         o["spend"] = oneshot.ledger(o["spend"])
     for key in ("slices", "fixes"):
         if o.get(key):
             o[key] = [_project_lane(lane) for lane in o[key]]
     o.pop("measures", None)
-    if o.get("stage") in ("build-front", "critique", "phone", "pc", "r3", "pr", "done") and o.get("front"):
-        o["front"] = {k: v for k, v in o["front"].items() if k != "mocks"}
+    o.pop("told", None)
+    if isinstance(turn := o.get("inflight"), dict) and "seen" in turn:
+        o["inflight"] = {k: v for k, v in turn.items() if k != "seen"}
+    return o
+
+
+def _view(spec: dict) -> dict:
+    # All view contributors still read the full record. Only the response carries these summaries.
+    o = _project_run(spec["oneshot"])
     # `worktree`: where the run's work turns go, so the screen follows them live as maintenance does.
     out = {"repo": spec["repo"], "oneshot": o, "requirements": spec.get("requirements") or [],
            "worktree": spec.get("worktree") or "", **_summary(spec)}
@@ -1172,13 +1192,18 @@ def _view(spec: dict) -> dict:
             exclusions.design(o, out["requirements"], o.get("design") or {}, o.get("glossary") or [])
         except ValueError as exc:
             out["exclusion_conflict"] = str(exc)
-    if o.get("design"):
+    if o.get("design") and o["stage"] == "r1":
         out["sheet"] = sheet.sheet(spec)
         out["items"] = sheet.decidable(o["design"], spec.get("requirements") or [])
         out["brief"] = brief.shown(spec)
     out["dev_lock"] = oneshot_dev_lock.status(spec)
     for more in VIEWS:
         out.update(more(spec))
+    if o["stage"] != "r1" and any(n["kind"] == "secret" for n in out.get("needs", [])):
+        # Giving a declared secret later still requires the current R1 source.
+        out["brief"] = {"source": brief.source(brief.snapshot(spec))}
+    if o["stage"] in oneshot_slice.SCREEN_STAGES:
+        _project_screen(out)
     return out
 
 

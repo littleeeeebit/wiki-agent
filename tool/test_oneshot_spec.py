@@ -108,7 +108,8 @@ def test_view_projects_lanes_without_changing_the_record_or_r2_mocks(world):
     history = [{"details": "large" * 5000}]
     raw = {**lane, "measures": history, "pins": history, "told": history, "pr": {**lane["pr"], "log": history},
            "review": {**lane["review"], "findings": history}}
-    front = {"ui_improve": {"run_id": "abc"}, "screens": [], "mocks": {"S1": "<html>내용</html>"}}
+    front = {"ui_improve": {"run_id": "abc"}, "screens": [], "mocks": {"S1": "<html>내용</html>"},
+             "tokens": {"palettes": [{"id": "C1"}]}}
     oneshot_spec.saved("budget", oneshot={"slices": [raw], "fixes": [{**raw, "id": "F1"}],
                                           "stage": "critique", "measures": history, "front": front})
     path = specs.file_of("budget", oneshot.BRANCH)
@@ -116,7 +117,7 @@ def test_view_projects_lanes_without_changing_the_record_or_r2_mocks(world):
     spec = oneshot_spec.raw("budget")
     projected = oneshot_spec._view(spec)["oneshot"]
     assert projected["slices"] == [lane] and projected["fixes"] == [{**lane, "id": "F1"}]
-    assert "measures" not in projected and projected["front"] == {"ui_improve": front["ui_improve"], "screens": []}
+    assert "measures" not in projected and projected["front"] == {"tokens": front["tokens"]}
     assert spec == json.loads(before) and path.read_bytes() == before
     r2 = {**spec, "oneshot": {**spec["oneshot"], "stage": "r2"}}
     assert oneshot_spec._view(r2)["oneshot"]["front"] == front
@@ -143,6 +144,76 @@ def test_spec_get_only_sends_a_new_body_when_the_projected_view_changes(world):
         changed = client.get(url, headers=headers)
         assert changed.status_code == 200 and changed.headers["etag"] != tag
         assert changed.json()["oneshot"]["sentence"] == "지출을 기록한다"
+
+
+def test_heartbeat_does_not_invalidate_the_spec_etag_but_new_work_does(world):
+    app = FastAPI()
+    app.include_router(oneshot_spec.router)
+    url = "/api/oneshot/spec/budget"
+    turn = {"role": "build-front", "turn": "turn-1", "sent": 1, "doing": "gate"}
+    oneshot_spec.saved("budget", oneshot={"stage": "build-front", "working": "build-front",
+                                         "inflight": {**turn, "seen": 2}})
+    with TestClient(app) as client:
+        first = client.get(url)
+        assert first.status_code == 200 and first.json()["oneshot"]["inflight"] == turn
+        headers = {"If-None-Match": first.headers["etag"]}
+        oneshot_spec.saved("budget", oneshot={"inflight": {**turn, "seen": 32}})
+        same = client.get(url, headers=headers)
+        assert same.status_code == 304 and same.content == b"" and same.headers["etag"] == first.headers["etag"]
+        assert oneshot_spec.status("budget")["oneshot"]["inflight"] == turn
+        assert o()["inflight"] == {**turn, "seen": 32}
+        oneshot_spec.saved("budget", oneshot={"inflight": {**turn, "seen": 33, "doing": "capture"}})
+        changed = client.get(url, headers=headers)
+        assert changed.status_code == 200 and changed.headers["etag"] != first.headers["etag"]
+        assert changed.json()["oneshot"]["inflight"]["doing"] == "capture" and o()["inflight"]["seen"] == 33
+
+
+def screen_history(world):
+    at_r1(world)
+    record = oneshot_spec.raw("budget")
+    design = record["oneshot"]["design"]
+    design["api"][0]["does"] = "a" * 49000
+    design["outside"] = [{"id": "X1", "target": "reports", "does": "send", "failure": "retry", "needs": []}]
+    record["oneshot"].update(stage="build-front", working="build-front", built_head="a" * 40,
+                             told=[{"text": "x" * 130000}], retold=[{"text": "kept", "ts": 1}],
+                             front={"ui_improve": {"run_id": "abc", "artifacts": ["x" * 116000]},
+                                    "tokens": {"palettes": [{"id": "C1"}], "spacing": [8]}},
+                             measures=[{"n": 1, "status": "passed", "report": "x" * 370000,
+                                        "comment_error": "posting failed"}])
+    specs.save(record)
+    return oneshot_spec.raw("budget")
+
+
+def test_build_front_screen_summary_preserves_the_last_comment_error_and_owner_history(world):
+    record = screen_history(world)
+    path = specs.file_of("budget", oneshot.BRANCH)
+    disk = path.read_bytes()
+    with patch.object(sheet, "sheet", side_effect=AssertionError("R1 sheet during build")):
+        result = oneshot_spec._view(record)
+    projected = result["oneshot"]
+    assert "told" not in projected and projected["retold"] == [{"text": "kept", "ts": 1}]
+    assert projected["front"] == {"tokens": {"palettes": [{"id": "C1"}]}}
+    assert projected["design"] == {"outside": record["oneshot"]["design"]["outside"]}
+    assert not {"sheet", "items", "brief"}.intersection(result)
+    assert result["measure"]["runs"] == [{"comment_error": "posting failed"}]
+    assert len(json.dumps(result, ensure_ascii=False).encode()) < len(disk) // 10
+    assert record == json.loads(disk) and path.read_bytes() == disk
+    record["oneshot"]["measures"].append({"n": 2, "status": "passed"})
+    assert oneshot_spec._view(record)["measure"]["runs"] == []
+
+
+def test_a_late_secret_still_has_the_r1_source_without_the_sheet(world):
+    at_r1(world)
+    record = oneshot_spec.raw("budget")
+    record["oneshot"]["design"]["outside"] = [
+        {"id": "X1", "target": "reports", "does": "send", "failure": "retry", "depends_on": ["R1"],
+         "needs": [{"id": "N1", "kind": "secret", "what": "인증 키", "env": "ONESHOT_VIEW_TEST_KEY"}]}]
+    approval = oneshot_spec.view(record)
+    assert approval["sheet"] and approval["items"]
+    record["oneshot"]["stage"] = "build-front"
+    later = oneshot_spec.view(record)
+    assert "sheet" not in later and "items" not in later
+    assert later["brief"] == {"source": approval["brief"]["source"]}
 
 
 def replies(*texts):
