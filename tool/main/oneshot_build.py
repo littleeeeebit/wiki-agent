@@ -3069,7 +3069,8 @@ def _read_gate_cases(report: Path, hide: dict[str, str]) -> list[tuple[str, str,
     return found
 
 
-def judged(path: Path, run, spec: dict, commands: list[str], env: dict | None, *, review: bool = False, **kw) -> dict:
+def judged(path: Path, run, spec: dict, commands: list[str], env: dict | None, *, review: bool = False,
+           frontend_only: bool = False, **kw) -> dict:
     """`specs.judge` of `commands` in `env` as the server runs a gate: the output shows no secret `env` carries, and
     each command's JUnit report, which may quote one, is written outside the tree, counted and deleted after."""
 
@@ -3081,7 +3082,7 @@ def judged(path: Path, run, spec: dict, commands: list[str], env: dict | None, *
         env = test_env(path, env, None, None, gate_adapter_env)
     env = exclusions.filtered(spec, env)
     producer = None
-    if not review and diagnostic.required(spec):
+    if not review and not frontend_only and diagnostic.required(spec):
         candidate = kw.get("expect") or head(path)
         producer, commands = diagnostic.gate_commands(path, run, spec, commands, candidate)
         if not commands:
@@ -3109,7 +3110,7 @@ def judged(path: Path, run, spec: dict, commands: list[str], env: dict | None, *
             verdict["tail"] = oneshot_gate_failure.format_for_worker(verdict)
         if producer:
             verdict.update({k: producer[k] for k in ("gate_cases", "diagnostic", "diagnostic_sha256")})
-        elif commands and (review or _matches_runner(commands[0], spec, path)):
+        elif review or _matches_runner(commands[0], spec, path):
             if (found := _read_gate_cases(reports[0], hide)) is not None:
                 run.checks = rrsi.junit_result(found, "review" if review else "full")
                 if verdict.get("ok"):

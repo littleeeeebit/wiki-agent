@@ -12,6 +12,7 @@ from __future__ import annotations
 import json
 import re
 import shutil
+import subprocess
 import time
 import uuid
 from pathlib import Path
@@ -20,7 +21,7 @@ from wiki import slots_for
 
 from . import oneshot_dev_lock
 from . import oneshot, oneshot_build, oneshot_desktop, oneshot_desktop_look, oneshot_device, oneshot_look, \
-    oneshot_needs, oneshot_owner_data, oneshot_screens as screens, oneshot_spec, oneshot_ui_text, runtime, specs
+    oneshot_needs, oneshot_owner_data, oneshot_screens as screens, oneshot_slice, oneshot_spec, oneshot_ui_text, runtime, specs
 from .oneshot_profile import DEVICES, environment, kinds_of, schema, shape
 from .oneshot_sheet import KIND_NAMES
 
@@ -160,6 +161,54 @@ def _pinned(path: Path, spec: dict, o: dict) -> str:
     return oneshot_build.screen_pinned(path, spec) if o.get("pins") else oneshot_build.pinned(path, o)
 
 
+def _ui_retry_head(path: Path, o: dict) -> str:
+    """Only defer the backend for changes confined to files added since the screen build began."""
+    prev = o.get("front_backend_gate_head")
+    screen = o.get("screen") or {}
+    base = screen.get("base") if screen or o.get("slices") else o.get("front_head")
+    if not prev or not base or not o.get("looks"):
+        return ""
+    try:
+        head = oneshot_build.head(path)
+        if not head or any(specs.sh(["git", "merge-base", "--is-ancestor", a, b], path).returncode
+                           for a, b in ((base, prev), (prev, head))):
+            return ""
+        changed = oneshot_build.committed_changed(path, prev, head)
+        contract = set(o.get("contract") or [])
+        if not changed or any(f in contract or oneshot_slice.is_build_config(f) or "\ufffd" in f for f in changed):
+            return ""
+        # Only a successful, empty lookup proves absence. A failed cat-file can also mean a bad base.
+        old = specs.sh(["git", "--literal-pathspecs", "ls-tree", "-z", "--name-only", base, "--", *changed], path)
+        return head if not old.returncode and not old.stdout else ""
+    except (OSError, ValueError, subprocess.SubprocessError):
+        return ""
+
+
+def _front_gate(path: Path, run, spec: dict, backend: str, tail: str = "", expect: str = "") -> tuple[dict, str]:
+    try:
+        commands = [oneshot_build.run_as(c, spec["oneshot"], path) for c in (backend, tail) if c]
+    except ValueError as exc:
+        return {}, str(exc)
+    verdict = oneshot_build.judged(path, run, spec, commands, oneshot_build.built_env(spec),
+                                   frontend_only=not backend, expect=expect or None)
+    if not verdict["ok"]:
+        return verdict, f"게이트 실패 — {verdict['reason']}\n{verdict['tail']}"
+    if expect and verdict["head"] != expect:
+        return verdict, "게이트가 검사한 커밋이 화면 빌드와 다르다"
+    if backend and (why := oneshot_build.held(path, run, spec, verdict) or oneshot_owner_data.read(spec["repo"])):
+        return verdict, why
+    return verdict, ""
+
+
+def _look_failure(findings: list[dict]) -> str:
+    high = [f for f in findings if f["severity"] == "high"]
+    if not high:
+        return ""
+    return "화면 검사에서 고칠 것이 나왔다 — " + " / ".join(
+        (f"{KIND_NAMES[f['kind']]} " if "kind" in f else "") + f"{f['screen']} {f['viewport']} {f['state']}: {f['what']}"
+        for f in high[:12])
+
+
 def built_front(path: Path, run, spec: dict, final: str) -> str:
     """The report met, the contract pinned, the adapter filled and still running the backend's tests, the gate
     green on a clean HEAD, every planned test passing, and the app shot with no high finding."""
@@ -176,8 +225,8 @@ def built_front(path: Path, run, spec: dict, final: str) -> str:
     android, several = "android" in kinds, shape(o) == "kinds"
     # Several kinds' gate adds each kind's tests and build to the core's: at least one command for each kind.
     # Counted where the gate's check cuts it (`chained`): on Windows a `&&` inside a quoted argument is no command.
-    added = len(oneshot_build.commands(gate)) - len(oneshot_build.commands(backend))
-    if several and added < len(kinds):
+    tail_cmds = oneshot_build.commands(gate)[len(oneshot_build.commands(backend)):]
+    if several and len(tail_cmds) < len(kinds):
         return (f"여러 종류의 `gate_cmd` 는 핵심 테스트 `{backend}` 뒤에 종류마다의 테스트와 빌드 명령을 ` && ` 로 "
                 f"더한다 ({', '.join(KIND_NAMES[k] for k in kinds)}) — `{gate}`")
     if android:   # an app on a phone has no `live_cmd`: its block names the APKs the emulator installs
@@ -190,18 +239,13 @@ def built_front(path: Path, run, spec: dict, final: str) -> str:
         return why
     if "webapp" in kinds and not live:
         return "어댑터의 `live_cmd` 가 비었다 — 백엔드와 화면을 함께 띄우는 명령을 적는다"
-    # The backend's own gate runs as the server knows it: the adapter's naming it proves nothing it runs. Several
-    # kinds' gate builds the Android app on the core, so it runs on the Android toolchain. A PC app's gate starts
-    # each program by the path its check chose.
-    try:
-        commands = [oneshot_build.run_as(c, o, path) for c in ([backend, gate] if gate != backend else [gate])]
-    except ValueError as exc:
-        return str(exc)
-    verdict = oneshot_build.judged(path, run, spec, commands, oneshot_build.built_env(spec))
-    if not verdict["ok"]:
-        return f"게이트 실패 — {verdict['reason']}\n{verdict['tail']}"
-    if why := oneshot_build.held(path, run, spec, verdict):
+    tail = " && ".join(c.strip() for c in tail_cmds if c.strip())
+    retry = tail and _ui_retry_head(path, o)
+    verdict, why = _front_gate(path, run, spec, "" if retry else backend, tail, retry)
+    if why:
         return why
+    if not retry:
+        oneshot_spec.saved(spec["repo"], oneshot={"front_backend_gate_head": verdict["head"]})
     if android and (why := oneshot_device.built(path, device)):
         return why
     store = oneshot_spec.store(spec["repo"])
@@ -251,17 +295,20 @@ def built_front(path: Path, run, spec: dict, final: str) -> str:
     looks = [*(o.get("looks") or []), {"round": n, "head": verdict["head"], "findings": findings,
                                        **({"build": build["identity"], "freeze": build["freeze"], "proven": proven,
                                            "proof": oneshot_desktop_look.PROOF} if build else {})}]
-    if high := [f for f in findings if f["severity"] == "high"]:
+    if why := _look_failure(findings):
         oneshot_spec.saved(spec["repo"], oneshot={"looks": looks})
-        return "화면 검사에서 고칠 것이 나왔다 — " + " / ".join(
-            (f"{KIND_NAMES[f['kind']]} " if "kind" in f else "") + f"{f['screen']} {f['viewport']} {f['state']}: {f['what']}"
-            for f in high[:12])
+        return why
+    if retry:
+        _, why = _front_gate(path, run, spec, backend, expect=verdict["head"])
+        if why:
+            return why
     # `working` names the critique before its worker starts: a server that dies in between leaves it for `recover`.
     # The fixes this turn was sent with are built now: a resumed build no longer carries them. A run this version
     # holds at the critique is saved stopped in the same write, so no poll sees it resumable.
     # `front_build` names this accepted build: a device round's pass counts only for the build it ran, so a rebuild
     # clears every earlier one, even of the same HEAD and the same APK digests.
-    passed = {"stage": "critique", "front_built_head": verdict["head"], "front_build": uuid.uuid4().hex, "looks": looks,
+    passed = {"stage": "critique", "front_built_head": verdict["head"], "front_backend_gate_head": verdict["head"],
+              "front_build": uuid.uuid4().hex, "looks": looks,
               "attempts": 0, "working": "critique", "fix": None, **({"device": device, "apks": apks} if android else {})}
     if oneshot_spec.held({**o, "stage": "critique"}):
         passed.update(working=None, stopped=oneshot_spec.kind_stop("critique"))

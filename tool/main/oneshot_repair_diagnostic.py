@@ -286,6 +286,8 @@ def gate_commands(path: Path, run, spec: dict, commands: list[str], candidate: s
     producer = prepare(path, run, spec, candidate)
     if not producer["ok"] or len(commands) == 1:
         return producer, []
+    if spec["oneshot"].get("stage") == "build-front":
+        return producer, commands[1:]   # already split from the validated backend prefix
     suffixes = []
     for command in commands[1:]:
         if command == backend:

@@ -150,11 +150,12 @@ def saved(repo: str, **fields) -> dict:
         sid = oneshot_slice.lane()
         is_slice = bool(sid and sid != oneshot_slice.SCREEN and oneshot_slice.find(spec, sid))
         transition = "working" in changes or "stopped" in changes
-        if transition or changes.get("reviews") or changes.get("measures"):
+        evidence = changes.get("reviews") or changes.get("measures")
+        if transition or evidence:
             current = lane_view(spec, sid) if is_slice else spec
             if transition:
                 changes = {**oneshot_convergence.clock(current["oneshot"], changes), **changes}
-        if changes.get("reviews") or changes.get("measures"):
+        if evidence:
             from . import oneshot_rrsi
             changes = {**changes, **oneshot_rrsi.update(current, changes)}
         rest = changes
@@ -171,6 +172,8 @@ def saved(repo: str, **fields) -> dict:
             # An independent stop already prevents handoff. Keep its diagnosis and consume the pause.
             if changes.get("stopped") and spec["oneshot"].get("pause_for_rescue"):
                 spec["oneshot"]["pause_for_rescue"] = False
+        if rest.get("stage") in ("split", "board", "r2"):
+            spec["oneshot"].pop("front_backend_gate_head", None)
         spec.update(fields)
         specs.save(spec)
     merged = spec["oneshot"]

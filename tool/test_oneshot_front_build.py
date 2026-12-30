@@ -16,7 +16,8 @@ import pytest
 
 import guard_grant
 from guard import verdict
-from main import oneshot, oneshot_build, oneshot_front_build as front_build, oneshot_sheet as sheet, oneshot_spec, specs, work
+from main import (oneshot, oneshot_build, oneshot_front_build as front_build, oneshot_repair_diagnostic as diagnostic,
+                  oneshot_sheet as sheet, oneshot_spec, specs, work)
 from oneshot_fixtures import git, o, playwright_or_skip, spec, write
 from test_main import no_machine_settings  # noqa: F401 — the fixture is autouse
 from test_oneshot_look import FIRST, INDEX, MAIN, OPS, SERVE
@@ -88,6 +89,138 @@ def check(tree):
 
 
 # -- The check -------------------------------------------------------------------------
+
+HIGH = {"severity": "high", "screen": "S1", "viewport": "desktop", "state": "full", "what": "단추가 작다"}
+TAIL = f'"{sys.executable}" -c "pass" "a && b" && "{sys.executable}" --version'
+
+
+def edit(tree, name, value):
+    write(tree, name, value)
+    git(tree, "add", "--", name)
+    git(tree, "commit", "-qm", "edit screen")
+    return git(tree, "rev-parse", "HEAD")
+
+
+def test_front_gate_runs_the_contract_once_and_defers_it_on_ui_retries(staged):
+    backend = f'{GATE} && "{sys.executable}" --version'
+    state = o()
+    screen = {k: state[k] for k in ("tests_head", "contract", "runner", "cases")}
+    screen.update(base=state["tests_head"], gate=backend,
+                  pins=[{"commit": state["tests_head"], "contract": state["contract"]}])
+    oneshot_spec.saved("budget", oneshot={"screen": screen})
+    built(staged, slots=adapter(gate=f"{backend} &&  {TAIL}"))
+    first = git(staged, "rev-parse", "HEAD")
+    events = []
+    judge, held = oneshot_build.judged, oneshot_build.held
+
+    def judged(path, run, record, commands, env, **options):
+        events.append(commands)
+        return judge(path, run, record, commands, env, **options)
+
+    def checked(tree, run, record, result):
+        events.append(("held", result["head"]))
+        assert result["gate_cases"]
+        return held(tree, run, record, result)
+
+    def look(*args, **kwargs):
+        events.append("look")
+        return [HIGH] if events.count("look") < 3 else []
+
+    def verify():
+        return front_build.built_front(staged, Run(), oneshot_spec.spec_of("budget"), report())
+
+    with patch.object(oneshot_build, "judged", judged), patch.object(oneshot_build, "held", checked), \
+            patch.object(front_build, "looked", look):
+        assert "단추가 작다" in verify()
+        assert o()["front_backend_gate_head"] == first
+        edit(staged, "app/index.html", "larger")
+        assert "단추가 작다" in verify()
+        assert o()["front_backend_gate_head"] == first and len(o()["looks"]) == 2
+        last = edit(staged, "app/index.html", "large enough")
+        assert not verify()
+    assert events == [[backend, TAIL], ("held", first), "look",
+                      [TAIL], "look", [TAIL], "look", [backend], ("held", last)]
+    assert o()["stage"] == "critique" and o()["front_backend_gate_head"] == o()["front_built_head"] == last
+
+
+@pytest.fixture
+def retry(staged):
+    base = o()["tests_head"]
+    built(staged, slots=adapter(gate=f"{GATE} && {TAIL}"))
+    prev = git(staged, "rev-parse", "HEAD")
+    oneshot_spec.saved("budget", oneshot={"front_head": base, "front_backend_gate_head": prev,
+                                         "looks": [{"round": 1, "head": prev, "findings": [HIGH]}]})
+    return staged
+
+
+@pytest.mark.parametrize("name", [".gitignore", "app/build.gradle.kts", "web/package.json"])
+def test_ui_retry_with_a_base_file_or_build_config_runs_the_full_gate_before_looks(retry, name):
+    head = edit(retry, name, "changed")
+    with patch.object(oneshot_build, "judged", return_value={"ok": True, "head": head}) as judge, \
+            patch.object(oneshot_build, "held", return_value="") as held, \
+            patch.object(front_build, "looked", return_value=[HIGH]):
+        assert "단추가 작다" in front_build.built_front(retry, Run(), spec(), report())
+    assert [call.args[3] for call in judge.call_args_list] == [[GATE, TAIL]]
+    held.assert_called_once()
+    assert o()["front_backend_gate_head"] == head
+
+
+def test_ui_retry_requires_a_nonempty_verified_diff_outside_the_base_and_contract(retry):
+    state = o()
+    assert not front_build._ui_retry_head(retry, state)
+    name = "app/index.html"
+    head = edit(retry, name, "changed")
+    assert front_build._ui_retry_head(retry, state) == head
+    for change in ({"looks": []}, {"front_head": ""}, {"front_backend_gate_head": "missing"},
+                   {"contract": [name]}, {"screen": {"base": "missing"}}):
+        assert not front_build._ui_retry_head(retry, {**state, **change})
+    with patch.object(oneshot_build, "committed_changed", side_effect=OSError):
+        assert not front_build._ui_retry_head(retry, state)
+    git(retry, "mv", ".gitignore", "moved")
+    git(retry, "commit", "-qm", "rename a shared file")
+    assert not front_build._ui_retry_head(retry, state)
+
+
+def test_front_backend_gate_does_not_survive_a_new_screen_or_reopened_design(staged):
+    for stage in ("split", "r2", "board"):
+        oneshot_spec.saved("budget", oneshot={"stage": "build-front", "front_backend_gate_head": o()["tests_head"]})
+        oneshot_spec.saved("budget", oneshot={"stage": stage})
+        assert not o().get("front_backend_gate_head")
+
+
+def test_front_gate_keeps_the_required_diagnostic_with_the_backend(staged, tmp_path):
+    head = git(staged, "rev-parse", "HEAD")
+    evidence = tmp_path / "diagnostic.json"
+    evidence.write_bytes(b"{}")
+    producer = {"ok": True, "head": head, "gate_cases": [(*case, "passed") for case in CASES],
+                "diagnostic": str(evidence), "diagnostic_sha256": diagnostic.digest(evidence)}
+    with patch.object(diagnostic, "required", return_value=True), \
+            patch.object(diagnostic, "prepare", return_value=producer) as prepare, \
+            patch.object(specs, "judge", return_value={"ok": True, "head": head}) as judge:
+        assert not front_build._front_gate(staged, Run(), spec(), GATE, TAIL)[1]
+        assert not front_build._front_gate(staged, Run(), spec(), "", TAIL, head)[1]
+        assert prepare.call_count == 1
+        assert not front_build._front_gate(staged, Run(), spec(), GATE, expect=head)[1]
+    assert prepare.call_count == 2 and [call.args[1] for call in judge.call_args_list] == [[TAIL], [TAIL]]
+
+
+@pytest.mark.parametrize("failure", ["backend", "contract", "moved"])
+def test_ui_retry_cannot_advance_without_a_green_backend_on_the_shot_head(retry, failure):
+    previous = o()["front_backend_gate_head"]
+    head = edit(retry, "app/index.html", "changed")
+    green = {"ok": True, "head": head}
+    final = {"backend": {"ok": False, "reason": "backend", "tail": ""}, "contract": green,
+             "moved": {"ok": True, "head": previous}}[failure]
+    with patch.object(oneshot_build, "judged", side_effect=[green, final]) as judge, \
+            patch.object(oneshot_build, "held", return_value="contract") as held, \
+            patch.object(front_build, "looked", return_value=[]):
+        why = front_build.built_front(retry, Run(), spec(), report())
+        assert ("커밋" if failure == "moved" else failure) in why
+    assert [call.args[3] for call in judge.call_args_list] == [[TAIL], [GATE]]
+    assert [call.kwargs["expect"] for call in judge.call_args_list] == [head, head]
+    assert held.call_count == (failure == "contract")
+    assert o()["stage"] == "build-front" and o()["front_backend_gate_head"] == previous
+
 
 def test_a_build_with_its_adapter_filled_a_green_gate_and_clean_shots_moves_to_critique(staged):
     playwright_or_skip()
