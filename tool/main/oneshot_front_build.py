@@ -103,15 +103,18 @@ def build_front_text(spec: dict) -> str:
         spec["oneshot"], kinds_of(spec["oneshot"]))) + oneshot_owner_data.resources_text(spec)
 
 
+def _fill_contract(text: str, o: dict) -> str:
+    return text.replace("{tests_head}", o.get("tests_head") or "").replace("{gate}", o.get("gate") or "") \
+        .replace("{contract}", "\n".join(f"- `{f}`" for f in o["contract"]))
+
+
 def front_text(spec: dict) -> str:
     o = spec["oneshot"]
     palette = next(p for p in o["front"]["tokens"]["palettes"] if p["id"] == o["r2"]["palette"])
     text = oneshot_ui_text.SCREEN_SCOPE + SHARED.sub(lambda m: m.group(2), oneshot.prompt(STAGE, shape(o)))
     if shape(o) == "kinds":
         text = for_kinds(text, kinds_of(o))
-    text = text.replace("{tests_head}", o["tests_head"]).replace("{gate}", o["gate"]) \
-        .replace("{contract}", "\n".join(f"- `{f}`" for f in o["contract"])) \
-        .replace("{design}", json.dumps(designed(o, palette), ensure_ascii=False, indent=2))
+    text = _fill_contract(text, o).replace("{design}", json.dumps(designed(o, palette), ensure_ascii=False, indent=2))
     if "{viewports}" in text:   # a web app's, alone or among the kinds
         text = text.replace("{viewports}", ", ".join(views(o["profile"], "webapp" if shape(o) == "kinds" else "")))
     text = text.replace("{profile}", environment(o)).replace("{tools}", oneshot_build.tools_text(o)) \

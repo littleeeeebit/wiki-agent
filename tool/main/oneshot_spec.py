@@ -107,11 +107,17 @@ def spec_of(repo: str) -> dict:
     view for a worked screen lane, the stored record otherwise."""
 
     spec = raw(repo)
-    o = spec.get("oneshot") or {}
     sid = oneshot_slice.lane()
     if sid and sid != oneshot_slice.SCREEN and oneshot_slice.find(spec, sid):
         return lane_view(spec, sid)
-    if (sid == oneshot_slice.SCREEN or not sid) and _screen_open(o):
+    return _run_view(spec, sid)
+
+
+def _run_view(spec: dict, sid: str) -> dict:
+    """A save and a read must expose the same screen contract, including on a request without a lane."""
+
+    merged = spec.get("oneshot") or {}
+    if (sid == oneshot_slice.SCREEN or not sid) and _screen_open(merged):
         return {**spec, "oneshot": oneshot_slice.screen_view(spec)}
     return spec
 
@@ -184,9 +190,7 @@ def saved(repo: str, **fields) -> dict:
         oneshot_front_build.MASKS.pop(repo, None)
     if is_slice:
         return lane_view(spec, sid)
-    if sid == oneshot_slice.SCREEN and merged.get("screen"):
-        return {**spec, "oneshot": oneshot_slice.screen_view(spec)}
-    return spec
+    return _run_view(spec, sid)
 
 
 @contextmanager
@@ -1523,8 +1527,20 @@ def resume_run(repo: str, body: Resume | None, spec: dict, *, expected: dict | N
                 oneshot_review.resume(repo)
                 return view(spec_of(repo))
         saved(repo, oneshot={**fields, "working": turn_stage(o), "stopped": None})   # a second resume meanwhile is refused
-    if automatic:
-        oneshot_build.resume(repo, automatic=True)
-    else:
-        oneshot_build.resume(repo, **({"maintenance": maintenance} if maintenance else {}))
+    _dispatch_resume(repo, o, oneshot_build, automatic, maintenance)
     return view(spec_of(repo))
+
+
+def _dispatch_resume(repo: str, o: dict, build, automatic: bool, maintenance: str) -> None:
+    try:
+        if automatic:
+            build.resume(repo, automatic=True)
+        else:
+            build.resume(repo, **({"maintenance": maintenance} if maintenance else {}))
+    except BaseException:
+        # Only undo our reservation. A started turn or a newer stop owns its own outcome.
+        with oneshot._lock:
+            current = spec_of(repo)["oneshot"]
+            if not current.get("inflight") and current.get("working") == turn_stage(o) and not current.get("stopped"):
+                saved(repo, oneshot={"working": None, "stopped": o["stopped"]})
+        raise

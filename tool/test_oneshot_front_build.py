@@ -13,11 +13,13 @@ from types import SimpleNamespace
 from unittest.mock import patch
 
 import pytest
+from fastapi import FastAPI
+from fastapi.testclient import TestClient
 
 import guard_grant
 from guard import verdict
 from main import (oneshot, oneshot_build, oneshot_front_build as front_build, oneshot_repair_diagnostic as diagnostic,
-                  oneshot_sheet as sheet, oneshot_spec, specs, work)
+                   oneshot_sheet as sheet, oneshot_slice, oneshot_spec, specs, work)
 from oneshot_fixtures import git, o, playwright_or_skip, spec, write
 from test_main import no_machine_settings  # noqa: F401 — the fixture is autouse
 from test_oneshot_look import FIRST, INDEX, MAIN, OPS, SERVE
@@ -398,3 +400,59 @@ def test_resuming_a_stopped_build_front_sends_its_turn_again(staged):
         oneshot_spec.resume("budget")
     assert sent[-1][:2] == ("budget", "build-front") and o()["attempts"] == 0
     assert '"palette"' in sent[-1][2] and "`test_budget.py`" in sent[-1][2] and "{design}" not in sent[-1][2]
+
+
+def test_resuming_a_screen_build_over_http_sends_the_screen_contract_after_saving(staged):
+    state = o()
+    head = state["tests_head"]
+    screen = {k: state[k] for k in ("tests_head", "contract", "gate", "runner", "cases")}
+    part = {**screen, "id": "S1", "status": "merged", "merge": {"commit": head}}
+    screen.update(head=head, synced=head, branch=git(staged, "branch", "--show-current"))
+    oneshot_spec.saved("budget", oneshot={"slices": [part], "screen": screen, "tests_head": None,
+                                          "gate": "", "contract": [], "attempts": 3})
+    oneshot_spec.store("budget").stop("gate", "세 번 거부")
+    app = FastAPI()
+    app.include_router(oneshot_spec.router)
+    with patch.object(specs.channels, "repo_for", return_value=staged), \
+            patch.object(oneshot_build, "_synced_main", return_value=(head, "")), \
+            patch.object(front_build, "front_text", wraps=front_build.front_text) as prompt, \
+            patch.object(oneshot_build, "send") as send, TestClient(app) as client:
+        response = client.post("/api/oneshot/spec/budget/resume", json={})
+    assert response.status_code == 200 and response.json()["working"] == "build-front"
+    record = prompt.call_args.args[0]["oneshot"]
+    assert (record["tests_head"], record["gate"], record["contract"]) == (head, GATE, ["test_budget.py"])
+    send.assert_called_once()
+    repo, stage, text = send.call_args.args
+    assert (repo, stage) == ("budget", "build-front") and head in text and GATE in text and "`test_budget.py`" in text
+    raw = o()
+    assert not raw["stopped"] and raw["attempts"] == 0
+    assert raw["tests_head"] is None and raw["gate"] == "" and raw["contract"] == []
+
+
+@pytest.mark.parametrize("started", [False, True])
+def test_failed_resume_restores_the_stop_only_before_a_turn_starts(staged, started):
+    oneshot_spec.store("budget").stop("gate", "세 번 거부")
+    stop = o()["stopped"]
+    token = {"role": "build-front", "turn": "t1"}
+
+    def fail(repo):
+        assert not oneshot_slice.lane() and o()["working"] == "build-front" and o()["stopped"] is None
+        if started:
+            oneshot_spec.saved(repo, oneshot={"inflight": token})
+        raise RuntimeError("dispatch failed")
+
+    with patch.object(oneshot_build, "resume", fail), pytest.raises(RuntimeError, match="dispatch failed"):
+        oneshot_spec.resume("budget")
+    state = o()
+    if started:
+        assert state["working"] == "build-front" and state["stopped"] is None and state["inflight"] == token
+    else:
+        assert state["working"] is None and state["stopped"] == stop and not state.get("inflight")
+
+
+def test_frontend_prompt_tolerates_missing_gate_and_null_tests_head(staged):
+    current = spec()
+    current["oneshot"]["tests_head"] = None
+    del current["oneshot"]["gate"]
+    text = front_build.front_text(current)
+    assert "{tests_head}" not in text and "{gate}" not in text and "`test_budget.py`" in text
