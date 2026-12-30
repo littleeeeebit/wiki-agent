@@ -10,7 +10,7 @@ from pathlib import Path
 
 from fastapi import HTTPException
 
-from . import oneshot_ui_text, refactor, ui_actions, ui_candidates as c, ui_consistency, ui_improve as ui
+from . import frontend_design_skills, oneshot_ui_text, refactor, ui_actions, ui_candidates as c, ui_consistency, ui_improve as ui
 from . import ui_mockup_audit, ui_mockups as mock, ui_refine, ui_sessions
 
 FANOUT_WORKERS = 3
@@ -173,6 +173,10 @@ class Studio:
                 f"{c.theme_contract(themes, depth)}{goal}\n"
                 f"{diagnosis}\n"
                 f"{c.held_each(kept, self.run, targets)}\n{prompt}\n")
+        if phase != "gate-repair" and not frontend_design_skills.has_context(task):
+            target_kinds = list(dict.fromkeys(s["kind"] for s in targets if s.get("kind"))) or list(
+                (self.run.get("oneshot") or {}).get("kinds") or ())
+            task += frontend_design_skills.design_context(target_kinds, path=self.path) + "\n"
         # Only this turn's explicit source is patchable. Saved views belong to the visible round.
         target = {**self.item, "views": {}, "mockups": {}}
         if previous:

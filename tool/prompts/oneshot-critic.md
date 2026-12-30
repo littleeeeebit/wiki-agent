@@ -29,9 +29,10 @@ tray screen is the window the program opens for it over its main window.
 1. Can a new user see the purpose and the number one action in the first
    second, without instructions? Check that frequent actions lead and
    secondary options are easy to find when needed.
-2. Compare the built screen with its approved reference. Look for stripped
-   SVG icons or artwork, nested cards, uniform heavy grey borders, monotonous
-   spacing, decorative pill chips and a developer-console appearance.
+2. Compare with the approved R2 reference. Owner exclusions and governing
+   post-adoption spec-author rulings override conflicting details in the PNGs.
+   Never flag compliance with those decisions. Check for stripped SVG icons
+   or artwork, nested cards, monotonous spacing and decorative pill chips.
    Check alignment, type hierarchy, overlap, contrast and state colours.
 3. Flag internal pipeline jargon (요청 라우팅, 후보 탐색, 근거 검증, 중계 경로)
    and raw module or API IDs exposed in consumer copy.
@@ -42,6 +43,13 @@ tray screen is the window the program opens for it over its main window.
    meaningful progress. Errors should explain what happened and offer a way
    forward. Judge visible evidence only. Never demand invented statistics,
    infer animation timing from a still or repeat settled mechanical findings.
+6. Apply the wallet test. Would a paying consumer pick this alongside top
+   App Store products, Linear, Craft or Apple Books? Flag uniform 1dp/1px
+   wireframe borders on controls and rows, including borders under soft card
+   shadows. Check for mobile headers and filters consuming >35% of the view
+   before the main task, identical geometric clipart recycled across distinct
+   covers or thumbnails and flat single-weight type without hierarchy.
+   Recommend changes within the approved design using available content.
 
 Grade unusable or unreadable screens, severe drift from approved mockups,
 missing approved controls and glaring developer-tool or AI-slop failures

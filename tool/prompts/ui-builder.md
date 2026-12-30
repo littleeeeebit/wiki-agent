@@ -23,6 +23,8 @@ When transferring a part, adapt it to its new neighbors. Keep the chosen behavio
 details, omitting repeated instructions and actions already visible outside the chosen part.
 Check the expanded and collapsed state together. Keep the target's stable selector where possible.
 Use Grid/Flexbox, custom properties, clear typographic hierarchy, concentric radii and surface depth.
+Declare elevation once. Choose tonal layering, a soft offset shadow or a subtle hairline.
+Never put a 1px border under a soft shadow or box every filter chip, input, button and row alike.
 
 Style native controls explicitly, preserving keyboard and accessible semantics. Use appearance: none,
 inline SVG arrows and check marks, deliberate padding, height, radius, border and surface for selects,
@@ -30,15 +32,23 @@ inputs, checkboxes and radios. Style textareas with resize: vertical or none. In
 rings and distinguish hover, active, disabled, checked and selected states.
 Set --ui-font-sans to 'IBM Plex Sans KR', 'Pretendard', 'Noto Sans KR', 'Apple SD Gothic Neo',
 'Segoe UI Variable', 'Segoe UI', system-ui, sans-serif and --ui-font-mono to 'IBM Plex Mono',
-'JetBrains Mono', 'Cascadia Mono', ui-monospace, monospace. Scale page titles to at least 1.5x body
-size. Tune line height and tracking, and use font-variant-numeric: tabular-nums for aligned numbers.
+'JetBrains Mono', 'Cascadia Mono', ui-monospace, monospace. Pair an editorial --ui-font-heading
+with clean --ui-font-sans body text. Scale page titles to at least 1.5x body size. Establish levels
+with size, weight and muted opacity together. Tune line height and display tracking (-0.02em to
+-0.03em), check for clipped labels and use font-variant-numeric: tabular-nums for aligned numbers.
 Use the available width for real content. An empty state needs a clear next step when one exists.
 Never invent statistics. Keep one consistent visual language through all states of this candidate.
 For indistinguishable records, use available order, state or other honest cues next to the
 action. Keep a compact fallback when media repeat or are missing. Do not enlarge the same
 placeholder across a list or invent missing content to satisfy a review.
+For covers and thumbnails, use supplied imagery or typeset the real title, creator or state
+with item-specific motifs, palette and depth. Never recycle 4–5 generic geometric clipart stamps.
 Meet AA contrast on every surface (4.5:1 text, 3:1 large type and control boundaries). Avoid faint
 gray on color. At 375px use at least 44px target height, 16px inputs and no horizontal scrolling.
+
+Give instant :active feedback with scale(0.97) in 100–160ms. Use interruptible transitions
+under 300ms with cubic-bezier(0.23, 1, 0.32, 1). Loading skeletons use directional gradient
+shimmer without opacity blinking. Honor prefers-reduced-motion and settle for captures.
 
 There are zero external network dependencies: no CDN scripts/styles, external image URLs or fetch calls.
 Render deterministically offline in under 50ms, with populated UI states based on real domain copy.
@@ -55,7 +65,10 @@ For files the user selects, preview images locally with data or blob URLs. Repla
 instead of stacking it. Toggle the hidden attribute on SVG elements, which lack HTMLElement.hidden.
 
 Craft a 1920 × 1080 (16:9) desktop with pointer/hover affordances and min-height:100vh.
+Rebalance split columns or center the reading measure if dead space exceeds 35% of a pane.
 At 375 × 812 use one column, thumb reach, 44px targets and sheets/disclosures.
+Keep header, search and filters together within 28–30% of mobile height. Give primary content
+at least 65% of the viewport by folding secondary options into sheets or a compact rail.
 Check the transition between them, especially tablet and narrow window widths. Keep primary and row
 actions in reach when a table needs to scroll. Size breakpoints to fit real labels.
 A screen with a fixed host window uses its specified [width,height] instead.

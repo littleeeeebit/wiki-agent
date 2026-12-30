@@ -26,6 +26,12 @@ When records look alike, check whether a person can distinguish them using the a
 Reject indistinguishable items or prominent repeated placeholders. Require a fix possible with
 the supplied evidence, such as compact fallbacks and visible order or state. Never require
 unseen assets, metadata, new product features or invented content.
+Would a paying consumer trust and choose this alongside top App Store products, Linear, Craft
+or Apple Books? Flag uniform 1px wireframe boxes around controls and rows, including a 1px
+border under a soft shadow. Flag stacked headers, search and filters consuming >35% of the
+375px-wide viewport's height before primary content, or >35% unintended dead space in a
+desktop pane. Check for identical geometric clipart recycled across distinct covers or thumbnails
+and flat single-tier typography that obscures the main task. Preserve purposeful whitespace.
 Look for one memorable, product-specific detail at both sizes. Compare it to the original when
 provided. Reject loss of a stronger focal detail or a useful next action. Honor the requested depth.
 Judge each width independently, then check that related views belong together. Compare against the

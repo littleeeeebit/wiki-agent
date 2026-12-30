@@ -42,10 +42,16 @@ DESKTOP_SURFACES = {"window": "창", "dialog": "대화 상자", "floating": "다
 NATIVE = {"android": SURFACES, "desktop": DESKTOP_SURFACES}
 
 CRAFT = (
-    "Within one second a first-time user should see the purpose and one primary action. Use editorial type, "
-    "purposeful whitespace and layered surfaces without nested cards or uniform grey borders. Draw domain icons "
-    "and helpful empty-state artwork in inline SVG. Avoid emoji icons and blank grey placeholders. Show loading "
-    "and progress in context and describe subtle motion and interaction feedback. Keep internal pipeline jargon "
+    "Within one second a first-time user should see the purpose and one primary action. Reveal secondary options "
+    "on demand. Keep mobile header, search and filters ≤28–30% of height and primary content ≥65%. Rebalance "
+    "desktop panes with >35% dead space. Declare elevation once with tone, shadow or hairline. Avoid nested cards, "
+    "uniform 1dp/1px wireframe boxes and borders under soft shadows. Pair editorial titles with UI body sans "
+    "using size + weight + muted opacity. Use supplied art or typeset real titles and creator/state on distinct "
+    "covers and thumbnails. Never recycle 4–5 geometric clipart stamps. Draw domain icons and helpful empty states "
+    "in inline SVG. Avoid emoji and blank placeholders. Use directional gradient shimmer for loading skeletons, "
+    "never flat opacity blinking. Apply Apple/Emil motion with instant pointer-down scale 0.97, critically damped "
+    "springs (damping=1.0, ~0.8 only for momentum swipes), interruptible velocity handoff on drags, reduced motion "
+    "and deterministic settling for captures. Keep internal pipeline jargon "
     "(요청 라우팅, 후보 탐색, 근거 검증, 중계 경로) and raw module IDs out of consumer copy.\n"
 )
 
@@ -445,16 +451,15 @@ def _native_port(kinds):
         "Read `docs/design/screens.md` and `docs/design/design-system.json`. Map #ui-design-tokens into the "
         "theme and use kind_contracts for each platform's own shell. Preserve the approved layout, typography, "
         "spacing and every interaction on its stated surface or route. Treat shot suffixes as reference names.",
+        "- " + CRAFT.rstrip(),
         "- Port inline SVG icons, brand motifs and empty-state illustrations to ImageVector, Compose Canvas, "
-        "VectorDrawable or native SVG. Keep their shape and proportions. Avoid brackets, emoji and blank rectangles.",
-        "- Use damped spring transitions. In Compose use AnimatedContent with directional slide and fade plus "
-        "SizeTransform, animateContentSize for disclosures and animateFloatAsState for a gentle press scale. "
+        "VectorDrawable or native SVG. Keep their shape and proportions. Avoid bracket stand-ins.",
+        "- In Compose use AnimatedContent with directional slide and fade plus SizeTransform, animateContentSize "
+        "for disclosures and animateFloatAsState for 100–160ms press feedback. "
         "Give pointer users hover elevation via MutableInteractionSource or platform equivalents.",
-        "- Match loading skeletons to the real layout with a subtle shimmer or pulse. Animate step progress from "
-        "real work. Avoid robotic linear tweens and abrupt state pops. Respect reduced motion. Ensure UI Automator "
+        "- Match loading skeletons to the real layout. Animate step progress from real work. "
+        "Avoid robotic linear tweens and abrupt state pops. Ensure UI Automator "
         "and screenshot states settle deterministically, including loading, without endless blocking animation.",
-        "- Give first-time users one unmistakable focal action within one second. Reveal secondary options on demand. "
-        "Write warm consumer copy without pipeline jargon (요청 라우팅, 후보 탐색, 근거 검증, 중계 경로) or raw module IDs.",
         "- Keep every feature:<id> tag and accessible name. Verify AA contrast (4.5:1 normal text, 3:1 large text "
         "and controls) and pass instrumented scenarios and UIA checks. Exercise each first task with real data.",
     ]

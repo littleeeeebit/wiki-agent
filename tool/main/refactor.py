@@ -29,7 +29,7 @@ from common import errorlog, is_junction
 from common.paths import RAW
 from common.budget import Budget, Cancelled
 
-from . import omm_header, refactor_survey, repo_tools, runtime, specs, work
+from . import frontend_design_skills, omm_header, refactor_survey, repo_tools, runtime, specs, work
 from .query import _lock
 from .ui_deps import _writable as _writable, remove_tree_safe as _remove_tree, safe_internal_link
 
@@ -418,6 +418,13 @@ def _turn(w: Worker, run: dict, text: str, system: str, where: Path, images: tup
                 active.halt.set()
                 chat.stop(active.halt)
             active.put({"kind": ev.kind, "text": ev.text, "meta": ev.meta, "session_id": chat.id, "parent_id": None})
+            if ev.kind == "compaction" and ev.meta.get("phase") == "completed" and w.area in ("ui", "ui_improve"):
+                kinds = (run.get("oneshot") or {}).get("kinds") or tuple(dict.fromkeys(
+                    s["kind"] for s in run.get("screens") or [] if isinstance(s, dict) and s.get("kind")))
+                steer_text = frontend_design_skills.design_context(kinds, path=where, compacted=True)
+                if hasattr(chat, "steer") and chat.steer(steer_text):
+                    active.put({"kind": "tool", "text": "압축 뒤 프런트엔드 디자인 스킬을 다시 넣었다",
+                                "meta": {}, "session_id": chat.id, "parent_id": None})
             if write and ev.kind == "approval" and "answer" not in ev.meta:
                 # The session already refused a write outside `where`; what waits is an edit inside it.
                 # Codex names the same edit `fileChange`; one whose paths it never said is not checked, so not allowed.

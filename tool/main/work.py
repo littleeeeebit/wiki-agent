@@ -36,7 +36,7 @@ from workspace import checkout, remove, worktrees
 
 # One lock with the wiki query's. A project switch reads every hold and
 # changes the project under it, so a hold can never land in between.
-from . import chat_attachments, decisions, memory, omm_header, query, runtime, subagent_tiers, work_journal
+from . import chat_attachments, decisions, frontend_design_skills, memory, omm_header, query, runtime, subagent_tiers, work_journal
 from .query import (NO_MODEL, _lock, checked_cell, current_repo, hold, keep, project, remember_model, resumable,
                     sse, streaming, work_model)
 
@@ -1148,10 +1148,17 @@ def restate(path: Path, run: Run) -> None:
         return
     text = ("The context was just compacted. The task's spec is restated below; it is unfinished and it "
             "outranks the compacted summary.\n\n" + specs.system(path))
+    is_front = frontend_design_skills.is_frontend_spec(spec, path)
+    if is_front:
+        text += "\n\n" + frontend_design_skills.design_context(
+            frontend_design_skills.spec_kinds(spec), path=path, compacted=True)
+        if getattr(run, "routed", False):
+            run.routed = False
     if header := omm_header.take_due(run.chat, path):
         text += "\n\n" + header
     if run.chat.steer(text):
-        run.put({"kind": "tool", "text": "압축 뒤 명세를 다시 넣었다", "meta": {},
+        message = "압축 뒤 명세와 프런트엔드 디자인 스킬을 다시 넣었다" if is_front else "압축 뒤 명세를 다시 넣었다"
+        run.put({"kind": "tool", "text": message, "meta": {},
                  "session_id": run.chat.id, "parent_id": run.chat.parent_id})
     elif header:
         omm_header.mark_due(run.chat)

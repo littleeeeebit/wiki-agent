@@ -19,7 +19,7 @@ from pathlib import Path
 
 from wiki import slots_for
 
-from . import oneshot_dev_lock
+from . import frontend_design_skills, oneshot_dev_lock
 from . import oneshot, oneshot_build, oneshot_desktop, oneshot_desktop_look, oneshot_device, oneshot_look, \
     oneshot_needs, oneshot_owner_data, oneshot_screens as screens, oneshot_slice, oneshot_spec, oneshot_ui_text, runtime, specs
 from .oneshot_profile import DEVICES, environment, kinds_of, schema, shape
@@ -145,7 +145,13 @@ def front_text(spec: dict) -> str:
             .replace("{fixture}", "yes" if oneshot_device.reads_screen(spec) else "no")
     out = out.replace("{desktop_owed}", pc_owed)
     if orig_spec["oneshot"]["front"].get("ui_improve"):
-        return oneshot_ui_text.build_front_prompt(orig_spec, out)
+        out = oneshot_ui_text.build_front_prompt(orig_spec, out)
+    if not frontend_design_skills.has_context(out):
+        try:
+            tree = oneshot_spec.own_tree(orig_spec) if orig_spec.get("worktree") else None
+        except (OSError, ValueError, KeyError):
+            tree = None
+        out += "\n\n" + frontend_design_skills.design_context(kinds_of(orig_spec["oneshot"]), path=tree)
     return out
 
 
