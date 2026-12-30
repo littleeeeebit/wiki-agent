@@ -6,6 +6,7 @@ from unittest.mock import patch
 
 import pytest
 
+from main import oneshot
 from main import oneshot_critique as critique, oneshot_front as front, oneshot_front_build as build
 from main import oneshot_spec, oneshot_ui as bridge, oneshot_ui_text as design
 from main import ui_browser, ui_candidates, ui_consistency, ui_improve, ui_mockup_studio, ui_page_audit
@@ -124,6 +125,13 @@ def test_native_board_to_approved_build_and_critique(world, tmp_path, monkeypatc
     with patch.object(build.oneshot_build, "toolchain_text", return_value="test tools"):
         prompt = build.front_text(spec)
     assert "docs/design/design-system.json" in prompt and "`hidden`" in prompt
+    for rule in ("Consumer craft & motion", "ImageVector", "AnimatedContent", "SizeTransform", "spring",
+                 "reduced motion", "feature:<id>", "후보 탐색", "4.5:1", "pinned contract tests"):
+        assert rule in prompt
+    if "android" in kinds:
+        assert "navigationBarsPadding()" in prompt and "450dpi+" in prompt
+    if "desktop" in kinds:
+        assert "DPI-aware" in prompt
     expected = set()
     for k in kinds:
         one = build.as_kind(spec, k) if len(kinds) > 1 else spec
@@ -142,6 +150,14 @@ def test_native_board_to_approved_build_and_critique(world, tmp_path, monkeypatc
                 expected.add(shot)
         assert {p.name for p in pictures} == refs
     assert {p.name for p in (docs / "shots").iterdir()} == expected
+
+
+def test_consumer_craft_is_in_every_build_prompt_and_grades_visible_evidence():
+    for kind in [*ALL, "kinds"]:
+        assert "## Consumer craft & motion" in oneshot.prompt("build-front", kind)
+    rubric = oneshot.prompt("critic")
+    for rule in ("reflex", "purpose", "SVG", "35%", "근거 검증", "invented statistics"):
+        assert rule in rubric
 
 
 @pytest.mark.parametrize(("index", "change", "error"), [

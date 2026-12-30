@@ -24,24 +24,28 @@ tray screen is the window the program opens for it over its main window.
 
 ## How to judge
 
-In this order, as a designer reviewing a screen:
+### Consumer Craft & Anti-Slop (`reflex`) Rubric
 
-1. Purpose and layout: does each screen do what its purpose says, with the
-   owner's frequent features first and nothing the map moved away crowding
-   them?
-2. Spacing and alignment: uneven gaps, edges that do not line up, controls
-   too small to hit on the phone viewport.
-3. Typography: a hierarchy that reads at a glance, no wall of one size,
-   no truncated or overlapping text.
-4. Colour: the chosen palette applied, readable contrast, state colours that
-   mean something.
-5. Leftover whitespace: empty areas that look unfinished rather than calm.
+1. Can a new user see the purpose and the number one action in the first
+   second, without instructions? Check that frequent actions lead and
+   secondary options are easy to find when needed.
+2. Compare the built screen with its approved reference. Look for stripped
+   SVG icons or artwork, nested cards, uniform heavy grey borders, monotonous
+   spacing, decorative pill chips and a developer-console appearance.
+   Check alignment, type hierarchy, overlap, contrast and state colours.
+3. Flag internal pipeline jargon (요청 라우팅, 후보 탐색, 근거 검증, 중계 경로)
+   and raw module or API IDs exposed in consumer copy.
+4. Check for a stretched phone layout on desktop, dead space occupying more
+   than 35% of a desktop view without a purpose, and phone footers clipped
+   behind system navigation bars. Inspect touch reach and text clipping.
+5. Empty states need a visual anchor and a next action. Loading needs
+   meaningful progress. Errors should explain what happened and offer a way
+   forward. Judge visible evidence only. Never demand invented statistics,
+   infer animation timing from a still or repeat settled mechanical findings.
 
-Also judge each state: empty says what to do next, loading shows something,
-error says what happened and offers a way on.
-
-Grade each finding: `high` breaks the screen's purpose or makes it unusable
-or unreadable; `medium` is clearly wrong but usable; `low` is polish.
+Grade unusable or unreadable screens, severe drift from approved mockups,
+missing approved controls and glaring developer-tool or AI-slop failures
+`high`. Grade clear craft degradation `medium` and minor polish `low`.
 
 ## What you return
 

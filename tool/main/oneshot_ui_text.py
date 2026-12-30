@@ -421,6 +421,39 @@ def studio_context(meta: dict, screen: dict) -> str:
     )
 
 
+def _native_port(kinds):
+    rules = [
+        "### Step 1 — Remove previous UI screens, stubs and obsolete themes",
+        "Strip throwaway UI and replaced layouts cleanly. Keep core modules, pinned contract tests, user data, "
+        "Gradle and other build configs, app entrypoints and system integrations intact.",
+        "### Step 2 — Port the approved HTML mockups faithfully into native components",
+        "Read `docs/design/screens.md` and `docs/design/design-system.json`. Map #ui-design-tokens into the "
+        "theme and use kind_contracts for each platform's own shell. Preserve the approved layout, typography, "
+        "spacing and every interaction on its stated surface or route. Treat shot suffixes as reference names.",
+        "- Port inline SVG icons, brand motifs and empty-state illustrations to ImageVector, Compose Canvas, "
+        "VectorDrawable or native SVG. Keep their shape and proportions. Avoid brackets, emoji and blank rectangles.",
+        "- Use damped spring transitions. In Compose use AnimatedContent with directional slide and fade plus "
+        "SizeTransform, animateContentSize for disclosures and animateFloatAsState for a gentle press scale. "
+        "Give pointer users hover elevation via MutableInteractionSource or platform equivalents.",
+        "- Match loading skeletons to the real layout with a subtle shimmer or pulse. Animate step progress from "
+        "real work. Avoid robotic linear tweens and abrupt state pops. Respect reduced motion. Ensure UI Automator "
+        "and screenshot states settle deterministically, including loading, without endless blocking animation.",
+        "- Give first-time users one unmistakable focal action within one second. Reveal secondary options on demand. "
+        "Write warm consumer copy without pipeline jargon (요청 라우팅, 후보 탐색, 근거 검증, 중계 경로) or raw module IDs.",
+        "- Keep every feature:<id> tag and accessible name. Verify AA contrast (4.5:1 normal text, 3:1 large text "
+        "and controls) and pass instrumented scenarios and UIA checks. Exercise each first task with real data.",
+    ]
+    if "android" in kinds:
+        rules.append("- Use real dp/sp and WindowInsets.safeDrawing or navigationBarsPadding(). Verify 48dp targets "
+                     "and unclipped footers on 450dpi+ physical phones including Galaxy S21+ with 3-button navigation.")
+    if "desktop" in kinds:
+        rules.append("- Use Windows DPI-aware logical sizing. Test pointer and keyboard access, resizing, text "
+                     "scaling, window insets and footer visibility.")
+    if "webapp" in kinds:
+        rules.append("- Port web routes to responsive components, retaining both approved layouts and SVG artwork.")
+    return "\n".join(rules) + "\n"
+
+
 def build_front_prompt(spec: dict, base_prompt: str) -> str:
     """Wrap the frontend build prompt with mandatory shell-removal & `[화면 개선]` mockup porting rules."""
 
@@ -428,17 +461,16 @@ def build_front_prompt(spec: dict, base_prompt: str) -> str:
     front = o.get("front") or {}
     ui = front.get("ui_improve") or {}
     front_screens = front.get("screens") or []
-    target = ui.get("shape", "webapp")
+    intent = o.get("intent") or {}
+    kinds = ui.get("kinds") or intent.get("kinds") or [ui.get("shape") or intent.get("kind", "webapp")]
+    target = ui.get("shape") or ("kinds" if len(kinds) > 1 else kinds[0])
     mocks = "\n".join(f"- `docs/design/mock/{s['id']}.html` ({s.get('kind', target)}, "
                       f"`{s.get('route') or s.get('surface')}`, {s.get('name', s['id'])})" for s in front_screens)
     shots = "\n".join(f"- `docs/design/shots/{s['id']}-{w}.png`" for s in front_screens
                       for w in shot_widths(s.get("kind", target)))
     freq = o.get("frequency") or {}
     excluded = ", ".join(f"`{f['id']}` ({f['name']})" for f in o.get("features") or [] if freq.get(f["id"]) == "never") or "(none)"
-    header = (
-        "## MANDATORY GREENFIELD PORTING RULES (FROM `[화면 개선]` ADOPTED MOCKUP)\n\n"
-        f"{MOCK_SCOPE}"
-        "The owner designed and approved the frontend from scratch using the `[화면 개선]` HTML mockup studio.\n"
+    port = (
         "Any existing frontend code in this repository (e.g., stub components, pages, routes, CSS created during "
         "backend measurement) is a THROWAWAY SHELL — it is NOT a real UI to preserve or patch.\n\n"
         "### Step 1 — Strip the throwaway backend-measurement shell FIRST\n"
@@ -452,13 +484,18 @@ def build_front_prompt(spec: dict, base_prompt: str) -> str:
         "### Step 2 — Port the approved HTML mockups faithfully into real components\n"
         "- Design system contract: `docs/design/design-system.json` (integrate `#ui-design-tokens` and "
         "`#ui-shell-styles` directly into the real theme and shared shell).\n"
+    ) if target == "webapp" else _native_port(kinds)
+    header = (
+        "## MANDATORY GREENFIELD PORTING RULES (FROM `[화면 개선]` ADOPTED MOCKUP)\n\n"
+        f"{MOCK_SCOPE}"
+        "The owner designed and approved the frontend from scratch using the `[화면 개선]` HTML mockup studio.\n"
+        f"{port}"
         "- Approved HTML mockups:\n"
         f"{mocks}\n"
-        "- Approved 1920×1080 PC and 375×812 phone screenshots:\n"
+        "- Approved screenshots for the selected platforms:\n"
         f"{shots}\n"
-        "- Faithfully match the approved visual hierarchy, typography, colours, spacing, and responsive PC/phone "
-        "layouts from the HTML mockups.\n"
-        "- Exercise the first task with real data on a short laptop screen and a phone. Check a disclosure or "
+        "- Faithfully match the approved visual hierarchy, typography, colours, spacing and each target layout. "
+        "Exercise the first task with real data at every supported size. Check a disclosure or "
         "dialog while open. Keep primary commands beside the work and avoid duplicating them in the shell. "
         "Preserve the approved illustration, typography and control proportions across states.\n"
         "- Read each HTML mockup, including controls without data-feature. Implement missing operations, "

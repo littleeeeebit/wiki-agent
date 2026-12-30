@@ -18,6 +18,22 @@ items and concrete blockers explicitly and escalate before claiming success.
 For an owner-requested external skill, consult its documentation as a reference
 inside the worktree if permitted. Respect protected paths and report any limit.
 
+## Consumer craft & motion
+
+- Make the purpose and one primary action obvious in the first second. Reveal
+  secondary options when useful. Avoid nested cards, uniform heavy grey borders,
+  and dumping every option on one page.
+- Draw purposeful vector icons and domain-specific empty states with a clear
+  next action. Avoid emoji icons and blank grey placeholders.
+- Use restrained spring transitions, tactile press and hover responses, and
+  layout-matched animated skeletons or step progress for real work. Respect
+  reduced motion. Let every state settle deterministically for look captures.
+- Use natural consumer language. Keep backend pipeline jargon and raw module
+  or API IDs out of visible copy.
+- Use density-independent sizing (dp/sp for native touch layouts, logical units
+  on desktop). Account for system bars and window insets. Keep 48dp touch
+  targets reachable and footers visible at every supported DPI.
+
 <!-- for: webapp -->
 The design is committed in this worktree: `docs/design/frontend.md`, with the
 mock pages under `docs/design/mock/` and their screenshots under
@@ -30,8 +46,9 @@ mock sources under `docs/design/mock/` and their pictures under
 chosen palette, features and the owner's frequency map:
 <!-- for: kinds -->
 The design is committed in this worktree: `docs/design/screens.md`, grouped by
-kind, with each kind's mock sources under `docs/design/mock/<kind>/` and
-their pictures under `docs/design/shots/`. The chosen palette, type scale and
+kind, with adopted HTML mockups under `docs/design/mock/` (legacy previews
+use `docs/design/mock/<kind>/`) and pictures under `docs/design/shots/`.
+The chosen palette, type scale and
 spacing, which every kind shares, then each kind's approved screens, states,
 features and the owner's frequency map for those features:
 <!-- for: all -->
