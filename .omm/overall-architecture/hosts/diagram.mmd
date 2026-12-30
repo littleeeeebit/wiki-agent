@@ -4,10 +4,10 @@ protocol["Turn and event protocol\ntool/agent/chat_session.py"]
 approvals["Approval and question routing\ntool/main/work.py"]
 read-tools["Restricted source tools\ntool/agent/read_tools.py"]
 model-profiles["Model instruction profiles\ntool/agent/model_profiles.py"]
-model-profiles -->|"Active model selects overlay and profile ID"| process
-process -->|"Pumps deliver Claude stream JSON or Codex RPC messages"| protocol
-protocol -->|"Pending tool permissions or questions become identified events"| approvals
-approvals -->|"Matching session answers return to the requesting process"| protocol
-protocol -->|"Source-only Codex tool calls dispatch fixed read operations"| read-tools
-read-tools -->|"Bounded UTF-8 source results return as tool content"| protocol
-protocol -->|"Turn submission, steering and stop target the owned CLI"| process
+model-profiles -->|"Selects overlay, profile ID and checks"| process
+process -->|"Delivers stream JSON, RPC and ACP"| protocol
+protocol -->|"Emits identified approvals and questions"| approvals
+approvals -->|"Returns answers to requesting process"| protocol
+protocol -->|"Dispatches bounded source read calls"| read-tools
+read-tools -->|"Returns UTF-8 source results"| protocol
+protocol -->|"Targets owned CLI for turn control"| process

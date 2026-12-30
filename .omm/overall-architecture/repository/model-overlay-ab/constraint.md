@@ -1,0 +1,1 @@
+The evaluator never changes production activation, never pools smoke or interrupted suite runs into the final comparison, and covers four reused historical tasks on one Windows machine without separating prompt text from runtime write checks.

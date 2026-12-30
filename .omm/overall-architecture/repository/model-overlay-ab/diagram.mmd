@@ -1,0 +1,12 @@
+graph TD
+manifest["Task manifest and pin\neval/model-overlays/tasks.toml"]
+checkout["Isolated trial checkout\ntool/eval/model_overlay_ab.py"]
+trial["Locked ledger and runner\ntool/eval/model_overlay_ab.py"]
+grader["Private pytest probes\ntool/eval/model_overlay_probes.py"]
+stats["Paired task statistics\ntool/eval/small_sample_stats.py"]
+manifest -->|"Pins tasks, strata and scope"| checkout
+manifest -->|"Hashes inputs, prompts and code"| trial
+checkout -->|"Supplies single-commit worktree"| trial
+trial -->|"Passes in-scope edits to grader"| grader
+grader -->|"Returns probe outcomes and score"| trial
+trial -->|"Feeds matched pairs for estimates"| stats
