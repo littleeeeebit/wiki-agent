@@ -11,6 +11,7 @@ The emulator is `android_owned`'s, cleaned on every exit; a placement or mechani
 
 from __future__ import annotations
 
+import io
 import json
 import re
 import shutil
@@ -20,6 +21,7 @@ from xml.etree import ElementTree
 
 import android_owned
 from common import is_junction, masked
+from PIL import Image
 
 from . import oneshot, oneshot_android, oneshot_needs
 from .oneshot_profile import DEVICES
@@ -401,6 +403,15 @@ def mechanical(root: ElementTree.Element, package: str, size: dict, pixels) -> l
     return list(dict.fromkeys(out))
 
 
+def png_pixels(data: bytes) -> tuple[int, int, bytes] | None:
+    try:
+        with Image.open(io.BytesIO(data), formats=("PNG",)) as picture:
+            image = picture.convert("RGBA")
+            return image.width, image.height, image.tobytes()
+    except (OSError, ValueError):
+        return None
+
+
 def raw(data: bytes) -> tuple[int, int, bytes] | None:
     """`screencap`'s raw RGBA frame: width, height and the pixels after its 12- or 16-byte header."""
 
@@ -563,6 +574,23 @@ def inspect(d: Device, spec: dict, folder: Path, stopped=never, *, given: dict |
     return [{**f, "what": masked(f["what"], hide)} for f in found] if hide else found
 
 
+def has_high(findings: list[dict]) -> bool:
+    return any(f["severity"] == "high" for f in findings)
+
+
+def capture_order(o: dict, view: str):
+    """Recheck the last look's failures first, then visit every remaining state exactly once."""
+    pending = {(s["id"], state): s for s in o["front"]["screens"] for state in STATES}
+    last = (o.get("looks") or [{}])[-1]
+    for f in last.get("findings") or []:
+        if f.get("severity") == "high" and f.get("viewport") == view:
+            key = (f.get("screen"), f.get("state"))
+            if screen := pending.pop(key, None):
+                yield screen, key[1], True
+    for (_, state), screen in pending.items():
+        yield screen, state, False
+
+
 def _inspect(d: Device, spec: dict, folder: Path, stopped, hide: dict[str, str]) -> list[dict]:
     o = spec["oneshot"]
     front, frequency = o["front"], o["frequency"]
@@ -573,10 +601,11 @@ def _inspect(d: Device, spec: dict, folder: Path, stopped, hide: dict[str, str])
     # a `never` feature must not.
     findings, seen, anywhere = [], {f: False for f in frequency}, set()
     d.grant(grants(spec), "fixture" in d.d)
-    for s in front["screens"]:
-        for state in STATES:
-            halted(stopped)
-            findings += shot(d, s, state, folder, seen, anywhere, hide)
+    for s, state, priority in capture_order(o, VIEW):
+        halted(stopped)
+        findings += shot(d, s, state, folder, seen, anywhere, hide)
+        if priority and has_high(findings):
+            return findings
     halted(stopped)
     findings += placement(d, front, frequency, stopped)
     halted(stopped)
@@ -613,7 +642,9 @@ def shot(d: Device, s: dict, state: str, folder: Path, seen: dict, anywhere: set
     try:
         root = d.hierarchy()
         picture = d.adb("exec-out", "screencap", "-p", binary=True)
-        pixels = raw(d.adb("exec-out", "screencap", binary=True))
+        pixels = png_pixels(picture)
+        if pixels is None:
+            pixels = raw(d.adb("exec-out", "screencap", binary=True))
         if hide:   # ponytail: text only, read around the picture; a value drawn as pixels, or shown between, is not seen
             leaked = oneshot_needs.carried([*texts(root), *texts(d.hierarchy())], [], hide)
         if not leaked:

@@ -19,7 +19,7 @@ from types import SimpleNamespace
 from common import masked
 
 from . import oneshot_desktop, oneshot_look, oneshot_needs, oneshot_runtime, oneshot_spec
-from .oneshot_device import MAX_TAPS, STATES
+from .oneshot_device import MAX_TAPS, capture_order, has_high
 
 VIEW = "window"
 PREFIX = "feature:"
@@ -247,7 +247,9 @@ def _look(spec: dict, build: dict, folder: Path, stopped, given: dict, hide: dic
                                   disposable=bool(hide), own=True) as session:
             given = {**given, **oneshot_runtime.shared_env(spec["repo"])}
             runs = Launches(session, build, size(spec["oneshot"]["profile"]), stopped, given=given)
-            found = inspect(runs, spec, folder, session.folder / "evidence", hide) + checks(runs, spec, build)
+            found = inspect(runs, spec, folder, session.folder / "evidence", hide)
+            if not has_high(found):
+                found += checks(runs, spec, build)
     except desktop_session.Refused as exc:
         raise RuntimeError(f"PC 앱 화면 검사의 데스크톱을 정리하지 못했다 — {exc}") from exc
     runs.due()   # its cleanup proven: a look that ended past its deadline is no pass either
@@ -372,31 +374,33 @@ def inspect(runs: Launches, spec: dict, folder: Path, evidence: Path, hide: dict
     o = spec["oneshot"]
     front, frequency = o["front"], o["frequency"]
     findings, anywhere, first, whole, hidden = [], set(), None, True, False
-    for s in front["screens"]:
+    for s, state, priority in capture_order(o, VIEW):
         kind = s.get("surface", VIEW)
-        for state in STATES:
-            report = runs.drive(s["id"], state, [])
-            found = desktop_driver.findings(report)
-            hwnd, why = surface(report, kind)
-            start = (report.get("states") or [None])[0]
-            if hwnd is not None and not (start and drawn(start, hwnd)):
-                hwnd = None   # the screen's window is evidence only once the state shows it, shot and read
-            file = next(sh["file"] for sh in start["shots"] if sh["hwnd"] == hwnd) if hwnd is not None else None
-            # The critic sends its pictures to a model: a start whose read text holds a secret is never kept.
-            if file and hide and (leaked := oneshot_needs.carried(texts(start), [], hide)):
-                found.append(oneshot_look.shown_secret(leaked))
-                file = None
-            if file:
-                shutil.copyfile(evidence / f"driver{runs.n}" / file, folder / f"{s['id']}-{VIEW}-{state}.png")
-            elif why or not found:
-                found.append(why or f"`{kind}` 화면의 창이 찍히지 않았다")
-            findings += [finding(s["id"], state, what) for what in found]
-            if start:   # presence counts off any read; absence only off reads that all completed
-                anywhere |= features(start, shown=False)
-                hidden |= partial(start, {w["hwnd"] for w in start["windows"]})
-            whole = whole and complete(report) and hwnd is not None
-            if s["primary"] and state == "full" and first is None:
-                first = (s, report, start, hwnd) if complete(report) and hwnd is not None else False
+        report = runs.drive(s["id"], state, [])
+        found = desktop_driver.findings(report)
+        hwnd, why = surface(report, kind)
+        start = (report.get("states") or [None])[0]
+        if hwnd is not None and not (start and drawn(start, hwnd)):
+            hwnd = None   # the screen's window is evidence only once the state shows it, shot and read
+        file = next(sh["file"] for sh in start["shots"] if sh["hwnd"] == hwnd) if hwnd is not None else None
+        # The critic sends its pictures to a model: a start whose read text holds a secret is never kept.
+        if file and hide and (leaked := oneshot_needs.carried(texts(start), [], hide)):
+            found.append(oneshot_look.shown_secret(leaked))
+            file = None
+        if file:
+            shutil.copyfile(evidence / f"driver{runs.n}" / file, folder / f"{s['id']}-{VIEW}-{state}.png")
+        elif why or not found:
+            found.append(why or f"`{kind}` 화면의 창이 찍히지 않았다")
+        findings += [finding(s["id"], state, what) for what in found]
+        if priority and has_high(findings):
+            return findings
+        if start:   # presence counts off any read; absence only off reads that all completed
+            anywhere |= features(start, shown=False)
+            hidden |= partial(start, {w["hwnd"] for w in start["windows"]})
+        captured = complete(report) and hwnd is not None
+        whole = whole and captured
+        if s["primary"] and state == "full" and first is None:
+            first = (s, report, start, hwnd) if captured else False
     out, shown, observed, probed = placement(runs, front, frequency, first)
     findings += out
     anywhere |= shown | observed   # a `never` control a probe saw is one too

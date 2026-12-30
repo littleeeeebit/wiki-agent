@@ -6,6 +6,7 @@ screen a control leads to. `android_owned.boot` is replaced by a context that on
 owned emulator itself is `test_android_owned`'s. The build check runs for real on a Git worktree.
 """
 
+import io
 import json
 from contextlib import contextmanager
 from pathlib import Path
@@ -13,6 +14,7 @@ from unittest.mock import patch
 from xml.sax.saxutils import quoteattr
 
 import pytest
+from PIL import Image
 
 import android_owned
 from main import oneshot_build, oneshot_critique as critique, oneshot_device as device, oneshot_spec
@@ -74,6 +76,7 @@ class Phone:
     def __init__(self, screens: dict):
         self.screens, self.at, self.sent, self.events, self.frame = screens, None, [], "", b""
         self.instrument, self.packages = PASSED, set()
+        self.png = b"\x89PNG\r\n\x1a\nshot"
         # The app's `SECRETS` file as `run-as` writes it; `stored` holds what it held at each start and test run.
         self.secret, self.stored, self.refuse = None, [], set()
 
@@ -102,7 +105,7 @@ class Phone:
                    and n["box"][0] <= x <= n["box"][2] and n["box"][1] <= y <= n["box"][3]]
             self.at = hit[0]["leads"] if hit else self.at
         elif args[:2] == ["exec-out", "screencap"]:
-            return b"\x89PNG\r\n\x1a\nshot" if "-p" in args else self.frame
+            return self.png if "-p" in args else self.frame
         elif args[0] == "install":
             self.packages.add(args[-1])
             out = "Success\n"
@@ -150,6 +153,38 @@ def whats(findings) -> str:
 
 
 # -- The look ------------------------------------------------------------------------------------------
+
+def test_one_png_per_state_also_supplies_the_contrast_pixels(phone, tmp_path):
+    data = io.BytesIO()
+    Image.new("RGB", (160, 400), "grey").save(data, "PNG")
+    phone.png = data.getvalue()
+    assert "명암비" in whats(looked(phone, tmp_path))
+    captures = [a for a in phone.sent if a[:2] == ["exec-out", "screencap"]]
+    assert captures == [["exec-out", "screencap", "-p"]] * (len(SCREENS) * len(device.STATES))
+
+
+@pytest.mark.parametrize("fixed", [False, True])
+def test_android_retry_visits_the_failed_state_first_and_only_passes_a_fresh_sweep(phone, tmp_path, fixed):
+    s = android_spec()
+    high = device.finding("S2", "error", "small")
+    s["oneshot"]["looks"] = [{"findings": [{**high, "screen": "gone"}, {**high, "viewport": "window"},
+                                           {**high, "state": "empty", "severity": "low"}, high, high]}]
+    if not fixed:
+        phone.screens["S2"][0]["box"] = (0, 0, 12, 12)
+    shots = tmp_path / "shots"
+    shots.mkdir()
+    (shots / "old.png").touch()
+    findings = looked(phone, tmp_path, s)
+    starts = [a for a in phone.sent if a[:3] == ["shell", "am", "start"]]
+    assert starts[0][-4:] == ["S2", "--es", "oneshot.state", "error"]
+    assert len(phone.booted) == 1 and not (shots / "old.png").exists()
+    assert any(a[:3] == ["shell", "am", "instrument"] for a in phone.sent) == fixed
+    assert any(a[:3] == ["shell", "input", "tap"] for a in phone.sent) == fixed
+    if fixed:
+        assert not findings and len(list(shots.glob("*.png"))) == len(SCREENS) * len(device.STATES)
+    else:
+        assert len(starts) == 1 and findings[0]["severity"] == "high"
+
 
 def test_every_screen_in_every_state_is_shot_on_an_owned_emulator_and_a_clean_app_passes(phone, tmp_path):
     assert looked(phone, tmp_path) == []

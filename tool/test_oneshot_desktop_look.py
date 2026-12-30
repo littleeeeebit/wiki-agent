@@ -7,7 +7,7 @@ shots it names. The findings are read by the real `desktop_driver.findings`.
 """
 
 import sys
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext
 from pathlib import Path
 from unittest.mock import patch
 
@@ -104,6 +104,39 @@ def test_every_screen_and_state_is_started_and_shot_and_a_program_that_follows_t
         f"{sid}-window-{state}.png" for sid in ("S1", "S2") for state in ("empty", "full", "loading", "error"))
     assert (shots / "S2-window-full.png").read_bytes() == b"S2-full-2"   # a dialog screen is its own window's shot
     assert (shots / "S1-window-full.png").read_bytes() == b"S1-full-1"
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="a PC app is looked at on Windows only")
+@pytest.mark.parametrize("fixed", [False, True])
+def test_desktop_retry_checks_the_failed_state_first_and_proves_the_rest_before_passing(tmp_path, fixed):
+    import desktop_session
+
+    def answer(sid, state, steps):
+        return report([]) if not fixed and sid == "S2" else shown(sid, state, steps)
+
+    runs = Runs(tmp_path / "evidence", answer)
+    runs.due = lambda: None
+    session = type("Session", (), {"folder": tmp_path})()
+    shots = tmp_path / "shots"
+    shots.mkdir()
+    (shots / "old.png").touch()
+    high = pc_look.finding("S2", "error", "missing")
+    spec = {"repo": "budget", "oneshot": {"profile": {"window": "1280x800"}, "front": {"screens": SCREENS},
+                                          "frequency": FREQUENCY, "looks": [{"findings": [high, high]}]}}
+    with patch.object(desktop_session, "look", return_value=nullcontext(session)), \
+            patch.object(pc_look.oneshot_spec, "store", return_value=session), \
+            patch.object(pc_look, "Launches", return_value=runs) as launch, \
+            patch.object(pc_look, "checks", return_value=[]) as checks:
+        findings = pc_look.look(spec, {"identity": "a" * 64}, shots)
+    launch.assert_called_once()
+    assert runs.started[0] == ("S2", "error", []) and not (shots / "old.png").exists()
+    if fixed:
+        checks.assert_called_once_with(runs, spec, {"identity": "a" * 64})
+        assert not findings and len(list(shots.glob("*.png"))) == 8
+        assert runs.started[-1] == ("S1", "full", ["open-search"])
+    else:
+        checks.assert_not_called()
+        assert len(runs.started) == 1 and findings[0]["severity"] == "high"
 
 
 def test_a_driver_report_that_misses_an_approved_state_is_not_a_clean_look(tmp_path):
