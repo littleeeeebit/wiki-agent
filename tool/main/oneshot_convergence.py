@@ -1,6 +1,9 @@
 """Bound automatic repair and design detours without changing quality or authorization limits."""
 
+import re
 import time
+
+from . import oneshot_convergence_pause as pause
 
 SOFT_BUDGET_S = 35 * 60
 HARD_BUDGET_S = 55 * 60
@@ -16,9 +19,40 @@ def _paused_at(o):
     return paused
 
 
-def clock(o, changes, now=None):
+ALLOWED_MILESTONES = frozenset({"tests_pinned", "gate_passed", "measure_passed"})
+
+
+def advance_milestone(o: dict, milestone: str, now: float | None = None) -> dict:
+    """Grant a fresh repair window only on a new server-verified boundary."""
+    used = list(o.get("convergence_milestones") or [])
+    if milestone not in ALLOWED_MILESTONES:
+        if not re.fullmatch(r"measure_progress:[1-9][0-9]*", milestone):
+            raise ValueError(milestone)
+        highest = max((int(key.split(":")[1]) for key in used if key.startswith("measure_progress:")), default=0)
+        if int(milestone.split(":")[1]) <= highest:
+            return {}
+    if milestone in used or o.get("auto_repin_context"):
+        return {}
+    return _window(now, [*used, milestone])
+
+
+def _window(now, milestones):
+    return {"slice_started_at": time.time() if now is None else now, "slice_paused_at": None,
+            "slice_paused_s": 0, "stalled_cycles": 0, "convergence_milestones": milestones}
+
+
+def record_excluded(o, repo, lane=None, now=None):
+    since = o.get("slice_started_at")
+    delta = pause.consume_excluded_s(repo, lane, since=since or 0.0, now=now)
+    if not delta or since is None or _paused_at(o) is not None:
+        return {}
+    return {"slice_paused_s": o.get("slice_paused_s", 0) + delta}
+
+
+def clock(o, changes, now=None, *, repo="", lane=None):
     """Accumulate active wall time across worker handoffs. An owner wait consumes no budget."""
     now = time.time() if now is None else now
+    excluded = record_excluded(o, repo, lane, now) if repo else {}
     working = changes.get("working", o.get("working"))
     active = (working and not changes.get("stopped", o.get("stopped"))
               and changes.get("stage", o.get("stage")) not in ("merged", "split", "done"))
@@ -28,13 +62,13 @@ def clock(o, changes, now=None):
     if active and paused is not None:
         return {"slice_paused_at": None, "slice_paused_s": o.get("slice_paused_s", 0) + max(0, now - paused)}
     if not active and o.get("slice_paused_at") is None:
-        return {"slice_paused_at": now if paused is None else paused}
-    return {}
+        return {**excluded, "slice_paused_at": now if paused is None else paused}
+    return excluded
 
 
-def reset_budget() -> dict:
+def reset_budget(now: float | None = None) -> dict:
     """Start a new active-time allowance after an explicit owner decision."""
-    return {"slice_started_at": time.time(), "slice_paused_at": None, "slice_paused_s": 0, "stalled_cycles": 0}
+    return _window(now, [])
 
 
 def restart(o):
@@ -43,10 +77,13 @@ def restart(o):
     return reset_budget()
 
 
-def budget(o, now=None):
+def budget(o, now=None, *, repo="", lane=None):
     now = time.time() if now is None else now
     end = _paused_at(o)
-    elapsed = (now if end is None else end) - o.get("slice_started_at", now) - o.get("slice_paused_s", 0)
+    start = o.get("slice_started_at")
+    elapsed = (now if end is None else end) - (now if start is None else start) - o.get("slice_paused_s", 0)
+    if repo and start is not None and end is None:
+        elapsed -= pause.active_excluded_s(repo, lane, now, since=start)
     return {"elapsed_s": max(0, int(elapsed)), "soft_budget_s": o.get("soft_budget_s", SOFT_BUDGET_S),
             "hard_budget_s": o.get("hard_budget_s", HARD_BUDGET_S), "stalled_cycles": o.get("stalled_cycles", 0)}
 

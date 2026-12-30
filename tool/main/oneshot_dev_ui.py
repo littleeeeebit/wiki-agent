@@ -10,11 +10,11 @@ from pathlib import Path
 
 import gate_resources
 import gpu_profile
-import gpu_queue
 from common import masked
 from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Request
 from pydantic import Field
 
+from . import oneshot_convergence_pause as pause
 from . import oneshot_dev_lock, oneshot_tell
 from . import release, mobile, oneshot, oneshot_chapters as chapters, oneshot_measure as measure, oneshot_spec, runtime
 from .oneshot_dev_session import close, registry, windows, sessions, session, shutdown  # noqa: F401
@@ -39,7 +39,7 @@ def _run_inspection(spec, plan, env, hide, window, root):
     fp, resources, req = _dev_ui_request(spec, plan, env, data_dir)
     floor = gpu_profile.requires_floor(req, repo, "dev_ui")
     with session(spec, plan, env, hide, root, False, window["base"]) as entry, \
-            gpu_queue.launched("dev_ui", halt, floor=floor, request=req) as holder, \
+            pause.launched(repo, "dev_ui", halt, floor=floor, request=req) as holder, \
             gpu_profile.watch(repo, "dev_ui", fp, holder=holder, resources=resources) as prof, \
             measure.product.started(spec, plan, Path(spec["worktree"]), env, halt, root / "serve.log", hide, "dev",
                                     holder=holder, root=root, desktop=measure.episode_desktop, data_dir=data_dir):

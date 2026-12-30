@@ -15,6 +15,7 @@ import time
 from pathlib import Path, PurePosixPath
 
 from common import masked
+from . import oneshot_convergence_pause as pause
 from .oneshot_cache_keys import SKIPPED, digest, revision as cache_revision
 
 from . import oneshot, oneshot_build, oneshot_gate_failure, oneshot_measure_app as product, oneshot_measure_scope, oneshot_runtime, oneshot_slice, oneshot_spec, specs
@@ -204,7 +205,7 @@ def step(path: Path, run, o: dict, env: dict, hide: dict, halt, name: str, comma
 
     if (out / DONE).is_file():
         return ""
-    with oneshot_runtime.installing(out, halt=halt):
+    with pause.suspend(scope[0], "runtime_lock"), oneshot_runtime.installing(out, halt=halt):
         if (out / DONE).is_file():
             return ""
         return _run_step(path, run, o, env, hide, halt, name, command, out, places, minutes, scope, holder)
@@ -226,7 +227,7 @@ def _run_step(path, run, o, env, hide, halt, name, command, out, places, minutes
     data_dir = places.get("{data}")
     keys_ = gpu_queue.conflicts(roots=[*([data_dir] if data_dir else []), out])
     req = gpu_profile.request(resources, repo, phase, fingerprint, keys=keys_)
-    with gpu_queue.launched("smoke", halt, say=lambda line: specs.note(run, line), request=req) as owned, \
+    with pause.launched(repo, "smoke", halt, say=lambda line: specs.note(run, line), request=req) as owned, \
             gpu_queue.grant_scope(owned), \
             gpu_profile.watch(repo, phase, fingerprint, holder=holder or owned, resources=resources) as prof:
         code, said, cut = specs.gate(oneshot_build.run_as(command, o, path), path, halt, env=env, timeout=math.inf,

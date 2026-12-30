@@ -1273,6 +1273,36 @@ class Holder:
                 self.stop_handle = None
 
 
+def _session_ticket(place, session_pid, keys):
+    try:
+        who = _read(place.with_suffix(".who"))
+        session = who.get("session") or {}
+        request = who.get("request") or {}
+        return ((session_pid and session.get("pid") == session_pid)
+                or keys.intersection(request.get("keys") or []))
+    except (OSError, ValueError, TypeError, AttributeError):
+        return False
+
+
+def session_has_live_job(worktree: Path | str | None = None, *, session_pid: int | None = None,
+                         folder: Path | None = None) -> tuple[bool, str]:
+    """Only a held queue place proves liveness. Wrapper marks outlive commands."""
+    if os.name != "nt" or not (worktree or session_pid):
+        return False, ""
+    try:
+        root = folder or home()
+        # Shared ancestors are not the worktree: sibling projects have the same parent keys.
+        keys = set(conflicts(roots=[Path(worktree)])) if worktree else set()
+        keys = {k for k in keys if not k.startswith("parent:")}
+        keys.update(k.replace("root:", "parent:", 1) for k in tuple(keys))
+        for place in (root / "queue").iterdir():
+            if place.name.isdecimal() and probe(place) == "live" and _session_ticket(place, session_pid, keys):
+                return True, "gpu_job" if (root / "grants" / f"{place.name}.json").is_file() else "gpu_queue"
+    except (OSError, ValueError, Refused):
+        pass
+    return False, ""
+
+
 def probe(path: Path) -> str:
     """`live` (held by a process), `free` (opens: no one holds it), `gone`, or the Windows error number."""
 

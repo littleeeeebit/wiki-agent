@@ -38,6 +38,7 @@ import gpu_queue
 import owner_data
 import disk_guard
 
+from . import oneshot_convergence_pause as pause
 from . import oneshot_convergence as convergence, oneshot_omm_triage as triage
 from . import oneshot_dev_session, oneshot_exclusions as exclusions, oneshot_rrsi as rrsi
 from . import (oneshot, oneshot_budget_view, oneshot_build, oneshot_escalate, oneshot_measure_app as product,
@@ -363,7 +364,7 @@ def speculative_score(spec, plan, root, parent):
     disk = oneshot_runtime.disk_watch(repo, tree, [root], on_trip=lambda *_: halt.flag())
     disk.start()
     try:
-        with gpu_queue.launched("RRSI", halt, floor=True, ram_gb=None, request=req) as holder, \
+        with pause.launched(repo, "RRSI", halt, floor=True, ram_gb=None, request=req) as holder, \
                 product.started(spec, plan, tree, env, halt, raw / "serve.log", hide, "auto", holder=holder,
                                 root=root, desktop=episode_desktop, data_dir=data):
             code, _, cut, ran = oneshot_measure_episodes.episodes_run(
@@ -474,7 +475,7 @@ def measure(repo: str, mode: str | None = None, chapter_id: str | None = None) -
         floor = how != "owner" or gpu_profile.requires_floor(req, repo, "serve", *(f"measure.{e['id']}" for e in sequence))
         halt.superseded = lambda: changes(repo, secrets) != since[1]
         try:
-            with gpu_queue.launched(f"measure {n}", halt, floor=floor, ram_gb=None, request=req,
+            with pause.launched(repo, f"measure {n}", halt, floor=floor, ram_gb=None, request=req,
                                     ahead=lambda wait: RUNNING[repo].update(gpu=wait),
                                     on_state=lambda st: _record_measure_state(repo, n, st)) as holder, \
                     gpu_profile.watch(repo, "serve", prod_fp, holder=holder, resources=prod_res, owner=how == "owner") as prof, \
@@ -674,9 +675,12 @@ def restart_changed(repo: str, store) -> None:
 
 
 def to_review(repo: str, runs: list[dict]) -> dict:
-    return oneshot_spec.saved(repo, oneshot={"measures": runs, "stage": "review", "attempts": 0,
-                                             "measure_fails": 0, "episode_from": None, "fix": None,
-                                             "stopped": None, "working": "review"})
+    with oneshot._lock:
+        o = oneshot_spec.spec_of(repo)["oneshot"]
+        return oneshot_spec.saved(repo, oneshot={"measures": runs, "stage": "review", "attempts": 0,
+                                                 "measure_fails": 0, "episode_from": None, "fix": None,
+                                                 "stopped": None, "working": "review",
+                                                 **convergence.advance_milestone(o, "measure_passed")})
 
 
 def save_stage(repo, store, record):
@@ -814,13 +818,15 @@ def _restore_best(tree, candidate, best):
     return files
 
 
-def _measured_best(o, best, score):
+def _measured_best(o, best, score, record=None):
     improved = rrsi.dominates(score, best)
     if improved:
         best = score
     changes = {"best_measured": best} if best and best != o.get("best_measured") else {}
     if improved and o.get("best_measured") and o.get("co_evolution_budget"):
         changes["co_evolution_budget"] = None
+    if record and record["status"] in ("passed", "owner") and improved and score["passed_count"] > 0:
+        changes.update(convergence.advance_milestone(o, f"measure_progress:{score['passed_count']}"))
     return best, improved, changes
 
 
@@ -848,7 +854,7 @@ def result(repo: str, store, record: dict, hide: dict[str, str] | None = None): 
     score = rrsi.measured_score(record)
     lost, advancing = _measured_change(o, record, score, best)
     redirect = advancing or rrsi.shift_due(o)
-    best, improved, changes = _measured_best(o, best, score)
+    best, improved, changes = _measured_best(o, best, score, record)
     repair_info = o.get("build_repair") or {}
     if (repair_info.get("kind") in ("measure", "review") and record.get("head") == repair_info.get("head")
             and record["status"] in ("failed", "passed", "owner")):

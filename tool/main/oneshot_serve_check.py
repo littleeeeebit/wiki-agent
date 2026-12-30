@@ -12,10 +12,10 @@ from urllib.error import HTTPError
 from urllib.parse import urljoin, urlsplit
 
 import gate_resources
-import gpu_queue
 import gpu_profile
 from common import masked
 
+from . import oneshot_convergence_pause as pause
 from . import oneshot_dev_lock, oneshot_state
 from .oneshot_evidence_files import plain
 
@@ -186,7 +186,7 @@ def _check_mode(spec, plan, path, env, halt, log, hide, mode, *, phase, resource
     extra = {"quiet": True} if quiet else {}
     if probe_hash:
         extra["probe_hash"] = probe_hash
-    with gpu_queue.launched("serve_check", halt, say=lambda line: specs.note(run, line), request=req) as holder, \
+    with pause.launched(spec.get("repo", ""), "serve_check", halt, say=lambda line: specs.note(run, line), request=req) as holder, \
             gpu_profile.watch(spec.get("repo", ""), phase, fingerprint, holder=holder, resources=resources) as prof, \
             product.started(spec, plan, path, env, halt, log, hide, mode, holder=holder,
                             desktop=private_desktop, **extra):

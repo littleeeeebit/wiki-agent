@@ -10,6 +10,7 @@ from pathlib import Path, PureWindowsPath
 import gpu_queue
 from common import shell
 
+from . import oneshot_convergence_pause as pause
 from . import oneshot_contract, oneshot_kept, oneshot_measure_app, specs
 
 PIN = ["vtuber-core::contract", "test_cached_background_repair_diagnostic_requires_complete_independent_evidence",
@@ -187,7 +188,7 @@ def prepare(path: Path, run, spec: dict, head: str) -> dict:
     out, receipt = folder / "producer", folder / "completed.json"
     report, junit = out / "diagnostic.json", folder / "gate.xml"
     check_candidate()
-    with gpu_queue.launched("T156", run.halt, say=lambda s: specs.note(run, s),
+    with pause.launched(spec["repo"], "T156", run.halt, say=lambda s: specs.note(run, s),
                             request=_t156_request(path, data)) as holder, gpu_queue.grant_scope(holder):
         check_candidate()
         auth, ledger = authority(data, spec)

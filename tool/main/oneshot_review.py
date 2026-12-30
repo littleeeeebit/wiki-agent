@@ -960,7 +960,7 @@ def review(repo: str) -> None:
             spec = oneshot_spec.saved(repo, oneshot={**oneshot_build._full_gate_evidence(spec, head),
                                                      "run_cases": spec["oneshot"].get("run_cases")})
         found = verdict(store, spec, tree)
-        return None if found is None else lambda: decided(repo, store, spec, found)
+        return None if found is None else lambda: decided(repo, store, oneshot_spec.spec_of(repo), found)
 
     quick = oneshot_slice.reading(oneshot_spec.spec_of(repo)).get("review_head")
     holding(repo, "백엔드 리뷰", body, passed="review_head" if quick else "built_head")
@@ -1143,6 +1143,18 @@ def _probe_pingpong_exhausted(o: dict, found: dict) -> str:
     )
 
 
+def _review_stalls(o, found):
+    prior = (o.get("reviews") or [{}])[-1]
+    if prior.get("verdict") != "refuse":
+        return o
+
+    def blockers(review):
+        return tuple(sum(f.get("severity") == level for f in review.get("findings", [])) for level in ("P0", "P1"))
+
+    stalled = o.get("stalled_cycles", 0) + 1 if blockers(found) >= blockers(prior) else 0
+    return {**o, "stalled_cycles": stalled}
+
+
 def decided(repo: str, store, spec: dict, found: dict):
     """The verdict applied; what follows once the tree is free: the split's worker, or the refusal's build turn.
     A sliced record's verdict lands on its active slice's record and follows up in that slice's lane."""
@@ -1207,13 +1219,9 @@ def decided(repo: str, store, spec: dict, found: dict):
                                           "later": later_of(o, found)})
         return None
     from . import oneshot_convergence as convergence
-    prior = (o.get("reviews") or [{}])[-1]
-    if prior.get("verdict") == "refuse":
-        def blockers(review):
-            return tuple(sum(f.get("severity") == level for f in review.get("findings", [])) for level in ("P0", "P1"))
-        stalled = o.get("stalled_cycles", 0) + 1 if blockers(found) >= blockers(prior) else 0
-        o = {**o, "stalled_cycles": stalled}
-    if convergence.exhausted(o):
+    o = _review_stalls(o, found)
+    first_review_repair = o.get("stalled_cycles", 0) == 0 and refused == 1
+    if not first_review_repair and convergence.exhausted(o):
         store.put(reviews=reviews, refused=refused, working=None, later=later_of(o, found),
                   stalled_cycles=o.get("stalled_cycles", 0), fix="review", stage="build",
                   stopped=convergence.escalation({**o, "reviews": reviews, "stage": "build"}))
@@ -1237,6 +1245,8 @@ def to_build(repo: str, o: dict, reviews: list[dict], found: dict, **fields):
     spec = oneshot_spec.saved(repo, oneshot={"stage": "build", "reviews": reviews, "attempts": 0, "working": "build",
                                              "fix": "review", "later": later_of(o, found), **fields})
     text = oneshot_answers.composed(fixing(spec, found), replacing(repo, spec["oneshot"], found))
+    # Only this first dispatch carries the exception. A retry gets a new composed prompt.
+    text.first_review_repair = fields.get("refused") == 1 and not fields.get("stalled_cycles")
 
     def repair():
         if oneshot_build.owner().upgrade_review(spec):

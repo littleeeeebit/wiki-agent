@@ -20,6 +20,7 @@ import gpu_profile
 import owner_data
 from common import errorlog, masked
 
+from . import oneshot_convergence_pause as pause
 from . import (oneshot, oneshot_budget_view, oneshot_build, oneshot_needs, oneshot_owner_data, oneshot_review,
                oneshot_runtime, oneshot_slice, oneshot_spec, release, specs)
 from .oneshot_kept import cleaned, plain, removed, spelled, strict, written
@@ -180,7 +181,7 @@ def execute(tree, o, raw, entry, halt, env, hide, guards, repo="", profiles=None
 
     try:
         disk.start()
-        with gpu_queue.launched("pre-measure", halt, request=req,
+        with pause.launched(repo, "pre-measure", halt, request=req,
                                 on_state=lambda st: _record_pre_state(state_key, st, attempt)) as holder, \
                 gpu_queue.grant_scope(holder), \
                 gpu_profile.watch(repo, f"pre_measure.{entry['id']}", fingerprint, holder=holder,

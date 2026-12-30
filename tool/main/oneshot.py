@@ -18,6 +18,7 @@ import re
 import secrets
 import threading
 import time
+from contextlib import ExitStack
 from pathlib import Path
 
 from fastapi import APIRouter, HTTPException, Request
@@ -30,6 +31,7 @@ from common.paths import ONESHOT_WORK, RAW
 from workspace import TASK, create
 
 from . import channels, connect, omm_header, oneshot_android, oneshot_lost, oneshot_slice, prerequisite_review, runtime, specs
+from . import oneshot_convergence_pause as clock_pause
 from . import oneshot_owner_files as owner_files
 from .oneshot_files import as_planned, git, planned, tracked  # noqa: F401 — `tracked` is read by tests
 from .oneshot_kept import Journal, answer_kept, strict
@@ -250,6 +252,16 @@ def heartbeat(store: Store, ended: threading.Event, live: dict | None = None) ->
                 store.put(inflight={**inflight, **(live or {}), "seen": time.time()})
 
 
+def _provider_wait(ev, key, live, waiting):
+    if (ev.meta or {}).get("tool") == "busy":
+        if not live.get("waiting"):
+            waiting.enter_context(clock_pause.suspend(key, "provider_wait"))
+        live["waiting"] = ev.text[:120] or "busy"
+        return True
+    waiting.close()
+    return False
+
+
 def ask(store: Store, role: str, system: str, text: str, where: Path | None = None, images: tuple = (),
         tools: str = TOOLS, hide: dict[str, str] | None = None,
         halt: threading.Event | None = None, audio: tuple = (), schema: dict | None = None) -> tuple[str, dict, bool]:
@@ -281,11 +293,11 @@ def ask(store: Store, role: str, system: str, text: str, where: Path | None = No
     if halt is not None:
         threading.Thread(target=cutter, args=(chat, halt, ended), daemon=True, name=f"oneshot-cut-{store.key}").start()
     text = omm_header.attach_present(where, text)
+    waiting = ExitStack()
     counts = {}
     try:
         for ev in chat.say(text, halt or runtime.stopping, images, **({"audio": audio} if audio else {})):
-            if (ev.meta or {}).get("tool") == "busy":   # the host waits on the provider: shown, not movement
-                live["waiting"] = ev.text[:120]
+            if _provider_wait(ev, store.key, live, waiting):   # the host waits on the provider: shown, not movement
                 continue
             live["moved"], live["waiting"] = time.time(), ""   # the model moves: the wait, saved or not, is over
             if ev.kind == "delta":
@@ -309,6 +321,7 @@ def ask(store: Store, role: str, system: str, text: str, where: Path | None = No
                     if key in (ev.meta or {}):
                         meta.setdefault(key, ev.meta[key])
     finally:
+        waiting.close()
         ended.set()
         chat.close()
         journal.close()

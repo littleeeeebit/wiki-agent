@@ -23,7 +23,7 @@ from pydantic import BaseModel, StrictBool
 
 from common import within as within
 
-from . import oneshot_convergence, oneshot_dev_lock, oneshot_exclusions as exclusions
+from . import oneshot_convergence, oneshot_convergence_pause as pause, oneshot_dev_lock, oneshot_exclusions as exclusions
 from . import oneshot, oneshot_brief as brief, oneshot_owner_files, oneshot_sheet as sheet, oneshot_slice, oneshot_stop_policy, specs, work
 from .oneshot_contract import design_prompt
 from .oneshot_profile import (STAGE_ORDER, current, environment, held, kind_of, kinds_of, supported, stacked, tooled,
@@ -71,7 +71,7 @@ def store(repo: str) -> oneshot.Store:
             return spec_of(repo)["oneshot"]
 
     def write(**fields) -> dict:
-        with oneshot_slice.at(oneshot_slice.SCREEN):
+        with oneshot_slice.at(oneshot_slice.SCREEN if sid else ""):
             return saved(repo, oneshot=fields)["oneshot"]
 
     st = oneshot.Store(f"spec:{repo}", read, write, "stage",
@@ -144,6 +144,24 @@ def raw(repo: str) -> dict:
     return spec
 
 
+@pause.on_flush
+def flush_convergence_pause(repo, lane):
+    with oneshot._lock, oneshot_slice.at(lane):
+        try:
+            current = spec_of(repo)["oneshot"]
+        except HTTPException as exc:
+            if exc.status_code != 404:
+                raise
+            # A pre-bootstrap provider call has no slice clock.
+            pause.consume_excluded_s(repo, lane)
+            return
+        if lane and lane != oneshot_slice.SCREEN and current.get("active_slice") != lane:
+            pause.consume_excluded_s(repo, lane)
+            return
+        if delta := oneshot_convergence.record_excluded(current, repo, lane):
+            saved(repo, oneshot=delta)
+
+
 def saved(repo: str, **fields) -> dict:
     """Top-level spec fields and `oneshot` fields (`oneshot={...}` merges) written in one save. A slice lane's
     write lands in its slice record (`oneshot_slice.SLICE_FIELDS`), the rest on the run; outside a slice lane it
@@ -160,7 +178,7 @@ def saved(repo: str, **fields) -> dict:
         if transition or evidence:
             current = lane_view(spec, sid) if is_slice else spec
             if transition:
-                changes = {**oneshot_convergence.clock(current["oneshot"], changes), **changes}
+                changes = {**oneshot_convergence.clock(current["oneshot"], changes, repo=repo, lane=sid), **changes}
         if evidence:
             from . import oneshot_rrsi
             changes = {**changes, **oneshot_rrsi.update(current, changes)}

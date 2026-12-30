@@ -44,7 +44,7 @@ from . import (connect, oneshot, oneshot_android, oneshot_calls, oneshot_escalat
                oneshot_pins, oneshot_runtime, oneshot_slice, oneshot_spec, oneshot_storage, oneshot_stop_policy, oneshot_switch,
                oneshot_worktree_env as provision, runtime, specs, work)
 from . import oneshot_measure_plan as measure_plan
-from . import oneshot_convergence as convergence, oneshot_harness, oneshot_measure_scope
+from . import oneshot_convergence as convergence, oneshot_convergence_pause as pause, oneshot_harness, oneshot_measure_scope
 from . import oneshot_repin_critic as repin_critic, oneshot_repin_witness as repin_proof
 from . import oneshot_critic, oneshot_preflight
 from .oneshot_evidence_files import plain
@@ -101,7 +101,7 @@ class Turn(work.Run):
                          name=f"oneshot-beat-{repo}").start()
 
     def reply(self, text):
-        if not getattr(self, "budget", None):
+        if not getattr(self, "budget", None) and getattr(self, "stage", None) not in ("tests", "build"):
             yield from self._reply(text)
             return
 
@@ -111,12 +111,22 @@ class Turn(work.Run):
                 self.halt.set()
                 self.chat.stop(self.halt)
 
-        timer = threading.Timer(self.budget["hard_budget_s"] - self.budget["elapsed_s"], expire)
-        timer.start()
+        def live_job(tree, *, session_pid):
+            proc = getattr(self.chat, "_proc", None)
+            pid = getattr(proc, "pid", session_pid)
+            return gpu_queue.session_has_live_job(tree, session_pid=pid if isinstance(pid, int) else None)
+
+        self.deadline = pause.TurnDeadline(
+            getattr(self, "budget", None), repo=getattr(self, "repo", ""), lane=getattr(self, "lane", ""),
+            worktree=getattr(self, "worktree", None), pinned_commands=getattr(self, "pinned_commands", ()),
+            on_expire=expire, timer_factory=threading.Timer, gpu_probe=live_job)
         try:
-            yield from self._reply(text)
+            self.deadline.start()
+            for ev in self._reply(text):
+                self.deadline.on_event(ev)
+                yield ev
         finally:
-            timer.cancel()
+            self.deadline.stop()
 
     def _reply(self, text):
         if getattr(self, "parallel", False):
@@ -192,6 +202,11 @@ class Turn(work.Run):
                                  meta.get("cost_usd"), max(0, seconds),
                                  meta={**meta, "tool_counts": counts, "prompt_chars": self.prompt_chars})}
 
+    def _pause_fields(self, current, mine):
+        if mine and (deadline := getattr(self, "deadline", None)):
+            return deadline.paused_fields(current)
+        return {}
+
     def closing(self) -> None:
         super().finish()
         self.settle()
@@ -212,6 +227,8 @@ class Turn(work.Run):
             with oneshot._lock:
                 current = store.get()
                 mine = (current.get("inflight") or {}).get("turn") == self.token
+                paused = self._pause_fields(current, mine)
+                current = {**current, **paused}
                 self.rescue_paused = mine and self.checked and current.get("pause_for_rescue") and (
                     current.get("working") not in ("research", "retell") and not current.get("slices"))
                 stop = self.end_fields(current, error) if mine else {}
@@ -220,7 +237,7 @@ class Turn(work.Run):
                     pending = restart_point(current, stop, self)
                     if pending:
                         stop["stopped"] = pending
-                store.put(**({"inflight": None} if mine else {}), **stop, **self._charge(current, done), **trial)
+                store.put(**({"inflight": None} if mine else {}), **stop, **paused, **self._charge(current, done), **trial)
                 if mine and not self.rescue_paused:
                     owner().answered(store)
             if mine and self.checked and self.stage == "build":   # the log copies its note named are read (plan 15b)
@@ -571,6 +588,9 @@ def _finish_budget(path, spec, store, o):
 def _repair_turn(o, stage, text, verify_head):
     from .oneshot_answers import Composed
 
+    if getattr(text, "first_review_repair", False) and convergence.exhausted(o):
+        # The first review repair still runs once on a legacy over-budget slice, without resetting it.
+        return False
     # A refusal can request another turn without charging an attempt (e.g. a missing commit).
     return (stage in ("tests", "build") and not verify_head
             and (isinstance(text, Composed) or o.get("fix") in ("measure", "review", "plan", "moved", "full_gate")
@@ -650,15 +670,18 @@ def send(repo: str, stage: str, text: str, held=None, *, verify_head: str = "") 
     release.held = held.held
     turn = None
     try:
-        provision.prepare_worktree(path, stage, o, connect.adapter_text)
-        due = getattr(text, "refusal", None)   # bound to this turn alone
-        try:
-            provision.requested(path, o)
-        except (ValueError, OSError, subprocess.SubprocessError) as exc:
-            text += "\nRepair the scoped runtime request before rerunning checks: " + errorlog.redact(str(exc))[:480]
+        with pause.suspend(repo, "runtime_lock"):
+            provision.prepare_worktree(path, stage, o, connect.adapter_text)
+            due = getattr(text, "refusal", None)   # bound to this turn alone
+            try:
+                provision.requested(path, o)
+            except (ValueError, OSError, subprocess.SubprocessError) as exc:
+                text += "\nRepair the scoped runtime request before rerunning checks: " + errorlog.redact(str(exc))[:480]
         cfg = oneshot.role_config("build", store)
         chat = work.session(path, cfg["model"], cfg["effort"], False, "build")   # a build session, marked (plan 15a)
         turn = Turn(chat, repo, stage, codex)
+        turn.worktree = path
+        turn.pinned_commands = (o.get("runner"), o.get("review_runner"), o.get("after_measure_runner"))
         turn.verify_head = verify_head
         base = head(path)
         # Toolchain setup can run before there is a test contract or a candidate to search.
@@ -677,7 +700,7 @@ def send(repo: str, stage: str, text: str, held=None, *, verify_head: str = "") 
             if grant or spec.get("adapter"):   # the turn: it opens the adapter only while that turn is `inflight`
                 oneshot_spec.saved(repo, adapter=turn.token if grant else False)   # (`guard_grant.live`); its end clears it
         if repairing:
-            turn.budget = convergence.budget(store.get())
+            turn.budget = convergence.budget(store.get(), repo=repo, lane=turn.lane)
             turn.parallel = stage == "build" and rrsi.parallel(o)
         clear_guard = _turn_guard(store, path, turn, o, base)
         _begin_turn(path, store, spec, o, text, lead, turn, release)
@@ -735,8 +758,9 @@ def _speculate(turn, prompt):
                                                            "episode_from": None, "build_repair": None}}
         if o.get("resume_slice"):
             check_scope(tree, trial, paths)
-        provision.hydrate(tree)
-        provision.requested(tree, o)
+        with pause.suspend(turn.repo, "runtime_lock"):
+            provision.hydrate(tree)
+            provision.requested(tree, o)
         run = SimpleNamespace(halt=turn.halt, chat=turn.chat, put=turn.put)
         if o.get("review_runner"):
             _, cases_run, why = _offline_build(tree, run, trial, plan)
@@ -1542,6 +1566,7 @@ def _run_tests_junit(path: Path, run, spec: dict, command: str, *, again: bool) 
         _TESTS_JUNIT.reset(token)
 
 
+@pause.server_test
 def junit(path: Path, run, spec: dict, command: str, evidence: dict | None = None,
           *, gate_evidence: dict | None = None, unavailable=None, review: bool = False,
           env_override: dict | None = None, classify_external: bool = False, again: bool = False,
@@ -1879,7 +1904,8 @@ def _run_stage_check(path, run, spec, stage, final, hide, why, check):
         fidelity.check(spec, final)
         exclusions.verify(path, spec)
         if stage == "build" or (stage == "tests" and not spec["oneshot"].get("fixture_from")):
-            provision.requested(path, spec["oneshot"])
+            with pause.suspend(spec["repo"], "runtime_lock"):
+                provision.requested(path, spec["oneshot"])
         why = check(path, run, spec, final)
         if getattr(run, "repin_blocked", False):
             return why, lambda: None
@@ -1926,6 +1952,13 @@ def _repair_retry(o, stage):
     return stage == "build" and (tried or o.get("fix") in ("measure", "review", "plan", "moved", "full_gate"))
 
 
+def _retry_clock(store, run):
+    current = store.get()
+    if isinstance(run, Turn):
+        current = {**current, **run._pause_fields(current, (current.get("inflight") or {}).get("turn") == run.token)}
+    return current
+
+
 def _refuse_and_retry(repo: str, run, spec: dict, stage: str, why, stop: str, now, hide, sent):
     specs.note(run, why)
     run.stop_detail = why   # a count or stop that cannot be saved: the turn's end stops the run with it
@@ -1948,8 +1981,8 @@ def _refuse_and_retry(repo: str, run, spec: dict, stage: str, why, stop: str, no
     if run.halt.is_set():
         store.stop(stop_reason, why)
         return None
-    if _repair_retry(was, stage) and convergence.exhausted({**was, **count}):
-        store.put(working=None, stopped=convergence.escalation({**was, **count}, why))
+    if _repair_retry(was, stage) and convergence.exhausted(current := _retry_clock(store, run)):
+        store.put(working=None, stopped=convergence.escalation(current, why))
         return None
     if attempts >= MAX_ATTEMPTS:   # protocol refusals stop cleanly; product failures escalate to research
         if is_protocol:
@@ -2156,10 +2189,11 @@ def fixture_runner(path: Path, spec: dict, o: dict, base: str, moved: list) -> t
     if extras or not names:
         return None, "승인된 기존 고정 파일에서 픽스처만 교정해야 합니다 — " + (", ".join(extras) or "변경 없음")
     realization = repin_critic.manifests(names)
-    if realization:
-        repin_critic.validate_inputs(path, spec, realization, exclusions.verify, provision)
-    else:
-        provision.requested(path, o)
+    with pause.suspend(spec["repo"], "runtime_lock"):
+        if realization:
+            repin_critic.validate_inputs(path, spec, realization, exclusions.verify, provision)
+        else:
+            provision.requested(path, o)
     config = o.get("runner_config") or []
     return names, {"command": o["runner"], "review_command": o.get("review_runner") or "",
                    "after_measure_runner": o.get("after_measure_runner") or o.get("case_runner") or "",
@@ -2259,12 +2293,14 @@ def _can_fast_track_review_prep(path: Path | None, spec: dict, o: dict, keep_scr
 
 def _save_tested_contract(spec: dict, o: dict, runner: dict, gate: str, tests_head: str, pins: list,
                           *, path: Path | None = None, checks=None, witness=None) -> bool:
+    repin = any(o.get(k) for k in ("tests_head", "fixture_from", "auto_repin_context", "fake_fix", "review_upgrade", "review_prep"))
     keep_screens = o.get("retell_to") == "build-front" or o.get("screen")
     fast_track = _can_fast_track_review_prep(path, spec, o, bool(keep_screens), tests_head=tests_head, checks=checks)
     next_stage = "review" if fast_track else (o.get("retell_to") or "build")
     oneshot_spec.saved(spec["repo"], **({} if keep_screens else {"done": oneshot_slice.build_done(spec, gate)}),
                        # the record is version 2's now, whatever version the run started at
-                       oneshot={"version": max(o.get("version", 1), 2), "stage": next_stage,
+                       oneshot={**({} if repin else convergence.advance_milestone(o, "tests_pinned")),
+                                "version": max(o.get("version", 1), 2), "stage": next_stage,
                                 "retell_to": None, "fixture_from": None, "fixture_work": None, "tests_head": tests_head,
                                 "auto_repin_context": None,
                                 "repin_witness": {**witness, "tests_head": tests_head} if witness else None,
@@ -2558,7 +2594,8 @@ def tested(path: Path, run, spec: dict, final: str = "") -> str:
     audit = bool(fixture_from or o.get("auto_repin_context"))
     manifests = repin_critic.manifests(names) if audit else []
     if manifests and not fixture_from:
-        repin_critic.validate_inputs(path, spec, manifests, exclusions.verify, provision)
+        with pause.suspend(spec["repo"], "runtime_lock"):
+            repin_critic.validate_inputs(path, spec, manifests, exclusions.verify, provision)
     gate = _tested_runner(path, run, spec, runner, base, moved, fixture_from, manifests)
     again = repin or _restored_premerged_base(path, spec, anchor, moved, runner)
     if repin and not audit:
@@ -3123,7 +3160,7 @@ def built(path: Path, run, spec: dict, final: str) -> str:
                                               "working": "publish", "fix": None, "pending_review_findings": None,
                                               "review_head": None, "build_repair": _build_repair(path, o, verdict["head"]),
                                               "dev_ui": bool(plan.get("dev_ui")),
-                                              **diagnosis, **recorded, **extra})
+                                              **diagnosis, **recorded, **extra, **convergence.advance_milestone(o, "gate_passed")})
     if oneshot_spec.PIPELINE:
         oneshot_spec.PIPELINE.ensure(spec, verdict["head"], plan)
     specs.note(run, f"백엔드 빌드 통과 · {verdict['head'][:12]}" + (f" · 답한 발견 {len(answers)}개" if answers else ""))
@@ -3165,6 +3202,7 @@ def _read_gate_cases(report: Path, hide: dict[str, str]) -> list[tuple[str, str,
     return found
 
 
+@pause.server_test
 def judged(path: Path, run, spec: dict, commands: list[str], env: dict | None, *, review: bool = False,
            frontend_only: bool = False, **kw) -> dict:
     """`specs.judge` of `commands` in `env` as the server runs a gate: the output shows no secret `env` carries, and
@@ -3750,7 +3788,8 @@ def cut_slice(repo: str, spec: dict, sid: str) -> str:
                                               for x in spec["oneshot"].get("slices") or []]})
     if why := _materialize(s, repo_path, branch, worktree, base):
         return why
-    why = _hydrate_new(repo_path, worktree)
+    with pause.suspend(repo, "runtime_lock", lane=sid):
+        why = _hydrate_new(repo_path, worktree)
     if why and not s.get("stage"):
         # The branch exists now. Resume retries provisioning in the slice's first tests turn.
         oneshot_spec.slice_store(repo, sid).put(stage="tests")
@@ -3886,7 +3925,8 @@ def unlock_screen(repo: str, spec: dict, main: str) -> bool:
             return _screen_stop(repo, o, f"화면 브랜치를 만들지 못했다 — {exc}")
     screen = oneshot_slice.screen_record(spec)
     screen.update(branch=branch, base=main, head=main, synced=main)
-    why = _hydrate_new(repo_path, tree)
+    with pause.suspend(repo, "runtime_lock"):
+        why = _hydrate_new(repo_path, tree)
     stop = {"reason": "block", "state": "split", "detail": why} if why else None
     oneshot_spec.saved(repo, worktree=str(tree), branch=branch, oneshot={
         "screen": screen, "stage": "split", "active_slice": "", "working": None if stop else "split", "stopped": stop})
@@ -3996,7 +4036,8 @@ def _screen_sync_held(repo: str, tree: Path) -> bool:
               "base": main if main != synced else (scr.get("base") or main), "synced": main, "head": head}
     if o.get("stage") == "split":
         try:
-            provision.hydrate(tree)
+            with pause.suspend(repo, "runtime_lock"):
+                provision.hydrate(tree)
         except (OSError, ValueError, subprocess.SubprocessError) as exc:
             return _screen_stop(repo, o, str(exc), "block")
     oneshot_spec.saved(repo, oneshot={"screen": screen})
@@ -4796,7 +4837,8 @@ def probe(path: Path, run, spec: dict) -> dict:
         raise ValueError("명세 변경 전 검사를 중지했습니다.")
     if why := pinned(path, o):
         raise ValueError(why)
-    provision.requested(path, o)
+    with pause.suspend(spec["repo"], "runtime_lock"):
+        provision.requested(path, o)
     unavailable = set()
     dirty = bool(specs.dirty(path))
     cached_found = None
