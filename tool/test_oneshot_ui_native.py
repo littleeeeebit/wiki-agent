@@ -50,8 +50,10 @@ def proposed(kinds):
     return _concepts_reply(screens)
 
 
-@pytest.mark.parametrize("kinds,again", [(["android"], False), (["desktop"], False), (["android", "desktop"], False),
-                                         (ALL, False), (["android", "desktop"], True)])
+@pytest.mark.parametrize("kinds,again", [
+    (["android"], None), (["desktop"], None), (["android", "desktop"], None), (ALL, None),
+    (["android", "desktop"], "r3"), (["android", "desktop"], "retry"), (["android", "desktop"], "repeat"),
+])
 def test_native_board_to_approved_build_and_critique(world, tmp_path, monkeypatch, kinds, again):  # noqa: F811
     _seed_board(world, tmp_path, monkeypatch)
     features, frequency = board(kinds)
@@ -66,16 +68,38 @@ def test_native_board_to_approved_build_and_critique(world, tmp_path, monkeypatc
     oneshot_spec.saved("budget", oneshot={
         "intent": {"kind": kinds[0], "kinds": kinds}, "profile": profile, "features": features, "inventory": ["M1"],
         "design": {"api": [{"method": "get", "path": "/books/{id}"}]}, "stack": []})
+    sliced = again in ("retry", "repeat")
+    if sliced:
+        branch = "oneshot-initial-screen"
+        assert not oneshot_spec.specs.sh(["git", "switch", "-c", branch], world).returncode
+        screen = {"head": head(world), "branch": branch, "gate": "pytest", "contract": ["tests/test_api.py"]}
+        oneshot_spec.saved("budget", branch="", oneshot={"screen": screen, "slices": [{"id": "S1", "status": "merged"}]})
     if again:
         (world / "previous-ui.txt").write_text("이전 화면", encoding="utf-8")
         previous = oneshot_spec.commit("budget", world, ["previous-ui.txt"], "Build previous screens")
         assert previous and previous != o()["built_head"]
         oneshot_spec.saved("budget", oneshot={"stage": "r3", "front_built_head": previous})
+        if again == "retry":
+            (world / "retry.txt").write_text("pending checks", encoding="utf-8")
+            previous = oneshot_spec.commit("budget", world, ["retry.txt"], "Retry screen build")
+            assert previous != o()["front_built_head"]
+            oneshot_spec.saved("budget", oneshot={"stage": "build-front", "stopped": {"reason": "gate"}})
         assert bridge.redesign("budget")["stage"] == "board" and head(world) == previous
+        assert o()["redesign_head"] == previous
+        if again == "repeat":
+            with patch.object(ui_improve, "launch"):
+                assert front.submit_board("budget", front.Board(frequency=frequency, first_screen=first))["stage"] == "r2"
+            assert not o()["front_head"] and not o()["front_built_head"]
+            with patch.object(ui_improve, "removed"):
+                assert bridge.redesign("budget")["stage"] == "board"
+            assert o()["redesign_head"] == previous
     with patch.object(ui_improve, "launch") as launch:
         result = front.submit_board("budget", front.Board(frequency=frequency, first_screen=first))
     repo, run = launch.call_args.args
     meta, rid = run["oneshot"], run["id"]
+    if sliced:
+        assert run["branch"] == meta["branch"] == branch and not oneshot_spec.raw("budget")["branch"]
+        assert o()["screen"] == screen and o()["built_head"] == screen["head"]
     assert result["stage"] == "r2" and o()["ui_run"] == rid and meta["first_screen"] == first
     assert meta["kinds"] == kinds and meta["core_parts"] == ["M1"]
     assert meta["api_ops"] == (["GET /books/{id}"] if "webapp" in kinds else [])
@@ -162,6 +186,25 @@ def test_native_board_to_approved_build_and_critique(world, tmp_path, monkeypatc
                 expected.add(shot)
         assert {p.name for p in pictures} == refs
     assert {p.name for p in (docs / "shots").iterdir()} == expected
+
+
+@pytest.mark.parametrize("blocked", ["dirty", "off-lineage"])
+def test_redesign_does_not_advance_to_an_untrusted_head(world, tmp_path, monkeypatch, blocked):  # noqa: F811
+    _seed_board(world, tmp_path, monkeypatch)
+    base = head(world)
+    (world / "retry.txt").write_text("pending checks", encoding="utf-8")
+    current = oneshot_spec.commit("budget", world, ["retry.txt"], "Retry")
+    assert current and current != base
+    if blocked == "dirty":
+        (world / "retry.txt").write_text("uncommitted", encoding="utf-8")
+        anchor = base
+    else:
+        # A sibling commit has the same parent but is not an ancestor of the retry.
+        anchor = oneshot_spec.specs.sh(["git", "commit-tree", "HEAD^{tree}", "-p", base, "-m", "other"], world).stdout.strip()
+        assert anchor and anchor != current
+    oneshot_spec.saved("budget", oneshot={"stage": "build-front", "redesign_head": anchor})
+    bridge.redesign("budget")
+    assert o()["redesign_head"] == anchor and head(world) == current
 
 
 def test_consumer_craft_is_in_every_build_prompt_and_grades_visible_evidence():

@@ -26,10 +26,12 @@ from . import (
     oneshot_front_build,
     oneshot_review,
     oneshot_screens as screens,
+    oneshot_slice,
     oneshot_spec,
     oneshot_ui_text,
     refactor_api,
     ui_adopt,
+    specs,
     ui_candidates,
     ui_improve,
     ui_visual,
@@ -80,7 +82,7 @@ def payload(spec: dict, frequency: dict[str, str], first_screen: str | dict[str,
         api_ops = [f"{p['method'].upper()} {p['path']}" for p in (o.get("design") or {}).get("api") or []]
     return {
         "repo": spec["repo"],
-        "branch": spec.get("branch") or oneshot.BRANCH,
+        "branch": (o.get("screen") or {}).get("branch") or spec.get("branch") or oneshot.BRANCH,
         "worktree": spec.get("worktree") or "",
         "sentence": o.get("sentence") or "",
         "intent": o.get("intent") or {},
@@ -130,14 +132,15 @@ def prepare_run(repo_name: str, spec: dict, frequency: dict[str, str],
     base = oneshot_build.head(tree)
     rid = uuid.uuid4().hex[:16]
     now = time.time()
+    meta = payload(spec, frequency, first_screen)
     run = {
         "id": rid,
         "repo": repo.name,
         "created": now,
         "updated": now,
         "base": base,
-        "branch": spec.get("branch") or oneshot.BRANCH,
-        "oneshot": payload(spec, frequency, first_screen),
+        "branch": meta["branch"],
+        "oneshot": meta,
         "state": "stopped",
         "phase": "identity",
         "at": {"identity": now},
@@ -334,6 +337,21 @@ oneshot_spec.VIEWS.append(extra)
 oneshot_spec.SUMMARIES.append(summarize)
 
 
+def _redesign_head(spec: dict) -> str | None:
+    """Keep R2 on the screen lineage, including clean retry commits that have not yet passed the build."""
+
+    o = spec["oneshot"]
+    anchor = o.get("front_built_head") or o.get("front_head") or o.get("redesign_head")
+    backend = oneshot_slice.screen_head(spec) or o.get("built_head")
+    base = anchor or backend
+    tree = oneshot_spec.own_tree(spec) if spec.get("worktree") else None
+    if base and tree and not specs.dirty(tree):
+        cur = oneshot_build.head(tree)
+        if cur and cur != backend and not specs.sh(["git", "merge-base", "--is-ancestor", base, cur], tree).returncode:
+            return cur
+    return anchor
+
+
 @router.post("/api/oneshot/spec/{repo}/ui/redesign")
 def redesign(repo: str) -> dict:
     """Restart screen design on the existing feature board, keeping the merged backend and its contract."""
@@ -345,10 +363,8 @@ def redesign(repo: str) -> dict:
             raise HTTPException(409, "진행 중인 작업이 끝난 뒤에 화면을 다시 설계할 수 있습니다.")
         if o.get("stage") not in ("r2", "build-front", "critique", "phone", "pc", "r3") or not o.get("features"):
             raise HTTPException(409, "현재 단계에서는 기능 보드로 돌아갈 수 없습니다.")
+        prior = _redesign_head(spec)
         cancel_run(repo, o.get("ui_run"))
-        # R2 checks the last approved screen commit on a redesign. The backend's built_head and
-        # screen.head still identify the merged work and must never be advanced to the current checkout.
-        prior = o.get("front_built_head") or o.get("front_head")
         saved = oneshot_spec.saved(repo, oneshot={
             **({"redesign_head": prior} if prior else {}),
             "stage": "board", "working": None, "stopped": None, "front": None, "r2": None, "ui_run": None,
