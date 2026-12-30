@@ -2,7 +2,7 @@ import { createContext, useCallback, useContext, useEffect, useId, useLayoutEffe
 import Markdown, { type Components } from 'react-markdown'
 import remarkGfm from 'remark-gfm'
 import { Choices } from '@/components/Blocks'
-import { Btn, Zoom } from '@/components/Modal'
+import { Btn, Modal, Zoom } from '@/components/Modal'
 import { Board } from '@/components/OneshotBoard'
 import { OneshotBudget } from '@/components/OneshotBudget'
 import { OneshotConfirm, RefusalHalt } from '@/components/OneshotConfirm'
@@ -25,6 +25,7 @@ import { cn } from '@/lib/utils'
 
 /** The stage's title, badge and hint, which the window hands down and the layout puts at its top-left. */
 export const Lead = createContext<ReactNode>(null)
+const RedesignAction = createContext<ReactNode>(null)
 
 function Revision({ view, busy, act }: {
   view: SpecView; busy: boolean; act: (fn: () => Promise<SpecView>) => Promise<boolean>
@@ -121,7 +122,10 @@ export const GO = 'h-9 justify-center px-4 text-[13px] font-medium'
 
 /** The decision, held at the bottom of the side while what it decides on scrolls. */
 export function Decide({ children }: { children: ReactNode }) {
-  return <div className="sticky bottom-0 -mx-7 mt-auto flex flex-col gap-2 border-t border-border bg-card px-7 py-4 max-[560px]:-mx-4 max-[560px]:px-4">{children}</div>
+  return <div className="sticky bottom-0 -mx-7 mt-auto flex flex-col gap-2 border-t border-border bg-card px-7 py-4 max-[560px]:-mx-4 max-[560px]:px-4">
+    {children}
+    {useContext(RedesignAction)}
+  </div>
 }
 
 export const Fault = ({ text }: { text: string }) =>
@@ -261,6 +265,26 @@ function rescueOptions(plan: RescuePreview, options: RescueOptions, edit: (chang
       {defaults.close_pr1 && flag('close_pr1', '기존 PR #1에 S1 링크를 남기고 닫기', true)}
     </div>
     <p className="text-[13px] text-muted-foreground">기존 브랜치와 실측·리뷰 기록은 보존합니다. 새 브랜치에 S1 초안 PR을 열고 {options.adopt_drift ? '계약 테스트' : '빌드'}부터 이어갑니다.</p>
+  </>
+}
+
+function Redesign({ busy, restart }: { busy: boolean; restart: () => Promise<boolean> }) {
+  const [open, setOpen] = useState(false)
+  const close = () => setOpen(false)
+  return <>
+    <Btn tone="ghost" className="h-8 self-center" disabled={busy} aria-haspopup="dialog"
+      onClick={() => setOpen(true)}>화면 설계부터 다시 하기</Btn>
+    {open && <Modal title="기능 보드로 돌아갈까요?" locked={busy} onClose={close} foot={<>
+      <Btn disabled={busy} onClick={close}>취소</Btn>
+      <Btn tone="primary" disabled={busy} onClick={async () => { if (!await restart()) close() }}>
+        {busy ? '돌아가는 중…' : '기능 보드로 돌아가기'}
+      </Btn>
+    </>}>
+      <div className="space-y-3 text-sm leading-relaxed">
+        <p>현재 화면 설계와 화면 빌드·검토 결과를 초기화합니다. 기능 보드에서 사용 빈도와 첫 화면을 확인한 뒤 새 시안을 만들 수 있습니다.</p>
+        <p>백엔드와 핵심 기능, 이미 병합한 작업은 그대로 유지됩니다.</p>
+      </div>
+    </Modal>}
   </>
 }
 
@@ -597,12 +621,19 @@ export function OneshotSpec({ repo, onView }: { repo: string; onView?: (view: Sp
       <div className="shrink-0 px-10 pt-4 pb-6 max-[1500px]:px-7 max-[560px]:px-4"><Tell view={view} {...told} /></div>
     )
   ) : null
+  const canRedesign = !view.working && !!o.features?.length && (idle
+    ? ['phone', 'pc', 'r3'].includes(view.stage)
+    : ['build-front', 'critique'].includes(view.stage))
+  const redesign = canRedesign && (
+    <Redesign key={`${repo}-${o.run}-${view.stage}`} busy={busy} restart={() => act(() => api.uiRedesign(repo))} />
+  )
   if (ownerScreen) return <>{faulted}{backend}{budget}{needs}<Owner key={view.active_slice} repo={repo} view={view} busy={busy} act={act} />{tell}</>
   if (view.stopped) {
     return (
       <>{backend}<Track view={view} {...told} act={act} busy={busy} halt={<>
         {view.phone_owned?.length || unposted || leaked ? faulted : <Fault text={fault} />}
         {stopCard}
+        {redesign}
         {view.stage === 'r3' && o.pc?.results ? <PcResults title="주인 화면 회차 — 통과" results={o.pc.results} /> : null}
         {budget}
         {needs}
@@ -638,18 +669,20 @@ export function OneshotSpec({ repo, onView }: { repo: string; onView?: (view: Sp
           reopen={() => act(() => api.decide(repo, 'r2', { reopen: true, source: view.front_brief?.source }))}
           submit={(body) => act(() => api.decide(repo, 'r2', { ...body, source: view.front_brief?.source }))} />
       )}
-      {idle && view.stage === 'phone' && (
-        <PhonePick repo={repo} round={o.phone} busy={busy} act={act} />
-      )}
-      {/* The approval starts the round. Keyed by the plan, so another plan starts with nothing allowed. */}
-      {idle && view.stage === 'pc' && view.pc_plan && (
-        <PcApprove key={JSON.stringify(view.pc_plan)} repo={repo} view={view} plan={view.pc_plan} busy={busy} act={act} />
-      )}
-      {idle && view.stage === 'r3' && view.r3_sheet && o.r3 && (
-        <Sheet key={`r3-${o.r3.round}-${view.r3_brief?.source}`} gate="r3" text={view.r3_sheet}
-          items={view.r3_items ?? []} state={o.r3} busy={busy} brief={view.r3_brief}
-          submit={(body) => act(() => api.decide(repo, 'r3', { ...body, source: view.r3_brief?.source }))} />
-      )}
+      <RedesignAction.Provider value={redesign}>
+        {idle && view.stage === 'phone' && (
+          <PhonePick repo={repo} round={o.phone} busy={busy} act={act} />
+        )}
+        {/* The approval starts the round. Keyed by the plan, so another plan starts with nothing allowed. */}
+        {idle && view.stage === 'pc' && view.pc_plan && (
+          <PcApprove key={JSON.stringify(view.pc_plan)} repo={repo} view={view} plan={view.pc_plan} busy={busy} act={act} />
+        )}
+        {idle && view.stage === 'r3' && view.r3_sheet && o.r3 && (
+          <Sheet key={`r3-${o.r3.round}-${view.r3_brief?.source}`} gate="r3" text={view.r3_sheet}
+            items={view.r3_items ?? []} state={o.r3} busy={busy} brief={view.r3_brief}
+            submit={(body) => act(() => api.decide(repo, 'r3', { ...body, source: view.r3_brief?.source }))} />
+        )}
+      </RedesignAction.Provider>
       {tell}
       {view.stage === 'done' && view.summary && <Finished summary={view.summary} />}
       {/* Past the PR the Review Loop runs the work: stopped there, its cell and reviewer change here. */}

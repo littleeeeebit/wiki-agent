@@ -2,9 +2,11 @@
 import json
 import threading
 from types import SimpleNamespace
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 import pytest
+from fastapi import FastAPI
+from fastapi.testclient import TestClient
 
 from main import oneshot
 from main import oneshot_critique as critique, oneshot_front as front, oneshot_front_build as build
@@ -48,8 +50,9 @@ def proposed(kinds):
     return _concepts_reply(screens)
 
 
-@pytest.mark.parametrize("kinds", [["android"], ["desktop"], ["android", "desktop"], ALL])
-def test_native_board_to_approved_build_and_critique(world, tmp_path, monkeypatch, kinds):  # noqa: F811
+@pytest.mark.parametrize("kinds,again", [(["android"], False), (["desktop"], False), (["android", "desktop"], False),
+                                         (ALL, False), (["android", "desktop"], True)])
+def test_native_board_to_approved_build_and_critique(world, tmp_path, monkeypatch, kinds, again):  # noqa: F811
     _seed_board(world, tmp_path, monkeypatch)
     features, frequency = board(kinds)
     profile = {k: v for k, v in o()["profile"].items() if k != "responsive"}
@@ -63,6 +66,12 @@ def test_native_board_to_approved_build_and_critique(world, tmp_path, monkeypatc
     oneshot_spec.saved("budget", oneshot={
         "intent": {"kind": kinds[0], "kinds": kinds}, "profile": profile, "features": features, "inventory": ["M1"],
         "design": {"api": [{"method": "get", "path": "/books/{id}"}]}, "stack": []})
+    if again:
+        (world / "previous-ui.txt").write_text("이전 화면", encoding="utf-8")
+        previous = oneshot_spec.commit("budget", world, ["previous-ui.txt"], "Build previous screens")
+        assert previous and previous != o()["built_head"]
+        oneshot_spec.saved("budget", oneshot={"stage": "r3", "front_built_head": previous})
+        assert bridge.redesign("budget")["stage"] == "board" and head(world) == previous
     with patch.object(ui_improve, "launch") as launch:
         result = front.submit_board("budget", front.Board(frequency=frequency, first_screen=first))
     repo, run = launch.call_args.args
@@ -113,6 +122,9 @@ def test_native_board_to_approved_build_and_critique(world, tmp_path, monkeypatc
     adopted = spec["oneshot"]["front"]
     assert not adopted["mocks"] and adopted["ui_improve"]["kinds"] == kinds
     assert head(world) == o()["front_head"] != o()["built_head"]
+    if again:
+        assert not o().get("redesign_head") and (world / "previous-ui.txt").is_file()
+        assert oneshot_spec.specs.sh(["git", "rev-parse", "HEAD^"], world).stdout.strip() == previous
     docs = world / "docs/design"
     index = (docs / "screens.md").read_text(encoding="utf-8")
     system = json.loads((docs / "design-system.json").read_text(encoding="utf-8"))
@@ -256,3 +268,77 @@ def test_native_audit_measures_real_viewport_and_checks_density():
         finally:
             page.close()
     ui_browser.run(check)
+
+
+@pytest.fixture
+def client():
+    app = FastAPI()
+    app.include_router(bridge.router)
+    with TestClient(app) as http:
+        yield http
+
+
+REDESIGN = "/api/oneshot/spec/budget/ui/redesign"
+
+
+@pytest.mark.parametrize("stage", ["r2", "build-front", "critique", "phone", "pc", "r3"])
+def test_redesign_only_retires_the_screen_work(world, tmp_path, monkeypatch, client, stage):  # noqa: F811
+    _seed_board(world, tmp_path, monkeypatch)
+    monkeypatch.setattr(bridge.channels, "repo_for", lambda name: None)  # Same fallback as prepare_run.
+    kinds = ["android", "desktop"]
+    features, frequency = board(kinds)
+    first = {k: f"{k}에서 읽기" for k in kinds}
+    base = head(world)
+    pins = [{"head": base, "contract": ["tests/test_api.py"]}]
+    screen = {"head": base, "branch": oneshot.BRANCH, "pins": pins, "tests_head": base,
+              "gate": "pytest", "contract": ["tests/test_api.py"]}
+    spec = oneshot_spec.saved("budget", oneshot={
+        "intent": {"kind": kinds[0], "kinds": kinds}, "features": features, "frequency": frequency,
+        "first_screen": first, "design": {"modules": ["M1"]}, "stack": ["Compose"], "inventory": ["M1"],
+        "glossary": [{"term": "책", "meaning": "읽을 책"}], "models": {}, "pins": pins, "screen": screen,
+        "slices": [{"id": "S1", "status": "merged", "head": base, "pins": pins}]})
+    repo, run = bridge.prepare_run("budget", spec, frequency, first)
+    rid = run["id"]
+    ui_improve.update(repo.name, rid, state="waiting")
+    worker = Mock()
+    monkeypatch.setitem(ui_improve._workers, (repo.name, rid), worker)
+    stopped = {"reason": "gate", "detail": "검토 중단"} if stage in ("build-front", "critique") else None
+    oneshot_spec.saved("budget", oneshot={
+        "stage": stage, "working": None, "stopped": stopped, "ui_run": rid, "front": {"screens": [{}]},
+        "r2": {"round": 1}, "front_head": base, "front_built_head": base, "front_backend_gate_head": base,
+        "front_build": {"head": base}, "looks": [{}], "critiques": [{}], "critique_base": 2,
+        "critique_bases": {"android": 2}, "r3": {"round": 1}, "fix": "critique", "attempts": 3,
+        "device": {"serial": "demo"}, "apks": ["test.apk"], "phone": {"head": base}, "phones": [{}],
+        "desktop_build": {"head": base}, "pc": {"head": base}, "pcs": [{}]})
+    before = o()
+    with patch.object(ui_improve, "removed") as removed:
+        response = client.post(REDESIGN, json={})
+    assert response.status_code == 200, response.text
+    view = response.json()
+    assert view["stage"] == "board" and view["board"]["first_screen"] == first
+    assert view["board"]["frequency"] == frequency and view["board"]["features"] == features
+    worker.cancel.assert_called_once_with()
+    removed.assert_called_once_with(repo, rid)
+    assert ui_improve.load(repo.name, rid)["stopped"]["reason"] == "cancelled"
+    after = o()
+    assert after["stage"] == "board" and head(world) == base and not oneshot_spec.specs.dirty(world)
+    for key in ("features", "frequency", "first_screen", "slices", "screen", "pins", "tests_head", "built_head",
+                "gate", "contract", "inventory", "design", "profile", "intent", "stack", "models", "glossary"):
+        assert after[key] == before[key], key
+    for key in ("working", "stopped", "front", "r2", "ui_run", "front_head", "front_built_head",
+                "front_backend_gate_head", "front_build", "r3", "fix", "device", "apks", "phone", "desktop_build", "pc"):
+        assert after.get(key) is None, key
+    assert after["looks"] == after["critiques"] == after["phones"] == after["pcs"] == []
+    assert after["critique_base"] == after["attempts"] == 0 and after["critique_bases"] == {}
+
+
+@pytest.mark.parametrize("stage,change", [("r1", {}), ("build", {}), ("done", {}), ("board", {}),
+                                          ("r3", {"features": []}), ("critique", {"working": "critique"})])
+def test_invalid_redesign_keeps_the_run_untouched(world, tmp_path, monkeypatch, client, stage, change):  # noqa: F811
+    _seed_board(world, tmp_path, monkeypatch)
+    oneshot_spec.saved("budget", oneshot={"stage": stage, "ui_run": "previous", **change})
+    before = oneshot_spec.raw("budget")
+    with patch.object(bridge, "cancel_run") as cancel:
+        assert client.post(REDESIGN, json={}).status_code == 409
+    cancel.assert_not_called()
+    assert oneshot_spec.raw("budget") == before

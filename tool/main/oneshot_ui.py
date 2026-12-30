@@ -104,7 +104,7 @@ def cancel_run(repo_name: str, rid: str | None) -> None:
     if not rid:
         return
     try:
-        repo = repo_path_of(repo_name)
+        repo = repo_path_of(repo_name, oneshot_spec.spec_of(repo_name))
     except ValueError:
         return
     with ui_improve._lock:
@@ -304,6 +304,7 @@ def record_ui(repo: str, store, spec: dict, tree: Path, repo_path: Path, run: di
                        oneshot={"stage": "build-front", "front": front,
                                 "r2": {"round": 1, "decisions": {}, "marks": {}, "palette": "C1"},
                                 "front_head": head, "attempts": 0, "desktop_build": None,
+                                **({"redesign_head": None} if o.get("redesign_head") else {}),
                                 **({"working": None, "stopped": oneshot_spec.kind_stop("build-front")} if held
                                    else {"working": "build-front"})})
     return not held
@@ -331,6 +332,32 @@ oneshot_critique.ADOPTED_SHOT = adopted_shot
 oneshot_front.WEBAPP_BOARD = start_webapp_board
 oneshot_spec.VIEWS.append(extra)
 oneshot_spec.SUMMARIES.append(summarize)
+
+
+@router.post("/api/oneshot/spec/{repo}/ui/redesign")
+def redesign(repo: str) -> dict:
+    """Restart screen design on the existing feature board, keeping the merged backend and its contract."""
+
+    with oneshot._lock:
+        spec = oneshot_spec.spec_of(repo)
+        o = spec["oneshot"]
+        if o.get("working"):
+            raise HTTPException(409, "진행 중인 작업이 끝난 뒤에 화면을 다시 설계할 수 있습니다.")
+        if o.get("stage") not in ("r2", "build-front", "critique", "phone", "pc", "r3") or not o.get("features"):
+            raise HTTPException(409, "현재 단계에서는 기능 보드로 돌아갈 수 없습니다.")
+        cancel_run(repo, o.get("ui_run"))
+        # R2 checks the last approved screen commit on a redesign. The backend's built_head and
+        # screen.head still identify the merged work and must never be advanced to the current checkout.
+        prior = o.get("front_built_head") or o.get("front_head")
+        saved = oneshot_spec.saved(repo, oneshot={
+            **({"redesign_head": prior} if prior else {}),
+            "stage": "board", "working": None, "stopped": None, "front": None, "r2": None, "ui_run": None,
+            "front_head": None, "front_built_head": None, "front_backend_gate_head": None, "front_build": None,
+            "looks": [], "critiques": [], "critique_base": 0, "critique_bases": {}, "r3": None, "fix": None,
+            "attempts": 0, "device": None, "apks": None, "phone": None, "phones": [],
+            "desktop_build": None, "pc": None, "pcs": [],
+        })
+        return oneshot_spec.view(saved)
 
 
 @router.post("/api/oneshot/spec/{repo}/ui/reopen-board")
@@ -377,7 +404,11 @@ def adopt_ui(repo: str, body: AdoptUi) -> dict:
         if item.get("variants"):
             raise HTTPException(409, "변형 하나를 채택하거나 그만둔 뒤에 적용한다")
         ui_visual.require_review(item, ui_candidates.screens_of(run))
-        oneshot_review.approval(repo, "R2 승인", lambda store, sp, tree: record_ui(repo, store, sp, tree, repo_path, run, item))
+        redesigning = bool(o.get("redesign_head"))
+        oneshot_review.approval(
+            repo, "R2 승인", lambda store, sp, tree: record_ui(repo, store, sp, tree, repo_path, run, item),
+            passed="redesign_head" if redesigning else "screen_head",
+            again=oneshot_review.screen_again if redesigning else oneshot_review.again_for(spec))
     after = oneshot_spec.spec_of(repo)["oneshot"]
     if after["stage"] == "build-front" and not after.get("stopped"):
         oneshot_front_build.begin(repo)

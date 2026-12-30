@@ -1728,6 +1728,76 @@ def board_and_ui_reuse():
           "[화면 개선] studio without a before column")
 
 
+def redesign():
+    """Only a confirmed redesign returns to the existing board. A worker starting closes a stale dialog."""
+    fake = FastAPI()
+    posted = []
+
+    def stage(name, **fields):
+        result = run("demo", name, waits=True, **fields)
+        result["oneshot"]["features"] = FEATURES
+        return result
+
+    view = stage("phone")
+
+    @fake.api_route("/api/{path:path}", methods=["GET", "POST"])
+    async def api(path: str, request: Request):
+        nonlocal view
+        if path == "mobile/status":
+            return {"local": True}
+        if path == "oneshot-specs":
+            return {"specs": [{k: view[k] for k in ("repo", "stage", "working", "stopped", "waits")}]}
+        if path == "oneshot/spec/demo":
+            return view
+        if path == "oneshot/spec/demo/ui/redesign" and request.method == "POST":
+            posted.append(await request.json())
+            view = stage("board")
+            view["board"]["frequency"]["export"] = "rarely"
+            return view
+        return fixture(path, request.method)
+
+    with oneshot_window(fake) as page:
+        def show(next_view):
+            nonlocal view
+            view = next_view
+            page.evaluate("window.dispatchEvent(new Event('spec-changed'))")
+
+        button = page.get_by_role("button", name="화면 설계부터 다시 하기")
+        modal = page.get_by_role("dialog", name="기능 보드로 돌아갈까요?")
+        expect(page.get_by_role("complementary", name="연결된 휴대폰").get_by_role(
+            "button", name="화면 설계부터 다시 하기")).to_be_visible()
+        button.click()
+        expect(modal).to_contain_text("백엔드와 핵심 기능")
+        modal.get_by_role("button", name="취소").click()
+        expect(modal).to_have_count(0)
+        show(stage("pc", pc_plan={"checks": [], "starts": [], "captures": []}))
+        expect(page.get_by_role("complementary", name="승인")).to_be_visible()
+        expect(button).to_be_visible()
+        sheet = stage("r3", r3_sheet="# 완성된 화면", r3_items=["S1"])
+        sheet["oneshot"]["r3"] = {"round": 1, "decisions": {}, "marks": {}}
+        show(sheet)
+        expect(page.get_by_role("region", name="R3 시트")).to_be_visible()
+        expect(button).to_be_visible()
+        show({**sheet, "oneshot": {**sheet["oneshot"], "features": []}})
+        expect(button).to_have_count(0)
+        show(stage("build-front", stopped={"reason": "gate", "detail": "빌드 실패"}))
+        button.click()
+        expect(modal).to_be_visible()
+        show(stage("build-front", working="build-front"))
+        expect(modal).to_have_count(0)
+        expect(button).to_have_count(0)
+        assert not posted
+        show(stage("critique", stopped={"reason": "critique", "detail": "화면 검토 중단"}))
+        button.click()
+        with posting(page):
+            modal.get_by_role("button", name="기능 보드로 돌아가기").click()
+        board = page.get_by_role("region", name="기능 보드")
+        expect(board.get_by_role("button", name="내보내기 — 드물게 쓴다")).to_be_visible()
+        expect(page.get_by_role("img", name="보드로 정해지는 첫 화면")).to_contain_text("오늘 쓴 돈")
+        expect(button).to_have_count(0)
+        assert posted == [{}]
+
+
 def slice_workflow():
     """The brief, screen lane and rescue preview use the same fields as the isolated HTTP fixtures."""
     plan = [{"id": f"S{n}", "title": title, "walking_skeleton": n == 1, "modules": [f"P{n}"],
@@ -2092,6 +2162,7 @@ def test_oneshot_browser():
     build_confirmation()
     measurement()
     board_and_ui_reuse()
+    redesign()
     slice_workflow()
     resource_guard_and_phases()
 

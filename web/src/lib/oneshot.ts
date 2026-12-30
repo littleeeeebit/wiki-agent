@@ -354,6 +354,7 @@ export type SpecView = SpecSummary & {
   lost?: Lost | null
   oneshot: {
     run?: string; slices?: Slice[]; screen?: { branch: string }
+    features?: Feature[] | null
     revision?: RevisionPreview & { checkpoint: string }
     source_exclusions?: { ts: number; terms: string[]; env?: string[] }[]
     fixes?: (Slice & { slice: string; resume_slice: string })[]
@@ -558,6 +559,7 @@ export const api = {
   board: (repo: string, frequency: Record<string, Freq>, first_screen: string | Record<string, string>, direct?: boolean) =>
     post(`${base(repo)}/board`, { frequency, first_screen, ...(direct && { direct }) }).then(answer),
   uiReopenBoard: (repo: string, rid: string) => post(`${base(repo)}/ui/reopen-board`, { rid }).then(answer),
+  uiRedesign: (repo: string) => post(`${base(repo)}/ui/redesign`, {}).then(answer),
   uiAdopt: (repo: string, rid: string, cid: number) => post(`${base(repo)}/ui/adopt`, { rid, cid }).then(answer),
   decide: (repo: string, gate: string, body: object) => post(`${base(repo)}/${gate}`, body, 'POST', repo).then(answer),
   // A need given or taken back on the R1 sheet the owner sees (`source`); a kept secret removed at any stage.
