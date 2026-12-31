@@ -111,10 +111,18 @@ def test_native_board_to_approved_build_and_critique(world, tmp_path, monkeypatc
     assert meta.get("android_permissions", []) == ([OVERLAY] if "android" in kinds else [])
     assert meta["api_ops"] == (["GET /books/{id}"] if "webapp" in kinds else [])
 
+    art = dict(surface_mode="read", protagonist_action="본문을 먼저 읽고 예시 선택은 작게 둔다",
+               aesthetic_thesis="활판 인쇄를 닮은 먹빛 본문과 넓은 책 여백")
+
     def ask(w, run, phase, prompt, block, shape, images, **kwargs):
         assert phase == "identity" and block == "ui-concepts" and not images
         assert all(k in prompt for k in kinds) and "parts: M1" in prompt
-        return shape(proposed(kinds))
+        example = ui_candidates.refactor.fenced(block, prompt)["concepts"][0]
+        assert art.keys() <= example.keys()
+        assert all(word in prompt for word in ("operate", "read", "persuade", "experience", "Originality", "Design Quality"))
+        reply = proposed(kinds)
+        reply["concepts"][0].update(art)
+        return shape(reply)
 
     worker = SimpleNamespace(repo=repo, rid=rid, halt=threading.Event(),
                              note=lambda **kw: ui_improve.update(repo.name, rid, **kw))
@@ -163,6 +171,9 @@ def test_native_board_to_approved_build_and_critique(world, tmp_path, monkeypatc
         assert oneshot_spec.specs.sh(["git", "rev-parse", "HEAD^"], world).stdout.strip() == previous
     docs = world / "docs/design"
     index = (docs / "screens.md").read_text(encoding="utf-8")
+    heading = "## 아트 디렉션 및 핵심 과업"
+    assert index.index("채택 후보") < index.index(heading) < index.index("## 화면 목록")
+    assert heading not in design.frontend_markdown(spec, {"id": 2}, adopted, {})
     system = json.loads((docs / "design-system.json").read_text(encoding="utf-8"))
     assert system["tokens"] == TOKENS
     if len(kinds) > 1:
@@ -172,6 +183,7 @@ def test_native_board_to_approved_build_and_critique(world, tmp_path, monkeypatc
         del adopted["mocks"]  # Runs adopted before the empty mocks field was added.
     with patch.object(build.oneshot_build, "toolchain_text", return_value="test tools"):
         prompt = build.front_text(spec)
+    assert all(value in index and value in prompt for value in art.values())
     assert "docs/design/design-system.json" in prompt and "`hidden`" in prompt
     for rule in ("Consumer craft & motion", "ImageVector", "AnimatedContent", "SizeTransform", "spring",
                  "reduced motion", "feature:<id>", "후보 탐색", "4.5:1", "pinned contract tests"):

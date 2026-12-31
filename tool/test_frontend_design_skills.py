@@ -107,7 +107,8 @@ def test_restate_keeps_spec_and_map_scoped_to_stage(tmp_path, stage):
     folder.mkdir(parents=True)
     for name in ("design-system.json", "screens.md"):
         (folder / name).touch()
-    record = {"oneshot": {"stage": stage, "intent": {"kind": "android"}}}
+    art = dict(surface_mode="read", protagonist_action="책을 먼저 읽고 예시는 작게", aesthetic_thesis="활판 인쇄의 질감")
+    record = {"oneshot": {"stage": stage, "intent": {"kind": "android"}, "front": {"ui_improve": {"concept": art}}}}
     run = work.Run(SimpleNamespace(id="chat", parent_id=None, steer=Mock(return_value=True)))
     run.routed = True
     with (patch.object(specs, "owner", return_value=record), patch.object(specs, "system", return_value="SPEC"),
@@ -115,6 +116,8 @@ def test_restate_keeps_spec_and_map_scoped_to_stage(tmp_path, stage):
         work.restate(tmp_path, run)
     text, = run.chat.steer.call_args.args
     assert "SPEC" in text and text.endswith("MAP")
+    for value in art.values():
+        assert (value in text) == (stage == "build-front")
     if stage == "build-front":
         assert text.index("SPEC") < text.index(design.HEADER) < text.index("MAP")
         assert "compaction MUST NOT" in text and "48dp" in text

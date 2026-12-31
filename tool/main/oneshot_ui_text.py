@@ -120,6 +120,16 @@ def _fmt_features(items: list[dict]) -> str:
     return "\n".join(lines) or "- (none)"
 
 
+ART_BRIEF = (
+    "Before writing HTML, declare each concept's surface_mode (operate, read, persuade or experience). "
+    "In protagonist_action, name the one core task or open-ended capability that leads visually and the "
+    "examples, presets or filters that must stay quiet and subordinate. In aesthetic_thesis, state what "
+    "makes the composition unmistakable even with the brand name covered. Prioritize Originality and "
+    "Design Quality over generic defaults.\n\n"
+)
+ART_EXAMPLE = '"surface_mode": "operate", "protagonist_action": "...", "aesthetic_thesis": "...", '
+
+
 def concept_text(meta: dict, *, concepts: int, limits: str, labelled: str, direct=False) -> str:
     """Identity and placement rules for greenfield apps."""
 
@@ -186,6 +196,7 @@ def concept_text(meta: dict, *, concepts: int, limits: str, labelled: str, direc
         "Each is a different spatial answer to the product's purpose — what the screen leads with, how workspace regions "
         "are cut, what folds away behind a click — never two colourings or spacings of the same layout. "
         f"{layouts}\n\n"
+        f"{ART_BRIEF}"
         "Before choosing concepts, infer the interaction archetype (such as dense triage or progressive studio). "
         "Design for the interaction, typography and visual craft. Give each direction a distinct visual signature "
         "on the actual work surface. Name the first visible action and its result at each target size.\n\n"
@@ -207,6 +218,7 @@ def concept_text(meta: dict, *, concepts: int, limits: str, labelled: str, direc
         '  "concepts": [\n'
         '    {"name": "...", "label": "...", "line": "...", "pc": "...", "phone": "...", '
         '"interaction_archetype": "...", "analogy_domain": "...", "structural_transfer": "...", '
+        f"{ART_EXAMPLE}"
         '"references": [{"url": "https://...", "take": "..."}]}\n'
         "  ]\n"
         "}\n"
@@ -476,6 +488,12 @@ def _native_port(kinds):
     return "\n".join(rules) + "\n"
 
 
+def art_section(concept: dict) -> str:
+    labels = {"surface_mode": "화면 모드", "protagonist_action": "핵심 과업과 보조 요소", "aesthetic_thesis": "시각적 주제"}
+    lines = [f"- **{label}** {concept[key]}" for key, label in labels.items() if concept.get(key)]
+    return "## 아트 디렉션 및 핵심 과업\n\n" + "\n".join(lines) if lines else ""
+
+
 def build_front_prompt(spec: dict, base_prompt: str) -> str:
     """Wrap the frontend build prompt with mandatory shell-removal & `[화면 개선]` mockup porting rules."""
 
@@ -531,6 +549,8 @@ def build_front_prompt(spec: dict, base_prompt: str) -> str:
     )
     if summary := ui.get("summary"):
         header += f"Adopted candidate summary: {summary}\n\n"
+    if art := art_section(ui.get("concept") or {}):
+        header += art + "\n\n"
     return header + base_prompt
 
 
@@ -548,6 +568,8 @@ def frontend_markdown(spec: dict, item: dict, front: dict, class_names: dict[str
     ]
     if item.get("summary"):
         lines.append(f"- 요약: {item['summary']}")
+    if art := art_section(concept):
+        lines += ["", art]
     lines += ["", "## 화면 목록", ""]
     for kind in ui.get("kinds") or [target]:
         if target == "kinds":

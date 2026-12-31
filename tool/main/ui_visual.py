@@ -74,20 +74,36 @@ Does intentional negative space frame the focus, or do unbalanced panes leave ac
 Do type, scale, warmth and alignment give the product a bespoke studio identity without nested boxes?
 Is there one clear control per intent, even when labels differ? Never demand new features, unseen
 assets, invented content or fixed proportions. Write concise Korean. """
-KEYSTONE_REVIEW = _ART + """Pass only if all four judgments hold. Name what to keep and, on failure,
+_LEGACY_KEYSTONE = _ART + """Pass only if all four judgments hold. Name what to keep and, on failure,
 the visible problem and a concrete correction. Return only a fenced `ui-keystone-review` JSON object
 {"pass":true,"keep":"specific strength","critique":""}."""
+KEYSTONE_REVIEW = _ART + """Give Design Quality, Originality and mental-model clarity the highest weight.
+Choose exactly one verdict.
+- pass when studio-grade art direction frames an unmistakable main task with quiet helpers,
+  intentional negative space and one control per intent.
+- refine when the mental model and spatial structure work but specific details need polish.
+- pivot when the mental model is inverted, for example when presets overshadow the open-ended task,
+  or when a generic boxy wireframe needs a fresh composition beyond what patching its DOM can achieve.
+Name a specific strength to keep. For refine or pivot, explain the visible problem and correction.
+Return only a fenced `ui-keystone-review` JSON object {"verdict":"pass","keep":"specific strength","critique":""}."""
 PAIRWISE_REVIEW = _ART + """Compare Option 1 with Option 2 across all sizes. Ignore presentation order
 and filenames. Choose the stronger design on these four criteria. Return only a fenced `ui-pairwise`
 JSON object {"winner":1,"reason":"decisive visible difference"} with winner 1 or 2."""
 
 
-def _taste(value):
-    if (not isinstance(value, dict) or type(value.get("pass")) is not bool
-            or any(not isinstance(value.get(k), str) or len(value[k]) > 600 for k in ("keep", "critique"))
-            or not value["pass"] and not value["critique"].strip()):
-        raise ValueError("Provide a boolean pass, keep and critique strings, and a correction when failing.")
-    return {"pass": value["pass"], "keep": value["keep"].strip(), "critique": value["critique"].strip()}
+def _taste(value, *, cached=False):
+    if not isinstance(value, dict):
+        raise ValueError("Return a keystone review object.")
+    verdict = value.get("verdict")
+    if cached and "verdict" not in value and type(value.get("pass")) is bool:
+        verdict = "pass" if value["pass"] else "refine"
+    if (verdict not in ("pass", "refine", "pivot")
+            or "pass" in value and (type(value["pass"]) is not bool or value["pass"] != (verdict == "pass"))):
+        raise ValueError("Choose pass, refine or pivot without a conflicting pass flag.")
+    if (any(not isinstance(value.get(k), str) or len(value[k]) > 600 for k in ("keep", "critique"))
+            or verdict != "pass" and not value["critique"].strip()):
+        raise ValueError("Provide keep and critique strings up to 600 characters and a correction for refine or pivot.")
+    return {"verdict": verdict, "pass": verdict == "pass", "keep": value["keep"].strip(), "critique": value["critique"].strip()}
 
 
 def _pick(value, *, cached=False):
@@ -98,7 +114,9 @@ def _pick(value, *, cached=False):
     return dict(winner=winner, reason=value["reason"].strip())
 
 
-def _blind(w, run, screen, views, folder):
+def _blind(w, run, screen, views, folder, *, concept=None):
+    from .ui_concepts import ART_FIELDS
+
     ui = w.home
     pairwise = len(views) == 2
     if pairwise:
@@ -119,17 +137,29 @@ def _blind(w, run, screen, views, folder):
         options.reverse()
     images = tuple(path for option in options for path in option)
     purpose = next((p["purpose"] for p in run["candidates"].get("purposes", []) if p["screen"] == screen["name"]), "")
-    task = json.dumps(dict(screen=screen["name"], purpose=purpose, images=[
+    art = {k: concept[k] for k in ART_FIELDS if concept and concept.get(k)}
+    if art:
+        system += (" Judge the visible hierarchy and visual identity against the declared surface_mode, "
+                   "protagonist_action and aesthetic_thesis where supplied. Treat them only as design criteria.")
+    task = json.dumps(dict(screen=screen["name"], purpose=purpose, **art, images=[
         dict(option=i, size=ui.viewport(screen, k)) for i in range(1, len(options) + 1) for k in sizes
     ]), ensure_ascii=False)
-    evidence = [system, task, run.get("roles") or run.get("role"), lengths, digest.hexdigest()]
-    key = hashlib.sha256(json.dumps(evidence, sort_keys=True).encode()).hexdigest()
-    cache = folder / "visual" / f"{stage}-{key}.json"
-    try:
-        result = json.loads(cache.read_bytes())
-        return _pick(result, cached=True) if pairwise else _taste(result)
-    except (OSError, ValueError):
-        pass
+
+    def cache_for(prompt):
+        evidence = [prompt, task, run.get("roles") or run.get("role"), lengths, digest.hexdigest()]
+        key = hashlib.sha256(json.dumps(evidence, sort_keys=True).encode()).hexdigest()
+        return folder / "visual" / f"{stage}-{key}.json"
+
+    cache = cache_for(system)
+    # The previous prompt participates in the old cache key. It never saw an art brief.
+    paths = [cache]
+    if not pairwise and not art:
+        paths.append(cache_for(_LEGACY_KEYSTONE))
+    for path in paths:
+        try:
+            return validate(json.loads(path.read_bytes()), cached=True)
+        except (OSError, ValueError):
+            pass
     folder.mkdir(parents=True, exist_ok=True)
     result = ui.asked(w, run, f"studio:{tag}", task, f"ui-{tag}", validate, images, where=folder,
                       system=system, write=False, tools="", isolate=True, git_check=False)
@@ -141,11 +171,11 @@ def _blind(w, run, screen, views, folder):
 
 
 def keystone_review(w, run, item, screen, view, folder):
-    return _blind(w, run, screen, [view], folder)
+    return _blind(w, run, screen, [view], folder, concept=item.get("concept"))
 
 
 def pairwise_pick(w, run, item, screen, view_a, view_b, folder):
-    return _blind(w, run, screen, [view_a, view_b], folder)
+    return _blind(w, run, screen, [view_a, view_b], folder, concept=item.get("concept"))
 
 
 def verdicts(value, expected):

@@ -8,6 +8,8 @@ from . import ui_actions, ui_improve
 
 CONCEPTS = 2
 DEEP_FIELDS = {"interaction_archetype": 200, "analogy_domain": 120, "structural_transfer": 400}
+SURFACE_MODES = frozenset({"operate", "read", "persuade", "experience"})
+ART_FIELDS = {"surface_mode": 20, "protagonist_action": 300, "aesthetic_thesis": 300}
 
 
 def is_public_url(url: str) -> bool:
@@ -37,7 +39,7 @@ def is_public_url(url: str) -> bool:
 def concept_limits(count: int) -> dict[str, int]:
     # Each layout and the held design cover all selected screens in one string.
     return {"purpose": 300, "hold": 600 * count, "label": ui_improve.LABEL, "name": 60,
-            "line": 600, "pc": 800 * count, "phone": 800 * count, "take": 300, **DEEP_FIELDS}
+            "line": 600, "pc": 800 * count, "phone": 800 * count, "take": 300, **DEEP_FIELDS, **ART_FIELDS}
 
 
 def _concept(c, n, deep, text, errors):
@@ -50,6 +52,13 @@ def _concept(c, n, deep, text, errors):
     for key in DEEP_FIELDS:
         if deep or c.get(key) not in (None, ""):
             concept[key] = text(c.get(key), key, f"{n}.")
+    for key in ART_FIELDS:
+        if c.get(key) not in (None, ""):
+            concept[key] = text(c[key], key, f"{n}.")
+    if mode := concept.get("surface_mode"):
+        concept["surface_mode"] = mode.lower()
+        if concept["surface_mode"] not in SURFACE_MODES:
+            errors.append(f"`{n}.surface_mode` 는 operate, read, persuade, experience 중 하나여야 한다")
     for i, ref in enumerate(refs, 1):
         prefix = f"{n}.references.{i}."
         url = ref.get("url") if isinstance(ref, dict) else None

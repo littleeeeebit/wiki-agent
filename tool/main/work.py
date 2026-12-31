@@ -1141,7 +1141,7 @@ def restate(path: Path, run: Run) -> None:
     """After a compaction, the unfinished spec goes back into the running turn:
     a long task compacts many times, and each summary blurs the spec more."""
 
-    from . import specs  # `specs` imports this module
+    from . import oneshot_ui_text, specs  # `specs` imports this module
 
     spec = specs.owner(path)
     if not spec or spec.get("state") in ("머지됨", "정리됨"):
@@ -1152,6 +1152,9 @@ def restate(path: Path, run: Run) -> None:
     if is_front:
         text += "\n\n" + frontend_design_skills.design_context(
             frontend_design_skills.spec_kinds(spec), path=path, compacted=True)
+        front = (spec.get("oneshot") or {}).get("front") or {}
+        if art := oneshot_ui_text.art_section((front.get("ui_improve") or {}).get("concept") or {}):
+            text += "\n\n" + art
         if getattr(run, "routed", False):
             run.routed = False
     if header := omm_header.take_due(run.chat, path):

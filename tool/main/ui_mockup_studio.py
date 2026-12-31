@@ -158,8 +158,7 @@ class Studio:
         evolving = phase == "polish" and self.item.get("visual_review")
         # Only the winning direction is binding. The challenger still follows the original concept.
         plan = {} if evolving else self.state
-        goal = plan.get("direction") if self.progressive else None
-        goal = goal or c.aim({**self.item, "studio": plan}, True)
+        goal = c.aim({**self.item, "studio": plan}, True, locked_only=self.progressive)
         destinations = []
         for s in self.screens:
             if s.get("kind") != screen.get("kind"):
@@ -280,11 +279,14 @@ class Studio:
         taste = None
         if visual:
             draft_view = dict(shots=state["draft_shots"], audits=audit)
-            taste = state.get("draft_taste") or ui_visual.keystone_review(
-                self.w, self.run, self.item, self.key, draft_view, self.folder)
+            if prior := state.get("draft_taste"):
+                taste = ui_visual._taste(prior, cached=True)
+            else:
+                taste = ui_visual.keystone_review(self.w, self.run, self.item, self.key, draft_view, self.folder)
             self.save("polish", draft_taste=taste)
             if not blockers and taste["pass"]:
                 return self.locked(draft, state["keystone_meta"], state["draft_shots"])
+        pivoting = bool(taste and taste.get("verdict") == "pivot")
         inspect = "Inspect both sizes."
         layout = ("Review the desktop separately. Does it look like a stretched phone? "
                   "Keep the phone's best details intact. Preserve the strongest visual feature across both widths.")
@@ -292,10 +294,21 @@ class Studio:
             inspect = f"Inspect only the {size[0]}×{size[1]} render."
             layout = ("Check thumb reach, safe areas and readable touch targets." if size[0] < 768 else
                       "Check pointer states and use the window width for real work, avoiding stretched phone layouts.")
-        prompt = ("Repair the draft (first images). Compare the original, references "
-                  "and earlier design. Fix every floor finding. Replace default form styling, balance whitespace "
-                  "with real domain context, clarify title/body/metadata hierarchy, surface layers and hover, focus "
-                  f"and active states. {inspect} Preserve what already works:\n"
+        if pivoting:
+            # A tool-free builder may still remember the first draft's DOM in its warm session.
+            ui_sessions.invalidate(self.w.repo.name, self.w.rid, self.item["id"])
+            if not self.key.get("size"):
+                layout = "Compose the desktop and phone independently around the same primary action."
+            prompt = ("Creative Pivot. The director found an inverted mental model or a generic boxy layout. "
+                      "The first images are evidence of what failed. Do NOT reproduce or patch the draft's DOM skeleton. "
+                      "Reimagine the spatial composition from a clean slate around the protagonist task and aesthetic "
+                      "thesis. Preserve only the strengths named in keep. Resolve every critique point and blocker. ")
+        else:
+            prompt = ("Repair the draft (first images). Compare the original, references and earlier design. "
+                      "Fix every floor finding. Replace default form styling, balance whitespace with real domain "
+                      "context, clarify title/body/metadata hierarchy, surface layers and hover, focus and active states. "
+                      "Preserve what already works. ")
+        prompt += (f"{inspect}\n"
                   "1. Trace the first action. After removing repeated shortcuts, keep the next step obvious. "
                   "Give the current location a single unmistakable marker. Make the next action read as an "
                   "invitation, never a second selected tab. Demote incidental status information.\n"
@@ -308,12 +321,12 @@ class Studio:
                   + ("Use the original concept as a starting point.\n" if taste else "Keep this direction through repairs.\n")
                   + directions + "\nAudit: " + json.dumps(blockers if taste else blockers or audit, ensure_ascii=False))
         if taste:
-            prompt += ("\nBoldly rethink the composition around the core task. Keep examples visibly subordinate, "
+            prompt += ("\nLet the core task lead. Keep examples visibly subordinate, "
                        "remove wireframe clutter and competing controls, and balance negative space deliberately. "
                        "Preserve the strengths in keep. Address the director's critique and every blocker.\n"
                        + json.dumps(taste, ensure_ascii=False))
         images = pictures(state["draft_shots"]) + original + self.refs[:2] + anchors[:1]
-        html, meta = self.turn("polish", self.key, prompt, images, draft)
+        html, meta = self.turn("polish", self.key, prompt, images, None if pivoting else draft)
         if not taste:
             meta["answers"] = sorted(set(meta["answers"] + state["keystone_meta"]["answers"]))
         path = self.draft / ("keystone-b.html" if taste else "keystone-locked.html")
