@@ -66,6 +66,11 @@ the environment variable as JSON. Never depend on private attributes such as ses
 filename or a transient cache location. Check an exact filename only if the approved design explicitly requires it.
 A new artifact pin in setup-manifest.json should leave the outcome assertions unchanged.
 
+Measure the real service through completion and assert `elapsed_ms <= target`.
+Never weaken the approved latency SLA or pin it as a client request timeout
+(`timeout=`) on the happy path. A slow completion must report its full duration
+and fail the assertion. Test an explicitly requested cutoff and fallback separately.
+
 ## What to write
 
 One test for each planned test below, named exactly its `test_name`, at the

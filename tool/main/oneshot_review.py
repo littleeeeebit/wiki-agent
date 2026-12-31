@@ -34,6 +34,7 @@ from common import masked
 
 from . import oneshot, oneshot_answers, oneshot_build, oneshot_desktop, oneshot_fake, oneshot_fix, oneshot_front, oneshot_harness, oneshot_measure_scope, oneshot_slice, oneshot_spec, runtime, specs, work  # noqa: F401 — `oneshot_front` registers `split`
 from . import oneshot_convergence_progress as progress
+from . import oneshot_sla_timeout
 from .oneshot_profile import environment, kinds_of, shape
 from .query import ROOT, _lock as work_lock, hold
 from .oneshot_fake import faked_file
@@ -431,6 +432,7 @@ def review_text(spec: dict, head: str, how: str, rules: dict | None = None) -> s
              "part of the approved design is below; the whole design stays in the committed design files: "
              f"{', '.join(oneshot_spec.design_files(o))}.\n\n" + fix_note if slice_ else "")
     where = "the slice base" if slice_ else "the base commit"
+    base = (rules or {}).get("since") or oneshot_slice.base(spec)
     empty_diff_note = (
         "\n\nNote: `slice_base..HEAD` has zero changes because the builder reports this slice is already "
         "implemented on `main`. Inspect the actual files in the checkout for every module and requirement of "
@@ -467,7 +469,8 @@ def review_text(spec: dict, head: str, how: str, rules: dict | None = None) -> s
             f"{reqs_blob}\n\nThe environment profile and the stack:\n\n"
             f"{environment(o)}\n\nThe pinned contract tests, unchanged since "
             f"`{seen.get('tests_head', '')}`: {', '.join(seen.get('contract') or [])}.\n\nThe diff from {where} "
-            f"`{(rules or {}).get('since') or oneshot_slice.base(spec)}` to HEAD: {how}.\n" + evidence + empty_diff_note
+            f"`{base}` to HEAD: {how}.\n" + evidence + empty_diff_note
+            + oneshot_sla_timeout.review_advisory(spec, head, base, design, reqs)
             + earlier_text(seen.get("reviews") or []) + answers_text(seen)
             + rulings_text(seen, compact=is_probe or tier == "frontier")
             + oneshot_rrsi.review_pruned_text(seen) + "\n"

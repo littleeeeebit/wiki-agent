@@ -87,6 +87,11 @@ Use bare names for declared host tools. The server resolves their paths.
 
 ## In this turn
 
+- Keep the latency SLA as a check on the full `elapsed_ms` of each real
+  response. Never use it as an HTTP or SDK request timeout unless the
+  owner explicitly requires that cutoff. For latest-wins flows, cancel
+  superseded work when new input arrives. Log the duration even for late
+  responses and discard stale output on arrival.
 <!-- for: webapp -->
 - Add no fake, mock, stub or stand-in of anything. The outside calls go to
   the real services with these dependencies:

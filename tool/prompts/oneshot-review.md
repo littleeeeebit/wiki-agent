@@ -131,6 +131,13 @@ diff from the base commit to the HEAD under review.
   an earlier merged slice, name the active slice's contract test file in `file`
   (not the merged helper).
 
+- Raise P1 if production code or a happy-path contract test imposes an
+  unrequested client request timeout at or below a latency SLA, turning
+  slow completions into `TimeoutError` and hiding full `elapsed_ms`.
+  Cite the call and affected requirement. Check candidates against the
+  actual units and purpose. Exclude owner-required cutoffs, independent
+  transport guards, fault injection and arrival-time staleness checks.
+
 Grade each finding: P0 is a crash, corruption or lost flow; P1 changes the
 requested behaviour; P2 is a nonblocking suggestion. Style alone is P2.
 

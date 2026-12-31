@@ -13,6 +13,7 @@ import unicodedata
 from collections import Counter
 from graphlib import CycleError, TopologicalSorter
 
+from . import oneshot_sla_timeout
 from .oneshot_contract import binding_label, checked_binding
 
 # A requirement: where it came from, whether it is decided, and its conditions.
@@ -438,6 +439,7 @@ def checked(design: dict, reqs: list[dict], glossary: list[dict], profile: dict,
                                      "그 종류의 얇은 플랫폼 모듈은 그 종류만 부른다")
         return
     linked(design, reqs)
+    oneshot_sla_timeout.check_design(design, reqs)
     req_ids = {r["id"] for r in reqs}
     api_ids = {p["id"] for p in design["api"]}
     endpoints_checked(design, reqs, profile)
@@ -490,6 +492,7 @@ def core_checked(design: dict, reqs: list[dict], glossary: list[dict], profile: 
     its endpoints, which a module may call."""
 
     linked(design, reqs)
+    oneshot_sla_timeout.check_design(design, reqs)
     req_ids = {r["id"] for r in reqs}
     modules = {m["id"]: m for m in design["modules"]}
     outside = {x["id"] for x in design["outside"]}

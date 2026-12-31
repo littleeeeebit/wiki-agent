@@ -546,11 +546,15 @@ the first time:
 
 These hold in every turn, whether or not the owner says them.
 
-- Fix the cause, never the watch. When a watchdog, a timeout or a
-  deadline in the program or the script fires, the program got slow or
-  stopped. Find why from the logs and fix that. Never lengthen, loosen or
-  remove a watchdog, timeout or deadline as the fix, and never count more
-  things as progress to keep it quiet, unless a requirement sets that time.
+- Fix the cause, never the watch. Trace slow or stuck work in the logs.
+  Never weaken an approved latency SLA assertion (`elapsed_ms <= target`),
+  an owner-required timeout or a deadlock guard. Keep host and subprocess
+  watchdogs, `RUN_SECONDS` and episode `minutes` intact. Never count extra
+  events as progress to keep a watchdog quiet.
+- Separate an unrequested client request timeout that cuts off a real call
+  at the SLA. Record the full `elapsed_ms` through completion and fail every
+  overrun against the original target, even when stale output is discarded.
+  A client cutoff is never evidence of an upstream outage.
 - Every record in the log. The program records everything it does in its
   log files under `{data}`, not only failures. Each request to a worker or a
   service, and each step of a pipeline, is logged when it starts and when it
