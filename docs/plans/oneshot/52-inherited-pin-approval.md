@@ -12,6 +12,10 @@ The server must establish the active slice, revised design on its ancestry, orig
 
 Bind the approval to the run, lane, base, current design and exact file contents using the existing owner action record. Only tests may apply it. Subsequent commits on the candidate may prepare other test files while the approved file stays byte-identical. Preserve the approved test in the new contract at successful pinning, so subsequent build and release checks protect it as usual. Keep other inherited files protected, all regression cases, runner checks, actual test execution and release gates intact. Clear or render the grant ineffective after repinning or a context change.
 
+## Maintenance accepted before the update
+
+An owner may already have accepted maintenance on the previous server. At this point the proposal is no longer displayed. Allow the same explicit correction on resume only against the current ready maintenance handoff, identified by its exact handoff ID and original proposal timestamp. Match the last owner action, current server maintenance target and stopped tests lane. Reuse the exact same validation and persistence. Preserve the original authorization record and readiness checks. Ordinary resume alone grants nothing. Exercise this distinct route once offline, including a stale handoff rejection, without repeating the earlier scenario.
+
 ## No oververification or reward hacking
 
 No hardcoded paths or products, file-wide unlocks, inferred consent, rewriting history, new model rounds or rerunning green gates for this change. One offline scenario for an exact approval through pinning plus refusal of drift is enough. No product execution. Stop on success.

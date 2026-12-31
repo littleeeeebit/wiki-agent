@@ -535,6 +535,7 @@ class Shown(BaseModel):
     text: str | None = None
     mode: Literal["maintenance", "build"] = "maintenance"
     inherited_pin: InheritedPin | None = None
+    handoff_id: float | None = None
 
 
 class EditRequest(BaseModel):
@@ -587,15 +588,55 @@ def shorten(repo: str, body: EditRequest) -> dict:
     return {"proposal": proposal(oneshot_spec.spec_of(repo))}
 
 
+def _with_inherited_pin(spec, body):
+    o = spec["oneshot"]
+    s = oneshot_slice.current(spec)
+    if (o.get("stage") != "tests" or o.get("working") or o.get("inflight") or not s or not s.get("worktree")
+            or oneshot_spec.raw(spec["repo"])["oneshot"].get("active_slice") != s["id"]):
+        raise HTTPException(409, "현재 멈춘 조각의 계약 테스트 단계를 확인하세요.")
+    grant = {**body.inherited_pin.model_dump(), "proposal_ts": body.ts, "target": o["stopped"]["target"],
+             "run": o.get("run"), "slice": s["id"], "base": s.get("slice_base"), "tests_head": o.get("tests_head")}
+    told = [*o["told"][:-1], {**o["told"][-1], "inherited_pin": grant}]
+    candidate = {**spec, "oneshot": {**o, "told": told}}
+    try:
+        oneshot_build.approved_inherited_pin(Path(candidate["worktree"]), candidate, applying=True)
+    except (OSError, ValueError, subprocess.SubprocessError) as exc:
+        raise HTTPException(409, str(exc)) from None
+    return candidate
+
+
+def _resume_inherited_pin(repo, body):
+    with oneshot._lock:
+        spec = oneshot_spec.spec_of(repo)
+        o = spec["oneshot"]
+        stop = o.get("stopped") or {}
+        action = (o.get("told") or [{}])[-1]
+        entry = (spec.get("escalations") or [{}])[-1]
+        answer = entry.get("answer") or {}
+        value = answer.get("value") or {}
+        if (body.mode != "build" or not body.inherited_pin or body.text is not None
+                or stop.get("reason") != "maintenance" or stop.get("kind") != "server" or stop.get("state") != "tests"
+                or stop.get("handoff_id") != body.handoff_id or action.get("ts") != body.handoff_id
+                or action.get("stage") != "tests" or not action.get("text") or action["text"] != stop.get("detail")
+                or "inherited_pin" in action or entry.get("ts") != body.ts or body.ts > body.handoff_id
+                or not stop.get("target") or stop["target"] != (entry.get("escalation") or {}).get("target")
+                or answer.get("kind") != "person" or answer.get("proposed") != "spec-update"
+                or not isinstance(value, dict) or value.get("scope") != "maintenance" or value.get("kind") != "server"
+                or not maintenance_state(spec).get("can_resume")):
+            raise HTTPException(409, "재개할 서버 유지보수 요청과 승인한 제안을 다시 확인하세요.")
+        candidate = _with_inherited_pin(spec, body)
+    return oneshot_spec.resume_run(repo, oneshot_spec.Resume(handoff_id=body.handoff_id), candidate, expected=spec)
+
+
 @router.post("/api/oneshot/spec/{repo}/proposal/apply")
 @oneshot_spec.on_displayed_lane
 def apply(repo: str, body: Shown) -> dict:
+    if body.handoff_id is not None:
+        return _resume_inherited_pin(repo, body)
     with oneshot._lock:   # the proposal checked is the proposal sent
         spec = oneshot_spec.spec_of(repo)
         shown = _shown(spec, body.ts)
-        if body.inherited_pin and (shown.get("scope") != "maintenance" or shown.get("kind") != "server"
-                                   or spec["oneshot"].get("stage") != "tests" or spec["oneshot"].get("working")
-                                   or spec["oneshot"].get("inflight")):
+        if body.inherited_pin and (shown.get("scope") != "maintenance" or shown.get("kind") != "server"):
             raise HTTPException(409, "멈춘 계약 테스트 단계의 서버 유지보수 제안만 승인할 수 있습니다.")
         if shown.get("scope") == "timing" and body.text is None:
             raise HTTPException(409, "고정된 검사와 에피소드를 확인하고 표시된 제안을 승인하세요")
@@ -618,18 +659,7 @@ def apply(repo: str, body: Shown) -> dict:
         if scope == "maintenance":
             candidate = maintenance_request(spec, text)
             if body.inherited_pin:
-                o = candidate["oneshot"]
-                s = oneshot_slice.current(candidate)
-                if not s or oneshot_spec.raw(repo)["oneshot"].get("active_slice") != s["id"] or not s.get("worktree"):
-                    raise HTTPException(409, "현재 작업 중인 조각을 확인하세요.")
-                o["told"][-1]["inherited_pin"] = {
-                    **body.inherited_pin.model_dump(), "proposal_ts": body.ts, "target": o["stopped"]["target"],
-                    "run": o.get("run"), "slice": s.get("id"), "base": s.get("slice_base"),
-                    "tests_head": o.get("tests_head")}
-                try:
-                    oneshot_build.approved_inherited_pin(Path(candidate["worktree"]), candidate, applying=True)
-                except (OSError, ValueError, subprocess.SubprocessError) as exc:
-                    raise HTTPException(409, str(exc)) from None
+                candidate = _with_inherited_pin(candidate, body)
             if body.mode == "maintenance":
                 approval = {k: candidate["oneshot"][k] for k in ("stopped", "told")}
                 return oneshot_spec.view(oneshot_spec.saved(repo, oneshot=approval))

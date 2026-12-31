@@ -1670,7 +1670,7 @@ def test_stale_slice_base_with_2nd_parent_design_merge_and_committed_deletion_pa
     assert f"cwd={s2_tree}" in bad and "exit=1" in bad and "stderr=" in bad
 
 
-def test_owner_approves_one_inherited_blob_through_tests(sliced, monkeypatch):  # noqa: F811
+def _inherited_pin_proposal(sliced, monkeypatch):
     tree, name = sliced.tree, "tests/test_inherited.py"
     write(tree, name, "def test_original(): assert retired()\n")
     base = commit(tree, "Original contract")
@@ -1689,6 +1689,32 @@ def test_owner_approves_one_inherited_blob_through_tests(sliced, monkeypatch):  
     monkeypatch.setattr(build, "send", lambda repo, stage, text: sent.append((oneshot_slice.lane(), stage)))
     approval = {"candidate": candidate, "path": name, "design_head": design,
                 "before": git(tree, "rev-parse", f"{base}:{name}"), "after": git(tree, "rev-parse", f"HEAD:{name}")}
+    return approval, sent
+
+
+def test_ready_maintenance_resume_binds_existing_owner_action(sliced, monkeypatch):  # noqa: F811
+    from fastapi import HTTPException
+    from main import update
+
+    approval, sent = _inherited_pin_proposal(sliced, monkeypatch)
+    oneshot_stuck.apply(REPO, oneshot_stuck.Shown(ts=1000))
+    action = o()["told"][-1]
+    handoff = active()["stopped"]["handoff_id"]
+    monkeypatch.setattr(update, "STARTED", "updated-server")
+    request = dict(ts=1000, mode="build", inherited_pin=approval)
+    with pytest.raises(HTTPException) as stale:
+        oneshot_stuck.apply(REPO, oneshot_stuck.Shown(**request, handoff_id=handoff - 1))
+    assert stale.value.status_code == 409 and not sent and o()["told"] == [action]
+    oneshot_stuck.apply(REPO, oneshot_stuck.Shown(**request, handoff_id=handoff))
+    recorded, = o()["told"]
+    grant = recorded.pop("inherited_pin")
+    assert recorded == action and grant["after"] == approval["after"] and grant["proposal_ts"] == 1000
+    assert sent == [("S2", "tests")]
+
+
+def test_owner_approves_one_inherited_blob_through_tests(sliced, monkeypatch):  # noqa: F811
+    approval, sent = _inherited_pin_proposal(sliced, monkeypatch)
+    tree, name = sliced.tree, approval["path"]
     oneshot_stuck.apply(REPO, oneshot_stuck.Shown(ts=1000, mode="build", inherited_pin=approval))
     assert sent == [("S2", "tests")]
     write(tree, "test_s2.py", "def test_a_month_lists_its_spendings(): assert False\n")
