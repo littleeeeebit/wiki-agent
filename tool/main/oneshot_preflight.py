@@ -10,6 +10,12 @@ import re
 
 from . import oneshot_slice
 
+CALL_GUIDANCE = (
+    "Use the current metric.calls permissions from the committed baseline over old rejections. "
+    "Each metric may list its mapped out-of-slice calls. Permission proves neither execution nor plan validity. "
+    "Preserve real call coverage and frozen tests. Reconcile local implementation or unpinned checks in build."
+)
+
 
 def future_modules(o):
     rows = o.get("slices") or []
@@ -52,6 +58,18 @@ def guidance(why, check):
 
 def redirect(check, escalation):
     target = str(escalation.get("target", ""))
+    if escalation.get("scope") == "plan" and target.endswith(".calls") and (permissions := check.get("inherited_calls")):
+        # Only answer a direct permission question, never a mention in the conflict or history.
+        question = str(escalation.get("question", "")).strip()
+        active = re.escape(check.get("slice") or "current")
+        request = re.fullmatch(
+            rf"(?i:can|may) (?:{re.escape(target)} include |the server (?:authorize|allow) (?:inherited )?)"
+            rf"(X\d+)(?: (?:\w+ )*coverage in the (?:current|{active}) measurement plan)?"
+            r"(?: while preserving [\w -]+)?\?", question)
+        if request and request[1] in permissions.get(target.removesuffix(".calls"), []):
+            context = question + " " + str(escalation.get("conflict", ""))
+            if set(re.findall(r"\bX\d+\b", context)) == {request[1]}:
+                return f"{target} may include {request[1]}. " + CALL_GUIDANCE
     targets = re.findall(r"\bT\d+\b", target)
     future = check.get("future_modules", {})
     if later := {key: future[key] for key in re.findall(r"\w+", target) if key in future}:

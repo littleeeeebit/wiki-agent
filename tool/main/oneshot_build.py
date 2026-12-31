@@ -1193,6 +1193,17 @@ def _repair_prompt(spec):
                    "Do not add live scenarios, calls, checks or measurement helpers.\n")
 
 
+def call_contract(spec: dict, path: Path) -> dict:
+    inherited = measure_plan.inherited_calls(spec, path, oneshot_slice.current(spec))
+    if not inherited:
+        return {}
+    _, allowed, _, _ = measure_plan.slice_scope(spec, spec["oneshot"])
+    local = measure_plan.outside_ids(allowed)
+    extra = {mid: sorted(calls - local) for mid, calls in inherited.items()
+             if isinstance(mid, str) and measure_plan.MID.fullmatch(mid) and calls - local}
+    return {"inherited_calls": extra, "call_guidance": oneshot_preflight.CALL_GUIDANCE} if extra else {}
+
+
 def build_text(spec: dict) -> str:
     from . import oneshot_repair_diagnostic as diagnostic
     o = spec["oneshot"]
@@ -1237,6 +1248,8 @@ def build_text(spec: dict) -> str:
         text += ("\n\nThe previous server stopped for the reason below. Use the current server contract in this "
                  "turn to complete the remaining product work. Recheck any earlier claim of missing support.\n\n" + handoff)
     tree = spec.get("worktree")
+    if tree and (contract := call_contract(spec, Path(tree))):
+        text += "\n\n" + contract["call_guidance"] + "\n" + json.dumps(contract["inherited_calls"])
     has_existing_plan = bool(tree and (Path(tree) / measure_plan.PLAN).is_file())
     measure_section = (
         _COMPACT_MEASURE_CONTRACT
@@ -4948,7 +4961,7 @@ def probe(path: Path, run, spec: dict) -> dict:
         validation = {"plan_valid": False}
     return {"head": head(path), "pin": o["tests_head"], "slice": o.get("active_slice"),
             "cases": len(o["cases"]), "passed": passed, "failed": failed, "unavailable": missing,
-            **validation, "serve_check": "not_run", "dev_ui_modes": measure_plan.DEV_UI_MODES,
+            **validation, **call_contract(spec, path), "serve_check": "not_run", "dev_ui_modes": measure_plan.DEV_UI_MODES,
             "dirty": dirty, "after_measure": after_measure,
             "allocation": allocation(o["design"], o.get("slices") or []),
             "future_modules": oneshot_preflight.future_modules(o)}

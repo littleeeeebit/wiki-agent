@@ -357,6 +357,15 @@ def test_merged_calls_stay_bound_to_their_metric(tmp_path, monkeypatch):
     metric["calls"] = ["X1"]
     baseline = json.dumps(plan).encode()
     monkeypatch.setattr(plans, "committed", lambda path, rev, name: baseline if (rev, name) == ("base", plans.PLAN) else None)
+    check = {"slice": second["id"], **build.call_contract(current, tmp_path)}
+    assert check["inherited_calls"] == {"total_ok": ["X1"]}
+    issue = dict(scope="plan", target="total_ok.calls", conflict="X1 was rejected",
+                 question="Can the server authorize inherited X1 lookup coverage in the S2 measurement plan "
+                          "while preserving the frozen assertion and the existing live verification?")
+    assert oneshot_preflight.redirect(check, issue)
+    assert not oneshot_preflight.redirect(check, dict(issue, question="Can total_ok.calls include X3?"))
+    assert not oneshot_preflight.redirect(check, dict(issue, conflict="X1 and X3 were rejected"))
+    assert not oneshot_preflight.redirect(check, dict(issue, question="Should we change the coverage of X1?"))
     with pytest.raises(ValueError, match="X2"):
         plans.checked(plan, current, tmp_path)
     metric["calls"] = ["X1", "X2"]
