@@ -2665,6 +2665,12 @@ def tested(path: Path, run, spec: dict, final: str = "") -> str:
     else:
         runner = declared(path, final, shape(o), tools(o), allow_empty_contract=not planned(spec),
                           frozen=o.get("review_prep"))
+    approved = getattr(run, "inherited_pin", "") or approved_inherited_pin(path, spec)
+    if approved:
+        if approved in runner["config"]:
+            raise ProtocolRefusal("승인된 테스트를 실행 설정으로 선언할 수 없습니다.")
+        if approved not in runner["contract"]:
+            runner["contract"].append(approved)
     audit = bool(fixture_from or o.get("auto_repin_context"))
     manifests = repin_critic.manifests(names) if audit else []
     if manifests and not fixture_from:
@@ -2672,7 +2678,7 @@ def tested(path: Path, run, spec: dict, final: str = "") -> str:
             repin_critic.validate_inputs(path, spec, manifests, exclusions.verify, provision)
     gate = _tested_runner(path, run, spec, runner, base, moved, fixture_from, manifests)
     again = repin or _restored_premerged_base(path, spec, anchor, moved, runner)
-    if repin and not audit:
+    if approved or (repin and not audit):
         names = [n for n in names if n in runner["contract"] + runner["config"]]
     if why := _undeclared_test(path, spec, runner, moved, manifests):
         return why
@@ -2696,6 +2702,8 @@ def tested(path: Path, run, spec: dict, final: str = "") -> str:
         return str(exc)
     if (snapshot(path, moved), head(path), _real_changed(path, base)) != before:
         return "계획 테스트를 돌리는 동안 작업트리가 바뀌었다"
+    if approved and approved_inherited_pin(path, oneshot_spec.spec_of(spec["repo"])) != approved:
+        raise ProtocolRefusal("검사 중 이전 조각 테스트의 승인이 달라졌습니다.")
     adapter = path / ".wiki" / "adapter.toml"
     try:   # every table but `[slots]` is kept as written; one that is there but unreadable is never replaced
         old = adapter.read_bytes().decode("utf-8") if adapter.exists() else ""   # its line endings as they are
@@ -3524,6 +3532,59 @@ def _pin_edit_reason(s, edits):
             "계약 자체의 수정이 필요하면 승인된 계약 수정 절차를 사용하세요.")
 
 
+def approved_inherited_pin(path, spec, *, applying=False):
+    """Only the owner's latest action can carry a correction across the tests turn."""
+    from .oneshot_chapter_engine import safe_file
+
+    o, s = spec["oneshot"], oneshot_slice.current(spec)
+    grant = (o.get("told") or [{}])[-1].get("inherited_pin")
+    if not grant:
+        return ""
+    entry = (spec.get("escalations") or [{}])[-1]
+    target = (entry.get("escalation") or {}).get("target") or ""
+    base, design = s.get("slice_base"), o.get("design_head")
+    if (not o.get("run") or grant["run"] != o["run"] or o.get("stage") != "tests"
+            or not s or grant["slice"] != s["id"] or oneshot_slice.lane() != s["id"]
+            or s.get("stage") != "tests" or s.get("resume_slice") or s.get("revision") or s.get("paused")
+            or grant["base"] != base or grant["design_head"] != design or grant["tests_head"] != o.get("tests_head")
+            or grant["path"] in (s.get("contract") or [])
+            or grant["proposal_ts"] != entry.get("ts") or grant["target"] != target):
+        if applying:
+            raise ProtocolRefusal("실행, 조각 또는 승인한 설계가 일치하지 않습니다.")
+        return ""
+    name, candidate = grant["path"], grant["candidate"]
+    before, after = grant["before"], grant["after"]
+    file, _, test = target.partition("::")
+    if (file != name or not test.strip() or "::" in test or not oneshot_fix._is_test_path(name)
+            or oneshot_slice.is_build_config(name) or name not in oneshot_fix.contract_owners(spec)
+            or not s.get("worktree") or path != Path(s["worktree"]) or not safe_file(path, name)
+            or not all(re.fullmatch(r"[0-9a-f]{40}(?:[0-9a-f]{24})?", value or "")
+                       for value in (base, design, candidate, before, after))
+            or base == design or before == after):
+        raise ProtocolRefusal("제안의 이전 조각 테스트 파일과 전체 Git 식별자를 확인하세요.")
+
+    def git(*args):
+        return oneshot_fix.git(specs.sh, path, "--literal-pathspecs", *args)
+
+    if applying:
+        if candidate != head(path):
+            raise ProtocolRefusal("승인할 테스트 커밋이 현재 HEAD와 다릅니다.")
+        git("merge-base", "--is-ancestor", base, design)
+        git("merge-base", "--is-ancestor", design, candidate)
+        original = git("ls-tree", "-z", base, "--", name)
+        mode = original.partition(" ")[0]
+        if mode not in ("100644", "100755") or original != f"{mode} blob {before}\t{name}\0":
+            raise ProtocolRefusal("조각 기반 커밋의 테스트 파일이 승인 요청과 다릅니다.")
+        grant["mode"] = mode
+        git("grep", "-q", "-F", "-e", test, base, "--", name)
+    else:
+        git("merge-base", "--is-ancestor", candidate, "HEAD")
+    if (git("ls-tree", "-z", "HEAD", "--", name) != f"{grant['mode']} blob {after}\t{name}\0"
+            or git("hash-object", "--", name) != after or git("status", "--porcelain", "--", name)):
+        raise ProtocolRefusal(f"승인한 테스트와 커밋 또는 작업 파일이 다릅니다 — {name}")
+    return name
+
+
 def fix_turn(path, run, spec, stage, final):
     s = oneshot_slice.current(spec)
     if stage not in ("tests", "build") or not s or not oneshot_slice.merged(spec):
@@ -3547,8 +3608,11 @@ def fix_turn(path, run, spec, stage, final):
         check_scope(path, spec, paths)
         return None
     paths = _real_changed(path, s["slice_base"])
-    contracts = oneshot_fix.contract_owners(spec, shared=_declared_runner_config(stage, final))
-    contract_edits = [p for p in paths if p in contracts]
+    approved = approved_inherited_pin(path, spec) if stage == "tests" else ""
+    if approved:
+        run.inherited_pin = approved
+    contracts = oneshot_fix.contract_owners(spec, shared=() if approved else _declared_runner_config(stage, final))
+    contract_edits = [p for p in paths if p in contracts and p != approved]
     # Evidence in a completion table can name every requirement, and passing summaries mention phrases
     # like "error logging" or "failure handling". Scan prose only when no passing closing block was emitted.
     report = ""

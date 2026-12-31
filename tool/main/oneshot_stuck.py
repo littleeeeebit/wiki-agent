@@ -11,6 +11,7 @@ from __future__ import annotations
 import hashlib
 import json
 import re
+import subprocess
 import time
 from pathlib import Path
 from typing import Literal
@@ -521,10 +522,19 @@ def approved_fixture_transition(spec: dict, *, replay=False) -> str:
     return ""
 
 
+class InheritedPin(BaseModel, extra="forbid"):
+    candidate: str
+    path: str
+    before: str
+    after: str
+    design_head: str
+
+
 class Shown(BaseModel):
     ts: float   # the proposal the owner's screen shows
     text: str | None = None
     mode: Literal["maintenance", "build"] = "maintenance"
+    inherited_pin: InheritedPin | None = None
 
 
 class EditRequest(BaseModel):
@@ -583,6 +593,10 @@ def apply(repo: str, body: Shown) -> dict:
     with oneshot._lock:   # the proposal checked is the proposal sent
         spec = oneshot_spec.spec_of(repo)
         shown = _shown(spec, body.ts)
+        if body.inherited_pin and (shown.get("scope") != "maintenance" or shown.get("kind") != "server"
+                                   or spec["oneshot"].get("stage") != "tests" or spec["oneshot"].get("working")
+                                   or spec["oneshot"].get("inflight")):
+            raise HTTPException(409, "멈춘 계약 테스트 단계의 서버 유지보수 제안만 승인할 수 있습니다.")
         if shown.get("scope") == "timing" and body.text is None:
             raise HTTPException(409, "고정된 검사와 에피소드를 확인하고 표시된 제안을 승인하세요")
         text = (shown["text"] if body.text is None else body.text).strip()
@@ -603,6 +617,19 @@ def apply(repo: str, body: Shown) -> dict:
         scope = shown.get("scope")
         if scope == "maintenance":
             candidate = maintenance_request(spec, text)
+            if body.inherited_pin:
+                o = candidate["oneshot"]
+                s = oneshot_slice.current(candidate)
+                if not s or oneshot_spec.raw(repo)["oneshot"].get("active_slice") != s["id"] or not s.get("worktree"):
+                    raise HTTPException(409, "현재 작업 중인 조각을 확인하세요.")
+                o["told"][-1]["inherited_pin"] = {
+                    **body.inherited_pin.model_dump(), "proposal_ts": body.ts, "target": o["stopped"]["target"],
+                    "run": o.get("run"), "slice": s.get("id"), "base": s.get("slice_base"),
+                    "tests_head": o.get("tests_head")}
+                try:
+                    oneshot_build.approved_inherited_pin(Path(candidate["worktree"]), candidate, applying=True)
+                except (OSError, ValueError, subprocess.SubprocessError) as exc:
+                    raise HTTPException(409, str(exc)) from None
             if body.mode == "maintenance":
                 approval = {k: candidate["oneshot"][k] for k in ("stopped", "told")}
                 return oneshot_spec.view(oneshot_spec.saved(repo, oneshot=approval))

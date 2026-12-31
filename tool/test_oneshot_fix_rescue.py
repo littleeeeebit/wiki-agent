@@ -1670,6 +1670,46 @@ def test_stale_slice_base_with_2nd_parent_design_merge_and_committed_deletion_pa
     assert f"cwd={s2_tree}" in bad and "exit=1" in bad and "stderr=" in bad
 
 
+def test_owner_approves_one_inherited_blob_through_tests(sliced, monkeypatch):  # noqa: F811
+    tree, name = sliced.tree, "tests/test_inherited.py"
+    write(tree, name, "def test_original(): assert retired()\n")
+    base = commit(tree, "Original contract")
+    write(tree, "docs/design/backend.md", "Revised requirement\n")
+    design = commit(tree, "Revise the design")
+    write(tree, name, "def test_original(): assert replacement()\n")
+    candidate = commit(tree, "Correct the inherited example")
+    save_slice(REPO, "S1", status="merged", stage="merged", contract=[name], merge={"commit": base})
+    save_slice(REPO, "S2", status="active", stage="tests", worktree=str(tree), branch=oneshot.BRANCH,
+               slice_base=base, base=base, stopped={"reason": "block"}, working=None)
+    proposal = {"ts": 1000, "escalation": {"target": name + "::test_original"},
+                "answer": {"kind": "person", "proposed": "spec-update",
+                           "value": {"scope": "maintenance", "kind": "server", "reason": "Correct pin handling"}}}
+    oneshot_spec.saved(REPO, oneshot={"design_head": design, "active_slice": "S2"}, escalations=[proposal])
+    sent = []
+    monkeypatch.setattr(build, "send", lambda repo, stage, text: sent.append((oneshot_slice.lane(), stage)))
+    approval = {"candidate": candidate, "path": name, "design_head": design,
+                "before": git(tree, "rev-parse", f"{base}:{name}"), "after": git(tree, "rev-parse", f"HEAD:{name}")}
+    oneshot_stuck.apply(REPO, oneshot_stuck.Shown(ts=1000, mode="build", inherited_pin=approval))
+    assert sent == [("S2", "tests")]
+    write(tree, "test_s2.py", "def test_a_month_lists_its_spendings(): assert False\n")
+    commit(tree, "Prepare the new test")
+    write(tree, "notes.txt", "unrelated pending work")
+    final = told(["test_s2.py"], command="pytest --junitxml={report}")
+    found = [("test_s2", "test_a_month_lists_its_spendings", "test_s2.py", "failure")]
+    monkeypatch.setattr(build, "junit", lambda *a, **kw: found)
+    with oneshot_slice.at("S2"):
+        current, run = oneshot_spec.spec_of(REPO), Turn()
+        approved = (tree / name).read_bytes()
+        write(tree, name, "def test_original(): pass\n")
+        with pytest.raises(build.ProtocolRefusal, match=name):
+            build.fix_turn(tree, run, current, "tests", final)
+        (tree / name).write_bytes(approved)
+        assert build.fix_turn(tree, run, current, "tests", final) is None
+        assert build.tested(tree, run, current, final) == ""
+        assert name in active()["contract"] and active()["stage"] == "build"
+        assert git(tree, "status", "--porcelain") == "?? notes.txt"
+
+
 def test_shared_runner_config_edit_during_tests_does_not_trigger_cross_slice_fix(project):
     ns = project
     tree, _, _ = prepare(ns)

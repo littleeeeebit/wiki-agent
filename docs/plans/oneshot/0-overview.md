@@ -338,3 +338,4 @@ split → frontend design → R2 → frontend build → R3 → pull request`, wi
 | 49 | [Separate owner requirements from implementation choices](49-stack-context.md) | Carry explicit revisions into design sheets and worker turns | Implemented |
 | 50 | [Avoid paying twice for the same smoke failure](50-method-decisions.md) | Reuse failed stage evidence across corrective messages | Implemented |
 | 51 | [Use published evidence for technology selection](51-published-evidence.md) | Keep comparisons out of local product acceptance | Implemented |
+| 52 | [Carry an explicit inherited test correction through the tests gate](52-inherited-pin-approval.md) | Bind a reviewed correction to exact content and retain the new pin | Implemented |
