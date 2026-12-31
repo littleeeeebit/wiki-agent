@@ -340,3 +340,4 @@ split → frontend design → R2 → frontend build → R3 → pull request`, wi
 | 51 | [Use published evidence for technology selection](51-published-evidence.md) | Keep comparisons out of local product acceptance | Implemented |
 | 52 | [Carry an explicit inherited test correction through the tests gate](52-inherited-pin-approval.md) | Bind a reviewed correction to exact content and retain the new pin | Implemented |
 | 53 | [Retire an explicitly approved inherited model dependency](53-retire-model.md) | Preserve every remaining dependency and pin | Implemented |
+| 54 | [Distinguish accepted design from implementation edits](54-critic-design-baseline.md) | Keep server-authored design changes out of the builder diff | Implemented |

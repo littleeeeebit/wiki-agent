@@ -149,6 +149,14 @@ def screen(spec, path, candidate, diff, intent_summary, *, plan=None, hide=None)
         summary = {"goal": spec.get("goal") or (o.get("intent") or {}).get("restated"),
                    "slice": row.get("title"), "modules": row.get("modules"), "repair": o.get("fix"),
                    "requirements": requirements}
+        if o.get("retold"):
+            from .oneshot_tell import retell_history
+
+            recent, _ = retell_history(o)
+            changed = {key for entry in recent for key in entry.get("changed") or []}
+            if any(r["id"] in changed for r in requirements):
+                requirements.sort(key=lambda r: r["id"] not in changed)
+                summary = {"requirements": requirements, **summary}
         if not intent_summary:
             subject = specs.sh(["git", "log", "-1", "--format=%s", candidate], path, 3)
             subject.check_returncode()
@@ -183,9 +191,10 @@ def hidden(run):
     return {**(getattr(getattr(run, "chat", None), "hide", None) or {}), **(getattr(run, "gate_hide", None) or {})}
 
 
-def _diff(path, anchor, candidate):
+def _diff(path, anchor, candidate, exclude=()):
     result = specs.sh(["git", "-c", "core.quotepath=false", "diff", "--no-ext-diff", "--no-textconv", "--no-color",
-                       "--src-prefix=a/", "--dst-prefix=b/", anchor, candidate, "--"], path, 5)
+                       "--src-prefix=a/", "--dst-prefix=b/", anchor, candidate, "--",
+                       *(f":(exclude,literal){name}" for name in exclude)], path, 5)
     result.check_returncode()
     return result.stdout
 
@@ -207,10 +216,31 @@ def _repair_diff(path, base, candidate, o):
 
     try:
         if _is_ancestor(path, base, built) and _is_ancestor(path, built, candidate):
-            return _clip(_diff(path, built, candidate))
+            return _diff(path, built, candidate)
     except (OSError, subprocess.SubprocessError):
         pass
     return ""
+
+
+def _implementation_diff(path, anchor, candidate, o, diff):
+    design = o.get("design_head")
+    if not o.get("design") or not isinstance(design, str) or not re.fullmatch(r"[0-9a-f]{40}|[0-9a-f]{64}", design):
+        return diff
+    from .oneshot_review import _is_ancestor
+
+    def sheets(head):
+        result = specs.sh(["git", "ls-tree", "-z", head, "--", *oneshot_spec.design_files(o)], path, 5)
+        result.check_returncode()
+        return {line for line in result.stdout.split("\0") if line.startswith("100644 blob ")}
+
+    try:
+        if _is_ancestor(path, anchor, design) and (design == candidate or _is_ancestor(path, design, candidate)):
+            same = sheets(design) & sheets(candidate)
+            if same:
+                return _diff(path, anchor, candidate, [line.split("\t", 1)[1] for line in same])
+    except (OSError, subprocess.SubprocessError):
+        pass
+    return diff
 
 
 def _candidate(path, run, spec, candidate, o, plan):
@@ -222,7 +252,11 @@ def _candidate(path, run, spec, candidate, o, plan):
     hide = hidden(run)
     if reasons := precheck(diff, o.get("contract") or [], hide):
         return {"verdict": "reject", "reasons": reasons, "risk_notes": []}
-    diff = _repair_diff(path, base, candidate, o) or _clip(diff)
+    if repair := _repair_diff(path, base, candidate, o):
+        anchor, diff = o["built_head"], repair
+    if base:
+        diff = _implementation_diff(path, anchor, candidate, o, diff)
+    diff = _clip(diff)
     if not diff.strip():
         return None
     result = screen(spec, path, candidate, diff, getattr(run, "trial_summary", ""), plan=plan, hide=hide)

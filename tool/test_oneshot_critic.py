@@ -203,6 +203,27 @@ def test_critic_sees_cumulative_repairs_since_review_after_fix_clears(candidate,
     assert "first.py" in diff and "second.py" in diff and "app.py" not in diff
 
 
+def test_critic_omits_only_unchanged_design_between_implementation_edits(candidate, offline):
+    tree, store = candidate.tree, candidate.store
+    approved, edited, *_ = oneshot_spec.design_files(store.get())
+    write(tree, approved, "approved\n" * 10000)
+    write(tree, edited, "original")
+    git(tree, "add", approved, edited)
+    git(tree, "commit", "-m", "owner revision")
+    store.put(slice_base=store.get()["tests_head"], design_head=build.head(tree), retold=[{"changed": ["R2"]}])
+    write(tree, edited, "later edit")
+    write(tree, "helper.py", "x = 1")
+    git(tree, "add", edited, "helper.py")
+    git(tree, "commit", "-m", "implementation")
+    assert not critic.check(tree, Turn(), oneshot_spec.spec_of("budget"), build.head(tree))
+    offline.assert_called_once()
+    payload = offline.call_args.args[1]
+    diff = payload["diff"]
+    assert approved not in diff and edited in diff and "+later edit" in diff
+    assert "app.py" in diff and "helper.py" in diff
+    assert json.loads(payload["scope"])["requirements"][0]["id"] == "R2"
+
+
 def test_intent_masks_secrets_before_shortening_the_commit_subject(candidate, offline):
     turn = Turn()
     turn.chat.hide = {"chat-value": "[N1]"}
