@@ -19,6 +19,13 @@ from test_main import no_machine_settings  # noqa: F401 — the fixture is autou
 from test_oneshot_spec import DESIGN, GLOSSARY, REQS, fenced, world  # noqa: F401 — `world` is a fixture
 
 
+def test_method_choice_on_rewrite_and_short_repair():
+    design = oneshot_tell.rewrite_system(["android", "desktop"], {"stage": "build"})
+    repair = oneshot_build.scoped_turn("build", {}, "Same failure on real inputs.")
+    assert design.count(oneshot.METHOD_CHOICE) == repair.count(oneshot.METHOD_CHOICE) == 1
+    assert "oneshot-removed" in design and repair.endswith("Same failure on real inputs.")
+
+
 def at(stage: str, **more) -> None:
     for claim in oneshot_tell._claimed.values():   # the fixture's stand-in start runs no worker to take its hold
         claim["held"] and claim["held"]()

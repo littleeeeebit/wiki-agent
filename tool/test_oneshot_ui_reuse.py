@@ -257,7 +257,7 @@ def test_reopen_board_and_adopt_commits_design_and_instructs_shell_removal(world
     retry = oneshot_build.scoped_turn("build-front", spec["oneshot"], "retry")
     assert retry == oneshot_ui_text.SCREEN_SCOPE + oneshot_ui_text.MOCK_SCOPE + "retry"
     assert oneshot_build.scoped_turn("build-front", spec["oneshot"], prompt) == prompt
-    assert oneshot_build.scoped_turn("build", spec["oneshot"], "retry") == "retry"
+    assert oneshot_build.scoped_turn("build", spec["oneshot"], "retry") == oneshot.METHOD_CHOICE + "\n\nretry"
     assert "mock/S1.html" in spec["done"][0] and "Keep ONLY the backend" not in prompt
     assert "Strip the throwaway backend-measurement shell FIRST" in prompt
     assert "DELETE" in prompt

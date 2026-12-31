@@ -336,6 +336,19 @@ def ask(store: Store, role: str, system: str, text: str, where: Path | None = No
 
 STAGE_PROMPTS = ("spec", "design", "tests", "build", "review", "split", "frontend", "build-front")
 TARGET_SECTION = re.compile(r"^<!-- for: (.+?) -->\n", re.M)
+METHOD_CHOICE = (
+    "For material choices, including inherited dependencies and fallbacks, identify the user's decision, "
+    "inputs available in use and explicit constraints. Preserve those constraints. Never turn guesses or "
+    "incidental signals into requirements. Drop obsolete methods. Choose a competitive supported approach "
+    "for those inputs and weigh a credible current alternative against "
+    "the actual failure, quality, latency, cost and deployment limits as relevant. Use available evidence, "
+    "check only material unknowns and label assumptions. Category, age, brand, renaming or size proves nothing. "
+    "If the same failure recurs, revisit the premise using existing evidence before patching. Change methods "
+    "within scope or request a design change for binding constraints. Never pile preprocessing, exceptions "
+    "or fallbacks onto a failed premise. Judge real behavior and concrete risks. No extra reports, redundant "
+    "validation, validating the checks themselves, reward hacking, proxy passes, canned answers, cherry-picking, silent degradation, "
+    "weakened checks or fabricated comparisons."
+)
 
 
 def prompt(name: str, kind: str = "webapp") -> str:
@@ -365,6 +378,8 @@ def prompt(name: str, kind: str = "webapp") -> str:
                           if targets == "all" or kind in targets.split())
     if "<!-- dev-ui -->" in text:
         text = text.replace("<!-- dev-ui -->\n", (folder / "dev-ui.md").read_text(encoding="utf-8"))
+    if name in ("spec", "design", "build", "review"):
+        text += "\n\n" + METHOD_CHOICE
     return text
 
 
