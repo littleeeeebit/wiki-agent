@@ -1080,7 +1080,7 @@ def rewritten(repo: str) -> tuple[str, str] | None:
 
             system = oneshot_spec.exclusions.prompt(o) + rewrite_system(kind, o)
             found = oneshot.turned(authored(store), "design", system, text,
-                                   names, check, Path(spec["worktree"]), halt=cut)
+                                   names, check, Path(spec["worktree"]), halt=cut, tools=oneshot.WEB_READ_TOOLS)
         finally:
             if _cuts.get(repo) is cut:
                 del _cuts[repo]

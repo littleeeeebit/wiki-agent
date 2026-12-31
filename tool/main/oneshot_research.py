@@ -31,7 +31,7 @@ MAX_TEXT = oneshot_tell.MAX_TELL
 # Characters of raw record the dossier turn reads, each part on its own budget with its newest kept: the owner's
 # words never give way to a long commit history.
 BUDGET = {"words": 60_000, "measures": 20_000, "commits": 40_000}
-RESEARCH_TOOLS = "Read,Glob,Grep,WebSearch,WebFetch"   # read-only, with the web; no shell, no edit
+RESEARCH_TOOLS = oneshot.WEB_READ_TOOLS
 REBUT_TOOLS = "Read,Glob,Grep"
 RUNNING = ("dossier", "research", "rebut")
 DEFAULTS = {"deep_model": "", "deep_effort": "high", "rebut_model": "", "rebut_effort": ""}
@@ -275,12 +275,11 @@ def run(repo: str, *, auto: bool = False, lane: str = "") -> None:
                     dossier.read_text(encoding="utf-8"),
                     *(["# Your previous round", (folder / f"round-{last['n']}.md").read_text(encoding="utf-8"),
                        "# What the critic sent back", "\n".join(f"- {i}" for i in last["verdict"]["items"])] if last else [])])
-                system = oneshot.prompt("research")
+                system = oneshot.prompt("research") + "\n\n" + oneshot.PUBLISHED_SELECTION
                 if is_auto:
-                    system += "\nFor this server request, local evidence can replace the web research requested above."
                     text += ("\n\nFocus strictly on diagnosing and fixing the active slice's exact blocker in the current "
-                             "worktree. External web citations are optional when local source or tests directly prove "
-                             "the cause.\n\n" + blocker.get("why", ""))
+                             "worktree. Local source or tests alone can prove the cause, never a method's "
+                             "comparative advantage.\n\n" + blocker.get("why", ""))
                 final, meta, _ = oneshot.ask(s, "research", system, text, where, tools=RESEARCH_TOOLS)
                 said = word(final, meta.get("streamed", ""))
                 # every message of the turn, not only its last: the findings and sources the critic and owner read

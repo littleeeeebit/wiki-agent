@@ -373,7 +373,8 @@ def talk(repo: str) -> None:
     prompt_text = text + initial + files
     current_spec = with_confirm_grant(spec, o, prompt_text)
     found = oneshot.turned(store(repo), "spec", system, prompt_text, "oneshot-spec,choices",
-                           lambda final, _: spec_turn(final, current_spec), images=(attached + images)[-oneshot_owner_files.MAX_IMAGES:])
+                           lambda final, _: spec_turn(final, current_spec), images=(attached + images)[-oneshot_owner_files.MAX_IMAGES:],
+                           tools=oneshot.WEB_READ_TOOLS)
     if found is None:
         return
     reqs, glossary, stack, choices, said, mismatch = found
@@ -543,7 +544,8 @@ def design(repo: str) -> None:
     spec = spec_of(repo)
     kind = kinds_of(spec["oneshot"])
     found = oneshot.turned(store(repo), "design", design_prompt(kind), design_text(spec), sheet.blocks(kind),
-                           lambda final, attempt: design_turn(final, attempt, spec), Path(spec["worktree"]))
+                           lambda final, attempt: design_turn(final, attempt, spec), Path(spec["worktree"]),
+                           tools=oneshot.WEB_READ_TOOLS)
     if found is None:
         return
     made, _, _, warnings = found
@@ -586,7 +588,8 @@ def redesign(repo: str, comments: dict[str, str], reach: list[str]) -> None:
     current_spec = with_confirm_grant({**spec, "oneshot": {**spec["oneshot"], "edit_comments": comments}},
                                       spec["oneshot"], text)
     found = oneshot.turned(store(repo), "design", design_prompt(kind), text, sheet.blocks(kind) + ",oneshot-spec",
-                           lambda final, attempt: design_turn(final, attempt, current_spec, set(reach)), Path(spec["worktree"]))
+                           lambda final, attempt: design_turn(final, attempt, current_spec, set(reach)), Path(spec["worktree"]),
+                           tools=oneshot.WEB_READ_TOOLS)
     if found is None:
         return
     made, reqs, glossary, warnings = found

@@ -684,6 +684,22 @@ def test_clean_korean_passes_the_translationese_check():
 
 # -- S3 turn and the sheet ---------------------------------------------------------------
 
+def test_design_web_access_does_not_follow_role_into_contract_classification(world):
+    oneshot_spec.saved("budget", requirements=REQS, oneshot={"glossary": GLOSSARY, "stage": "design"})
+    grants = []
+    replies = iter((answer(), fenced("oneshot-execution", {"T1": "review"})))
+
+    def ask(store, role, system, text, where, images, tools=oneshot.TOOLS):
+        grants.append((role, tools))
+        return next(replies), {}, False
+
+    with patch.object(oneshot, "ask", ask), patch.object(oneshot_spec, "briefed"):
+        oneshot_spec.design("budget")
+        oneshot.turned(oneshot_spec.store("budget"), "design", "Classify contracts", "T1",
+                       "oneshot-execution", lambda value: value)
+    assert grants == [("design", "Read,Glob,Grep,WebSearch,WebFetch"), ("design", "Read,Glob,Grep")]
+
+
 def test_the_design_turn_is_asked_once_and_translationese_is_shown_as_warnings(world):
     oneshot_spec.saved("budget", requirements=REQS, oneshot={"glossary": GLOSSARY, "stage": "design"})
     awkward = design_with({("oneshot-api", 0, "does"): "지출에 대해 적는다"})
