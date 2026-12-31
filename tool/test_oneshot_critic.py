@@ -188,6 +188,21 @@ def test_accept_reaches_measure_after_fast_gate(candidate, offline):
     assert row["stage"] == "measure" and row["gate"]["tier"] == "fast" and row["critic_rejects"] == 0
 
 
+def test_critic_sees_cumulative_repairs_since_review_after_fix_clears(candidate, offline):
+    tree = candidate.tree
+    candidate.store.put(slice_base=candidate.store.get()["tests_head"], built_head=candidate.head,
+                        reviews=[{"head": candidate.head, "verdict": "refuse"}], fix="")
+    for name in ("first.py", "second.py"):
+        candidate.store.put(turn_head=build.head(tree))
+        write(tree, name, "x = 1")
+        git(tree, "add", name)
+        git(tree, "commit", "-m", "repair")
+    assert not critic.check(tree, Turn(), oneshot_spec.spec_of("budget"), build.head(tree))
+    offline.assert_called_once()
+    diff = offline.call_args.args[1]["diff"]
+    assert "first.py" in diff and "second.py" in diff and "app.py" not in diff
+
+
 def test_intent_masks_secrets_before_shortening_the_commit_subject(candidate, offline):
     turn = Turn()
     turn.chat.hide = {"chat-value": "[N1]"}

@@ -5,6 +5,7 @@ import logging
 import os
 from pathlib import Path
 import re
+import subprocess
 
 import agent
 from common import errorlog, masked
@@ -182,19 +183,48 @@ def hidden(run):
     return {**(getattr(getattr(run, "chat", None), "hide", None) or {}), **(getattr(run, "gate_hide", None) or {})}
 
 
-def _candidate(path, run, spec, candidate, o, plan):
-    anchor = oneshot_slice.base(spec) or o.get("turn_head") or o.get("tests_head")
-    if not anchor or anchor == candidate:
-        return None
+def _diff(path, anchor, candidate):
     result = specs.sh(["git", "-c", "core.quotepath=false", "diff", "--no-ext-diff", "--no-textconv", "--no-color",
                        "--src-prefix=a/", "--dst-prefix=b/", anchor, candidate, "--"], path, 5)
     result.check_returncode()
-    diff = _clip(result.stdout)
-    if not diff.strip():
+    return result.stdout
+
+
+def _repair_diff(path, base, candidate, o):
+    built = o.get("built_head")
+    if not base or not built or built in (base, candidate):
+        return ""
+    if not isinstance(built, str) or not re.fullmatch(r"[0-9a-f]{40}|[0-9a-f]{64}", built):
+        return ""
+    reviewed = (o.get("reviews") or [{}])[-1]
+    measured = (o.get("measures") or [{}])[-1]
+    if not ((isinstance(reviewed, dict) and reviewed.get("head") == built
+             and reviewed.get("verdict") in ("approve", "refuse"))
+            or (isinstance(measured, dict) and measured.get("head") == built
+                and measured.get("status") in ("failed", "passed", "owner", "episodes"))):
+        return ""
+    from .oneshot_review import _is_ancestor
+
+    try:
+        if _is_ancestor(path, base, built) and _is_ancestor(path, built, candidate):
+            return _clip(_diff(path, built, candidate))
+    except (OSError, subprocess.SubprocessError):
+        pass
+    return ""
+
+
+def _candidate(path, run, spec, candidate, o, plan):
+    base = oneshot_slice.base(spec)
+    anchor = base or o.get("turn_head") or o.get("tests_head")
+    if not anchor or anchor == candidate:
         return None
+    diff = _diff(path, anchor, candidate)
     hide = hidden(run)
     if reasons := precheck(diff, o.get("contract") or [], hide):
         return {"verdict": "reject", "reasons": reasons, "risk_notes": []}
+    diff = _repair_diff(path, base, candidate, o) or _clip(diff)
+    if not diff.strip():
+        return None
     result = screen(spec, path, candidate, diff, getattr(run, "trial_summary", ""), plan=plan, hide=hide)
     return {**result, **{key: [errorlog.redact(masked(s, hide))[:300] for s in result.get(key, [])[:4]]
                          for key in ("reasons", "risk_notes")}}

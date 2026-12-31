@@ -333,3 +333,4 @@ split → frontend design → R2 → frontend build → R3 → pull request`, wi
 | 44 | [Show the episode awaiting a decision](44-measured-track.md) | Keep owner attention on the measured subset | Implemented |
 | 45 | [Accept a smoke input before the build needs it](45-build-inputs.md) | Let a stopped build receive its declared inputs | Implemented |
 | 46 | [Keep repair instructions consistent on retry](46-repair-retry.md) | Preserve mandatory diagnosis instructions during a repair | Implemented |
+| 47 | [Judge the outstanding repair against the reviewed candidate](47-critic-repair.md) | Keep the latest repair visible to the preliminary critic | Implemented |
