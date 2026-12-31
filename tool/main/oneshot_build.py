@@ -3203,7 +3203,7 @@ def built(path: Path, run, spec: dict, final: str) -> str:
         return why
     if not getattr(run, "trial_summary", ""):
         run.trial_summary = _commit_subject(path, verdict["head"], oneshot_critic.hidden(run))
-    if why := oneshot_critic.check(path, run, spec, verdict["head"]) \
+    if why := oneshot_critic.check(path, run, spec, verdict["head"], plan) \
             or oneshot_measure.check_startup(path, run, spec, plan, measure_first) \
             or oneshot_smoke.smoked(path, run, spec) \
             or (recorded := sent.passed(path, o, answers)) \

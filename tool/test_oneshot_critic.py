@@ -110,7 +110,9 @@ def test_isolated_structured_call_has_only_safe_bounded_context(monkeypatch, tmp
     cfg = {"build": {"model": "haiku", "effort": "high"}, "review": {"model": "opus", "effort": "max"}}
     sample = {"goal": "private-value", "requirements": [{"id": "R1", "text": "Require 0.25"}],
               "oneshot": {"models": cfg}}
-    found = critic.screen(sample, tmp_path, "abc", DIFF + "+한글\n" * 20000, "fix private-value", hide={"private-value": "[N1]"})
+    plan = {"metrics": [{"id": "inherited", "calls": ["X1", "private-value"]}]}
+    found = critic.screen(sample, tmp_path, "abc", DIFF + "+한글\n" * 20000, "fix private-value",
+                          plan=plan, hide={"private-value": "[N1]"})
     assert found == ACCEPT
     (folder, settings), payload, closed = calls
     assert folder != tmp_path and not folder.exists() and closed == "closed"
@@ -119,6 +121,7 @@ def test_isolated_structured_call_has_only_safe_bounded_context(monkeypatch, tmp
     assert cfg["build"]["effort"] == "high" and cfg["review"]["effort"] == "max"
     assert "Require 0.25" in payload["scope"] and "private-value" not in str(payload)
     assert payload["candidate"] == "abc" and payload["intent"] == "fix [N1]"
+    assert "inherited" not in payload["diff"] and "inherited: X1, [N1]" in payload["declared_metric_calls"]
     assert 60000 <= len(payload["diff"].encode()) <= critic.DIFF_BYTES and "\ufffd" not in payload["diff"]
 
 

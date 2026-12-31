@@ -139,7 +139,7 @@ def _clip(diff):
     return data[:DIFF_BYTES].rpartition(b"\n")[0].decode("utf-8")
 
 
-def screen(spec, path, candidate, diff, intent_summary, *, hide=None):
+def screen(spec, path, candidate, diff, intent_summary, *, plan=None, hide=None):
     """One tool-free model turn. The deadline also bounds a provider that never acknowledges cancellation."""
     try:
         budget = Budget(seconds=TIMEOUT, calls=1, candidates=1)
@@ -158,6 +158,13 @@ def screen(spec, path, candidate, diff, intent_summary, *, hide=None):
 
         payload = {"candidate": candidate, "scope": safe(json.dumps(summary, ensure_ascii=False))[:4000],
                    "intent": safe(intent_summary)[:600], "diff": _clip(safe(diff))}
+        declarations = ""
+        for metric in (plan or {}).get("metrics", []):
+            row = safe(metric["id"]) + ": " + ", ".join(map(safe, metric["calls"])) + "\n"
+            if len(declarations) + len(row) > 4000:
+                break
+            declarations += row
+        payload["declared_metric_calls"] = declarations
         model, effort = _critic_target(o)
         try:
             raw = knowledge.bounded(lambda: _ask(payload, model, effort, budget.cancel), budget)
@@ -175,7 +182,7 @@ def hidden(run):
     return {**(getattr(getattr(run, "chat", None), "hide", None) or {}), **(getattr(run, "gate_hide", None) or {})}
 
 
-def _candidate(path, run, spec, candidate, o):
+def _candidate(path, run, spec, candidate, o, plan):
     anchor = oneshot_slice.base(spec) or o.get("turn_head") or o.get("tests_head")
     if not anchor or anchor == candidate:
         return None
@@ -188,7 +195,7 @@ def _candidate(path, run, spec, candidate, o):
     hide = hidden(run)
     if reasons := precheck(diff, o.get("contract") or [], hide):
         return {"verdict": "reject", "reasons": reasons, "risk_notes": []}
-    result = screen(spec, path, candidate, diff, getattr(run, "trial_summary", ""), hide=hide)
+    result = screen(spec, path, candidate, diff, getattr(run, "trial_summary", ""), plan=plan, hide=hide)
     return {**result, **{key: [errorlog.redact(masked(s, hide))[:300] for s in result.get(key, [])[:4]]
                          for key in ("reasons", "risk_notes")}}
 
@@ -200,7 +207,7 @@ def _limit():
         return MAX_CRITIC_REJECTS
 
 
-def check(path: Path, run, spec: dict, candidate: str) -> str:
+def check(path: Path, run, spec: dict, candidate: str, plan=None) -> str:
     """A repair changes HEAD, never the allowance. New evaluation or review evidence starts another round."""
     try:
         if (getattr(run, "verify_head", "") or not candidate or not oneshot_slice.verifying(spec)
@@ -216,7 +223,7 @@ def check(path: Path, run, spec: dict, candidate: str) -> str:
         if count >= _limit():
             return ""
         try:
-            result = _candidate(path, run, spec, candidate, o)
+            result = _candidate(path, run, spec, candidate, o, plan)
         except Exception as exc:
             result = _unavailable(exc)
         if not result:

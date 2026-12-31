@@ -329,3 +329,4 @@ split → frontend design → R2 → frontend build → R3 → pull request`, wi
 | 33 | [Latency targets and inactivity guards across workflows](33-repo-wide-sla-timeout-and-activity-hygiene.md) | Check plans and production diffs for SLA cutoffs, share the measurement rule across workflows and renew desktop, preview and UI scan timers on progress | Implemented |
 | 41 | [Finish the repair that interrupted the slice](41-slice-repair-and-measurement.md) | Keep local pin conflicts on the editing branch, carry forward approved measurements and preserve pipeline detail | Implemented |
 | 42 | [Give build and escalation the current call contract](42-inherited-call-guidance.md) | Return permitted inherited call declarations to build using committed evidence | Implemented |
+| 43 | [Let the diff critic see unchanged declarations](43-critic-evidence.md) | Use the candidate plan already available during build | Implemented |

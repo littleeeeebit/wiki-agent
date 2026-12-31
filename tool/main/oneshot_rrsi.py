@@ -818,9 +818,10 @@ def context(o, decision, *, prompt=""):
             and r.get("reviewed") == decision.get("reviewed")]
     if prev and prev[-1]["verdict"] == "blocked" and not (
             o.get("review_prep") and (o["review_prep"].get("failed") or o.get("defects_pending"))):
-        return ("\nThe last check did not evaluate a product change. Resolve only the reported blocker. "
-                "Preserve the current candidate. For report or server errors, do not edit unrelated code, "
-                "repeat completed work, or search for new designs. Submit the corrected report.\n\n")
+        return ("\nResolve only the reported blocker. For source findings, inspect the cited code and "
+                "commit a focused fix for confirmed defects. Preserve real checks and frozen assertions. "
+                "For report or server errors, preserve the candidate and correct only the report or retry "
+                "the failed step. Do not repeat completed work.\n\n")
     guide = TEST_METHODS[decision["method"]] if decision["stage"] == "tests" else METHODS[decision["method"]]
     integrity = ("Never weaken contract assertions, delete existing checks, or accept UNKNOWN/error fallbacks "
                  "on happy paths to make a test pass. ") if decision["stage"] == "tests" else ""
