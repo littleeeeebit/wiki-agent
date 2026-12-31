@@ -101,7 +101,7 @@ def test_first_review_refusal_with_zero_stalls_gets_one_repair_attempt_while_sec
     _, head, sent = reviewed
     monkeypatch.setattr(review, "cap", lambda: 3)
     store = records.store("budget")
-    store.put(**clock.reset_budget())
+    store.put(hard_budget_s=3300, **clock.reset_budget())
     ticks.advance(3897)
     found = {"verdict": "refuse", "head": head, "findings": [P1]}
     review.decided("budget", store, records.spec_of("budget"), found)()
@@ -126,6 +126,13 @@ def test_first_review_refusal_with_zero_stalls_gets_one_repair_attempt_while_sec
     review.review("budget")
     assert store.get()["refused"] == 2 and len(sent) == 2
     assert clock.budget(store.get())["elapsed_s"] == 3290
+
+    store.put(stage="review", working="review", reviews=[found], refused=1, stopped=None, hard_budget_s=None,
+              **clock.reset_budget())
+    ticks.advance(3897)
+    review.decided("budget", store, records.spec_of("budget"), found)()
+    assert store.get()["refused"] == 2 and len(sent) == 3 and not store.get().get("stopped")
+    assert clock.budget(store.get())["elapsed_s"] == 3897
 
 
 def test_server_suspend_excludes_gpu_queue_gpu_job_and_pure_test_time_and_persists_to_slice_paused_s(state, ticks):

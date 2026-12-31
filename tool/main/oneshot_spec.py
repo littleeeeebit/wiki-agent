@@ -5,6 +5,7 @@ The spec keeps the run, glossary, conversation, design and R1 decisions in `ones
 from __future__ import annotations
 
 import hashlib
+import inspect
 import json
 import math
 import re
@@ -23,6 +24,7 @@ from pydantic import BaseModel, StrictBool
 
 from common import within as within
 
+from . import oneshot_convergence_progress as progress
 from . import oneshot_convergence, oneshot_convergence_pause as pause, oneshot_dev_lock, oneshot_exclusions as exclusions
 from . import oneshot, oneshot_brief as brief, oneshot_owner_files, oneshot_sheet as sheet, oneshot_slice, oneshot_stop_policy, specs, work
 from .oneshot_contract import design_prompt
@@ -1573,17 +1575,26 @@ def resume_run(repo: str, body: Resume | None, spec: dict, *, expected: dict | N
                     saved(repo, oneshot=fields)
                 oneshot_review.resume(repo)
                 return view(spec_of(repo))
+        handoff = progress.resume_handoff(o, oneshot_build.resume_mask(spec))
         saved(repo, oneshot={**fields, "working": turn_stage(o), "stopped": None})   # a second resume meanwhile is refused
-    _dispatch_resume(repo, o, oneshot_build, automatic, maintenance)
+    _dispatch_resume(repo, o, oneshot_build, automatic, maintenance, handoff)
     return view(spec_of(repo))
 
 
-def _dispatch_resume(repo: str, o: dict, build, automatic: bool, maintenance: str) -> None:
+def _dispatch_resume(repo: str, o: dict, build, automatic: bool, maintenance: str, handoff) -> None:
     try:
         if automatic:
             build.resume(repo, automatic=True)
+        elif maintenance:
+            build.resume(repo, maintenance=maintenance)
         else:
-            build.resume(repo, **({"maintenance": maintenance} if maintenance else {}))
+            # Legacy dispatch callbacks accept only the repo. Never retry a turn that raised while starting.
+            try:
+                inspect.signature(build.resume).bind(repo, handoff=handoff)
+            except TypeError:
+                build.resume(repo)
+            else:
+                build.resume(repo, handoff=handoff)
     except BaseException:
         # Only undo our reservation. A started turn or a newer stop owns its own outcome.
         with oneshot._lock:

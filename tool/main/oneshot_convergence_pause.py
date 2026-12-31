@@ -194,14 +194,16 @@ class TurnDeadline:
     def __init__(self, budget, *, repo="", lane="", worktree=None, session_pid=None, pinned_commands=(),
                  on_expire, timer_factory, clock=time.monotonic, wall_clock=time.time,
                  gpu_probe=gpu_queue.session_has_live_job, max_in_turn_test_pause_s=MAX_IN_TURN_TEST_PAUSE_S,
-                 pause_poll_s=5.0):
+                 pause_poll_s=5.0, enforce_deadline: bool | None = None):
         self._key = _key(repo, lane)
         self._worktree, self._pid, self._gpu_probe = worktree, session_pid, gpu_probe
         self._pinned = pinned_commands
         self._expire, self._factory = on_expire, timer_factory
         self._clock, self._wall = clock, wall_clock
         self._cap, self._poll = max_in_turn_test_pause_s, pause_poll_s
-        self._remaining = max(0.0, float(budget["hard_budget_s"]) - budget["elapsed_s"]) if budget else None
+        self._enforce = bool(budget.get("enforce_deadline", True)) if enforce_deadline is None and budget else bool(enforce_deadline)
+        self._remaining = (max(0.0, float(budget["hard_budget_s"]) - budget["elapsed_s"])
+                           if budget and self._enforce else None)
         self._timer = self._test_pause_at = None
         self._watching = False
         self._due = float("inf")

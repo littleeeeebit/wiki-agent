@@ -23,12 +23,15 @@ def test_active_clock_excludes_idle_time_and_isolates_slice_telemetry(monkeypatc
     monkeypatch.setattr(sla, "time", SimpleNamespace(time=lambda: 5001))
     assert "smallest diff" in sla.directive(o) and "No refactors" in sla.directive(o) and not sla.exhausted(o)
     assert not lanes.split({**o, "stalled_cycles": 2})[1]
-    rows = [{"id": "a", **o}, {"id": "b", "stalled_cycles": 3}]
+    rows = [{"id": "a", **o}, {"id": "b", "stalled_cycles": 5}]
     telemetry = rrsi.telemetry({"slices": rows})["convergence"]["by_lane"]["slices"]
     assert telemetry["a"]["elapsed_s"] == 2100 and telemetry["b"]["elapsed_s"] == 0
-    assert sla.exhausted(rows[1]) and not sla.exhausted({**o, "stalled_cycles": 2})
-    monkeypatch.setattr(sla, "time", SimpleNamespace(time=lambda: 6201))
-    assert sla.exhausted(o)
+    assert sla.exhausted(rows[1]) and not sla.exhausted({**o, "stalled_cycles": 4})
+    assert sla.exhausted({**o, "no_progress_turns": 8})
+    monkeypatch.setattr(sla, "time", SimpleNamespace(time=lambda: 6202))
+    o.update(stalled_cycles=0, no_progress_turns=0)
+    assert sla.budget(o)["elapsed_s"] == 3301 and not sla.exhausted(o)
+    assert sla.exhausted({**o, "hard_budget_s": 3300})
 
 
 @pytest.mark.parametrize("reason", ["budget", "disk", "infra_degraded", "measure-input"])
@@ -140,10 +143,17 @@ def test_failed_measurement_at_the_deadline_is_kept_before_repair_stops(tmp_path
     repair = Mock()
     monkeypatch.setattr(measure, "repair", repair)
     failed = {**record("new", 1, ["x"]), "error": "missing output"}
-    assert measure.result("test", memory(tmp_path, o), failed) is None
-    repair.assert_not_called()
-    assert o["fix"] == "measure" and o["measures"] == [failed] and o["working"] is None
-    assert o["stopped"]["reason"] == "convergence" and o["stopped"]["card"]["elapsed_s"] == 3300
+    store = memory(tmp_path, o)
+    assert sla.budget(o)["elapsed_s"] == 3300 and not sla.budget(o)["stalled_cycles"]
+    assert measure.result("test", store, failed) is repair.return_value
+    repair.assert_called_once()
+    assert repair.call_args.args[1]["measures"] == [failed] and not o.get("stopped")
+    for limit in ({"stalled_cycles": 5}, {"hard_budget_s": 3300}):
+        exhausted = {**o, **limit}
+        assert measure.result("test", memory(tmp_path, exhausted), failed) is None
+        assert exhausted["fix"] == "measure" and exhausted["measures"] == [failed] and exhausted["working"] is None
+        assert exhausted["stopped"]["reason"] == "convergence" and exhausted["stopped"]["card"]["elapsed_s"] == 3300
+    repair.assert_called_once()
 
 
 @pytest.mark.parametrize("unit, before, after", [("s", 4, 6), ("ms", 30000, 33000), ("tokens", 100, 115)])
@@ -194,7 +204,9 @@ def test_open_breaker_reaches_simplification_despite_the_old_three_strike_counte
     retry["metrics"][1]["pass"] = {"op": "==", "value": True}
     assert measure.result("test", store, retry) == "repair"
     assert rrsi.plan(o, "build", "new", 3)["method"] == "simplify" and not o.get("stopped")
-    assert sla.exhausted({**o, "slice_started_at": 1})
+    assert not sla.exhausted({**o, "slice_started_at": 1})
+    assert sla.exhausted({**o, "stalled_cycles": 5})
+    assert sla.exhausted({**o, "no_progress_turns": 8})
 
 
 def test_third_unproductive_repair_stops_before_research_and_keeps_evidence(tmp_path, monkeypatch):
@@ -203,15 +215,15 @@ def test_third_unproductive_repair_stops_before_research_and_keeps_evidence(tmp_
     store = memory(tmp_path, o)
     monkeypatch.setattr(measure, "repair", lambda repo, fields: store.put(**fields) and "repair")
     monkeypatch.setattr(build.review_module(), "cap", lambda: 3)
-    for i in range(1, 4):
+    for i in range(1, 6):
         o.update(built_head=str(i), build_repair={"kind": "measure", "head": str(i)})
         failed = {**record(str(i), i + 1, ["x"]), "error": "same failure"}
-        assert measure.result("test", store, failed) == ("repair" if i < 3 else None)
+        assert measure.result("test", store, failed) == ("repair" if i < 5 else None)
         assert o["stalled_cycles"] == i
     assert o["working"] is None and o["stopped"]["reason"] == "convergence"
     card = o["stopped"]["card"]
     assert "bad cache" in card["failed_hypotheses"] and card["regressed_invariants"] == ["z", "y"]
-    assert card["artifacts"][-1] == "measure/run-4/report.json" and card["next_decision"]
+    assert card["artifacts"][-1] == "measure/run-6/report.json" and card["next_decision"]
 
 
 @pytest.mark.parametrize("block", ["", "owner", "gate", "partial", "refused", "dirty", "pending", "evidence", "pins"])

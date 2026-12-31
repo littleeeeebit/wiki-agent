@@ -362,7 +362,7 @@ def queue_review(spec: dict, key: str, *, automatic: bool = False) -> None:
         oneshot_tell.start(oneshot_spec.store(repo))
 
 
-def reconsider(repo: str, store, stop: str, detail: str, reason: str) -> None:
+def reconsider(repo: str, store, stop: str, detail: str, reason: str, *, automatic: bool = False) -> bool:
     """A researched failure can recur on a different design. Never auto-review the same pair twice."""
     with oneshot._lock:
         spec = oneshot_spec.spec_of(repo)
@@ -375,8 +375,9 @@ def reconsider(repo: str, store, stop: str, detail: str, reason: str) -> None:
             store.stop("design_input", detail + "\n" + convergence.INPUT, review_key=key)
         else:
             store.stop(stop, detail, review_key=key)
-            if reviewed:
+            if automatic or reviewed:
                 queue_review(oneshot_spec.spec_of(repo), key, automatic=True)
+        return True
 
 
 def maintenance_handoff(spec: dict, confirm_ready: bool = False) -> str:

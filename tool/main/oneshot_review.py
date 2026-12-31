@@ -33,6 +33,7 @@ from agent import read_tools
 from common import masked
 
 from . import oneshot, oneshot_answers, oneshot_build, oneshot_desktop, oneshot_fake, oneshot_fix, oneshot_front, oneshot_harness, oneshot_measure_scope, oneshot_slice, oneshot_spec, runtime, specs, work  # noqa: F401 — `oneshot_front` registers `split`
+from . import oneshot_convergence_progress as progress
 from .oneshot_profile import environment, kinds_of, shape
 from .query import ROOT, _lock as work_lock, hold
 from .oneshot_fake import faked_file
@@ -1143,16 +1144,27 @@ def _probe_pingpong_exhausted(o: dict, found: dict) -> str:
     )
 
 
+def _blockers(review):
+    findings = [f for f in review.get("findings", []) if f.get("severity") in ("P0", "P1")]
+    counts = tuple(sum(f["severity"] == level for f in findings) for level in ("P0", "P1"))
+    ids = [f"{f['severity']}|{f.get('location', '').strip()}|{area_of(f)}" for f in findings]
+    return counts, ids
+
+
 def _review_stalls(o, found):
     prior = (o.get("reviews") or [{}])[-1]
     if prior.get("verdict") != "refuse":
-        return o
+        return {"stalled_cycles": o.get("stalled_cycles", 0)}
+    before, previous = _blockers(prior)
+    after, current = _blockers(found)
+    o = progress.with_previous(o, {"kind": "review", "failed_ids": previous})
+    improved = after < before and progress.failure_signature("review", failed_ids=current) not in o["recent_failure_sigs"]
+    return progress.record_outcome(o, kind="review", failed_ids=current, improved=improved)
 
-    def blockers(review):
-        return tuple(sum(f.get("severity") == level for f in review.get("findings", [])) for level in ("P0", "P1"))
 
-    stalled = o.get("stalled_cycles", 0) + 1 if blockers(found) >= blockers(prior) else 0
-    return {**o, "stalled_cycles": stalled}
+def _first_repair(o, refused):
+    return (refused == 1 and not o.get("stalled_cycles") and not o.get("no_commit_stalls")
+            and not o.get("no_progress_turns"))
 
 
 def decided(repo: str, store, spec: dict, found: dict):
@@ -1219,23 +1231,23 @@ def decided(repo: str, store, spec: dict, found: dict):
                                           "later": later_of(o, found)})
         return None
     from . import oneshot_convergence as convergence
-    o = _review_stalls(o, found)
-    first_review_repair = o.get("stalled_cycles", 0) == 0 and refused == 1
-    if not first_review_repair and convergence.exhausted(o):
-        store.put(reviews=reviews, refused=refused, working=None, later=later_of(o, found),
-                  stalled_cycles=o.get("stalled_cycles", 0), fix="review", stage="build",
-                  stopped=convergence.escalation({**o, "reviews": reviews, "stage": "build"}))
+    counters = _review_stalls(o, found)
+    o = {**o, **counters}
+    if not _first_repair(o, refused) and convergence.exhausted(o):
+        store.put(reviews=reviews, refused=refused, later=later_of(o, found), **counters, fix="review", stage="build")
+        why = " / ".join(f"[{f['severity']}] {f['location']} {f['reason']}" for f in found["findings"][:5])
+        convergence.handoff_or_stop(repo, store, store.get(), kind="review", stage="build", why=why, stop="review")
         return None
     if refused >= cap():
         detail = f"백엔드 리뷰가 {refused}번 거부했다 — " + \
             " / ".join(f"[{f['severity']}] {f['location']} {f['reason']}" for f in found["findings"][:5])
         with oneshot._lock:   # one write: the stop names the HEAD it refused at the cap (`capped`), so a server
             # dying in between never leaves a refusal behind a `restart`, and a later cap change moves nothing
-            store.put(reviews=reviews, refused=refused, working=None, later=later_of(o, found), stopped={
+            store.put(reviews=reviews, refused=refused, **counters, working=None, later=later_of(o, found), stopped={
                 "reason": "review", "detail": detail, "state": store.get()[store.state], "capped": found["head"]})
         return None
     # `working` names the build before it is sent: a server that dies in between leaves it for `recover`.
-    return to_build(repo, o, reviews, found, refused=refused, stalled_cycles=o.get("stalled_cycles", 0))
+    return to_build(repo, o, reviews, found, refused=refused, **counters)
 
 
 def to_build(repo: str, o: dict, reviews: list[dict], found: dict, **fields):
@@ -1246,7 +1258,7 @@ def to_build(repo: str, o: dict, reviews: list[dict], found: dict, **fields):
                                              "fix": "review", "later": later_of(o, found), **fields})
     text = oneshot_answers.composed(fixing(spec, found), replacing(repo, spec["oneshot"], found))
     # Only this first dispatch carries the exception. A retry gets a new composed prompt.
-    text.first_review_repair = fields.get("refused") == 1 and not fields.get("stalled_cycles")
+    text.first_review_repair = _first_repair(o, fields.get("refused"))
 
     def repair():
         if oneshot_build.owner().upgrade_review(spec):

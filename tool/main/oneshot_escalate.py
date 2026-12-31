@@ -21,13 +21,11 @@ from fastapi import HTTPException
 
 from . import oneshot_gate_failure, oneshot_lost, oneshot_spec
 from .oneshot_spec import oneshot_slice
+from . import oneshot_convergence as convergence, oneshot_convergence_progress as progress, oneshot_stuck
+from .oneshot_gate_failure import escalation_key as key
 
 DIGITS = re.compile(r"\d+")
 MAX_SEEN = 10
-
-
-def key(why: str) -> str:
-    return oneshot_gate_failure.escalation_key(why)
 
 
 def counted(o: dict, field: str, why: str) -> dict:
@@ -66,7 +64,7 @@ def _clear_research_folder(research_mod, repo: str, *, auto: bool = True, lane: 
 
 
 def stuck(repo: str, store, kind: str, stage: str, why: str, stop: str,
-          *, safety_analysis: dict | None = None) -> bool:
+          *, safety_analysis: dict | None = None, reason_key: str = "") -> bool:
     """Research a new recurring failure (or safety filter false positive), then route repeats to design review."""
 
     from . import oneshot_research   # it imports this module's neighbours
@@ -76,7 +74,7 @@ def stuck(repo: str, store, kind: str, stage: str, why: str, stop: str,
         auto = {"kind": "safety_filter", "stage": stage, "why": why, "stop": stop,
                 "lane": lane, "fingerprint": safety_analysis.get("fingerprint", "")}
     else:
-        k = key(why)
+        k = reason_key or key(why)
         direction = ("Not the owner's words: the server asks. The server's checks refused the build's repair "
                      f"several times for the same reason:\n\n{why}\n\nFind why it keeps failing, outside the approaches "
                      "the build already tried (the dossier lists them), and say the fix the build should make.")
@@ -94,7 +92,6 @@ def stuck(repo: str, store, kind: str, stage: str, why: str, stop: str,
             if o is None:
                 return False
             if safety_analysis is None and k in (o.get("escalated") or []):
-                from . import oneshot_stuck
                 oneshot_stuck.reconsider(repo, store, stop, f"딥서칭 뒤에도 같은 이유로 막혔습니다. {why}", k)
                 return True
             oneshot_research.begin(repo, fresh, auto=True)
@@ -103,6 +100,27 @@ def stuck(repo: str, store, kind: str, stage: str, why: str, stop: str,
         if safety_analysis is None:
             store.stop(stop, f"{why} — 자동 딥서칭을 시작하지 못했다: {exc.detail}")
         return False
+
+
+def _dispatch_handoff(repo, store, tier, kind, stage, detail, stop, reason):
+    try:
+        with oneshot_spec.worker_handoff(store, defer_to_turn=True) as current:
+            if current is None:
+                return True
+            if not progress.has_agent(oneshot_spec.spec_of(repo)):
+                return False
+            if tier == "design":
+                return oneshot_stuck.reconsider(repo, store, stop, detail, reason, automatic=True)
+            runs = int(current.get("convergence_research_runs") or 0)
+            if runs >= progress.MAX_CONVERGENCE_RESEARCH or reason in (current.get("escalated") or []):
+                return False
+            store.put(convergence_research_runs=runs + 1)
+            return stuck(repo, store, kind, stage, detail, stop, reason_key=reason)
+    except (HTTPException, OSError, ValueError):
+        return False
+
+
+convergence.DISPATCH = _dispatch_handoff
 
 
 def _resume_safety(repo: str, current: dict, r: dict, auto: dict, build_mod) -> tuple[str, str]:
@@ -115,7 +133,7 @@ def _resume_safety(repo: str, current: dict, r: dict, auto: dict, build_mod) -> 
         "tried": list(prev.get("tried") or []),
     }
     spec = oneshot_spec.saved(repo, oneshot={
-        "safety_mitigation": mitigation, "attempts": 0, "working": "build", "stopped": None})
+        **progress.clear_progress(), "safety_mitigation": mitigation, "attempts": 0, "working": "build", "stopped": None})
     return "build", oneshot_gate_failure.format_safety_prompt(mitigation) + "\n\n" + build_mod.build_text(spec)
 
 
@@ -167,7 +185,8 @@ def resumed(repo: str, *, lane: str | None = None) -> None:
                         "find the cause, fix it, and finish the turn again.\n\n")
                 fields = {"fix": "measure", "measure_fails": 0} if auto["kind"] == "measure" else {}
                 target_stage = "build" if auto["kind"] == "measure" else auto["stage"]
-                spec = oneshot_spec.saved(repo, oneshot={**fields, "attempts": 0, "working": target_stage, "stopped": None})
+                spec = oneshot_spec.saved(repo, oneshot={**fields, **progress.clear_progress(), "attempts": 0,
+                                                         "working": target_stage, "stopped": None})
                 body = (oneshot_measure.fixing(spec) or oneshot_build.build_text(spec)) if auto["kind"] == "measure" else (
                     (oneshot_build.build_text(spec) if target_stage == "build" else "")
                     + oneshot_owner_data.resources_text(spec))

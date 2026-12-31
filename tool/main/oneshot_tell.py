@@ -1030,6 +1030,15 @@ def _fixture_start(spec, stage, pending):
     return base, work_before
 
 
+def _rewrite_budget(pending, entry):
+    if all(w.get("review_key") and not w.get("asked") for w in pending):
+        return convergence.progress.clear_progress()
+    if any(not w.get("auto_approved") for w in pending):
+        return {**convergence.reset_budget(), "co_evolution_budget": None, "auto_repin_context": None}
+    entry["auto_approved"] = True
+    return {}
+
+
 def rewritten(repo: str) -> tuple[str, str] | None:
     """`retell`'s rewrite: the stage and text of the turn that follows, or `None` when it stopped or had nothing.
     A word said while its design turn runs ends that turn, and the turn starts again with every word said by then:
@@ -1103,10 +1112,7 @@ def rewritten(repo: str) -> tuple[str, str] | None:
         return None
     again, changes = {"attempts": 0, "fix": None, "review_upgrade": None, "dev_ui_repair": None, "measure_fails": 0, "working": None,
                       "req_confirm": None, "req_confirm_grant": None}, {}
-    if any(not w.get("auto_approved") for w in pending):
-        again.update(convergence.reset_budget(), co_evolution_budget=None, auto_repin_context=None)
-    else:
-        entry["auto_approved"] = True
+    again.update(_rewrite_budget(pending, entry))
     if moved:   # committed before the run's record holds it: a failed commit leaves the record as the files are
         again["evidence_return"] = None   # a new design needs the usual split and owner approvals
         candidate = {**spec, "requirements": new_reqs, "oneshot": {**o, "design": made, "glossary": glossary}}

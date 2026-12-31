@@ -44,6 +44,7 @@ from . import (connect, oneshot, oneshot_android, oneshot_calls, oneshot_escalat
                oneshot_pins, oneshot_runtime, oneshot_slice, oneshot_spec, oneshot_storage, oneshot_stop_policy, oneshot_switch,
                oneshot_worktree_env as provision, runtime, specs, work)
 from . import oneshot_measure_plan as measure_plan
+from . import oneshot_convergence_progress as progress
 from . import oneshot_convergence as convergence, oneshot_convergence_pause as pause, oneshot_harness, oneshot_measure_scope
 from . import oneshot_repin_critic as repin_critic, oneshot_repin_witness as repin_proof
 from . import oneshot_critic, oneshot_preflight
@@ -561,7 +562,7 @@ def _begin_turn(path, store, spec, o, text, lead, turn, release):
     oneshot_switch.taken(store, "build")
 
 
-def _finish_budget(path, spec, store, o):
+def _finish_budget(path, spec, store, o, stage="build"):
     """Only the current, approved, fully measured build may advance to independent review."""
     from . import oneshot_measure as measure
     best = o.get("best_measured") or {}
@@ -582,13 +583,18 @@ def _finish_budget(path, spec, store, o):
             and head(path) == candidate and not specs.dirty(path) and not pinned(path, o)
             and not measure.pre_problem(spec, store.folder)):
         return measure.resume_review(spec["repo"], store, o, o["measures"])
-    store.put(working=None, stopped=convergence.escalation(o))
+    _budget_handoff(spec["repo"], store, o, stage)
+
+
+def _budget_handoff(repo, store, o, stage):
+    convergence.handoff_or_stop(repo, store, o, kind="check", stage=stage,
+                                why=progress.build_failure(o), stop=STAGES[stage][1])
 
 
 def _repair_turn(o, stage, text, verify_head):
     from .oneshot_answers import Composed
 
-    if getattr(text, "first_review_repair", False) and convergence.exhausted(o):
+    if getattr(text, "first_review_repair", False) and convergence.wall_expired(o) and not progress.exhausted(o):
         # The first review repair still runs once on a legacy over-budget slice, without resetting it.
         return False
     # A refusal can request another turn without charging an attempt (e.g. a missing commit).
@@ -644,7 +650,7 @@ def send(repo: str, stage: str, text: str, held=None, *, verify_head: str = "") 
     repairing = _repair_turn(o, stage, text, verify_head)
     if repairing and convergence.exhausted(o):
         try:
-            following = _finish_budget(path, spec, store, o)
+            following = _finish_budget(path, spec, store, o, stage)
         finally:
             held()
         if following:
@@ -700,7 +706,8 @@ def send(repo: str, stage: str, text: str, held=None, *, verify_head: str = "") 
             if grant or spec.get("adapter"):   # the turn: it opens the adapter only while that turn is `inflight`
                 oneshot_spec.saved(repo, adapter=turn.token if grant else False)   # (`guard_grant.live`); its end clears it
         if repairing:
-            turn.budget = convergence.budget(store.get(), repo=repo, lane=turn.lane)
+            turn.budget = {**convergence.budget(store.get(), repo=repo, lane=turn.lane),
+                           "enforce_deadline": convergence.enforce_deadline(o)}
             turn.parallel = stage == "build" and rrsi.parallel(o)
         clear_guard = _turn_guard(store, path, turn, o, base)
         _begin_turn(path, store, spec, o, text, lead, turn, release)
@@ -1207,7 +1214,7 @@ def build_text(spec: dict) -> str:
         failure = o.get("last_gate_failure") or {}
         text += ("\n\nThe full gate failed before final review. Fix the cause, run focused checks and commit the repair. "
                  "The server will run the full gate on the repaired commit before measuring again.\n"
-                 + (failure.get("detail") or failure.get("matched") or ""))
+                 + progress.safe_text(failure.get("detail") or failure.get("matched"), resume_mask(spec)))
     if o.get("fix") == "review":
         text += ("\n\nFor this review repair use focused local checks of the changed behaviour. "
                  "Describe what you actually checked in done-report. Do not launch the full suite or start measurement. ")
@@ -1278,7 +1285,21 @@ def _verification_pending(spec: dict) -> str:
     return candidate if tree.is_dir() and head(tree) == candidate and not specs.dirty(tree) else ""
 
 
-def resume(repo: str, *, maintenance: str = "", automatic: bool = False) -> None:
+def resume_mask(spec):
+    return oneshot_needs.hidden(spec, oneshot_needs.secrets(spec))
+
+
+def _continued(spec, stage, handoff, text):
+    header = progress.continuation_header(spec.get("worktree"), spec, spec["oneshot"], stage, handoff, resume_mask(spec))
+    if not header:
+        return text
+    combined = type(text)(header + "\n\n" + text)
+    if hasattr(text, "__dict__"):
+        combined.__dict__.update(vars(text))
+    return combined
+
+
+def resume(repo: str, *, maintenance: str = "", automatic: bool = False, handoff=None) -> None:
     if stopped_for_kind(repo):
         return
     if not automatic:
@@ -1287,7 +1308,7 @@ def resume(repo: str, *, maintenance: str = "", automatic: bool = False) -> None
         return
     o_now = oneshot_spec.spec_of(repo)["oneshot"]
     clear: dict = {"attempts": 0, "owner_watch": None}
-    if o_now.get("fix") != "full_gate" or not (o_now.get("last_gate_failure") or {}).get("detail"):
+    if maintenance:
         clear["last_gate_failure"] = None
     if (o_now.get("safety_mitigation") or {}).get("status") == "exhausted":
         clear["safety_mitigation"] = None
@@ -1310,6 +1331,8 @@ def resume(repo: str, *, maintenance: str = "", automatic: bool = False) -> None
     if automatic:
         text = ("The server restarted. Continue from the current worktree and previous results. Check "
                 "partial edits and external effects before acting. Never repeat a completed effect.\n\n" + text)
+    elif not maintenance:
+        text = _continued(spec, stage, handoff, text)
     send(repo, stage, text)
 
 
@@ -1934,19 +1957,20 @@ def _commit_subject(path: Path, rev: str, hide: dict | None = None) -> str:
 
 def _retry_counts(was, run, stage, why, now, is_again, is_protocol):
     should_count = not is_again and (is_protocol or stage != "build" or was.get("turn_head") != now)
-    shift = (stage == "build" and should_count and not is_protocol and not run.halt.is_set()
+    tracking = stage == "build" and not is_protocol and not run.halt.is_set()
+    shift = (tracking and should_count and not was.get("convergence_shift_used")
              and rrsi.shift_due(was, pending_gate=True))
     count = (oneshot_escalate.counted({} if shift else was, "attempts", why) if should_count
              else {"attempts": int(was.get("attempts") or 0)})
     if getattr(run, "verify_head", "") and not run.halt.is_set() and not _plan_candidate(was):
         count.update(fix=None, review_head=None)
-    if stage == "build" and was.get("fix") in ("review", "measure", "full_gate") and not is_protocol and not run.halt.is_set():
-        count["stalled_cycles"] = 0 if shift else was.get("stalled_cycles", 0) + 1
+    if tracking:
+        count.update(progress.build_outcome(was, getattr(run, "checks", None), why, now, shift))
     return count
 
 
 def _repair_retry(o, stage):
-    tried = bool(o.get("attempts") or o.get("review_prep"))
+    tried = bool(o.get("attempts") or o.get("review_prep") or o.get("no_progress_turns"))
     if stage == "tests":
         return tried or bool(o.get("fake_fix"))
     return stage == "build" and (tried or o.get("fix") in ("measure", "review", "plan", "moved", "full_gate"))
@@ -1973,7 +1997,8 @@ def _refuse_and_retry(repo: str, run, spec: dict, stage: str, why, stop: str, no
     is_again = isinstance(why, sent.Again)
     is_protocol = isinstance(why, ProtocolWhy)
     run.protocol_only = is_protocol or is_again
-    was, store = spec["oneshot"], oneshot_spec.store(repo)   # a backend build turn without a commit is not counted
+    store = oneshot_spec.store(repo)
+    was = store.get()   # The gate may have recorded failing cases since the turn began.
     count = _retry_counts(was, run, stage, why, now, is_again, is_protocol)
     attempts = count["attempts"]   # a reason new since the count started is progress, counted from 1 again
     store.put(**count)   # `working` stays until the turn goes: a restart in between is recovered
@@ -1981,8 +2006,9 @@ def _refuse_and_retry(repo: str, run, spec: dict, stage: str, why, stop: str, no
     if run.halt.is_set():
         store.stop(stop_reason, why)
         return None
-    if _repair_retry(was, stage) and convergence.exhausted(current := _retry_clock(store, run)):
-        store.put(working=None, stopped=convergence.escalation(current, why))
+    current = _retry_clock(store, run)
+    if _repair_retry(was, stage) and convergence.exhausted(current):
+        convergence.handoff_or_stop(repo, store, current, kind="check", stage=stage, why=why, stop=stop_reason)
         return None
     if attempts >= MAX_ATTEMPTS:   # protocol refusals stop cleanly; product failures escalate to research
         if is_protocol:

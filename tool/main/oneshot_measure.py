@@ -38,6 +38,7 @@ import gpu_queue
 import owner_data
 import disk_guard
 
+from . import oneshot_convergence_progress as progress
 from . import oneshot_convergence_pause as pause
 from . import oneshot_convergence as convergence, oneshot_omm_triage as triage
 from . import oneshot_dev_session, oneshot_exclusions as exclusions, oneshot_rrsi as rrsi
@@ -830,6 +831,38 @@ def _measured_best(o, best, score, record=None):
     return best, improved, changes
 
 
+def _episode_step(repo, previous, record):
+    before, after = previous.get("episode"), record.get("episode")
+    if not before or not after or before == after:
+        return 0
+    try:
+        spec = oneshot_spec.spec_of(repo)
+        plan = planned(Path(spec["worktree"]), spec, record.get("head") or "HEAD")
+        order = [e["id"] for e in _scoped_episodes(spec, plan)]
+        return order.index(after) - order.index(before)
+    except (HTTPException, KeyError, OSError, ValueError, subprocess.SubprocessError):
+        return 0
+
+
+def _measure_failure(record):
+    return {"kind": "measure", "episode": record.get("episode") or "",
+            "failed_ids": [m["id"] for m in failed_metrics(record) if m.get("id")],
+            "why": record.get("error") or str(record.get("code") or "")}
+
+
+def _measure_progress(repo, o, record, improved, shift):
+    previous = (o.get("measures") or [{}])[-1]
+    step = 0
+    if previous.get("status") == "failed":
+        o = progress.with_previous(o, _measure_failure(previous))
+        step = _episode_step(repo, previous, record)
+    current = _measure_failure(record)
+    advanced = step > 0 and progress.failure_signature(**current) not in (o.get("recent_failure_sigs") or [])
+    # An earlier episode was already passed, even if its failure fell outside the new window.
+    return progress.record_outcome(o, **current, improved=advanced or (step >= 0 and improved),
+                                   regressed=step < 0, shift=shift)
+
+
 def result(repo: str, store, record: dict, hide: dict[str, str] | None = None):   # `hide`: the report's mask
     """A measurement saved. One the owner must judge waits; a failure goes to the build agent up to the round cap,
     the run kept at the measurement; a wrong input stops for the owner, whose input it is (`give`, `start`)."""
@@ -853,17 +886,14 @@ def result(repo: str, store, record: dict, hide: dict[str, str] | None = None): 
         return None
     score = rrsi.measured_score(record)
     lost, advancing = _measured_change(o, record, score, best)
-    redirect = advancing or rrsi.shift_due(o)
+    shift = rrsi.shift_due(o) and not o.get("convergence_shift_used")
+    redirect = advancing or shift
+    had_best = bool(best)
     best, improved, changes = _measured_best(o, best, score, record)
     repair_info = o.get("build_repair") or {}
-    if (repair_info.get("kind") in ("measure", "review") and record.get("head") == repair_info.get("head")
-            and record["status"] in ("failed", "passed", "owner")):
-        previous = (o.get("measures") or [{}])[-1]
-        repeated = (previous.get("status") == "failed" and previous.get("episode") == record.get("episode")
-                    and {m["id"] for m in failed_metrics(previous)} == {m["id"] for m in failed_metrics(record)})
-        stalled = record["status"] == "failed" and not redirect and (not improved or repeated)
-        if repair_info["kind"] != "review" or record["status"] == "failed":
-            changes["stalled_cycles"] = o.get("stalled_cycles", 0) + 1 if stalled else 0
+    repairing = (repair_info.get("kind") in ("measure", "review") and record.get("head") == repair_info.get("head"))
+    if repairing and record["status"] == "failed":
+        changes.update(_measure_progress(repo, o, record, had_best and improved, shift))
     if changes:
         store.put(**changes)
     if o.get("active_slice") and o.get("defects_pending"):
@@ -911,14 +941,15 @@ def result(repo: str, store, record: dict, hide: dict[str, str] | None = None): 
         at = {"episode_from": None}
     elif o.get("active_slice") and (then := upstream_failure(repo, store, record, runs, hide)):
         return then
-    count = oneshot_escalate.counted({} if redirect else o, "measure_fails", masked(failure(record), hide))
-    # Preserve the verdict even when the deadline rules out another repair.
+    why = masked(failure(record), hide)
+    count = oneshot_escalate.counted({} if redirect else o, "measure_fails", why)
+    # Both autonomous tiers must see the full failed report before they take over.
     if convergence.exhausted(current := store.get()):
-        current = {**current, "measures": runs}
-        store.put(measures=runs, **count, **at, fix="measure", working=None,
-                  stopped=convergence.escalation(current, masked(failure(record), hide)))
+        store.put(measures=runs, **count, **at, fix="measure")
+        convergence.handoff_or_stop(repo, store, store.get(), kind="measure", stage="build", why=why, stop="measure")
         return None
-    if (fails := count["measure_fails"]) >= oneshot_review.cap() and not rrsi.parallel(
+    # Verified repairs have their own bounded window. Keep the round cap for direct measurement retries.
+    if not repairing and (fails := count["measure_fails"]) >= oneshot_review.cap() and not rrsi.parallel(
             {**current, "fix": "measure", "measures": runs}):
         oneshot_spec.saved(repo, oneshot={"measures": runs, **count, **at})
         why = masked(f"실측이 {fails}번 실패했다 — {failure(record)}", hide)   # masked whole, as shown
