@@ -14,7 +14,7 @@ import shutil
 import time
 from pathlib import Path, PurePosixPath
 
-from common import masked
+from common import errorlog, masked
 from . import oneshot_convergence_pause as pause
 from .oneshot_cache_keys import SKIPPED, digest, revision as cache_revision
 
@@ -142,20 +142,50 @@ def cached_stages(spec, local, head):
     return (shared if shared.is_dir() else local), keys
 
 
-def _run_smoke_stage(path, run, o, env, hide, halt, s, key, folder, data, before, repo, head):
-    out = folder / s["id"] / key[:16]
-    if (out / DONE).is_file():
-        specs.note(run, f"스모크 {s['id']}: 바뀐 것이 없어 앞선 결과를 다시 쓴다")
-        why = ""
-    else:
-        why = step(path, run, o, env, hide, halt, s["id"], s["command"], out,
-                   {"{in}": before, "{data}": data}, s["minutes"],
-                   (repo, f"smoke.{s['id']}", head, s.get("resources", {})))
-    return out, why
+def _comparison(o, plan, files, contracts, input_key, env):
+    public = {}
+    for x in plan.get("inputs", []):
+        if not env.get(x["env"]):
+            return ""
+        if x["kind"] == "text":
+            public[x["env"]] = env[x["env"]]
+        elif not (o.get("smoke_revision") or {}).get("ts"):
+            return ""  # Credentials have no content fingerprint.
+    return digest(o.get("active_slice"), o.get("design_head"), o.get("tests_head"),
+                  sorted((f, files.get(f)) for f in contracts), plan["smoke"], plan.get("metrics"),
+                  plan.get("episodes"), plan.get("inputs"), input_key, public)
+
+
+def _previous(o, scope, name):
+    for trial in reversed((o.get("rrsi") or {}).get("history") or []):
+        if trial.get("smoke_replay") or trial.get("verdict") == "pending":
+            continue
+        failure = trial.get("smoke_failure") or {}
+        if (scope and trial.get("verdict") == "rejected" and failure.get("scope") == scope
+                and failure.get("stage") == name and failure.get("cause") and failure.get("key")):
+            return failure
+        break
+    return {}
+
+
+def _cause(said, hide):
+    clean = errorlog.redact(masked(said, hide))
+    if (oneshot_gate_failure._category_of(clean) != "code_defect"
+            or oneshot_gate_failure.TRANSIENT_NET_RE.search(clean)
+            or re.search(r"(?i)\b(?:\w*Timeout(?:Error)?|Connection\w*Error|ECONNRESET|ECONNREFUSED|ETIMEDOUT|"
+                         r"KeyboardInterrupt|CancelledError|unauthorized|forbidden|401|402|403|429|50[0234])\b", clean)):
+        return ""
+    targets = oneshot_gate_failure._failed_tests([], clean, "")
+    errors = re.findall(r"\b\w*(?:Error|Exception|Panic)\b.*|panicked at.*", clean)
+    if not errors:
+        errors = re.findall(r"(?im)^.*(?:error:|failed|failure|missing|실패|오류).*", clean)
+    return " ".join([*targets, *errors[-1:]]).strip()[:220]
 
 
 def stages(path, run, spec, plan, env, hide, halt) -> str:
     o = spec["oneshot"]
+    if run is not None:  # A credential change can restart this check within the same turn.
+        run.smoke_failure, run.smoke_replay = None, False
     try:
         smoke, local = plan["smoke"], oneshot_spec.store(spec["repo"]).folder / "smoke"
         folder = cache_folder(spec, local)
@@ -165,7 +195,8 @@ def stages(path, run, spec, plan, env, hide, halt) -> str:
         if folder != local:
             parts = [o, *oneshot_slice.merged_parts(spec)]
             contracts = set(oneshot_slice._union(parts, "contract")) - set(oneshot_slice._union(parts, "runner_config"))
-        input_key, stage_keys = keys(specs.tracked_blobs(path, head), smoke, contracts)
+        files = specs.tracked_blobs(path, head)
+        input_key, stage_keys = keys(files, smoke, contracts)
         stamp = cache_revision(o)
         if stamp:
             input_key = digest(input_key, stamp)
@@ -184,11 +215,20 @@ def stages(path, run, spec, plan, env, hide, halt) -> str:
                        (spec["repo"], "smoke.input", head, smoke["input"].get("resources", {}))):
             return why
         before = given
+        comparison = _comparison(o, plan, files, contracts, input_key, env)
         for s, key in zip(smoke["stages"], stage_keys):
-            before, why = _run_smoke_stage(path, run, o, env, hide, halt, s, key, folder, data, before,
-                                           spec["repo"], head)
+            out = folder / s["id"] / key[:16]
+            if (out / DONE).is_file():
+                specs.note(run, f"스모크 {s['id']}: 바뀐 것이 없어 앞선 결과를 다시 쓴다")
+                before = out
+                continue
+            why = step(path, run, o, env, hide, halt, s["id"], s["command"], out,
+                       {"{in}": before, "{data}": data}, s["minutes"],
+                       (spec["repo"], f"smoke.{s['id']}", head, s.get("resources", {})),
+                       comparison=comparison, key=key)
             if why:
                 return why
+            before = out
     except ValueError as exc:
         return masked(str(exc), hide)
     if specs.dirty(path):
@@ -198,7 +238,8 @@ def stages(path, run, spec, plan, env, hide, halt) -> str:
 
 
 def step(path: Path, run, o: dict, env: dict, hide: dict, halt, name: str, command: str, out: Path,
-         places: dict[str, Path], minutes: int, scope=("", "smoke", "", None), *, holder=None) -> str:
+         places: dict[str, Path], minutes: int, scope=("", "smoke", "", None), *, holder=None,
+         comparison="", key="") -> str:
     """One run of `command` into `out`, kept only when it passes; the input is made once and kept likewise. The
     run is profiled under `scope`: (repo, phase, head, effective resources), under its own queue grant when
     `holder` is omitted."""
@@ -208,10 +249,17 @@ def step(path: Path, run, o: dict, env: dict, hide: dict, halt, name: str, comma
     with pause.suspend(scope[0], "runtime_lock"), oneshot_runtime.installing(out, halt=halt):
         if (out / DONE).is_file():
             return ""
-        return _run_step(path, run, o, env, hide, halt, name, command, out, places, minutes, scope, holder)
+        prior = _previous(o, comparison, name) if run is not None and comparison else {}
+        if prior and prior["key"] == key and not halt.is_set():
+            run.smoke_replay = True
+            return f"스모크 실패 — {name}: {prior['cause']} (이전 실패 재사용)"
+        evidence = {"scope": comparison, "key": key, "stage": name,
+                    "previous": prior.get("cause"), "handoff": bool(prior.get("previous"))}
+        return _run_step(path, run, o, env, hide, halt, name, command, out, places, minutes, scope, holder,
+                         evidence=evidence if key and run is not None else None)
 
 
-def _run_step(path, run, o, env, hide, halt, name, command, out, places, minutes, scope, holder):
+def _run_step(path, run, o, env, hide, halt, name, command, out, places, minutes, scope, holder, *, evidence=None):
     shutil.rmtree(out, ignore_errors=True)
     out.mkdir(parents=True)
     repo, phase, head, resources = scope
@@ -233,9 +281,12 @@ def _run_step(path, run, o, env, hide, halt, name, command, out, places, minutes
         code, said, cut = specs.gate(oneshot_build.run_as(command, o, path), path, halt, env=env, timeout=math.inf,
                                      idle=minutes * 60, hide=hide)
         prof.bounded = not (cut or code or halt.is_set())
-    (out / "smoke.log").write_text(said or "", encoding="utf-8")
     if cut or code or halt.is_set():
+        if evidence and not cut and code and code > 0 and not halt.is_set() and (cause := _cause(said or "", hide)):
+            run.smoke_failure = {**evidence, "cause": cause}
+            return f"스모크 실패 — {name}: {cause}"
         return (f"스모크 실패 — {name}: " + (cut or f"명령이 {code} 로 끝났다") +
-                f"\n{(said or '').strip()[-1500:]}")
+                f"\n{errorlog.redact(masked(said or '', hide)).strip()[-1500:]}")
+    (out / "smoke.log").write_text(said or "", encoding="utf-8")
     (out / DONE).write_text("", encoding="utf-8")
     return ""

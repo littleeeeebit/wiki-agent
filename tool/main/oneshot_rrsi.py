@@ -630,6 +630,8 @@ def _improved(history):
     if len(history) < 2:
         return False
     prev, curr = history[-2], history[-1]
+    if curr.get("smoke_failure"):
+        return False
     before, after = prev.get("checks") or {}, curr.get("checks") or {}
     if (bool(after) and before.get("cohort") == after["cohort"] and bool(after["red"])
             and set(after["red"]) < set(before["red"])):
@@ -954,6 +956,8 @@ def _reflection(done):
 
 
 def _progress(previous, item):
+    if item.get("smoke_failure"):
+        return False
     before, after = previous.get("evaluation") or {}, item.get("evaluation") or {}
     if after.get("level", 0) > before.get("level", 0):
         return True
@@ -1027,6 +1031,12 @@ def _record(state, history, index=-1):
 
 def complete(o, run, done, seconds):
     state = o.get("rrsi") or {}
+    smoke = {}
+    if not run.halt.is_set():
+        if getattr(run, "smoke_replay", False):
+            smoke = {"smoke_replay": True}
+        elif failure := getattr(run, "smoke_failure", None):
+            smoke = {"smoke_failure": failure}
     if verified := getattr(run, "verify_head", ""):
         # A quick review and the later server gate belong to one experiment. The gate has no model cost.
         pending = (state.get("history") or [{}])[-1]
@@ -1035,9 +1045,11 @@ def complete(o, run, done, seconds):
                 and (pending.get("scope") == key or pending.get("stage") == "build")):
             return {}
         accepted = bool(getattr(run, "passed", False) and o.get("built_head") == verified and not o.get("review_head"))
-        trial = {**pending, "scope": key, "checks": getattr(run, "checks", {}), "seconds": round(pending["seconds"] + seconds, 1),
+        trial = {**pending, **smoke, "scope": key, "checks": getattr(run, "checks", {}), "seconds": round(pending["seconds"] + seconds, 1),
                  "verdict": "interrupted" if run.halt.is_set() else "accepted" if accepted else "rejected",
                  "evaluation": {"level": int(accepted), "evidence": "gate"}, "gain": int(accepted)}
+        if smoke.get("smoke_replay"):
+            trial.update(verdict="blocked", evaluation=None)
         return {"rrsi": _record({**state, "selected": ""}, [*state["history"][:-1], trial])}
     decision = (o.get("inflight") or {}).get("experiment")
     if not decision:
@@ -1055,6 +1067,10 @@ def complete(o, run, done, seconds):
     result = "accepted" if accepted else "rejected" if why else "pending" if provisional else "blocked"
     if run.halt.is_set():
         result = "interrupted"
+    elif smoke.get("smoke_replay"):
+        result = "blocked"
+    elif smoke.get("smoke_failure"):
+        result = "rejected"
     elif why and (getattr(run, "protocol_only", False) or (
             stage == "build" and head == decision["base"] and not getattr(run, "checks", None)
             and not o.get("last_gate_failure"))):
@@ -1085,7 +1101,7 @@ def complete(o, run, done, seconds):
         "touched_files": list(getattr(run, "touched_files", None) or ()),
         "pruned_repeated": bool(getattr(run, "pruned_repeated", False)),
     }
-    item = {**decision, **_reflection(done), "head": head or "", "ts": time.time(), "verdict": result,
+    item = {**decision, **_reflection(done), **smoke, "head": head or "", "ts": time.time(), "verdict": result,
             **({"pinned_tests": True} if pinned_tests else {}),
             **({"summary": summary} if summary else {}),
             **({"failed_hypotheses": gate_hyps} if gate_hyps else {}),

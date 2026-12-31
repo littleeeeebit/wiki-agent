@@ -1987,15 +1987,23 @@ def _commit_subject(path: Path, rev: str, hide: dict | None = None) -> str:
 
 
 def _retry_counts(was, run, stage, why, now, is_again, is_protocol):
-    should_count = not is_again and (is_protocol or stage != "build" or was.get("turn_head") != now)
-    tracking = stage == "build" and not is_protocol and not run.halt.is_set()
-    shift = (tracking and should_count and not was.get("convergence_shift_used")
+    replay = getattr(run, "smoke_replay", False)
+    failure = getattr(run, "smoke_failure", None)
+    should_count = not replay and not is_again and (is_protocol or stage != "build" or was.get("turn_head") != now)
+    tracking = not replay and stage == "build" and not is_protocol and not run.halt.is_set()
+    shift = (tracking and not failure and should_count and not was.get("convergence_shift_used")
              and rrsi.shift_due(was, pending_gate=True))
     count = (oneshot_escalate.counted({} if shift else was, "attempts", why) if should_count
              else {"attempts": int(was.get("attempts") or 0)})
     if getattr(run, "verify_head", "") and not run.halt.is_set() and not _plan_candidate(was):
         count.update(fix=None, review_head=None)
-    if tracking:
+    if tracking and failure:
+        # A renamed exception or a greener gate does not reset the smoke repair budget.
+        if failure["previous"] and should_count:
+            count["attempts"] = int(was.get("attempts") or 0) + 1
+        count.update(progress.record_outcome(was, kind="build", failed_ids=[f"smoke.{failure['stage']}"],
+                                             head_moved=was.get("turn_head") != now, regressed=bool(failure["previous"])))
+    elif tracking:
         count.update(progress.build_outcome(was, getattr(run, "checks", None), why, now, shift))
     return count
 
@@ -2041,7 +2049,8 @@ def _refuse_and_retry(repo: str, run, spec: dict, stage: str, why, stop: str, no
     if _repair_retry(was, stage) and convergence.exhausted(current):
         convergence.handoff_or_stop(repo, store, current, kind="check", stage=stage, why=why, stop=stop_reason)
         return None
-    if attempts >= MAX_ATTEMPTS:   # protocol refusals stop cleanly; product failures escalate to research
+    smoke = getattr(run, "smoke_failure", None) or {}
+    if attempts >= MAX_ATTEMPTS or smoke.get("handoff"):
         if is_protocol:
             store.stop(stop_reason, f"{why} — 형식·절차 검사에서 반복 거절되어 멈췄다")
         else:
@@ -2050,6 +2059,11 @@ def _refuse_and_retry(repo: str, run, spec: dict, stage: str, why, stop: str, no
     due, more = sent.carried(was, run)   # the refusal this turn was sent, bound now while it holds the tree
     suffix = f" (attempt {attempts + 1} of {MAX_ATTEMPTS})." if not is_again else "."
     repair = _repair_prompt(spec) if stage == "build" else ""
+    if smoke.get("previous"):
+        repair += (f"\nSwitch strategy for smoke stage {smoke['stage']}. Previous cause: {smoke['previous']}\n"
+                   f"Current cause: {smoke['cause']}\nA changed error alone proves neither progress nor a shared bug. "
+                   "Reconsider whether the assumed intermediate signal is necessary for the required result. "
+                   "Change the method while preserving the acceptance criteria.")
     if stage == "build" and triage.pending({**spec, "oneshot": current}):
         repair += triage.instructions(current, required_only=True)
     text = sent.composed(masked(   # as composed: a value can span the words; the machine's section again, as a

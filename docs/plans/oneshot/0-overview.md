@@ -336,4 +336,4 @@ split → frontend design → R2 → frontend build → R3 → pull request`, wi
 | 47 | [Judge the outstanding repair against the reviewed candidate](47-critic-repair.md) | Keep the latest repair visible to the preliminary critic | Implemented |
 | 48 | [Select methods against current evidence](48-method-choice.md) | Ground consequential choices in current evidence | Implemented |
 | 49 | [Separate owner requirements from implementation choices](49-stack-context.md) | Carry explicit revisions into design sheets and worker turns | Implemented |
-| 50 | [Avoid paying twice for the same smoke failure](50-method-decisions.md) | Reuse failed stage evidence across corrective messages | In progress |
+| 50 | [Avoid paying twice for the same smoke failure](50-method-decisions.md) | Reuse failed stage evidence across corrective messages | Implemented |

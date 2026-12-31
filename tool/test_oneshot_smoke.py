@@ -106,6 +106,65 @@ def test_smoke_billing_failure_stops_instead_of_requesting_code_changes(tmp_path
     assert smoke.smoked(tmp_path, None, spec) == failure
 
 
+def test_smoke_repair_across_feedback_and_input_revision(tmp_path, monkeypatch):
+    from main import oneshot_answers as sent, oneshot_build as build, oneshot_rrsi as rrsi
+
+    files = dict(FILES)
+    plan = {"smoke": smoke.declared(PLAN), "inputs": [{"kind": "secret", "env": "TOKEN", "id": "M1"}]}
+    o = {"stage": "build", "smoke_revision": {"ts": 1}, "told": []}
+    spec = {"repo": "budget", "oneshot": o}
+    store = SimpleNamespace(folder=tmp_path, get=lambda: o, put=o.update)
+    calls, prompts = [], []
+
+    def gate(cmd, *args, **kwargs):
+        if cmd.startswith("cut "):
+            return 0, "", ""
+        calls.append(cmd)
+        return 1, f"common runner prefix\n{cause}: private", ""
+
+    monkeypatch.setattr(smoke.oneshot_spec, "store", lambda _: store)
+    monkeypatch.setattr(smoke.product, "folder", lambda _: tmp_path)
+    monkeypatch.setattr(smoke.specs, "tracked_blobs", lambda *_: files)
+    monkeypatch.setattr(smoke.specs, "note", lambda *_: None)
+    monkeypatch.setattr(smoke.specs, "gate", gate)
+    monkeypatch.setattr(build, "head", lambda _: files["worker/ingest.py"])
+    monkeypatch.setattr(build, "run_as", lambda command, *_: command)
+    monkeypatch.setattr(smoke.oneshot_runtime, "shared_env", lambda _: {"ONESHOT_SHARED_RUNTIME": str(tmp_path)})
+    monkeypatch.setattr(smoke.pause, "launched", lambda *a, **kw: contextlib.nullcontext())
+    monkeypatch.setattr(smoke.gpu_queue, "grant_scope", lambda *_: contextlib.nullcontext())
+    monkeypatch.setattr(smoke.gpu_profile, "watch", lambda *a, **kw: contextlib.nullcontext(SimpleNamespace()))
+    monkeypatch.setattr(build, "_repair_prompt", lambda _: "")
+    monkeypatch.setattr(build.triage, "pending", lambda _: False)
+    monkeypatch.setattr(build.oneshot_owner_data, "resources_text", lambda _: "")
+    monkeypatch.setattr(build, "unless_stopped", lambda run, repo, follow: follow())
+    monkeypatch.setattr(build, "send", lambda repo, stage, text: prompts.append(text))
+    monkeypatch.setattr(build, "_stuck_or_fix_merge", lambda *_: prompts.append("handoff"))
+
+    def trial():
+        run = SimpleNamespace(halt=threading.Event(), author_calls=[], trial_summary="edit")
+        o["inflight"] = {"experiment": {"scope": rrsi.scope(o, "build"), "stage": "build",
+                                        "base": "base", "method": "repair"}}
+        why = smoke.stages(tmp_path, run, spec, plan, {"TOKEN": "private"}, {"private": "[hidden]"}, run.halt)
+        build._refuse_and_retry("budget", run, spec, "build", why, "check", build.head(tmp_path), {}, sent)
+        o.update(rrsi.complete(o, run, {}, 1))
+        return o["rrsi"]["history"][-1]
+
+    cause = "ValueError"
+    first = trial()
+    o["told"].append({"text": "correct the implementation"})
+    replay = trial()
+    assert first["scope"] != replay["scope"] and replay["evaluation"] is None and len(calls) == 1
+    assert o["attempts"] == 1 and "private" not in str(first)
+    files["worker/ingest.py"], cause = "a2", "TypeError"
+    trial()
+    assert len(calls) == 2 and all(t in prompts[-1] for t in ("Switch strategy", "ValueError", "TypeError"))
+    files["worker/ingest.py"] = "a3"
+    trial()
+    assert prompts[-1] == "handoff"
+    o.update(smoke_revision={"ts": 2}, attempts=0)
+    assert not trial()["smoke_failure"]["previous"] and len(calls) == 4
+
+
 def test_the_smoke_grant_takes_the_largest_floor_of_the_steps_it_will_run(tmp_path):
     folder = tmp_path / "smoke"
     declared = {"resources": {"ram_gb": 2}, "input": {"resources": {"ram_gb": 5}},
