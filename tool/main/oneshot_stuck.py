@@ -528,6 +528,12 @@ class InheritedPin(BaseModel, extra="forbid"):
     before: str
     after: str
     design_head: str
+    tests_head: str | None = None
+    retire_sha256: str | None = None
+
+    @property
+    def stage(self):
+        return "build" if self.retire_sha256 is not None else "tests"
 
 
 class Shown(BaseModel):
@@ -588,13 +594,23 @@ def shorten(repo: str, body: EditRequest) -> dict:
     return {"proposal": proposal(oneshot_spec.spec_of(repo))}
 
 
+def approval_fields(o):
+    fields = {"told": o["told"]}
+    grant = o["told"][-1].get("inherited_pin") or {}
+    if grant.get("retire_sha256"):
+        fields["contract"] = [*o["contract"], grant["path"]]
+    return fields
+
+
 def _with_inherited_pin(spec, body):
     o = spec["oneshot"]
     s = oneshot_slice.current(spec)
-    if (o.get("stage") != "tests" or o.get("working") or o.get("inflight") or not s or not s.get("worktree")
+    pin = body.inherited_pin
+    if (o.get("stage") != pin.stage or o.get("working") or o.get("inflight") or not s or not s.get("worktree")
+            or (pin.stage == "build" and (not pin.tests_head or pin.tests_head != o.get("tests_head")))
             or oneshot_spec.raw(spec["repo"])["oneshot"].get("active_slice") != s["id"]):
-        raise HTTPException(409, "현재 멈춘 조각의 계약 테스트 단계를 확인하세요.")
-    grant = {**body.inherited_pin.model_dump(), "proposal_ts": body.ts, "target": o["stopped"]["target"],
+        raise HTTPException(409, "현재 멈춘 조각의 단계와 테스트 커밋을 확인하세요.")
+    grant = {**pin.model_dump(exclude_none=True), "proposal_ts": body.ts, "target": o["stopped"]["target"],
              "run": o.get("run"), "slice": s["id"], "base": s.get("slice_base"), "tests_head": o.get("tests_head")}
     told = [*o["told"][:-1], {**o["told"][-1], "inherited_pin": grant}]
     candidate = {**spec, "oneshot": {**o, "told": told}}
@@ -615,9 +631,9 @@ def _resume_inherited_pin(repo, body):
         answer = entry.get("answer") or {}
         value = answer.get("value") or {}
         if (body.mode != "build" or not body.inherited_pin or body.text is not None
-                or stop.get("reason") != "maintenance" or stop.get("kind") != "server" or stop.get("state") != "tests"
+                or stop.get("reason") != "maintenance" or stop.get("kind") != "server" or stop.get("state") != body.inherited_pin.stage
                 or stop.get("handoff_id") != body.handoff_id or action.get("ts") != body.handoff_id
-                or action.get("stage") != "tests" or not action.get("text") or action["text"] != stop.get("detail")
+                or action.get("stage") != body.inherited_pin.stage or not action.get("text") or action["text"] != stop.get("detail")
                 or "inherited_pin" in action or entry.get("ts") != body.ts or body.ts > body.handoff_id
                 or not stop.get("target") or stop["target"] != (entry.get("escalation") or {}).get("target")
                 or answer.get("kind") != "person" or answer.get("proposed") != "spec-update"
@@ -637,7 +653,7 @@ def apply(repo: str, body: Shown) -> dict:
         spec = oneshot_spec.spec_of(repo)
         shown = _shown(spec, body.ts)
         if body.inherited_pin and (shown.get("scope") != "maintenance" or shown.get("kind") != "server"):
-            raise HTTPException(409, "멈춘 계약 테스트 단계의 서버 유지보수 제안만 승인할 수 있습니다.")
+            raise HTTPException(409, "멈춘 단계의 서버 유지보수 제안만 승인할 수 있습니다.")
         if shown.get("scope") == "timing" and body.text is None:
             raise HTTPException(409, "고정된 검사와 에피소드를 확인하고 표시된 제안을 승인하세요")
         text = (shown["text"] if body.text is None else body.text).strip()
@@ -661,7 +677,7 @@ def apply(repo: str, body: Shown) -> dict:
             if body.inherited_pin:
                 candidate = _with_inherited_pin(candidate, body)
             if body.mode == "maintenance":
-                approval = {k: candidate["oneshot"][k] for k in ("stopped", "told")}
+                approval = {"stopped": candidate["oneshot"]["stopped"], **approval_fields(candidate["oneshot"])}
                 return oneshot_spec.view(oneshot_spec.saved(repo, oneshot=approval))
         else:
             if text != shown["text"]:

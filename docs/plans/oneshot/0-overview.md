@@ -339,3 +339,4 @@ split → frontend design → R2 → frontend build → R3 → pull request`, wi
 | 50 | [Avoid paying twice for the same smoke failure](50-method-decisions.md) | Reuse failed stage evidence across corrective messages | Implemented |
 | 51 | [Use published evidence for technology selection](51-published-evidence.md) | Keep comparisons out of local product acceptance | Implemented |
 | 52 | [Carry an explicit inherited test correction through the tests gate](52-inherited-pin-approval.md) | Bind a reviewed correction to exact content and retain the new pin | Implemented |
+| 53 | [Retire an explicitly approved inherited model dependency](53-retire-model.md) | Preserve every remaining dependency and pin | Implemented |

@@ -1736,6 +1736,52 @@ def test_owner_approves_one_inherited_blob_through_tests(sliced, monkeypatch):  
         assert git(tree, "status", "--porcelain") == "?? notes.txt"
 
 
+def test_retire_only_one_inherited_model_without_moving_tests(sliced, monkeypatch):  # noqa: F811
+    from fastapi import HTTPException
+    from test_oneshot_proposal_arbiter import manifest
+
+    tree, name = sliced.tree, "setup-manifest.json"
+    retired, kept = (json.loads(manifest(digest))["oneshot"][0] for digest in ("a" * 64, "b" * 64))
+    write(tree, name, json.dumps({"version": 1, "oneshot": [retired, kept]}))
+    base = commit(tree, "Initial dependencies")
+    write(tree, "docs/design/backend.md", "Retire one model\n")
+    design = commit(tree, "Revise the design")
+    write(tree, "test_s2.py", "def test_second(): assert app()\n")
+    tests = commit(tree, "Pin second suite")
+    cases = [["tests", "test_second", "test_s2.py"]]
+    save_slice(REPO, "S1", status="merged", stage="merged", contract=[name], merge={"commit": base})
+    save_slice(REPO, "S2", status="active", stage="build", worktree=str(tree), branch=oneshot.BRANCH,
+               slice_base=base, base=base, stopped={"reason": "block"}, working=None, tests_head=tests,
+               contract=["test_s2.py"], cases=cases, gate="pytest")
+    proposal = {"ts": 1000, "escalation": {"target": name},
+                "answer": {"kind": "person", "proposed": "spec-update",
+                           "value": {"scope": "maintenance", "kind": "server", "reason": "Update dependency pin"}}}
+    oneshot_spec.saved(REPO, oneshot={"design_head": design, "active_slice": "S2"}, escalations=[proposal])
+    sent = []
+    monkeypatch.setattr(build, "send", lambda repo, stage, text: sent.append((oneshot_slice.lane(), stage)))
+
+    def approve(row):
+        write(tree, name, json.dumps({"version": 1, "oneshot": [row]}))
+        pin = {"candidate": commit(tree, "Remove model"), "path": name, "design_head": design, "tests_head": tests,
+               "before": git(tree, "rev-parse", f"{base}:{name}"), "after": git(tree, "rev-parse", f"HEAD:{name}"),
+               "retire_sha256": retired["model"]["sha256"]}
+        oneshot_stuck.apply(REPO, oneshot_stuck.Shown(ts=1000, mode="build", inherited_pin=pin))
+
+    with pytest.raises(HTTPException, match="나머지 의존성"):
+        approve({**kept, "model": {**kept["model"], "bytes": 7}})
+    assert not sent and not o().get("told")
+    approve(kept)
+    assert sent == [("S2", "build")] and active()["tests_head"] == tests and active()["cases"] == cases
+    with oneshot_slice.at("S2"):
+        current = oneshot_spec.spec_of(REPO)
+        assert build.fix_turn(tree, Turn(), current, "build", "") is None
+        assert build.pinned(tree, current["oneshot"]) == ""
+        write(tree, name, manifest("c" * 64))
+        assert name in build.pinned(tree, current["oneshot"])
+    pins = oneshot_slice._pins([o()["slices"][0], {**active(), "merge": {"commit": "merged", "at": 2}}])
+    assert [p["commit"] for p in pins if name in p["contract"]] == ["merged"]
+
+
 def test_shared_runner_config_edit_during_tests_does_not_trigger_cross_slice_fix(project):
     ns = project
     tree, _, _ = prepare(ns)

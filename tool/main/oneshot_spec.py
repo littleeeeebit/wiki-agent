@@ -1549,7 +1549,7 @@ def resume_run(repo: str, body: Resume | None, spec: dict, *, expected: dict | N
         if fixtures := oneshot_stuck.approved_fixture_transition(spec):
             from . import oneshot_tell
             return oneshot_tell.take(repo, fixtures, contract=True, fixtures_only=True)
-        fields = {"told": o["told"]} if expected is not None else {}
+        fields = oneshot_stuck.approval_fields(o) if expected is not None else {}
         if not automatic:
             fields.update(oneshot_convergence.restart(o))
         if approved := oneshot_stuck.approved_plan_commit(spec):

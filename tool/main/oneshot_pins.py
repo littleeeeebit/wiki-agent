@@ -17,6 +17,43 @@ from common import errorlog
 from . import oneshot_slice, refactor_run, specs
 from .oneshot_profile import turn_stage
 
+MANIFEST = "setup-manifest.json"
+
+
+def retirement(o):
+    s = oneshot_slice.current({"oneshot": o})
+    if MANIFEST in (s.get("contract") or []):
+        for action in reversed(o.get("told") or []):
+            pin = action.get("inherited_pin") or {}
+            if (pin.get("retire_sha256") and pin.get("path") == MANIFEST and pin.get("slice") == s["id"]
+                    and pin.get("run") == o.get("run") and pin.get("tests_head") == s.get("tests_head")):
+                return pin
+    return None
+
+
+def exact_file(path, pin):
+    from .oneshot_chapter_engine import safe_file
+    name = pin["path"]
+    if not safe_file(path, name):
+        return False
+    for args, expected in (
+        (["ls-tree", "-z", "HEAD"], f"{pin['mode']} blob {pin['after']}\t{name}\0"),
+        (["hash-object"], pin["after"]), (["status", "--porcelain"], ""),
+    ):
+        done = specs.sh(["git", "--literal-pathspecs", *args, "--", name], path)
+        if done.returncode or done.stdout.rstrip("\r\n") != expected:
+            return False
+    return True
+
+
+def retirement_problem(path, o, pin):
+    s = oneshot_slice.current({"oneshot": o})
+    if (pin["base"] != s.get("slice_base") or pin["design_head"] != o.get("design_head")
+            or specs.sh(["git", "merge-base", "--is-ancestor", pin["candidate"], "HEAD"], path).returncode
+            or not exact_file(path, pin)):
+        return f"승인한 모델 제거의 기준 또는 파일이 달라졌습니다 — {MANIFEST}"
+    return ""
+
 
 def _norm_path(p: str) -> str:
     return str(p or "").replace("\\", "/").lstrip("./")
@@ -144,6 +181,11 @@ def differences(path: Path, o: dict):
     if done.returncode:
         yield "", "", "", _ancestry_error(base, path, cmd, done)
         return
+    if pin := retirement(o):
+        if why := retirement_problem(path, o, pin):
+            yield MANIFEST, pin["after"], "", why
+            return
+        names.remove(MANIFEST)
     # Compare in one batch on the usual clean turn; use individual reads for errors and long Windows commands.
     before_ids, after_ids = [], []
     if names and sum(len(base) + len(n) + 5 for n in names) < 12000:

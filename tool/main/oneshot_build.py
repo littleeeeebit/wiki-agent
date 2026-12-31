@@ -2222,6 +2222,8 @@ def pin_digests(path, o):
     result = {}
     if not (base := o.get("tests_head")):
         return result
+    if pin := oneshot_pins.retirement(o):
+        base = pin["candidate"]
     old = specs.sh(["git", "show", f"{base}:setup-manifest.json"], path)
     if old.returncode:
         return result
@@ -3532,9 +3534,36 @@ def _pin_edit_reason(s, edits):
             "계약 자체의 수정이 필요하면 승인된 계약 수정 절차를 사용하세요.")
 
 
+def _retire_model(path, spec, grant):
+    from . import refactor_run
+    from .oneshot_evidence_files import committed, strict
+
+    name = oneshot_pins.MANIFEST
+    before = committed(path, grant["base"], name)
+    after = committed(path, grant["candidate"], name)
+    if not before or not after:
+        raise ProtocolRefusal("의존성 목록의 변경 전후를 확인할 수 없습니다.")
+    value = strict(before.decode("utf-8"))
+    rows = value.get("oneshot") if isinstance(value, dict) else None
+    if not isinstance(rows, list) or not refactor_run.equivalent(name, before, json.dumps(value).encode()):
+        raise ProtocolRefusal("기존 의존성 목록을 확인하세요.")
+    removed = []
+    for row in rows:
+        oneshot_runtime.dependency(row, set(), set())
+        if "model" in row and oneshot_runtime.model_parts(row["model"])[-1] == grant["retire_sha256"]:
+            removed.append(row)
+    if len(removed) != 1:
+        raise ProtocolRefusal("제거할 모델의 SHA-256이 기존 목록의 한 항목과 일치해야 합니다.")
+    rows.remove(removed[0])
+    if not refactor_run.equivalent(name, json.dumps(value).encode(), after):
+        raise ProtocolRefusal("승인한 모델 하나만 제거하고 나머지 의존성과 설정은 유지하세요.")
+    owners = oneshot_fix.contract_owners(spec)
+    if any(p in owners and p != name for p in _real_changed(path, grant["base"])):
+        raise ProtocolRefusal("다른 조각의 고정 파일 변경은 함께 승인할 수 없습니다.")
+
+
 def approved_inherited_pin(path, spec, *, applying=False):
-    """Only the owner's latest action can carry a correction across the tests turn."""
-    from .oneshot_chapter_engine import safe_file
+    """Only the owner's explicit action can authorize an exact inherited correction."""
 
     o, s = spec["oneshot"], oneshot_slice.current(spec)
     grant = (o.get("told") or [{}])[-1].get("inherited_pin")
@@ -3543,9 +3572,11 @@ def approved_inherited_pin(path, spec, *, applying=False):
     entry = (spec.get("escalations") or [{}])[-1]
     target = (entry.get("escalation") or {}).get("target") or ""
     base, design = s.get("slice_base"), o.get("design_head")
-    if (not o.get("run") or grant["run"] != o["run"] or o.get("stage") != "tests"
+    model = "retire_sha256" in grant
+    stage = "build" if model else "tests"
+    if (not o.get("run") or grant["run"] != o["run"] or o.get("stage") != stage
             or not s or grant["slice"] != s["id"] or oneshot_slice.lane() != s["id"]
-            or s.get("stage") != "tests" or s.get("resume_slice") or s.get("revision") or s.get("paused")
+            or s.get("stage") != stage or s.get("resume_slice") or s.get("revision") or s.get("paused")
             or grant["base"] != base or grant["design_head"] != design or grant["tests_head"] != o.get("tests_head")
             or grant["path"] in (s.get("contract") or [])
             or grant["proposal_ts"] != entry.get("ts") or grant["target"] != target):
@@ -3555,33 +3586,43 @@ def approved_inherited_pin(path, spec, *, applying=False):
     name, candidate = grant["path"], grant["candidate"]
     before, after = grant["before"], grant["after"]
     file, _, test = target.partition("::")
-    if (file != name or not test.strip() or "::" in test or not oneshot_fix._is_test_path(name)
+    if model:
+        if target != oneshot_pins.MANIFEST or name != target or not re.fullmatch("[0-9a-f]{64}", grant["retire_sha256"]):
+            raise ProtocolRefusal("모델 제거 대상과 SHA-256을 확인하세요.")
+    elif file != name or not test.strip() or "::" in test or not oneshot_fix._is_test_path(name):
+        raise ProtocolRefusal("제안에 명시된 이전 조각 테스트만 승인할 수 있습니다.")
+    from .oneshot_chapter_engine import relative
+    if (not s.get("worktree") or path != Path(s["worktree"]) or not relative(name)
             or oneshot_slice.is_build_config(name) or name not in oneshot_fix.contract_owners(spec)
-            or not s.get("worktree") or path != Path(s["worktree"]) or not safe_file(path, name)
             or not all(re.fullmatch(r"[0-9a-f]{40}(?:[0-9a-f]{24})?", value or "")
                        for value in (base, design, candidate, before, after))
             or base == design or before == after):
-        raise ProtocolRefusal("제안의 이전 조각 테스트 파일과 전체 Git 식별자를 확인하세요.")
+        raise ProtocolRefusal("제안의 이전 조각 파일과 전체 Git 식별자를 확인하세요.")
 
     def git(*args):
         return oneshot_fix.git(specs.sh, path, "--literal-pathspecs", *args)
 
     if applying:
         if candidate != head(path):
-            raise ProtocolRefusal("승인할 테스트 커밋이 현재 HEAD와 다릅니다.")
+            raise ProtocolRefusal("승인할 커밋이 현재 HEAD와 다릅니다.")
         git("merge-base", "--is-ancestor", base, design)
         git("merge-base", "--is-ancestor", design, candidate)
         original = git("ls-tree", "-z", base, "--", name)
         mode = original.partition(" ")[0]
         if mode not in ("100644", "100755") or original != f"{mode} blob {before}\t{name}\0":
-            raise ProtocolRefusal("조각 기반 커밋의 테스트 파일이 승인 요청과 다릅니다.")
+            raise ProtocolRefusal("조각 기반 커밋의 파일이 승인 요청과 다릅니다.")
         grant["mode"] = mode
-        git("grep", "-q", "-F", "-e", test, base, "--", name)
+        if model:
+            if not re.fullmatch(r"[0-9a-f]{40}(?:[0-9a-f]{24})?", grant["tests_head"]):
+                raise ProtocolRefusal("고정된 테스트 커밋 전체를 확인하세요.")
+            git("merge-base", "--is-ancestor", grant["tests_head"], candidate)
+            _retire_model(path, spec, grant)
+        else:
+            git("grep", "-q", "-F", "-e", test, base, "--", name)
     else:
         git("merge-base", "--is-ancestor", candidate, "HEAD")
-    if (git("ls-tree", "-z", "HEAD", "--", name) != f"{grant['mode']} blob {after}\t{name}\0"
-            or git("hash-object", "--", name) != after or git("status", "--porcelain", "--", name)):
-        raise ProtocolRefusal(f"승인한 테스트와 커밋 또는 작업 파일이 다릅니다 — {name}")
+    if not oneshot_pins.exact_file(path, grant):
+        raise ProtocolRefusal(f"승인한 내용과 커밋 또는 작업 파일이 다릅니다 — {name}")
     return name
 
 
@@ -3608,6 +3649,9 @@ def fix_turn(path, run, spec, stage, final):
         check_scope(path, spec, paths)
         return None
     paths = _real_changed(path, s["slice_base"])
+    if pin := oneshot_pins.retirement(spec["oneshot"]):
+        if why := oneshot_pins.retirement_problem(path, spec["oneshot"], pin):
+            raise ProtocolRefusal(why)
     approved = approved_inherited_pin(path, spec) if stage == "tests" else ""
     if approved:
         run.inherited_pin = approved
@@ -4356,7 +4400,7 @@ def _gate(repo: str, spec: dict, s: dict, tree: Path) -> str:
         return why
     n, head = (s.get("pr") or {}).get("number"), s.get("head") or ""
     already_landed = _is_already_landed(s, tree)
-    if s.get("revision"):
+    if s.get("revision") or oneshot_pins.retirement(spec["oneshot"]):
         if why := pinned(tree, spec["oneshot"]):
             return why
     elif s.get("resume_slice"):
