@@ -1289,14 +1289,27 @@ def resume_mask(spec):
     return oneshot_needs.hidden(spec, oneshot_needs.secrets(spec))
 
 
-def _continued(spec, stage, handoff, text):
-    header = progress.continuation_header(spec.get("worktree"), spec, spec["oneshot"], stage, handoff, resume_mask(spec))
+def _continued(spec, stage, handoff, text, prior_gate_failure):
+    if stage == "pr":   # Publication resumes the README task, with no changes to the approved build.
+        return text
+    header = progress.continuation_header(spec.get("worktree"), spec, spec["oneshot"], stage, handoff,
+                                          resume_mask(spec), prior_gate_failure=prior_gate_failure)
     if not header:
         return text
     combined = type(text)(header + "\n\n" + text)
     if hasattr(text, "__dict__"):
         combined.__dict__.update(vars(text))
     return combined
+
+
+def _resume_fields(o, prior_gate_failure):
+    clear: dict = {"attempts": 0, "owner_watch": None}
+    # A credential or service fix can unblock this HEAD without any edits.
+    if o.get("fix") != "full_gate" or not (prior_gate_failure or {}).get("detail"):
+        clear["last_gate_failure"] = None
+    if (o.get("safety_mitigation") or {}).get("status") == "exhausted":
+        clear["safety_mitigation"] = None
+    return clear
 
 
 def resume(repo: str, *, maintenance: str = "", automatic: bool = False, handoff=None) -> None:
@@ -1307,12 +1320,9 @@ def resume(repo: str, *, maintenance: str = "", automatic: bool = False, handoff
     if turn_stage(oneshot_spec.spec_of(repo)["oneshot"]) in ("build-front", "pr") and not screen_sync(repo):
         return
     o_now = oneshot_spec.spec_of(repo)["oneshot"]
-    clear: dict = {"attempts": 0, "owner_watch": None}
-    if maintenance:
-        clear["last_gate_failure"] = None
-    if (o_now.get("safety_mitigation") or {}).get("status") == "exhausted":
-        clear["safety_mitigation"] = None
-    spec = oneshot_spec.spec_of(repo) if automatic else oneshot_spec.saved(repo, oneshot=clear)
+    prior_gate_failure = o_now.get("last_gate_failure")
+    spec = (oneshot_spec.spec_of(repo) if automatic else
+            oneshot_spec.saved(repo, oneshot=_resume_fields(o_now, prior_gate_failure)))
     if spec.get("worktree") and Path(spec["worktree"]).is_dir():
         spec = _reconcile_slice_base(repo, Path(spec["worktree"]), spec)
     stage = turn_stage(spec["oneshot"])
@@ -1332,7 +1342,7 @@ def resume(repo: str, *, maintenance: str = "", automatic: bool = False, handoff
         text = ("The server restarted. Continue from the current worktree and previous results. Check "
                 "partial edits and external effects before acting. Never repeat a completed effect.\n\n" + text)
     elif not maintenance:
-        text = _continued(spec, stage, handoff, text)
+        text = _continued(spec, stage, handoff, text, prior_gate_failure)
     send(repo, stage, text)
 
 

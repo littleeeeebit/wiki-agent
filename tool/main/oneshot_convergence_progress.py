@@ -185,11 +185,11 @@ def _checkout(path, base):
     return head, count, [line[3:] for line in status.split("\0") if line]
 
 
-def continuation_header(path, spec, o, stage, handoff=None, hide=None) -> str:
+def continuation_header(path, spec, o, stage, handoff=None, hide=None, *, prior_gate_failure=None) -> str:
     """Read the live checkout. The stopped record may predate manual edits or commits."""
     base = o.get("slice_base") or o.get("base") or spec.get("base") or o.get("tests_head") or o.get("design_head")
     head, count, dirty = _checkout(path, base)
-    gate = o.get("last_gate_failure") or {}
+    gate = prior_gate_failure or o.get("last_gate_failure") or {}
     if not (handoff or gate or dirty or (count and count != "0")):
         return ""
     noun = "commit" if count == "1" else "commits"

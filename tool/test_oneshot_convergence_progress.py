@@ -295,6 +295,26 @@ def test_manual_resume_preserves_last_gate_failure_and_prepends_grounded_continu
     assert progress.clear_progress().items() <= o().items() and o()["convergence_research_runs"] == 0
     forget.assert_not_called()
 
+    _check_same_head_retry(world, monkeypatch, head, stop, send)
+
+
+def _check_same_head_retry(tree, monkeypatch, head, stop, send):
+    # An external fix can unblock a normal gate on the exact same checkout.
+    store = records.store("budget")
+    store.put(fix=None, working=None, stopped=stop, turn_head=head)
+    records.resume("budget")
+    assert send.call_count == 2 and o()["last_gate_failure"] is None
+    resumed = send.call_args.args[2]
+    header = resumed.split("\n\n", 1)[0]
+    assert "test_export" in header and "check failed: [N1]" in header and len(header) <= 800
+    assert "local-private" not in resumed and "fake-credential" not in resumed and o()["told"] == []
+    check = Mock(return_value={"ok": True, "head": head})
+    monkeypatch.setattr(build, "_judge_full", check)
+    monkeypatch.setattr(build, "build_gate_env", lambda *_: {})
+    verdict, _, _, reason = build._run_build_gate(tree, Mock(), spec(), "pytest", {"inputs": []}, "")
+    assert verdict["ok"] and not reason
+    check.assert_called_once()
+
 
 def test_manual_resume_keeps_clean_initial_prompt_on_fresh_tree_and_resets_progress_counters(world, monkeypatch):  # noqa: F811
     state = _exhausted(stopped={"reason": "convergence"}, convergence_research_runs=2, no_commit_stalls=3)
