@@ -336,19 +336,44 @@ def ask(store: Store, role: str, system: str, text: str, where: Path | None = No
 
 STAGE_PROMPTS = ("spec", "design", "tests", "build", "review", "split", "frontend", "build-front")
 TARGET_SECTION = re.compile(r"^<!-- for: (.+?) -->\n", re.M)
-METHOD_CHOICE = (
-    "For material choices, including inherited dependencies and fallbacks, identify the user's decision, "
-    "inputs available in use and explicit constraints. Preserve those constraints. Never turn guesses or "
-    "incidental signals into requirements. Drop obsolete methods. Choose a competitive supported approach "
-    "for those inputs and weigh a credible current alternative against "
-    "the actual failure, quality, latency, cost and deployment limits as relevant. Use available evidence, "
-    "check only material unknowns and label assumptions. Category, age, brand, renaming or size proves nothing. "
-    "If the same failure recurs, revisit the premise using existing evidence before patching. Change methods "
-    "within scope or request a design change for binding constraints. Never pile preprocessing, exceptions "
-    "or fallbacks onto a failed premise. Judge real behavior and concrete risks. No extra reports, redundant "
-    "validation, validating the checks themselves, reward hacking, proxy passes, canned answers, cherry-picking, silent degradation, "
-    "weakened checks or fabricated comparisons."
+BUILD_METHOD = (
+    "Use the design rationale for the required outcome. Never demand an extra user input to supply a missing "
+    "proxy. If real inputs disprove the premise, replace the method within scope before patching again. "
+    "Route binding conflicts through design change. No oververification or reward hacking. "
+    "Reuse valid evidence and never weaken the required outcome or substitute a proxy."
 )
+METHOD_GUIDANCE = {
+    "tests": "Check each assigned requirement's observable result and explicit method constraints. Allow "
+             "valid inputs without an incidental signal and reject a correct signal with a wrong outcome.",
+    "frontend": "Map each requirement to the user's available inputs and visible outcome. Reuse existing "
+                "state before adding a field. Never require a proxy the owner did not request.",
+    "build": BUILD_METHOD,
+    "build-front": BUILD_METHOD,
+    "review": "For a missing outcome or contradicted design assumption, cite the requirement and a concrete "
+              "input showing expected versus actual behavior. A preferred alternative alone is no defect.",
+}
+
+
+def method_choice(stage: str) -> str:
+    if stage not in ("spec", "design"):
+        return METHOD_GUIDANCE.get(stage, "")
+    field = "stack.why" if stage == "spec" else "assumptions.why/rejected"
+    return (
+        f"As of {time.strftime('%Y-%m-%d')}, for choices materially affecting quality, latency, cost, privacy "
+        "or deployment (including tooling, tests and orchestration), start from requirement IDs, real inputs "
+        "and observable outcomes. Can you skip an intermediate decision or reuse state? If success is possible "
+        "without a signal or failure despite it, never require it unless the owner does. "
+        "Compare a leading available alternative and the incumbent on the same inputs and deployment. "
+        "Use dated or versioned official sources for support and compatibility, local observations for quality "
+        "and speed. Reuse evidence. Look up only decision-changing unknowns when possible, otherwise flag them. "
+        "Memory, brand, release year and installation prove neither currency nor performance. "
+        "Exclude unsupported or unrunnable candidates and violations of hard limits or data transfer rules. "
+        "Prefer a current method that distinguishes the failing cases. Retain older methods only for concrete "
+        "advantages. Break ties by lower latency, cost and dependencies. Route fixed conflicts through design change. "
+        f"Briefly record decisive evidence and what would reverse the choice in {field}. "
+        "No oververification or reward hacking. No extra report, checking the checks, "
+        "cherry-picking, invented measurements, cosmetic fixes, weakened criteria or answer injection."
+    )
 
 
 def prompt(name: str, kind: str = "webapp") -> str:
@@ -378,8 +403,8 @@ def prompt(name: str, kind: str = "webapp") -> str:
                           if targets == "all" or kind in targets.split())
     if "<!-- dev-ui -->" in text:
         text = text.replace("<!-- dev-ui -->\n", (folder / "dev-ui.md").read_text(encoding="utf-8"))
-    if name in ("spec", "design", "build", "review"):
-        text += "\n\n" + METHOD_CHOICE
+    if guidance := method_choice(name):
+        text += "\n\n" + guidance
     return text
 
 

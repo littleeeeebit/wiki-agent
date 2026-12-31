@@ -22,7 +22,7 @@ from test_oneshot_spec import DESIGN, GLOSSARY, REQS, fenced, world  # noqa: F40
 def test_method_choice_on_rewrite_and_short_repair():
     design = oneshot_tell.rewrite_system(["android", "desktop"], {"stage": "build"})
     repair = oneshot_build.scoped_turn("build", {}, "Same failure on real inputs.")
-    assert design.count(oneshot.METHOD_CHOICE) == repair.count(oneshot.METHOD_CHOICE) == 1
+    assert design.count("assumptions.why/rejected") == repair.count(oneshot.BUILD_METHOD) == 1
     assert "oneshot-removed" in design and repair.endswith("Same failure on real inputs.")
 
 

@@ -682,7 +682,9 @@ def opening(spec: dict, title: str, mark) -> list[str]:
     lines = [f"# {title} — {spec['repo']}", "", f"> {o['sentence']}", "", o["intent"]["restated"], ""]
     stack = {s["part"]: s for s in o.get("stack") or []}
     if stack:   # read-only here: S2 settled it, and another stack means a new run
-        lines += ["## 스택", "", "요구 대화에서 고른 것이다. 바꾸려면 새 실행을 시작한다.", "",
+        lines += ["## 스택", "", "처음 고른 스택의 읽기 전용 기록이다. 주인이 명시한 변경이 현재 요구사항에 반영된 경우에만 "
+                  "충돌하는 구현 세부사항을 대체한다. 나머지 제약은 유지한다. 남은 충돌은 설계 변경 절차로 해결하고 "
+                  "스택을 바꾸려면 새 실행을 시작한다.", "",
                   "| 부분 | 고른 것 | 이유 |", "| --- | --- | --- |"]
         lines += [f"| {part_name(p)} | {_cell(s['choice'])} | {_cell(s['why'])} |" for p, s in stack.items()]
         lines.append("")
@@ -751,7 +753,7 @@ def sheet(spec: dict) -> str:
     stack = {s["part"]: s for s in o.get("stack") or []}
     keys = [f"{e['name']}.{f['name']}" for e in design["entities"] for f in e["fields"] if f["key"]]
     lines += ["", "## 나중에 되돌리기 어려운 것", "",
-              f"- 저장 키: {', '.join(f'`{k}`' for k in keys) or '없음'} (저장소: {_cell(stack['data_store']['choice']) if 'data_store' in stack else '정하지 않음'})",
+              f"- 저장 키: {', '.join(f'`{k}`' for k in keys) or '없음'} (초기 저장소: {_cell(stack['data_store']['choice']) if 'data_store' in stack else '정하지 않음'})",
               f"- 로그인: `{profile.get('auth')}`"]
     if profile.get("visibility") == "public":
         lines.append("- 공개 저장소다: 코드와 설계 문서가 모두에게 보인다")

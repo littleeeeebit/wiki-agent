@@ -6,6 +6,6 @@ Give the existing critic the candidate's metric IDs and declared calls from the 
 
 Make blocked-turn guidance distinguish actionable source findings from report errors without changing budgets or retry routing. Keep real checks and frozen assertions intact. No project literals, fabricated evidence, hidden failures, or added approvals.
 
-## 과검증 금지
+## No oververification or reward hacking
 
 No new probes, plan reads, model calls, review stages or retries. Extend one existing offline critic case to show that the payload includes an unchanged binding. Run that case once and stop on green. Do not test prose or rerun passed gates.

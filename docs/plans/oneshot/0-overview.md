@@ -334,5 +334,6 @@ split → frontend design → R2 → frontend build → R3 → pull request`, wi
 | 45 | [Accept a smoke input before the build needs it](45-build-inputs.md) | Let a stopped build receive its declared inputs | Implemented |
 | 46 | [Keep repair instructions consistent on retry](46-repair-retry.md) | Preserve mandatory diagnosis instructions during a repair | Implemented |
 | 47 | [Judge the outstanding repair against the reviewed candidate](47-critic-repair.md) | Keep the latest repair visible to the preliminary critic | Implemented |
-| 48 | [Choose methods by outcomes and revisit failed assumptions](48-method-choice.md) | Keep method selection grounded in real inputs across design and repair | Implemented |
-| 49 | [Keep original choices in context](49-stack-context.md) | Carry explicit owner revisions into design sheets and worker turns | Planned |
+| 48 | [Select methods against current evidence](48-method-choice.md) | Ground consequential choices in current evidence | Implemented |
+| 49 | [Separate owner requirements from implementation choices](49-stack-context.md) | Carry explicit revisions into design sheets and worker turns | Implemented |
+| 50 | [Avoid paying twice for the same smoke failure](50-method-decisions.md) | Reuse failed stage evidence across corrective messages | In progress |

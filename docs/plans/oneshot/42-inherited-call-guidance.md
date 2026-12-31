@@ -8,7 +8,7 @@ For a plan escalation that specifically asks for an already permitted metric.cal
 
 Keep the validator, required calls, pin protection, budgets and gates intact. No project-specific identifiers, product edits, state edits, manufactured success or new model calls.
 
-## 과검증 금지
+## No oververification or reward hacking
 
 Reuse existing evidence at the decision point. Do not add a gate, retry, reviewer, or probe to reconfirm the same fact. No verification of verification. Preserve required live measurements and independent product criteria.
 

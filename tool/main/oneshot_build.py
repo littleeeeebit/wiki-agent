@@ -527,8 +527,8 @@ def scoped_turn(stage: str, o: dict, text: str, spec: dict | None = None, *,
                 f"verification {slice_obj.get('verify')}. Keep earlier contracts as regression tests. "
                 "Do not implement later slices from the full design.\n\n" + text)
     # A gate retry may start a fresh chat with only the refusal.
-    if stage == "build" and oneshot.METHOD_CHOICE not in text:
-        text = oneshot.METHOD_CHOICE + "\n\n" + text
+    if (guidance := oneshot.METHOD_GUIDANCE.get(stage)) and guidance not in text:
+        text = guidance + "\n\n" + text
     if stage == "build-front" and SCREEN_SCOPE not in text:
         text = SCREEN_SCOPE + (MOCK_SCOPE if (o.get("front") or {}).get("ui_improve") else "") + text
     if stage == "pr" and spec and not spec.get("writing") and oneshot_spec.PIPELINE:

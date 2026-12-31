@@ -466,8 +466,28 @@ def test_later_turns_are_told_the_stack_and_the_r1_sheet_shows_it_read_only(worl
     told = json.loads(oneshot_profile.environment(o()))
     assert told["stack"]["backend"] == "FastAPI (Python, uv)" and "backend" not in {k for k in told if k != "stack"}
     shown = sheet.sheet(specs.load("budget", oneshot.BRANCH))
-    assert "## 스택" in shown and "| 데이터 저장 | SQLite |" in shown and "(저장소: SQLite)" in shown
+    assert "## 스택" in shown and "| 데이터 저장 | SQLite |" in shown and "(초기 저장소: SQLite)" in shown
     assert shown.index("## 스택") < shown.index("## 에이전트가 정한 가정")
+
+
+def test_initial_choice_alongside_revised_requirement_and_short_ui_repair():
+    from datetime import date
+
+    from main import oneshot_build, oneshot_ui_text
+
+    run = dict(profile=PROFILE, sentence="지출 기록", intent={"restated": "지출 기록"}, design=sheet.parsed(DESIGN),
+               stack=[dict(STACK[0], choice="기존 도구, 입력 순으로 정렬")], front={"ui_improve": True})
+    revised = dict(REQS[1], text="금액 순으로 정렬한다")
+    spec = dict(repo="budget", oneshot=run, requirements=[REQS[0], revised])
+    shown, worker = sheet.sheet(spec), oneshot_spec.design_text(spec)
+    design = oneshot_tell.rewrite_system(["webapp"], {"stage": "build"})
+    assert date.today().isoformat() in design and "assumptions.why/rejected" in design
+    assert "읽기 전용" in shown and "read-only initial selection" in worker
+    for text in (shown, worker):
+        assert "입력 순으로 정렬" in text and revised["text"] in text
+    repair = oneshot_build.scoped_turn("build-front", run, "Repair sorting.")
+    assert repair.startswith(oneshot_ui_text.SCREEN_SCOPE + oneshot_ui_text.MOCK_SCOPE)
+    assert repair.count(oneshot.BUILD_METHOD) == 1 and repair.endswith("Repair sorting.")
 
 
 def test_a_later_explicit_exclusion_only_retires_the_excluded_owner_term(world):
