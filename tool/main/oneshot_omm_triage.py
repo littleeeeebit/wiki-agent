@@ -24,10 +24,12 @@ List every committed changed path since the repair anchor (excluding hook/ignore
 Use one fenced oneshot-diagnosis JSON block before done-report when required.
 {"root_cause":"node-id","checked_upstream":[{"node":"node-id","evidence":"relative path and observation",
 "verdict":"ok or fault"}],"why":"Korean explanation of the boundary","owns_touched":["relative file"],"ambiguous":false}
-Cite an actual retained intermediate file or log by relative path for every check. Check dependencies first.
-Use final-verify only after every upstream node in the affected episodes passes. If evidence cannot separate candidates,
-set ambiguous true, list both checked nodes and their evidence, leave the tree unchanged and
-ask the owner using a choices block with their IDs instead of committing a guess.
+Reuse retained observations in dependency order. Cite the exact supplied relative path from files for each
+intermediate artifact or log. Never substitute another host folder or claim an older observation as a current pass.
+Use final-verify only after every upstream node in the affected episodes passes.
+Choose between implementation tactics within one node yourself and finish the repair in scope.
+Only when evidence cannot distinguish two different causal nodes, set ambiguous true, list both checked nodes
+and their evidence, leave the tree unchanged and ask the owner via choices with both IDs. Omit done-report then.
 """
 
 
@@ -176,8 +178,11 @@ def requires_diagnosis(o: dict) -> bool:
     return votes[-2:] == [False, False] or trials[-2:] == ["rejected", "rejected"]
 
 
-def instructions(o: dict) -> str:
-    rule = ("For an unattributed symptom, include oneshot-diagnosis." if requires_diagnosis(o) else
+def instructions(o: dict, *, required_only=False) -> str:
+    required = requires_diagnosis(o)
+    if required_only and not required:
+        return ""
+    rule = ("For an unattributed symptom, include oneshot-diagnosis." if required else
             "For a committed repair, explain the cause and regression checks in done-report. "
             "The separate oneshot-diagnosis block is optional. Include it if there are no changes since the "
             "repair anchor or if you need to ask the owner about an ambiguous cause.")

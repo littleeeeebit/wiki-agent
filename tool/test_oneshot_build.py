@@ -1492,6 +1492,23 @@ def test_the_tree_goes_back_with_the_ordinary_closings_before_the_turn_ends(buil
     assert seen == [True, (False, False)]
 
 
+def test_build_retry_keeps_required_defect_diagnosis_without_replaying_snapshot(built_world):
+    from main import oneshot_answers
+
+    tree, sent = built_world
+    current = oneshot_spec.saved("budget", oneshot={
+        "stage": "build", "working": "build", "built_head": git(tree, "rev-parse", "HEAD"),
+        "told": [{"defect": True, "text": "결과가 누락됨"}], "models": {},
+    })
+    follow = oneshot_build._refuse_and_retry("budget", Turn(), current, "build",
+                                             oneshot_build.ProtocolWhy("missing report"), "gate", "", {}, oneshot_answers)
+    follow()
+    text = sent[-1][2]
+    assert "missing report" in text and "oneshot-diagnosis" in text and "done-report" in text
+    assert "relative path" in text and "two different causal nodes" in text and "within one node" in text
+    assert "bindings.json" not in text and o()["attempts"] == 1
+
+
 def test_protocol_refusals_count_cleanly_and_stop_without_deep_search(built_world):
     tree, sent = built_world
     oneshot_spec.saved("budget", oneshot={

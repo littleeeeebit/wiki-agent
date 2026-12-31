@@ -332,3 +332,4 @@ split → frontend design → R2 → frontend build → R3 → pull request`, wi
 | 43 | [Let the diff critic see unchanged declarations](43-critic-evidence.md) | Use the candidate plan already available during build | Implemented |
 | 44 | [Show the episode awaiting a decision](44-measured-track.md) | Keep owner attention on the measured subset | Implemented |
 | 45 | [Accept a smoke input before the build needs it](45-build-inputs.md) | Let a stopped build receive its declared inputs | Implemented |
+| 46 | [Keep repair instructions consistent on retry](46-repair-retry.md) | Preserve mandatory diagnosis instructions during a repair | Implemented |

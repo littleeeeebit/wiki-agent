@@ -2047,9 +2047,12 @@ def _refuse_and_retry(repo: str, run, spec: dict, stage: str, why, stop: str, no
         return None
     due, more = sent.carried(was, run)   # the refusal this turn was sent, bound now while it holds the tree
     suffix = f" (attempt {attempts + 1} of {MAX_ATTEMPTS})." if not is_again else "."
+    repair = _repair_prompt(spec) if stage == "build" else ""
+    if stage == "build" and triage.pending({**spec, "oneshot": current}):
+        repair += triage.instructions(current, required_only=True)
     text = sent.composed(masked(   # as composed: a value can span the words; the machine's section again, as a
         f"The server refused this {stage} turn: {why}\n\nFix it and finish the turn again" + suffix,
-        hide) + more + oneshot_owner_data.resources_text(spec) + (_repair_prompt(spec) if stage == "build" else ""), due)
+        hide) + more + oneshot_owner_data.resources_text(spec) + repair, due)
     if stage == "build" and now and now != "unread" and not is_again and not is_protocol:
         retry = _retry_key(was, now, why, more)
         if was.get("last_build_retry") == retry:
