@@ -65,7 +65,30 @@ def retained(base):
     return files
 
 
+def smoke_observation(o):
+    from . import oneshot_smoke
+    return oneshot_smoke.observation(o)
+
+
+def smoke_guidance(o):
+    observation = smoke_observation(o)
+    if not observation:
+        return ""
+    return ("\nHost smoke failure (fault only): " + json.dumps(observation, ensure_ascii=False)
+            + "\nStart evidence with the exact smoke-fault reference only for the faulty node in checked_upstream. "
+              "Keep valid upstream artifact references. Isolate the failing local stage using existing inputs "
+              "before the next ordinary host run. Do not repeat paid setup or read private logs.\n")
+
+
 def evidence(spec):
+    failure = smoke_observation(spec["oneshot"])
+    base, files = _retained_evidence(spec, failure)
+    if failure:
+        return base, {failure["reference"]: failure["stage"], **files}
+    return base, files
+
+
+def _retained_evidence(spec, failure):
     o = spec["oneshot"]
     record = latest(o)
     folder = context_for(spec)[1]
@@ -84,7 +107,16 @@ def evidence(spec):
         return next(iter(sources.items()))
     if not files:
         from . import oneshot_smoke
-        base, keys = oneshot_smoke.cached_stages(spec, folder / "smoke", o.get("built_head"))
+        head = oneshot_smoke.latest_failure(o).get("head") if failure else o.get("built_head")
+        base, keys = oneshot_smoke.cached_stages(spec, folder / "smoke", head)
+        if failure:
+            for stage, key in keys.items():
+                if stage == failure["stage"]:
+                    break
+                name = f"{stage}/{key[:16]}/smoke.log"
+                if engine.safe_file(base, name) and engine.safe_file(base, f"{stage}/{key[:16]}/{oneshot_smoke.DONE}"):
+                    files[name] = None
+            return base, files
         logs = [base / stage / key[:16] / "smoke.log" for stage, key in keys.items()] if keys else base.glob("*/*/smoke.log")
         for log in sorted(logs):
             name = log.relative_to(base).as_posix()
@@ -105,7 +137,7 @@ def pipeline_context(spec, head=None, max_bytes=12000):
         return ""
     rows = nodes(spec, head)
     base, files = evidence(spec)
-    fields = ("episode", "id", "parent", "title", "depends_on", "flow", "owns", "metrics", "task_patterns", "artifacts")
+    fields = ("episode", "id", "parent", "title", "depends_on", "flow", "owns", "metrics", "task_patterns", "artifacts", "smoke_stage")
     record = latest(o)
     source = record.get("head") if base and base.parent.name == "measure" and base.name == record.get("folder") else o.get("built_head")
     data = dict(head=head, evidence_head=source, directory=str(base or ""),
@@ -192,9 +224,9 @@ def instructions(o: dict, *, required_only=False) -> str:
 def prompt(spec):
     o = spec["oneshot"]
     if o.get("fix") != "measure" and not defects(o):
-        return ""
+        return smoke_guidance(o)
     cases = [w["feedback"] for w in defects(o) if w.get("feedback")]
-    return pipeline_context(spec) + (json.dumps(cases, ensure_ascii=False) if cases else "") + instructions(o)
+    return pipeline_context(spec) + (json.dumps(cases, ensure_ascii=False) if cases else "") + instructions(o) + smoke_guidance(o)
 
 
 def _allowed_owners(node, rows):
@@ -229,8 +261,14 @@ def _check_upstream_item(item, rows, files, seen, errors, *, require_deps: bool 
         errors.append(f"checked_upstream의 노드와 판정을 확인하세요. ({node}: {verdict!r})")
     owners = _allowed_owners(node, rows)
     proof = item.get("evidence")
-    if not isinstance(proof, str) or not any(k in proof and owner in owners for k, owner in files.items()):
-        allowed = sorted(k for k, owner in files.items() if owner in owners)
+    if isinstance(proof, str) and "smoke-fault:" in proof:
+        ref = proof.strip().split()[0]
+        bound = {key for key, row in rows.items() if row.get("smoke_stage", key) == files.get(ref)}
+        if (verdict != "fault" or not ref.startswith("smoke-fault:") or ref not in files
+                or (bound and node not in bound)):
+            errors.append(f"{node} 단계의 현재 스모크 실패 참조는 해당 단계의 결함 근거로만 사용할 수 있습니다.")
+    elif not isinstance(proof, str) or not any(k in proof and owner in owners for k, owner in files.items()):
+        allowed = sorted(k for k, owner in files.items() if owner in owners and not k.startswith("smoke-fault:"))
         hint = f" (허용 경로 예: {_sample_paths(allowed)})" if allowed else ""
         errors.append(f"{node} 단계에서 확인한 실제 산출물이나 로그 경로를 적어 주세요.{hint}")
     deps = rows[node]["depends_on"]

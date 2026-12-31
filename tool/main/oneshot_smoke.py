@@ -156,25 +156,47 @@ def _comparison(o, plan, files, contracts, input_key, env):
                   plan.get("episodes"), plan.get("inputs"), input_key, public)
 
 
-def _previous(o, scope, name):
+def _revision(o):
+    return digest(o.get("run"), o.get("active_slice"), o.get("design_head"), o.get("tests_head"), cache_revision(o))
+
+
+def latest_failure(o):
     for trial in reversed((o.get("rrsi") or {}).get("history") or []):
-        if trial.get("smoke_replay") or trial.get("verdict") == "pending":
+        if (trial.get("smoke_replay") or trial.get("verdict") == "pending"
+                or trial.get("verdict") == "blocked" and trial.get("report_only")):
             continue
         failure = trial.get("smoke_failure") or {}
-        if (scope and trial.get("verdict") == "rejected" and failure.get("scope") == scope
-                and failure.get("stage") == name and failure.get("cause") and failure.get("key")):
-            return failure
+        if (trial.get("verdict") == "rejected" and failure.get("scope") and failure.get("stage")
+                and failure.get("cause") and failure.get("key")):
+            return trial
         break
     return {}
 
 
-def _cause(said, hide):
+def observation(o):
+    trial = latest_failure(o)
+    failure = trial.get("smoke_failure") or {}
+    if not trial.get("ts") or failure.get("revision") != _revision(o):
+        return {}
+    trial_id = digest(trial["ts"], failure["scope"], failure["key"])[:16]
+    return {"reference": f"smoke-fault:{trial_id}:{failure['stage']}", "stage": failure["stage"],
+            "cause": failure["cause"]}
+
+
+def _cause(said, hide, stage):
     clean = errorlog.redact(masked(said, hide))
     if (oneshot_gate_failure._category_of(clean) != "code_defect"
             or oneshot_gate_failure.TRANSIENT_NET_RE.search(clean)
             or re.search(r"(?i)\b(?:\w*Timeout(?:Error)?|Connection\w*Error|ECONNRESET|ECONNREFUSED|ETIMEDOUT|"
-                         r"KeyboardInterrupt|CancelledError|unauthorized|forbidden|401|402|403|429|50[0234])\b", clean)):
+                         r"KeyboardInterrupt|cancelled|canceled|CancelledError|unauthorized|forbidden|"
+                         r"(?:401|402|403|429|50[0234])(?!\s*(?:ms|s)\b))\b", clean)):
         return ""
+    clean = "\n".join(line for line in clean.splitlines()
+                      if not re.search(r"(?i)\b\w*warn(?:ing)?\b|\bexit(?:ed)? (?:with )?(?:code|status)\b", line))
+    for line in reversed(clean.splitlines()):
+        if (line.strip().startswith(stage + ":")
+                and re.search(r"(?i)\b(?:exceeded|violated|over budget|mismatch|invalid|rejected)\b|초과", line)):
+            return line.strip()[:220]
     targets = oneshot_gate_failure._failed_tests([], clean, "")
     errors = re.findall(r"\b\w*(?:Error|Exception|Panic)\b.*|panicked at.*", clean)
     if not errors:
@@ -249,11 +271,13 @@ def step(path: Path, run, o: dict, env: dict, hide: dict, halt, name: str, comma
     with pause.suspend(scope[0], "runtime_lock"), oneshot_runtime.installing(out, halt=halt):
         if (out / DONE).is_file():
             return ""
-        prior = _previous(o, comparison, name) if run is not None and comparison else {}
+        prior = latest_failure(o).get("smoke_failure", {}) if run is not None and comparison else {}
+        if prior.get("scope") != comparison or prior.get("stage") != name:
+            prior = {}
         if prior and prior["key"] == key and not halt.is_set():
             run.smoke_replay = True
             return f"스모크 실패 — {name}: {prior['cause']} (이전 실패 재사용)"
-        evidence = {"scope": comparison, "key": key, "stage": name,
+        evidence = {"scope": comparison, "key": key, "stage": name, "revision": _revision(o),
                     "previous": prior.get("cause"), "handoff": bool(prior.get("previous"))}
         return _run_step(path, run, o, env, hide, halt, name, command, out, places, minutes, scope, holder,
                          evidence=evidence if key and run is not None else None)
@@ -282,7 +306,7 @@ def _run_step(path, run, o, env, hide, halt, name, command, out, places, minutes
                                      idle=minutes * 60, hide=hide)
         prof.bounded = not (cut or code or halt.is_set())
     if cut or code or halt.is_set():
-        if evidence and not cut and code and code > 0 and not halt.is_set() and (cause := _cause(said or "", hide)):
+        if evidence and not cut and code and code > 0 and not halt.is_set() and (cause := _cause(said or "", hide, name)):
             run.smoke_failure = {**evidence, "cause": cause}
             return f"스모크 실패 — {name}: {cause}"
         return (f"스모크 실패 — {name}: " + (cut or f"명령이 {code} 로 끝났다") +

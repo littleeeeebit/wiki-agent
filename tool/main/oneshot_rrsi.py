@@ -1037,6 +1037,9 @@ def complete(o, run, done, seconds):
             smoke = {"smoke_replay": True}
         elif failure := getattr(run, "smoke_failure", None):
             smoke = {"smoke_failure": failure}
+        elif (getattr(run, "protocol_only", False) and not hasattr(run, "smoke_failure")
+              and (o.get("inflight") or {}).get("experiment", {}).get("stage") == "build"):
+            smoke = {"report_only": True}
     if verified := getattr(run, "verify_head", ""):
         # A quick review and the later server gate belong to one experiment. The gate has no model cost.
         pending = (state.get("history") or [{}])[-1]

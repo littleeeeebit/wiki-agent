@@ -165,6 +165,45 @@ def test_smoke_repair_across_feedback_and_input_revision(tmp_path, monkeypatch):
     assert not trial()["smoke_failure"]["previous"] and len(calls) == 4
 
 
+def test_stage_budget_fault_survives_a_report_correction(tmp_path, monkeypatch):
+    from main import oneshot_omm_triage as triage, oneshot_rrsi as rrsi
+
+    o = {"stage": "build", "built_head": "base", "measures": [{"head": "base", "folder": "run"}]}
+    spec = {"repo": "demo", "worktree": str(tmp_path), "oneshot": o}
+    plan = {"chapters": [{"id": "read"}, {"id": "render", "depends_on": ["read"], "smoke_stage": "draw"}]}
+    monkeypatch.setattr(triage, "context_for", lambda spec, head=None: plan if head else (tmp_path, tmp_path))
+    folder = tmp_path / "measure" / "run"
+    folder.mkdir(parents=True)
+    (folder / "input.log").write_text("ready", encoding="utf-8")
+    monkeypatch.setattr(smoke.specs, "note", lambda *_: None)
+    monkeypatch.setattr(smoke.oneshot_build, "run_as", lambda command, *_: command)
+    monkeypatch.setattr(smoke.pause, "launched", lambda *a, **kw: contextlib.nullcontext())
+    monkeypatch.setattr(smoke.gpu_queue, "grant_scope", lambda *_: contextlib.nullcontext())
+    monkeypatch.setattr(smoke.gpu_profile, "watch", lambda *a, **kw: contextlib.nullcontext(SimpleNamespace()))
+    output = "Warning: private token\ndraw: frame exceeded 33 ms for private"
+    monkeypatch.setattr(smoke.specs, "gate", lambda *a, **kw: (1, output, ""))
+    o["inflight"] = {"experiment": {"scope": rrsi.scope(o, "build"), "stage": "build",
+                                    "base": "base", "method": "repair"}}
+    run = SimpleNamespace(halt=threading.Event(), author_calls=[], trial_head="candidate")
+    run.stop_detail = smoke.step(tmp_path, run, o, {}, {"private": "[hidden]"}, run.halt, "draw", "draw",
+                                 tmp_path / "out", {}, 1, comparison="scope", key="full-key")
+    o.update(rrsi.complete(o, run, {}, 1))
+    ref = smoke.observation(o)["reference"]
+    report = SimpleNamespace(halt=run.halt, author_calls=[], protocol_only=True, stop_detail="correct report")
+    o.update(rrsi.complete(o, report, {}, 1))
+    prompt = triage.prompt(spec)
+    assert ref in prompt and "exceeded 33 ms" in prompt and "private" not in str(o["rrsi"])
+    fault = {"node": "render", "verdict": "fault", "evidence": ref}
+    proof = dict(root_cause="render", checked_upstream=[dict(node="read", verdict="ok", evidence="input.log"), fault],
+                 why="렌더링 시간 초과", owns_touched=["render.py"], ambiguous=False)
+    assert triage.check(spec, "", proof, ["render.py"])["last_diagnosis"] == proof
+    fault["verdict"] = "ok"
+    with pytest.raises(triage.ProtocolRefusal, match="결함 근거"):
+        triage.check(spec, "", proof, ["render.py"])
+    o["smoke_revision"] = {"ts": 2}
+    assert not smoke.observation(o)
+
+
 def test_the_smoke_grant_takes_the_largest_floor_of_the_steps_it_will_run(tmp_path):
     folder = tmp_path / "smoke"
     declared = {"resources": {"ram_gb": 2}, "input": {"resources": {"ram_gb": 5}},
