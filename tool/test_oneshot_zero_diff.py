@@ -30,8 +30,9 @@ def test_choice_is_a_question_unless_an_exclusive_contract_changed(project):  # 
         assert active()["stopped"]["reason"] == "asked" and not o().get("fixes")
         name = target["contract"][0]
         write(tree, name, "# changed\n")
-        assert build.fix_turn(tree, Turn(), current, "build", question)
-        assert active()["implicated_by"]["locations"] == [name]
+        with pytest.raises(build.ProtocolRefusal, match=name):
+            build.fix_turn(tree, Turn(), current, "build", question)
+        assert active()["id"] == current["oneshot"]["active_slice"] and not o().get("fixes")
 
 
 def test_transport_and_external_errors_do_not_create_fixes(project):  # noqa: F811
@@ -55,7 +56,7 @@ def test_transport_and_external_errors_do_not_create_fixes(project):  # noqa: F8
         assert oneshot_fix.implicated(current, owners, f"{req} failed: unreachable code", ()) == {target["id"]: [req]}
         assert not o().get("fixes")
         assert oneshot_fix.implicated(current, owners, f"{why} in {name}", ())
-        assert oneshot_fix.implicated(current, owners, why, [name])
+        assert not oneshot_fix.implicated(current, owners, why, [name])
         assert oneshot_fix.implicated(current, owners, why + f"\n{req} assertion failed", ())
 
 

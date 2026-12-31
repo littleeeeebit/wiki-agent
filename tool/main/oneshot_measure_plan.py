@@ -477,9 +477,25 @@ def metric_bound(m: dict, where: str) -> dict:
     return bound
 
 
-def metrics_of(value: dict, allowed_reqs: set, allowed_calls: set, slice_: dict) -> tuple[list[dict], set]:
+def inherited_calls(spec: dict, path: Path, slice_: dict) -> dict[str, set]:
+    """Only the committed baseline can bind an out-of-slice design call to a particular metric."""
+    if not slice_ or not oneshot_slice.merged(spec):
+        return {}
+    try:
+        base = plan_revision(spec, slice_.get("slice_base"))
+        if not base or not (raw := committed(path, base, PLAN)):
+            return {}
+        known = outside_ids(spec["oneshot"].get("design") or {})
+        return {m["id"]: known.intersection(m["calls"]) for m in strict(raw.decode("utf-8"))["metrics"]
+                if isinstance(m.get("calls"), list)}
+    except (OSError, ValueError, KeyError, TypeError, AttributeError, RecursionError):
+        return {}
+
+
+def metrics_of(value: dict, allowed_reqs: set, allowed_calls: set, spec: dict, path: Path) -> tuple[list[dict], set]:
     """`metrics` as the server judges them, and the outside calls their judgments cover."""
 
+    slice_, inherited = oneshot_slice.current(spec), None
     metrics, covered = [], set()
     for n, m in enumerate(value.get("metrics") or []):
         where = f"metrics[{n}]"
@@ -490,12 +506,15 @@ def metrics_of(value: dict, allowed_reqs: set, allowed_calls: set, slice_: dict)
         rq, cl = m.get("requirements"), m.get("calls", [])
         if not isinstance(rq, list) or not rq or not set(map(str, rq)) <= allowed_reqs:
             raise ValueError(f"{where} {m['id']}: `requirements` 는 이 값이 재는 요구 번호의 목록이다")
-        if not isinstance(cl, list) or not set(map(str, cl)) <= allowed_calls:
+        calls = set(map(str, cl)) if isinstance(cl, list) else set()
+        if calls - allowed_calls and inherited is None:
+            inherited = inherited_calls(spec, path, slice_)
+        if not isinstance(cl, list) or calls - allowed_calls - (inherited or {}).get(m["id"], set()):
             raise ValueError(f"{where} {m['id']}: `calls` 는 설계의 바깥 호출 번호(X1 …)의 목록이다")
         bound = metric_bound(m, where)
         if not isinstance(m.get("person", False), bool):
             raise ValueError(f"{where} {m['id']}: `person` 은 사람이 during 단계를 해야 잴 수 있으면 true 다")
-        covered |= set(map(str, cl))
+        covered |= calls
         metrics.append({"id": m["id"], "what": " ".join(m["what"].split()), "unit": str(m.get("unit") or ""),
                         "requirements": list(map(str, rq)), "calls": list(map(str, cl)), "pass": bound,
                         "person": m.get("person", False), "cost_tier": cost_tier(m)})
@@ -551,7 +570,7 @@ def checked(value, spec: dict, path: Path) -> dict:
     allowed_calls = outside_ids(allowed_design)
     allowed_basis = allowed_reqs | {str(a["id"]) for a in allowed_design.get("assumptions") or []}
     required_calls = outside_ids(slice_design)
-    metrics, covered = metrics_of(value, allowed_reqs, allowed_calls, slice_)
+    metrics, covered = metrics_of(value, allowed_reqs, allowed_calls, spec, path)
     person = {m["id"] for m in metrics if m["person"]}
     if stray := sorted({i for ids in serving for i in ids} - person):
         raise ValueError(f"during 단계가 적은 측정값 {', '.join(stray)} 은 person: true 인 측정값이 아니다")

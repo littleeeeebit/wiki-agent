@@ -272,6 +272,13 @@ def _slice_selected_episode_ids(plan: dict, episodes: list[dict], needed_reqs: s
     }
 
 
+def _new_defect(o, approved, *slices):
+    since = approved["owner"].get("ts") or approved.get("ts") or 0
+    return o.get("defects_pending") or any(
+        w.get("defect") and (not w.get("ts") or w["ts"] > since)
+        and (not w.get("slice") or w["slice"] in slices) for w in o.get("told") or [])
+
+
 def review_approval(o, plan):
     """The build records ancestry once. Recheck owner intent at both selection and handoff."""
     repair = o.get("build_repair") or {}
@@ -280,12 +287,8 @@ def review_approval(o, plan):
     last = next((m for m in reversed(o.get("measures") or []) if m.get("owner")), None)
     if (not last or last["head"] != repair["approved_head"] or last["owner"].get("approve") is not True
             or last.get("status") not in ("owner", "passed") or last.get("partial") or last.get("manual")
-            or last.get("error") or last.get("violations") or o.get("defects_pending") or not plan
+            or last.get("error") or last.get("violations") or _new_defect(o, last, o.get("active_slice")) or not plan
             or plan.get("display_only") or plan.get("during") or any(m.get("person") for m in plan.get("metrics") or [])):
-        return None
-    since = last["owner"].get("ts") or last.get("ts") or 0
-    if any(w.get("defect") and (not w.get("ts") or w["ts"] > since)
-           and (not w.get("slice") or w["slice"] == o.get("active_slice")) for w in o.get("told") or []):
         return None
     if any(PurePosixPath(p).suffix.lower() in {".png", ".jpg", ".jpeg", ".webp", ".gif", ".svg", ".wav",
                                                 ".mp3", ".flac", ".ogg", ".mp4", ".webm", ".mov", ".css"}
@@ -394,8 +397,43 @@ def annotate_metrics(spec: dict | None, found: dict, plan: dict | None = None) -
     return found
 
 
+def _same_automated_pass(plan, episodes, run):
+    from .oneshot_kept import automated_episodes_pass
+
+    if (run.get("ear") or run.get("eye") or not automated_episodes_pass(plan, run, episodes)
+            or any(e.get("owner") or e.get("ear") or e.get("eye") for e in run["episodes"])):
+        return False
+    metrics = {m["id"]: m for m in plan["metrics"]}
+    for row in run["metrics"]:
+        metric = metrics[row["id"]]
+        # The server stores the criteria alongside each result. JSON distinguishes true from 1.
+        if not metric.get("pass") or json.dumps({k: row.get(k) for k in metric}, sort_keys=True) != json.dumps(metric, sort_keys=True):
+            return False
+    return True
+
+
+def _build_fix_approval(spec, fix, plan, record):
+    from .oneshot_measurement_evidence import build_fix_source, missing_evidence
+
+    o = spec["oneshot"]
+    approved = build_fix_source(o, fix["slice"])
+    if (not approved or not approved.get("head") or not approved.get("n") or approved.get("status") not in ("owner", "passed")
+            or not plan or plan.get("display_only") or o.get("revision") or _new_defect(o, approved, fix["id"], fix["slice"])
+            or any(m.get("owner") and not m["owner"].get("reused_from") for m in o.get("measures") or [])
+            or record.get("mode") != "auto" or not record.get("head") or record["head"] != o.get("built_head")
+            or missing_evidence(o, record)):
+        return None
+    episodes = slice_episodes(spec, plan)
+    if (any((e.get("evaluation") or {}).get("target", "metrics") != "metrics" for e in episodes)
+            or not _same_automated_pass(plan, episodes, {**approved, "owner": None})
+            or not _same_automated_pass(plan, episodes, record)):
+        return None
+    return {**approved["owner"], "reused_from": {"slice": fix["slice"], "head": approved["head"],
+                                                "n": approved["n"], "reason": "build_fix_pass"}}
+
+
 def inherited_fix_approval(spec: dict, plan: dict | None, record: dict) -> dict | None:
-    """Inherit the target slice's owner approval when an automated-only measurement fix passes."""
+    """Reuse the original owner decision for an eligible automated repair."""
     from .oneshot_kept import automated_episodes_pass
     o = spec["oneshot"]
     if (o.get("build_repair") or {}).get("kind") == "review":
@@ -411,6 +449,8 @@ def inherited_fix_approval(spec: dict, plan: dict | None, record: dict) -> dict 
     if record.get("status") != "passed" or record.get("ear") or record.get("eye"):
         return None
     ctx = fix_measure_context(spec, plan)
+    if ctx["worker"] == "build":
+        return _build_fix_approval(spec, fix, plan, record)
     if not ctx["is_measure_fix"] or ctx["needs_owner"]:
         return None
     target = oneshot_slice.find(spec, str(fix.get("slice") or ""))

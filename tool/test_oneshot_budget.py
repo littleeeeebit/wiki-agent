@@ -311,13 +311,13 @@ def test_raw_vs_checked_fingerprint_exact_cap_pass_stuck_redesign_and_resume(pro
     for m in raw_plan["metrics"]:
         if m["id"] == "llm_score":
             m.pop("cost_tier", None)
+    tree, head = _setup_budget_world(project, raw_plan, active="S3")
     checked_metrics, _ = oneshot_measure_plan.metrics_of(
-        raw_plan, {"R1", "R2", "R29"}, {"X1", "X2", "X5", "X6", "X8", "X10"}, {"id": "S3", "requirements": ["R1", "R29"]},
+        raw_plan, {"R1", "R2", "R29"}, {"X1", "X2", "X5", "X6", "X8", "X10"}, spec(), tree,
     )
     checked_episodes = oneshot_measure_plan.episodes_of(raw_plan["episodes"], [m["id"] for m in checked_metrics])
     checked_plan = {**raw_plan, "metrics": checked_metrics, "episodes": checked_episodes}
 
-    _, head = _setup_budget_world(project, raw_plan, active="S3")
     monkeypatch.setattr(budget, "_load_plan", lambda spec: raw_plan)
     resumed = []
     monkeypatch.setitem(oneshot_spec.ENTRIES, "budget_resume", lambda repo: resumed.append(repo))

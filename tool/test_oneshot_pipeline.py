@@ -168,6 +168,23 @@ def test_flow_checks_and_join_labels(bad):
             pipeline.validate([*rows[:2], {**rows[-1], **override}], video())
 
 
+def test_declared_dependencies_drop_only_displaced_edge_labels():
+    rows = [mapped_node("source", "video"),
+            mapped_node("convert", "video", deps=["source"], edge_flows={"source": "원본"}),
+            mapped_node("extract", "video", deps=["source"], parent="convert", edge_flows={"source": "원본"}),
+            mapped_node("mix", "video", deps=["convert", "extract"],
+                        edge_flows={"convert": "변환 음성", "extract": "추출 음성"})]
+    plan = video()
+    plan["chapters"] = [mapped_node("source", "video"), mapped_node("convert", "video"),
+                        mapped_node("mix", "video", deps=["convert"])]
+    mapped = {r["id"]: r for r in pipeline.validate(rows, plan)}
+    assert mapped["convert"]["depends_on"] == [] and "edge_flows" not in mapped["convert"]
+    assert mapped["mix"]["depends_on"] == ["convert"] and mapped["mix"]["edge_flows"] == {"convert": "변환 음성"}
+    assert mapped["extract"]["parent"] == "convert" and mapped["extract"]["edge_flows"] == {"source": "원본"}
+    with pytest.raises(ValueError, match="mix.edge_flows"):
+        pipeline.validate([*rows[:-1], dict(rows[-1], edge_flows={"source": "원본"})], plan)
+
+
 @pytest.mark.parametrize("child_first", [True, False])
 @pytest.mark.parametrize("child_label", [{}, {"receive": "세부 음성"}])
 def test_overview_prefers_parent_label_on_shared_edge(child_first, child_label):

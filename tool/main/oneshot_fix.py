@@ -205,13 +205,6 @@ def failures(text):
     return "\n".join(kept)
 
 
-def _drop_locally_touched(hits, owners, local, changed_slices):
-    locally_touched = {sid for name in local for sid in owners.get(name, ())}
-    for sid in list(hits):
-        if sid in locally_touched and sid not in changed_slices:
-            del hits[sid]
-
-
 def _text_mentions(text, name):
     return name in text and bool(re.search(r"(?<![\w./-])" + re.escape(name) + r"(?![\w/-])", text))
 
@@ -221,7 +214,7 @@ def _diagnosis_ids(text):
             for key in re.findall(r"(?<![a-zA-Z0-9_])[RMP][1-9]\d*(?![a-zA-Z0-9_])", line)}
 
 
-def implicated(spec, owners, text, changed, *, local_edits=()):
+def implicated(spec, owners, text, local_edits=()):
     """Exact references only. A requirement also served by this slice is not an upstream diagnosis.
     Files modified by the active slice itself (`local_edits`) cannot implicate an already-merged slice."""
     active = oneshot_slice.current(spec)
@@ -232,18 +225,13 @@ def implicated(spec, owners, text, changed, *, local_edits=()):
     hits = {s["id"]: sorted(matched) for s in oneshot_slice.merged(spec)
             if (matched := ids.intersection(s["requirements"] + s["modules"]))}
     text = text.replace("\\", "/")
-    changed_slices = set()
     for name, slices in owners.items():
-        if name in active_contracts:
-            continue
-        if name in changed:
+        if name not in active_contracts and _text_mentions(text, name):
             for sid in slices:
                 hits.setdefault(sid, []).append(name)
-                changed_slices.add(sid)
-        elif name not in local and _text_mentions(text, name):
-            for sid in slices:
-                hits.setdefault(sid, []).append(name)
-    _drop_locally_touched(hits, owners, local, changed_slices)
+    for name in local:
+        for sid in owners.get(name, ()):
+            hits.pop(sid, None)
     if len(hits) > 1:
         raise ValueError(f"수정할 조각 하나와 해당 경로를 지정하세요 — {hits}")
     return hits
@@ -457,7 +445,7 @@ def _restore_hook_indexes(sh, path, target=""):
             sh(["git", "checkout", "--", name], path, 60)
 
 
-def checkout(sh, repo_path, s, *, allow_merge_head=None):
+def checkout(sh, repo_path, s, *, allow_merge_head=None, allow_dirty=False):
     path = Path(s["worktree"])
     if Path(git(sh, path, "rev-parse", "--show-toplevel")).resolve() != path.resolve() or (
             Path(git(sh, path, "rev-parse", "--path-format=absolute", "--git-common-dir")).resolve()
@@ -469,7 +457,7 @@ def checkout(sh, repo_path, s, *, allow_merge_head=None):
     if allow_merge_head is None:
         if mh:
             raise ValueError(f"진행 중인 병합을 먼저 마무리하세요 — {path} (MERGE_HEAD {mh[:12]})")
-        if dirty := _dirty_lines(sh, path):
+        if not allow_dirty and (dirty := _dirty_lines(sh, path)):
             raise ValueError(f"커밋하지 않은 변경을 확인하세요 — {path}\n" + "\n".join(dirty))
     elif mh and mh != allow_merge_head:
         raise ValueError(f"진행 중인 병합 대상이 현재 main 과 다릅니다 — {mh[:12]} ≠ {allow_merge_head[:12]}")

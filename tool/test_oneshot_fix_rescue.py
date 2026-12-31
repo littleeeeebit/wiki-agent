@@ -1211,22 +1211,67 @@ def test_restart_after_remote_merge_stops_on_conflict_then_resumes_once(project,
     assert len(ns.sent) == 2 and len(o()["fixes"]) == 1
 
 
-@pytest.mark.parametrize("source", ["edit", "gate"])
-def test_turn_routes_to_previous_owner_before_inline_repair(project, source):
+def test_local_pin_edit_retries_on_parent_with_baseline_and_stall_budget(project):
+    tree, before, main = prepare(project)
+    write(tree, "test_s1.py", "# changed here\n")
+    save_slice(REPO, "S2", turn_head=before, stalled_cycles=2, no_progress_turns=3)
+    with oneshot_slice.at("S2"), patch.object(build, "send") as send, patch.object(build, "judged") as gate:
+        for attempt in (1, 2):
+            build.checked(tree, Turn(), spec(), report())()
+            assert send.call_args.args[:2] == (REPO, "build")
+            prompt = send.call_args.args[2]
+            assert "test_s1.py" in prompt and main in prompt and "고정 계약" in prompt
+            assert active()["attempts"] == attempt and active()["stalled_cycles"] == 2
+            assert active()["no_progress_turns"] == 3 and not o().get("fixes")
+        gate.assert_not_called()
+        assert build.failed_check_fix(oneshot_spec.spec_of(REPO), "build", "FAILED test_s1.py", None) is None
+    assert git(tree, "rev-parse", "HEAD") == before and (tree / "test_s1.py").read_text() == "# changed here\n"
+
+
+def test_failed_gate_routes_to_previous_owner_before_inline_repair(project):
     ns = project
     tree, before, _ = prepare(ns)
     with oneshot_slice.at("S2"):
-        if source == "edit":
-            write(tree, "test_s1.py", "# an upstream file\n")
         failure = {"ok": False, "reason": "regression", "tail": "test_s1.py::test_one failed"}
         with patch.object(build, "start_fix") as start, patch.object(build, "judged", return_value=failure) as gate:
             build.checked(tree, Turn(), spec(), report())()
-            assert gate.call_count == int(source == "gate")
+            gate.assert_called_once()
             start.assert_called_once_with(REPO, "F1")
         assert active()["implicated_by"]["locations"] == ["test_s1.py"]
         assert git(tree, "rev-parse", "HEAD") == before
         build.recover_slices(REPO, o())
         assert ns.sent == [("F1", "build")]
+
+
+def test_explicit_resume_returns_only_an_empty_local_pin_repair_to_parent(project):
+    tree, _, main = prepare(project)
+    write(tree, "test_s1.py", "# changed on the parent\n")
+    before = commit(tree, "Local contract change")
+    target = oneshot_slice.find(spec(), "S1")
+    fields = oneshot_fix.record(spec(), project.repo, main, target, "build", "", ["test_s1.py"], before)
+    save_slice(REPO, "S2", **fields, attempts=2, stalled_cycles=2, no_progress_turns=3)
+    build.start_fix(REPO, "F1")
+    stop = {"reason": "block", "state": "build", "detail": "paused by owner"}
+    save_slice(REPO, "F1", working=None, stopped=stop, pr={"number": 10})
+    assert build.pin_edit_return(spec()) is None
+    save_slice(REPO, "F1", pr=None)
+    path = Path(active()["worktree"])
+    write(path, "local.txt", "keep me")
+    assert build.pin_edit_return(spec()) is None
+    (path / "local.txt").unlink()
+    build.recover_slices(REPO, o())
+    assert active()["stopped"] == stop and project.sent == [("F1", "build")]
+    with patch.object(build, "send") as send:
+        result = project.client.post(API + "/resume", json={})
+        assert result.status_code == 200, result.text
+        send.assert_called_once()
+        prompt = send.call_args.args[2]
+        assert "test_s1.py" in prompt and main in prompt and "고정 계약" in prompt
+    assert active()["id"] == "S2" and not active()["paused"] and active()["working"] == "build"
+    assert active()["attempts"] == 2 and active()["stalled_cycles"] == 2 and active()["no_progress_turns"] == 3
+    fix, = o()["fixes"]
+    assert fix["superseded_by"] == "S2" and fix["stopped"] == stop and not fix["merge"]
+    assert git(tree, "rev-parse", "HEAD") == before and git(path, "rev-parse", "HEAD") == main
 
 
 def test_owner_report_waits_for_inflight_turn_without_steering_it(project):
@@ -1272,10 +1317,11 @@ def test_shared_module_edit_and_passing_prose_do_not_trigger_bogus_fix(project):
         # A build/regression failure in a shared module S2 modified stays in S2 instead of spawning F1 off clean main.
         assert build.failed_check_fix(current, "build", "error in app_s1.py\nFAILED test_s1.py::test_one", None) is None
         assert active()["id"] == "S2" and not o().get("fixes")
-        # Editing an exclusive upstream contract file still routes to S1.
+        # A shared source does not authorize changing an exclusive upstream contract.
         write(tree, "test_s1.py", "# touched exclusive upstream contract\n")
-        assert build.fix_turn(tree, Turn(), current, "build", prose) is not None
-        assert active()["id"] == "F1" and active()["slice"] == "S1"
+        with pytest.raises(build.ProtocolRefusal, match="test_s1.py"):
+            build.fix_turn(tree, Turn(), current, "build", prose)
+        assert active()["id"] == "S2" and not o().get("fixes")
 
 
 def test_fix_scope_and_checkout_ignore_stop_hook_rebuilt_indexes(project):
@@ -1638,8 +1684,9 @@ def test_shared_runner_config_edit_during_tests_does_not_trigger_cross_slice_fix
         assert build.fix_turn(tree, Turn(), oneshot_spec.spec_of(REPO), "tests", runner) is None
         assert active()["id"] == "S2" and not o().get("fixes")
         write(tree, "test_s1.py", "# touched exclusive S1 contract\n")
-        assert build.fix_turn(tree, Turn(), oneshot_spec.spec_of(REPO), "tests", runner) is not None
-        assert active()["id"] == "F1" and active()["slice"] == "S1"
+        with pytest.raises(build.ProtocolRefusal, match="test_s1.py"):
+            build.fix_turn(tree, Turn(), oneshot_spec.spec_of(REPO), "tests", runner)
+        assert active()["id"] == "S2" and not o().get("fixes")
 
 
 def test_landed_squash_merge_advances_design_head_for_later_slices_and_leak_scan(project):

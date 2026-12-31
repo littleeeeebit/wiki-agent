@@ -1317,6 +1317,12 @@ def resume(repo: str, *, maintenance: str = "", automatic: bool = False, handoff
         return
     if not automatic:
         oneshot_owner_data.cleared(repo)   # only an owner's resume clears an unwatched window
+    if (handoff or {}).get("reason") == "pin-edit":
+        from . import oneshot_answers
+        spec = oneshot_spec.spec_of(repo)
+        stage = turn_stage(spec["oneshot"])
+        text = handoff["detail"] + "\n\n" + STAGES[stage][2](spec)
+        return send(repo, stage, oneshot_answers.composed(text, None))
     if turn_stage(oneshot_spec.spec_of(repo)["oneshot"]) in ("build-front", "pr") and not screen_sync(repo):
         return
     o_now = oneshot_spec.spec_of(repo)["oneshot"]
@@ -3343,21 +3349,21 @@ def held(path: Path, run, spec: dict, verdict: dict, also=lambda found: "",
 
 # -- Slices: branch, worktree, merge and the screen unlock (`26-pipeline-pr-slices.md`) ----------------------
 
-def _cross_slice_hits(spec: dict, path: Path, worker: str, text: str, paths, local_edits, failed_metrics):
+def _cross_slice_hits(spec: dict, path: Path, worker: str, text: str, local_edits, failed_metrics):
     if worker == "measure":
         metrics = failed_metrics if failed_metrics is not None else oneshot_measure_scope.parse_failed_metrics(text)
         if metrics:
             return oneshot_fix.implicated_measure(spec, metrics)
         owners = oneshot_fix.ownership(specs.sh, path, spec)
         try:
-            return oneshot_fix.implicated(spec, owners, text, paths, local_edits=local_edits)
+            return oneshot_fix.implicated(spec, owners, text, local_edits)
         except ValueError:
             return {}
     owners = oneshot_fix.ownership(specs.sh, path, spec)
-    return oneshot_fix.implicated(spec, owners, text, paths, local_edits=local_edits)
+    return oneshot_fix.implicated(spec, owners, text, local_edits)
 
 
-def cross_slice(spec: dict, worker: str, text: str, paths=(), *, details=None, local_edits=(),
+def cross_slice(spec: dict, worker: str, text: str, local_edits=(), *, details=None,
                 failed_metrics=None, **fields):
     """Pause and reserve a single fix before any Git writes. Dispatch once the caller releases its tree."""
     s = oneshot_slice.current(spec)
@@ -3367,9 +3373,9 @@ def cross_slice(spec: dict, worker: str, text: str, paths=(), *, details=None, l
     path = Path(s["worktree"])
     if worker in ("tests", "build"):
         text = oneshot_fix.failures(text)
-        if not text and not paths:
+        if not text:
             return None
-    hits = _cross_slice_hits(spec, path, worker, text, paths, local_edits, failed_metrics)
+    hits = _cross_slice_hits(spec, path, worker, text, local_edits, failed_metrics)
     if not hits:
         return None
     with oneshot._lock, oneshot_slice.at(s["id"]):
@@ -3427,6 +3433,8 @@ def route_turn(path, run, spec, stage, final, why):
         return why, None
     try:
         return "", fix_turn(path, run, spec, stage, final)
+    except ProtocolRefusal as exc:
+        return ProtocolWhy(str(exc)), None
     except (OSError, ValueError, subprocess.SubprocessError) as exc:
         return str(exc), None
 
@@ -3441,8 +3449,7 @@ def failed_check_fix(spec, stage, why, hide):
             s = oneshot_slice.current(spec)
             local_edits = ()
             if s and not s.get("resume_slice") and s.get("worktree") and s.get("slice_base"):
-                contracts = oneshot_fix.contract_owners(spec)
-                local_edits = [p for p in _real_changed(Path(s["worktree"]), s["slice_base"]) if p not in contracts]
+                local_edits = _real_changed(Path(s["worktree"]), s["slice_base"])
             return cross_slice(spec, stage, masked(why, hide), local_edits=local_edits)
         except (ValueError, OSError, subprocess.SubprocessError) as exc:
             raise ValueError(f"{why}\n{exc}") from exc
@@ -3479,6 +3486,12 @@ def _declared_runner_config(stage: str, final: str) -> list[str]:
     return [str(x) for x in value["config"] if isinstance(x, str) and x]
 
 
+def _pin_edit_reason(s, edits):
+    return (f"{s['id']}에서 이전 조각의 고정 계약을 변경했습니다. 기준 커밋 {s['slice_base']} — {', '.join(edits)}. "
+            "다른 작업을 보존하면서 해당 변경만 기준과 대조하고 기존 검사를 유지한 채 이 조각의 구현을 고치세요. "
+            "계약 자체의 수정이 필요하면 승인된 계약 수정 절차를 사용하세요.")
+
+
 def fix_turn(path, run, spec, stage, final):
     s = oneshot_slice.current(spec)
     if stage not in ("tests", "build") or not s or not oneshot_slice.merged(spec):
@@ -3502,24 +3515,19 @@ def fix_turn(path, run, spec, stage, final):
         check_scope(path, spec, paths)
         return None
     paths = _real_changed(path, s["slice_base"])
-    # Only exclusive upstream contract files can implicate a merged slice from changed paths alone;
-    # editing shared application entrypoints (e.g., server lib.rs/main.rs) or shared runner config is active-slice work.
     contracts = oneshot_fix.contract_owners(spec, shared=_declared_runner_config(stage, final))
     contract_edits = [p for p in paths if p in contracts]
-    local_edits = [p for p in paths if p not in contracts]
     # Evidence in a completion table can name every requirement, and passing summaries mention phrases
     # like "error logging" or "failure handling". Scan prose only when no passing closing block was emitted.
     report = ""
-    if not _claimed_complete(stage, final):
-        if specs.asks(final):
-            if not contract_edits:
-                return None
-        else:
-            prose = BLOCK.sub(lambda m: "" if m[1] == "choices" else m[0], final.partition("```done-report")[0])
-            report = masked(prose, getattr(run.chat, "hide", None))
-    next_step = cross_slice(spec, stage, report, contract_edits, local_edits=local_edits)
+    if not _claimed_complete(stage, final) and not specs.asks(final):
+        prose = BLOCK.sub(lambda m: "" if m[1] == "choices" else m[0], final.partition("```done-report")[0])
+        report = masked(prose, getattr(run.chat, "hide", None))
+    next_step = cross_slice(spec, stage, report, local_edits=paths)
     if next_step:
         run.checked = True
+    elif contract_edits:
+        raise ProtocolRefusal(_pin_edit_reason(s, contract_edits))
     return next_step
 
 
@@ -3701,6 +3709,41 @@ def resume_paused(repo, sid, *, resolve=False):
         release()
     with oneshot_slice.at(sid):
         send(repo, stage, prompt)
+
+
+def pin_edit_return(spec):
+    """An untouched legacy repair for a local pin delta can resume its parent without a merge."""
+    fix = oneshot_slice.current(spec)
+    cause = fix.get("implicated_by") or {}
+    paths = cause.get("locations")
+    if (not fix.get("resume_slice") or fix.get("stage") != "build" or not fix.get("stopped")
+            or cause.get("worker") not in ("tests", "build") or cause.get("text") != "" or not paths
+            or any(fix.get(k) for k in ("pr", "merge", "revision", "working", "inflight", "reviews", "measures",
+                                       "defects_pending", "owner_note", "last_gate_failure", "superseded_by"))
+            or fix.get("head") and fix["head"] != fix.get("base")):
+        return None
+    raw = oneshot_spec.raw(spec["repo"])
+    parent = oneshot_slice.find(raw, fix["resume_slice"])
+    if (oneshot_slice.current(raw) != fix or parent.get("paused") != fix["id"]
+            or turn_stage(parent) != cause["worker"] or not parent.get("slice_base")
+            or any(parent.get(k) for k in ("working", "inflight", "stopped", "fix_merge", "merge"))):
+        return None
+    owners = oneshot_fix.contract_owners(oneshot_spec.lane_view(raw, parent["id"]))
+    if not all(owners.get(name) == {fix["slice"]} for name in paths):
+        return None
+    try:
+        root = Path(specs.channels.repo_for(spec["repo"]))
+        if (oneshot_fix.checkout(specs.sh, root, fix) != fix["base"]
+                or oneshot_fix.checkout(specs.sh, root, parent, allow_dirty=True) != parent["head"]
+                or not set(paths) <= set(_real_changed(Path(parent["worktree"]), parent["slice_base"]))):
+            return None
+    except (ValueError, OSError, subprocess.SubprocessError):
+        return None   # Without proof keep the repair and its worktree active.
+    sid = parent["id"]
+    fixes = [{**row, "superseded_by": sid, "status": "paused"} if row == fix else row
+             for row in raw["oneshot"]["fixes"]]
+    stop = {"reason": "pin-edit", "state": parent["stage"], "detail": _pin_edit_reason(parent, paths)}
+    return {**parent, "stopped": stop}, {"active_slice": sid, "paused": None, "stage": parent["stage"], "fixes": fixes}
 
 
 def retry_fix(repo, s):

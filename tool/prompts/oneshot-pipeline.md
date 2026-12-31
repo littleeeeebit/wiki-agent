@@ -38,6 +38,8 @@ Each node must contain:
   Mermaid keyword or final-verify. Preserve declared chapter IDs and bindings.
 - episode: exact episode ID. title and description: short, natural Korean explaining the work.
 - depends_on: array of direct predecessor IDs forming a DAG. parent is optional for detail nodes.
+  For declared chapters, copy depends_on exactly, including empty lists. Show additional
+  source dependencies on the actual substeps. Omit edge_flows for nodes without predecessors.
 - flow: short Korean noun phrase naming only the data crossing the incoming edge, two to six
   words and at most 28 characters. Examples: "보컬 스템", "배경음 스템", "번역 대사", "추천 후보".
   Never write a sentence or chain labels with → or ->. If inputs differ, optionally supply

@@ -11,7 +11,7 @@ from main import (oneshot_budget_view as budget_view, oneshot_build as build, on
                   oneshot_pins, oneshot_preflight, oneshot_review, oneshot_slice, oneshot_smoke, oneshot_spec, specs)
 from oneshot_fixtures import git, spec, write
 from test_main import no_machine_settings  # noqa: F401
-from test_oneshot_build import Turn
+from test_oneshot_build import Turn, measure_plan
 from test_oneshot_fix_rescue import commit, project  # noqa: F401
 from test_oneshot_slice import save_slice, slice_checkout, sliced  # noqa: F401
 
@@ -342,6 +342,61 @@ def test_add_fix_owners_does_not_contaminate_shared_or_future_files(project):  #
     assert "core/src/jvmMain/kotlin/app/MunicipalAutomation.kt" not in owners
     assert "core/src/jvmMain/kotlin/app/LibraryCatalogAndLoanService.kt" not in owners
     assert owners.get("core/src/jvmTest/kotlin/app/core/S1MunicipalRegressionTest.kt") == {"S1"}
+
+
+def test_merged_calls_stay_bound_to_their_metric(tmp_path, monkeypatch):
+    from main import oneshot_measure_plan as plans
+
+    design = dict(modules=[dict(id="M2", calls=["X2"])],
+                  outside=[dict(id=x, needs=[], depends_on=["R1"]) for x in ("X1", "X2", "X3")])
+    first = dict(id="S1", status="merged", merge={"commit": "base"})
+    second = dict(id="S2", slice_base="base", modules=["M2"], requirements=["R1"], verify={"measure": ["R1"]})
+    current = dict(requirements=[dict(id="R1")], oneshot=dict(design=design, slices=[first, second], active_slice="S2"))
+    plan = measure_plan(8080)
+    metric = plan["metrics"][0]
+    metric["calls"] = ["X1"]
+    baseline = json.dumps(plan).encode()
+    monkeypatch.setattr(plans, "committed", lambda path, rev, name: baseline if (rev, name) == ("base", plans.PLAN) else None)
+    with pytest.raises(ValueError, match="X2"):
+        plans.checked(plan, current, tmp_path)
+    metric["calls"] = ["X1", "X2"]
+    assert plans.checked(plan, current, tmp_path)["metrics"][0]["calls"] == ["X1", "X2"]
+    for change in (dict(id="invented"), dict(calls=["X2", "X3"]), dict(calls=["X2", "X99"])):
+        with pytest.raises(ValueError, match="calls"):
+            plans.checked({**plan, "metrics": [{**metric, **change}]}, current, tmp_path)
+
+
+def test_build_fix_reuses_original_verdict_only_for_matching_automated_evidence():
+    metric = {"id": "total", "requirements": ["R1"], "calls": ["X1"], "pass": {"op": ">=", "value": 2}}
+    episode = dict(id="count", metrics=["total"])
+    plan = dict(metrics=[metric], episodes=[episode])
+    passed = dict(n=1, head="candidate", mode="auto", status="passed", episodes=[dict(id="count", ok=True)],
+                  metrics=[dict(metric, value=4, ok=True)])
+    owner = dict(approve=True, note="approved", ts=1)
+    approved = dict(passed, n=2, mode="owner", status="owner", head="old", owner=owner,
+                    metrics=[dict(metric, value=3, ok=True)])
+    replay = dict(passed, n=3, head="review", owner=dict(owner, reused_from=dict(head="old", n=2, reason="review_fix_pass")))
+    target = dict(id="S1", status="merged", verify={"measure": ["R1"]},
+                  measures=[approved, replay, dict(passed, n=4, head="merged")])
+    fix = dict(id="F1", slice="S1", resume_slice="S2", implicated_by={"worker": "build"})
+    state = dict(active_slice="F1", fixes=[fix], slices=[target], built_head="candidate", auto_merge=True)
+    current = {"oneshot": state}
+    approval = mscope.inherited_fix_approval(current, plan, passed)
+    assert approval == dict(owner, reused_from=dict(slice="S1", head="old", n=2, reason="build_fix_pass"))
+    fresh = dict(passed, owner=approval)
+    saved = dict(state, measures=[fresh])
+    assert measure.measured(saved, "candidate") is fresh and measure.owner_approval(saved) is approved
+    for change in (dict(head="old"), dict(metrics=[]), dict(episodes=[]), dict(partial=True)):
+        assert not mscope.inherited_fix_approval(current, plan, {**passed, **change})
+    human = dict(episode, evaluation={"gate": "owner"})
+    assert not mscope.inherited_fix_approval(current, dict(plan, episodes=[human]), passed)
+    changed = {**metric, "pass": {"op": ">=", "value": 1}}
+    assert not mscope.inherited_fix_approval(current, dict(plan, metrics=[changed]),
+                                             dict(passed, metrics=[dict(changed, ok=True, value=4)]))
+    target["measures"].append(dict(approved, owner=dict(approve=False)))
+    assert not mscope.inherited_fix_approval(current, plan, passed)
+    target["measures"] = []
+    assert not mscope.inherited_fix_approval(current, plan, passed)
 
 
 @pytest.fixture

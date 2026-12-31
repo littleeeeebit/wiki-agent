@@ -1575,10 +1575,17 @@ def resume_run(repo: str, body: Resume | None, spec: dict, *, expected: dict | N
                     saved(repo, oneshot=fields)
                 oneshot_review.resume(repo)
                 return view(spec_of(repo))
+        lane = oneshot_slice.lane()
+        if not automatic and expected is None and not maintenance and (returned := oneshot_build.pin_edit_return(spec)):
+            o, fields = returned
+            lane = o["id"]
+            spec = lane_view(raw(repo), lane)
         handoff = progress.resume_handoff(o, oneshot_build.resume_mask(spec))
-        saved(repo, oneshot={**fields, "working": turn_stage(o), "stopped": None})   # a second resume meanwhile is refused
-    _dispatch_resume(repo, o, oneshot_build, automatic, maintenance, handoff)
-    return view(spec_of(repo))
+        with oneshot_slice.at(lane):
+            saved(repo, oneshot={**fields, "working": turn_stage(o), "stopped": None})   # reserve before dispatch
+    with oneshot_slice.at(lane):
+        _dispatch_resume(repo, o, oneshot_build, automatic, maintenance, handoff)
+        return view(spec_of(repo))
 
 
 def _dispatch_resume(repo: str, o: dict, build, automatic: bool, maintenance: str, handoff) -> None:

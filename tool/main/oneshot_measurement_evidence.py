@@ -107,12 +107,31 @@ def missing_evidence(o: dict, record: dict) -> str:
     return ""
 
 
+def build_fix_source(o: dict, sid: str) -> dict | None:
+    """The merged slice's latest actual verdict, skipping later automatic replays."""
+    target = oneshot_slice.find({"oneshot": o}, sid)
+    if target.get("status") != "merged":
+        return None
+    last = next((m for m in reversed(target.get("measures") or [])
+                 if m.get("owner") and not m["owner"].get("reused_from")), None)
+    return last if last and last["owner"].get("approve") is True and exclusions.current(o, last) else None
+
+
 def owner_approval(o: dict) -> dict | None:
     """Project revisions require a decision on the actual measured version."""
     last = next((m for m in reversed(o.get("measures") or []) if m.get("owner")), None)
     if (o.get("revision") or (o.get("build_repair") or {}).get("kind") == "review") and last and last.get("head") != o.get("built_head"):
         return None
-    return last if last and last["owner"].get("approve") is True and exclusions.current(o, last) else None
+    if not last or last["owner"].get("approve") is not True or not exclusions.current(o, last):
+        return None
+    source = last["owner"].get("reused_from") or {}
+    if source.get("reason") == "build_fix_pass":
+        approved = build_fix_source(o, source.get("slice"))
+        if (last.get("head") != o.get("built_head") or not approved
+                or any(approved.get(k) != source.get(k) for k in ("head", "n"))):
+            return None
+        return approved
+    return last
 
 
 def measured(o: dict, head: str) -> dict | None:

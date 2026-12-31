@@ -38,15 +38,16 @@ def check_flow(key, label):
         raise ValueError(f"{key}: use a short Korean data label (max 28 characters, no arrows)")
 
 
-def check_edges(row, edges):
+def check_edges(row, edges, proposed):
     key = row["id"]
     check_flow(f"{key}.flow", row["flow"])
-    if not isinstance(edges, dict) or not edges.keys() <= set(row["depends_on"]):
+    dependencies = set(row["depends_on"])
+    if not isinstance(edges, dict) or not edges.keys() <= dependencies.union(proposed):
         raise ValueError(f"{key}.edge_flows must map dependency IDs to Korean labels")
     for parent, label in edges.items():
         check_flow(f"{key}.edge_flows[{parent}]", label)
-    if edges:
-        row["edge_flows"] = edges
+        if parent in dependencies:
+            row.setdefault("edge_flows", {})[parent] = label
 
 
 def check_episode(episode, rows):
@@ -105,8 +106,9 @@ def validate(nodes, plan):
         raise ValueError("Missing declared chapter")
     edges = {r["id"]: r.get("edge_flows", {}) for r in nodes}
     for row in rows:
+        proposed = row["depends_on"]
         validate_node(row, declared, by_id, plan)
-        check_edges(row, edges[row["id"]])
+        check_edges(row, edges[row["id"]], proposed)
     if {r["episode"] for r in rows} != {e["id"] for e in plan["episodes"]}:
         raise ValueError("Missing episode")
     for episode in plan["episodes"]:
