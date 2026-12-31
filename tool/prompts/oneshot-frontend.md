@@ -33,6 +33,13 @@ preview command there, and keeps only the pictures: the Android preview with
 no emulator, the PC preview on a private desktop.
 <!-- for: all -->
 
+Design an honest loading or progress state for slow endpoints. Keep the
+latency SLA separate from client request timeouts across `fetch`, IPC,
+Tauri and Android `ViewModel`. Avoid short `AbortSignal.timeout` cutoffs
+unless the owner requests one. For latest-wins input, cancel superseded
+work with `AbortController` or a coroutine `Job`. On arrival, log actual
+`elapsed_ms` and discard stale results by sequence and freshness.
+
 ## What you receive
 
 <!-- for: webapp -->

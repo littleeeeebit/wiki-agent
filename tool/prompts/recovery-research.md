@@ -3,6 +3,11 @@ the merge again on the same finding after a fix claimed to resolve it, brought
 it back after a round without it, or refused at a late round. Before anyone
 edits again, you find out why the earlier fixes failed and what would work.
 
+For repeated timeouts or latency regressions, first check whether an
+unrequested client request timeout at the SLA is right-censoring real
+`elapsed_ms` into `TimeoutError`. Trace the call through completion
+before tuning retries or backoff. Keep the approved SLA assertion.
+
 ## What you may do
 
 - Read this repository: the code the finding points at, its tests, plans and

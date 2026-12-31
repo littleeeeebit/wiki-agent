@@ -32,6 +32,9 @@ review while the person believes the whole is being done.
 
 - `out` holds only what the person asked to leave alone, or what lies outside
   the request. A part of the request is never `out`.
+- Put the latency SLA in `done` as a check on completed `elapsed_ms`.
+  Specify a client request timeout only when the owner explicitly requests
+  that cutoff.
 - A part a write session cannot finish by itself (a person clicking in the
   app window, a decision only the person can make) still goes into `done`.
   The write session then stops before its done report and asks for it, so

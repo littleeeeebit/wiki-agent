@@ -60,3 +60,8 @@ In `rework` with a `measure`, the server runs its command on the task's start
 commit and on your final commit, back to back in this worktree, the same
 number of times, after the gate passes. Keep the command working on both
 commits; you do not measure for the pull request yourself.
+
+In `preserve`, `simplify` and `rework`, never add or tighten a client
+request timeout to hide slow code or meet a latency SLA. With `measure`,
+let baseline and candidate both complete and emit real `elapsed_ms`.
+Keep every approved threshold intact.

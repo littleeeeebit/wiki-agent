@@ -304,10 +304,10 @@ def photographed(spec: dict, kind: str, preview: dict, folder: Path) -> None:
                 raise ValueError(f"목업 파일 자리가 프로젝트 밖을 가리킨다: {name}")
             target.parent.mkdir(parents=True, exist_ok=True)
             target.write_text(text, encoding="utf-8", newline="\n")
-        if kind == "android":   # a first run can download quietly for long: only the deadline cuts it
+        if kind == "android":
             command = _android_command(preview["command"], root)
             code, out, cut = specs.gate(command, project, runtime.stopping, env=env,
-                                        timeout=PREVIEW_SECONDS, idle=PREVIEW_SECONDS)
+                                        timeout=PREVIEW_SECONDS, idle=PREVIEW_SECONDS, extend_on_activity=True)
         else:
             code, out, cut = on_desktop(spec, oneshot_build.run_as(preview["command"], o, project), project)
         if cut or code:

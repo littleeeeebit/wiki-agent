@@ -41,6 +41,7 @@ matches their `triggers`; `preference` pages stay here until opened
 | [Gate the exit, not the callers](craft/gate-the-exit-not-the-callers.md) | `landmine` |
 | [A hook never stops the session](craft/hooks-fail-open.md) | `landmine` |
 | [Measure after the value changes last](craft/measure-after-the-last-change.md) | `landmine` |
+| [Keep latency targets separate from request timeouts](craft/separate-sla-from-request-timeout.md) | `landmine` |
 | [Load large weights from their stored source](craft/no-duplicate-large-weights.md) | `landmine` |
 | [Pick up async results immediately](craft/pick-up-async-results.md) | `landmine` |
 | [What a run writes stays off git](craft/results-stay-off-git.md) | `contract` |

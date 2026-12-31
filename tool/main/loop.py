@@ -30,7 +30,7 @@ from common.budget import Budget, Cancelled, Exhausted
 from common.paths import RAW
 from workspace import adopt, base_branch, checkout, folder_for, holder, merged, remove, worktrees
 
-from . import (channels, connect, decisions, handoff, knowledge, maintenance, omm_header, oneshot_profile, oneshot_slice, pr_text, prerequisite_review, query,
+from . import (channels, connect, decisions, handoff, knowledge, maintenance, omm_header, oneshot_profile, oneshot_sla_timeout, oneshot_slice, pr_text, prerequisite_review, query,
                refactor_run, release_setup, review_contract, runtime, specs, sweep, update, verification, work)
 from .query import ROOT, _lock, current_repo, hold, project, streaming
 from .chat_attachments import adoption_verifier
@@ -246,6 +246,19 @@ def review_brief(spec, profile):
     return specs.brief(shown).rstrip()
 
 
+def _change_notes(spec, path, head, base, profile):
+    out = []
+    maintenance = spec.get("maintenance") or {}
+    if maintenance.get("head") == head:
+        out += ["", "The person clicked Merge and authorized wiki maintenance in this PR. "
+                "The server committed lint repairs, document indexes and architecture updates in these files. "
+                "Review their correctness and scope as part of this head:",
+                *[f"- `{name}`" for name in maintenance.get("files", [])]]
+    if "code" in review_contract.rubrics(profile):
+        out.extend(oneshot_sla_timeout.pr_sla_timeout_advisory(path, base, head, spec).splitlines())
+    return out
+
+
 def instruction(spec: dict, path: Path, n: int, head: str, base: str, codex: bool,
                 profile: str | None = None, base_oid: str = "", contract: dict | None = None, *, agy=False, ui_digest="") -> str:
     """What `codex-review-loop` says an instruction must carry, with the
@@ -276,12 +289,7 @@ def instruction(spec: dict, path: Path, n: int, head: str, base: str, codex: boo
     ]
     if last:
         out.append(f"- Since round {last['n']}: `{last['head'][:7]}..{head[:7]}`")
-    maintenance = spec.get("maintenance") or {}
-    if maintenance.get("head") == head:
-        out += ["", "The person clicked Merge and authorized wiki maintenance in this PR. "
-                "The server committed lint repairs, document indexes and architecture updates in these files. "
-                "Review their correctness and scope as part of this head:",
-                *[f"- `{name}`" for name in maintenance.get("files", [])]]
+    out += _change_notes(spec, path, head, base_oid or base, profile)
     out += ["", SPEC_HEAD.strip(), "", review_brief(spec, profile), "",
             "A finding is a defect in what this pull request changes, judged against this spec. What the "
             "spec lists under `out`, or what only an irreversible or outside action could repair (rewriting "

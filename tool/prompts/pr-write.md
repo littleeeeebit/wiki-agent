@@ -145,6 +145,10 @@ code that provides it.
 
 ### Example: the spec, then the pull request text
 
+Here the owner explicitly requested a fallback request timeout. The 8 s
+default exceeds the measured p99 of 5.1 s. Never infer such a cutoff
+from a latency SLA.
+
 The spec:
 
 ```json

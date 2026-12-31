@@ -4,6 +4,11 @@ owns; when one is a real prerequisite, propose it as its own spec with a
 dependency and say why. A mode may find nothing worth doing; say so with the
 reason instead of inventing work.
 
+Across all modes, never add or tighten a client request timeout to hide
+slow code or truncate a latency SLA measurement. In `rework` with
+`measure`, baseline and candidate must both complete and record full
+`elapsed_ms` against the same approved target.
+
 ## preserve
 
 Behaviour-preserving structure cleanup: split functions, classes and modules

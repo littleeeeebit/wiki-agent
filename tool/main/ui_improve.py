@@ -190,6 +190,27 @@ def shoot(browser, url: str, route: dict, width: int, picture: Path | None, reac
     return kept, list(dict.fromkeys(errors)), wide
 
 
+def _wait_for_detection(proc, out, err, width, halt):
+    deadline = time.monotonic() + DETECT_SECONDS
+    written = 0
+    while True:
+        if halt is not None and halt.is_set():
+            raise refactor.Stop("cancelled")
+        now = time.monotonic()
+        size = os.fstat(out.fileno()).st_size + os.fstat(err.fileno()).st_size
+        if size > written:
+            written = size
+            deadline = now + DETECT_SECONDS
+        remaining = deadline - now
+        if remaining <= 0:
+            raise refactor.Stop("detect", f"Impeccable 검사에서 {DETECT_SECONDS}초 동안 새 출력이 없었다 — {width}px")
+        try:
+            proc.wait(timeout=min(0.1, remaining))
+            return
+        except subprocess.TimeoutExpired:
+            pass
+
+
 def detected(where: Path, port: int, width: int,
              halt: threading.Event | None = None) -> list[dict]:
     """`impeccable detect` on the rendered page at `width`, run from the base worktree so the project's own
@@ -212,18 +233,7 @@ def detected(where: Path, port: int, width: int,
             if halt is not None and halt.is_set():
                 raise refactor.Stop("cancelled")
             process.resumed(proc)
-            deadline = time.monotonic() + DETECT_SECONDS
-            while True:
-                if halt is not None and halt.is_set():
-                    raise refactor.Stop("cancelled")
-                remaining = deadline - time.monotonic()
-                if remaining <= 0:
-                    raise refactor.Stop("detect", f"Impeccable 검사가 {DETECT_SECONDS}초 안에 끝나지 않았다 — {width}px")
-                try:
-                    proc.wait(timeout=min(0.1, remaining))
-                    break
-                except subprocess.TimeoutExpired:
-                    pass
+            _wait_for_detection(proc, out, err, width, halt)
             if halt is not None and halt.is_set():
                 raise refactor.Stop("cancelled")
             out.seek(0)
