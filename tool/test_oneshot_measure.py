@@ -1035,6 +1035,19 @@ def test_partial_rerun_keeps_prior_tracks_latest_passes():
     assert video["free_passed"] == video["paid_passed"] == live["metrics_passed"] == 1
 
 
+def test_owner_decision_stays_on_the_only_measured_track():
+    plan = {"episodes": [{"id": key, "what": key, "minutes": 1, "metrics": [key]} for key in ("first", "last")],
+            "metrics": [{"id": key, "cost_tier": "free_local"} for key in ("first", "last")]}
+    run = {"head": "a", "status": "owner", "episodes": [{"id": "last"}], "metrics": [{"id": "last", "ok": True}]}
+    o = {"stage": "measure", "built_head": "a", "measures": [run]}
+    assert [t["status"] for t in evaluation_view(o, plan, None)["tracks"]] == ["queued", "needs_owner"]
+    run.update(status="passed", owner={"approve": True})
+    o.update(stage="review", working="review")
+    first, last = evaluation_view(o, plan, None)["tracks"]
+    assert (first["status"], first["metrics_passed"]) == ("queued", 0)
+    assert (last["status"], last["approved_head"]) == ("approved", "a")
+
+
 def test_ordered_tracks_follow_the_running_approval_and_preserve_prior_approval():
     plan = {"episodes": [{"id": key, "what": key, "minutes": 1, "metrics": [key]}
                          for key in ("video", "sound", "live")],

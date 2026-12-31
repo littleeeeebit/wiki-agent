@@ -107,7 +107,12 @@ def active_track(o, last, running, episodes, heads):
     current = (running or {}).get("episode") or exclusions.episode(o) or last.get("episode")
     if current in ids:
         return current
-    return next((i for i in ids if not heads.get(i)), ids[0])
+    if not running and o.get("working") not in ("measure", "build", "tests") and (
+            last.get("status") in ("passed", "owner") or last.get("owner")):
+        measured = {e["id"] for e in last.get("episodes") or []}
+        if measured:
+            ids = [i for i in ids if i in measured]
+    return next((i for i in ids if not heads.get(i)), ids[0] if ids else None)
 
 
 def tracks(o, plan, running):
