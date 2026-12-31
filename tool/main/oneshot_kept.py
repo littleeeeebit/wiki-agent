@@ -478,9 +478,11 @@ def running_measurement(spec, number, halt):
             **({"episode": r["episode"]} if r.get("episode") else {})}
 
 
-def smoke_stage(root, stage, key, marker):
+def smoke_stage(root, stage, key, marker, *, allow_history=True):
     row = {"id": stage["id"], "owns": len(stage["owns"]), "minutes": stage["minutes"],
            "cached": False, "verified": bool(key), "log_tail": ""}
+    if not key and not allow_history:
+        return row
     folder = root / stage["id"]
     try:
         if not all(plain(p, stat.S_IFDIR) for p in (root.parent, root, folder)):
@@ -572,7 +574,8 @@ def shown(spec: dict) -> dict:
     running = running_measurement(spec, len(runs) + 1, HALTS.get(spec["repo"]))
     stage_test = newest(o, "stage_tests")
     root, keys = oneshot_smoke.cached_stages(spec, oneshot_spec.existing_folder(spec) / "smoke", head)
-    smoke = [smoke_stage(root, s, keys.get(s["id"]), SMOKE_DONE)
+    allow_history = "text_ts" not in (o.get("smoke_revision") or {})
+    smoke = [smoke_stage(root, s, keys.get(s["id"]), SMOKE_DONE, allow_history=allow_history)
              for s in (plan or {}).get("smoke", {}).get("stages", [])]
     return {**extra, "measure": {"plan": plan, "error": error, "runs": runs,
                         "stage_test": stage_summary(stage_test),

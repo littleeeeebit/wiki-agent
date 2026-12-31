@@ -224,6 +224,8 @@ def test_only_server_smoke_uses_the_measurement_key_instead_of_host_keys(at_meas
     write(tree, "smoke.py", '''import os
 assert os.environ["GEMINI_API_KEY"] == "AQ.synthetic-replacement"
 assert "GOOGLE_API_KEY" not in os.environ
+assert os.environ["BUDGET_URL"] == "https://example.test/smoke"
+print(os.environ["BUDGET_URL"])
 ''')
     git(tree, "commit", "-am", "check the key supplied to smoke")
     oneshot_spec.saved("budget", oneshot={"stage": "build", "working": "build", "built_head": None})
@@ -235,12 +237,28 @@ assert "GOOGLE_API_KEY" not in os.environ
     assert gate is not None and not {gemini, google}.intersection(gate)
     assert oneshot_needs.server_only({gemini}, plan["inputs"]) == {google}
     assert not oneshot_needs.server_only({gemini, google}, plan["inputs"])
+    text = measure.Value(head=git(tree, "rev-parse", "HEAD"), env="BUDGET_URL", kind="text",
+                         value="https://example.test/smoke")
+    with pytest.raises(HTTPException) as active:
+        measure.give("budget", "M1", text)
+    assert active.value.status_code == 409
+    oneshot_spec.saved("budget", oneshot={"working": None, "stopped": {"reason": "block", "detail": "input"}})
+    with pytest.raises(HTTPException) as stale:
+        measure.give("budget", "M1", text.model_copy(update={"head": "0" * 40}))
+    assert stale.value.status_code == 409
+    view = measure.give("budget", "M1", text)
+    assert view["measure"]["plan"]["inputs"][0]["given"] and view["stopped"] and not view.get("working")
+    assert measure.env_of(spec(), plan)[0][text.env] == text.value
     turn = Turn()
     assert oneshot_smoke.smoked(tree, turn, spec()) == ""
     stage, = measure.shown(spec())["measure"]["smoke_status"]
     assert stage["verified"] and stage["cached"]
     assert "M3" in str(turn.events) and value not in str(turn.events)
     assert "server-only" in measure.oneshot_build.build_text(spec())
+    assert text.value not in str(turn.events)
+    view = measure.take_back("budget", "M1", text.head, text.env, text.kind)
+    assert not view["measure"]["plan"]["inputs"][0]["given"]
+    assert not view["measure"]["smoke_status"][0]["cached"]
 
 
 def test_live_key_replacement_restarts_the_blocked_smoke_and_measurement(at_measure):

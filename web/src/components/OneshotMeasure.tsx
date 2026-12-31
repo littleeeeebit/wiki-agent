@@ -321,7 +321,7 @@ function Steps({ steps }: { steps: Step[] }) {
   )
 }
 
-function Input({ repo, head, x, busy, act }: { repo: string; head: string; x: MeasureInput; busy: boolean; act: Act }) {
+export function Input({ repo, head, x, busy, act }: { repo: string; head: string; x: MeasureInput; busy: boolean; act: Act }) {
   const [value, setValue] = useState('')
   const [open, setOpen] = useState(!x.given)
   const label = `${x.id} ${x.what}`

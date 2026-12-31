@@ -7,7 +7,7 @@ import { Board } from '@/components/OneshotBoard'
 import { OneshotBudget } from '@/components/OneshotBudget'
 import { OneshotConfirm, RefusalHalt } from '@/components/OneshotConfirm'
 import { OneshotFakeCard } from '@/components/OneshotFakeCard'
-import { DevLock, Owner } from '@/components/OneshotMeasure'
+import { DevLock, Input, Owner } from '@/components/OneshotMeasure'
 import { SwitchModels } from '@/components/OneshotModels'
 import { Calls, Leaked, Needs } from '@/components/OneshotNeeds'
 import { PcApprove, PcResults } from '@/components/OneshotPc'
@@ -540,12 +540,18 @@ export function OneshotSpec({ repo, onView }: { repo: string; onView?: (view: Sp
   const measureSheet = ownerScreen && view.stage === 'measure' && !view.working && !!view.measure?.plan
   const head = view.measure_secrets?.head ?? view.measure?.head ?? ''
   const inputs = view.measure_secrets?.inputs ?? view.measure?.plan?.inputs.filter(x => x.kind === 'secret') ?? []
+  const buildInputs = view.stage === 'build' && view.stopped && !working && !o.inflight
+    ? view.measure?.plan?.inputs.filter(x => x.kind === 'text' && !x.resolve) : undefined
   const budget = view.budget ? (
     <div className="shrink-0 px-10 pt-4 max-[1500px]:px-7 max-[560px]:px-4">
       <OneshotBudget repo={repo} view={view} busy={busy} act={act} />
     </div>
   ) : null
   const needs = <>
+    {!!buildInputs?.length && <section className="grid gap-2 px-10 pt-4 max-[1500px]:px-7 max-[560px]:px-4">
+      <h3 className="font-medium">빌드와 실측에 쓸 입력</h3>
+      {buildInputs.map(x => <Input key={`${repo}-${head}-${x.id}-${x.env}`} repo={repo} head={head} x={x} busy={busy} act={act} />)}
+    </section>}
     {o.run && !working && view.stage !== 'done' && <SourceExclusions key={o.run} view={view} busy={busy}
       save={names => act(() => api.exclude(repo, o.run!, names))} />}
     {o.revision && <p className="shrink-0 px-10 pt-3 text-sm max-[1500px]:px-7 max-[560px]:px-4">

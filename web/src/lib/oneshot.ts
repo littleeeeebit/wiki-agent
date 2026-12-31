@@ -173,7 +173,7 @@ export type PcRound = {
 }
 /** One step the owner takes, in one window (`oneshot_measure.step_problem`); the build agent writes them. */
 export type Step = { window: string; do: string; see: string; url?: string; copy?: string; metrics?: string[] }
-export type MeasureInput = { id: string; what: string; kind: 'secret' | 'text'; env: string; guide: Step[]; given: boolean }
+export type MeasureInput = { id: string; what: string; kind: 'secret' | 'text'; env: string; guide: Step[]; given: boolean; resolve?: { kind: string } }
 type Spend = {
   usd?: number; seconds?: number; calls?: number; unknown?: number
   measured_usd?: number; estimated_usd?: number; subscription_calls?: number; legacy_usd?: number

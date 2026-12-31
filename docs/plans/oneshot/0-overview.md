@@ -331,3 +331,4 @@ split → frontend design → R2 → frontend build → R3 → pull request`, wi
 | 42 | [Give build and escalation the current call contract](42-inherited-call-guidance.md) | Return permitted inherited call declarations to build using committed evidence | Implemented |
 | 43 | [Let the diff critic see unchanged declarations](43-critic-evidence.md) | Use the candidate plan already available during build | Implemented |
 | 44 | [Show the episode awaiting a decision](44-measured-track.md) | Keep owner attention on the measured subset | Implemented |
+| 45 | [Accept a smoke input before the build needs it](45-build-inputs.md) | Let a stopped build receive its declared inputs | Implemented |

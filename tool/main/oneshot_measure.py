@@ -94,7 +94,7 @@ def measurement_base(spec, base):
     return {k: v for k, v in env.items() if k.upper() not in product.DEV_ENV | {"ONESHOT_DEV_LOCK_HASH"}}
 
 
-def env_of(spec: dict, plan: dict, base: dict | None = None) -> tuple[dict, dict[str, str]]:
+def env_of(spec: dict, plan: dict, base: dict | None = None, *, mask_text=False) -> tuple[dict, dict[str, str]]:
     """The measurement's environment: the gate's (or `base`), with design secrets, inputs, and host Colab runner."""
     exclusions.active_design(spec)
     exclusions.check(spec["oneshot"], plan, "실측 계획")
@@ -126,6 +126,8 @@ def env_of(spec: dict, plan: dict, base: dict | None = None) -> tuple[dict, dict
     # that prints its environment shows none of them on the card.
     # The owner's own text, put in place of what the name held, is ordinary words, whatever the name spells.
     named = {k: v for k, v in env.items() if CREDENTIAL.search(k) and len(v) >= 8 and k not in secrets.keys() | texts}
+    if mask_text:
+        named.update(texts)
     env.update(oneshot_runtime.shared_env(spec.get("repo")))
     return env, spelled(oneshot_needs.hidden(spec, env, {**named, **secrets}))   # every reader of the run's text masks the JSON-escaped spellings too
 
@@ -142,7 +144,7 @@ def build_check(path: Path, run, spec: dict, check) -> str:
         while True:
             with oneshot._lock:
                 current = oneshot_spec.spec_of(repo)
-                env, hide = env_of(current, plan)
+                env, hide = env_of(current, plan, mask_text=True)
                 before = changes(repo, names)
             oneshot_owner_data.also(repo, hide)
             halt = Halted()
@@ -1115,8 +1117,9 @@ def shown_input(head: str, plan: dict, iid: str, body: Value) -> dict:
 
 
 def plain_input(spec: dict, given: dict) -> dict:   # the same values again change nothing, a waiting result included
-    return spec if given == kept(spec) else retire(   # a changed value is measured again, never sent to the build
+    return spec if given == kept(spec) else retire(
         spec, "입력이 바뀌었다 — 이 결과는 판정하지 않고 바뀐 입력으로 다시 잰다", measure_given=given,
+        smoke_revision={**(spec["oneshot"].get("smoke_revision") or {}), "text_ts": time.time_ns()},
         input_since=len(spec["oneshot"].get("measures") or []))
 
 
@@ -1178,31 +1181,43 @@ def ai_evaluation(repo: str, body: AiEvaluation) -> dict:
     return oneshot_spec.view(spec)
 
 
+def editable_input(repo, iid, body, *, giving=False):
+    spec = oneshot_spec.spec_of(repo)
+    o = spec["oneshot"]
+    if (giving and body.kind == "secret") or (
+        body.kind == "text" and o.get("stage") == "build" and o.get("stopped")
+        and not o.get("working") and not o.get("inflight")
+    ):
+        oneshot_spec.supported(o)
+        try:
+            head, plan = input_plan(spec)
+        except (OSError, ValueError, KeyError) as exc:
+            raise HTTPException(409, f"실측 계획을 확인할 수 없다 — {exc}") from None
+    else:
+        spec, plan, _ = measuring(repo)
+        head = spec["oneshot"]["built_head"]
+    x = shown_input(head, plan, iid, body)
+    if o.get("stage") == "build" and x.get("resolve"):
+        raise HTTPException(409, "서버가 확인하는 입력입니다.")
+    return spec, x
+
+
 @router.post("/api/oneshot/spec/{repo}/measure/inputs/{iid}")
 @in_lane
 def give(repo: str, iid: str, body: Value) -> dict:
     """One input the owner got by following its steps: a secret to Credential Manager, other text to the spec."""
 
     with oneshot._lock:
-        if body.kind == "secret":
-            spec = oneshot_spec.spec_of(repo)
-            oneshot_spec.supported(spec["oneshot"])
-            try:
-                head, plan = input_plan(spec)
-            except (OSError, ValueError, KeyError) as exc:
-                raise HTTPException(409, f"실측 계획을 확인할 수 없다 — {exc}") from None
-        else:
-            spec, plan, _ = measuring(repo)
-            head = spec["oneshot"]["built_head"]
+        spec, x = editable_input(repo, iid, body, giving=True)
         value = body.value.strip()
         if not value or len(value) > MAX_TEXT:
             raise HTTPException(400, f"값이 비었거나 {MAX_TEXT}자를 넘는다")
-        x = shown_input(head, plan, iid, body)
         if x["kind"] == "secret":
             oneshot_needs.stored(repo, x["env"], value)
         else:
             plain_input(spec, {**kept(spec), x["env"]: {"value": value, "what": x["what"]}})
-    remeasure(repo)
+    if spec["oneshot"].get("stage") == "measure":
+        remeasure(repo)
     return oneshot_spec.view(oneshot_spec.spec_of(repo))
 
 
@@ -1228,8 +1243,7 @@ def remeasure(repo: str) -> None:
 @in_lane
 def take_back(repo: str, iid: str, head: str = "", env: str = "", kind: str = "") -> dict:
     with oneshot._lock:
-        spec, plan, _ = measuring(repo)
-        x = shown_input(spec["oneshot"]["built_head"], plan, iid, Value(head=head, env=env, kind=kind))
+        spec, x = editable_input(repo, iid, Value(head=head, env=env, kind=kind))
         if x["kind"] == "secret":
             oneshot_needs.stored(repo, x["env"], None)
         else:
