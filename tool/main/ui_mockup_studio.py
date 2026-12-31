@@ -11,7 +11,7 @@ from pathlib import Path
 from fastapi import HTTPException
 
 from . import frontend_design_skills, oneshot_ui_text, refactor, ui_actions, ui_candidates as c, ui_consistency, ui_improve as ui
-from . import ui_mockup_audit, ui_mockups as mock, ui_refine, ui_sessions
+from . import ui_mockup_audit, ui_mockups as mock, ui_refine, ui_sessions, ui_visual
 
 FANOUT_WORKERS = 3
 STATES_PER_TURN = 3  # Bound independent patch output, even when a window has dozens of states.
@@ -83,6 +83,12 @@ def pictures(shots, single=False):
     return list(dict.fromkeys(Path(shots[str(w)]) for w in ui.SEEN if str(w) in shots))[:1 if single else 2]
 
 
+def _blockers(audit):
+    blocked = [f for result in audit.values() if isinstance(result, dict)
+               for f in result.get("floor", []) + result.get("craft", []) if mock.blocking(f)]
+    return blocked + [f for f in audit.get("impeccable", []) if mock.blocking(f)]
+
+
 def contract_text(contract, screen, current="", *, same_kind=True):
     if not ui_consistency.shared_shell(screen):
         return "Keep the tokens. Use no app shell.\n" + (contract["tokens"] if contract["tokens"] not in current else "")
@@ -149,8 +155,11 @@ class Studio:
         purpose = json.dumps(local, ensure_ascii=False) if siblings and local else local.get(name, "")
         identity = group.get("hold", "") if purpose else group["identity"]
         oneshot_extra = "".join(oneshot_ui_text.studio_context(meta, s) + "\n" for s in targets) if (meta := self.run.get("oneshot")) else ""
-        goal = self.state.get("direction") if self.progressive else None
-        goal = goal or c.aim({**self.item, "studio": self.state}, True)
+        evolving = phase == "polish" and self.item.get("visual_review")
+        # Only the winning direction is binding. The challenger still follows the original concept.
+        plan = {} if evolving else self.state
+        goal = plan.get("direction") if self.progressive else None
+        goal = goal or c.aim({**self.item, "studio": plan}, True)
         destinations = []
         for s in self.screens:
             if s.get("kind") != screen.get("kind"):
@@ -195,7 +204,7 @@ class Studio:
         else:
             task += "Return " + (f"ui-patch:{name} or " if previous else "") + f"ui-mockup:{name} only, then ui-candidate metadata. "
         task += c.BLOCK
-        if phase == "keystone":
+        if phase == "keystone" or evolving:
             task += (' Add "direction" to that JSON (up to 800 characters). Record the chosen motif, artwork, '
                      'type scale, spacing, materials, palette and first-use hierarchy for every subsequent view.')
         child = self.w.child(self.run)
@@ -211,6 +220,14 @@ class Studio:
     def render(self, path, meta, prefix):
         target = {**self.item, **meta, "mockups": {self.name: str(path)}}
         return mock.shoot_mockups(self.w, self.run, target, self.draft, [self.key], draft=prefix, audit=True)
+
+    def audited(self, path, meta, prefix):
+        view = self.render(path, meta, prefix)
+        audit = view["audits"]
+        audit["impeccable"] = ui_mockup_audit.optional_impeccable_detect(
+            self.path, path, self.key, ui_visual.widths(self.key), self.w.halt,
+            color_scheme=mock._scheme(self.run, self.key, self.kept), status=audit)
+        return view
 
     def design_brief(self, directions):
         prompt = ("Design one unmistakable visual identity. Make the first useful action obvious at a glance. "
@@ -243,26 +260,31 @@ class Studio:
             html, meta = self.turn("keystone", self.key, prompt, original + self.refs[:4] + anchors)
             path = self.draft / "keystone-a.html"
             path.write_bytes(html[self.name].encode())
-            view = self.render(path, meta, "keystone-")
-            audit = view["audits"]
-            audit["impeccable"] = ui_mockup_audit.optional_impeccable_detect(
-                self.path, path, self.key, ui.SEEN[:1] if self.key.get("size") else ui.SEEN, self.w.halt,
-                color_scheme=mock._scheme(self.run, self.key, self.kept), status=audit)
-            self.save("polish", draft_html=str(path), draft_shots=view["shots"], draft_audit=audit, keystone_meta=meta,
+            view = self.audited(path, meta, "keystone-")
+            state.pop("draft_taste", None)
+            self.save("polish", draft_html=str(path), draft_shots=view["shots"], draft_audit=view["audits"], keystone_meta=meta,
                       direction=meta.get("direction") or meta["summary"])
+        draft = Path(state["draft_html"])
+        visual = self.item.get("visual_review")
         shots = pictures(state.get("draft_shots") or {})
-        if not shots or not all(p.is_file() for p in shots):
-            view = self.render(Path(state["draft_html"]), state["keystone_meta"], "keystone-")
-            self.save("polish", draft_shots=view["shots"])
+        if not shots or not all(p.is_file() for p in shots) or visual and len(shots) != len(ui_visual.widths(self.key)):
+            if visual:
+                view = self.audited(draft, state["keystone_meta"], "keystone-")
+                state.pop("draft_taste", None)
+                self.save("polish", draft_shots=view["shots"], draft_audit=view["audits"])
+            else:
+                view = self.render(draft, state["keystone_meta"], "keystone-")
+                self.save("polish", draft_shots=view["shots"])
         audit = state["draft_audit"]
-        blockers = [f for result in audit.values() if isinstance(result, dict)
-                    for f in result.get("floor", []) + result.get("craft", []) if mock.blocking(f)]
-        blockers.extend(f for f in audit.get("impeccable", []) if mock.blocking(f))
-        # New candidates always get an independent paired visual review. Only repair a known defect before reuse.
-        if self.item.get("visual_review") and not blockers:
-            path = Path(state["draft_html"])
-            self.locked(path, state["keystone_meta"], state["draft_shots"])
-            return
+        blockers = _blockers(audit)
+        taste = None
+        if visual:
+            draft_view = dict(shots=state["draft_shots"], audits=audit)
+            taste = state.get("draft_taste") or ui_visual.keystone_review(
+                self.w, self.run, self.item, self.key, draft_view, self.folder)
+            self.save("polish", draft_taste=taste)
+            if not blockers and taste["pass"]:
+                return self.locked(draft, state["keystone_meta"], state["draft_shots"])
         inspect = "Inspect both sizes."
         layout = ("Review the desktop separately. Does it look like a stretched phone? "
                   "Keep the phone's best details intact. Preserve the strongest visual feature across both widths.")
@@ -283,14 +305,33 @@ class Studio:
                   "Keep dense tools and passive content functional. Remove filler.\n"
                   f"3. {layout} Compare the sizes of actions to their labels. Regroup disconnected controls and "
                   "secondary information around the task. Check full-size alignment, type, detail and crop. "
-                  "Keep this direction through repairs.\n"
-                  + directions + "\nAudit: " + json.dumps(blockers or audit, ensure_ascii=False))
+                  + ("Use the original concept as a starting point.\n" if taste else "Keep this direction through repairs.\n")
+                  + directions + "\nAudit: " + json.dumps(blockers if taste else blockers or audit, ensure_ascii=False))
+        if taste:
+            prompt += ("\nBoldly rethink the composition around the core task. Keep examples visibly subordinate, "
+                       "remove wireframe clutter and competing controls, and balance negative space deliberately. "
+                       "Preserve the strengths in keep. Address the director's critique and every blocker.\n"
+                       + json.dumps(taste, ensure_ascii=False))
         images = pictures(state["draft_shots"]) + original + self.refs[:2] + anchors[:1]
-        html, meta = self.turn("polish", self.key, prompt, images, Path(state["draft_html"]))
-        meta["answers"] = sorted(set(meta["answers"] + state["keystone_meta"]["answers"]))
-        path = self.draft / "keystone-locked.html"
+        html, meta = self.turn("polish", self.key, prompt, images, draft)
+        if not taste:
+            meta["answers"] = sorted(set(meta["answers"] + state["keystone_meta"]["answers"]))
+        path = self.draft / ("keystone-b.html" if taste else "keystone-locked.html")
         path.write_bytes(html[self.name].encode())
-        view = self.render(path, meta, "keystone-locked-")
+        if not taste:
+            view = self.render(path, meta, "keystone-locked-")
+            return self.locked(path, meta, view["shots"])
+        view = self.audited(path, meta, "keystone-b-")
+        blockers_b = _blockers(view["audits"])
+        if bool(blockers) == bool(blockers_b):
+            pick = ui_visual.pairwise_pick(self.w, self.run, self.item, self.key, draft_view, view, self.folder)
+            self.save("polish", keystone_pairwise=pick)
+            prefer_b = pick["winner"] == "b"
+        else:
+            prefer_b = not blockers_b
+        if not prefer_b:
+            return self.locked(draft, state["keystone_meta"], state["draft_shots"])
+        state["direction"] = meta.get("direction") or meta["summary"]
         self.locked(path, meta, view["shots"])
 
     def locked(self, path, meta, shots):
@@ -549,6 +590,9 @@ class Studio:
                     answers=sorted({n for m in state["screen_meta"].values() for n in m["answers"]}))
         studio = dict(stage="done", keystone=self.name, polished=True, repaired=repaired, direction=state["direction"],
                       screens_done=len(self.batch), screens_total=len(self.screens))
+        for key in ("draft_taste", "keystone_pairwise"):
+            if key in state:
+                studio[key] = state[key]
         status = state.get("draft_audit", {}).get("impeccable_status")
         if status:
             studio["impeccable_status"] = status

@@ -58,8 +58,11 @@ def test_design_context_keeps_the_craft_floor_without_installed_skills(tmp_path)
     with patch.object(design.Path, "is_file", side_effect=PermissionError):
         bare = design.design_context(path=tmp_path, hub=tmp_path)
     assert "Routed design skills" not in bare
-    for rule in ("Paid-Consumer Craft & Motion Floor", "Apple Books", "1px/1dp", "28–30%", "≥65%",
-                 "size + weight + muted opacity", "tabular-nums", "clipart", ">35%", "scale(0.97)",
+    for cutoff in ("28–30%", "28%", "30%", "65%", "35%"):
+        assert cutoff not in text and cutoff not in bare
+    for rule in ("Paid-Consumer Craft & Motion Floor", "Apple Books", "1px/1dp", "User Mental Model First",
+                 "open-ended input", "quiet optional helpers", "One Intent, One Home", "intentional negative space",
+                 "accidental voids", "One Cohesive World", "size + weight + muted opacity", "tabular-nums", "clipart", "scale(0.97)",
                  "damping=1.0", "cubic-bezier(0.23, 1, 0.32, 1)", "directional gradient shimmer", "reduced motion"):
         assert rule in bare and rule in text
 

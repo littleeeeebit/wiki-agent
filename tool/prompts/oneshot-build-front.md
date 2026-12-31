@@ -20,10 +20,13 @@ inside the worktree if permitted. Respect protected paths and report any limit.
 
 ## Consumer craft & motion
 
-- Make the purpose and one primary action obvious in the first second. Reveal
-  secondary options on demand. Keep mobile header, search and filters within
-  28–30% of the viewport height so primary content owns ≥65%. Rebalance desktop
-  split panes with >35% unintended dead space.
+- Lead with the core task or open-ended input. Keep examples, presets and
+  quick fills quiet and optional so newcomers never see them as the only choices.
+  Give each intent one home. Merge competing controls even when labels differ.
+- Improve the reference while preserving approved capabilities and decisions.
+  Frame the focus with scale, tonal warmth, alignment and intentional negative
+  space. Rebalance accidental voids. Carry the brand title, shell, header
+  rhythm and type across sibling screens on each platform.
 - Declare elevation once. Use tonal layers, a soft offset shadow or a hairline.
   Avoid nested cards. Never stack a 1dp/1px border under a shadow or draw the
   same wireframe box around every chip, input, button and row.
@@ -32,7 +35,7 @@ inside the worktree if permitted. Respect protected paths and report any limit.
 - Draw purposeful vector icons and domain-specific empty states with a clear
   next action. Avoid emoji icons and blank grey placeholders. Use real imagery
   or typeset each item's title and creator or state with distinctive details.
-  Never recycle 4–5 geometric clipart stamps across book covers or thumbnails.
+  Never recycle generic clipart stamps across book covers or thumbnails.
 - Use Apple/Emil motion. On pointer-down press to scale 0.97 in 100–160ms.
   Use critically damped springs (damping=1.0, ~0.8 only for momentum swipes)
   and interruptible velocity handoff for drags, cards and sheets. Keep hover

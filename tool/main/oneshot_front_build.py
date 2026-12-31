@@ -176,27 +176,41 @@ def _pinned(path: Path, spec: dict, o: dict) -> str:
     return oneshot_build.screen_pinned(path, spec) if o.get("pins") else oneshot_build.pinned(path, o)
 
 
-def _ui_retry_head(path: Path, o: dict) -> str:
-    """Only defer the backend for changes confined to files added since the screen build began."""
-    prev = o.get("front_backend_gate_head")
+def _ui_only_changes(path: Path, o: dict, prev: str, head: str) -> tuple[bool, bool]:
+    """Defer and reuse only for isolated UI changes since the last actual backend pass."""
     screen = o.get("screen") or {}
     base = screen.get("base") if screen or o.get("slices") else o.get("front_head")
-    if not prev or not base or not o.get("looks"):
+    if not prev or not head or not base or not o.get("looks"):
+        return False, False
+    try:
+        if any(specs.sh(["git", "merge-base", "--is-ancestor", a, b], path).returncode
+               for a, b in ((base, prev), (prev, head))):
+            return False, False
+        changed = oneshot_build.committed_changed(path, prev, head)
+        protected = set(o.get("contract") or [])
+        for part in o.get("slices") or []:
+            protected.update(part.get("files") or [])
+        if not changed or any(f in protected or oneshot_slice.is_build_config(f) or "\ufffd" in f
+                              or f.startswith(("core/", "backend/", "server/", "api/")) for f in changed):
+            return False, False
+        # A single successful lookup distinguishes new screen code from pre-existing shared files.
+        old = specs.sh(["git", "--literal-pathspecs", "ls-tree", "-z", "--name-only", base, "--", *changed], path)
+        roots = ("android/", "desktop/", "web/src/", "frontend/", "ui/", "docs/design/")
+        isolated = not old.returncode and all(f.startswith(roots) for f in old.stdout.split("\0") if f)
+        return isolated, isolated
+    except (OSError, ValueError, subprocess.SubprocessError):
+        return False, False
+
+
+def _ui_retry_head(path: Path, o: dict) -> str:
+    if not (prev := o.get("front_backend_gate_head")):
         return ""
     try:
         head = oneshot_build.head(path)
-        if not head or any(specs.sh(["git", "merge-base", "--is-ancestor", a, b], path).returncode
-                           for a, b in ((base, prev), (prev, head))):
-            return ""
-        changed = oneshot_build.committed_changed(path, prev, head)
-        contract = set(o.get("contract") or [])
-        if not changed or any(f in contract or oneshot_slice.is_build_config(f) or "\ufffd" in f for f in changed):
-            return ""
-        # Only a successful, empty lookup proves absence. A failed cat-file can also mean a bad base.
-        old = specs.sh(["git", "--literal-pathspecs", "ls-tree", "-z", "--name-only", base, "--", *changed], path)
-        return head if not old.returncode and not old.stdout else ""
     except (OSError, ValueError, subprocess.SubprocessError):
         return ""
+    defer, reuse = _ui_only_changes(path, o, prev, head)
+    return head if defer and reuse else ""
 
 
 def _front_gate(path: Path, run, spec: dict, backend: str, tail: str = "", expect: str = "") -> tuple[dict, str]:
@@ -222,6 +236,45 @@ def _look_failure(findings: list[dict]) -> str:
     return "화면 검사에서 고칠 것이 나왔다 — " + " / ".join(
         (f"{KIND_NAMES[f['kind']]} " if "kind" in f else "") + f"{f['screen']} {f['viewport']} {f['state']}: {f['what']}"
         for f in high[:12])
+
+
+def _desktop_shots(o: dict) -> list[str]:
+    return [f"{s['id']}-window-{state}.png" for s in o["front"]["screens"] if s.get("kind") == "desktop"
+            for state in oneshot_device.STATES]
+
+
+def _reusable_desktop(path: Path, o: dict, head: str) -> tuple[dict, list[str], Path] | None:
+    """An Android-only fix can retain the last accepted Windows freeze and its reviewed shots."""
+    from . import oneshot_critique as critique
+
+    prev, build, looks = o.get("front_built_head"), o.get("desktop_build"), o.get("looks")
+    if (shape(o) != "kinds" or not {"android", "desktop"}.issubset(kinds_of(o))
+            or not prev or not head or not build or not looks or not build.get("folder") or not build.get("freeze")):
+        return None
+    last = looks[-1]
+    if (last.get("head") != prev or build.get("head") != prev or last.get("freeze") != build["freeze"]
+            or last.get("build") != build.get("identity") or critique.brief.failed(last) or critique.stale(o)):
+        return None
+    mine = critique.counted(o, o.get("critiques") or [], "desktop")
+    if not critique.passed(mine, last.get("desktop_critique_head", prev), build["freeze"]):
+        return None
+    try:
+        if specs.sh(["git", "merge-base", "--is-ancestor", prev, head], path).returncode:
+            return None
+        changed = oneshot_build.committed_changed(path, prev, head)
+        if not changed or not all(f.startswith("android/") and "\ufffd" not in f for f in changed):
+            return None
+        # froze() stages the app at <store>/desktop/build-<id>/app.
+        app = Path(build["folder"])
+        source = oneshot_spec.within(app.parent.parent.parent, "build", f"r{last['round']}")
+        names = _desktop_shots(o)
+        if not source or not names or not all((p := oneshot_spec.within(source, name)) and p.is_file() for name in names):
+            return None
+        if not app.is_dir() or oneshot_desktop.altered(build):
+            return None
+        return build, last.get("proven") or [], source
+    except (OSError, ValueError, subprocess.SubprocessError):
+        return None
 
 
 def built_front(path: Path, run, spec: dict, final: str) -> str:
@@ -264,20 +317,40 @@ def built_front(path: Path, run, spec: dict, final: str) -> str:
     if android and (why := oneshot_device.built(path, device)):
         return why
     store = oneshot_spec.store(spec["repo"])
-    build = None
-    if desktop is not None:   # frozen before any look: every look of the PC app launches that copy
-        build, why = froze(path, spec, desktop, verdict["head"], run)
-        if why:
-            return why
     n = len(o.get("looks") or []) + 1
     stopped = lambda: run.halt.is_set() or runtime.stopping.is_set()   # noqa: E731
     shots = store.folder / "build" / f"r{n}"
     shutil.rmtree(shots, ignore_errors=True)
     findings, apks, proven = [], {}, []
+    build = reuse = None
+    if desktop is not None:
+        reuse = _reusable_desktop(path, o, verdict["head"])
+        if reuse:
+            build, prior_checks, source = reuse
+            launch = {k: v for k, v in desktop["run"].items() if k != "folder"}
+            if (source.parent != shots.parent or desktop["checks"] != build.get("checks")
+                    or desktop["installer"] != build.get("installer") or launch != build.get("launch")):
+                reuse = None
+        if reuse:
+            try:
+                shots.mkdir(parents=True, exist_ok=True)
+                for name in _desktop_shots(o):
+                    shutil.copyfile(source / name, shots / name)
+            except OSError:
+                reuse = None
+        if not reuse:
+            build, why = froze(path, spec, desktop, verdict["head"], run)
+            if why:
+                return why
     # The web app's environment, read once: the critic's words about these shots are masked with what it carried.
     env = oneshot_needs.gate_env(spec, None)
     MASKS[spec["repo"]] = (n, oneshot_needs.hidden(spec, env))
     for k in kinds:   # in the owner's order; a kind that fails sends the build back before the next is looked at
+        if k == "desktop" and reuse:
+            specs.note(run, f"PC 앱 빌드와 검증한 화면을 재사용한다 · {n}회차")
+            proven = prior_checks
+            findings.extend(f for f in o["looks"][-1]["findings"] if f.get("kind") == k)
+            continue
         one = as_kind(spec, k) if several else spec
         specs.note(run, f"{'에뮬레이터에 앱을 설치해' if k == 'android' else '앱을 띄워'} 화면을 찍는다 · {n}회차"
                    + (f" · {KIND_NAMES[k]}" if several else ""))
@@ -313,18 +386,18 @@ def built_front(path: Path, run, spec: dict, final: str) -> str:
     if why := _look_failure(findings):
         oneshot_spec.saved(spec["repo"], oneshot={"looks": looks})
         return why
-    if retry:
-        _, why = _front_gate(path, run, spec, backend, expect=verdict["head"])
-        if why:
-            return why
     # `working` names the critique before its worker starts: a server that dies in between leaves it for `recover`.
     # The fixes this turn was sent with are built now: a resumed build no longer carries them. A run this version
     # holds at the critique is saved stopped in the same write, so no poll sees it resumable.
     # `front_build` names this accepted build: a device round's pass counts only for the build it ran, so a rebuild
     # clears every earlier one, even of the same HEAD and the same APK digests.
-    passed = {"stage": "critique", "front_built_head": verdict["head"], "front_backend_gate_head": verdict["head"],
+    passed = {"stage": "critique", "front_built_head": verdict["head"],
               "front_build": uuid.uuid4().hex, "looks": looks,
               "attempts": 0, "working": "critique", "fix": None, **({"device": device, "apks": apks} if android else {})}
+    if reuse:
+        # The freeze stands on the new tree. Keep the critic's original HEAD as provenance.
+        passed["desktop_build"] = dict(build, head=verdict["head"])
+        looks[-1]["desktop_critique_head"] = o["looks"][-1].get("desktop_critique_head", o["front_built_head"])
     if oneshot_spec.held({**o, "stage": "critique"}):
         passed.update(working=None, stopped=oneshot_spec.kind_stop("critique"))
     oneshot_spec.saved(spec["repo"], oneshot=passed)

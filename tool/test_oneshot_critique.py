@@ -127,15 +127,12 @@ def test_a_critique_outside_its_schema_is_refused(judged, finding, why):
 
 # -- The stop rule ---------------------------------------------------------------------------
 
-def test_the_critic_sees_each_screenshot_and_two_clean_rounds_open_r3(judged):
-    heard, asking = critic(said(), said())
+def test_the_critic_sees_each_screenshot_and_one_clean_round_opens_r3(judged):
+    heard, asking = critic(said())
     with asking, patch.dict(critique.front_build.MASKS, SHOT_WITH):
         critique.critique("budget")
-        assert o()["stage"] == "critique" and o()["working"] == "critique" and len(o()["critiques"]) == 1
-        assert "budget" in critique.front_build.MASKS   # a second critique of the same shots still reads it
-        critique.critique("budget")   # nothing to fix: the same shots looked at again
         assert "budget" not in critique.front_build.MASKS   # no critique reads them again: the secrets leave memory
-    assert o()["stage"] == "r3" and [c["clean"] for c in o()["critiques"]] == [True, True]
+    assert o()["stage"] == "r3" and [c["clean"] for c in o()["critiques"]] == [True]
     role, text, images = heard[0]
     assert role == "critic" and [p.name for p in images][:3] == ["S1-desktop-full.png", "S2-desktop-full.png",
                                                                  "S3-desktop-full.png"]
@@ -163,20 +160,15 @@ def pc_run(owed: list[dict], freeze: str = "f1") -> None:
                                           "profile": {**o()["profile"], "window": "1280x800"}})
 
 
-def test_a_pc_apps_two_clean_rounds_on_one_freeze_wait_at_the_owners_round_with_its_owner_checks_pending(judged):
+def test_a_clean_pc_app_waits_at_the_owners_round_with_its_owner_checks_pending(judged):
     pc_run([{"id": "O2", "kind": "desktop", "source": "owner", "requirement": "R1", "check": "캡처에 글이 있다"}])
-    heard, asking = critic(said(), said(), said())
+    heard, asking = critic(said())
     with asking:
-        critique.critique("budget")
-        # The same files frozen again under the same HEAD: the first freeze's clean round is cleared.
-        oneshot_spec.saved("budget", oneshot={"looks": [*o()["looks"], pc_look(2, "a" * 64, "f2")]})
-        critique.critique("budget")
-        assert o()["stage"] == "critique" and not o().get("stopped")
         critique.critique("budget")
     assert [p.name for p in heard[0][2]][:1] == ["S1-window-full.png"] and o()["stage"] == "pc"
     assert not o().get("stopped") and not o().get("working")   # waiting for the owner's approval of the round
     assert o()["pc"]["status"] == "waiting" and o()["pc"]["attempt"]
-    assert not o().get("r3") and [c.get("freeze") for c in o()["critiques"]] == ["f1", "f2", "f2"]
+    assert not o().get("r3") and [c.get("freeze") for c in o()["critiques"]] == ["f1"]
     assert "r3_sheet" not in critique.extra(oneshot_spec.spec_of("budget"))   # R3 stays closed until it passed
 
 
@@ -199,7 +191,7 @@ def test_a_look_of_another_freeze_than_the_runs_goes_back_to_the_build(judged):
 
 
 @pytest.mark.parametrize("lesser", [False, True])
-def test_a_clean_round_at_the_cap_earns_its_confirming_round_on_the_same_freeze(judged, lesser):
+def test_a_clean_round_at_the_cap_needs_confirmation_only_for_medium(judged, lesser):
     pc_run([])
     high = {"severity": "high", "route": "/", "viewport": "window", "state": "full", "what": "x"}
     oneshot_spec.saved("budget", oneshot={"critiques": [{"look": 1, "head": "a" * 40, "findings": [high], "clean": False,
@@ -208,8 +200,9 @@ def test_a_clean_round_at_the_cap_earns_its_confirming_round_on_the_same_freeze(
     _, asking = critic(said(*([medium] if lesser else [])), said())
     with asking:
         critique.critique("budget")   # the cap's round, clean on the new freeze: never a rebuild, a medium aside
-        assert not o().get("stopped") and o()["working"] == "critique" and o()["stage"] == "critique"
-        critique.critique("budget")   # its confirmation on the same freeze
+        if lesser:
+            assert not o().get("stopped") and o()["working"] == "critique" and o()["stage"] == "critique"
+            critique.critique("budget")
     assert o()["stage"] == "r3" and not o().get("stopped") and o()["r3"]["round"] == 1   # R3 opens on it
 
 
@@ -222,15 +215,23 @@ def test_a_look_that_ran_none_of_the_pc_apps_owed_look_checks_goes_back_to_the_b
     assert heard == [("PC 앱에서 확인할 O1 을 마지막 화면 검사가 돌리지 않았다", "build-front")]
 
 
-def test_a_build_frozen_again_never_brings_back_its_clean_rounds_whatever_the_clock_says():
-    rounds = [{"head": "h", "clean": True, "freeze": "f1", "ts": 110}, {"head": "h", "clean": True, "freeze": "f3", "ts": 95}]
-    assert not critique.passed(rounds, "h", "f3")   # the same files frozen again as f3, the clock moved back
-    assert critique.passed([*rounds, {**rounds[-1], "ts": 96}], "h", "f3")
+@pytest.mark.parametrize("findings", [[], [LOW]])
+def test_only_medium_needs_two_consecutive_clean_rounds_on_the_same_head_and_freeze(findings):
+    clean = dict(head="h", clean=True, freeze="f1", findings=findings)
+    assert critique.passed([clean], "h", "f1")
+    assert not critique.passed([clean], "h", "f2")
+    assert not critique.passed([clean], "other", "f1")
+    medium = dict(clean, findings=[dict(LOW, severity="medium")])
+    failed = dict(clean, clean=False, findings=[HIGH])
+    assert not critique.passed([medium], "h", "f1")
+    assert not critique.passed([clean, failed, medium], "h", "f1")
+    assert not critique.passed([clean, dict(medium, freeze="f2")], "h", "f2")
+    assert critique.passed([failed, medium, medium], "h", "f1")
 
 
 def test_a_high_finding_goes_to_the_builder_and_a_clean_round_after_a_fix_counts(judged):
     _, sent = judged
-    _, asking = critic(said(HIGH, LOW), said(LOW), said())
+    _, asking = critic(said(HIGH, LOW), said(LOW))
     with asking, patch.dict(critique.front_build.MASKS, SHOT_WITH):
         critique.critique("budget")
         assert o()["stage"] == "build-front" and sent[-1][:2] == ("budget", "build-front")
@@ -238,10 +239,9 @@ def test_a_high_finding_goes_to_the_builder_and_a_clean_round_after_a_fix_counts
         critique.front_build.MASKS["budget"] = (2, {})   # what the fixes' look records
         assert sent[-1][2].index("합계가 안 보인다") < sent[-1][2].index("여백이 좁다")   # high first
         oneshot_spec.saved("budget", oneshot={"stage": "critique", "looks": [*o()["looks"], look(2)]})
-        critique.critique("budget")   # low alone waits for confirmation on the same shots
-        assert o()["stage"] == "critique" and len(sent) == 1 and not o()["critiques"][-1]["wants_fix"]
         critique.critique("budget")
-    assert o()["stage"] == "r3" and [c["clean"] for c in o()["critiques"]] == [False, True, True]
+    assert len(sent) == 1 and not o()["critiques"][-1]["wants_fix"]
+    assert o()["stage"] == "r3" and [c["clean"] for c in o()["critiques"]] == [False, True]
     assert o()["critiques"][-1]["findings"] == [LOW]
     assert LOW["what"] in oneshot_spec.view(oneshot_spec.spec_of("budget"))["r3_sheet"]
 
@@ -368,9 +368,8 @@ def test_r3_opens_on_its_brief_one_line_per_finding_and_an_edited_line_reaches_t
                {"severity": "low", "screen": None, "viewport": "desktop", "state": "full", "what": "글꼴이 섞였다"}]
     oneshot_spec.saved("budget", oneshot={"looks": [look(1, harness)]})
     brief_block = fenced("oneshot-brief", R3_BRIEF)
-    _, asking = critic(said(), said(ON_S2), brief_block, brief_block)
+    _, asking = critic(said(ON_S2), brief_block, brief_block)
     with asking:
-        critique.critique("budget")
         critique.critique("budget")
     shown = oneshot_spec.view(oneshot_spec.spec_of("budget"))
     r3 = shown["r3_brief"]

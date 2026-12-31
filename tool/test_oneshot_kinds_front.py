@@ -8,17 +8,21 @@ preview is a stand-in script, and the web mocks are shot by the real Playwright 
 from __future__ import annotations
 
 import json
+from pathlib import Path
 from unittest.mock import patch
 
 import pytest
 
-from main import (oneshot, oneshot_brief as brief, oneshot_front as front, oneshot_screens as screens,
+from main import (oneshot, oneshot_brief as brief, oneshot_critique as critique, oneshot_front as front,
+                  oneshot_front_build as build, oneshot_screens as screens,
                   oneshot_sheet as sheet, oneshot_spec, specs)
 from test_main import no_machine_settings  # noqa: F401 — the fixture is autouse
 from test_oneshot_android_front import android, blocks as phone_blocks, mocks  # noqa: F401 — `android`: fixture
+from test_oneshot_desktop_build import BLOCK
 from test_oneshot_front import answer, head, o, playwright_or_skip, replies
+from test_oneshot_front_build import GATE, TAIL, Run, adapter, edit, report, spec, staged  # noqa: F401 — `staged`: fixture
 from test_oneshot_kinds import KINDS, KINDS_DESIGN, KINDS_REQS
-from test_oneshot_spec import world  # noqa: F401 — `world` is the temporary worktree's fixture
+from test_oneshot_spec import fenced, world  # noqa: F401 — `world` is the temporary worktree's fixture
 
 FEATURES = [
     {"id": "start-translation", "name": "번역 켜기", "parts": ["R2", "M1"], "class": "every", "why": "만화를 열 때마다 켠다",
@@ -153,3 +157,81 @@ def test_the_approved_screens_of_every_kind_are_committed_and_their_build_starts
     assert (mock / "webapp/S3.html").read_text(encoding="utf-8") == PAGE
     assert (mock / "android/S3.html").read_text(encoding="utf-8") == preview["files"]["S3.html"]
     assert o()["front_head"] == head(kinds)
+
+
+def test_android_only_fixes_reuse_the_reviewed_pc_freeze_and_all_its_shots(staged, monkeypatch):  # noqa: F811
+    pc, phone = build.oneshot_desktop, build.oneshot_device
+    kinds = ["desktop", "android"]
+    front = o()["front"]
+    screens = [dict(s, kind=k, surface="window" if k == "desktop" else "screen")
+               for s, k in zip(front["screens"], kinds)]
+    base = edit(staged, "dist-pc/app.exe", "pc")
+    first = edit(staged, ".wiki/adapter.toml", adapter(gate=f"{GATE} && {TAIL}", live=""))
+    oneshot_spec.saved("budget", oneshot={
+        "intent": {"kind": "desktop", "kinds": kinds}, "front_head": base,
+        "front": dict(front, screens=screens), "first_screen": dict.fromkeys(kinds, "적기"),
+        "profile": dict(o()["profile"], device="medium-phone", window="1280x800")})
+
+    def copy(tree, label, app):
+        app.mkdir(parents=True)
+        (app / "app.exe").write_bytes((tree / label / "app.exe").read_bytes())
+        return ["app.exe"]
+
+    def capture(spec, build, shots, *args, **kwargs):
+        shots.mkdir(parents=True)
+        for state in critique.STATES:
+            (shots / f"S1-window-{state}.png").write_bytes(state.encode())
+        return []
+
+    def verify():
+        final = report() + fenced(pc.BLOCK, BLOCK)
+        assert not build.built_front(staged, Run(), spec(), final)
+
+    monkeypatch.setattr(pc, "_copied", copy)
+    monkeypatch.setattr(pc, "checked", lambda *args: "")
+    monkeypatch.setattr(pc, "read_only", lambda path: path.open("rb"))
+    monkeypatch.setattr(phone, "declared", lambda *args: {})
+    monkeypatch.setattr(phone, "built", lambda *args: "")
+    monkeypatch.setattr(phone, "frozen", lambda *args: {"app.apk": "digest"})
+    monkeypatch.setattr(build, "_front_gate", lambda *args: ({"head": head(staged)}, ""))
+    with patch.object(build, "froze", wraps=build.froze) as freeze, \
+            patch.object(build.oneshot_desktop_look, "look", side_effect=capture) as windows, \
+            patch.object(phone, "look", return_value=[]) as android_look:
+        verify()
+        original = o()["desktop_build"]
+        prior = dict(o()["looks"][-1], proven=["O1"])
+        review = dict(kind="desktop", head=first, freeze=original["freeze"], clean=True, look=1, findings=[])
+        oneshot_spec.saved("budget", oneshot={"looks": [prior], "critiques": [review]})
+        folder = critique.folder("budget", 1)
+        (folder / "S2-phone-full.png").write_bytes(b"old phone")
+        new_head = edit(staged, "android/app/src/MainActivity.kt", "first fix")
+        state = o()
+        for change in (dict(critiques=[]), dict(critique_base=1), dict(desktop_build=dict(original, freeze="different")),
+                       dict(critiques=[dict(review, findings=[dict(severity="medium")])]),
+                       dict(desktop_build=dict(original, folder=str(folder / "gone")))):
+            assert build._reusable_desktop(staged, {**state, **change}, new_head) is None
+        shot = folder / "S1-window-error.png"
+        shot.unlink()
+        assert build._reusable_desktop(staged, state, new_head) is None
+        shot.write_bytes(b"error")
+        app = Path(original["folder"]) / "app.exe"
+        app.write_bytes(b"changed")
+        assert build._reusable_desktop(staged, state, new_head) is None
+        app.write_bytes(b"pc")
+        for n in (2, 3):
+            if n == 3:
+                new_head = edit(staged, "android/app/src/MainActivity.kt", "second fix")
+            verify()
+            assert freeze.call_count == windows.call_count == 1 and android_look.call_count == n
+            assert o()["desktop_build"] == dict(original, head=new_head)
+            assert oneshot_spec.standing("budget", o()["desktop_build"])
+            assert o()["looks"][-1]["proven"] == ["O1"] and critique.critic_kind(o()) == "android"
+            assert o()["critiques"] == [review]
+            shots = critique.folder("budget", n)
+            assert not (shots / "S2-phone-full.png").exists()
+            for state_name in critique.STATES:
+                assert (shots / f"S1-window-{state_name}.png").read_bytes() == state_name.encode()
+        edit(staged, "desktop/src/ReaderWindow.kt", "shared fix")
+        verify()
+        assert freeze.call_count == windows.call_count == 2 and android_look.call_count == 4
+        assert o()["desktop_build"]["freeze"] != original["freeze"] and critique.critic_kind(o()) == "desktop"

@@ -275,8 +275,9 @@ def test_consumer_craft_is_in_every_build_prompt_and_grades_visible_evidence():
     for kind in [*ALL, "kinds"]:
         assert "## Consumer craft & motion" in oneshot.prompt("build-front", kind)
     rubric = oneshot.prompt("critic")
-    for rule in ("reflex", "purpose", "SVG", "35%", "근거 검증", "invented statistics"):
+    for rule in ("reflex", "purpose", "SVG", "Mental-Model Check", "Elevation-Friendly Rule", "근거 검증", "invented statistics"):
         assert rule in rubric
+    assert "35%" not in rubric
 
 
 @pytest.mark.parametrize(("index", "change", "error"), [

@@ -26,19 +26,23 @@ tray screen is the window the program opens for it over its main window.
 
 ### Consumer Craft & Anti-Slop (`reflex`) Rubric
 
-1. Can a new user see the purpose and the number one action in the first
-   second, without instructions? Check that frequent actions lead and
-   secondary options are easy to find when needed.
-2. Compare with the approved R2 reference. Owner exclusions and governing
-   post-adoption spec-author rulings override conflicting details in the PNGs.
-   Never flag compliance with those decisions. Check for stripped SVG icons
-   or artwork, nested cards, monotonous spacing and decorative pill chips.
-   Check alignment, type hierarchy, overlap, contrast and state colours.
+1. In the **Mental-Model Check**, grade `high` when sample prompts, presets or quick
+   fills overshadow the core open-ended input or task so a newcomer could
+   mistake examples for the only choices. Helpers should be quiet and optional.
+   Check for competing controls serving one intent even with different labels.
+2. Apply the **Elevation-Friendly Rule** to approved R2 PNGs. Flag missing
+   controls, broken flows, readability failures and visual degradation, including
+   stripped SVG artwork. Never penalize genuine aesthetic elevation that keeps
+   every approved capability intact. Removing uniform wireframe borders, merging
+   duplicate buttons, quieting oversized examples, fixing accidental desktop
+   voids and replacing recycled clipart with item-specific artwork can all improve
+   the reference. Honor owner exclusions and governing post-adoption spec-author
+   rulings over conflicting PNG details. Never flag compliance with those decisions.
 3. Flag internal pipeline jargon (요청 라우팅, 후보 탐색, 근거 검증, 중계 경로)
    and raw module or API IDs exposed in consumer copy.
-4. Check for a stretched phone layout on desktop, dead space occupying more
-   than 35% of a desktop view without a purpose, and phone footers clipped
-   behind system navigation bars. Inspect touch reach and text clipping.
+4. Preserve intentional negative space around the focus. Flag unbalanced panes,
+   stretched phone layouts and footers clipped behind system bars. Inspect
+   alignment, overlap, contrast, state colours, touch reach and text clipping.
 5. Empty states need a visual anchor and a next action. Loading needs
    meaningful progress. Errors should explain what happened and offer a way
    forward. Judge visible evidence only. Never demand invented statistics,
@@ -46,12 +50,12 @@ tray screen is the window the program opens for it over its main window.
 6. Apply the wallet test. Would a paying consumer pick this alongside top
    App Store products, Linear, Craft or Apple Books? Flag uniform 1dp/1px
    wireframe borders on controls and rows, including borders under soft card
-   shadows. Check for mobile headers and filters consuming >35% of the view
-   before the main task, identical geometric clipart recycled across distinct
-   covers or thumbnails and flat single-weight type without hierarchy.
+   shadows. Check for nested boxes, headers that bury the task and flat type.
+   Look for scale, warmth, distinctive covers and a consistent brand title,
+   shell, header rhythm and typographic voice on each platform.
    Recommend changes within the approved design using available content.
 
-Grade unusable or unreadable screens, severe drift from approved mockups,
+Grade unusable or unreadable screens, severe degradation from approved mockups,
 missing approved controls and glaring developer-tool or AI-slop failures
 `high`. Grade clear craft degradation `medium` and minor polish `low`.
 

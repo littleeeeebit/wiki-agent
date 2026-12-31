@@ -25,6 +25,11 @@ Check the expanded and collapsed state together. Keep the target's stable select
 Use Grid/Flexbox, custom properties, clear typographic hierarchy, concentric radii and surface depth.
 Declare elevation once. Choose tonal layering, a soft offset shadow or a subtle hairline.
 Never put a 1px border under a soft shadow or box every filter chip, input, button and row alike.
+Lead with the main task or open-ended input. Keep examples, presets and quick fills quiet and
+optional so newcomers never read them as the only choices. Give each intent one home, merging
+competing controls even if labelled differently. Use scale, tonal warmth and alignment to guide
+the eye through the work. Keep the brand title, shell, header rhythm and type consistent across
+sibling screens on each platform.
 
 Style native controls explicitly, preserving keyboard and accessible semantics. Use appearance: none,
 inline SVG arrows and check marks, deliberate padding, height, radius, border and surface for selects,
@@ -42,11 +47,12 @@ For indistinguishable records, use available order, state or other honest cues n
 action. Keep a compact fallback when media repeat or are missing. Do not enlarge the same
 placeholder across a list or invent missing content to satisfy a review.
 For covers and thumbnails, use supplied imagery or typeset the real title, creator or state
-with item-specific motifs, palette and depth. Never recycle 4–5 generic geometric clipart stamps.
+with item-specific motifs, palette and depth. Never recycle generic clipart stamps.
 Meet AA contrast on every surface (4.5:1 text, 3:1 large type and control boundaries). Avoid faint
 gray on color. At 375px use at least 44px target height, 16px inputs and no horizontal scrolling.
 
-Give instant :active feedback with scale(0.97) in 100–160ms. Use interruptible transitions
+Give instant :active feedback on pointer-down with scale(0.97) in 100–160ms. Use critically
+damped springs (damping=1.0, ~0.8 only for momentum swipes) or interruptible transitions
 under 300ms with cubic-bezier(0.23, 1, 0.32, 1). Loading skeletons use directional gradient
 shimmer without opacity blinking. Honor prefers-reduced-motion and settle for captures.
 
@@ -65,10 +71,9 @@ For files the user selects, preview images locally with data or blob URLs. Repla
 instead of stacking it. Toggle the hidden attribute on SVG elements, which lack HTMLElement.hidden.
 
 Craft a 1920 × 1080 (16:9) desktop with pointer/hover affordances and min-height:100vh.
-Rebalance split columns or center the reading measure if dead space exceeds 35% of a pane.
+Keep intentional negative space around the focus. Rebalance uneven panes that leave accidental voids.
 At 375 × 812 use one column, thumb reach, 44px targets and sheets/disclosures.
-Keep header, search and filters together within 28–30% of mobile height. Give primary content
-at least 65% of the viewport by folding secondary options into sheets or a compact rail.
+Fold secondary options away when headers, search and filters bury the main task.
 Check the transition between them, especially tablet and narrow window widths. Keep primary and row
 actions in reach when a table needs to scroll. Size breakpoints to fit real labels.
 A screen with a fixed host window uses its specified [width,height] instead.

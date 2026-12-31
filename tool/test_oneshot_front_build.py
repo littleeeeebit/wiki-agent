@@ -103,7 +103,7 @@ def edit(tree, name, value):
     return git(tree, "rev-parse", "HEAD")
 
 
-def test_front_gate_runs_the_contract_once_and_defers_it_on_ui_retries(staged):
+def test_front_gate_runs_the_contract_once_and_reuses_it_on_ui_retries(staged):
     backend = f'{GATE} && "{sys.executable}" --version'
     state = o()
     screen = {k: state[k] for k in ("tests_head", "contract", "runner", "cases")}
@@ -140,9 +140,34 @@ def test_front_gate_runs_the_contract_once_and_defers_it_on_ui_retries(staged):
         assert o()["front_backend_gate_head"] == first and len(o()["looks"]) == 2
         last = edit(staged, "app/index.html", "large enough")
         assert not verify()
-    assert events == [[backend, TAIL], ("held", first), "look",
-                      [TAIL], "look", [TAIL], "look", [backend], ("held", last)]
-    assert o()["stage"] == "critique" and o()["front_backend_gate_head"] == o()["front_built_head"] == last
+    assert events == [[backend, TAIL], ("held", first), "look", [TAIL], "look", [TAIL], "look"]
+    assert o()["stage"] == "critique" and o()["front_built_head"] == last
+    assert o()["front_backend_gate_head"] == first
+
+
+def test_existing_ui_retries_stay_anchored_until_a_backend_or_config_change(staged):
+    phone, pc = "android/app/src/MainActivity.kt", "desktop/src/ReaderWindow.kt"
+    edit(staged, phone, "first")
+    base = edit(staged, pc, "first")
+    built(staged, slots=adapter(gate=f"{GATE} && {TAIL}"))
+    anchor = git(staged, "rev-parse", "HEAD")
+    oneshot_spec.saved("budget", oneshot={"front_head": base})
+    with patch.object(oneshot_build, "judged") as judge, patch.object(oneshot_build, "held", return_value=""), \
+            patch.object(front_build, "looked", return_value=[]):
+        for name in ("", phone, pc, "core/shared.kt", "android/build.gradle.kts"):
+            head = edit(staged, name, "changed") if name else anchor
+            judge.return_value = {"ok": True, "head": head}
+            assert not front_build.built_front(staged, Run(), spec(), report())
+            retry = name in (phone, pc)
+            assert judge.call_args.args[3] == ([TAIL] if retry else [GATE, TAIL])
+            assert judge.call_args.kwargs["frontend_only"] == retry
+            assert o()["front_backend_gate_head"] == (anchor if retry else head)
+            assert o()["front_built_head"] == head
+            if name == phone:
+                state = dict(o(), screen={"base": base}, slices=[{"files": [phone]}])
+                assert front_build._ui_only_changes(staged, state, anchor, head) == (False, False)
+                assert front_build._ui_only_changes(staged, dict(o(), contract=[phone]), anchor, head) == (False, False)
+    assert judge.call_count == 5
 
 
 @pytest.fixture
@@ -155,7 +180,8 @@ def retry(staged):
     return staged
 
 
-@pytest.mark.parametrize("name", [".gitignore", "app/build.gradle.kts", "web/package.json"])
+@pytest.mark.parametrize("name", [".gitignore", "app/build.gradle.kts", "web/package.json", "backend/new.py",
+                                  "server/new.py", "api/new.py"])
 def test_ui_retry_with_a_base_file_or_build_config_runs_the_full_gate_before_looks(retry, name):
     head = edit(retry, name, "changed")
     with patch.object(oneshot_build, "judged", return_value={"ok": True, "head": head}) as judge, \
@@ -207,19 +233,21 @@ def test_front_gate_keeps_the_required_diagnostic_with_the_backend(staged, tmp_p
 
 
 @pytest.mark.parametrize("failure", ["backend", "contract", "moved"])
-def test_ui_retry_cannot_advance_without_a_green_backend_on_the_shot_head(retry, failure):
+def test_a_failed_full_gate_or_moved_retry_cannot_advance(retry, failure):
     previous = o()["front_backend_gate_head"]
-    head = edit(retry, "app/index.html", "changed")
+    moved = failure == "moved"
+    head = edit(retry, "app/index.html" if moved else "core/shared.py", "changed")
     green = {"ok": True, "head": head}
     final = {"backend": {"ok": False, "reason": "backend", "tail": ""}, "contract": green,
              "moved": {"ok": True, "head": previous}}[failure]
-    with patch.object(oneshot_build, "judged", side_effect=[green, final]) as judge, \
+    with patch.object(oneshot_build, "judged", return_value=final) as judge, \
             patch.object(oneshot_build, "held", return_value="contract") as held, \
-            patch.object(front_build, "looked", return_value=[]):
+            patch.object(front_build, "looked") as look:
         why = front_build.built_front(retry, Run(), spec(), report())
-        assert ("커밋" if failure == "moved" else failure) in why
-    assert [call.args[3] for call in judge.call_args_list] == [[TAIL], [GATE]]
-    assert [call.kwargs["expect"] for call in judge.call_args_list] == [head, head]
+        assert ("커밋" if moved else failure) in why
+    assert judge.call_count == 1 and judge.call_args.args[3] == ([TAIL] if moved else [GATE, TAIL])
+    assert judge.call_args.kwargs["expect"] == (head if moved else None)
+    look.assert_not_called()
     assert held.call_count == (failure == "contract")
     assert o()["stage"] == "build-front" and o()["front_backend_gate_head"] == previous
 

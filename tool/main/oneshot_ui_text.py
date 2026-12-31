@@ -42,12 +42,14 @@ DESKTOP_SURFACES = {"window": "창", "dialog": "대화 상자", "floating": "다
 NATIVE = {"android": SURFACES, "desktop": DESKTOP_SURFACES}
 
 CRAFT = (
-    "Within one second a first-time user should see the purpose and one primary action. Reveal secondary options "
-    "on demand. Keep mobile header, search and filters ≤28–30% of height and primary content ≥65%. Rebalance "
-    "desktop panes with >35% dead space. Declare elevation once with tone, shadow or hairline. Avoid nested cards, "
+    "Lead with the core task or open-ended input. Keep examples, presets and quick fills quiet and optional "
+    "so newcomers never mistake them for the only choices. Give each intent one home, merging competing controls "
+    "even when labels differ. Carry the brand title, shell, header rhythm and type across each platform's screens. "
+    "Use warmth, alignment and intentional negative space to frame the task. Rebalance accidental voids. "
+    "Declare elevation once with tone, shadow or hairline. Avoid nested cards, "
     "uniform 1dp/1px wireframe boxes and borders under soft shadows. Pair editorial titles with UI body sans "
     "using size + weight + muted opacity. Use supplied art or typeset real titles and creator/state on distinct "
-    "covers and thumbnails. Never recycle 4–5 geometric clipart stamps. Draw domain icons and helpful empty states "
+    "covers and thumbnails. Never recycle generic clipart stamps. Draw domain icons and helpful empty states "
     "in inline SVG. Avoid emoji and blank placeholders. Use directional gradient shimmer for loading skeletons, "
     "never flat opacity blinking. Apply Apple/Emil motion with instant pointer-down scale 0.97, critically damped "
     "springs (damping=1.0, ~0.8 only for momentum swipes), interruptible velocity handoff on drags, reduced motion "
@@ -449,8 +451,8 @@ def _native_port(kinds):
         "Gradle and other build configs, app entrypoints and system integrations intact.",
         "### Step 2 — Port the approved HTML mockups faithfully into native components",
         "Read `docs/design/screens.md` and `docs/design/design-system.json`. Map #ui-design-tokens into the "
-        "theme and use kind_contracts for each platform's own shell. Preserve the approved layout, typography, "
-        "spacing and every interaction on its stated surface or route. Treat shot suffixes as reference names.",
+        "theme and use kind_contracts for each platform's own shell. Preserve every interaction on its approved "
+        "surface or route. Treat shot suffixes as reference names.",
         "- " + CRAFT.rstrip(),
         "- Port inline SVG icons, brand motifs and empty-state illustrations to ImageVector, Compose Canvas, "
         "VectorDrawable or native SVG. Keep their shape and proportions. Avoid bracket stand-ins.",
@@ -514,10 +516,11 @@ def build_front_prompt(spec: dict, base_prompt: str) -> str:
         f"{mocks}\n"
         "- Approved screenshots for the selected platforms:\n"
         f"{shots}\n"
-        "- Faithfully match the approved visual hierarchy, typography, colours, spacing and each target layout. "
+        "- Keep the approved visual identity and layout. Refine hierarchy, spacing and artwork where they "
+        "obscure the task. Preserve every approved capability and explicit design decision. "
         "Exercise the first task with real data at every supported size. Check a disclosure or "
         "dialog while open. Keep primary commands beside the work and avoid duplicating them in the shell. "
-        "Preserve the approved illustration, typography and control proportions across states.\n"
+        "Keep illustration, typography and control proportions consistent across states.\n"
         "- Read each HTML mockup, including controls without data-feature. Implement missing operations, "
         "validation and storage in the backend and connect the real UI. Test new operations and exercise "
         "edits through save and reload against the running app. Never hardcode sample data.\n"

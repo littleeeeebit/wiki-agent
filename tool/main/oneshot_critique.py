@@ -234,12 +234,12 @@ def stale(o: dict) -> str:
 
 
 def passed(rounds: list[dict], head: str | None = None, freeze: str | None = None) -> bool:
-    """Two clean critiques in a row, the last two of these; with `head`, of those on the HEAD the look passed
-    (several kinds: a kind that passed before a fix is judged again on the fix). Only rounds of the look's
-    `freeze` of the PC app count: any freeze, even of the same files under the same HEAD and whichever kind's
-    round came between, clears every kind's clean rounds, and a build seen before never brings them back."""
+    """A clean read with at most low findings passes immediately. Confirm remaining medium findings
+    with a second clean read on the same HEAD and PC freeze."""
 
     on = [r for r in rounds if (head is None or r["head"] == head) and r.get("freeze") == freeze]
+    if on and on[-1]["clean"] and not any(f.get("severity") in ("high", "medium") for f in on[-1].get("findings") or []):
+        return True
     return len(on) >= 2 and on[-1]["clean"] and on[-2]["clean"]
 
 
@@ -270,7 +270,8 @@ def batch(o: dict, rounds: list[dict]):
     for kind in kinds_of(o) if shape(o) == "kinds" else [None]:
         mine = counted(o, rounds, kind)
         here = [r for r in mine if same_look(r, look)]
-        if not passed(mine, look["head"], look.get("freeze")):
+        head = look.get("desktop_critique_head", look["head"]) if kind == "desktop" and not here else look["head"]
+        if not passed(mine, head, look.get("freeze")):
             (confirm if here else first).append(kind)
         todo.extend(f for r in here if r.get("wants_fix") for f in r["findings"])
     todo.extend(f for f in look["findings"] if f["severity"] == "high")

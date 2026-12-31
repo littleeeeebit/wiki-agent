@@ -87,10 +87,12 @@ def design_artifacts(path: Path | None) -> list[str]:
 _FLOOR = """### Paid-Consumer Craft & Motion Floor
 - **Paid-App Litmus** Match top App Store, Linear, Craft and Apple Books quality. Avoid developer-console wireframes and generic indie MVPs.
 - **Declare Elevation Once** Use tone, a soft offset shadow OR a hairline. Never stack a 1px/1dp border under a soft shadow or box every chip, input, button and row alike.
-- **Mobile Chrome Budget** Keep header + search + filters ≤28–30% of viewport height. Give hero content ≥65%. Fold secondary options into sheets, disclosures or segmented rails.
+- **User Mental Model First** Lead with the main task or open-ended input. Examples, presets and quick fills are quiet optional helpers. Oversized sample buttons can look like the only choices.
+- **One Intent, One Home** Consolidate competing controls even with different labels. Avoid duplicate log buttons, redundant swipe arrows and rival filter rails.
 - **3-Lever Editorial Typography** Pair distinct display titles with UI body sans. Use size + weight + muted opacity together, display tracking -0.02em to -0.03em and tabular-nums for counts. Never clip labels.
-- **Domain-Authentic Artwork** Never recycle 4–5 geometric clipart stamps as covers, thumbnails or hero art. Use supplied imagery or typeset real titles and creator/state with varied palette-matched motifs and subtle depth.
-- **Desktop Spatial Balance** Fix >35% dead space in split/list panes with balanced columns, richer previews or a centered measure.
+- **Domain-Authentic Artwork** Never recycle generic clipart stamps as covers, thumbnails or hero art. Use supplied imagery or typeset real titles and creator/state with varied palette-matched motifs and subtle depth.
+- **Art Direction** Use scale, tonal warmth, alignment and intentional negative space to frame the focus. Rebalance accidental voids in split panes. Avoid boxes inside boxes.
+- **One Cohesive World** Carry the brand title, shell, header rhythm and typographic voice across sibling screens on each platform.
 - **Fluid Motion (Emil + Apple)** Press on pointer-down with scale(0.97) in 100–160ms. Use critically damped springs (damping=1.0, ~0.8 only for momentum flicks/swipes) or cubic-bezier(0.23, 1, 0.32, 1) under 300ms, never ease-in. Allow interruptible drag/card/sheet velocity handoff. Give skeletons directional gradient shimmer, never flat opacity blinking. Respect reduced motion and settle deterministically for captures."""
 
 

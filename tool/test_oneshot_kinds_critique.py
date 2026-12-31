@@ -1,5 +1,5 @@
 """oneshot step 9c3b: several kinds' critique and phone round — the critic judges one kind a round, in the owner's
-order, seeing only that kind's shots; each kind needs two clean rounds on the HEAD its look passed before the phone
+order, seeing only that kind's shots; only kinds with medium findings need a second clean read before the phone
 round; a shared fix sends the build back, and the next HEAD judges every kind again; Android's phone round then runs on
 the Android app alone, and its pass waits before R3.
 
@@ -60,22 +60,22 @@ def seen(images) -> list[str]:
 
 
 def test_each_kind_is_judged_in_turn_on_its_own_shots_and_the_phone_follows(kinds):
-    heard, asking = critic(said(), said(), said(), said())
+    heard, asking = critic(said(), said())
     with asking:
-        for _ in range(4):
+        for _ in KINDS:
             critique.critique("budget")
-    assert [seen(images) for _, _, images in heard] == [["S1"], ["S2"]] * 2
+    assert [seen(images) for _, _, images in heard] == [["S1"], ["S2"]]
     assert "만화를 읽으며 번역을 켠다" in heard[0][1] and "지난 번역을 찾아본다" in heard[1][1]
-    assert [c["kind"] for c in o()["critiques"]] == KINDS * 2
+    assert [c["kind"] for c in o()["critiques"]] == KINDS
     assert o()["stage"] == phone.STAGE and o()["phone"]["status"] == "waiting"
 
 
-def test_low_findings_survive_confirmation_on_each_kind_without_a_build(kinds):
+def test_low_findings_reach_the_sheet_without_confirmation_or_a_build(kinds):
     _, sent = kinds
     android = {**LOW, "route": "S1", "viewport": "phone", "what": "작은 버튼"}
-    _, asking = critic(said(android), said(LOW), said(), said())
+    _, asking = critic(said(android), said(LOW))
     with asking:
-        for _ in range(4):
+        for _ in KINDS:
             critique.critique("budget")
     assert not sent and o()["stage"] == phone.STAGE
     assert all(c["clean"] and not c["wants_fix"] and c["findings"] for c in o()["critiques"])
@@ -132,9 +132,9 @@ def test_a_kinds_finding_names_its_screen_by_that_kinds_place():
 
 def test_a_fix_for_one_kind_judges_every_kind_again_on_the_new_head(kinds):
     tree, sent = kinds
-    _, asking = critic(said(), said(), said(), said(HIGH))
+    _, asking = critic(said(), said(HIGH))
     with asking:
-        for _ in range(4):
+        for _ in KINDS:
             critique.critique("budget")
     assert o()["stage"] == "build-front" and o()["fix"]["findings"][0]["kind"] == "webapp"
     assert "합계가 안 보인다" in sent[-1][2]
