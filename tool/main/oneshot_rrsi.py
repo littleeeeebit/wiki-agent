@@ -123,7 +123,7 @@ def _is_pinned_test_trial(r: dict) -> bool:
 
 def _failure_memory(history, best, rulings=None):
     start = 0
-    if best is not None and best.get("verdict") == "accepted":
+    if best is not None and best.get("verdict") == "accepted" and (best.get("progress") or not best.get("criteria")):
         for i, item in enumerate(history):
             if item is best:
                 start = i + 1
@@ -135,6 +135,10 @@ def _failure_memory(history, best, rulings=None):
     post_best_rejects = 0
     for idx in range(start, len(history)):
         r = history[idx]
+        # Match the breaker's verified boundary without forgetting specific failed patches.
+        if r.get("progress"):
+            post_best_rejects = 0
+            continue
         if r.get("verdict") != "rejected" or _is_pinned_test_trial(r):
             continue
         if _improved(history[:idx + 1]):

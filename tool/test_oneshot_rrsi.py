@@ -594,6 +594,33 @@ def test_escalation_stop_with_stale_review_head_records_blocked_not_pending():
     assert item["verdict"] == "blocked" and item["head"] == ""
 
 
+def test_partial_recovery_resets_stalls_but_keeps_failed_patch_memory():
+    o = {"tests_head": "pins"}
+
+    def attempt(head, recovered, tokens):
+        o["inflight"] = {"experiment": search.plan(o, "build", "base", 6)}
+        checks = search.junit_result([("suite", "case", "file", "passed" if recovered else "failure")], "full")
+        run = SimpleNamespace(author_calls=[], halt=threading.Event(), trial_head=head, checks=checks,
+                              patch_sig=head, stop_detail="rejected")
+        if recovered:
+            run.startup = (head, "launch", True)
+            run.smoke_observation = (head, "fixed", ("load", "export"), ("load",), "export")
+        o.update(search.complete(o, run, {"meta": {"tokens": {"in": tokens, "out": 2}}}, 1))
+        return search.plan(o, "build", head, 6)
+
+    attempt("old", False, 100)
+    attempt("broken", False, 100)
+    next_dec = attempt("fixed", True, 100)
+    assert o["rrsi"]["circuit_breaker"]["consecutive_no_progress"] == 0
+    assert next_dec["incumbent"] == "fixed" and not next_dec.get("incumbent_stalled")
+    assert _parse_rrsi_block(search.context(o, next_dec))["mode"] != "shift"
+    assert search.check_pruned_repeat(o, "old", [], "other")
+    assert not attempt("tie", True, 50).get("incumbent_stalled")
+    stalled = attempt("cheaper", True, 25)
+    assert stalled["incumbent"] == "cheaper" and stalled["incumbent_stalled"]
+    assert _parse_rrsi_block(search.context(o, stalled))["mode"] == "shift"
+
+
 def test_measure_strict_subset_improvement_keeps_method_without_stall_shift():
     o = {"tests_head": "pins", "rrsi": {"history": [
         {"scope": search.scope({"tests_head": "pins"}, "build"), "stage": "build", "round": 1,
