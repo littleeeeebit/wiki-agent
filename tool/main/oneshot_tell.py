@@ -103,24 +103,31 @@ def _current_defect_records(o: dict) -> list[dict]:
     return out
 
 
-def active_measure_gap(o: dict) -> dict | None:
+def active_defect_brief(o: dict) -> dict | None:
     """The audit copy of a triage brief outlives the defect and its first successful measurement."""
     last = o.get("last_defect_brief")
     if not isinstance(last, dict) or not isinstance(last.get("brief"), dict):
         return None
-    gap = last["brief"].get("measure_gap")
-    if not isinstance(gap, dict) or not gap:
-        return None
-    for w in [*(o.get("defects_pending") or []), *_current_defect_records(o)]:
+    brief = last["brief"]
+    pending = o.get("defects_pending") or []
+    raw = last.get("raw") or []
+    for w in [*pending, *_current_defect_records(o)]:
         if o.get("active_slice") and w.get("slice") and w["slice"] != o["active_slice"]:
             continue
-        if w.get("brief") != last["brief"] and (w.get("brief") or w.get("text") not in (last.get("raw") or [])):
+        # Older pending briefs without raw words can supply context only, never a measurement gap.
+        legacy = not raw and "measure_gap" not in brief and w in pending
+        if w.get("brief") != brief and (w.get("brief") or not legacy and w.get("text") not in raw):
             continue
         if (w.get("diagnosis") and not w["diagnosis"].get("ambiguous")
                 or oneshot_slice._defect_resolved_by_measure(o, w.get("ts") or last.get("ts"))):
             continue
-        return gap
+        return brief
     return None
+
+
+def active_measure_gap(o: dict) -> dict | None:
+    gap = (active_defect_brief(o) or {}).get("measure_gap")
+    return gap if isinstance(gap, dict) and gap else None
 
 
 def retell_history(o: dict) -> tuple[list[dict], list[str]]:

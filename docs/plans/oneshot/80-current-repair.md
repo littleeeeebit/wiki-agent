@@ -1,0 +1,7 @@
+# Step 80 — Target the active repair
+
+A real measurement repair started a new build scope after a successful host gate. The frontier worker received 122 targets, including 115 failures from the original test pin. It did not receive the active metric in its RRSI targets. Its separate triage brief identified the measurement gap.
+
+Use the shared target selection for every tier. A fresh scope does not make a repair an initial implementation. Admit the original failing tests only for their initial build. Keep genuine current host failures, current review anchors and a named active measurement gap as applicable. Use the existing defect lifecycle and its validated field for the gap, even if the pending queue has already drained. Do not treat an audit copy, a resolved finding or a different slice as active. Never turn an active gap into an observed failure or a pass. Suspected boundaries remain context for the current repair only. A lack of precise evidence must not revive historical test failures. Retain normal planning for a new build and preserve the existing whole gate.
+
+Keep target selection and the serialized worker brief consistent. Avoid unrelated refactors, per-project logic, hardcoded identifiers, artificial counts, new checks, expanded permissions or changes to gates. No oververification or reward hacking. Use one offline regression covering the transition from initial red tests to a passed host gate and a new measurement repair, including expiry of the gap. No paid or product runs.

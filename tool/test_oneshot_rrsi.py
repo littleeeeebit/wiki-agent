@@ -196,6 +196,32 @@ def test_stalls_try_different_hypotheses_on_reduced_budgets_without_leaking_to_o
     assert oneshot_slice.split({"rrsi": o["rrsi"]})[1] == {}
 
 
+def test_new_measure_repair_targets_active_gap_without_replaying_initial_pin():
+    o = {"active_slice": "S1", "tests_head": "pin", "modules": ["M1"],
+         "models": {"build": {"model": "codex:gpt-6.3-astra", "effort": "max"}},
+         "rrsi": {"history": [{"stage": "tests", "scope": "tests", "head": "pin",
+                               "evaluation": {"failed": ["initial_red"]}}]}}
+    assert trial(o, "built")["targets"] == ["initial_red"]
+    brief = {"measure_gap": {"metric_id": "coverage"}, "suspected_boundaries": [{"module": "M2"}],
+             "affected_requirements": ["R2"]}
+    word = {"defect": True, "slice": "S1", "text": "missed flow", "ts": 2, "brief": brief}
+    o.update(fix="measure", measures=[{"head": "built", "status": "passed", "ts": 1}],
+             told=[word], last_defect_brief={"ts": 3, "brief": brief, "raw": [word["text"]]})
+
+    def targets(state):
+        decision = search.plan(state, "build", "built", 3)
+        payload = _parse_rrsi_block(search.context(state, decision))
+        assert decision["round"] == 1 and decision["targets"] == payload["targets"]
+        assert "criteria" not in payload
+        return decision["targets"]
+
+    assert targets(o) == ["coverage", "M2", "R2"]
+    assert targets({**o, "models": {}})[0] == "coverage"
+    assert targets({**o, "active_slice": "S2"}) == ["M1"]
+    o["measures"].append({"head": "built", "status": "passed", "ts": 4})
+    assert targets(o) == ["M1"]
+
+
 def test_rewrite_compares_only_repairs_of_the_same_reviewed_candidate():
     o = {"tests_head": "pins"}
     trial(o, "draft", ok=False, stage="tests")

@@ -366,3 +366,4 @@ split → frontend design → R2 → frontend build → R3 → pull request`, wi
 | 77 | [Align the repair strategy with verified progress](77-stall-boundary.md) | Count new stalls after a verified partial recovery | Implemented |
 | 78 | [Use measured smoke subconditions](78-smoke-criteria.md) | Compare existing observations with each declared bound and retain the stage verdict | Implemented |
 | 79 | [Prevent recycled credit across evidence changes](79-comparison-boundary.md) | Start a new baseline when a changed comparison would hide an earlier recovery | Implemented |
+| 80 | [Target the active repair](80-current-repair.md) | Keep current measurement gaps in the worker brief and retire initial test failures | Implemented |

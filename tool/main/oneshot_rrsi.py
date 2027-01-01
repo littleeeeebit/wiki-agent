@@ -671,18 +671,20 @@ def _improved(history):
     return False
 
 
-def _criteria(o, stage, history):
+def _criteria(o, stage, history, *, holistic=False):
+    from .oneshot_tell import active_defect_brief
+
     # Tests and metric names come from the server, never from a proposed achievement score.
+    failed = (o.get("review_prep") or {}).get("failed") or (o.get("last_gate_failure") or {}).get("failed_tests") or []
     if stage == "build" and history and history[-1]["verdict"] == "rejected":
         if (branch := _failed_branch(history[-1])).startswith("smoke."):
-            return [branch]
-    failed = (o.get("review_prep") or {}).get("failed") or (o.get("last_gate_failure") or {}).get("failed_tests") or []
+            failed = [branch, *failed]
     if stage == "tests" and (repair := o.get("fake_fix")):
         failed = [anchor for item in repair.get("items", []) for anchor in item.get("breaks", [])] or failed
     if o.get("fix") == "review" and o.get("reviews"):
         from . import oneshot_review
         findings = oneshot_review.blocking(o["reviews"][-1], o)
-        failed = [anchor for f in findings for anchor in f.get("breaks", [])] or failed
+        failed = [*failed, *(anchor for f in findings for anchor in f.get("breaks", []))]
     for record in reversed(o.get("measures") or []):
         if record.get("manual") or record.get("status") in ("stale", "input"):
             continue
@@ -691,19 +693,28 @@ def _criteria(o, stage, history):
             failed = [*failed, *(m["id"] for m in failed_metrics(record) if m.get("id"))]
         break
     row = oneshot_slice.current({"oneshot": o}) or o
-    if not failed and stage == "build" and not history:
+    brief = active_defect_brief(o) or {}
+    gap = brief.get("measure_gap") if stage == "build" else None
+    repair = ("built_head", "review_head", "fix", "defects_pending", "review_prep", "last_gate_failure")
+    if not failed and stage == "build" and not history and not brief and not any(o.get(k) for k in repair):
         pin = next((i for i in reversed((o.get("rrsi") or {}).get("history") or [])
                     if i["stage"] == "tests" and i["head"] == o.get("tests_head")), {})
         failed = (pin.get("evaluation") or {}).get("failed") or []
     if not failed and history and history[-1]["verdict"] == "rejected":
         failed = history[-1]["evaluation"].get("failed") or []
+    targets = []
     if failed:
         tests = [t for t in (o.get("design") or {}).get("tests", []) if t.get("id") and t.get("test_name")]
-        return list(dict.fromkeys(next((t["id"] for t in tests if t["test_name"] in name), name)
-                                  for name in failed if isinstance(name, str)))
-    if stage == "tests":
-        return []
-    return list(dict.fromkeys([*(row.get("modules") or []), *(row.get("requirements") or [])]))
+        targets = [next((t["id"] for t in tests if t["test_name"] in name), name)
+                   for name in failed if isinstance(name, str)]
+    if isinstance(gap, dict) and gap.get("metric_id"):
+        targets.append(gap["metric_id"])
+    if not targets and stage != "tests":
+        targets = [*(row.get("modules") or []), *(row.get("requirements") or [])]
+    if holistic and brief:
+        targets.extend(b.get("module") for b in brief.get("suspected_boundaries") or () if isinstance(b, dict))
+        targets.extend(brief.get("affected_requirements") or ())
+    return list(dict.fromkeys(t for t in targets if isinstance(t, str) and t))
 
 
 def shift_due(o, *, pending_gate=False):
@@ -796,21 +807,10 @@ def plan(o, stage, base, cap):
     method = best["method"] if best and best["method"] in choices else choices[0]
     if improving:
         method = history[-1]["method"]
-    targets = _criteria(o, stage, history)
     hp = oneshot_harness.profile(o, stage)
+    targets = _criteria(o, stage, history, holistic=hp["holistic_targets"])
     budget = max(hp["min_budget"], directions["edit_budget"])
     if hp["holistic_targets"]:
-        # Frontier models are handcuffed by 1-target throttling: keep ALL active failing targets
-        # plus any suspected modules/requirements from an active spec defect brief in one cohesive pass.
-        brief = (o.get("last_defect_brief") or {}).get("brief") if isinstance(o.get("last_defect_brief"), dict) else None
-        if isinstance(brief, dict) and (o.get("defects_pending") or o.get("fix") == "measure" or o.get("review_prep")):
-            extra = [
-                *(b.get("module") for b in (brief.get("suspected_boundaries") or ()) if isinstance(b, dict) and b.get("module")),
-                *(brief.get("affected_requirements") or ()),
-            ]
-            for item in extra:
-                if isinstance(item, str) and item and item not in targets:
-                    targets.append(item)
         budget = max(budget, len(targets))
         selected_targets = list(targets)
     else:
