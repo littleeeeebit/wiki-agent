@@ -86,7 +86,7 @@ def redirect(check, escalation):
         if pending:
             return (f"These pinned checks await real episode evidence in this slice: {pending}. "
                     "The ordinary runner skipped them as required. Keep their assertions and timing.")
-        return "The server reran the targeted cases successfully. Continue from that result."
+        return "The server verified that the targeted cases passed. Continue from that result."
     return ""
 
 

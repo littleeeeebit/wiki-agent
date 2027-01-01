@@ -43,8 +43,7 @@ def gate_slice(built_world):  # noqa: F811
         yield tree, build.head(tree), sent
 
 
-def test_private_producer_uses_full_gate_before_cold_consumer(gate_slice, tmp_path, monkeypatch):
-    tree, _, _ = gate_slice
+def _private_gate_case(tmp_path, monkeypatch):
     case = oneshot_spec.spec_of("budget")
     state = case["oneshot"]
     state.update(run="private-run", gate=GATE, measure_given={"REFERENCE": {"what": "local reference", "value": "local-input"}})
@@ -55,6 +54,13 @@ def test_private_producer_uses_full_gate_before_cold_consumer(gate_slice, tmp_pa
     producer = next(t for t in state["design"]["tests"] if t["execution"] == "full")
     write(root, "budget/private-run/gate.json", json.dumps(
         {"input_env": "REFERENCE", "data_env": "LOCAL_DATA", "producer": producer["id"]}))
+    return case, plan, producer
+
+
+def test_private_producer_uses_full_gate_before_cold_consumer(gate_slice, tmp_path, monkeypatch):
+    tree, _, _ = gate_slice
+    case, plan, producer = _private_gate_case(tmp_path, monkeypatch)
+    state = case["oneshot"]
     offline = build.review_env(tree, case, plan)
     assert "REFERENCE" not in offline and Path(offline["LOCAL_DATA"]).is_dir()
     assert not build._full_gate_binding(tree, case, plan, FULL)  # Extra shell command.
@@ -72,6 +78,22 @@ def test_private_producer_uses_full_gate_before_cold_consumer(gate_slice, tmp_pa
     state["slices"].append({"id": "S0", "status": "merged", "stage": "merged",
                             "cases": [["test_budget", producer["test_name"], ""]]})
     assert build._gate_binding(case, plan)
+
+
+def test_preflight_consumes_full_report_after_startup_refusal(gate_slice, tmp_path, monkeypatch):
+    tree, head, _ = gate_slice
+    case, plan, _ = _private_gate_case(tmp_path, monkeypatch)
+    with patch("main.oneshot_measure.planned", return_value=plan), \
+            patch.object(build.oneshot_critic, "check", return_value=""), \
+            patch("main.oneshot_measure.check_startup", return_value="startup refused"), \
+            patch.object(build, "judged", wraps=build.judged) as judge, \
+            patch.object(build, "junit", side_effect=AssertionError("duplicate test command")):
+        assert build.built(tree, Turn(), case, report()) == "startup refused"
+        check = build.probe(tree, Turn(), case)
+        assert check["head"] == head and not check["failed"]
+        assert set(check["passed"]) == {t["id"] for t in case["oneshot"]["design"]["tests"]}
+        assert not build.probe(tree, Turn(), case)  # Consumed. No private input access on a miss.
+        assert judge.call_count == 1
 
 
 def test_gate_evidence_is_bound_to_the_candidate_and_tier():

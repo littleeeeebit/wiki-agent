@@ -1509,8 +1509,8 @@ def test_env(path: Path, env: dict | None, gate_evidence, evidence, adapter_env)
     return env
 
 
-def _gate_binding(spec, plan):
-    """A launcher may select one already supplied text input for a full producer in this suite."""
+def _gate_producer(spec):
+    """Launcher scope only. A preflight may recognize the producer without reading its private input."""
     from . import refactor_run
 
     row = oneshot_slice.current(spec)
@@ -1532,6 +1532,15 @@ def _gate_binding(spec, plan):
             or not (any(t["id"] == tid for t in planned(spec))
                     or any(named(test["test_name"], p[1]) for p in oneshot_pins.regression(spec)))):
         return None
+    return key, data, tid
+
+
+def _gate_binding(spec, plan):
+    """A launcher may select one already supplied text input for a full producer in this suite."""
+    if not (producer := _gate_producer(spec)):
+        return None
+    key, data, _ = producer
+    o = spec["oneshot"]
     item = next((x for x in plan.get("inputs", []) if x["env"] == key), None)
     held = (o.get("measure_given") or {}).get(key) or {}
     if (not item or item["kind"] != "text" or item.get("resolve") or held.get("what") != item["what"]
@@ -2503,7 +2512,7 @@ def _offline_tests(path, run, spec, runner):
                     'return oneshot-runner {"reuse":true}. Do not change tests or run the live suite.')
 
 
-_RECENT_FULL_JUNIT: dict[tuple, list] = {}
+_RECENT_FULL_JUNIT: dict[tuple, tuple[str, list]] = {}
 
 
 def _working_tree_sha(path: Path) -> str:
@@ -2530,20 +2539,26 @@ def _working_tree_sha(path: Path) -> str:
         return tree.stdout.strip() if not tree.returncode else ""
 
 
-def _probe_cache_key(path: Path, o: dict, runner_cmd: str, tree_sha: str) -> tuple:
-    return (str(path.resolve()), tree_sha, runner_cmd, o.get("design_head") or "",
-            (o.get("smoke_revision") or {}).get("ts"))
+def _probe_cache_key(path: Path, o: dict, runner_cmd: str, tree_sha: str, producer) -> tuple:
+    revision = o.get("smoke_revision") or {}
+    return (str(path.resolve()), tree_sha, runner_cmd, o.get("design_head") or "", o.get("run"),
+            o.get("active_slice"), revision.get("ts"), revision.get("text_ts"), producer)
 
 
-def _remember_full_junit(path: Path, o: dict, runner_cmd: str, found: list) -> None:
-    if not found or any(c[3] in ("failure", "error") for c in found):
+def _remember_full_junit(path: Path, spec: dict, runner_cmd: str, found: list, candidate="") -> None:
+    if not found or any(c[3] != "passed" for c in found):
         return
-    tree_sha = _working_tree_sha(path)
+    if candidate:  # held() accepted a clean commit. Never pair its report with a subsequent worktree edit.
+        tree = specs.sh(["git", "rev-parse", f"{candidate}^{{tree}}"], path)
+        tree_sha = tree.stdout.strip() if not tree.returncode else ""
+    else:
+        tree_sha = _working_tree_sha(path)
     if not tree_sha:
         return
     if len(_RECENT_FULL_JUNIT) >= 8:
         _RECENT_FULL_JUNIT.pop(next(iter(_RECENT_FULL_JUNIT)))
-    _RECENT_FULL_JUNIT[_probe_cache_key(path, o, runner_cmd, tree_sha)] = list(found)
+    key = _probe_cache_key(path, spec["oneshot"], runner_cmd, tree_sha, _gate_producer(spec))
+    _RECENT_FULL_JUNIT[key] = candidate, list(found)
 
 
 def _additive_manifest(path, base, name, references):
@@ -2659,7 +2674,7 @@ def _test_reports(path, run, spec, runner, again, *, moved=(), base=""):
             details = oneshot_gate_failure.format_for_worker({"failure_details": combined})
             return [], f"리뷰용 계약 검사 실패 — {why}" + ("\n" + details if details else "")
     if not targeted:
-        _remember_full_junit(path, spec["oneshot"], runner["command"], found)
+        _remember_full_junit(path, spec, runner["command"], found)
     return pins, ""
 
 
@@ -3328,9 +3343,16 @@ def built(path: Path, run, spec: dict, final: str) -> str:
     if fast_gate:
         verdict, why = _checked_fast_gate(path, run, spec, plan, suffix, review_pins, cand_head)
     else:
+        # A newer full attempt supersedes any earlier report, even if this attempt fails.
+        for key in list(_RECENT_FULL_JUNIT):
+            if key[0] == str(path.resolve()):
+                _RECENT_FULL_JUNIT.pop(key, None)
         verdict, why = _checked_full_gate(path, run, spec, gate, plan, final, review_pins, answers)
-        if not why and (plan.get("app") or {}).get("build") and _runner_suffix(gate, spec, path) == "":
-            why = _package_candidate(path, run, spec, plan, "", verdict["head"], cand_head)
+        if not why and _runner_suffix(gate, spec, path) == "":
+            if verdict.get("gate_cases") and not verdict.get("diagnostic"):
+                _remember_full_junit(path, spec, o["runner"], verdict["gate_cases"], verdict["head"])
+            if (plan.get("app") or {}).get("build"):
+                why = _package_candidate(path, run, spec, plan, "", verdict["head"], cand_head)
     if why:
         return why
     if not getattr(run, "trial_summary", ""):
@@ -5220,17 +5242,26 @@ def probe(path: Path, run, spec: dict) -> dict:
         raise ValueError("명세 변경 전 검사를 중지했습니다.")
     if why := pinned(path, o):
         raise ValueError(why)
-    with pause.suspend(spec.get("repo", ""), "runtime_lock"):
-        provision.requested(path, o)
     unavailable = set()
     dirty = bool(specs.dirty(path))
+    producer = _gate_producer(spec)
     cached_found = None
     if not dirty:
         head_tree = specs.sh(["git", "rev-parse", "HEAD^{tree}"], path)
         if not head_tree.returncode and head_tree.stdout.strip():
-            cached_found = _RECENT_FULL_JUNIT.pop(
-                _probe_cache_key(path, o, o["runner"], head_tree.stdout.strip()), None)
-    found = cached_found if cached_found is not None else junit(path, run, spec, o["runner"], unavailable=unavailable)
+            key = _probe_cache_key(path, o, o["runner"], head_tree.stdout.strip(), producer)
+            candidate, cached_found = _RECENT_FULL_JUNIT.pop(key, ("", None))
+            if candidate and candidate != head(path):
+                cached_found = None
+    if cached_found is not None:
+        found = cached_found
+    elif producer:
+        specs.note(run, "재사용할 전체 검사 결과가 없습니다. 비공개 입력이 필요한 검사는 일반 전체 게이트에서만 실행합니다.")
+        return {}
+    else:
+        with pause.suspend(spec.get("repo", ""), "runtime_lock"):
+            provision.requested(path, o)
+        found = junit(path, run, spec, o["runner"], unavailable=unavailable)
     due = deferred(o)
     after_measure = {}
     failed, missing, passed = [], [], []
