@@ -60,8 +60,18 @@ def metric_contract(record):
     if not declared or "criteria_ids" not in record:
         rows = judged_metrics(record, record.get("mode"))
         declared = [sorted(((m["id"], m.get("unit"), m.get("pass")) for m in rows if m.get("id")), key=lambda r: r[0]),
-                    record.get("timing_limits"), record.get("smoke_revision")]
-    return digest([declared, record.get("criteria_ids"), record.get("mode"), record.get("tests_head")])[:20]
+                    record.get("timing_limits"), record.get("smoke_revision"), record.get("tests_head")]
+    return digest([declared, record.get("criteria_ids"), record.get("mode")])[:20]
+
+
+def violation_ids(record):
+    """Changing private diagnostic text cannot disguise the same host violation."""
+    return sorted({digest([v["kind"], v["scenario"]] if isinstance(v, dict) and v.get("kind") and v.get("scenario")
+                          else v)[:20] for v in record.get("violations") or []})
+
+
+def _preserves(candidate, best):
+    return set(candidate.get("violation_ids", ())) <= set(best.get("violation_ids", ()))
 
 
 def promotes(candidate, best):
@@ -70,10 +80,11 @@ def promotes(candidate, best):
     return not best or (candidate["criteria_contract"] == best.get("criteria_contract")
                         and candidate["head"] != best["head"]
                         and set(best["passed_metrics"]) < set(candidate["passed_metrics"])
-                        and candidate["violations"] <= best["violations"])
+                        and _preserves(candidate, best))
 
 
 def measure(item, metrics, record):
+    item["violation_ids"] = violation_ids(record)
     ids = record.get("criteria_ids", sorted({m["id"] for m in metrics if m.get("id")}))
     observed = [m for m in metrics if m.get("id") and ("value" not in m or m["value"] is not None)]
     passed = {m["id"] for m in observed if m.get("ok") is True}
@@ -158,7 +169,7 @@ def reference(history, target):
                 target = {**target, name: (test["contract"], range(test["count"]))}
     winner, protected, obligations = None, set(), {}
     for row, contract, passed in _candidates(history, target):
-        if not _compatible(contract, obligations):
+        if not _compatible(contract, obligations) or winner and not _preserves(row, winner):
             continue
         if (not winner or protected < passed or
                 protected == passed and contract == obligations and _cost(row) < _cost(winner)):
@@ -174,7 +185,7 @@ def progress(prior, item):
         # Preserve the first actual gate pass through its measurement, never grant a fresh baseline on review refusal.
         return ("gate", None) in green and ("review" not in contract or item["verdict"] == "accepted")
     winner, protected = reference(prior, contract)
-    if not winner or not _compatible(_evidence(winner)[0], contract) or not protected < green:
+    if not winner or not _preserves(item, winner) or not _compatible(_evidence(winner)[0], contract) or not protected < green:
         return False
     return any(name in winner["criteria"]["required"] for name, _ in green - protected)
 

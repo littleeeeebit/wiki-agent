@@ -129,6 +129,23 @@ def test_partial_repairs_keep_one_reference_and_offer_only_relevant_donors():
     assert not o["rrsi"].get("selected")
 
 
+def test_metric_gain_with_a_swapped_violation_keeps_both_references():
+    o = {}
+    for head, scenario in (("first", "load"), ("mixed", "render")):
+        trial(o, head)
+        record = {"head": head, "status": "failed", "mode": "auto",
+                  "metrics": [{"id": "one", "ok": True}, {"id": "two", "ok": head == "mixed"}],
+                  "violations": [{"kind": "latency", "scenario": scenario, "detail": "private diagnostic"}]}
+        o.setdefault("measures", []).append(record)
+        o.update(search.update({"oneshot": o}, {"measures": o["measures"]}))
+    first, mixed = map(search.measured_score, o["measures"])
+    assert not search.dominates(mixed, first) and not search._advances(mixed, first)
+    assert search._parent(o)["head"] == "first"
+    assert search.plan(o, "build", "mixed", 4)["incumbent"] == "first"
+    assert not o["rrsi"]["history"][-1]["progress"]
+    assert "private diagnostic" not in str(o["rrsi"]) + str(mixed)
+
+
 def test_measured_pareto_requires_strict_progress_without_losing_a_required_metric():
     best = {"passed_metrics": ["a"], "violations": 1, "max_step_s": 3}
     assert search.dominates(best, None) and not search.dominates(best, best)

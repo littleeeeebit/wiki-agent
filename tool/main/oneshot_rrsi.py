@@ -1175,6 +1175,7 @@ def measured_score(record):
     tokens = record.get("tokens_total", record.get("tokens"))
     return {"head": record["head"], "run_n": record.get("n"), "total_metrics": len(ids),
             "criteria_contract": criteria.metric_contract(record),
+            "violation_ids": criteria.violation_ids(record),
             "passed_metrics": passed, "violations": violations, "max_step_s": seconds,
             "passed_count": len(passed), "violation_count": violations, "worst_latency_ratio": ratio,
             "tokens_total": tokens if _number(tokens) else None}
@@ -1221,13 +1222,9 @@ def pareto_front(front, score):
 
 
 def _parent(o):
-    state = o.get("rrsi") or {}
-    key = scope(o, "build")
-    if state.get("pareto_scope", key) != key:
-        return None
-    restored = {r["head"] for r in state.get("rollbacks") or [] if r.get("head")}
-    front = [s for s in state.get("pareto_front") or [] if s["head"] not in restored]
-    return epsilon_lexicase_select(front, seed=digest([key, len(state.get("history", []))]))
+    from .oneshot_measure import _measurement_reference
+
+    return _measurement_reference(o, (o.get("measures") or [{}])[-1])
 
 
 def _archive(state, key, record, item):
@@ -1267,11 +1264,13 @@ def _advances(candidate, best):
     """A speculative win still preserves all checks. Jitter alone cannot decide it."""
     if not candidate or not best:
         return bool(candidate)
-    old, new = set(best["passed_metrics"]), set(candidate["passed_metrics"])
-    if not old <= new or candidate["violations"] > best["violations"]:
-        return False
     limit = best["max_step_s"]
     if candidate["max_step_s"] > limit + latency_band(limit):
+        return False
+    if candidate.get("criteria_contract") or best.get("criteria_contract"):
+        return criteria.promotes(candidate, best)
+    old, new = set(best["passed_metrics"]), set(candidate["passed_metrics"])
+    if not old <= new or candidate["violations"] > best["violations"]:
         return False
     if old < new or candidate["violations"] < best["violations"]:
         return True
@@ -1312,7 +1311,8 @@ def _winner(trials, best):
             continue
         if _advances(score, rival):
             return trial
-        if (all(score[k] == rival[k] for k in ("passed_metrics", "total_metrics", "violations", "max_step_s"))
+        if (rival and all(score.get(k) == rival.get(k) for k in
+                          ("criteria_contract", "passed_metrics", "total_metrics", "violation_ids", "violations", "max_step_s"))
                 and trial["lines"] < other["lines"]):
             return trial
     return None
@@ -1328,8 +1328,8 @@ def _git(path, *args):
 def speculate(path, folder, o, diagnose, build, evaluate, cancelled):
     """Only a clean slice moves. Test the exact commit to be fast-forwarded, even on an older incumbent."""
     current = o["built_head"]
-    best = o.get("best_measured") or measured_score((o.get("measures") or [{}])[-1])
-    base = (_parent(o) or best or {}).get("head") or current
+    best = _parent(o)
+    base = (best or {}).get("head") or current
     branch = _git(path, "branch", "--show-current")
 
     def ready():
