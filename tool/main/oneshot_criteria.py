@@ -304,7 +304,16 @@ def guidance(history, latest, examples):
         info["roster"] = change + ". Reference positions use this head. Current failures use current positions."
     donors = []
     for row, shape, green in _candidates(examples, contract):
-        if shape != obligations or not green - protected or not protected - green:
+        if shape.keys() != obligations.keys() or not _compatible(shape, obligations):
+            continue
+        if shape != obligations:
+            green, positions, roster = _align(winner, row, green)
+            if roster not in ("mapped", "expanded"):
+                continue
+            skipped = set(row["checks"].get("unobserved", ()))
+            if skipped - {positions[i] for i in winner["checks"].get("unobserved", ())}:
+                continue
+        if not green - protected or not protected - green:
             continue
         if any(green <= old for _, old in donors):
             continue

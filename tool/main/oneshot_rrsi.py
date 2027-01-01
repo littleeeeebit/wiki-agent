@@ -999,13 +999,14 @@ def context(o, decision, *, prompt=""):
         payload["arbiter_rules"] = arbiter_rules
     if prev:
         payload["recent"] = _recent(prev)
-        eligible = _eligible(o.get("rrsi") or {}, prev)
-        latest = next((r for r in reversed(prev) if r.get("criteria") and r.get("evaluation")
+        examples = [_with_cases(o["rrsi"], r) for r in prev]
+        eligible = _eligible_rows(o["rrsi"], examples)
+        latest = next((r for r in reversed(examples) if r.get("criteria") and r.get("evaluation")
                        and r.get("verdict") in ("accepted", "rejected")), None)
         if latest:
             payload["criteria"] = criteria.compact(latest["criteria"])
             payload["progress"] = int(latest.get("progress", False))
-            if reference := criteria.guidance(eligible, _with_cases(o["rrsi"], latest), prev):
+            if reference := criteria.guidance(eligible, latest, examples):
                 payload["reference"] = reference
             payload["rule"] = ("1 requires host success and every required child. Preserve 1s. Repair failed IDs; "
                                "unobserved IDs lack proof. Other listed IDs or zero-based cohort positions passed. "

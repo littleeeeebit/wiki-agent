@@ -159,6 +159,34 @@ def test_partial_repairs_keep_one_reference_and_offer_only_relevant_donors():
     assert not o["rrsi"].get("selected")
 
 
+def test_complementary_metric_example_survives_an_expanded_shared_test_cohort():
+    o = {}
+    original = [f"case{i}" for i in range(263)]
+    expanded = ["added", *original, "extra"]
+
+    def suite(names, failed=None):
+        return search.junit_result([("suite", name, "test", "failure" if name == failed else "passed")
+                                    for name in names], "full")
+
+    def attempt(head, names, bits):
+        trial(o, head, checks=suite(names))
+        record = {"head": head, "status": "failed", "mode": "auto", "criteria_contract": "same",
+                  "metrics": [{"id": str(i), "ok": bit == "1"} for i, bit in enumerate(bits, 1)]}
+        o.setdefault("measures", []).append(record)
+        o.update(search.update({"oneshot": o}, {"measures": o["measures"]}))
+
+    attempt("base", original, "1110")
+    trial(o, "first-expanded", False, checks=suite(expanded, original[0]))
+    attempt("swap", expanded, "1011")
+    item = o["rrsi"]["history"][-1]
+    assert "case_ids" not in item["checks"] and item["verdict"] == "rejected" and not item["progress"]
+    decision = search.plan(o, "build", "swap", 4)
+    ref = _parse_rrsi_block(search.context(o, decision))["reference"]
+    assert decision["incumbent"] == ref["head"] == "base" and ref["lost"] == ["measure.2"]
+    assert ref["example"] == {"head": "swap", "target": "measure.4", "gains": ["measure.4"],
+                              "conflicts": ["measure.2"]}
+
+
 def test_interrupted_measurement_targets_the_episode_until_a_real_zero_fails(tmp_path, monkeypatch):
     from main import oneshot_measure as measure
 
