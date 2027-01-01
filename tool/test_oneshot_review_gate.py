@@ -132,6 +132,31 @@ def test_measured_slice_runs_only_the_offline_suite_until_final_review(gate_slic
     assert len(full["run_cases"]) == 2 and "full_gate_head" not in o()
 
 
+def test_separate_app_build_follows_full_runner_once_on_same_head(gate_slice):
+    tree, head, _ = gate_slice
+    case = oneshot_spec.spec_of("budget")
+    case["oneshot"].update(gate=GATE, fix="full_gate")
+    plan = {"app": {"build": "python package.py"}, "episodes": [{"id": "total"}], "inputs": []}
+    events = []
+
+    def checked(path, run, spec, gate, *args):
+        events.append(("full", gate))
+        return {"head": head}, ""
+
+    def package(path, run, spec, commands, *, env, expect):
+        events.append(("package", commands, expect))
+        assert env == build.build_gate_env(case, plan)
+        return {"ok": True}
+
+    with patch("main.oneshot_measure.planned", return_value=plan), \
+            patch.object(build, "_checked_full_gate", side_effect=checked), \
+            patch.object(build, "judged", side_effect=package), \
+            patch("main.oneshot_measure.check_startup", side_effect=InterruptedError("stop before startup")):
+        with pytest.raises(InterruptedError, match="stop before startup"):
+            build.built(tree, Turn(), case, report())
+    assert events == [("full", GATE), ("package", [plan["app"]["build"]], head)]
+
+
 @pytest.mark.parametrize("source", ["explicit", "suffix", "failed"])
 def test_fast_gate_desktop_packages_the_offline_candidate_before_startup_and_smoke(gate_slice, source):
     tree, head, _ = gate_slice

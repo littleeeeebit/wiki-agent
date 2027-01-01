@@ -3201,21 +3201,27 @@ def _package_command(path: Path, spec: dict, app: dict, suffix: str | None = Non
     return suffix
 
 
+def _package_candidate(path, run, spec, plan, suffix, candidate, expected):
+    if candidate != expected:
+        return "앱 빌드 대상과 검사 커밋이 다릅니다."
+    try:
+        if package := _package_command(path, spec, plan["app"], suffix):
+            # Packaging gets its own environment, without any full-test input.
+            result = judged(path, run, spec, [package], env=build_gate_env(spec, plan), expect=candidate)
+            if not result["ok"]:
+                return f"앱 빌드 실패 — {result['reason']}\n{result['tail']}"
+    except ValueError as exc:
+        return str(exc)
+    return ""
+
+
 def _checked_fast_gate(path: Path, run, spec: dict, plan: dict, suffix: str, review_pins: list,
                        expected: str) -> tuple[dict, str]:
     candidate, found, why = _offline_build(path, run, spec, plan)
     if problem := why or green(review_pins, found):
         return {}, problem
-    if "app" in plan:
-        if candidate != expected:
-            return {}, "앱 빌드 대상과 오프라인 검사 커밋이 다릅니다."
-        try:
-            if package := _package_command(path, spec, plan["app"], suffix):
-                result = judged(path, run, spec, [package], env=build_gate_env(spec, plan), expect=candidate)
-                if not result["ok"]:
-                    return {}, f"앱 빌드 실패 — {result['reason']}\n{result['tail']}"
-        except ValueError as exc:
-            return {}, str(exc)
+    if "app" in plan and (why := _package_candidate(path, run, spec, plan, suffix, candidate, expected)):
+        return {}, why
     return {"head": candidate, "gate_cases": found}, ""
 
 
@@ -3323,6 +3329,8 @@ def built(path: Path, run, spec: dict, final: str) -> str:
         verdict, why = _checked_fast_gate(path, run, spec, plan, suffix, review_pins, cand_head)
     else:
         verdict, why = _checked_full_gate(path, run, spec, gate, plan, final, review_pins, answers)
+        if not why and (plan.get("app") or {}).get("build") and _runner_suffix(gate, spec, path) == "":
+            why = _package_candidate(path, run, spec, plan, "", verdict["head"], cand_head)
     if why:
         return why
     if not getattr(run, "trial_summary", ""):

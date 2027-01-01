@@ -353,3 +353,4 @@ split → frontend design → R2 → frontend build → R3 → pull request`, wi
 | 64 | [Supply inherited tools required by assigned tests](64-assigned-test-tools.md) | Reuse tool dependencies without expanding service or secret access | Implemented |
 | 65 | [Provide model paths to merged regression cases](65-regression-runtime-paths.md) | Include the pinned consumers sharing each active runtime tool | Implemented |
 | 66 | [Run a full producer before a cold review consumer](66-gate-inputs.md) | Keep the supplied input private and share prepared output within the run | Implemented |
+| 67 | [Package the tested candidate before startup](67-package-after-full.md) | Run the declared app build after a tests-only full gate | Implemented |
