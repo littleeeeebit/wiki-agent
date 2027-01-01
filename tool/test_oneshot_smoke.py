@@ -279,6 +279,34 @@ def smoke_transport(tmp_path, monkeypatch):
     return spec, files, plan
 
 
+def test_failed_smoke_routes_only_its_outstanding_manual_input(tmp_path, monkeypatch, smoke_transport):
+    from main import oneshot_measure as measure
+
+    spec, _, plan = smoke_transport
+    plan["inputs"] = [{"kind": "text", "id": "M1", "env": "SOURCE"},
+                      {"kind": "text", "id": "M2", "env": "OTHER"},
+                      {"kind": "secret", "id": "M3", "env": "TOKEN"},
+                      {"kind": "text", "id": "M4", "env": "AUTO", "resolve": {"kind": "history"}}]
+    plan["chapters"] = [{"smoke_stage": "receive", "cache_key_inputs": ["SOURCE", "TOKEN", "AUTO"]},
+                        {"smoke_stage": "separate", "cache_key_inputs": ["OTHER"]}]
+    env = {}
+    monkeypatch.setattr(measure.exclusions, "verify", lambda *_: None)
+    monkeypatch.setattr(measure, "planned", lambda *_: plan)
+    monkeypatch.setattr(measure.oneshot_spec, "spec_of", lambda _: spec)
+    monkeypatch.setattr(measure, "env_of", lambda *a, **kw: (env, {"private": "[hidden]"}))
+    monkeypatch.setattr(measure.oneshot_owner_data, "also", lambda *_: None)
+    monkeypatch.setattr(smoke.specs, "gate", lambda cmd, *a, **kw:
+                        (0, "", "") if cmd.startswith("cut ") else (1, "ValueError: private", ""))
+    run = SimpleNamespace(halt=threading.Event())
+    with pytest.raises(smoke.oneshot_build.OwnerAction) as stop:
+        smoke.smoked(tmp_path, run, spec)
+    assert "M1" in str(stop.value) and "receive" in str(stop.value)
+    assert not any(x in str(stop.value) for x in ("M2", "M3", "M4", "private"))
+    env["SOURCE"] = "private"
+    failure = smoke.smoked(tmp_path, run, spec)
+    assert "ValueError: [hidden]" in failure and failure in str(stop.value)
+
+
 def test_smoke_subconditions_preserve_a_bound_without_passing_the_stage(tmp_path, monkeypatch, smoke_transport):
     from main import oneshot_criteria as criteria
 

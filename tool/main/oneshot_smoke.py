@@ -104,6 +104,10 @@ def keys(files: dict[str, str], smoke: dict, contract: list[str] | set[str]) -> 
     return digest(seed), out
 
 
+class _OutstandingInput(str):
+    """Carry the failure through build_check until it has discarded superseded attempts."""
+
+
 def smoked(path: Path, run, spec: dict) -> str:
     """At the build's check, after the program started and answered: every stage of the plan's `smoke`, each
     reused while its key holds, run from the first that changed; empty when all pass, or why not."""
@@ -121,6 +125,8 @@ def smoked(path: Path, run, spec: dict) -> str:
     if why and oneshot_gate_failure.QUOTA_RE.search(why):
         raise oneshot_build.OwnerAction(
             f"외부 API 잔액이나 결제 한도를 확인한 뒤 [재개]를 눌러 주세요.\n\n{why}")
+    if isinstance(why, _OutstandingInput) and not run.halt.is_set() and not oneshot.runtime.stopping.is_set():
+        raise oneshot_build.OwnerAction(str(why))
     return why
 
 
@@ -286,6 +292,15 @@ def stages(path, run, spec, plan, env, hide, halt) -> str:
                            (spec["repo"], f"smoke.{s['id']}", head, s.get("resources", {})),
                            comparison=comparison, key=key, binding=binding)
                 if why:
+                    if run is not None and run.smoke_failed_stage == s["id"] and not halt.is_set():
+                        keys_used = {k for row in plan.get("chapters", ()) if row.get("smoke_stage") == s["id"]
+                                     for k in row.get("cache_key_inputs", ())}
+                        missing = [x["id"] for x in plan.get("inputs", ()) if x["kind"] == "text" and not x.get("resolve")
+                                   and x["env"] in keys_used and not env.get(x["env"])]
+                        if missing:
+                            return _OutstandingInput(
+                                f"스모크 {s['id']} 단계에 아직 제공되지 않은 입력이 있습니다. "
+                                f"실측 입력란에 {', '.join(missing)} 값을 넣고 [재개]를 눌러 주세요.\n\n{why}")
                     if not observe or run.smoke_replay or run.smoke_failed_stage != s["id"]:
                         return why
                     failed = s["id"]

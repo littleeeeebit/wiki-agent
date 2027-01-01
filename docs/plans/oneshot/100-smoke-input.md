@@ -1,0 +1,7 @@
+# Step 100 — Route a failed smoke stage with outstanding user input
+
+A real smoke stage failed while reading a recording. Its chapters name that input and the host had no value for it. The host sent only an exception class to another implementation turn. The worker could not supply the missing file. Use the information already available during the same smoke run.
+
+On a failed smoke command, if the exact failed stage is explicitly linked through a chapter's smoke_stage and cache_key_inputs to an unsupplied manual text input, surface the outstanding input ID and stage with the original masked failure through the existing build OwnerAction stop. State that this stage has an outstanding input and where to supply it, without claiming the input caused the error. This must reach the existing stop handler rather than being caught as an ordinary ValueError and retried by RRSI. Use the actual environment of that invocation. Preserve stop and supersession behavior, quota handling and cache semantics. No stop from missing values alone, unrelated episodes, resolved or secret inputs, matching prose or inferred filenames. Keep successful and genuinely failing checks unchanged. Do not grant credit, fabricate evidence, hide the exception, or expose input values. Reuse the existing edit and resume path.
+
+Make the smallest shared change. No extra step, model, file inspection, validation loop, per-product identifiers, oververification or reward hacking. One focused offline case for an associated missing input versus another or supplied input suffices.

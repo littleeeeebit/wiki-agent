@@ -386,3 +386,4 @@ split → frontend design → R2 → frontend build → R3 → pull request`, wi
 | 97 | [Scope escalation context to its slice](97-escalation-scope.md) | Separate past dependency failures from the current slice's evidence | Implemented |
 | 98 | [Distinguish measurement identifiers from chapter identifiers](98-identifiers.md) | Show the existing identifier rules where the worker needs them | Implemented |
 | 99 | [Apply related timing approvals in one tests turn](99-timing-set.md) | Confirm every pinned case before one contract handoff | Implemented |
+| 100 | [Route a failed smoke stage with outstanding user input](100-smoke-input.md) | Surface a missing manual input linked to the failed stage before assigning a repair | Implemented |
