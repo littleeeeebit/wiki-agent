@@ -16,6 +16,7 @@ import posixpath
 import re
 import shlex
 import shutil
+import stat
 import subprocess
 import tempfile
 import threading
@@ -792,7 +793,7 @@ def _speculate(turn, prompt):
         if "app" in plan:
             # Resolve worktree tools inside this trial and keep the offline checks credential-free.
             package = _package_command(tree, trial, plan["app"])
-            if not package or not judged(tree, run, trial, [package], review_env(tree, trial, plan),
+            if not package or not judged(tree, run, trial, [package], review_env(tree, trial, plan, consumer=False),
                                          review=True, expect=candidate)["ok"]:
                 return None, "Could not package the candidate"
         return measure.speculative_score(trial, plan, tree.with_name(tree.name + "-probe"), turn.halt)
@@ -1508,7 +1509,69 @@ def test_env(path: Path, env: dict | None, gate_evidence, evidence, adapter_env)
     return env
 
 
-def review_env(path: Path, spec: dict, plan: dict) -> dict:
+def _gate_binding(spec, plan):
+    """A launcher may select one already supplied text input for a full producer in this suite."""
+    from . import refactor_run
+
+    row = oneshot_slice.current(spec)
+    text = oneshot_slice.launcher_text(spec, row, "gate.json")
+    if not text:
+        return None
+    try:
+        config = json.loads(text)
+    except (ValueError, RecursionError):
+        return None
+    if (not isinstance(config, dict) or set(config) != {"input_env", "data_env", "producer"}
+            or not all(isinstance(v, str) and v for v in config.values())
+            or not refactor_run.equivalent("gate.json", text.encode(), json.dumps(config).encode())):
+        return None
+    key, data, tid = config["input_env"], config["data_env"], config["producer"]
+    o = spec["oneshot"]
+    test = next((t for t in (o.get("design") or {}).get("tests", []) if t["id"] == tid), None)
+    if (not test or test.get("execution") != "full" or test.get("after_measure")
+            or not (any(t["id"] == tid for t in planned(spec))
+                    or any(named(test["test_name"], p[1]) for p in oneshot_pins.regression(spec)))):
+        return None
+    item = next((x for x in plan.get("inputs", []) if x["env"] == key), None)
+    held = (o.get("measure_given") or {}).get(key) or {}
+    if (not item or item["kind"] != "text" or item.get("resolve") or held.get("what") != item["what"]
+            or not isinstance(held.get("value"), str) or not held["value"] or key.upper() == data.upper()
+            or ((plan.get("app") or {}).get("run") or {}).get("env", {}).get(data) != "{data}"
+            or {key.upper(), data.upper()} & exclusions.dropped(spec)):
+        return None
+    return key, held["value"], data
+
+
+def _full_gate_binding(path, spec, plan, gate):
+    binding = _gate_binding(spec, plan)
+    if binding and _runner_suffix(gate, spec, path) == "" and len(links(gate)) == 1:
+        return binding
+
+
+class _GateEnv(dict):
+    """Carry the exact redactions with the child environment, never in the worker's environment."""
+
+    def __init__(self, env, spec, binding, *, review=False):
+        key, value, data = binding
+        folder = oneshot.folder(f"spec-{spec['repo']}") / f"gate-data-{spec['oneshot']['run']}"
+        try:
+            folder.mkdir(parents=True, exist_ok=True)
+        except OSError:
+            raise ValueError("게이트 데이터 폴더를 만들 수 없습니다.") from None
+        if not plain(folder, stat.S_IFDIR):
+            raise ValueError("게이트 데이터 폴더를 확인하세요.")
+        super().__init__((k, v) for k, v in (os.environ if env is None else env).items()
+                         if k.upper() not in (key.upper(), data.upper()))
+        self[data] = str(folder)
+        if not review:
+            self[key] = value
+        self.private = {data: str(folder)}
+        if not review:
+            self.private[key] = value
+        self.private.update({k + "/": v.replace("\\", "/") for k, v in self.private.items() if "\\" in v})
+
+
+def review_env(path: Path, spec: dict, plan: dict, *, consumer=True) -> dict:
     from .oneshot_measure import CREDENTIAL
 
     base = oneshot_android.build_env() if shape(spec["oneshot"]) == "android" else os.environ
@@ -1516,7 +1579,10 @@ def review_env(path: Path, spec: dict, plan: dict) -> dict:
     drop |= oneshot_needs.server_only(drop, plan.get("inputs", [])) | exclusions.dropped(spec, base)
     env = {k: v for k, v in base.items() if k.upper() not in drop and not oneshot_needs.gate_only(k.upper())
            and not CREDENTIAL.search(k)}
-    return test_env(path, env, None, None, lambda _: oneshot_needs.runtime_env(spec))
+    env = test_env(path, env, None, None, lambda _: oneshot_needs.runtime_env(spec))
+    if consumer and (binding := _gate_binding(spec, plan)):
+        return _GateEnv(env, spec, binding, review=True)
+    return env
 
 
 def unavailable_cases(root, unavailable: set) -> None:
@@ -1537,12 +1603,15 @@ ASSERTION_RE = re.compile(
 )
 
 
-def _tests_gate_env(path: Path, spec: dict) -> dict | None:
+def _tests_gate_env(path: Path, spec: dict, *, full=False) -> dict | None:
     try:
         plan = measure_plan.planned(path, spec, "HEAD")
     except (ValueError, OSError):
         return toolchain(spec)
-    return build_gate_env(spec, plan)
+    env = build_gate_env(spec, plan)
+    if full and (binding := _gate_binding(spec, plan)):
+        return _GateEnv(env, spec, binding)
+    return env
 
 
 def _is_assertion_failure(failures: list[dict], text: str) -> bool:
@@ -1624,7 +1693,8 @@ def _tests_junit_opts(env_override: dict | None, classify_external: bool, again:
 
 
 def _run_tests_junit(path: Path, run, spec: dict, command: str, *, again: bool) -> list[tuple[str, str, str, str]]:
-    token = _TESTS_JUNIT.set({"env_override": _tests_gate_env(path, spec), "classify_external": True, "again": again})
+    env = _tests_gate_env(path, spec, full=len(links(command)) == 1)
+    token = _TESTS_JUNIT.set({"env_override": env, "classify_external": True, "again": again})
     try:
         return junit(path, run, spec, command)
     finally:
@@ -1654,7 +1724,7 @@ def junit(path: Path, run, spec: dict, command: str, evidence: dict | None = Non
     else:
         base_env = _tests_gate_env(path, spec) if env_override is None else env_override
         env = test_env(path, base_env, gate_evidence, evidence, gate_adapter_env)
-    hide = oneshot_needs.hidden(spec, env)
+    hide = oneshot_needs.hidden(spec, env, getattr(env if review else base_env, "private", None))
     try:   # the report may quote a secret in a failure: read once and never kept
         result = None
         if pin_runner is not None:
@@ -2941,6 +3011,8 @@ def _run_build_gate(path: Path, run, spec: dict, gate: str, plan: dict, final: s
     if o.get("stage") != "review" and prev and prev.get("head") == cur_head and o.get("turn_head") == cur_head:
         raise OwnerAction(oneshot_gate_failure.format_unreproducible_stop(prev))
     gate_env = build_gate_env(spec, plan)
+    if binding := _full_gate_binding(path, spec, plan, gate):
+        gate_env = _GateEnv(gate_env, spec, binding)
     _, withheld_calls = oneshot_needs.slice_excluded_secrets(spec, plan)
     verdict = _judge_full(path, run, spec, gate, gate_env)
     if not verdict["ok"]:
@@ -3156,6 +3228,8 @@ def _checked_full_gate(path: Path, run, spec: dict, gate: str, plan: dict, final
         return {}, why
     if (expected := getattr(run, "verify_head", "")) and verdict["head"] != expected:
         return {}, "전체 게이트가 검증 대상과 다른 HEAD에서 실행됐습니다."
+    if isinstance(gate_env, _GateEnv) and "gate_cases" not in verdict:
+        return {}, "전체 게이트의 JUnit 보고서를 확인할 수 없습니다."
 
     def check_cases(found):
         # Review cases must pass exactly once, even if a full-only case could be deferred or excluded.
@@ -3226,12 +3300,13 @@ def built(path: Path, run, spec: dict, final: str) -> str:
     preview = getattr(run, "experiment", None) or (o.get("fix") == "review" and o.get("review_runner"))
     measure_first = oneshot_harness.measure_first_enabled(spec, plan)
     diagnostic_required = diagnostic.required(spec)
-    can_defer = not verify and not answers and o.get("fix") != "full_gate" and not diagnostic_required
+    producer_first = bool(_full_gate_binding(path, spec, plan, gate))
+    can_defer = not verify and not answers and o.get("fix") != "full_gate" and not diagnostic_required and not producer_first
     if preview and can_defer and not measure_first:
         return _review_build(path, run, spec, plan, diagnosis, sent)
     review_pins = []
     fast_gate = False
-    if measure_first and o.get("review_runner") and not diagnostic_required \
+    if (measure_first or producer_first) and o.get("review_runner") and not diagnostic_required \
             and (suffix := _runner_suffix(gate, spec, path)) is not None:
         quick = _runner_command(o, "review_runner")
         if quick == o["runner"]:
@@ -3317,6 +3392,7 @@ def judged(path: Path, run, spec: dict, commands: list[str], env: dict | None, *
     from . import oneshot_repair_diagnostic as diagnostic
     exclusions.verify(path, spec)
     exclusions.check(spec["oneshot"], commands, "게이트 명령")
+    private = getattr(env, "private", None)
     if not review:
         env = test_env(path, env, None, None, gate_adapter_env)
     env = exclusions.filtered(spec, env)
@@ -3329,7 +3405,7 @@ def judged(path: Path, run, spec: dict, commands: list[str], env: dict | None, *
         kw["expect"] = candidate
     reports = [oneshot_spec.store(spec["repo"]).folder / "junit" / f"gate-{time.time_ns()}-{i}.xml" for i in range(len(commands))]
     reports[0].parent.mkdir(parents=True, exist_ok=True)
-    hide = oneshot_needs.hidden(spec, env)
+    hide = oneshot_needs.hidden(spec, env, private)
     if hasattr(run, "gate_hide"):
         run.gate_hide = hide
     try:

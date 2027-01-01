@@ -1,5 +1,6 @@
 """Review repairs run a pinned subset. Only the full gate can authorize final review."""
 
+import json
 import sys
 from pathlib import Path
 from types import SimpleNamespace
@@ -40,6 +41,37 @@ def gate_slice(built_world):  # noqa: F811
     oneshot_spec.saved("budget", oneshot={"design": design, "active_slice": "S1", "slices": [row]})
     with oneshot_slice.at("S1"):
         yield tree, build.head(tree), sent
+
+
+def test_private_producer_uses_full_gate_before_cold_consumer(gate_slice, tmp_path, monkeypatch):
+    tree, _, _ = gate_slice
+    case = oneshot_spec.spec_of("budget")
+    state = case["oneshot"]
+    state.update(run="private-run", gate=GATE, measure_given={"REFERENCE": {"what": "local reference", "value": "local-input"}})
+    plan = {"app": {"run": {"env": {"LOCAL_DATA": "{data}"}}}, "episodes": [{"id": "total"}],
+            "inputs": [{"kind": "text", "env": "REFERENCE", "what": "local reference"}]}
+    root = tmp_path / "notes"
+    monkeypatch.setenv("WIKI_ONESHOT_PLANS", str(root))
+    producer = next(t for t in state["design"]["tests"] if t["execution"] == "full")
+    write(root, "budget/private-run/gate.json", json.dumps(
+        {"input_env": "REFERENCE", "data_env": "LOCAL_DATA", "producer": producer["id"]}))
+    offline = build.review_env(tree, case, plan)
+    assert "REFERENCE" not in offline and Path(offline["LOCAL_DATA"]).is_dir()
+    assert not build._full_gate_binding(tree, case, plan, FULL)  # Extra shell command.
+    with patch("main.oneshot_measure.planned", return_value=plan), \
+            patch.object(build, "_offline_build", side_effect=AssertionError("cold consumer")), \
+            patch.object(build.specs, "judge", side_effect=InterruptedError("stop at launch")) as launch:
+        with pytest.raises(InterruptedError, match="stop at launch"):
+            build.built(tree, Turn(), case, report())
+        assert launch.call_count == 1
+        env, hide = launch.call_args.kwargs["env"], launch.call_args.kwargs["hide"]
+        assert env["REFERENCE"] == "local-input" and env["LOCAL_DATA"] == offline["LOCAL_DATA"]
+        assert env["REFERENCE"] in hide and env["LOCAL_DATA"] in hide
+    state["slices"][0]["tests"] = [t["id"] for t in state["design"]["tests"] if t is not producer]
+    assert not build._gate_binding(case, plan)
+    state["slices"].append({"id": "S0", "status": "merged", "stage": "merged",
+                            "cases": [["test_budget", producer["test_name"], ""]]})
+    assert build._gate_binding(case, plan)
 
 
 def test_gate_evidence_is_bound_to_the_candidate_and_tier():
