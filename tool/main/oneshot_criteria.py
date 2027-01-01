@@ -96,15 +96,25 @@ def promotes(candidate, best):
                         and _preserves(candidate, best))
 
 
-def measure(item, metrics, record):
-    item["violation_ids"] = violation_ids(record)
+def metric_observations(record, metrics=None, *, host=None):
+    """The same required rows and explicit verdicts feed the tree and repair guidance."""
+    if metrics is None:
+        from .oneshot_measure_episodes import judged_metrics
+        metrics = judged_metrics(record, record.get("mode"))
     ids = record.get("criteria_ids", sorted({m["id"] for m in metrics if m.get("id")}))
     observed = [m for m in metrics if m.get("id") and ("value" not in m or m["value"] is not None)]
     passed = {m["id"] for m in observed if m.get("ok") is True}
     failed = {m["id"] for m in observed if m.get("ok") is False}
+    return group(ids, passed, failed, host)
+
+
+def measure(item, metrics, record):
+    item["violation_ids"] = violation_ids(record)
     host = item["verdict"] == "accepted" if item["verdict"] != "pending" else None
-    node = group(ids, passed, failed, host, contract=metric_contract(record))
+    node = metric_observations(record, metrics, host=host)
+    node["contract"] = metric_contract(record)
     attach(item, measure=node)
+    return node
 
 
 def _ranges(indices):

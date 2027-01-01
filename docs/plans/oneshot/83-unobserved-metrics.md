@@ -1,0 +1,7 @@
+# Step 83 — Describe interrupted measurement evidence consistently
+
+A host task failed before the measured event. One automatic metric passed. Three required rows carried null values with ok=false. The tree correctly marked the three unobserved, but the evaluation, repair text and next worker's targets called them measured failures. This directs work to the wrong behavior.
+
+Use the same observation semantics as the tree in worker-facing RRSI measurement results, target selection, hypotheses and the automatic repair prompt. When no metric actually failed and a failed episode is known, target the failed episode and preserve the existing masked task error. Preserve real failed metric IDs and unresolved obligations separately. No fabricated metric failure, regression, gain or credit for missing data. Keep legacy explicit verdicts without a value key distinct from a null measurement. Zero is a value. Keep required rows in evidence. Existing raw history is an audit trail. Do not rewrite it. Where old trial labels conflict with the tree, prefer the tree for new repair guidance.
+
+Keep failed_metrics as a strict acceptance check for other callers. The failed run, stopped episode, cost, host task failure, old protected successes, all approval gates and retry requirements remain intact. Avoid new model calls, extra controller states, duplicated classification and application-specific branches. No oververification or reward hacking. Use one small offline regression for an interrupted episode and an actual failed zero-valued metric. No live run.

@@ -121,6 +121,18 @@ def _is_pinned_test_trial(r: dict) -> bool:
     return bool(r.get("pinned_tests")) or (r.get("stage") == "tests" and not r.get("review_prep"))
 
 
+def _failures(row):
+    ev = row.get("evaluation") or {}
+    node = (row.get("criteria") or {}).get("required", {}).get("measure")
+    if ev.get("evidence") == "measure" and node:
+        return node.get("failed", [])
+    return ev.get("failed") or []
+
+
+def _metric_reason(failed):
+    return ("Failed metrics: " + ", ".join(failed[:4]))[:140] if failed else "Measurement incomplete"
+
+
 def _failure_memory(history, best, rulings=None):
     start = 0
     if best is not None and best.get("verdict") == "accepted" and (best.get("progress") or not best.get("criteria")):
@@ -153,6 +165,8 @@ def _failure_memory(history, best, rulings=None):
             f = h.get("file", "")
             area = h.get("area", "")
             why = h.get("why", "")
+            if area == "measure" and why.startswith("Failed metrics:"):
+                why = _metric_reason(_failures(r))
             if f:
                 files_in_trial.add(f)
             sig = (f, area, why[:60])
@@ -409,6 +423,12 @@ def _forbidden_paths_block(o: dict, pruned_current: list[dict], exclude_heads: s
         heads = [h for h in (item.get("rejected_heads") or []) if h not in protected]
         if item.get("rejected_heads") and not heads:
             continue
+        # Retain the patch guard but prefer the host tree to an old failure label.
+        if item.get("area") == "measure" and item.get("failed_because", "").startswith("Failed metrics:"):
+            for row in reversed((o.get("rrsi") or {}).get("history") or []):
+                if str(row.get("head") or "")[:10] in heads and (row.get("evaluation") or {}).get("evidence") == "measure":
+                    item = {**item, "failed_because": _metric_reason(_failures(row))}
+                    break
         sig = (str(item.get("file") or ""), str(item.get("area") or ""), str(item.get("failed_because") or "")[:60])
         if sig in seen or not any(sig):
             continue
@@ -685,12 +705,14 @@ def _criteria(o, stage, history, *, holistic=False):
         from . import oneshot_review
         findings = oneshot_review.blocking(o["reviews"][-1], o)
         failed = [*failed, *(anchor for f in findings for anchor in f.get("breaks", []))]
+    measurement = []
     for record in reversed(o.get("measures") or []):
         if record.get("manual") or record.get("status") in ("stale", "input"):
             continue
         if record.get("status") == "failed" and record.get("head") == o.get("built_head"):
-            from .oneshot_measure_episodes import failed_metrics
-            failed = [*failed, *(m["id"] for m in failed_metrics(record) if m.get("id"))]
+            measurement = criteria.metric_observations(record).get("failed", [])
+            if not measurement and record.get("episode"):
+                measurement = [f"episode.{record['episode']}"]
         break
     row = oneshot_slice.current({"oneshot": o}) or o
     brief = active_defect_brief(o) or {}
@@ -700,13 +722,14 @@ def _criteria(o, stage, history, *, holistic=False):
         pin = next((i for i in reversed((o.get("rrsi") or {}).get("history") or [])
                     if i["stage"] == "tests" and i["head"] == o.get("tests_head")), {})
         failed = (pin.get("evaluation") or {}).get("failed") or []
-    if not failed and history and history[-1]["verdict"] == "rejected":
-        failed = history[-1]["evaluation"].get("failed") or []
+    if not failed and not measurement and history and history[-1]["verdict"] == "rejected":
+        failed = _failures(history[-1])
     targets = []
     if failed:
         tests = [t for t in (o.get("design") or {}).get("tests", []) if t.get("id") and t.get("test_name")]
         targets = [next((t["id"] for t in tests if t["test_name"] in name), name)
                    for name in failed if isinstance(name, str)]
+    targets.extend(measurement)
     if isinstance(gap, dict) and gap.get("metric_id"):
         targets.append(gap["metric_id"])
     if not targets and stage != "tests":
@@ -853,7 +876,7 @@ def _recent(prev):
             entry["sum"] = r["summary"]
         if r.get("cost_bloated"):
             entry["cost_bloated"] = True
-        if failed_ids := ((r.get("evaluation") or {}).get("failed") or [])[:5]:
+        if failed_ids := _failures(r)[:5]:
             entry["failed"] = failed_ids
         if checks := r.get("checks"):
             entry["checks"] = f"{len(checks['red'])}/{checks['count']}_failed"
@@ -1514,22 +1537,24 @@ def update(spec, fields):
             return {}
         from . import oneshot_measure_episodes, oneshot_measurement_evidence
         metrics = oneshot_measure_episodes.judged_metrics(m, m.get("mode"))
-        result.update(evidence="measure", failed=[r["id"] for r in metrics if r.get("id") and r.get("ok") is not True],
-                      verified=[r["id"] for r in metrics if r.get("id") and r.get("ok") is True])
+        unmet = [r["id"] for r in metrics if r.get("id") and r.get("ok") is not True]
         declined = (m.get("owner") or {}).get("approve") is False
         if m.get("rrsi_noise"):
             item["verdict"] = "pending"
-        elif (m["status"] == "failed" or result["failed"] or declined or any(not r.get("id") for r in metrics)
+        elif (m["status"] == "failed" or unmet or declined or any(not r.get("id") for r in metrics)
                 or oneshot_measurement_evidence.missing_evidence(o, m)):
-            item["issue"] = digest([m.get("episode"), result["failed"], declined])[:12]
+            item["issue"] = digest([m.get("episode"), unmet, declined])[:12]
             item["verdict"], result["level"] = "rejected", 1
-            if result["failed"]:
-                item["failed_hypotheses"] = [{"area": "measure", "why": ("Failed metrics: " + ", ".join(result["failed"][:4]))[:140]}]
         elif m["status"] == "passed" or (m.get("owner") or {}).get("approve") is True:
             item["verdict"], result["level"] = "accepted", 2
         else:
             item["verdict"] = "pending"
-        criteria.measure(item, metrics, m)
+        node = criteria.measure(item, metrics, m)
+        failed, missing = node.get("failed", []), node.get("unobserved", [])
+        result.update(evidence="measure", failed=failed, unobserved=missing,
+                      verified=[i for i in node["ids"] if i not in failed and i not in missing])
+        if item["verdict"] == "rejected" and failed:
+            item["failed_hypotheses"] = [{"area": "measure", "why": _metric_reason(failed)}]
         state = _archive({**state, "selected": ""}, key, m, item)
     elif reviews := fields.get("reviews"):
         review = reviews[-1]

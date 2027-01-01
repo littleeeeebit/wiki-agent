@@ -159,6 +159,44 @@ def test_partial_repairs_keep_one_reference_and_offer_only_relevant_donors():
     assert not o["rrsi"].get("selected")
 
 
+def test_interrupted_measurement_targets_the_episode_until_a_real_zero_fails(tmp_path, monkeypatch):
+    from main import oneshot_measure as measure
+
+    monkeypatch.setattr(measure.oneshot_spec, "store", lambda _: SimpleNamespace(folder=tmp_path))
+    monkeypatch.setattr(measure.chapters, "repair_note", lambda *_: "")
+    monkeypatch.setattr(measure.oneshot_build, "build_text", lambda _: "")
+    o = {"fix": "measure"}
+    spec = {"repo": "demo", "oneshot": o}
+    for head, value in (("cut", None), ("zero", 0)):
+        trial(o, head)
+        record = {"head": head, "status": "failed", "code": None, "mode": "auto", "error": "Task failed [masked]",
+                  "episode": "play", "episodes": [{"id": "play"}], "criteria_ids": ["load", "frames", "audio"],
+                  "criteria_contract": "same", "metrics": [{"id": "load", "ok": True},
+                      {"id": "frames", "value": value, "ok": False}, {"id": "audio", "value": None, "ok": False}]}
+        o.setdefault("measures", []).append(record)
+        o.update(search.update(spec, {"measures": o["measures"]}))
+        item = o["rrsi"]["history"][-1]
+        ev = item["evaluation"]
+        assert item["verdict"] == "rejected" and ev["verified"] == ["load"]
+        assert ev["failed"] == ([] if value is None else ["frames"])
+        assert ev["unobserved"] == (["frames", "audio"] if value is None else ["audio"])
+        assert len(measure.failed_metrics(record)) == 2
+        text = measure.fixing(spec)
+        assert "Task failed [masked]" in text and "stopped in `play`" in text and '"value": null' not in text
+        if value is None:
+            assert not item.get("failed_hypotheses") and "Unobserved required metrics (still unresolved): frames, audio" in text
+            # Older saves classified every unmet row as a failure. Project those without rewriting history.
+            ev["failed"] = ["frames", "audio"]
+            item["failed_hypotheses"] = [{"area": "measure", "why": "Failed metrics: frames, audio"}]
+        else:
+            assert item["failed_hypotheses"][0]["why"] == "Failed metrics: frames" and '"value": 0' in text
+        payload = _parse_rrsi_block(search.context(o, search.plan(o, "build", head, 4)))
+        assert payload["targets"] == (["episode.play"] if value is None else ["frames"])
+        assert payload["recent"][-1].get("failed", []) == ([] if value is None else ["frames"])
+        assert "Failed metrics: frames, audio" not in str(payload)
+    assert o["rrsi"]["history"][0]["evaluation"]["failed"] == ["frames", "audio"]
+
+
 def test_first_failed_measurement_keeps_suite_recovery_and_protects_its_violation_set():
     o = {}
     ids = ["read", "parse", "render", "latency"]

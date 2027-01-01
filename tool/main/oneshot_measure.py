@@ -1026,6 +1026,14 @@ def fixing(spec: dict) -> str:
     folder = chapters.run_folder(oneshot_spec.store(spec["repo"]).folder / "measure", last)
     if last.get("status") in ("failed", "input"):
         auto, bad = last.get("mode") == "auto", last.get("input_error")
+        rows = last.get("metrics") or []
+        report = last
+        missing = []
+        if auto:
+            node = criteria.metric_observations(last)
+            missing = node.get("unobserved", [])
+            rows = [m for m in failed_metrics(last) if m.get("id") in node.get("failed", ())]
+            report = {**last, "metrics": [m for m in rows if "value" in m and m.get("pass")]}
         # The text this measurement gave the script, masked when kept (`keep_given`): a sentence where a value was
         # asked is the owner saying what they mean.
         typed, log = repair_files(folder, bad)
@@ -1036,17 +1044,16 @@ def fixing(spec: dict) -> str:
                   + (f"What the owner put in that box, in their own words:\n\n> {typed}\n\nWhere it is not the value "
                      "the input asks for, it is the owner telling you what they mean: read it against the requirements "
                      "and the contract below before you change anything.\n\n" if typed else "")
-                  if bad else f"{failure(last)}.\n\n")
+                  if bad else f"{failure(report)}.\n\n")
                + watch_.text(oneshot_spec.store(spec["repo"]).folder / "measure", last)
                + ear_.text(oneshot_spec.store(spec["repo"]).folder / "measure", last)
                + (f"It ran the episodes {', '.join(f'`{e}`' for e in ran)} and stopped in `{last['episode']}`. "
                   f"The server follows the episode's retry policy ({last.get('retry', 'current')}) on the fixed build. A partial pass requires "
                   "a whole pass from the first episode.\n\n"
                   if (ran := [e["id"] for e in last.get("episodes") or []]) and last.get("episode") else "")
-               + ("Only the metrics that failed are below; those that need a person were not judged in this "
-                  "measurement.\n\n" if auto else "")
+               + (f"Unobserved required metrics (still unresolved): {', '.join(missing)}.\n\n" if missing else "")
                + f"The metrics {'that failed' if auto else 'as measured'}:\n\n```json\n"
-               f"{json.dumps(failed_metrics(last) if auto else last.get('metrics') or [], ensure_ascii=False, indent=2)}\n```\n\n"
+               f"{json.dumps(rows, ensure_ascii=False, indent=2)}\n```\n\n"
                + (f"The report's notes:\n\n```\n{last['notes']}\n```\n\n" if last.get("notes") else "")
                + f"The end of the measuring script's output:\n\n```\n{last.get('tail', '')[-1500:]}\n```\n\n"
                f"The end of the log of what it measured (the program, or the backend):\n\n```\n"
