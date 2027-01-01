@@ -82,6 +82,7 @@ class Turn(work.Run):
     alive: set[str] = set()   # the tokens of turns whose end has not run yet, whatever their conversation does
     verify_head = ""   # server-only replay of a reviewed or explicitly approved commit
     prompt_chars = 0
+    plan_notes = ""
 
     def __init__(self, chat, repo: str, stage: str, codex: bool) -> None:
         super().__init__(chat, task=True)
@@ -130,6 +131,8 @@ class Turn(work.Run):
             self.deadline.stop()
 
     def _reply(self, text):
+        # work.begin has already recorded the shared prompt. Keep launcher notes out of history.
+        text += self.plan_notes
         if getattr(self, "parallel", False):
             from agent.chat_events import Event
             with oneshot_slice.at(self.lane):
@@ -447,7 +450,7 @@ def _fix_measure_prompt(spec: dict | None, o: dict) -> str:
 
 
 def scoped_turn(stage: str, o: dict, text: str, spec: dict | None = None, *,
-                chat=None, already_has_omm: bool = False) -> str:
+                chat=None, already_has_omm: bool = False, turn=None) -> str:
     slice_obj = oneshot_slice.current(spec) if spec else None
     # A local writer maintaining an existing plan can read the field reference on demand.
     if (stage == "build" and getattr(chat, "is_codex", False) and getattr(chat, "bypass", False)
@@ -535,7 +538,13 @@ def scoped_turn(stage: str, o: dict, text: str, spec: dict | None = None, *,
         text = SCREEN_SCOPE + (MOCK_SCOPE if (o.get("front") or {}).get("ui_improve") else "") + text
     if stage == "pr" and spec and not spec.get("writing") and oneshot_spec.PIPELINE:
         text += oneshot_spec.PIPELINE.sync(spec)
-    return _with_slice_omm(stage, o, exclusions.prompt(o) + text, spec, slice_obj, chat=chat, already_has_omm=already_has_omm)
+    text = _with_slice_omm(stage, o, exclusions.prompt(o) + text, spec, slice_obj, chat=chat, already_has_omm=already_has_omm)
+    if stage in ("tests", "build") and slice_obj:
+        notes = oneshot_slice.plan_context(spec, slice_obj)
+        if turn is None:
+            return text + notes
+        turn.plan_notes = notes
+    return text
 
 
 def sendable(repo: str, store, stage: str, held) -> bool:
@@ -559,7 +568,7 @@ def _begin_turn(path, store, spec, o, text, lead, turn, release):
         return
     if o.get("fix") == "verify":
         store.put(fix=None, review_head=None)
-    scoped = scoped_turn(turn.stage, o, text, spec, chat=chat, already_has_omm=omm_header.has_header(lead))
+    scoped = scoped_turn(turn.stage, o, text, spec, chat=chat, already_has_omm=omm_header.has_header(lead), turn=turn)
     omm_header.clear_if_present(chat, lead, scoped)
     directive = convergence.directive(o) if turn.stage in ("tests", "build") else ""
     work.begin(path, chat, warning + lead + directive + rrsi.context(o, turn.experiment, prompt=scoped) + scoped, release, turn)

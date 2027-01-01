@@ -343,3 +343,4 @@ split → frontend design → R2 → frontend build → R3 → pull request`, wi
 | 54 | [Distinguish accepted design from implementation edits](54-critic-design-baseline.md) | Keep server-authored design changes out of the builder diff | Implemented |
 | 55 | [Retain a reported stage failure for the next repair](55-stage-failure-evidence.md) | Distinguish a latency violation from a runner timeout | Implemented |
 | 56 | [Keep unrelated feedback out of measurement](56-measurement-scope.md) | Limit measurement repairs to demonstrated misses in a passed metric | Implemented |
+| 57 | [Read the owner's plan for the active slice](57-slice-plans.md) | Scope optional local guidance to one project, run and slice | Implemented |

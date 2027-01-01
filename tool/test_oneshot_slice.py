@@ -99,6 +99,28 @@ def test_the_merge_gate_is_pure_over_the_facts_it_is_given():
     assert "작업트리가" in oneshot_merge.ready(spec_, s, {**facts, "moved": "dirty"})
 
 
+def test_owner_notes_follow_the_active_slice_and_run(tmp_path, monkeypatch):
+    from main import channels
+
+    monkeypatch.setenv("WIKI_ONESHOT_PLANS", str(tmp_path))
+    monkeypatch.setattr(channels, "repo_for", lambda repo: tmp_path / "checkout")
+    write(tmp_path, "budget/first/S1.md", "walking-note")
+    write(tmp_path, "budget/first/S2.md", "month-note")
+    state = dict(run="first", design=sheet.parsed(SLICE_PLAN), profile=PROFILE, stack=STACK,
+                 slices=SLICES["slices"], active_slice="S1")
+    case = dict(repo="budget", requirements=REQS, oneshot=state)
+    turn = SimpleNamespace()
+    shared = oneshot_build.scoped_turn("tests", state, "test", case, turn=turn)
+    assert "walking-note" not in shared and turn.plan_notes.count("walking-note") == 1
+    assert "month-note" not in turn.plan_notes and str(tmp_path) not in turn.plan_notes
+    state["active_slice"] = "S2"
+    for prompt in (oneshot_build.scoped_turn("build", state, "build", case),
+                   oneshot_review.review_text(case, "head", "diff")):
+        assert prompt.count("month-note") == 1 and "walking-note" not in prompt
+    state["run"] = "second"
+    assert "month-note" not in oneshot_review.review_text(case, "head", "diff")
+
+
 def test_the_slice_plan_is_checked_and_stored_in_dependency_order():
     design = sheet.parsed(SLICE_PLAN)
     sheet.checked(design, REQS, GLOSSARY, PROFILE)

@@ -464,7 +464,7 @@ def review_text(spec: dict, head: str, how: str, rules: dict | None = None) -> s
         evidence += ("On approval include a top-level Korean `probe` in oneshot-review. State your strongest "
                      "concrete counterexample attempt, the changed source path and line, and why the code handles "
                      "it. If it actually breaks the contract, refuse with findings and `repro` instead.\n")
-    return (f"Review HEAD `{head}` of this repository's {built} build.\n\n" + scope +
+    return (f"Review HEAD `{head}` of this repository's {built} build.\n\n" + scope + oneshot_slice.plan_context(spec, slice_) +
             f"The approved design:\n\n{design_blob}\n\nThe requirements:\n\n"
             f"{reqs_blob}\n\nThe environment profile and the stack:\n\n"
             f"{environment(o)}\n\nThe pinned contract tests, unchanged since "
