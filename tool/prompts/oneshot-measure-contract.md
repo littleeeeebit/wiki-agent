@@ -248,6 +248,11 @@ and list every changed path in owns_touched.
    first, including on resume. A replay failure stops the run immediately.
    Only canary and live episodes can get an upstream confirmation.
 
+   Metric, episode and smoke stage IDs must fully match `[a-z][a-z0-9_]{0,40}`.
+   Use a lowercase ASCII letter followed by up to 40 lowercase ASCII letters,
+   digits or underscores (e.g. `video_start`). Chapter IDs follow a separate
+   kebab-case rule (e.g. `video-start`).
+
    List `episodes` in execution order within each group, each
    `{"id": "video", "what": "<Korean>", "metrics": ["video_korean_ratio"],
    "minutes": 120}`. Every metric is in exactly one episode, and an episode

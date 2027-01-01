@@ -53,7 +53,7 @@ def declared(value, metrics=()) -> dict:
     for n, s in enumerate(stages):
         where = f"smoke.stages[{n}]"
         if not isinstance(s, dict) or not isinstance(s.get("id"), str) or not SID.fullmatch(s["id"]):
-            raise ValueError(f"{where}: `id` 는 소문자로 시작하는 짧은 이름이다 (separate)")
+            raise ValueError(f"{where}: `id` 전체가 `{SID.pattern}` 형식이어야 합니다 (예: separate).")
         owns = _owns(s, f"{where} {s['id']}")
         command = s.get("command")
         if not isinstance(command, str) or any(command.count(k) != 1 for k in ("{in}", "{out}", "{data}")):

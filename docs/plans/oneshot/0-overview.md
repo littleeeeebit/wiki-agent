@@ -384,3 +384,4 @@ split → frontend design → R2 → frontend build → R3 → pull request`, wi
 | 95 | [Keep the proposed plan actionable on an owner card](95-plan-card.md) | Show an executable plan when a timing choice lacks a binding | Implemented |
 | 96 | [Explain withheld gate inputs at the build boundary](96-gate-inputs.md) | Show the plan error that withholds a private gate binding | Implemented |
 | 97 | [Scope escalation context to its slice](97-escalation-scope.md) | Separate past dependency failures from the current slice's evidence | Implemented |
+| 98 | [Distinguish measurement identifiers from chapter identifiers](98-identifiers.md) | Show the existing identifier rules where the worker needs them | Implemented |

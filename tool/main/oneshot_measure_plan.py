@@ -500,7 +500,7 @@ def metrics_of(value: dict, allowed_reqs: set, allowed_calls: set, spec: dict, p
     for n, m in enumerate(value.get("metrics") or []):
         where = f"metrics[{n}]"
         if not isinstance(m, dict) or not isinstance(m.get("id"), str) or not MID.fullmatch(m["id"]):
-            raise ValueError(f"{where}: `id` 는 소문자로 시작하는 짧은 이름이다 (live_delay_s)")
+            raise ValueError(f"{where}: `id` 전체가 `{MID.pattern}` 형식이어야 합니다 (예: live_delay_s).")
         if not isinstance(m.get("what"), str) or not m["what"].strip():
             raise ValueError(f"{where} {m['id']}: `what` 이 비었다")
         rq, cl = m.get("requirements"), m.get("calls", [])
@@ -837,7 +837,7 @@ def episodes_of(value, metric_ids: list[str]) -> list[dict]:
     for n, e in enumerate(value):
         where = f"episodes[{n}]"
         if not isinstance(e, dict) or not isinstance(e.get("id"), str) or not MID.fullmatch(e["id"]):
-            raise ValueError(f"{where}: `id` 는 소문자로 시작하는 짧은 이름이다 (video)")
+            raise ValueError(f"{where}: `id` 전체가 `{MID.pattern}` 형식이어야 합니다 (예: video_start).")
         if not isinstance(e.get("what"), str) or not e["what"].strip():
             raise ValueError(f"{where} {e['id']}: `what` 이 비었다 — 이 에피소드가 무엇을 하고 재는지 한국어로 적는다")
         ids = e.get("metrics")
