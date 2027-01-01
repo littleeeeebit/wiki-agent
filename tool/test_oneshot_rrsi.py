@@ -63,6 +63,30 @@ def test_first_startup_recovery_survives_smoke_rejection_only_once(tmp_path, mon
     assert state["history"][1]["smoke_failure"]["stage"] == "render"
 
 
+def test_startup_blocker_precedes_the_previous_heads_measurement_targets():
+    o = {"fix": "measure"}
+    trial(o, "measured")
+    record = {"head": "measured", "mode": "auto", "status": "failed",
+              "metrics": [{"id": "load", "ok": True}, {"id": "latency", "ok": False}]}
+    o["measures"] = [record]
+    o.update(search.update({"oneshot": o}, {"measures": [record]}))
+    assert search.plan(o, "build", "measured", 4)["targets"] == ["latency"]
+
+    for head, startup in (("regular", ("regular", "launch", False)), ("dev", ("dev", "", False)),
+                          ("different", ("dev", "", False))):
+        o["inflight"] = {"experiment": search.plan(o, "build", "measured", 4)}
+        run = SimpleNamespace(author_calls=[], halt=threading.Event(), trial_head=head,
+                              startup=startup, stop_detail="rejected")
+        o.update(search.complete(o, run, {}, 1))
+        payload = _parse_rrsi_block(search.context(o, search.plan(o, "build", head, 4)))
+        assert payload["targets"] == (["latency"] if head == "different" else ["startup"])
+        for base in ("moved", ""):
+            assert search.plan(o, "build", base, 4)["targets"] == ["latency"]
+        assert ("startup" in payload["criteria"]["required"]) == (head == "regular")
+        assert payload["reference"]["head"] == "measured" and "measure.load" in payload["reference"]["unobserved"]
+        assert not payload["progress"]
+
+
 def test_host_criteria_keep_startup_and_smoke_proof_across_repairs():
     o = {"tests_head": "pins"}
     stages = ("prepare", "render", "export")

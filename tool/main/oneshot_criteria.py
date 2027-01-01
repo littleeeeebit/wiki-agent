@@ -41,8 +41,11 @@ def observe(item, run):
         passed = set(ids) - red - set(checks.get("unobserved", ()))
         branches["tests." + checks["suite"]] = group(ids, passed, red, True, contract=checks["cohort"], positions=True)
     startup = getattr(run, "startup", None)
-    if head and startup and startup[0] == head and startup[1]:
-        branches["startup"] = {**leaf(startup[2]), "contract": startup[1]}
+    if head and startup and startup[0] == head:
+        if startup[1]:
+            branches["startup"] = {**leaf(startup[2]), "contract": startup[1]}
+        elif startup[2] is False and item.get("evaluation") and gate is False:
+            item["evaluation"]["evidence"] = "startup"
     smoke = getattr(run, "smoke_observation", None)
     if head and smoke and smoke[0] == head and smoke[1]:
         _, contract, ids, passed, failed = smoke[:5]

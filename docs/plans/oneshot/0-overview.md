@@ -379,3 +379,4 @@ split → frontend design → R2 → frontend build → R3 → pull request`, wi
 | 90 | [Give automatic research the measured timing breakdown](90-research-timings.md) | Include retained scenario durations in the scoped investigation | Implemented |
 | 91 | [Preserve the active slice when guidance returns](91-guidance-lane.md) | Keep the repair worker and RRSI context on the originating lane | Implemented |
 | 92 | [Avoid blind resubmission after a host startup failure](92-host-prerequisites.md) | Distinguish unavailable resources from unnecessary startup dependencies | Implemented |
+| 93 | [Target the current startup blocker](93-startup-target.md) | Prioritize a failed launch check on the same head while retaining earlier measurement evidence | Implemented |

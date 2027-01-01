@@ -134,7 +134,7 @@ def _metric_reason(failed):
 
 
 def _outcome_only(row):
-    return (row.get("evaluation") or {}).get("evidence") in ("build", "measure", "build-front")
+    return (row.get("evaluation") or {}).get("evidence") in ("build", "measure", "build-front", "startup")
 
 
 def _outcome_guidance(entry, row):
@@ -304,7 +304,8 @@ def _failed_branch(trial):
     smoke = required.get("smoke") or {}
     if failed := smoke.get("failed"):
         return f"smoke.{failed[0]}"
-    if (required.get("startup") or {}).get("reason") == "failed":
+    if ((required.get("startup") or {}).get("reason") == "failed"
+            or (trial.get("evaluation") or {}).get("evidence") == "startup"):
         return "startup"
     return ""
 
@@ -710,13 +711,16 @@ def _improved(history):
     return False
 
 
-def _criteria(o, stage, history, *, holistic=False):
+def _criteria(o, stage, history, *, base="", holistic=False):
     from .oneshot_tell import active_defect_brief
 
     # Tests and metric names come from the server, never from a proposed achievement score.
     failed = (o.get("review_prep") or {}).get("failed") or (o.get("last_gate_failure") or {}).get("failed_tests") or []
     if stage == "build" and history and history[-1]["verdict"] == "rejected":
-        if (branch := _failed_branch(history[-1])).startswith("smoke."):
+        branch = _failed_branch(history[-1])
+        if branch == "startup" and base and base == history[-1].get("head"):
+            return [branch]
+        if branch.startswith("smoke."):
             failed = [branch, *failed]
     if stage == "tests" and (repair := o.get("fake_fix")):
         failed = [anchor for item in repair.get("items", []) for anchor in item.get("breaks", [])] or failed
@@ -850,7 +854,7 @@ def plan(o, stage, base, cap):
     if improving:
         method = history[-1]["method"]
     hp = oneshot_harness.profile(o, stage)
-    targets = _criteria(o, stage, history, holistic=hp["holistic_targets"])
+    targets = _criteria(o, stage, history, base=base, holistic=hp["holistic_targets"])
     budget = max(hp["min_budget"], directions["edit_budget"])
     if hp["holistic_targets"]:
         budget = max(budget, len(targets))

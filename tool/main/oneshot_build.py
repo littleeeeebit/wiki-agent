@@ -3388,9 +3388,13 @@ def built(path: Path, run, spec: dict, final: str) -> str:
             return why
     if not getattr(run, "trial_summary", ""):
         run.trial_summary = _commit_subject(path, verdict["head"], oneshot_critic.hidden(run))
-    if why := oneshot_critic.check(path, run, spec, verdict["head"], plan) \
-            or oneshot_measure.check_startup(path, run, spec, plan, measure_first) \
-            or oneshot_smoke.smoked(path, run, spec) \
+    if why := oneshot_critic.check(path, run, spec, verdict["head"], plan):
+        return why
+    if why := oneshot_measure.check_startup(path, run, spec, plan, measure_first):
+        # A developer check can fail while the episode still owns the regular launch.
+        run.startup = getattr(run, "startup", None) or (verdict["head"], "", False)
+        return why
+    if why := oneshot_smoke.smoked(path, run, spec) \
             or (recorded := sent.passed(path, o, answers)) \
             and oneshot_owner_data.read(spec["repo"]):   # the gate, the health check, the smoke and `passed`'s Git read ran
         return why   # the watch is judged last, before the stage is saved
