@@ -129,6 +129,32 @@ def test_assigned_test_inherits_only_merged_dependency_tools(tmp_path, monkeypat
     assert not oneshot_slice.part(run_spec)[0].get("outside")
 
 
+def test_shared_tool_paths_include_only_pinned_regression_and_active_assets(tmp_path, monkeypatch):
+    design = dict(modules=[dict(id="M1"), dict(id="M2", calls=["X1"]), dict(id="M3")],
+                  tests=[dict(id="T1", test_name="old"), dict(id="T2", test_name="current"),
+                         dict(id="T3", test_name="future"), dict(id="T4", test_name="unpinned")],
+                  outside=[dict(id="X1", needs=[dict(id="N1", kind="tool")])])
+    current = dict(design=design, active_slice="S2", slices=[
+        dict(id="S1", modules=["M1"], tests=["T1", "T4"], status="merged", cases=[["suite", "OLD[one]", ""]]),
+        dict(id="S2", modules=["M2"], tests=["T2"], depends_on=["S1"]),
+        dict(id="S3", modules=["M3"], tests=["T3"], cases=[["suite", "future", ""]])])
+    rows = [dict(need="N1", tests=["T1", "T2"], environment=PYTHON),
+            *(dict(need="N1", tests=[tid], model={"file": tid}) for tid in ("T1", "T2", "T3", "T4")),
+            dict(need="N2", tests=["T1"], environment=NODE)]
+    write(tmp_path, "setup-manifest.json", json.dumps(dict(oneshot=rows)))
+    (tmp_path / PYTHON).mkdir(parents=True)
+    for name in ("T1", "T2"):
+        write(tmp_path, name, "cached")
+
+    def cached(item, fetch):
+        assert not fetch
+        return tmp_path / item["file"]
+
+    monkeypatch.setattr(runtime, "model_file", cached)
+    assert runtime.selected(tmp_path, current) == (rows[:3], True)
+    assert runtime.paths(tmp_path, current) == {"N1": [str(tmp_path / p) for p in (PYTHON, "T1", "T2")]}
+
+
 def test_existing_npm_install_without_our_marker_is_preserved(world, packages):  # noqa: F811
     project(world)
     entry = {"node_modules/example": {"version": "1.0.0"}}

@@ -351,3 +351,4 @@ split → frontend design → R2 → frontend build → R3 → pull request`, wi
 | 62 | [Preserve an approved dependency pin across successive tests](62-retirement-lineage.md) | Keep the validated contract after a runner omits its inherited manifest | Implemented |
 | 63 | [Register additional tests on inherited runtime dependencies](63-inherited-runtime-consumers.md) | Admit only assigned consumers and pin the unchanged dependency definitions | Implemented |
 | 64 | [Supply inherited tools required by assigned tests](64-assigned-test-tools.md) | Reuse tool dependencies without expanding service or secret access | Implemented |
+| 65 | [Provide model paths to merged regression cases](65-regression-runtime-paths.md) | Include the pinned consumers sharing each active runtime tool | Implemented |

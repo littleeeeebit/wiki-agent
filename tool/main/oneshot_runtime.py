@@ -99,6 +99,13 @@ def selected(tree, o):
     if o.get("slices") and not oneshot_slice.current({"oneshot": o}):
         return [], True
     tools, active = tool_needs(o)
+    if tools and o.get("slices"):
+        from . import oneshot_pins
+
+        # Regressions share the command, but cannot authorize additional tools.
+        pins = oneshot_pins.regression({"oneshot": o})
+        active.update(t["id"] for t in (o.get("design") or {}).get("tests") or []
+                      if t.get("test_name") and any(oneshot_slice.named(t["test_name"], pin[1]) for pin in pins))
     return [row for row in rows if dependency(row, tools.keys(), active)], True
 
 
@@ -125,7 +132,9 @@ def paths(tree, o):
             if "environment" in row and not target.resolve().is_relative_to(tree.resolve()):
                 continue
             if target and target.exists() and not linked(target):
-                found.setdefault(row["need"], []).append(str(target))
+                paths = found.setdefault(row["need"], [])
+                if str(target) not in paths:
+                    paths.append(str(target))
     except (ValueError, OSError):
         # requested() reports the repair to the builder. Keep the repair session launchable.
         return {}
