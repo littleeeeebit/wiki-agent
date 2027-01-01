@@ -345,3 +345,4 @@ split → frontend design → R2 → frontend build → R3 → pull request`, wi
 | 56 | [Keep unrelated feedback out of measurement](56-measurement-scope.md) | Limit measurement repairs to demonstrated misses in a passed metric | Implemented |
 | 57 | [Read the owner's plan for the active slice](57-slice-plans.md) | Scope optional local guidance to one project, run and slice | Implemented |
 | 58 | [Preserve an applied model retirement through a later design edit](58-retirement-after-retell.md) | Keep an unchanged approved dependency set pinned across retells | Implemented |
+| 59 | [Distinguish current work from earlier changes after a retell](59-critic-after-retell.md) | Show the preliminary critic current changes and recent owner conditions first | Implemented |

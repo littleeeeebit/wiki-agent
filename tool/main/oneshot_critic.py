@@ -146,24 +146,27 @@ def screen(spec, path, candidate, diff, intent_summary, *, plan=None, hide=None)
         budget = Budget(seconds=TIMEOUT, calls=1, candidates=1)
         o, row = spec["oneshot"], oneshot_slice.current(spec)
         _, requirements = oneshot_slice.part(spec)
-        summary = {"goal": spec.get("goal") or (o.get("intent") or {}).get("restated"),
-                   "slice": row.get("title"), "modules": row.get("modules"), "repair": o.get("fix"),
-                   "requirements": requirements}
+        def safe(text):
+            return errorlog.redact(masked(text, hide))
+
+        summary = {"slice": row.get("title"), "modules": row.get("modules"), "repair": o.get("fix")}
+        goal = spec.get("goal") or (o.get("intent") or {}).get("restated")
         if o.get("retold"):
             from .oneshot_tell import retell_history
 
             recent, _ = retell_history(o)
-            changed = {key for entry in recent for key in entry.get("changed") or []}
-            if any(r["id"] in changed for r in requirements):
-                requirements.sort(key=lambda r: r["id"] not in changed)
-                summary = {"requirements": requirements, **summary}
+            changed = {key: n for n, entry in enumerate(recent) for key in entry.get("changed") or []}
+            if changed:
+                requirements.sort(key=lambda r: changed.get(r["id"], -1), reverse=True)
+                summary["requirements"] = [
+                    {"id": r["id"], "text": safe(r.get("text") or "")[:500],
+                     "postconditions": list(reversed(r.get("postconditions") or []))} for r in requirements]
+        summary["goal"] = goal
+        summary.setdefault("requirements", requirements)
         if not intent_summary:
             subject = specs.sh(["git", "log", "-1", "--format=%s", candidate], path, 3)
             subject.check_returncode()
             intent_summary = subject.stdout.strip()
-
-        def safe(text):
-            return errorlog.redact(masked(text, hide))
 
         payload = {"candidate": candidate, "scope": safe(json.dumps(summary, ensure_ascii=False))[:4000],
                    "intent": safe(intent_summary)[:600], "diff": _clip(safe(diff))}
@@ -243,6 +246,29 @@ def _implementation_diff(path, anchor, candidate, o, diff):
     return diff
 
 
+def _retell_diff(path, base, candidate, o):
+    design, tests = o.get("design_head"), o.get("tests_head")
+    if not base or not o.get("design") or not o.get("retold") or oneshot_slice.design_cutoff(o) is None:
+        return ""
+    if not all(isinstance(h, str) and re.fullmatch(r"[0-9a-f]{40}|[0-9a-f]{64}", h) for h in (design, tests)):
+        return ""
+    from .oneshot_review import _is_ancestor
+
+    try:
+        if (_is_ancestor(path, base, design) and _is_ancestor(path, design, tests)
+                and _is_ancestor(path, tests, candidate)):
+            current = _diff(path, tests, candidate)
+            if current:
+                patch = "Current implementation since accepted tests:\n" + current
+                if len(patch.encode("utf-8")) >= DIFF_BYTES:
+                    return patch
+                earlier = _implementation_diff(path, base, tests, o, _diff(path, base, tests))
+                return patch + "\nEarlier work through accepted tests:\n" + earlier
+    except (OSError, subprocess.SubprocessError):
+        pass
+    return ""
+
+
 def _candidate(path, run, spec, candidate, o, plan):
     base = oneshot_slice.base(spec)
     anchor = base or o.get("turn_head") or o.get("tests_head")
@@ -252,10 +278,11 @@ def _candidate(path, run, spec, candidate, o, plan):
     hide = hidden(run)
     if reasons := precheck(diff, o.get("contract") or [], hide):
         return {"verdict": "reject", "reasons": reasons, "risk_notes": []}
-    if repair := _repair_diff(path, base, candidate, o):
-        anchor, diff = o["built_head"], repair
     if base:
-        diff = _implementation_diff(path, anchor, candidate, o, diff)
+        if repair := _repair_diff(path, base, candidate, o):
+            diff = _implementation_diff(path, o["built_head"], candidate, o, repair)
+        else:
+            diff = _retell_diff(path, base, candidate, o) or _implementation_diff(path, base, candidate, o, diff)
     diff = _clip(diff)
     if not diff.strip():
         return None

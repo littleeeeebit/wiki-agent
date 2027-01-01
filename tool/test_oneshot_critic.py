@@ -224,6 +224,34 @@ def test_critic_omits_only_unchanged_design_between_implementation_edits(candida
     assert json.loads(payload["scope"])["requirements"][0]["id"] == "R2"
 
 
+def test_retell_prioritizes_current_patch_and_latest_owner_exception(candidate, offline):
+    tree, store = candidate.tree, candidate.store
+    base = store.get()["tests_head"]
+    sheet = next(iter(oneshot_spec.design_files(store.get())))
+    write(tree, sheet, "updated design")
+    git(tree, "add", sheet)
+    git(tree, "commit", "-m", "revised design")
+    design = build.head(tree)
+    write(tree, "test_extra.py", "def test_extra(): assert 1 + 1 == 2")
+    git(tree, "add", "test_extra.py")
+    git(tree, "commit", "-m", "new tests")
+    store.put(slice_base=base, design_head=design, tests_head=build.head(tree), built_head="",
+              retold=[{"ts": 1, "changed": ["R1"]}, {"ts": 2, "changed": ["R2"]}])
+    write(tree, "current.py", "x = 1")
+    git(tree, "add", "current.py")
+    git(tree, "commit", "-m", "implementation")
+    current = oneshot_spec.spec_of("budget")
+    current["requirements"] = [{"id": "R1", "text": "older " * 1000},
+                               {"id": "R2", "text": "Use available inputs", "audit": "x" * 5000,
+                                "postconditions": ["earlier " * 600, "Independent outputs remain useful"]}]
+    assert not critic.check(tree, Turn(), current, build.head(tree))
+    offline.assert_called_once()
+    payload = offline.call_args.args[1]
+    diff = payload["diff"]
+    assert diff.index("current.py") < diff.index("Earlier work") < diff.index("app.py")
+    assert "Independent outputs remain useful" in payload["scope"] and len(payload["scope"]) <= 4000
+
+
 def test_intent_masks_secrets_before_shortening_the_commit_subject(candidate, offline):
     turn = Turn()
     turn.chat.hide = {"chat-value": "[N1]"}
