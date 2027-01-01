@@ -835,10 +835,14 @@ def test_outcome_memory_distinguishes_a_repeated_miss_from_a_proven_loss():
         o.update(search.update({"oneshot": o}, {"measures": o["measures"]}))
 
     o["fix"] = "measure"
+    history = o["rrsi"]["history"]
+    history.insert(-1, {"scope": history[-1]["scope"], "verdict": "blocked", "head": "blocked"})
+    history.append({"scope": history[-1]["scope"], "verdict": "interrupted", "head": "stopped"})
     decision = search.plan(o, "build", "lost", 5)
     assert decision["incumbent"] == "reference" and decision["incumbent_stalled"]
     prompt = search.context(o, decision)
     block = _parse_rrsi_block(prompt)
+    assert [r["head"] for r in block["recent"]] == ["reference", "equal", "repeat", "lost"]
     recent = next(r for r in block["recent"] if r["head"] == "repeat")
     assert recent["untrusted_change"] == "Queue input earlier" and recent["failed"] == ["latency"]
     assert "earliest eligible event" in prompt and "limiting step" in prompt and "Adjust timer" not in prompt

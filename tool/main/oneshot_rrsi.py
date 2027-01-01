@@ -1016,11 +1016,15 @@ def context(o, decision, *, prompt=""):
     if arbiter_rules:
         payload["arbiter_rules"] = arbiter_rules
     if prev:
-        payload["recent"] = _recent(prev)
         examples = [_with_cases(o["rrsi"], r) for r in prev]
         eligible = _eligible_rows(o["rrsi"], examples)
         latest = next((r for r in reversed(examples) if r.get("criteria") and r.get("evaluation")
                        and r.get("verdict") in ("accepted", "rejected")), None)
+        recent = prev
+        if latest and decision["stage"] == "build" and latest["evaluation"].get("evidence") == "measure":
+            recent = [r for r in prev if r.get("verdict") in ("accepted", "rejected")
+                      and (r.get("evaluation") or {}).get("evidence") == "measure"]
+        payload["recent"] = _recent(recent)
         if latest:
             payload["criteria"] = criteria.compact(latest["criteria"])
             payload["progress"] = int(latest.get("progress", False))
