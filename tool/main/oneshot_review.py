@@ -501,9 +501,11 @@ def _short_ruling(text: str, limit: int) -> str:
 def rulings_text(o: dict, *, compact: bool = False) -> str:
     lines = []
     for a, r in (o.get("rulings") or {}).items():
-        prefix = "[자동 중재] " if r.get("by") == "arbiter" else ""
+        automatic = r.get("by") == "arbiter"
+        prefix = "[자동 중재] " if automatic else "[주인 결정] "
+        decision = "중재 설계" if automatic and r["keep"] == "owner" else KEEPS[r["keep"]]
         note = _short_ruling(r.get("note") or "", 100) if compact else (r.get("note") or "")
-        line = f"- `{r.get('area') or a}`: {prefix}{KEEPS[r['keep']]}" + (f" — {note}" if note else "")
+        line = f"- `{r.get('area') or a}`: {prefix}{decision}" + (f" — {note}" if note else "")
         if checks := r.get("verification"):
             if compact:
                 head_check = _short_ruling(checks[0], 130)
@@ -516,8 +518,7 @@ def rulings_text(o: dict, *, compact: bool = False) -> str:
                  for files in (o.get("fake_rulings") or {}).values() for path, r in files.items())
     if not lines:
         return ""
-    return ("\nThe owner ruled on these areas, where the builder and the review could not both be met. The "
-            "ruling is part of the approved design:\n\n" + "\n".join(lines) + "\n")
+    return "\nThese binding rulings are part of the approved design:\n\n" + "\n".join(lines) + "\n"
 
 
 def anchors(spec: dict) -> set[str]:

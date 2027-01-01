@@ -76,6 +76,23 @@ def test_oneshot_escalation_carries_measurement_progress_and_an_honest_route(tas
     assert "after_measure" in prompt and "oneshot-input" in prompt and "Never lower quality" in prompt
 
 
+def test_handoff_carries_only_active_slice_rulings_and_their_checks(task):
+    _, sid = task
+    spec = specs.load("proj", sid)
+    active = {"queue": {"by": "arbiter", "keep": "owner", "note": "Commit after closing the transaction",
+                        "verification": ["Observe a single commit", "No commit on rollback"]},
+              "retry": {"by": "owner", "keep": "review", "note": "Keep retry limit private-value"}}
+    other = {"archive": {"keep": "build", "note": "Unrelated archive decision"}}
+    spec["oneshot"] = {"stage": "build", "active_slice": "S1", "rulings": other,
+                       "slices": [{"id": "S1", "fix": "review", "rulings": active},
+                                  {"id": "S2", "rulings": other}]}
+    prompt = handoff.question(spec, ESCALATION, hide={"private-value": "[N1]"})
+    assert "[자동 중재]" in prompt and "주인이 직접 정함" not in prompt
+    assert "Commit after closing the transaction" in prompt and "No commit on rollback" in prompt
+    assert "[주인 결정]" in prompt and "Keep retry limit [N1]" in prompt
+    assert "Unrelated archive decision" not in prompt and "private-value" not in prompt
+
+
 def test_text_puts_the_task_order_lengths_and_stop_conditions_first(repo):
     (repo / "b.md").write_text("x\n" * 329, encoding="utf-8")
     spec = {"task": {"kind": "fix", "what": "Fix the reader"}, "escalate": ["Own transaction"],

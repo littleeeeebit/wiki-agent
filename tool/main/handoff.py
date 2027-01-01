@@ -332,16 +332,26 @@ def _cited_excerpts(worktree: Path, where: list) -> str:
             "instead of scanning the entire repository):\n\n" + "\n\n".join(parts))
 
 
-def question(spec: dict, escalation: dict) -> str:
+def question(spec: dict, escalation: dict, *, hide=None) -> str:
     """The author's turn: the spec as the implementer has it, and what it ran into."""
 
     from . import specs
     instructions = ""
     if (spec.get("oneshot") or {}).get("stage") not in (None, "done"):
-        from . import oneshot_convergence, oneshot_exclusions as exclusions
+        from common import masked
+        from . import oneshot_convergence, oneshot_exclusions as exclusions, oneshot_review, oneshot_slice
         instructions = " This is an unfinished oneshot. Read only the relevant approved contract section under docs/design."
         instructions += "\n" + exclusions.prompt(spec["oneshot"])
         instructions += oneshot_convergence.context(spec)
+        if rulings := oneshot_review.rulings_text(oneshot_slice.reading(spec)):
+            instructions += masked(rulings, hide)
+            instructions += (
+                "Compare the cited assertions with the applicable ruling. A passing preflight describes the "
+                "current candidate and cannot by itself resolve a conflict. During review repair, propose a "
+                "`spec-update` with scope `fixtures` only for a confirmed conflict eligible under the existing "
+                "review fixture rules. Identify the exact editable contract file and assertion. Only the tests "
+                "owner may correct that fixture after authorization. Preserve all other checks and acceptance "
+                "criteria. Do not repeat passed checks or weaken assertions to obtain a pass.\n")
         if (past := spec.get("escalations")) and exclusions.current(spec["oneshot"], past[-1]):
             last = past[-1]
             prior = {"conflict": (last.get("escalation") or {}).get("conflict"),
@@ -572,7 +582,7 @@ def escalated(repo: Path, path: Path, run, spec: dict, final: str):
         from . import chat_attachments
         roots, note = chat_attachments.shared(spec, path)
         evidence = "\nServer contract preflight:\n" + json.dumps(check) if check else ""
-        answer = ask(path, author, PROMPT + note, lead + question(spec, value) + evidence, run,
+        answer = ask(path, author, PROMPT + note, lead + question(spec, value, hide=hide) + evidence, run,
                      **({"hold_answer": True} if check else {}),
                      **({"read_roots": roots} if roots else {}))
     except Exception as exc:   # an unanswered round trip is the person's to settle, never a silent retry
