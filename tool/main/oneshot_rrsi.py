@@ -22,7 +22,7 @@ from statistics import median
 from common import errorlog
 from improvement import Experiment, digest
 
-from . import oneshot_convergence, oneshot_gate_failure, oneshot_harness, oneshot_slice, specs
+from . import oneshot_convergence, oneshot_criteria as criteria, oneshot_gate_failure, oneshot_harness, oneshot_slice, specs
 from .oneshot_refusal import area_of, blocking_indices
 from .tracing import usage
 
@@ -123,7 +123,7 @@ def _is_pinned_test_trial(r: dict) -> bool:
 
 def _failure_memory(history, best, rulings=None):
     start = 0
-    if best is not None:
+    if best is not None and best.get("verdict") == "accepted":
         for i, item in enumerate(history):
             if item is best:
                 start = i + 1
@@ -137,10 +137,9 @@ def _failure_memory(history, best, rulings=None):
         r = history[idx]
         if r.get("verdict") != "rejected" or _is_pinned_test_trial(r):
             continue
-        post_best_rejects += 1
-        # Never prune a step that strictly reduced failing checks or metrics.
         if _improved(history[:idx + 1]):
             continue
+        post_best_rejects += 1
         hyps = r.get("failed_hypotheses") or []
         files_in_trial = set()
         patch_sig = ((r.get("audit") or {}).get("patch_sig") or r.get("patch_sig") or "")
@@ -432,7 +431,7 @@ def check_pruned_repeat(o: dict, patch_sig: str, touched_files: list[str], head:
     rrsi_state = o.get("rrsi") or {}
     history = [r for r in rrsi_state.get("history", []) if r.get("scope") == key]
     for r in reversed(history):
-        if r.get("verdict") != "rejected" or r.get("pinned_tests") or (r.get("smoke_failure") and r.get("progress")):
+        if r.get("verdict") != "rejected" or r.get("pinned_tests") or (r.get("criteria") and r.get("progress")):
             continue
         prior_sig = (r.get("audit") or {}).get("patch_sig") or r.get("patch_sig") or ""
         if not prior_sig or prior_sig != patch_sig or (head and r.get("head") == head):
@@ -465,8 +464,7 @@ def review_pruned_text(o: dict) -> str:
     """Compact JSON of forbidden/pruned paths for the independent reviewer."""
     key = scope(o, "build")
     history = [r for r in (o.get("rrsi") or {}).get("history", []) if r.get("scope") == key and r.get("evaluation")]
-    previous = [r for r in history if r["verdict"] == "accepted"]
-    best = max(previous, key=lambda r: (r["evaluation"]["level"], -r.get("round", 0)), default=None)
+    best = _reference(o, history)
     _, pruned, _ = _failure_memory(history, best, o.get("rulings")) if history else ([], [], 0)
     forbidden = _forbidden_paths_block(o, pruned)
     if not forbidden:
@@ -565,8 +563,7 @@ def telemetry(o: dict, stage: str = "build") -> dict:
     key = scope(o, stage)
     scoped = [r for r in all_hist if r.get("scope") == key]
     evaluated = [r for r in scoped if r.get("evaluation")]
-    previous = [r for r in evaluated if r.get("verdict") == "accepted"]
-    best = max(previous, key=lambda r: (r["evaluation"]["level"], -r.get("round", 0)), default=None)
+    best = _reference(o, evaluated)
     hotspots, pruned, _ = _failure_memory(evaluated, best, o.get("rulings"))
     active_areas = {p["area"] for p in pruned if p.get("area")}
     if o.get("fix") == "review" and o.get("reviews"):
@@ -623,10 +620,14 @@ def junit_result(cases, suite):
     skipped = sum(outcome == "skipped" for _, outcome in rows)
     return {"suite": suite, "count": len(rows), "skipped": skipped,
             "cohort": digest([suite, [(key, outcome == "skipped") for key, outcome in rows]])[:20],
+            "unobserved": [i for i, (_, outcome) in enumerate(rows) if outcome not in ("passed", "failure", "error")],
             "red": [i for i, (_, outcome) in enumerate(rows) if outcome in ("failure", "error")]}
 
 
 def _improved(history):
+    if history and history[-1].get("criteria"):
+        return bool(history[-1].get("progress"))
+    # Archived attempts predate the binary tree. Compare only like-for-like observations.
     if len(history) < 2:
         return False
     prev, curr = history[-2], history[-1]
@@ -687,7 +688,16 @@ def shift_due(o, *, pending_gate=False):
     return breaker.get("state") == "OPEN"
 
 
-def _repair_choice(o, history, key, stage, best, mode, method):
+def _eligible(state, history):
+    retired = {r["head"] for r in state.get("rollbacks") or [] if r.get("head")}
+    return [r for r in history if r.get("head") not in retired and r.get("verdict") in ("accepted", "rejected")]
+
+
+def _reference(o, history):
+    return criteria.best(_eligible(o.get("rrsi") or {}, history))
+
+
+def _repair_choice(o, history, key, best, mode, method):
     state = o.get("rrsi") or {}
     breaker = state.get("circuit_breaker") or {}
     active = breaker.get("scope") == key
@@ -696,13 +706,11 @@ def _repair_choice(o, history, key, stage, best, mode, method):
         mode, method = "shift", "simplify"
     elif history and history[-1].get("cost_bloated"):
         method = "simplify"
-    parent = _parent(o) if stage == "build" else None
-    head = parent["head"] if parent else best["head"] if best else ""
-    trial = next((r for r in reversed(history) if r.get("head") == head), {}) if head else {}
-    evidence = trial.get("evaluation") or {}
+    head = best["head"] if best else ""
+    evidence = (best or {}).get("evaluation") or {}
     return {"mode": mode, "method": method, "incumbent": head,
             **({"incumbent_level": evidence.get("level", 1),
-                "incumbent_evidence": "measure" if parent else evidence.get("evidence", "")} if head else {}),
+                "incumbent_evidence": evidence.get("evidence", "")} if head else {}),
             **({"prune_set": prune} if prune else {})}
 
 
@@ -721,7 +729,8 @@ def plan(o, stage, base, cap):
     cfg = {"rounds": max(1, n, cap - 1), "edits_min": 1, "edits_max": cap, "components": list(METHODS),
            "stall_window": 1, "prune_window": min(cap, 2), "delta": 0}
     directions = Experiment.directives(
-        {"history": history, "contract": cfg, "trajectory": [0, *(r["evaluation"]["level"] for r in history)]},
+        {"history": [{**r, "gain": int(bool(r.get("progress")))} for r in history],
+         "contract": cfg, "trajectory": [0, int(_improved(history))] if history else [0]},
         n)
     # Select from actual past outcomes. Equivalent evidence is ordered by known cost, never
     # by novelty, number of edits, number of tests or a model's self-reported confidence.
@@ -729,16 +738,10 @@ def plan(o, stage, base, cap):
     recent = [r["method"] for r in history[-(len(choices) - 1):] if r["verdict"] != "accepted"]
     untried = [m for m in choices if m in directions["untried"]]
     improving = _improved(history)
-    stalled = not improving and (directions["stalled"] or bool(history and history[-1]["verdict"] == "rejected"))
+    stalled = directions["stalled"]
     if stalled:
         choices = untried or [m for m in choices if m not in recent]
-    previous = [r for r in history if r["verdict"] == "accepted"]
-    # An easier or different suite cannot displace a comparable result on cost.
-    best = None
-    for item in previous:
-        if (not best or item["evaluation"]["level"] > best["evaluation"]["level"] or
-                item.get("checks") == best.get("checks") and _rank(item) < _rank(best)):
-            best = item
+    best = _reference(o, history)
     method = best["method"] if best and best["method"] in choices else choices[0]
     if improving:
         method = history[-1]["method"]
@@ -770,7 +773,7 @@ def plan(o, stage, base, cap):
     return {"schema": SCHEMA_VERSION, "scope": key, "stage": stage, "round": n + 1,
             "harness_tier": hp["tier"],
             **({"holistic_scope": True} if hp["holistic_targets"] else {}),
-            "base": base, "budget": budget, **_repair_choice(o, history, key, stage, best, mode, method),
+            "base": base, "budget": budget, **_repair_choice(o, history, key, best, mode, method),
             **({"review_prep": True} if stage == "tests" and o.get("review_prep") else {}),
             **({"reviewed": o["fake_fix"]["head"]} if stage == "tests" and o.get("fake_fix") else {}),
             "targets": selected_targets, "explore": stalled,
@@ -778,12 +781,6 @@ def plan(o, stage, base, cap):
             **({"hotspots": hotspots} if hotspots else {}),
             **({"pruned_hypotheses": pruned_hypotheses} if pruned_hypotheses else {}),
             **({"incumbent_stalled": True} if incumbent_stalled else {})}
-
-
-def _rank(item):
-    # Only compare cost after evidence. Unknown token counts must not be imputed as zero.
-    return (-item["evaluation"]["level"], item.get("tokens") is None or bool(item.get("partial")),
-            item["tokens"] if item.get("tokens") is not None else float("inf"), item.get("seconds", math.inf))
 
 
 def _repair_request(o, decision):
@@ -910,13 +907,23 @@ def context(o, decision, *, prompt=""):
         payload["arbiter_rules"] = arbiter_rules
     if prev:
         payload["recent"] = _recent(prev)
+        eligible = _eligible(o.get("rrsi") or {}, prev)
+        latest = next((r for r in reversed(prev) if r.get("criteria") and r.get("evaluation")
+                       and r.get("verdict") in ("accepted", "rejected")), None)
+        if latest:
+            payload["criteria"] = criteria.compact(latest["criteria"])
+            payload["progress"] = int(latest.get("progress", False))
+            if reference := criteria.guidance(eligible, latest, prev):
+                payload["reference"] = reference
+            payload["rule"] = ("1 requires host success and every required child. Preserve 1s. Repair failed IDs; "
+                               "unobserved IDs lack proof. Other listed IDs or zero-based cohort positions passed. "
+                               "Inspect relevant diffs and adapt useful gains without their conflicts. "
+                               "Neither is approval or permission to reset or cherry-pick.")
     block = json.dumps(payload, ensure_ascii=False, separators=(",", ":"))
     if decision.get("holistic_scope") or tier == "frontier":
         policy_note = (
             "Frontier holistic mode: resolve ALL listed targets and ALL coupled root-cause boundaries of the "
-            "active defect/failure in ONE cohesive structural pass (and add focused automated regression tests "
-            "covering every repro scenario); do not defer sibling causes to a later round, and replace fragile "
-            "heuristics cleanly instead of stacking band-aid patches. "
+            "active failure in one pass. Reuse an existing focused check. Avoid oververification. "
         )
     elif tier == "compact":
         policy_note = (
@@ -955,26 +962,6 @@ def _reflection(done):
     return fields
 
 
-def _progress(previous, item, prior):
-    if item.get("smoke_failure"):
-        startup = item.get("startup") or {}
-        if not startup.get("passed") or not startup.get("contract"):
-            return False
-        comparable = [r for r in prior if (r.get("startup") or {}).get("contract") == startup["contract"]]
-        return bool(comparable and all(r["startup"].get("passed") is False for r in comparable)
-                    and not any(r.get("head") == item["head"] for r in prior))
-    before, after = previous.get("evaluation") or {}, item.get("evaluation") or {}
-    if after.get("level", 0) > before.get("level", 0):
-        return True
-    if set(before.get("failed") or ()) & set(after.get("verified") or ()):
-        return True
-    if previous and _improved([previous, item]):
-        return True
-    old, new = previous.get("score"), item.get("score")
-    return bool(old and new and (new["passed_count"] > old["passed_count"]
-                                 or new["violation_count"] < old["violation_count"] or faster(new, old)))
-
-
 def _areas(item):
     touched = set((item.get("audit") or {}).get("touched_files") or item.get("touched_files") or [])
     for finding in item.get("failed_hypotheses") or []:
@@ -988,7 +975,7 @@ def _breaker(history):
     stalled = same = 0
     attempts = Counter()
     for item in reversed(history):
-        if item.get("progress", (item.get("gain") or 0) > 0):
+        if item.get("progress"):
             break
         if stalled < 3:
             attempts.update(_areas(item))
@@ -1011,7 +998,7 @@ def _scoreboard(item, parent):
             "regressed": sorted(failed & set((parent.get("evaluation") or {}).get("verified") or []))}
 
 
-def _record(state, history, index=-1):
+def _record(state, history, index=-1, *, rulings=None):
     """Replace a trial's preliminary evidence in place in the timeline. A replay never spends another round."""
     item = history[index]
     prior = [r for r in history[:index] if r.get("scope") == item["scope"] and r.get("evaluation")
@@ -1027,11 +1014,34 @@ def _record(state, history, index=-1):
     if item.get("evaluation") and item.get("predicted_affected"):
         item["scoreboard"] = _scoreboard(item, parent)
     if not item.get("evaluation") or item.get("verdict") not in ("accepted", "rejected"):
+        item.pop("progress", None)
         return state
-    item["progress"] = _progress(previous, item, prior)
-    item["cost_bloated"] = delta is not None and delta > 0.25 and not _progress(parent, item, prior)
+    item["progress"] = criteria.progress(_eligible(state, prior), item)
+    item["cost_bloated"] = delta is not None and delta > 0.25 and not item["progress"]
     state.update(_breaker([*prior, item]))
+    if (not item["progress"] and item["verdict"] == "rejected" and item.get("stage") != "tests"
+            and (item.get("failed_hypotheses") or (item.get("audit") or {}).get("patch_sig"))):
+        state["forbidden_paths"] = _persist_forbidden(state, item, rulings)
     return state
+
+
+def retry_progress(o, run, head):
+    """Preview the same host decision before the rejected build is saved by complete()."""
+    decision = (o.get("inflight") or {}).get("experiment")
+    if not decision or decision.get("stage") != "build":
+        return None
+    if (not head or head == "unread" or (getattr(run, "trial_head", "") or head) != head
+            or run.halt.is_set() or getattr(run, "smoke_replay", False) or decision.get("scope") != scope(o, "build")):
+        return False
+    if not getattr(run, "smoke_failure", None) and (getattr(run, "protocol_only", False) or (
+            head == decision.get("base") and not getattr(run, "checks", None) and not o.get("last_gate_failure"))):
+        return False
+    state = o.get("rrsi") or {}
+    prior = [r for r in state.get("history", ()) if r.get("scope") == decision["scope"] and r.get("evaluation")]
+    item = {"head": head, "verdict": "rejected", "checks": getattr(run, "checks", {}),
+            "smoke_failure": getattr(run, "smoke_failure", None)}
+    criteria.observe(item, run)
+    return criteria.progress(_eligible(state, prior), item)
 
 
 def complete(o, run, done, seconds):
@@ -1058,7 +1068,9 @@ def complete(o, run, done, seconds):
                  "evaluation": {"level": int(accepted), "evidence": "gate"}, "gain": int(accepted)}
         if smoke.get("smoke_replay"):
             trial.update(verdict="blocked", evaluation=None)
-        return {"rrsi": _record({**state, "selected": ""}, [*state["history"][:-1], trial])}
+        if trial["verdict"] in ("accepted", "rejected"):
+            criteria.observe(trial, run)
+        return {"rrsi": _record({**state, "selected": ""}, [*state["history"][:-1], trial], rulings=o.get("rulings"))}
     decision = (o.get("inflight") or {}).get("experiment")
     if not decision:
         return {}
@@ -1119,15 +1131,9 @@ def complete(o, run, done, seconds):
             "issue": digest(oneshot_gate_failure.escalation_key(str(why)))[:12] if why else "",
             "evaluation": {"level": level, "evidence": stage, "failed": failed_eval} if decided else None,
             "gain": level - (previous["evaluation"]["level"] if previous else 0)}
-    startup = getattr(run, "startup", None)
-    if decided and stage == "build" and startup and head and head == startup[0]:
-        item["startup"] = {"contract": startup[1], "passed": startup[2]}
-    new_state = _record(state, [*state.get("history", []), item])
-    scoped_after = [r for r in new_state["history"] if r.get("scope") == decision["scope"] and r.get("evaluation")]
-    if (stage != "tests" and result == "rejected" and (gate_hyps or audit.get("patch_sig"))
-            and not _improved(scoped_after)):
-        new_state["forbidden_paths"] = _persist_forbidden(new_state, item, o.get("rulings"))
-    return {"rrsi": new_state}
+    if decided or provisional:
+        criteria.observe(item, run)
+    return {"rrsi": _record(state, [*state.get("history", []), item], rulings=o.get("rulings"))}
 
 
 def _number(value):
@@ -1159,11 +1165,16 @@ def measured_score(record):
     rows = judged_metrics(record, record.get("mode"))
     if not rows or not all(m.get("id") for m in rows):
         return None
-    passed = sorted(m["id"] for m in rows if m.get("ok") is True)
+    ids = record.get("criteria_ids", [m["id"] for m in rows])
+    if not ids or not any(m["id"] in ids for m in rows):
+        return None
+    passed = sorted(m["id"] for m in rows if m["id"] in ids and m.get("ok") is True
+                    and ("value" not in m or m["value"] is not None))
     violations = len(record.get("violations") or [])
     seconds, ratio = _latency(record)
     tokens = record.get("tokens_total", record.get("tokens"))
-    return {"head": record["head"], "run_n": record.get("n"), "total_metrics": len(rows),
+    return {"head": record["head"], "run_n": record.get("n"), "total_metrics": len(ids),
+            "criteria_contract": criteria.metric_contract(record),
             "passed_metrics": passed, "violations": violations, "max_step_s": seconds,
             "passed_count": len(passed), "violation_count": violations, "worst_latency_ratio": ratio,
             "tokens_total": tokens if _number(tokens) else None}
@@ -1242,6 +1253,8 @@ def faster(candidate, best):
 
 
 def dominates(candidate, best):
+    if (candidate or {}).get("criteria_contract") or (best or {}).get("criteria_contract"):
+        return criteria.promotes(candidate, best)
     if not candidate or not best:
         return bool(candidate)
     old, new = set(best["passed_metrics"]), set(candidate["passed_metrics"])
@@ -1409,6 +1422,7 @@ def update(spec, fields):
     key = scope(o, "build")
     history = list(state.get("history", []))
     head = o.get("built_head")
+    rulings = fields.get("rulings") or o.get("rulings")
     if history and (quick := o.get("review_head")):
         trial = history[-1]
         review = (fields.get("reviews") or [{}])[-1]
@@ -1424,10 +1438,8 @@ def update(spec, fields):
             history[-1] = {**trial, "scope": key, "verdict": "rejected", "issue": issue,
                            **({"failed_hypotheses": hyps} if hyps else {}),
                            "evaluation": {"level": 0, "evidence": "review", "failed": failed}}
-            scoped_after = [r for r in history if r.get("scope") == key and r.get("evaluation")]
-            forbidden = (_persist_forbidden(state, history[-1], fields.get("rulings") or o.get("rulings"))
-                         if not _improved(scoped_after) else state.get("forbidden_paths") or [])
-            return {"rrsi": _record({**state, "forbidden_paths": forbidden, "selected": ""}, history)}
+            criteria.attach(history[-1], review=criteria.leaf(False))
+            return {"rrsi": _record({**state, "selected": ""}, history, rulings=rulings)}
         return {}
     if not head:
         return {}
@@ -1463,6 +1475,7 @@ def update(spec, fields):
             item["verdict"], result["level"] = "accepted", 2
         else:
             item["verdict"] = "pending"
+        criteria.measure(item, metrics, m)
         state = _archive({**state, "selected": ""}, key, m, item)
     elif reviews := fields.get("reviews"):
         review = reviews[-1]
@@ -1498,17 +1511,14 @@ def update(spec, fields):
             item["issue"] = digest([(f.get("severity"), f.get("location")) for f in findings])[:12]
             item["verdict"] = "rejected"
             state = {**state, "selected": ""}
+        criteria.attach(item, review=criteria.leaf(review.get("verdict") == "approve"))
     else:
         return {}
     item["evaluation"] = result
     item["gain"] = result["level"] - next((r["evaluation"]["level"] for r in reversed(history[:index])
                                             if r["scope"] == key and r.get("evaluation")), 0)
     history[index] = item
-    new_state = _record(state, history, index)
-    scoped_after = [r for r in history[:index + 1] if r.get("scope") == key and r.get("evaluation")]
-    if item.get("verdict") == "rejected" and not _improved(scoped_after):
-        new_state["forbidden_paths"] = _persist_forbidden(new_state, item, fields.get("rulings") or o.get("rulings"))
-    return {"rrsi": new_state}
+    return {"rrsi": _record(state, history, index, rulings=rulings)}
 
 
 def release_problem(spec, row):

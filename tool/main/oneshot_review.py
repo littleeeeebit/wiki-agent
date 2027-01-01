@@ -1148,22 +1148,18 @@ def _probe_pingpong_exhausted(o: dict, found: dict) -> str:
     )
 
 
-def _blockers(review):
-    findings = [f for f in review.get("findings", []) if f.get("severity") in ("P0", "P1")]
-    counts = tuple(sum(f["severity"] == level for f in findings) for level in ("P0", "P1"))
-    ids = [f"{f['severity']}|{f.get('location', '').strip()}|{area_of(f)}" for f in findings]
-    return counts, ids
+def _blockers(review, o):
+    return {anchor for f in blocking(review, o)
+            for anchor in (f.get("breaks") or [f.get("location", "").strip() or area_of(f)])}
 
 
 def _review_stalls(o, found):
     prior = (o.get("reviews") or [{}])[-1]
     if prior.get("verdict") != "refuse":
         return {"stalled_cycles": o.get("stalled_cycles", 0)}
-    before, previous = _blockers(prior)
-    after, current = _blockers(found)
-    o = progress.with_previous(o, {"kind": "review", "failed_ids": previous})
-    improved = after < before and progress.failure_signature("review", failed_ids=current) not in o["recent_failure_sigs"]
-    return progress.record_outcome(o, kind="review", failed_ids=current, improved=improved)
+    o = progress.with_previous(o, {"kind": "review", "failed_ids": _blockers(prior, o)})
+    # A refusal supplies negative evidence only. Omitting an earlier anchor never proves it passed.
+    return progress.record_outcome(o, kind="review", failed_ids=_blockers(found, o), binary_progress=False)
 
 
 def _first_repair(o, refused):

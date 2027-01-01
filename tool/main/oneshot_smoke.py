@@ -103,6 +103,8 @@ def smoked(path: Path, run, spec: dict) -> str:
     from . import oneshot_measure
 
     o = spec["oneshot"]
+    if run is not None:
+        run.smoke_observation = None
     if (o["stage"] == "measure" and o.get("fix") == "measure") or (
             oneshot_slice.verifying(spec) and oneshot_measure_scope.is_measurement_fix(spec)):
         specs.note(run, "실측 수리 후에는 스모크를 건너뛰고 실제 에피소드를 다시 실행합니다.")
@@ -184,13 +186,14 @@ def observation(o):
 
 
 def _cause(said, hide, stage):
+    """None excludes infrastructure failures. An empty diagnosis still records a failed stage."""
     clean = errorlog.redact(masked(said, hide))
     if (oneshot_gate_failure._category_of(clean) != "code_defect"
             or oneshot_gate_failure.TRANSIENT_NET_RE.search(clean)
             or re.search(r"(?i)\b(?:\w*Timeout(?:Error)?|Connection\w*Error|ECONNRESET|ECONNREFUSED|ETIMEDOUT|"
                          r"KeyboardInterrupt|cancelled|canceled|CancelledError|unauthorized|forbidden|"
                          r"(?:401|402|403|429|50[0234])(?!\s*(?:ms|s)\b))\b", clean)):
-        return ""
+        return None
     clean = "\n".join(line for line in clean.splitlines()
                       if not re.search(r"(?i)\b\w*warn(?:ing)?\b|\bexit(?:ed)? (?:with )?(?:code|status)\b", line))
     for line in reversed(clean.splitlines()):
@@ -207,7 +210,8 @@ def _cause(said, hide, stage):
 def stages(path, run, spec, plan, env, hide, halt) -> str:
     o = spec["oneshot"]
     if run is not None:  # A credential change can restart this check within the same turn.
-        run.smoke_failure, run.smoke_replay = None, False
+        run.smoke_failure, run.smoke_replay, run.smoke_observation = None, False, None
+        run.smoke_failed_stage = ""
     try:
         smoke, local = plan["smoke"], oneshot_spec.store(spec["repo"]).folder / "smoke"
         folder = cache_folder(spec, local)
@@ -228,7 +232,8 @@ def stages(path, run, spec, plan, env, hide, halt) -> str:
                                                   and x["env"] == revision["env"] for x in plan["inputs"]):
                 specs.note(run, f"서버 스모크 환경에 {revision['id']} ({revision['env']}) 적용 · 변경 시각 "
                                 + time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(revision["ts"])))
-        LAST_KEYS[local] = (head, stamp, dict(zip((s["id"] for s in smoke["stages"]), stage_keys)))
+        ordered = tuple(s["id"] for s in smoke["stages"])
+        LAST_KEYS[local] = (head, stamp, dict(zip(ordered, stage_keys)))
         data = product.folder(spec) / "data"
         data.mkdir(parents=True, exist_ok=True)
         # Cached input/stages acquire zero scheduler slots; uncached steps admit individually.
@@ -238,23 +243,33 @@ def stages(path, run, spec, plan, env, hide, halt) -> str:
             return why
         before = given
         comparison = _comparison(o, plan, files, contracts, input_key, env)
+        observe = (run is not None and head and comparison and o.get("design_head") and o.get("tests_head")
+                   and contracts and all(files.get(f) for f in contracts))
+        passed, failed = [], ""
         for s, key in zip(smoke["stages"], stage_keys):
             out = folder / s["id"] / key[:16]
             if (out / DONE).is_file():
                 specs.note(run, f"스모크 {s['id']}: 바뀐 것이 없어 앞선 결과를 다시 쓴다")
-                before = out
-                continue
-            why = step(path, run, o, env, hide, halt, s["id"], s["command"], out,
-                       {"{in}": before, "{data}": data}, s["minutes"],
-                       (spec["repo"], f"smoke.{s['id']}", head, s.get("resources", {})),
-                       comparison=comparison, key=key)
-            if why:
-                return why
+            else:
+                why = step(path, run, o, env, hide, halt, s["id"], s["command"], out,
+                           {"{in}": before, "{data}": data}, s["minutes"],
+                           (spec["repo"], f"smoke.{s['id']}", head, s.get("resources", {})),
+                           comparison=comparison, key=key)
+                if why:
+                    if not observe or run.smoke_replay or run.smoke_failed_stage != s["id"]:
+                        return why
+                    failed = s["id"]
+                    break
+            passed.append(s["id"])
             before = out
     except ValueError as exc:
         return masked(str(exc), hide)
     if specs.dirty(path):
-        return "스모크가 작업트리를 바꿨다 — 단계가 쓰는 파일은 `{out}` 이나 `{data}` 에 둔다"
+        return why or "스모크가 작업트리를 바꿨다 — 단계가 쓰는 파일은 `{out}` 이나 `{data}` 에 둔다"
+    if observe and not halt.is_set():
+        run.smoke_observation = (head, comparison, ordered, tuple(passed), failed)
+    if why:
+        return why
     specs.note(run, f"스모크 통과 · 단계 {len(smoke['stages'])}개")
     return ""
 
@@ -306,9 +321,13 @@ def _run_step(path, run, o, env, hide, halt, name, command, out, places, minutes
                                      idle=minutes * 60, hide=hide)
         prof.bounded = not (cut or code or halt.is_set())
     if cut or code or halt.is_set():
-        if evidence and not cut and code and code > 0 and not halt.is_set() and (cause := _cause(said or "", hide, name)):
-            run.smoke_failure = {**evidence, "cause": cause}
-            return f"스모크 실패 — {name}: {cause}"
+        if evidence and not cut and code and code > 0 and not halt.is_set():
+            cause = _cause(said or "", hide, name)
+            if cause is not None:
+                run.smoke_failed_stage = name
+            if cause:
+                run.smoke_failure = {**evidence, "cause": cause}
+                return f"스모크 실패 — {name}: {cause}"
         return (f"스모크 실패 — {name}: " + (cut or f"명령이 {code} 로 끝났다") +
                 f"\n{errorlog.redact(masked(said or '', hide)).strip()[-1500:]}")
     (out / "smoke.log").write_text(said or "", encoding="utf-8")

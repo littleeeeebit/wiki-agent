@@ -120,6 +120,19 @@ def test_novelty_drift_random_new_errors_stops_at_max_no_progress_turns():
     assert len(progress.record_outcome({"recent_failure_sigs": list(range(16))}, kind="build")["recent_failure_sigs"]) == 16
 
 
+def test_retry_uses_the_same_proven_reference_before_saving_a_rejected_build():
+    state = {"tests_head": "pins"}
+    for head, red, stalls in (("a", [1, 2, 3], 0), ("b", [0, 3], 1), ("c", [2, 3], 0),
+                              ("d", [1, 2, 3], 1), ("e", [2, 3], 2)):
+        state["inflight"] = {"experiment": build.rrsi.plan(state, "build", "base", 4)}
+        run = SimpleNamespace(halt=threading.Event(), author_calls=[], trial_head=head, stop_detail="failed",
+                              checks={"suite": "full", "count": 4, "cohort": "fixed", "red": red})
+        state.update(build._retry_counts(state, run, "build", run.stop_detail, head, False, False))
+        state.update(build.rrsi.complete(state, run, {}, 1))
+        assert state["stalled_cycles"] == stalls
+        assert state["rrsi"]["history"][-1]["progress"] == (head == "c")
+
+
 def test_oscillation_ab_ab_is_caught_by_signature_window_and_stops():
     state = {}
     assert clock.MAX_STALLED_CYCLES == 5
@@ -128,14 +141,16 @@ def test_oscillation_ab_ab_is_caught_by_signature_window_and_stops():
         assert state["stalled_cycles"] == max(0, i - 2) and state["no_progress_turns"] == i
         assert clock.exhausted(state) == (i == 7)
     a = {"verdict": "refuse", "findings": [P1]}
-    b = {"verdict": "refuse", "findings": [P1, dict(P1, area="other")]}
+    b = {"verdict": "refuse", "findings": [P1, dict(P1, area="other", breaks=["R2"])]}
     state = {"reviews": [a]}
     state.update(review._review_stalls(state, b))
     state["reviews"].append(b)
     state.update(review._review_stalls(state, a))
-    assert state["stalled_cycles"] == 1 and state["no_progress_turns"] == 2
+    assert state["stalled_cycles"] == state["no_progress_turns"] == 2
+    state["reviews"].append(a)
     state.update(review._review_stalls(state, dict(a, findings=[dict(P1, area="new")])))
-    assert state["no_progress_turns"] == 0
+    assert state["stalled_cycles"] == state["no_progress_turns"] == 3
+    assert state["recent_failure_sigs"][-1] == state["recent_failure_sigs"][0]
 
 
 def test_timing_jitter_in_same_error_normalizes_to_identical_signature():
@@ -168,20 +183,30 @@ def test_circuit_breaker_shift_resets_stalled_cycles_at_most_once_per_progress_e
     assert progress.clear_progress().items() <= state.items()
 
 
-def test_measure_episode_progression_counts_as_progress_while_regression_counts_as_stall(tmp_path, monkeypatch):
-    def failed(i, episode):
-        return dict(record(str(i), i, ["x"]), error="same failure", episode=episode)
+def test_only_new_preserved_metric_passes_advance_measurement(tmp_path, monkeypatch):
+    plan = {"inputs": [{"kind": "secret", "env": "PRIVATE"}],
+            "episodes": [{"id": "ep1", "metrics": ["x"]}, {"id": "ep2", "metrics": ["y", "z"]}],
+            "metrics": [{"id": mid, "pass": {"op": "==", "value": True}} for mid in "xyz"]}
+    state = {"stage": "measure", "working": "measure"}
+    spec = {"worktree": str(tmp_path), "oneshot": state}
+    contract = measure._measurement_criteria(spec, plan, "auto", {"PRIVATE": "hidden"})
+    assert contract["criteria_ids"] == list("xyz") and "hidden" not in str(contract)
 
-    state = {"stage": "measure", "working": "measure", "measures": [failed(1, "ep1")],
-             "stalled_cycles": 3, "no_progress_turns": 6}
+    def failed(i, episode, passed, observed):
+        return dict(record(str(i), i, passed, observed), error="same failure", episode=episode, **contract)
+
+    state["measures"] = [failed(1, "ep1", "x", "xyz")]
     store = memory(tmp_path, state)
-    monkeypatch.setattr(records, "spec_of", lambda repo: {"worktree": str(tmp_path), "oneshot": state})
-    monkeypatch.setattr(measure, "planned", lambda *_: {"episodes": [{"id": e} for e in ("ep1", "ep2", "ep10")]})
+    monkeypatch.setattr(records, "spec_of", lambda repo: spec)
     monkeypatch.setattr(measure, "repair", lambda repo, fields: store.put(**fields))
-    for i, (episode, stalls) in enumerate((("ep2", 0), ("ep1", 1), ("ep2", 2), ("ep10", 0)), 2):
+    for i, (episode, passed, observed, stalls, best) in enumerate((
+            ("ep2", "x", "xyz", 1, "1"), ("ep1", "y", "yz", 2, "1"),
+            ("ep2", "xy", "xyz", 0, "4"), ("ep1", "x", "xz", 1, "4"),
+            ("ep2", "xy", "xyz", 2, "4")), 2):
         state.update(built_head=str(i), build_repair={"kind": "measure", "head": str(i)})
-        measure.result("test", store, failed(i, episode))
+        measure.result("test", store, failed(i, episode, passed, observed))
         assert state["stalled_cycles"] == state["no_progress_turns"] == stalls
+        assert state["best_measured"]["head"] == best and state["best_measured"]["total_metrics"] == 3
 
 
 def _exhausted(**extra):

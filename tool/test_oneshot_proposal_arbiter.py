@@ -158,10 +158,13 @@ def test_co_evolution_budget_isolated_per_slice_and_resets_only_on_owner_or_domi
         {"id": "S1", "co_evolution_budget": first["co_evolution_budget"]}, {"id": "S2"}]}}
     assert arbiter._spent(oneshot_slice.view(both, "S1"), ["T5"])
     assert not arbiter._spent(oneshot_slice.view(both, "S2"), ["T5"])
-    old = {"passed_metrics": ["A"], "violations": 1, "max_step_s": 4}
+    old = {"head": "a", "criteria_contract": "same", "passed_metrics": ["A"], "violations": 1, "max_step_s": 4}
     current = {**first, "best_measured": old, "attempts": 2}
     assert "co_evolution_budget" not in oneshot_measure._measured_best(current, old, old)[2]
-    assert oneshot_measure._measured_best(current, old, {**old, "violations": 0})[2]["co_evolution_budget"] is None
+    fewer = {**old, "head": "b", "violations": 0}
+    assert "co_evolution_budget" not in oneshot_measure._measured_best(current, old, fewer)[2]
+    gain = {**fewer, "passed_metrics": ["A", "B"]}
+    assert oneshot_measure._measured_best(current, old, gain)[2]["co_evolution_budget"] is None
 
 
 def test_owner_proposal_apply_resets_convergence_clock_but_auto_approved_co_evolution_does_not(world):  # noqa: F811

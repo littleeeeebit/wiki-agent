@@ -63,6 +63,72 @@ def test_first_startup_recovery_survives_smoke_rejection_only_once(tmp_path, mon
     assert state["history"][1]["smoke_failure"]["stage"] == "render"
 
 
+def test_host_criteria_keep_startup_and_smoke_proof_across_repairs():
+    o = {"tests_head": "pins"}
+    stages = ("prepare", "render", "export")
+
+    def attempt(head, passed, failed, contract="fixed"):
+        o["inflight"] = {"experiment": search.plan(o, "build", "base", 4)}
+        run = SimpleNamespace(author_calls=[], halt=threading.Event(), trial_head=head, patch_sig=head,
+                              stop_detail="rejected", startup=(head, "launch", True),
+                              smoke_observation=(head, contract, stages, passed, failed))
+        o.update(search.complete(o, run, {}, 1))
+        return o["rrsi"]["history"][-1]
+
+    first = attempt("a", (), "prepare")
+    assert first["criteria"]["required"]["smoke"]["unobserved"] == ["render", "export"]
+    recovered = attempt("b", ("prepare",), "render")
+    assert recovered["progress"] and recovered["criteria"]["value"] == 0
+    assert not search.check_pruned_repeat(o, "b", [], "new")
+    payload = _parse_rrsi_block(search.context(o, search.plan(o, "build", "", 4)))
+    assert payload["criteria"]["required"]["smoke"]["failed"] == ["render"]
+    assert payload["progress"] == 1
+    assert not attempt("c", (), "prepare")["progress"]
+    assert not attempt("d", ("prepare",), "render")["progress"]
+    assert not attempt("e", ("prepare", "render"), "export", contract="changed")["progress"]
+
+
+def test_metric_gain_cannot_replace_a_missing_or_lost_success():
+    o = {}
+    _measured(o, "first", "a", 4)
+    assert not _measured(o, "swap", "bc", 3)["progress"]
+    assert not _measured(o, "restore", "a", 2)["progress"]
+    trial(o, "shorter")
+    record = {"head": "shorter", "status": "failed", "mode": "auto",
+              "timing_limits": {"fast": 4, "slow": 10}, "metrics": [{"id": "b", "ok": True}, {"id": "c"}]}
+    item = search.update({"oneshot": o}, {"measures": [record]})["rrsi"]["history"][-1]
+    assert not item["progress"] and item["criteria"]["required"]["measure"]["unobserved"] == ["c"]
+
+
+def test_partial_repairs_keep_one_reference_and_offer_only_relevant_donors():
+    o = {}
+    ids = [str(i) for i in range(1, 11)]
+
+    def attempt(head, passed):
+        trial(o, head)
+        record = {"head": head, "status": "failed", "mode": "auto", "criteria_ids": ids,
+                  "criteria_contract": "same", "metrics": [{"id": i, "ok": int(i) in passed} for i in ids]}
+        o.setdefault("measures", []).append(record)
+        o.update(search.update({"oneshot": o}, {"measures": o["measures"]}))
+        decision = search.plan(o, "build", head, 4)
+        return _parse_rrsi_block(search.context(o, decision))
+
+    attempt("A", {1, 5, 6})
+    b = attempt("B", {6, 7, 8, 9, 10})
+    assert b["reference"]["head"] == "A" and b["reference"]["example"]["head"] == "B"
+    assert b["reference"]["lost"] == ["measure.1", "measure.5"] and not b["progress"]
+    c = attempt("C", {2, 4})
+    assert c["reference"]["head"] == "A" and c["reference"]["example"]["head"] == "C"
+    assert c["reference"]["example"]["target"] == "measure.2"
+    d = attempt("D", {1, 5, 6, 7})
+    assert d["progress"] and d["reference"]["head"] == "D" and not d["criteria"]["value"]
+    assert not attempt("E", {1, 5, 6})["progress"]
+    assert not attempt("F", {1, 5, 6, 7})["progress"]
+    assert attempt("G", {1, 5, 6, 7, 8})["progress"]
+    assert attempt("H", {1, 5, 6, 8})["reference"]["head"] == "G"
+    assert not o["rrsi"].get("selected")
+
+
 def test_measured_pareto_requires_strict_progress_without_losing_a_required_metric():
     best = {"passed_metrics": ["a"], "violations": 1, "max_step_s": 3}
     assert search.dominates(best, None) and not search.dominates(best, best)

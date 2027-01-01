@@ -39,6 +39,8 @@ import owner_data
 import disk_guard
 
 from . import oneshot_convergence_progress as progress
+from . import oneshot_criteria as criteria, oneshot_pins
+from .oneshot_cache_keys import digest, revision as cache_revision
 from . import oneshot_convergence_pause as pause
 from . import oneshot_convergence as convergence, oneshot_omm_triage as triage
 from . import oneshot_dev_session, oneshot_exclusions as exclusions, oneshot_rrsi as rrsi
@@ -153,13 +155,11 @@ def build_check(path: Path, run, spec: dict, check) -> str:
             why = check(path, run, current, plan, env, hide, halt)
             if run.halt.is_set() or runtime.stopping.is_set() or changes(repo, names) == before:
                 if getattr(halt, "startup_head", "") and not halt.is_set():
-                    from .oneshot_cache_keys import digest, revision
-
                     o = current["oneshot"]
                     texts = {x["env"]: env.get(x["env"]) for x in plan["inputs"] if x["kind"] == "text"}
                     if (all(texts.values()) and all(env.get(k) for k in names)
                             and (not names or (o.get("smoke_revision") or {}).get("ts"))):
-                        run.startup = (halt.startup_head, digest(plan, revision(o), texts, sorted(names), before), not why)
+                        run.startup = (halt.startup_head, digest(plan, cache_revision(o), texts, sorted(names), before), not why)
                 return why
             specs.note(run, "비밀 값이 바뀌어 새 값으로 검사를 다시 시작합니다.")
     except ValueError as exc:
@@ -302,6 +302,20 @@ def _scoped_episodes(spec: dict, plan: dict) -> list[dict]:
     return oneshot_measure_scope.slice_episodes(spec, plan) or plan["episodes"]
 
 
+def _measurement_criteria(spec, plan, mode, env):
+    """Fix obligations before a checkpoint, retry or early failure can narrow the report."""
+    o = spec["oneshot"]
+    episodes = oneshot_measure_scope.slice_episodes(spec, plan)
+    selected = {mid for episode in episodes for mid in episode["metrics"]}
+    metrics = [m for m in oneshot_measure_episodes.judged_metrics(plan, mode)
+               if m["id"] in selected and oneshot_measure_scope.metric_in_slice_scope(spec, m, plan)]
+    texts = {x["env"]: env.get(x["env"]) for x in plan["inputs"] if x["kind"] == "text"}
+    contract = digest(o.get("run"), o.get("active_slice"), o.get("design_head"), o.get("tests_head"),
+                      o.get("cases"), oneshot_pins.regression(spec), mode, o.get("ai_eval", "auto"),
+                      cache_revision(o), plan["inputs"], texts, episodes, metrics)
+    return {"criteria_contract": contract, "criteria_ids": [m["id"] for m in metrics]}
+
+
 def _maybe_inherit_fix_approval(repo: str, store, o: dict, record: dict, runs: list[dict]):
     spec = oneshot_spec.spec_of(repo)
     plan = None
@@ -371,7 +385,7 @@ def speculative_score(spec, plan, root, parent):
     data = root / "data" if "app" in plan else None
     live = {}
     req = _measure_request(plan, plan["episodes"], repo, candidate, tree, env, o, "auto", data, live=live)
-    record = {"head": candidate, "mode": "auto"}
+    record = {"head": candidate, "mode": "auto", **_measurement_criteria(spec, plan, "auto", env)}
     disk = oneshot_runtime.disk_watch(repo, tree, [root], on_trip=lambda *_: halt.flag())
     disk.start()
     try:
@@ -446,6 +460,8 @@ def measure(repo: str, mode: str | None = None, chapter_id: str | None = None) -
             env[product.MODE] = how   # the script and the program both know whose measurement it is
         folder = measurement_folder(o, n, chapter_id)
         record, failed = {"n": n, "head": o["built_head"], "ts": time.time(), "folder": folder, "mode": how}, None
+        if not chapter_id:
+            record.update(_measurement_criteria(now, plan, how, env))
         if not (prepared := prepare_stages(now, tree, store, env, plan, record, chapter_id)):
             return None
         plan, cache = prepared
@@ -800,17 +816,13 @@ def _verified_losses(prior, record, best):
 def _measured_change(o, record, score, best):
     """Keep the failed report for repair. Only a verified loss may rewind the checkout."""
     if not best or record.get("status") != "failed":
-        return [], False
+        return []
     prior = next((m for m in reversed(o.get("measures") or []) if m.get("head") == best["head"]
                   and m.get("n") == best.get("run_n")), {})
     lost, noise = _verified_losses(prior, record, best)
-    if not score:
-        return lost, False
-    if noise:
+    if score and noise:
         record["rrsi_noise"] = True
-    gain = (set(score["passed_metrics"]) - set(best["passed_metrics"]) or
-            score["violations"] < best["violations"] or rrsi.faster(score, best))
-    return lost, bool(noise or gain)
+    return lost
 
 
 def _restore_best(tree, candidate, best):
@@ -829,29 +841,28 @@ def _restore_best(tree, candidate, best):
     return files
 
 
-def _measured_best(o, best, score, record=None):
-    improved = rrsi.dominates(score, best)
-    if improved:
+def _measured_best(o, best, score):
+    promote = criteria.promotes(score, best)
+    improved = bool(best and promote)
+    if promote:
         best = score
     changes = {"best_measured": best} if best and best != o.get("best_measured") else {}
     if improved and o.get("best_measured") and o.get("co_evolution_budget"):
         changes["co_evolution_budget"] = None
-    if record and record["status"] in ("passed", "owner") and improved and score["passed_count"] > 0:
-        changes.update(convergence.advance_milestone(o, f"measure_progress:{score['passed_count']}"))
     return best, improved, changes
 
 
-def _episode_step(repo, previous, record):
-    before, after = previous.get("episode"), record.get("episode")
-    if not before or not after or before == after:
-        return 0
-    try:
-        spec = oneshot_spec.spec_of(repo)
-        plan = planned(Path(spec["worktree"]), spec, record.get("head") or "HEAD")
-        order = [e["id"] for e in _scoped_episodes(spec, plan)]
-        return order.index(after) - order.index(before)
-    except (HTTPException, KeyError, OSError, ValueError, subprocess.SubprocessError):
-        return 0
+def _measurement_reference(o, record):
+    contract = criteria.metric_contract(record)
+    best = o.get("best_measured")
+    if best and best.get("criteria_contract") == contract:
+        return best
+    best = None
+    for prior in o.get("measures") or []:
+        score = rrsi.measured_score(prior)
+        if score and score["criteria_contract"] == contract and criteria.promotes(score, best):
+            best = score
+    return best
 
 
 def _measure_failure(record):
@@ -860,17 +871,11 @@ def _measure_failure(record):
             "why": record.get("error") or str(record.get("code") or "")}
 
 
-def _measure_progress(repo, o, record, improved, shift):
+def _measure_progress(o, record, improved, shift):
     previous = (o.get("measures") or [{}])[-1]
-    step = 0
     if previous.get("status") == "failed":
         o = progress.with_previous(o, _measure_failure(previous))
-        step = _episode_step(repo, previous, record)
-    current = _measure_failure(record)
-    advanced = step > 0 and progress.failure_signature(**current) not in (o.get("recent_failure_sigs") or [])
-    # An earlier episode was already passed, even if its failure fell outside the new window.
-    return progress.record_outcome(o, **current, improved=advanced or (step >= 0 and improved),
-                                   regressed=step < 0, shift=shift)
+    return progress.record_outcome(o, **_measure_failure(record), binary_progress=bool(improved), shift=shift)
 
 
 def result(repo: str, store, record: dict, hide: dict[str, str] | None = None):   # `hide`: the report's mask
@@ -883,27 +888,22 @@ def result(repo: str, store, record: dict, hide: dict[str, str] | None = None): 
     if record.get("manual"):
         return save_stage(repo, store, record)
     runs = [*(o.get("measures") or []), record]
-    best = o.get("best_measured")
-    if not best:
-        for previous in runs[:-1]:
-            earlier = rrsi.measured_score(previous)
-            if rrsi.dominates(earlier, best):
-                best = earlier
-    if outage := _confirmed_outage(o, record, best):
+    best = _measurement_reference(o, record)
+    # A confirmed outage can truncate the report before any comparable metric is available.
+    prior = best or o.get("best_measured") or (rrsi.measured_score(runs[-2]) if len(runs) > 1 else None)
+    if outage := _confirmed_outage(o, record, prior):
         record["status"] = "infra_degraded"
-        store.put(measures=runs, best_measured=best, working=None, fix=None, episode_from=None)
+        store.put(measures=runs, best_measured=prior, working=None, fix=None, episode_from=None)
         store.stop("infra_degraded", masked(outage, hide))
         return None
     score = rrsi.measured_score(record)
-    lost, advancing = _measured_change(o, record, score, best)
+    lost = _measured_change(o, record, score, best)
     shift = rrsi.shift_due(o) and not o.get("convergence_shift_used")
-    redirect = advancing or shift
-    had_best = bool(best)
-    best, improved, changes = _measured_best(o, best, score, record)
+    best, improved, changes = _measured_best(o, best, score)
     repair_info = o.get("build_repair") or {}
     repairing = (repair_info.get("kind") in ("measure", "review") and record.get("head") == repair_info.get("head"))
     if repairing and record["status"] == "failed":
-        changes.update(_measure_progress(repo, o, record, had_best and improved, shift))
+        changes.update(_measure_progress(o, record, improved, shift))
     if changes:
         store.put(**changes)
     if o.get("active_slice") and o.get("defects_pending"):
@@ -952,7 +952,7 @@ def result(repo: str, store, record: dict, hide: dict[str, str] | None = None): 
     elif o.get("active_slice") and (then := upstream_failure(repo, store, record, runs, hide)):
         return then
     why = masked(failure(record), hide)
-    count = oneshot_escalate.counted({} if redirect else o, "measure_fails", why)
+    count = oneshot_escalate.counted({} if improved else o, "measure_fails", why)
     # Both autonomous tiers must see the full failed report before they take over.
     if convergence.exhausted(current := store.get()):
         store.put(measures=runs, **count, **at, fix="measure")

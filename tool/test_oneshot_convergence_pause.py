@@ -61,20 +61,18 @@ def test_milestone_resets_once_per_stage_boundary_and_blocks_repeat_resets(ticks
             clock.advance_milestone(o, key)
 
 
-def test_measure_progress_milestone_requires_strictly_increasing_passed_count_and_blocks_oscillation(ticks, state):
+def test_metric_counts_do_not_reset_the_active_clock_or_create_milestones(ticks, state):
     store = records.store("sample")
     for i, count in enumerate((1, 2, 1, 2), 1):
         ticks.advance(10)
         current = record(str(i), i, "xy"[:count], "xy"[:count])
         measure.result("sample", store, current)
-        assert store.get()["slice_started_at"] == 100 + min(i, 2) * 10
-    o = store.get()
-    assert o["convergence_milestones"] == ["measure_progress:1", "measure_progress:2"]
-    assert clock.advance_milestone(o, "measure_progress:1") == {}
+        assert store.get()["slice_started_at"] == 100
+    measure.result("sample", store, record("other", 5, "yza", "yza"))
+    assert not store.get().get("convergence_milestones")
+    legacy = {"convergence_milestones": ["measure_progress:1", "measure_progress:2"]}
+    assert clock.advance_milestone(legacy, "measure_progress:1") == {}
     assert clock.advance_milestone({"convergence_milestones": ["measure_progress:3"]}, "measure_progress:2") == {}
-    # A larger but incomparable set loses an established metric.
-    measure.result("sample", store, record("other", 5, "xyz"[1:] + "a", "yza"))
-    assert store.get()["convergence_milestones"] == o["convergence_milestones"]
 
 
 def test_retries_refusals_and_auto_repin_never_reset_milestones_while_owner_decision_clears_them(state, ticks):

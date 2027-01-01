@@ -259,7 +259,8 @@ def test_shared_smoke_cache_uses_only_the_lanes_matching_keys(tmp_path, monkeypa
     files = dict(FILES)
     first = {"id": "S1", "contract": ["tests/contract.rs"]}
     second = {"id": "S2", "contract": ["tests/second.rs"]}
-    state = {"stage": "build", "slices": [first, second], "active_slice": "S1", "built_head": "h1"}
+    state = {"stage": "build", "slices": [first, second], "active_slice": "S1", "built_head": "h1",
+             "design_head": "design", "tests_head": "tests"}
     spec = {"repo": "budget", "oneshot": state, "worktree": str(tmp_path)}
     plan = {"smoke": smoke.declared(PLAN), "inputs": []}
     monkeypatch.setattr(smoke.oneshot, "WORK", tmp_path)
@@ -277,14 +278,19 @@ def test_shared_smoke_cache_uses_only_the_lanes_matching_keys(tmp_path, monkeypa
 
     def gate(cmd, *a, **kw):
         calls.append(cmd.split()[0])
+        if cmd.startswith("s ") and files["worker/runners/dbs/run.py"] == "broken":
+            return 1, "ValueError: invalid stream", ""
+        if cmd.startswith("s ") and files["worker/runners/dbs/run.py"] == "silent":
+            return 1, "", ""
         return 0, state["built_head"], ""
 
     monkeypatch.setattr(smoke.specs, "gate", gate)
+    turn = SimpleNamespace(halt=threading.Event())
 
     def run():
         calls.clear()
         state["contract"] = smoke.oneshot_slice.current(spec)["contract"]
-        assert smoke.stages(tmp_path, None, spec, plan, {}, {}, threading.Event()) == ""
+        assert smoke.stages(tmp_path, turn, spec, plan, {}, {}, turn.halt) == ""
         return calls
 
     def status():
@@ -308,6 +314,20 @@ def test_shared_smoke_cache_uses_only_the_lanes_matching_keys(tmp_path, monkeypa
     del files["tests/second.rs"]
     assert run() == []
     assert all(s["log_tail"] == "h1" for s in status())
+    ordered = ("receive", "separate", "diarize")
+    comparison = turn.smoke_observation[1]
+    assert comparison and turn.smoke_observation == ("h1", comparison, ordered, ordered, "")
+    files["worker/runners/dbs/run.py"] = "broken"
+    state["built_head"] = "h3"
+    assert smoke.stages(tmp_path, turn, spec, plan, {}, {}, turn.halt)
+    assert calls == ["s"] and turn.smoke_observation == ("h3", comparison, ordered, ("receive",), "separate")
+    state["rrsi"] = {"history": [{"verdict": "rejected", "smoke_failure": turn.smoke_failure}]}
+    assert smoke.stages(tmp_path, turn, spec, plan, {}, {}, turn.halt)
+    assert calls == ["s"] and turn.smoke_replay and turn.smoke_observation is None
+    files["worker/runners/dbs/run.py"] = "silent"
+    state["built_head"] = "h4"
+    assert smoke.stages(tmp_path, turn, spec, plan, {}, {}, turn.halt)
+    assert turn.smoke_failure is None and turn.smoke_observation == ("h4", comparison, ordered, ("receive",), "separate")
 
 
 def test_concurrent_smoke_rechecks_after_the_writer_finishes_and_allows_stopping(tmp_path, monkeypatch):

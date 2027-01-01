@@ -173,7 +173,7 @@ def test_jitter_keeps_the_failed_contract_for_repair_without_rollback_or_stop(tm
     restore.assert_not_called()
     assert o["built_head"] == "new" and o["best_measured"]["head"] == "old"
     assert new["status"] == "failed" and new["rrsi_noise"] and not new["metrics"][0]["ok"]
-    assert o["stalled_cycles"] == 0 and o["measure_fails"] == 1 and not o.get("stopped")
+    assert o["stalled_cycles"] == 3 and o["measure_fails"] == 1 and not o.get("stopped")
     new["metrics"][0]["value"] += 1
     assert measure._verified_losses(old, new, o["best_measured"]) == (["x"], False)
 

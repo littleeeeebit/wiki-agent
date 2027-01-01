@@ -2080,6 +2080,7 @@ def _retry_counts(was, run, stage, why, now, is_again, is_protocol):
     failure = getattr(run, "smoke_failure", None)
     should_count = not replay and not is_again and (is_protocol or stage != "build" or was.get("turn_head") != now)
     tracking = not replay and stage == "build" and not is_protocol and not run.halt.is_set()
+    binary = rrsi.retry_progress(was, run, now) if tracking else None
     shift = (tracking and not failure and should_count and not was.get("convergence_shift_used")
              and rrsi.shift_due(was, pending_gate=True))
     count = (oneshot_escalate.counted({} if shift else was, "attempts", why) if should_count
@@ -2091,9 +2092,10 @@ def _retry_counts(was, run, stage, why, now, is_again, is_protocol):
         if failure["previous"] and should_count:
             count["attempts"] = int(was.get("attempts") or 0) + 1
         count.update(progress.record_outcome(was, kind="build", failed_ids=[f"smoke.{failure['stage']}"],
-                                             head_moved=was.get("turn_head") != now, regressed=bool(failure["previous"])))
+                                             head_moved=was.get("turn_head") != now, regressed=bool(failure["previous"]),
+                                             binary_progress=binary))
     elif tracking:
-        count.update(progress.build_outcome(was, getattr(run, "checks", None), why, now, shift))
+        count.update(progress.build_outcome(was, getattr(run, "checks", None), why, now, shift, binary_progress=binary))
     return count
 
 

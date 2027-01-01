@@ -870,7 +870,7 @@ def test_review_fast_path_reuses_ancestor_only_for_covered_automated_repairs(bui
     assert not scope.inherited_fix_approval(spec, plan, passed(ids))
 
 
-@pytest.mark.parametrize("regression", ["lost", "improved", "dirty", "unobserved"])
+@pytest.mark.parametrize("regression", ["lost", "improved", "faster", "dirty", "unobserved"])
 def test_measurement_ratchet_restores_only_verified_regressions(built_world, regression):
     from main import oneshot_measure as measure
     tree, _ = built_world
@@ -885,9 +885,12 @@ def test_measurement_ratchet_restores_only_verified_regressions(built_world, reg
         threshold = {"op": "==", "value": True}
         return {"n": n, "head": commit, "mode": "auto", "status": "failed", "timings": {"a": seconds},
                 "metrics": [{"id": "a", "ok": ok, "value": ok, "pass": threshold},
-                            {"id": "b", "ok": False, "value": False, "pass": threshold}]}
+                            {"id": "b", "ok": False, "value": False, "pass": threshold},
+                            {"id": "c", "ok": False, "value": False, "pass": threshold}]}
     prior = run(1, first, True, 5)
-    current = run(2, head, regression == "improved", 4)
+    current = run(2, head, regression in ("improved", "faster"), 4)
+    if regression == "improved":
+        current["metrics"][1].update(ok=True, value=True)
     if regression == "unobserved":
         current["metrics"][0]["value"] = None
     oneshot_spec.saved("budget", oneshot={"stage": "measure", "built_head": head, "measures": [prior],
@@ -897,6 +900,8 @@ def test_measurement_ratchet_restores_only_verified_regressions(built_world, reg
         then = measure.result("budget", store, current)
     state = store.get()
     assert state["best_measured"]["head"] == (head if regression == "improved" else first)
+    if regression in ("improved", "faster"):
+        assert state["stalled_cycles"] == (1 if regression == "faster" else 0)
     if regression == "dirty":
         assert then is None and state["stopped"] and (tree / "api.py").read_text(encoding="utf-8") == "owner"
         repair.assert_not_called()

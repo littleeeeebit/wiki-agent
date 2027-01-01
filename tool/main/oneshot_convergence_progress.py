@@ -58,11 +58,11 @@ def _failed_checks(checks, gate, head):
     return []
 
 
-def build_outcome(o, checks, why, head, shift):
+def build_outcome(o, checks, why, head, shift, *, binary_progress=None):
     moved = bool(head and head != "unread" and head != o.get("turn_head"))
     failed = _failed_checks(checks or {}, o.get("last_gate_failure") or {}, head)
     return record_outcome(o, kind="build", why=why, failed_ids=failed, failure_count=len(failed) or None,
-                          head_moved=moved, shift=shift)
+                          head_moved=moved, shift=shift, binary_progress=binary_progress)
 
 
 def build_failure(o):
@@ -90,12 +90,16 @@ def with_previous(o, previous):
 
 def record_outcome(o: dict, *, kind: str, why: str = "", failed_ids=(), failure_count: int | None = None,
                    episode: str = "", head_moved: bool = True, improved: bool = False,
-                   shift: bool = False, regressed: bool = False) -> dict:
-    """Only the caller's verified improvement or a committed drop below the best count earns a new window."""
+                   shift: bool = False, regressed: bool = False, binary_progress: bool | None = None) -> dict:
+    """Use the host's promotion decision when supplied. Counts and signatures are legacy signals only."""
     sig = failure_signature(kind, why=why, failed_ids=failed_ids, episode=episode, head_moved=head_moved)
     sigs = o.get("recent_failure_sigs") or []
     best = o.get("best_failure_count")
-    if improved or (head_moved and failure_count is not None and best is not None and 0 < failure_count < best):
+    if binary_progress is None:
+        improved = improved or (head_moved and failure_count is not None and best is not None and 0 < failure_count < best)
+    else:
+        improved = binary_progress
+    if improved:
         return {**clear_progress(), "recent_failure_sigs": [sig], "best_failure_count": failure_count}
 
     stalled = int(o.get("stalled_cycles") or 0)
@@ -104,6 +108,11 @@ def record_outcome(o: dict, *, kind: str, why: str = "", failed_ids=(), failure_
     if not head_moved:
         stalled += 1
         no_commit = int(o.get("no_commit_stalls") or 0) + 1
+    elif binary_progress is False:
+        # The first observation establishes a baseline before any repair.
+        if sigs or stalled or o.get("no_progress_turns"):
+            stalled += 1
+        used = used or shift
     elif not regressed and sig not in sigs:
         stalled = 0
     elif shift and not used:
