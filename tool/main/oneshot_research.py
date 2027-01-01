@@ -148,11 +148,26 @@ def _when(ts) -> str:
     return time.strftime("%Y-%m-%d %H:%M", time.localtime(float(ts)))
 
 
-def _history(spec: dict, tree: Path | None, *, scoped: bool) -> str:
+def _history(spec: dict, tree: Path | None, *, scoped: bool, auto: bool = False) -> str:
+    from .oneshot_measure_plan import valid_seconds
+
     o = spec["oneshot"]
-    measures = "\n".join(f"- #{m.get('n')} {_when(m.get('ts', 0))} build `{str(m.get('head', ''))[:8]}` "
-                         f"{m.get('status')}: {str(m.get('error') or '')[:300]} {str(m.get('notes') or '')[:600]}"
-                         for m in o.get("measures") or [])
+    lines, remaining = [], BUDGET["measures"]
+    for m in reversed(o.get("measures") or []):
+        line = (f"- #{m.get('n')} {_when(m.get('ts', 0))} build `{str(m.get('head', ''))[:8]}` "
+                f"{m.get('status')}: {str(m.get('error') or '')[:300]} {str(m.get('notes') or '')[:600]}")
+        if auto and isinstance(times := m.get("timings"), dict):
+            # Keep each duration with its scenario and measurement identity at the history cutoff.
+            for name, seconds in times.items():
+                if valid_seconds(seconds):
+                    pair = f" {json.dumps(name, ensure_ascii=False)}={seconds}s"
+                    if len(line) + len(pair) <= remaining:
+                        line += pair
+        lines.append(line)
+        remaining -= len(line) + 1
+        if auto and remaining < 0:
+            break
+    measures = "\n".join(reversed(lines))
     # A missing slice base must not widen an automatic request to the entire repository.
     base = oneshot_slice.current(spec).get("slice_base") if scoped and o.get("slices") else oneshot_slice.base(spec)
     log = ""
@@ -195,7 +210,7 @@ def _auto_dossier(spec: dict, tree: Path, blocker: dict) -> str:
         fields = ("round", "stage", "head", "summary", "failed_hypotheses", "checks")
         parts.append("## Recent rejected attempts")
         parts.extend(json.dumps({k: r.get(k) for k in fields}, ensure_ascii=False) for r in rejected[-5:])
-    parts.append(_history(spec, tree, scoped=True))
+    parts.append(_history(spec, tree, scoped=True, auto=True))
     return "\n\n".join(parts)
 
 
@@ -277,9 +292,11 @@ def run(repo: str, *, auto: bool = False, lane: str = "") -> None:
                        "# What the critic sent back", "\n".join(f"- {i}" for i in last["verdict"]["items"])] if last else [])])
                 system = oneshot.prompt("research") + "\n\n" + oneshot.PUBLISHED_SELECTION
                 if is_auto:
+                    system += ("\n\n" + oneshot.SINGLE_PASS + " A suspected race remains a hypothesis unless "
+                               "the failing run's trace supports it.")
                     text += ("\n\nFocus strictly on diagnosing and fixing the active slice's exact blocker in the current "
-                             "worktree. Local source or tests alone can prove the cause, never a method's "
-                             "comparative advantage.\n\n" + blocker.get("why", ""))
+                             "worktree. External citations are optional for a cause proven by local source or tests, "
+                             "which cannot establish comparative advantage.\n\n" + blocker.get("why", ""))
                 final, meta, _ = oneshot.ask(s, "research", system, text, where, tools=RESEARCH_TOOLS)
                 said = word(final, meta.get("streamed", ""))
                 # every message of the turn, not only its last: the findings and sources the critic and owner read

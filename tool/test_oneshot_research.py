@@ -320,6 +320,12 @@ def test_auto_dossier_keeps_recent_evidence_and_never_expands_a_missing_slice_ba
         del slice_record["slice_base"]
         assert "latest-change" not in oneshot_research._auto_dossier(spec, building, blocker)
         sh.assert_not_called()
+    spec["oneshot"]["measures"].append({"n": 7, "head": "abc123456", "status": "failed",
+                                        "timings": {"queue": 0.125, "deliver": 0, "private": "hidden"}})
+    with patch.dict(oneshot_research.BUDGET, measures=85):
+        text = oneshot_research._auto_dossier(spec, building, blocker)
+        assert "#7" in text and "`abc12345`" in text and '"queue"=0.125s "deliver"=0s' in text
+        assert "private" not in text and "older-result" not in text
 
 
 @pytest.mark.parametrize("legacy", [False, True])
