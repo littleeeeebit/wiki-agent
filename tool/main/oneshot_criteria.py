@@ -144,7 +144,28 @@ def _cost(row):
 
 
 def _compatible(a, b):
-    return all(a[k] == b[k] for k in a.keys() & b.keys())
+    suites = {k for k in a.keys() | b.keys() if k.startswith("tests.")}
+    return len(suites) <= 1 and all(a[k] == b[k] for k in (a.keys() & b.keys()) - suites)
+
+
+def _align(base, row, passed):
+    """Compare in the reference's ordinal space. New cases cannot buy a gain."""
+    old, new = base.get("checks") or {}, row.get("checks") or {}
+    if not old or not new or old["cohort"] == new["cohort"]:
+        return passed, {}, ""
+    name = "tests." + old["suite"]
+    before, after = old.get("case_ids"), new.get("case_ids")
+    positions = {key: i for i, key in enumerate(after or ())}
+    mapped = {i: positions[key] for i, key in enumerate(before or ()) if key in positions}
+    aligned = {(k, i) for k, i in passed if k != name or i is None}
+    aligned.update((name, i) for i, j in mapped.items() if (name, j) in passed)
+    if not before or not after:
+        change = "changed, unmapped"
+    elif len(mapped) < len(before):
+        change = "missing cases"
+    else:
+        change = "expanded" if len(after) > len(before) else "mapped"
+    return aligned, mapped, change
 
 
 def _candidates(history, target):
@@ -162,18 +183,23 @@ def _candidates(history, target):
 
 def reference(history, target):
     """Keep one actual candidate. A gain never compensates for an unrelated loss."""
-    # The pinned suite is fixed within scope. A shortened report cannot reset its denominator.
-    for row in history:
-        for name, test in (row.get("criteria") or {}).get("required", {}).items():
-            if name.startswith("tests.") and name in target and test["count"] > len(target[name][1]):
-                target = {**target, name: (test["contract"], range(test["count"]))}
     winner, protected, obligations = None, set(), {}
     for row, contract, passed in _candidates(history, target):
         if not _compatible(contract, obligations) or winner and not _preserves(row, winner):
             continue
-        if (not winner or protected < passed or
-                protected == passed and contract == obligations and _cost(row) < _cost(winner)):
-            winner, protected, obligations = row, passed, contract
+        aligned, _, change = _align(winner or {}, row, passed)
+        if change == "missing cases":
+            continue
+        if change == "changed, unmapped":
+            # A full host success can start a fresh baseline, never prove an old case recovered.
+            if not row["criteria"]["value"] or any(not k.startswith("tests.") for k, _ in protected - aligned):
+                continue
+        elif winner and not protected < aligned:
+            expansion = change == "expanded" and ("tests." + row["checks"]["suite"], None) in passed
+            cheaper = contract == obligations and _cost(row) < _cost(winner)
+            if protected != aligned or not (expansion or cheaper):
+                continue
+        winner, protected, obligations = row, passed, contract
     return winner, protected
 
 
@@ -185,7 +211,10 @@ def progress(prior, item):
         # Preserve the first actual gate pass through its measurement, never grant a fresh baseline on review refusal.
         return ("gate", None) in green and ("review" not in contract or item["verdict"] == "accepted")
     winner, protected = reference(prior, contract)
-    if not winner or not _preserves(item, winner) or not _compatible(_evidence(winner)[0], contract) or not protected < green:
+    if not winner or not _preserves(item, winner) or not _compatible(_evidence(winner)[0], contract):
+        return False
+    green, _, change = _align(winner, item, green)
+    if change in ("missing cases", "changed, unmapped") or not protected < green:
         return False
     return any(name in winner["criteria"]["required"] for name, _ in green - protected)
 
@@ -215,14 +244,19 @@ def guidance(history, latest, examples):
     if not winner or not protected:
         return {}
     obligations, _ = _evidence(winner)
+    current, mapped, change = _align(winner, latest, current)
     ordered = [(name, key) for name, (_, ids) in obligations.items() for key in (*ids, None)]
     missing = set()
     for name, key in protected - current:
         node = latest["criteria"]["required"].get(name, {})
-        if not node or (node.get("reason") == "unobserved" and key is None) or key in node.get("unobserved", ()):
+        actual = mapped.get(key) if change and name.startswith("tests.") and key is not None else key
+        if (not node or (key is not None and actual is None) or
+                (node.get("reason") == "unobserved" and key is None) or actual in node.get("unobserved", ())):
             missing.add((name, key))
     info = {"head": winner["head"][:12], "preserve": _remedy(ordered, protected),
             "lost": _remedy(ordered, protected - current - missing), "unobserved": _remedy(ordered, missing)}
+    if change:
+        info["roster"] = change + ". Reference positions use this head. Current failures use current positions."
     donors = []
     for row, shape, green in _candidates(examples, contract):
         if shape != obligations or not green - protected or not protected - green:

@@ -628,12 +628,18 @@ def telemetry(o: dict, stage: str = "build") -> dict:
 
 
 def junit_result(cases, suite):
-    """Compare the same cases with the same skips. Keep no report contents or parameter values."""
+    """Store case identities only in host checks. Equal tuples retain distinct occurrences."""
     if not cases:
         return {}
     rows = sorted((tuple(row[:3]), row[3]) for row in cases)
     skipped = sum(outcome == "skipped" for _, outcome in rows)
+    occurrences = {}
+    case_ids = []
+    for key, _ in rows:
+        occurrences[key] = occurrences.get(key, 0) + 1
+        case_ids.append(digest([suite, key, occurrences[key]])[:20])
     return {"suite": suite, "count": len(rows), "skipped": skipped,
+            "case_ids": case_ids,
             "cohort": digest([suite, [(key, outcome == "skipped") for key, outcome in rows]])[:20],
             "unobserved": [i for i, (_, outcome) in enumerate(rows) if outcome not in ("passed", "failure", "error")],
             "red": [i for i, (_, outcome) in enumerate(rows) if outcome in ("failure", "error")]}
@@ -706,13 +712,36 @@ def shift_due(o, *, pending_gate=False):
     return breaker.get("state") == "OPEN"
 
 
-def _eligible(state, history):
+def _inventory(history, row):
+    for old in history:
+        source = old.get("checks") or {}
+        if old.get("scope") == row.get("scope") and source.get("cohort") == row["checks"]["cohort"] and source.get("case_ids"):
+            return source["case_ids"]
+
+
+def _with_cases(state, row):
+    checks = row.get("checks") or {}
+    if checks and "case_ids" not in checks and (ids := _inventory(state.get("history", ()), row)):
+        return {**row, "checks": {**checks, "case_ids": ids}}
+    return row
+
+
+def _eligible_rows(state, history):
     retired = {r["head"] for r in state.get("rollbacks") or [] if r.get("head")}
     return [r for r in history if r.get("head") not in retired and r.get("verdict") in ("accepted", "rejected")]
 
 
+def _eligible(state, history):
+    return [_with_cases(state, r) for r in _eligible_rows(state, history)]
+
+
 def _reference(o, history):
-    return criteria.best(_eligible(o.get("rrsi") or {}, history))
+    state = o.get("rrsi") or {}
+    rows = _eligible_rows(state, history)
+    observed = [_with_cases(state, r) for r in rows]
+    best = criteria.best(observed)
+    # Failure memory starts after this exact trial, even when several trials share a head.
+    return next((row for row, view in zip(rows, observed) if view is best), None)
 
 
 def _repair_choice(o, history, key, best, mode, method):
@@ -930,7 +959,7 @@ def context(o, decision, *, prompt=""):
         if latest:
             payload["criteria"] = criteria.compact(latest["criteria"])
             payload["progress"] = int(latest.get("progress", False))
-            if reference := criteria.guidance(eligible, latest, prev):
+            if reference := criteria.guidance(eligible, _with_cases(o["rrsi"], latest), prev):
                 payload["reference"] = reference
             payload["rule"] = ("1 requires host success and every required child. Preserve 1s. Repair failed IDs; "
                                "unobserved IDs lack proof. Other listed IDs or zero-based cohort positions passed. "
@@ -1033,7 +1062,11 @@ def _record(state, history, index=-1, *, rulings=None):
     if not item.get("evaluation") or item.get("verdict") not in ("accepted", "rejected"):
         item.pop("progress", None)
         return state
-    item["progress"] = criteria.progress(_eligible(state, prior), item)
+    observed = _with_cases(state, item)
+    item["progress"] = criteria.progress(_eligible(state, prior), observed)
+    # Store one inventory per scope and cohort. Ordinal exceptions stay on each trial.
+    if (item.get("checks") or {}).get("case_ids") and _inventory(prior, item):
+        item["checks"] = {k: v for k, v in item["checks"].items() if k != "case_ids"}
     item["cost_bloated"] = delta is not None and delta > 0.25 and not item["progress"]
     state.update(_breaker([*prior, item]))
     if (not item["progress"] and item["verdict"] == "rejected" and item.get("stage") != "tests"

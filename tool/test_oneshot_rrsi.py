@@ -187,6 +187,57 @@ def test_rejected_report_on_an_unchanged_candidate_does_not_spend_search_budget(
     assert search.plan(o, "build", "candidate", 3)["targets"] == ["R9"]
 
 
+def test_changed_junit_roster_keeps_proven_head_and_aligns_losses():
+    from copy import deepcopy
+
+    o = {"tests_head": "pins"}
+    original = [f"private-{i:03}" for i in range(258)]
+    expanded = ["added", "another", *original]
+
+    def attempt(state, head, names, failures=(), skip=(), steps=0, accepted=False):
+        checks = search.junit_result([("suite", name, "path", "failure" if name in failures else
+                                       "skipped" if name in skip else "passed") for name in reversed(names)], "full")
+        state["inflight"] = {"experiment": search.plan(state, "build", "base", 6)}
+        run = SimpleNamespace(author_calls=[], halt=threading.Event(), trial_head=head, checks=checks,
+                              passed=accepted, stop_detail="" if accepted else "rejected")
+        if steps:
+            run.startup = (head, "launch", True)
+            stages = ("load", "render", "export")
+            run.smoke_observation = (head, "fixed", stages, stages[:steps], "" if accepted else stages[steps])
+        if accepted:
+            state["built_head"] = head
+        preview = search.retry_progress(state, run, head)
+        state.update(search.complete(state, run, {}, 1))
+        item = state["rrsi"]["history"][-1]
+        if not accepted:
+            assert item["progress"] == preview
+        prompt = search.context(state, search.plan(state, "build", head, 6))
+        assert "private-" not in json.dumps(item) and checks["case_ids"][0] not in prompt
+        return _parse_rrsi_block(prompt)
+
+    attempt(o, "proven", original, steps=1)
+    legacy = deepcopy(o)
+    legacy["rrsi"]["history"][0]["checks"].pop("case_ids")
+    broken = attempt(o, "broken", expanded, original[3:6])
+    ref = broken["reference"]
+    assert not broken["progress"] and ref["head"] == "proven"
+    assert broken["criteria"]["required"]["tests.full"]["failed"] == [5, 6, 7]
+    assert ref["lost"] == ["tests.full.3", "tests.full.4", "tests.full.5", "tests.full"]
+    assert ref["unobserved"] == ["startup", "smoke.load"]
+    omitted = attempt(o, "missing", expanded[:-1], skip=original[:1], steps=2)
+    assert not omitted["progress"] and omitted["reference"]["unobserved"] == [
+        "tests.full.0", "tests.full.257", "tests.full"]
+    same = attempt(o, "expanded", expanded, steps=1)
+    assert not same["progress"] and same["reference"]["head"] == "expanded"
+    assert attempt(o, "repaired", expanded, steps=2)["progress"]
+    unknown = attempt(legacy, "unknown", expanded, original[3:6])
+    ref = unknown["reference"]
+    assert not unknown["progress"] and ref["head"] == "proven" and "unmapped" in ref["roster"]
+    assert ref["lost"] == ["tests.full"] and unknown["criteria"]["required"]["tests.full"]["failed"] == [5, 6, 7]
+    final = attempt(legacy, "complete", expanded, steps=3, accepted=True)
+    assert not final["progress"] and final["reference"]["head"] == "complete"
+
+
 def test_continue_only_a_strict_improvement_on_the_same_cases():
     def results(*outcomes):
         return search.junit_result([("suite", str(i), "test", value) for i, value in enumerate(outcomes)], "full")
