@@ -215,6 +215,36 @@ def test_timing_is_resolved_from_pinned_case_then_saved_through_retell(world):  
     assert changed[block][0]["after_measure"]["episode"] == "audio"
 
 
+def test_timing_set_requires_every_preview_before_one_contract_retell(world):  # noqa: F811
+    from main import oneshot_contract as contract
+
+    design = sheet.parsed(DESIGN)
+    pins = [["suite", t["test_name"], "contract.py"] for t in design["tests"]]
+    requests = [oneshot_stuck.Timing(test=t["id"], episode=e)
+                for t, e in zip(design["tests"], ("audio", "video"))]
+    at("build", cases=pins, tests_head="t" * 40, stopped={"reason": "block"})
+    before = o()
+    plan = MagicMock(returncode=0, stdout='{"episodes":[{"id":"audio"},{"id":"video"}]}')
+    with patch("main.oneshot_files.git", return_value=plan):
+        previews = oneshot_stuck.timing("budget", requests)["bindings"]
+        assert [p["name"] for p in previews] == [pin[1] for pin in pins]
+        for request, preview in zip(requests, previews):
+            request.confirmed = preview
+        requests[-1].confirmed = {**previews[-1], "file": "stale.py"}
+        with patch.object(oneshot_tell, "start") as start:
+            with pytest.raises(HTTPException, match="다시 읽어"):
+                oneshot_stuck.timing("budget", requests)
+            assert o() == before
+            requests[-1].confirmed = previews[-1]
+            oneshot_stuck.timing("budget", requests)
+        start.assert_called_once()
+        pending = o()["tell_pending"]
+        assert len(pending) == 1 and all(pin[1] in pending[0]["text"] for pin in pins)
+        sent, commits, asked = retold(design, REQS, cases=pins, pending=pending)
+    assert len(commits) == 1 and not asked and sent == [("budget", "tests", "TESTS")]
+    assert contract.deferred(o()) == {tuple(pin): req.episode for pin, req in zip(pins, requests)}
+
+
 @pytest.mark.parametrize("scope", ["plan", "maintenance"])
 def test_measurement_proposals_go_to_the_responsible_stage(world, scope):  # noqa: F811
     at("build", stopped={"reason": "block"}, tests_head="b" * 40, gate="pytest", contract=["test_budget.py"])

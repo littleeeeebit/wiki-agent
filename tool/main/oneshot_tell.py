@@ -290,7 +290,7 @@ def _check_answer(o, stop, turn):
 
 
 def take(repo: str, text: str, asked: list[dict] = (), turn: str = "", contract: bool = False,
-         fixtures_only: bool = False, binding: dict | None = None, plan_only: bool = False,
+         fixtures_only: bool = False, binding: dict | list[dict] | None = None, plan_only: bool = False,
          auto_approved: bool = False, auto_meta: dict | None = None, decision: bool = False) -> dict:
     """A design word, checked by its caller. `contract`: the word changes contract tests the design may not name
     (a higher model's proposal the owner applied), so its rewrite always has the tests turn (`rewritten`)."""
@@ -1006,7 +1006,8 @@ def bind(spec: dict, pending: list, made: dict, store):
     """The approved measurement bindings pinned on the design's tests: the design, or None after a stop."""
 
     for w in pending:
-        if approved := w.get("binding"):
+        bindings = w.get("binding") or []
+        for approved in [bindings] if isinstance(bindings, dict) else bindings:
             try:
                 test, bound = proposed_binding(spec, {"test": approved["test"], "episode": approved["episode"]})
                 if approved != {"test": test, **bound} or not any(t["id"] == test for t in made["tests"]):

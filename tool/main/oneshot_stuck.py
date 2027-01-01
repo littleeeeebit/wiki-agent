@@ -583,27 +583,40 @@ class Timing(BaseModel):
 
 @router.post("/api/oneshot/spec/{repo}/timing")
 @oneshot_spec.on_displayed_lane
-def timing(repo: str, body: Timing) -> dict:
-    """Preview the pinned identity for an existing run. Applying requires echoing this revision's preview."""
+def timing(repo: str, body: Timing | list[Timing]) -> dict:
+    """Preview or confirm the entire set on one lane before queuing a single contract rewrite."""
+    batch = isinstance(body, list)
+    items = body if batch else [body]
+    if not items or len({item.test for item in items}) != len(items):
+        raise HTTPException(400, "검사를 중복 없이 하나 이상 선택해 주세요.")
+    apply = items[0].confirmed is not None
+    if any((item.confirmed is not None) != apply for item in items):
+        raise HTTPException(400, "모든 검사를 함께 미리 보거나 함께 확인해 주세요.")
     with oneshot._lock:
         spec = oneshot_spec.spec_of(repo)
         o = spec["oneshot"]
-        try:
-            test, bound = oneshot_contract.proposed_binding(spec, {"test": body.test, "episode": body.episode})
-        except ValueError as exc:
-            raise HTTPException(409, str(exc)) from None
-        case = next(t for t in o["design"]["tests"] if t["id"] == test)
-        binding = {"test": test, **bound}
-        preview = {**binding, "name": case["test_name"], "design_head": o.get("design_head"),
-                   "tests_head": o.get("tests_head")}
-        if body.confirmed is None:
-            return {"binding": preview}
-        if preview != body.confirmed:
-            raise HTTPException(409, "확인한 검사 또는 설계가 달라졌습니다. 다시 읽어 주세요")
-        if case.get("after_measure") == bound:
-            return {"binding": preview, "applied": True}
-        text = f"{test} · {bound['classname']}::{case['test_name']} · {bound['file']} 검사를 {bound['episode']} 실측 후에 실행합니다."
-        return oneshot_tell.take(repo, text, contract=True, binding=binding)
+        previews, changed, lines = [], [], []
+        for item in items:
+            try:
+                test, bound = oneshot_contract.proposed_binding(spec, {"test": item.test, "episode": item.episode})
+            except ValueError as exc:
+                raise HTTPException(409, str(exc)) from None
+            case = next(t for t in o["design"]["tests"] if t["id"] == test)
+            binding = {"test": test, **bound}
+            preview = {**binding, "name": case["test_name"], "design_head": o.get("design_head"),
+                       "tests_head": o.get("tests_head")}
+            previews.append(preview)
+            if apply and preview != item.confirmed:
+                raise HTTPException(409, "확인한 검사 또는 설계가 달라졌습니다. 다시 읽어 주세요")
+            if apply and case.get("after_measure") != bound:
+                changed.append(binding)
+                lines.append(f"{test} · {bound['classname']}::{case['test_name']} · {bound['file']} 검사를 {bound['episode']} 실측 후에 실행합니다.")
+        if not changed:
+            result = {"bindings": previews} if batch else {"binding": previews[0]}
+            return {**result, "applied": True} if apply else result
+        if batch:
+            lines.append("기존 검사 기준을 유지하고 같은 빌드에서 해당 회차의 실제 실측 결과로 검사합니다. 근거가 없으면 실패로 처리합니다.")
+        return oneshot_tell.take(repo, "\n".join(lines), contract=True, binding=changed if batch else changed[0])
 
 
 def _shown(spec, ts):
