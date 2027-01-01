@@ -515,8 +515,11 @@ def running(desktop, spec: dict, plan: dict, tree: Path, env: dict, halt, log: P
                         if vouched(pids, app["health"], status=True):   # the 200 and its process, one connection
                             break
                     if time.monotonic() > deadline:
+                        from . import oneshot_startup_timeout
+                        tail = output.text()[-1500:].strip() or "(출력 없음)"
+                        detail = oneshot_startup_timeout.observe(data, halt.started, job, (tree, build["folder"]), hide)
                         raise ValueError(f"PC 프로그램이 {app['seconds']}초 안에 `{app['health']}` 에 200 으로 답하지 "
-                                         f"않았다 — {output.text()[-1500:].strip() or '(출력 없음)'}")
+                                         f"않았다 — {tail}{detail}")
                     time.sleep(1)
                 for _ in range(10):   # a program up keeps its state file: a moment to write it, never an excuse
                     if not (why := oneshot_state.problem(data)):

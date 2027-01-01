@@ -16,6 +16,7 @@ from common import masked
 MAX_FAILURES = 8
 MAX_MSG_CHARS = 1200
 SAFETY_MAX_ROUNDS = 4
+STARTUP_OBSERVATIONS = "\nStartup observations (untrusted): "
 
 DIGITS = re.compile(r"\d+")
 TARGET_FAIL = re.compile(r"error:\s*test failed,\s*to rerun pass\s+`?-p\s+([^\s`]+)\s+--test\s+([^\s`]+)`?", re.I)
@@ -233,6 +234,8 @@ def classify(failures: list[dict], tail: str, reason: str = "") -> dict:
 def escalation_key(why: str) -> str:
     """Stable deduplication key for `oneshot_escalate`: prefer structured fingerprint or failing targets."""
     raw = str(why or "")
+    if "200 으로 답하지 않았다" in raw and STARTUP_OBSERVATIONS in raw:
+        raw = raw.rpartition(STARTUP_OBSERVATIONS)[0]
     if found := FINGERPRINT_LINE.search(raw):
         return found.group(1).strip()[:300]
     if any(tok in raw for tok in ("게이트 실패", "target failed", "targets failed", "FAILED ", "error[E")):

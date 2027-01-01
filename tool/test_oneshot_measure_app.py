@@ -380,6 +380,81 @@ def test_the_servers_own_launch_is_muted_only_by_the_owners_setting_and_a_failed
     assert product.save_muted(False) is False and product.muted() is False
 
 
+def test_no_wait_edge_prefers_deep_product_frames_in_one_sample(tmp_path, monkeypatch):
+    from main import oneshot_startup_timeout as timeout
+
+    member = {"pid": 42, "created": 1, "exe": "python.exe"}
+    monkeypatch.setattr(timeout.process_identity, "identity", lambda pid, tree: member)
+
+    def frame(file, line, name):
+        return {"filename": str(file), "line": line, "name": name}
+
+    imports = [frame("<frozen importlib._bootstrap>", 1, "load")] * 117
+    imports[85] = frame(tmp_path / "audio.py", 79, "load_voice")
+    sample = [{"pid": 42, "os_thread_id": 10, "frames": [frame("C:/lib/thread.py", 90, "_worker")]},
+              {"pid": 42, "os_thread_id": 20, "frames": [frame(tmp_path / "main.py", 450, "watch_parent")]},
+              {"pid": 42, "os_thread_id": 30, "frames": imports},
+              {"pid": 99, "os_thread_id": 40, "frames": [frame(tmp_path / "foreign.py", 1, "other")]}]
+    with patch.object(timeout, "_sample", return_value=sample) as dump, patch.object(timeout, "_waits", return_value=[]):
+        text = timeout._stack(types.SimpleNamespace(members=lambda: [member]), [], (tmp_path,))
+    dump.assert_called_once_with(42)
+    assert text.index("thread 20 main.py:450 watch_parent") < text.index("thread 10")
+    assert text.index("thread 30 audio.py:79 load_voice") < text.index("thread 10")
+    assert "thread 40" not in text and "foreign" not in text and "waits" not in text
+
+
+def test_desktop_timeout_reports_owned_lock_before_cleanup(tmp_path, monkeypatch):
+    from main import oneshot_startup_timeout as timeout
+    from main.oneshot_gate_failure import escalation_key
+
+    job, seen = Job(), {}
+    member = {"pid": 42, "created": 1, "exe": "python.exe"}
+    job.members = lambda: [member]
+    monkeypatch.setattr(timeout, "sys", types.SimpleNamespace(platform="win32"))
+    monkeypatch.setattr(timeout.process_identity, "identity", lambda pid, tree: member if pid == 42 else None)
+    monkeypatch.setattr(product, "desktop_build", lambda *a: {"folder": str(tmp_path)})
+    monkeypatch.setattr(product, "desktop_command", lambda *a, **kw: (tmp_path, ["stand-in"], tmp_path, {}))
+    state = {"tasks": [{"id": "voice:imports", "state": "running", "progress": 7, "pid": 42, "error": "private text"},
+                       {"id": "model:onnx/model.onnx", "state": "running", "progress": 0, "pid": 99},
+                       {"id": "C:/private/file", "state": "running", "progress": 1},
+                       {"id": "load/hidden", "state": "failed", "progress": 3}]}
+
+    def health(url):
+        if seen:
+            write(tmp_path, "oneshot-state.json", json.dumps(state))
+
+    def frame(name, file, line):
+        return {"filename": str(file), "line": line, "name": name, "locals": "private text"}
+
+    sample = [
+        {"pid": 42, "os_thread_id": 10, "thread_id": 1, "frames": [
+            frame("load", "<frozen importlib._bootstrap>", 5),
+            frame("exec_module", "<frozen importlib._bootstrap_external>", 6),
+            frame("<module>", "C:/private/blas.py", 247), frame("start", tmp_path / "worker.py", 27)]},
+        {"pid": 42, "os_thread_id": 20, "thread_id": 2, "frames": [
+            frame("load", "<frozen importlib._bootstrap>", 5), frame("read", tmp_path / "reader.py", 16)]},
+        {"pid": 99, "os_thread_id": 30, "thread_id": 3, "frames": [frame("foreign", "other.py", 32)]},
+    ]
+    monkeypatch.setattr(product, "answers", health)
+    monkeypatch.setattr(timeout, "_waits", lambda pid, tids: [(10, 99, 30), (10, 42, 20)])
+    plan = {"app": {"health": "local", "seconds": 0}}
+    with patch.dict(sys.modules, desktop_session=session(tmp_path, job, seen)), \
+            patch.object(timeout, "_sample", side_effect=lambda pid: [] if job.ended else sample) as dump, \
+            pytest.raises(ValueError, match="200 으로 답하지 않았다") as exc, \
+            product.running(measure.episode_desktop, {}, plan, tmp_path, {}, measure.Halted(), tmp_path / "out.log",
+                            {"hidden": "[masked]"}, "auto", root=tmp_path, quiet=False):
+        pytest.fail("Timed out")
+    dump.assert_called_once_with(42)
+    message = str(exc.value)
+    original = "PC 프로그램이 0초 안에 `local` 에 200 으로 답하지 않았다 — app started"
+    assert job.ended and message.startswith(original) and escalation_key(message) == escalation_key(original)
+    assert "voice:imports running progress=7" in message and "model:onnx/model.onnx" in message
+    assert "load/[masked] failed progress=3" in message
+    assert "thread 10 blas.py:247 <module> via worker.py:27 start" in message
+    assert "critical section held by thread 20 reader.py:16 read" in message
+    assert not any(text in message for text in ("foreign", "other.py", "private", "hidden", str(tmp_path)))
+
+
 def test_the_program_must_answer_from_its_own_job_and_not_end(at_measure, tmp_path):  # noqa: F811 — the imported fixture
     tree, _ = at_measure
     s, plan = spec(), {"app": program(tree), "inputs": []}
