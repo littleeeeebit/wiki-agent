@@ -1814,6 +1814,42 @@ def test_retire_only_one_inherited_model_without_moving_tests(sliced, monkeypatc
     assert [p["commit"] for p in pins if name in p["contract"]] == ["merged"]
 
 
+def test_inherited_runtime_adds_only_active_consumers_and_pins_omitted_manifest(sliced, monkeypatch):  # noqa: F811
+    from test_oneshot_proposal_arbiter import manifest
+
+    tree, name = sliced.tree, "setup-manifest.json"
+    value = json.loads(manifest())
+    model = value["oneshot"][0]
+    value["oneshot"].append({"need": "N2", "tests": ["T1", "T5"], "environment": ".venv"})
+    write(tree, name, json.dumps(value))
+    base = commit(tree, "Inherited runtime")
+    save_slice(REPO, "S1", status="merged", stage="merged", contract=[name], merge={"commit": base})
+    save_slice(REPO, "S2", status="active", stage="tests", worktree=str(tree), branch=oneshot.BRANCH,
+               slice_base=base, base=base, working=None)
+    oneshot_spec.saved(REPO, oneshot={"design_head": base, "active_slice": "S2"})
+    write(tree, "test_s2.py", "def test_a_month_lists_its_spendings(): assert False\n")
+    final = told(["test_s2.py"], command="pytest --junitxml={report}")
+    with oneshot_slice.at("S2"):
+        current, run = oneshot_spec.spec_of(REPO), Turn()
+        value["oneshot"][1]["tests"].insert(1, "T2")
+        model["tests"].append("T3")
+        write(tree, name, json.dumps(value))
+        commit(tree, "Unassigned consumer")
+        with pytest.raises(build.ProtocolRefusal, match=name):
+            build.fix_turn(tree, run, current, "tests", final)
+        model["tests"][-1] = "T2"
+        write(tree, name, json.dumps(value))
+        commit(tree, "Register the assigned test")
+        assert build.fix_turn(tree, run, current, "tests", final) is None
+        found = [("test_s2", "test_a_month_lists_its_spendings", "test_s2.py", "failure")]
+        monkeypatch.setattr(build, "junit", lambda *a, **kw: found)
+        assert build.tested(tree, run, current, final) == ""
+        assert name in active()["contract"] and name not in active()["runner_config"]
+        model["model"]["bytes"] += 1
+        write(tree, name, json.dumps(value))
+        assert name in build.pinned(tree, oneshot_spec.spec_of(REPO)["oneshot"])
+
+
 def test_shared_runner_config_edit_during_tests_does_not_trigger_cross_slice_fix(project):
     ns = project
     tree, _, _ = prepare(ns)

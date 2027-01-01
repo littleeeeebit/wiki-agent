@@ -2680,7 +2680,8 @@ def tested(path: Path, run, spec: dict, final: str = "") -> str:
                           frozen=o.get("review_prep"))
     approved = getattr(run, "inherited_pin", "") or approved_inherited_pin(path, spec)
     retirement = oneshot_pins.retirement(o)
-    if retirement and oneshot_pins.MANIFEST not in runner["contract"] + runner["config"]:
+    consumers = getattr(run, "runtime_consumers", None)
+    if (retirement or consumers) and oneshot_pins.MANIFEST not in runner["contract"] + runner["config"]:
         runner["contract"].append(oneshot_pins.MANIFEST)
     if approved:
         if approved in runner["config"]:
@@ -2722,6 +2723,8 @@ def tested(path: Path, run, spec: dict, final: str = "") -> str:
         raise ProtocolRefusal("검사 중 이전 조각 테스트의 승인이 달라졌습니다.")
     if retirement and (why := oneshot_pins.retirement_problem(path, o, retirement)):
         raise ProtocolRefusal(why)
+    if consumers and not oneshot_pins.exact_file(path, consumers):
+        raise ProtocolRefusal(f"검사 중 의존성 목록이 달라졌습니다 — {oneshot_pins.MANIFEST}")
     adapter = path / ".wiki" / "adapter.toml"
     try:   # every table but `[slots]` is kept as written; one that is there but unreadable is never replaced
         old = adapter.read_bytes().decode("utf-8") if adapter.exists() else ""   # its line endings as they are
@@ -3552,6 +3555,54 @@ def _pin_edit_reason(s, edits):
             "계약 자체의 수정이 필요하면 승인된 계약 수정 절차를 사용하세요.")
 
 
+def _runtime_consumers(path, spec):
+    """Only the active tests may join existing dependency rows. Pin the exact committed result."""
+    from . import refactor_run
+    from .oneshot_evidence_files import committed, strict
+
+    o, s = spec["oneshot"], oneshot_slice.current(spec)
+    if (s not in (o.get("slices") or []) or s.get("stage") != "tests"
+            or any(o.get(k) for k in ("fixture_from", "review_upgrade", "review_prep", "fake_fix", "auto_repin_context"))):
+        return None
+    name, base, candidate = oneshot_pins.MANIFEST, s["slice_base"], head(path)
+    allowed = {t["id"] for t in planned(spec)}
+    try:
+        def git(*args):
+            return oneshot_fix.git(specs.sh, path, "--literal-pathspecs", *args)
+
+        git("merge-base", "--is-ancestor", base, candidate)
+        mode = git("ls-tree", "-z", base, "--", name).partition(" ")[0]
+        pin = {"path": name, "mode": mode, "after": git("rev-parse", f"{candidate}:{name}")}
+        if mode not in ("100644", "100755") or not oneshot_pins.exact_file(path, pin):
+            return None
+        before, after = committed(path, base, name), committed(path, candidate, name)
+        if not before or not after:
+            return None
+        original, updated = (strict(raw.decode("utf-8")) for raw in (before, after))
+        if not all(isinstance(v, dict) and isinstance(v.get("oneshot"), list) for v in (original, updated)):
+            return None
+        if not refactor_run.equivalent(name, before, json.dumps(original).encode()):
+            return None
+        added = False
+        for old, new in zip(original["oneshot"], updated["oneshot"], strict=True):
+            oneshot_runtime.dependency(old, set(), set())
+            oneshot_runtime.dependency(new, set(), set())
+            if "model" in old:
+                oneshot_runtime.model_parts(old["model"])
+            previous, tests = set(old["tests"]), new["tests"]
+            extra = set(tests) - previous
+            if (not extra <= allowed or len(tests) != len(set(tests))
+                    or [t for t in tests if t in previous] != old["tests"]):
+                return None
+            added |= bool(extra)
+            old["tests"] = tests
+        if added and refactor_run.equivalent(name, json.dumps(original).encode(), after):
+            return pin
+    except (ValueError, RecursionError):
+        pass
+    return None
+
+
 def _retire_model(path, spec, grant):
     from . import refactor_run
     from .oneshot_evidence_files import committed, strict
@@ -3673,9 +3724,17 @@ def fix_turn(path, run, spec, stage, final):
     approved = approved_inherited_pin(path, spec) if stage == "tests" else ""
     if approved:
         run.inherited_pin = approved
-    contracts = oneshot_fix.contract_owners(spec, shared=() if approved else _declared_runner_config(stage, final))
+    config = _declared_runner_config(stage, final)
+    manifest = oneshot_pins.MANIFEST
+    if manifest in config and any(manifest in (row.get("contract") or []) for row in oneshot_slice.merged(spec)):
+        raise ProtocolRefusal(f"이전 조각의 의존성 목록은 실행 설정으로 선언할 수 없습니다 — {manifest}")
+    contracts = oneshot_fix.contract_owners(spec, shared=() if approved else config)
     if pin:
         contracts.pop(pin["path"], None)  # Validated above, even if a previous runner omitted the manifest.
+    elif stage == "tests" and manifest in paths and manifest in contracts:
+        if consumers := _runtime_consumers(path, spec):
+            run.runtime_consumers = consumers
+            contracts.pop(manifest)
     contract_edits = [p for p in paths if p in contracts and p != approved]
     # Evidence in a completion table can name every requirement, and passing summaries mention phrases
     # like "error logging" or "failure handling". Scan prose only when no passing closing block was emitted.
@@ -4420,7 +4479,8 @@ def _gate(repo: str, spec: dict, s: dict, tree: Path) -> str:
         return why
     n, head = (s.get("pr") or {}).get("number"), s.get("head") or ""
     already_landed = _is_already_landed(s, tree)
-    if s.get("revision") or oneshot_pins.retirement(spec["oneshot"]):
+    if s.get("revision") or oneshot_pins.retirement(spec["oneshot"]) or (
+            not s.get("resume_slice") and oneshot_pins.MANIFEST in (s.get("contract") or [])):
         if why := pinned(tree, spec["oneshot"]):
             return why
     elif s.get("resume_slice"):
