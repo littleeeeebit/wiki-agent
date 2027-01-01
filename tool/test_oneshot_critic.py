@@ -91,6 +91,34 @@ def test_critic_override_and_fenced_json_reach_the_screen(monkeypatch, offline, 
     assert offline.call_args.args[2:4] == ("codex:custom", "medium")
 
 
+def test_measure_repair_critic_uses_only_the_matching_slice_failure(tmp_path, offline):
+    metric = {"id": "producer_delay", "what": "Producer latency private-value C:/private/path", "unit": "ms",
+              "value": 28, "pass": {"op": "<=", "value": 20}, "ok": False, "requirements": ["R2"], "calls": ["X1"]}
+    failed = {"head": "base", "status": "failed", "episode": "render", "mode": "auto", "tail": "raw-log",
+              "metrics": [metric, {"id": "missing", "ok": False, "value": None}, {"id": "green", "ok": True, "value": 5}]}
+    stale = {**failed, "episode": "stale", "metrics": [{**metric, "id": "old_delay"}]}
+    active = {"id": "S2", "title": "Output", "modules": ["M2"], "requirements": ["R2"],
+              "measures": [failed, {**stale, "head": "other"}]}
+    sample = {"goal": "prose " * 900, "oneshot": {"fix": "measure", "built_head": "base", "active_slice": "S2",
+              "slices": [{"id": "S1", "measures": [stale]}, active]}}
+    offline.side_effect = lambda *a, **kw: done(json.dumps(REJECT))
+    assert critic.screen(sample, tmp_path, "candidate", DIFF, "edit", hide={"private-value": "[N1]"},
+                         plan={"metrics": [{"id": "claim", "calls": []}]}) == REJECT
+    offline.assert_called_once()
+    scope = offline.call_args.args[1]["scope"]
+    assert len(scope) <= 4000
+    failure, _ = json.JSONDecoder().raw_decode(scope.split('"host_failure": ', 1)[1])
+    assert failure == {"episode": "render", "unobserved": ["missing"],
+                       "failed": [{k: v for k, v in {**metric, "what": "Producer latency [N1] [path]"}.items() if k != "ok"}]}
+    assert not any(s in scope for s in ("stale", "old_delay", "private", "raw-log", "claim"))
+
+    write(tmp_path, ".wiki/measure.json", "{}")
+    base = {"tests_head": "base", "gate": "pytest", "contract": [], "design": {"modules": []}}
+    for fix in ("measure", "review"):
+        text = build.build_text({"worktree": str(tmp_path), "requirements": [], "oneshot": {**base, "fix": fix}})
+        assert ("oneshot-answers" in text) == (fix == "review")
+
+
 def test_isolated_structured_call_has_only_safe_bounded_context(monkeypatch, tmp_path):
     calls = []
 

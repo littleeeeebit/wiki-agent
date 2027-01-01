@@ -1133,8 +1133,6 @@ _COMPACT_MEASURE_CONTRACT = (
     "- Fix the cause, never the watch. Keep timeouts and watchdogs intact. Every record in the log "
     "must reflect real actions. Keep `{data}/oneshot-state.json` accurate. Rebuild only what changed. "
     "Preserve caches and runtimes.\n"
-    "- If rejecting a review finding instead of editing, commit a new pinning test and return one fenced "
-    '`oneshot-answers` JSON list: `[{"area","location","evidence","breaks":["R.."],"test":"path::name"}]`.\n'
 )
 
 
@@ -1249,7 +1247,9 @@ def build_text(spec: dict) -> str:
             text += "The server runs the full gate, smoke and real measurement before final review. "
         else:
             text += "The server runs a preliminary review first, then full verification. "
-        text += "A rebuttal with oneshot-answers requires immediate full verification of its new regression test."
+        text += ("A rebuttal with oneshot-answers requires immediate full verification of its new regression test. "
+                 "If rejecting a review finding instead of editing, commit a new pinning test and return one fenced "
+                 '`oneshot-answers` JSON list: `[{"area","location","evidence","breaks":["R.."],"test":"path::name"}]`.\n')
     if oneshot_slice.current(spec) and not o.get("cases") and oneshot_slice.merged(spec):
         text += ("\n\nThis slice has no pinned planned contract cases. Verify every module and requirement of this "
                  "slice against HEAD. If any implementation is missing, implement it with tests and commit. "
@@ -1270,6 +1270,8 @@ def build_text(spec: dict) -> str:
         if has_existing_plan and (o.get("measures") or o.get("fix") in ("review", "measure"))
         else "\n" + MEASURE_CONTRACT
     )
+    if o.get("fix") != "review":
+        measure_section = measure_section.partition("## When the review sent this build back")[0]
     return owner().told(o, text.replace("{toolchain}", toolchain_text(spec)) if kind == "android" else text) \
         + measure_section + _repair_prompt(spec) + evidence_contract(o) + oneshot_owner_data.resources_text(spec) \
         + (diagnostic.REQUEST if diagnostic.required(spec) else "") + triage.prompt(spec)

@@ -2,6 +2,8 @@ Screen the candidate diff against the active requirements and declared change. T
 
 `declared_metric_calls` lists candidate metric IDs and declared calls, including unchanged bindings. Declarations never prove execution. Neither an omitted diff line nor partial context proves absence. Keep findings directly supported by changed lines even when a declaration exists.
 
+When present, `scope.host_failure` describes the host measurement on the repair base. Distinguish observed failures from unobserved metrics. Trace the affected requirement through the changed behavior. A direct upstream producer and a focused regression test can be relevant even outside the listed modules. A path match alone proves neither relevance nor correctness. Require positive evidence of independent work for a scope rejection.
+
 Consider only these six defects introduced by the change.
 
 1. Hardcoded test inputs, answers or queries that replace real discovery or logic. Required literals and constants are legitimate.

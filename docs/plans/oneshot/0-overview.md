@@ -371,3 +371,4 @@ split → frontend design → R2 → frontend build → R3 → pull request`, wi
 | 82 | [Give the worker the same repair base the server uses](82-repair-anchor.md) | Identify the exact commit range for reporting files changed during a repair | Implemented |
 | 83 | [Describe interrupted measurement evidence consistently](83-unobserved-metrics.md) | Separate missing observations from measured failures in repair guidance | Implemented |
 | 84 | [Separate failed outcomes from evidence about a method](84-evidence-for-regression.md) | Distinguish repeated misses from proven losses and keep exact patch guards | Implemented |
+| 85 | [Show the diff critic what actually failed](85-critic-repair-context.md) | Ground scope checks in the measured repair base and reserve rebuttals for review | Implemented |

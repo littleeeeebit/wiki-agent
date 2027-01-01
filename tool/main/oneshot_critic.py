@@ -12,7 +12,7 @@ from common import errorlog, masked
 from common.budget import Budget
 from common.source_paths import CODE, DISABLE, HUNK, is_test_path
 
-from . import knowledge, oneshot_harness, oneshot_rrsi, oneshot_slice, oneshot_spec, specs
+from . import knowledge, oneshot_criteria, oneshot_harness, oneshot_rrsi, oneshot_slice, oneshot_spec, specs
 from .oneshot_refusal import ProtocolWhy
 
 MAX_CRITIC_REJECTS = 1
@@ -140,6 +140,40 @@ def _clip(diff):
     return data[:DIFF_BYTES].rpartition(b"\n")[0].decode("utf-8")
 
 
+def _repair_failure(spec, hide):
+    """Use only the active lane's judged record on the repair base, never the proposed plan."""
+    from .oneshot_kept import cleaned
+    from .oneshot_measure_episodes import judged_metrics
+
+    o = spec["oneshot"]
+    if o.get("fix") != "measure" or not o.get("built_head"):
+        return None
+    last = next((r for r in reversed(oneshot_slice.measures(spec)) if r.get("head") == o["built_head"]), {})
+    if last.get("status") != "failed" or last.get("manual") or last.get("partial"):
+        return None
+    rows = judged_metrics(last, last.get("mode"))
+    node = oneshot_criteria.metric_observations(last, [m if isinstance(m.get("value"), (int, float))
+                                                      else {**m, "value": None} for m in rows])
+    failed = []
+    for m in rows:
+        if m.get("id") not in node.get("failed", ()):
+            continue
+        bound = m.get("pass") or {}
+        row = {"id": m["id"], "requirements": (m.get("requirements") or [])[:8],
+               "calls": (m.get("calls") or [])[:8], "value": m["value"]}
+        if bound.get("op") in ("<", "<=", ">", ">=", "==") and isinstance(bound.get("value"), (int, float)):
+            row["pass"] = {"op": bound["op"], "value": bound["value"]}
+        if re.fullmatch(r"[\w%° .-]+(?:/[\w%]+)?", m.get("unit") or ""):
+            row["unit"] = m["unit"][:32]
+        text = errorlog.redact(masked(m.get("what") or "", hide))
+        row["what"] = re.sub(r"\S*[\\/]\S*", "[path]", text)[:160]
+        failed.append(row)
+        if len(failed) == 4:
+            break
+    return cleaned({"episode": last.get("episode"), "failed": failed,
+                    "unobserved": node.get("unobserved", [])[:8]}, hide or {})
+
+
 def screen(spec, path, candidate, diff, intent_summary, *, plan=None, hide=None):
     """One tool-free model turn. The deadline also bounds a provider that never acknowledges cancellation."""
     try:
@@ -149,7 +183,10 @@ def screen(spec, path, candidate, diff, intent_summary, *, plan=None, hide=None)
         def safe(text):
             return errorlog.redact(masked(text, hide))
 
-        summary = {"slice": row.get("title"), "modules": row.get("modules"), "repair": o.get("fix")}
+        summary = {"repair": o.get("fix")}
+        if failure := _repair_failure(spec, hide):
+            summary["host_failure"] = failure
+        summary.update(slice=row.get("title"), modules=row.get("modules"))
         goal = spec.get("goal") or (o.get("intent") or {}).get("restated")
         if o.get("retold"):
             from .oneshot_tell import retell_history
