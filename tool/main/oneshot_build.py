@@ -1551,10 +1551,9 @@ def _gate_binding(spec, plan):
     return key, held["value"], data
 
 
-def _full_gate_binding(path, spec, plan, gate):
-    binding = _gate_binding(spec, plan)
-    if binding and _runner_suffix(gate, spec, path) == "" and len(links(gate)) == 1:
-        return binding
+def _full_gate_binding(spec, plan, gate, suffix):
+    if suffix == "" and len(links(gate)) == 1:
+        return _gate_binding(spec, plan)
 
 
 class _GateEnv(dict):
@@ -2545,6 +2544,14 @@ def _probe_cache_key(path: Path, o: dict, runner_cmd: str, tree_sha: str, produc
             o.get("active_slice"), revision.get("ts"), revision.get("text_ts"), producer)
 
 
+def _forget_full_junit(path: Path) -> None:
+    """A new full attempt supersedes earlier reports even if it fails."""
+    folder = str(path.resolve())
+    for key in list(_RECENT_FULL_JUNIT):
+        if key[0] == folder:
+            _RECENT_FULL_JUNIT.pop(key, None)
+
+
 def _remember_full_junit(path: Path, spec: dict, runner_cmd: str, found: list, candidate="") -> None:
     if not found or any(c[3] != "passed" for c in found):
         return
@@ -3026,7 +3033,7 @@ def _run_build_gate(path: Path, run, spec: dict, gate: str, plan: dict, final: s
     if o.get("stage") != "review" and prev and prev.get("head") == cur_head and o.get("turn_head") == cur_head:
         raise OwnerAction(oneshot_gate_failure.format_unreproducible_stop(prev))
     gate_env = build_gate_env(spec, plan)
-    if binding := _full_gate_binding(path, spec, plan, gate):
+    if binding := _full_gate_binding(spec, plan, gate, _runner_suffix(gate, spec, path)):
         gate_env = _GateEnv(gate_env, spec, binding)
     _, withheld_calls = oneshot_needs.slice_excluded_secrets(spec, plan)
     verdict = _judge_full(path, run, spec, gate, gate_env)
@@ -3230,13 +3237,10 @@ def _package_candidate(path, run, spec, plan, suffix, candidate, expected):
     return ""
 
 
-def _checked_fast_gate(path: Path, run, spec: dict, plan: dict, suffix: str, review_pins: list,
-                       expected: str) -> tuple[dict, str]:
+def _checked_fast_gate(path: Path, run, spec: dict, plan: dict, review_pins: list) -> tuple[dict, str]:
     candidate, found, why = _offline_build(path, run, spec, plan)
     if problem := why or green(review_pins, found):
         return {}, problem
-    if "app" in plan and (why := _package_candidate(path, run, spec, plan, suffix, candidate, expected)):
-        return {}, why
     return {"head": candidate, "gate_cases": found}, ""
 
 
@@ -3321,14 +3325,14 @@ def built(path: Path, run, spec: dict, final: str) -> str:
     preview = getattr(run, "experiment", None) or (o.get("fix") == "review" and o.get("review_runner"))
     measure_first = oneshot_harness.measure_first_enabled(spec, plan)
     diagnostic_required = diagnostic.required(spec)
-    producer_first = bool(_full_gate_binding(path, spec, plan, gate))
+    suffix = _runner_suffix(gate, spec, path)
+    producer_first = bool(_full_gate_binding(spec, plan, gate, suffix))
     can_defer = not verify and not answers and o.get("fix") != "full_gate" and not diagnostic_required and not producer_first
     if preview and can_defer and not measure_first:
         return _review_build(path, run, spec, plan, diagnosis, sent)
     review_pins = []
     fast_gate = False
-    if (measure_first or producer_first) and o.get("review_runner") and not diagnostic_required \
-            and (suffix := _runner_suffix(gate, spec, path)) is not None:
+    if (measure_first or producer_first) and o.get("review_runner") and not diagnostic_required and suffix is not None:
         quick = _runner_command(o, "review_runner")
         if quick == o["runner"]:
             return ProtocolWhy("review_command는 전체 명령과 분리한다")
@@ -3341,20 +3345,17 @@ def built(path: Path, run, spec: dict, final: str) -> str:
     elif why := _offline_build(path, run, spec, plan)[2]:
         return why
     if fast_gate:
-        verdict, why = _checked_fast_gate(path, run, spec, plan, suffix, review_pins, cand_head)
+        verdict, why = _checked_fast_gate(path, run, spec, plan, review_pins)
     else:
-        # A newer full attempt supersedes any earlier report, even if this attempt fails.
-        for key in list(_RECENT_FULL_JUNIT):
-            if key[0] == str(path.resolve()):
-                _RECENT_FULL_JUNIT.pop(key, None)
+        _forget_full_junit(path)
         verdict, why = _checked_full_gate(path, run, spec, gate, plan, final, review_pins, answers)
-        if not why and _runner_suffix(gate, spec, path) == "":
-            if verdict.get("gate_cases") and not verdict.get("diagnostic"):
-                _remember_full_junit(path, spec, o["runner"], verdict["gate_cases"], verdict["head"])
-            if (plan.get("app") or {}).get("build"):
-                why = _package_candidate(path, run, spec, plan, "", verdict["head"], cand_head)
+        if not why and suffix == "" and verdict.get("gate_cases") and not verdict.get("diagnostic"):
+            _remember_full_junit(path, spec, o["runner"], verdict["gate_cases"], verdict["head"])
     if why:
         return why
+    if "app" in plan and (fast_gate or (suffix == "" and plan["app"].get("build"))):
+        if why := _package_candidate(path, run, spec, plan, suffix, verdict["head"], cand_head):
+            return why
     if not getattr(run, "trial_summary", ""):
         run.trial_summary = _commit_subject(path, verdict["head"], oneshot_critic.hidden(run))
     if why := oneshot_critic.check(path, run, spec, verdict["head"], plan) \

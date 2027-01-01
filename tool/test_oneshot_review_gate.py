@@ -63,7 +63,7 @@ def test_private_producer_uses_full_gate_before_cold_consumer(gate_slice, tmp_pa
     state = case["oneshot"]
     offline = build.review_env(tree, case, plan)
     assert "REFERENCE" not in offline and Path(offline["LOCAL_DATA"]).is_dir()
-    assert not build._full_gate_binding(tree, case, plan, FULL)  # Extra shell command.
+    assert not build._full_gate_binding(case, plan, FULL, build._runner_suffix(FULL, case, tree))  # Extra shell command.
     with patch("main.oneshot_measure.planned", return_value=plan), \
             patch.object(build, "_offline_build", side_effect=AssertionError("cold consumer")), \
             patch.object(build.specs, "judge", side_effect=InterruptedError("stop at launch")) as launch:
@@ -226,9 +226,9 @@ Path("artifacts/app.exe").write_text(sys.argv[1], encoding="utf-8")
 
 
 def test_fast_gate_desktop_refuses_a_different_commit_after_the_reuse_check(tmp_path):
-    with patch.object(build, "_offline_build", return_value=("other", [], "")):
-        verdict, why = build._checked_fast_gate(tmp_path, Turn(), {}, {"app": {}}, "", [], "checked")
-    assert not verdict and "커밋" in why
+    with patch.object(build, "_package_command", side_effect=AssertionError("changed candidate")):
+        why = build._package_candidate(tmp_path, Turn(), {}, {"app": {}}, "", "other", "checked")
+    assert "커밋" in why
 
 
 @pytest.mark.parametrize("change, fast", [
