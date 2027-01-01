@@ -786,7 +786,10 @@ def applied(repo: Path, path: Path, run, spec: dict, past: list[dict], entry: di
             # `at`, the escalation's own moment: a reply that repeats the last one's text is still a new one
             # to deliver (the loop tells owed answers apart by equality, `loop.handed`).
             owed = {"kind": name, "rev": spec["rev"], "text": value["text"], "at": entry["ts"]}
-            spec = guided(specs, spec, owed, looping, history) or spec
+            saved = guided(specs, spec, owed, looping, history)
+            # The history write returns the raw run. Keep the escalating worker's projected OneShot lane.
+            if not oneshot:
+                spec = saved or spec
         elif oneshot and (not isinstance(value, dict) or not isinstance(value.get("reason"), str)):
             raise ValueError("원샷 설계 변경은 이유와 변경 항목을 담은 객체여야 한다")
         elif oneshot:

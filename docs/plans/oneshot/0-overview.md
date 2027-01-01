@@ -377,3 +377,4 @@ split → frontend design → R2 → frontend build → R3 → pull request`, wi
 | 88 | [Keep latency-sensitive decisions single-pass](88-single-pass.md) | Exclude duplicate inference and localize delays with existing evidence | Implemented |
 | 89 | [Use earlier changes to choose the next measurement repair](89-measurement-history.md) | Pair measured misses with the changes already tried and locate the limiting step | Implemented |
 | 90 | [Give automatic research the measured timing breakdown](90-research-timings.md) | Include retained scenario durations in the scoped investigation | Implemented |
+| 91 | [Preserve the active slice when guidance returns](91-guidance-lane.md) | Keep the repair worker and RRSI context on the originating lane | Implemented |

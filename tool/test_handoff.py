@@ -672,6 +672,26 @@ def test_question_inlines_cited_excerpts_and_skips_private_files(task):
     assert "SECRET=never_show" not in q and "### .env" not in q and "### ../outside.txt" not in q
 
 
+def test_guidance_keeps_the_measurement_repair_on_its_build_lane(task):
+    from main import oneshot_build, oneshot_spec
+
+    repo, sid = task
+    lane = {"id": "S2", "stage": "measure", "working": "build", "fix": "measure", "worktree": str(repo)}
+    root = specs.update("proj", sid, oneshot={"stage": "measure", "slices": [lane]})
+    spec = oneshot_spec.lane_view(root, "S2")
+    answer = {"text": "Keep the write atomic."}
+    entry = {"ts": 1.0, "rev": spec["rev"], "escalation": ESCALATION}
+    with patch.object(oneshot_build, "send") as send:
+        then = handoff.applied(repo, repo, Run(), spec, [], entry, block("guidance", answer))
+        then()
+    send.assert_called_once()
+    assert send.call_args.args[:2] == ("proj", "build")
+    assert send.call_args.args[2].count(answer["text"]) == 1
+    saved = specs.load("proj", sid)
+    assert saved["oneshot"] == root["oneshot"]
+    assert saved["escalations"] == [{**entry, "answer": {"kind": "guidance", "value": answer}}]
+
+
 def test_oneshot_guidance_during_review_repair_preserves_blocking_findings(task):
     from main import oneshot_build, oneshot_review
 
