@@ -260,6 +260,21 @@ def _split_forbidden(state):
     return pins, other
 
 
+def _failed_branch(trial):
+    required = (trial.get("criteria") or {}).get("required", {})
+    smoke = required.get("smoke") or {}
+    if failed := smoke.get("failed"):
+        return f"smoke.{failed[0]}"
+    if (required.get("startup") or {}).get("reason") == "failed":
+        return "startup"
+    return ""
+
+
+def _title_only(item):
+    return (item.get("reason") not in ("superseded_fixture_pin", "superseded_by_arbiter", "metric_regression")
+            and item.get("failed_because") in ("rejected patch", item.get("tried")) and bool(item.get("failed_because")))
+
+
 def _persist_forbidden(state: dict, rejected_trial: dict, rulings: dict | None = None) -> list[dict]:
     """Persist dead-end patterns across cycles so pruned paths never sneak back in on a new scope."""
     pins, existing = _split_forbidden(state)
@@ -267,6 +282,8 @@ def _persist_forbidden(state: dict, rejected_trial: dict, rulings: dict | None =
     order: list[tuple[str, str, str]] = []
     for item in existing:
         sig = (str(item.get("file") or ""), str(item.get("area") or ""), str(item.get("failed_because") or "")[:60])
+        if item.get("reason") == "exact_patch" and item.get("patch_sigs"):
+            sig = ("", "exact_patch", item["patch_sigs"][0])
         if any(sig) and sig not in by_sig:
             by_sig[sig] = item
             order.append(sig)
@@ -280,12 +297,11 @@ def _persist_forbidden(state: dict, rejected_trial: dict, rulings: dict | None =
     tried = str(rejected_trial.get("summary") or "")[:100]
     hyps = [h for h in (rejected_trial.get("failed_hypotheses") or ()) if isinstance(h, dict)]
     if not hyps and patch_sig:
-        touched = list((rejected_trial.get("audit") or {}).get("touched_files") or ())
-        hyps = [{
-            "file": touched[0] if touched else "",
-            "area": str(rejected_trial.get("stage") or "build"),
-            "why": (tried or "rejected patch")[:140],
-        }]
+        # A failed check identifies an outcome. Only the exact rejected patch is ruled out.
+        entry = {"reason": "exact_patch", "area": _failed_branch(rejected_trial),
+                 "rejected_heads": [head], "patch_sigs": [patch_sig],
+                 "rule": "Avoid the identical patch. Preserve verified behavior."}
+        return [*existing[-11:], entry, *pins]
     for h in hyps:
         f = str(h.get("file") or "")
         area = str(h.get("area") or "")
@@ -304,7 +320,7 @@ def _persist_forbidden(state: dict, rejected_trial: dict, rulings: dict | None =
                 "patch_sigs": [],
                 **({"tried": tried} if tried else {}),
                 **({"failed_because": why} if why else {}),
-                "rule": "NEVER repeat this dead-end path",
+                "rule": "Fix the reported finding. Do not repeat the identical rejected patch.",
             }
             by_sig[sig] = entry
             order.append(sig)
@@ -349,6 +365,8 @@ def _forbidden_paths_block(o: dict, pruned_current: list[dict], exclude_heads: s
     seen: set[tuple[str, str, str]] = set()
     protected = exclude_heads or set()
     for p in pruned_current[:4]:
+        if _title_only(p):
+            continue
         heads = [h for h in (p.get("rejected_heads") or []) if h not in protected]
         if p.get("rejected_heads") and not heads:
             continue
@@ -382,7 +400,7 @@ def _forbidden_paths_block(o: dict, pruned_current: list[dict], exclude_heads: s
             if len(persisted) >= 6:
                 break
     for item in persisted:
-        if not isinstance(item, dict) or item.get("area") == "tests":
+        if not isinstance(item, dict) or item.get("area") == "tests" or _title_only(item):
             continue
         heads = [h for h in (item.get("rejected_heads") or []) if h not in protected]
         if item.get("rejected_heads") and not heads:
@@ -397,7 +415,7 @@ def _forbidden_paths_block(o: dict, pruned_current: list[dict], exclude_heads: s
             "count": int(item.get("count") or 1),
             "rejected_heads": heads[-3:],
             **{k: item[k] for k in ("file", "area", "tried", "failed_because", "artifact_digests") if item.get(k)},
-            "rule": item.get("rule") or "NEVER repeat this dead-end path",
+            "rule": item.get("rule") or "Address the finding before reusing the change.",
         })
         if len(out) >= 6:
             break
@@ -437,11 +455,11 @@ def check_pruned_repeat(o: dict, patch_sig: str, touched_files: list[str], head:
         if not prior_sig or prior_sig != patch_sig or (head and r.get("head") == head):
             continue
         hyps = r.get("failed_hypotheses") or []
-        why = hyps[0].get("why") if hyps else (r.get("summary") or "이전 리뷰·게이트 거부")
+        why = (hyps[0].get("why") if hyps else _failed_branch(r)) or "이전 검사 거부"
         return (
             f"RRSI 가지치기 위반: 커밋 `{head[:12]}` 의 변경 지문(`{patch_sig}`)이 이미 거부된 시도 "
             f"`{str(r.get('head') or '')[:12]}` ({why})와 동일합니다. "
-            "폐기된 패치를 되풀이하지 말고 상류 원인이나 다른 구조로 전환하세요."
+            "통과한 동작은 보존하고 거부된 패치를 그대로 반복하지 마세요."
         )
     # Cross-cycle enforcement: also block persisted forbidden_paths from earlier scopes!
     for item in reversed(rrsi_state.get("forbidden_paths") or ()):
@@ -450,12 +468,9 @@ def check_pruned_repeat(o: dict, patch_sig: str, touched_files: list[str], head:
         sigs = item.get("patch_sigs") or ()
         heads = item.get("rejected_heads") or ()
         if patch_sig in sigs and (not head or head[:10] not in heads):
-            prior_head = heads[-1] if heads else "이전 시도"
-            why = item.get("failed_because") or item.get("tried") or "영구 가지치기된 막다른 길"
             return (
                 f"RRSI 가지치기 위반(교차 사이클 금지 경로): 커밋 `{head[:12]}` 의 변경 지문(`{patch_sig}`)이 "
-                f"이미 폐기된 금지 경로 `{prior_head}` ({why})와 동일합니다. "
-                "가서는 안 되는 길을 되풀이하지 말고 다른 구조로 해결하세요."
+                "이전에 거부된 패치와 동일합니다. 통과한 동작은 보존하고 패치를 그대로 반복하지 마세요."
             )
     return ""
 
@@ -470,8 +485,8 @@ def review_pruned_text(o: dict) -> str:
     if not forbidden:
         return ""
     return (
-        "\nForbidden/pruned dead-end paths (if HEAD merely repeats one of these rejected patterns "
-        "without resolving the structural cause, refuse immediately as P1 citing its id):\n```json\n"
+        "\nPrior failures. Refuse a directly confirmed repeat of an unresolved finding as P1 citing its ID. "
+        "An exact_patch entry only identifies a failed outcome. Enforce binding rulings and fixture pins.\n```json\n"
         + json.dumps(forbidden, ensure_ascii=False, separators=(",", ":"))
         + "\n```\n"
     )
@@ -648,6 +663,9 @@ def _improved(history):
 
 def _criteria(o, stage, history):
     # Tests and metric names come from the server, never from a proposed achievement score.
+    if stage == "build" and history and history[-1]["verdict"] == "rejected":
+        if (branch := _failed_branch(history[-1])).startswith("smoke."):
+            return [branch]
     failed = (o.get("review_prep") or {}).get("failed") or (o.get("last_gate_failure") or {}).get("failed_tests") or []
     if stage == "tests" and (repair := o.get("fake_fix")):
         failed = [anchor for item in repair.get("items", []) for anchor in item.get("breaks", [])] or failed
@@ -784,7 +802,7 @@ def plan(o, stage, base, cap):
 
 
 def _repair_request(o, decision):
-    text = ("Simplify or remove dead workarounds in `prune_set` before adding another special case.\n"
+    text = ("Inspect `prune_set` for repeated edits. Only remove dead workarounds established by evidence.\n"
             if decision.get("prune_set") else "")
     if decision["stage"] == "build" and (decision["round"] > 1 or o.get("fix") or o.get("last_gate_failure")):
         text += ("Optional `done-report[0]` fields — corrective (check fixed, why), predicted_affected [IDs]\n"
@@ -798,7 +816,7 @@ def _recent(prev):
     for r in prev[-4:]:
         entry = {"r": r.get("round"), "m": r.get("method"), "head": str(r.get("head") or "")[:10],
                  "v": r.get("verdict"), "s": r.get("seconds"), "tok": r.get("tokens")}
-        if r.get("summary"):
+        if r.get("summary") and (r.get("verdict") != "rejected" or r.get("failed_hypotheses")):
             entry["sum"] = r["summary"]
         if r.get("cost_bloated"):
             entry["cost_bloated"] = True
@@ -887,9 +905,8 @@ def context(o, decision, *, prompt=""):
     if decision.get("incumbent"):
         payload["incumbent"] = {
             "head": str(decision["incumbent"])[:12],
-            **({"level": decision["incumbent_level"]} if "incumbent_level" in decision else {}),
             **({"evidence": decision["incumbent_evidence"]} if decision.get("incumbent_evidence") else {}),
-            "action": "compare_and_discard_regressive_edits" if decision.get("incumbent_stalled") else "compare_against_verified",
+            "action": "compare_against_verified",
         }
     # Strictly non-overlapping memory blocks:
     # 1. `resolved_invariants`: settled contracts to preserve (compact 1-liners, zero bloat)
@@ -928,7 +945,7 @@ def context(o, decision, *, prompt=""):
     elif tier == "compact":
         policy_note = (
             "Compact guided mode: Step 1 — preserve every `resolved_invariants` contract; "
-            "Step 2 — NEVER repeat any pattern in `forbidden_paths`; "
+            "Step 2 — address the specific findings in `forbidden_paths`; "
             "Step 3 — focus strictly on the narrowed `targets` within `budget` and verify each fix cleanly. "
         )
     else:
@@ -938,9 +955,9 @@ def context(o, decision, *, prompt=""):
     return (
         "\n```rrsi-context\n" + block + "\n```\n"
         + policy_note
-        + "Preserve every `resolved_invariants` contract and NEVER repeat any `forbidden_paths` dead-end; "
-        "if `hotspots` is present, stop patching the same function and shift upstream or replace the mechanism cleanly; "
-        "do not invent unrelated refactors. " + integrity
+        + "Preserve `resolved_invariants` and never repeat an identical rejected patch. A failure alone "
+        "does not implicate a file or mechanism. Retain verified gains. "
+        "Use `hotspots` to investigate recurring findings. Avoid unrelated refactors. " + integrity
         + "Use focused reads, reuse known evidence for unchanged files, and never repeat verified calls.\n"
         + _repair_request(o, decision) + "\n"
     )
@@ -1105,7 +1122,7 @@ def complete(o, run, done, seconds):
         state = {**state, "selected": ""}
     summary = " ".join(str(getattr(run, "trial_summary", "") or "").split())[:100]
     failed_eval = getattr(run, "failed_cases", None) or (
-        [] if accepted else (o.get("review_prep") or {}).get("failed") or
+        [] if accepted or smoke.get("smoke_failure") else (o.get("review_prep") or {}).get("failed") or
         (o.get("last_gate_failure") or {}).get("failed_tests") or [])
     pinned_tests = bool(stage == "tests" and o.get("review_prep") and not decision.get("review_prep"))
     gate_hyps = ([{"area": stage, "why": ("Failed checks: " + ", ".join(str(x) for x in failed_eval[:4]))[:140]}]

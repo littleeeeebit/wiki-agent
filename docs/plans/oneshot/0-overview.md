@@ -361,3 +361,4 @@ split → frontend design → R2 → frontend build → R3 → pull request`, wi
 | 72 | [Decide repair progress with binary criteria](72-binary-criteria.md) | Give workers a host-owned tree of required outcomes and missing evidence | Implemented |
 | 73 | [Learn from partial repairs](73-partial-repairs.md) | Keep one proven reference and reuse complementary fixes without combining verdicts | Implemented |
 | 74 | [Use the same evidence before retry](74-retry-evidence.md) | Prevent a different failure or a shorter run from resetting a stalled repair | Implemented |
+| 75 | [Separate failed outcomes from useful edits](75-failure-evidence.md) | Show the failed requirement and withhold unsupported causal claims | Implemented |

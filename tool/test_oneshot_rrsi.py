@@ -642,6 +642,30 @@ def test_pruning_never_drops_an_improving_step():
     assert "h1" in pruned_heads and "h2" not in pruned_heads
 
 
+def test_smoke_failure_targets_the_observed_stage_without_banning_the_startup_repair():
+    title = "Repair the startup pipe"
+    old = {"tried": title, "failed_because": title, "file": "private/path.py", "area": "build",
+           "rejected_heads": ["old"], "patch_sigs": ["previous"]}
+    o = {"tests_head": "pins", "rrsi": {"forbidden_paths": [old]}}
+    o["inflight"] = {"experiment": search.plan(o, "build", "base", 4)}
+    run = SimpleNamespace(author_calls=[], halt=threading.Event(), trial_head="new", trial_summary=title,
+                          patch_sig="patch", touched_files=["private/path.py"], stop_detail="private output",
+                          startup=("new", "launch", True), smoke_failure={"stage": "finish", "cause": "private output"},
+                          smoke_observation=("new", "same", ("prepare", "finish"), ("prepare",), "finish"))
+    o.update(search.complete(o, run, {}, 1))
+    decision = search.plan(o, "build", "new", 4)
+    payload = _parse_rrsi_block(search.context(o, decision))
+    assert payload["targets"] == ["smoke.finish"] and "level" not in payload["incumbent"]
+    assert payload["criteria"]["required"]["startup"]["value"] == 1
+    assert payload["criteria"]["required"]["smoke"]["failed"] == ["finish"]
+    assert title not in str(payload) and "private" not in str(payload)
+    assert old in o["rrsi"]["forbidden_paths"]
+    assert search.check_pruned_repeat(o, "patch", [], "repeat")
+    old_guard = search.check_pruned_repeat(o, "previous", [], "repeat")
+    assert old_guard and title not in old_guard
+    assert not search.check_pruned_repeat(o, "fresh", ["private/path.py"], "other")
+
+
 def test_patch_fingerprint_blocks_exact_oscillation_in_real_git_repo(tmp_path):
     from oneshot_fixtures import git, write
 
