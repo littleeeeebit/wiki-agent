@@ -43,13 +43,9 @@ def _plain(text, fallback, limit):
 def _options(spec, value, decision):
     raw = decision.get("options")
     if not raw:
-        try:
-            instruction = stuck.word(spec, value)
-        except (KeyError, ValueError, TypeError):
-            instruction = value.get("reason", "")
         raw = [{"label": "현재 제안대로 수정 적용", "summary": "제안한 변경을 반영하고 다시 검사합니다.",
                 "tradeoff": "변경 내용에 따라 기존 사용 방식이나 결과가 달라질 수 있습니다.",
-                "action_scope": value.get("scope", "design"), "instruction": instruction},
+                "action_scope": value.get("scope", "design"), "instruction": stuck.proposal_instruction(spec, value)},
                {"label": "기존 기준 유지하고 다른 구현 방법 재시도", "summary": "승인한 기준을 그대로 지키며 다른 방법을 찾습니다.",
                 "tradeoff": "시간이 더 들고 같은 문제가 남을 수 있습니다.",
                 "action_scope": "keep_strict", "instruction": "승인한 모든 기준을 유지하고 다른 방법으로 구현하세요."}]
@@ -238,7 +234,7 @@ def decide(repo: str, body: ProposalDecision) -> dict:
         if ((o.get("stopped") or {}).get("reason") != "proposal_decision" or o.get("working")
                 or card.get("card_id") != body.card_id or card.get("escalation_ts") != body.ts):
             raise HTTPException(409, "화면의 선택 카드가 최신 상태가 아닙니다. 새로 고친 뒤 다시 선택해 주세요.")
-        scope, text, label = _choice(card, body)
+        scope, text, label = _choice(stuck.card_view(spec, card), body)
         value = card["technical_details"]["raw_proposal"]
         suffix, binding = _binding(spec, value) if scope == "timing" else ("", None)
         choice = {"card_id": body.card_id, "option_id": body.option_id, "label": label,

@@ -6,7 +6,7 @@ import time
 from unittest.mock import patch
 
 import pytest
-from fastapi import FastAPI
+from fastapi import FastAPI, HTTPException
 from fastapi.testclient import TestClient
 
 from main import oneshot, oneshot_build as build, oneshot_confirm as confirm, oneshot_proposal_card as cards
@@ -100,6 +100,34 @@ def test_proposal_decide_endpoint_validates_card_id_ts_and_routes_each_action_sc
     assert bool(word.get("fixtures_only")) == (scope == "fixtures")
     assert bool(word.get("binding")) == bind.called == (scope == "timing")
     assert note in word["text"]
+
+
+def test_stored_plan_card_rejects_stale_timing_and_dispatches_original_plan(world):
+    at("build", models=MODELS, tests_head="b" * 40)
+    record = entry()
+    value = record["answer"]["value"] = proposal(scope="plan")
+    options = record["answer"]["arbiter"]["options"]
+    options.insert(0, {**options[0], "action_scope": "timing", "instruction": "검사 시점을 바꾸세요."})
+    assert cards.hold(spec(), [record])
+    stored = o()["proposal_card"]
+    stale, *valid = stored["options"]
+    shown = stuck.proposal(spec())["card"]
+    assert shown["options"][:-1] == valid
+    plan = shown["options"][-1]
+    assert plan["action_scope"] == "plan" and plan["id"] not in {x["id"] for x in stored["options"]}
+    body = cards.ProposalDecision(card_id=shown["card_id"], ts=shown["escalation_ts"], option_id=stale["id"])
+    with pytest.raises(HTTPException) as error:
+        cards.decide("budget", body)
+    assert error.value.status_code == 400 and o()["proposal_card"] == stored
+    assert "owner_decision" not in spec()["escalations"][-1]
+    body.option_id = plan["id"]
+    with patch.object(tell, "start") as start:
+        cards.decide("budget", body)
+    start.assert_called_once()
+    word = o()["tell_pending"][-1]
+    assert word["plan_only"] and word["text"] == stuck.word(spec(), value)
+    assert not any(word.get(key) for key in ("contract", "fixtures_only", "binding"))
+    assert spec()["escalations"][-1]["owner_decision"]["option_id"] == plan["id"]
 
 
 def test_background_polish_respects_stop_and_charges_spend_idempotently(world):

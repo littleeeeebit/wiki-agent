@@ -1,0 +1,7 @@
+# Step 95 — Keep the proposed plan actionable on an owner card
+
+The author proposed a plan-only change to produce evidence before adjusting any test timing. The card instead offered a fixture change and an unusable timing action. The latter requires a binding that the plan does not contain. The owner cannot choose the actual plan through this card. A custom note would change scope to design.
+
+Use a single projection for display and decision, including already saved cards. On a plan proposal never offer a timing action without a structured binding. If the author's plan is absent in that case, expose the original plan using the existing fallback instruction and a distinct stable option ID. Make clear in plain Korean that this option prepares the measurement path first and leaves checks and approval timing unchanged. Keep other valid choices and any edited owner choice. Do not silently remap a stale submitted ID to a different action. Preserve card identity checks and the original record. Do not interpret prose, grant a timing approval, bypass preflight or write a decision without the owner. Use the existing plan-only route. No extra model or verification step, no special project IDs, no oververification or reward hacking.
+
+One focused offline case for a stored plan card with a missing binding, stale choice rejection and plan-only dispatch is sufficient. Keep the original valid timing and fixture routes.

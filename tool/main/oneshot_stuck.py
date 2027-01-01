@@ -181,13 +181,39 @@ def _held_proposal(spec, o):
     return last
 
 
+def proposal_instruction(spec, value):
+    try:
+        return word(spec, value)
+    except (KeyError, ValueError, TypeError):
+        return value.get("reason", "")
+
+
+def card_view(spec, card):
+    """Project saved choices without reassigning an option ID to a different owner action."""
+    if card.get("scope") != "plan":
+        return card
+    value = card["technical_details"]["raw_proposal"]
+    timing = value.get("timing")
+    if (isinstance(timing, dict) and set(timing) == {"test", "episode"}
+            and all(isinstance(v, str) and v.strip() for v in timing.values())):
+        return card
+    options = [opt for opt in card["options"] if opt["action_scope"] != "timing"]
+    if not any(opt["action_scope"] == "plan" for opt in options):
+        options.append({"id": "original_plan", "action_scope": "plan", "recommended": False,
+                        "instruction": proposal_instruction(spec, value),
+                        "label": "제안대로 실측 준비부터 하기",
+                        "summary": "결과를 직접 확인할 수 있도록 실측 방법을 먼저 마련합니다.",
+                        "tradeoff": "기존 검사 기준과 승인 시점은 그대로 유지합니다."})
+    return {**card, "options": options}
+
+
 def proposal(spec: dict) -> dict | None:
     """The last escalation's design change the server held for the owner, while the run is stopped on it at a stage
     that takes a design word (`oneshot_tell.OPEN`) and no word was said since."""
 
     o = spec["oneshot"]
     if card := o.get("proposal_card"):
-        return {"card": card, "ts": card["escalation_ts"], "scope": card["scope"],
+        return {"card": card_view(spec, card), "ts": card["escalation_ts"], "scope": card["scope"],
                 "blocks_resume": True, "text": "", "condition": ""}
     if not (last := _held_proposal(spec, o)):
         return None

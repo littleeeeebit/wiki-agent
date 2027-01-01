@@ -381,3 +381,4 @@ split → frontend design → R2 → frontend build → R3 → pull request`, wi
 | 92 | [Avoid blind resubmission after a host startup failure](92-host-prerequisites.md) | Distinguish unavailable resources from unnecessary startup dependencies | Implemented |
 | 93 | [Target the current startup blocker](93-startup-target.md) | Prioritize a failed launch check on the same head while retaining earlier measurement evidence | Implemented |
 | 94 | [Keep interrupted attempts from displacing repair evidence](94-measured-history.md) | Use four decided measurements after resuming a measured repair | Implemented |
+| 95 | [Keep the proposed plan actionable on an owner card](95-plan-card.md) | Show an executable plan when a timing choice lacks a binding | Implemented |
