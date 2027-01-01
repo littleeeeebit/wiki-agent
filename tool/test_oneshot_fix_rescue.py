@@ -1776,8 +1776,22 @@ def test_retire_only_one_inherited_model_without_moving_tests(sliced, monkeypatc
         current = oneshot_spec.spec_of(REPO)
         assert build.fix_turn(tree, Turn(), current, "build", "") is None
         assert build.pinned(tree, current["oneshot"]) == ""
+        write(tree, "docs/design/backend.md", "Owner revised the spending list\n")
+        revised = commit(tree, "Record the later design")
+        oneshot_spec.saved(REPO, oneshot={"design_head": revised, "stage": "tests"})
+        write(tree, "test_s2.py", "def test_a_month_lists_its_spendings(): assert False\n")
+        current, run = oneshot_spec.spec_of(REPO), Turn()
+        final = told(["test_s2.py"], command="pytest --junitxml={report}")
+        approved = (tree / name).read_bytes()
         write(tree, name, manifest("c" * 64))
         assert name in build.pinned(tree, current["oneshot"])
+        (tree / name).write_bytes(approved)
+        assert build.fix_turn(tree, run, current, "tests", final) is None
+        found = [("test_s2", "test_a_month_lists_its_spendings", "test_s2.py", "failure")]
+        monkeypatch.setattr(build, "junit", lambda *a, **kw: found)
+        assert build.tested(tree, run, current, final) == ""
+        assert active()["tests_head"] != tests and name in active()["contract"]
+        assert o()["told"][-1]["inherited_pin"]["design_head"] == design
     pins = oneshot_slice._pins([o()["slices"][0], {**active(), "merge": {"commit": "merged", "at": 2}}])
     assert [p["commit"] for p in pins if name in p["contract"]] == ["merged"]
 

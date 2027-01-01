@@ -31,15 +31,15 @@ def retirement(o):
     return None
 
 
-def exact_file(path, pin):
+def exact_file(path, pin, *, anchor="HEAD"):
     from .oneshot_chapter_engine import safe_file
     name = pin["path"]
     if not safe_file(path, name):
         return False
-    for args, expected in (
-        (["ls-tree", "-z", "HEAD"], f"{pin['mode']} blob {pin['after']}\t{name}\0"),
-        (["hash-object"], pin["after"]), (["status", "--porcelain"], ""),
-    ):
+    entry = f"{pin['mode']} blob {pin['after']}\t{name}\0"
+    checks = [(["ls-tree", "-z", ref], entry) for ref in dict.fromkeys((anchor, "HEAD"))]
+    checks.extend([(["hash-object"], pin["after"]), (["status", "--porcelain"], "")])
+    for args, expected in checks:
         done = specs.sh(["git", "--literal-pathspecs", *args, "--", name], path)
         if done.returncode or done.stdout.rstrip("\r\n") != expected:
             return False
@@ -48,10 +48,20 @@ def exact_file(path, pin):
 
 def retirement_problem(path, o, pin):
     s = oneshot_slice.current({"oneshot": o})
-    if (pin["base"] != s.get("slice_base") or pin["design_head"] != o.get("design_head")
-            or specs.sh(["git", "merge-base", "--is-ancestor", pin["candidate"], "HEAD"], path).returncode
-            or not exact_file(path, pin)):
-        return f"승인한 모델 제거의 기준 또는 파일이 달라졌습니다 — {MANIFEST}"
+    design = o.get("design_head") or ""
+    problem = f"승인한 모델 제거의 기준 또는 파일이 달라졌습니다 — {MANIFEST}"
+    if pin["base"] != s.get("slice_base") or not re.fullmatch(r"[0-9a-f]{40}(?:[0-9a-f]{24})?", design):
+        return problem
+    # The original design predates the removal. Only a later design must itself carry the approved file.
+    anchor = "HEAD" if design == pin["design_head"] else design
+    if anchor != "HEAD":
+        if (s not in (o.get("slices") or []) or s.get("revision") or s.get("resume_slice")
+                or design == pin["candidate"]
+                or specs.sh(["git", "merge-base", "--is-ancestor", design, "HEAD"], path).returncode):
+            return problem
+    if (specs.sh(["git", "merge-base", "--is-ancestor", pin["candidate"], anchor], path).returncode
+            or not exact_file(path, pin, anchor=anchor)):
+        return problem
     return ""
 
 

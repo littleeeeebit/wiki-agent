@@ -2679,6 +2679,9 @@ def tested(path: Path, run, spec: dict, final: str = "") -> str:
         runner = declared(path, final, shape(o), tools(o), allow_empty_contract=not planned(spec),
                           frozen=o.get("review_prep"))
     approved = getattr(run, "inherited_pin", "") or approved_inherited_pin(path, spec)
+    retirement = oneshot_pins.retirement(o)
+    if retirement and oneshot_pins.MANIFEST not in runner["contract"] + runner["config"]:
+        runner["contract"].append(oneshot_pins.MANIFEST)
     if approved:
         if approved in runner["config"]:
             raise ProtocolRefusal("승인된 테스트를 실행 설정으로 선언할 수 없습니다.")
@@ -2717,6 +2720,8 @@ def tested(path: Path, run, spec: dict, final: str = "") -> str:
         return "계획 테스트를 돌리는 동안 작업트리가 바뀌었다"
     if approved and approved_inherited_pin(path, oneshot_spec.spec_of(spec["repo"])) != approved:
         raise ProtocolRefusal("검사 중 이전 조각 테스트의 승인이 달라졌습니다.")
+    if retirement and (why := oneshot_pins.retirement_problem(path, o, retirement)):
+        raise ProtocolRefusal(why)
     adapter = path / ".wiki" / "adapter.toml"
     try:   # every table but `[slots]` is kept as written; one that is there but unreadable is never replaced
         old = adapter.read_bytes().decode("utf-8") if adapter.exists() else ""   # its line endings as they are
