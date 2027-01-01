@@ -177,6 +177,8 @@ def _align(base, row, passed):
 
 def _candidates(history, target):
     seen = set()
+    observed, candidates = {}, []
+    suites = {k: v for k, v in target.items() if k.startswith("tests.")}
     for row in history:
         if (row.get("verdict") not in ("accepted", "rejected") or not row.get("criteria")
                 or not row.get("head") or row.get("smoke_replay") or row.get("pinned_tests")
@@ -184,8 +186,16 @@ def _candidates(history, target):
             continue
         seen.add(row["head"])
         contract, passed = _evidence(row)
-        if _compatible(contract, target):
-            yield row, contract, passed
+        if not _compatible(contract, suites):
+            continue
+        # Keep the last observed comparison across turns that never reached that gate.
+        # A changed comparison starts a baseline, even if earlier rows lacked that gate.
+        if not _compatible(observed, contract):
+            candidates.clear()
+        observed.update((k, v) for k, v in contract.items() if k in ("startup", "smoke", "measure"))
+        candidates.append((row, contract, passed))
+    if _compatible(observed, target):
+        yield from candidates
 
 
 def reference(history, target):

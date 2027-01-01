@@ -88,6 +88,36 @@ def test_host_criteria_keep_startup_and_smoke_proof_across_repairs():
     assert not attempt("e", ("prepare", "render"), "export", contract="changed")["progress"]
 
 
+def test_changed_smoke_comparison_cannot_reclaim_a_suite_recovery():
+    o = {"tests_head": "pins"}
+    stages = ("load", "render")
+
+    def attempt(head, comparison=None, complete=False):
+        o["inflight"] = {"experiment": search.plan(o, "build", "base", 6)}
+        checks = search.junit_result([("suite", "case", "file", "passed" if comparison else "failure")], "full")
+        run = SimpleNamespace(author_calls=[], halt=threading.Event(), trial_head=head, checks=checks,
+                              passed=complete, stop_detail="" if complete else "rejected")
+        if comparison:
+            run.startup = (head, "launch", True)
+            run.smoke_observation = (head, comparison, stages, stages if complete else stages[:1],
+                                     "" if complete else "render")
+        if complete:
+            o["built_head"] = head
+        preview = search.retry_progress(o, run, head)
+        o.update(search.complete(o, run, {}, 1))
+        decision = search.plan(o, "build", head, 6)
+        payload = _parse_rrsi_block(search.context(o, decision))
+        assert payload["progress"] == o["rrsi"]["history"][-1]["progress"] == preview
+        return payload
+
+    assert not attempt("A")["progress"]
+    assert attempt("B", "X")["progress"]
+    assert attempt("early")["reference"]["head"] == "B"
+    changed = attempt("C", "Y")
+    assert not changed["progress"] and changed["reference"]["head"] == "C"
+    assert attempt("D", "Y", complete=True)["progress"]
+
+
 def test_metric_gain_cannot_replace_a_missing_or_lost_success():
     o = {}
     _measured(o, "first", "a", 4)
