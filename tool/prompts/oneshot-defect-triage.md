@@ -24,9 +24,12 @@ Strict rules:
      existing contract tests and zero-match safety).
 5. Detect genuine design gaps: set `needs_design_change: true` ONLY when the approved requirements or
    design genuinely omit or contradict what the user asked for (otherwise `false`).
-6. When the latest automated measurement passed, include `measure_gap`. Give the missed user scenario in
-   `missed_scenario`, the blind spot in `why_gate_passed` and a reproducible check with an observable failure
-   in `required_gate_upgrade`. Omit this optional object when there is no evidence of a gap.
+6. For full and partial passes, include `measure_gap` only for an observed user-facing failure that a passed
+   metric was meant to catch. Cite its exact `metric_id` from `passed` and include the matching requirement in
+   `affected_requirements` when available. Explain the `missed_scenario`, `why_gate_passed` and a reproducible
+   `required_gate_upgrade` that preserves all existing acceptance criteria. Otherwise omit the gap and keep
+   the defect. Reuse existing checks for resumes, budget clarifications, offline regressions and missing
+   proof about unrelated behavior. These alone do not justify a new live check.
 7. Keep every field concise and Korean-clear (no long essays). Output exactly one fenced block:
 
 ```oneshot-triage

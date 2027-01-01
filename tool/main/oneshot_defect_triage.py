@@ -76,7 +76,7 @@ def _clean_list(items, limit: int, max_len: int) -> list[str]:
     return out
 
 
-def brief_of(value: object) -> dict:
+def brief_of(value: object, *, passed: dict | None = None) -> dict:
     """Validate and normalize a fenced `oneshot-triage` JSON object."""
     if not isinstance(value, dict):
         raise ValueError("`oneshot-triage` 는 JSON 객체여야 합니다.")
@@ -121,10 +121,14 @@ def brief_of(value: object) -> dict:
         raise ValueError("`needs_design_change` 는 true 또는 false 여야 합니다.")
     design_reason = " ".join(str(value.get("design_change_reason") or "").split())[:600]
     gap = value.get("measure_gap")
-    keys = ("missed_scenario", "why_gate_passed", "required_gate_upgrade")
-    if "measure_gap" in value and (not isinstance(gap, dict) or not all(
-            isinstance(gap.get(k), str) and gap[k].strip() for k in keys)):
-        raise ValueError("measure_gap에 누락된 시나리오, 통과 원인, 게이트 보강 방법을 적으세요.")
+    keys = ("metric_id", "missed_scenario", "why_gate_passed", "required_gate_upgrade")
+    # An unsupported optional upgrade must not cause another triage turn or lose the defect.
+    if not isinstance(gap, dict) or not all(isinstance(gap.get(k), str) and gap[k].strip() for k in keys):
+        gap = None
+    else:
+        metric = (passed or {}).get(gap["metric_id"].strip())
+        if metric is None or (metric.get("requirements") and set(reqs).isdisjoint(metric["requirements"])):
+            gap = None
     return {
         "schema": SCHEMA_VERSION,
         "user_intent": intent,
@@ -151,12 +155,13 @@ def _latest_measure_summary(o: dict) -> dict:
         "head": str(last.get("head") or "")[:12],
         "status": last.get("status"),
         **{k: last[k] for k in ("timings", "violations") if last.get(k)},
-        "passed": [m.get("id") for m in metrics if m.get("ok") is True],
+        "passed": {m["id"]: {k: m[k] for k in ("what", "requirements", "calls") if m.get(k)}
+                   for m in metrics if m.get("ok") is True and m.get("id")},
         "failed": [m.get("id") for m in metrics if m.get("ok") is False],
     }
 
 
-def triage_text(spec: dict, defects: list[dict]) -> str:
+def triage_text(spec: dict, defects: list[dict], *, measure_sum=None) -> str:
     o = spec["oneshot"]
     reading = oneshot_slice.reading(spec)
     design, reqs, _ = oneshot_review._review_part(spec)
@@ -167,7 +172,8 @@ def triage_text(spec: dict, defects: list[dict]) -> str:
         for k in ("resolved_invariants", "forbidden_paths", "active_hotspots", "incumbent")
         if tel.get(k)
     }
-    measure_sum = _latest_measure_summary(reading)
+    if measure_sum is None:
+        measure_sum = _latest_measure_summary(reading)
     omm_ctx = ""
     try:
         omm_ctx = oneshot_omm_triage.pipeline_context(spec, max_bytes=6000)
@@ -183,14 +189,10 @@ def triage_text(spec: dict, defects: list[dict]) -> str:
         f"Environment:\n{environment(o)}\n"
         + (f"\nLatest automated measurement summary:\n```json\n{json.dumps(measure_sum, ensure_ascii=False)}\n```\n"
            if measure_sum else "")
-        + ("\nThe automated measurement passed before this report. Include `measure_gap`. Identify the missed "
-           "scenario, explain why the gate passed and specify a reproducible regression check.\n"
-           if raw_texts and measure_sum.get("status") == "passed"
-           else ("\nSome automated metrics passed before this report even though another episode failed. "
-                 "If the owner's defect affects behavior covered by those passed metrics (a greenhouse gate gap), "
-                 "include `measure_gap` identifying the missed scenario, why those metrics passed, and the "
-                 "reproducible gate upgrade required.\n"
-                 if raw_texts and measure_sum.get("passed") else ""))
+        + ("\nFor full and partial passes, omit `measure_gap` unless the owner observed a user-facing failure "
+           "within a passed metric's scope. Cite its exact ID from passed in `measure_gap.metric_id` and include "
+           "the matching affected requirement when provided. Reuse existing checks for resumes, budget "
+           "clarifications, offline regressions and requests for evidence about other behavior.\n")
         + (f"\nRRSI memory (disjoint resolved_invariants vs forbidden_paths):\n```json\n"
            f"{json.dumps(memory, ensure_ascii=False)}\n```\n" if memory else "")
         + omm_ctx
@@ -335,9 +337,10 @@ def run_triage(repo: str, followup: str = "measure") -> None:
         brief = None
         try:
             with ctx as seen:
+                summary = _latest_measure_summary(oneshot_slice.reading(spec))
                 brief = oneshot.turned(
-                    store, "triage", TRIAGE_PROMPT, triage_text(spec, defects),
-                    "oneshot-triage", brief_of, seen,
+                    store, "triage", TRIAGE_PROMPT, triage_text(spec, defects, measure_sum=summary),
+                    "oneshot-triage", lambda value: brief_of(value, passed=summary.get("passed")), seen,
                 )
         except Exception as exc:
             errorlog.record("defect-triage", exc, repo=repo)

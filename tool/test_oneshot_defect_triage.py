@@ -64,11 +64,10 @@ def test_missed_scenario_reaches_the_builder_once_even_after_an_owner_run(review
     assert "measure_gap" in prompt and '"status": "passed"' in prompt
     gap = {"missed_scenario": "follow-up timeout", "why_gate_passed": "single step",
            "required_gate_upgrade": "check elapsed seconds"}
-    brief = oneshot_defect_triage.brief_of({**VALID_BRIEF, "measure_gap": gap})
+    brief = {**VALID_BRIEF, "measure_gap": gap}  # Saved before metric references were required.
     text = oneshot_defect_triage.format_briefs([{"brief": brief}, {"brief": brief}])
     assert text.count("follow-up timeout") == 1 and ".wiki/measure.json" in text and "measure.command" in text
-    with pytest.raises(ValueError, match="measure_gap"):
-        oneshot_defect_triage.brief_of({**VALID_BRIEF, "measure_gap": {**gap, "why_gate_passed": ""}})
+    assert "measure_gap" not in oneshot_defect_triage.brief_of(brief)
 
 
 def test_everyday_defect_report_routes_through_readonly_spec_triage_before_build(reviewed):  # noqa: F811
@@ -214,7 +213,7 @@ def test_triage_promotes_needs_design_change_to_retell_automatically(reviewed): 
     assert o()["told"][0]["triage_promoted"] is True
 
 
-def test_triage_text_prompts_measure_gap_on_partial_pass():
+def test_only_a_passed_metric_covering_the_defect_can_ground_a_measurement_gap():
     spec = {
         "repo": "demo",
         "requirements": [{"id": "R1", "text": "추천 결과 반환"}],
@@ -227,14 +226,25 @@ def test_triage_text_prompts_measure_gap_on_partial_pass():
                 "mode": "auto",
                 "status": "failed",
                 "metrics": [
-                    {"id": "core_recommend", "ok": True},
+                    {"id": "core_recommend", "ok": True, "what": "추천 결과 반환", "requirements": ["R1"]},
                     {"id": "other_episode", "ok": False},
                 ],
             }],
         },
     }
     prompt = oneshot_defect_triage.triage_text(spec, [{"text": "후속 요청이 실패하고 너무 느려요"}])
-    assert "measure_gap" in prompt and "greenhouse gate gap" in prompt
+    assert "measure_gap.metric_id" in prompt and "추천 결과 반환" in prompt
+    passed = oneshot_defect_triage._latest_measure_summary(spec["oneshot"])["passed"]
+    gap = {"metric_id": "core_recommend", "missed_scenario": "follow-up request",
+           "why_gate_passed": "only initial results checked", "required_gate_upgrade": "check follow-up results"}
+    offline = {**VALID_BRIEF, "user_intent": "오프라인 회귀 검사 수정", "measure_gap": gap}
+    assert oneshot_defect_triage.brief_of(offline, passed=passed) == oneshot_defect_triage.brief_of(
+        {**VALID_BRIEF, "user_intent": offline["user_intent"]})
+    miss = {**VALID_BRIEF, "affected_requirements": ["R1"], "measure_gap": gap}
+    assert oneshot_defect_triage.brief_of(miss, passed=passed)["measure_gap"] == gap
+    for unsupported in ({"metric_id": "other_episode"}, {"why_gate_passed": ""}):
+        value = {**miss, "measure_gap": {**gap, **unsupported}}
+        assert "measure_gap" not in oneshot_defect_triage.brief_of(value, passed=passed)
 
 
 
