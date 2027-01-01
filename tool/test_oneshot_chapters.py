@@ -24,6 +24,32 @@ def pipeline(*keys):
                 metrics=[dict(id=k + "_ok") for k in keys])
 
 
+def test_live_snapshot_is_shared_and_closed_before_parsing(tmp_path, monkeypatch):
+    from common.file_lock import shared_reader
+    from main import oneshot_state as state
+
+    data = tmp_path / "data"
+    data.mkdir()
+    value = {"ready": False, "tasks": []}
+    (data / state.STATE).write_text(json.dumps(value), encoding="utf-8")
+    streams, parse = [], json.loads
+
+    def observe(*args, **kwargs):
+        assert kwargs["opener"] is shared_reader
+        streams.append(open(*args, **kwargs))
+        return streams[-1]
+
+    def after_close(*args, **kwargs):
+        assert streams[-1].closed
+        return parse(*args, **kwargs)
+
+    monkeypatch.setattr(state, "open", observe, raising=False)
+    monkeypatch.setattr(json, "loads", after_close)
+    assert state.read(data) == (value, "")
+    assert engine.document(tmp_path, "data/" + state.STATE) == value
+    assert len(streams) == 2
+
+
 def test_checked_and_cycle_path(plan_only):  # noqa: F811
     path, plan, spec = plan_only
     assert measure.checked(plan, spec, path)["chapters"]

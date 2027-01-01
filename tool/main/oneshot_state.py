@@ -37,12 +37,20 @@ BUSY_CPU, BUSY_IO = 0.05, 1024 * 1024   # a share of one core, and bytes read or
 REDONE_BYTES, REDONE_ENTRIES = 100 * 1024 * 1024, 1000   # a set-up folder's start: logs and state, never an install
 
 
+def snapshot_text(path: Path, limit: int | None = None) -> str:
+    """Release the live snapshot before decoding or parsing it."""
+    with open(path, "rb", opener=shared_reader) as stream:
+        raw = stream.read(limit + 1 if limit is not None else -1)
+    if limit is not None and len(raw) > limit:
+        raise ValueError("State snapshot exceeds size limit")
+    return raw.decode("utf-8")
+
+
 def read(data: Path) -> tuple[dict | None, str]:
     """The state file as the schema says, or why not, in the owner's words."""
 
     try:
-        with open(data / STATE, encoding="utf-8", opener=shared_reader) as stream:
-            value = json.load(stream)
+        value = json.loads(snapshot_text(data / STATE))
     except FileNotFoundError:
         return None, f"PC 프로그램이 `{{data}}/{STATE}` 를 쓰지 않았다 — 하고 있는 작업과 준비 상태를 그 파일에 적는다"
     except (OSError, ValueError) as exc:

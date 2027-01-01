@@ -17,6 +17,7 @@ from pathlib import Path, PureWindowsPath
 from fastapi import HTTPException
 
 from common import masked, swap
+from . import oneshot_state
 from .oneshot_slice import current_defects
 from .oneshot_evidence_files import MAX_CLIP, MAX_CLIPS, plain, staged, strict, written
 
@@ -243,7 +244,10 @@ def safe_file(base, path):
 def document(base, path):
     try:
         if (file := safe_file(base, path)) and file.stat().st_size <= 2**20:
-            value = strict(file.read_text(encoding="utf-8"))
+            if path in (oneshot_state.STATE, "data/" + oneshot_state.STATE):
+                value = strict(oneshot_state.snapshot_text(file, limit=2**20))
+            else:
+                value = strict(file.read_text(encoding="utf-8"))
             if isinstance(value, dict):
                 return value
     except (OSError, ValueError, RecursionError):
