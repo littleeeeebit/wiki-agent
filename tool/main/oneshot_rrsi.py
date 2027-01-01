@@ -922,8 +922,12 @@ def context(o, decision, *, prompt=""):
             o.get("review_prep") and (o["review_prep"].get("failed") or o.get("defects_pending"))):
         return ("\nResolve only the reported blocker. For source findings, inspect the cited code and "
                 "commit a focused fix for confirmed defects. Preserve real checks and frozen assertions. "
-                "For report or server errors, preserve the candidate and correct only the report or retry "
-                "the failed step. Do not repeat completed work.\n\n")
+                "For report errors, correct only the report. Resubmission repeats the full gate. "
+                "Use existing host evidence to check whether startup needs the resource. If one feature "
+                "unnecessarily blocks another, fix initialization at the shared production boundary within scope. "
+                "Preserve required behavior, explicit failures for unavailable features, startup, safety and "
+                "measurement criteria. Only for a genuine external dependency, use the existing escalation route "
+                "and require evidence the prerequisite changed before resubmitting. Do not repeat completed work.\n\n")
     guide = TEST_METHODS[decision["method"]] if decision["stage"] == "tests" else METHODS[decision["method"]]
     integrity = ("Never weaken contract assertions, delete existing checks, or accept UNKNOWN/error fallbacks "
                  "on happy paths to make a test pass. ") if decision["stage"] == "tests" else ""

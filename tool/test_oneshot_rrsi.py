@@ -331,7 +331,10 @@ def test_rejected_report_on_an_unchanged_candidate_does_not_spend_search_budget(
     o = {"built_head": "candidate"}
     first = trial(o, "candidate", ok=False)
     after = search.plan(o, "build", "candidate", 3)
-    assert first == after and "only the reported blocker" in search.context(o, after)
+    prompt = search.context(o, after)
+    assert first == after and "only the reported blocker" in prompt
+    assert "correct only the report" in prompt and "Resubmission repeats the full gate" in prompt
+    assert "shared production boundary" in prompt and "evidence the prerequisite changed" in prompt
     assert o["rrsi"]["history"][-1]["tokens"] == 102
     o.update(fix="review", reviews=[{"verdict": "refuse", "findings": [
         {"area": "storage", "severity": "P1", "breaks": ["R9"]}]}])
