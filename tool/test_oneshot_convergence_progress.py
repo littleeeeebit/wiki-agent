@@ -215,6 +215,39 @@ def _exhausted(**extra):
             "convergence_milestones": ["gate_passed"], "models": MODELS, **extra}
 
 
+def test_interrupted_measure_repair_keeps_only_its_own_investigation(world, monkeypatch):  # noqa: F811
+    base = build.head(world)
+    finding = {"ts": 1, "state": "done", "rounds": [{"word": "inspect export private-value"}],
+               "auto": {"kind": "measure", "stage": "build", "why": "incorrect total"}}
+    at("measure", working="research", auto_research=finding, built_head=base, models=MODELS,
+       measures=[{"head": base, "n": 1, "status": "failed"}])
+    monkeypatch.setattr(build, "resume_mask", lambda _: {"private-value": "[N1]"})
+    monkeypatch.setattr(measure, "fixing", lambda _: "repair")
+    monkeypatch.setattr(build, "sendable", Mock(return_value=True))
+    monkeypatch.setattr(build.work, "session", Mock(return_value=SimpleNamespace(id="test", parent_id=None, repo=str(world))))
+    monkeypatch.setattr(build, "_turn_guard", Mock())
+    monkeypatch.setattr(build.provision, "prepare_worktree", Mock())
+    monkeypatch.setattr(build.provision, "requested", Mock())
+    monkeypatch.setattr(oneshot, "heartbeat", Mock())
+    begin = Mock()
+    monkeypatch.setattr(build, "_begin_turn", begin)
+    escalate.resumed("budget")
+    _, store, _, _, initial, _, turn, release = begin.call_args.args
+    try:
+        turn.halt.set()
+        store.put(inflight=None, working=None, **build.rrsi.complete(store.get(), turn, {}, 1))
+    finally:
+        release()
+        turn.unsent()
+    send = Mock()
+    monkeypatch.setattr(build, "send", send)
+    build.resume("budget", automatic=True)
+    assert initial.count("inspect export [N1]") == send.call_args.args[2].count("inspect export [N1]") == 1
+    store.put(told=[{"text": "different request", "ts": 2}])
+    build.resume("budget", handoff={"reason": "restart"})
+    assert "inspect export" not in send.call_args.args[2]
+
+
 @pytest.mark.usefixtures("world")
 def test_convergence_exhaustion_hands_off_to_tier1_research_instead_of_parking_on_owner(monkeypatch):
     at("build", **_exhausted(working="build", attempts=1, last_gate_failure={"matched": "bad export"},

@@ -373,3 +373,4 @@ split → frontend design → R2 → frontend build → R3 → pull request`, wi
 | 84 | [Separate failed outcomes from evidence about a method](84-evidence-for-regression.md) | Distinguish repeated misses from proven losses and keep exact patch guards | Implemented |
 | 85 | [Show the diff critic what actually failed](85-critic-repair-context.md) | Ground scope checks in the measured repair base and reserve rebuttals for review | Implemented |
 | 86 | [Keep a complementary repair across an expanded test suite](86-complementary-case-alignment.md) | Show the gained and conflicting obligations using the reference test identities | Implemented |
+| 87 | [Preserve the investigation on an interrupted repair](87-research-resume.md) | Restore a saved finding on resumption of the same measurement repair | Implemented |

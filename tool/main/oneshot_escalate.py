@@ -160,6 +160,18 @@ def _resolve_auto_research(repo: str, lane: str | None) -> tuple[dict, str]:
     return r, resolved
 
 
+def investigation(r, hide):
+    why = progress.safe_text(r["auto"]["why"], hide)
+    finding = progress.safe_text(r["rounds"][-1]["word"], hide)
+    return (f"The server repeatedly refused this repair:\n\n{why}\n\n"
+            f"Investigation finding (a lead, not a verified cause or permission to relax requirements):\n\n{finding}\n\n")
+
+
+def investigation_key(o, r):
+    last = (o.get("measures") or [{}])[-1]
+    return [r.get("ts"), o.get("built_head"), last.get("n"), last.get("status")]
+
+
 def resumed(repo: str, *, lane: str | None = None) -> None:
     """When an `auto` deep search ends: the build sent on with its answer, or, if it did not finish, the owner's
     stop with why."""
@@ -180,9 +192,6 @@ def resumed(repo: str, *, lane: str | None = None) -> None:
             if auto["kind"] == "safety_filter":
                 target_stage, prompt = _resume_safety(repo, current, r, auto, oneshot_build)
             else:
-                said = (f"The server's checks refused this run several times for the same reason:\n\n{auto['why']}\n\nA deep "
-                        f"search looked for the cause outside what was tried. Its answer:\n\n{r['rounds'][-1]['word']}\n\nUse it: "
-                        "find the cause, fix it, and finish the turn again.\n\n")
                 fields = {"fix": "measure", "measure_fails": 0} if auto["kind"] == "measure" else {}
                 target_stage = "build" if auto["kind"] == "measure" else auto["stage"]
                 spec = oneshot_spec.saved(repo, oneshot={**fields, **progress.clear_progress(), "attempts": 0,
@@ -190,6 +199,9 @@ def resumed(repo: str, *, lane: str | None = None) -> None:
                 body = (oneshot_measure.fixing(spec) or oneshot_build.build_text(spec)) if auto["kind"] == "measure" else (
                     (oneshot_build.build_text(spec) if target_stage == "build" else "")
                     + oneshot_owner_data.resources_text(spec))
-                prompt = said + body
+                prompt = investigation(r, oneshot_build.resume_mask(spec)) + body
         # Research resets the attempt count, but the next turn still retries a refusal.
-        oneshot_build.send(repo, target_stage, oneshot_answers.composed(prompt, None))
+        text = oneshot_answers.composed(prompt, None)
+        if auto["kind"] == "measure" and r.get("ts"):
+            text.investigation = investigation_key(spec["oneshot"], r)
+        oneshot_build.send(repo, target_stage, text)

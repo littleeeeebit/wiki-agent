@@ -672,6 +672,7 @@ def send(repo: str, stage: str, text: str, held=None, *, verify_head: str = "") 
         return
 
     clear_guard = None
+    investigation = getattr(text, "investigation", None)
 
     def release() -> None:   # the grant and the closing block go before the tree does: the next turn there,
         try:   # a person's included, never finds them set (`work.run_turn` lets go first)
@@ -707,6 +708,8 @@ def send(repo: str, stage: str, text: str, held=None, *, verify_head: str = "") 
         # Toolchain setup can run before there is a test contract or a candidate to search.
         setup = stage == "tests" and not any(o.get(k) for k in ("design", "design_head", "tests_head", "rrsi", "review_prep", "fake_fix"))
         turn.experiment = {} if verify_head or setup else rrsi.plan(o, stage, base, MAX_ATTEMPTS)
+        if investigation and turn.experiment:
+            turn.experiment["investigation"] = investigation
         lead = oneshot_switch.lead(store, "build")   # read while the stop it names is still saved (plan 21a)
         with oneshot._lock:   # one step against `unstuck`, which reads and clears an ended turn's marks under it
             store.put(answering={**(store.get().get("answering") or {}), "build": {"model": cfg["model"], "effort": cfg["effort"]}},
@@ -1341,6 +1344,27 @@ def _resume_fields(o, prior_gate_failure):
     return clear
 
 
+def _resume_investigation(spec, stage, text):
+    from . import oneshot_answers
+
+    o = spec["oneshot"]
+    research = o.get("auto_research") or {}
+    history = (o.get("rrsi") or {}).get("history") or []
+    last = history[-1] if history else {}
+    if (stage != "build" or o.get("stage") != "measure" or o.get("fix") != "measure"
+            or not last.get("investigation") or last["investigation"] != oneshot_escalate.investigation_key(o, research)
+            or last.get("verdict") != "interrupted" or last.get("stage") != stage
+            or last.get("scope") != rrsi.scope(o, stage) or o.get("tell_pending") or o.get("owner_note")
+            or last.get("round") != 1 + sum(1 for r in history if r.get("scope") == last["scope"] and r.get("evaluation"))
+            or research.get("state") != "done" or not research.get("rounds")
+            or (research.get("auto") or {}).get("kind") != "measure"
+            or not last.get("base") or last["base"] != head(Path(spec["worktree"]))):
+        return text
+    prompt = oneshot_answers.composed(oneshot_escalate.investigation(research, resume_mask(spec)) + text, None)
+    prompt.investigation = last["investigation"]
+    return prompt
+
+
 def resume(repo: str, *, maintenance: str = "", automatic: bool = False, handoff=None) -> None:
     if stopped_for_kind(repo):
         return
@@ -1376,7 +1400,9 @@ def resume(repo: str, *, maintenance: str = "", automatic: bool = False, handoff
     if automatic:
         text = ("The server restarted. Continue from the current worktree and previous results. Check "
                 "partial edits and external effects before acting. Never repeat a completed effect.\n\n" + text)
-    elif not maintenance:
+    if not maintenance:
+        text = _resume_investigation(spec, stage, text)
+    if not automatic and not maintenance:
         text = _continued(spec, stage, handoff, text, prior_gate_failure)
     send(repo, stage, text)
 
