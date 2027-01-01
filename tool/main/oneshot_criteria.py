@@ -259,6 +259,18 @@ def best(history):
     return row if proven else None
 
 
+def observed_loss(base, row):
+    """Only an explicitly failed child can contradict a proven test or metric."""
+    before, protected = _evidence(base)
+    after, _ = _evidence(row)
+    if not _compatible(before, after):
+        return False
+    failed = {(name, key) for name, node in (row.get("criteria") or {}).get("required", {}).items()
+              for key in node.get("failed", ())}
+    aligned, _, _ = _align(base, row, failed)
+    return bool(protected & aligned)
+
+
 def _remedy(group, ids):
     if len(ids) > 16:
         by_group = {}

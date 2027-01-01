@@ -133,13 +133,29 @@ def _metric_reason(failed):
     return ("Failed metrics: " + ", ".join(failed[:4]))[:140] if failed else "Measurement incomplete"
 
 
+def _outcome_only(row):
+    return (row.get("evaluation") or {}).get("evidence") in ("build", "measure", "build-front")
+
+
+def _outcome_guidance(entry, row):
+    """A failed obligation rules out the identical patch, not its implementation technique."""
+    if not _outcome_only(row) or entry.get("reason") in (
+            "superseded_by_arbiter", "superseded_fixture_pin", "metric_regression"):
+        return entry
+    entry = {**entry, "rule": "Repair the failed check. Avoid only the identical rejected patch."}
+    entry.pop("tried", None)
+    if row["evaluation"]["evidence"] == "measure":
+        entry["failed_because"] = _metric_reason(_failures(row))
+    return entry
+
+
 def _failure_memory(history, best, rulings=None):
     start = 0
+    best_index = next((i for i, row in enumerate(history) if row is best), -1)
+    state = {"history": history}
+    reference = _with_cases(state, best) if best_index >= 0 else None
     if best is not None and best.get("verdict") == "accepted" and (best.get("progress") or not best.get("criteria")):
-        for i, item in enumerate(history):
-            if item is best:
-                start = i + 1
-                break
+        start = best_index + 1
     arbiter_areas = {a for a, r in (rulings or {}).items() if isinstance(r, dict) and r.get("by") == "arbiter"}
     file_counts = {}
     grouped = {}
@@ -156,7 +172,11 @@ def _failure_memory(history, best, rulings=None):
         if _improved(history[:idx + 1]):
             continue
         post_best_rejects += 1
-        hyps = r.get("failed_hypotheses") or []
+        if not (hyps := r.get("failed_hypotheses")):
+            continue
+        evidence = (r.get("evaluation") or {}).get("evidence")
+        regression = reference is not None and idx > best_index and (
+            evidence == "review" or criteria.observed_loss(reference, _with_cases(state, r)))
         files_in_trial = set()
         patch_sig = ((r.get("audit") or {}).get("patch_sig") or r.get("patch_sig") or "")
         head = str(r.get("head") or "")[:10]
@@ -165,18 +185,18 @@ def _failure_memory(history, best, rulings=None):
             f = h.get("file", "")
             area = h.get("area", "")
             why = h.get("why", "")
-            if area == "measure" and why.startswith("Failed metrics:"):
+            if evidence == "measure":
                 why = _metric_reason(_failures(r))
             if f:
                 files_in_trial.add(f)
-            sig = (f, area, why[:60])
-            if not any(sig):
+            if not (f or area or why):
                 continue
+            sig = (f, area, why[:60], evidence, regression)
             entry = grouped.get(sig)
             if entry is None:
                 entry = {
                     "file": f, "area": area, "tried": tried, "failed_because": why,
-                    "count": 0, "rejected_heads": [], "patch_sigs": [],
+                    "count": 0, "rejected_heads": [], "patch_sigs": [], "row": r,
                 }
                 grouped[sig] = entry
                 order.append(sig)
@@ -198,15 +218,16 @@ def _failure_memory(history, best, rulings=None):
     pruned = []
     for sig in order[-4:]:
         entry = grouped[sig]
+        regression = sig[-1]
         if entry["area"] in arbiter_areas:
             reason = "superseded_by_arbiter"
-        elif best is not None:
+        elif regression:
             reason = "regression_vs_incumbent"
         elif entry["count"] >= 2 or (entry["file"] and entry["file"] in hotspot_files):
             reason = "repeated_failure"
         else:
             reason = "no_progress"
-        pruned.append({
+        pruned.append(_outcome_guidance({
             "id": f"P{len(pruned) + 1}",
             "reason": reason,
             "count": entry["count"],
@@ -217,7 +238,7 @@ def _failure_memory(history, best, rulings=None):
             **({"tried": entry["tried"]} if entry["tried"] else {}),
             **({"failed_because": entry["failed_because"]} if entry["failed_because"] else {}),
             "rule": "DO NOT repeat this patch pattern",
-        })
+        }, entry["row"]))
     return hotspots, pruned, post_best_rejects
 
 
@@ -423,12 +444,10 @@ def _forbidden_paths_block(o: dict, pruned_current: list[dict], exclude_heads: s
         heads = [h for h in (item.get("rejected_heads") or []) if h not in protected]
         if item.get("rejected_heads") and not heads:
             continue
-        # Retain the patch guard but prefer the host tree to an old failure label.
-        if item.get("area") == "measure" and item.get("failed_because", "").startswith("Failed metrics:"):
-            for row in reversed((o.get("rrsi") or {}).get("history") or []):
-                if str(row.get("head") or "")[:10] in heads and (row.get("evaluation") or {}).get("evidence") == "measure":
-                    item = {**item, "failed_because": _metric_reason(_failures(row))}
-                    break
+        for row in reversed((o.get("rrsi") or {}).get("history") or []):
+            if str(row.get("head") or "")[:10] in heads:
+                item = _outcome_guidance(item, row)
+                break
         sig = (str(item.get("file") or ""), str(item.get("area") or ""), str(item.get("failed_because") or "")[:60])
         if sig in seen or not any(sig):
             continue
@@ -872,7 +891,7 @@ def _recent(prev):
     for r in prev[-4:]:
         entry = {"r": r.get("round"), "m": r.get("method"), "head": str(r.get("head") or "")[:10],
                  "v": r.get("verdict"), "s": r.get("seconds"), "tok": r.get("tokens")}
-        if r.get("summary") and (r.get("verdict") != "rejected" or r.get("failed_hypotheses")):
+        if r.get("summary") and (r.get("verdict") != "rejected" or r.get("failed_hypotheses") and not _outcome_only(r)):
             entry["sum"] = r["summary"]
         if r.get("cost_bloated"):
             entry["cost_bloated"] = True

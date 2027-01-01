@@ -766,6 +766,34 @@ def test_measure_strict_subset_improvement_keeps_method_without_stall_shift():
     assert regressed["explore"] is True
 
 
+def test_outcome_memory_distinguishes_a_repeated_miss_from_a_proven_loss():
+    o = {"tests_head": "pins"}
+    o["inflight"] = {"experiment": search.plan(o, "build", "base", 5)}
+    run = SimpleNamespace(author_calls=[], halt=threading.Event(), trial_head="early", patch_sig="timer",
+                          trial_summary="Adjust timer", failed_cases=["unrelated_check"], stop_detail="rejected")
+    o.update(search.complete(o, run, {}, 1))
+    for head in ("reference", "equal", "repeat", "lost"):
+        trial(o, head)
+        record = {"head": head, "status": "failed", "mode": "auto", "criteria_contract": "same",
+                  "metrics": [{"id": "load", "ok": head != "lost"}, {"id": "latency", "ok": False}]}
+        o.setdefault("measures", []).append(record)
+        o.update(search.update({"oneshot": o}, {"measures": o["measures"]}))
+
+    decision = search.plan(o, "build", "lost", 5)
+    assert decision["incumbent"] == "reference" and decision["incumbent_stalled"]
+    current = _parse_rrsi_block(search.context(o, decision))["forbidden_paths"]
+    by_head = {h: p for p in current for h in p["rejected_heads"]}
+    assert by_head["early"]["reason"] == "no_progress" and "unrelated_check" in by_head["early"]["failed_because"]
+    assert by_head["equal"]["reason"] == "repeated_failure" and by_head["repeat"]["count"] == 2
+    assert by_head["lost"]["reason"] == "regression_vs_incumbent" and "load" in by_head["lost"]["failed_because"]
+    o["told"] = [{"ts": 1, "text": "New repair", "defect": True}]
+    persisted = _parse_rrsi_block(search.context(o, search.plan(o, "build", "lost", 5)))["forbidden_paths"]
+    assert "unrelated_check" in str(persisted) and "Adjust timer" not in str(current + persisted)
+    assert all("identical" in entry["rule"] for entry in current + persisted)
+    assert search.check_pruned_repeat(o, "timer", [], "another")
+    assert o["rrsi"]["history"][0]["summary"] == "Adjust timer"
+
+
 def test_rrsi_scope_survives_diagnosis_annotation_and_records_hypothesis_memory_and_hotspots():
     told = {"ts": 100, "text": "Fix chaekbada", "defect": True}
     o = {"tests_head": "pins", "told": [dict(told)]}
