@@ -257,9 +257,8 @@ def runtime_env(spec: dict, path: Path | None = None, role: str | None = None) -
         tree = Path(spec["worktree"])
         local = [tree / ".venv" / ("Scripts" if os.name == "nt" else "bin"), tree / "node_modules/.bin"]
         search = os.pathsep.join([*(str(p) for p in local if p.is_dir()), search])
-    for nid, (n, _) in owed(runtime_design(spec)).items():
-        if n["kind"] != "tool":
-            continue
+    tools, _ = oneshot_runtime.tool_needs(o, runtime_design(spec))
+    for nid, n in tools.items():
         previous = (o.get("given") or {}).get(nid) or {}
         paths = []
         if previous.get("path") and held(spec["repo"], n, previous):

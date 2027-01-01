@@ -95,6 +95,40 @@ def test_concurrent_requests_install_only_the_active_environment(world, packages
     assert (world / NODE / MARKER).exists()
 
 
+def test_assigned_test_inherits_only_merged_dependency_tools(tmp_path, monkeypatch):
+    design = dict(modules=[dict(id="M1", calls=["X1"]), dict(id="M2"), dict(id="M3"),
+                           dict(id="M4", calls=["X4"]), dict(id="M5", calls=["X5"])],
+                  tests=[dict(id="T1", depends_on=["M1", "M3", "M5"])],
+                  outside=[dict(id="X1", needs=[dict(id="N1", kind="tool", what="runtime"),
+                                                dict(id="N2", kind="secret", env="TOKEN")]),
+                           dict(id="X4", needs=[dict(id="N4", kind="tool", what="unrelated")]),
+                           dict(id="X5", needs=[dict(id="N5", kind="tool", what="future")])])
+    current = dict(design=design, active_slice="S3", slices=[
+        dict(id="S1", modules=["M1", "M4"], status="merged"),
+        dict(id="S2", modules=["M2"], status="merged", depends_on=["S1"]),
+        dict(id="S3", modules=["M3"], tests=["T1"], depends_on=["S2", "S5"]),
+        dict(id="S5", modules=["M5"], status="queued")])
+    rows = [dict(need="N1", tests=["T0", "T1"], environment=PYTHON),
+            dict(need="N1", tests=["T1"], model={"file": "cached.bin"}),
+            dict(need="N1", tests=["T0"], environment=NODE),
+            *(dict(need=n, tests=["T1"], environment=NODE) for n in ("N2", "N4", "N5"))]
+    write(tmp_path, "setup-manifest.json", json.dumps(dict(oneshot=rows)))
+    (tmp_path / PYTHON).mkdir(parents=True)
+    write(tmp_path, "cached.bin", "cached")
+
+    def cached(item, fetch):
+        assert not fetch
+        return tmp_path / item["file"]
+
+    monkeypatch.setattr(runtime, "model_file", cached)
+    assert runtime.selected(tmp_path, current) == (rows[:2], True)
+    run_spec = dict(oneshot=current, worktree=str(tmp_path))
+    env = build.oneshot_needs.runtime_env(run_spec)
+    assert set(json.loads(env["ONESHOT_RUNTIME_TOOLS"])) == {"N1"}
+    assert json.loads(env["ONESHOT_RUNTIME_PATHS"]) == {"N1": [str(tmp_path / PYTHON), str(tmp_path / "cached.bin")]}
+    assert not oneshot_slice.part(run_spec)[0].get("outside")
+
+
 def test_existing_npm_install_without_our_marker_is_preserved(world, packages):  # noqa: F811
     project(world)
     entry = {"node_modules/example": {"version": "1.0.0"}}

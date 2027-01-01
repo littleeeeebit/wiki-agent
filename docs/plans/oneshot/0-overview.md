@@ -350,3 +350,4 @@ split → frontend design → R2 → frontend build → R3 → pull request`, wi
 | 61 | [Carry binding decisions into the spec handoff](61-rulings-at-handoff.md) | Give the author the active ruling alongside preflight evidence | Implemented |
 | 62 | [Preserve an approved dependency pin across successive tests](62-retirement-lineage.md) | Keep the validated contract after a runner omits its inherited manifest | Implemented |
 | 63 | [Register additional tests on inherited runtime dependencies](63-inherited-runtime-consumers.md) | Admit only assigned consumers and pin the unchanged dependency definitions | Implemented |
+| 64 | [Supply inherited tools required by assigned tests](64-assigned-test-tools.md) | Reuse tool dependencies without expanding service or secret access | Implemented |
