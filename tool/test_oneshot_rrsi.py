@@ -159,6 +159,35 @@ def test_partial_repairs_keep_one_reference_and_offer_only_relevant_donors():
     assert not o["rrsi"].get("selected")
 
 
+def test_first_failed_measurement_keeps_suite_recovery_and_protects_its_violation_set():
+    o = {}
+    ids = ["read", "parse", "render", "latency"]
+
+    def suite(last):
+        return search.junit_result([("suite", "one", "test", "passed"), ("suite", "two", "test", last)], "full")
+
+    trial(o, "A", False, checks=suite("failure"))
+    for head, scenario in (("B", "load"), ("C", "render")):
+        trial(o, head, checks=suite("passed"))
+        record = {"head": head, "status": "failed", "code": 1, "mode": "auto",
+                  "criteria_contract": "same", "criteria_ids": ids,
+                  "metrics": [{"id": key, "ok": key != "latency" or head == "C"} for key in ids],
+                  "violations": [{"kind": "latency", "scenario": scenario}]}
+        o.setdefault("measures", []).append(record)
+        o.update(search.update({"oneshot": o}, {"measures": o["measures"]}))
+        item = o["rrsi"]["history"][-1]
+        decision = search.plan(o, "build", head, 4)
+        payload = _parse_rrsi_block(search.context(o, decision))
+        assert item["verdict"] == "rejected" and item["violation_ids"] and not payload["criteria"]["value"]
+        assert search.measured_score(record) is None
+        assert payload["progress"] == (head == "B")
+        assert decision["incumbent"] == payload["reference"]["head"] == "B"
+        assert not decision.get("incumbent_stalled")
+        if head == "B":
+            assert payload["criteria"]["required"]["measure"]["failed"] == ["latency"]
+            assert "measure.render" in payload["reference"]["preserve"]
+
+
 def test_metric_gain_with_a_swapped_violation_keeps_both_references():
     o = {}
     for head, scenario in (("first", "load"), ("mixed", "render")):

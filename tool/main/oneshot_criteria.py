@@ -78,6 +78,12 @@ def violation_ids(record):
 
 
 def _preserves(candidate, best):
+    # Trial trees may stop before measurement. Standalone measured scores always reached it.
+    if best.get("criteria"):
+        if "measure" not in best["criteria"]["required"]:
+            return True
+        if "measure" not in candidate["criteria"]["required"]:
+            return False
     return set(candidate.get("violation_ids", ())) <= set(best.get("violation_ids", ()))
 
 
