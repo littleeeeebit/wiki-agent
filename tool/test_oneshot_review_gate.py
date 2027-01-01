@@ -57,6 +57,30 @@ def _private_gate_case(tmp_path, monkeypatch):
     return case, plan, producer
 
 
+def test_private_gate_handoff_distinguishes_invalid_plan_from_missing_input(gate_slice, tmp_path, monkeypatch):
+    tree, _, _ = gate_slice
+    case, plan, _ = _private_gate_case(tmp_path, monkeypatch)
+    turn = Turn()
+    turn.chat.hide = {"private-token": "[N1]"}
+    turn.stage, turn.verify_head, turn.repo, turn.experiment = "build", "", "budget", {}
+    error = ValueError("inputs[0] guide local-input private-token C:/private/data")
+    with patch.object(build.measure_plan, "planned", side_effect=error) as read, \
+            patch.object(build.oneshot_needs, "secrets", return_value={}), \
+            patch.object(build.oneshot_owner_data, "begin", return_value=""), \
+            patch.object(build.oneshot_switch, "taken"), patch.object(build.rrsi, "context", return_value=""), \
+            patch.object(work, "begin") as dispatch:
+        build._begin_turn(tree, None, case, case["oneshot"], "Author guidance", "", turn, None)
+    read.assert_called_once_with(tree, case, "HEAD")
+    text = dispatch.call_args.args[2]
+    assert "Author guidance" in text and "Repair the plan first" in text and "inputs[0] guide" in text
+    assert not any(raw in text for raw in ("local-input", "private-token", "C:/private/data"))
+    with patch.object(build.measure_plan, "planned", return_value=plan):
+        note = build._gate_input_note(tree, case, turn)
+        assert "host full gate binds" in note and "local-input" not in note
+        case["oneshot"]["measure_given"] = {}
+        assert not build._gate_input_note(tree, case, turn)
+
+
 def test_private_producer_uses_full_gate_before_cold_consumer(gate_slice, tmp_path, monkeypatch):
     tree, _, _ = gate_slice
     case, plan, producer = _private_gate_case(tmp_path, monkeypatch)

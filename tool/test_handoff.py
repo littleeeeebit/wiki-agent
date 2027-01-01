@@ -76,6 +76,34 @@ def test_oneshot_escalation_carries_measurement_progress_and_an_honest_route(tas
     assert "after_measure" in prompt and "oneshot-input" in prompt and "Never lower quality" in prompt
 
 
+def test_escalation_and_approved_dependency_context_follow_the_active_slice(monkeypatch):
+    from main import oneshot_build, oneshot_spec, oneshot_switch
+
+    head = "abcd1234ef567890"
+    approved = {"head": head, "n": 4, "owner": {"approve": True}, "notes": "private notes"}
+    o = {"stage": "build", "active_slice": "S2", "slices": [
+        {"id": "S1", "status": "merged", "head": head, "measures": [approved]},
+        {"id": "S2", "stage": "build", "depends_on": ["S1", "S3"]},
+        {"id": "S3", "status": "merged", "head": "changed", "measures": [approved]}]}
+    key = ["latency", "timing", head]
+    local = {"slice": "S2", "conflict_key": key, "answer": {"kind": "guidance", "value": {"text": "local answer"}}}
+    foreign = {**local, "slice": "S1", "escalation": {"conflict": "old latency miss"}}
+    spec = {"rev": 1, "worktree": "", "oneshot": o, "escalations": [local, foreign]}
+    monkeypatch.setattr(oneshot_spec, "spec_of", lambda _: spec)
+    store = SimpleNamespace(key="spec:demo")
+    author = handoff.question(spec, ESCALATION)
+    build = oneshot_build.scoped_turn("build", o, "Build", spec)
+    for prompt in (author, build):
+        assert "S1 #4 at abcd1234ef56" in prompt and "S3 #4" not in prompt and "private notes" not in prompt
+    assert "Previous escalation" not in author and "Last escalation" not in oneshot_switch.document(store, include_omm=False)
+    assert handoff.prior_answer(spec["escalations"], {}, key, {}, o, None) is None
+    assert not handoff.current_escalation(o, {"ts": 1})
+    spec["escalations"].append(local)
+    assert handoff.prior_answer(spec["escalations"], {}, key, {}, o, None) is local
+    assert "local answer" in handoff.question(spec, ESCALATION)
+    assert "local answer" in oneshot_switch.document(store, include_omm=False)
+
+
 def test_handoff_carries_only_active_slice_rulings_and_their_checks(task):
     _, sid = task
     spec = specs.load("proj", sid)

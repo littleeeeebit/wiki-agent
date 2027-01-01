@@ -332,6 +332,13 @@ def _cited_excerpts(worktree: Path, where: list) -> str:
             "instead of scanning the entire repository):\n\n" + "\n\n".join(parts))
 
 
+def current_escalation(o: dict, entry: dict) -> bool:
+    from . import oneshot_exclusions
+
+    sid = o.get("active_slice")
+    return (entry.get("slice") == sid if sid else not o.get("slices")) and oneshot_exclusions.current(o, entry)
+
+
 def question(spec: dict, escalation: dict, *, hide=None) -> str:
     """The author's turn: the spec as the implementer has it, and what it ran into."""
 
@@ -343,6 +350,7 @@ def question(spec: dict, escalation: dict, *, hide=None) -> str:
         instructions = " This is an unfinished oneshot. Read only the relevant approved contract section under docs/design."
         instructions += "\n" + exclusions.prompt(spec["oneshot"])
         instructions += oneshot_convergence.context(spec)
+        instructions += oneshot_slice.dependency_context(spec)
         if rulings := oneshot_review.rulings_text(oneshot_slice.reading(spec)):
             instructions += masked(rulings, hide)
             instructions += (
@@ -352,7 +360,7 @@ def question(spec: dict, escalation: dict, *, hide=None) -> str:
                 "review fixture rules. Identify the exact editable contract file and assertion. Only the tests "
                 "owner may correct that fixture after authorization. Preserve all other checks and acceptance "
                 "criteria. Do not repeat passed checks or weaken assertions to obtain a pass.\n")
-        if (past := spec.get("escalations")) and exclusions.current(spec["oneshot"], past[-1]):
+        if (past := spec.get("escalations")) and current_escalation(spec["oneshot"], past[-1]):
             last = past[-1]
             prior = {"conflict": (last.get("escalation") or {}).get("conflict"),
                      "answer": last.get("answer")}
@@ -481,7 +489,8 @@ def prior_answer(past: list, value: dict, key: list, check: dict, o: dict, updat
         prior = next((e for e in reversed(past) if e.get("conflict_key") == key
                       and not _is_stale_empty_preflight_rejection(e)
                       and e.get("answer", {}).get("kind") in ("guidance", "person")), None)
-    if prior and prior.get("answer", {}).get("value") and (not check or prior.get("preflight") == check):
+    if (prior and current_escalation(o, prior) and prior.get("answer", {}).get("value")
+            and (not check or prior.get("preflight") == check)):
         return prior
     return None
 
@@ -528,11 +537,14 @@ def escalated(repo: Path, path: Path, run, spec: dict, final: str):
         return ended(spec, run, "`escalation` 블록은 conflict·where·question 을 담은 JSON 객체 하나여야 한다")
     past = spec.get("escalations") or []
     entry = {"ts": time.time(), "rev": spec["rev"], "escalation": value}
+    o = spec.get("oneshot") or {}
+    if sid := o.get("active_slice"):
+        entry["slice"] = sid
     try:
         if files := oneshot_build.cleanup_evidence(path, spec, value):
             # Resolve only an actual, cited violation and only once per checkpoint/file set.
             cleanup = {"checkpoint": spec["oneshot"]["revision"]["checkpoint"], "files": files}
-            if not any(e.get("cleanup") == cleanup for e in past):
+            if not any(e.get("cleanup") == cleanup and current_escalation(o, e) for e in past):
                 entry["cleanup"] = cleanup
                 why = ("The server confirmed a retired source in the imported draft. Its removal is already "
                        "authorized in tests, including these production/auxiliary files. Keep those edits for "
@@ -553,7 +565,8 @@ def escalated(repo: Path, path: Path, run, spec: dict, final: str):
         if run.halt.is_set():
             return stopped(spec, run, [*past, {**entry, "answer": {"kind": "stopped"}}])
         if why := oneshot_preflight.redirect(check, value):
-            if past and past[-1].get("preflight") == check and past[-1].get("escalation") == value:
+            if (past and current_escalation(o, past[-1]) and past[-1].get("preflight") == check
+                    and past[-1].get("escalation") == value):
                 return oneshot_build.checked(path, run, spec, final)
             return applied(repo, path, run, spec, past, entry, oneshot_preflight.guidance(why, check))
     from . import update

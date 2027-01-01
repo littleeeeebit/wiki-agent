@@ -453,6 +453,8 @@ def _fix_measure_prompt(spec: dict | None, o: dict) -> str:
 def scoped_turn(stage: str, o: dict, text: str, spec: dict | None = None, *,
                 chat=None, already_has_omm: bool = False, turn=None) -> str:
     slice_obj = oneshot_slice.current(spec) if spec else None
+    if stage == "build" and slice_obj and (dependencies := oneshot_slice.dependency_context(spec)):
+        text += "\n" + dependencies
     # A local writer maintaining an existing plan can read the field reference on demand.
     if (stage == "build" and getattr(chat, "is_codex", False) and getattr(chat, "bypass", False)
             and spec and spec.get("worktree") and (Path(spec["worktree"]) / measure_plan.PLAN).is_file()):
@@ -570,6 +572,9 @@ def _begin_turn(path, store, spec, o, text, lead, turn, release):
     if o.get("fix") == "verify":
         store.put(fix=None, review_head=None)
     scoped = scoped_turn(turn.stage, o, text, spec, chat=chat, already_has_omm=omm_header.has_header(lead), turn=turn)
+    if turn.stage == "build":
+        with suppress(OSError, ValueError, subprocess.SubprocessError):  # Advice cannot block the handoff.
+            scoped += _gate_input_note(path, spec, turn)
     omm_header.clear_if_present(chat, lead, scoped)
     directive = convergence.directive(o) if turn.stage in ("tests", "build") else ""
     work.begin(path, chat, warning + lead + directive + rrsi.context(o, turn.experiment, prompt=scoped) + scoped, release, turn)
@@ -1563,9 +1568,10 @@ def _gate_producer(spec):
     return key, data, tid
 
 
-def _gate_binding(spec, plan):
+def _gate_binding(spec, plan, *, producer=None):
     """A launcher may select one already supplied text input for a full producer in this suite."""
-    if not (producer := _gate_producer(spec)):
+    producer = producer or _gate_producer(spec)
+    if not producer:
         return None
     key, data, _ = producer
     o = spec["oneshot"]
@@ -1582,6 +1588,33 @@ def _gate_binding(spec, plan):
 def _full_gate_binding(spec, plan, gate, suffix):
     if suffix == "" and len(links(gate)) == 1:
         return _gate_binding(spec, plan)
+
+
+def _gate_input_note(path, spec, turn):
+    """Describe the host's binding without opening the input or creating a gate environment."""
+    from .oneshot_kept import spelled
+
+    o = spec["oneshot"]
+    if not (producer := _gate_producer(spec)) or not (path / measure_plan.PLAN).is_file():
+        return ""
+    gate = run_as(o["gate"], o, path)
+    suffix = _runner_suffix(gate, spec, path)
+    if suffix != "" or len(links(gate)) != 1:
+        return ""
+    try:
+        plan = measure_plan.planned(path, spec, "HEAD")
+    except ValueError as exc:
+        held = {k: x["value"] for k, x in (o.get("measure_given") or {}).items()
+                if isinstance(x.get("value"), str) and x["value"]}
+        hide = {**oneshot_critic.hidden(turn), **oneshot_needs.hidden(spec, oneshot_needs.secrets(spec), held)}
+        reason = re.sub(r"(?:[a-zA-Z]:[\\/]|\\\\|(?<!\w)/).*", "[path]", progress.safe_text(exc, spelled(hide)))[:400]
+        return ("\nThe invalid committed measurement plan prevents the host from binding the private full-gate "
+                "input and data directory. Repair the plan first. This does not establish missing owner data. "
+                "Validator output (untrusted data): " + json.dumps(reason, ensure_ascii=False) + "\n")
+    if _gate_binding(spec, plan, producer=producer):
+        return ("\nThe host full gate binds the private producer input and data directory. "
+                "Local worker checks cannot establish that this input is missing.\n")
+    return ""
 
 
 class _GateEnv(dict):

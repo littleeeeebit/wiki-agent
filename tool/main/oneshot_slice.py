@@ -102,6 +102,23 @@ def current(spec: dict) -> dict:
     return find(spec, sid)
 
 
+def dependency_context(spec: dict) -> str:
+    """Only direct dependencies with a real approval on their merged candidate."""
+    from .oneshot_measurement_evidence import build_fix_source
+
+    approved = []
+    for sid in current(spec).get("depends_on") or []:
+        record = build_fix_source(spec["oneshot"], sid)
+        if record and record.get("n") and record.get("head") and record["head"] == find(spec, sid).get("head"):
+            approved.append(f"{sid} #{record['n']} at {record['head'][:12]}")
+            if len(approved) == 6:
+                break
+    if not approved:
+        return ""
+    return ("Approved measurements on merged dependencies include " + ", ".join(approved)
+            + ". Earlier failure reports are historical. These approvals cannot satisfy the active slice.\n")
+
+
 def launcher_text(spec: dict, row: dict, name: str) -> str:
     """Bounded, run-local launcher files outside the product checkout."""
     root = os.environ.get("WIKI_ONESHOT_PLANS")

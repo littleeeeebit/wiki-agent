@@ -527,6 +527,7 @@ the first time:
   worked before going on.
 - `url` opens the page directly, where one exists. It is an `https://`
   address; a page the script opens on `127.0.0.1` has none.
+- Give each manual input at least three steps in its `guide`.
 - The last step of an input's guide names in `copy` exactly what to copy
   from that screen, for example `"클라이언트 ID"`. The owner pastes it into
   this input's box in the wiki-agent window. A `during` step has no box to

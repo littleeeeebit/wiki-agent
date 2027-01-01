@@ -371,7 +371,7 @@ def document(store: oneshot.Store, *, include_omm: bool = True) -> str:
             out += [f"{label} #{m.get('n')} at {m.get('head')}: {m.get('status', 'interrupted')}; "
                     f"episode {m.get('episode') or m.get('from')}; evidence: {(store.folder / 'measure' / str(m.get('folder') or '')).as_posix()}. "
                     f"{cut(reason)}"]
-    if spec and (entries := spec.get("escalations")) and oneshot_spec.exclusions.current(o, entries[-1]):
+    if spec and (entries := spec.get("escalations")) and handoff.current_escalation(o, entries[-1]):
         last = entries[-1]
         out += [f"Last escalation: {cut((last.get('escalation') or {}).get('conflict'))}",
                 f"Author's decision: {cut(last.get('answer'))}"]
