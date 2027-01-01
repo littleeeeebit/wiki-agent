@@ -364,3 +364,4 @@ split → frontend design → R2 → frontend build → R3 → pull request`, wi
 | 75 | [Separate failed outcomes from useful edits](75-failure-evidence.md) | Show the failed requirement and withhold unsupported causal claims | Implemented |
 | 76 | [Preserve the reference across test changes](76-stable-test-identity.md) | Match test cases across changed reports and flag missing evidence | Implemented |
 | 77 | [Align the repair strategy with verified progress](77-stall-boundary.md) | Count new stalls after a verified partial recovery | Implemented |
+| 78 | [Use measured smoke subconditions](78-smoke-criteria.md) | Compare existing observations with each declared bound and retain the stage verdict | Implemented |

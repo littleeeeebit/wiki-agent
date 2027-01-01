@@ -11,6 +11,7 @@ from __future__ import annotations
 import math
 import re
 import shutil
+import stat
 import time
 from pathlib import Path, PurePosixPath
 
@@ -35,7 +36,7 @@ def _owns(scope: dict, where: str) -> list[str]:
     return [p.strip() for p in owns]
 
 
-def declared(value) -> dict:
+def declared(value, metrics=()) -> dict:
     """`smoke` as the server runs it; `ValueError` says what is wrong, in the owner's words."""
 
     if not isinstance(value, dict):
@@ -63,6 +64,13 @@ def declared(value) -> dict:
             raise ValueError(f"{where} {s['id']}: `minutes` 는 그 단계가 아무것도 출력하지 않고 이만큼 지나면 멈췄다고 "
                              f"보는 분, 1–{MAX_MINUTES} 다")
         out.append({"id": s["id"], "owns": owns, "command": command.strip(), "minutes": minutes})
+        if "evidence_metrics" in s:
+            ids = s["evidence_metrics"]
+            allowed = {m["id"] for m in metrics if not m.get("person") and not isinstance(m["pass"]["value"], bool)}
+            if (not isinstance(ids, list) or not ids or not all(isinstance(k, str) and k in allowed for k in ids)
+                    or len(set(ids)) != len(ids)):
+                raise ValueError(f"{where}: `evidence_metrics` 에 자동 측정 숫자 지표 ID를 중복 없이 하나 이상 적으세요.")
+            out[-1]["evidence_metrics"] = ids
     if len({s["id"] for s in out}) != len(out):
         raise ValueError("`smoke.stages` 의 id 가 겹친다")
     source = {"command": given["command"].strip()}
@@ -207,6 +215,26 @@ def _cause(said, hide, stage):
     return " ".join([*targets, *errors[-1:]]).strip()[:220]
 
 
+def _subconditions(out, binding, ids, plan, hide):
+    """Only the host's bound comparison leaves the stage, never notes or other report fields."""
+    from .oneshot_measure_plan import label_of, plain, report_of
+
+    if binding:
+        try:
+            if not plain(out, stat.S_IFDIR) or not plain(out / DONE):
+                return {}
+            with (out / DONE).open("rb") as marker:
+                if marker.read(len(binding) + 1) != binding.encode():
+                    return {}
+        except OSError:
+            return {}
+    metrics = [m for m in plan["metrics"] if m["id"] in ids]
+    report = report_of(out, {"metrics": metrics, "inputs": []}, hide)
+    return {m["id"]: {"actual": m["value"], "op": m["pass"]["op"], "limit": m["pass"]["value"],
+                      "unit": masked(m.get("unit", ""), hide)[:32], "value": int(m["ok"])}
+            for m in report.get("metrics", ()) if m["value"] is not None and label_of(m["pass"]["value"], hide) is None}
+
+
 def stages(path, run, spec, plan, env, hide, halt) -> str:
     o = spec["oneshot"]
     if run is not None:  # A credential change can restart this check within the same turn.
@@ -246,20 +274,26 @@ def stages(path, run, spec, plan, env, hide, halt) -> str:
         observe = (run is not None and head and comparison and o.get("design_head") and o.get("tests_head")
                    and contracts and all(files.get(f) for f in contracts))
         passed, failed = [], ""
+        evidence = {s["id"]: dict.fromkeys(s["evidence_metrics"]) for s in smoke["stages"] if s.get("evidence_metrics")}
         for s, key in zip(smoke["stages"], stage_keys):
             out = folder / s["id"] / key[:16]
+            binding = digest(comparison, s["id"], key) if observe and s["id"] in evidence else ""
             if (out / DONE).is_file():
                 specs.note(run, f"스모크 {s['id']}: 바뀐 것이 없어 앞선 결과를 다시 쓴다")
             else:
                 why = step(path, run, o, env, hide, halt, s["id"], s["command"], out,
                            {"{in}": before, "{data}": data}, s["minutes"],
                            (spec["repo"], f"smoke.{s['id']}", head, s.get("resources", {})),
-                           comparison=comparison, key=key)
+                           comparison=comparison, key=key, binding=binding)
                 if why:
                     if not observe or run.smoke_replay or run.smoke_failed_stage != s["id"]:
                         return why
                     failed = s["id"]
-                    break
+            if binding:
+                rows = evidence[s["id"]]
+                rows.update(_subconditions(out, "" if failed else binding, rows, plan, hide))
+            if failed:
+                break
             passed.append(s["id"])
             before = out
     except ValueError as exc:
@@ -268,6 +302,8 @@ def stages(path, run, spec, plan, env, hide, halt) -> str:
         return why or "스모크가 작업트리를 바꿨다 — 단계가 쓰는 파일은 `{out}` 이나 `{data}` 에 둔다"
     if observe and not halt.is_set():
         run.smoke_observation = (head, comparison, ordered, tuple(passed), failed)
+        if evidence:
+            run.smoke_observation += (evidence,)
     if why:
         return why
     specs.note(run, f"스모크 통과 · 단계 {len(smoke['stages'])}개")
@@ -276,7 +312,7 @@ def stages(path, run, spec, plan, env, hide, halt) -> str:
 
 def step(path: Path, run, o: dict, env: dict, hide: dict, halt, name: str, command: str, out: Path,
          places: dict[str, Path], minutes: int, scope=("", "smoke", "", None), *, holder=None,
-         comparison="", key="") -> str:
+         comparison="", key="", binding="") -> str:
     """One run of `command` into `out`, kept only when it passes; the input is made once and kept likewise. The
     run is profiled under `scope`: (repo, phase, head, effective resources), under its own queue grant when
     `holder` is omitted."""
@@ -295,10 +331,10 @@ def step(path: Path, run, o: dict, env: dict, hide: dict, halt, name: str, comma
         evidence = {"scope": comparison, "key": key, "stage": name, "revision": _revision(o),
                     "previous": prior.get("cause"), "handoff": bool(prior.get("previous"))}
         return _run_step(path, run, o, env, hide, halt, name, command, out, places, minutes, scope, holder,
-                         evidence=evidence if key and run is not None else None)
+                         evidence=evidence if key and run is not None else None, binding=binding)
 
 
-def _run_step(path, run, o, env, hide, halt, name, command, out, places, minutes, scope, holder, *, evidence=None):
+def _run_step(path, run, o, env, hide, halt, name, command, out, places, minutes, scope, holder, *, evidence=None, binding=""):
     shutil.rmtree(out, ignore_errors=True)
     out.mkdir(parents=True)
     repo, phase, head, resources = scope
@@ -331,5 +367,5 @@ def _run_step(path, run, o, env, hide, halt, name, command, out, places, minutes
         return (f"스모크 실패 — {name}: " + (cut or f"명령이 {code} 로 끝났다") +
                 f"\n{errorlog.redact(masked(said or '', hide)).strip()[-1500:]}")
     (out / "smoke.log").write_text(said or "", encoding="utf-8")
-    (out / DONE).write_text("", encoding="utf-8")
+    (out / DONE).write_text(binding, encoding="utf-8")
     return ""

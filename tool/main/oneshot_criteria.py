@@ -45,8 +45,15 @@ def observe(item, run):
         branches["startup"] = {**leaf(startup[2]), "contract": startup[1]}
     smoke = getattr(run, "smoke_observation", None)
     if head and smoke and smoke[0] == head and smoke[1]:
-        _, contract, ids, passed, failed = smoke
+        _, contract, ids, passed, failed = smoke[:5]
         branches["smoke"] = group(ids, set(passed), {failed} if failed else set(), not failed, contract=contract)
+        for stage, rows in (smoke[5] if len(smoke) > 5 else {}).items():
+            observed = {k: row for k, row in rows.items() if row is not None}
+            green = {k for k, row in observed.items() if row["value"]}
+            host = True if stage in passed else False if stage == failed else None
+            node = group(rows, green, observed.keys() - green, host, contract=contract)
+            node["bounds"] = observed
+            branches["smoke." + stage] = node
     elif item.get("smoke_failure"):
         branches["smoke"] = leaf(False)
     attach(item, **branches)

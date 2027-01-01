@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import contextlib
+import json
 import threading
 from types import SimpleNamespace
 
@@ -252,10 +253,10 @@ def test_a_smoke_step_profiles_under_the_queue_grant(tmp_path, monkeypatch):
                       tmp_path / "unscoped", {}, 1) == ""
 
 
-def test_shared_smoke_cache_uses_only_the_lanes_matching_keys(tmp_path, monkeypatch):
+@pytest.fixture
+def smoke_transport(tmp_path, monkeypatch):
     from main import oneshot_measure
 
-    calls = []
     files = dict(FILES)
     first = {"id": "S1", "contract": ["tests/contract.rs"]}
     second = {"id": "S2", "contract": ["tests/second.rs"]}
@@ -275,6 +276,54 @@ def test_shared_smoke_cache_uses_only_the_lanes_matching_keys(tmp_path, monkeypa
     monkeypatch.setattr(smoke.gpu_queue, "launched", lambda *a, **kw: contextlib.nullcontext())
     monkeypatch.setattr(smoke.gpu_queue, "grant_scope", lambda *_: contextlib.nullcontext())
     monkeypatch.setattr(smoke.gpu_profile, "watch", lambda *a, **kw: contextlib.nullcontext(SimpleNamespace()))
+    return spec, files, plan
+
+
+def test_smoke_subconditions_preserve_a_bound_without_passing_the_stage(tmp_path, monkeypatch, smoke_transport):
+    from main import oneshot_criteria as criteria
+
+    spec, files, plan = smoke_transport
+    state = spec["oneshot"]
+    state["contract"] = ["tests/contract.rs"]
+    metrics = [{"id": k, "unit": "ms", "pass": {"op": "<=", "value": n}} for k, n in (("target", 10), ("upper", 20))]
+    stage = {**STAGES[0], "evidence_metrics": ["target", "upper"]}
+    plan.update(metrics=metrics, smoke=smoke.declared({**PLAN, "stages": [stage]}, metrics))
+    local = smoke.oneshot_spec.store(spec["repo"]).folder / "smoke"
+
+    def gate(cmd, *a, **kw):
+        if cmd.startswith("cut "):
+            return 0, "", ""
+        folder, keys = smoke.cached_stages(spec, local, state["built_head"])
+        report = folder / "receive" / keys["receive"][:16] / "report.json"
+        report.write_text(json.dumps({"metrics": values, "pass": True, "notes": "private"}), encoding="utf-8")
+        return 1, "receive: exceeded target", ""
+
+    monkeypatch.setattr(smoke.specs, "gate", gate)
+    history = []
+    for head, values, gain in (("a", {"target": 25, "upper": 25}, False),
+                               ("b", {"target": 15, "upper": 15}, True), ("c", {"target": 9}, False)):
+        state["built_head"] = files["worker/ingest.py"] = head
+        run = SimpleNamespace(halt=threading.Event())
+        assert smoke.stages(tmp_path, run, spec, plan, {}, {}, run.halt)
+        item = {"head": head, "verdict": "rejected"}
+        criteria.observe(item, run)
+        tree = item["criteria"]
+        assert not tree["value"] and tree["required"]["smoke"]["failed"] == ["receive"]
+        assert criteria.progress(history, item) is gain and "private" not in str(tree)
+        history.append(item)
+    branch = history[1]["criteria"]["required"]["smoke.receive"]
+    assert branch["failed"] == ["target"]
+    assert branch["bounds"]["upper"] == {"actual": 15, "op": "<=", "limit": 20, "unit": "ms", "value": 1}
+    assert tree["required"]["smoke.receive"]["unobserved"] == ["upper"]
+
+
+def test_shared_smoke_cache_uses_only_the_lanes_matching_keys(tmp_path, monkeypatch, smoke_transport):
+    from main import oneshot_measure
+
+    spec, files, plan = smoke_transport
+    state = spec["oneshot"]
+    first, second = state["slices"]
+    calls = []
 
     def gate(cmd, *a, **kw):
         calls.append(cmd.split()[0])

@@ -613,7 +613,7 @@ def checked(value, spec: dict, path: Path) -> dict:
     if launch_resources:
         launch[part]["resources"] = launch_resources
     from .oneshot_smoke import declared   # it imports this module's neighbours
-    smoke = declared(value.get("smoke"))
+    smoke = declared(value.get("smoke"), metrics)
     if why := verify_problems(slice_, metrics, smoke):
         raise ValueError(why)
     chapters = oneshot_chapter_engine.optional(value, episodes, metrics, smoke)
