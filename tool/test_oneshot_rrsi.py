@@ -7,13 +7,13 @@ from main import oneshot_rrsi as search, oneshot_slice
 from test_main import no_machine_settings  # noqa: F401
 
 
-def trial(o, head, ok=True, tokens=100, stage="build", review_only=False, checks=None, text="", files=()):
+def trial(o, head, ok=True, tokens=100, stage="build", review_only=False, checks=None, text="", files=(), summary=""):
     decision = search.plan(o, stage, o.get("built_head"), 3)
     o.update(inflight={"experiment": decision}, review_head=head if review_only else None)
     if ok:
         o["built_head"] = head
     run = SimpleNamespace(passed=ok, author_calls=[], trial_head=head, checks=checks or {}, halt=threading.Event(),
-                          touched_files=files, stop_detail="" if ok else "same gate failure")
+                          touched_files=files, trial_summary=summary, stop_detail="" if ok else "same gate failure")
     o.update(search.complete(o, run, {"text": text, "meta": {"tokens": {"in": tokens, "out": 2}}}, 1.0))
     return decision
 
@@ -801,15 +801,22 @@ def test_outcome_memory_distinguishes_a_repeated_miss_from_a_proven_loss():
                           trial_summary="Adjust timer", failed_cases=["unrelated_check"], stop_detail="rejected")
     o.update(search.complete(o, run, {}, 1))
     for head in ("reference", "equal", "repeat", "lost"):
-        trial(o, head)
+        trial(o, head, summary="Queue input earlier" if head == "repeat" else "")
         record = {"head": head, "status": "failed", "mode": "auto", "criteria_contract": "same",
                   "metrics": [{"id": "load", "ok": head != "lost"}, {"id": "latency", "ok": False}]}
         o.setdefault("measures", []).append(record)
         o.update(search.update({"oneshot": o}, {"measures": o["measures"]}))
 
+    o["fix"] = "measure"
     decision = search.plan(o, "build", "lost", 5)
     assert decision["incumbent"] == "reference" and decision["incumbent_stalled"]
-    current = _parse_rrsi_block(search.context(o, decision))["forbidden_paths"]
+    prompt = search.context(o, decision)
+    block = _parse_rrsi_block(prompt)
+    recent = next(r for r in block["recent"] if r["head"] == "repeat")
+    assert recent["untrusted_change"] == "Queue input earlier" and recent["failed"] == ["latency"]
+    assert "earliest eligible event" in prompt and "limiting step" in prompt and "Adjust timer" not in prompt
+    current = block["forbidden_paths"]
+    assert "Queue input earlier" not in str(current)
     by_head = {h: p for p in current for h in p["rejected_heads"]}
     assert by_head["early"]["reason"] == "no_progress" and "unrelated_check" in by_head["early"]["failed_because"]
     assert by_head["equal"]["reason"] == "repeated_failure" and by_head["repeat"]["count"] == 2

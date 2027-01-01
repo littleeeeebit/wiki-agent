@@ -375,3 +375,4 @@ split → frontend design → R2 → frontend build → R3 → pull request`, wi
 | 86 | [Keep a complementary repair across an expanded test suite](86-complementary-case-alignment.md) | Show the gained and conflicting obligations using the reference test identities | Implemented |
 | 87 | [Preserve the investigation on an interrupted repair](87-research-resume.md) | Restore a saved finding on resumption of the same measurement repair | Implemented |
 | 88 | [Keep latency-sensitive decisions single-pass](88-single-pass.md) | Exclude duplicate inference and localize delays with existing evidence | Implemented |
+| 89 | [Use earlier changes to choose the next measurement repair](89-measurement-history.md) | Pair measured misses with the changes already tried and locate the limiting step | Implemented |
