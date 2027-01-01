@@ -414,6 +414,8 @@ def test_repair_anchor_skips_design_head_after_built_head(api, oneshot_base, tmp
     o["measures"][-1].update(head=built_head, owner={"approve": False})
 
     assert build.repair_anchor(o, tree) == design_head
+    instruction = next(line for line in triage.prompt(spec).splitlines() if "in owns_touched" in line)
+    assert f"repair anchor `{design_head}`" in instruction and built_head not in instruction
     proof = dict(
         root_cause="parse",
         checked_upstream=[dict(node="parse", evidence="serve.log sample", verdict="fault")],

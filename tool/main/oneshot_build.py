@@ -2155,8 +2155,8 @@ def _refuse_and_retry(repo: str, run, spec: dict, stage: str, why, stop: str, no
                    f"Current cause: {smoke['cause']}\nA changed error alone proves neither progress nor a shared bug. "
                    "Reconsider whether the assumed intermediate signal is necessary for the required result. "
                    "Change the method while preserving the acceptance criteria.")
-    if stage == "build" and triage.pending({**spec, "oneshot": current}):
-        repair += triage.instructions(current, required_only=True)
+    if stage == "build" and triage.pending(retry_spec := {**spec, "oneshot": current}):
+        repair += triage.instructions(retry_spec, required_only=True)
     text = sent.composed(masked(   # as composed: a value can span the words; the machine's section again, as a
         f"The server refused this {stage} turn: {why}\n\nFix it and finish the turn again" + suffix,
         hide) + more + oneshot_owner_data.resources_text(spec) + repair, due)

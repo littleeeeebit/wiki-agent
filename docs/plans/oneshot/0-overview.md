@@ -368,3 +368,4 @@ split → frontend design → R2 → frontend build → R3 → pull request`, wi
 | 79 | [Prevent recycled credit across evidence changes](79-comparison-boundary.md) | Start a new baseline when a changed comparison would hide an earlier recovery | Implemented |
 | 80 | [Target the active repair](80-current-repair.md) | Keep current measurement gaps in the worker brief and retire initial test failures | Implemented |
 | 81 | [Separate an unobserved measurement from a clean measurement](81-first-measurement.md) | Preserve a recovered gate when the first measurement exposes a different failure | Implemented |
+| 82 | [Give the worker the same repair base the server uses](82-repair-anchor.md) | Identify the exact commit range for reporting files changed during a repair | Implemented |

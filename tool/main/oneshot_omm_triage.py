@@ -2,6 +2,7 @@
 
 import json
 import re
+from pathlib import Path
 
 from common.answer_blocks import question_block
 
@@ -20,7 +21,8 @@ Focus on the first faulty node and any shared or dependent code needed to fix th
 
 DIAGNOSIS = """
 Stop checked_upstream at the first faulty boundary (omit nodes that depend on a "fault" node).
-List every committed changed path since the repair anchor (excluding hook/ignored metadata) in owns_touched.
+List every committed changed path since the repair anchor{anchor} (excluding hook/ignored metadata) in owns_touched.
+Include earlier commits in this continued repair, even if they predate the latest attempt.
 Use one fenced oneshot-diagnosis JSON block before done-report when required.
 {"root_cause":"node-id","checked_upstream":[{"node":"node-id","evidence":"relative path and observation",
 "verdict":"ok or fault"}],"why":"Korean explanation of the boundary","owns_touched":["relative file"],"ambiguous":false}
@@ -210,15 +212,19 @@ def requires_diagnosis(o: dict) -> bool:
     return votes[-2:] == [False, False] or trials[-2:] == ["rejected", "rejected"]
 
 
-def instructions(o: dict, *, required_only=False) -> str:
+def instructions(spec: dict, *, required_only=False) -> str:
+    from .oneshot_build import repair_anchor
+
+    o = spec["oneshot"]
     required = requires_diagnosis(o)
     if required_only and not required:
         return ""
+    anchor = f" `{repair_anchor(o, Path(spec['worktree']))}`" if o.get("built_head") and spec.get("worktree") else ""
     rule = ("For an unattributed symptom, include oneshot-diagnosis." if required else
             "For a committed repair, explain the cause and regression checks in done-report. "
             "The separate oneshot-diagnosis block is optional. Include it if there are no changes since the "
             "repair anchor or if you need to ask the owner about an ambiguous cause.")
-    return UPSTREAM + rule + DIAGNOSIS + (INSTRUCTIONS_FOCUSED if _focused_mode(o) else "")
+    return UPSTREAM + rule + DIAGNOSIS.replace("{anchor}", anchor) + (INSTRUCTIONS_FOCUSED if _focused_mode(o) else "")
 
 
 def prompt(spec):
@@ -226,7 +232,7 @@ def prompt(spec):
     if o.get("fix") != "measure" and not defects(o):
         return smoke_guidance(o)
     cases = [w["feedback"] for w in defects(o) if w.get("feedback")]
-    return pipeline_context(spec) + (json.dumps(cases, ensure_ascii=False) if cases else "") + instructions(o) + smoke_guidance(o)
+    return pipeline_context(spec) + (json.dumps(cases, ensure_ascii=False) if cases else "") + instructions(spec) + smoke_guidance(o)
 
 
 def _allowed_owners(node, rows):

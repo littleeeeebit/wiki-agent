@@ -725,7 +725,7 @@ def steered(spec: dict, text: str, asked: list | None = None, defect: bool = Fal
         return False
     with run.wake:
         if defect:
-            text += triage.pipeline_context(spec, max_bytes=8000) + triage.instructions(spec["oneshot"])
+            text += triage.pipeline_context(spec, max_bytes=8000) + triage.instructions(spec)
         said = spoken({"text": text, "asked": asked})
         if run.done or not run.chat.steer((SAW if defect else STEERED).format(
                 text=said if isinstance(said, str) else json.dumps(said, ensure_ascii=False, indent=2))):
