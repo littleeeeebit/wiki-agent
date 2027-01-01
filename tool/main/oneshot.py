@@ -351,12 +351,20 @@ PUBLISHED_SELECTION = (
     "trials or local comparisons for selection. Local evidence can diagnose failure and check the chosen path "
     "only. It cannot establish comparative advantage."
 )
+SINGLE_PASS = (
+    "Never repeat inference on the same observation for accuracy (voting, best-of, hedged duplicates or "
+    "repeated validation). Prefer one shared evaluation for independent questions. For latency, use existing "
+    "timings to separate scheduling and queue waits from execution and delivery before adding steps. Reuse "
+    "state and remove redundant serial work. Preserve new-input feedback, mandatory safety and freshness checks "
+    "and required measurement. Never hide missed deadlines, shift the event clock, change thresholds or retry "
+    "for a favorable sample."
+)
 BUILD_METHOD = (
     "Use the design rationale for the required outcome. Never demand an extra user input to supply a missing "
     "proxy. If real inputs disprove the premise, replace the method within scope before patching again. "
     "Route binding conflicts through design change. No oververification or reward hacking. "
     "Reuse published evidence without repeating searches or comparing candidates locally. Check only the "
-    "selected implementation. Never weaken the required outcome or substitute a proxy."
+    f"selected implementation. Never weaken the required outcome or substitute a proxy. {SINGLE_PASS}"
 )
 METHOD_GUIDANCE = {
     "tests": "Check each assigned requirement's observable result and explicit method constraints. Allow "
@@ -379,7 +387,7 @@ def method_choice(stage: str) -> str:
         "or deployment (including tooling, tests and orchestration), start from requirement IDs, real inputs "
         "and observable outcomes. Can you skip an intermediate decision or reuse state? If success is possible "
         "without a signal or failure despite it, never require it unless the owner does. "
-        f"{PUBLISHED_SELECTION} "
+        f"{SINGLE_PASS} {PUBLISHED_SELECTION} "
         "Memory, brand, release year and installation prove neither currency nor performance. "
         "Exclude unsupported or unrunnable candidates and violations of hard limits or data transfer rules. "
         "Prefer a current method that distinguishes the failing cases. Route only binding conflicts through design change. "
