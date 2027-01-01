@@ -348,3 +348,4 @@ split → frontend design → R2 → frontend build → R3 → pull request`, wi
 | 59 | [Distinguish current work from earlier changes after a retell](59-critic-after-retell.md) | Show the preliminary critic current changes and recent owner conditions first | Implemented |
 | 60 | [Read live task snapshots with shared access](60-state-readers.md) | Release Windows state files before decoding and parsing | Implemented |
 | 61 | [Carry binding decisions into the spec handoff](61-rulings-at-handoff.md) | Give the author the active ruling alongside preflight evidence | Implemented |
+| 62 | [Preserve an approved dependency pin across successive tests](62-retirement-lineage.md) | Keep the validated contract after a runner omits its inherited manifest | Implemented |

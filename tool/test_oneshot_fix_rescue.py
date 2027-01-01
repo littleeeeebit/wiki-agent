@@ -1791,7 +1791,25 @@ def test_retire_only_one_inherited_model_without_moving_tests(sliced, monkeypatc
         monkeypatch.setattr(build, "junit", lambda *a, **kw: found)
         assert build.tested(tree, run, current, final) == ""
         assert active()["tests_head"] != tests and name in active()["contract"]
+        first_update = active()["tests_head"]
+        write(tree, "docs/design/backend.md", "Owner revised the spending list again\n")
+        oneshot_spec.saved(REPO, oneshot={"design_head": commit(tree, "Second revision"), "stage": "tests"})
+        write(tree, "test_s2.py", "def test_a_month_lists_its_spendings(): assert list_month()\n")
+        current, run = oneshot_spec.spec_of(REPO), Turn()
+        assert build.fix_turn(tree, run, current, "tests", final) is None
+        assert build.tested(tree, run, current, final) == ""
+        assert active()["tests_head"] != first_update and name in active()["contract"]
+        # An older server already accepted this test commit without carrying the manifest forward.
+        current = oneshot_spec.saved(REPO, oneshot={"contract": ["test_s2.py"]})
+        assert build.fix_turn(tree, Turn(), current, "build", "") is None
+        state = current["oneshot"]
+        assert not build.pinned(tree, state)
+        oneshot_spec.saved(REPO, oneshot=build.oneshot_pins.retained_contract(state))
+        assert active()["contract"] == ["test_s2.py", name]
         assert o()["told"][-1]["inherited_pin"]["design_head"] == design
+        assert o()["told"][-1]["inherited_pin"]["tests_head"] == tests
+        write(tree, name, manifest("d" * 64))
+        assert name in build.pinned(tree, state)
     pins = oneshot_slice._pins([o()["slices"][0], {**active(), "merge": {"commit": "merged", "at": 2}}])
     assert [p["commit"] for p in pins if name in p["contract"]] == ["merged"]
 

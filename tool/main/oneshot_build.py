@@ -3037,7 +3037,8 @@ def _review_build(path: Path, run, spec: dict, plan: dict, diagnosis: dict, sent
     oneshot_spec.saved(spec["repo"], oneshot={"stage": "review", "working": "review", "review": None,
                                               "review_head": candidate, "attempts": 0, "fix": None,
                                               "build_repair": _build_repair(path, o, candidate),
-                                              "pending_review_findings": None, **diagnosis, **recorded})
+                                              "pending_review_findings": None, **diagnosis, **recorded,
+                                              **oneshot_pins.retained_contract(o)})
     checks = "리뷰 검사 통과 · " if found else ""
     specs.note(run, f"{checks}독립 사전 리뷰 · {candidate[:12]} · 전체 게이트와 실측 대기")
     return ""
@@ -3260,7 +3261,8 @@ def built(path: Path, run, spec: dict, final: str) -> str:
                                               "working": "publish", "fix": None, "pending_review_findings": None,
                                               "review_head": None, "build_repair": _build_repair(path, o, verdict["head"]),
                                               "dev_ui": bool(plan.get("dev_ui")),
-                                              **diagnosis, **recorded, **extra, **convergence.advance_milestone(o, "gate_passed")})
+                                              **diagnosis, **recorded, **extra, **oneshot_pins.retained_contract(o),
+                                              **convergence.advance_milestone(o, "gate_passed")})
     if oneshot_spec.PIPELINE:
         oneshot_spec.PIPELINE.ensure(spec, verdict["head"], plan)
     specs.note(run, f"백엔드 빌드 통과 · {verdict['head'][:12]}" + (f" · 답한 발견 {len(answers)}개" if answers else ""))
@@ -3672,6 +3674,8 @@ def fix_turn(path, run, spec, stage, final):
     if approved:
         run.inherited_pin = approved
     contracts = oneshot_fix.contract_owners(spec, shared=() if approved else _declared_runner_config(stage, final))
+    if pin:
+        contracts.pop(pin["path"], None)  # Validated above, even if a previous runner omitted the manifest.
     contract_edits = [p for p in paths if p in contracts and p != approved]
     # Evidence in a completion table can name every requirement, and passing summaries mention phrases
     # like "error logging" or "failure handling". Scan prose only when no passing closing block was emitted.

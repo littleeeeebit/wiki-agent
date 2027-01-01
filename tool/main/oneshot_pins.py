@@ -22,22 +22,23 @@ MANIFEST = "setup-manifest.json"
 
 def retirement(o):
     s = oneshot_slice.current({"oneshot": o})
-    if MANIFEST in (s.get("contract") or []):
+    if s and s in (o.get("slices") or []) and not s.get("revision") and not s.get("resume_slice"):
         for action in reversed(o.get("told") or []):
             pin = action.get("inherited_pin") or {}
             if (pin.get("retire_sha256") and pin.get("path") == MANIFEST and pin.get("slice") == s["id"]
-                    and pin.get("run") == o.get("run") and pin.get("tests_head") == s.get("tests_head")):
+                    and pin.get("run") and pin["run"] == o.get("run") and pin.get("tests_head")
+                    and (MANIFEST in (s.get("contract") or []) or pin["tests_head"] != s.get("tests_head"))):
                 return pin
     return None
 
 
-def exact_file(path, pin, *, anchor="HEAD"):
+def exact_file(path, pin, *, anchors=()):
     from .oneshot_chapter_engine import safe_file
     name = pin["path"]
     if not safe_file(path, name):
         return False
     entry = f"{pin['mode']} blob {pin['after']}\t{name}\0"
-    checks = [(["ls-tree", "-z", ref], entry) for ref in dict.fromkeys((anchor, "HEAD"))]
+    checks = [(["ls-tree", "-z", ref], entry) for ref in dict.fromkeys((*anchors, "HEAD"))]
     checks.extend([(["hash-object"], pin["after"]), (["status", "--porcelain"], "")])
     for args, expected in checks:
         done = specs.sh(["git", "--literal-pathspecs", *args, "--", name], path)
@@ -48,21 +49,31 @@ def exact_file(path, pin, *, anchor="HEAD"):
 
 def retirement_problem(path, o, pin):
     s = oneshot_slice.current({"oneshot": o})
-    design = o.get("design_head") or ""
+    design, tests = o.get("design_head") or "", s.get("tests_head") or ""
     problem = f"승인한 모델 제거의 기준 또는 파일이 달라졌습니다 — {MANIFEST}"
-    if pin["base"] != s.get("slice_base") or not re.fullmatch(r"[0-9a-f]{40}(?:[0-9a-f]{24})?", design):
+    if pin["base"] != s.get("slice_base") or not all(
+            re.fullmatch(r"[0-9a-f]{40}(?:[0-9a-f]{24})?", ref) for ref in (design, tests)):
         return problem
-    # The original design predates the removal. Only a later design must itself carry the approved file.
-    anchor = "HEAD" if design == pin["design_head"] else design
-    if anchor != "HEAD":
-        if (s not in (o.get("slices") or []) or s.get("revision") or s.get("resume_slice")
-                or design == pin["candidate"]
-                or specs.sh(["git", "merge-base", "--is-ancestor", design, "HEAD"], path).returncode):
+    def ancestor(before, after):
+        return not specs.sh(["git", "merge-base", "--is-ancestor", before, after], path).returncode
+
+    # The original anchors predate the removal. Every replacement must carry it on the current history.
+    anchors = {ref for ref, original in ((design, pin["design_head"]), (tests, pin["tests_head"])) if ref != original}
+    for anchor in anchors or ("HEAD",):
+        if (anchor == pin["candidate"] or not ancestor(pin["candidate"], anchor)
+                or (anchor != "HEAD" and not ancestor(anchor, "HEAD"))):
             return problem
-    if (specs.sh(["git", "merge-base", "--is-ancestor", pin["candidate"], anchor], path).returncode
-            or not exact_file(path, pin, anchor=anchor)):
+    if not exact_file(path, pin, anchors=anchors):
         return problem
     return ""
+
+
+def retained_contract(o):
+    """Carry a validated retirement omitted by an older tests handoff into the normal build save."""
+    _, names = pinning(o)
+    if MANIFEST not in names and retirement(o):
+        return {"contract": [*names, MANIFEST]}
+    return {}
 
 
 def _norm_path(p: str) -> str:
@@ -195,7 +206,8 @@ def differences(path: Path, o: dict):
         if why := retirement_problem(path, o, pin):
             yield MANIFEST, pin["after"], "", why
             return
-        names.remove(MANIFEST)
+        if MANIFEST in names:
+            names.remove(MANIFEST)
     # Compare in one batch on the usual clean turn; use individual reads for errors and long Windows commands.
     before_ids, after_ids = [], []
     if names and sum(len(base) + len(n) + 5 for n in names) < 12000:
