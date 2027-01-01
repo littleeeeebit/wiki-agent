@@ -18,6 +18,51 @@ def trial(o, head, ok=True, tokens=100, stage="build", review_only=False, checks
     return decision
 
 
+def test_first_startup_recovery_survives_smoke_rejection_only_once(tmp_path, monkeypatch):
+    from contextlib import contextmanager, nullcontext
+    from main import oneshot_measure as measure, oneshot_serve_check as serve
+
+    o = {"stage": "build", "tests_head": "pins"}
+    spec = {"repo": "demo", "oneshot": o}
+    plan = {"serve": {"command": "start", "health": "http://localhost", "seconds": 10}, "inputs": []}
+
+    @contextmanager
+    def launch(*args, **kwargs):
+        if not starts:
+            raise ValueError("startup failed")
+        yield
+
+    monkeypatch.setattr(measure, "planned", lambda *_: plan)
+    monkeypatch.setattr(measure.exclusions, "verify", lambda *_: None)
+    monkeypatch.setattr(measure.oneshot_spec, "spec_of", lambda _: spec)
+    monkeypatch.setattr(measure, "env_of", lambda *a, **kw: ({}, {}))
+    monkeypatch.setattr(measure.oneshot_owner_data, "also", lambda *_: None)
+    monkeypatch.setattr(serve, "head_of", lambda *_: head)
+    monkeypatch.setattr(serve.gpu_profile, "product", lambda *a, **kw: "offline")
+    monkeypatch.setattr(serve.pause, "launched", lambda *a, **kw: nullcontext())
+    monkeypatch.setattr(serve.gpu_profile, "watch", lambda *a, **kw: nullcontext(SimpleNamespace()))
+    monkeypatch.setattr(measure.product, "started", launch)
+    monkeypatch.setattr(serve, "verify_auto", lambda *_: None)
+    monkeypatch.setattr(measure.specs, "dirty", lambda _: False)
+    monkeypatch.setattr(measure.specs, "note", lambda *_: None)
+
+    for head, starts in (("first", False), ("fixed", True), ("regressed", False), ("repeat", True)):
+        o["inflight"] = {"experiment": search.plan(o, "build", "base", 4)}
+        run = SimpleNamespace(halt=threading.Event(), author_calls=[], trial_head=head, patch_sig=head)
+        run.stop_detail = measure.check_startup(tmp_path, run, spec, plan, False)
+        if not run.stop_detail:
+            run.smoke_failure = {"stage": "render", "cause": "missing output"}
+            run.stop_detail = "smoke failed"
+        o.update(search.complete(o, run, {}, 1))
+        state = o["rrsi"]
+        item = state["history"][-1]
+        assert item["verdict"] == "rejected" and item["evaluation"]["level"] == 0
+        assert item["progress"] == (head == "fixed")
+        assert bool(state["circuit_breaker"]["consecutive_no_progress"]) == (head != "fixed")
+        assert bool(search.check_pruned_repeat(o, head, [], "other")) == (head != "fixed")
+    assert state["history"][1]["smoke_failure"]["stage"] == "render"
+
+
 def test_measured_pareto_requires_strict_progress_without_losing_a_required_metric():
     best = {"passed_metrics": ["a"], "violations": 1, "max_step_s": 3}
     assert search.dominates(best, None) and not search.dominates(best, best)

@@ -152,6 +152,14 @@ def build_check(path: Path, run, spec: dict, check) -> str:
             halt.superseded = lambda before=before: run.halt.is_set() or changes(repo, names) != before
             why = check(path, run, current, plan, env, hide, halt)
             if run.halt.is_set() or runtime.stopping.is_set() or changes(repo, names) == before:
+                if getattr(halt, "startup_head", "") and not halt.is_set():
+                    from .oneshot_cache_keys import digest, revision
+
+                    o = current["oneshot"]
+                    texts = {x["env"]: env.get(x["env"]) for x in plan["inputs"] if x["kind"] == "text"}
+                    if (all(texts.values()) and all(env.get(k) for k in names)
+                            and (not names or (o.get("smoke_revision") or {}).get("ts"))):
+                        run.startup = (halt.startup_head, digest(plan, revision(o), texts, sorted(names), before), not why)
                 return why
             specs.note(run, "비밀 값이 바뀌어 새 값으로 검사를 다시 시작합니다.")
     except ValueError as exc:

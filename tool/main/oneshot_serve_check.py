@@ -179,7 +179,7 @@ def head_of(specs, path, spec) -> str:
 
 
 def _check_mode(spec, plan, path, env, halt, log, hide, mode, *, phase, resources, fingerprint,
-                product, specs, run, quiet=False, check=None, probe_hash=None):
+                product, specs, run, quiet=False, check=None, probe_hash=None, candidate=None):
     data_dir = product.folder(spec) / "data" if "app" in plan and spec.get("repo") else None
     keys = gate_resources.plan_keys(plan, data_dir=data_dir, desktop=False)
     req = gpu_profile.request(resources, spec.get("repo", ""), phase, fingerprint, keys=keys)
@@ -187,11 +187,14 @@ def _check_mode(spec, plan, path, env, halt, log, hide, mode, *, phase, resource
     if probe_hash:
         extra["probe_hash"] = probe_hash
     with pause.launched(spec.get("repo", ""), "serve_check", halt, say=lambda line: specs.note(run, line), request=req) as holder, \
-            gpu_profile.watch(spec.get("repo", ""), phase, fingerprint, holder=holder, resources=resources) as prof, \
-            product.started(spec, plan, path, env, halt, log, hide, mode, holder=holder,
-                            desktop=private_desktop, **extra):
-        check()
-        prof.bounded = True
+            gpu_profile.watch(spec.get("repo", ""), phase, fingerprint, holder=holder, resources=resources) as prof:
+        launch = product.started(spec, plan, path, env, halt, log, hide, mode, holder=holder,
+                                 desktop=private_desktop, **extra)
+        if candidate:
+            halt.startup_head = candidate
+        with launch:
+            check()
+            prof.bounded = True
 
 
 def _clean_serve_log(log: Path) -> None:
@@ -229,7 +232,8 @@ def serving(path, run, spec, plan, env, hide, halt, *, product, specs, measure_b
         auto_env = {k: v for k, v in env.items() if k.upper() not in blocked}
         log = Path(tempfile.mkdtemp(prefix="oneshot-serve-")) / "serve.log"
         resources = (plan.get("serve") or plan.get("app") or {}).get("resources") or {}
-        fingerprint = gpu_profile.product(plan, head_of(specs, path, spec), tree=str(path), env={**auto_env, product.MODE: "auto"},
+        candidate = head_of(specs, path, spec)
+        fingerprint = gpu_profile.product(plan, candidate, tree=str(path), env={**auto_env, product.MODE: "auto"},
                                           tools=gpu_profile.tools(spec.get("oneshot")))
         try:   # a server launch: its GPU place and lease first, the floor too, before its deadline starts
             pc_route = "app" in plan and (plan.get("dev_ui") or {}).get("mode") == "route"
@@ -237,7 +241,7 @@ def serving(path, run, spec, plan, env, hide, halt, *, product, specs, measure_b
             for again in (() if measure_boot else (False, True)):
                 _check_mode(spec, plan, path, {**auto_env, product.MODE: "auto"}, halt, log, hide, "auto",
                             phase="serve", resources=resources, fingerprint=fingerprint, product=product, specs=specs,
-                            run=run, check=lambda again=again: verify_auto(plan, halt, product, again))
+                            run=run, candidate=candidate, check=lambda again=again: verify_auto(plan, halt, product, again))
                 if not getattr(halt, "members", None):
                     break   # a backend keeps no setup to do again
             # WebView caches written by the workbench must never count as repeated setup.
@@ -263,6 +267,7 @@ def serving(path, run, spec, plan, env, hide, halt, *, product, specs, measure_b
     except ValueError as exc:
         return masked(str(exc), hide)
     if specs.dirty(path):   # the HEAD the build passed is the one measured, so the tree stays as committed
+        halt.startup_head = ""
         return "백엔드를 띄우자 작업트리가 바뀌었다 — 백엔드가 쓰는 파일(데이터베이스, 로그)은 .gitignore 에 둔다"
     if not measure_boot:
         specs.note(run, "PC 프로그램이 떠서 상태 주소에 답했다" if "app" in plan else "백엔드가 화면 없이 떠서 상태 주소에 답했다")

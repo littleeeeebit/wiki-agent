@@ -357,3 +357,4 @@ split → frontend design → R2 → frontend build → R3 → pull request`, wi
 | 68 | [Reuse the full test report for a subsequent handoff](68-preflight-reuse.md) | Avoid a duplicate preflight without the producer input | Implemented |
 | 69 | [Give the repair worker evidence when desktop startup stalls](69-desktop-timeout.md) | Capture job-scoped progress and wait locations once before cleanup | Implemented |
 | 70 | [Separate test selection from desktop packaging](70-build-handoff.md) | Package an accepted build at a single handoff | Implemented |
+| 71 | [Preserve verified startup recovery](71-startup-progress.md) | Retain the first recovery when a later smoke stage fails | Implemented |

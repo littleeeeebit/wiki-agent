@@ -432,7 +432,7 @@ def check_pruned_repeat(o: dict, patch_sig: str, touched_files: list[str], head:
     rrsi_state = o.get("rrsi") or {}
     history = [r for r in rrsi_state.get("history", []) if r.get("scope") == key]
     for r in reversed(history):
-        if r.get("verdict") != "rejected" or r.get("pinned_tests"):
+        if r.get("verdict") != "rejected" or r.get("pinned_tests") or (r.get("smoke_failure") and r.get("progress")):
             continue
         prior_sig = (r.get("audit") or {}).get("patch_sig") or r.get("patch_sig") or ""
         if not prior_sig or prior_sig != patch_sig or (head and r.get("head") == head):
@@ -631,7 +631,7 @@ def _improved(history):
         return False
     prev, curr = history[-2], history[-1]
     if curr.get("smoke_failure"):
-        return False
+        return bool(curr.get("progress"))
     before, after = prev.get("checks") or {}, curr.get("checks") or {}
     if (bool(after) and before.get("cohort") == after["cohort"] and bool(after["red"])
             and set(after["red"]) < set(before["red"])):
@@ -955,9 +955,14 @@ def _reflection(done):
     return fields
 
 
-def _progress(previous, item):
+def _progress(previous, item, prior):
     if item.get("smoke_failure"):
-        return False
+        startup = item.get("startup") or {}
+        if not startup.get("passed") or not startup.get("contract"):
+            return False
+        comparable = [r for r in prior if (r.get("startup") or {}).get("contract") == startup["contract"]]
+        return bool(comparable and all(r["startup"].get("passed") is False for r in comparable)
+                    and not any(r.get("head") == item["head"] for r in prior))
     before, after = previous.get("evaluation") or {}, item.get("evaluation") or {}
     if after.get("level", 0) > before.get("level", 0):
         return True
@@ -1023,8 +1028,8 @@ def _record(state, history, index=-1):
         item["scoreboard"] = _scoreboard(item, parent)
     if not item.get("evaluation") or item.get("verdict") not in ("accepted", "rejected"):
         return state
-    item["progress"] = _progress(previous, item)
-    item["cost_bloated"] = delta is not None and delta > 0.25 and not _progress(parent, item)
+    item["progress"] = _progress(previous, item, prior)
+    item["cost_bloated"] = delta is not None and delta > 0.25 and not _progress(parent, item, prior)
     state.update(_breaker([*prior, item]))
     return state
 
@@ -1114,6 +1119,9 @@ def complete(o, run, done, seconds):
             "issue": digest(oneshot_gate_failure.escalation_key(str(why)))[:12] if why else "",
             "evaluation": {"level": level, "evidence": stage, "failed": failed_eval} if decided else None,
             "gain": level - (previous["evaluation"]["level"] if previous else 0)}
+    startup = getattr(run, "startup", None)
+    if decided and stage == "build" and startup and head and head == startup[0]:
+        item["startup"] = {"contract": startup[1], "passed": startup[2]}
     new_state = _record(state, [*state.get("history", []), item])
     scoped_after = [r for r in new_state["history"] if r.get("scope") == decision["scope"] and r.get("evaluation")]
     if (stage != "tests" and result == "rejected" and (gate_hyps or audit.get("patch_sig"))
