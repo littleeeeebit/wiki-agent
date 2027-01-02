@@ -13,7 +13,7 @@ from main import oneshot
 from main import oneshot_critique as critique, oneshot_front as front, oneshot_front_build as build
 from main import oneshot_spec, oneshot_ui as bridge, oneshot_ui_text as design
 from main import ui_browser, ui_candidates, ui_consistency, ui_improve, ui_mockup_studio, ui_page_audit, ui_sessions
-from oneshot_fixtures import git, o
+from oneshot_fixtures import git, o, write
 from test_main import no_machine_settings  # noqa: F401
 from test_oneshot_critique import critic, ruling, said
 from test_oneshot_front import FREQUENCY, head
@@ -456,6 +456,40 @@ def client():
 
 
 REDESIGN = "/api/oneshot/spec/budget/ui/redesign"
+
+
+@pytest.mark.parametrize("change", ["same", "empty", "android/Screen.kt", "unverified", "core/shared.kt", "new.py",
+                                    "desktop/build.gradle.kts", "off-lineage"])
+def test_redesign_carries_only_a_verified_backend_gate(world, tmp_path, monkeypatch, change):  # noqa: F811
+    _seed_board(world, tmp_path, monkeypatch)
+    base = head(world)
+    prev = base
+    if change == "off-lineage":
+        prev = git(world, "commit-tree", "HEAD^{tree}", "-p", base, "-m", "other")
+    elif change == "unverified":
+        prev = None
+    elif change == "empty":
+        git(world, "commit", "--allow-empty", "-m", "unchanged tree")
+    elif change != "same":
+        write(world, change, "new")
+        assert oneshot_spec.commit("budget", world, [change], "pending edit")
+    oneshot_spec.saved("budget", oneshot={"stage": "build-front", "front_head": base, "front_built_head": base,
+                                         "redesign_head": base, "front_backend_gate_head": prev})
+    assert bridge.redesign("budget")["stage"] == "board"
+    assert o().get("front_backend_gate_head") is None
+    saved = {"head": base, "gate": "pytest", "tests_head": base}
+    assert o()["redesign_backend_gate"] == (saved if change in ("same", "empty", "android/Screen.kt") else None)
+
+
+@pytest.mark.parametrize("stale", [None, "gate", "tests_head"])
+def test_repeated_redesign_requires_the_same_backend_evidence(world, tmp_path, monkeypatch, stale):  # noqa: F811
+    _seed_board(world, tmp_path, monkeypatch)
+    base = head(world)
+    saved = {"head": base, "gate": "pytest", "tests_head": base}
+    oneshot_spec.saved("budget", oneshot={"stage": "r2", "redesign_backend_gate": saved,
+                                         **({stale: "different"} if stale else {})})
+    assert bridge.redesign("budget")["stage"] == "board"
+    assert o()["redesign_backend_gate"] == (None if stale else saved)
 
 
 @pytest.mark.parametrize("stage", ["r2", "build-front", "critique", "phone", "pc", "r3"])

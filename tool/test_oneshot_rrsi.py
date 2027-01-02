@@ -5,6 +5,7 @@ from types import SimpleNamespace
 
 from main import oneshot_rrsi as search, oneshot_slice
 from test_main import no_machine_settings  # noqa: F401
+from test_oneshot_spec import world  # noqa: F401
 
 
 def trial(o, head, ok=True, tokens=100, stage="build", review_only=False, checks=None, text="", files=(), summary=""):
@@ -414,6 +415,76 @@ def test_changed_junit_roster_keeps_proven_head_and_aligns_losses():
     assert ref["lost"] == ["tests.full"] and unknown["criteria"]["required"]["tests.full"]["failed"] == [5, 6, 7]
     final = attempt(legacy, "complete", expanded, steps=3, accepted=True)
     assert not final["progress"] and final["reference"]["head"] == "complete"
+
+
+def test_rejected_build_front_uses_real_commits_for_binary_progress_and_guidance(world):  # noqa: F811
+    from main import oneshot_build as build, oneshot_spec
+    from test_oneshot_front_build import Run, edit
+
+    store = oneshot_spec.store("budget")
+    store.put(stage="build-front", working="build-front", front_head=build.head(world))
+
+    def attempt(label, failures):
+        decision = search.plan(store.get(), "build-front", build.head(world), 3)
+        store.put(inflight={"experiment": decision})
+        head = edit(world, "desktop/Reader.kt", label)
+        run = Run()
+        run.author_calls = []
+        run.checks = search.junit_result([("suite", f"{i:03}", "file", "failure" if i in failures else "passed")
+                                          for i in range(622)], "full")
+        record = oneshot_spec.spec_of("budget")
+        assert build.judged_turn(world, run, record, "", "build-front", {}, f"gate failure {label}")
+        store.put(**search.complete(store.get(), run, {}, 1))
+        state = store.get()
+        item = state["rrsi"]["history"][-1]
+        assert item["verdict"] == "rejected" and item["head"] == head
+        assert item["summary"] == "edit screen" and item["audit"]["patch_sig"]
+        assert item["audit"]["touched_files"] == ["desktop/Reader.kt"]
+        required = item["criteria"]["required"]
+        assert item["criteria"]["value"] == required["gate"]["value"] == required["tests.full"]["value"] == 0
+        assert required["tests.full"]["count"] == 622 and required["tests.full"]["failed"] == list(failures)
+        return head[:12], _parse_rrsi_block(search.context(state, search.plan(state, "build-front", head, 3)))
+
+    first, initial = attempt("initial", range(616, 622))
+    assert initial["reference"]["head"] == first and not initial["progress"]
+    better, improved = attempt("repair", [621])
+    assert improved["reference"]["head"] == better and improved["progress"] == 1
+    other, mixed = attempt("alternative", [0])
+    assert not mixed["progress"] and mixed["reference"]["head"] == better
+    assert mixed["reference"]["example"]["head"] == other and mixed["reference"]["lost"] == ["tests.full.0"]
+
+
+def test_refused_tests_capture_the_commit_but_never_substitute_the_base(world, monkeypatch):  # noqa: F811
+    from main import oneshot_build as build, oneshot_spec
+    from test_oneshot_front_build import Run, edit
+
+    store = oneshot_spec.store("budget")
+    decision = search.plan(store.get(), "tests", build.head(world), 3)
+    store.put(stage="tests", working="tests", inflight={"experiment": decision})
+    head = edit(world, "test_contract.py", "def test_contract(): assert False")
+    run = Run()
+    assert build.judged_turn(world, run, oneshot_spec.spec_of("budget"), "", "tests", {}, "failed")
+    assert run.trial_head == head and run.touched_files == ["test_contract.py"]
+
+    def unread(path):
+        raise OSError("unreadable HEAD")
+
+    monkeypatch.setattr(build, "head", unread)
+    run = Run()
+    assert build.judged_turn(world, run, oneshot_spec.spec_of("budget"), "", "tests", {}, "failed")
+    assert run.trial_head == "" and store.get()["attempts"] == 2
+
+
+def test_sliced_build_front_accepts_only_the_front_built_head():
+    o = {"slices": [{"id": "S1", "status": "merged"}], "built_head": None, "front_head": "design"}
+    o["inflight"] = {"experiment": search.plan(o, "build-front", "design", 3)}
+    o["front_built_head"] = "b" * 40
+    run = SimpleNamespace(passed=True, author_calls=[], halt=threading.Event(),
+                          checks=search.junit_result([("suite", "case", "file", "passed")], "full"))
+    item = search.complete(o, run, {}, 1)["rrsi"]["history"][-1]
+    assert item["verdict"] == "accepted" and item["head"] == o["front_built_head"]
+    assert item["criteria"]["value"] == 1
+    assert item["criteria"]["required"]["gate"]["value"] == item["criteria"]["required"]["tests.full"]["value"] == 1
 
 
 def test_continue_only_a_strict_improvement_on_the_same_cases():

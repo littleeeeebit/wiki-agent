@@ -200,6 +200,8 @@ def saved(repo: str, **fields) -> dict:
                 spec["oneshot"]["pause_for_rescue"] = False
         if rest.get("stage") in ("split", "board", "r2"):
             spec["oneshot"].pop("front_backend_gate_head", None)
+        if rest.get("stage") == "split":
+            spec["oneshot"].pop("redesign_backend_gate", None)
         spec.update(fields)
         specs.save(spec)
     merged = spec["oneshot"]

@@ -374,11 +374,13 @@ def redesign(repo: str) -> dict:
         if tree and specs.dirty(tree):
             raise HTTPException(409, "작업트리에 커밋되지 않은 변경이 남아 있어 화면을 다시 설계할 수 없습니다. 변경을 정리한 뒤 다시 시도하세요.")
         prior = _redesign_head(spec, tree)
+        backend_gate = oneshot_front_build.redesign_backend_gate(tree, o)
         cancel_run(repo, o.get("ui_run"))
         saved = oneshot_spec.saved(repo, oneshot={
             **({"redesign_head": prior} if prior else {}),
             "stage": "board", "working": None, "stopped": None, "front": None, "r2": None, "ui_run": None,
             "front_head": None, "front_built_head": None, "front_backend_gate_head": None, "front_build": None,
+            "redesign_backend_gate": backend_gate,
             "looks": [], "critiques": [], "critique_base": 0, "critique_bases": {}, "r3": None, "fix": None,
             "attempts": 0, "device": None, "apks": None, "phone": None, "phones": [],
             "desktop_build": None, "pc": None, "pcs": [],

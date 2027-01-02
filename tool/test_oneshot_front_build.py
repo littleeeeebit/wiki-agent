@@ -216,6 +216,77 @@ def test_front_backend_gate_does_not_survive_a_new_screen_or_reopened_design(sta
         assert not o().get("front_backend_gate_head")
 
 
+@pytest.fixture
+def redesigned(retry):
+    state = o()
+    saved = {"head": state["front_backend_gate_head"], "gate": GATE, "tests_head": state["tests_head"]}
+    screen = {k: state[k] for k in ("tests_head", "gate", "contract", "runner", "cases")}
+    screen.update(base=state["tests_head"], pins=[{"commit": state["tests_head"], "contract": state["contract"]}])
+    oneshot_spec.saved("budget", oneshot={"screen": screen, "slices": [{"id": "S1", "files": ["ui/slice.py"]}],
+                                         "front_backend_gate_head": None, "looks": [], "redesign_backend_gate": saved})
+    return retry
+
+
+def test_redesign_backend_gate_survives_board_and_r2_until_a_new_split(redesigned):
+    saved = o()["redesign_backend_gate"]
+    for stage in ("board", "r2"):
+        oneshot_spec.saved("budget", oneshot={"stage": stage})
+        assert o()["redesign_backend_gate"] == saved
+    oneshot_spec.saved("budget", oneshot={"stage": "split"})
+    assert "redesign_backend_gate" not in o()
+
+
+def test_ui_only_redesign_reuses_the_verified_backend_without_a_previous_look(redesigned):
+    anchor = o()["redesign_backend_gate"]["head"]
+    design = edit(redesigned, "docs/design/front.md", "new design")
+    oneshot_spec.saved("budget", oneshot={"front_head": design})
+    head = edit(redesigned, "android/app/Screen.kt", "new screen")
+    record = oneshot_spec.spec_of("budget")
+    assert not record["oneshot"]["looks"] and not record["oneshot"].get("front_backend_gate_head")
+    with patch.object(front_build, "_pinned", wraps=front_build._pinned) as pinned, \
+            patch.object(oneshot_build, "published", wraps=oneshot_build.published) as published, \
+            patch.object(oneshot_build, "judged", return_value={"ok": True, "head": head}) as judge, \
+            patch.object(oneshot_build, "held", return_value="") as held, patch.object(front_build, "looked", return_value=[HIGH]):
+        assert "단추가 작다" in front_build.built_front(redesigned, Run(), record, report())
+    pinned.assert_called_once()
+    published.assert_called_once_with(f"{GATE} && {TAIL}", GATE)
+    held.assert_not_called()
+    assert judge.call_args.args[3] == [TAIL] and judge.call_args.kwargs == {"frontend_only": True, "expect": head}
+    assert o()["front_backend_gate_head"] == anchor and o()["redesign_backend_gate"] is None
+    next_head = edit(redesigned, "desktop/Reader.kt", "larger button")
+    assert front_build._ui_retry_head(redesigned, oneshot_spec.spec_of("budget")["oneshot"]) == next_head
+
+
+@pytest.mark.parametrize("change", [".wiki/adapter.toml", "new.py", "core/new.kt", "android/build.gradle.kts",
+                                    "ui/package.json", "ui/contract.py", "ui/slice.py", "gate", "tests_head",
+                                    "new-base", "off-lineage", "empty"])
+def test_redesign_runs_the_full_gate_without_a_verified_ui_only_diff(redesigned, change):
+    saved = o()["redesign_backend_gate"]
+    head = saved["head"]
+    if change != "empty":
+        head = edit(redesigned, "web/src/page.ts", "new screen")
+    screen = o()["screen"]
+    if change in ("gate", "tests_head"):
+        saved[change] = "different"
+    elif change == "new-base":
+        screen["base"] = head
+    elif change == "off-lineage":
+        saved["head"] = git(redesigned, "commit-tree", f"{saved['head']}^{{tree}}", "-p", screen["base"], "-m", "other")
+    elif change != "empty":
+        if change == "ui/contract.py":
+            screen["contract"].append(change)
+        value = adapter(gate=f"{GATE} && {TAIL}") + "# changed\n" if change == ".wiki/adapter.toml" else "changed"
+        head = edit(redesigned, change, value)
+    oneshot_spec.saved("budget", oneshot={"redesign_backend_gate": saved, "screen": screen})
+    record = oneshot_spec.spec_of("budget")
+    with patch.object(oneshot_build, "judged", return_value={"ok": True, "head": head}) as judge, \
+            patch.object(oneshot_build, "held", return_value="") as held, patch.object(front_build, "looked", return_value=[]):
+        assert not front_build.built_front(redesigned, Run(), record, report())
+    assert judge.call_args.args[3] == [GATE, TAIL] and not judge.call_args.kwargs["frontend_only"]
+    held.assert_called_once()
+    assert o()["front_backend_gate_head"] == head and o()["redesign_backend_gate"] is None
+
+
 def test_front_gate_keeps_the_required_diagnostic_with_the_backend(staged, tmp_path):
     head = git(staged, "rev-parse", "HEAD")
     evidence = tmp_path / "diagnostic.json"

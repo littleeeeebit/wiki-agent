@@ -26,6 +26,7 @@ from .oneshot_profile import DEVICES, environment, kinds_of, schema, shape
 from .oneshot_sheet import KIND_NAMES
 
 STAGE = "build-front"
+UI_ROOTS = ("android/", "desktop/", "web/src/", "frontend/", "ui/", "docs/design/")
 # By repository, the round of the last look and what its web app's secrets show as (`oneshot_needs.hidden`). Kept
 # in memory only, never with the values written down: a server started since has none, and that look is taken again.
 MASKS: dict[str, tuple[int, dict[str, str]]] = {}
@@ -176,6 +177,14 @@ def _pinned(path: Path, spec: dict, o: dict) -> str:
     return oneshot_build.screen_pinned(path, spec) if o.get("pins") else oneshot_build.pinned(path, o)
 
 
+def _protected_changes(o: dict, changed: list[str]) -> bool:
+    protected = set(o.get("contract") or [])
+    for part in o.get("slices") or []:
+        protected.update(part.get("files") or [])
+    return any(f in protected or oneshot_slice.is_build_config(f) or "\ufffd" in f
+               or f.startswith(("core/", "backend/", "server/", "api/")) for f in changed)
+
+
 def _ui_only_changes(path: Path, o: dict, prev: str, head: str) -> tuple[bool, bool]:
     """Defer and reuse only for isolated UI changes since the last actual backend pass."""
     screen = o.get("screen") or {}
@@ -187,28 +196,58 @@ def _ui_only_changes(path: Path, o: dict, prev: str, head: str) -> tuple[bool, b
                for a, b in ((base, prev), (prev, head))):
             return False, False
         changed = oneshot_build.committed_changed(path, prev, head)
-        protected = set(o.get("contract") or [])
-        for part in o.get("slices") or []:
-            protected.update(part.get("files") or [])
-        if not changed or any(f in protected or oneshot_slice.is_build_config(f) or "\ufffd" in f
-                              or f.startswith(("core/", "backend/", "server/", "api/")) for f in changed):
+        if not changed or _protected_changes(o, changed):
             return False, False
         # A single successful lookup distinguishes new screen code from pre-existing shared files.
         old = specs.sh(["git", "--literal-pathspecs", "ls-tree", "-z", "--name-only", base, "--", *changed], path)
-        roots = ("android/", "desktop/", "web/src/", "frontend/", "ui/", "docs/design/")
-        isolated = not old.returncode and all(f.startswith(roots) for f in old.stdout.split("\0") if f)
+        isolated = not old.returncode and all(f.startswith(UI_ROOTS) for f in old.stdout.split("\0") if f)
         return isolated, isolated
     except (OSError, ValueError, subprocess.SubprocessError):
         return False, False
 
 
-def _ui_retry_head(path: Path, o: dict) -> str:
+def redesign_backend_gate(path: Path | None, o: dict, *, retry_head: str | None = None) -> dict | None:
+    """Carry a backend pass across redesign, checking the new base and a nonempty diff again before reuse."""
+    screen = o.get("screen") or {}
+    tests_head = screen.get("tests_head") or o.get("tests_head") or ""
+    gate = o.get("gate") or ""
     if not (prev := o.get("front_backend_gate_head")):
+        saved = o.get("redesign_backend_gate")
+        if not isinstance(saved, dict) or saved.get("gate") != gate or saved.get("tests_head") != tests_head:
+            return None
+        prev = saved.get("head")
+    if not path or not gate or not isinstance(prev, str) or not prev:
+        return None
+    try:
+        if retry_head is None:
+            head = oneshot_build.head(path)
+        else:
+            head = retry_head
+            base = screen.get("base") if screen or o.get("slices") else o.get("front_head")
+            if not tests_head or not base or specs.sh(["git", "merge-base", "--is-ancestor", base, prev], path).returncode:
+                return None
+        if not head or specs.sh(["git", "merge-base", "--is-ancestor", prev, head], path).returncode:
+            return None
+        changed = oneshot_build.committed_changed(path, prev, head) if head != prev else []
+        if retry_head is not None and not changed:
+            return None
+        if _protected_changes(o, changed) or not all(f.startswith(UI_ROOTS) for f in changed):
+            return None
+    except (OSError, ValueError, subprocess.SubprocessError):
+        return None
+    return {"head": prev, "gate": gate, "tests_head": tests_head}
+
+
+def _ui_retry_head(path: Path, o: dict) -> str:
+    prev = o.get("front_backend_gate_head")
+    if not prev and not o.get("redesign_backend_gate"):
         return ""
     try:
         head = oneshot_build.head(path)
     except (OSError, ValueError, subprocess.SubprocessError):
         return ""
+    if not prev:
+        return head if redesign_backend_gate(path, o, retry_head=head) else ""
     defer, reuse = _ui_only_changes(path, o, prev, head)
     return head if defer and reuse else ""
 
@@ -312,8 +351,9 @@ def built_front(path: Path, run, spec: dict, final: str) -> str:
     verdict, why = _front_gate(path, run, spec, "" if retry else backend, tail, retry)
     if why:
         return why
-    if not retry:
-        oneshot_spec.saved(spec["repo"], oneshot={"front_backend_gate_head": verdict["head"]})
+    if not retry or not o.get("front_backend_gate_head"):
+        anchor = o["redesign_backend_gate"]["head"] if retry else verdict["head"]
+        oneshot_spec.saved(spec["repo"], oneshot={"front_backend_gate_head": anchor, "redesign_backend_gate": None})
     if android and (why := oneshot_device.built(path, device)):
         return why
     store = oneshot_spec.store(spec["repo"])

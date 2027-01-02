@@ -1203,7 +1203,11 @@ def complete(o, run, done, seconds):
     stage = decision["stage"]
     accepted = bool(getattr(run, "passed", False)) and not o.get("review_head")
     why = getattr(run, "stop_detail", "") or ""
-    head = (o.get("tests_head") if stage == "tests" else o.get("built_head")) if accepted else getattr(run, "trial_head", "")
+    if accepted:
+        head = (o.get("tests_head") if stage == "tests" else
+                o.get("front_built_head") if stage == "build-front" else o.get("built_head"))
+    else:
+        head = getattr(run, "trial_head", "")
     accepted = bool(accepted and head and decision["scope"] == scope(o, stage))
     provisional = not accepted and not why and not o.get("stopped") and bool(o.get("review_head"))
     result = "accepted" if accepted else "rejected" if why else "pending" if provisional else "blocked"

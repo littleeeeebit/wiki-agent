@@ -2290,7 +2290,7 @@ def judged_turn(path: Path, run, spec: dict, final: str, stage: str, hide, why: 
             raise RuntimeError(why) from None
         raise
     try:   # a countable refusal's head, read inside the watch's window; unread, it is counted and the refusal stands
-        now = type(why) in (str, ProtocolWhy) and why and stage == "build" and head(path)
+        now = type(why) in (str, ProtocolWhy) and why and stage in ("tests", "build", "build-front") and head(path)
     except Exception:  # noqa: BLE001
         now = "unread"
     why = oneshot_owner_data.joined(repo, run, why)   # a refusal says it too; a pass is told it in the log
