@@ -31,6 +31,7 @@ BLOCK = "oneshot-device"
 STATES = ("empty", "full", "loading", "error")
 VIEW = "phone"
 SETTLE_SECONDS = 1.5
+HIERARCHY_ATTEMPTS = 4
 TARGET_DP = 48
 MIN_CONTRAST = 3.0
 MAX_TAPS = 15
@@ -305,15 +306,37 @@ class Device:
         """The screen's hierarchy; the dump is removed from the device as soon as it is read, since its text can
         hold a secret. A removal that fails raises, and the phone round keeps it owed (`oneshot_phone.undumped`)."""
 
-        self.adb("shell", "uiautomator", "dump", DUMP)
-        try:
-            text = self.adb("exec-out", "cat", DUMP)
-        finally:
-            self.adb("shell", "rm", "-f", DUMP)
-        try:
-            return ElementTree.fromstring(text)
-        except ElementTree.ParseError as exc:
-            raise ValueError(f"화면 계층을 읽지 못했다 — {exc}") from exc
+        for attempt in range(HIERARCHY_ATTEMPTS):
+            flags = ("--compressed",) if attempt >= 2 else ()
+            dump_cmd = ("shell", "uiautomator", "dump", *flags, DUMP)
+            dump_out = ""
+            exc = None
+            try:
+                dump_out = self.adb(*dump_cmd)
+                text = self.adb("exec-out", "cat", DUMP)
+            except ValueError as error:
+                if re.search(r"owned ADB server|owned emulator|belongs to another process|not found|offline|no devices|"
+                             r"device unauthorized|disconnected|transport error|connection (reset|refused|closed)",
+                             str(error), re.I):
+                    raise
+                exc = error
+            finally:
+                self.adb("shell", "rm", "-f", DUMP)
+
+            if exc is None:
+                try:
+                    return ElementTree.fromstring(text)
+                except ElementTree.ParseError as error:
+                    exc = error
+            if why := self.died():
+                raise ValueError(f"화면 계층을 읽지 못했다 — {why}") from exc
+            if attempt + 1 < HIERARCHY_ATTEMPTS:
+                time.sleep(min(0.5, SETTLE_SECONDS))
+                continue
+            detail = str(exc)
+            if diagnostic := " ".join(dump_out.split())[:160]:
+                detail += f" — {diagnostic}"
+            raise ValueError(f"화면 계층을 읽지 못했다 — {detail}") from exc
 
     def died(self) -> str:
         """A crash or ANR of the app since the last `open`, from the event log; empty when none."""

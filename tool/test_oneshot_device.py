@@ -10,7 +10,7 @@ import io
 import json
 from contextlib import contextmanager
 from pathlib import Path
-from unittest.mock import patch
+from unittest.mock import call, patch
 from xml.sax.saxutils import quoteattr
 
 import pytest
@@ -136,6 +136,107 @@ def phone(tmp_path, monkeypatch):
     p.booted, p.cleaned, p.tree = booted, cleaned, tmp_path / "apks"
     p.tree.mkdir()
     return p
+
+
+DUMP = ["shell", "uiautomator", "dump", device.DUMP]
+COMPRESSED = ["shell", "uiautomator", "dump", "--compressed", device.DUMP]
+CAT = ["exec-out", "cat", device.DUMP]
+REMOVE = ["shell", "rm", "-f", device.DUMP]
+EVENTS = ["logcat", "-d", "-b", "events"]
+IDLE_ERROR = "ERROR: could not get idle state."
+
+
+def read_hierarchy(phone, *, dumps=(), reads=(), removals=()):
+    replies = {"uiautomator": iter(dumps), "cat": iter(reads), "rm": iter(removals)}
+
+    def respond(folder, args, **options):
+        out = phone.call(folder, args, **options)
+        if args[1] in replies:
+            out = next(replies[args[1]], out)
+        if isinstance(out, Exception):
+            raise out
+        return out
+
+    with patch.object(android_owned, "call", respond):
+        return device.Device(phone.tree, DEVICE, SIZE, phone.tree).hierarchy()
+
+
+def test_hierarchy_reads_once_without_checking_events_or_sleeping(phone):
+    with patch.object(device.time, "sleep") as sleep:
+        assert read_hierarchy(phone).tag == "hierarchy"
+    assert phone.sent == [DUMP, CAT, REMOVE]
+    sleep.assert_not_called()
+
+
+def test_hierarchy_uses_compressed_after_two_empty_dumps(phone, monkeypatch):
+    monkeypatch.setattr(device, "SETTLE_SECONDS", 1.5)
+    with patch.object(device.time, "sleep") as sleep:
+        assert read_hierarchy(phone, dumps=[IDLE_ERROR] * 2, reads=["", ""]).tag == "hierarchy"
+    assert phone.sent == [DUMP, CAT, REMOVE, EVENTS] * 2 + [COMPRESSED, CAT, REMOVE]
+    assert sleep.call_args_list == [call(0.5)] * 2
+
+
+def test_hierarchy_recovers_when_cat_cannot_find_the_dump(phone):
+    missing = ValueError(f"adb exec-out failed: cat: {device.DUMP}: No such file or directory")
+    assert read_hierarchy(phone, reads=[missing]).tag == "hierarchy"
+    assert phone.sent == [DUMP, CAT, REMOVE, EVENTS, DUMP, CAT, REMOVE]
+
+
+def test_hierarchy_retries_a_failed_dump_and_reports_the_last_error(phone):
+    failure = ValueError(f"adb shell uiautomator failed: {IDLE_ERROR}")
+    with pytest.raises(ValueError, match="화면 계층을 읽지 못했다") as error:
+        read_hierarchy(phone, dumps=[failure] * 4)
+    assert str(error.value).endswith(str(failure))
+    assert error.value.__cause__ is failure
+    assert phone.sent == [DUMP, REMOVE, EVENTS] * 2 + [COMPRESSED, REMOVE, EVENTS] * 2
+
+
+def test_hierarchy_reports_only_the_compact_dump_diagnostic_and_parse_error(phone):
+    out = f"  {IDLE_ERROR}\n\t" + "x" * 200
+    with patch.object(device.time, "sleep") as sleep, pytest.raises(ValueError, match="화면 계층을 읽지 못했다") as error:
+        read_hierarchy(phone, dumps=[out] * 4, reads=["<hierarchy>SECRET_SHOULD_NOT_LEAK"] * 4)
+    message = str(error.value)
+    assert "SECRET_SHOULD_NOT_LEAK" not in message and "\n" not in message
+    assert isinstance(error.value.__cause__, device.ElementTree.ParseError)
+    assert str(error.value.__cause__) in message
+    assert message.endswith((IDLE_ERROR + " " + "x" * 200)[:160])
+    assert phone.sent == [DUMP, CAT, REMOVE, EVENTS] * 2 + [COMPRESSED, CAT, REMOVE, EVENTS] * 2
+    assert sleep.call_args_list == [call(0)] * 3
+
+
+@pytest.mark.parametrize("event", ["am_crash", "am_anr"])
+def test_hierarchy_stops_at_an_app_crash_or_anr(phone, event):
+    phone.events = f"11-15 12:00:00.000 I {event}: [123,0,{PKG},1,java.lang.IllegalStateException]\n"
+    with patch.object(device.time, "sleep") as sleep, pytest.raises(ValueError, match="앱이 죽거나 응답하지 않았다"):
+        read_hierarchy(phone, reads=[""])
+    assert phone.sent == [DUMP, CAT, REMOVE, EVENTS]
+    sleep.assert_not_called()
+
+
+@pytest.mark.parametrize("message", ["adb: device 'R5CR10ABCDE' not found", "rm: Permission denied"])
+def test_hierarchy_never_retries_a_cleanup_failure(phone, message):
+    failure = ValueError(message)
+    with pytest.raises(ValueError) as error:
+        read_hierarchy(phone, reads=[""], removals=[failure])
+    assert error.value is failure
+    assert phone.sent == [DUMP, CAT, REMOVE]
+
+
+def test_hierarchy_stops_when_the_owned_adb_server_is_gone(phone):
+    failure = ValueError("The owned ADB server is gone or its port belongs to another process")
+    with pytest.raises(ValueError) as error:
+        read_hierarchy(phone, dumps=[failure])
+    assert error.value is failure
+    assert phone.sent == [DUMP, REMOVE]
+
+
+@pytest.mark.parametrize("message", ["adb: device 'R5CR10ABCDE' not found", "device offline", "no devices/emulators found"])
+def test_hierarchy_stops_when_cat_loses_the_device(phone, message):
+    failure = ValueError(message)
+    with pytest.raises(ValueError) as error:
+        read_hierarchy(phone, reads=[failure])
+    assert error.value is failure
+    assert phone.sent == [DUMP, CAT, REMOVE]
 
 
 def android_spec(frequency=FREQUENCY, reqs=REQS) -> dict:
