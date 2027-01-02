@@ -15,6 +15,7 @@ import io
 import json
 import re
 import shutil
+import subprocess
 import time
 from pathlib import Path
 from xml.etree import ElementTree
@@ -37,6 +38,7 @@ MIN_CONTRAST = 3.0
 MAX_TAPS = 15
 INSTALL_SECONDS = 300
 TESTS_SECONDS = 1800
+TEST_TIMEOUT_MS = 180_000
 DUMP = "/data/local/tmp/oneshot-window.xml"
 # The owner's secrets for the debug build, a JSON object by each need's `env`, inside the app's own storage
 # (`Context.getFilesDir()`): written over standard input before the app starts, removed when the stage ends.
@@ -159,8 +161,6 @@ def cleared(tree: Path, device: dict) -> str:
     """Before the final gate: the app's APK an earlier build left is removed, so the one frozen after is the gate's
     own, built with the values the gate carries. Refused, touching nothing, when Git cannot say whether it tracks
     it, when it does (a build output is never committed), or when the way to it is not plain folders of the tree."""
-
-    import subprocess
 
     apk = device["apk"]
     if not inside(tree, apk):
@@ -471,20 +471,33 @@ def contrast(pixels: tuple[int, int, bytes], box: tuple[int, int, int, int]) -> 
 
 # -- Scenarios -----------------------------------------------------------------------------------------
 
-def instrumented(output: str) -> list[tuple[str, str, int, str]]:
-    """`am instrument -r`'s results: `(class, test, code, stack)` for each test that finished."""
-
-    out, status = [], {}
+def _instrumentation_statuses(output: str):
+    status = {}
     for line in output.splitlines():
         if line.startswith("INSTRUMENTATION_STATUS: "):
             key, _, value = line[len("INSTRUMENTATION_STATUS: "):].partition("=")
             status[key] = value
         elif line.startswith("INSTRUMENTATION_STATUS_CODE: "):
             code = int(line.split(":", 1)[1].strip() or 0)
-            if code != 1:   # 1 starts a test; 0 passed, -2 failed, -1 errored, -3 and -4 skipped
-                out.append((status.get("class", ""), status.get("test", ""), code, status.get("stack", "")))
+            yield status.get("class", ""), status.get("test", ""), code, status.get("stack", "")
             status = {}
-    return out
+
+
+def instrumented(output: str) -> list[tuple[str, str, int, str]]:
+    """`am instrument -r`'s results: `(class, test, code, stack)` for each test that finished."""
+
+    # 1 starts a test; 0 passed, -2 failed, -1 errored, -3 and -4 skipped
+    return [result for result in _instrumentation_statuses(output) if result[2] != 1]
+
+
+def unfinished(output: str) -> tuple[str, str] | None:
+    active = None
+    for cls, test, code, _ in _instrumentation_statuses(output):
+        if code == 1:
+            active = (cls, test) if cls or test else None
+        elif active == (cls, test):
+            active = None
+    return active
 
 
 def completed(output: str) -> bool:
@@ -509,7 +522,11 @@ def covers(test: str, rid: str, kind: str = "scenario") -> bool:
 def scenario_findings(output: str, wanted: list[str], first: str, owing: list[dict] = ()) -> list[dict]:
     results, out = instrumented(output), []
     if not completed(output):
-        out.append(finding(first, "full", f"시나리오 테스트가 끝까지 돌지 못했다 — {output.strip()[-300:]}"))
+        what = "시나리오 테스트가 끝까지 돌지 못했다"
+        if active := unfinished(output):
+            cls, test = active
+            what += f" — 실행 중이던 테스트 `{cls}#{test}` 가 끝나지 않았다"
+        out.append(finding(first, "full", f"{what} — {output.strip()[-300:]}"))
     for cls, test, code, stack in results:
         if code != 0:
             what = "건너뛰었다" if code in (-3, -4) else "실패했다"
@@ -634,9 +651,13 @@ def _inspect(d: Device, spec: dict, folder: Path, stopped, hide: dict[str, str])
     halted(stopped)
     first = next(s for s in front["screens"] if s["primary"])
     try:
-        output = d.adb("shell", "am", "instrument", "-w", "-r", d.d["tests"]["runner"], timeout=TESTS_SECONDS)
+        output = d.adb("shell", "am", "instrument", "-w", "-r", "-e", "timeout_msec", str(TEST_TIMEOUT_MS),
+                       d.d["tests"]["runner"], timeout=TESTS_SECONDS)
     except ValueError as exc:   # a runner the test APK does not hold exits non-zero
         output = f"INSTRUMENTATION_FAILED: {exc}"
+    except subprocess.TimeoutExpired as exc:
+        partial = exc.stdout.decode("utf-8", "replace") if isinstance(exc.stdout, (bytes, bytearray)) else (exc.stdout or "")
+        output = f"{partial}\nINSTRUMENTATION_FAILED: am instrument timed out after {int(TESTS_SECONDS)}s"
     findings += scenario_findings(output, scenarios(spec), first["id"], owed(spec))
     if why := d.died():
         findings.append(finding(first["id"], "full", f"시나리오 테스트 중에 {why}"))

@@ -8,6 +8,7 @@ owned emulator itself is `test_android_owned`'s. The build check runs for real o
 
 import io
 import json
+import subprocess
 from contextlib import contextmanager
 from pathlib import Path
 from unittest.mock import call, patch
@@ -42,6 +43,9 @@ PASSED = ("INSTRUMENTATION_STATUS: class=com.example.budget.ScenarioTest\n"
           "INSTRUMENTATION_STATUS: class=com.example.budget.ScenarioTest\n"
           "INSTRUMENTATION_STATUS: test=scenario_R1_addsToTheTotal\nINSTRUMENTATION_STATUS_CODE: 0\n"
           "INSTRUMENTATION_RESULT: stream=OK (1 test)\nINSTRUMENTATION_CODE: -1\n")
+HUNG = PASSED.split("INSTRUMENTATION_RESULT:")[0] + (
+    "INSTRUMENTATION_STATUS: class=com.example.budget.PreviewLaunchTest\n"
+    "INSTRUMENTATION_STATUS: test=directLaunch\nINSTRUMENTATION_STATUS_CODE: 1\n")
 
 
 def node(fid="", text="", box=(48, 300, 1032, 444), clickable=False, package=PKG, desc="", leads="", children=()):
@@ -378,6 +382,47 @@ def test_another_scenarios_test_never_stands_in_for_a_missing_one(phone, tmp_pat
 def test_a_run_that_did_not_reach_its_end_fails_even_after_every_test_passed(phone, tmp_path, output):
     phone.instrument = output
     assert "시나리오 테스트가 끝까지 돌지 못했다" in whats(looked(phone, tmp_path))
+
+
+def test_instrumentation_limits_each_test_to_three_minutes(phone, tmp_path):
+    assert looked(phone, tmp_path) == []
+    assert device.TEST_TIMEOUT_MS == 180_000
+    assert ["shell", "am", "instrument", "-w", "-r", "-e", "timeout_msec", str(device.TEST_TIMEOUT_MS),
+            DEVICE["tests"]["runner"]] in phone.sent
+
+
+@pytest.mark.parametrize("partial", [HUNG.encode() + b"\xf0", HUNG, None], ids=["bytes", "text", "empty"])
+def test_instrumentation_timeout_preserves_finished_tests_and_names_the_hung_test(phone, tmp_path, partial):
+    def timed_out(folder, args, **options):
+        if args[:3] == ["shell", "am", "instrument"]:
+            assert options["timeout"] == device.TESTS_SECONDS
+            raise subprocess.TimeoutExpired(args, device.TESTS_SECONDS, output=partial)
+        return phone.call(folder, args, **options)
+
+    with patch.object(android_owned, "call", timed_out):
+        findings = looked(phone, tmp_path)
+    stopped = next(f for f in findings if "시나리오 테스트가 끝까지 돌지 못했다" in f["what"])
+    assert stopped["severity"] == "high" and f"timed out after {device.TESTS_SECONDS}s" in stopped["what"]
+    if partial is not None:
+        assert "`com.example.budget.PreviewLaunchTest#directLaunch`" in stopped["what"]
+        assert "시나리오 R1 의 계측 테스트" not in whats(findings)
+
+
+def test_instrumentation_abort_names_the_test_that_started_but_never_finished():
+    output = ("INSTRUMENTATION_STATUS: class=com.example.budget.ScenarioTest\n"
+              "INSTRUMENTATION_STATUS: test=scenario_R1_addsToTheTotal\nINSTRUMENTATION_STATUS_CODE: 1\n"
+              "INSTRUMENTATION_ABORTED: System has crashed.\n")
+    findings = device.scenario_findings(output, ["R1"], "S1")
+    stopped = next(f["what"] for f in findings if "시나리오 테스트가 끝까지 돌지 못했다" in f["what"])
+    assert "`com.example.budget.ScenarioTest#scenario_R1_addsToTheTotal`" in stopped and "System has crashed." in stopped
+    assert device.instrumented(output) == []
+
+
+def test_unfinished_only_clears_a_test_on_its_own_completion():
+    aborted = "INSTRUMENTATION_ABORTED: System has crashed.\n"
+    assert device.unfinished(PASSED.split("INSTRUMENTATION_RESULT:")[0] + aborted) is None
+    other = "INSTRUMENTATION_STATUS: class=Other\nINSTRUMENTATION_STATUS: test=directLaunch\nINSTRUMENTATION_STATUS_CODE: 0\n"
+    assert device.unfinished(HUNG + other + aborted) == ("com.example.budget.PreviewLaunchTest", "directLaunch")
 
 
 def test_a_passing_test_named_for_a_failure_record_is_not_one(phone, tmp_path):
