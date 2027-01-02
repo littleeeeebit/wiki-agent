@@ -5141,7 +5141,9 @@ def recover_slices(repo: str, o: dict) -> None:
         if s.get("status") == "merging" or s.get("working") == "merge":
             continue   # settled against GitHub below (`reconcile`), never stopped as a cut turn
         with oneshot_slice.at(s["id"]):
-            if s.get("working"):
+            pending = (s["id"] == o.get("active_slice") and s.get("status") == "active"
+                       and (o.get("screen") or not o.get("stopped")) and oneshot_spec.pending_build_turn(s))
+            if s.get("working") or pending:
                 oneshot.restarted(oneshot_spec.store(repo))
             elif s.get("inflight"):
                 oneshot_spec.saved(repo, oneshot=oneshot.settled(oneshot_spec.store(repo).get()))

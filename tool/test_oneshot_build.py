@@ -559,6 +559,18 @@ def test_automatic_restart_only_resumes_an_unchanged_interrupted_trial_once(buil
     assert len(sent) == 1 and "server restarted" in sent[0][2] and o()["attempts"] == 2
 
 
+def test_restart_after_test_contract_before_dispatch_can_resume_build(built_world):
+    tree, sent = built_world
+    write(tree, "test_budget.py", TESTS)
+    assert check(tree) is not None and not sent   # dispatch was lost after the contract was saved
+    assert o()["stage"] == "build" and not o().get("working")
+    pinned = o()["tests_head"]
+    oneshot_spec.recover()
+    assert o()["stopped"]["reason"] == "restart" and o()["tests_head"] == pinned
+    oneshot_spec.resume("budget")
+    assert [item[:2] for item in sent] == [("budget", "build")]
+
+
 def test_a_restart_between_a_refusal_and_its_resend_leaves_the_stage_resumable(built_world):
     tree, sent = built_world
     oneshot_spec.saved("budget", oneshot={"working": "tests"})
