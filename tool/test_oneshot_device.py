@@ -584,6 +584,46 @@ def test_text_is_refused_only_when_its_ink_and_ground_lack_contrast():
     assert device.mechanical(root(node(text="또렷", box=box)), PKG, small, black) == []
 
 
+def wide_input(ink, ground, border=0):
+    image = Image.new("RGBA", (600, 140), "black")
+    image.paste(ground, (border, border, image.width - border, image.height - border))
+    # Two groups of four 3×35 strokes cover 1% of the input.
+    for x in (31, 41, 51, 61, 81, 91, 101, 111):
+        image.paste(ink, (x, 52, x + 3, 87))
+    return image.width, image.height, image.tobytes()
+
+
+@pytest.mark.parametrize("ink, ground", [((24, 23, 21), (235, 231, 223)), ((255, 255, 255), (34, 26, 22))])
+def test_sparse_text_in_a_wide_input_keeps_its_contrast(ink, ground):
+    pixels = wide_input(ink, ground)
+    box = (0, 0, *pixels[:2])
+    assert device.contrast(pixels, box) >= 10.0
+    assert device.mechanical(root(node(text="고백", box=box)), PKG, SIZE, pixels) == []
+
+
+@pytest.mark.parametrize("ink", [(210, 210, 210), (255, 255, 255)])
+def test_a_dark_outline_does_not_hide_poor_text_contrast(ink):
+    pixels = wide_input(ink, (255, 255, 255), border=3)
+    box = (0, 0, *pixels[:2])
+    assert device.contrast(pixels, box) < device.MIN_CONTRAST
+    found = device.mechanical(root(node(text="고백", box=box)), PKG, SIZE, pixels)
+    assert any("명암비" in f for f in found)
+
+
+def test_two_stray_pixels_do_not_give_invisible_text_contrast():
+    image = Image.new("RGBA", (32, 32), "white")
+    image.putpixel((8, 8), (0, 0, 0, 255))
+    image.putpixel((24, 24), (0, 0, 0, 255))
+    assert device.contrast((32, 32, image.tobytes()), (0, 0, 32, 32)) < device.MIN_CONTRAST
+
+
+def test_contrast_clips_before_sampling_and_ignores_empty_or_tiny_boxes():
+    pixels = wide_input((255, 255, 255), (255, 255, 255), border=4)
+    assert device.contrast(pixels, (-20, -10, 620, 150)) == 1.0
+    assert device.contrast(pixels, (601, 0, 640, 140)) == 21.0
+    assert device.contrast(pixels, (20, 20, 24, 24)) == 21.0
+
+
 def test_instrumented_results_are_read_per_test():
     out = device.instrumented(PASSED + "INSTRUMENTATION_STATUS: class=A\nINSTRUMENTATION_STATUS: test=b\n"
                                        "INSTRUMENTATION_STATUS_CODE: -3\n")

@@ -454,18 +454,24 @@ def luminance(r: int, g: int, b: int) -> float:
 
 
 def contrast(pixels: tuple[int, int, bytes], box: tuple[int, int, int, int]) -> float:
-    """The contrast between the text's ink and its ground inside `box`, WCAG's ratio of the darkest and the
-    lightest twentieth of its pixels. ponytail: percentiles of one box, not glyph segmentation; it misreads
-    text on a photograph or a gradient, where the critic still judges what it sees."""
+    """Estimate WCAG contrast from interior samples, inset up to four pixels to avoid the control's border.
+    Trimming about 0.25% from each luminance tail rejects stray pixels while keeping sparse text strokes.
+    A photograph or gradient can still skew the estimate, so the critic also reviews the screen."""
 
     width, height, data = pixels
     x1, y1, x2, y2 = max(box[0], 0), max(box[1], 0), min(box[2], width), min(box[3], height)
-    step = max(1, min(x2 - x1, y2 - y1) // 24)
+    bw, bh = max(0, x2 - x1), max(0, y2 - y1)
+    inset = min(4, bw // 8, bh // 8)
+    x1, y1, x2, y2 = x1 + inset, y1 + inset, x2 - inset, y2 - inset
+    if x2 <= x1 or y2 <= y1:
+        return 21.0
+    step = max(1, int(((x2 - x1) * (y2 - y1) / 4096) ** 0.5))
     found = sorted(luminance(*data[(y * width + x) * 4:(y * width + x) * 4 + 3])
                    for y in range(y1, y2, step) for x in range(x1, x2, step))
     if len(found) < 20:
         return 21.0
-    dark, light = found[len(found) // 20], found[-1 - len(found) // 20]
+    idx = min(max(2, len(found) // 400), len(found) // 20)
+    dark, light = found[idx], found[-1 - idx]
     return (light + 0.05) / (dark + 0.05)
 
 
